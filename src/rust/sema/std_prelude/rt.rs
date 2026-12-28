@@ -33,12 +33,5 @@ pub mod rt {
         });
     }
 
-    #[cfg(any(unix, windows))]
     pub use crate::__std_panicking::begin_panic;
-    /// `panic!(msg)` before the edition 2021.
-    #[cfg(not(any(unix, windows)))]
-    #[track_caller]
-    pub const fn begin_panic(msg: &'static str) -> ! {
-        crate::panicking::panic(msg)
-    }
 }

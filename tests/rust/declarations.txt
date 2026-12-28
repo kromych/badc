@@ -195,6 +195,7 @@ static THREE: extern "C" fn() = third;
 fn main() {
     println!("main {}", TWO.len());
 }
+-- wasm lacks lists of initializers
 -- prints
 first
 second

@@ -23,18 +23,13 @@ pub(crate) enum ConstVal {
 }
 
 /// The integer of the kind `kind` in the little-endian `bytes`.
-fn int_of(kind: IntKind, bytes: &[u8]) -> i128 {
+fn int_of(kind: FixedInt, bytes: &[u8]) -> i128 {
     let bytes = bytes.iter().rev();
-    let value = bytes.fold(0, |v: i128, &b| v << 8 | i128::from(b));
-    let unused = 128 - u32::from(kind.bits());
-    match kind.signed() {
-        true => value << unused >> unused,
-        false => value,
-    }
+    kind.wrap(bytes.fold(0, |v: i128, &b| v << 8 | i128::from(b)))
 }
 
 fn float_of(kind: FloatKind, bytes: &[u8]) -> f64 {
-    let bits = int_of(IntKind::U128, bytes) as u64;
+    let bits = int_of(FixedInt::U128, bytes) as u64;
     match kind {
         FloatKind::F32 => f32::from_bits(bits as u32).into(),
         FloatKind::F64 => f64::from_bits(bits),
@@ -52,8 +47,10 @@ impl HirData {
             })
     }
 
-    fn length_at(&self, at: usize) -> usize {
-        int_of(IntKind::Usize, &self.bytes[at..at + 8]) as usize
+    /// The metadata of the pointer at `at` to a slice or a `str`.
+    fn length_at(&self, at: usize, word: Word) -> usize {
+        let size = word.bytes() as usize;
+        int_of(word.unsigned(), &self.bytes[at + size..][..size]) as usize
     }
 
     fn has_address(&self, at: usize, size: usize) -> bool {
@@ -76,7 +73,7 @@ impl ConstVal {
         let bytes = &data.bytes[..];
         if ty == TY_STR_REF
             && let Some(text) = data.behind(0)
-            && let Some(text) = text.bytes.get(..data.length_at(8))
+            && let Some(text) = text.bytes.get(..data.length_at(0, types.word()))
             && let Ok(text) = core::str::from_utf8(text)
         {
             return ConstVal::Str(text.into());
@@ -84,8 +81,10 @@ impl ConstVal {
         if data.addresses.is_empty() {
             match *types.get(ty) {
                 TypeKind::Bool => return ConstVal::Bool(bytes[0] != 0),
-                TypeKind::Char => return ConstVal::Char(int_of(IntKind::U32, bytes) as u32),
-                TypeKind::Int(kind) => return ConstVal::Int(int_of(kind, bytes)),
+                TypeKind::Char => return ConstVal::Char(int_of(FixedInt::U32, bytes) as u32),
+                TypeKind::Int(kind) => {
+                    return ConstVal::Int(int_of(kind.fixed(types.word()), bytes));
+                }
                 TypeKind::Float(kind) if !float_of(kind, bytes).is_nan() => {
                     return ConstVal::Float(float_of(kind, bytes));
                 }
@@ -99,17 +98,17 @@ impl ConstVal {
     pub fn object(&self, types: &TypeTable, ty: TypeId) -> Rc<HirObject> {
         let size = types.size_of(ty) as usize;
         let mut addresses = Vec::new();
-        let (low, high) = match self {
+        let number = match self {
             ConstVal::Object(object) => return Rc::clone(object),
             ConstVal::Str(text) => {
                 addresses.push((0, HirAddress::bytes(text.as_bytes().to_vec())));
-                (0, text.len() as i128)
+                (text.len() as i128) << types.word().unsigned().bits()
             }
-            ConstVal::Float(v) if size == 4 => (i128::from((*v as f32).to_bits()), 0),
-            ConstVal::Float(v) => (i128::from(v.to_bits()), 0),
-            value => (value.as_i128().unwrap_or(0), 0),
+            ConstVal::Float(v) if size == 4 => i128::from((*v as f32).to_bits()),
+            ConstVal::Float(v) => i128::from(v.to_bits()),
+            value => value.as_i128().unwrap_or(0),
         };
-        let mut bytes = (low | high << 64).to_le_bytes().to_vec();
+        let mut bytes = number.to_le_bytes().to_vec();
         bytes.resize(size, 0);
         let data = HirData {
             bytes,
@@ -250,8 +249,8 @@ impl Sema {
         };
         let kind = match types.get(ty) {
             TypeKind::Bool => HirPatKind::BoolLit(own[0] != 0),
-            TypeKind::Char => HirPatKind::IntLit(int_of(IntKind::U32, own)),
-            TypeKind::Int(kind) => HirPatKind::IntLit(int_of(*kind, own)),
+            TypeKind::Char => HirPatKind::IntLit(int_of(FixedInt::U32, own)),
+            TypeKind::Int(kind) => HirPatKind::IntLit(int_of(kind.fixed(types.word()), own)),
             TypeKind::Float(kind) => {
                 let value = float_of(*kind, own);
                 if value.is_nan() {
@@ -291,7 +290,8 @@ impl Sema {
                 }))
             }
             TypeKind::Ref { inner, .. } => {
-                let unsized_len = types.is_unsized(*inner).then(|| data.length_at(at + 8));
+                let length = || data.length_at(at, types.word());
+                let unsized_len = types.is_unsized(*inner).then(length);
                 let nothing = HirData::default();
                 let behind = match (data.behind(at), unsized_len) {
                     (Some(found), _) => found,
@@ -325,8 +325,10 @@ impl Sema {
                     _ => return Err(unfit()),
                 }
             }
-            TypeKind::Ptr { .. } if own.len() == 8 && !data.has_address(at, 8) => {
-                HirPatKind::IntLit(int_of(IntKind::Usize, own))
+            TypeKind::Ptr { inner, .. }
+                if !types.is_unsized(*inner) && !data.has_address(at, size) =>
+            {
+                HirPatKind::IntLit(int_of(types.word().unsigned(), own))
             }
             TypeKind::Ptr { .. } | TypeKind::FnPtr { .. } => return Err(address()),
             TypeKind::Union(_) => return Err(error("cannot use unions in constant patterns")),
@@ -345,7 +347,7 @@ impl Sema {
             Some((offset, kind)) => {
                 let (start, size) = (at + offset as usize, kind.bytes() as usize);
                 let own = data.bytes.get(start..start + size)?;
-                let bits = int_of(IntKind::U128, own) as u128;
+                let bits = int_of(FixedInt::U128, own) as u128;
                 (!data.has_address(start, size)).then_some(bits)
             }
         };

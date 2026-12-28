@@ -579,7 +579,7 @@ impl Lowerer<'_> {
                     inclusive,
                 });
             }
-            TypeKind::Int(k) => k.limits(),
+            TypeKind::Int(k) => k.fixed(self.sema.types.word()).limits(),
             TypeKind::Char => (0, i128::from(u32::from(char::MAX))),
             _ => return self.err(span, "the value does not have a range"),
         };

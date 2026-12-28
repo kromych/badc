@@ -599,7 +599,8 @@ impl Sema {
             (ExprKind::IntLit { value, suffix }, TypeKind::Int(kind)) => {
                 let n = value.get();
                 let is_own = suffix.is_none_or(|s| self.int_suffix_to_type(s) == ty);
-                (is_own && n <= kind.max_val_u128()).then_some(ConstVal::Int(n as i128))
+                let (_, most) = kind.fixed(self.types.word()).limits();
+                (is_own && n <= most as u128).then_some(ConstVal::Int(n as i128))
             }
             (ExprKind::BoolLit(b), TypeKind::Bool) => Some(ConstVal::Bool(*b)),
             (ExprKind::CharLit(c), TypeKind::Char) => Some(ConstVal::Char(u32::from(*c))),

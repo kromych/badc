@@ -7,7 +7,11 @@ mod __raw_vec {
 
     /// A number of elements that can be in memory, which is never negative as `isize`.
     #[repr(transparent)]
-    #[rustc_layout_scalar_valid_range_end(0x7FFF_FFFF_FFFF_FFFF)]
+    #[cfg_attr(
+        target_pointer_width = "64",
+        rustc_layout_scalar_valid_range_end(0x7FFF_FFFF_FFFF_FFFF)
+    )]
+    #[cfg_attr(target_pointer_width = "32", rustc_layout_scalar_valid_range_end(0x7FFF_FFFF))]
     struct Cap(usize);
 
     /// Memory with room for elements, which it does not drop. It has no allocation for 0 of

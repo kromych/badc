@@ -1,3 +1,4 @@
+#[cfg(any(unix, windows))]
 pub mod net {
     pub use crate::__net_addr::{
         AddrParseError, IpAddr, Ipv4Addr, Ipv6Addr, Ipv6MulticastScope, SocketAddr, SocketAddrV4,

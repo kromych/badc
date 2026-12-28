@@ -104,7 +104,11 @@ mod __primitive {
             }
         )*};
     }
-    integers!(u8 1 u16 2 u32 4 u64 8 usize 8 u128 16 i8 1 i16 2 i32 4 i64 8 isize 8 i128 16);
+    integers!(u8 1 u16 2 u32 4 u64 8 u128 16 i8 1 i16 2 i32 4 i64 8 i128 16);
+    #[cfg(target_pointer_width = "64")]
+    integers!(usize 8 isize 8);
+    #[cfg(target_pointer_width = "32")]
+    integers!(usize 4 isize 4);
 
     macro_rules! unsigned {
         ($($t:ident)*) => {$(

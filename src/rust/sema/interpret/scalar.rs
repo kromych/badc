@@ -4,7 +4,7 @@ use core::cmp::Ordering;
 
 use crate::rust::ast::BinOpKind;
 use crate::rust::hir::{BuiltinFloatOp, BuiltinIntOp};
-use crate::rust::types::{FloatKind, IntKind, TypeId, TypeKind, TypeTable};
+use crate::rust::types::{FixedInt, FloatKind, IntKind, TypeId, TypeKind, TypeTable};
 
 /// What the operators make of a type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +31,7 @@ impl Scalar {
     }
 
     /// The integer type with the same bits.
-    pub fn bits(self) -> IntKind {
+    pub fn kind(self) -> IntKind {
         match self {
             Self::Int(kind) => kind,
             Self::Float(FloatKind::F32) | Self::Char => IntKind::U32,
@@ -42,23 +42,12 @@ impl Scalar {
     }
 }
 
-/// The low bits of `value` as a number of the type `kind`; one of `u128` as its bit pattern.
-pub(super) fn wrap(kind: IntKind, value: i128) -> i128 {
-    let unused = 128 - u32::from(kind.bits());
-    let high = value << unused;
-    if kind.signed() {
-        high >> unused
-    } else {
-        (high as u128 >> unused) as i128
-    }
-}
-
 /// Whether `value` is a number of the type `kind`.
-fn fits(kind: IntKind, value: i128) -> bool {
-    kind.bits() == 128 || wrap(kind, value) == value
+fn fits(kind: FixedInt, value: i128) -> bool {
+    kind.bits() == 128 || kind.wrap(value) == value
 }
 
-pub(super) fn compare(kind: IntKind, a: i128, b: i128) -> Ordering {
+pub(super) fn compare(kind: FixedInt, a: i128, b: i128) -> Ordering {
     if kind.signed() {
         a.cmp(&b)
     } else {
@@ -70,8 +59,8 @@ pub(super) fn compare(kind: IntKind, a: i128, b: i128) -> Ordering {
 pub(super) type Cut = (i128, bool);
 
 /// `a op b` for the operators that keep the type, `None` for others and for a division by zero.
-pub(super) fn int(op: BinOpKind, kind: IntKind, a: i128, b: i128) -> Option<Cut> {
-    let is_u128 = kind == IntKind::U128;
+pub(super) fn int(op: BinOpKind, kind: FixedInt, a: i128, b: i128) -> Option<Cut> {
+    let is_u128 = kind == FixedInt::U128;
     let (ua, ub) = (a as u128, b as u128);
     let of = |(value, is_cut): (u128, bool)| (value as i128, is_cut);
     let (value, is_cut) = match op {
@@ -94,11 +83,11 @@ pub(super) fn int(op: BinOpKind, kind: IntKind, a: i128, b: i128) -> Option<Cut>
         BinOpKind::BitXor => (a ^ b, false),
         _ => return None,
     };
-    Some((wrap(kind, value), is_cut || !fits(kind, value)))
+    Some((kind.wrap(value), is_cut || !fits(kind, value)))
 }
 
 /// `a << by` or `a >> by`. The amount is cut to the width of the type.
-pub(super) fn shift(op: BinOpKind, kind: IntKind, a: i128, by: i128) -> Cut {
+pub(super) fn shift(op: BinOpKind, kind: FixedInt, a: i128, by: i128) -> Cut {
     let bits = i128::from(kind.bits());
     let is_cut = !(0..bits).contains(&by);
     let by = (by & (bits - 1)) as u32;
@@ -107,7 +96,7 @@ pub(super) fn shift(op: BinOpKind, kind: IntKind, a: i128, by: i128) -> Cut {
         (_, true) => a >> by,
         (_, false) => (a as u128 >> by) as i128,
     };
-    (wrap(kind, value), is_cut)
+    (kind.wrap(value), is_cut)
 }
 
 pub(super) fn float(op: BinOpKind, kind: FloatKind, a: f64, b: f64) -> Option<f64> {
@@ -156,14 +145,14 @@ pub(super) fn holds(op: BinOpKind, order: Option<Ordering>) -> Option<bool> {
     })
 }
 
-pub(super) fn builtin_int(op: BuiltinIntOp, kind: IntKind, a: i128, b: i128) -> i128 {
+pub(super) fn builtin_int(op: BuiltinIntOp, kind: FixedInt, a: i128, b: i128) -> i128 {
     let bits = u32::from(kind.bits());
     // The bits of the number alone.
     let low = a as u128 & (u128::MAX >> (128 - bits));
     let value = match op {
         BuiltinIntOp::WrappingAdd | BuiltinIntOp::OffsetAdd => a.wrapping_add(b),
         BuiltinIntOp::WrappingSub | BuiltinIntOp::OffsetSub => a.wrapping_sub(b),
-        BuiltinIntOp::WrappingMul => a.wrapping_mul(b),
+        BuiltinIntOp::WrappingMul | BuiltinIntOp::OffsetMul => a.wrapping_mul(b),
         BuiltinIntOp::SaturatingAdd | BuiltinIntOp::SaturatingSub => {
             return saturate(op == BuiltinIntOp::SaturatingAdd, kind, a, b);
         }
@@ -184,11 +173,11 @@ pub(super) fn builtin_int(op: BuiltinIntOp, kind: IntKind, a: i128, b: i128) -> 
             (low << left | low >> right) as i128
         }
     };
-    wrap(kind, value)
+    kind.wrap(value)
 }
 
 /// The sum or the difference, or the nearest number of the type.
-fn saturate(is_sum: bool, kind: IntKind, a: i128, b: i128) -> i128 {
+fn saturate(is_sum: bool, kind: FixedInt, a: i128, b: i128) -> i128 {
     let op = if is_sum {
         BinOpKind::Add
     } else {
@@ -203,11 +192,8 @@ fn saturate(is_sum: bool, kind: IntKind, a: i128, b: i128) -> i128 {
             } else {
                 is_sum
             };
-            if is_up {
-                kind.max_val_u128() as i128
-            } else {
-                kind.min_val()
-            }
+            let (least, most) = kind.limits();
+            if is_up { most } else { least }
         }
     }
 }
@@ -235,38 +221,35 @@ mod tests {
     #[test]
     fn numbers_are_cut_to_their_type() {
         let (add, sub, mul) = (BinOpKind::Add, BinOpKind::Sub, BinOpKind::Mul);
-        assert_eq!(int(add, IntKind::U8, 200, 100), Some((44, true)));
-        assert_eq!(int(sub, IntKind::I8, -128, 1), Some((127, true)));
+        assert_eq!(int(add, FixedInt::U8, 200, 100), Some((44, true)));
+        assert_eq!(int(sub, FixedInt::I8, -128, 1), Some((127, true)));
+        assert_eq!(int(sub, FixedInt::U64, 0, 1), Some((u64::MAX.into(), true)));
         assert_eq!(
-            int(sub, IntKind::Usize, 0, 1),
-            Some((u64::MAX.into(), true))
-        );
-        assert_eq!(
-            int(mul, IntKind::U64, u64::MAX.into(), 2),
+            int(mul, FixedInt::U64, u64::MAX.into(), 2),
             Some(((u64::MAX - 1).into(), true))
         );
         assert_eq!(
-            int(mul, IntKind::I64, i64::MIN.into(), 1),
+            int(mul, FixedInt::I64, i64::MIN.into(), 1),
             Some((i64::MIN.into(), false))
         );
-        assert_eq!(int(add, IntKind::U128, -1, 1), Some((0, true)));
+        assert_eq!(int(add, FixedInt::U128, -1, 1), Some((0, true)));
         assert_eq!(
-            int(add, IntKind::I128, i128::MAX, 1),
+            int(add, FixedInt::I128, i128::MAX, 1),
             Some((i128::MIN, true))
         );
         assert_eq!(
-            int(BinOpKind::Div, IntKind::I32, i32::MIN.into(), -1),
+            int(BinOpKind::Div, FixedInt::I32, i32::MIN.into(), -1),
             Some((i32::MIN.into(), true))
         );
         assert_eq!(
-            int(BinOpKind::Rem, IntKind::I32, i32::MIN.into(), -1),
+            int(BinOpKind::Rem, FixedInt::I32, i32::MIN.into(), -1),
             Some((0, true))
         );
-        assert_eq!(int(BinOpKind::Rem, IntKind::I8, -7, 3), Some((-1, false)));
-        assert_eq!(int(BinOpKind::Div, IntKind::U8, 1, 0), None);
-        assert_eq!(shift(BinOpKind::Shl, IntKind::U32, 1, 40), (256, true));
-        assert_eq!(shift(BinOpKind::Shr, IntKind::I8, -128, 7), (-1, false));
-        assert_eq!(shift(BinOpKind::Shr, IntKind::U128, -1, 127), (1, false));
+        assert_eq!(int(BinOpKind::Rem, FixedInt::I8, -7, 3), Some((-1, false)));
+        assert_eq!(int(BinOpKind::Div, FixedInt::U8, 1, 0), None);
+        assert_eq!(shift(BinOpKind::Shl, FixedInt::U32, 1, 40), (256, true));
+        assert_eq!(shift(BinOpKind::Shr, FixedInt::I8, -128, 7), (-1, false));
+        assert_eq!(shift(BinOpKind::Shr, FixedInt::U128, -1, 127), (1, false));
     }
 
     #[test]
@@ -274,7 +257,7 @@ mod tests {
         let ints = [i32::MIN, -1, 0, 1, 7, 0x1234_5678, i32::MAX];
         for a in ints {
             for b in ints {
-                let of = |op| builtin_int(op, IntKind::I32, a.into(), b.into()) as i32;
+                let of = |op| builtin_int(op, FixedInt::I32, a.into(), b.into()) as i32;
                 assert_eq!(of(BuiltinIntOp::SaturatingAdd), a.saturating_add(b));
                 assert_eq!(of(BuiltinIntOp::SaturatingSub), a.saturating_sub(b));
                 assert_eq!(of(BuiltinIntOp::WrappingMul), a.wrapping_mul(b));
@@ -282,12 +265,12 @@ mod tests {
                 assert_eq!(of(BuiltinIntOp::RotateLeft), a.rotate_left(b as u32 % 32));
                 assert_eq!(of(BuiltinIntOp::RotateRight), a.rotate_right(b as u32 % 32));
                 let (ua, ub) = (a as u32, b as u32);
-                let of = |op| builtin_int(op, IntKind::U32, ua.into(), ub.into()) as u32;
+                let of = |op| builtin_int(op, FixedInt::U32, ua.into(), ub.into()) as u32;
                 assert_eq!(of(BuiltinIntOp::SaturatingAdd), ua.saturating_add(ub));
                 assert_eq!(of(BuiltinIntOp::SaturatingSub), ua.saturating_sub(ub));
                 assert_eq!(of(BuiltinIntOp::Max), ua.max(ub));
             }
-            let of = |op| builtin_int(op, IntKind::I32, a.into(), 0) as i32;
+            let of = |op| builtin_int(op, FixedInt::I32, a.into(), 0) as i32;
             assert_eq!(of(BuiltinIntOp::CountOnes), a.count_ones() as i32);
             assert_eq!(of(BuiltinIntOp::LeadingZeros), a.leading_zeros() as i32);
             assert_eq!(of(BuiltinIntOp::TrailingZeros), a.trailing_zeros() as i32);

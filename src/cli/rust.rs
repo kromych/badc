@@ -163,13 +163,20 @@ fn named_extensions(all: Option<impl Iterator<Item = (&'static str, bool)>>) -> 
 }
 
 fn build_compile_options(cli: &Cli) -> CompileOptions {
+    if cli.front.rust.aborts == Some(false) && cli.target.is_wasm() {
+        eprint_diagnostic(format!(
+            "badc: error: --rust-panic=unwind is not supported for {}",
+            cli.target.id_str()
+        ));
+        std::process::exit(1);
+    }
     let mut opts = CompileOptions::default()
         .with_library(library_sources(cli))
         .with_target(cli.target)
         .with_runtime_checks(!cli.front.rust.no_checks)
         .with_test_mode(cli.front.rust.test)
         .with_debug_assertions(rust_debug_assertions_enabled(cli))
-        .with_unwinding(!cli.front.rust.aborts)
+        .with_unwinding(cli.front.rust.aborts != Some(true))
         .with_freestanding(cli.front.freestanding || cli.freestanding)
         .with_no_fp_regs(cli.codegen.no_fp_regs);
     opts.debug_info = cli.codegen.emit_debug_info || cli.assembly;
@@ -339,6 +346,7 @@ fn run_rust_in_process(
         ));
         std::process::exit(1);
     }
+    super::native_link::refuse_in_process_wasm_target(cli);
     let program = compile_rust_sources(cli, rust_sources, stdin);
     let mut prog_args: Vec<String> = vec![rust_sources[0].clone()];
     if inputs.prog_args_start < cli.positional.len() {
@@ -562,6 +570,17 @@ fn link_rust_image(cli: &Cli, rust_sources: &[String], mut inputs: Inputs, stdin
     let (bytes, dump) = emit_rust_reloc_bytes(cli, program, reloc_opts);
     eprint!("{dump}");
     let first = &rust_sources[0];
+    if cli.target.is_wasm() {
+        super::driver::refuse_link_options(cli, false);
+        let obj = badc::parse_wasm_object(&bytes, first).unwrap_or_else(|e| {
+            eprint_diagnostic(format!("badc: {first}: {e}"));
+            std::process::exit(1);
+        });
+        let (sources, ordered) = (inputs.sources, inputs.ordered);
+        let objects = vec![obj];
+        super::native_link::link_wasm_image(cli, sources, ordered, objects, Some(first), stdin);
+        return;
+    }
     let mut obj = match badc::parse_native_elf(&bytes) {
         Ok(o) => o,
         Err(e) => {

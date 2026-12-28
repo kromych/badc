@@ -10,12 +10,12 @@ pub mod env {
     #[unsafe(no_mangle)]
     pub static mut __badc_rs_argv: *const *const u8 = crate::ptr::null();
 
-    #[cfg(unix)]
+    #[cfg(has_descriptors)]
     mod sys {
         use super::*;
         use crate::ffi::{CStr, CString, c_char, c_int};
         use crate::io::{Error, ErrorKind};
-        use crate::os::unix::ffi::{OsStrExt, OsStringExt};
+        use crate::os::__bytes::{OsStrExt, OsStringExt};
         use crate::sync::{PoisonError, RwLock};
 
         /// Held to change the variables, and shared to read them.
@@ -35,6 +35,9 @@ pub mod env {
             fn unsetenv(name: *const c_char) -> c_int;
             fn getcwd(path: *mut c_char, size: usize) -> *mut c_char;
             fn chdir(path: *const c_char) -> c_int;
+        }
+        #[cfg(unix)]
+        unsafe extern "C" {
             fn getuid() -> u32;
             fn getpwuid_r(
                 id: u32,
@@ -46,6 +49,7 @@ pub mod env {
         }
 
         /// An entry of the database of users.
+        #[cfg(unix)]
         #[repr(C)]
         struct User {
             name: *const c_char,
@@ -148,7 +152,11 @@ pub mod env {
             check(unsafe { _NSGetExecutablePath(path.as_mut_ptr().cast(), &mut size) })?;
             Ok(unsafe { own(path.as_ptr().cast()) }.into())
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "wasi")]
+        pub fn current_exe() -> io::Result<PathBuf> {
+            Err(Error::__UNSUPPORTED)
+        }
+        #[cfg(target_os = "linux")]
         pub fn current_exe() -> io::Result<PathBuf> {
             crate::fs::read_link("/proc/self/exe").map_err(|e| match e.kind() {
                 ErrorKind::NotFound => {
@@ -177,6 +185,12 @@ pub mod env {
             "/tmp".into()
         }
 
+        /// WASI has no users.
+        #[cfg(target_os = "wasi")]
+        pub fn home_dir() -> Option<PathBuf> {
+            None
+        }
+        #[cfg(unix)]
         pub fn home_dir() -> Option<PathBuf> {
             if let Some(home) = super::var_os("HOME").filter(|home| !home.is_empty()) {
                 return Some(home.into());
@@ -649,7 +663,22 @@ pub mod env {
             "linux": "unix" "lib" "so" ".so" "" "";
             "windows": "windows" "" "dll" ".dll" "exe" ".exe";
         }
+        #[cfg(target_os = "wasi")]
+        mod this {
+            pub const OS: &str = "";
+            pub const FAMILY: &str = "";
+            pub const DLL_PREFIX: &str = "";
+            pub const DLL_EXTENSION: &str = "wasm";
+            pub const DLL_SUFFIX: &str = ".wasm";
+            pub const EXE_EXTENSION: &str = "wasm";
+            pub const EXE_SUFFIX: &str = ".wasm";
+        }
         pub use this::*;
-        pub const ARCH: &str = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
+        pub const ARCH: &str = match () {
+            _ if cfg!(target_arch = "aarch64") => "aarch64",
+            _ if cfg!(target_arch = "wasm32") => "wasm32",
+            _ if cfg!(target_arch = "wasm64") => "wasm64",
+            _ => "x86_64",
+        };
     }
 }

@@ -1189,6 +1189,182 @@ test "pointer width" {
     }
 }
 
+/// A crate without `std`: the names of its imports and exports, 4-byte pointers, trait objects,
+/// memory of its own, and a trap at a panic.
+#[test]
+fn rust_wasm_freestanding_module() {
+    let dir = tempdir("rust-free");
+    write_src(&dir, "free.rs", include_str!("cli_wasm_frontends/free.rs"));
+    for opt in ["-O0", "-O"] {
+        let base = ["--target=wasm32", "--no-entry", "--verify-ssa", opt];
+        must_badc(&dir, &[&base[..], &["free.rs", "-o", "free.wasm"]].concat());
+        if !common::requires("node", common::node_runs()) {
+            return;
+        }
+        let run = run_node_raw(
+            &dir.join("free.wasm"),
+            r#"
+            let out = [], memory;
+            const text = (at, n) => Buffer.from(memory.buffer, at, n).toString();
+            const { exports } = new WebAssembly.Instance(mod, {
+                host: { log: (at, n) => out.push(text(at, n)), twice: (n) => 2n * n },
+            });
+            memory = exports.memory;
+            const before = exports.pages();
+            out.push(exports.areas(3), exports.list(2000), exports.element(2));
+            out.push(exports.pages() > before);
+            try { exports.element(3); } catch (e) { out.push(e.constructor.name); }
+            console.log(out.join('; '));
+            "#,
+        );
+        assert_eq!(run.exit, 0, "{opt}: {}", run.stderr);
+        let panic =
+            "panicked at free.rs:N:M:\nindex out of bounds: the len is 3 but the index is 3";
+        let found = run.stdout.trim();
+        let (head, place) = found.split_once("free.rs:").expect("a panic");
+        let place = place.split_once('\n').expect("a message").1;
+        assert_eq!(
+            format!("{head}free.rs:N:M:\n{place}"),
+            format!("square=9; rect=7.5; 16.5; 3998000; 30; true; {panic}; RuntimeError"),
+            "{opt}"
+        );
+    }
+}
+
+/// `std` on WASI Preview 1: arguments, variables, streams, files, times, and random numbers.
+/// Threads and processes are `Unsupported`, and a panic ends the program behind its message.
+#[test]
+fn rust_wasm_std_on_wasi() {
+    let dir = tempdir("rust-hosted");
+    let hosted = include_str!("cli_wasm_frontends/hosted.rs");
+    write_src(&dir, "hosted.rs", hosted);
+    let expect = hosted
+        .lines()
+        .position(|l| l.contains("none.expect"))
+        .expect("a panic")
+        + 1;
+    for opt in ["-O0", "-O"] {
+        let args = [
+            "--target=wasm32-wasi",
+            "--verify-ssa",
+            opt,
+            "hosted.rs",
+            "-o",
+            "h.wasm",
+        ];
+        must_badc(&dir, &args);
+        if !common::requires("node", common::node_runs()) {
+            return;
+        }
+        // Node lists no directories on Windows.
+        let listed = if cfg!(windows) { "skip" } else { "list" };
+        for last in [None, Some("the end")] {
+            let data = TempDir::new("badc-wasm-fe-data");
+            let args: Vec<&str> = ["hosted", listed].into_iter().chain(last).collect();
+            let env = [("GREETING", "hello")];
+            let run = run_wasi(&dir.join("h.wasm"), &args, &env, &[("/data", &data)]);
+            let want = format!(
+                "{:?} Ok(\"hello\")\nwasm32  32\nOk(0) \"\"\n{}\ntrue\n81 100\ntrue\ntrue\ntrue\n2\n",
+                &args[1..],
+                if cfg!(windows) {
+                    "not listed"
+                } else {
+                    "[\"moved.txt\"]"
+                },
+            );
+            assert_eq!(run.stdout, want, "{opt}: {}", run.stderr);
+            let stderr = match last {
+                None => "ends\n".to_string(),
+                Some(m) => {
+                    format!("ends\n\nthread 'main' (1) panicked at hosted.rs:{expect}:14:\n{m}\n")
+                }
+            };
+            assert_eq!(
+                (run.exit, run.stderr),
+                (if last.is_some() { 134 } else { 7 }, stderr)
+            );
+        }
+    }
+}
+
+/// The C calling convention of WebAssembly in both directions, and the tests of a crate.
+#[test]
+fn rust_wasm_c_interop_and_tests() {
+    let dir = tempdir("rust-calls");
+    write_src(&dir, "calls.c", include_str!("cli_wasm_frontends/calls.c"));
+    write_src(
+        &dir,
+        "calls.rs",
+        include_str!("cli_wasm_frontends/calls.rs"),
+    );
+    write_src(
+        &dir,
+        "unit.rs",
+        "#[test]\nfn width() { assert_eq!(usize::BITS, 32); }\n\
+         #[test]\n#[should_panic]\nfn panics() { panic!(); }\n",
+    );
+    for (target, long) in [("wasm32-wasi", 4), ("wasm64-wasi", 8)] {
+        let target = format!("--target={target}");
+        for opt in ["-O0", "-O"] {
+            must_badc(&dir, &[&target, opt, "-c", "calls.c", "-o", "c.o"]);
+            must_badc(
+                &dir,
+                &[
+                    &target,
+                    opt,
+                    "--verify-ssa",
+                    "calls.rs",
+                    "c.o",
+                    "-o",
+                    "calls.wasm",
+                ],
+            );
+            if common::engine_runs(&dir.join("calls.wasm")) {
+                let run = run_wasi(&dir.join("calls.wasm"), &["calls"], &[], &[]);
+                let want = format!(
+                    "15,{} {} -8,126 3.5 -9 [255, 2, 251] 28:7 2.50 word -5 1099511627776 {}\n",
+                    12 + long,
+                    i64::MAX,
+                    2 * long
+                );
+                assert_eq!(
+                    (run.exit, run.stdout),
+                    (0, want),
+                    "{target} {opt}: {}",
+                    run.stderr
+                );
+            }
+        }
+    }
+    let test = [
+        "--rust-test",
+        "--target=wasm32-wasi",
+        "unit.rs",
+        "-o",
+        "unit.wasm",
+    ];
+    must_badc(&dir, &test);
+    if common::requires("node", common::node_runs()) {
+        let run = run_wasi(&dir.join("unit.wasm"), &["unit"], &[], &[]);
+        assert_eq!(run.exit, 0, "{}", run.stderr);
+        assert!(
+            run.stdout.contains("ok. 1 passed; 0 failed; 1 ignored"),
+            "{}",
+            run.stdout
+        );
+    }
+    write_src(&dir, "u.rs", "fn main() {}\n");
+    let out = run_badc(
+        &dir,
+        &["--target=wasm32-wasi", "--rust-panic=unwind", "u.rs"],
+    );
+    let message = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && message.contains("unwind"),
+        "{message}"
+    );
+}
+
 #[test]
 fn fortran_wasm_freestanding_wasi_io_and_c_interop() {
     let dir = tempdir("fortran");
@@ -2302,6 +2478,7 @@ fn jit_and_interpreter_refuse_wasm_targets_for_every_frontend() {
     write_src(&dir, "r.c3", "fn int main() => 0;\n");
     write_src(&dir, "r.zig", "pub fn main() void {}\n");
     write_src(&dir, "r.f90", "program r\nend program\n");
+    write_src(&dir, "r.rs", "fn main() {}\n");
     let rejected: &[&[&str]] = &[
         &["--hare", "--jit", "--target=wasm32-wasi", "r.ha"],
         &["--hare", "--interp", "--target=wasm32-wasi", "r.ha"],
@@ -2313,6 +2490,8 @@ fn jit_and_interpreter_refuse_wasm_targets_for_every_frontend() {
         &["--interp", "--target=wasm32-wasi", "r.zig"],
         &["--jit", "--target=wasm32-wasi", "r.f90"],
         &["--interp", "--target=wasm32-wasi", "r.f90"],
+        &["--jit", "--target=wasm32-wasi", "r.rs"],
+        &["--interp", "--target=wasm32-wasi", "r.rs"],
     ];
     for args in rejected {
         let out = run_badc(&dir, args);

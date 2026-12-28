@@ -8,7 +8,7 @@ pub mod panic {
     use crate::string::String;
     use crate::task::{Context, Poll};
 
-    #[cfg(any(unix, windows))]
+    #[cfg(has_std)]
     pub use crate::__std_panicking::{
         BacktraceStyle, catch_unwind, get_backtrace_style, panic_any, resume_unwind,
         set_backtrace_style, set_hook, take_hook, update_hook,

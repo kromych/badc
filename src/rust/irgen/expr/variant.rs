@@ -6,7 +6,7 @@ use super::{AggDst, FnIrGen, IrVal};
 use crate::badc_codegen::ir::{BinOp, LoadKind, ValueId};
 use crate::rust::ast::BinOpKind;
 use crate::rust::hir::{Check, HirEnumInit, HirExpr};
-use crate::rust::types::{EnumType, IntKind, Tag, TagNiche, TypeId, TypeKind, int_type};
+use crate::rust::types::{EnumType, FixedInt, Tag, TagNiche, TypeId, TypeKind, int_type};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
@@ -66,7 +66,7 @@ impl FnIrGen<'_, '_> {
     }
 
     /// Whether `tag` has these bits of an integer of the type `kind`.
-    fn has_bits(&mut self, tag: Bits, bits: u128, kind: IntKind, op: BinOpKind) -> ValueId {
+    fn has_bits(&mut self, tag: Bits, bits: u128, kind: FixedInt, op: BinOpKind) -> ValueId {
         match tag {
             Bits::One(v) => {
                 let c = self.b.imm(extended(bits, kind));
@@ -355,8 +355,8 @@ impl FnIrGen<'_, '_> {
             (Tag::Direct(kind), Some(Bits::One(v))) => {
                 // Of a wide tag, only the low half was read.
                 let kind = match (kind.bits(), kind.signed()) {
-                    (128, true) => IntKind::I64,
-                    (128, false) => IntKind::U64,
+                    (128, true) => FixedInt::I64,
+                    (128, false) => FixedInt::U64,
                     _ => kind,
                 };
                 self.convert(IrVal::Scalar(v), int_type(kind), to)
@@ -380,7 +380,7 @@ impl FnIrGen<'_, '_> {
                     let change = self.b.binop(BinOp::And, change, mask);
                     self.b.binop_imm(BinOp::Xor, change, main)
                 };
-                self.convert(IrVal::Scalar(index), int_type(IntKind::I64), to)
+                self.convert(IrVal::Scalar(index), int_type(FixedInt::I64), to)
             }
             (tag, _) => {
                 let only = match tag {
@@ -417,7 +417,7 @@ pub(crate) fn switch_key(e: &EnumType, index: usize) -> Option<i64> {
 }
 
 /// The register with an integer of the type `kind` that has these bits.
-fn extended(bits: u128, kind: IntKind) -> i64 {
+fn extended(bits: u128, kind: FixedInt) -> i64 {
     let unused = 64 - u32::from(kind.bits().min(64));
     let bits = (bits as u64) << unused;
     match kind.signed() {

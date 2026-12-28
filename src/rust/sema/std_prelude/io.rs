@@ -203,7 +203,7 @@ pub mod io {
     pub use crate::__io_error::{Error, ErrorKind, Result};
     #[cfg(windows)]
     pub(crate) use crate::__io_error::__win_cvt;
-    #[cfg(unix)]
+    #[cfg(has_descriptors)]
     pub(crate) use crate::__io_error::{__cvt, __cvt_r, __errno};
     use crate::__std_streams::{self, Stream};
     use crate::cell::{Cell, RefCell};
@@ -2273,7 +2273,7 @@ pub mod io {
                     $reader.read_vectored(bufs)
                 }
                 fn is_read_vectored(&self) -> bool {
-                    cfg!(unix)
+                    cfg!(has_descriptors)
                 }
                 fn read_to_end(&mut self, buf: &mut Vec<u8>) -> Result<usize> {
                     let $this = self;
@@ -2508,20 +2508,20 @@ pub mod io {
         )* };
     }
     terminals! { File Stdin StdinLock<'_> Stdout StdoutLock<'_> Stderr StderrLock<'_> }
-    #[cfg(unix)]
+    #[cfg(has_descriptors)]
     terminals! { crate::os::fd::BorrowedFd<'_> crate::os::fd::OwnedFd }
     #[cfg(windows)]
     terminals! { crate::os::windows::io::BorrowedHandle<'_> crate::os::windows::io::OwnedHandle }
 
     macro_rules! standard {
         ($($name:ident of $stream:ident = $number:literal;)*) => { $(
-            #[cfg(unix)]
+            #[cfg(has_descriptors)]
             impl crate::os::fd::AsRawFd for $name<'_> {
                 fn as_raw_fd(&self) -> crate::os::fd::RawFd {
                     $number
                 }
             }
-            #[cfg(unix)]
+            #[cfg(has_descriptors)]
             impl crate::os::fd::AsFd for $name<'_> {
                 fn as_fd(&self) -> crate::os::fd::BorrowedFd<'_> {
                     unsafe { crate::os::fd::BorrowedFd::borrow_raw($number) }
@@ -2540,13 +2540,13 @@ pub mod io {
                     unsafe { crate::os::windows::io::BorrowedHandle::borrow_raw(handle) }
                 }
             }
-            #[cfg(unix)]
+            #[cfg(has_descriptors)]
             impl crate::os::fd::AsRawFd for $stream {
                 fn as_raw_fd(&self) -> crate::os::fd::RawFd {
                     $number
                 }
             }
-            #[cfg(unix)]
+            #[cfg(has_descriptors)]
             impl crate::os::fd::AsFd for $stream {
                 fn as_fd(&self) -> crate::os::fd::BorrowedFd<'_> {
                     unsafe { crate::os::fd::BorrowedFd::borrow_raw($number) }
@@ -2600,7 +2600,7 @@ pub mod io {
                     Ok(self.0.0.try_clone()?.into())
                 }
             }
-            #[cfg(unix)]
+            #[cfg(has_descriptors)]
             const _: () = {
                 use crate::os::fd::*;
                 impl AsRawFd for $name {
@@ -2685,7 +2685,7 @@ pub mod io {
                     self.0.file().read_vectored(bufs)
                 }
                 fn is_read_vectored(&self) -> bool {
-                    cfg!(unix)
+                    cfg!(has_descriptors)
                 }
             }
             impl Write for $writer {
@@ -2696,7 +2696,7 @@ pub mod io {
                     self.0.file().write_vectored(bufs)
                 }
                 fn is_write_vectored(&self) -> bool {
-                    cfg!(unix)
+                    cfg!(has_descriptors)
                 }
                 fn flush(&mut self) -> Result<()> {
                     Ok(())

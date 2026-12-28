@@ -9,9 +9,13 @@
 //! `-- tests` and arguments stand before the output of the program that runs the tests of the
 //! source, one at a time, without the times and the numbers of threads.
 //! Other crates can come before the program: `-- crate name`, or `-- macros name` for one of
-//! procedural macros, and the text of each, and then `-- program`. The edition is that of 2024 unless the name ends with `, edition <year>`; that
-//! of another crate is the one of the case unless its name ends so. With
-//! `BADC_RUST_REFERENCE=<rustc>` the reference compiler is checked instead of badc.
+//! procedural macros, and the text of each, and then `-- program`. The edition is that of 2024
+//! unless the name ends with `, edition <year>`; that of another crate is the one of the case
+//! unless its name ends so. With `BADC_RUST_REFERENCE=<rustc>` the reference compiler is checked
+//! instead of badc.
+//! The programs that print something also run for `wasm32-wasi`, whose addresses have 32 bits.
+//! `-- wasm prints` is the output there if it differs, and `-- wasm lacks <what>` says why a
+//! program does not run there.
 
 use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::io::Read;
@@ -41,12 +45,22 @@ struct Crate {
     text: String,
 }
 
+/// What a program does as WebAssembly.
+enum Wasm {
+    /// The same as anywhere else.
+    Same,
+    Prints(String),
+    /// It does not run for want of something.
+    Lacks,
+}
+
 struct Case {
     name: String,
     /// The other crates. Each can use those before it.
     crates: Vec<Crate>,
     program: String,
     expected: Expected,
+    wasm: Wasm,
     /// The reference compiler has another result.
     differs: bool,
 }
@@ -72,6 +86,7 @@ fn case(text: &str) -> Case {
     let (mut crates, mut program) = (Vec::new(), first.map(|text| format!("{text}\n")));
     let (_, edition) = split_edition(name);
     let mut expected = None;
+    let mut wasm = Wasm::Same;
     let mut differs = false;
     for part in rest.split("\n-- ") {
         let (kind, text) = part.split_once('\n').unwrap_or((part, ""));
@@ -90,6 +105,8 @@ fn case(text: &str) -> Case {
                 expected = Some(Expected::Prints(text.trim_end().to_string()));
                 differs = unlike == UNLIKE;
             }
+            ("wasm", "prints") => wasm = Wasm::Prints(text.trim_end().to_string()),
+            ("wasm", lacks) if lacks.starts_with("lacks ") => wasm = Wasm::Lacks,
             ("error", _) => expected = Some(Expected::Error(text.trim_end().to_string())),
             ("errors", unlike) => {
                 let lines = text.trim_end().lines().map(String::from);
@@ -110,6 +127,7 @@ fn case(text: &str) -> Case {
         crates,
         program: program.expect("a program"),
         expected: expected.expect("an expectation"),
+        wasm,
         differs,
     }
 }
@@ -307,6 +325,52 @@ fn other_crates(case: &Case, dir: &Path) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+/// Runs the WASI program `process.argv[1]` with the arguments that follow.
+const NODE: &str = r#"
+const { WASI } = require('node:wasi');
+const [, file, ...args] = process.argv;
+const wasi = new WASI({ version: 'preview1', args: [file, ...args], env: process.env,
+    preopens: { '/': require('node:path').dirname(file) } });
+const module = new WebAssembly.Module(require('node:fs').readFileSync(file));
+wasi.start(new WebAssembly.Instance(module, wasi.getImportObject()));
+"#;
+
+/// What is wrong with the case as WebAssembly. A program is compiled once, with optimization if
+/// the number of the case is even.
+fn check_wasm(case: &Case, source: &Path, crates: &[String], number: usize) -> Result<(), String> {
+    let (args, want) = match (&case.wasm, &case.expected) {
+        (Wasm::Lacks, _) | (_, Expected::Error(_) | Expected::Errors(_)) => return Ok(()),
+        (Wasm::Prints(want), Expected::Tests(args, _)) => (args.as_str(), want),
+        (_, Expected::Tests(args, want)) => (args.as_str(), want),
+        (Wasm::Prints(want), _) | (_, Expected::Prints(want)) => ("", want),
+    };
+    let tests = matches!(case.expected, Expected::Tests(..));
+    let program = source.with_extension("wasm");
+    let mut badc = Command::new(env!("CARGO_BIN_EXE_badc"));
+    badc.arg("--target=wasm32-wasi");
+    if number.is_multiple_of(2) {
+        badc.args(["-O", "--verify-ssa"]);
+    }
+    badc.args(tests.then_some("--rust-test"));
+    badc.args(crates).args(["--edition", case.edition(), "-o"]);
+    let (ok, _, messages) = run(badc.arg(&program).arg(source));
+    if !ok {
+        return Err(format!("for WebAssembly: {messages}"));
+    }
+    let mut node = Command::new("node");
+    node.args(["--no-warnings", "-e", NODE]).arg(&program);
+    node.args(args.split_whitespace())
+        .env("RUST_BACKTRACE", "0");
+    let (ok, output, messages) = run(&mut node);
+    let output = without_times(&output, source);
+    match (ok || tests) && output == *want {
+        true => Ok(()),
+        false => Err(format!(
+            "as WebAssembly: expected\n{want}\nfound\n{output}\n{messages}"
+        )),
+    }
+}
+
 /// Limits how many cases of all topics run at a time.
 struct Turn;
 
@@ -389,10 +453,14 @@ fn check(case: &Case, dir: &Path, number: usize) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    if reference().is_some() || !common::node_runs() {
+        return Ok(());
+    }
+    check_wasm(case, &source, &crates, number)
 }
 
 fn check_topic(topic: &str, text: &str) {
+    common::requires("node", common::node_runs());
     let dir = TempDir::new(&format!("badc-rust-{topic}"));
     let cases: Vec<Case> = text
         .split("\n== ")

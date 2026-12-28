@@ -2,21 +2,21 @@
 
 use alloc::vec::Vec;
 
-use super::IntKind;
+use super::FixedInt;
 
 /// A scalar with values that it never has: it has those from `first` to `last`, where 0 comes
 /// after the largest number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Niche {
     pub offset: u64,
-    pub kind: IntKind,
+    pub kind: FixedInt,
     first: u128,
     last: u128,
 }
 
 impl Niche {
     /// The niche of a scalar with the values from `first` to `last`, if it does not have all.
-    pub fn new(kind: IntKind, first: u128, last: u128) -> Option<Self> {
+    pub fn new(kind: FixedInt, first: u128, last: u128) -> Option<Self> {
         let niche = Self {
             offset: 0,
             kind,
@@ -82,7 +82,7 @@ impl Niche {
 }
 
 /// The first and the last value of the shortest range that has all `values` of the type.
-pub(super) fn shortest_range(mut values: Vec<u128>, kind: IntKind) -> (u128, u128) {
+pub(super) fn shortest_range(mut values: Vec<u128>, kind: FixedInt) -> (u128, u128) {
     values.sort_unstable();
     let (Some(&min), Some(&max)) = (values.first(), values.last()) else {
         return (0, 0);

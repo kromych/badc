@@ -18,6 +18,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("std/env.rs", include_str!("env.rs")),
     ("std/process.rs", include_str!("process.rs")),
     ("std/process_windows.rs", include_str!("process_windows.rs")),
+    ("std/process_wasi.rs", include_str!("process_wasi.rs")),
     ("std/backtrace.rs", include_str!("backtrace.rs")),
     ("std/net_resolve.rs", include_str!("net_resolve.rs")),
     ("std/net_sockets.rs", include_str!("net_sockets.rs")),

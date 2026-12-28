@@ -84,7 +84,12 @@ fn target_names(target: Target) -> TargetNames {
 
 /// Whether the target has a system that `std` knows.
 pub(crate) fn has_std(target: Target) -> bool {
-    matches!(target_names(target).family, Some("unix" | "windows"))
+    target.is_wasi() || matches!(target_names(target).family, Some("unix" | "windows"))
+}
+
+/// Whether the files of the system are numbers, for which there is `std::os::fd`.
+pub(crate) fn has_descriptors(target: Target) -> bool {
+    has_std(target) && !target.is_windows()
 }
 
 impl CfgContext {
@@ -152,8 +157,10 @@ impl CfgContext {
             "panic" => val == if self.unwinds { "unwind" } else { "abort" },
             "target_pointer_width" => val.parse() == Ok(8 * self.target.ptr_width_bytes() as u32),
             "target_has_atomic" => matches!(val, "8" | "16" | "32" | "64" | "ptr"),
+            // A module of WASI has the C library in itself (`linkage.crt.crt-static`).
             "target_feature" => {
-                self.features.contains(val)
+                (val == "crt-static" && self.target.is_wasi())
+                    || self.features.contains(val)
                     || self
                         .key_values
                         .get("target_feature")

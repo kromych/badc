@@ -13,7 +13,7 @@ use crate::rust::diag::{Phase, RustError};
 use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::token::{Token, TokenKind};
-use crate::rust::types::IntKind;
+use crate::rust::types::{IntKind, Word};
 
 // The bits of `core::fmt::FormattingOptions`.
 const SIGN_PLUS: u32 = 1 << 21;
@@ -370,15 +370,15 @@ fn super_let_args(init: Expr) -> Stmt {
 }
 
 /// What `{}` prints for a string or an integer literal, which becomes a part of the text.
-fn literal_text(e: &Expr) -> Option<String> {
+fn literal_text(e: &Expr, word: Word) -> Option<String> {
     match &e.kind {
         ExprKind::Unary {
             op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
             expr,
-        } => literal_text(expr),
+        } => literal_text(expr, word),
         ExprKind::StrLit(text) => Some(text.clone()),
         ExprKind::IntLit { value, suffix } => {
-            let (_, max) = suffix.unwrap_or(IntKind::I32).limits();
+            let (_, max) = suffix.unwrap_or(IntKind::I32).fixed(word).limits();
             let value = value.get();
             (value <= max as u128).then(|| value.to_string())
         }
@@ -423,7 +423,9 @@ impl<'a> Parser<'a> {
         }
         let mut args = sub.format_arguments()?;
         let explicit = args.len();
-        let literals: Vec<_> = args.iter().map(|a| literal_text(&a.value)).collect();
+        let word = Word::of(self.env.cfg.target);
+        let literals = args.iter().map(|a| literal_text(&a.value, word));
+        let literals: Vec<_> = literals.collect();
 
         let (pieces, unnamed) = match FormatString::pieces(&source) {
             Ok(pieces) => pieces,

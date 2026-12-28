@@ -14,8 +14,9 @@ pub(crate) struct RustOptions {
     /// Whether `debug_assertions` is set and integer overflow is checked. Without an option,
     /// that is so unless `-O` is given.
     pub(crate) debug_assertions: Option<bool>,
-    /// Whether a panic ends the program without running destructors.
-    pub(crate) aborts: bool,
+    /// Whether a panic ends the program without running destructors. Without an option the
+    /// target decides.
+    pub(crate) aborts: Option<bool>,
     /// `--rust-optimize-macros`: the programs of procedural macros are built with `-O`.
     pub(crate) optimize_macros: bool,
     /// `--rust-test`: the program runs the functions with `#[test]`.
@@ -65,8 +66,8 @@ impl Parser {
             "--rust-no-checks" => rust.no_checks = true,
             "--rust-debug-assertions" => rust.debug_assertions = Some(true),
             "--rust-no-debug-assertions" => rust.debug_assertions = Some(false),
-            "--rust-panic=unwind" => rust.aborts = false,
-            "--rust-panic=abort" => rust.aborts = true,
+            "--rust-panic=unwind" => rust.aborts = Some(false),
+            "--rust-panic=abort" => rust.aborts = Some(true),
             "--rust-optimize-macros" => rust.optimize_macros = true,
             "--rust-test" => rust.test = true,
             _ => return self.rust_value_option(arg, iter),

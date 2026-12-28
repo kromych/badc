@@ -26,7 +26,7 @@ mod typeck;
 mod value;
 
 use crate::hash::{HashMap, HashSet};
-use crate::rust::parser::has_std;
+use crate::rust::parser::{has_descriptors, has_std};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -360,8 +360,8 @@ impl Sema {
     fn new(sources: Rc<SourceMap>, config: SemaConfig) -> Self {
         Self {
             sources,
+            types: TypeTable::new(Word::of(config.target)),
             config,
-            types: TypeTable::new(),
             modules: Vec::new(),
             fn_sigs: Vec::new(),
             track_caller_fns: BTreeSet::new(),
@@ -783,11 +783,21 @@ impl Sema {
             ..Default::default()
         });
         self.core_mod_id = Some(core_mod);
-        let cfg = CfgContext {
+        let mut cfg = CfgContext {
             debug_assertions: self.config.overflow_checks,
             unwinds: self.config.unwinds,
             ..CfgContext::for_target(self.config.target)
         };
+        // What the library asks for. A program cannot.
+        let target = self.config.target;
+        for (flag, is_set) in [
+            ("has_std", has_std(target)),
+            ("has_descriptors", has_descriptors(target)),
+        ] {
+            if is_set {
+                cfg.flags.insert(flag.into());
+            }
+        }
         match parse_library(&self.sources, &cfg) {
             Ok((texts, imports)) => {
                 self.macro_imports.extend(imports);

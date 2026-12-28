@@ -309,6 +309,10 @@ fn main() {
 7 seven (5, "all")
 6 all!
 25
+-- wasm prints
+7 seven (5, "all")
+6 all!
+13
 == function pointer types that inference finds
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};

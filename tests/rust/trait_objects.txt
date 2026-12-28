@@ -22,6 +22,7 @@ fn main() {
     let a: Arc<dyn Any + Send + Sync> = Arc::new(7u8); let r: Rc<dyn Any> = Rc::new("r"); println!("{:?} {:?}", a.downcast::<u8>(), r.downcast::<&str>());
     let p = std::panic::catch_unwind(|| { std::panic::resume_unwind(Box::new(42u64)) }); println!("{:?}", p.unwrap_err().downcast_ref::<u64>());
 }
+-- wasm lacks unwinding
 -- prints
 s Any { .. } true
 5

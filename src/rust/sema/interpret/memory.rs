@@ -8,9 +8,7 @@ use crate::hash::HashMap;
 
 use crate::rust::hir::{ExternFnId, FnId, GlobalId, HirAddress, HirData, HirObject, VtableId};
 use crate::rust::span::Span;
-
-/// The size of an address.
-pub(super) const WORD: usize = 8;
+use crate::rust::types::Word;
 
 /// The size of the largest number.
 pub(super) const NUMBER_BYTES: usize = 16;
@@ -251,11 +249,11 @@ impl Image {
         Self::bytes(bytes)
     }
 
-    pub fn address(address: Address) -> Self {
-        let mut image = Self::number(u128::from(address.offset), WORD);
+    pub fn address(address: Address, word: Word) -> Self {
+        let mut image = Self::number(u128::from(address.offset), word.size());
         let run = address.base.map(|base| Run {
             start: 0,
-            end: WORD,
+            end: word.size(),
             kind: RunKind::Address(base, 0),
         });
         image.runs = Runs::new(run.into_iter().collect());
@@ -272,42 +270,43 @@ impl Image {
     }
 
     /// The bytes from `at` to `at + len` if they are numbers.
-    pub fn plain(&self, at: usize, len: usize) -> Result<&[u8], Unreadable> {
+    pub fn plain(&self, at: usize, len: usize, word: Word) -> Result<&[u8], Unreadable> {
         let found = self.runs.first_after(at).filter(|r| r.start < at + len);
         match found.map(|r| r.kind) {
             None => Ok(&self.bytes[at..at + len]),
             Some(RunKind::Unset) => Err(Unreadable::Unset),
-            Some(RunKind::Address(..)) if len < WORD => Err(Unreadable::Parts),
+            Some(RunKind::Address(..)) if len < word.size() => Err(Unreadable::Parts),
             Some(RunKind::Address(..)) => {
-                self.address_at(at)?;
+                self.address_at(at, word)?;
                 Err(Unreadable::Address)
             }
         }
     }
 
     /// The number that is in the bytes from `at` to `at + len`.
-    pub fn number_at(&self, at: usize, len: usize) -> Result<u128, Unreadable> {
-        let plain = self.plain(at, len)?;
+    pub fn number_at(&self, at: usize, len: usize, word: Word) -> Result<u128, Unreadable> {
+        let plain = self.plain(at, len, word)?;
         let mut bytes = [0; NUMBER_BYTES];
         bytes[..len].copy_from_slice(plain);
         Ok(u128::from_le_bytes(bytes))
     }
 
     /// The number that the image is.
-    pub fn as_number(&self) -> Result<u128, Unreadable> {
-        self.number_at(0, self.len())
+    pub fn as_number(&self, word: Word) -> Result<u128, Unreadable> {
+        self.number_at(0, self.len(), word)
     }
 
     /// The address at the place `at`.
-    pub fn address_at(&self, at: usize) -> Result<Address, Unreadable> {
-        let word = self.bytes.get(at..at + WORD).ok_or(Unreadable::Parts)?;
-        let mut bytes = [0; WORD];
-        bytes.copy_from_slice(word);
+    pub fn address_at(&self, at: usize, word: Word) -> Result<Address, Unreadable> {
+        let end = at + word.size();
+        let own = self.bytes.get(at..end).ok_or(Unreadable::Parts)?;
+        let mut bytes = [0; 8];
+        bytes[..own.len()].copy_from_slice(own);
         let found = self.runs.first_after(at);
-        let base = match found.filter(|r| r.start < at + WORD) {
+        let base = match found.filter(|r| r.start < end) {
             None => None,
             Some(run) => match run.kind {
-                RunKind::Address(base, 0) if (run.start, run.end) == (at, at + WORD) => Some(base),
+                RunKind::Address(base, 0) if (run.start, run.end) == (at, end) => Some(base),
                 RunKind::Address(..) => return Err(Unreadable::Parts),
                 RunKind::Unset => return Err(Unreadable::Unset),
             },
@@ -415,12 +414,12 @@ pub(crate) struct Objects {
 
 impl Objects {
     /// The number of the object, which is the same for all its addresses.
-    pub(super) fn add(&mut self, object: &Rc<HirObject>) -> ObjectId {
+    pub(super) fn add(&mut self, object: &Rc<HirObject>, word: Word) -> ObjectId {
         let key = Rc::as_ptr(object);
         if let Some(&id) = self.ids.get(&key) {
             return id;
         }
-        let image = self.import(&object.data);
+        let image = self.import(&object.data, word);
         let id = ObjectId(self.list.len() as u32);
         let of = Rc::clone(object);
         self.list.push(Object { image, of });
@@ -429,7 +428,7 @@ impl Objects {
     }
 
     /// The image of the data, with addresses of the objects that it refers to.
-    pub(super) fn import(&mut self, data: &HirData) -> Image {
+    pub(super) fn import(&mut self, data: &HirData, word: Word) -> Image {
         let mut image = Image::bytes(data.bytes.clone());
         if data.addresses.is_empty() && data.unset.is_empty() {
             return image;
@@ -438,14 +437,16 @@ impl Objects {
         for (at, address) in &data.addresses {
             let (base, addend) = match address {
                 HirAddress::Global { id, addend } => (Base::Global(*id), *addend),
-                HirAddress::Object { object, addend } => (Base::Object(self.add(object)), *addend),
+                HirAddress::Object { object, addend } => {
+                    (Base::Object(self.add(object, word)), *addend)
+                }
                 HirAddress::Fn(id) => (Base::Fn(*id), 0),
                 HirAddress::ExternFn(id) => (Base::ExternFn(*id), 0),
                 HirAddress::Vtable(id) => (Base::Vtable(*id), 0),
             };
-            let (start, end) = (*at, *at + WORD);
-            let address = Address::of(base).plus(addend as u64);
-            image.bytes[start..end].copy_from_slice(&address.offset.to_le_bytes());
+            let (start, end) = (*at, *at + word.size());
+            let offset = (addend as u64).to_le_bytes();
+            image.bytes[start..end].copy_from_slice(&offset[..word.size()]);
             let kind = RunKind::Address(base, 0);
             runs.push(Run { start, end, kind });
         }
@@ -532,15 +533,20 @@ impl Memory {
     }
 
     /// The data that an image is, which can have addresses of `objects`.
-    pub fn export(&self, image: &Image, objects: &Objects) -> Result<HirData, NotFinal> {
-        self.export_with(image, objects, &mut Exported::default())
+    pub fn export(
+        &self,
+        image: &Image,
+        objects: &Objects,
+        word: Word,
+    ) -> Result<HirData, NotFinal> {
+        self.export_with(image, (objects, word), &mut Exported::default())
     }
 
     /// The data that an image is. One allocation is one object in it.
     fn export_with(
         &self,
         image: &Image,
-        objects: &Objects,
+        (objects, word): (&Objects, Word),
         done: &mut Exported,
     ) -> Result<HirData, NotFinal> {
         let mut data = HirData {
@@ -553,11 +559,12 @@ impl Memory {
                 data.unset.push((run.start, run.end));
                 continue;
             };
-            let address = image.address_at(run.start).map_err(|_| NotFinal::Parts)?;
-            let addend = address.offset as i64;
+            let address = image.address_at(run.start, word);
+            let address = address.map_err(|_| NotFinal::Parts)?;
+            let addend = word.signed().wrap(address.offset.into()) as i64;
             let address = match base {
                 Base::Memory(id) => HirAddress::Object {
-                    object: self.export_allocation(id, objects, done)?,
+                    object: self.export_allocation(id, (objects, word), done)?,
                     addend,
                 },
                 Base::Object(id) => HirAddress::Object {
@@ -577,7 +584,7 @@ impl Memory {
     fn export_allocation(
         &self,
         id: AllocationId,
-        objects: &Objects,
+        objects: (&Objects, Word),
         done: &mut Exported,
     ) -> Result<Rc<HirObject>, NotFinal> {
         let allocation = self.get(id).ok_or(NotFinal::Dangling)?;
@@ -616,6 +623,9 @@ impl IndexMut<AllocationId> for Memory {
 mod tests {
     use super::*;
 
+    const EIGHT: Word = Word::Eight;
+    const WORD: usize = 8;
+
     fn global(n: u32) -> Address {
         Address::of(Base::Global(GlobalId(n)))
     }
@@ -624,39 +634,58 @@ mod tests {
     fn an_address_moves_with_its_bytes() {
         let address = global(3).plus(4);
         let mut image = Image::zero(24);
-        image.put(8, &Image::address(address));
-        assert_eq!(image.address_at(8), Ok(address));
-        assert_eq!(image.part(8, 8).as_number(), Err(Unreadable::Address));
-        assert_eq!(image.part(4, 16).address_at(4), Ok(address));
-        assert_eq!(image.part(12, 12).as_number(), Err(Unreadable::Parts));
+        image.put(8, &Image::address(address, EIGHT));
+        assert_eq!(image.address_at(8, EIGHT), Ok(address));
+        assert_eq!(image.part(8, 8).as_number(EIGHT), Err(Unreadable::Address));
+        assert_eq!(image.part(4, 16).address_at(4, EIGHT), Ok(address));
+        assert_eq!(image.part(12, 12).as_number(EIGHT), Err(Unreadable::Parts));
         // A number in the middle leaves parts of it.
         image.put(12, &Image::number(1, 4));
-        assert_eq!(image.address_at(8), Err(Unreadable::Parts));
-        assert_eq!(image.plain(12, 4), Ok(&[1, 0, 0, 0][..]));
+        assert_eq!(image.address_at(8, EIGHT), Err(Unreadable::Parts));
+        assert_eq!(image.plain(12, 4, EIGHT), Ok(&[1, 0, 0, 0][..]));
     }
 
     #[test]
     fn the_parts_of_an_address_make_it_again() {
         let address = global(3).plus(0x1_0004);
-        let whole = Image::address(address);
+        let whole = Image::address(address, EIGHT);
         let mut copy = Image::unset(WORD);
         for i in [3, 0, 7, 5, 1, 2, 6, 4] {
-            assert!(copy.address_at(0).is_err());
+            assert!(copy.address_at(0, EIGHT).is_err());
             copy.put(i, &whole.part(i, 1));
         }
-        assert_eq!((copy.address_at(0), &copy), (Ok(address), &whole));
+        assert_eq!((copy.address_at(0, EIGHT), &copy), (Ok(address), &whole));
         // Not in another order.
         copy.put(1, &whole.part(2, 1));
-        assert_eq!(copy.address_at(0), Err(Unreadable::Parts));
+        assert_eq!(copy.address_at(0, EIGHT), Err(Unreadable::Parts));
+    }
+
+    #[test]
+    fn an_address_has_the_size_of_the_target() {
+        let address = global(1).plus(2);
+        let mut image = Image::address(address, Word::Four).resized(8);
+        image.put(4, &Image::number(7, 4));
+        assert_eq!(image.address_at(0, Word::Four), Ok(address));
+        assert_eq!(image.number_at(4, 4, Word::Four), Ok(7));
+        assert_eq!(image.as_number(Word::Four), Err(Unreadable::Address));
+        assert_eq!(
+            image.part(0, 2).as_number(Word::Four),
+            Err(Unreadable::Parts)
+        );
+        // What is before an object has a negative distance from it.
+        let before = Image::address(global(1).plus(u64::MAX), Word::Four);
+        let data = Memory::default().export(&before, &Objects::default(), Word::Four);
+        let (_, found) = &data.unwrap().addresses[0];
+        assert!(matches!(found, HirAddress::Global { addend: -1, .. }));
     }
 
     #[test]
     fn bytes_without_a_value_stay_so() {
         let mut image = Image::unset(8);
         image.put(2, &Image::number(5, 2));
-        assert_eq!(image.plain(2, 2), Ok(&[5, 0][..]));
+        assert_eq!(image.plain(2, 2, EIGHT), Ok(&[5, 0][..]));
         for (at, len) in [(0, 1), (1, 2), (3, 2), (0, 8)] {
-            assert_eq!(image.plain(at, len), Err(Unreadable::Unset));
+            assert_eq!(image.plain(at, len, EIGHT), Err(Unreadable::Unset));
         }
         image.put(0, &Image::zero(2));
         assert_eq!(image.part(0, 4), Image::number(5 << 16, 4));
@@ -680,7 +709,7 @@ mod tests {
         for _ in 0..4000 {
             let part = match below(4) {
                 0 => Image::unset(1 + below(20)),
-                1 => Image::address(global(below(3) as u32)),
+                1 => Image::address(global(below(3) as u32), EIGHT),
                 2 => Image::number(below(200) as u128, 1 + below(9)),
                 _ => {
                     let from = below(LEN - 30);
@@ -706,18 +735,22 @@ mod tests {
     fn a_store_replaces_the_addresses_that_it_touches() {
         let mut image = Image::zero(8 * WORD);
         for n in [5, 0, 7, 2, 1, 6, 3, 4] {
-            image.put(n * WORD, &Image::address(global(n as u32)));
+            image.put(n * WORD, &Image::address(global(n as u32), EIGHT));
         }
-        let whole = |image: &Image| (0..8).map(|i| image.address_at(i * WORD).is_ok()).collect();
+        let whole = |image: &Image| {
+            (0..8)
+                .map(|i| image.address_at(i * WORD, EIGHT).is_ok())
+                .collect()
+        };
         let all: Vec<bool> = whole(&image);
         assert_eq!(all, [true; 8]);
         // The middle of the second one to the middle of the fourth.
         let mut two = Image::zero(2 * WORD);
-        two.put(4, &Image::address(global(9)));
+        two.put(4, &Image::address(global(9), EIGHT));
         image.put(WORD + 4, &two);
         let left: Vec<bool> = whole(&image);
         assert_eq!(left, [true, false, true, false, true, true, true, true]);
-        assert_eq!(image.address_at(2 * WORD), Ok(global(9)));
+        assert_eq!(image.address_at(2 * WORD, EIGHT), Ok(global(9)));
     }
 
     #[test]
@@ -736,10 +769,13 @@ mod tests {
             ..HirData::zero(24)
         };
         let (memory, mut objects) = (Memory::default(), Objects::default());
-        let image = objects.import(&data);
-        let (first, second) = (image.address_at(0).unwrap(), image.address_at(8).unwrap());
+        let image = objects.import(&data, EIGHT);
+        let (first, second) = (
+            image.address_at(0, EIGHT).unwrap(),
+            image.address_at(8, EIGHT).unwrap(),
+        );
         assert_eq!((first.base, first.plus(2)), (second.base, second));
-        let exported = memory.export(&image, &objects).unwrap();
+        let exported = memory.export(&image, &objects, EIGHT).unwrap();
         assert_eq!((&exported, &exported.unset), (&data, &data.unset));
         for (_, address) in &exported.addresses {
             assert!(
@@ -755,17 +791,20 @@ mod tests {
         let first = memory.add(Image::zero(8), 8, false);
         let second = memory.add(Image::zero(4), 4, false);
         assert_eq!((first != second, memory.size()), (true, 12));
-        let pointer = Image::address(Address::of(Base::Memory(first)));
+        let pointer = Image::address(Address::of(Base::Memory(first)), EIGHT);
         memory.release(first);
         memory.release(first);
         let third = memory.add(Image::zero(2), 1, true);
         assert_eq!((third.slot, memory.size()), (first.slot, 6));
         assert!(memory.get(first).is_none() && memory[third].is_mutable);
-        assert_eq!(memory.export(&pointer, &none), Err(NotFinal::Dangling));
-        let itself = Image::address(Address::of(Base::Memory(second)));
+        assert_eq!(
+            memory.export(&pointer, &none, EIGHT),
+            Err(NotFinal::Dangling)
+        );
+        let itself = Image::address(Address::of(Base::Memory(second)), EIGHT);
         memory[second].image = itself.clone();
-        assert_eq!(memory.export(&itself, &none), Err(NotFinal::Endless));
-        let cut = memory.export(&itself.part(0, 4).resized(8), &none);
+        assert_eq!(memory.export(&itself, &none, EIGHT), Err(NotFinal::Endless));
+        let cut = memory.export(&itself.part(0, 4).resized(8), &none, EIGHT);
         assert_eq!(cut, Err(NotFinal::Parts));
     }
 }

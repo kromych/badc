@@ -2,22 +2,21 @@
 
 use alloc::vec;
 
-use crate::badc_codegen::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::ir::{BinOp, LoadKind, StoreKind, ValueId};
+use crate::rust::types::{TY_I32, TY_USIZE};
 
+use super::CSig;
 use super::expr::FnIrGen;
 
 impl<'a, 'b> FnIrGen<'a, 'b> {
     pub(super) fn emit_memcmp_call(&mut self, lhs: ValueId, rhs: ValueId, len: ValueId) -> ValueId {
         if !self.m.freestanding {
-            let memcmp_b = self.m.ensure_c_binding("memcmp");
-            let mut w = ArgWidths::default();
-            w.set(0, 8);
-            w.set(1, 8);
-            w.set(2, 8);
-            let c = self
-                .b
-                .call_ext(memcmp_b, vec![lhs, rhs, len], FpMask::EMPTY, false);
-            self.b.set_call_arg_widths(c, w);
+            let sig = CSig {
+                params: &[TY_USIZE; 3],
+                ret: TY_I32,
+                is_variadic: false,
+            };
+            let c = self.call_c("memcmp", sig, vec![lhs, rhs, len]);
             return self.b.extend(c, LoadKind::I32);
         }
         let idx_slot = self.b.alloc_synthetic_local();

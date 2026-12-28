@@ -532,7 +532,8 @@ the main executable, which no load command names.
 
 `wasm32` and `wasm64` build a freestanding module: no startup code and no C
 library, only the compiler-rt routines that `__int128` and binary128
-`long double` operations call. `wasm32-wasi` and `wasm64-wasi` build a WASI
+`long double` operations call, and `memcpy`, `memmove`, `memset`, `memcmp`,
+`bcmp`, and `strlen`, of which a program can define its own. `wasm32-wasi` and `wasm64-wasi` build a WASI
 Preview 1 command module. Its `_start` calls the constructors, `main` and
 `exit`, and badc's C library provides the C17 library and the POSIX file,
 directory, time, `<regex.h>`, and `<getopt.h>` interfaces over the
@@ -555,7 +556,8 @@ scalar is passed as that scalar, any other aggregate by reference, and a
 variadic call passes its arguments in a buffer. Memory holds the shadow stack
 first, which `__stack_pointer` addresses, then the read-only data, the data,
 the zero-filled data, and the heap from `__heap_base`. Slot 0 of the function
-table is empty, so a call through a null pointer traps. A link builds
+table is empty, so a call through a null pointer traps. `memcpy`, `memmove`,
+and `memset` are `memory.copy` and `memory.fill` in the code. A link builds
 `__wasm_call_ctors` from the objects' constructors in priority order, and a
 WASI module registers the destructors with `atexit`.
 
@@ -594,14 +596,23 @@ The WebAssembly link options:
 `-S` writes the module as WAT. `-g` writes DWARF 4 in custom sections
 (`.debug_info`, `.debug_abbrev`, `.debug_line`, and `.debug_str`) with
 offsets relative to the code section, 32-bit on `wasm32` and 64-bit on
-`wasm64`, and `DW_OP_WASM_location` for variables in Wasm locals. The
-Modula-2, Hare, C3, Zig, and Fortran frontends build for the four targets,
-and their objects link with C objects and archives. The Rust frontend has no
-WebAssembly target. `--jit` does not run a
+`wasm64`, and `DW_OP_WASM_location` for variables in Wasm locals. The other
+frontends build for the four targets as well, and their objects link with C
+objects and archives. `--jit` does not run a
 WebAssembly target. `--interp` runs a C program for one: the linker-defined
 `__heap_base` and the `memory.size` and `memory.grow` built-ins are not
 defined there, and the other frontends refuse `--interp` on `wasm32` and
 `wasm32-wasi`.
+
+A Rust crate has the `cfg` names of rustc's `wasm32-unknown-unknown` and
+`wasm32-wasip1`. The first has no `std`, so the crate has to be `#![no_std]`.
+`#[link(wasm_import_module = "m")]` names the module of the imports in an
+`extern` block, and `#[no_mangle]` and `#[export_name]` make exports. A panic
+ends the program (`panic = "abort"`). On WASI, `std` has the arguments, the
+environment, the standard streams, the files of the preopened directories, the
+clocks, and random numbers. What WASI Preview 1 does not have -- threads,
+processes, links between files, file times and permissions -- is an error of the
+kind `Unsupported`, and `std::net` has the addresses only.
 
 ## Language and predefined macros
 

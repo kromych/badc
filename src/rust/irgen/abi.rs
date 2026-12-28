@@ -92,6 +92,9 @@ pub(crate) fn rust_param_agg_desc(
     if by_address || !types.is_aggregate(ty) {
         return None;
     }
+    if target.is_wasm() {
+        return scalar_desc(types, ty);
+    }
     let desc = build_agg_desc(types, target, ty);
     if desc.homogeneous.is_none() {
         if matches!(target, Target::PeX64(_)) {
@@ -115,6 +118,10 @@ pub(crate) fn rust_return_abi(
     let ty = types.unwrap_transparent_abi(ty);
     if types.is_zero_sized(ty) || !types.is_aggregate(ty) {
         return RustReturnAbi::Scalar;
+    }
+    if target.is_wasm() {
+        let desc = scalar_desc(types, ty).filter(|desc| desc.size <= 8);
+        return desc.map_or(RustReturnAbi::OutPtr, RustReturnAbi::Regs);
     }
     let aarch64 = target.is_aarch64();
     let win64 = matches!(target, Target::PeX64(_));
@@ -140,6 +147,57 @@ pub(crate) fn rust_return_abi(
     } else {
         RustReturnAbi::Indirect(desc)
     }
+}
+
+/// A type whose values WebAssembly passes as the one scalar that they consist of. Those of
+/// others are passed by their address (Tool Conventions, Basic C ABI).
+fn scalar_desc(types: &TypeTable, ty: TypeId) -> Option<AggDesc> {
+    let scalar = only_scalar(types, ty)?;
+    let size = types.size_of(ty) as u32;
+    if types.size_of(scalar) as u32 != size {
+        return None;
+    }
+    let align = types.align_of(ty).max(1) as u32;
+    Some(AggDesc {
+        size,
+        align,
+        member_align: member_align_of(types, ty),
+        fields: vec![FlatField {
+            offset: 0,
+            size,
+            kind: match types.float_kind(scalar) {
+                Some(FloatKind::F32) => ScalarKind::F32,
+                Some(FloatKind::F64) => ScalarKind::F64,
+                None => ScalarKind::Int,
+            },
+            align: size,
+            no_class: false,
+        }],
+        homogeneous: None,
+        vector: false,
+    })
+}
+
+/// The type of the scalar that a value of the type consists of, if there is one alone.
+fn only_scalar(types: &TypeTable, ty: TypeId) -> Option<TypeId> {
+    if types.frame(ty).is_some() || types.is_fat_ptr(ty) {
+        return None;
+    }
+    let part = match types.get(ty) {
+        TypeKind::Array { elem, len: 1 } => *elem,
+        TypeKind::Array { .. } => return None,
+        TypeKind::Struct(_) | TypeKind::Tuple(_) | TypeKind::Union(_) | TypeKind::Enum(_) => {
+            let parts = groups(types, ty).into_iter().flatten().map(|(_, ty)| ty);
+            let mut parts = parts.filter(|&ty| !types.is_zero_sized(ty));
+            let part = parts.next()?;
+            if parts.next().is_some() {
+                return None;
+            }
+            part
+        }
+        _ => return Some(ty),
+    };
+    only_scalar(types, part)
 }
 
 fn member_align_of(types: &TypeTable, ty: TypeId) -> u32 {

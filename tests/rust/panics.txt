@@ -23,6 +23,7 @@ fn main() {
     let e = catch_unwind(AssertUnwindSafe(|| { taken = Some(x); no(); taken = None; }));
     println!("{} {}", e.is_err(), taken.is_some());
 }
+-- wasm lacks unwinding
 -- prints
 true 1
 drop 1 v1
@@ -52,6 +53,7 @@ fn main() {
     macro_rules! t { ($($f:ident)*) => { $(print!("{} ", stringify!($f)); println!("{:?}", catch_unwind(|| $f()).ok());)* } }
     t! { a b c d e f g h i j k l m }
 }
+-- wasm lacks unwinding
 -- prints
 a 4:39 None
 b 5:23 None
@@ -99,6 +101,7 @@ fn main() {
     macro_rules! t { ($($f:ident)*) => { $(print!("{} ", stringify!($f)); println!("{:?}", catch_unwind(|| $f()).ok());)* } }
     t! { a b c d e f g h i j k l m n o p q r s t }
 }
+-- wasm lacks unwinding
 -- prints
 a 8:28 None
 b 9:40 None
@@ -142,6 +145,7 @@ fn main() {
     run(|| drop([(1 % bb(0)) as i32, 2][0]));
     let _ = (at()) + ((at)()) + (((at() as i64))) as i32;
 }
+-- wasm lacks unwinding
 -- prints
 15:18
 16:17
@@ -340,6 +344,7 @@ fn main() {
     run(|| { Wrapping(bb(1u8)) / Wrapping(z() as u8); });
     run(|| { Saturating(bb(1u8)) / Saturating(z() as u8); });
 }
+-- wasm lacks unwinding
 -- prints
 31:65 RefCell already mutably borrowed
 32:61 RefCell already borrowed

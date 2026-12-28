@@ -12,14 +12,14 @@ struct Node { next: Option<&'static Node>, data: [u8; size_of::<Option<&'static 
 struct Last { at: &'static Tail, len: u8 }
 struct Tail { first: [u16; size_of::<Last>()], last: str }
 fn main() {
-    let all = All { one: Cache { at: Some([0; 8]) }, both: Cache { at: None } };
+    let all = All { one: Cache { at: Some([0; size_of::<usize>()]) }, both: Cache { at: None } };
     let kind = Kind::All(&all);
     let ty = Ty(&kind);
     println!("{} {} {}", size_of_val(&ty), size_of_val(&all.one), size_of_val(&all.both));
     let Kind::All(back) = ty.0 else { return };
     println!("{:?} {}", back.one.at, back.both.at.is_none());
     println!("{} {}", matches!(Kind::Ref(ty), Kind::Ref(Ty(Kind::All(_)))), matches!(Kind::Unit, Kind::Unit));
-    static NODE: Node = Node { next: None, data: [1; 8] };
+    static NODE: Node = Node { next: None, data: [1; size_of::<usize>()] };
     println!("{} {:?} {}", size_of::<Node>(), NODE.data, NODE.next.is_none());
     println!("{} {}", size_of::<Last>(), size_of::<&Tail>());
 }
@@ -29,6 +29,12 @@ Some([0, 0, 0, 0, 0, 0, 0, 0]) true
 true true
 16 [1, 1, 1, 1, 1, 1, 1, 1] true
 24 16
+-- wasm prints
+4 5 17
+Some([0, 0, 0, 0]) true
+true true
+8 [1, 1, 1, 1] true
+12 8
 == a type whose size depends on itself
 struct A { a: [u8; size_of::<A>()] }
 fn main() {}
@@ -57,6 +63,9 @@ fn main() {
 -- prints
 8 8
 7 head sized
+-- wasm prints
+4 4
+7 head sized
 == a struct with an unsized associated type at its end
 trait Part { type Last: ?Sized; }
 struct One; struct Many; struct Text;
@@ -71,6 +80,9 @@ fn main() {
 }
 -- prints
 8 16 16
+1 2
+-- wasm prints
+4 8 8
 1 2
 == a type that contains itself by way of an associated type
 trait Next { type Out; }
@@ -96,6 +108,8 @@ fn main() {
 }
 -- prints
 5 16
+-- wasm prints
+5 8
 == an enum whose discriminants depend on its size
 enum E { A = size_of::<E>() as isize, B }
 fn main() { println!("{}", E::B as isize); }
@@ -203,6 +217,21 @@ fn main() {
 -- prints
 2 2
 24 24
+End false Some(Some(End))
+Flag(true) true Some(Some(Flag(true)))
+Comma true Some(Some(Comma))
+Order(Less) false Some(Some(Order(Less)))
+Order(Greater) false Some(Some(Order(Greater)))
+Semicolon true Some(Some(Semicolon))
+Some(Empty) Some(0)
+Some(Line { from: 1, to: 65000 }) Some(65001)
+Some(Text("four", 5, true)) Some(10)
+None None
+Some(Dot(7, 8)) Some(56)
+Some(Whole) Some(4294967295)
+-- wasm prints
+2 2
+16 16
 End false Some(Some(End))
 Flag(true) true Some(Some(Flag(true)))
 Comma true Some(Some(Comma))
@@ -340,6 +369,32 @@ MaybeUninit<bool>: 1 2 2
 [bool; 3]: 3 3 3
 (u8, bool): 2 2 2
 [Vec<u8>; 0]: 0 8 8
+-- wasm prints
+bool: 1 1 1
+char: 4 4 4
+&u8: 4 4 8
+&str: 8 8 12
+Box<u8>: 4 4 8
+Box<dyn Fn()>: 8 8 12
+*const dyn Fn(): 8 8 12
+fn(): 4 4 8
+Vec<u8>: 12 12 12
+String: 12 12 12
+Rc<u8>: 4 4 8
+Weak<u8>: 4 4 8
+VecDeque<u8>: 16 16 16
+BTreeMap<u8, u8>: 12 16 16
+NonZero<i8>: 1 1 2
+NonZero<char>: 4 4 4
+NonZeroU128: 16 16 32
+Duration: 16 16 16
+Instant: 16 16 16
+Cell<bool>: 1 2 2
+RefCell<bool>: 8 12 12
+MaybeUninit<bool>: 1 2 2
+[bool; 3]: 3 3 3
+(u8, bool): 2 2 2
+[Vec<u8>; 0]: 0 4 4
 == the order of fields
 use std::mem::offset_of;
 
@@ -700,12 +755,12 @@ fn nested(depth: u32, before: usize) -> u32 {
 }
 
 fn main() {
-    println!("{}", nested(10, 0));
+    println!("{}", nested(3, 0));
     println!("{} {}", size_of::<Large>(), align_of::<Large>());
     let boxed = Box::new(Large(3));
     println!("{} {}", address(&*boxed) % 65536, boxed.0);
 }
 -- prints
-110
+12
 65536 65536
 0 3

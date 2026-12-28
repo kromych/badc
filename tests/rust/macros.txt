@@ -464,6 +464,7 @@ fn main() {
     let none: &usize = if SMALL > 5 { &panic!() } else { &3 };
     println!("{} {}", none, SMALL);
 }
+-- wasm lacks unwinding
 -- prints
 no argument: Some("str explicit panic")
 brace: Some("str a { b")
@@ -588,6 +589,7 @@ fn main() {
         println!("{:?} {:?}", e.downcast_ref::<&str>(), e.downcast_ref::<String>());
     }
 }
+-- wasm lacks unwinding
 -- prints
 None Some("a {")
 Some("b {") None

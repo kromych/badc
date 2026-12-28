@@ -3,7 +3,7 @@
 use crate::badc_codegen::ir::{BinOp, LoadKind, StoreKind, ValueId};
 use crate::badc_codegen::ssa::build::SsaBuilder;
 
-/// The two words at `addr`: the halves of an integer, or a pointer and its metadata.
+/// The two halves of the integer at `addr`.
 pub(crate) fn load_pair(b: &mut SsaBuilder, addr: ValueId) -> (ValueId, ValueId) {
     let lo = b.load(addr, LoadKind::I64);
     let hi_addr = b.binop_imm(BinOp::Add, addr, 8);

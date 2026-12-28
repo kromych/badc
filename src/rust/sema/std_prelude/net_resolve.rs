@@ -1,4 +1,5 @@
 /// What a call can take as an address.
+#[cfg(any(unix, windows))]
 mod __net_resolve {
     use crate::__net_addr::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
     use crate::io::{self, Error, ErrorKind};

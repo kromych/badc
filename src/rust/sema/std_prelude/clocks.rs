@@ -18,7 +18,7 @@ mod __clocks {
         #[repr(C)]
         struct Timespec {
             secs: i64,
-            nanos: i64,
+            nanos: crate::ffi::c_long,
         }
 
         unsafe extern "C" {

@@ -25,7 +25,10 @@ use crate::rust::types::*;
 use super::abi::RustReturnAbi;
 use super::int128::*;
 use super::unwind::Landings;
-use super::{ModuleIrGen, load_kind_for, store_kind_for};
+use super::{
+    CSig, ModuleIrGen, VTABLE_ALIGN, load_int, load_kind_for, register_int, store_int,
+    store_kind_for,
+};
 
 mod atomic;
 mod control;
@@ -239,6 +242,10 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
                 let v = b.load_local(2 + i as i64, ap.load);
                 if ap.is_f32 { b.mark_f32(v) } else { v }
             }
+            _ if m.target.is_wasm() => {
+                let v = b.param_ref(i as u32, ap.load);
+                if ap.is_f32 { b.mark_f32(v) } else { v }
+            }
             Some(ArgPlacement::IntReg(_)) => {
                 let rk = match ap.load {
                     k @ (LoadKind::I8 | LoadKind::I16 | LoadKind::I32) => k,
@@ -261,7 +268,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     if let Some(ro_slot) = ret_out_slot
         && let Some(val) = incoming[0]
     {
-        b.store_local(ro_slot, val, StoreKind::I64);
+        b.store_local(ro_slot, val, abi.params[0].store);
     }
     for (lid, pty, aidx) in non_zst_params {
         if param_agg_indices[aidx].is_some() {
@@ -317,11 +324,12 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     if let Some(meta) = &f.async_meta {
         let self_slot = local_slots[meta.self_local.0 as usize];
         let self_pty = f.locals[meta.self_local.0 as usize].ty;
+        let address = load_int(m.hir.types.word().unsigned());
         let sp = if m.hir.types.is_aggregate(self_pty) {
             let a = b.local_addr(self_slot);
-            b.load(a, LoadKind::I64)
+            b.load(a, address)
         } else {
-            b.load_local(self_slot, LoadKind::I64)
+            b.load_local(self_slot, address)
         };
         async_self_ptr = Some(sp);
 
@@ -436,6 +444,48 @@ impl StatePlaces {
 impl<'a, 'b> FnIrGen<'a, 'b> {
     pub(super) fn types(&self) -> &TypeTable {
         &self.m.hir.types
+    }
+
+    /// The size of an address.
+    pub(super) fn word(&self) -> u64 {
+        self.types().word().bytes()
+    }
+
+    /// The widths of `count` arguments that are addresses or lengths.
+    pub(super) fn word_widths(&self, count: usize) -> ArgWidths {
+        let mut widths = ArgWidths::default();
+        (0..count).for_each(|i| widths.set(i, self.word() as u32));
+        widths
+    }
+
+    /// The address or the length at `at`.
+    pub(super) fn load_word(&mut self, at: ValueId) -> ValueId {
+        let kind = load_int(self.types().word().unsigned());
+        self.b.load(at, kind)
+    }
+
+    pub(super) fn store_word(&mut self, at: ValueId, value: ValueId) {
+        let kind = store_int(self.types().word().unsigned());
+        self.b.store(at, value, kind);
+    }
+
+    /// The word number `index` of the vtable at `vtable`.
+    pub(super) fn vtable_word(&mut self, vtable: ValueId, index: u64) -> ValueId {
+        let at = self.after(vtable, index * self.word());
+        self.load_word(at)
+    }
+
+    /// The address and the metadata of the wide pointer at `at`.
+    pub(super) fn load_wide(&mut self, at: ValueId) -> (ValueId, ValueId) {
+        let address = self.load_word(at);
+        let metadata = self.after(at, self.word());
+        (address, self.load_word(metadata))
+    }
+
+    pub(super) fn store_wide(&mut self, at: ValueId, address: ValueId, metadata: ValueId) {
+        self.store_word(at, address);
+        let at = self.after(at, self.word());
+        self.store_word(at, metadata);
     }
 
     pub(super) fn set_src(&mut self, span: Span) {
@@ -802,15 +852,19 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
+    /// The low bits of `v` as a value of the integer or pointer type `ty`, extended to the
+    /// register.
     pub(super) fn normalize_int(&mut self, v: ValueId, ty: TypeId) -> ValueId {
-        match self.types().int_kind(ty) {
-            Some(IntKind::I8) => self.b.extend(v, LoadKind::I8),
-            Some(IntKind::I16) => self.b.extend(v, LoadKind::I16),
-            Some(IntKind::I32) => self.b.extend(v, LoadKind::I32),
-            Some(IntKind::U8) => self.b.binop_imm(BinOp::And, v, 0xff),
-            Some(IntKind::U16) => self.b.binop_imm(BinOp::And, v, 0xffff),
-            Some(IntKind::U32) => self.b.binop_imm(BinOp::And, v, 0xffff_ffff),
-            _ => v,
+        let kind = match self.types().get(ty) {
+            TypeKind::Int(_) | TypeKind::Ptr { .. } | TypeKind::Ref { .. } | TypeKind::FnPtr(_) => {
+                register_int(self.types(), ty)
+            }
+            _ => return v,
+        };
+        match (kind.bits(), kind.signed()) {
+            (64.., _) => v,
+            (_, true) => self.b.extend(v, load_int(kind)),
+            (_, false) => self.b.binop_imm(BinOp::And, v, kind.mask() as i64),
         }
     }
 
@@ -833,7 +887,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             RustReturnAbi::OutPtr => {
                 let out_slot = self.ret_out_slot.expect("out ptr slot");
-                let dst = self.b.load_local(out_slot, LoadKind::I64);
+                let address = load_int(self.types().word().unsigned());
+                let dst = self.b.load_local(out_slot, address);
                 let src = self.materialize_addr(val, self.ret_ty);
                 let sz = self.types().size_of(self.ret_ty) as i64;
                 let al = self.types().align_of(self.ret_ty).max(1) as u32;
@@ -854,14 +909,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if let Some(ph_fid) = self.m.hir.panic_handler
             && let Some(&ph_pc) = self.m.fn_ent_pcs.get(&ph_fid)
         {
-            let info_slot = self.b.alloc_synthetic_struct(16, 8);
+            let word = self.word() as i64;
+            let info_slot = self.b.alloc_synthetic_struct(2 * word, word);
             let info_addr = self.b.local_addr(info_slot);
             let msg_off = self.m.intern_bytes(msg.as_bytes(), false);
             let msg_ptr = self.b.imm_data(msg_off);
             let msg_len = self.b.imm(msg.len() as i64);
-            self.b.store(info_addr, msg_ptr, StoreKind::I64);
-            let len_addr = self.b.binop_imm(BinOp::Add, info_addr, 8);
-            self.b.store(len_addr, msg_len, StoreKind::I64);
+            self.store_wide(info_addr, msg_ptr, msg_len);
             let _ = self.b.call(
                 ph_pc,
                 vec![info_addr],
@@ -910,7 +964,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             && let Some(&(local, _)) = self.f.params.last()
         {
             let addr = self.local_addr_of(local);
-            return self.b.load(addr, LoadKind::I64);
+            return self.load_word(addr);
         }
         let off = self.m.location(self.span);
         self.b.imm_data(off)
@@ -928,10 +982,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         text.push_str(msg);
         text.push('\n');
         self.emit_write_stderr_bytes(text.as_bytes());
-        let abort_bind = self.m.ensure_c_binding("abort");
-        let _ = self
-            .b
-            .call_ext(abort_bind, Vec::new(), FpMask::EMPTY, false);
+        let sig = CSig {
+            params: &[],
+            ret: TY_UNIT,
+            is_variadic: false,
+        };
+        self.call_c("abort", sig, Vec::new());
         self.trap();
     }
 
@@ -944,16 +1000,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         } else {
             "write"
         };
-        let write_bind = self.m.ensure_c_binding(write_name);
+        let (count, written) = match self.m.target.is_windows() {
+            true => (TY_U32, TY_I32),
+            false => (TY_USIZE, TY_ISIZE),
+        };
+        let sig = CSig {
+            params: &[TY_I32, TY_USIZE, count],
+            ret: written,
+            is_variadic: false,
+        };
         let fd = self.b.imm(2);
-        let mut w = ArgWidths::default();
-        w.set(0, 4);
-        w.set(1, 8);
-        w.set(2, if self.m.target.is_windows() { 4 } else { 8 });
-        let c = self
-            .b
-            .call_ext(write_bind, vec![fd, ptr, len], FpMask::EMPTY, false);
-        self.b.set_call_arg_widths(c, w);
+        self.call_c(write_name, sig, vec![fd, ptr, len]);
     }
 
     pub(super) fn eval_stmt(&mut self, st: &HirStmt) {
@@ -1212,7 +1269,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let ptr = self.eval_expr(inner);
                 if self.types().is_fat_ptr(inner.ty) {
                     let a = self.materialize_addr(ptr, inner.ty);
-                    return (self.b.load(a, LoadKind::I64), false);
+                    return (self.load_word(a), false);
                 }
                 let ptr = self.as_scalar(ptr, inner.ty);
                 self.check_pointer(ptr, inner.ty);
@@ -1489,11 +1546,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return IrVal::Void;
                 }
                 let from = self.materialize_addr(v, expr.ty);
-                let (data, vtable) = load_pair(&mut self.b, from);
-                let at = (vtable_slot * 8) as i64;
-                let at = self.b.binop_imm(BinOp::Add, vtable, at);
-                let vtable = self.b.load(at, LoadKind::I64);
-                self.pair(data, vtable, ty)
+                let (data, vtable) = self.load_wide(from);
+                let vtable = self.vtable_word(vtable, *vtable_slot as u64);
+                self.wide_pointer(data, vtable, ty)
             }
             HirExprKind::Transmute(inner) => self.eval_transmute(inner, ty),
             HirExprKind::StructInit { fields } => self.eval_struct_init(fields, ty, None),
@@ -1530,7 +1585,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return IrVal::Void;
                 }
                 let count = self.as_scalar(count, TY_USIZE);
-                self.pair(data, count, ty)
+                self.wide_pointer(data, count, ty)
             }
             HirExprKind::PtrWrite { dst, val, how } => {
                 let at = self.eval_expr(dst);
@@ -1567,6 +1622,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.intrinsic(Intrinsic::CpuRelax as i64, Vec::new());
                 IrVal::Void
             }
+            HirExprKind::MemoryPages(more) => {
+                let mut args = alloc::vec![self.b.imm(0)];
+                let op = match more {
+                    None => Intrinsic::WasmMemorySize,
+                    Some(more) => {
+                        let pages = self.eval_expr(more);
+                        args.push(self.as_scalar(pages, more.ty));
+                        Intrinsic::WasmMemoryGrow
+                    }
+                };
+                if self.terminated {
+                    return IrVal::Void;
+                }
+                let pages = self.b.intrinsic(op as i64, args);
+                IrVal::Scalar(self.normalize_int(pages, ty))
+            }
             HirExprKind::DropDyn(ptr) => {
                 self.eval_drop_dyn(ptr);
                 IrVal::Void
@@ -1584,13 +1655,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::SliceLen(slice) => {
                 let v = self.eval_expr(slice);
                 let at = self.materialize_addr(v, slice.ty);
-                let at = self.after(at, 8);
-                IrVal::Scalar(self.b.load(at, LoadKind::I64))
+                IrVal::Scalar(self.load_wide(at).1)
             }
             HirExprKind::SlicePtr(slice) => {
                 let v = self.eval_expr(slice);
                 let at = self.materialize_addr(v, slice.ty);
-                IrVal::Scalar(self.b.load(at, LoadKind::I64))
+                IrVal::Scalar(self.load_word(at))
             }
             HirExprKind::BuiltinInt { op, lhs, rhs } => {
                 self.eval_builtin_int(*op, lhs, rhs.as_deref(), ty)
@@ -1637,16 +1707,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// The integer `v` as a value of the type `ty`, which has at most 64 bits.
     pub(super) fn int_constant(&mut self, v: i128, ty: TypeId) -> ValueId {
-        let v = match self.types().int_kind(ty) {
-            Some(IntKind::I8) => i64::from(v as i8),
-            Some(IntKind::U8) => i64::from(v as u8),
-            Some(IntKind::I16) => i64::from(v as i16),
-            Some(IntKind::U16) => i64::from(v as u16),
-            Some(IntKind::I32) => i64::from(v as i32),
-            Some(IntKind::U32) => i64::from(v as u32),
-            _ => v as i64,
-        };
-        self.b.imm(v)
+        let kind = self.types().fixed_int(ty);
+        self.b.imm(kind.map_or(v, |kind| kind.wrap(v)) as i64)
     }
 
     pub(super) fn float_constant(&mut self, v: f64, ty: TypeId) -> ValueId {
@@ -1673,13 +1735,25 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Scalar(data);
         }
         let len = self.b.imm(bytes.len() as i64);
-        self.pair(data, len, ty)
+        self.wide_pointer(data, len, ty)
     }
 
-    /// A value of the type `ty` that consists of two words.
-    pub(super) fn pair(&mut self, first: ValueId, second: ValueId, ty: TypeId) -> IrVal {
+    /// A value of the type `ty`, an integer with these halves.
+    pub(super) fn pair(&mut self, low: ValueId, high: ValueId, ty: TypeId) -> IrVal {
         let at = self.alloc_temp_addr(ty);
-        store_pair(&mut self.b, at, first, second);
+        store_pair(&mut self.b, at, low, high);
+        IrVal::Addr(at)
+    }
+
+    /// The pointer to `address` with `metadata` as a value of the type `ty`.
+    pub(super) fn wide_pointer(
+        &mut self,
+        address: ValueId,
+        metadata: ValueId,
+        ty: TypeId,
+    ) -> IrVal {
+        let at = self.alloc_temp_addr(ty);
+        self.store_wide(at, address, metadata);
         IrVal::Addr(at)
     }
 
@@ -1696,7 +1770,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         let data = self.as_scalar(data, e.ty);
         let metadata = metadata(self);
-        self.pair(data, metadata, ty)
+        self.wide_pointer(data, metadata, ty)
     }
 
     /// The bytes of `inner` as a value of the type `ty`.
@@ -1741,19 +1815,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return;
         }
         let object = self.materialize_addr(object, ptr.ty);
-        let (data, vtable) = load_pair(&mut self.b, object);
+        let (data, vtable) = self.load_wide(object);
         // The first word is null if there is nothing to drop.
-        let drop_fn = self.b.load(vtable, LoadKind::I64);
+        let drop_fn = self.load_word(vtable);
         let (bb_call, bb_done) = (self.b.new_block(), self.b.new_block());
         self.b.branch_nonzero(drop_fn, bb_call, bb_done);
         self.b.switch_to(bb_call);
-        let mut widths = ArgWidths::default();
-        widths.set(0, 8);
-        let (fp, conv) = (FpMask::EMPTY, CallConv::Target);
-        let call = self
-            .b
-            .call_indirect(drop_fn, vec![data], false, 1, false, fp, conv);
-        self.b.set_call_arg_widths(call, widths);
+        self.call_with_words(drop_fn, vec![data]);
         self.after_call();
         self.b.jmp(bb_done);
         self.b.switch_to(bb_done);

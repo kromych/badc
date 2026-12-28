@@ -192,6 +192,7 @@ fn main() {
         println!("caught: {}", catch_unwind(f).is_err());
     }
 }
+-- wasm lacks unwinding
 -- prints unlike rustc
 drop returned
 caught: true
@@ -704,6 +705,7 @@ fn main() {
     }
     println!("{} cases", CASES.len());
 }
+-- wasm lacks processes
 -- prints unlike rustc
 5 cases
 == the elements of vec! need no room on the stack
@@ -713,5 +715,6 @@ fn main() {
     });
     println!("{}", large.unwrap().join().unwrap());
 }
+-- wasm lacks threads
 -- prints unlike rustc
 15

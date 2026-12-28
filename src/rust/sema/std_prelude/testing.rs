@@ -482,6 +482,9 @@ This can be overridden with the --no-capture flag.";
         column: usize,
     }
 
+    /// Whether no panic can be caught, so that a test that should panic cannot be judged.
+    const ENDS_AT_PANIC: bool = cfg!(not(any(unix, windows)));
+
     fn default_threads() -> usize {
         match env::var("RUST_TEST_THREADS") {
             Ok(text) => match text.parse::<NonZero<usize>>() {
@@ -510,7 +513,9 @@ This can be overridden with the --no-capture flag.";
                 if !is_parallel && !console.is_terse {
                     console.name(test)?;
                 }
-                let is_ignored = !options.runs_tests || !matches!(test.ignore, Ignore::No);
+                let is_ignored = !options.runs_tests
+                    || !matches!(test.ignore, Ignore::No)
+                    || ENDS_AT_PANIC && !matches!(test.should_panic, ShouldPanic::No);
                 let thread = match is_ignored {
                     true => {
                         let _ = sender.send(Done {
@@ -691,12 +696,16 @@ This can be overridden with the --no-capture flag.";
         let theirs = Arc::clone(&run);
         match thread::Builder::new().name(test.name.into()).spawn(move || theirs()) {
             Ok(thread) => Some(thread),
-            // There is no room for another thread, as Unix or as Windows says it.
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::OutOfMemory) => {
+            Err(e) => {
+                use io::ErrorKind::{OutOfMemory, Unsupported, WouldBlock};
+                // There is no room for another thread, as Unix or as Windows says it, or there
+                // are none at all.
+                if !matches!(e.kind(), WouldBlock | OutOfMemory | Unsupported) {
+                    panic!("failed to spawn thread to run test: {e}");
+                }
                 run();
                 None
             }
-            Err(e) => panic!("failed to spawn thread to run test: {e}"),
         }
     }
 
@@ -734,7 +743,7 @@ This can be overridden with the --no-capture flag.";
     fn show_captured_before_aborting() {
         let show = panic::take_hook();
         panic::set_hook(Box::new(move |info: &PanicHookInfo<'_>| {
-            if !info.can_unwind()
+            if (ENDS_AT_PANIC || !info.can_unwind())
                 && let Some(written) = io::set_output_capture(None)
                 && let Ok(written) = written.lock()
             {

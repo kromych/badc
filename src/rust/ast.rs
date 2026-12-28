@@ -1151,6 +1151,8 @@ pub struct ExternBlock {
     pub is_unsafe: bool,
     /// The libraries that its attributes name.
     pub links: Vec<NativeLink>,
+    /// See [`Link::WasmModule`](super::links::Link).
+    pub wasm_module: Option<String>,
     pub items: Vec<ForeignItem>,
     pub span: Span,
 }

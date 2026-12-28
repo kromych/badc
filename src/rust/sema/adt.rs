@@ -343,7 +343,7 @@ impl Sema {
     pub(super) fn declared_parts(&mut self, id: TypeId, adt: AdtId, args: &Args) -> Res<Parts> {
         let (decl, info) = (self.adt_decl(adt)?, self.adt_info(adt)?);
         let is_enum = info.kind == AdtKind::Enum;
-        let max = match self.types.int_kind(decl.discriminant_ty()) {
+        let max = match self.types.fixed_int(decl.discriminant_ty()) {
             Some(kind) if kind.bits() < 128 => kind.limits().1,
             _ => i128::MAX,
         };

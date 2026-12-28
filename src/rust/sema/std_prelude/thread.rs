@@ -235,10 +235,7 @@ pub mod thread {
         __native::processors()
     }
     pub fn panicking() -> bool {
-        #[cfg(any(unix, windows))]
-        return crate::__std_panicking::panicking();
-        #[cfg(not(any(unix, windows)))]
-        false
+        crate::__std_panicking::panicking()
     }
 
     #[derive(Debug)]
@@ -1033,6 +1030,67 @@ pub mod thread {
                 const GETTID: isize = if cfg!(target_arch = "x86_64") { 186 } else { 178 };
                 unsafe { syscall(GETTID) as u64 }
             }
+        }
+    }
+
+    /// WASI Preview 1 has no threads.
+    #[cfg(target_os = "wasi")]
+    pub(crate) mod __native {
+        use crate::ffi::{CStr, c_long};
+        use crate::io;
+        use crate::num::NonZero;
+        use crate::thread::Main;
+        use crate::time::Duration;
+
+        pub type Id = u64;
+
+        #[repr(C)]
+        struct Timespec {
+            tv_sec: i64,
+            tv_nsec: c_long,
+        }
+
+        unsafe extern "C" {
+            fn nanosleep(time: *const Timespec, rest: *mut Timespec) -> i32;
+            fn sched_yield() -> i32;
+        }
+
+        pub enum Thread {}
+
+        impl Thread {
+            pub fn start(_stack_size: usize, _main: Main) -> io::Result<Self> {
+                Err(io::Error::__UNSUPPORTED)
+            }
+            pub fn join(self) {
+                match self {}
+            }
+            pub fn id(&self) -> Id {
+                match *self {}
+            }
+            pub fn into_id(self) -> Id {
+                match self {}
+            }
+        }
+
+        /// The library calls `__at_exit::run` in the thread of `main` and before the exit.
+        pub fn at_exit() {}
+        pub fn set_name(_: &CStr) {}
+
+        pub fn sleep(time: Duration) {
+            let time = Timespec {
+                tv_sec: time.as_secs().try_into().unwrap_or(i64::MAX),
+                tv_nsec: time.subsec_nanos() as c_long,
+            };
+            unsafe { nanosleep(&time, crate::ptr::null_mut()) };
+        }
+        pub fn yield_now() {
+            unsafe { sched_yield() };
+        }
+        pub fn processors() -> io::Result<NonZero<usize>> {
+            Err(io::Error::__UNSUPPORTED)
+        }
+        pub fn os_id() -> u64 {
+            1
         }
     }
 

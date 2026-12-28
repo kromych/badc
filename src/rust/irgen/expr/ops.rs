@@ -474,7 +474,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if self.types().is_fat_ptr(ty)
                     && let Some((data, metadata)) = self.eval_fat_place_ptr(inner)
                 {
-                    return self.pair(data, metadata, ty);
+                    return self.wide_pointer(data, metadata, ty);
                 }
                 let access = match op {
                     UnaryOp::AddrOf | UnaryOp::AddrOfMut => {
@@ -516,9 +516,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Scalar(if ty == TY_F32 { self.b.mark_f32(v) } else { v });
         }
         if self.overflow_checks
-            && let Some(kind) = self.types().int_kind(ty)
+            && let Some(kind) = self.types().fixed_int(ty)
         {
-            let is_min = self.b.binop_imm(BinOp::Eq, v, kind.min_val() as i64);
+            let is_min = self.b.binop_imm(BinOp::Eq, v, kind.limits().0 as i64);
             self.trap_if(is_min, Check::NegOverflow, &[]);
         }
         let v = self.b.neg(v);
@@ -634,7 +634,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         op: BinOpKind,
         (l, r): (ValueId, ValueId),
         (wide, res): (ValueId, ValueId),
-        kind: IntKind,
+        kind: FixedInt,
     ) -> ValueId {
         if kind.bits() < 64 {
             return self.b.binop(BinOp::Ne, wide, res);
@@ -667,7 +667,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     /// Traps for a zero divisor and for `MIN / -1`, whose quotient is not representable.
-    fn check_division(&mut self, op: BinOpKind, l: ValueId, r: ValueId, kind: IntKind) {
+    fn check_division(&mut self, op: BinOpKind, l: ValueId, r: ValueId, kind: FixedInt) {
         let known = self.b.peek_imm(r);
         if known.is_none_or(|k| k == 0) {
             let zero = self.b.binop_imm(BinOp::Eq, r, 0);
@@ -675,7 +675,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         if kind.signed() && known.is_none_or(|k| k == -1) {
             let minus_one = self.b.binop_imm(BinOp::Eq, r, -1);
-            let min = self.b.binop_imm(BinOp::Eq, l, kind.min_val() as i64);
+            let min = self.b.binop_imm(BinOp::Eq, l, kind.limits().0 as i64);
             let bad = self.b.binop(BinOp::And, minus_one, min);
             self.trap_if(bad, Check::overflow(op), &[]);
         }
@@ -715,8 +715,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.materialize_addr(lv, lty),
                 self.materialize_addr(rv, rty),
             );
-            let (left, left_meta) = load_pair(&mut self.b, la);
-            let (right, right_meta) = load_pair(&mut self.b, ra);
+            let (left, left_meta) = self.load_wide(la);
+            let (right, right_meta) = self.load_wide(ra);
             let (a, b) = ((left_meta, left), (right_meta, right));
             let is = cmp128(&mut self.b, op, a.0, a.1, b.0, b.1, false);
             return IrVal::Scalar(is);
@@ -809,16 +809,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     ret: lty,
                     is_variadic: false,
                 };
-                let bind = self.m.ensure_c_binding_typed(fmod_name, sig);
-                let mut fp = FpMask::EMPTY;
-                fp.set(0);
-                fp.set(1);
-                let mut w = ArgWidths::default();
-                let bsz = if is_f32 { 4 } else { 8 };
-                w.set(0, bsz);
-                w.set(1, bsz);
-                let c = self.b.call_ext(bind, vec![l, r], fp, true);
-                self.b.set_call_arg_widths(c, w);
+                let c = self.call_c(fmod_name, sig, vec![l, r]);
                 return IrVal::Scalar(if is_f32 { self.b.mark_f32(c) } else { c });
             }
             let bop = match op {
@@ -854,8 +845,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         // Scalar integer / bool / char / pointer / fieldless-enum operations.
         let l = self.as_scalar(lv, lty);
         let signed = self.types().is_signed_int(lty);
-        let kind = self.types().int_kind(lty);
-        let bits = kind.map_or(64u16, IntKind::bits);
+        let kind = self.types().fixed_int(lty);
+        let bits = kind.map_or(64u16, FixedInt::bits);
         let r = if matches!(op, BinOpKind::Shl | BinOpKind::Shr) {
             self.shift_amount(op, rv, rty, bits)
         } else {
@@ -959,16 +950,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         {
             let ptr = self.as_scalar(v, src_ty);
             let len_v = self.b.imm(len as i64);
-            let addr = self.alloc_temp_addr(target);
-            self.b.store(addr, ptr, StoreKind::I64);
-            let laddr = self.b.binop_imm(BinOp::Add, addr, 8);
-            self.b.store(laddr, len_v, StoreKind::I64);
-            return IrVal::Addr(addr);
+            return self.wide_pointer(ptr, len_v, target);
         }
         // Fat pointer -> thin pointer (`&[T]` as `*const T`).
         if self.types().is_fat_ptr(src_ty) && !self.types().is_fat_ptr(target) {
             let a = self.materialize_addr(v, src_ty);
-            return IrVal::Scalar(self.b.load(a, LoadKind::I64));
+            return IrVal::Scalar(self.load_word(a));
         }
 
         let src_128 = self.types().is_int128(src_ty);
@@ -1115,7 +1102,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             } else {
                 s
             };
-            let kind = self.types().int_kind(target).unwrap_or(IntKind::I64);
+            let kind = self.types().fixed_int(target).unwrap_or(FixedInt::I64);
             return IrVal::Scalar(self.float_to_int(f64_v, kind));
         }
         if !src_fp && dst_fp {
@@ -1133,6 +1120,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
 
         // Integer / bool / char / enum / pointer -> integer / char / pointer.
+        let from = register_int(self.types(), src_ty);
+        if from.extends_as(register_int(self.types(), target)) {
+            return IrVal::Scalar(s);
+        }
         IrVal::Scalar(self.normalize_int(s, target))
     }
 
@@ -1142,8 +1133,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         vtable_ptr: ValueId,
         packed_cap: Option<u64>,
     ) -> ValueId {
-        let align_addr = self.b.binop_imm(BinOp::Add, vtable_ptr, 16);
-        let raw_align = self.b.load(align_addr, LoadKind::I64);
+        let raw_align = self.vtable_word(vtable_ptr, VTABLE_ALIGN);
         let dyn_align = if let Some(cap) = packed_cap {
             let cap_v = self.b.imm(cap as i64);
             let gt = self.b.binop(BinOp::Ugt, raw_align, cap_v);
@@ -1174,10 +1164,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             } if self.types().is_fat_ptr(ptr_inner.ty) => {
                 let fv = self.eval_expr(ptr_inner);
                 let a = self.materialize_addr(fv, ptr_inner.ty);
-                let data = self.b.load(a, LoadKind::I64);
-                let maddr = self.b.binop_imm(BinOp::Add, a, 8);
-                let meta = self.b.load(maddr, LoadKind::I64);
-                Some((data, meta))
+                Some(self.load_wide(a))
             }
             HirExprKind::Field { base, field_idx } => {
                 let (data, meta) = self.eval_fat_place_ptr(base)?;

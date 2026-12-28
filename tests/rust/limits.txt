@@ -121,6 +121,8 @@ fn main() {
 }
 -- prints
 16 16 3
+-- wasm prints
+8 8 3
 == instances that need larger ones without end
 fn f<T>(n: u32, t: T) { if n > 0 { f(n - 1, (t,)) } }
 fn main() { f(3, 1u8); }

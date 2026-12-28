@@ -410,9 +410,9 @@ impl Drops<'_> {
         let ty = self.sema.types.intern_ptr(true, elem);
         let first = hir(HirExprKind::SlicePtr(Box::new(slice)), ty, span);
         let size = hir(HirExprKind::SizeOf(elem), TY_USIZE, span);
-        let offset = HirExpr::wrapping(BuiltinIntOp::WrappingMul, index(), size);
+        let offset = HirExpr::wrapping(BuiltinIntOp::OffsetMul, index(), size);
         let address = cast(first, TY_USIZE);
-        let address = HirExpr::wrapping(BuiltinIntOp::WrappingAdd, address, offset);
+        let address = HirExpr::wrapping(BuiltinIntOp::OffsetAdd, address, offset);
         let at = self.temp("at", ty, span);
         let one = HirExpr::int(1, TY_USIZE, span);
         let step = HirExpr::wrapping(BuiltinIntOp::WrappingAdd, index(), one);

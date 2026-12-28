@@ -6,7 +6,9 @@ mod __std_panicking {
     use crate::cell::Cell;
     use crate::fmt;
     use crate::io::Write;
-    use crate::mem::{self, ManuallyDrop};
+    use crate::mem;
+    #[cfg(any(unix, windows))]
+    use crate::mem::ManuallyDrop;
     use crate::panic::{__End, Location, PanicInfo, PanicMessage, UnwindSafe};
     use crate::process;
     use crate::string::{String, ToString};
@@ -240,6 +242,12 @@ mod __std_panicking {
         }
     }
 
+    /// Without unwinding, a panic ends the program.
+    #[cfg(not(any(unix, windows)))]
+    pub fn catch_unwind<F: FnOnce() -> R + UnwindSafe, R>(f: F) -> thread::Result<R> {
+        Ok(f())
+    }
+    #[cfg(any(unix, windows))]
     pub fn catch_unwind<F: FnOnce() -> R + UnwindSafe, R>(f: F) -> thread::Result<R> {
         union Data<F, R> {
             f: ManuallyDrop<F>,

@@ -19,6 +19,7 @@ fn main() { f(); }
 #[cfg(target_arch = "x86_64")] fn run() { use std::arch::x86_64::*; const N: i32 = 2;
   unsafe { let v = _mm_set1_epi64x(0x80); print!("{} ", _mm_cvtsi128_si64(_mm_srli_epi64(v, 3))); print!("{} ", _mm_cvtsi128_si64(_mm_srli_epi64::<4>(v))); println!("{}", _mm_cvtsi128_si64(_mm_srli_epi64(v, N + 3))); } }
 fn main() { run(); }
+-- wasm lacks aarch64 and x86-64
 -- prints
 16 8 4
 == bounds of const traits
@@ -264,6 +265,7 @@ fn twice(a: u64, b: u64) -> u64 {
 fn main() {
     println!("{}", twice(20, 22) + Wrapper(0).0);
 }
+-- wasm lacks aarch64 and x86-64
 -- prints
 42
 == an operand of assembly is a number or a pointer
@@ -392,6 +394,7 @@ fn both(a: f64, b: f64) -> (f64, f64, f64) {
 fn main() {
     println!("{:?}", both(std::hint::black_box(1.5), std::hint::black_box(2.25)));
 }
+-- wasm lacks aarch64 and x86-64
 -- prints
 (3.75, -0.75, 2.25)
 == `Self` as a value has the arguments of the impl
@@ -595,6 +598,7 @@ fn main() {
     let thread = std::thread::Builder::new().stack_size(size).spawn(run);
     println!("{:?}", thread.unwrap().join().unwrap());
 }
+-- wasm lacks threads
 -- prints
 (Ok(79), Err("1002 is too much"))
 == casts between raw pointers keep the metadata
@@ -809,6 +813,7 @@ fn main() {
     println!("{:?} {:?} {:?} {:?} {:?}", wr1(), wr2(), wr3(), wr4(), wr5()); println!("{} {} {}", cond(true), cond(false), nest());
     let r = std::panic::catch_unwind(|| panics(3)); println!("{} {}", r.is_err(), take()); println!("{} {}", ret(Box::new([1, 2])), ret(Box::new([2, 2])));
 }
+-- wasm lacks unwinding
 -- prints
 3 base i j 
 3 i j 
@@ -1145,7 +1150,9 @@ fn main() {
     drop(l);
     println!("{:?}", fails(Loud("c", [9; 20]), false).map(|l| l.0));
     println!("{:?}", fails(Loud("d", [1; 20]), false).map(|l| l.0));
-    println!("{}", std::panic::catch_unwind(|| fails(Loud("e", [1; 20]), true).is_ok()).is_err());
+    if cfg!(panic = "unwind") {
+        println!("{}", std::panic::catch_unwind(|| fails(Loud("e", [1; 20]), true).is_ok()).is_err());
+    }
     let s = both(5);
     println!("{:?} {:?}", &s.a.0[..2], &s.b.0[..2]);
     let g: &dyn Go = bb(&77u64);
@@ -1185,6 +1192,30 @@ drop d 1
 Ok("d")
 drop e 1
 true
+[6, 5] [16, 15]
+77 3
+11
+8
+3100
+5006
+[5, 4, 3, 5]
+[4, 3]
+Some(1) 3
+[63, 66, 69, 72, 75, 78]
+[3, 3, 1, 3] 3
+-- wasm prints
+11 3
+22 true
+[5, 4, 0]
+true true
+true
+drop a 1
+kept b
+drop b 2
+drop c 9
+Err("no c")
+drop d 1
+Ok("d")
 [6, 5] [16, 15]
 77 3
 11

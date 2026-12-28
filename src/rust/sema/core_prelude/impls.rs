@@ -436,7 +436,7 @@ mod __impls {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(has_descriptors)]
     mod descriptors {
         use crate::boxed::Box;
         use crate::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};

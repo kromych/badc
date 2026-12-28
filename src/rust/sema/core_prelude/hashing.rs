@@ -294,7 +294,7 @@ pub mod hash {
     }
     __sip_hashers! { SipHasher DefaultHasher }
 
-    #[cfg(any(unix, windows))]
+    #[cfg(has_std)]
     pub use crate::__random::RandomState;
 
     macro_rules! __hashed_integers {

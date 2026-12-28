@@ -43,6 +43,7 @@ extern "sysv64" fn twice(_x: u64) -> u64 {
 fn main() {
     println!("{}", twice(21));
 }
+-- wasm lacks aarch64 and x86-64
 -- prints
 42
 == operands are evaluated in order and written back
@@ -72,6 +73,7 @@ fn main() {
     }
     println!("{cells:?} {trace:?}");
 }
+-- wasm lacks aarch64 and x86-64
 -- prints
 [3, 2, 3, 8] [0, 1, 2, 3, 4]
 == functions, constants, and labels as operands
@@ -129,6 +131,7 @@ fn main() {
     println!("{} {}", plus_size::<3, u32>(1), plus_size::<3, u64>(1));
     println!("{} {}", is_zero(0), is_zero(5));
 }
+-- wasm lacks aarch64 and x86-64
 -- prints
 42 7
 13 25
@@ -156,6 +159,7 @@ fn main() {
     }
     println!("{to:?} {sum}");
 }
+-- wasm lacks aarch64 and x86-64
 -- prints
 [0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45] 3.75
 == a function can write to what it gets by address
@@ -235,6 +239,7 @@ fn main() {
         println!("{} {:?} {}", eat(tight.f), { tight.f }, { tight.x });
     }
 }
+-- wasm lacks aarch64 and x86-64
 -- prints
 3 3 Five { n: [1, 2, 3, 4, 5] }
 7 7 Five { n: [5, 6, 7, 8, 9] }
@@ -385,6 +390,7 @@ fn main() {
     unsafe { asm!("/* {a} {b} */", a = inout(reg) x, b = in(reg) { x = 100; y }) };
     println!("{x}");
 }
+-- wasm lacks aarch64 and x86-64
 -- prints unlike rustc
 5 0 7
 3

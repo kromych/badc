@@ -3,6 +3,8 @@ pub mod process {
     pub(crate) use crate::__process_unix as __sys;
     #[cfg(windows)]
     pub(crate) use crate::__process_windows as __sys;
+    #[cfg(target_os = "wasi")]
+    pub(crate) use crate::__process_wasi as __sys;
     use __sys as sys;
     use crate::collections::{BTreeMap, btree_map};
     use crate::ffi::{OsStr, OsString};
@@ -172,7 +174,7 @@ pub mod process {
             self.0.fmt(f)
         }
     }
-    #[cfg(unix)]
+    #[cfg(has_descriptors)]
     impl fmt::Debug for Command {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             if f.alternate() {
@@ -377,7 +379,7 @@ pub mod process {
                     sys::Owned::from(pipe.0)
                 }
             }
-            #[cfg(unix)]
+            #[cfg(has_descriptors)]
             const _: () = {
                 use crate::os::fd::*;
                 impl AsRawFd for $name {

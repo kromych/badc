@@ -169,6 +169,7 @@ fn main() {
         println!("{}", w.join().unwrap());
     });
 }
+-- wasm lacks threads
 -- prints
 28 160000
 true 4000
@@ -251,6 +252,7 @@ fn main() {
     });
     println!("{leaders} {}", rounds.load(SeqCst));
 }
+-- wasm lacks threads
 -- prints
 2000
 WaitTimeoutResult(true) true true
@@ -395,6 +397,7 @@ fn main() {
         TrySendError::from(SendError(1))
     );
 }
+-- wasm lacks threads
 -- prints
 20000 true
 Err(RecvError) Err(Disconnected) Err(Disconnected)
@@ -472,6 +475,7 @@ fn main() {
     D.with(|c| println!("{}", c.0));
     println!("end");
 }
+-- wasm lacks threads
 -- prints
 drop D in Some("worker"): Ok(0) Err(AccessError)
 drop C in Some("worker"): Ok(0) Err(AccessError)
@@ -572,6 +576,7 @@ fn main() {
     println!("{}", h.join().unwrap());
     println!("{}", thread::panicking());
 }
+-- wasm lacks threads
 -- prints
 Thread { id: ThreadId(1), name: Some("main"), .. } ThreadId(1) Some("main")
 true None true
@@ -616,6 +621,7 @@ fn main() {
         payload(|| panic!("oh {:?}", 1))
     );
 }
+-- wasm lacks unwinding
 -- prints
 Some("a 1 b 16") a 1 b 16
 Some("bb 7") bb 7
@@ -656,6 +662,7 @@ fn main() {
     .join()
     .unwrap();
 }
+-- wasm lacks threads
 -- prints
 first: true
 second: true
@@ -727,5 +734,6 @@ fn main() {
     let sums: Vec<u32> = threads.into_iter().map(|t| t.join().unwrap()).collect();
     println!("{sums:?} {} {}", NESTED.load(Relaxed), WRONG.load(Relaxed));
 }
+-- wasm lacks threads
 -- prints
 [0, 1000, 2000, 3000] false 0

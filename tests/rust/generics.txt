@@ -190,6 +190,7 @@ fn main() {
     std::panic::set_hook(Box::new(|_| {}));
     println!("{}", std::panic::catch_unwind(|| never(3)).is_err());
 }
+-- wasm lacks unwinding
 -- prints
 5 1 true
 11 (10, "end")

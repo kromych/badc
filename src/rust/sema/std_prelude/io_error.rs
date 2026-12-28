@@ -71,7 +71,7 @@ pub mod __io_error {
         Uncategorized => "uncategorized error",
     }
 
-    #[cfg(unix)]
+    #[cfg(has_descriptors)]
     fn __os_error_kind(code: i32) -> ErrorKind {
         use ErrorKind::*;
         match code {
@@ -124,7 +124,7 @@ pub mod __io_error {
             _ => Uncategorized,
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(not(any(target_os = "macos", windows)))]
     fn __target_error_kind(code: i32) -> ErrorKind {
         use ErrorKind::*;
         match code {
@@ -194,7 +194,7 @@ pub mod __io_error {
     }
 
     /// The system's text for an error number.
-    #[cfg(unix)]
+    #[cfg(has_descriptors)]
     fn __os_error_text(code: i32) -> String {
         unsafe extern "C" {
             // glibc keeps the name `strerror_r` for a function that returns the text.
@@ -241,7 +241,7 @@ pub mod __io_error {
     }
 
     /// The place of the calling thread's error number.
-    #[cfg(unix)]
+    #[cfg(has_descriptors)]
     pub(crate) unsafe fn __errno() -> *mut i32 {
         unsafe extern "C" {
             #[cfg_attr(target_os = "macos", link_name = "__error")]
@@ -250,12 +250,12 @@ pub mod __io_error {
         unsafe { __errno_location() }
     }
     /// The value of a system call, which returns -1 and sets the error number if it fails.
-    #[cfg(unix)]
+    #[cfg(has_descriptors)]
     pub(crate) fn __cvt<T: PartialEq + From<i8>>(value: T) -> Result<T> {
         if value == T::from(-1) { Err(Error::last_os_error()) } else { Ok(value) }
     }
     /// The value of a system call that is repeated while signals interrupt it.
-    #[cfg(unix)]
+    #[cfg(has_descriptors)]
     pub(crate) fn __cvt_r<T: PartialEq + From<i8>, F: FnMut() -> T>(mut call: F) -> Result<T> {
         loop {
             match __cvt(call()) {
@@ -293,6 +293,10 @@ pub mod __io_error {
         pub(crate) const WRITE_ALL_EOF: Error =
             Error::__const(ErrorKind::WriteZero, "failed to write whole buffer");
 
+        /// The system cannot do it.
+        pub(crate) const __UNSUPPORTED: Error =
+            Error::__const(ErrorKind::Unsupported, "operation not supported on this platform");
+
         /// An error with a fixed text, which needs no allocation.
         pub(crate) const fn __const(kind: ErrorKind, message: &'static str) -> Error {
             Error { repr: Repr::Message(kind, message) }
@@ -305,7 +309,7 @@ pub mod __io_error {
         }
         pub fn from_raw_os_error(code: i32) -> Error { Error { repr: Repr::Os(code) } }
         pub fn last_os_error() -> Error {
-            #[cfg(unix)]
+            #[cfg(has_descriptors)]
             let code = unsafe { *__errno() };
             #[cfg(windows)]
             let code = unsafe { GetLastError() } as i32;

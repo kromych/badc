@@ -20,7 +20,7 @@ use crate::rust::call_kind::{Abi, CallKind};
 use crate::rust::cursor::{Cursor, Mark};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::{Context, Hygiene};
-use crate::rust::links::{NativeLink, ordinal_of};
+use crate::rust::links::{Link, ordinal_of};
 use crate::rust::macro_names::{MacroKind, MacroRef, TextScope};
 use crate::rust::macros;
 use crate::rust::names;
@@ -1750,10 +1750,15 @@ impl<'a> Parser<'a> {
         let mut items = Vec::new();
         self.parse_body(&mut items, Self::parse_extern_item)?;
         let end = self.expect(&TokenKind::RBrace)?;
-        let mut links = Vec::new();
+        let (mut links, mut wasm_module) = (Vec::new(), None);
         for attr in attrs.iter().filter(|a| a.path == ["link"]) {
-            if !self.is_dry() {
-                links.extend(NativeLink::parse(attr, self.env.cfg)?);
+            if self.is_dry() {
+                continue;
+            }
+            match Link::parse(attr, self.env.cfg)? {
+                Some(Link::Library(library)) => links.push(library),
+                Some(Link::WasmModule(module)) => wasm_module = Some(module),
+                None => {}
             }
         }
         for item in &mut items {
@@ -1776,6 +1781,7 @@ impl<'a> Parser<'a> {
         Ok(ExternBlock {
             is_unsafe,
             links,
+            wasm_module,
             items,
             span: start.merge(end),
         })

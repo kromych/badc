@@ -117,6 +117,25 @@ pub(crate) mod __futex {
         }
     }
 
+    /// WASI has one thread, so nothing changes a word during a wait.
+    #[cfg(target_os = "wasi")]
+    mod system {
+        use crate::sync::atomic::{AtomicU32, Ordering};
+        use crate::time::Duration;
+
+        pub fn wait(word: &AtomicU32, expected: u32, timeout: Option<Duration>) -> bool {
+            if word.load(Ordering::Relaxed) != expected {
+                return true;
+            }
+            crate::thread::sleep(timeout.expect("deadlock: the only thread waits for another one"));
+            false
+        }
+        pub fn wake(_: &AtomicU32) -> bool {
+            false
+        }
+        pub fn wake_all(_: &AtomicU32) {}
+    }
+
     /// The calls for this are not public in all versions of the system. A table of the threads
     /// that wait, with locks and conditions of POSIX, takes their place.
     #[cfg(target_os = "macos")]

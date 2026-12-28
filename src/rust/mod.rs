@@ -57,7 +57,7 @@ pub struct CompileOptions {
     pub runtime_checks: bool,
     pub test_mode: bool,
     pub debug_assertions: bool,
-    /// See [`SemaConfig::unwinds`].
+    /// Whether a panic unwinds where it can, see [`CompileOptions::unwinds`].
     pub unwinds: bool,
     pub freestanding: bool,
     pub no_fp_regs: bool,
@@ -145,11 +145,17 @@ impl CompileOptions {
         self
     }
 
+    /// Whether a panic runs destructors and can be caught.
+    pub fn unwinds(&self) -> bool {
+        // TODO: unwinding with the exceptions of WebAssembly.
+        self.unwinds && !self.freestanding && !self.target.is_wasm()
+    }
+
     pub fn cfg_context(&self) -> CfgContext {
         CfgContext {
             target: self.target,
             debug_assertions: self.debug_assertions,
-            unwinds: self.unwinds,
+            unwinds: self.unwinds(),
             features: available(self.target, &self.extensions, self.no_fp_regs),
             test_mode: self.test_mode,
             flags: self.cfg_flags.clone(),
@@ -252,15 +258,9 @@ pub fn analyze_graph(mut graph: CrateGraph, opts: &CompileOptions) -> Result<Hir
         test_mode: opts.test_mode,
         freestanding: opts.freestanding,
         overflow_checks: opts.debug_assertions,
-        unwinds: opts.unwinds && !opts.freestanding,
+        unwinds: opts.unwinds(),
     };
     let sources = Rc::clone(&graph.sources);
-    if opts.target.is_wasm() {
-        // TODO: the layouts and the library for 32-bit pointers and WASI.
-        let message = "Rust sources do not compile for WebAssembly yet";
-        let list = alloc::vec![RustError::new(Phase::Sema, Span::DUMMY, message)];
-        return Err(Errors { list, sources });
-    }
     graph.drop_unused();
     analyze(graph, config).map_err(|list| Errors { list, sources })
 }

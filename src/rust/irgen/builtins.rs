@@ -8,7 +8,7 @@ use crate::rust::types::*;
 
 use super::expr::{FnIrGen, IrVal};
 use super::int128::*;
-use super::{load_kind_for, store_kind_for};
+use super::{load_kind_for, register_int, store_kind_for};
 
 impl<'a, 'b> FnIrGen<'a, 'b> {
     pub(super) fn choose_f64(&mut self, cond: ValueId, a: ValueId, c: ValueId) -> ValueId {
@@ -34,7 +34,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// The `f64` value rounded toward zero as an integer of `kind`, which has at most 64 bits.
     /// A value outside of its range gives the nearest end, NaN gives 0.
-    pub(super) fn float_to_int(&mut self, f: ValueId, kind: IntKind) -> ValueId {
+    pub(super) fn float_to_int(&mut self, f: ValueId, kind: FixedInt) -> ValueId {
         let cast = match kind.signed() {
             true => FpCastKind::FpToInt,
             false => FpCastKind::UFpToInt,
@@ -136,7 +136,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Void;
         }
         let lty = lhs.ty;
-        let bits = self.types().int_kind(lty).map_or(64, IntKind::bits);
+        let bits = register_int(self.types(), lty).bits();
         let signed = self.types().is_signed_int(lty);
         if bits == 128 {
             return self.eval_builtin_int128(op, lv, rv, rhs.map(|r| r.ty), signed, ty);
@@ -145,11 +145,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let r = rv.map(|v| self.as_scalar(v, rhs.unwrap().ty));
 
         let res = match op {
-            BuiltinIntOp::WrappingAdd | BuiltinIntOp::OffsetAdd => {
+            BuiltinIntOp::OffsetAdd => self.b.binop(BinOp::Add, l, r.unwrap()),
+            BuiltinIntOp::OffsetSub => self.b.binop(BinOp::Sub, l, r.unwrap()),
+            BuiltinIntOp::OffsetMul => self.b.binop(BinOp::Mul, l, r.unwrap()),
+            BuiltinIntOp::WrappingAdd => {
                 let v = self.b.binop(BinOp::Add, l, r.unwrap());
                 self.normalize_int(v, ty)
             }
-            BuiltinIntOp::WrappingSub | BuiltinIntOp::OffsetSub => {
+            BuiltinIntOp::WrappingSub => {
                 let v = self.b.binop(BinOp::Sub, l, r.unwrap());
                 self.normalize_int(v, ty)
             }
@@ -176,19 +179,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let bb_ok = self.b.new_block();
                     self.b.branch_nonzero(overflow, bb_sat, bb_ok);
                     self.b.switch_to(bb_sat);
-                    let sat = if is_add {
-                        self.types().int_kind(ty).unwrap().max_val_u128() as i64
-                    } else {
-                        0
-                    };
-                    let sv = self.b.imm(sat);
+                    let (least, most) = register_int(self.types(), ty).limits();
+                    let sv = self.b.imm(if is_add { most } else { least } as i64);
                     self.b
                         .store_local(out_slot, sv, store_kind_for(self.types(), ty));
                     self.b.jmp(bb_ok);
                     self.b.switch_to(bb_ok);
                 } else {
-                    let k = self.types().int_kind(ty).unwrap();
-                    let (min_v, max_v) = (k.min_val() as i64, k.max_val_u128() as i64);
+                    let (min_v, max_v) = register_int(self.types(), ty).limits();
+                    let (min_v, max_v) = (min_v as i64, max_v as i64);
                     let bb_sat = self.b.new_block();
                     let bb_ok = self.b.new_block();
                     let ov = if bits < 64 {
@@ -351,7 +350,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let (blo, bhi) = load_rhs128(self);
                 sub128(&mut self.b, alo, ahi, blo, bhi)
             }
-            BuiltinIntOp::WrappingMul => {
+            BuiltinIntOp::WrappingMul | BuiltinIntOp::OffsetMul => {
                 let (blo, bhi) = load_rhs128(self);
                 mul128(&mut self.b, alo, ahi, blo, bhi)
             }

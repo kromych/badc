@@ -1,12 +1,12 @@
 /// The standard streams as the system has them, and pipes.
 pub(crate) mod __std_streams {
-    #[cfg(unix)]
-    pub use self::unix::*;
+    #[cfg(has_descriptors)]
+    pub use self::descriptors::*;
     #[cfg(windows)]
     pub use self::windows::*;
 
-    #[cfg(unix)]
-    mod unix {
+    #[cfg(has_descriptors)]
+    mod descriptors {
         use crate::ffi::c_int;
         use crate::fs::File;
         use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut, Read, Write};
@@ -85,9 +85,14 @@ pub(crate) mod __std_streams {
                 unsafe { ManuallyDrop::new(File::from_raw_fd(self.0.as_raw_fd())) }
             }
         }
+        #[cfg(unix)]
         pub fn pipe() -> io::Result<(Pipe, Pipe)> {
             let (reader, writer) = crate::__process_unix::new_pipe()?;
             Ok((FileDesc(reader), FileDesc(writer)))
+        }
+        #[cfg(not(unix))]
+        pub fn pipe() -> io::Result<(Pipe, Pipe)> {
+            Err(io::Error::__UNSUPPORTED)
         }
     }
 

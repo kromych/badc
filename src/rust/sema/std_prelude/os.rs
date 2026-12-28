@@ -6,10 +6,11 @@ pub mod os {
         };
     }
 
-    #[cfg(unix)]
+    #[cfg(has_descriptors)]
     pub mod fd {
         unsafe extern "C" {
             fn close(fd: i32) -> i32;
+            #[cfg(unix)]
             fn fcntl(fd: i32, command: i32, ...) -> i32;
         }
 
@@ -33,6 +34,11 @@ pub mod os {
             pub const fn __raw(&self) -> RawFd {
                 self.fd
             }
+            #[cfg(not(unix))]
+            pub fn try_clone_to_owned(&self) -> crate::io::Result<OwnedFd> {
+                Err(crate::io::Error::__UNSUPPORTED)
+            }
+            #[cfg(unix)]
             pub fn try_clone_to_owned(&self) -> crate::io::Result<OwnedFd> {
                 const F_DUPFD_CLOEXEC: i32 = if cfg!(target_os = "linux") { 1030 } else { 67 };
                 // The first three numbers are for the standard streams.
@@ -137,6 +143,52 @@ pub mod os {
         }
         impl<T: AsRawFd> AsRawFd for &mut T {
             fn as_raw_fd(&self) -> RawFd { (**self).as_raw_fd() }
+        }
+    }
+
+    /// The bytes of the strings of systems that do not say what these mean.
+    #[cfg(has_descriptors)]
+    pub mod __bytes {
+        pub trait OsStrExt {
+            fn from_bytes(slice: &[u8]) -> &Self;
+            fn as_bytes(&self) -> &[u8];
+        }
+        impl OsStrExt for crate::ffi::OsStr {
+            fn from_bytes(slice: &[u8]) -> &crate::ffi::OsStr {
+                unsafe {
+                    let s = crate::str::from_utf8_unchecked(slice);
+                    crate::ffi::OsStr::new(s)
+                }
+            }
+            fn as_bytes(&self) -> &[u8] {
+                self.as_encoded_bytes()
+            }
+        }
+        pub trait OsStringExt {
+            fn from_vec(vec: crate::vec::Vec<u8>) -> Self;
+            fn into_vec(self) -> crate::vec::Vec<u8>;
+        }
+        impl OsStringExt for crate::ffi::OsString {
+            fn from_vec(vec: crate::vec::Vec<u8>) -> crate::ffi::OsString {
+                crate::ffi::OsString {
+                    inner: unsafe { crate::string::String::from_utf8_unchecked(vec) },
+                }
+            }
+            fn into_vec(self) -> crate::vec::Vec<u8> {
+                self.inner.into_bytes()
+            }
+        }
+    }
+
+    #[cfg(target_os = "wasi")]
+    pub mod wasi {
+        pub mod io {
+            pub use crate::os::fd::*;
+        }
+        pub use super::__bytes as ffi;
+        pub mod prelude {
+            pub use crate::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+            pub use crate::os::wasi::ffi::{OsStrExt, OsStringExt};
         }
     }
 
@@ -305,37 +357,7 @@ pub mod os {
             }
         }
 
-        pub mod ffi {
-            pub trait OsStrExt {
-                fn from_bytes(slice: &[u8]) -> &Self;
-                fn as_bytes(&self) -> &[u8];
-            }
-            impl OsStrExt for crate::ffi::OsStr {
-                fn from_bytes(slice: &[u8]) -> &crate::ffi::OsStr {
-                    unsafe {
-                        let s = crate::str::from_utf8_unchecked(slice);
-                        crate::ffi::OsStr::new(s)
-                    }
-                }
-                fn as_bytes(&self) -> &[u8] {
-                    self.as_encoded_bytes()
-                }
-            }
-            pub trait OsStringExt {
-                fn from_vec(vec: crate::vec::Vec<u8>) -> Self;
-                fn into_vec(self) -> crate::vec::Vec<u8>;
-            }
-            impl OsStringExt for crate::ffi::OsString {
-                fn from_vec(vec: crate::vec::Vec<u8>) -> crate::ffi::OsString {
-                    crate::ffi::OsString {
-                        inner: unsafe { crate::string::String::from_utf8_unchecked(vec) },
-                    }
-                }
-                fn into_vec(self) -> crate::vec::Vec<u8> {
-                    self.inner.into_bytes()
-                }
-            }
-        }
+        pub use super::__bytes as ffi;
 
         pub use crate::__unix_net as net;
 

@@ -2244,7 +2244,8 @@ fn compile_wasi_runtime(
     feature = "modula2",
     feature = "c3",
     feature = "zig",
-    feature = "fortran"
+    feature = "fortran",
+    feature = "rust"
 ))]
 pub(crate) fn refuse_in_process_wasm_target(cli: &Cli) {
     if cli.mode == Mode::Jit && cli.target.is_wasm() {

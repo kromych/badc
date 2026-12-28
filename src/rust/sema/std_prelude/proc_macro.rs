@@ -1,5 +1,6 @@
 /// The interface of procedural macros. A program that the compiler makes runs the macros of a
 /// crate; it gets their tokens and asks its questions through [`bridge`].
+#[cfg(any(unix, windows))]
 pub mod proc_macro {
     use crate::error::Error;
     use crate::ffi::CStr;

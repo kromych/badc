@@ -88,6 +88,15 @@ drop second
 not dropped
 28
 drop of the union with 3
+-- wasm prints
+0x70901 begins with 1
+low half zero
+0x3f800000 other
+drop first
+drop second
+not dropped
+16
+drop of the union with 3
 == rules for unions
 #![allow(warnings)]
 mod p1 { union U { a: u8, b: std::mem::ManuallyDrop<String> } }

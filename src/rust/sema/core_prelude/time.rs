@@ -414,7 +414,7 @@ pub mod time {
     }
     impl crate::error::Error for TryFromFloatSecsError {}
 
-    #[cfg(any(unix, windows))]
+    #[cfg(has_std)]
     pub use crate::__clocks::{Instant, SystemTime, SystemTimeError, UNIX_EPOCH};
     #[cfg(windows)]
     pub(crate) use crate::__clocks::__milliseconds;

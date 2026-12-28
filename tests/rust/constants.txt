@@ -273,6 +273,8 @@ struct B<T: ?Sized> { bytes: [u8; size_of::<&A>() * 2], last: T }
 fn main() { println!("{} {} {}", size_of::<A>(), size_of::<B<u32>>(), size_of::<&B<str>>()); }
 -- prints
 16 20 16
+-- wasm prints
+8 12 8
 == default values of fields
 #![feature(default_field_values)]
 struct P<const N: usize> { a: usize = N * 2, b: [u8; N] = [1; N], c: Option<&'static str> = None }
@@ -328,6 +330,10 @@ fn main() {
 56 32 16
 16 16 16
 24 true
+-- wasm prints
+28 24 8
+8 8 8
+16 true
 == a length that needs itself
 struct S { a: [u8; std::mem::size_of::<S>()] }
 fn main() {}

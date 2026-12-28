@@ -139,17 +139,17 @@ impl Lowerer<'_> {
             },
             "float_to_int_unchecked" => return Ok(cast(values.remove(0), ret)),
             "ptr_add" | "ptr_sub" | "wrapping_ptr_add" | "wrapping_ptr_sub" => {
-                let count = cast(values.remove(1), TY_USIZE);
+                let count = values.remove(1);
                 let ptr = values.remove(0);
-                let elem = types.deref_inner(ptr.ty).unwrap_or(TY_UNIT);
-                let size = hir(HirExprKind::SizeOf(elem), TY_USIZE, span);
-                let bytes = HirExpr::wrapping(BuiltinIntOp::WrappingMul, count, size);
-                let op = match name {
-                    "ptr_add" => BuiltinIntOp::OffsetAdd,
-                    "ptr_sub" => BuiltinIntOp::OffsetSub,
-                    "wrapping_ptr_add" => BuiltinIntOp::WrappingAdd,
-                    _ => BuiltinIntOp::WrappingSub,
+                let (by, op) = match name {
+                    "ptr_add" => (BuiltinIntOp::OffsetMul, BuiltinIntOp::OffsetAdd),
+                    "ptr_sub" => (BuiltinIntOp::OffsetMul, BuiltinIntOp::OffsetSub),
+                    "wrapping_ptr_add" => (BuiltinIntOp::WrappingMul, BuiltinIntOp::WrappingAdd),
+                    _ => (BuiltinIntOp::WrappingMul, BuiltinIntOp::WrappingSub),
                 };
+                let elem = types.deref_inner(ptr.ty).unwrap_or(TY_UNIT);
+                let size = hir(HirExprKind::SizeOf(elem), count.ty, span);
+                let bytes = HirExpr::wrapping(by, count, size);
                 let addr = HirExpr::wrapping(op, cast(ptr, TY_USIZE), bytes);
                 return Ok(cast(HirExpr { span, ..addr }, ret));
             }
@@ -188,6 +188,7 @@ impl Lowerer<'_> {
             "abort" | "unreachable" => stop(span),
             "__compiler_fence" => HirExprKind::CompilerFence,
             "spin_loop" => HirExprKind::SpinLoop,
+            "__memory_pages" => HirExprKind::MemoryPages(values.pop().map(Box::new)),
             _ => {
                 let msg = alloc::format!("the intrinsic `{name}` is not known");
                 return self.err(span, msg);
@@ -329,7 +330,8 @@ impl Lowerer<'_> {
     fn vtable_word(&mut self, vtable: HirExpr, index: i128) -> HirExpr {
         let span = vtable.span;
         let ptr = self.sema.types.intern_ptr(false, TY_USIZE);
-        let offset = HirExpr::int(index * 8, TY_USIZE, span);
+        let word = i128::from(self.sema.types.word().bytes());
+        let offset = HirExpr::int(index * word, TY_USIZE, span);
         let at = HirExpr::wrapping(BuiltinIntOp::WrappingAdd, vtable, offset);
         unary(UnaryOp::Deref, cast(at, ptr), TY_USIZE)
     }

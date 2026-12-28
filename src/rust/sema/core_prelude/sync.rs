@@ -979,9 +979,9 @@ pub mod sync {
         fn cause(&self) -> crate::option::Option<&dyn crate::error::Error> { (**self).cause() }
     }
 
-    #[cfg(any(unix, windows))]
+    #[cfg(has_std)]
     pub use crate::__mpsc as mpsc;
-    #[cfg(any(unix, windows))]
+    #[cfg(has_std)]
     pub use crate::__sync::{
         Barrier, BarrierWaitResult, Condvar, LazyLock, LockResult, Mutex, MutexGuard, ONCE_INIT, Once,
         OnceLock, OnceState, PoisonError, ReentrantLock, ReentrantLockGuard, RwLock, RwLockReadGuard,

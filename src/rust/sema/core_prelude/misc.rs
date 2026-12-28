@@ -3,6 +3,36 @@ pub mod arch {
     pub mod aarch64;
     #[cfg(target_arch = "x86_64")]
     pub mod x86_64;
+    #[cfg(target_arch = "wasm32")]
+    pub use self::__wasm as wasm32;
+    #[cfg(target_arch = "wasm64")]
+    pub use self::__wasm as wasm64;
+
+    // TODO: the vectors of the `simd128` feature.
+    #[cfg(target_family = "wasm")]
+    pub mod __wasm {
+        #[rustc_intrinsic = "__memory_pages"]
+        fn pages() -> usize;
+        #[rustc_intrinsic = "__memory_pages"]
+        fn grow(delta: usize) -> usize;
+
+        /// The size of the memory in pages of 64 KiB.
+        #[inline]
+        pub fn memory_size<const MEM: u32>() -> usize {
+            const { assert!(MEM == 0) };
+            pages()
+        }
+        /// Adds pages to the memory and returns its size before, or `usize::MAX` on failure.
+        #[inline]
+        pub fn memory_grow<const MEM: u32>(delta: usize) -> usize {
+            const { assert!(MEM == 0) };
+            grow(delta)
+        }
+        #[inline]
+        pub fn unreachable() -> ! {
+            crate::intrinsics::abort()
+        }
+    }
 }
 
 #[macro_export]

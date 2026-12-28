@@ -467,7 +467,8 @@ impl TypeTable {
         match *self.get(id) {
             // The pointer to the vtable.
             TypeKind::Ptr { inner, .. } if self.metadata(inner) == Metadata::Vtable => {
-                Some(Niche::new(IntKind::Usize, 1, IntKind::Usize.mask())?.after(8))
+                let address = self.word.unsigned();
+                Some(Niche::new(address, 1, address.mask())?.after(self.word.bytes()))
             }
             TypeKind::Array { elem, len } if len > 0 => self.niche(elem),
             TypeKind::Bool | TypeKind::Char | TypeKind::Ref { .. } | TypeKind::FnPtr(_) => {
@@ -480,12 +481,13 @@ impl TypeTable {
 
     /// The scalar at the start of the type if the rest has no size: its type, and the first and
     /// the last value.
-    fn scalar(&self, id: TypeId) -> Option<(IntKind, u128, u128)> {
-        let address = |first| (IntKind::Usize, first, IntKind::Usize.mask());
+    fn scalar(&self, id: TypeId) -> Option<(FixedInt, u128, u128)> {
+        let all_from = |first, kind: FixedInt| (kind, first, kind.mask());
+        let address = |first| all_from(first, self.word.unsigned());
         Some(match self.get(id) {
-            TypeKind::Bool => (IntKind::U8, 0, 1),
-            TypeKind::Char => (IntKind::U32, 0, 0x10_FFFF),
-            TypeKind::Int(kind) => (*kind, 0, kind.mask()),
+            TypeKind::Bool => (FixedInt::U8, 0, 1),
+            TypeKind::Char => (FixedInt::U32, 0, 0x10_FFFF),
+            TypeKind::Int(kind) => all_from(0, kind.fixed(self.word)),
             TypeKind::Ptr { .. } => address(0),
             TypeKind::Ref { .. } | TypeKind::FnPtr(_) => address(1),
             TypeKind::Struct(s) => {
@@ -501,7 +503,7 @@ impl TypeTable {
 
     /// The type, the first, and the last value of the scalar at the start of a struct that has
     /// not all the values of the scalar.
-    pub fn own_range(&self, id: TypeId) -> Option<(IntKind, u128, u128)> {
+    pub fn own_range(&self, id: TypeId) -> Option<(FixedInt, u128, u128)> {
         match self.get(id) {
             TypeKind::Struct(s) if s.repr.first_value.or(s.repr.last_value).is_some() => {
                 self.scalar(id)

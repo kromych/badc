@@ -145,6 +145,7 @@ fn main() {
     });
     println!("panicking: {}", std::thread::panicking());
 }
+-- wasm lacks unwinding
 -- prints
 closure
   drop captured, panicking: true
@@ -284,6 +285,7 @@ fn main() {
         drop(move || drop(captured));
     });
 }
+-- wasm lacks unwinding
 -- prints
 fields: 1 2! 3 4 before caught true
 destructor of its own: outer! 1 2 caught true
@@ -356,6 +358,7 @@ fn main() {
     });
     println!("once cell {:?} {}", cell.get(), cell.get_or_init(|| 8));
 }
+-- wasm lacks unwinding
 -- prints
 mutex true true
 6
@@ -411,6 +414,7 @@ fn main() {
     });
     println!("{:?}", caught.unwrap_err().downcast_ref::<&str>());
 }
+-- wasm lacks unwinding
 -- prints
 drop local
 Some("in a thread")
@@ -488,6 +492,7 @@ fn main() {
         println!();
     }
 }
+-- wasm lacks unwinding
 -- prints
 0: ~first ~captured [0] [`async fn` resumed after panicking] [`async fn` resumed after panicking] [`async fn` resumed after panicking] [`async fn` resumed after panicking] |
 1: pending ~awaited ~second ~first ~captured [1] [`async fn` resumed after panicking] [`async fn` resumed after panicking] [`async fn` resumed after panicking] |
@@ -574,6 +579,7 @@ fn main() {
         });
     });
 }
+-- wasm lacks unwinding
 -- prints
 return: last ! first value
 early return: ! first early
@@ -737,6 +743,7 @@ fn main() {
     });
     check("hash set", || values(20), |v| drop(HashSet::<V>::from_iter(v.drain(..))));
 }
+-- wasm lacks unwinding
 -- prints
 retain
 dedup
@@ -794,6 +801,7 @@ fn main() {
     println!("{:?}", catch_unwind(|| first(1)).ok());
     println!("{:?}", catch_unwind(|| first(2)).unwrap_err().downcast_ref::<i32>());
 }
+-- wasm lacks unwinding
 -- prints
 drop third
 drop second

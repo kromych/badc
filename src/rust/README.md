@@ -122,6 +122,8 @@ with their type parameters, and ends at the first frame that is not of a Rust fu
 - A state that must not occur has no representation: an enum instead of a flag
   with a field that is valid only sometimes, and one list instead of two that
   have to agree.
+- The size of an address comes from the target: `Word` in `types.rs`. The library asks
+  for `target_pointer_width`.
 - A body is checked once. An instance takes its types from that check and never
   infers any.
 
@@ -129,7 +131,8 @@ with their type parameters, and ends at the first frame that is not of a Rust fu
 
 `tests/rust/<topic>.txt` holds programs with the output or the first error that
 they must give, and `tests/rust_programs.rs` describes the format. The unit tests
-are in `src/rust/tests`.
+are in `src/rust/tests`. The programs also run for `wasm32-wasi` if there is `node`:
+this is the target with 4-byte pointers and without unwinding.
 
 An expected result comes from the reference compiler, not from badc:
 
@@ -156,4 +159,6 @@ With the feature `codegen_test` there are aids for work on the checks:
   x86-64. With `-O`, backtraces do not list calls that were inlined.
 - **Identifiers** are not normalized: two spellings of a letter with an accent are two
   names.
-- **Targets.** There is no code for WebAssembly.
+- **WebAssembly.** A panic ends the program; there are no exceptions of WebAssembly
+  that could run destructors. `core::arch::wasm32` has no vectors and no atomics, and
+  WASI has no `std::net` but the addresses.

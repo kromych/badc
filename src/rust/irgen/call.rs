@@ -2,13 +2,15 @@
 
 use alloc::vec::Vec;
 
-use crate::badc_codegen::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::ir::{ArgWidths, FpMask, ValueId};
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types::void_ty;
 use crate::rust::call_kind::Abi;
 use crate::rust::hir::*;
 use crate::rust::types::*;
 
 use super::expr::{AggDst, FnIrGen, IrVal};
-use super::{AbiSig, compute_abi_sig, load_kind_for, store_kind_for};
+use super::{AbiSig, CSig, VTABLE_HEAD, compute_abi_sig, load_kind_for, store_kind_for};
 
 pub(super) enum CallTarget {
     Direct(usize),
@@ -127,13 +129,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         params: Vec<TypeId>,
         ret: TypeId,
     ) -> Callee {
-        let data = self.b.load(object, LoadKind::I64);
-        let vtable = self.b.binop_imm(BinOp::Add, object, 8);
-        let vtable = self.b.load(vtable, LoadKind::I64);
-        let at = self
-            .b
-            .binop_imm(BinOp::Add, vtable, ((3 + slot) * 8) as i64);
-        let function = self.b.load(at, LoadKind::I64);
+        let (data, vtable) = self.load_wide(object);
+        let function = self.vtable_word(vtable, VTABLE_HEAD + slot as u64);
         Callee {
             target: CallTarget::Indirect(function),
             abi: compute_abi_sig(self.types(), self.m.target, abi, &params, ret),
@@ -141,6 +138,35 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             first: Some(data),
             is_variadic: false,
             can_panic: abi.unwinds(),
+        }
+    }
+
+    /// Calls the function `name` of the C library.
+    pub(super) fn call_c(&mut self, name: &str, sig: CSig<'_>, args: Vec<ValueId>) -> ValueId {
+        let callee = self.m.c_function(name, sig);
+        let (mut fp_mask, mut widths) = (FpMask::EMPTY, ArgWidths::default());
+        for (i, &ty) in sig.params.iter().enumerate() {
+            if self.types().is_float(ty) {
+                fp_mask.set(i);
+            }
+            widths.set(i, load_kind_for(self.types(), ty).bytes() as u32);
+        }
+        let is_fp = self.types().is_float(sig.ret);
+        let call = self.b.call_c(callee, args, fp_mask, is_fp);
+        self.b.set_call_arg_widths(call, widths);
+        call
+    }
+
+    /// Calls `function` with addresses or lengths. It has no result.
+    pub(super) fn call_with_words(&mut self, function: ValueId, args: Vec<ValueId>) {
+        let (count, widths) = (args.len(), self.word_widths(args.len()));
+        let (fp, conv) = (FpMask::EMPTY, CallConv::Target);
+        let call = self
+            .b
+            .call_indirect(function, args, false, count, false, fp, conv);
+        self.b.set_call_arg_widths(call, widths);
+        if self.m.target.is_wasm() {
+            self.b.set_call_ret_type_tag(call, Some(void_ty()));
         }
     }
 
@@ -164,6 +190,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let mut arg_aggs: Vec<Option<u32>> = Vec::new();
         let mut fp_mask = FpMask::EMPTY;
         let mut widths = ArgWidths::default();
+        let word = self.word() as u32;
 
         // Of the result, which nothing else has access to.
         let memory = dst.or_else(|| self.memory_for(ret_ty));
@@ -172,7 +199,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         {
             call_args.push(self.agg_dst_addr(memory));
             arg_aggs.push(None);
-            widths.set(0, 8);
+            widths.set(0, word);
         }
 
         let mut abi_idx = usize::from(abi.ret_abi.is_out_ptr());
@@ -180,16 +207,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if let Some(p0) = first_raw_ptr {
             let arg_pos = call_args.len();
             if let Some(desc) = abi.param_agg_descs.get(abi_idx).cloned().flatten() {
-                let slot = self.alloc_temp_slot(TY_U64);
+                let slot = self.alloc_temp_slot(TY_USIZE);
                 let addr = self.b.local_addr(slot);
-                self.b.store(addr, p0, StoreKind::I64);
+                self.store_word(addr, p0);
                 call_args.push(addr);
                 arg_aggs.push(Some(self.b.intern_agg_desc(desc)));
             } else {
                 call_args.push(p0);
                 arg_aggs.push(None);
             }
-            widths.set(arg_pos, 8);
+            widths.set(arg_pos, word);
             abi_idx += 1;
         }
         let last_write = args.iter().rposition(HirExpr::may_write).unwrap_or(0);
@@ -218,7 +245,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let addr = self.materialize_addr(val, aty);
                 call_args.push(addr);
                 arg_aggs.push(desc.map(|d| self.b.intern_agg_desc(d.clone())));
-                widths.set(arg_pos, 8);
+                widths.set(arg_pos, word);
             } else if let Some(fk) = self.types().float_kind(abi_aty) {
                 let mut fv = self.as_scalar(val, abi_aty);
                 // C variadic default argument promotion promotes `f32` -> `f64`.
@@ -275,6 +302,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         };
 
         self.b.set_call_arg_widths(call_v, widths);
+        if self.m.target.is_wasm() {
+            self.b.set_call_ret_type_tag(call_v, abi.ret_c5_tag);
+        }
         if is_variadic {
             self.b.set_call_variadic(call_v, fixed_count);
         }
@@ -333,10 +363,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         };
         if abi_ret == TY_F32 {
             self.b.mark_f32(v)
-        } else if self.types().is_int(norm_ty) || norm_ty == TY_BOOL {
-            self.normalize_int(v, norm_ty)
         } else {
-            v
+            self.normalize_int(v, norm_ty)
         }
     }
 }

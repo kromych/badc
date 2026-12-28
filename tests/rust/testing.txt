@@ -79,6 +79,7 @@ fn a_thread_that_panics() {
     let failed = thread::Builder::new().name("inner".into()).spawn(|| panic!("in a thread"));
     assert!(failed.unwrap().join().is_err());
 }
+-- wasm lacks unwinding
 -- tests --show-output
 
 running 13 tests
@@ -213,6 +214,7 @@ fn c() {
 }
 #[test]
 fn d() {}
+-- wasm lacks unwinding
 -- tests -q
 
 running 4 tests

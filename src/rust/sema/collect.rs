@@ -227,11 +227,13 @@ impl Sema {
     /// Declares the items of an `extern` block. The first library is the one they are looked for in.
     fn collect_extern_block(&mut self, mod_id: usize, block: ExternBlock) {
         let links: Vec<_> = block.links.into_iter().map(Rc::new).collect();
+        let wasm_module: Option<Rc<str>> = block.wasm_module.map(Rc::from);
         for item in block.items {
             let by = item.decl;
             let import = |name: &str| Import {
                 symbol: self.foreign_symbol(name, &item.attrs),
                 library: links.first().cloned(),
+                wasm_module: wasm_module.clone(),
                 ordinal: item.ordinal,
             };
             match item.kind {

@@ -45,8 +45,8 @@ use super::span::{CrateText, Edition, Origin, Source, SourceMap, Span};
 use super::token::{Delim, FragGroup, Kw, Token, TokenKind, is_reserved};
 use super::unstable::Unstable;
 
-pub(crate) use cfg::has_std;
 pub use cfg::{CfgContext, cfg_name};
+pub(crate) use cfg::{has_descriptors, has_std};
 use expand::CallSite;
 use files::{Dirs, ModuleFile};
 

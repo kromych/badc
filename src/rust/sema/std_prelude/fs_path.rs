@@ -834,7 +834,7 @@ pub mod fs {
         canonicalize, copy, hard_link, metadata, read_dir, read_link, remove_dir, remove_dir_all,
         remove_file, rename, set_permissions, symlink_metadata, DirEntry, File, ReadDir,
     };
-    #[cfg(unix)]
+    #[cfg(has_descriptors)]
     pub(crate) use self::sys::c_path as __c_path;
     #[cfg(windows)]
     pub(crate) use self::sys::{full_path as __full_path, symlink as __symlink, w_path as __long_path};
@@ -886,7 +886,7 @@ pub mod fs {
                 fn read_buf(&mut self, cursor: io::BorrowedCursor<'_, u8>) -> io::Result<()> {
                     io::__read_into(cursor, |buf| self.__read(buf))
                 }
-                fn is_read_vectored(&self) -> bool { cfg!(unix) }
+                fn is_read_vectored(&self) -> bool { cfg!(has_descriptors) }
                 fn read_to_end(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
                     let size = self.remaining();
                     buf.try_reserve(size.unwrap_or(0))?;
@@ -903,7 +903,7 @@ pub mod fs {
                 fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
                     self.__write_vectored(bufs)
                 }
-                fn is_write_vectored(&self) -> bool { cfg!(unix) }
+                fn is_write_vectored(&self) -> bool { cfg!(has_descriptors) }
                 fn flush(&mut self) -> io::Result<()> { Ok(()) }
             }
             impl Seek for $file {
@@ -2156,6 +2156,391 @@ pub mod fs {
                 copyfile_state_get(state.0, COPYFILE_STATE_COPIED, (&raw mut copied).cast())
             })?;
             Ok(copied as u64)
+        }
+    }
+
+    /// The files of the directories that the host opens for a program. They have no
+    /// permissions, and the C library does not make links or set times.
+    #[cfg(target_os = "wasi")]
+    mod sys {
+        use super::*;
+        use crate::ffi::{CStr, CString, OsStr, c_char, c_int, c_long, c_ulong, c_void};
+        use crate::io::{__cvt, __errno};
+        use crate::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+        use crate::os::wasi::ffi::OsStrExt;
+
+        const O_WRONLY: c_int = 1;
+        const O_RDWR: c_int = 2;
+        const O_CREAT: c_int = 0x40;
+        const O_EXCL: c_int = 0x80;
+        const O_TRUNC: c_int = 0x200;
+        const O_APPEND: c_int = 0x400;
+        const S_IFMT: u32 = 0o170000;
+        const S_IFDIR: u32 = 0o040000;
+        const S_IFREG: u32 = 0o100000;
+        const S_IFLNK: u32 = 0o120000;
+        const DT_UNKNOWN: u8 = 0;
+
+        #[derive(Copy, Clone)]
+        #[repr(C)]
+        struct Timespec {
+            secs: i64,
+            nanos: c_long,
+        }
+        /// `struct stat`.
+        #[derive(Clone)]
+        #[repr(C)]
+        pub struct FileAttr {
+            dev: u64,
+            ino: u64,
+            nlink: c_int,
+            mode: u32,
+            uid: u32,
+            gid: u32,
+            rdev: u64,
+            size: i64,
+            blksize: c_int,
+            blocks: i64,
+            accessed: Timespec,
+            modified: Timespec,
+            changed: Timespec,
+        }
+        /// `struct dirent`.
+        #[repr(C)]
+        struct Dirent {
+            ino: c_ulong,
+            off: c_long,
+            reclen: u16,
+            kind: u8,
+            name: [c_char; 256],
+        }
+
+        unsafe extern "C" {
+            #[link_name = "open"]
+            fn c_open(path: *const c_char, flags: c_int, ...) -> c_int;
+            #[link_name = "read"]
+            fn c_read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
+            #[link_name = "write"]
+            fn c_write(fd: c_int, buf: *const c_void, count: usize) -> isize;
+            fn readv(fd: c_int, bufs: *const c_void, count: c_int) -> isize;
+            fn writev(fd: c_int, bufs: *const c_void, count: c_int) -> isize;
+            fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64;
+            fn ftruncate(fd: c_int, length: i64) -> c_int;
+            fn fsync(fd: c_int) -> c_int;
+            fn fdatasync(fd: c_int) -> c_int;
+            fn mkdir(path: *const c_char, mode: u32) -> c_int;
+            fn rmdir(path: *const c_char) -> c_int;
+            fn unlink(path: *const c_char) -> c_int;
+            #[link_name = "rename"]
+            fn c_rename(from: *const c_char, to: *const c_char) -> c_int;
+            fn opendir(path: *const c_char) -> *mut c_void;
+            fn readdir(dir: *mut c_void) -> *mut Dirent;
+            fn closedir(dir: *mut c_void) -> c_int;
+            #[link_name = "stat"]
+            fn c_stat(path: *const c_char, buf: *mut FileAttr) -> c_int;
+            #[link_name = "lstat"]
+            fn c_lstat(path: *const c_char, buf: *mut FileAttr) -> c_int;
+            fn fstat(fd: c_int, buf: *mut FileAttr) -> c_int;
+        }
+
+        /// The path as a C string.
+        pub fn c_path<P: AsRef<Path> + ?Sized>(path: &P) -> io::Result<CString> {
+            CString::new(path.as_ref().as_os_str().as_bytes()).map_err(|_| {
+                Error::__const(ErrorKind::InvalidInput, "file name contained an unexpected NUL byte")
+            })
+        }
+        fn unsupported<T>() -> io::Result<T> { Err(Error::__UNSUPPORTED) }
+
+        /// An open file descriptor.
+        pub struct File(OwnedFd);
+        impl File {
+            fn fd(&self) -> c_int { self.0.as_raw_fd() }
+            pub fn sync_all(&self) -> io::Result<()> {
+                __cvt(unsafe { fsync(self.fd()) }).map(drop)
+            }
+            pub fn sync_data(&self) -> io::Result<()> {
+                __cvt(unsafe { fdatasync(self.fd()) }).map(drop)
+            }
+            pub fn set_len(&self, size: u64) -> io::Result<()> {
+                let size = i64::try_from(size).map_err(|e| Error::new(ErrorKind::InvalidInput, e))?;
+                __cvt(unsafe { ftruncate(self.fd(), size) }).map(drop)
+            }
+            pub fn metadata(&self) -> io::Result<Metadata> {
+                FileAttr::read(|buf| unsafe { fstat(self.fd(), buf) })
+            }
+            pub fn try_clone(&self) -> io::Result<File> { self.0.try_clone().map(File) }
+            pub fn set_permissions(&self, _: Permissions) -> io::Result<()> { unsupported() }
+            pub fn set_times(&self, _: super::FileTimes) -> io::Result<()> { unsupported() }
+            pub fn lock(&self) -> io::Result<()> { unsupported() }
+            pub fn lock_shared(&self) -> io::Result<()> { unsupported() }
+            pub fn unlock(&self) -> io::Result<()> { unsupported() }
+            pub fn try_lock(&self) -> Result<(), TryLockError> {
+                Err(TryLockError::Error(Error::__UNSUPPORTED))
+            }
+            pub fn try_lock_shared(&self) -> Result<(), TryLockError> { self.try_lock() }
+
+            pub(super) fn __read(&self, buf: &mut [u8]) -> io::Result<usize> {
+                let read = unsafe { c_read(self.fd(), buf.as_mut_ptr().cast(), buf.len()) };
+                Ok(__cvt(read)? as usize)
+            }
+            pub(super) fn __write(&self, buf: &[u8]) -> io::Result<usize> {
+                let written = unsafe { c_write(self.fd(), buf.as_ptr().cast(), buf.len()) };
+                Ok(__cvt(written)? as usize)
+            }
+            // `IoSlice` and `IoSliceMut` have the layout of `iovec`.
+            pub(super) fn __read_vectored(&self, bufs: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
+                let count = bufs.len() as c_int;
+                Ok(__cvt(unsafe { readv(self.fd(), bufs.as_mut_ptr().cast(), count) })? as usize)
+            }
+            pub(super) fn __write_vectored(&self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+                let count = bufs.len() as c_int;
+                Ok(__cvt(unsafe { writev(self.fd(), bufs.as_ptr().cast(), count) })? as usize)
+            }
+            pub(super) fn __seek(&self, pos: SeekFrom) -> io::Result<u64> {
+                let (whence, offset) = match pos {
+                    SeekFrom::Start(offset) => (0, offset as i64),
+                    SeekFrom::Current(offset) => (1, offset),
+                    SeekFrom::End(offset) => (2, offset),
+                };
+                Ok(__cvt(unsafe { lseek(self.fd(), offset, whence) })? as u64)
+            }
+        }
+        impl fmt::Debug for File {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct("File").field("fd", &self.fd()).finish()
+            }
+        }
+        impl AsFd for File {
+            fn as_fd(&self) -> BorrowedFd<'_> { self.0.as_fd() }
+        }
+        impl AsRawFd for File {
+            fn as_raw_fd(&self) -> RawFd { self.fd() }
+        }
+        impl IntoRawFd for File {
+            fn into_raw_fd(self) -> RawFd { self.0.into_raw_fd() }
+        }
+        impl FromRawFd for File {
+            unsafe fn from_raw_fd(fd: RawFd) -> File { File(unsafe { OwnedFd::from_raw_fd(fd) }) }
+        }
+        impl From<OwnedFd> for File {
+            fn from(fd: OwnedFd) -> File { File(fd) }
+        }
+        impl From<File> for OwnedFd {
+            fn from(file: File) -> OwnedFd { file.0 }
+        }
+
+        #[derive(Clone, Debug)]
+        pub struct OpenOptions {
+            pub read: bool,
+            pub write: bool,
+            pub append: bool,
+            pub truncate: bool,
+            pub create: bool,
+            pub create_new: bool,
+        }
+        impl OpenOptions {
+            pub fn new() -> OpenOptions {
+                OpenOptions {
+                    read: false,
+                    write: false,
+                    append: false,
+                    truncate: false,
+                    create: false,
+                    create_new: false,
+                }
+            }
+        }
+        pub fn open(path: &Path, options: &super::OpenOptions) -> io::Result<File> {
+            options.check()?;
+            let path = c_path(path)?;
+            let o = &options.0;
+            let mut flags = match (o.read, o.write || o.append) {
+                (true, true) => O_RDWR,
+                (false, true) => O_WRONLY,
+                _ => 0,
+            };
+            for (is_set, flag) in [
+                (o.append, O_APPEND),
+                (o.create || o.create_new, O_CREAT),
+                (o.create_new, O_EXCL),
+                (o.truncate && !o.create_new, O_TRUNC),
+            ] {
+                flags |= if is_set { flag } else { 0 };
+            }
+            let fd = __cvt(unsafe { c_open(path.as_ptr(), flags, 0o666 as c_int) })?;
+            Ok(unsafe { File::from_raw_fd(fd) })
+        }
+
+        #[derive(Clone, PartialEq, Eq, Debug)]
+        pub struct FilePermissions {
+            readonly: bool,
+        }
+        impl FilePermissions {
+            pub fn readonly(&self) -> bool { self.readonly }
+            pub fn set_readonly(&mut self, readonly: bool) { self.readonly = readonly; }
+        }
+
+        #[derive(Copy, Clone, PartialEq, Eq, Hash)]
+        pub struct FileType(u32);
+        impl FileType {
+            pub fn is_dir(&self) -> bool { self.0 == S_IFDIR }
+            pub fn is_file(&self) -> bool { self.0 == S_IFREG }
+            pub fn is_symlink(&self) -> bool { self.0 == S_IFLNK }
+        }
+
+        #[derive(Copy, Clone, Debug, Default)]
+        pub struct FileTimes {
+            pub accessed: Option<SystemTime>,
+            pub modified: Option<SystemTime>,
+        }
+
+        impl FileAttr {
+            fn read(call: impl FnOnce(*mut FileAttr) -> c_int) -> io::Result<Metadata> {
+                let mut found = unsafe { crate::mem::zeroed() };
+                __cvt(call(&mut found))?;
+                Ok(Metadata(found))
+            }
+            pub fn file_type(&self) -> FileType { FileType(self.mode & S_IFMT) }
+            pub fn size(&self) -> u64 { self.size as u64 }
+            pub fn permissions(&self) -> FilePermissions { FilePermissions { readonly: false } }
+            pub fn modified(&self) -> SystemTime { self.modified.time() }
+            pub fn accessed(&self) -> SystemTime { self.accessed.time() }
+            pub fn created(&self) -> io::Result<SystemTime> { unsupported() }
+        }
+        impl Timespec {
+            fn time(self) -> SystemTime {
+                UNIX_EPOCH + Duration::new(self.secs as u64, self.nanos as u32)
+            }
+        }
+
+        /// An open directory, closed when its iterator and all entries are gone.
+        struct Stream {
+            dir: *mut c_void,
+            root: PathBuf,
+        }
+        // The stream is read only through `&mut ReadDir`.
+        unsafe impl Send for Stream {}
+        unsafe impl Sync for Stream {}
+        impl Drop for Stream {
+            fn drop(&mut self) { unsafe { closedir(self.dir) }; }
+        }
+
+        pub struct ReadDir {
+            stream: Arc<Stream>,
+            done: bool,
+        }
+        impl fmt::Debug for ReadDir {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_tuple("ReadDir").field(&self.stream.root).finish()
+            }
+        }
+        impl Iterator for ReadDir {
+            type Item = io::Result<DirEntry>;
+            fn next(&mut self) -> Option<io::Result<DirEntry>> {
+                while !self.done {
+                    // A null pointer means an error only if `errno` was set by the call.
+                    let entry = unsafe {
+                        *__errno() = 0;
+                        readdir(self.stream.dir)
+                    };
+                    if entry.is_null() {
+                        self.done = true;
+                        let error = Error::last_os_error();
+                        return (error.raw_os_error() != Some(0)).then_some(Err(error));
+                    }
+                    let name = unsafe { CStr::from_ptr((&raw const (*entry).name).cast()) };
+                    if name != c"." && name != c".." {
+                        let kind = unsafe { (*entry).kind };
+                        let (name, stream) = (name.to_owned(), self.stream.clone());
+                        return Some(Ok(DirEntry { stream, kind, name }));
+                    }
+                }
+                None
+            }
+        }
+
+        pub struct DirEntry {
+            stream: Arc<Stream>,
+            kind: u8,
+            name: CString,
+        }
+        impl DirEntry {
+            pub fn path(&self) -> PathBuf { self.stream.root.join(self.file_name()) }
+            pub fn file_name(&self) -> OsString { OsStr::from_bytes(self.name.to_bytes()).to_os_string() }
+            pub fn metadata(&self) -> io::Result<Metadata> { symlink_metadata(self.path()) }
+            pub fn file_type(&self) -> io::Result<super::FileType> {
+                if self.kind == DT_UNKNOWN {
+                    return self.metadata().map(|m| m.file_type());
+                }
+                // `DTTOIF`: the entry kinds are the type bits of a file mode.
+                Ok(super::FileType(FileType(u32::from(self.kind) << 12)))
+            }
+        }
+        pub fn read_dir<P: AsRef<Path>>(path: P) -> io::Result<ReadDir> {
+            let root = path.as_ref().to_path_buf();
+            let dir = unsafe { opendir(c_path(&path)?.as_ptr()) };
+            if dir.is_null() {
+                return Err(Error::last_os_error());
+            }
+            Ok(ReadDir { stream: Arc::new(Stream { dir, root }), done: false })
+        }
+
+        #[derive(Debug)]
+        pub struct DirBuilder(());
+        impl DirBuilder {
+            pub fn new() -> DirBuilder { DirBuilder(()) }
+            pub fn mkdir(&self, path: &Path) -> io::Result<()> {
+                let path = c_path(path)?;
+                __cvt(unsafe { mkdir(path.as_ptr(), 0o777) }).map(drop)
+            }
+        }
+
+        pub fn metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
+            let path = c_path(&path)?;
+            FileAttr::read(|buf| unsafe { c_stat(path.as_ptr(), buf) })
+        }
+        pub fn symlink_metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
+            let path = c_path(&path)?;
+            FileAttr::read(|buf| unsafe { c_lstat(path.as_ptr(), buf) })
+        }
+        pub fn remove_file<P: AsRef<Path>>(path: P) -> io::Result<()> {
+            let path = c_path(&path)?;
+            __cvt(unsafe { unlink(path.as_ptr()) }).map(drop)
+        }
+        pub fn remove_dir<P: AsRef<Path>>(path: P) -> io::Result<()> {
+            let path = c_path(&path)?;
+            __cvt(unsafe { rmdir(path.as_ptr()) }).map(drop)
+        }
+        pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> {
+            let (from, to) = (c_path(&from)?, c_path(&to)?);
+            __cvt(unsafe { c_rename(from.as_ptr(), to.as_ptr()) }).map(drop)
+        }
+        pub fn hard_link<P: AsRef<Path>, Q: AsRef<Path>>(_: P, _: Q) -> io::Result<()> {
+            unsupported()
+        }
+        pub fn soft_link(_: &Path, _: &Path) -> io::Result<()> { unsupported() }
+        pub fn read_link<P: AsRef<Path>>(_: P) -> io::Result<PathBuf> { unsupported() }
+        pub fn canonicalize<P: AsRef<Path>>(_: P) -> io::Result<PathBuf> { unsupported() }
+        pub fn set_permissions<P: AsRef<Path>>(_: P, _: Permissions) -> io::Result<()> {
+            unsupported()
+        }
+        pub fn remove_dir_all<P: AsRef<Path>>(path: P) -> io::Result<()> {
+            let path = path.as_ref();
+            if !symlink_metadata(path)?.is_dir() {
+                return remove_file(path);
+            }
+            for entry in read_dir(path)? {
+                let entry = entry?;
+                allow_missing(match entry.file_type()?.is_dir() {
+                    true => remove_dir_all(entry.path()),
+                    false => remove_file(entry.path()),
+                })?;
+            }
+            allow_missing(remove_dir(path))
+        }
+        pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {
+            let (mut reader, _) = open_source(from.as_ref())?;
+            io::copy(&mut reader, &mut File::create(to)?)
         }
     }
 

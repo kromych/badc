@@ -93,10 +93,14 @@ mod __random {
         assert_eq!(status, 0, "failed to generate random data");
     }
 
-    /// There is no source of randomness but the addresses of objects.
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    #[cfg(target_os = "wasi")]
     fn fill(keys: &mut [u64; 2]) {
-        let local = 0u8;
-        *keys = [&raw const local as u64, fill as fn(&mut [u64; 2]) as usize as u64];
+        #[link(wasm_import_module = "wasi_snapshot_preview1")]
+        unsafe extern "C" {
+            /// The addresses of WASI have 32 bits, also on `wasm64`.
+            fn random_get(bytes: u32, count: u32) -> i32;
+        }
+        let status = unsafe { random_get(keys.as_mut_ptr().addr() as u32, 16) };
+        assert_eq!(status, 0, "failed to generate random data");
     }
 }

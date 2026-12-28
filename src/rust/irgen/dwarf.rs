@@ -14,8 +14,8 @@ use crate::badc_codegen::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
 
 use crate::rust::names;
 use crate::rust::types::{
-    EnumType, FloatKind, IntKind, StructFieldInfo, TY_U8, Tag, TypeId, TypeKind, TypeTable,
-    int_type,
+    EnumType, FixedInt, FloatKind, IntKind, StructFieldInfo, TY_U8, Tag, TypeId, TypeKind,
+    TypeTable, int_type,
 };
 
 pub(crate) struct DwarfBuilder {
@@ -79,7 +79,7 @@ impl DwarfBuilder {
                 }
                 TypeKind::Ref { .. } | TypeKind::Ptr { .. } if types.is_fat_ptr(tid) => {
                     let sid = me.structs.len();
-                    let mut sd = StructDef::empty(types.type_name(tid), 16, 8, false);
+                    let mut sd = StructDef::empty(types.type_name(tid), size, align, false);
                     sd.is_anonymous = true;
                     if types.is_str_ref(tid) {
                         sd.string_view = true;
@@ -176,11 +176,9 @@ impl DwarfBuilder {
                 let mut ptr_field = StructField::plain(String::from("ptr"), 0, 0);
                 ObjectType::pointer_to(&RustShapes { dwarf: self, types }, elem)
                     .apply_to_field(&mut ptr_field);
-                let len_field = StructField::plain(
-                    String::from("len"),
-                    8,
-                    (Ty::LongLong as i64) | UNSIGNED_BIT,
-                );
+                let word = types.word().bytes();
+                let len_field =
+                    StructField::plain(String::from("len"), word as usize, int_tag(word, false));
                 alloc::vec![ptr_field, len_field]
             }
             TypeKind::Int(IntKind::I128 | IntKind::U128) => {
@@ -235,7 +233,7 @@ impl TypeShapes for RustShapes<'_> {
                 .map_or(Shape::Leaf(int_tag(8, false)), |&sid| {
                     Shape::Leaf(struct_ty_for(sid))
                 }),
-            TypeKind::Int(k) => Shape::Leaf(int_tag(k.bytes(), k.signed())),
+            TypeKind::Int(k) => Shape::Leaf(int_tag(self.types.size_of(id), k.signed())),
             TypeKind::Float(FloatKind::F32) => Shape::Leaf(Ty::Float as i64),
             TypeKind::Float(FloatKind::F64) => Shape::Leaf(Ty::Double as i64),
             TypeKind::Array { elem, len } => Shape::Array(*elem, Some(*len)),
@@ -291,6 +289,6 @@ impl TypeShapes for RustShapes<'_> {
 }
 
 /// The type of the values of an enum that are only named numbers.
-fn named_values(e: &EnumType) -> Option<IntKind> {
+fn named_values(e: &EnumType) -> Option<FixedInt> {
     e.scalar().filter(|_| !e.has_fields)
 }

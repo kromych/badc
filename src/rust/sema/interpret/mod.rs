@@ -25,7 +25,7 @@ use crate::rust::hir::*;
 use crate::rust::span::{Origin, Span};
 use crate::rust::types::*;
 pub(crate) use memory::Objects;
-use memory::{Address, AllocationId, Base, Image, Memory, NotFinal, ObjectId, Unreadable, WORD};
+use memory::{Address, AllocationId, Base, Image, Memory, NotFinal, ObjectId, Unreadable};
 use scalar::Scalar;
 
 /// The number of expressions that one constant evaluates.
@@ -85,15 +85,15 @@ impl Place {
     }
 
     /// The pointer to the place.
-    fn pointer(self) -> Image {
-        let address = Image::address(self.address);
+    fn pointer(self, word: Word) -> Image {
+        let address = Image::address(self.address, word);
         let meta = match self.meta {
             Meta::None => return address,
-            Meta::Length(len) => Image::number(len.into(), WORD),
-            Meta::Vtable(vtable) => Image::address(vtable),
+            Meta::Length(len) => Image::number(len.into(), word.size()),
+            Meta::Vtable(vtable) => Image::address(vtable, word),
         };
-        let mut wide = address.resized(2 * WORD);
-        wide.put(WORD, &meta);
+        let mut wide = address.resized(2 * word.size());
+        wide.put(word.size(), &meta);
         wide
     }
 }
@@ -331,6 +331,10 @@ impl Machine<'_> {
         self.sema.types.size_of(ty) as usize
     }
 
+    fn word(&self) -> Word {
+        self.sema.types.word()
+    }
+
     /// Makes sure that the layout of a type is known, on which the constant may depend.
     fn demand(&mut self, ty: TypeId, span: Span) -> Eval<()> {
         self.sema.demand_layout(ty, span)?;
@@ -433,7 +437,7 @@ impl Machine<'_> {
         match start.checked_add(len) {
             Some(end) if end <= size => Ok((found, start)),
             _ => {
-                let (offset, size) = (at.offset as i64, bytes(size));
+                let (offset, size) = (self.distance(at), bytes(size));
                 let found = format!("an address at the offset {offset} of an allocation of {size}");
                 self.fail(span, format!("{}, but got {found}", access(len)))
             }
@@ -511,8 +515,9 @@ impl Machine<'_> {
                 return self.fail(span, message);
             }
         };
+        let word = self.word();
         let objects = &mut self.sema.constants.objects;
-        let object = objects.add(&object);
+        let object = objects.add(&object, word);
         objects.globals.insert(id, object);
         Ok(object)
     }
@@ -520,25 +525,26 @@ impl Machine<'_> {
     /// A word of a vtable: the destructor, the size, the alignment, and the methods.
     fn vtable_word(&mut self, id: VtableId, offset: u64, len: usize, span: Span) -> Eval<Image> {
         let vtable = &self.sema.vtables[id.0 as usize];
-        let word = (offset / WORD as u64) as usize;
+        let word = self.word();
+        let number = |n: u64| Image::number(n.into(), word.size());
         let function = |f: Option<FnId>| match f {
-            Some(f) => Image::address(Address::of(Base::Fn(f))),
-            None => Image::zero(WORD),
+            Some(f) => Image::address(Address::of(Base::Fn(f)), word),
+            None => number(0),
         };
-        if len != WORD || !offset.is_multiple_of(WORD as u64) {
+        if len != word.size() || !offset.is_multiple_of(word.bytes()) {
             return self.fail(span, "a constant reads a part of an address");
         }
-        Ok(match word {
+        Ok(match offset / word.bytes() {
             0 => function(vtable.drop_fn),
-            1 => Image::number(self.sema.types.size_of(vtable.ty).into(), WORD),
-            2 => Image::number(self.sema.types.align_of(vtable.ty).into(), WORD),
-            _ => {
+            1 => number(self.sema.types.size_of(vtable.ty)),
+            2 => number(self.sema.types.align_of(vtable.ty)),
+            index => {
                 let methods = vtable.methods.len();
-                let index = word - 3;
+                let index = index as usize - 3;
                 if let Some(method) = vtable.methods.get(index) {
                     function(*method)
                 } else if let Some(Some(other)) = vtable.super_vtables.get(index - methods) {
-                    Image::address(Address::of(Base::Vtable(*other)))
+                    Image::address(Address::of(Base::Vtable(*other)), word)
                 } else {
                     return self.fail(span, "a constant reads behind the end of a vtable");
                 }
@@ -627,7 +633,8 @@ impl Machine<'_> {
             && !is_mutable
             && !self.sema.types.has_interior_mutability(e.ty)
         {
-            let object = self.sema.constants.objects.add(object);
+            let word = self.word();
+            let object = self.sema.constants.objects.add(object, word);
             return Ok(Place::thin(Address::of(Base::Object(object))));
         }
         let value = self.expr(e)?;
@@ -704,13 +711,14 @@ impl Machine<'_> {
     /// The place of the type `ty` that a pointer points to.
     fn behind(&self, pointer: &Image, ty: TypeId, span: Span) -> Eval<Place> {
         let address = self.address(pointer, 0, span)?;
+        let word = self.word().size();
         let meta = match self.sema.types.metadata(ty) {
             Metadata::None => Meta::None,
             Metadata::Length => {
-                let len = self.number(&pointer.part(WORD, WORD), span)?;
+                let len = self.number(&pointer.part(word, word), span)?;
                 Meta::Length(len as u64)
             }
-            Metadata::Vtable => Meta::Vtable(self.address(pointer, WORD, span)?),
+            Metadata::Vtable => Meta::Vtable(self.address(pointer, word, span)?),
         };
         Ok(Place { address, meta })
     }
@@ -720,7 +728,8 @@ impl Machine<'_> {
         let Meta::Vtable(vtable) = object.meta else {
             return self.fail(span, "the value has no vtable");
         };
-        let word = self.load(vtable.plus(index * WORD as u64), WORD, span)?;
+        let word = self.word();
+        let word = self.load(vtable.plus(index * word.bytes()), word.size(), span)?;
         Ok(self.number(&word, span)? as u64)
     }
 
@@ -741,13 +750,13 @@ impl Machine<'_> {
     // Expressions
 
     fn number(&self, value: &Image, span: Span) -> Eval<u128> {
-        let number = value.as_number();
+        let number = value.as_number(self.word());
         number.or_else(|why| self.fail(span, why.message()))
     }
 
     /// The address at the place `at` of a value.
     fn address(&self, value: &Image, at: usize, span: Span) -> Eval<Address> {
-        let address = value.address_at(at);
+        let address = value.address_at(at, self.word());
         address.or_else(|why| self.fail(span, why.message()))
     }
 
@@ -759,7 +768,8 @@ impl Machine<'_> {
 
     /// The number that `value` is as an integer of the type `kind`.
     fn integer(&self, value: &Image, kind: IntKind, span: Span) -> Eval<i128> {
-        Ok(scalar::wrap(kind, self.number(value, span)? as i128))
+        let number = self.number(value, span)? as i128;
+        Ok(kind.fixed(self.word()).wrap(number))
     }
 
     fn float(&self, value: &Image, span: Span) -> Eval<f64> {
@@ -797,6 +807,8 @@ impl Machine<'_> {
         self.step(e.span)?;
         self.demand(e.ty, e.span)?;
         let size = self.size(e.ty);
+        let address = |address, machine: &Self| Image::address(address, machine.word());
+        let word = self.word().size();
         Ok(match &e.kind {
             HirExprKind::Unit => Image::unset(size),
             HirExprKind::IntLit(v) => Image::number(*v as u128, size),
@@ -818,7 +830,10 @@ impl Machine<'_> {
                 let memory = self.local(*id);
                 self.memory[memory].image.clone()
             }
-            HirExprKind::Value(object) => self.sema.constants.objects.import(&object.data),
+            HirExprKind::Value(object) => {
+                let word = self.word();
+                self.sema.constants.objects.import(&object.data, word)
+            }
             HirExprKind::Field { base, field_idx } if !base.is_place() && !is_value(base) => {
                 let offset = self.sema.types.field_offset(base.ty, *field_idx);
                 self.expr(base)?.part(offset as usize, size)
@@ -837,9 +852,9 @@ impl Machine<'_> {
                 }
                 value
             }
-            HirExprKind::FnRef(id) if size == WORD => Image::address(Address::of(Base::Fn(*id))),
-            HirExprKind::ExternFnRef(id) if size == WORD => {
-                Image::address(Address::of(Base::ExternFn(*id)))
+            HirExprKind::FnRef(id) if size == word => address(Address::of(Base::Fn(*id)), self),
+            HirExprKind::ExternFnRef(id) if size == word => {
+                address(Address::of(Base::ExternFn(*id)), self)
             }
             HirExprKind::FnRef(_) | HirExprKind::ExternFnRef(_) => Image::unset(size),
             HirExprKind::CallerLocation => self.caller_location(e.span)?,
@@ -934,29 +949,29 @@ impl Machine<'_> {
             HirExprKind::DynMethodCall(call) => {
                 let receiver = self.expr(&call.receiver)?;
                 let object = self.address(&receiver, 0, e.span)?;
-                let vtable = self.address(&receiver, WORD, e.span)?;
+                let vtable = self.address(&receiver, word, e.span)?;
                 if !matches!(vtable.base, Some(Base::Vtable(_))) {
                     return self.fail(e.span, "the vtable pointer does not point to a vtable");
                 }
-                let mut args = alloc::vec![Image::address(object)];
+                let mut args = alloc::vec![address(object, self)];
                 args.extend(self.values(&call.args)?);
                 let method = 3 + call.slot as u64;
-                let callee = self.load(vtable.plus(method * WORD as u64), WORD, e.span)?;
+                let callee = self.load(vtable.plus(method * word as u64), word, e.span)?;
                 let callee = self.address(&callee, 0, e.span)?;
                 self.call_address(callee, args, size, e.span)?
             }
             HirExprKind::UnsizeToDyn { expr, vtable } => {
-                let mut value = self.expr(expr)?.resized(2 * WORD);
+                let mut value = self.expr(expr)?.resized(2 * word);
                 let vtable = Address::of(Base::Vtable(*vtable));
-                value.put(WORD, &Image::address(vtable));
+                value.put(word, &address(vtable, self));
                 value
             }
             HirExprKind::DynUpcast { expr, vtable_slot } => {
                 let mut value = self.expr(expr)?;
-                let vtable = self.address(&value, WORD, e.span)?;
-                let at = vtable.plus((*vtable_slot * WORD) as u64);
-                let vtable = self.load(at, WORD, e.span)?;
-                value.put(WORD, &vtable);
+                let vtable = self.address(&value, word, e.span)?;
+                let at = vtable.plus((*vtable_slot * word) as u64);
+                let vtable = self.load(at, word, e.span)?;
+                value.put(word, &vtable);
                 value
             }
             HirExprKind::Transmute(expr) => self.expr(expr)?.resized(size),
@@ -1006,14 +1021,14 @@ impl Machine<'_> {
                 self.repeated(&elem, *len, e.span)?
             }
             HirExprKind::ArrayToSlice { array_ptr, len } => {
-                let mut value = self.expr(array_ptr)?.resized(2 * WORD);
-                value.put(WORD, &Image::number((*len).into(), WORD));
+                let mut value = self.expr(array_ptr)?.resized(2 * word);
+                value.put(word, &Image::number((*len).into(), word));
                 value
             }
             HirExprKind::MakeSlice { ptr, len } => {
-                let mut value = self.expr(ptr)?.resized(2 * WORD);
+                let mut value = self.expr(ptr)?.resized(2 * word);
                 let len = self.expr(len)?;
-                value.put(WORD, &len);
+                value.put(word, &len);
                 value
             }
             HirExprKind::PtrWrite { dst, val, .. } => {
@@ -1023,8 +1038,8 @@ impl Machine<'_> {
                 self.store(at, &value, e.span)?;
                 Image::unset(size)
             }
-            HirExprKind::SliceLen(pointer) => self.expr(pointer)?.part(WORD, WORD),
-            HirExprKind::SlicePtr(pointer) => self.expr(pointer)?.part(0, WORD),
+            HirExprKind::SliceLen(pointer) => self.expr(pointer)?.part(word, word),
+            HirExprKind::SlicePtr(pointer) => self.expr(pointer)?.part(0, word),
             HirExprKind::Discriminant(pointer) => {
                 let value = self.expr(pointer)?;
                 let ty = self.sema.types.deref_inner(pointer.ty);
@@ -1057,6 +1072,7 @@ impl Machine<'_> {
                 return self.unsupported("atomic operations", e.span);
             }
             HirExprKind::VolatileRead(_) => return self.unsupported("volatile reads", e.span),
+            HirExprKind::MemoryPages(_) => return self.unsupported("the size of memory", e.span),
             HirExprKind::Await(_) => return self.unsupported("`.await`", e.span),
             HirExprKind::Catch(_) => return self.unsupported("`catch_unwind`", e.span),
             HirExprKind::NakedAsm(_) | HirExprKind::InlineAsm(_) => {
@@ -1083,7 +1099,7 @@ impl Machine<'_> {
             true => Meta::Length(bytes.len() as u64),
             false => Meta::None,
         };
-        Place { address, meta }.pointer()
+        Place { address, meta }.pointer(self.word())
     }
 
     fn field_offsets(&self, ty: TypeId) -> Vec<u64> {
@@ -1134,7 +1150,10 @@ impl Machine<'_> {
             return Ok(self.memory[memory].image.clone());
         }
         if let Some(object) = self.sema.constants.objects.locations.get(&span) {
-            return Ok(Image::address(Address::of(Base::Object(*object))));
+            return Ok(Image::address(
+                Address::of(Base::Object(*object)),
+                self.word(),
+            ));
         }
         let (Some(ty), Some(place)) = (self.sema.location_ty(), self.sema.sources.location(span))
         else {
@@ -1142,13 +1161,32 @@ impl Machine<'_> {
         };
         let types = &self.sema.types;
         let object = HirObject::location(types, ty, &place.file, place.at.line, place.at.col);
+        let word = self.word();
         let objects = &mut self.sema.constants.objects;
-        let object = objects.add(&object);
+        let object = objects.add(&object, word);
         objects.locations.insert(span, object);
-        Ok(Image::address(Address::of(Base::Object(object))))
+        Ok(Image::address(
+            Address::of(Base::Object(object)),
+            self.word(),
+        ))
     }
 
     // Operators
+
+    /// A number as an expression, in the way of the messages about overflows.
+    fn show_number(&self, kind: IntKind, value: i128) -> String {
+        let name = kind.name();
+        let (least, most) = kind.fixed(self.word()).limits();
+        if value == most {
+            format!("{name}::MAX")
+        } else if kind.signed() && value == least {
+            format!("{name}::MIN")
+        } else if kind == IntKind::U128 {
+            format!("{}_{name}", value as u128)
+        } else {
+            format!("{value}_{name}")
+        }
+    }
 
     fn is_checked(&mut self) -> bool {
         self.frame().is_checked
@@ -1162,7 +1200,7 @@ impl Machine<'_> {
             | UnaryOp::RawAddrOfConst
             | UnaryOp::RawAddrOfMut => {
                 let is_mutable = matches!(op, UnaryOp::AddrOfMut | UnaryOp::RawAddrOfMut);
-                return Ok(self.place_of(operand, is_mutable)?.pointer());
+                return Ok(self.place_of(operand, is_mutable)?.pointer(self.word()));
             }
             UnaryOp::Deref => {
                 let place = self.place(e, false)?;
@@ -1179,10 +1217,10 @@ impl Machine<'_> {
             }
             (UnaryOp::Neg, Some(Scalar::Int(kind))) => {
                 let n = self.integer(&value, kind, e.span)?;
-                let result = scalar::int(BinOpKind::Sub, kind, 0, n);
+                let result = scalar::int(BinOpKind::Sub, kind.fixed(self.word()), 0, n);
                 let (negated, is_cut) = result.unwrap_or_default();
                 if is_cut && self.is_checked() {
-                    let what = literal(kind, n);
+                    let what = self.show_number(kind, n);
                     let message = format!("attempt to negate `{what}`, which would overflow");
                     return self.fail(e.span, message);
                 }
@@ -1247,11 +1285,12 @@ impl Machine<'_> {
                 None => self.unsupported("this operator", span),
             };
         }
-        let kind = scalar.bits();
-        let a = self.integer(left, kind, span)?;
+        let own = scalar.kind();
+        let kind = own.fixed(self.word());
+        let a = self.integer(left, own, span)?;
         if matches!(op, BinOpKind::Shl | BinOpKind::Shr) {
             let by_kind = match Scalar::of(&self.sema.types, rhs) {
-                Some(scalar) => scalar.bits(),
+                Some(scalar) => scalar.kind(),
                 None => IntKind::U32,
             };
             let by = self.integer(right, by_kind, span)?;
@@ -1261,18 +1300,18 @@ impl Machine<'_> {
                     BinOpKind::Shl => "left",
                     _ => "right",
                 };
-                let by = literal(by_kind, by);
+                let by = self.show_number(by_kind, by);
                 let message =
                     format!("attempt to shift {direction} by `{by}`, which would overflow");
                 return self.fail(span, message);
             }
             return Ok(Image::number(value as u128, size));
         }
-        let b = self.integer(right, kind, span)?;
+        let b = self.integer(right, own, span)?;
         if let Some(b) = scalar::holds(op, Some(scalar::compare(kind, a, b))) {
             return Ok(truth(b));
         }
-        let (x, y) = (literal(kind, a), literal(kind, b));
+        let (x, y) = (self.show_number(own, a), self.show_number(own, b));
         match scalar::int(op, kind, a, b) {
             Some((value, false)) => Ok(Image::number(value as u128, size)),
             Some((value, true)) => {
@@ -1313,12 +1352,13 @@ impl Machine<'_> {
     ) -> Eval<Image> {
         let truth = |b: bool| Ok(Image::number(u128::from(b), 1));
         for value in [left, right] {
-            let why = value.plain(0, value.len()).err();
+            let why = value.plain(0, value.len(), self.word()).err();
             if let Some(why) = why.filter(|&why| why != Unreadable::Address) {
                 return self.fail(span, why.message());
             }
         }
-        if left.len() != WORD || right.len() != WORD {
+        let word = self.word().size();
+        if left.len() != word || right.len() != word {
             return match op {
                 BinOpKind::Eq => truth(left == right),
                 BinOpKind::Ne => truth(left != right),
@@ -1364,7 +1404,12 @@ impl Machine<'_> {
             }
             _ => return self.fail(span, Unreadable::Address.message()),
         };
-        Ok(Image::address(moved))
+        Ok(Image::address(moved, self.word()))
+    }
+
+    /// How far the address is from the start of what it belongs to.
+    fn distance(&self, address: Address) -> i64 {
+        self.word().signed().wrap(address.offset.into()) as i64
     }
 
     fn align_of_base(&self, base: Base) -> u64 {
@@ -1375,7 +1420,7 @@ impl Machine<'_> {
                 let ty = self.sema.globals[id.0 as usize].ty;
                 self.sema.types.align_of(ty)
             }
-            Base::Vtable(_) => WORD as u64,
+            Base::Vtable(_) => self.word().bytes(),
             Base::Fn(_) | Base::ExternFn(_) => 1,
         };
         align.max(1)
@@ -1400,10 +1445,8 @@ impl Machine<'_> {
             _ => None,
         };
         if matches!(op, BuiltinIntOp::OffsetAdd | BuiltinIntOp::OffsetSub) {
-            let (from, by) = (
-                self.address(&left, 0, e.span)?,
-                self.number(&right, e.span)?,
-            );
+            let from = self.address(&left, 0, e.span)?;
+            let by = self.integer(&right, IntKind::Isize, e.span)?;
             self.check_offset(from, by as i64, op == BuiltinIntOp::OffsetSub, e.span)?;
         }
         if let Some(binary) = binary
@@ -1411,12 +1454,12 @@ impl Machine<'_> {
         {
             return self.operate_on_addresses(binary, &left, &right, size, e.span);
         }
-        let kind = Scalar::of(&self.sema.types, lhs.ty).map_or(IntKind::Usize, Scalar::bits);
+        let kind = Scalar::of(&self.sema.types, lhs.ty).map_or(IntKind::Usize, Scalar::kind);
         let right_kind = rhs.and_then(|r| Scalar::of(&self.sema.types, r.ty));
-        let right_kind = right_kind.map_or(kind, Scalar::bits);
+        let right_kind = right_kind.map_or(kind, Scalar::kind);
         let a = self.integer(&left, kind, e.span)?;
         let b = self.integer(&right, right_kind, e.span)?;
-        let value = scalar::builtin_int(op, kind, a, b);
+        let value = scalar::builtin_int(op, kind.fixed(self.word()), a, b);
         Ok(Image::number(value as u128, size))
     }
 
@@ -1434,7 +1477,7 @@ impl Machine<'_> {
             Some(Some(size)) if from.offset.max(to) <= size as u64 => return Ok(()),
             Some(Some(size)) => format!(
                 "a pointer at the offset {} of an allocation of {}",
-                from.offset as i64,
+                self.distance(from),
                 bytes(size)
             ),
             None => self.show_address(from),
@@ -1465,7 +1508,8 @@ impl Machine<'_> {
         let (Some(source), Some(target)) = (Scalar::of(types, from), Scalar::of(types, to)) else {
             return Ok(value.resized(size));
         };
-        if size == WORD && value.as_number() == Err(Unreadable::Address) {
+        let word = self.word();
+        if size == word.size() && value.as_number(word) == Err(Unreadable::Address) {
             return Ok(value);
         }
         Ok(match (source, target) {
@@ -1474,9 +1518,9 @@ impl Machine<'_> {
             }
             (Scalar::Float(_), _) => {
                 let f = self.float(&value, span)?;
-                let kind = target.bits();
+                let kind = target.kind().fixed(word);
                 let n = match kind {
-                    IntKind::U128 => f as u128 as i128,
+                    FixedInt::U128 => f as u128 as i128,
                     _ => {
                         let (min, max) = kind.limits();
                         (f as i128).clamp(min, max)
@@ -1485,7 +1529,7 @@ impl Machine<'_> {
                 Image::number(n as u128, size)
             }
             (_, Scalar::Float(kind)) => {
-                let source = source.bits();
+                let source = source.kind();
                 let n = self.integer(&value, source, span)?;
                 let f = match (source, kind) {
                     (IntKind::U128, FloatKind::F32) => f64::from(n as u128 as f32),
@@ -1496,7 +1540,7 @@ impl Machine<'_> {
                 Self::of_float(f, size)
             }
             _ => {
-                let n = self.integer(&value, source.bits(), span)?;
+                let n = self.integer(&value, source.kind(), span)?;
                 Image::number(n as u128, size)
             }
         })
@@ -1508,7 +1552,8 @@ impl Machine<'_> {
             false => "constant",
         };
         let objects = &self.sema.constants.objects;
-        self.memory.export(value, objects).or_else(|why| match why {
+        let data = self.memory.export(value, objects, self.word());
+        data.or_else(|why| match why {
             NotFinal::Dangling => self.fail(
                 span,
                 format!("encountered dangling pointer in final value of {what}"),
@@ -1571,7 +1616,7 @@ impl Machine<'_> {
             Some((offset, kind)) => {
                 let at = place.address.plus(offset);
                 let tag = self.load(at, kind.bytes() as usize, span)?;
-                match tag.as_number() {
+                match tag.as_number(self.word()) {
                     Err(Unreadable::Address) => None,
                     _ => Some(self.number(&tag, span)?),
                 }
@@ -1633,7 +1678,7 @@ impl Machine<'_> {
             HirPatKind::Wildcard => true,
             HirPatKind::Binding { local, by, subpat } => {
                 let value = if by.is_ref() {
-                    place.pointer()
+                    place.pointer(self.word())
                 } else {
                     self.load(place.address, size, span)?
                 };
@@ -1657,9 +1702,10 @@ impl Machine<'_> {
             }
             HirPatKind::IntRange(range) => {
                 let scalar = Scalar::of(&self.sema.types, pat.ty);
-                let kind = scalar.map_or(IntKind::U32, Scalar::bits);
+                let kind = scalar.map_or(IntKind::U32, Scalar::kind);
                 let value = self.load(place.address, size, span)?;
                 let n = self.integer(&value, kind, span)?;
+                let kind = kind.fixed(self.word());
                 let above = scalar::compare(kind, range.lo, n).is_le();
                 let end = scalar::compare(kind, n, range.hi);
                 above && (end.is_lt() || range.inclusive && end.is_eq())
@@ -1706,7 +1752,8 @@ impl Machine<'_> {
                 self.matches(inner, target)?
             }
             HirPatKind::Overloaded { deref, pat } => {
-                let target = self.call(*deref, alloc::vec![place.pointer()], span)?;
+                let args = alloc::vec![place.pointer(self.word())];
+                let target = self.call(*deref, args, span)?;
                 let target = self.behind(&target, pat.ty, span)?;
                 self.matches(pat, target)?
             }
@@ -1762,7 +1809,7 @@ impl Machine<'_> {
                 middle.meta = Meta::Length((after - slice.prefix.len()) as u64);
             }
             let value = match by.is_ref() {
-                true => middle.pointer(),
+                true => middle.pointer(self.word()),
                 false => self.load(middle.address, self.size(ty), span)?,
             };
             self.set_local(local, value);
@@ -1788,7 +1835,7 @@ impl Machine<'_> {
 
     /// The bytes of a value that has no addresses.
     fn text_of<'v>(&self, value: &'v Image, span: Span) -> Eval<&'v [u8]> {
-        let bytes = value.plain(0, value.len());
+        let bytes = value.plain(0, value.len(), self.word());
         bytes.or_else(|why| self.fail(span, why.message()))
     }
 
@@ -1942,7 +1989,7 @@ impl Machine<'_> {
             ("malloc", 1) => {
                 let len = self.number(&args[0], span)? as usize;
                 let memory = self.allocate(len, span)?;
-                Ok(Image::address(memory))
+                Ok(Image::address(memory, self.word()))
             }
             ("realloc", 2) => {
                 let len = self.number(&args[1], span)? as usize;
@@ -1955,7 +2002,7 @@ impl Machine<'_> {
                 }
                 let memory = self.allocate(len, span)?;
                 self.store(memory, &value, span)?;
-                Ok(Image::address(memory))
+                Ok(Image::address(memory, self.word()))
             }
             ("free", 1) => {
                 if let Some(Base::Memory(id)) = self.address(&args[0], 0, span)?.base {
@@ -2043,18 +2090,4 @@ fn bytes(n: usize) -> String {
 fn access(len: usize) -> String {
     let len = bytes(len);
     format!("memory access failed: attempting to access {len}")
-}
-
-/// A number as an expression, in the way of the messages about overflows.
-fn literal(kind: IntKind, value: i128) -> String {
-    let (name, max) = (kind.name(), kind.max_val_u128() as i128);
-    if value == max {
-        format!("{name}::MAX")
-    } else if kind.signed() && value == kind.min_val() {
-        format!("{name}::MIN")
-    } else if kind == IntKind::U128 {
-        format!("{}_{name}", value as u128)
-    } else {
-        format!("{value}_{name}")
-    }
 }

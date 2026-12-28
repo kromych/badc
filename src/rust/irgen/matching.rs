@@ -9,13 +9,14 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::badc_codegen::ir::{BinOp, BlockId, StoreKind, ValueId};
+use crate::badc_codegen::ir::{BinOp, BlockId, ValueId};
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
 use crate::rust::types::*;
 
 use super::expr::{AggDst, FnIrGen, IrVal, Test as Is, switch_key};
 use super::int128::*;
+use super::register_int;
 use super::switch::{Case, Number};
 
 /// The index of a [`Part`].
@@ -842,13 +843,14 @@ impl FnIrGen<'_, '_> {
     /// The integer, the character, or the `bool` in `part`.
     fn number_at(&mut self, m: &mut Matcher<'_>, part: PartId) -> Number {
         let ty = m.parts[part].ty;
-        let (is_signed, least, most) = match (self.types().int_kind(ty), ty) {
+        let (is_signed, (least, most)) = match ty {
+            TY_BOOL => (false, (0, 1)),
+            TY_CHAR => (false, (0, i128::from(u32::from(char::MAX)))),
             // It has at most 64 bits.
-            (Some(kind), _) => (kind.signed(), kind.min_val(), kind.max_val_u128() as i128),
-            (None, TY_BOOL) => (false, 0, 1),
-            (None, TY_CHAR) => (false, 0, i128::from(u32::from(char::MAX))),
-            // The address of a pointer.
-            _ => (false, 0, i128::from(u64::MAX)),
+            _ => {
+                let kind = register_int(self.types(), ty);
+                (kind.signed(), kind.limits())
+            }
         };
         let value = self.value_of(m, part);
         let value = self.as_scalar(value, ty);
@@ -1322,7 +1324,7 @@ impl FnIrGen<'_, '_> {
             self.after(data, offset)
         };
         let pointer = self.alloc_temp_addr(TY_STR_REF);
-        store_pair(&mut self.b, pointer, tail, metadata);
+        self.store_wide(pointer, tail, metadata);
         known.at = Some(pointer);
         known.pointer = Some((tail, metadata));
         known
@@ -1349,7 +1351,7 @@ impl FnIrGen<'_, '_> {
             return pointer;
         }
         let at = self.address_of(m, part);
-        let pointer = load_pair(&mut self.b, at);
+        let pointer = self.load_wide(at);
         let known = m.parts[part].known;
         m.learn(
             part,
@@ -1439,7 +1441,8 @@ impl FnIrGen<'_, '_> {
                 let at = self.address_of(m, part);
                 if self.types().is_fat_ptr(ty) {
                     let to = self.local_addr_of(local);
-                    self.b.mcpy(to, at, 16, 8);
+                    let word = self.word();
+                    self.b.mcpy(to, at, 2 * word as i64, word as u32);
                 } else {
                     self.store_local_val(local, IrVal::Scalar(at), ty);
                 }
@@ -1466,9 +1469,7 @@ impl FnIrGen<'_, '_> {
                 }
             };
             let to = self.local_addr_of(local);
-            self.b.store(to, first, StoreKind::I64);
-            let to = self.after(to, 8);
-            self.b.store(to, len, StoreKind::I64);
+            self.store_wide(to, first, len);
         } else {
             self.store_local_val(local, IrVal::Scalar(first), ty);
         }

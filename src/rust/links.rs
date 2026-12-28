@@ -35,12 +35,22 @@ pub enum LinkKind {
     RawDylib,
 }
 
+/// What an attribute `link` names.
+#[derive(Debug, Clone)]
+pub enum Link {
+    Library(NativeLink),
+    /// The module from which the host gives a WebAssembly program the items.
+    WasmModule(String),
+}
+
 /// What a foreign item is imported by.
 #[derive(Debug, Clone)]
 pub struct Import {
     pub symbol: String,
     /// The library that its block names first.
     pub library: Option<Rc<NativeLink>>,
+    /// See [`Link::WasmModule`]. Without one, the link looks for the symbol.
+    pub wasm_module: Option<Rc<str>>,
     /// The number by which a DLL exports it, if that is not its name.
     pub ordinal: Option<u16>,
 }
@@ -53,8 +63,8 @@ fn malformed(span: Span) -> RustError {
     error(span, "malformed `link` attribute input")
 }
 
-impl NativeLink {
-    /// The library of an attribute `link`, or nothing if it is for other targets.
+impl Link {
+    /// What the attribute names, or nothing if it is for other targets.
     pub fn parse(attr: &Attr, cfg: &CfgContext) -> Result<Option<Self>, RustError> {
         if !matches!(attr.args, AttrArgs::Group(Delim::Paren, _)) {
             return Err(malformed(attr.span));
@@ -87,13 +97,13 @@ impl NativeLink {
                 return Err(malformed(meta.span));
             }
         }
-        if let Some((_, span)) = wasm_module {
+        if let Some((module, span)) = wasm_module {
             if name.is_some() || kind.is_some() || modifiers.is_some() {
                 let message = "`wasm_import_module` is incompatible with other arguments in \
                                `#[link]` attributes";
                 return Err(error(span, message));
             }
-            return Ok(None);
+            return Ok(cfg.target.is_wasm().then_some(Self::WasmModule(module)));
         }
         let Some((name, at)) = name else {
             let message = "`#[link]` attribute requires a `name = \"string\"` argument";
@@ -105,7 +115,7 @@ impl NativeLink {
         if name.contains('\0') {
             return Err(error(at, "link name must not contain NUL characters"));
         }
-        let mut link = Self {
+        let mut link = NativeLink {
             name,
             kind: LinkKind::Dylib,
             is_verbatim: false,
@@ -125,10 +135,12 @@ impl NativeLink {
             }
             // The names of functions have decorations on 32-bit x86 only.
             Some((_, span)) => Err(error(span, "import name type is only supported on x86")),
-            None => Ok(is_active.then_some(link)),
+            None => Ok(is_active.then_some(Self::Library(link))),
         }
     }
+}
 
+impl NativeLink {
     /// Applies modifiers like `+whole-archive,-bundle`.
     fn modify(&mut self, modifiers: &str) -> Result<(), String> {
         let mut seen = Vec::new();

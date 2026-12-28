@@ -134,6 +134,7 @@ fn main() -> io::Result<()> {
     println!("{:?}", TcpStream::connect(&[][..]).map(drop).map_err(|e| e.to_string()));
     Ok(())
 }
+-- wasm lacks sockets
 -- prints
 127.0.0.1 true
 hello HELLO
@@ -162,6 +163,7 @@ fn main() -> io::Result<()> {
     println!("{:?}", a.set_multicast_ttl_v4(300).map_err(|e| e.kind()));
     Ok(())
 }
+-- wasm lacks sockets
 -- prints
 3
 Ok((3, true))
@@ -296,10 +298,6 @@ fn main() -> io::Result<()> {
     let mut rest = [0; 3];
     reader.read_exact(&mut rest)?;
     println!("{rest:?} {} {}", reader.stream_position()?, reader.get_ref().position());
-    let (mut from, mut to) = io::pipe()?;
-    to.write_all(b"through a pipe")?;
-    drop(to);
-    println!("{}", io::read_to_string(&mut from)?);
     Ok(())
 }
 fn all_of(v: &mut Vec<u8>) -> impl Write {
@@ -316,7 +314,6 @@ BufWriter { writer: Parts([]), buffer: 3/4 }
 Parts(["abc", "flush"])
 Cursor { inner: [1, 2, 3, 0, 0, 9], pos: 6 } Err(InvalidInput)
 [49, 50, 51] 4 4
-through a pipe
 == a process, its arguments, its environment, and its streams
 use std::env;
 use std::io::{self, prelude::*, ErrorKind};
@@ -379,8 +376,13 @@ fn main() -> ExitCode {
     let mut c = command().arg("upper").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
     c.kill().unwrap();
     println!("{} {:?}", c.wait().unwrap().success(), c.stdin.is_none());
+    let (from, mut to) = io::pipe().unwrap();
+    to.write_all(b"through a pipe").unwrap();
+    drop(to);
+    println!("{} {}", io::read_to_string(from).unwrap(), this.is_absolute());
     ExitCode::SUCCESS
 }
+-- wasm lacks processes
 -- prints
 Some(0) true 0
 ["", "a b", "\\\"", "\\\\", "c\\\\\\\"d", "e\\\\\\\\", "f \\\\", "%PATH%", "tab\\tend", "\\u{fc}"] Ok("yes no") Err(NotPresent)
@@ -389,6 +391,7 @@ true 100 100
 Some(77)
 Err(true)
 false true
+through a pipe true
 == the environment and lists of paths
 use std::env;
 use std::ffi::OsString;
@@ -405,7 +408,6 @@ fn main() {
     let joined: OsString = env::join_paths(&paths).unwrap();
     println!("{}", env::split_paths(&joined).eq(paths));
     println!("{} {}", env::args().count(), env::args_os().len());
-    println!("{}", env::current_exe().unwrap().is_absolute());
     let before = env::current_dir().unwrap();
     env::set_current_dir("..").unwrap();
     println!("{}", before.starts_with(env::current_dir().unwrap()));
@@ -416,7 +418,6 @@ Ok("a=b c") true
 None false
 true
 1 1
-true
 true
 == ordered maps behave like sorted lists
 use std::collections::BTreeMap;
@@ -501,6 +502,7 @@ fn main() {
     let empty = std::panic::catch_unwind(|| BTreeMap::from([(1, 1)]).range(3..2).count());
     println!("{}", empty.is_err());
 }
+-- wasm lacks unwinding
 -- prints
 0 left
 {1: 'a', 3: 'd'} [1, 3] [(3, 'd')] Some((1, 'a'))
@@ -745,6 +747,13 @@ fn main() {
 true true
 true 8
 2 3
+-- wasm prints
+() 3 2 4
+3 3
+8 8 Layout { size: 8, align: 8 (1 << 3) } 7
+true true
+true 4
+2 3
 == a null pointer has no metadata
 fn main() { let p: *const str = std::ptr::null(); }
 -- error
@@ -878,6 +887,19 @@ d1 | retained
 d0 Some(0)
 d9 | drained 0
 [1, 2, 3] [2, 4, 6]
+-- wasm prints
+32 32
+16 32
+true true
+3 0 true None
+{7: "seven"} Some("99")
+true seven
+[(0, "0"), (1, "1"), (2, "2")]
+d2 | replaced
+d1 | retained
+d0 Some(0)
+d9 | drained 0
+[1, 2, 3] [2, 4, 6]
 == sorting keeps every element, and the stable sorts keep the order of equal ones
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -958,6 +980,7 @@ fn main() {
     none.sort_unstable();
     println!("sorted");
 }
+-- wasm lacks unwinding
 -- prints
 sorted
 == the digits of floating-point numbers
@@ -1038,8 +1061,8 @@ fn main() {
     println!("{}", [()].repeat(usize::MAX).len());
     let mut all = vec![(); usize::MAX - 5];
     all.extend([(); 5]);
-    println!("{} {:?}", all.len(), all.iter().nth(1 << 60));
-    println!("{}", all.clone().into_iter().skip(1 << 60).len());
+    println!("{} {:?}", all.len(), all.iter().nth(usize::MAX / 16));
+    println!("{}", all.clone().into_iter().skip(usize::MAX / 16).len());
     all.truncate(3);
     all.fill(());
     println!("{}", all.len());
@@ -1062,7 +1085,19 @@ fn main() {
 0 0
 18446744073709551615
 18446744073709551615 Some(())
-17293822569102704639
+17293822569102704640
+3
+[1, 2, 3, 1, 2, 3, 1, 2, 3] ababababab
+[1, 1, 1, 7, 7, 9, 9, 9, 9, 9, 9]
+["x", "x", "x"]
+Some(3) 123
+Some(5) 12365
+true 123654
+-- wasm prints
+0 0
+4294967295
+4294967295 Some(())
+4026531840
 3
 [1, 2, 3, 1, 2, 3, 1, 2, 3] ababababab
 [1, 1, 1, 7, 7, 9, 9, 9, 9, 9, 9]
@@ -1158,6 +1193,20 @@ shrunk: true -48
 shared: true 24
 nothing: false 0
 all dropped: false -148
+maps: true 0
+0 2
+page: true 4096
+no page: false -4096
+-- wasm prints
+warm up
+box: true 8
+zeros: true 100
+vector: true 16
+grown: true 48
+shrunk: true -48
+shared: true 16
+nothing: false 0
+all dropped: false -140
 maps: true 0
 0 2
 page: true 4096
@@ -1350,6 +1399,7 @@ fn main() {
     let early = |n: Option<u8>| Some(vec![1, n?, 3]);
     println!("{:?} {:?}", early(Some(2)), early(None));
 }
+-- wasm lacks unwinding
 -- prints
 make 1
 make 2
@@ -1468,7 +1518,7 @@ fn main() {
     println!("{} {}", Rc::strong_count(&values.1), Arc::weak_count(&values.2));
     for make in [|| drop(Box::<Fails>::default()), || drop(Rc::<Fails>::default()), || drop(Arc::<Fails>::default())] {
         LEFT.set(1);
-        println!("{}", std::panic::catch_unwind(make).is_err());
+        if cfg!(panic = "unwind") { println!("{}", std::panic::catch_unwind(make).is_err()) }
     }
     let one = Box::new(Plain { a: 1, b: "x".into(), c: Some(Box::default()) });
     let two = one.clone();
@@ -1482,6 +1532,12 @@ fn main() {
 true
 true
 true
+true Plain { a: 1, b: "x", c: Some(Plain { a: 0, b: "", c: None }) }
+"x" [1, 1, 1]
+Plain { a: 0, b: "", c: None } ()
+-- wasm prints
+3 2 1
+1 0
 true Plain { a: 1, b: "x", c: Some(Plain { a: 0, b: "", c: None }) }
 "x" [1, 1, 1]
 Plain { a: 0, b: "", c: None } ()

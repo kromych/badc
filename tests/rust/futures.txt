@@ -368,6 +368,7 @@ fn main() {
     println!("{:?}", g.next());
     println!("{}", catch_unwind(AssertUnwindSafe(|| g.next())).is_err());
 }
+-- wasm lacks unwinding
 -- prints
 Some(1)
 true
@@ -396,6 +397,7 @@ fn main() {
     let handle = std::thread::spawn(move || h.collect::<Vec<_>>());
     println!("{:?}", handle.join().unwrap());
 }
+-- wasm lacks threads
 -- prints
 [1, 2, 3] ["a", "b", "c"]
 ["x"]

@@ -289,6 +289,36 @@ parts of a box: 2
 a moved part of a box: 1
 a box in a move closure: 1
 parts of an `Rc`: 1
+-- wasm prints
+a copied value: 1
+two fields: 2
+a field and the whole: 1
+a changed field: 1
+moved fields: 4
+the ancestor of a moved field: 9
+the rightmost shared reference: 1
+the reference itself: 1
+a wildcard: 0
+the fields of a pattern: 1
+one moved field: 3
+the only variant: 0
+fields of the only variant: 2
+a variant that may get others: 1
+a discriminant: 1
+a range: 1
+the length of a slice: 2
+no length: 0
+a part of an array: 1
+a field behind a mutable reference: 1
+a moved mutable reference: 1
+a raw pointer: 1
+a union: 6
+a write to a union: 1
+a packed struct: 1
+parts of a box: 2
+a moved part of a box: 1
+a box in a move closure: 1
+parts of an `Rc`: 1
 == parts of variables that closures own are dropped with them
 struct Loud(&'static str);
 
@@ -1060,6 +1090,34 @@ Err(3)
 sizes 0
 8 64
 end
+-- wasm prints
+[20, 40, 60] [1, 2, 3, 4, 5, 6]
+Ok(13)
+Err("1234 is longer than abc")
+Err("invalid digit found in string")
+6 15
+6
+<nabcnabc>
+futures in parts
+  first v
+Pending
+  drop w1
+  first v
+Pending
+  drop u
+  drop w2
+  drop v
+nested
+28 [(1, 1), (1, 2), (2, 1), (2, 2)]
+patterns
+12
+2
+Ok(20) 3
+Err(3)
+10
+sizes 0
+4 64
+end
 == elements of arrays that a closure discards
 struct Loud(u8);
 impl Drop for Loud { fn drop(&mut self) { print!("d{} ", self.0); } }
@@ -1097,6 +1155,15 @@ at1 8
 0
 16
 8
+end 2
+d8 d3 d1 d2
+-- wasm prints
+4
+at1 4
+0
+0
+8
+4
 end 2
 d8 d3 d1 d2 
 == variables that a closure names without using them, edition 2018

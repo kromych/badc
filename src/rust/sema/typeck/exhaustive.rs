@@ -18,7 +18,7 @@ use crate::rust::hir::{HirPat, HirPatKind, HirRest};
 use crate::rust::sema::constant::Constant;
 use crate::rust::sema::value::ConstVal;
 use crate::rust::span::Span;
-use crate::rust::types::{FloatKind, IntKind};
+use crate::rust::types::{FloatKind, IntKind, Word};
 
 /// The number of rows that a `match` may visit.
 const MAX_STEPS: usize = 1 << 24;
@@ -166,11 +166,12 @@ fn order(kind: IntKind, v: i128) -> u128 {
 /// The values of a type that ranges can cover, and those outside of a range without ends. The
 /// width of `isize` and `usize` is not known to `match`.
 fn domain(kind: IntKind) -> (u128, u128) {
-    let (min, max) = kind.limits();
-    match kind {
-        IntKind::Usize => (0, u128::MAX),
-        IntKind::Isize => (0, u128::MAX),
-        _ => (order(kind, min), order(kind, max)),
+    match kind.portable() {
+        None => (0, u128::MAX),
+        Some(fixed) => {
+            let (min, max) = fixed.limits();
+            (order(kind, min), order(kind, max))
+        }
     }
 }
 
@@ -909,7 +910,7 @@ impl Check<'_, '_> {
                 format!("[{}]", parts.join(", "))
             }
             (_, Split::Deref) => format!("deref!({})", fields.join("")),
-            (kind, Split::Range(lo, hi)) => show_range(&kind, *lo, *hi),
+            (kind, Split::Range(lo, hi)) => show_range(&kind, *lo, *hi, self.cx.sema.types.word()),
             (TyKind::Adt(id, _), Split::Single) => self.show_fields(id, 0, fields)?,
             (TyKind::Adt(id, _), Split::Variant(v)) => self.show_fields(id, *v, fields)?,
             _ => String::from("_"),
@@ -1050,7 +1051,7 @@ fn split_lengths(len: Option<usize>, tested: &[&Decon]) -> Vec<Split> {
     }
 }
 
-fn show_range(kind: &TyKind, lo: u128, hi: u128) -> String {
+fn show_range(kind: &TyKind, lo: u128, hi: u128, word: Word) -> String {
     let int = match kind {
         TyKind::Int(k) => *k,
         TyKind::Bool => return (lo != 0).to_string(),
@@ -1068,7 +1069,7 @@ fn show_range(kind: &TyKind, lo: u128, hi: u128) -> String {
         }
     };
     let name = int.name();
-    let (min, max) = int.limits();
+    let (min, max) = int.fixed(word).limits();
     let (first, last) = (order(int, min), order(int, max));
     if (lo, hi) == domain(int) {
         return String::from("_");

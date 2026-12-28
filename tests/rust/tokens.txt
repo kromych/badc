@@ -202,6 +202,8 @@ fn main() {
 }
 -- prints
 true 2 0
+-- wasm prints
+false 2 0
 == identifiers in two spellings
 // The letters are U+00E9, U+0065 U+0301, U+212A, and U+004B.
 macro_rules! name {

@@ -19,6 +19,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
+use crate::badc_codegen::abi_classify::{FlatField, ScalarKind};
 use crate::badc_codegen::ir::{
     AggDesc, ArgWidths, FpMask, FunctionSsa, LoadKind, OnFrames, StoreKind,
 };
@@ -27,10 +28,10 @@ use crate::badc_codegen::program::{
     Binding, CodeReloc, DataReloc, DylibSpec, ExportedFunction, ExternDataReloc, FrameTables,
     Program, VariableInfo,
 };
-use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::ssa::build::{CCallee, SsaBuilder};
 use crate::badc_codegen::symbol::{Linkage, Symbol, SymbolClass};
 use crate::badc_codegen::target::{CallConv, Target};
-use crate::badc_codegen::types::{Ty, UNSIGNED_BIT};
+use crate::badc_codegen::types::{Ty, UNSIGNED_BIT, void_ty};
 use crate::badc_codegen::{CExport, CODE_BASE};
 
 use crate::rust::ast::{BinOpKind, UnaryOp};
@@ -181,12 +182,36 @@ pub fn lower_to_program_consuming(
     ctx.finish()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct AbiParam {
     pub is_fp: bool,
     pub is_f32: bool,
     pub load: LoadKind,
     pub store: StoreKind,
+}
+
+impl AbiParam {
+    fn integer(kind: FixedInt) -> Self {
+        Self {
+            is_fp: false,
+            is_f32: false,
+            load: load_int(kind),
+            store: store_int(kind),
+        }
+    }
+
+    fn float(kind: FloatKind) -> Self {
+        let (load, store) = match kind {
+            FloatKind::F32 => (LoadKind::F32, StoreKind::F32),
+            FloatKind::F64 => (LoadKind::F64, StoreKind::F64),
+        };
+        Self {
+            is_fp: true,
+            is_f32: kind == FloatKind::F32,
+            load,
+            store,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -225,6 +250,11 @@ pub(crate) struct CSig<'a> {
     pub ret: TypeId,
     pub is_variadic: bool,
 }
+
+/// The words of a vtable: the destructor, the size, the alignment, and then the methods.
+pub(crate) const VTABLE_SIZE: u64 = 1;
+pub(crate) const VTABLE_ALIGN: u64 = 2;
+pub(crate) const VTABLE_HEAD: u64 = 3;
 
 /// The initialized data that a relocation is in.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -431,6 +461,65 @@ impl<'a> ModuleIrGen<'a> {
         off
     }
 
+    /// The function `name` of the C library.
+    pub(crate) fn c_function(&mut self, name: &str, sig: CSig<'_>) -> CCallee {
+        if self.target.is_wasm() {
+            let (params, ret) = self.wasm_signature(sig);
+            let pc = self.wasm_import(name, None, (&params, ret, sig.is_variadic));
+            return CCallee::prototyped(pc, &params, ret, sig.is_variadic, self.target);
+        }
+        let export = self.c_library_export(name);
+        CCallee::Binding(self.ensure_binding(export, name, Some(sig)))
+    }
+
+    /// The types of C with the parameters and the result that a function of WebAssembly has for
+    /// the signature.
+    fn wasm_signature(&self, sig: CSig<'_>) -> (Vec<i64>, i64) {
+        let types = &self.hir.types;
+        let abi = compute_abi_sig(types, self.target, Abi::C, sig.params, sig.ret);
+        let scalar = |field: &FlatField| match (field.kind, field.size) {
+            (ScalarKind::F32, _) => vec![Ty::Float as i64],
+            (ScalarKind::F64, _) => vec![Ty::Double as i64],
+            (_, 16) => vec![Ty::LongLong as i64; 2],
+            (_, 8) => vec![Ty::LongLong as i64],
+            _ => vec![Ty::Int as i64],
+        };
+        let params = abi.params.iter().zip(&abi.param_agg_descs);
+        let params = params.flat_map(|(param, desc)| match (desc, param.load) {
+            (Some(desc), _) => desc.fields.iter().flat_map(scalar).collect(),
+            (None, LoadKind::F32) => vec![Ty::Float as i64],
+            (None, LoadKind::F64) => vec![Ty::Double as i64],
+            (None, LoadKind::I64) => vec![Ty::LongLong as i64],
+            (None, _) => vec![Ty::Int as i64],
+        });
+        let ret = match (&abi.ret_abi, abi.ret_c5_tag) {
+            (RustReturnAbi::Regs(desc), _) => scalar(&desc.fields[0])[0],
+            (_, tag) => tag.unwrap_or_else(void_ty),
+        };
+        (params.collect(), ret)
+    }
+
+    /// The entry of a function that the link or, if it has the module `module`, the host gives a
+    /// WebAssembly program. One symbol has one module.
+    fn wasm_import(
+        &mut self,
+        symbol: &str,
+        module: Option<&str>,
+        (params, ret, is_variadic): (&[i64], i64, bool),
+    ) -> usize {
+        let name = module.map_or(String::from(symbol), |m| format!("{m}${symbol}"));
+        let is_new = !self.extern_sym_pcs.contains_key(&name);
+        let pc = self.ensure_extern_c_fn_pc(&name, ret, is_variadic);
+        if let (true, Some(sym)) = (is_new, self.symbols.last_mut()) {
+            sym.fn_type.params.types = params.to_vec();
+            if let Some(module) = module {
+                sym.wasm_import_module = Some(String::from(module));
+                sym.wasm_import_name = Some(String::from(symbol));
+            }
+        }
+        pc
+    }
+
     /// The entry point `name` of the target's C library. The bundled library also declares
     /// some that no C header does.
     fn c_library_export(&self, name: &str) -> Export {
@@ -444,11 +533,6 @@ impl<'a> ModuleIrGen<'a> {
             _ => String::from(name),
         };
         export
-    }
-
-    pub(crate) fn ensure_c_binding(&mut self, name: &str) -> i64 {
-        let export = self.c_library_export(name);
-        self.ensure_binding(export, name, None)
     }
 
     pub(crate) fn ensure_extern_c_fn_pc(
@@ -477,11 +561,6 @@ impl<'a> ModuleIrGen<'a> {
         self.extern_function_imports
             .push((placeholder_pc, String::from(link_name)));
         placeholder_pc
-    }
-
-    pub(crate) fn ensure_c_binding_typed(&mut self, name: &str, sig: CSig<'_>) -> i64 {
-        let export = self.c_library_export(name);
-        self.ensure_binding(export, name, Some(sig))
     }
 
     fn ensure_binding(&mut self, export: Export, name: &str, sig: Option<CSig<'_>>) -> i64 {
@@ -657,8 +736,8 @@ impl<'a> ModuleIrGen<'a> {
             Image::Data => &mut self.data,
             Image::ThreadLocal => &mut self.tls_data,
         };
-        let at = at as usize;
-        data[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        let size = self.hir.types.word().bytes() as usize;
+        data[at as usize..][..size].copy_from_slice(&value.to_le_bytes()[..size]);
     }
 
     /// Makes `at` a pointer to the byte `addend` of the object at `object` of the data.
@@ -700,24 +779,29 @@ impl<'a> ModuleIrGen<'a> {
 
     fn layout_vtables(&mut self) {
         let vtables = self.hir.vtables.clone();
+        let word = self.hir.types.word().bytes() as usize;
         for vt in &vtables {
             if !self.reachable_vtables[vt.id.0 as usize] {
                 continue;
             }
-            let word_count = 3 + vt.methods.len() + vt.super_vtables.len();
-            let mut bytes = vec![0u8; word_count * 8];
-            // Header: [drop_fn, size, align]
+            let others = vt.methods.len() + vt.super_vtables.len();
+            let mut bytes = vec![0u8; (VTABLE_HEAD as usize + others) * word];
             let types = &self.hir.types;
-            bytes[8..16].copy_from_slice(&types.size_of(vt.ty).to_le_bytes());
-            bytes[16..24].copy_from_slice(&types.align_of(vt.ty).to_le_bytes());
+            for (at, value) in [
+                (VTABLE_SIZE, types.size_of(vt.ty)),
+                (VTABLE_ALIGN, types.align_of(vt.ty)),
+            ] {
+                let place = &mut bytes[at as usize * word..][..word];
+                place.copy_from_slice(&value.to_le_bytes()[..word]);
+            }
             // The symbol makes it a constant object, of which a section can hold just one.
-            let off = self.alloc_data(&bytes, 8, false);
+            let off = self.alloc_data(&bytes, word, false);
             self.vtable_offsets[vt.id.0 as usize] = off;
             let mut sym = Symbol::named(format!("vtable.{}", vt.id.0));
             sym.class = SymbolClass::Glo as i64;
             sym.val = off;
             sym.data_byte_size = bytes.len() as i64;
-            sym.data_align = 8;
+            sym.data_align = word as i64;
             sym.defined_here = true;
             sym.has_initializer = true;
             sym.storage_is_const = true;
@@ -732,9 +816,9 @@ impl<'a> ModuleIrGen<'a> {
             let function = |f: Option<FnId>| f.map(HirAddress::Fn);
             let methods = vt.methods.iter().map(|&m| function(m));
             let supers = vt.super_vtables.iter().map(|&v| v.map(HirAddress::Vtable));
-            let words = methods.chain(supers).zip(3..);
+            let words = methods.chain(supers).zip(VTABLE_HEAD as usize..);
             let words = core::iter::once((function(vt.drop_fn), 0)).chain(words);
-            let addresses = words.filter_map(|(address, word)| Some((word * 8, address?)));
+            let addresses = words.filter_map(|(address, i)| Some((i * word, address?)));
             let addresses: Vec<_> = addresses.collect();
             self.write_addresses(Image::Data, off, &addresses);
         }
@@ -798,8 +882,24 @@ impl<'a> ModuleIrGen<'a> {
                 ef.ret,
             );
             self.extern_fn_abis.insert(ef.id, abi);
-            if let Some(&local_pc) = exported_fn_pcs.get(ef.import.symbol.as_str()) {
+            let sig = CSig {
+                params: &ef.params,
+                ret: ef.ret,
+                is_variadic: ef.call.is_variadic,
+            };
+            // The host has the functions of a module, whatever the program defines.
+            let module = ef.import.wasm_module.as_deref();
+            if module.is_none()
+                && let Some(&local_pc) = exported_fn_pcs.get(ef.import.symbol.as_str())
+            {
                 self.extern_fn_pcs.insert(ef.id, local_pc);
+                continue;
+            }
+            if self.target.is_wasm() {
+                let (params, ret) = self.wasm_signature(sig);
+                let sig = (&params[..], ret, sig.is_variadic);
+                let pc = self.wasm_import(&ef.import.symbol, module, sig);
+                self.extern_fn_pcs.insert(ef.id, pc);
                 continue;
             }
             let is_system = ef.is_system && !self.freestanding;
@@ -824,11 +924,6 @@ impl<'a> ModuleIrGen<'a> {
                 }
             };
             if let Some(export) = export {
-                let sig = CSig {
-                    params: &ef.params,
-                    ret: ef.ret,
-                    is_variadic: ef.call.is_variadic,
-                };
                 let binding = self.ensure_binding(export, &ef.import.symbol, Some(sig));
                 self.extern_fn_bindings.insert(ef.id, binding);
             } else {
@@ -1064,7 +1159,7 @@ impl<'a> ModuleIrGen<'a> {
         b.set_name(String::from("main"));
         let mut widths = ArgWidths::default();
         widths.set(0, 4);
-        widths.set(1, 8);
+        widths.set(1, self.hir.types.word().bytes() as u32);
         b.set_param_widths(widths);
         b.set_ret_type_tag(Ty::Int as i64, self.target);
         self.emit_capture_argc_argv(&mut b);
@@ -1094,9 +1189,10 @@ impl<'a> ModuleIrGen<'a> {
             b.store(addr, p0, StoreKind::I32);
         }
         if let Some(off) = argv_off {
-            let p1 = b.param_ref(1, LoadKind::I64);
+            let address = self.hir.types.word().unsigned();
+            let p1 = b.param_ref(1, load_int(address));
             let addr = b.imm_data(off);
-            b.store(addr, p1, StoreKind::I64);
+            b.store(addr, p1, store_int(address));
         }
     }
 
@@ -1307,30 +1403,21 @@ pub(crate) fn compute_abi_sig(
     let mut fp_mask = FpMask::EMPTY;
     let mut widths = ArgWidths::default();
 
-    let mut push = |is_fp: bool,
-                    is_f32: bool,
-                    load: LoadKind,
-                    store: StoreKind,
-                    bytes: u32,
-                    agg_desc: Option<AggDesc>| {
+    let mut push = |param: AbiParam, agg_desc: Option<AggDesc>| {
         let idx = params.len();
-        if is_fp {
+        if param.is_fp {
             fp_mask.set(idx);
         }
-        widths.set(idx, bytes);
-        params.push(AbiParam {
-            is_fp,
-            is_f32,
-            load,
-            store,
-        });
+        widths.set(idx, param.load.bytes() as u32);
+        params.push(param);
         param_agg_descs.push(agg_desc);
     };
 
     let abi_ret = types.unwrap_transparent_abi(ret_ty);
     let ret_abi = rust_return_abi(types, target, abi, abi_ret);
+    let address = AbiParam::integer(types.word().unsigned());
     if ret_abi.is_out_ptr() {
-        push(false, false, LoadKind::I64, StoreKind::I64, 8, None);
+        push(address, None);
     }
     for &pty in param_tys {
         if types.is_zero_sized(pty) {
@@ -1338,27 +1425,18 @@ pub(crate) fn compute_abi_sig(
         }
         let abi_pty = types.unwrap_transparent_abi(pty);
         if types.is_aggregate(abi_pty) {
-            let desc = rust_param_agg_desc(types, target, abi, abi_pty);
-            push(false, false, LoadKind::I64, StoreKind::I64, 8, desc);
+            push(address, rust_param_agg_desc(types, target, abi, abi_pty));
         } else if let Some(fk) = types.float_kind(abi_pty) {
-            let is_f32 = fk == FloatKind::F32;
-            let load = if is_f32 { LoadKind::F32 } else { LoadKind::F64 };
-            let store = if is_f32 {
-                StoreKind::F32
-            } else {
-                StoreKind::F64
-            };
-            push(true, is_f32, load, store, fk.bytes() as u32, None);
+            push(AbiParam::float(fk), None);
         } else {
-            let lk = load_kind_for(types, abi_pty);
-            let sk = store_kind_for(types, abi_pty);
-            push(false, false, lk, sk, lk.bytes() as u32, None);
+            push(AbiParam::integer(register_int(types, abi_pty)), None);
         }
     }
 
     let (ret_is_fp, ret_c5_tag) =
         if types.is_zero_sized(ret_ty) || !matches!(ret_abi, RustReturnAbi::Scalar) {
-            (false, None)
+            // The type of a function of WebAssembly tells that it has no result.
+            (false, target.is_wasm().then(void_ty))
         } else if let Some(fk) = types.float_kind(abi_ret) {
             if fk == FloatKind::F32 {
                 (true, Some(Ty::Float as i64))
@@ -1381,72 +1459,81 @@ pub(crate) fn compute_abi_sig(
     }
 }
 
-pub(crate) fn load_kind_for(types: &TypeTable, ty: TypeId) -> LoadKind {
+/// How a register gets an integer from memory. One of 128 bits has two registers.
+pub(crate) fn load_int(kind: FixedInt) -> LoadKind {
+    match kind {
+        FixedInt::I8 => LoadKind::I8,
+        FixedInt::U8 => LoadKind::U8,
+        FixedInt::I16 => LoadKind::I16,
+        FixedInt::U16 => LoadKind::U16,
+        FixedInt::I32 => LoadKind::I32,
+        FixedInt::U32 => LoadKind::U32,
+        FixedInt::I64 | FixedInt::U64 | FixedInt::I128 | FixedInt::U128 => LoadKind::I64,
+    }
+}
+
+/// How memory gets an integer from a register.
+pub(crate) fn store_int(kind: FixedInt) -> StoreKind {
+    match kind.bits() {
+        8 => StoreKind::I8,
+        16 => StoreKind::I16,
+        32 => StoreKind::I32,
+        _ => StoreKind::I64,
+    }
+}
+
+/// The integer that a register holds for a value of the type, unless that is a floating-point
+/// number. A value in memory has its address there.
+pub(crate) fn register_int(types: &TypeTable, ty: TypeId) -> FixedInt {
     match types.get(ty) {
-        TypeKind::Bool => LoadKind::U8,
-        TypeKind::Char => LoadKind::U32,
-        TypeKind::Enum(e) => match e.scalar() {
-            Some(kind) => load_kind_for(types, int_type(kind)),
-            None => LoadKind::I64,
-        },
-        TypeKind::Int(k) => match k {
-            IntKind::I8 => LoadKind::I8,
-            IntKind::U8 => LoadKind::U8,
-            IntKind::I16 => LoadKind::I16,
-            IntKind::U16 => LoadKind::U16,
-            IntKind::I32 => LoadKind::I32,
-            IntKind::U32 => LoadKind::U32,
-            _ => LoadKind::I64,
-        },
-        TypeKind::Float(FloatKind::F32) => LoadKind::F32,
-        TypeKind::Float(FloatKind::F64) => LoadKind::F64,
-        _ => LoadKind::I64,
+        TypeKind::Bool => FixedInt::U8,
+        TypeKind::Char => FixedInt::U32,
+        TypeKind::Int(k) => k.fixed(types.word()),
+        TypeKind::Enum(e) => e.scalar().unwrap_or(types.word().unsigned()),
+        _ => types.word().unsigned(),
+    }
+}
+
+pub(crate) fn load_kind_for(types: &TypeTable, ty: TypeId) -> LoadKind {
+    match types.float_kind(ty) {
+        Some(FloatKind::F32) => LoadKind::F32,
+        Some(FloatKind::F64) => LoadKind::F64,
+        None => load_int(register_int(types, ty)),
     }
 }
 
 pub(crate) fn store_kind_for(types: &TypeTable, ty: TypeId) -> StoreKind {
-    match types.get(ty) {
-        TypeKind::Bool => StoreKind::I8,
-        TypeKind::Char => StoreKind::I32,
-        TypeKind::Enum(e) => match e.scalar() {
-            Some(kind) => store_kind_for(types, int_type(kind)),
-            None => StoreKind::I64,
-        },
-        TypeKind::Int(k) => match k.bits() {
-            8 => StoreKind::I8,
-            16 => StoreKind::I16,
-            32 => StoreKind::I32,
-            _ => StoreKind::I64,
-        },
-        TypeKind::Float(FloatKind::F32) => StoreKind::F32,
-        TypeKind::Float(FloatKind::F64) => StoreKind::F64,
-        _ => StoreKind::I64,
+    match types.float_kind(ty) {
+        Some(FloatKind::F32) => StoreKind::F32,
+        Some(FloatKind::F64) => StoreKind::F64,
+        None => store_int(register_int(types, ty)),
     }
+}
+
+/// The type of C with the values of the integer type, unless that has 128 bits.
+fn c_int_tag(kind: FixedInt) -> Option<i64> {
+    let ty = match kind.bits() {
+        8 => Ty::Char,
+        16 => Ty::Short,
+        32 => Ty::Int,
+        64 => Ty::LongLong,
+        _ => return None,
+    };
+    let sign = if kind.signed() { 0 } else { UNSIGNED_BIT };
+    Some(ty as i64 | sign)
 }
 
 pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
     match types.get(ty) {
         TypeKind::Unit | TypeKind::Never => None,
-        TypeKind::Bool => Some((Ty::Char as i64) | UNSIGNED_BIT),
-        TypeKind::Char => Some((Ty::Int as i64) | UNSIGNED_BIT),
-        TypeKind::Enum(e) => c5_type_tag(types, int_type(e.scalar()?)),
-        TypeKind::Int(k) => match k {
-            IntKind::I8 => Some(Ty::Char as i64),
-            IntKind::U8 => Some((Ty::Char as i64) | UNSIGNED_BIT),
-            IntKind::I16 => Some(Ty::Short as i64),
-            IntKind::U16 => Some((Ty::Short as i64) | UNSIGNED_BIT),
-            IntKind::I32 => Some(Ty::Int as i64),
-            IntKind::U32 => Some((Ty::Int as i64) | UNSIGNED_BIT),
-            IntKind::I64 | IntKind::Isize => Some(Ty::LongLong as i64),
-            IntKind::U64 | IntKind::Usize => Some((Ty::LongLong as i64) | UNSIGNED_BIT),
-            IntKind::I128 | IntKind::U128 => None,
-        },
+        TypeKind::Enum(e) => c_int_tag(e.scalar()?),
+        TypeKind::Bool | TypeKind::Char | TypeKind::Int(_) => c_int_tag(register_int(types, ty)),
         TypeKind::Float(FloatKind::F32) => Some(Ty::Float as i64),
         TypeKind::Float(FloatKind::F64) => Some(Ty::Double as i64),
         TypeKind::Ptr { .. } | TypeKind::Ref { .. } | TypeKind::FnPtr(_)
             if !types.is_fat_ptr(ty) =>
         {
-            Some((Ty::LongLong as i64) | UNSIGNED_BIT)
+            c_int_tag(types.word().unsigned())
         }
         _ => None,
     }

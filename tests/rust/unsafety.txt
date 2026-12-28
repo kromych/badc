@@ -309,6 +309,7 @@ fn main() {
     }
     println!("{} cases", CASES.len());
 }
+-- wasm lacks processes
 -- prints
 23 cases
 == a debug build accepts valid uses of unusual pointers

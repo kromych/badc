@@ -160,7 +160,7 @@ fn read_repr(item: &MetaItem, repr: &mut Repr) -> Result<(), &'static str> {
         }
         ("align", Some(_)) => repr.align = before.align.max(value),
         (name, None) => {
-            let kind = IntKind::from_repr_name(name).ok_or(MALFORMED_REPR)?;
+            let kind = IntKind::named(name).ok_or(MALFORMED_REPR)?;
             repr.int_tag = Some(kind);
         }
         (_, Some(_)) => return Err(MALFORMED_REPR),

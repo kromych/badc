@@ -12,7 +12,7 @@ pub enum Tag {
     /// Only this variant has values, if one has.
     Only(Option<usize>),
     /// The discriminant, which is at the start as an integer of this type.
-    Direct(IntKind),
+    Direct(FixedInt),
     Niche(TagNiche),
 }
 
@@ -23,7 +23,7 @@ pub enum Tag {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TagNiche {
     pub offset: u64,
-    pub kind: IntKind,
+    pub kind: FixedInt,
     pub main: usize,
     pub first: usize,
     pub last: usize,
@@ -47,7 +47,7 @@ impl TagNiche {
 
 impl EnumType {
     /// The place and the type of the integer that tells the variant.
-    pub fn tag_place(&self) -> Option<(u64, IntKind)> {
+    pub fn tag_place(&self) -> Option<(u64, FixedInt)> {
         match *self.tag {
             Tag::Only(_) => None,
             Tag::Direct(kind) => Some((0, kind)),
@@ -85,7 +85,7 @@ impl EnumType {
     }
 
     /// The type of the integer if it is the whole value and fits a register.
-    pub fn scalar(&self) -> Option<IntKind> {
+    pub fn scalar(&self) -> Option<FixedInt> {
         let (offset, kind) = self.tag_place()?;
         (offset == 0 && kind.bytes() == self.size && kind.bits() <= 64).then_some(kind)
     }
@@ -152,7 +152,7 @@ impl TypeTable {
         let has_values = |v: &&EnumVariantInfo| !v.fields.iter().any(|f| self.is_uninhabited(f.ty));
         let possible = e.variants.iter().filter(|v| repr.is_c || has_values(v));
         let discriminants: Vec<i128> = possible.map(|v| v.discriminant).collect();
-        let mut kind = tag_kind(repr, &discriminants);
+        let mut kind = self.tag_kind(repr, &discriminants);
         let mut tag_align = kind.bytes();
         if repr.is_c {
             let fields = tys.iter().flatten();
@@ -236,21 +236,23 @@ impl TypeTable {
             niche: left,
         })
     }
-}
 
-/// The type of the tag of an enum with these discriminants before it takes more room.
-fn tag_kind(repr: Repr, discriminants: &[i128]) -> IntKind {
-    use IntKind::*;
-    let has_sign = discriminants.iter().any(|&d| d < 0);
-    let kinds = match has_sign {
-        true => [I8, I16, I32, I64],
-        false => [U8, U16, U32, U64],
-    };
-    let least = if repr.is_c { 32 } else { 8 };
-    let fits = |kind: &IntKind| {
-        let (low, high) = kind.limits();
-        kind.bits() >= least && discriminants.iter().all(|d| (low..=high).contains(d))
-    };
-    let smallest = || kinds.into_iter().find(fits).unwrap_or(kinds[3]);
-    repr.int_tag.unwrap_or_else(smallest)
+    /// The type of the tag of an enum with these discriminants before it takes more room.
+    fn tag_kind(&self, repr: Repr, discriminants: &[i128]) -> FixedInt {
+        use FixedInt::*;
+        if let Some(kind) = repr.int_tag {
+            return kind.fixed(self.word);
+        }
+        let has_sign = discriminants.iter().any(|&d| d < 0);
+        let kinds = match has_sign {
+            true => [I8, I16, I32, I64],
+            false => [U8, U16, U32, U64],
+        };
+        let least = if repr.is_c { 32 } else { 8 };
+        let fits = |kind: &FixedInt| {
+            let (low, high) = kind.limits();
+            kind.bits() >= least && discriminants.iter().all(|d| (low..=high).contains(d))
+        };
+        kinds.into_iter().find(fits).unwrap_or(kinds[3])
+    }
 }

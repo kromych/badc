@@ -175,7 +175,7 @@ impl Machine<'_> {
         } = part;
         let number = |walk: &Walk, expected: &str| {
             let size = self.size(ty).min(NUMBER_BYTES);
-            let number = image.number_at(at, size);
+            let number = image.number_at(at, size, self.word());
             number.map_err(|why| walk.unreadable(why, expected))
         };
         match types.get(ty) {
@@ -201,7 +201,7 @@ impl Machine<'_> {
                 let Meta::Length(len) = meta else {
                     return Ok(());
                 };
-                let text = image.plain(at, len as usize);
+                let text = image.plain(at, len as usize, self.word());
                 text.map_err(|why| walk.unreadable(why, "a string"))?;
                 Ok(())
             }
@@ -219,7 +219,7 @@ impl Machine<'_> {
                 self.note_pointer(walk, part, *inner, kind)
             }
             TypeKind::FnPtr(_) => {
-                let what = match image.address_at(at) {
+                let what = match image.address_at(at, self.word()) {
                     Ok(address) => match (address.base, address.offset) {
                         (Some(Base::Fn(_) | Base::ExternFn(_)), 0) => return Ok(()),
                         _ => self.show_address(address),
@@ -306,7 +306,8 @@ impl Machine<'_> {
             0 => (len.min(1), 0),
             _ => (len, len as usize * size),
         };
-        if self.has_all_values(elem) && whole.image.plain(whole.at, all).is_ok() {
+        let is_plain = || whole.image.plain(whole.at, all, self.word()).is_ok();
+        if self.has_all_values(elem) && is_plain() {
             return Ok(());
         }
         for i in 0..len {
@@ -333,18 +334,23 @@ impl Machine<'_> {
             _ if last == kind.mask() => format!("greater or equal to {first}"),
             _ => format!("in the range {first}..={last}"),
         };
-        let found = match part.image.number_at(part.at, kind.bytes() as usize) {
+        let found = match part
+            .image
+            .number_at(part.at, kind.bytes() as usize, self.word())
+        {
             Ok(n) if first <= last && (first..=last).contains(&n) => return Ok(()),
             Ok(n) if first > last && (n >= first || n <= last) => return Ok(()),
             Ok(n) => format!("encountered {n}, but expected something {wanted}"),
-            Err(Unreadable::Address) if is_not_zero => match part.image.address_at(part.at) {
-                Ok(address) if self.can_be_null(address) => {
-                    "encountered a maybe-null pointer, but expected something that is definitely \
-                     non-zero"
-                        .into()
+            Err(Unreadable::Address) if is_not_zero => {
+                match part.image.address_at(part.at, self.word()) {
+                    Ok(address) if self.can_be_null(address) => {
+                        "encountered a maybe-null pointer, but expected something that is \
+                         definitely non-zero"
+                            .into()
+                    }
+                    _ => return Ok(()),
                 }
-                _ => return Ok(()),
-            },
+            }
             Err(Unreadable::Address) => format!(
                 "encountered a pointer with unknown absolute address, but expected something that \
                  is definitely {wanted}"
@@ -369,7 +375,7 @@ impl Machine<'_> {
         };
         let tag = e.tag_place().map(|(offset, kind)| {
             let at = part.at + offset as usize;
-            part.image.number_at(at, kind.bytes() as usize)
+            part.image.number_at(at, kind.bytes() as usize, self.word())
         });
         let width = e
             .tag_place()
@@ -410,16 +416,21 @@ impl Machine<'_> {
         expected: &str,
     ) -> Result<Place, Invalid> {
         let unreadable = |why| walk.unreadable(why, expected);
-        let address = part.image.address_at(part.at).map_err(unreadable)?;
-        let second = part.at + WORD;
+        let address = part
+            .image
+            .address_at(part.at, self.word())
+            .map_err(unreadable)?;
+        let word = self.word();
+        let second = part.at + word.size();
         let meta = match self.sema.types.metadata(to) {
             Metadata::None => Meta::None,
             Metadata::Length => {
-                let len = part.image.number_at(second, WORD).map_err(unreadable)?;
+                let len = part.image.number_at(second, word.size(), word);
+                let len = len.map_err(unreadable)?;
                 Meta::Length(len as u64)
             }
             Metadata::Vtable => {
-                let vtable = part.image.address_at(second).map_err(unreadable)?;
+                let vtable = part.image.address_at(second, word).map_err(unreadable)?;
                 if self.object_ty(Meta::Vtable(vtable)).is_none() {
                     let found = self.show_address(vtable);
                     let message = format!("encountered {found}, but expected a vtable pointer");
@@ -495,7 +506,8 @@ impl Machine<'_> {
     /// is larger than a value can be.
     fn extent(&self, place: Place, ty: TypeId) -> Option<(u64, u64)> {
         let types = &self.sema.types;
-        let fits = |size: &u64| *size <= i64::MAX as u64;
+        let (_, most) = self.word().signed().limits();
+        let fits = |size: &u64| i128::from(*size) <= most;
         let padded = |size: u64, align: u64| size.checked_next_multiple_of(align).filter(fits);
         match place.meta {
             Meta::None => Some((types.size_of(ty), types.align_of(ty).max(1))),

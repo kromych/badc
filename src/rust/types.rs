@@ -17,6 +17,7 @@ use layout::{Layout, Progress};
 
 use super::ast::FnKind;
 use super::call_kind::CallKind;
+use crate::badc_codegen::target::Target;
 pub use enums::{Tag, TagNiche};
 pub use layout::{Frame, Missing, Parts, field};
 pub use niche::Niche;
@@ -77,40 +78,29 @@ impl IntKind {
         )
     }
 
-    pub fn bits(self) -> u16 {
-        match self {
-            IntKind::I8 | IntKind::U8 => 8,
-            IntKind::I16 | IntKind::U16 => 16,
-            IntKind::I32 | IntKind::U32 => 32,
-            IntKind::I64 | IntKind::U64 | IntKind::Isize | IntKind::Usize => 64,
-            IntKind::I128 | IntKind::U128 => 128,
-        }
+    /// The type if it has the same size on all targets.
+    pub fn portable(self) -> Option<FixedInt> {
+        Some(match self {
+            IntKind::I8 => FixedInt::I8,
+            IntKind::I16 => FixedInt::I16,
+            IntKind::I32 => FixedInt::I32,
+            IntKind::I64 => FixedInt::I64,
+            IntKind::I128 => FixedInt::I128,
+            IntKind::U8 => FixedInt::U8,
+            IntKind::U16 => FixedInt::U16,
+            IntKind::U32 => FixedInt::U32,
+            IntKind::U64 => FixedInt::U64,
+            IntKind::U128 => FixedInt::U128,
+            IntKind::Isize | IntKind::Usize => return None,
+        })
     }
 
-    pub fn bytes(self) -> u64 {
-        u64::from(self.bits() / 8)
-    }
-
-    /// The type with the same sign that has this size.
-    pub fn with_bytes(self, bytes: u64) -> Option<Self> {
-        use IntKind::*;
-        let all = [I8, I16, I32, I64, I128, U8, U16, U32, U64, U128];
-        let is_it = |kind: &Self| kind.bytes() == bytes && kind.signed() == self.signed();
-        all.into_iter().find(is_it)
-    }
-
-    /// The largest number with as many bits as the type.
-    pub fn mask(self) -> u128 {
-        u128::MAX >> (128 - u32::from(self.bits()))
-    }
-
-    /// The smallest and the largest value. That of `u128` has the bits of -1.
-    pub fn limits(self) -> (i128, i128) {
-        let unused = 128 - u32::from(self.bits());
-        match self.signed() {
-            true => (i128::MIN >> unused, i128::MAX >> unused),
-            false => (0, (u128::MAX >> unused) as i128),
-        }
+    /// The type with the same numbers on a target whose addresses have the size `word`.
+    pub fn fixed(self, word: Word) -> FixedInt {
+        self.portable().unwrap_or(match self.signed() {
+            true => word.signed(),
+            false => word.unsigned(),
+        })
     }
 
     pub fn named(name: &str) -> Option<Self> {
@@ -137,53 +127,136 @@ impl IntKind {
             IntKind::Usize => "usize",
         }
     }
+}
 
-    pub fn from_repr_name(s: &str) -> Option<Self> {
-        Some(match s {
-            "i8" => IntKind::I8,
-            "i16" => IntKind::I16,
-            "i32" => IntKind::I32,
-            "i64" => IntKind::I64,
-            "i128" => IntKind::I128,
-            "isize" => IntKind::Isize,
-            "u8" => IntKind::U8,
-            "u16" => IntKind::U16,
-            "u32" => IntKind::U32,
-            "u64" => IntKind::U64,
-            "u128" => IntKind::U128,
-            "usize" => IntKind::Usize,
-            _ => return None,
-        })
-    }
+/// The size of an address, which `isize` and `usize` have as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Word {
+    Four,
+    Eight,
+}
 
-    pub fn min_val(self) -> i128 {
-        match self {
-            IntKind::I8 => i128::from(i8::MIN),
-            IntKind::I16 => i128::from(i16::MIN),
-            IntKind::I32 => i128::from(i32::MIN),
-            IntKind::I64 | IntKind::Isize => i128::from(i64::MIN),
-            IntKind::I128 => i128::MIN,
-            IntKind::U8
-            | IntKind::U16
-            | IntKind::U32
-            | IntKind::U64
-            | IntKind::U128
-            | IntKind::Usize => 0,
+impl Word {
+    pub fn of(target: Target) -> Self {
+        match target.is_ilp32() {
+            true => Self::Four,
+            false => Self::Eight,
         }
     }
 
-    pub fn max_val_u128(self) -> u128 {
+    pub fn bytes(self) -> u64 {
+        self.unsigned().bytes()
+    }
+
+    /// The number of bytes, for the memory of the compiler.
+    pub fn size(self) -> usize {
+        self.bytes() as usize
+    }
+
+    pub fn unsigned(self) -> FixedInt {
         match self {
-            IntKind::I8 => i8::MAX as u128,
-            IntKind::I16 => i16::MAX as u128,
-            IntKind::I32 => i32::MAX as u128,
-            IntKind::I64 | IntKind::Isize => i64::MAX as u128,
-            IntKind::I128 => i128::MAX as u128,
-            IntKind::U8 => u128::from(u8::MAX),
-            IntKind::U16 => u128::from(u16::MAX),
-            IntKind::U32 => u128::from(u32::MAX),
-            IntKind::U64 | IntKind::Usize => u128::from(u64::MAX),
-            IntKind::U128 => u128::MAX,
+            Self::Four => FixedInt::U32,
+            Self::Eight => FixedInt::U64,
+        }
+    }
+
+    pub fn signed(self) -> FixedInt {
+        match self {
+            Self::Four => FixedInt::I32,
+            Self::Eight => FixedInt::I64,
+        }
+    }
+}
+
+/// An integer type with the same size on all targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FixedInt {
+    I8,
+    I16,
+    I32,
+    I64,
+    I128,
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
+}
+
+impl From<FixedInt> for IntKind {
+    fn from(kind: FixedInt) -> Self {
+        match kind {
+            FixedInt::I8 => Self::I8,
+            FixedInt::I16 => Self::I16,
+            FixedInt::I32 => Self::I32,
+            FixedInt::I64 => Self::I64,
+            FixedInt::I128 => Self::I128,
+            FixedInt::U8 => Self::U8,
+            FixedInt::U16 => Self::U16,
+            FixedInt::U32 => Self::U32,
+            FixedInt::U64 => Self::U64,
+            FixedInt::U128 => Self::U128,
+        }
+    }
+}
+
+impl FixedInt {
+    pub fn signed(self) -> bool {
+        IntKind::from(self).signed()
+    }
+
+    pub fn bits(self) -> u16 {
+        match self {
+            Self::I8 | Self::U8 => 8,
+            Self::I16 | Self::U16 => 16,
+            Self::I32 | Self::U32 => 32,
+            Self::I64 | Self::U64 => 64,
+            Self::I128 | Self::U128 => 128,
+        }
+    }
+
+    pub fn bytes(self) -> u64 {
+        u64::from(self.bits() / 8)
+    }
+
+    /// The type with the same sign that has this size.
+    pub fn with_bytes(self, bytes: u64) -> Option<Self> {
+        use FixedInt::*;
+        let all = [I8, I16, I32, I64, I128, U8, U16, U32, U64, U128];
+        let is_it = |kind: &Self| kind.bytes() == bytes && kind.signed() == self.signed();
+        all.into_iter().find(is_it)
+    }
+
+    /// The largest number with as many bits as the type.
+    pub fn mask(self) -> u128 {
+        u128::MAX >> (128 - u32::from(self.bits()))
+    }
+
+    /// The smallest and the largest value. That of `u128` has the bits of -1.
+    pub fn limits(self) -> (i128, i128) {
+        let unused = 128 - u32::from(self.bits());
+        match self.signed() {
+            true => (i128::MIN >> unused, i128::MAX >> unused),
+            false => (0, (u128::MAX >> unused) as i128),
+        }
+    }
+
+    /// Whether each number of the type fills the bits of a register as the same bits of `to` do.
+    pub fn extends_as(self, to: FixedInt) -> bool {
+        match (self.signed(), to.signed()) {
+            (true, false) => to.bits() >= 64,
+            (false, true) => to.bits() >= 64 || self.bits() < to.bits(),
+            _ => self.bits() <= to.bits(),
+        }
+    }
+
+    /// The low bits of `value` as a number of the type; one of `u128` as its bit pattern.
+    pub fn wrap(self, value: i128) -> i128 {
+        let unused = 128 - u32::from(self.bits());
+        let high = value << unused;
+        match self.signed() {
+            true => high >> unused,
+            false => (high as u128 >> unused) as i128,
         }
     }
 }
@@ -462,8 +535,8 @@ pub const TY_F64: TypeId = TypeId(17);
 pub const TY_STR: TypeId = TypeId(18);
 pub const TY_STR_REF: TypeId = TypeId(19);
 
-pub fn int_type(k: IntKind) -> TypeId {
-    match k {
+pub fn int_type(k: impl Into<IntKind>) -> TypeId {
+    match k.into() {
         IntKind::I8 => TY_I8,
         IntKind::I16 => TY_I16,
         IntKind::I32 => TY_I32,
@@ -493,6 +566,7 @@ struct UnaryInternCache {
 
 #[derive(Debug, Clone)]
 pub struct TypeTable {
+    word: Word,
     kinds: Vec<TypeKind>,
     unary_cache: Vec<UnaryInternCache>,
     array_cache: HashMap<(TypeId, u64), TypeId>,
@@ -510,14 +584,8 @@ pub struct TypeTable {
     asked_early: Cell<Option<TypeId>>,
 }
 
-impl Default for TypeTable {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl TypeTable {
-    pub fn new() -> Self {
+    pub fn new(word: Word) -> Self {
         let kinds = vec![
             TypeKind::Unit,                  // 0
             TypeKind::Never,                 // 1
@@ -546,6 +614,7 @@ impl TypeTable {
         let mut unary_cache = vec![UnaryInternCache::default(); kinds.len()];
         unary_cache[TY_STR.0 as usize].ref_immut = Some(TY_STR_REF);
         Self {
+            word,
             layouts: vec![Layout::LEAF; kinds.len()],
             active: Vec::new(),
             endless: Vec::new(),
@@ -570,6 +639,11 @@ impl TypeTable {
 
     pub fn get(&self, id: TypeId) -> &TypeKind {
         &self.kinds[id.0 as usize]
+    }
+
+    /// The size of a thin pointer.
+    pub fn word(&self) -> Word {
+        self.word
     }
 
     fn push(&mut self, kind: TypeKind, layout: Layout) -> TypeId {
@@ -726,18 +800,19 @@ impl TypeTable {
             TypeKind::Unit | TypeKind::Never => 0,
             TypeKind::Bool => 1,
             TypeKind::Char => 4,
-            TypeKind::Int(k) => k.bytes(),
+            TypeKind::Int(k) => k.fixed(self.word).bytes(),
             TypeKind::Float(k) => k.bytes(),
             TypeKind::Str | TypeKind::Slice(_) | TypeKind::DynTrait(_) => 0,
             TypeKind::Ptr { inner, .. } | TypeKind::Ref { inner, .. } => {
-                if self.is_unsized(*inner) { 16 } else { 8 }
+                let words = if self.is_unsized(*inner) { 2 } else { 1 };
+                words * self.word.bytes()
             }
             TypeKind::Array { elem, len } => self.size_of(*elem).saturating_mul(*len),
             TypeKind::Tuple(t) => t.size,
             TypeKind::Struct(s) => s.size,
             TypeKind::Union(u) => u.size,
             TypeKind::Enum(e) => e.size,
-            TypeKind::FnPtr(_) => 8,
+            TypeKind::FnPtr(_) => self.word.bytes(),
         }
     }
 
@@ -745,11 +820,11 @@ impl TypeTable {
         match self.laid_out(id) {
             TypeKind::Unit | TypeKind::Never | TypeKind::Bool => 1,
             TypeKind::Char => 4,
-            TypeKind::Int(k) => k.bytes().min(16),
+            TypeKind::Int(k) => k.fixed(self.word).bytes(),
             TypeKind::Float(k) => k.bytes(),
             TypeKind::Str | TypeKind::DynTrait(_) => 1,
             TypeKind::Slice(e) => self.align_of(*e),
-            TypeKind::Ptr { .. } | TypeKind::Ref { .. } | TypeKind::FnPtr(_) => 8,
+            TypeKind::Ptr { .. } | TypeKind::Ref { .. } | TypeKind::FnPtr(_) => self.word.bytes(),
             TypeKind::Array { elem, .. } => self.align_of(*elem),
             TypeKind::Tuple(t) => t.align,
             TypeKind::Struct(s) => s.align,
@@ -789,6 +864,11 @@ impl TypeTable {
             TypeKind::Int(k) => Some(*k),
             _ => None,
         }
+    }
+
+    /// The integer type with the same numbers as the type, if that is one.
+    pub fn fixed_int(&self, id: TypeId) -> Option<FixedInt> {
+        self.int_kind(id).map(|kind| kind.fixed(self.word))
     }
 
     pub fn float_kind(&self, id: TypeId) -> Option<FloatKind> {

@@ -146,6 +146,31 @@ arg 4
 pats 0 0
 drop x
 drop y
+-- wasm prints
+drop local
+tail 4
+drop temp
+drop temp
+drop local
+own tail 4
+then
+drop scrutinee
+else
+drop scrutinee
+drop own
+else
+capture 4
+a
+drop a
+drop b
+after
+array 8
+drop temp
+drop local
+arg 4
+pats 0 0
+drop x
+drop y
 == the code of a macro has the later edition of its crate, edition 2018
 -- crate m, edition 2024
 #[macro_export]
@@ -199,6 +224,31 @@ else
 else
 drop own
 capture 8
+a
+after
+drop a
+drop b
+array 2
+drop local
+arg 4
+drop temp
+pats 1 1
+drop x
+drop y
+-- wasm prints
+drop temp
+drop local
+tail 4
+drop local
+own tail 4
+drop temp
+then
+drop scrutinee
+drop scrutinee
+else
+else
+drop own
+capture 4
 a
 after
 drop a

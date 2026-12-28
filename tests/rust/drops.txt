@@ -57,6 +57,35 @@ upd false: +x+y+z~y~x~z 2
 upd true: +x+y+z~z~y~x 2
 closure false: +dpeek ~d 2
 closure true: +d~d 2
+-- wasm prints
+call_arg false: +g+atake ~a~g 2
+call_arg true: +g+a~a~g 2
+tuple false: +a~a 12
+tuple true: +a~a 12
+array false: +a+b~a~b~c 8
+array true: +a+b~b~a 8
+strukt false: +b+a~a~b 2
+strukt true: +b+a~a~b 2
+method false: +r+aeat ~a~r 2
+method true: +r+a~a~r 2
+borrowed false: +rpeek ~r 2
+borrowed true: +r~r 2
+nested false: +a+b+ctwo ~b~ctwo ~a~t~t 2
+nested true: +a+b~b~a 2
+boxed false: +a+b+c~a~b~c 2
+boxed true: +a+b+c~b~c~a 2
+looped 0: +i+a~a~i 1
+looped 1: +i+atake ~a~i+i+a~a~i 1
+binop false: +lpeek ~l 2
+binop true: +lpeek ~l 2
+matched false: +mpeek ~m 2
+matched true: +m~m 2
+assign false: +old+new~oldpeek ~new 2
+assign true: +old+new~new~old 2
+upd false: +x+y+z~y~x~z 2
+upd true: +x+y+z~z~y~x 2
+closure false: +dpeek ~d 2
+closure true: +d~d 2
 == scopes of temporaries
 use std::cell::RefCell; use std::ops::{Deref, Index};
 thread_local! { static LOG: RefCell<String> = const { RefCell::new(String::new()) } }
@@ -1011,6 +1040,7 @@ fn main() {
     try_all(2);
     println!("{}", borrows());
 }
+-- wasm lacks unwinding
 -- prints
 1
   drop field

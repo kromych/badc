@@ -8,8 +8,7 @@ the optimizer (`-O`, `--verify-ssa`), the interpreter (`--interp`), the JIT
 targets (`linux-x64`, `linux-aarch64`, `macos-aarch64`, `windows-x64`,
 `windows-aarch64`), and the WebAssembly targets (`wasm32`, `wasm32-wasi`,
 `wasm64`, `wasm64-wasi`). `--jit` runs no WebAssembly target, and `--interp`
-runs none of `wasm32` and `wasm32-wasi`. Rust does not compile for WebAssembly
-yet.
+runs none of `wasm32` and `wasm32-wasi`.
 
 Each frontend is an opt-in Cargo feature that is part of neither `default` nor
 `full`. The release drivers select their frontends at build time. Renaming a
@@ -199,7 +198,8 @@ compiled that way with `--tests`.
   type-bound procedures), parameterized derived types and coarrays are not
   implemented; `REAL(16)` and `INTEGER(16)` are not supported.
 
-* Rust: no lints, no WebAssembly targets, and only some of the unstable features;
-  collections have no allocator parameters.
+* Rust: no lints, and only some of the unstable features; collections have no
+  allocator parameters. For WebAssembly, a panic ends the program, and `std` has no
+  threads, processes, and sockets.
 
 Each README lists its frontend's limits in full.

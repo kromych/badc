@@ -158,13 +158,7 @@ impl FnIrGen<'_, '_> {
             values.push(self.as_scalar(value, e.ty));
         }
         let (function, args) = (values.remove(0), values);
-        let (n, mut widths) = (args.len(), ArgWidths::default());
-        (0..n).for_each(|i| widths.set(i, 8));
-        let (fp, conv) = (FpMask::EMPTY, CallConv::Target);
-        let made = self
-            .b
-            .call_indirect(function, args, false, n, false, fp, conv);
-        self.b.set_call_arg_widths(made, widths);
+        self.call_with_words(function, args);
         if self.m.hir.unwind.is_none() {
             return IrVal::Scalar(self.b.imm(0));
         }

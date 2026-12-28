@@ -626,6 +626,7 @@ impl HirObject {
     /// The value of `core::panic::Location`, which is the type `ty`, for a place in a file.
     pub fn location(types: &TypeTable, ty: TypeId, file: &str, line: u32, column: u32) -> Rc<Self> {
         let mut data = HirData::zero(types.size_of(ty) as usize);
+        let word = types.word().size();
         if let TypeKind::Struct(s) = types.get(ty) {
             for f in &s.fields {
                 let at = f.offset as usize;
@@ -634,7 +635,7 @@ impl HirObject {
                 };
                 match f.name.as_str() {
                     "file_" => {
-                        put(at + 8, &(file.len() as u64).to_le_bytes());
+                        put(at + word, &(file.len() as u64).to_le_bytes()[..word]);
                         data.addresses.push((at, HirAddress::c_text(file)));
                     }
                     "line_" => put(at, &line.to_le_bytes()),
@@ -1139,10 +1140,12 @@ impl HirPat {
 pub enum BuiltinIntOp {
     WrappingAdd,
     WrappingSub,
+    WrappingMul,
     /// These two move an address inside of what it belongs to, or to the end of that.
     OffsetAdd,
     OffsetSub,
-    WrappingMul,
+    /// The distance, which the type can hold.
+    OffsetMul,
     SaturatingAdd,
     SaturatingSub,
     Min,
@@ -1260,6 +1263,7 @@ impl HirExpr {
             | K::VaStart
             | K::CompilerFence
             | K::SpinLoop
+            | K::MemoryPages(None)
             | K::CallerLocation => false,
             K::Unary { expr, .. }
             | K::Cast { expr }
@@ -1592,6 +1596,9 @@ pub enum HirExprKind {
     /// A fence for the compiler only.
     CompilerFence,
     SpinLoop,
+    /// The pages of the memory of a WebAssembly module, which then grows by so many. All bits
+    /// are set if it cannot.
+    MemoryPages(Option<Box<HirExpr>>),
     /// Suspend-capable `.await` inside a lowered async coroutine state machine.
     Await(Box<HirAwait>),
     /// Whether the value matches the pattern, whose names are variables from there on. It is a
@@ -1696,6 +1703,7 @@ macro_rules! each_part {
                     | K::Panic(_)
                     | K::CompilerFence
                     | K::SpinLoop
+                    | K::MemoryPages(None)
                     | K::CallerLocation
                     | K::VaStart
                     | K::Continue { .. }
@@ -1730,6 +1738,7 @@ macro_rules! each_part {
                     K::Unary { expr: e, .. }
                     | K::Cast { expr: e }
                     | K::Transmute(e)
+                    | K::MemoryPages(Some(e))
                     | K::VaArg(e)
                     | K::UnsizeToDyn { expr: e, .. }
                     | K::DynUpcast { expr: e, .. }

@@ -517,7 +517,10 @@ impl_uint_ext!(u8, i8, 8, 1);
 impl_uint_ext!(u16, i16, 16, 2);
 impl_uint_ext!(u32, i32, 32, 4);
 impl_uint_ext!(u64, i64, 64, 8);
+#[cfg(target_pointer_width = "64")]
 impl_uint_ext!(usize, isize, 64, 8);
+#[cfg(target_pointer_width = "32")]
+impl_uint_ext!(usize, isize, 32, 4);
 impl_uint_ext!(u128, i128, 128, 16);
 
 macro_rules! impl_sint_ext {
@@ -936,7 +939,10 @@ impl_sint_ext!(i8, u8, 8, 1);
 impl_sint_ext!(i16, u16, 16, 2);
 impl_sint_ext!(i32, u32, 32, 4);
 impl_sint_ext!(i64, u64, 64, 8);
+#[cfg(target_pointer_width = "64")]
 impl_sint_ext!(isize, usize, 64, 8);
+#[cfg(target_pointer_width = "32")]
+impl_sint_ext!(isize, usize, 32, 4);
 impl_sint_ext!(i128, u128, 128, 16);
 
 macro_rules! impl_uint_widening_mul {
@@ -963,7 +969,10 @@ impl_uint_widening_mul!(u8, u16, 8);
 impl_uint_widening_mul!(u16, u32, 16);
 impl_uint_widening_mul!(u32, u64, 32);
 impl_uint_widening_mul!(u64, u128, 64);
+#[cfg(target_pointer_width = "64")]
 impl_uint_widening_mul!(usize, u128, 64);
+#[cfg(target_pointer_width = "32")]
+impl_uint_widening_mul!(usize, u64, 32);
 impl u128 {
     pub const fn widening_mul(self, rhs: u128) -> (u128, u128) {
         self.carrying_mul_add(rhs, 0, 0)

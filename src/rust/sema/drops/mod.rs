@@ -120,10 +120,10 @@ impl Sema {
         let finish = |s: &mut Self| {
             let mut f = s.completed_hir_fns.take_out(id);
             let added = s.add_drops(&mut f);
-            let of_state = s.finish_coroutine(&mut f);
+            let of_state = added.and_then(|()| s.finish_coroutine(&mut f));
             s.completed_hir_fns.bring_back(f);
-            of_state.into_iter().for_each(|f| s.add_finished(f));
-            added
+            of_state?.into_iter().for_each(|f| s.add_finished(f));
+            Ok(())
         };
         let cycle = |s: &Self| s.needs_own_layout(id);
         self.query(|s| &mut s.finished, id, cycle, finish)

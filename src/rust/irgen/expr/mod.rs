@@ -76,9 +76,8 @@ pub(super) struct FnIrGen<'a, 'b> {
     pub(super) f: &'a HirFn,
     pub(super) b: SsaBuilder,
     pub(super) local_slots: Vec<i64>,
-    pub(super) async_self_ptr: Option<ValueId>,
-    pub(super) places: StatePlaces,
-    pub(super) async_poll_bbs: Vec<BlockId>,
+    /// The state, if the function resumes a coroutine.
+    pub(super) state: Option<State>,
     pub(super) ret_out_slot: Option<i64>,
     /// That of `result_memory`.
     result_slot: Option<i64>,
@@ -160,10 +159,12 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     }
     let _ = b.alloca_init(0);
 
-    let places = StatePlaces::of(&m.hir.types, f);
+    let places = f.async_meta.as_ref();
+    let places = places.map(|meta| StatePlaces::of(&m.hir.types, f, meta));
+    let in_state = |id| places.as_ref().is_some_and(|p| p.local(id).is_some());
     let mut local_slots = Vec::with_capacity(f.locals.len());
     for loc in &f.locals {
-        if places.local(loc.id).is_some() || m.hir.types.is_zero_sized(loc.ty) {
+        if in_state(loc.id) || m.hir.types.is_zero_sized(loc.ty) {
             local_slots.push(0);
         } else if m.hir.types.is_aggregate(loc.ty) {
             let sz = m.hir.types.size_of(loc.ty).max(1) as i64;
@@ -308,10 +309,9 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         m.variables.append(&mut variables);
     }
 
-    let mut async_self_ptr = None;
-    let mut async_poll_bbs: Vec<BlockId> = Vec::new();
+    let mut state = None;
     let mut async_start_and_poison = None;
-    if let Some(meta) = &f.async_meta {
+    if let (Some(meta), Some(places)) = (&f.async_meta, places) {
         let self_slot = local_slots[meta.self_local.0 as usize];
         let self_pty = f.locals[meta.self_local.0 as usize].ty;
         let address = load_int(m.hir.types.word().unsigned());
@@ -321,31 +321,29 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         } else {
             b.load_local(self_slot, address)
         };
-        async_self_ptr = Some(sp);
-
         let bb_start = b.new_block();
         let bb_poison = b.new_block();
-        for _ in 0..meta.await_points.len() {
-            async_poll_bbs.push(b.new_block());
-        }
-        let state = b.load(sp, LoadKind::U32);
+        let polls = meta.await_points.iter().map(|_| b.new_block());
+        let polls: Vec<BlockId> = polls.collect();
+        let number = b.load(sp, load_int(places.number));
         let running = meta.running();
-        let waits = b.binop_imm(BinOp::Ult, state, running);
+        let waits = b.binop_imm(BinOp::Ult, number, running);
         let bb_disp = b.new_block();
         b.branch_zero(waits, bb_poison, bb_disp);
         b.switch_to(bb_disp);
         // If a panic leaves the coroutine, this is its last state.
         let running = b.imm(running);
-        b.store(sp, running, StoreKind::I32);
-        if async_poll_bbs.is_empty() {
-            b.jmp(bb_start);
-        } else {
-            let mut targets = Vec::with_capacity(1 + async_poll_bbs.len());
-            targets.push(bb_start);
-            targets.extend_from_slice(&async_poll_bbs);
-            b.jump_table(state, targets);
+        b.store(sp, running, store_int(places.number));
+        match polls.is_empty() {
+            true => b.jmp(bb_start),
+            false => b.jump_table(number, [&[bb_start], &polls[..]].concat()),
         }
-        async_start_and_poison = Some((bb_start, bb_poison, state));
+        async_start_and_poison = Some((bb_start, bb_poison, number));
+        state = Some(State {
+            at: sp,
+            places,
+            polls,
+        });
     }
 
     let overflow_checks = m.hir.overflow_checked.contains(&f.id);
@@ -354,9 +352,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         f,
         b,
         local_slots,
-        async_self_ptr,
-        places,
-        async_poll_bbs,
+        state,
         ret_out_slot,
         result_slot: None,
         ret_abi: abi.ret_abi,
@@ -373,11 +369,11 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     };
 
     ir.set_src(f.span);
-    if let Some((bb_start, bb_poison, state)) = async_start_and_poison
+    if let Some((bb_start, bb_poison, number)) = async_start_and_poison
         && let Some(meta) = &f.async_meta
     {
         ir.b.switch_to(bb_poison);
-        let has_panicked = ir.b.binop_imm(BinOp::Eq, state, meta.running());
+        let has_panicked = ir.b.binop_imm(BinOp::Eq, number, meta.running());
         ir.trap_if(has_panicked, Check::AsyncPanicked, &[]);
         ir.fail(Check::AsyncResumed, &[]);
         ir.terminated = false;
@@ -392,37 +388,49 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     ir.b.finish()
 }
 
-/// Where the state of a coroutine has what it keeps, if the function is one.
-#[derive(Default)]
+/// The state of the coroutine that a function resumes.
+pub(super) struct State {
+    /// Its address.
+    pub(super) at: ValueId,
+    pub(super) places: StatePlaces,
+    /// Where the function goes on, by the places where the coroutine waits.
+    pub(super) polls: Vec<BlockId>,
+}
+
+/// Where the state of a coroutine has what it keeps.
 pub(super) struct StatePlaces {
+    /// The type of the number at its beginning.
+    pub(super) number: FixedInt,
     /// By the variables, `None` for those outside of the state.
     locals: Vec<Option<u64>>,
-    /// The place of the future for which it waits.
-    awaited: i64,
+    /// The places of the futures, by where it waits for them.
+    pub(super) awaited: Vec<i64>,
 }
 
 impl StatePlaces {
-    fn of(types: &TypeTable, f: &HirFn) -> Self {
-        let Some(meta) = &f.async_meta else {
-            return Self::default();
-        };
+    fn of(types: &TypeTable, f: &HirFn, meta: &HirAsyncMeta) -> Self {
         let (TypeKind::Struct(state), Some(frame)) =
             (types.get(meta.state_ty), types.frame(meta.state_ty))
         else {
             unreachable!("the state of a coroutine has a layout");
         };
+        let Some(number) = types.fixed_int(state.fields[0].ty) else {
+            unreachable!("the state of a coroutine begins with a number");
+        };
         let mut locals = vec![None; f.locals.len()];
         let captures = meta.capture_locals.iter().map(|c| c.0);
         let captures = captures.zip(state.fields[1..].iter().map(|f| f.offset));
-        let kept = meta.kept.iter().copied().zip(frame.offsets.iter().copied());
+        let (of_kept, awaited) = frame.offsets.split_at(meta.kept.len());
+        let kept = meta.kept.iter().map(|k| k.0).zip(of_kept.iter().copied());
         for (id, offset) in captures.chain(kept) {
             let i = id.0 as usize;
             let has_size = !types.is_zero_sized(f.locals[i].ty);
             locals[i] = has_size.then_some(offset);
         }
         Self {
+            number,
             locals,
-            awaited: frame.awaited_offset as i64,
+            awaited: awaited.iter().map(|&offset| offset as i64).collect(),
         }
     }
 
@@ -578,8 +586,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
+    /// The state of the coroutine, for code that only its function has.
+    pub(super) fn state(&self) -> &State {
+        self.state.as_ref().expect("the state of a coroutine")
+    }
+
     pub(super) fn async_local_offset(&self, lid: LocalId) -> Option<u64> {
-        self.places.local(lid)
+        self.state.as_ref()?.places.local(lid)
     }
 
     pub(super) fn local_has_storage(&self, lid: LocalId) -> bool {
@@ -612,7 +625,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     pub(super) fn local_addr_of(&mut self, lid: LocalId) -> ValueId {
         if let Some(off) = self.async_local_offset(lid)
-            && let Some(sp) = self.async_self_ptr
+            && let Some(State { at: sp, .. }) = self.state
         {
             return if off == 0 {
                 sp
@@ -675,7 +688,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             AggDst::FreshSlot(s) => self.b.local_addr(s),
             AggDst::FreshAddr(a) => a,
             AggDst::AsyncStateOffset(off) => {
-                let sp = self.async_self_ptr.expect("async self ptr");
+                let sp = self.state().at;
                 if off == 0 {
                     sp
                 } else {
@@ -1210,10 +1223,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let dst = self.result_memory();
         let value = self.make_variant(meta.poll_enum_ty, ready, &[(0, output)], dst);
         if !self.terminated
-            && let Some(state) = self.async_self_ptr
+            && let Some(state) = &self.state
         {
-            let done = self.b.imm(HirAsyncMeta::DONE);
-            self.b.store(state, done, StoreKind::I32);
+            let done = self.b.imm(meta.done());
+            let number = store_int(state.places.number);
+            self.b.store(state.at, done, number);
         }
         value
     }

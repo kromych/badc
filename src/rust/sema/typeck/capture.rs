@@ -179,6 +179,7 @@ pub(super) fn analyze(
             futures: info.futures,
             is_lending: false,
             owner,
+            waits: info.waits,
             source: info.source.clone(),
             held: (!waiting.contains(&region.id)).then(|| Rc::new([]) as Rc<[Ty]>),
         };

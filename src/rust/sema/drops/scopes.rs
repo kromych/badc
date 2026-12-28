@@ -1342,7 +1342,11 @@ impl<'a> Drops<'a> {
         let (fut_ty, drop_fn) = (a.fut_ty, self.sema.get_or_create_drop_glue(a.fut_ty, span)?);
         if let Some(awaits) = &mut self.awaits {
             a.await_idx = awaits.len() as u32;
-            awaits.push(HirAwaitPoint { fut_ty, drop_fn });
+            awaits.push(HirAwaitPoint {
+                fut_ty,
+                needed: Extent::default(),
+                drop_fn,
+            });
         }
         Ok(hir(HirExprKind::Await(Box::new(a)), ty, span))
     }

@@ -16,7 +16,7 @@ use super::ast::{BinOpKind, UnaryOp};
 use super::links::{Import, NativeLink};
 use super::names;
 use super::span::{SourceMap, Span};
-use super::types::{TY_UNIT, TypeId, TypeKind, TypeTable};
+use super::types::{Extent, TY_UNIT, TypeId, TypeKind, TypeTable};
 use crate::badc_codegen::ir::{AtomicRmwOp, MemOrder};
 use crate::badc_codegen::simd;
 use crate::hash::HashMap;
@@ -330,6 +330,8 @@ pub enum Lives {
 #[derive(Debug, Clone)]
 pub struct HirAwaitPoint {
     pub fut_ty: TypeId,
+    /// The part of the body that needs the place of the future.
+    pub needed: Extent,
     /// Drops the future, if that does something.
     pub drop_fn: Option<FnId>,
 }
@@ -341,8 +343,11 @@ pub struct HirAsyncMeta {
     pub cx_local: LocalId,
     pub drop_fn: FnId,
     pub capture_locals: Vec<(LocalId, TypeId)>,
-    /// The variables that it needs again after waiting.
-    pub kept: Vec<LocalId>,
+    /// The variables that it needs again after waiting, and the parts of the body that need
+    /// their places.
+    pub kept: Vec<(LocalId, Extent)>,
+    /// The parts of the body that need the captures.
+    pub captured: Vec<Extent>,
     pub await_points: Vec<HirAwaitPoint>,
     pub poll_enum_ty: TypeId,
     pub ready_variant_idx: u32,
@@ -355,11 +360,14 @@ pub struct HirAsyncMeta {
 
 /// The states of a coroutine. It starts with 0, and waits at the place `i` in the state `i + 1`.
 impl HirAsyncMeta {
-    pub const DONE: i64 = u32::MAX as i64;
-
     /// The state while it runs, which stays if a panic leaves it.
     pub fn running(&self) -> i64 {
         self.await_points.len() as i64 + 1
+    }
+
+    /// The state after its end.
+    pub fn done(&self) -> i64 {
+        self.running() + 1
     }
 }
 
@@ -1204,6 +1212,14 @@ pub struct HirExpr {
 }
 
 impl HirExpr {
+    pub fn is_call(&self) -> bool {
+        use HirExprKind::*;
+        matches!(
+            self.kind,
+            CallDirect { .. } | CallExtern { .. } | CallIndirect(_) | Catch(_)
+        )
+    }
+
     pub fn int(value: i128, ty: TypeId, span: Span) -> HirExpr {
         HirExpr {
             kind: HirExprKind::IntLit(value),

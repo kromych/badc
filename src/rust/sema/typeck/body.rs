@@ -131,6 +131,8 @@ pub(crate) struct ClosureInfo {
     pub names: Vec<LocalId>,
     /// The variables that the closure declares.
     pub locals: core::ops::Range<u32>,
+    /// The places where a coroutine waits.
+    pub waits: u32,
     /// The syntax, and the module or the block with items that it is in.
     pub source: (usize, Nested),
 }

@@ -9,6 +9,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cmp::Reverse;
 
 use super::*;
 
@@ -70,15 +71,29 @@ pub enum Parts {
     Variants(Vec<EnumVariantInfo>),
 }
 
+/// The part of the body of a coroutine, by numbers in the order of the text, that needs
+/// something of the state. Both ends belong to it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Extent {
+    pub from: u32,
+    pub to: u32,
+}
+
+impl Extent {
+    fn meets(self, other: Extent) -> bool {
+        self.from <= other.to && other.from <= self.to
+    }
+}
+
 /// What the state of a coroutine holds after its fields.
 #[derive(Debug, Clone, Default)]
 pub struct Frame {
-    pub locals: Vec<TypeId>,
-    /// The places of `locals`.
+    /// The parts of the body that need the fields after the number.
+    pub captured: Vec<Extent>,
+    /// The variables and the futures, with the parts of the body that need them.
+    pub kept: Vec<(TypeId, Extent)>,
+    /// The places of `kept`. What is never needed at the same time can share memory.
     pub offsets: Vec<u64>,
-    /// The futures that it waits for, which share one place.
-    pub awaited: Vec<TypeId>,
-    pub awaited_offset: u64,
 }
 
 /// What the places of fields depend on besides their types.
@@ -198,11 +213,12 @@ impl TypeTable {
     }
 
     /// Tells what the coroutine with the state `id` keeps while it waits.
-    pub fn set_frame(&mut self, id: TypeId, locals: Vec<TypeId>, awaited: Vec<TypeId>) {
+    pub fn set_frame(&mut self, id: TypeId, captured: Vec<Extent>, kept: Vec<(TypeId, Extent)>) {
+        let offsets = Vec::new();
         let frame = Frame {
-            locals,
-            awaited,
-            ..Frame::default()
+            captured,
+            kept,
+            offsets,
         };
         self.frames.insert(id, Some(frame));
     }
@@ -379,7 +395,7 @@ impl TypeTable {
             _ => Vec::new(),
         };
         if let Some(frame) = self.frame(id) {
-            parts.extend(frame.locals.iter().chain(&frame.awaited));
+            parts.extend(frame.kept.iter().map(|k| k.0));
         }
         parts
     }
@@ -569,7 +585,7 @@ impl TypeTable {
                     }
                 };
                 if let Some(mut frame) = self.frames.get_mut(&id).and_then(Option::take) {
-                    self.place_frame(&mut p, &mut frame);
+                    self.place_frame(&types_of(&s.fields), &mut p, &mut frame);
                     self.frames.insert(id, Some(frame));
                     niche = None;
                 }
@@ -672,7 +688,7 @@ impl TypeTable {
             match around {
                 Around::Before { .. } => order.sort_by_key(|&k| (group(k), free(k))),
                 Around::Nothing | Around::FixedEnd => {
-                    let key = |&k: &usize| (core::cmp::Reverse(group(k)), rank(k), distance(k));
+                    let key = |&k: &usize| (Reverse(group(k)), rank(k), distance(k));
                     order[..count].sort_by_key(key);
                 }
             }
@@ -710,23 +726,46 @@ impl TypeTable {
         placed
     }
 
-    /// Adds the frame of a coroutine after its fields.
-    fn place_frame(&self, p: &mut Placed, frame: &mut Frame) {
-        let before = Around::Before {
-            size: p.end,
-            align: p.align,
+    /// Adds the frame of a coroutine to its `fields`. The large things come first, each at the
+    /// lowest place that is free in all of the part that needs it.
+    fn place_frame(&self, fields: &[TypeId], p: &mut Placed, frame: &mut Frame) {
+        let whole = Extent {
+            from: 0,
+            to: u32::MAX,
         };
-        let locals = self.place(&frame.locals, Repr::default(), before);
-        let largest = |of: fn(&Self, TypeId) -> u64| {
-            let tys = frame.awaited.iter();
-            tys.map(|&ty| of(self, ty)).max().unwrap_or(0)
-        };
-        let align = largest(Self::align_of).max(1);
-        frame.awaited_offset = align_up(locals.end, align);
-        p.end = frame.awaited_offset + largest(Self::size_of);
-        p.align = locals.align.max(align);
+        let needed = core::iter::once(whole).chain(frame.captured.iter().copied());
+        let needed = needed.chain(core::iter::repeat(whole));
+        let of_field = |((&ty, &at), needed)| (at, at + self.size_of(ty), needed);
+        let fields = fields.iter().zip(&p.offsets).zip(needed);
+        let mut placed: Vec<_> = fields.map(of_field).collect();
+        placed.retain(|(from, to, _)| from != to);
+        placed.sort_by_key(|part| part.0);
+        frame.offsets = alloc::vec![0; frame.kept.len()];
+        let size = |i: usize| self.size_of(frame.kept[i].0);
+        let align = |i: usize| self.align_of(frame.kept[i].0);
+        let mut order: Vec<usize> = (0..frame.kept.len()).collect();
+        order.sort_by_key(|&i| (Reverse(size(i)), Reverse(align(i))));
+        for i in order {
+            p.align = p.align.max(align(i));
+            let (size, needed) = (size(i), frame.kept[i].1);
+            let mut at = 0u64;
+            for &(from, to, other) in &placed {
+                if at.saturating_add(size) <= from {
+                    break;
+                }
+                if to > at && needed.meets(other) {
+                    at = align_up(to, align(i));
+                }
+            }
+            frame.offsets[i] = at;
+            let end = at.saturating_add(size);
+            p.end = p.end.max(end);
+            if size != 0 {
+                let after = placed.partition_point(|other| other.0 <= at);
+                placed.insert(after, (at, end, needed));
+            }
+        }
         p.size = align_up(p.end, p.align);
-        frame.offsets = locals.offsets;
     }
 
     /// Whether the type, whose fields have layouts, has no value.

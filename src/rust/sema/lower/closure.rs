@@ -13,7 +13,7 @@ use super::*;
 use crate::rust::types::MonoArg;
 
 impl Sema {
-    fn closure_def(&self, id: u32) -> Res<Rc<ClosureDef>> {
+    pub(in crate::rust::sema) fn closure_def(&self, id: u32) -> Res<Rc<ClosureDef>> {
         match self.defs.closures.get(&id) {
             Some(d) => Ok(Rc::clone(d)),
             None => Err(self.type_error("the closure was not checked", self.tys.error)),
@@ -238,7 +238,8 @@ impl Lowerer<'_> {
         let to = self.sema.type_id_of(ty)?;
         let mut fields = Vec::with_capacity(def.captures.len() + 1);
         if let Nested::Async(_) = def.source.1 {
-            fields.push(hir(HirExprKind::IntLit(0), TY_U32, span));
+            let number = self.sema.state_number(id)?;
+            fields.push(hir(HirExprKind::IntLit(0), number, span));
         }
         for c in def.captures.iter() {
             let mut p = self.variable(c.place.local, span)?;
@@ -352,6 +353,7 @@ impl Lowerer<'_> {
             drop_fn,
             capture_locals,
             kept: Vec::new(),
+            captured: Vec::new(),
             await_points: Vec::new(),
             poll_enum_ty: poll,
             ready_variant_idx: ready,

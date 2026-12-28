@@ -19,7 +19,7 @@ use super::ast::FnKind;
 use super::call_kind::CallKind;
 use crate::badc_codegen::target::Target;
 pub use enums::{Tag, TagNiche};
-pub use layout::{Frame, Missing, Parts, field};
+pub use layout::{Extent, Frame, Missing, Parts, field};
 pub use niche::Niche;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

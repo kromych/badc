@@ -530,7 +530,10 @@ impl Sema {
         self.elaborate_all_drops().map_err(|e| vec![e])?;
         self.no_errors()?;
         self.log_phase("destructors");
-        self.lay_out_futures().map_err(|e| vec![e])?;
+        let laid_out = self.lay_out_futures();
+        #[cfg(feature = "codegen_test")]
+        self.show_frames();
+        laid_out.map_err(|e| vec![e])?;
         self.no_errors()?;
         self.log_phase("futures");
         self.lay_out_named_types();

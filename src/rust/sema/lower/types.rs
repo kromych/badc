@@ -95,7 +95,10 @@ impl Sema {
                 return parts.map_err(|e| e.or_at(span));
             }
             TyKind::Closure(id, args) => (None, self.capture_types(id), args),
-            TyKind::Coroutine(id, args) => (Some(TY_U32), self.capture_types(id), args),
+            TyKind::Coroutine(id, args) => {
+                let number = self.state_number(id)?;
+                (Some(number), self.capture_types(id), args)
+            }
             _ => (None, Vec::new(), Args::default()),
         };
         let mut fields = Vec::with_capacity(captures.len() + 1);

@@ -322,6 +322,8 @@ pub(crate) struct ClosureDef {
     pub is_lending: bool,
     /// The item whose body contains the closure.
     pub owner: Option<DefId>,
+    /// The places where a coroutine waits.
+    pub waits: u32,
     pub source: (usize, Nested),
     /// The types of the values that a coroutine can hold while it waits, once something has
     /// asked for them.

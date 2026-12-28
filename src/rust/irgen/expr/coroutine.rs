@@ -11,9 +11,9 @@ impl FnIrGen<'_, '_> {
         let Some(meta) = self.f.async_meta.as_ref() else {
             return;
         };
-        if let Some(at) = self.async_self_ptr {
-            let state = self.b.imm(state);
-            self.b.store(at, state, StoreKind::I32);
+        if let Some(State { at, places, .. }) = &self.state {
+            let number = self.b.imm(state);
+            self.b.store(*at, number, store_int(places.number));
         }
         let pending = meta.pending_variant_idx as usize;
         let dst = self.result_memory();
@@ -39,7 +39,7 @@ impl FnIrGen<'_, '_> {
             self.emit_drop_at(future, drop_fn);
         }
         let _ = self.eval_block(drops);
-        self.emit_async_pending_return(HirAsyncMeta::DONE);
+        self.emit_async_pending_return(meta.done());
         self.landings.live = around;
         self.terminated = false;
         self.b.switch_to(bb_resume);
@@ -51,7 +51,7 @@ impl FnIrGen<'_, '_> {
             return;
         };
         if let Some(drop_fn) = meta.await_points[at as usize].drop_fn {
-            let place = AggDst::AsyncStateOffset(self.places.awaited);
+            let place = AggDst::AsyncStateOffset(self.state().places.awaited[at as usize]);
             let address = self.agg_dst_addr(place);
             self.emit_drop_at(address, drop_fn);
         }
@@ -67,7 +67,9 @@ impl FnIrGen<'_, '_> {
         let (ready, pending) = (meta.ready_variant_idx, meta.pending_variant_idx);
 
         // The state of the coroutine has a place for the future.
-        let place = AggDst::AsyncStateOffset(self.places.awaited);
+        let state = self.state();
+        let place = AggDst::AsyncStateOffset(state.places.awaited[aw.await_idx as usize]);
+        let bb_poll = state.polls[aw.await_idx as usize];
         let has_size = !self.types().is_zero_sized(aw.fut_ty);
         let in_memory = has_size && self.types().is_aggregate(aw.fut_ty);
         let future = self.eval_expr_into(&aw.into_fut, in_memory.then_some(place));
@@ -81,7 +83,6 @@ impl FnIrGen<'_, '_> {
 
         // The coroutine is resumed here.
         let waiting = i64::from(aw.await_idx) + 1;
-        let bb_poll = self.async_poll_bbs[aw.await_idx as usize];
         self.b.jmp(bb_poll);
         self.b.switch_to(bb_poll);
         let at = self.agg_dst_addr(place);

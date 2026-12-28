@@ -1,13 +1,12 @@
 //! The states of coroutines, which `async` blocks and functions are. A state is a struct with
 //! these fields:
-//! - the number of the place where the coroutine waits: 0 before it was first resumed, and
-//!   `u32::MAX` after its end;
+//! - the number of the place where the coroutine waits, 0 before it was first resumed, or one of
+//!   two higher ones while it runs and after its end;
 //! - the captured values;
 //! - the variables that it needs again after waiting, and the future for which it waits, where
 //!   all such futures share their place.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeSet;
 use alloc::vec;
 
 use super::Sema;
@@ -22,7 +21,6 @@ use crate::rust::types::MonoArg;
 use crate::rust::types::*;
 
 mod state;
-use state::kept_locals;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FutureFns {
@@ -104,12 +102,22 @@ impl Sema {
         let Some(meta) = &f.async_meta else {
             return Err(self.needs_own_layout(poll));
         };
-        let kept = meta.kept.iter().map(|id| f.locals[id.0 as usize].ty);
-        let kept = kept.collect();
-        let awaited: BTreeSet<TypeId> = meta.await_points.iter().map(|a| a.fut_ty).collect();
-        let awaited = awaited.into_iter().collect();
-        self.types.set_frame(state, kept, awaited);
+        let kept = meta.kept.iter();
+        let kept = kept.map(|&(id, needed)| (f.locals[id.0 as usize].ty, needed));
+        let awaited = meta.await_points.iter().map(|a| (a.fut_ty, a.needed));
+        let kept = kept.chain(awaited).collect();
+        self.types.set_frame(state, meta.captured.clone(), kept);
         Ok(())
+    }
+
+    /// The type of the number in the state of the coroutine `id`.
+    pub(super) fn state_number(&mut self, id: u32) -> Res<TypeId> {
+        Ok(match self.closure_def(id)?.waits {
+            // Three more states are none in which it waits.
+            0..=0xfc => TY_U8,
+            0xfd..=0xfffc => TY_U16,
+            _ => TY_U32,
+        })
     }
 
     /// Where the closure or the `async` block is whose state `ty` is.
@@ -145,23 +153,65 @@ impl Sema {
         }
     }
 
+    /// Shows what the coroutines whose names contain `BADC_FRAMES` keep, and where.
+    #[cfg(feature = "codegen_test")]
+    pub(super) fn show_frames(&self) {
+        let Ok(wanted) = std::env::var("BADC_FRAMES") else {
+            return;
+        };
+        for f in self.completed_hir_fns.iter() {
+            let Some(meta) = &f.async_meta else {
+                continue;
+            };
+            let (state, name) = (meta.state_ty, &f.head.name);
+            let Some(frame) = self.types.frame(state).filter(|_| name.contains(&wanted)) else {
+                continue;
+            };
+            let size = |ty| self.types.size_of(ty);
+            std::eprintln!("{name}: {} bytes", size(state));
+            let name_of = |id: LocalId| format!("{}", f.locals[id.0 as usize].name);
+            let kept = meta.kept.iter().map(|k| name_of(k.0));
+            let awaited = (0..meta.await_points.len()).map(|i| format!("future {i}"));
+            for (i, name) in kept.chain(awaited).enumerate() {
+                let (ty, needed) = frame.kept[i];
+                let (from, to) = (needed.from, needed.to);
+                let ty_name = self.types.type_name(ty);
+                let (at, size) = (frame.offsets[i], size(ty));
+                std::eprintln!("  {at:5} {size:5} [{from}, {to}] {name}: {ty_name}");
+            }
+        }
+    }
+
     /// Lists what the coroutine `f` keeps while it waits, and makes the function that drops its
     /// state.
-    pub(super) fn finish_coroutine(&mut self, f: &mut HirFn) -> Option<HirFn> {
-        let kept = kept_locals(self, f, f.async_meta.as_ref()?);
+    pub(super) fn finish_coroutine(&mut self, f: &mut HirFn) -> Res<Option<HirFn>> {
+        let Some(meta) = &f.async_meta else {
+            return Ok(None);
+        };
+        let kept = state::kept(self, f, meta);
         if let Some(meta) = &mut f.async_meta {
-            meta.kept = kept;
+            (meta.kept, meta.captured) = (kept.variables, kept.captures);
+            for (point, needed) in meta.await_points.iter_mut().zip(kept.awaited) {
+                point.needed = needed;
+            }
         }
-        self.resume_to_drop(f)
+        self.resume_to_drop(f).map(Some)
     }
 
     /// The function that drops the state of the coroutine `poll`: it resumes the coroutine
     /// without a context, unless that is finished.
-    fn resume_to_drop(&mut self, poll: &HirFn) -> Option<HirFn> {
-        let meta = poll.async_meta.as_ref()?;
+    fn resume_to_drop(&mut self, poll: &HirFn) -> Res<HirFn> {
+        let Some(meta) = &poll.async_meta else {
+            return Err(self.needs_own_layout(poll.id));
+        };
         let (callee, ret, span, drop_fn) = (poll.id, poll.ret, poll.span, meta.drop_fn);
         let (state, points) = (meta.state_ty, meta.await_points.len());
         let (pinned, context) = (poll.params[0].1, poll.params[1].1);
+        let ty = self.ty_of(state);
+        let TyKind::Coroutine(id, _) = *self.tys.kind(ty) else {
+            return Err(self.needs_own_layout(poll.id));
+        };
+        let number_ty = self.state_number(id)?;
         let expr = |kind, ty| HirExpr { kind, ty, span };
         let this = self.types.intern_ref(true, state);
         let own = || expr(HirExprKind::Local(LocalId(0)), this);
@@ -175,8 +225,8 @@ impl Sema {
         };
         let cond = HirExprKind::Binary {
             op: BinOpKind::Le,
-            lhs: Box::new(expr(number, TY_U32)),
-            rhs: Box::new(HirExpr::int(points as i128, TY_U32, span)),
+            lhs: Box::new(expr(number, number_ty)),
+            rhs: Box::new(HirExpr::int(points as i128, number_ty, span)),
         };
         let pin = HirExprKind::StructInit {
             fields: vec![(0, own())],
@@ -199,6 +249,6 @@ impl Sema {
         let body = block(expr(test, TY_UNIT));
         let own = LocalId(0);
         let locals = vec![HirLocal::param(own, "self", this)];
-        Some(self.hir_fn(drop_fn, vec![own], locals, body, Span::DUMMY))
+        Ok(self.hir_fn(drop_fn, vec![own], locals, body, Span::DUMMY))
     }
 }

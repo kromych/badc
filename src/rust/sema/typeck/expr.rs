@@ -1120,6 +1120,11 @@ impl Checker<'_> {
             let message = "`await` is only allowed inside `async` functions and blocks";
             return Err(RustError::new(Phase::Sema, at, message));
         }
+        if let Some(id) = self.frames.last().and_then(|f| f.of.unnamed())
+            && let Some(info) = self.out.closures.get_mut(&id)
+        {
+            info.waits += 1;
+        }
         let into = self.core_trait("future", "IntoFuture")?;
         let goal = self.trait_goal(into, alloc::vec![ty]);
         self.require(goal, 0);
@@ -1411,6 +1416,7 @@ impl Checker<'_> {
                 demanded: demand.map(|d| d.kind),
                 names: Vec::new(),
                 locals: 0..0,
+                waits: 0,
                 source: (self.scope.mod_id, Nested::Closure(Rc::clone(c))),
             },
         );
@@ -1571,6 +1577,7 @@ impl Checker<'_> {
                 demanded: None,
                 names: Vec::new(),
                 locals: 0..0,
+                waits: 0,
                 source: (self.scope.mod_id, Nested::Async(Rc::clone(a))),
             },
         );

@@ -11,7 +11,7 @@ use crate::badc_codegen::mach_o_name::{MachOSection, name as mach_o_name};
 use crate::badc_codegen::target::BinaryFormat;
 use crate::rust::ast::{Attr, FnDecl, has_attr};
 use crate::rust::diag::{Phase, RustError};
-use crate::rust::hir::{FnHead, LinkName, Placement};
+use crate::rust::hir::{FnHead, HirFn, HirGlobalDef, LinkName, Placement};
 use crate::rust::names;
 use crate::rust::span::Span;
 
@@ -49,6 +49,27 @@ impl Sema {
         let segments =
             segments.map(|s| s.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_"));
         LinkName::Internal(segments.collect::<Vec<_>>().join("."))
+    }
+
+    /// The errors for the symbols that more than one of the functions and statics define.
+    pub(super) fn check_symbols(&self, fns: &[HirFn]) -> Vec<RustError> {
+        let fns = fns.iter().map(|f| (&f.head.link_name, f.span));
+        let statics = self.globals.iter().filter_map(|g| match &g.def {
+            HirGlobalDef::Here { link_name, .. } => Some((link_name, g.span)),
+            HirGlobalDef::Extern(_) => None,
+        });
+        let named = fns.chain(statics).filter_map(|(name, span)| match name {
+            LinkName::Exported(name) => Some((name, span)),
+            LinkName::Internal(_) => None,
+        });
+        let mut named: Vec<(&String, Span)> = named.collect();
+        named.sort_by_key(|(name, span)| (*name, span.start()));
+        let repeated = named.windows(2).filter(|two| two[0].0 == two[1].0);
+        let errors = repeated.map(|two| {
+            let message = format!("symbol `{}` is already defined", two[1].0);
+            RustError::new(Phase::Sema, two[1].1, message)
+        });
+        errors.collect()
     }
 
     /// The section that `#[link_section]` names, unless it is empty.

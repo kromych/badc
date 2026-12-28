@@ -537,6 +537,8 @@ impl Sema {
         self.log_phase("named types");
         self.name_functions().map_err(|e| vec![e])?;
         let hir_fns = self.all_functions();
+        self.errors = self.check_symbols(&hir_fns);
+        self.no_errors()?;
         let location_ty = self.location_ty();
         let asked_early = self.types.take_asked_early();
         let asked_early = asked_early.map(|ty| self.types.type_name(ty));

@@ -621,3 +621,17 @@ unsafe fn main() {}
 extern "C" fn main() {}
 -- errors
 1:1 `main` function has wrong type
+== a symbol has one definition
+mod a { #[unsafe(no_mangle)] pub extern "C" fn twice() -> u8 { 1 } }
+mod b { #[unsafe(no_mangle)] pub extern "C" fn twice() -> u8 { 2 } }
+mod c {
+    #[unsafe(export_name = "other")] pub static A: u8 = 3;
+    #[unsafe(export_name = "other")] pub fn f() {}
+}
+fn main() {
+    #[unsafe(no_mangle)] static alone: u8 = 1;
+    println!("{} {} {}", a::twice(), b::twice(), c::A + alone);
+}
+-- errors
+2:30 symbol `twice` is already defined
+5:38 symbol `other` is already defined

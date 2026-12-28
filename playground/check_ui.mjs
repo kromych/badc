@@ -1392,7 +1392,16 @@ async function run(cdp, origin) {
   assert.ok(Object.values(rustUi).every((n) => n > 0) && rustUi.kw > 5, `Rust highlight: ${JSON.stringify(rustUi)}`);
   assert.ok((await cdp.eval(`document.getElementById("stdout-pre").textContent`)).includes("fib(10) = 55"));
   await cdp.eval(`document.querySelector('.tab[data-mode="asm"]').click()`);
-  await cdp.waitFor(`document.querySelector("#asm-pre .asm-line.asm-mapped")`, "Rust mapped assembly");
+  // The listing starts with functions of the library, the view with the program's.
+  await cdp.waitFor(`document.querySelector('#asm-pre .asm-line[data-src-file="main.rs"]')`, "Rust mapped assembly");
+  const rustAsm = await cdp.eval(`(() => {
+    const pre = document.getElementById("asm-pre");
+    const body = pre.closest(".output-body");
+    const pane = body.getBoundingClientRect();
+    const own = pre.querySelector('.asm-line[data-src-file="main.rs"]').getBoundingClientRect();
+    return { first: pre.firstElementChild.textContent, scrolled: body.scrollTop > 0, own: own.top >= pane.top && own.bottom <= pane.bottom };
+  })()`);
+  assert.ok(rustAsm.scrolled && rustAsm.own, `Rust listing: ${JSON.stringify(rustAsm)}`);
   await cdp.shot("rust-asm");
   cdp.ok("15. Fortran and Rust UI: radio switch, syntax highlighting, run output, 150% wrap, Asm line tracking: ok");
 

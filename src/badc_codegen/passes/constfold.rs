@@ -1948,6 +1948,16 @@ fn fold_round(func: &mut FunctionSsa) -> bool {
                 lhs,
                 rhs_imm: -1,
             } => Some(Inst::Neg(*lhs)),
+            // As the builder has it (`SsaBuilder::binop_imm`).
+            Inst::BinopI {
+                op: BinOp::Mul,
+                lhs,
+                rhs_imm: by @ 2..,
+            } if (*by as u64).is_power_of_two() => Some(Inst::BinopI {
+                op: BinOp::Shl,
+                lhs: *lhs,
+                rhs_imm: i64::from(by.trailing_zeros()),
+            }),
             Inst::Binop {
                 op: BinOp::Mul,
                 lhs,
@@ -2812,6 +2822,38 @@ mod tests {
                 rhs_imm: 9,
             }
         ));
+    }
+
+    /// A product by a power of two has one form, whether the lowering or a fold
+    /// makes it, so the passes that look for a scaled subscript find one.
+    #[test]
+    fn a_product_by_a_power_of_two_is_a_shift() {
+        let param = Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64,
+        };
+        for (by, op, rhs_imm) in [
+            (64, BinOp::Shl, 6),
+            (1 << 62, BinOp::Shl, 62),
+            (24, BinOp::Mul, 24),
+            (-8, BinOp::Mul, -8),
+            (i64::MIN, BinOp::Mul, i64::MIN),
+        ] {
+            let product = Inst::Binop {
+                op: BinOp::Mul,
+                lhs: 0,
+                rhs: 1,
+            };
+            let mut f = fresh(vec![param.clone(), Inst::Imm(by), product]);
+            run_one(&mut f);
+            let Inst::BinopI {
+                op: o, rhs_imm: k, ..
+            } = f.insts[2]
+            else {
+                panic!("{:?}", f.insts[2]);
+            };
+            assert_eq!((o, k), (op, rhs_imm));
+        }
     }
 
     #[test]

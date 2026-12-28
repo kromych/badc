@@ -44,7 +44,7 @@ use crate::badc_codegen::ir::{
     BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId, VecBits,
     fp_to_int_sat, is_comparison_op,
 };
-use crate::badc_codegen::ssa::operands::{for_each_operand, operand_reads};
+use crate::badc_codegen::ssa::operands::{follow_redirects, for_each_operand, operand_reads};
 use crate::badc_codegen::ssa::reg_alloc::produces_fp_result;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
@@ -708,6 +708,9 @@ fn forwarded_operand(func: &FunctionSsa, idx: usize) -> Option<ValueId> {
     {
         return Some(value);
     }
+    if let Some(v) = merged_value(func, idx) {
+        return Some(v);
+    }
     // What is not zero without a statement of it needs none.
     if let Inst::NonZero(v) = func.insts[idx]
         && matches!(
@@ -779,6 +782,25 @@ fn is_short_address(func: &FunctionSsa, v: ValueId) -> bool {
             },
             _ => false,
         }
+}
+
+/// The one integer that a phi has from every edge, or from every one that
+/// does not bring the phi itself. Its definition dominates the edges, and
+/// with them the phi. A phi with one edge stays: a branch on its value there
+/// decides the tests of it (`merge_blocks::forward_phis`).
+fn merged_value(func: &FunctionSsa, idx: usize) -> Option<ValueId> {
+    let Inst::Phi {
+        incoming,
+        kind: LoadKind::I64,
+    } = &func.insts[idx]
+    else {
+        return None;
+    };
+    let mut values = (incoming.iter().map(|i| i.1)).filter(|&v| v != idx as ValueId);
+    let v = values.next()?;
+    let is_one = incoming.len() > 1 && values.all(|other| other == v);
+    let inst = func.insts.get(v as usize)?;
+    (is_one && !produces_fp_result(inst)).then_some(v)
 }
 
 /// The operand of `a & b` that implies the other: `x < 0` or `x > 0` beside
@@ -877,30 +899,14 @@ fn vector_identity(func: &FunctionSsa, i: usize) -> Option<ValueId> {
 }
 
 /// Read each operand `v` as `redirect[v]`, following chains; whether any changed.
-fn apply_redirects(func: &mut FunctionSsa, redirect: &[Option<ValueId>]) -> bool {
-    let n = redirect.len();
-    let resolve = |mut v: ValueId| -> ValueId {
-        let mut guard = 0usize;
-        while v != NO_VALUE && (v as usize) < n {
-            match redirect[v as usize] {
-                Some(t) if t != v => {
-                    v = t;
-                    guard += 1;
-                    if guard > n {
-                        break;
-                    }
-                }
-                _ => break,
-            }
-        }
-        v
-    };
-    func.map_operands(resolve)
+fn apply_redirects(func: &mut FunctionSsa, redirect: &mut [Option<ValueId>]) -> bool {
+    follow_redirects(redirect);
+    func.map_operands(|v| redirect.get(v as usize).copied().flatten().unwrap_or(v))
 }
 
 fn forward_identities(func: &mut FunctionSsa) -> bool {
     let n = func.insts.len();
-    let redirect: Vec<Option<ValueId>> = (0..n)
+    let mut redirect: Vec<Option<ValueId>> = (0..n)
         .map(|i| {
             forwarded_operand(func, i)
                 .or_else(|| double_negate_operand(func, i))
@@ -911,7 +917,7 @@ fn forward_identities(func: &mut FunctionSsa) -> bool {
     if !redirect.iter().any(Option::is_some) {
         return false;
     }
-    apply_redirects(func, &redirect)
+    apply_redirects(func, &mut redirect)
 }
 
 /// The constant the operation `v` computes from `l` and `r`: a comparison
@@ -1367,7 +1373,7 @@ pub(crate) fn resolve_constant_p(
         changed = true;
     }
     if redirect.iter().any(Option::is_some) {
-        apply_redirects(func, &redirect);
+        apply_redirects(func, &mut redirect);
     }
     changed
 }
@@ -2502,6 +2508,45 @@ mod tests {
         for v in 5..8 {
             assert!(matches!(f.insts[v], Inst::Binop { .. }), "{:?}", f.insts[v]);
         }
+    }
+
+    /// The readers of a merge of one value read that value, also where a
+    /// loop brings the merge back to itself. A merge of two values stays, as
+    /// does one with a single edge.
+    #[test]
+    fn a_merge_of_one_value_is_that_value() {
+        let phi = |values: &[ValueId]| Inst::Phi {
+            incoming: (0..).zip(values.iter().copied()).collect(),
+            kind: LoadKind::I64,
+        };
+        let load = |addr| Inst::Load {
+            addr,
+            disp: 0,
+            kind: LoadKind::I64,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        };
+        let mut f = fresh(vec![
+            Inst::LocalAddr(-1),
+            Inst::LocalAddr(-2),
+            phi(&[0, 0]),
+            phi(&[1, 3, 3]),
+            phi(&[0, 1]),
+            phi(&[0]),
+            load(2),
+            load(3),
+            load(4),
+            load(5),
+        ]);
+        run_one(&mut f);
+        let read: Vec<ValueId> = (f.insts.iter())
+            .filter_map(|i| match i {
+                Inst::Load { addr, .. } => Some(*addr),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(read, [0, 1, 4, 5]);
     }
 
     /// The value that cannot be zero decides its own tests, not those of

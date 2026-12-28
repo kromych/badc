@@ -825,6 +825,10 @@ impl<'a> ModuleIrGen<'a> {
 
     fn predeclare_fns(&mut self) {
         let mut exported_fn_pcs: BTreeMap<String, usize> = BTreeMap::new();
+        // Large units have hundreds of thousands, and lists that double need three times as much.
+        let count = self.reachable_fns.iter().filter(|&&is| is).count();
+        self.symbols.reserve(count + self.hir.extern_fns.len());
+        self.ssa_funcs.reserve_exact(count + 1);
         for f in &self.hir.fns {
             if !self.reachable_fns[f.id.0 as usize] {
                 continue;

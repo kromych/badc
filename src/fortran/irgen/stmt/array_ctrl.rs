@@ -723,7 +723,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let cur = self.load_local_i64(var);
         let st = self.b.load_local(step_slot, LoadKind::I64);
         let next = self.b.binop(BinOp::Add, cur, st);
-        self.store_local_i64(var, next);
+        self.store_next_i64(var, next);
         let t2 = self.b.load_local(trip_slot, LoadKind::I64);
         let nt = self.b.binop_imm(BinOp::Sub, t2, 1);
         self.b.store_local(trip_slot, nt, StoreKind::I64);
@@ -2563,7 +2563,7 @@ fn emit_nested_action<'a, 'm>(
         let cur = this.load_local_i64(first.var);
         let st = this.b.load_local(first.step_s, LoadKind::I64);
         let next = this.b.binop(BinOp::Add, cur, st);
-        this.store_local_i64(first.var, next);
+        this.store_next_i64(first.var, next);
         let t2 = this.b.load_local(rem_slot, LoadKind::I64);
         let nt = this.b.binop_imm(BinOp::Sub, t2, 1);
         this.b.store_local(rem_slot, nt, StoreKind::I64);

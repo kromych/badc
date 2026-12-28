@@ -111,6 +111,39 @@ end program
     }
 }
 
+/// The next value of a DO variable does not overflow (F2018 10.1.5), so
+/// a subscript takes the variable as it is, without an extension of its own in
+/// each iteration.
+#[test]
+#[cfg(all(feature = "optimizer", feature = "std", badc_x86_64))]
+fn a_do_variable_is_not_extended_in_the_loop() {
+    let src = r#"
+subroutine sum_y(b, n, first)
+  implicit none
+  type :: point
+    real(8) :: x, y, z
+  end type point
+  integer, intent(in) :: n, first
+  type(point), intent(inout) :: b(n)
+  integer :: j
+  do j = first, n
+    b(1)%x = b(1)%x + b(j)%y
+  end do
+end subroutine
+"#;
+    let target = Target::LinuxX64;
+    let opts = CompileOptions::default().with_target(target);
+    let prog = compile_source_with_options(src, &opts).unwrap();
+    let native = crate::NativeOptions::new().with_optimize().with_dump_ssa();
+    let dump = crate::badc_codegen::lower_for(&prog, target, native)
+        .unwrap()
+        .ssa_dump;
+    let body = dump.split("  block ").find(|b| b.contains("op=fadd"));
+    // A result that nothing reads has no register.
+    let mut read = body.unwrap().lines().filter(|l| !l.ends_with("-> -"));
+    assert!(!read.any(|l| l.contains("Extend {")), "{dump}");
+}
+
 /// Every use of a named constant reads one place, so the uses in a loop share
 /// the address of a row.
 #[test]

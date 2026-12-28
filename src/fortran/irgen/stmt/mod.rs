@@ -1440,6 +1440,17 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     }
 
     pub(crate) fn store_local_i64(&mut self, lid: LocalId, val: ValueId) {
+        self.store_local_marked(lid, val, false);
+    }
+
+    /// Store the next value of a DO variable. Its type holds the sum, the last
+    /// one included: an operation without a defined result is prohibited
+    /// (F2018 10.1.5, 11.1.7.4.3).
+    pub(crate) fn store_next_i64(&mut self, lid: LocalId, val: ValueId) {
+        self.store_local_marked(lid, val, true);
+    }
+
+    fn store_local_marked(&mut self, lid: LocalId, val: ValueId, nsw: bool) {
         let loc = &self.proc.locals[lid.0 as usize];
         let bt = loc.ty.base;
         let (_, sk, _, _, _) = load_store_for_scalar(bt);
@@ -1450,7 +1461,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
         match self.local_reps[lid.0 as usize].clone() {
             LocalRep::DirectScalar { slot, .. } | LocalRep::ByValParam { slot, .. } => {
-                self.b.store_local(slot, val, sk);
+                self.b.store_local_marked(slot, val, sk, false, nsw);
             }
             _ => {
                 let ptr = self.eval_local_addr(lid);
@@ -2375,7 +2386,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let cur = self.load_local_i64(*var);
                     let st = self.b.load_local(step_slot, LoadKind::I64);
                     let next = self.b.binop(BinOp::Add, cur, st);
-                    self.store_local_i64(*var, next);
+                    self.store_next_i64(*var, next);
                     let t2 = self.b.load_local(trip_slot, LoadKind::I64);
                     let nt = self.b.binop_imm(BinOp::Sub, t2, 1);
                     self.b.store_local(trip_slot, nt, StoreKind::I64);

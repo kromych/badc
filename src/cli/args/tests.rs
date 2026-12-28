@@ -1902,6 +1902,39 @@ fn ld64_stack_size_parses_and_applies_to_a_main_executable() {
     );
 }
 
+/// The linker's arguments take link.exe's options, in any case, for what badc's own options say
+/// as well. An absolute path is an input.
+#[test]
+fn linker_arguments_take_the_options_of_link_exe() {
+    const WIN: &str = "--target=windows-arm64";
+    let cli = parse(&[
+        WIN,
+        "a.c",
+        "-Wl,/STACK:0x200000",
+        "-Xlinker",
+        "/stack:8388608,65536",
+        "-Wl,/SUBSYSTEM:WINDOWS,/ENTRY:start,/OPT:REF,/INCLUDE:kept,/NOLOGO,/DYNAMICBASE",
+        "-Wl,/DelayLoad:user32.dll,/IMPLIB:a.lib,/LIBPATH:/libs,/guard:cf,/INTEGRITYCHECK",
+        "-Wl,/DEF:a.def,/opt/lib/b.lib",
+    ]);
+    let link = &cli.link;
+    assert_eq!(link.pe.stack, Some((8 << 20, 1 << 16)));
+    assert_eq!(link.subsystem, Some(badc::Subsystem::Windows));
+    assert_eq!(link.entry.as_deref(), Some("start"));
+    assert_eq!(link.gc_sections, Some(true));
+    assert_eq!(link.required, ["kept"]);
+    assert_eq!(link.delay_load, ["user32.dll"]);
+    assert_eq!(
+        link.out_implib.as_deref(),
+        Some(std::path::Path::new("a.lib"))
+    );
+    assert_eq!(link.library_paths, ["/libs"]);
+    assert!(link.pe.guard_cf && link.pe.force_integrity);
+    assert_eq!(cli.positional[1..], ["a.c", "a.def", "/opt/lib/b.lib"]);
+    let (message, _) = reject(&[WIN, "a.c", "-Wl,/STACK:many"]);
+    assert!(message.contains("reserve[,commit]"), "{message}");
+}
+
 /// `-Wl,` and `-Xlinker` hand their arguments to the link options
 /// one by one, an operand possibly from the next group; an argument
 /// that is no option is an input in its place; the linker's `-O1`

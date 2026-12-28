@@ -249,7 +249,7 @@ class Plan:
                     libs.append(f"-l{name}")
         is_bin = "bin" in root["target"]["kind"]
         for argument in Scripts.link_args(self.scripts.of(root["pkg_id"]), is_bin, root["target"]["name"]):
-            extra += ["-Wl," + argument] if not argument.startswith("-Wl,") else [argument]
+            extra += [argument] if argument.startswith("-Wl,") else ["-Xlinker", argument]
         return [*dict.fromkeys(paths), *unique_libs(libs), *extra]
 
     def profile_options(self) -> list[str]:

@@ -219,6 +219,10 @@ Multi-TU knobs:
                            one the link implements (this list, -O<n>,
                            --as-needed) and is refused by name
                            otherwise; any other argument is an input.
+                           For PE images, link.exe's /STACK:, /ENTRY:,
+                           /SUBSYSTEM:, /DEF:, /DELAYLOAD:, /IMPLIB:,
+                           /INCLUDE:, /LIBPATH:, /OPT:, /GUARD:,
+                           /INTEGRITYCHECK, and /WX are such options.
                            An option's operand may come from the next
                            group, as in -Xlinker -z -Xlinker now.
   -pie, -no-pie            Link an ELF executable position-independent

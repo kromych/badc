@@ -5,10 +5,69 @@ use super::{
     operand, parse_stack, parse_wasm_u32,
 };
 
+/// What an option of link.exe stands for.
+enum FromLinkExe {
+    /// This option of the link.
+    Option(String),
+    Input(String),
+}
+
+/// The meaning of a linker argument in the form of link.exe's options, `/NAME[:value]` with the
+/// name in any case, which build systems pass for the Windows targets. What every image has is
+/// no option. Any other argument, such as a path, is `None`.
+fn link_exe_options(arg: &str) -> Option<Vec<FromLinkExe>> {
+    let (name, value) = match arg.strip_prefix('/')?.split_once(':') {
+        Some((name, value)) => (name, Some(value)),
+        None => (&arg[1..], None),
+    };
+    let value_lower = value.map(str::to_ascii_lowercase);
+    let option = |text: String| Some(vec![FromLinkExe::Option(text)]);
+    match (name.to_ascii_lowercase().as_str(), value) {
+        ("stack", Some(v)) => option(format!("--stack={v}")),
+        ("entry", Some(v)) => option(format!("--entry={v}")),
+        ("delayload", Some(v)) => option(format!("--delayload={v}")),
+        ("implib", Some(v)) => option(format!("--out-implib={v}")),
+        ("include", Some(v)) => option(format!("--undefined={v}")),
+        ("libpath", Some(v)) => option(format!("-L{v}")),
+        // The version behind the comma is that of the system.
+        ("subsystem", Some(_)) => {
+            let kind = value_lower?;
+            let kind = kind.split(',').next().unwrap_or_default();
+            option(format!("--subsystem={kind}"))
+        }
+        ("integritycheck", None) => option("--force-integrity".into()),
+        ("wx", None) => option("--fatal-warnings".into()),
+        ("guard", Some(_)) => match value_lower?.as_str() {
+            "cf" => option("--guard-cf".into()),
+            "no" => option("--no-guard-cf".into()),
+            _ => None,
+        },
+        ("opt", Some(_)) => {
+            let mut options = Vec::new();
+            for part in value_lower?.split(',') {
+                match part {
+                    "ref" => options.push(FromLinkExe::Option("--gc-sections".into())),
+                    "noref" => options.push(FromLinkExe::Option("--no-gc-sections".into())),
+                    part if part.trim_start_matches("no").starts_with("icf") => {}
+                    _ => return None,
+                }
+            }
+            Some(options)
+        }
+        ("def", Some(v)) => Some(vec![FromLinkExe::Input(v.into())]),
+        ("nologo" | "dynamicbase" | "nxcompat" | "highentropyva" | "largeaddressaware", None) => {
+            Some(Vec::new())
+        }
+        ("incremental", Some(_)) if value_lower.as_deref() == Some("no") => Some(Vec::new()),
+        _ => None,
+    }
+}
+
 impl Parser {
     /// The linker's arguments from `-Wl,` and `-Xlinker`: each option is
-    /// one the link implements, or is refused by name; any other
-    /// argument is an input, in its place among the others.
+    /// one the link implements, or is refused by name, and those of
+    /// link.exe have their form; any other argument is an input, in its
+    /// place among the others.
     pub(super) fn linker_args<I: Iterator<Item = String>>(
         &mut self,
         first: &str,
@@ -26,7 +85,16 @@ impl Parser {
                     "badc: error: `-Wl,` passes the linker an empty argument",
                 ));
             }
-            if !arg.starts_with('-') {
+            if let Some(options) = link_exe_options(&arg) {
+                for option in options {
+                    match option {
+                        FromLinkExe::Option(option) => {
+                            self.link_option(&option, &mut args)?;
+                        }
+                        FromLinkExe::Input(path) => self.positional.push(path),
+                    }
+                }
+            } else if !arg.starts_with('-') {
                 self.positional.push(arg);
             } else if !self.linker_only_option(&arg) && !self.link_option(&arg, &mut args)? {
                 return Err(ParseError::diag(format!(

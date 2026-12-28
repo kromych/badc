@@ -671,12 +671,7 @@ impl Analyzer {
         callee_name: Option<String>,
         span: Span,
     ) -> (Vec<TypedStmt>, TypedExpr) {
-        if !self.safe_mode_panic_enabled()
-            || matches!(
-                cexpr.kind,
-                TypedExprKind::FnRef(_) | TypedExprKind::ExternFnRef(_)
-            )
-        {
+        if !self.safe_mode_panic_enabled() || matches!(cexpr.kind, TypedExprKind::FnRef(_)) {
             return (Vec::new(), cexpr);
         }
         let cty = cexpr.ty;

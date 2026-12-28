@@ -65,9 +65,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let addr = self.emit_global_addr(*gid);
                 self.emit_load_scalar(addr, ty)
             }
-            TypedExprKind::FnRef(fid) | TypedExprKind::ExternFnRef(fid) => {
-                self.emit_any_fn_ref(*fid)
-            }
+            TypedExprKind::FnRef(fid) => self.emit_any_fn_ref(*fid),
             TypedExprKind::Deref(ptr) => {
                 let p = self.emit_scalar_expr(ptr);
                 if self.terminated {
@@ -3766,8 +3764,7 @@ fn may_write(e: &TypedExpr) -> bool {
         | K::BytesLit(_)
         | K::Local(_)
         | K::Global(_)
-        | K::FnRef(_)
-        | K::ExternFnRef(_) => false,
+        | K::FnRef(_) => false,
         K::Deref(x)
         | K::AddrOf(x)
         | K::Field { base: x, .. }

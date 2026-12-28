@@ -63,7 +63,6 @@ impl Pointers {
             E::Const(_)
             | E::Global(_)
             | E::FnRef(_)
-            | E::ExternFnRef(_)
             | E::BytesLit(_)
             | E::CStringLit(_)
             | E::StringLit(_) => {}

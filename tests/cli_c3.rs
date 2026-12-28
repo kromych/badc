@@ -902,6 +902,64 @@ fn c3_cross_target_object_emit_and_error_reporting() {
     assert!(stderr.contains("error:"), "expected diagnostic: {stderr}");
 }
 
+/// A static initializer can hold the addresses of functions that another
+/// object defines, on every target.
+#[test]
+fn c3_static_tables_hold_functions_of_other_objects() {
+    let dir = TempDir::new("badc-cli-c3-function-tables");
+    let (c, c3, exe) = (
+        dir.join("ops.c"),
+        dir.join("table.c3"),
+        exe_path(&dir, "table"),
+    );
+    let c_text = "int c_triple(int x) { return 3 * x; }\nint c_negate(int x) { return -x; }\n";
+    std::fs::write(&c, c_text).unwrap();
+    std::fs::write(
+        &c3,
+        r#"
+module table;
+extern fn int triple(int x) @cname("c_triple");
+extern fn int c_negate(int x);
+fn int own(int x) => x + 1;
+alias Op = fn int(int);
+struct Stage { Op[2] ops; Op last; }
+Op alone = &triple;
+Stage[2] stages = { { { &triple, &own }, &c_negate }, { .last = &own, .ops = { &c_negate, &triple } } };
+fn int main() {
+    int sum = alone(1);
+    foreach (stage : stages) sum += 10 * stage.ops[0](2) + stage.ops[1](3) + stage.last(4);
+    return sum;
+}
+"#,
+    )
+    .unwrap();
+    for level in ["-O0", "-O"] {
+        for target in [
+            "macos-aarch64",
+            "linux-x64",
+            "linux-aarch64",
+            "windows-x64",
+            "windows-arm64",
+        ] {
+            let mut compile = badc();
+            compile.args(["-c", level, "--verify-ssa", "--target", target, "-o"]);
+            let out = compile.arg(dir.join("table.o")).arg(&c3).output().unwrap();
+            assert!(out.status.success(), "{target} {level}: {out:?}");
+        }
+        let out = badc()
+            .args([level, "-o"])
+            .args([&exe, &c3, &c])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{level}: {out:?}");
+        assert_eq!(
+            Command::new(&exe).status().unwrap().code(),
+            Some(57),
+            "{level}"
+        );
+    }
+}
+
 /// A Windows image links dbghelp's functions with no `@link`, as c3c links
 /// every program with that DLL, and the UCRT's `_aligned_recalloc`, which
 /// msvcrt.dll does not export, from badc's C library.

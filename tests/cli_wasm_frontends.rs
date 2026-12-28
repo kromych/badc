@@ -1832,6 +1832,7 @@ fn c3_and_zig_wasm_dynamic_interfaces_callbacks_initializers_and_wide_arity() {
         r#"
 typedef struct { long a; long b; } PairL;
 typedef PairL (*PairCb)(PairL p, int k);
+int c_triple(int x) { return 3 * x; }
 long c_invoke_cb(PairCb cb, PairL p, int k) {
     PairL r = cb(p, k);
     return r.a + r.b;
@@ -1856,6 +1857,13 @@ struct PairL { CLong a; CLong b; }
 alias PairCb = fn PairL(PairL p, int k);
 extern fn CLong c_invoke_cb(PairCb cb, PairL p, int k);
 fn PairL cb_fn(PairL p, int k) => { p.a * (CLong)k, p.b + (CLong)k };
+
+extern fn int c_triple(int x);
+alias IntOp = fn int(int);
+fn int own(int x) => x + 1;
+struct Ops { PairCb pair; IntOp[2] list; }
+IntOp alone = &c_triple;
+Ops ops = { &cb_fn, { &c_triple, &own } };
 
 tlocal int tl_acc = 5;
 fn void init_fn() @init { tl_acc += 10; }
@@ -1896,9 +1904,10 @@ fn int main() {
     int arch_ok = (((int)$$ARCH_TYPE == 47 && env::ARCH_32_BIT)
         || ((int)$$ARCH_TYPE == 48 && env::ARCH_64_BIT)) ? 1 : 0;
     io::printfn(
-        "v1=%d tl=%d any=%d clk=%d cb=%d vec=%d file=%s many=%d arch=%d os=%d",
+        "v1=%d tl=%d any=%d clk=%d cb=%d vec=%d file=%s many=%d arch=%d os=%d fns=%d",
         iface.add_it(8), tl_acc, (a.type == Bias::typeid) ? 1 : 0, (clk > 0) ? 1 : 0,
-        (int)cb_r, v2.x, (String)buf[:n], many, arch_ok, (int)$$OS_TYPE
+        (int)cb_r, v2.x, (String)buf[:n], many, arch_ok, (int)$$OS_TYPE,
+        alone(5) + ops.list[0](4) + ops.list[1](4) + (int)c_invoke_cb(ops.pair, { 1, 2 }, 3)
     );
     return 0;
 }
@@ -1928,7 +1937,7 @@ fn int main() {
             assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
             assert_eq!(
                 run.stdout.trim(),
-                "v1=20 tl=15 any=1 clk=1 cb=38 vec=5 file=hello_c3 many=15 arch=1 os=34\nc3_fini"
+                "v1=20 tl=15 any=1 clk=1 cb=38 vec=5 file=hello_c3 many=15 arch=1 os=34 fns=40\nc3_fini"
             );
         }
     }

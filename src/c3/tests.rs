@@ -3447,6 +3447,88 @@ fn a_macro_returning_from_a_branch_folds_in_a_constant() {
     assert_eq!(run_all(src), 319);
 }
 
+/// The address of a function is a constant wherever a static initializer has
+/// it, and whether or not the function has a body (c3c's `decl_is_global_ref`).
+#[test]
+fn a_function_address_is_a_constant_in_every_static_initializer() {
+    let src = r#"
+        module lib;
+        extern fn int magnitude(int x) @cname("abs");
+        module test;
+        import lib;
+        extern fn int abs(int x);
+        fn int twice(int x) => 2 * x;
+        alias Op = fn int(int);
+
+        struct Text { char[8] bytes; }
+        fn usz Text.first(Text* self) => self.bytes[0];
+        extern fn usz Text.length(Text* self) @cname("strlen");
+        alias Measure = fn usz(Text*);
+
+        struct Pair { Op first; Op second; }
+        struct Table { int tag; Pair[2] pairs; Op[2] list; Measure[2] measures; }
+        enum Kind : (Op op) { PLAIN { &abs }, DOUBLE { &twice } }
+
+        Op alone = &abs;
+        Op foreign = &lib::magnitude;
+        void* raw = &abs;
+        const Op FIXED = &abs;
+        tlocal Op each = &abs;
+        Pair pair = { &abs, &twice };
+        Pair named = { .second = &abs, .first = &twice };
+        Op[2] list = { &twice, &abs };
+        Op[] view = { &abs, &twice, &abs };
+        Measure method = &Text.first;
+        Measure outside = &Text.length;
+        Table nested = {
+            1,
+            { { &abs, &twice }, { .second = &abs, .first = &twice } },
+            { &twice, &abs },
+            { &Text.first, &Text.length },
+        };
+
+        fn int main() {
+            static Op kept = &abs;
+            Text text = { "abc" };
+            int sum = alone(-1) + foreign(-2) + ((Op)raw)(-3) + FIXED(-4) + each(-5) + kept(-6);
+            sum += pair.first(-7) + pair.second(8) + named.first(9) + named.second(-10);
+            sum += list[0](11) + list[1](-12) + view[0](-13) + view[1](14) + (int)view.len;
+            sum += Kind.PLAIN.op(-15) + Kind.DOUBLE.op(16);
+            assert(sum == 1 + 2 + 3 + 4 + 5 + 6 + 7 + 16 + 18 + 10 + 22 + 12 + 13 + 28 + 3 + 15 + 32);
+            assert(method(&text) == 'a' && outside(&text) == 3);
+            int inner = nested.tag + nested.pairs[0].first(-1) + nested.pairs[0].second(2);
+            inner += nested.pairs[1].first(3) + nested.pairs[1].second(-4);
+            inner += nested.list[0](5) + nested.list[1](-6);
+            assert(inner == 1 + 1 + 4 + 6 + 4 + 10 + 6);
+            assert(nested.measures[0](&text) == 'a' && nested.measures[1](&text) == 3);
+            return 42;
+        }
+    "#;
+    assert_eq!(run_all(src), 42);
+}
+
+/// The address of a global is a constant too unless each thread has its own.
+#[test]
+fn an_extern_global_has_a_constant_address() {
+    let head = "struct Box { int a; int[4] b; } extern Box outside; extern tlocal int each;";
+    for init in [
+        "&outside",
+        "&outside.b",
+        "&outside.b[2]",
+        "&&outside == null",
+    ] {
+        let ok = init.starts_with("&outside");
+        let src = format!("{head} void* place = {init};");
+        assert_eq!(
+            analyze(&src).is_ok(),
+            ok,
+            "{init}: {:?}",
+            analyze(&src).err()
+        );
+    }
+    analyze(&format!("{head} int* place = &each;")).expect_err("a thread-local global");
+}
+
 /// A constant's macro body holding a statement the fold does not run, a
 /// condition that is not constant, or a loop is not a compile-time value;
 /// a compile-time branch not taken is not run.

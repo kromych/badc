@@ -117,6 +117,12 @@ table of the frames behind the code (`badc_codegen/ssa/frame_table.rs`), in whic
 names, files, and lines for a backtrace. A backtrace names functions as they are declared,
 with their type parameters, and ends at the first frame that is not of a Rust function.
 
+`arch_x86.rs` and `arch_neon.rs` are the modules of `core::arch`. `scripts/gen_x86.py` and
+`scripts/gen_neon.py` make them with the names, the signatures, the features, and the ranges
+of the constants that the reference has. A compilation reads only the functions that its
+program names, and what these need (`arch_items.rs`). Most functions have no body: their
+attribute is the instruction, which a call becomes (`sema/lower/instruction.rs`).
+
 ## Rules for changes
 
 - No decision depends on the name of a crate, or on the name of a type or a

@@ -297,6 +297,8 @@ pub struct Site<'a> {
     pub context: Context,
     /// The path of the item that a name means at the definition site of a `macro` item.
     pub path_of: &'a dyn Fn(&str) -> Option<Vec<String>>,
+    /// Gets each name that the macro puts together.
+    pub note_name: &'a dyn Fn(&str),
     pub contexts: &'a RefCell<Contexts>,
     pub parse: FragmentParser<'a>,
 }

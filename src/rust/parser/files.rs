@@ -138,15 +138,14 @@ impl ParseEnv<'_> {
         self.module_file(file, text, own, span)
     }
 
-    /// The text of a module of `core::arch`, or nothing if the program does not name one.
+    /// The text of the module `name` of `core::arch`, or nothing if the program does not name one.
     fn library_module(
         &self,
         dirs: &Rc<Dirs>,
         name: &str,
         span: Span,
     ) -> Result<ModuleFile, Vec<RustError>> {
-        let source = self.sources.named(&format!("<{name}>"));
-        let tokens = match source.filter(|_| self.sources.names_arch()) {
+        let tokens = match self.sources.add_arch(name)? {
             Some(source) => self.lex(&source)?,
             None => alloc::vec![Token::new(TokenKind::Eof, span)],
         };

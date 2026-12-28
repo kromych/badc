@@ -294,6 +294,7 @@ impl<'a> Transcriber<'a> {
                         },
                     }
                 }
+                (self.site.note_name)(&text);
                 Ok(Some(Some(match as_str {
                     true => TokenKind::StrLit(text),
                     false => TokenKind::Ident(text),

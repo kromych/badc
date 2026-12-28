@@ -3,6 +3,7 @@
 //! Pipeline:
 //! `source -> lexer::lex (ra-ap-rustc_lexer) -> parser::parse (+ macro_rules!) -> sema::analyze (+ exhaustiveness) -> irgen::lower_to_program -> badc::Program`
 
+mod arch_items;
 pub mod ast;
 pub mod attr;
 pub mod builtin_attrs;
@@ -282,19 +283,18 @@ pub fn compile_source_with_options(source: &str, opts: &CompileOptions) -> Resul
 }
 
 /// The texts of the bundled library: the macros that are defined by rules, `core` with `alloc`,
-/// the modules of `core::arch`, and `std`.
+/// the module of `core::arch` for each architecture, and `std`.
 #[derive(Clone)]
 pub struct LibrarySources {
     pub macros: LibraryText,
     pub core: LibraryText,
-    pub arch: LibraryText,
     pub aarch64: LibraryText,
     pub x86_64: LibraryText,
     pub std: LibraryText,
 }
 
 /// The texts of files, one behind the other.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct LibraryText {
     pub text: Rc<str>,
     /// The names of the files, and the offsets at which their texts start.
@@ -316,7 +316,7 @@ impl LibrarySources {
     pub fn assemble<E>(
         mut replace: impl FnMut(&str) -> Result<Option<LibraryFile>, E>,
     ) -> Result<LibrarySources, E> {
-        let mut parts = [const { (String::new(), Vec::new()) }; 6];
+        let mut parts = [const { (String::new(), Vec::new()) }; 5];
         for (name, body) in library_files() {
             let file = replace(name)?;
             let (path, text) = match &file {
@@ -324,28 +324,24 @@ impl LibrarySources {
                 None => (format!("{}{name}", Self::FOLDER), body),
             };
             let text = lexer::normalized(text).map_or(Cow::Borrowed(text), Cow::Owned);
-            let used: &[usize] = match name {
-                "core/macros.rs" => &[0],
-                "core/arch_aarch64.rs" => &[2],
-                "core/arch_neon.rs" => &[3],
-                "core/arch_x86.rs" => &[2, 4],
-                _ if name.starts_with("std/") => &[5],
-                _ => &[1],
+            let part = match name {
+                "core/macros.rs" => 0,
+                "core/arch_neon.rs" => 2,
+                "core/arch_x86.rs" => 3,
+                _ if name.starts_with("std/") => 4,
+                _ => 1,
             };
-            for &part in used {
-                let (all, files) = &mut parts[part];
-                files.push((path.clone(), all.len() as u32));
-                all.push_str(&text);
-            }
+            let (all, files) = &mut parts[part];
+            files.push((path, all.len() as u32));
+            all.push_str(&text);
         }
-        let [macros, core, arch, aarch64, x86_64, std] = parts.map(|(text, files)| LibraryText {
+        let [macros, core, aarch64, x86_64, std] = parts.map(|(text, files)| LibraryText {
             text: text.into(),
             files: files.into(),
         });
         Ok(LibrarySources {
             macros,
             core,
-            arch,
             aarch64,
             x86_64,
             std,

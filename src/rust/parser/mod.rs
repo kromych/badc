@@ -819,6 +819,7 @@ impl<'a> Parser<'a> {
                     false => self.env.names.borrow().path_of(module, name),
                 }
             },
+            note_name: &|name| self.env.sources.note_name(name),
             contexts: &self.env.contexts,
             parse: &parse,
         };

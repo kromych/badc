@@ -8,13 +8,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use super::LibrarySources;
 use super::diag::{Phase, RustError};
 use super::expansions::Expansions;
 use super::lexer::normalized;
 use super::parser::has_std;
 use super::token::{Token, TokenKind};
+use super::{LibrarySources, LibraryText, arch_items};
 use crate::badc_codegen::target::Target;
+use crate::hash::HashSet;
 
 /// The place of some code, and the edition of that code. What a macro makes is at the place of
 /// the invocation and has the edition of the macro.
@@ -202,8 +203,7 @@ pub struct Place {
 impl Source {
     /// Whether an identifier that begins with `__` is private to the library in this text.
     pub fn hides_names(&self) -> bool {
-        let arch = [SourceMap::ARCH, SourceMap::AARCH64, SourceMap::X86_64];
-        let is_arch = arch.contains(&self.name.as_str());
+        let is_arch = [SourceMap::AARCH64, SourceMap::X86_64].contains(&&*self.name);
         self.origin == Origin::Library && !is_arch
     }
 
@@ -318,7 +318,11 @@ fn char_width(c: char) -> u32 {
 #[derive(Debug, Default)]
 pub struct SourceMap {
     sources: RefCell<Vec<Rc<Source>>>,
+    /// The module of `core::arch` for the target, whether the program names it, and the names in
+    /// the program that can be from there.
+    arch: RefCell<Option<LibraryText>>,
     names_arch: Cell<bool>,
+    arch_names: RefCell<HashSet<String>>,
     /// The expansions of all texts.
     pub expansions: Expansions,
 }
@@ -327,9 +331,7 @@ impl SourceMap {
     /// The names of the texts of the bundled library.
     pub const MACROS: &'static str = "<macros>";
     pub const CORE: &'static str = "<core>";
-    /// The modules of `core::arch`, in which names that begin with `__` are public. Each of the
-    /// last two has the name of the module that it is the file of.
-    pub const ARCH: &'static str = "<arch>";
+    /// The modules of `core::arch`, in which names that begin with `__` are public.
     pub const AARCH64: &'static str = "<aarch64>";
     pub const X86_64: &'static str = "<x86_64>";
     pub const STD: &'static str = "<std>";
@@ -340,11 +342,13 @@ impl SourceMap {
         let texts = [
             (Self::MACROS, &library.macros),
             (Self::CORE, &library.core),
-            (Self::ARCH, &library.arch),
-            (Self::AARCH64, &library.aarch64),
-            (Self::X86_64, &library.x86_64),
             (Self::STD, &library.std),
         ];
+        *self.arch.borrow_mut() = match target {
+            _ if target.is_aarch64() => Some(library.aarch64.clone()),
+            _ if target.is_x86_64() => Some(library.x86_64.clone()),
+            _ => None,
+        };
         let has_std = has_std(target);
         for (name, library) in texts.into_iter().filter(|t| has_std || t.0 != Self::STD) {
             let (text, files) = (Rc::clone(&library.text), Rc::clone(&library.files));
@@ -413,20 +417,33 @@ impl SourceMap {
             .cloned()
     }
 
-    /// Notes whether one of `tokens`, which are of a program, names a module of `core::arch`.
+    /// Notes the names in `tokens`, which are of a program, of `core::arch` and its items.
     pub fn note(&self, tokens: &[Token]) {
-        let is_module = |t: &Token| match &t.kind {
-            TokenKind::Ident(name) => matches!(name.as_str(), "aarch64" | "x86" | "x86_64"),
-            _ => false,
-        };
-        if !self.names_arch.get() && tokens.iter().any(is_module) {
-            self.names_arch.set(true);
+        for token in tokens {
+            if let TokenKind::Ident(name) = &token.kind {
+                self.note_name(name);
+            }
         }
     }
 
-    /// Whether the program can use the modules of `core::arch`.
-    pub fn names_arch(&self) -> bool {
-        self.names_arch.get()
+    pub fn note_name(&self, name: &str) {
+        if matches!(name, "aarch64" | "x86" | "x86_64") {
+            self.names_arch.set(true);
+        } else if arch_items::can_leave_out(name) && !self.arch_names.borrow().contains(name) {
+            self.arch_names.borrow_mut().insert(name.into());
+        }
+    }
+
+    /// The part of the module `name` of `core::arch` that the program needs.
+    pub fn add_arch(&self, name: &str) -> Result<Option<Rc<Source>>, RustError> {
+        let arch = self.arch.borrow();
+        let Some(library) = arch.as_ref().filter(|_| self.names_arch.get()) else {
+            return Ok(None);
+        };
+        let text = arch_items::needed(&library.text, &self.arch_names.borrow());
+        let (name, files) = (alloc::format!("<{name}>"), Rc::clone(&library.files));
+        let source = self.add_files(name, text.into(), files, Origin::Library.into());
+        source.map(Some)
     }
 
     pub fn all(&self) -> Vec<Rc<Source>> {

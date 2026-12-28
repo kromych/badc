@@ -14,7 +14,7 @@
 
 use super::Abi;
 use crate::badc_codegen::ir::{AggDesc, AggKind};
-use crate::badc_codegen::target::Arch;
+use crate::badc_codegen::target::{Arch, Target};
 
 /// Leaf kind, after flattening nested structs / arrays / bitfields.
 /// Width is carried separately in [`FlatField`].
@@ -229,12 +229,13 @@ fn vector_reg_class(width: u32) -> Option<RegClass> {
     }
 }
 
-/// Whether the calling conventions have a vector rule at `width`. The
-/// flattening keeps a vector of such a width whole; at any other width
-/// neither ABI names a vector, so its lanes stand as the members they
-/// are and the composite rules decide.
-pub fn is_abi_vector_width(width: u32) -> bool {
-    vector_reg_class(width).is_some()
+/// Whether the calling conventions of `target` have a vector rule at
+/// `width`: 8 and 16 bytes (System V AMD64 3.2.3, AAPCS64 6.4.2 Stage C.1),
+/// and on x86-64 the 32 bytes of `__m256`. The flattening keeps a vector of
+/// such a width whole; at any other width neither ABI names a vector, so its
+/// lanes stand as the members they are and the composite rules decide.
+pub fn is_abi_vector_width(width: u32, target: Target) -> bool {
+    vector_reg_class(width).is_some() || width == 32 && target.is_x86_64()
 }
 
 /// A GNU vector narrower than the 8- and 16-byte Short Vectors, for which
@@ -332,13 +333,14 @@ fn classify_wasm32(desc: &AggDesc, is_return: bool) -> AggClass {
 /// Win64 (x64): an aggregate whose size is exactly 1, 2, 4, or 8
 /// bytes is passed / returned by value in a single GPR; every
 /// other size goes by implicit reference (argument) or hidden
-/// pointer (return), but for the results `__m128` and, as gcc and clang
-/// return it, `__int128`, which are in xmm0.
+/// pointer (return), but for the results `__m128`, `__m256`, and, as gcc and
+/// clang return it, `__int128`, which are in xmm0 or ymm0.
 fn classify_win64(desc: &AggDesc, is_return: bool) -> AggClass {
     let class = match (desc.size, desc.kind) {
         (1 | 2 | 4 | 8, _) => RegClass::Integer,
         _ if !is_return => return AggClass::ByRef,
         (16, AggKind::Vector | AggKind::Int128) => RegClass::Vector,
+        (32, AggKind::Vector) => RegClass::Vector256,
         _ => return AggClass::ReturnIndirect,
     };
     AggClass::Regs(alloc::vec![class])
@@ -649,7 +651,6 @@ pub(crate) fn register_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::badc_codegen::target::Target;
 
     fn ff(offset: u32, size: u32, kind: ScalarKind) -> FlatField {
         FlatField {
@@ -1098,12 +1099,12 @@ mod tests {
         // The flattening keeps a vector whole exactly where a calling
         // convention has a rule for it. Below 64 bits neither does, so a
         // 4-byte vector reaches the classifier as its lanes and takes a
-        // general-purpose register; above 128 bits neither does either, and
-        // the size rules send it to memory.
-        assert!(is_abi_vector_width(16));
-        assert!(is_abi_vector_width(8));
-        assert!(!is_abi_vector_width(4));
-        assert!(!is_abi_vector_width(32));
+        // general-purpose register; above 128 bits only x86-64 has one, for
+        // 256 bits, and the size rules send any other vector to memory.
+        for target in [Target::LinuxX64, Target::WindowsX64, Target::LinuxAarch64] {
+            let named = [4, 8, 16, 32, 64].map(|width| is_abi_vector_width(width, target));
+            assert_eq!(named, [false, true, true, target.is_x86_64(), false]);
+        }
         let lanes: alloc::vec::Vec<FlatField> = (0..4).map(|i| ff(i, 1, ScalarKind::Int)).collect();
         for abi in [sysv(), aapcs()] {
             assert_eq!(
@@ -1320,21 +1321,26 @@ mod tests {
     }
 
     #[test]
-    fn vector16_by_reference_on_win64() {
+    fn wide_values_by_reference_on_win64() {
         // Win64 passes a 16-byte value by an implicit reference whatever
         // its type; only 1, 2, 4 and 8 bytes ride a register. The results
-        // `__m128` and `__int128` are in xmm0, and a structure of one through
-        // the hidden pointer as any structure of its size.
-        let in_xmm0 = AggClass::Regs(alloc::vec![RegClass::Vector]);
-        for (kind, result) in [
-            (AggKind::Composite, AggClass::ReturnIndirect),
-            (AggKind::Vector, in_xmm0.clone()),
-            (AggKind::Int128, in_xmm0),
+        // `__m128`, `__int128`, and `__m256` are in xmm0 or ymm0, and a
+        // structure of one through the hidden pointer as any structure of its
+        // size. TODO: `__m512` in zmm0.
+        for (kind, size, register) in [
+            (AggKind::Composite, 16, None),
+            (AggKind::Vector, 16, Some(RegClass::Vector)),
+            (AggKind::Int128, 16, Some(RegClass::Vector)),
+            (AggKind::Composite, 32, None),
+            (AggKind::Vector, 32, Some(RegClass::Vector256)),
+            (AggKind::Vector, 64, None),
         ] {
             let d = AggDesc {
                 kind,
-                ..desc(16, &vec(16))
+                ..desc(size, &vec(size))
             };
+            let result =
+                register.map_or(AggClass::ReturnIndirect, |r| AggClass::Regs(alloc::vec![r]));
             assert_eq!(classify_aggregate(&d, win64(), false), AggClass::ByRef);
             assert_eq!(classify_aggregate(&d, win64(), true), result, "{kind:?}");
         }

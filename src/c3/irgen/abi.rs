@@ -251,9 +251,7 @@ fn flatten_type_fields(
             let sz = types.size_of(ut) as u32;
             let ek = scalar_kind_of(types, elem);
             let single_fp_vector = len == 1 && ek.is_fp_scalar();
-            let whole =
-                is_abi_vector_width(sz) || (sz == 32 && matches!(target, Target::ElfX64(_)));
-            if whole {
+            if is_abi_vector_width(sz, target) {
                 out.push(FlatField {
                     offset: base_off,
                     size: sz,

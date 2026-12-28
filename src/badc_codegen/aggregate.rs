@@ -1,6 +1,8 @@
 //! Aggregate argument and result layouts for the target calling convention.
 
-use super::abi_classify::{FlatField, HomogeneousAggregate, ScalarKind, sysv_array_eightbytes};
+use super::abi_classify::{
+    FlatField, HomogeneousAggregate, ScalarKind, is_abi_vector_width, sysv_array_eightbytes,
+};
 use super::ir::{AggDesc, AggKind};
 use super::target::Target;
 use super::types::{
@@ -75,14 +77,8 @@ fn flatten_leaves(
         && matches!(sd.fields.as_slice(),
             [f] if f.array_size == 1 && scalar_kind(f.ty, target).is_fp_scalar());
     // A GNU C vector at a width the calling conventions name is one ABI
-    // object, not its lanes: both classify it by its whole width (System
-    // V AMD64 psABI 3.2.3, AAPCS64 6.4.2 Stage C.1), so the traversal
-    // stops here. At any other width neither has a vector rule and the
-    // lanes are the members, but for System V's 32-byte vector: SSE and
-    // three SSEUP eightbytes, a ymm register.
-    let whole = crate::badc_codegen::abi_classify::is_abi_vector_width(sd.size as u32)
-        || (sd.size == 32 && matches!(target, Target::ElfX64(_)));
-    if sd.is_vector && whole {
+    // object, not its lanes, so the traversal stops here.
+    if sd.is_vector && is_abi_vector_width(sd.size as u32, target) {
         out.push(FlatField {
             offset: base_off,
             size: sd.size as u32,

@@ -8033,21 +8033,25 @@ v8si chosen(int c, const v8si *p) { v8si z = {0}; if (c) z = *p; return z; }\n";
     }
 }
 
-/// Windows x64 takes a 16-byte vector and `__int128` by address and returns
-/// them in xmm0, as a function with `ms_abi` does on System V. Without a hidden
-/// pointer the argument's address is in rcx.
+/// Windows x64 takes vectors of 16 and 32 bytes and `__int128` by address and
+/// returns them in xmm0 or ymm0, as a function with `ms_abi` does on System V.
+/// Without a hidden pointer the argument's address is in rcx.
 #[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
-fn vectors_and_integers_of_16_bytes_are_returned_in_xmm0_on_windows_x64() {
+fn vectors_and_wide_integers_are_returned_in_registers_on_windows_x64() {
     const SRC: &str = "typedef float v4sf __attribute__((vector_size(16)));\n\
+typedef float v8sf __attribute__((vector_size(32)));\n\
 __attribute__((ms_abi)) v4sf vector(v4sf a) { return a; }\n\
+__attribute__((ms_abi)) v8sf wide(v8sf a) { return a; }\n\
 __attribute__((ms_abi)) __int128 integer(__int128 a) { return a; }\n";
     for target in [Target::LinuxX64, Target::WindowsX64] {
         let obj = object_at(SRC, target, true);
-        for name in ["vector", "integer"] {
+        for (name, ymm) in [("vector", false), ("integer", false), ("wide", true)] {
             let insns = x64_insns(&function_bytes(&obj, name));
-            // movups (%rcx), %xmm0
-            let load = (insns.iter()).any(|i| (i.rex, i.op, i.modrm) == (0, 0x0F10, Some(1)));
+            // movups (%rcx), %xmm0 or vmovups (%rcx), %ymm0
+            let load =
+                |i: &X64Insn| (i.rex & 15, i.op, i.modrm, i.l256) == (0, 0xF10, Some(1), ymm);
+            let load = insns.iter().any(load);
             assert!(load, "{target:?} {name}: {insns:x?}");
         }
     }

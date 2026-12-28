@@ -244,7 +244,7 @@ fn groups(types: &TypeTable, ty: TypeId) -> Vec<Vec<(u64, TypeId)>> {
 fn is_whole_vector(types: &TypeTable, target: Target, ty: TypeId) -> bool {
     let size = types.size_of(ty) as u32;
     let is_vector = matches!(types.get(ty), TypeKind::Struct(s) if s.repr.is_simd);
-    is_vector && (is_abi_vector_width(size) || size == 32 && matches!(target, Target::ElfX64(_)))
+    is_vector && is_abi_vector_width(size, target)
 }
 
 /// Adds the scalars and the vectors at `offset` that a value of the type `ty` can consist of.

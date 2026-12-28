@@ -190,9 +190,7 @@ fn flatten_type_fields(
         TypeKind::Vector(v) => {
             let sz = types.size_of(ty) as u32;
             let ek = scalar_kind_of(types, target, v.child);
-            let whole =
-                is_abi_vector_width(sz) || (sz == 32 && matches!(target, Target::ElfX64(_)));
-            if whole {
+            if is_abi_vector_width(sz, target) {
                 out.push(FlatField {
                     offset: base_off,
                     size: sz,
@@ -464,12 +462,8 @@ fn collect_hfa_leaves(
         }
         TypeKind::Vector(_) => {
             let sz = types.size_of(ty) as u32;
-            if is_abi_vector_width(sz) {
-                out.push((ScalarKind::Vector, sz));
-                true
-            } else {
-                false
-            }
+            out.push((ScalarKind::Vector, sz));
+            HomogeneousAggregate::is_base(ScalarKind::Vector, sz)
         }
         TypeKind::Array(a) => {
             let total = a.len + if a.sentinel.is_some() { 1 } else { 0 };

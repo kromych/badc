@@ -1894,7 +1894,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
     /// Whether an array actual for a non-descriptor dummy goes through a contiguous temporary:
     /// an array section, an expression, or a descriptor or pointer array.
-    fn needs_copy_in_out(&self, expr: &HirExpr, force_copy: bool) -> bool {
+    pub(in crate::fortran::irgen) fn needs_copy_in_out(
+        &self,
+        expr: &HirExpr,
+        force_copy: bool,
+    ) -> bool {
         expr.ty.is_array()
             && (force_copy
                 || match &expr.kind {

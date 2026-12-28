@@ -2414,21 +2414,26 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 s_total = self.b.binop(BinOp::Mul, s_total, ex);
             }
             let s_bytes = self.b.binop(BinOp::Mul, s_total, s_esz);
-            let sbuf = self.emit_malloc(s_bytes);
-            let off_s = self.b.alloc_synthetic_local();
-            let z = self.b.imm(0);
-            self.b.store_local(off_s, z, StoreKind::I64);
-            self.emit_array_foreach(sdesc, src_e.ty.rank(), |this, sp| {
-                let off = this.b.load_local(off_s, LoadKind::I64);
-                let dp = this.b.binop(BinOp::Add, sbuf, off);
-                this.emit_guarded_memcpy(dp, sp, s_esz);
-                let noff = this.b.binop(BinOp::Add, off, s_esz);
-                this.b.store_local(off_s, noff, StoreKind::I64);
-            });
-            if let Some(ob) = sown {
-                self.emit_free_array_temp(sdesc, ob, &src_e.ty);
+            if sown.is_none() && !self.needs_copy_in_out(src_e, false) {
+                // The array lies in one piece.
+                (self.b.load(sdesc, LoadKind::I64), s_bytes, None, None)
+            } else {
+                let sbuf = self.emit_malloc(s_bytes);
+                let off_s = self.b.alloc_synthetic_local();
+                let z = self.b.imm(0);
+                self.b.store_local(off_s, z, StoreKind::I64);
+                self.emit_array_foreach(sdesc, src_e.ty.rank(), |this, sp| {
+                    let off = this.b.load_local(off_s, LoadKind::I64);
+                    let dp = this.b.binop(BinOp::Add, sbuf, off);
+                    this.emit_guarded_memcpy(dp, sp, s_esz);
+                    let noff = this.b.binop(BinOp::Add, off, s_esz);
+                    this.b.store_local(off_s, noff, StoreKind::I64);
+                });
+                if let Some(ob) = sown {
+                    self.emit_free_array_temp(sdesc, ob, &src_e.ty);
+                }
+                (sbuf, s_bytes, Some(sbuf), None)
             }
-            (sbuf, s_bytes, Some(sbuf), None)
         } else if src_e.ty.base.is_character() {
             let RVal::Char { ptr, len } = self.eval_expr(src_e) else {
                 return RVal::Scalar(self.b.imm(0));
@@ -2505,9 +2510,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 calc_def_cnt(self)
             };
             let dst_bytes = self.b.binop(BinOp::Mul, out_cnt, dst_esz);
-            let buf = self.emit_calloc(dst_bytes);
+            let buf = self.emit_malloc(dst_bytes);
             let copy_sz = self.min_i64(src_bytes, dst_bytes);
             self.emit_guarded_memcpy(buf, src_ptr, copy_sz);
+            let rest = self.b.binop(BinOp::Add, buf, copy_sz);
+            let rest_sz = self.b.binop(BinOp::Sub, dst_bytes, copy_sz);
+            self.emit_guarded_memset(rest, 0, rest_sz);
             self.make_1d_desc_dyn(buf, out_cnt, dst_esz)
         } else if res_ty.base.is_character() {
             let alloc_sz = self.clamp_min_i64(dst_esz, 1);

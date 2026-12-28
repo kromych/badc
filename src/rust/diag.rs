@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use super::span::{Place, SourceMap, Span};
+use crate::badc_codegen::diag::{Code, Diagnostic, Level, Loc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Phase {
@@ -26,6 +27,15 @@ impl Phase {
             Phase::Parse => "parse",
             Phase::Sema => "sema",
             Phase::Lower => "lower",
+        }
+    }
+
+    /// The catalog code an error of this phase reports under.
+    pub const fn diag_code(self) -> Code {
+        match self {
+            Phase::Lex => Code::INVALID_TOKEN,
+            Phase::Macro | Phase::Parse => Code::SYNTAX,
+            Phase::Sema | Phase::Lower => Code::INVALID_DECLARATION,
         }
     }
 }
@@ -53,6 +63,21 @@ impl RustError {
             self.span = span;
         }
         self
+    }
+
+    /// The error as one of the diagnostics that all languages share.
+    pub fn to_diagnostic(&self, sources: &SourceMap) -> Diagnostic {
+        let (code, text) = (self.phase.diag_code(), self.message.clone());
+        let (start, end) = (self.span.start(), self.span.end());
+        let Some((_, source)) = sources.find(start) else {
+            return Diagnostic::new(code, Level::Error, None, text);
+        };
+        let Place { file, at } = source.place(start);
+        let loc = Loc::new(&file, at.line).with_columns(at.col, end.saturating_sub(start));
+        let line = source.line(source.line_of(start));
+        let line = Some(line).filter(|line| !line.is_empty());
+        Diagnostic::new(code, Level::Error, Some(loc), text)
+            .with_source_line(line.map(String::from))
     }
 
     /// The message with its place and the line of the text there.

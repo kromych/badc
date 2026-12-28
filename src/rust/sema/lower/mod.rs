@@ -282,6 +282,7 @@ impl Lowerer<'_> {
         }
         let concrete = self.sema.instance_ty(ty, &self.args)?;
         let id = self.sema.type_id_of(concrete)?;
+        self.sema.check_size(id, Span::DUMMY)?;
         self.ids.insert(Exact(ty), id);
         Ok(id)
     }
@@ -289,14 +290,14 @@ impl Lowerer<'_> {
     /// The type of `e` before its coercion.
     fn ty_of(&mut self, e: &Expr) -> Res<TypeId> {
         match self.types.exprs.get(&expr_key(e)) {
-            Some(&t) => self.id_of(t),
+            Some(&t) => self.id_of(t).map_err(|error| error.or_at(e.span)),
             None => self.err(e.span, "the expression was not checked"),
         }
     }
 
     fn pat_ty(&mut self, p: &Pat) -> Res<TypeId> {
         match self.types.pats.get(&pat_key(p)) {
-            Some(&t) => self.id_of(t),
+            Some(&t) => self.id_of(t).map_err(|error| error.or_at(p.span)),
             None => self.err(p.span, "the pattern was not checked"),
         }
     }

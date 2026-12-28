@@ -61,6 +61,9 @@ impl Lowerer<'_> {
                 self.sema.demand_layout(v.ty, span)?;
             }
         }
+        if name == "size_of" {
+            self.sema.check_size(ty, span)?;
+        }
         let types = &self.sema.types;
         let kind = match name {
             "caller_location" => HirExprKind::CallerLocation,

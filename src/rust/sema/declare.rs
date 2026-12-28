@@ -80,7 +80,8 @@ impl Sema {
     /// A future that the type contains has its function lowered, which tells what the future
     /// keeps while it waits.
     pub(crate) fn demand_layout(&mut self, ty: TypeId, span: Span) -> Res<()> {
-        self.find_missing(ty, span, true)
+        self.find_missing(ty, span, true)?;
+        self.check_size(ty, span)
     }
 
     /// Makes sure that the parts of `ty` are known, and those of the types that it contains by
@@ -90,6 +91,18 @@ impl Sema {
             true => Ok(()),
             false => self.find_missing(ty, span, false),
         }
+    }
+
+    /// The error for a value or a place of a type that is too big. Pointers to one, and other
+    /// uses of its name, are allowed.
+    pub(crate) fn check_size(&self, ty: TypeId, span: Span) -> Res<()> {
+        if !self.types.is_too_big(ty) {
+            return Ok(());
+        }
+        let name = self.types.type_name(ty);
+        let message =
+            format!("values of the type `{name}` are too big for the target architecture");
+        Err(RustError::new(Phase::Sema, span, message))
     }
 
     fn find_missing(&mut self, ty: TypeId, span: Span, needs_size: bool) -> Res<()> {
@@ -134,7 +147,7 @@ impl Sema {
             // The bounds of a type with lifetimes need not hold, if nothing uses the type.
             let preds = self.adt_preds(AdtId::Plain(id))?;
             match self.can_hold(&preds, &[])? {
-                true => self.demand_layout(id, Span::DUMMY),
+                true => self.find_missing(id, Span::DUMMY, true),
                 false => Ok(()),
             }
         };

@@ -252,6 +252,29 @@ impl TypeTable {
         self.layout(id).progress == Progress::Done
     }
 
+    /// Whether the size of the type is known, and no value of it can be in memory. The largest
+    /// value of `isize` is only the theoretical limit (Reference, `type.numeric.int.size.isize`).
+    /// The one here also leaves room to count bits, as that of the reference compiler does.
+    pub fn is_too_big(&self, id: TypeId) -> bool {
+        let limit = match self.word {
+            Word::Four => 1 << 31,
+            Word::Eight => 1 << 61,
+        };
+        let mut part = id;
+        loop {
+            match *self.get(part) {
+                TypeKind::Array { elem, .. } => part = elem,
+                TypeKind::Tuple(_)
+                | TypeKind::Struct(_)
+                | TypeKind::Union(_)
+                | TypeKind::Enum(_) => {
+                    return self.is_laid_out(part) && self.size_of(id) >= limit;
+                }
+                _ => return part != id && self.size_of(id) >= limit,
+            }
+        }
+    }
+
     /// Lays out the type after those that it contains by value.
     pub fn lay_out(&mut self, id: TypeId) -> Result<(), Missing> {
         match *self.get(id) {

@@ -469,3 +469,48 @@ impl<T: Grault> Grault for (T,) where Self::A: Baz { type A = (); }
 fn main() {}
 -- errors
 5:* *
+== types that are too big, of which there are no values
+struct Big {
+    first: [u8; 1 << 62],
+    second: [u8; 1 << 62],
+}
+enum Maybe {
+    One(Big),
+    None,
+}
+static NONE: Option<&'static Big> = None;
+fn unused(p: &Big, q: Box<[Big; 2]>) -> *const u8 {
+    &p.second[3]
+}
+trait Number {
+    const N: usize = 1;
+}
+impl Number for Big {}
+impl Number for [Maybe; 4] {}
+fn main() {
+    let empty = [(); usize::MAX];
+    println!("{} {} {}", NONE.is_none(), <Big as Number>::N, <[Maybe; 4] as Number>::N);
+    println!("{}", empty.len() == usize::MAX);
+}
+-- prints
+true 1 1
+true
+-- wasm lacks sizes of 64 bits
+== a value that is too big for the target
+fn main() {
+    let mut a = [7u32; 1 << 62];
+    a[std::env::args().count()] = 1;
+    println!("{}", a[0]);
+}
+-- error
+2:9 values of the type `[u32; 4611686018427387904]` are too big for the target architecture
+== a struct that is too big for the target
+struct Big {
+    first: [u8; 1 << 60],
+    second: [u8; 1 << 60],
+}
+fn main() {
+    println!("{}", size_of::<Big>());
+}
+-- error
+* values of the type `Big` are too big for the target architecture

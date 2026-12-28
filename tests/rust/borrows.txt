@@ -2576,3 +2576,32 @@ fn main() {}
 -- errors
 5:21 closure may outlive the current function, but it borrows `x`, which is owned by the current function
 14:10 cannot move out of `pages` because it is borrowed
+== the message for what a closure captures is at the use that needs it the most
+fn shared() {
+    let mut out: Option<&str> = None;
+    {
+        let local = String::from("a");
+        let mut run = || {
+            println!("{}", local.len());
+            out = Some(local.as_str());
+        };
+        run();
+    }
+    println!("{out:?}");
+}
+fn exclusive() {
+    let mut last = None;
+    {
+        let mut local = vec![1u8];
+        let run = || {
+            println!("{}", local.len());
+            local.iter_mut().next()
+        };
+        last = Some(run);
+    }
+    drop(last);
+}
+fn main() {}
+-- errors
+6:28 `local` does not live long enough
+19:13 `local` does not live long enough

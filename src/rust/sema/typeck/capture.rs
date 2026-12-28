@@ -12,6 +12,7 @@ use super::flow::{self, Access, ClosureCall, Event, Flow, Point, Region, Root};
 use super::select::{Cx, Holds};
 use super::ty::*;
 use crate::rust::ast::*;
+use crate::rust::span::Span;
 
 /// How a place is used, from the weakest use to the strongest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -40,6 +41,8 @@ pub(crate) struct Place {
 pub(crate) struct Capture {
     pub place: Place,
     pub mode: Mode,
+    /// The first use in the closure that needs this mode.
+    pub used_at: Span,
 }
 
 impl Place {
@@ -128,7 +131,7 @@ pub(super) fn analyze(
         };
         for i in region.owned.clone() {
             let (root, ty) = (Root::Local(LocalId(i)), out.locals[i as usize].ty);
-            uses.record(&flow::Place::new(root, ty), Mode::Value);
+            uses.record(&flow::Place::new(root, ty), Mode::Value, Span::DUMMY);
         }
         let mut i = region.points.start;
         while i < region.points.end {
@@ -137,11 +140,12 @@ pub(super) fn analyze(
                 i = end;
                 continue;
             }
-            match &flow.nodes[i as usize].event {
-                Event::Use(place, access) => uses.used(place, *access),
+            let node = &flow.nodes[i as usize];
+            match &node.event {
+                Event::Use(place, access) => uses.used(place, *access, node.span),
                 Event::Call(call) => {
                     let access = call_access(uses.cx, out, call);
-                    uses.used(&call.place, access);
+                    uses.used(&call.place, access, node.span);
                 }
                 Event::Capture(id) => uses.capture(*id),
                 Event::None
@@ -158,7 +162,11 @@ pub(super) fn analyze(
         if !region.is_precise {
             for &id in &info.names {
                 let ty = out.locals[id.0 as usize].ty;
-                uses.record(&flow::Place::new(Root::Local(id), ty), Mode::Ref);
+                uses.record(
+                    &flow::Place::new(Root::Local(id), ty),
+                    Mode::Ref,
+                    Span::DUMMY,
+                );
             }
         }
         inner.insert(region.points.start, region.points.end);
@@ -311,21 +319,22 @@ impl Uses<'_, '_> {
                 mode => mode,
             };
             let used = c.place.used(self.cx);
-            self.record(&used, mode);
+            self.record(&used, mode, c.used_at);
         }
     }
 
-    fn used(&mut self, place: &flow::Place, access: Access) {
-        match taken(self.cx, access, place.ty()) {
-            Access::Read | Access::Inspect | Access::Borrow => self.record(place, Mode::Ref),
-            Access::BorrowMut | Access::Assign => self.record(place, Mode::Mut),
-            Access::Move | Access::Take => self.record(place, Mode::Value),
-            Access::Init => {}
-        }
+    fn used(&mut self, place: &flow::Place, access: Access, at: Span) {
+        let mode = match taken(self.cx, access, place.ty()) {
+            Access::Read | Access::Inspect | Access::Borrow => Mode::Ref,
+            Access::BorrowMut | Access::Assign => Mode::Mut,
+            Access::Move | Access::Take => Mode::Value,
+            Access::Init => return,
+        };
+        self.record(place, mode, at);
     }
 
     /// Records a use of a place that the closure does not own.
-    fn record(&mut self, used: &flow::Place, mode: Mode) {
+    fn record(&mut self, used: &flow::Place, mode: Mode, used_at: Span) {
         let Some((mut place, is_raw)) = self.captured(used) else {
             return;
         };
@@ -361,7 +370,11 @@ impl Uses<'_, '_> {
             self.leave_droppable(&mut place);
         }
         self.kind = self.kind.max(kind);
-        self.uses.push(Capture { place, mode });
+        self.uses.push(Capture {
+            place,
+            mode,
+            used_at,
+        });
     }
 
     /// The part of `used` that a closure can capture on its own, and whether the place is
@@ -425,6 +438,16 @@ impl Uses<'_, '_> {
     }
 }
 
+impl Capture {
+    /// Lets the capture be enough for `other`, too, whose use is after its own if `is_later`.
+    fn cover(&mut self, other: &Capture, is_later: bool) {
+        if other.mode > self.mode || other.mode == self.mode && !is_later {
+            self.used_at = other.used_at;
+        }
+        self.mode = self.mode.max(other.mode);
+    }
+}
+
 /// Whether `pat` borrows mutably from a value, which it reaches through mutable references if
 /// `through_mut` is set.
 pub(crate) fn binds_mut(pat: &Pat, through_mut: bool) -> bool {
@@ -455,14 +478,14 @@ fn shortest(uses: Vec<Capture>) -> Vec<Capture> {
     let mut out: Vec<Capture> = Vec::new();
     for mut new in uses {
         if let Some(c) = out.iter_mut().find(|c| c.place.contains(&new.place)) {
-            c.mode = c.mode.max(new.mode);
+            c.cover(&new, true);
             continue;
         }
         let mut at = None;
         let mut i = 0;
         while i < out.len() {
             if new.place.contains(&out[i].place) {
-                new.mode = new.mode.max(out[i].mode);
+                new.cover(&out[i], false);
                 at.get_or_insert(i);
                 out.remove(i);
             } else {

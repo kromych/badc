@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::body::LocalId;
-use super::super::capture::taken;
+use super::super::capture::{captures_of, taken};
 use super::super::flow::{Access, During, Event, Place, Root};
 use super::super::lifetimes::{Lt, LtTy};
 use super::super::ty::{Name, TyKind};
@@ -139,7 +139,19 @@ impl Borrows<'_, '_> {
             return self.error(span, "temporary value dropped while borrowed".into());
         }
         let name = loan.place.describe(self.cx, self.out).unwrap_or_default();
-        self.error(loan.span, format!("`{name}` does not live long enough"));
+        let span = self.use_of_captured(loan).unwrap_or(loan.span);
+        self.error(span, format!("`{name}` does not live long enough"));
+    }
+
+    /// Where the closure uses the place that `loan` is of, if it captures the reference.
+    fn use_of_captured(&mut self, loan: &Loan) -> Option<Span> {
+        let captures = captures_of(self.cx, loan.captured_by?);
+        let steps = |p: &Place| p.steps.iter().map(|s| s.0).collect::<Vec<_>>();
+        let mut of_loan = captures.iter().filter(|c| {
+            let used = c.place.used(self.cx);
+            used.root == loan.place.root && steps(&used) == steps(&loan.place)
+        });
+        of_loan.next().map(|c| c.used_at)
     }
 
     /// Whether what has the lifetime can still be used when the function is over.

@@ -28,13 +28,18 @@ real-world software needs. The other languages are opt-in features (see
 
 From any host, `badc` builds native images for macOS on ARM64, Linux on ARM64
 and x86-64, and Windows on ARM64 and x86-64, and WebAssembly modules,
-freestanding or for WASI, with 32-bit or 64-bit memory. CI runs more than 90
-jobs and about 7,000 tests on every pull request and every push to `master`.
-The tests run a second time with the register allocator held to two registers
-per bank. Each test program must give the same result in the interpreter and
-natively. The SSA and the x86-64 and ARM64 assembly of every test fixture are
-kept as snapshots, so each change shows its effect on the code as a diff. Daily
-csmith jobs compare `badc -O` against `-O0` and against the reference compilers.
+freestanding or for WASI, with 32-bit or 64-bit memory.
+
+CI runs 109 jobs and about 9,900 tests on every pull request and every push to
+`master`. The tests run a second time with the register allocator held to two
+registers per bank. Each test program must give the same result in the
+interpreter and natively. The SSA and the x86-64 and ARM64 assembly of every
+test fixture are kept as snapshots, so each change shows its effect on the code
+as a diff.
+
+Development goes along with [fuzzing](./doc/testing.md#fuzzing): a change to a
+frontend or to the optimizer is tested with random programs of the constructs
+that it concerns.
 
 Each [driver](doc/languages.md) compiles C. Choose `badc` for C alone,
 `badz` for Zig, `badh` for Hare, `badf` for Fortran, `badc3` for C3, or

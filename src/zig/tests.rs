@@ -15383,6 +15383,35 @@ pub fn main() u8 {
     run_zig_both(src, 42);
 }
 
+/// A comptime call through a function pointer gives each argument the
+/// parameter's type in the pointer's type.
+#[test]
+fn an_argument_of_a_comptime_call_through_a_pointer_takes_its_parameters_type() {
+    let src = r#"
+const Point = struct { x: u8, y: u8 = 2 };
+const Node = union(enum) { move: Point, close: struct {} };
+fn count(n: *u8, node: Node) error{Full}!void {
+    n.* += switch (node) { .move => |p| p.x + p.y, .close => 30 };
+}
+fn walk(E: type, handler: *const fn (*u8, Node) E!void, n: *u8) !void {
+    try handler(n, .{ .move = .{ .x = 10 } });
+    try handler(n, .{ .close = .{} });
+}
+fn total() !u8 {
+    var n: u8 = 0;
+    try walk(error{Full}, count, &n);
+    return n;
+}
+pub fn main() u8 {
+    const len = comptime total() catch unreachable;
+    var nodes: [len]u8 = undefined;
+    nodes[41] = 0;
+    return nodes.len;
+}
+"#;
+    run_zig_both(src, 42);
+}
+
 /// Zig evaluates a call with a comptime-only return type at comptime, its
 /// arguments included.
 #[test]

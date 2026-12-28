@@ -753,6 +753,28 @@ fn status() -> i32 {
     );
 }
 
+/// A number has the fewest digits that no other number of its type is closer to.
+#[test]
+fn numbers_of_half_precision_are_written_with_their_own_digits() {
+    run_rust_both(
+        r#"
+#![feature(f16)]
+fn main() -> std::process::ExitCode {
+    let max = f16::from_bits(0x7bff);
+    assert_eq!(format!("{max:?} {max} {max:e} {max:.3}"), "65500.0 65500 6.55e4 65504.000");
+    let tenth = 0.1f32 as f16;
+    assert_eq!(format!("{tenth:?} {tenth:+} {tenth:.6}"), "0.1 +0.1 0.099976");
+    let least = f16::from_bits(0x8001);
+    assert_eq!(format!("{least:?} {least} {least:.2E}"), "-6e-8 -0.00000006 -5.96E-8");
+    let special = [0x8000, 0x7c00, 0xfe00].map(f16::from_bits);
+    assert_eq!(format!("{special:?}"), "[-0.0, inf, NaN]");
+    42.into()
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn auto_traits_opaque_aliases_and_macro_transparency() {
     run_rust_both(

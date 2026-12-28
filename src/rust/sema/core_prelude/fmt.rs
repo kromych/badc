@@ -1656,7 +1656,7 @@ pub mod fmt {
     }
 
     macro_rules! floats {
-        ($($t:ident $classify:ident)*) => { $(
+        ($($t:ident $classify:ident |$abs:ident| $is_extreme:expr;)*) => { $(
             fn $classify(n: $t) -> Class {
                 let bits = n.to_bits() as u64;
                 let frac_bits = $t::MANTISSA_DIGITS - 1;
@@ -1681,10 +1681,9 @@ pub mod fmt {
             }
             impl Debug for $t {
                 fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-                    let abs = self.abs();
-                    let is_extreme = abs != 0.0 && abs < 1e-4 || abs >= 1e16;
+                    let $abs = self.abs();
                     let notation = match f.precision() {
-                        None if is_extreme && abs.is_finite() => Notation::Exp("e"),
+                        None if $is_extreme && $abs.is_finite() => Notation::Exp("e"),
                         _ => Notation::Fixed(1),
                     };
                     write_float(f, self.is_sign_negative(), $classify(*self), notation)
@@ -1703,7 +1702,12 @@ pub mod fmt {
             }
         )* };
     }
-    floats!(f32 classify_f32 f64 classify_f64);
+    floats! {
+        f32 classify_f32 |abs| (abs != 0.0 && abs < 1e-4 || abs >= 1e16);
+        f64 classify_f64 |abs| (abs != 0.0 && abs < 1e-4 || abs >= 1e16);
+        // The bits of 1e-4. None of these numbers is that large.
+        f16 classify_f16 |abs| (1..0x68e).contains(&abs.to_bits());
+    }
 
     macro_rules! references {
         ($($trait:ident)*) => { $(

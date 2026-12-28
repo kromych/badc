@@ -213,6 +213,16 @@ mod __f16 {
         #[inline]
         #[unstable(feature = "f16")]
         pub const fn to_bits(self) -> u16 { self.0 }
+        #[unstable(feature = "f16")]
+        pub const MANTISSA_DIGITS: u32 = 11;
+        #[unstable(feature = "f16")]
+        pub const MAX_EXP: i32 = 16;
+        #[unstable(feature = "f16")]
+        pub const fn abs(self) -> f16 { f16(self.0 & 0x7FFF) }
+        #[unstable(feature = "f16")]
+        pub const fn is_finite(self) -> bool { self.abs().0 < 0x7C00 }
+        #[unstable(feature = "f16")]
+        pub const fn is_sign_negative(self) -> bool { self.0 >> 15 != 0 }
         /// `self as f64`.
         pub const fn __to_f64(self) -> f64 {
             let bits = self.0 as u64;
@@ -279,16 +289,6 @@ impl crate::str::FromStr for f16 {
     fn from_str(s: &str) -> crate::result::Result<f16, crate::num::ParseFloatError> {
         // TODO: a decimal is rounded to `f64` first.
         <f64 as crate::str::FromStr>::from_str(s).map(f16::__from_f64)
-    }
-}
-impl crate::fmt::Debug for f16 {
-    fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-        crate::fmt::Debug::fmt(&(self.__to_f64() as f32), f)
-    }
-}
-impl crate::fmt::Display for f16 {
-    fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-        crate::fmt::Display::fmt(&(self.__to_f64() as f32), f)
     }
 }
 

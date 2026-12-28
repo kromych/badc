@@ -44,6 +44,7 @@
 
 use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, NO_VALUE, ValueId};
 use crate::badc_codegen::ir::CallOperands;
+use crate::badc_codegen::ssa::operands::accessed;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -70,7 +71,7 @@ fn base_of(f: &FunctionSsa, v: ValueId) -> Option<(i64, i64)> {
             op: BinOp::Add,
             lhs,
             rhs_imm,
-        } => base_of(f, *lhs).map(|(b, o)| (b, o + rhs_imm)),
+        } => base_of(f, *lhs).map(|(b, o)| (b, o.wrapping_add(*rhs_imm))),
         _ => None,
     }
 }
@@ -597,7 +598,7 @@ fn plan_one(
         }) = f.insts.get(i)
             && let Some(&off) = addrs.get(&(*lhs as usize))
         {
-            addrs.insert(i, off + rhs_imm);
+            addrs.insert(i, off.wrapping_add(*rhs_imm));
         }
     }
     let mut redirects: Vec<(usize, i64)> = Vec::new();
@@ -618,12 +619,13 @@ fn plan_one(
                     volatile: false,
                     ..
                 }) if *addr == a as ValueId => {
-                    spans.push((off + *disp as i64, i64::from(kind.object_bytes())));
+                    let width = i64::from(kind.object_bytes());
+                    spans.push((accessed(off, (*disp).into(), width)?.start, width));
                     writes.push(u);
                     reached = true;
                 }
                 Some(Inst::Mzero { dst, size, .. }) if *dst == a as ValueId => {
-                    spans.push((off, *size));
+                    spans.push((accessed(off, 0, *size)?.start, *size));
                     writes.push(u);
                     reached = true;
                 }

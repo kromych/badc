@@ -22104,3 +22104,84 @@ fn a_large_aggregate_does_not_list_its_fields() {
     };
     assert_eq!((fields("few"), fields("many")), (200, 0));
 }
+
+/// A constant of any size can be added to the integer value of an address, and
+/// a copy or a fill can name any number of bytes. What no object reaches is
+/// undefined only when it runs, so each access has to be translated.
+#[cfg(feature = "optimizer")]
+#[test]
+fn an_access_that_no_object_reaches_is_translated() {
+    use super::perf_codegen::object_at;
+    const SRC: &str = "struct fields { long long a, b, c; };\n\
+void *memcpy(void *, const void *, unsigned long long);\n\
+void *memset(void *, int, unsigned long long);\n\
+static long long ends(long long *p) { return p[0] + p[2]; }\n\
+static void store(long long *p, long long v) { p[1] = p[2] = v; }\n\
+static struct fields make(long long v) { struct fields f = {v, v + 1, v + 2}; return f; }\n\
+long long far(int way, long long x) {\n\
+    struct fields f = {x, x + 1, x + 2};\n\
+    long long other[4] = {x, x, x, x};\n\
+    unsigned long long p = (unsigned long long)&f;\n\
+    switch (way) {\n\
+    case 1: other[1] = ((long long *)(p + OFFSET))[7]; break;\n\
+    case 2: *(struct fields *)(p - OFFSET) = make(x); break;\n\
+    case 3: memcpy((void *)(p + OFFSET), other, 24); break;\n\
+    case 4: memcpy(other, (void *)(p + OFFSET), sizeof other); break;\n\
+    case 5: store((long long *)(p + OFFSET), x); break;\n\
+    case 6: other[2] = ends((long long *)(p + OFFSET)); break;\n\
+    }\n\
+    return f.b + other[1] + other[2];\n\
+}\n\
+long long past(int way, long long x) {\n\
+    long long f[4] = {x, x, x, x};\n\
+    if (way) *(long long *)((unsigned long long)f + OFFSET) = x;\n\
+    return f[2];\n\
+}\n\
+long long large(int way, long long x) {\n\
+    long long f[4] = {x, x + 1, x + 2, x + 3}, other[4] = {x, x, x, x};\n\
+    if (way == 1) memset(f, 0, OFFSET);\n\
+    if (way == 2) memcpy(f + 1, other, OFFSET);\n\
+    if (way == 3) memcpy(other + 1, f, OFFSET);\n\
+    return f[1] + other[1] + other[2];\n\
+}\n\
+static long long third(long long x) { return (x - (long long)OFFSET) / 3; }\n\
+long long value(long long x, long long y) { return third(x) + third(y); }\n";
+    let offsets = [
+        "0x7fffffffffffffffull",
+        "0x7ffffffffffffffcull",
+        "0x7ffffffffffffff0ull",
+        "0x8000000000000000ull",
+        "0x8000000000000010ull",
+        "0xffffffffffffffe0ull",
+        "0x1000000000000000ull",
+        "0x0ffffffffffffff8ull",
+        "0x10000000000ull",
+        "0x7ffffff8ull",
+    ];
+    for offset in offsets {
+        for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+            object_at(&SRC.replace("OFFSET", offset), target, true);
+        }
+    }
+}
+
+/// The constants added to an address are summed modulo 2^64: an object whose
+/// accesses are inside of it once they are summed needs no storage.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
+#[test]
+fn constants_added_to_an_address_are_summed_modulo_2_64() {
+    const SRC: &str = "long back(long x) {\n\
+    long f[4] = {x, x + 1, x + 2, x + 3};\n\
+    unsigned long p = (unsigned long)f + 0x7fffffffffffffffUL;\n\
+    p += 0x7fffffffffffffffUL;\n\
+    *(long *)(p + 10) = x + 7;\n\
+    p -= 0x8000000000000000UL;\n\
+    return *(long *)(p - 0x7ffffffffffffff6UL) - *(long *)(p - 0x7fffffffffffffeeUL);\n\
+}\n";
+    let insns = super::perf_codegen::x64_at(SRC, "back", true);
+    // The stored `x + 7` less the element behind it, `x + 2`; `lea` has a
+    // memory operand that it does not read.
+    let mut accesses = insns.iter().filter(|i| i.op != 0x8D);
+    assert!(accesses.all(|i| i.mem_base().is_none()), "{insns:x?}");
+    assert!(insns.len() < 8, "{insns:x?}");
+}

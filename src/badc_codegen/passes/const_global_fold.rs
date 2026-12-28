@@ -25,6 +25,7 @@ use alloc::vec::Vec;
 use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, LoadKind, ValueId};
 use crate::badc_codegen::library_fns::{LibraryCalls, LibraryFn};
 use crate::badc_codegen::program::Program;
+use crate::badc_codegen::ssa::operands::accessed;
 use crate::badc_codegen::ssa::tape::{self, At, Insertion};
 use crate::badc_codegen::symbol::Linkage;
 use crate::badc_codegen::symbol::SymbolClass;
@@ -268,7 +269,7 @@ impl<'a> ConstData<'a> {
     /// the `.bss` region, which every writer maps to a zero-filled vaddr
     /// range; its value is zero.
     pub(crate) fn read(&self, off: i64, width: i64) -> Option<ConstValue> {
-        if self.interval_end(off).is_none_or(|hi| off + width > hi) {
+        if self.interval_end(off).is_none_or(|hi| width > hi - off) {
             return None;
         }
         // A relocation patches `ptr_width` bytes at its offset with a link-time
@@ -395,6 +396,11 @@ fn extern_imm_data(func: &FunctionSsa) -> BTreeSet<u32> {
     func.extern_imm_data_refs.iter().map(|&(i, _)| i).collect()
 }
 
+/// `off` if an object reaches so far.
+fn near(off: i64) -> Option<i64> {
+    accessed(off, 0, 0).map(|at| at.start)
+}
+
 /// Resolve `v` to a data-segment offset when it is an `ImmData` plus a
 /// folded constant displacement chain. An `ImmData` naming an extern symbol resolves to
 /// nothing: its payload is a placeholder, so the bytes at that offset
@@ -403,7 +409,7 @@ fn data_addr(func: &FunctionSsa, ext: &BTreeSet<u32>, mut v: ValueId, mut off: i
     for _ in 0..16 {
         match func.insts.get(v as usize)? {
             Inst::ImmData(_) if ext.contains(&v) => return None,
-            Inst::ImmData(base) => return Some(base.wrapping_add(off)),
+            Inst::ImmData(base) => return near(base.wrapping_add(off)),
             Inst::BinopI {
                 op: BinOp::Add,
                 lhs,
@@ -778,7 +784,7 @@ fn fold_copies(func: &mut FunctionSsa, cd: &ConstData<'_>) -> bool {
 fn frame_addr(func: &FunctionSsa, mut v: ValueId, mut off: i64) -> Option<i64> {
     for _ in 0..16 {
         match func.insts.get(v as usize)? {
-            Inst::LocalAddr(slot) => return Some(slot.wrapping_mul(8).wrapping_add(off)),
+            Inst::LocalAddr(slot) => return near(slot.wrapping_mul(8).wrapping_add(off)),
             Inst::BinopI {
                 op: BinOp::Add,
                 lhs,
@@ -917,27 +923,29 @@ fn walk_block(
                 // A copy of a frame range one fill covers carries that fill.
                 let carried = frame_addr(func, *src, 0).and_then(|s| {
                     let (&lo, &(hi, fill)) = state.range(..=s).next_back()?;
-                    (s + size <= hi).then(|| fill.advanced(s - lo))
+                    (size <= hi - s).then(|| fill.advanced(s - lo))
                 });
-                match frame_addr(func, *dst, 0) {
-                    Some(lo) => {
-                        kill(state, lo, lo + size);
+                match frame_addr(func, *dst, 0).and_then(|lo| accessed(lo, 0, size)) {
+                    Some(at) => {
+                        kill(state, at.start, at.end);
                         if let Some(s) = data_addr(func, ext, *src, 0) {
-                            state.insert(lo, (lo + size, Filled::Template(s)));
+                            state.insert(at.start, (at.end, Filled::Template(s)));
                         } else if let Some(fill) = carried {
-                            state.insert(lo, (lo + size, fill));
+                            state.insert(at.start, (at.end, fill));
                         }
                     }
                     None => state.clear(),
                 }
             }
-            Inst::Mzero { dst, size, .. } => match frame_addr(func, *dst, 0) {
-                Some(lo) => {
-                    kill(state, lo, lo + *size);
-                    state.insert(lo, (lo + *size, Filled::Zero));
+            Inst::Mzero { dst, size, .. } => {
+                match frame_addr(func, *dst, 0).and_then(|lo| accessed(lo, 0, *size)) {
+                    Some(at) => {
+                        kill(state, at.start, at.end);
+                        state.insert(at.start, (at.end, Filled::Zero));
+                    }
+                    None => state.clear(),
                 }
-                None => state.clear(),
-            },
+            }
             Inst::Store {
                 addr,
                 disp,

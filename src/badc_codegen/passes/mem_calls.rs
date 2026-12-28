@@ -260,7 +260,7 @@ fn alignment(func: &FunctionSsa, v: ValueId) -> u32 {
                 op: BinOp::Add,
                 lhs,
                 rhs_imm,
-            } => (v, disp) = (lhs, disp + rhs_imm),
+            } => (v, disp) = (lhs, disp.wrapping_add(rhs_imm)),
             _ => return 1,
         }
     }

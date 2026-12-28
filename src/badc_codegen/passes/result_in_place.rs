@@ -20,6 +20,7 @@ use alloc::vec::Vec;
 use super::owned_params::relocate;
 use crate::badc_codegen::abi_classify::fp_member_layout;
 use crate::badc_codegen::ir::{BinOp, Block, FunctionSsa, Inst, LoadKind, Terminator, ValueId};
+use crate::badc_codegen::ssa::operands::accessed;
 use crate::badc_codegen::ssa::slot_coalesce::shares_storage;
 use crate::badc_codegen::ssa::tape::{self, At, Insertion};
 
@@ -269,7 +270,7 @@ fn base_of(func: &FunctionSsa, v: ValueId) -> Option<(i64, i64)> {
             op: BinOp::Add,
             lhs,
             rhs_imm,
-        } => base_of(func, lhs).map(|(s, o)| (s, o + rhs_imm)),
+        } => base_of(func, lhs).map(|(s, o)| (s, o.wrapping_add(rhs_imm))),
         Inst::Copy { value, .. } => base_of(func, value),
         _ => None,
     }
@@ -306,7 +307,10 @@ fn is_plain(func: &FunctionSsa, r: &Returned) -> bool {
     }
     let names = |v: ValueId| base_of(func, v).filter(|&(s, _)| r.holds(s));
     let ends_inside = |addr: ValueId, disp: i64, width: i64| {
-        names(addr).is_none_or(|(s, o)| (s - r.base) * 8 + o + disp + width <= r.size)
+        names(addr).is_none_or(|(s, o)| {
+            let at = accessed(o, (s - r.base) * 8 + disp, width);
+            at.is_some_and(|at| at.end <= r.size)
+        })
     };
     let entry = &func.blocks[0].inst_range;
     let is_early = |i: ValueId| entry.contains(&i) && i < r.address;

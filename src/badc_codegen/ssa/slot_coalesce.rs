@@ -54,6 +54,7 @@
 
 use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, RegionMember, ValueId};
 use super::mem2reg::SuccGraph;
+use super::operands::accessed;
 use crate::badc_codegen::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -212,9 +213,9 @@ fn resolve(
                 let k = if *op == BinOp::Add {
                     *rhs_imm
                 } else {
-                    -*rhs_imm
+                    rhs_imm.wrapping_neg()
                 };
-                Ref::Ptr(b, o.map(|o| o + k))
+                Ref::Ptr(b, o.map(|o| o.wrapping_add(k)))
             }
             _ => Ref::Other,
         },
@@ -231,8 +232,12 @@ fn resolve(
                     escaped.insert(v, b);
                     Ref::Other
                 }
-                (Ref::Ptr(b, o), _) => Ref::Ptr(b, o.and_then(|o| imm(*rhs).map(|k| o + k))),
-                (_, Ref::Ptr(b, o)) => Ref::Ptr(b, o.and_then(|o| imm(*lhs).map(|k| o + k))),
+                (Ref::Ptr(b, o), _) => {
+                    Ref::Ptr(b, o.and_then(|o| imm(*rhs).map(|k| o.wrapping_add(k))))
+                }
+                (_, Ref::Ptr(b, o)) => {
+                    Ref::Ptr(b, o.and_then(|o| imm(*lhs).map(|k| o.wrapping_add(k))))
+                }
                 _ => Ref::Other,
             }
         }
@@ -251,7 +256,9 @@ fn resolve(
                     }
                     Ref::Other
                 }
-                (Ref::Ptr(b, o), _) => Ref::Ptr(b, o.and_then(|o| imm(*rhs).map(|k| o - k))),
+                (Ref::Ptr(b, o), _) => {
+                    Ref::Ptr(b, o.and_then(|o| imm(*rhs).map(|k| o.wrapping_sub(k))))
+                }
                 (_, Ref::Ptr(b, _)) => {
                     escaped.insert(v, b);
                     Ref::Other
@@ -314,7 +321,8 @@ fn use_scan(
     let mut raw_events: Vec<(u32, i64, u8)> = Vec::new();
     let mut end_events: Vec<(u32, i64)> = Vec::new();
     // Constant access at `base+off..+width`: extend the extent; a range
-    // reaching below the base leaves the object and escapes it.
+    // reaching below the base, or further than any object, leaves the
+    // object and escapes it.
     let touch = |extent: &mut BTreeMap<i64, i64>,
                  escaped: &mut Escapes,
                  pc: u32,
@@ -322,7 +330,7 @@ fn use_scan(
                  off: Option<i64>,
                  width: i64| {
         match off {
-            Some(o) if o >= 0 => {
+            Some(o) if o >= 0 && accessed(o, 0, width).is_some() => {
                 let e = extent.entry(base).or_insert(0);
                 *e = (*e).max(o + width);
                 true
@@ -398,7 +406,7 @@ fn use_scan(
                         escaped,
                         pc,
                         base,
-                        off.map(|o| o + *disp as i64),
+                        off.map(|o| o.wrapping_add(i64::from(*disp))),
                         i64::from(kind.bytes()),
                     ) {
                         raw_events.push((pc, base, READ));
@@ -421,7 +429,7 @@ fn use_scan(
                         escaped,
                         pc,
                         base,
-                        off.map(|o| o + *disp as i64),
+                        off.map(|o| o.wrapping_add(i64::from(*disp))),
                         i64::from(kind.object_bytes()),
                     ) {
                         raw_events.push((pc, base, WRITE));

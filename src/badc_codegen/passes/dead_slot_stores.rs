@@ -12,7 +12,7 @@
 use alloc::vec::Vec;
 
 use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, ValueId};
-use crate::badc_codegen::ssa::operands::compute_use_counts;
+use crate::badc_codegen::ssa::operands::{accessed, compute_use_counts};
 
 /// Drop the dead stores of `func`; the local slots they wrote.
 pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
@@ -148,7 +148,7 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
                     lhs,
                     rhs_imm,
                 } => {
-                    disp += rhs_imm;
+                    disp = disp.wrapping_add(*rhs_imm);
                     a = *lhs;
                 }
                 _ => return None,
@@ -172,7 +172,8 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
         let Some((off, disp)) = slot_of(dst) else {
             continue;
         };
-        let Ok(disp) = i32::try_from(disp + at) else {
+        let start = accessed(disp, at, width).map(|at| i32::try_from(at.start));
+        let Some(Ok(disp)) = start else {
             continue;
         };
         if let Some(m) = over_of(off) {

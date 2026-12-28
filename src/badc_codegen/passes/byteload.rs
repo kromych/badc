@@ -26,7 +26,7 @@
 //! parts drop out through the allocator's dead-pure scan.
 
 use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, LoadKind, StoreKind, ValueId};
-use crate::badc_codegen::ssa::operands::compute_use_counts;
+use crate::badc_codegen::ssa::operands::{MAX_REACH, compute_use_counts};
 use alloc::vec::Vec;
 
 /// Widest merge, in bytes.
@@ -146,7 +146,7 @@ pub(super) fn eval_const(func: &FunctionSsa, v: ValueId, depth: u32) -> Option<i
 /// access's own `disp`: the constant additions the builder emits for a
 /// member or an element at a fixed offset are followed to their base, as
 /// `super::index_fold` folds them into `disp` later. A chain of more than
-/// 16, or one whose sum leaves 64 bits, stops where it stands.
+/// 16, or one whose sum no object reaches, stops where it stands.
 pub(super) fn resolve_base_offset(func: &FunctionSsa, addr: ValueId, disp: i32) -> (ValueId, i64) {
     let mut base = addr;
     let mut off = disp as i64;
@@ -168,7 +168,8 @@ pub(super) fn resolve_base_offset(func: &FunctionSsa, addr: ValueId, disp: i32) 
             },
             _ => break,
         };
-        let Some(sum) = off.checked_add(k) else {
+        let sum = off.checked_add(k);
+        let Some(sum) = sum.filter(|sum| (-MAX_REACH..=MAX_REACH).contains(sum)) else {
             break;
         };
         (base, off) = (next, sum);
@@ -1401,7 +1402,7 @@ mod tests {
     }
 
     /// An address is its base and the sum of the constants added to it,
-    /// either side of an addition; a sum that leaves 64 bits is not taken,
+    /// either side of an addition; a sum that no object reaches is not taken,
     /// and the address stays where the chain stood.
     #[test]
     fn an_address_resolves_to_its_base_and_offset() {
@@ -1415,12 +1416,21 @@ mod tests {
             lhs: 2,
             rhs: 1,
         };
-        let insts = alloc::vec![param(0), add(0, 8), Inst::Imm(4), sum, add(3, i64::MAX)];
+        const FAR: i64 = super::MAX_REACH;
+        let insts = alloc::vec![
+            param(0),
+            add(0, 8),
+            Inst::Imm(4),
+            sum,
+            add(3, FAR),
+            add(3, i64::MIN),
+        ];
         let f = fresh(insts, Terminator::Return(None));
         assert_eq!(super::resolve_base_offset(&f, 3, 2), (0, 14));
-        assert_eq!(super::resolve_base_offset(&f, 4, -12), (0, i64::MAX));
-        assert_eq!(super::resolve_base_offset(&f, 4, 0), (3, i64::MAX));
+        assert_eq!(super::resolve_base_offset(&f, 4, -12), (0, FAR));
+        assert_eq!(super::resolve_base_offset(&f, 4, 0), (3, FAR));
         assert_eq!(super::resolve_base_offset(&f, 4, 1), (4, 1));
+        assert_eq!(super::resolve_base_offset(&f, 5, -1), (5, -1));
     }
 
     /// `p[0]=v; p[1]=v>>8; p[2]=v>>16; p[3]=v>>24` is the target's

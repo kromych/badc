@@ -4,8 +4,23 @@
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use crate::badc_codegen::ir::{Derived, FunctionSsa, Inst, ValueId};
+
+/// More bytes than any object has. Sums of a few numbers up to it do not
+/// overflow.
+pub(crate) const MAX_REACH: i64 = 1 << 60;
+
+/// The bytes of an object that an access of `width` bytes takes, `disp` from
+/// an address that is `offset` from the start of the object. `None` for bytes
+/// that no object has. Code that does not run can add constants of any size to
+/// an address, and `offset` is their sum modulo 2^64.
+pub(crate) fn accessed(offset: i64, disp: i64, width: i64) -> Option<Range<i64>> {
+    let start = offset.checked_add(disp)?;
+    let end = start.checked_add(width)?;
+    (-MAX_REACH <= start && start <= end && end <= MAX_REACH).then_some(start..end)
+}
 
 /// A rewrite can need all reader edges, including dead ones. Allocation
 /// needs only the reads that will lower. Only the latter depend on the

@@ -74,6 +74,7 @@ use crate::badc_codegen::ir::{
 use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::ssa::alias::{Access, Alias, CallSummaries, Effect, Term};
 use crate::badc_codegen::ssa::mem2reg::{Preds, address_free_slots};
+use crate::badc_codegen::ssa::operands::accessed;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -1510,6 +1511,7 @@ fn copied_into_frame(func: &FunctionSsa, i: usize) -> Option<Copied> {
         return None;
     };
     let (base, at) = super::byteload::resolve_base_offset(func, dst, 0);
+    accessed(at, 0, size)?;
     let &Inst::LocalAddr(off) = func.insts.get(base as usize)? else {
         return None;
     };

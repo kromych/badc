@@ -49,6 +49,7 @@ use crate::badc_codegen::ir::{
     BinOp, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId,
 };
 use crate::badc_codegen::ssa::mem2reg::{Preds, SuccGraph};
+use crate::badc_codegen::ssa::operands::accessed;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -178,6 +179,10 @@ fn slot_ctx(func: &FunctionSsa, derived: bool) -> SlotCtx {
             _ => {}
         }
     }
+    let far = |v: &ValueId, disp: i32, width: i64| {
+        let &(slot, off) = addrs.get(v)?;
+        accessed(off, disp.into(), width).is_none().then_some(slot)
+    };
     let mut opaque: BTreeSet<i64> = BTreeSet::new();
     for inst in &func.insts {
         match inst {
@@ -190,6 +195,16 @@ fn slot_ctx(func: &FunctionSsa, derived: bool) -> SlotCtx {
                 if cop.ret_slot_local != 0 =>
             {
                 opaque.insert(cop.ret_slot_local);
+            }
+            Inst::Load {
+                addr, disp, kind, ..
+            } => opaque.extend(far(addr, *disp, kind.bytes().into())),
+            Inst::Store {
+                addr, disp, kind, ..
+            } => opaque.extend(far(addr, *disp, kind.object_bytes().into())),
+            Inst::Mzero { dst, size, .. } => opaque.extend(far(dst, 0, *size)),
+            Inst::Mcpy { dst, src, size, .. } => {
+                opaque.extend([dst, src].into_iter().filter_map(|v| far(v, 0, *size)));
             }
             _ => {}
         }

@@ -74,7 +74,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId};
-use crate::badc_codegen::ssa::operands::for_each_operand;
+use crate::badc_codegen::ssa::operands::{accessed, for_each_operand};
 use crate::badc_codegen::ssa::tape::{self, At, Insertion};
 
 /// Byte ranges, relative to the object a pointer parameter points at,
@@ -202,7 +202,7 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                         add_range(
                             &mut fps[p as usize],
                             false,
-                            off + *disp as i64,
+                            off.wrapping_add(i64::from(*disp)),
                             i64::from(kind.bytes()),
                         );
                     }
@@ -218,7 +218,7 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                         add_range(
                             &mut fps[p as usize],
                             true,
-                            off + *disp as i64,
+                            off.wrapping_add(i64::from(*disp)),
                             i64::from(kind.object_bytes()),
                         );
                     }
@@ -317,9 +317,15 @@ fn add_range(fp: &mut Option<ParamFootprint>, write: bool, off: i64, width: i64)
     if !side.contains(&(off, width)) {
         side.push((off, width));
     }
-    if f.reads.len() + f.writes.len() > MAX_FOOTPRINT_RANGES {
+    let is_far = accessed(off, 0, width).is_none();
+    if is_far || f.reads.len() + f.writes.len() > MAX_FOOTPRINT_RANGES {
         *fp = None;
     }
+}
+
+/// Whether an object of `cells` cells holds the `width` bytes at `off`.
+fn is_in(cells: i64, off: i64, width: i64) -> bool {
+    accessed(off, 0, width).is_some_and(|at| at.start >= 0 && at.end <= cells * 8)
 }
 
 /// Fold a callee parameter's footprint into the caller parameter handed
@@ -338,10 +344,10 @@ fn inherit(
     };
     let before = dst.as_ref().map(|f| f.reads.len() + f.writes.len());
     for &(o, w) in &src.reads {
-        add_range(dst, false, o + off, w);
+        add_range(dst, false, o.wrapping_add(off), w);
     }
     for &(o, w) in &src.writes {
-        add_range(dst, true, o + off, w);
+        add_range(dst, true, o.wrapping_add(off), w);
     }
     dst.as_ref().map(|f| f.reads.len() + f.writes.len()) != before
 }
@@ -937,11 +943,11 @@ fn scan_objects(
                 if let Some((base, off)) = resolved.get(*addr as usize).copied().flatten()
                     && let Some(&cells) = cells_of.get(&base)
                 {
-                    let off = off + *disp as i64;
+                    let off = off.wrapping_add(i64::from(*disp));
                     let width = i64::from(kind.bytes());
                     if !*volatile && !consumed[i] {
                         dead_reads.push((i as u32, base));
-                    } else if *volatile || width > 8 || off < 0 || off + width > cells * 8 {
+                    } else if *volatile || width > 8 || !is_in(cells, off, width) {
                         declined.insert(base);
                     } else {
                         accesses.push(Access {
@@ -966,9 +972,9 @@ fn scan_objects(
                 if let Some((base, off)) = resolved.get(*addr as usize).copied().flatten()
                     && let Some(&cells) = cells_of.get(&base)
                 {
-                    let off = off + *disp as i64;
+                    let off = off.wrapping_add(i64::from(*disp));
                     let width = i64::from(kind.object_bytes());
-                    if *volatile || width > 8 || off < 0 || off + width > cells * 8 {
+                    if *volatile || width > 8 || !is_in(cells, off, width) {
                         declined.insert(base);
                     } else {
                         accesses.push(Access {
@@ -1007,8 +1013,7 @@ fn scan_objects(
                 // is a no-op, and an array-bearing or large object keeps its copy.
                 if let Some((base, off)) = from {
                     if *size <= 0
-                        || off < 0
-                        || off + *size > cells_of[&base] * 8
+                        || !is_in(cells_of[&base], off, *size)
                         || into.is_some_and(|(to, at)| to == base && at != off)
                         || func.array_slots.contains(&base)
                         || cells_of[&base] > budget as i64
@@ -1089,8 +1094,13 @@ fn scan_objects(
                     // every byte of the object, not just the bytes the
                     // callee's own accesses name.
                     let by_value = matches!(arg_aggs.get(j), Some(Some(_)));
+                    let is_far = |&(o, w): &(i64, i64)| accessed(o, off, w).is_none();
                     match footprints.get(&(*target_pc, j)) {
-                        Some(fp) if j < *fixed_args && !by_value => {
+                        Some(fp)
+                            if j < *fixed_args
+                                && !by_value
+                                && !fp.reads.iter().chain(&fp.writes).any(is_far) =>
+                        {
                             address_live.insert(base);
                             call_reads
                                 .entry(base)
@@ -2085,7 +2095,8 @@ fn resolve_addr(
 }
 
 /// Resolve `v` to `(root, byte offset)` when it is an address expression
-/// built from a root through constant `Add` / `Sub`. The root is a
+/// built from a root through constant `Add` / `Sub`, the offset modulo 2^64
+/// ([`accessed`]). The root is a
 /// `LocalAddr`'s slot, or -- under `param_root` -- a `ParamRef`'s
 /// parameter index.
 fn resolve_base(
@@ -2118,21 +2129,25 @@ fn resolve_base(
             op: BinOp::Add,
             lhs,
             rhs_imm,
-        } => resolve_base(insts, *lhs, state, resolved, param_root).map(|(s, o)| (s, o + *rhs_imm)),
+        } => resolve_base(insts, *lhs, state, resolved, param_root)
+            .map(|(s, o)| (s, o.wrapping_add(*rhs_imm))),
         Inst::BinopI {
             op: BinOp::Sub,
             lhs,
             rhs_imm,
-        } => resolve_base(insts, *lhs, state, resolved, param_root).map(|(s, o)| (s, o - *rhs_imm)),
+        } => resolve_base(insts, *lhs, state, resolved, param_root)
+            .map(|(s, o)| (s, o.wrapping_sub(*rhs_imm))),
         Inst::Binop {
             op: BinOp::Add,
             lhs,
             rhs,
         } => {
             if let Some(c) = imm(*rhs) {
-                resolve_base(insts, *lhs, state, resolved, param_root).map(|(s, o)| (s, o + c))
+                resolve_base(insts, *lhs, state, resolved, param_root)
+                    .map(|(s, o)| (s, o.wrapping_add(c)))
             } else if let Some(c) = imm(*lhs) {
-                resolve_base(insts, *rhs, state, resolved, param_root).map(|(s, o)| (s, o + c))
+                resolve_base(insts, *rhs, state, resolved, param_root)
+                    .map(|(s, o)| (s, o.wrapping_add(c)))
             } else {
                 None
             }
@@ -2143,7 +2158,8 @@ fn resolve_base(
             rhs,
         } => {
             if let Some(c) = imm(*rhs) {
-                resolve_base(insts, *lhs, state, resolved, param_root).map(|(s, o)| (s, o - c))
+                resolve_base(insts, *lhs, state, resolved, param_root)
+                    .map(|(s, o)| (s, o.wrapping_sub(c)))
             } else {
                 None
             }

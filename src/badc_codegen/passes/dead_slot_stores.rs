@@ -200,34 +200,7 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
     // Compact unreferenced over-aligned members whose dead stores were dropped
     // so the realigned stack region does not reserve space for them.
     if dropped_over && !func.over_aligned.is_empty() {
-        let mut live_over: alloc::collections::BTreeSet<i64> = alloc::collections::BTreeSet::new();
-        for s in func
-            .param_local_slots
-            .iter()
-            .copied()
-            .chain(func.funclet_slots.iter().copied())
-            .chain(func.owned_params.iter().map(|p| p.base))
-            .chain(core::iter::once(func.indirect_result_slot))
-        {
-            if s < 0 {
-                live_over.insert(s);
-            }
-        }
-        let post_uses = compute_use_counts(func);
-        for (v, inst) in func.insts.iter().enumerate() {
-            match *inst {
-                Inst::LocalAddr(off) if post_uses[v] > 0 => {
-                    live_over.insert(off);
-                }
-                Inst::LoadLocal { off, volatile, .. } if volatile || post_uses[v] > 0 => {
-                    live_over.insert(off);
-                }
-                Inst::StoreLocal { off, .. } | Inst::AllocaInit(off) => {
-                    live_over.insert(off);
-                }
-                _ => {}
-            }
-        }
+        let live_over = func.slots_in_use(&compute_use_counts(func));
         if func
             .over_aligned
             .iter()

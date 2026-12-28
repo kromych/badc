@@ -54,9 +54,8 @@
 //! Frame slots (`StoreLocal` / `LoadLocal`) are tracked in a second
 //! table keyed by slot index and displacement, with the same width, volatile, and
 //! distance discipline. A slot reachable only through `LoadLocal` /
-//! `StoreLocal` -- no `LocalAddr`, no volatile access
-//! (`mem2reg::address_free_slots`), and not a call's result slot --
-//! has no address value, so no `Store`,
+//! `StoreLocal` -- no `LocalAddr`, no volatile access, no call's result
+//! (`mem2reg::address_free_slots`) -- has no address value, so no `Store`,
 //! `Mcpy`, or atomic can write it; its entries survive those
 //! instructions and die at an overlapping `StoreLocal`, at a
 //! call (a reload after the call is cheaper than keeping the value live
@@ -69,7 +68,6 @@
 //! object, whose writes an address-free slot's entries survive.
 
 use super::value_range;
-use crate::badc_codegen::ir::CallOperands;
 use crate::badc_codegen::ir::{
     BinOp, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, StoreKind, ValueId,
 };
@@ -473,25 +471,6 @@ fn reuse_for(
     reuse(origin, kind)
 }
 
-/// Slots whose store -> load pairs may forward: reachable only through
-/// `LoadLocal` / `StoreLocal` (`mem2reg::address_free_slots`: no `LocalAddr`,
-/// no volatile access, no alloca slot), so every write but the prologue's,
-/// which precede every entry, is visible in the SSA. A call writes its
-/// result slot, and [`fold_const_loads`] keeps these entries across calls.
-fn forwardable_slots(func: &FunctionSsa) -> BTreeSet<i64> {
-    let mut slots = address_free_slots(func);
-    for inst in &func.insts {
-        if let Inst::Call { call, .. }
-        | Inst::CallIndirect { call, .. }
-        | Inst::CallExt { call, .. } = inst
-        {
-            let CallOperands { ret_slot_local, .. } = &**call;
-            slots.remove(ret_slot_local);
-        }
-    }
-    slots
-}
-
 /// Slots outside `forwardable` that still forward under the stricter
 /// exposed discipline (every pointer write kills): any slot the body
 /// accesses through `LoadLocal` / `StoreLocal` or takes the address of,
@@ -694,7 +673,7 @@ fn run_one_with(
     // Loads replaced in place by an `Extend` of the stored value.
     let mut rewrites: Vec<(usize, Inst)> = Vec::new();
     let mut any = false;
-    let slots = forwardable_slots(func);
+    let slots = address_free_slots(func);
     let exposed = exposed_slots(func, &slots);
     let mut alias = Alias::with_summaries(func, objects, summaries);
     // Per instruction, its access once asked for: an entry's source is
@@ -1985,7 +1964,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
     {
         return false;
     }
-    let slots = forwardable_slots(func);
+    let slots = address_free_slots(func);
     let exposed = exposed_slots(func, &slots);
     let preds = crate::badc_codegen::ssa::mem2reg::predecessors(func);
     let rpo = super::layout::rpo_numbers(func);

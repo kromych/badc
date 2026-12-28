@@ -418,28 +418,6 @@ pub(crate) fn region_frame_offsets(
         .collect()
 }
 
-/// The local slot (negative offset) the emitted form of `inst` addresses:
-/// a slot load / store / address-take, the alloca-top slot a non-zero
-/// `AllocaInit` names, and the result temp a call
-/// gathers an aggregate return into. Purely structural; whether the
-/// instruction is emitted at all is `is_dead_pure`'s decision, and the
-/// frame gate combines the two so it cannot disagree with the per-inst
-/// emit skip.
-fn local_named(inst: &super::super::ir::Inst) -> Option<i64> {
-    use super::super::ir::Inst;
-    let off = match *inst {
-        Inst::LoadLocal { off, .. }
-        | Inst::StoreLocal { off, .. }
-        | Inst::LocalAddr(off)
-        | Inst::AllocaInit(off) => off,
-        Inst::Call { ref call, .. }
-        | Inst::CallIndirect { ref call, .. }
-        | Inst::CallExt { ref call, .. } => call.ret_slot_local,
-        _ => 0,
-    };
-    (off < 0).then_some(off)
-}
-
 /// The locals an inline-asm statement reaches through a static operand,
 /// whose `LocalAddr` may be dead.
 fn asm_locals(
@@ -512,7 +490,7 @@ pub(crate) fn compute_frame_base(
         }
     }
     for (idx, i) in func.insts.iter().enumerate() {
-        if let Some(off) = local_named(i)
+        if let Some(off) = i.named_local()
             && !is_dead_pure(func, idx as super::super::ir::ValueId, alloc)
         {
             note(off);

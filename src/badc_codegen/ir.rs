@@ -954,6 +954,20 @@ impl Inst {
         }
     }
 
+    /// The local slot (a negative offset) that the instruction names: one it
+    /// loads, stores, or takes the address of, the alloca-top slot of a
+    /// non-zero `AllocaInit`, or the one that a call writes its result to.
+    pub(crate) fn named_local(&self) -> Option<i64> {
+        let off = match *self {
+            Inst::LoadLocal { off, .. }
+            | Inst::StoreLocal { off, .. }
+            | Inst::LocalAddr(off)
+            | Inst::AllocaInit(off) => off,
+            _ => self.call_operands()?.ret_slot_local,
+        };
+        (off < 0).then_some(off)
+    }
+
     /// The convention a call's callee follows, the target's own for a
     /// library import.
     pub(crate) fn call_conv(&self) -> Option<crate::badc_codegen::target::CallConv> {
@@ -2896,6 +2910,28 @@ pub(crate) struct Marks {
 }
 
 impl FunctionSsa {
+    /// The local slots in use: those that an instruction of a block names,
+    /// where an address or a loaded value counts only if `uses` has a read
+    /// of it, and those that the prologue or a handler reaches.
+    pub(crate) fn slots_in_use(&self, uses: &[u32]) -> alloc::collections::BTreeSet<i64> {
+        let ids = self.blocks.iter().flat_map(|b| b.inst_range.clone());
+        let named = ids.filter_map(|v| {
+            let inst = &self.insts[v as usize];
+            let unread = uses[v as usize] == 0
+                && match inst {
+                    Inst::LoadLocal { volatile, .. } => !volatile,
+                    _ => matches!(inst, Inst::LocalAddr(_)),
+                };
+            inst.named_local().filter(|_| !unread)
+        });
+        let fields = self.param_local_slots.iter().chain(&self.funclet_slots);
+        named
+            .chain(fields.copied())
+            .chain([self.indirect_result_slot])
+            .filter(|&s| s < 0)
+            .collect()
+    }
+
     /// [`Inst::is_pure`] in this function: under `FENV_ACCESS` on, an
     /// instruction that [touches the floating-point environment](Inst::touches_fenv)
     /// has that as an effect, so it is not removed, merged or moved.

@@ -1,5 +1,7 @@
 use super::*;
-use crate::badc_codegen::ir::{Block, FpCastKind, Inst, LoadKind, NO_VALUE, StoreKind, Terminator};
+use crate::badc_codegen::ir::{
+    Block, CallOperands, FpCastKind, Inst, LoadKind, NO_VALUE, StoreKind, Terminator,
+};
 
 fn empty_block(term: Terminator) -> Block {
     Block {
@@ -306,6 +308,64 @@ fn volatile_slot_is_not_promotable() {
         !address_free_slots(&f).contains(&-1),
         "volatile-accessed slot -1 must stay memory-resident"
     );
+}
+
+/// A call writes its result over the value stored before it, in the same block
+/// and in a later one, so the load after it reads memory.
+#[test]
+fn a_store_does_not_reach_past_a_call_that_writes_its_slot() {
+    let call = Inst::Call {
+        target_pc: 0,
+        call: CallOperands {
+            ret_agg: Some(0),
+            ret_slot_local: -1,
+            ..Default::default()
+        }
+        .into(),
+    };
+    let insts = alloc::vec![
+        Inst::Imm(5),
+        Inst::StoreLocal {
+            disp: 0,
+            off: -1,
+            value: 0,
+            kind: StoreKind::I64,
+            volatile: false,
+            nsw: false,
+        },
+        call,
+        Inst::LoadLocal {
+            disp: 0,
+            off: -1,
+            kind: LoadKind::I64,
+            volatile: false,
+        },
+    ];
+    let block = |inst_range, terminator| Block {
+        start_pc: 0,
+        term_src: Default::default(),
+        inst_range,
+        terminator,
+    };
+    let result = Terminator::Return(Some(3));
+    let one = alloc::vec![block(0..4, result)];
+    let two = alloc::vec![block(0..2, Terminator::Jmp(1)), block(2..4, result)];
+    for blocks in [one, two] {
+        let mut f = func_with(insts.clone(), blocks);
+        f.locals = 1;
+        run(&mut f);
+        assert!(
+            matches!(f.insts[3], Inst::LoadLocal { off: -1, .. }),
+            "{:?}",
+            f.insts
+        );
+        assert!(
+            matches!(f.insts[1], Inst::StoreLocal { off: -1, .. }),
+            "{:?}",
+            f.insts
+        );
+        assert_eq!(f.blocks.last().unwrap().terminator, result);
+    }
 }
 
 #[test]

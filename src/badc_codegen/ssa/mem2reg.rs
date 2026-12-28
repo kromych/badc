@@ -22,7 +22,6 @@
 //! address is taken, and every load from that point on reads memory
 //! ([`SlotEscape`]).
 
-use crate::badc_codegen::ir::CallOperands;
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
@@ -95,7 +94,8 @@ fn candidate_slots(func: &FunctionSsa) -> BTreeSet<i64> {
             Inst::AllocaInit(off) if *off < 0 => {
                 pinned.insert(*off);
             }
-            _ => {}
+            // A call writes its result with no store in the tape.
+            _ => pinned.extend(inst.call_operands().map(|c| c.ret_slot_local)),
         }
     }
     touched.retain(|slot| !pinned.contains(slot));
@@ -104,8 +104,9 @@ fn candidate_slots(func: &FunctionSsa) -> BTreeSet<i64> {
 
 /// The candidate slots no read `LocalAddr` names: every access is a
 /// `LoadLocal` / `StoreLocal`, so no pointer to the slot exists and every
-/// write is visible in the SSA. A `LocalAddr` nothing reads, as a
-/// spliced call leaves for an argument it passed by address, makes none.
+/// write but the prologue's is visible in the SSA. A `LocalAddr` nothing
+/// reads, as a spliced call leaves for an argument it passed by address,
+/// makes none.
 pub(crate) fn address_free_slots(func: &FunctionSsa) -> BTreeSet<i64> {
     let mut slots = candidate_slots(func);
     let uses = super::operands::compute_use_counts(func);
@@ -1334,20 +1335,11 @@ pub(crate) fn insert_phis(
     phi_id_at
 }
 
-/// The local slots holding a value no `StoreLocal` writes: the
-/// indirect-result address and a by-value aggregate parameter's copy,
-/// which the prologue stores, and a call's aggregate result temporary.
+/// The local slots holding a value that the prologue stores: the
+/// indirect-result address and a by-value aggregate parameter's copy.
 fn filled_locals(func: &FunctionSsa) -> BTreeSet<i64> {
-    let calls = func.insts.iter().filter_map(|inst| match inst {
-        Inst::Call { call, .. } | Inst::CallIndirect { call, .. } | Inst::CallExt { call, .. } => {
-            let CallOperands { ret_slot_local, .. } = &**call;
-            Some(*ret_slot_local)
-        }
-        _ => None,
-    });
-    calls
-        .chain(func.param_local_slots.iter().copied())
-        .chain([func.indirect_result_slot])
+    let params = func.param_local_slots.iter().copied();
+    (params.chain([func.indirect_result_slot]))
         .filter(|&s| s < 0)
         .collect()
 }
@@ -2777,8 +2769,8 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
     // A slot live into the entry block is read on some path no store
     // reaches. An automatic object's read there yields an indeterminate
     // value (C99 6.2.4p5, 6.7.8p10), which the rename supplies; a
-    // parameter cell, or storage the prologue or a call fills, holds a
-    // value no instruction stores and stays in memory.
+    // parameter cell, or storage the prologue fills, holds a value no
+    // instruction stores and stays in memory.
     let filled = filled_locals(func);
     let whole: BTreeSet<i64> = (promotable.iter().copied())
         .filter(|&s| s >= 0 || filled.contains(&s))

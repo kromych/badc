@@ -1359,23 +1359,8 @@ fn coalesce_with_parameters(
     // a deleted block -- is dropped rather than repacked.
     let mut referenced: BTreeSet<i64> = field_slots.clone();
     if compact {
-        for (_, inst) in f.insts.iter().enumerate().filter(|(i, _)| in_block[*i]) {
-            match inst {
-                Inst::LocalAddr(off)
-                | Inst::AllocaInit(off)
-                | Inst::LoadLocal { off, .. }
-                | Inst::StoreLocal { off, .. } => {
-                    referenced.insert(*off);
-                }
-                Inst::Call { call, .. }
-                | Inst::CallIndirect { call, .. }
-                | Inst::CallExt { call, .. } => {
-                    let CallOperands { ret_slot_local, .. } = &**call;
-                    referenced.insert(*ret_slot_local);
-                }
-                _ => {}
-            }
-        }
+        let emitted = f.insts.iter().enumerate().filter(|(i, _)| in_block[*i]);
+        referenced.extend(emitted.filter_map(|(_, inst)| inst.named_local()));
     }
     // The units in placement order. A protected frame reorders this list
     // and nothing else, so the two orders differ only in where array
@@ -1885,19 +1870,9 @@ impl Moves<Option<i64>> {
 fn named_cells(f: &FunctionSsa) -> BTreeSet<i64> {
     let mut named: BTreeSet<i64> = BTreeSet::new();
     for inst in &f.insts {
-        match inst {
-            Inst::LocalAddr(off)
-            | Inst::LoadLocal { off, .. }
-            | Inst::StoreLocal { off, .. }
-            | Inst::LifetimeEnd(off) => {
-                named.insert(*off);
-            }
-            Inst::Call { call, .. }
-            | Inst::CallIndirect { call, .. }
-            | Inst::CallExt { call, .. } => {
-                named.insert(call.ret_slot_local);
-            }
-            _ => {}
+        match *inst {
+            Inst::LifetimeEnd(off) => named.extend([off]),
+            _ => named.extend(inst.named_local()),
         }
     }
     named.insert(f.indirect_result_slot);

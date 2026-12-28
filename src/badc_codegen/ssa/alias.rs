@@ -1522,15 +1522,6 @@ impl<'o> Alias<'o> {
             let private = self.private_slots.get_or_insert_with(|| {
                 let mut slots = super::mem2reg::address_free_slots(func);
                 if !slots.is_empty() {
-                    for inst in &func.insts {
-                        if let Inst::Call { call, .. }
-                        | Inst::CallExt { call, .. }
-                        | Inst::CallIndirect { call, .. } = inst
-                            && call.ret_slot_local != 0
-                        {
-                            slots.remove(&call.ret_slot_local);
-                        }
-                    }
                     for &(base, cells) in &func.multi_cell_slots {
                         for off in base..base.saturating_add(cells) {
                             slots.remove(&off);

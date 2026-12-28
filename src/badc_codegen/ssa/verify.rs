@@ -18,7 +18,7 @@
 //! aggregate's address. A block with a cleanup ends in a call, whose value
 //! the cleanup does not read. An operand reads
 //! a value of the register file its position takes. A required tail call
-//! is what its block returns.
+//! is what its block returns. A slot in use has storage.
 
 use crate::badc_codegen::ir::CallOperands;
 use alloc::format;
@@ -207,7 +207,22 @@ pub(crate) fn check(f: &FunctionSsa) -> Result<(), String> {
     must_tail_calls(f)?;
     sve_files(f)?;
     scalar_files(f)?;
+    slots(f)?;
     crate::badc_codegen::passes::narrow::check_marks(f)
+}
+
+/// A slot in use is one of the frame's cells or a member of the over-aligned
+/// region.
+fn slots(f: &FunctionSsa) -> Result<(), String> {
+    let placed = |s: i64| -s <= f.locals || f.over_aligned.iter().any(|m| m.slot == s);
+    let used = f.slots_in_use(&super::operands::compute_use_counts(f));
+    match used.into_iter().find(|&s| !placed(s)) {
+        Some(s) if f.synthetic_base >= 0 => Err(format!(
+            "slot {s} is in use and outside of a frame of {} cells",
+            f.locals
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// A block with a cleanup ends in the call that has it, which no other call does, and nothing
@@ -657,6 +672,31 @@ mod tests {
         fails(&f, "v0 reads v1, defined later in block 0");
     }
 
+    /// The call writes its result to slot -3, and nothing reads the address
+    /// of slot -4.
+    #[test]
+    fn a_slot_in_use_outside_of_the_frame_fails() {
+        let call = Inst::Call {
+            target_pc: 0,
+            call: CallOperands {
+                ret_slot_local: -3,
+                ..Default::default()
+            }
+            .into(),
+        };
+        let insts = alloc::vec![Inst::LocalAddr(-4), call];
+        let mut f = func(insts, alloc::vec![block(0..2, Terminator::Return(None))]);
+        f.locals = 2;
+        fails(&f, "slot -3 is in use and outside of a frame of 2 cells");
+        f.over_aligned = alloc::vec![crate::badc_codegen::ir::RegionMember {
+            slot: -3,
+            off: 0,
+            align: 32,
+            size: 64,
+        }];
+        assert_eq!(check(&f), Ok(()));
+    }
+
     /// `v0, v1; AggParts(v0, v1); call(parts: v1, v0)`.
     #[test]
     fn a_call_naming_other_parts_than_its_aggregate_fails() {
@@ -836,7 +876,10 @@ mod tests {
     /// aggregate one is returned.
     #[test]
     fn a_required_tail_call_is_what_its_block_returns() {
-        let one = |insts, ret| func(insts, alloc::vec![block(0..3, Terminator::Return(ret))]);
+        let one = |insts, ret| FunctionSsa {
+            locals: 2,
+            ..func(insts, alloc::vec![block(0..3, Terminator::Return(ret))])
+        };
         let lifetime = Inst::LifetimeEnd(-1);
         let ok = one(
             alloc::vec![Inst::Imm(1), tail_call(false), lifetime.clone()],

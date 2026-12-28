@@ -15759,6 +15759,30 @@ long get_i16(v16i v) { return (v + v)[14]; }\n";
     );
 }
 
+/// A call writes its result through x8 (AAPCS64 6.9) whether or not the caller
+/// reads it, so the result keeps its place in the over-aligned region when a
+/// dead store to another member goes.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
+#[test]
+fn a64_unread_over_aligned_result_keeps_its_place() {
+    const SRC: &str = "\
+struct wide { _Alignas(32) long d[8]; };\n\
+struct wide make(int);\n\
+static const int at[2] = { 0, 1 };\n\
+int caller(int n) {\n\
+    _Alignas(32) int a[8];\n\
+    a[0] = n;\n\
+    a[1] = 40;\n\
+    struct wide w = make(n);\n\
+    return a[at[1]] + n;\n\
+}\n";
+    let ws = a64(SRC, "caller");
+    // The base of each `add` / `sub x8, Rn, #imm`.
+    let to_x8 = ws.iter().filter(|&&w| w & 0xBF80_001F == 0x9100_0008);
+    let bases: Vec<u32> = to_x8.map(|w| w >> 5 & 31).collect();
+    assert_eq!(bases, [31], "x8 is not formed from sp: {ws:x?}");
+}
+
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn early_exit_shrink_wraps_mul_and_global_load() {

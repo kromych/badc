@@ -48,7 +48,9 @@ pub(super) fn mode_asm_bytes(
             );
         let reg_of = |b: AsmMemBase| match b {
             AsmMemBase::Reg { num, .. } => num,
-            AsmMemBase::Ref { .. } => panic!("explicit-register template expected"),
+            AsmMemBase::Ref { .. } | AsmMemBase::VectorRef { .. } => {
+                panic!("explicit-register template expected")
+            }
         };
         let ops: Vec<Concrete> = insn
             .operands

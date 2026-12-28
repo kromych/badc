@@ -3499,6 +3499,7 @@ fn upper_clears(
             Inst::Simd { op, .. } | Inst::SimdVal { op, .. } => {
                 crate::badc_codegen::simd::get(*op).bytes >= 32
             }
+            Inst::InlineAsm { asm, .. } => asm.has_wide_operand(),
             Inst::Mzero { .. } | Inst::Mcpy { .. } => true,
             _ => false,
         }

@@ -697,7 +697,8 @@ the basic form, the extended form `asm(template : outputs : inputs : clobbers)`
 with register, memory, and immediate constraints, `X` (any operand), an
 operand bound to one register by a block-scope register variable (a general
 register, or a SIMD one: `xmm0`-`xmm15`, AArch64 `vN`) or by x86 `Yz`
-(`xmm0`), `asm goto`,
+(`xmm0`), an x86 `x` operand of 4, 8, 16, 32, or 64 bytes, which `%xN`, `%tN`,
+and `%gN` name as an xmm, ymm, or zmm register, `asm goto`,
 `__attribute__((naked))` function bodies, and file-scope `asm(...)`. The same
 assembler builds `.s` and `.S` files (`badc -c foo.S -o foo.o`). It implements
 a subset of GNU as; [linux-kernel.md](linux-kernel.md) has coverage figures.

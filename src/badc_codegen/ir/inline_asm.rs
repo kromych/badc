@@ -116,7 +116,7 @@ pub struct AsmOperand {
     /// (`asm::asm_operand_static`): no register, no slot, and its definition
     /// may be dead. Set by `asm::mark_static_operands` before allocation.
     pub static_arg: bool,
-    /// A 16-byte SIMD operand passing its value, not the object's address.
+    /// A SIMD operand passing its value, not the object's address.
     /// An output's value, one per statement at most, is the instruction's
     /// own, and its argument `NO_VALUE`.
     pub value: bool,
@@ -172,6 +172,11 @@ pub(crate) fn asm_operand_class(operands: &[AsmOperand], i: usize) -> AsmConstra
 }
 
 impl AsmBlock {
+    /// Whether an operand is a vector of 32 or 64 bytes.
+    pub(crate) fn has_wide_operand(&self) -> bool {
+        self.operands.iter().any(|o| o.width >= 32)
+    }
+
     /// [`asm_operand_class`] of operand `i`.
     pub(crate) fn operand_class(&self, i: usize) -> AsmConstraint {
         asm_operand_class(&self.operands, i)

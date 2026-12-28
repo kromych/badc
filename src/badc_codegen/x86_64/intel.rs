@@ -254,6 +254,8 @@ fn instruction(stmt: &str, consts: &BTreeSet<&str>) -> Result<String, String> {
 fn render(op: &Op, branch: bool) -> String {
     let star = if branch { "*" } else { "" };
     match op {
+        // `%k1` would be operand 1 in an extended statement.
+        Op::Reg(r) if is_mask(r) => format!("%%{r}"),
         Op::Reg(r) => format!("{star}%{r}"),
         Op::Imm(e) => format!("${e}"),
         Op::Expr(e) => e.clone(),
@@ -403,27 +405,27 @@ fn asm_operand_ref_inner(name: &str) -> Option<&str> {
     let mut chars = rest.chars();
     let first = chars.next()?;
     let tail = chars.as_str();
-    if matches!(first, 'q' | 'k' | 'w' | 'b' | 'h' | 'c' | 'a' | 'n' | 'P')
-        && !tail.is_empty()
-        && tail.bytes().all(|b| b.is_ascii_digit())
-    {
+    let modifiers = ['q', 'k', 'w', 'b', 'h', 'x', 't', 'g', 'c', 'a', 'n', 'P'];
+    if modifiers.contains(&first) && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
         return Some(rest);
     }
     None
+}
+
+/// Whether `name` is an opmask register.
+fn is_mask(name: &str) -> bool {
+    matches!(name.as_bytes(), [b'k', b'0'..=b'7'])
 }
 
 /// Whether `name` names a register, `rip` and the high-byte registers
 /// included.
 fn register(name: &str) -> Option<String> {
     let lower = name.trim_start_matches('%').to_ascii_lowercase();
-    let mask = lower
-        .strip_prefix('k')
-        .is_some_and(|d| matches!(d, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7"));
     let st = lower.replace(' ', "");
     let known = |r: &str| {
         super::asm::reg_by_name(r).is_some() || super::asm::high_byte_reg_by_name(r).is_some()
     };
-    (lower == "rip" || mask || known(&lower))
+    (lower == "rip" || is_mask(&lower) || known(&lower))
         .then_some(lower)
         .or_else(|| super::asm::reg_by_name(&st).map(|_| st))
 }

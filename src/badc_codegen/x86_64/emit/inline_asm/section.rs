@@ -739,6 +739,7 @@ impl SectionInsn<'_> {
                         && ir::asm_operand_class(self.refs.operands, i as usize)
                             != AsmConstraint::Fp
                 }),
+            AsmMemBase::VectorRef { .. } => None,
         }
     }
 
@@ -806,6 +807,17 @@ impl SectionInsn<'_> {
                     asm::resolve_high_ref(idx, self.refs.operands, self.refs.op_reg)?
                 }
                 AsmOpnd::Ref { idx, size } => self.resolve_ref(idx, size, &mut ops)?,
+                AsmOpnd::VectorRef { idx, bytes } => {
+                    let is_vector = ir::asm_operand_class(self.refs.operands, idx as usize)
+                        == ir::AsmConstraint::Fp;
+                    match self.refs.op_reg.get(idx as usize).copied().flatten() {
+                        Some(r) if is_vector => asm::Concrete::Reg {
+                            reg: asm::vector_reg(r, bytes),
+                            size: ir::AsmRegSize::Quad,
+                        },
+                        _ => return Err(self.err("the operand is in no vector register")),
+                    }
+                }
                 AsmOpnd::Mem {
                     base,
                     index,

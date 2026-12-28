@@ -368,9 +368,9 @@ pub fn asm_operand_width(
     let aarch64 = target.is_aarch64();
     let fp = matches!(class, AsmConstraint::Fp);
     // A SIMD (`w`/`x`) operand records its full size so the emitter can tell
-    // a 16-byte vector from a scalar double; other operands live in 8-byte
-    // registers and cap there.
-    let width = ty.size.min(if fp { 16 } else { 8 }) as u8;
+    // a vector from a scalar double; other operands live in 8-byte registers
+    // and cap there.
+    let width = ty.size.min(if fp { 64 } else { 8 }) as u8;
     // A value wider than a general register needs a register pair, which no
     // constraint here models; a single register would carry only part of the
     // value. Memory, SIMD, and immediate operands have defined handling for
@@ -390,8 +390,8 @@ pub fn asm_operand_width(
             ),
         ));
     }
-    // An x86 `x` operand is a 16-byte vector, moved whole, or a `float` /
-    // `double` in the low lane, as the SysV ABI passes one. An AArch64 `w`
+    // An x86 `x` operand is a vector of 16, 32, or 64 bytes, moved whole, or a
+    // `float` / `double` in the low lane, as the SysV ABI passes one. An AArch64 `w`
     // operand is a scalar of up to 8 bytes, floating or integer, or an 8- or
     // 16-byte vector.
     let scalar_fp = fp && !aarch64 && ty.floating;
@@ -404,10 +404,14 @@ pub fn asm_operand_width(
             ),
         ));
     }
-    if fp && !aarch64 && ty.size != 16 && !scalar_fp {
+    let vector = ty.size == 16 || ty.vector && matches!(ty.size, 32 | 64);
+    if fp && !aarch64 && !vector && !scalar_fp {
         return Err((
             Code::UNSUPPORTED,
-            String::from("inline asm: an `x` operand is a 16-byte vector, a `float` or a `double`"),
+            String::from(
+                "inline asm: an `x` operand is a vector of 16, 32, or 64 bytes, a `float`, or a \
+                 `double`",
+            ),
         ));
     }
     Ok((width, scalar_fp))

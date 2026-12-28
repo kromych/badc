@@ -1036,8 +1036,7 @@ fn eligible(func: &FunctionSsa, spliced: bool, w: Whole) -> BTreeSet<i64> {
                     let op = asm.operands.get(i);
                     let ok = op.is_some_and(|o| {
                         matches!(o.constraint, AsmConstraint::Fp)
-                            && o.width == 16
-                            && bytes == 16
+                            && i64::from(o.width) == bytes
                             && !o.value
                             && (!o.is_output || !goto)
                     });

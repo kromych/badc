@@ -426,6 +426,7 @@ pub(crate) fn compute_frame_with_tail_calls(
                 Inst::Simd { op, .. } | Inst::SimdVal { op, .. } => {
                     crate::badc_codegen::simd::get(*op).bytes >= 32
                 }
+                Inst::InlineAsm { asm, .. } => asm.has_wide_operand(),
                 _ => false,
             }),
         parts: super::ssa::emit_common::FrameStack {
@@ -792,7 +793,7 @@ pub(super) fn bound_shape(
             }
             let fp = match op.constraint {
                 C::Reg if op.width <= 8 => false,
-                C::Fp if op.width == 16 => true,
+                C::Fp if op.width >= 16 => true,
                 _ => return None,
             };
             if op.is_rw {
@@ -811,7 +812,7 @@ pub(super) fn bound_shape(
                     crate::badc_codegen::asm::x86_imm_alternative_accepts(imm, v)
                 }) => {}
             C::Reg | C::RegOrImm { reg: None, .. } if op.width <= 8 => shape.gp_in += 1,
-            C::Fp if op.value && op.width == 16 && !op.static_arg => shape.fp_in += 1,
+            C::Fp if op.value && op.width >= 16 && !op.static_arg => shape.fp_in += 1,
             _ => return None,
         }
     }

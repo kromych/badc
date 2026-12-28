@@ -480,6 +480,58 @@ fn rdrand_reports_its_carry_flag() {
     })
 }
 
+/// An `x` operand of 32 or 64 bytes is in a ymm or zmm register; `%x`, `%t` and
+/// `%g` name the xmm, ymm or zmm register of any of them.
+#[cfg(all(feature = "linker", feature = "inline-asm", badc_x86_64))]
+#[test]
+fn a_32_or_64_byte_vector_is_an_assembly_operand() {
+    const WIDE: &str = "typedef long long __m256i __attribute__((vector_size(32))); \
+         typedef long long __m512i __attribute__((vector_size(64))); ";
+    let emits = |src: &str, expected: &[u8], what: &str| {
+        assert_emits(&format!("{WIDE}{src}"), expected, what);
+    };
+    let of_two = |ty: &str, template: &str| {
+        format!(
+            "{ty} f({ty} a, {ty} b) {{ {ty} r; \
+             __asm__(\"{template}\" : \"=x\"(r) : \"x\"(a), \"x\"(b)); return r; }}"
+        )
+    };
+    // vpaddd %ymm2, %ymm1, %ymm0
+    let ymm = [0xc5, 0xf5, 0xfe, 0xc2];
+    emits(&of_two("__m256i", "vpaddd %2, %1, %0"), &ymm, "ymm");
+    // vpaddd %zmm2, %zmm1, %zmm0
+    let zmm = [0x62, 0xf1, 0x75, 0x48, 0xfe, 0xc2];
+    emits(&of_two("__m512i", "vpaddd %2, %1, %0"), &zmm, "zmm");
+    // The modifiers name another part of the register.
+    let named = of_two("__m128i", "vpaddd %t2, %t1, %t0");
+    emits(&named, &ymm, "an xmm operand by its ymm name");
+    let named = of_two("__m256i", "vpaddd %g2, %g1, %g0");
+    emits(&named, &zmm, "a ymm operand by its zmm name");
+    // vpaddd %xmm2, %xmm1, %xmm0
+    let named = of_two("__m512i", "vpaddd %x2, %x1, %x0");
+    emits(
+        &named,
+        &[0xc5, 0xf1, 0xfe, 0xc2],
+        "a zmm operand by its xmm name",
+    );
+    // vpgatherdd %ymm1, (%rax,%ymm2,4), %ymm0
+    emits(
+        "__m256i f(const int *p, __m256i i, __m256i m) { __m256i r = {0}; \
+         __asm__(\"vpgatherdd %1, (%2,%3,4), %0\" : \"+&x\"(r), \"+&x\"(m) : \"a\"(p), \"x\"(i)); \
+         return r; }",
+        &[0xc4, 0xe2, 0x75, 0x90, 0x04, 0x90],
+        "a vector operand as an index",
+    );
+    // An opmask register in Intel syntax beside an operand reference:
+    // kmovw %eax, %k1
+    emits(
+        "void f(int k) { \
+         __asm__(\".intel_syntax noprefix\\nkmovw k1, %k0\\n.att_syntax\" :: \"a\"(k)); }",
+        &[0xc5, 0xf8, 0x92, 0xc8],
+        "k1 and %k0",
+    );
+}
+
 /// `rdseed` is not `rdrand`: it reads the entropy source, and fails more often.
 #[cfg(all(feature = "linker", badc_x86_64))]
 #[test]

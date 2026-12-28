@@ -281,6 +281,7 @@ pub(super) fn run_inline_asm(
             | AsmOpnd::ImmLabel { .. }
             | AsmOpnd::ImmSym { .. }
             | AsmOpnd::GotoLabel(_)
+            | AsmOpnd::VectorRef { .. }
             | AsmOpnd::Mem { .. }
             | AsmOpnd::AbsMem { .. }
             | AsmOpnd::AbsMemRef { .. }
@@ -310,6 +311,7 @@ pub(super) fn run_inline_asm(
             | AsmOpnd::ImmLabel { .. }
             | AsmOpnd::ImmSym { .. }
             | AsmOpnd::GotoLabel(_)
+            | AsmOpnd::VectorRef { .. }
             | AsmOpnd::Mem { .. }
             | AsmOpnd::AbsMem { .. }
             | AsmOpnd::AbsMemRef { .. }

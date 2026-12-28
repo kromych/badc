@@ -191,8 +191,7 @@ pub(crate) fn wide_values(func: &FunctionSsa) -> Vec<VecWidth> {
                 .operands
                 .iter()
                 .find(|o| o.value && o.is_output)
-                .filter(|o| o.width == 16)
-                .map_or(VecWidth::Scalar, |_| VecWidth::V128),
+                .map_or(VecWidth::Scalar, |o| VecWidth::of_bytes(o.width)),
             Inst::SimdVal { op, .. } => {
                 let row = crate::badc_codegen::simd::get(*op);
                 if crate::badc_codegen::simd::sve_result(*op).is_some() {

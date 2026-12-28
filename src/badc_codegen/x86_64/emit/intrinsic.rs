@@ -2212,6 +2212,13 @@ fn wide_operands(
     ops
 }
 
+/// `a ^= b` over registers of `bytes` bytes, 32 or 64.
+pub(super) fn emit_wide_xor(code: &mut CodeBuf, bytes: u8, a: u8, b: u8) -> Emit {
+    let mnem = if bytes == 64 { "vpxorq" } else { "vpxor" };
+    let r = |n| wide_reg(bytes, n);
+    encode_wide(code, mnem, &[r(b), r(a), r(a)])
+}
+
 /// Encode a wide form; one naming a zmm register takes its EVEX row, as the
 /// assembler settles it for the same operands.
 pub(super) fn encode_wide(

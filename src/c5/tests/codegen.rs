@@ -4994,7 +4994,7 @@ fn builtin_overflow_on_128bit_operand_lowers_inline() {
     }
 }
 
-/// An x86 `x` (xmm) inline-asm operand is a 16-byte vector or a `float` /
+/// An x86 `x` (xmm) inline-asm operand is a vector or a `float` /
 /// `double` in the low lane; one of another type, such as `int`, is rejected
 /// at parse rather than moved at a width its storage does not have.
 #[cfg(feature = "inline-asm")]
@@ -5013,8 +5013,9 @@ fn x_inline_asm_operand_is_a_vector_or_a_floating_scalar() {
     )
     .expect_err("an int `x` operand");
     assert!(
-        err.to_string()
-            .contains("an `x` operand is a 16-byte vector, a `float` or a `double`"),
+        err.to_string().contains(
+            "an `x` operand is a vector of 16, 32, or 64 bytes, a `float`, or a `double`"
+        ),
         "{err}"
     );
 }

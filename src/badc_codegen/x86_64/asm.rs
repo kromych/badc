@@ -232,6 +232,9 @@ pub enum AsmOpnd {
     /// `%N` / `%<size>N`: operand N of the asm statement, at the named
     /// register-name size (or the operand's own width when unmodified).
     Ref { idx: u8, size: Option<AsmRegSize> },
+    /// `%xN` / `%tN` / `%gN`: the xmm, ymm or zmm name, of 16, 32 or 64
+    /// bytes, of operand N's vector register.
+    VectorRef { idx: u8, bytes: u8 },
     /// `%cN` / `%PN`: operand N substituted as a bare constant (`%c`) or a
     /// bare symbol / constant address (`%P`), without the `$` immediate
     /// syntax. Valid on an `i`-class operand; the emitter resolves a
@@ -350,6 +353,34 @@ pub enum AsmMemBase {
     /// An operand reference; the emitter substitutes its assigned register.
     /// `%kN` names its 32-bit register, `%N` and `%qN` the 64-bit one.
     Ref { operand: u8, is_long: bool },
+    /// `%xN` / `%tN` / `%gN`: a vector operand by its xmm, ymm or zmm name, the
+    /// index of a VSIB address.
+    VectorRef { operand: u8, bytes: u8 },
+}
+
+/// The operand and the width in bytes that `%xN` / `%tN` / `%gN` names,
+/// `body` being the reference without its `%`.
+fn vector_ref(body: &str) -> Option<(u8, u8)> {
+    let bytes = match body.as_bytes().first()? {
+        b'x' => 16,
+        b't' => 32,
+        b'g' => 64,
+        _ => return None,
+    };
+    let is_number = body.len() > 1 && body[1..].bytes().all(|c| c.is_ascii_digit());
+    is_number
+        .then(|| body[1..].parse().ok())
+        .flatten()
+        .map(|idx| (idx, bytes))
+}
+
+/// Vector register `n` by its xmm, ymm or zmm name, whichever has `bytes`.
+pub(crate) fn vector_reg(n: u8, bytes: u8) -> u8 {
+    n + match bytes {
+        64 => ZMM_BASE,
+        32 => YMM_BASE,
+        _ => XMM_BASE,
+    }
 }
 
 /// One instruction of a parsed template, in AT&T operand order.
@@ -461,7 +492,8 @@ pub enum Concrete {
 pub fn check_operand_refs(insns: &[AsmInsn], n_operands: usize) -> Result<(), String> {
     for insn in insns {
         for o in &insn.operands {
-            if let AsmOpnd::Ref { idx, .. } | AsmOpnd::HighRef(idx) = *o
+            if let AsmOpnd::Ref { idx, .. } | AsmOpnd::VectorRef { idx, .. } | AsmOpnd::HighRef(idx) =
+                *o
                 && idx as usize >= n_operands
             {
                 return Err(alloc::format!(
@@ -1513,6 +1545,9 @@ fn parse_operand(tok: &str, labels: &[&str], file_scope: bool) -> Result<AsmOpnd
                 .map_err(|_| format!("inline asm: bad operand reference `{tok}`"))?;
             return Ok(AsmOpnd::HighRef(idx));
         }
+        if let Some((idx, bytes)) = vector_ref(body) {
+            return Ok(AsmOpnd::VectorRef { idx, bytes });
+        }
         // `%N` or `%<size>N`. A leading size modifier is a single
         // letter b/w/k/q before the operand digits.
         let (size, digits) = match body.as_bytes().first() {
@@ -1629,6 +1664,9 @@ fn parse_mem_base(tok: &str) -> Option<AsmMemBase> {
             operand: digits.parse().ok()?,
             is_long: body.starts_with('k'),
         });
+    }
+    if let Some((operand, bytes)) = vector_ref(body) {
+        return Some(AsmMemBase::VectorRef { operand, bytes });
     }
     let (num, size) = reg_by_name(&fold_reg_case(body))?;
     if num >= 16 || size == AsmRegSize::Byte {
@@ -2456,6 +2494,7 @@ fn resolve_evex(
         AsmOpnd::Reg { reg, .. } => {
             super::evex::reg_needs_evex(reg) || (!native_mask && is_mask_reg(reg))
         }
+        AsmOpnd::VectorRef { bytes, .. } => bytes == 64,
         _ => false,
     });
     let is_mem = |o: &AsmOpnd| {
@@ -2505,6 +2544,33 @@ fn resolve_evex(
         }
         _ => Ok(mnemonic),
     }
+}
+
+/// The EVEX form of a vector instruction whose operand references turned out
+/// to name a register that only EVEX encodes, or `mnemonic` itself.
+pub(crate) fn settle_registers(
+    mnemonic: Mnemonic,
+    operands: &[Concrete],
+) -> Result<Mnemonic, String> {
+    let Mnemonic::Simd(n) = mnemonic else {
+        return Ok(mnemonic);
+    };
+    let needs_evex = |o: &Concrete| match *o {
+        Concrete::Reg { reg, .. } | Concrete::Vsib { index: reg, .. } => {
+            super::evex::reg_needs_evex(reg)
+        }
+        _ => false,
+    };
+    if !operands.iter().any(needs_evex) {
+        return Ok(mnemonic);
+    }
+    let (name, width) = super::simd::evex_mnemonic(n.name())
+        .ok_or_else(|| format!("inline asm: `{}` has no EVEX (AVX-512) form", n.name()))?;
+    Ok(Mnemonic::Avx512 {
+        name,
+        decor: super::simd::Decor::default(),
+        width,
+    })
 }
 
 #[cfg(test)]

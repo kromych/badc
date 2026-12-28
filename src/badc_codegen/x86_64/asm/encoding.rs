@@ -562,7 +562,7 @@ pub fn addr_size(insn: &AsmInsn, mode: table::Mode) -> u8 {
     let of = |b: AsmMemBase| match b {
         AsmMemBase::Reg { size, .. } => Some(size.bytes()),
         AsmMemBase::Ref { is_long: true, .. } => Some(4),
-        AsmMemBase::Ref { .. } => None,
+        AsmMemBase::Ref { .. } | AsmMemBase::VectorRef { .. } => None,
     };
     insn.operands
         .iter()

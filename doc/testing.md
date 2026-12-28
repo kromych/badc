@@ -57,7 +57,7 @@ WebAssembly output of the five opt-in frontends that have it.
 ```sh
 cargo test --features "full zig" --test cli_zig
 cargo test --release --features "full rust" --test rust_programs
-cargo test --features "full modula2 hare c3 zig fortran" --test cli_wasm_frontends
+cargo test --features "full modula2 hare c3 zig fortran rust" --test cli_wasm_frontends
 ```
 
 [`scripts/frontend_checks.py`](../scripts/frontend_checks.py) runs the
@@ -65,6 +65,8 @@ same frontend suites in a checkout, on the validation hosts, and in the
 workflows. `unit` selects the frontend, debugger, and WebAssembly library
 tests. `cli` selects the integration tests. Both use the release profile.
 The debug variants use the same test selections with assertions enabled.
+`--group rust` and `--group others` select the tests of the Rust frontend and
+those of all others.
 
 ```sh
 python3 scripts/frontend_checks.py unit
@@ -462,7 +464,7 @@ freestanding WebAssembly.
 | `test` | all five | the test suites in a debug build, the `--no-default-features` build, and most demo smokes |
 | `pressure` | Linux x86-64 and ARM64 | the library tests and twelve demos with the register allocator limited to N registers per bank, N in 2, 3, 5, 7, 8, 9 and 16, and on x86-64 N = 4 with the x86-64 scratch pair first in the bank and every allocation checked |
 | `feature combos` | Linux x86-64 | Checks all feature combinations in `scripts/feature_combos.py`, code generation and backend builds without frontends, the all-features package builds and their compressed sizes against the 10 MiB upload limit, and the playground crate for `wasm32-unknown-unknown`. |
-| `frontends` | all five | Runs unit and CLI tests with all five opt-in frontends, including shared debugger and WebAssembly checks. Repeats unit tests in debug on Linux x86-64 and CLI tests in debug on macOS. Also runs the Modula-2 suites, the Hare toolchain (Linux), the C3 compiler and suites (Linux and macOS), and Clippy and documentation checks (Linux x86-64). |
+| `frontends`, `Rust frontend` | all five | Runs unit and CLI tests of the opt-in frontends, including shared debugger and WebAssembly checks. Those of Rust are jobs of their own. Repeats unit tests in debug on Linux x86-64 and, except for Rust, CLI tests in debug on macOS. Also runs the Modula-2 suites, the Hare toolchain (Linux), the C3 compiler and suites (Linux and macOS), and Clippy and documentation checks (Linux x86-64). |
 | `snapshots clean` | Linux x86-64 | `scripts/snapshots.py --check` |
 | `perf comparison` | Linux x86-64 and ARM64, Windows x64 and ARM64 | the benchmarks and the compile-throughput check |
 | demo suites | per demo | Tcl, OpenSSL (C and assembly), SymCrypt, System Informer, libmill, libdill, coroutines, uemacs, picocom, GNU Screen, Vim, CPython, nasm, yasm, edk2 |

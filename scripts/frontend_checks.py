@@ -17,11 +17,21 @@ CLI = (
     "cli_modula2", "cli_hare_smoke", "cli_c3", "cli_zig", "cli_fortran",
     "cli_rust", "rust_programs", "cli_wasm_frontends", "cli_variadic_calls",
 )
+# The tests of the Rust frontend take as long as those of all others, so CI
+# runs the two groups side by side.
+RUST = ("rust::", "cli_rust", "rust_programs")
+GROUPS = ("all", "rust", "others")
 STEPS = ("build", "unit", "cli", "debug-unit", "debug-cli", "clippy", "doc", "dist")
 
 
-def command(step: str, target_dir: str | None = None, target: str | None = None) -> list[str]:
-    flags = ["--locked", "--features", FEATURES]
+def chosen(tests: tuple[str, ...], group: str) -> list[str]:
+    return [t for t in tests if group == "all" or (t in RUST) == (group == "rust")]
+
+
+def command(
+    step: str, target_dir: str | None = None, target: str | None = None, group: str = "all"
+) -> list[str]:
+    flags = ["--locked", "--features", "full rust" if group == "rust" else FEATURES]
     if target_dir:
         flags += ["--target-dir", target_dir]
     if step == "dist":
@@ -40,9 +50,9 @@ def command(step: str, target_dir: str | None = None, target: str | None = None)
         return ["cargo", "build", *flags]
     tests = [sys.executable, "scripts/cargo_test.py", *flags]
     if step in ("unit", "debug-unit"):
-        return [*tests, "--lib", "--", *FILTERS]
+        return [*tests, "--lib", "--", *chosen(FILTERS, group)]
     if step in ("cli", "debug-cli"):
-        return [*tests, *(arg for name in CLI for arg in ("--test", name))]
+        return [*tests, *(arg for name in chosen(CLI, group) for arg in ("--test", name))]
     raise ValueError(step)
 
 
@@ -53,6 +63,10 @@ def self_test() -> None:
         release.remove("--release")
         assert release == debug
         assert debug[1] == "scripts/cargo_test.py" and "--locked" in debug
+    for tests in (FILTERS, CLI):
+        parts = [chosen(tests, group) for group in ("rust", "others")]
+        assert all(parts) and sorted(parts[0] + parts[1]) == sorted(chosen(tests, "all"))
+    assert set(RUST) <= set(FILTERS + CLI)
     root = Path(__file__).resolve().parents[1]
     assert all((root / "tests" / (name + ".rs")).is_file() for name in CLI)
     dist = command("dist", "target/x", "aarch64-apple-darwin")
@@ -68,6 +82,7 @@ def main() -> int:
     parser.add_argument("step", choices=STEPS, nargs="?")
     parser.add_argument("--target-dir")
     parser.add_argument("--target")
+    parser.add_argument("--group", choices=GROUPS, default="all")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -76,7 +91,7 @@ def main() -> int:
     if not args.step:
         parser.error("a step is required")
     try:
-        cmd = command(args.step, args.target_dir, args.target)
+        cmd = command(args.step, args.target_dir, args.target, args.group)
     except ValueError as exc:
         parser.error(str(exc))
     print("+", subprocess.list2cmdline(cmd), flush=True)

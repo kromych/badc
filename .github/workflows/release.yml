@@ -97,7 +97,7 @@ jobs:
 
       # Select frontends at build time. Stage each executable before Cargo
       # reuses the target directory. Verify the runtime in every driver.
-      - name: Build and check the seven drivers
+      - name: Build and check the drivers
         run: >-
           python scripts/build_drivers.py --profile dist --target ${{ matrix.target }}
           --sets "${{ runner.temp }}"

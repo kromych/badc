@@ -110,6 +110,92 @@ mod asm_scratch_tests {
         assert_eq!(bytes("", 1 << 5), 0);
     }
 
+    /// The address of a frame object that a vector instruction reads as part
+    /// of its memory operand is in a register, though the access that forms
+    /// the operand emits nothing and the other one indexes the frame.
+    #[test]
+    fn a_vector_memory_operand_reads_the_address_of_a_frame_object() {
+        use crate::badc_codegen::ir::{Block, IndexExt, LoadKind, StoreKind, VecLane};
+        let param = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I64,
+        };
+        let insts = alloc::vec![
+            param(0),
+            param(1),
+            Inst::LocalAddr(-8),
+            Inst::LoadIndexed {
+                base: 2,
+                index: 1,
+                index_ext: IndexExt::None,
+                scale: 8,
+                disp: 0,
+                kind: LoadKind::I64,
+                abs_base: false,
+            },
+            Inst::VecSplat {
+                value: 3,
+                kind: StoreKind::I64,
+                bytes: 16,
+            },
+            Inst::Binop {
+                op: BinOp::Add,
+                lhs: 2,
+                rhs: 1,
+            },
+            Inst::Load {
+                addr: 5,
+                disp: 0,
+                kind: LoadKind::V128,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            },
+            Inst::VecBinop {
+                op: BinOp::Xor,
+                lane: VecLane::I64,
+                bytes: 16,
+                lhs: 4,
+                rhs: 6,
+            },
+            Inst::Store {
+                addr: 0,
+                disp: 0,
+                value: 7,
+                kind: StoreKind::V128,
+                volatile: false,
+                align: 8,
+                pc_rel: false,
+            },
+        ];
+        let n = insts.len() as u32;
+        let func = FunctionSsa {
+            n_params: 2,
+            locals: 8,
+            multi_cell_slots: alloc::vec![(-8, 8)],
+            inst_src: alloc::vec![Default::default(); n as usize],
+            f32_values: alloc::vec![false; n as usize].into(),
+            blocks: alloc::vec![Block {
+                start_pc: 0,
+                term_src: Default::default(),
+                inst_range: 0..n,
+                terminator: Terminator::Return(None),
+            }]
+            .into(),
+            insts: insts.into(),
+            ..Default::default()
+        };
+        let alloc = crate::badc_codegen::ssa::reg_alloc::allocate(
+            &func,
+            crate::badc_codegen::target::Target::LinuxX64,
+            crate::badc_codegen::FixedRegs::NONE,
+        );
+        let memory = &alloc.selection.vector_memory[&7];
+        assert!(memory.address().eq([2, 1]));
+        assert_eq!((alloc.use_counts[5], alloc.use_counts[6]), (0, 0));
+        assert!(!super::super::function::frame_bases_only(&func, &alloc)[2]);
+    }
+
     /// A statement of `r` inputs and value outputs binds its operands to
     /// their values' registers and reserves its clobbers and the scratch its
     /// loads may take: r10 and r11, or its whole need where the coloring

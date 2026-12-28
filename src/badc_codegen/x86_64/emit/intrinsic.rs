@@ -413,8 +413,8 @@ pub(super) fn emit_vector_memory(
         _ => return fail("invalid vector memory consumer"),
     };
     let source = super::asm::Concrete::Mem {
-        base: mem.base,
-        index: mem.index,
+        base: mem.base.1,
+        index: mem.index.map(|(_, r)| r),
         scale: 1,
         disp: mem.disp,
         size: crate::badc_codegen::ir::AsmRegSize::Quad,

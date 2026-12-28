@@ -535,7 +535,7 @@ fn a_folded_load_s_address_is_read_at_its_reader() {
         (
             &alloc.places,
             &alloc.use_counts,
-            &alloc.selection.branch_fused,
+            &alloc.selection,
             &alloc.folded.fp_literals,
             &alloc.folded.stack_load,
             &alloc.loop_saves,

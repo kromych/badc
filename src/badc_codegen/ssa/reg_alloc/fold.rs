@@ -615,10 +615,10 @@ pub(super) fn int_memory_loads(
 pub(super) fn scratch_site_masks(
     func: &FunctionSsa,
     liveness: &liveness::Liveness,
-    (places, use_counts, branch_fused, literals, stack_load, loop_saves, high_observed): (
+    (places, use_counts, selection, literals, stack_load, loop_saves, high_observed): (
         &[Place],
         &[u32],
-        &[bool],
+        &SelectionPlan,
         &alloc::collections::BTreeSet<ValueId>,
         &BTreeMap<ValueId, (i64, i32, LoadKind)>,
         &LoopSaveCode,
@@ -634,7 +634,7 @@ pub(super) fn scratch_site_masks(
         func,
         places,
         use_counts,
-        branch_fused,
+        &selection.branch_fused,
         stack_load,
         loop_saves,
         high_observed,
@@ -644,6 +644,11 @@ pub(super) fn scratch_site_masks(
             IntMemUse::GotoIndirect(b) | IntMemUse::GotoIndirectJump(b) => {
                 masks.block_end[b] |= masks.touched[load as usize];
             }
+        }
+    }
+    for (&reader, memory) in &selection.vector_memory {
+        for r in memory.address().filter_map(reg) {
+            masks.touched[reader as usize] |= 1 << r;
         }
     }
     masks

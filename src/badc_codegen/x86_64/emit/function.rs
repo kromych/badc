@@ -569,8 +569,8 @@ fn dirty_loops(func: &FunctionSsa, alloc: &Allocation, inst_wide: &[bool]) -> Ve
 
 /// Per value, whether it is a frame object's address that only indexed
 /// accesses read, as their base; an instruction that emits nothing reads
-/// nothing.
-fn frame_bases_only(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
+/// nothing, and a vector instruction what its memory operand is made of.
+pub(super) fn frame_bases_only(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
     let n = func.insts.len();
     let mut only = alloc::vec![false; n];
     let mut read = alloc::vec![false; n];
@@ -590,6 +590,9 @@ fn frame_bases_only(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
             && super::ssa::emit_common::inst_emits_nothing(func, u as u32, alloc)
         {
             continue;
+        }
+        if let Some(memory) = alloc.selection.vector_memory.get(&(u as u32)) {
+            memory.address().for_each(&mut other);
         }
         let integer = |bytes: u8| matches!(bytes, 1 | 2 | 4 | 8);
         let base = match inst {
@@ -1282,13 +1285,7 @@ impl FnEmit<'_, '_> {
         }
         let bit = |u: u32| int_reg(place_of(alloc, u)).map_or(0u16, |r| 1 << r.0);
         let mut reads = 0u16;
-        inst.for_each_operand(|u| {
-            reads |= bit(u);
-            // A load taken as the memory operand is addressed here.
-            if alloc.fp_mem_operand(u) || alloc.int_mem_operand(u) {
-                func.insts[u as usize].for_each_operand(|w| reads |= bit(w));
-            }
-        });
+        alloc.for_each_read(func, v, |u| reads |= bit(u));
         begin_inst_site(self.out.cx.code, plan, reads, bit(v));
         let lowered = self.lower_block_inst(block, v, tail_call);
         lowered.and(end_inst_site(self.out.cx.code))?;

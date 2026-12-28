@@ -198,12 +198,23 @@ pub(super) fn carry_increment(
 /// Neither address formation nor the consuming instruction needs scratch.
 #[derive(Clone, Copy, Debug)]
 pub struct VectorMemory {
-    pub base: u8,
-    pub index: Option<u8>,
+    /// The values that form the address, and their registers.
+    pub base: (ValueId, u8),
+    pub index: Option<(ValueId, u8)>,
     pub disp: i32,
     pub input: u8,
     pub dst: u8,
     pub bytes: u8,
+}
+
+impl VectorMemory {
+    /// The values whose registers the instruction reads for the address, in
+    /// place of the loaded value: the load and its address emit nothing.
+    pub fn address(&self) -> impl Iterator<Item = ValueId> {
+        core::iter::once(self.base)
+            .chain(self.index)
+            .map(|(v, _)| v)
+    }
 }
 
 /// A vectorized column update can load the next column before computing
@@ -314,9 +325,10 @@ pub(super) fn vector_memory(
     {
         return None;
     }
-    let IntReg(mut base) = places[addr as usize] else {
+    let IntReg(at) = places[addr as usize] else {
         return None;
     };
+    let mut base = (addr, at);
     let mut index = None;
     // A single-use add of two allocated registers is a SIB address.
     // If the load is not adjacent to the consumer, prove the registers
@@ -335,8 +347,8 @@ pub(super) fn vector_memory(
         if !can_delay_indexed_load(func, places, load + 1..v, a, b) {
             return None;
         }
-        base = a;
-        index = Some(b);
+        base = (lhs, a);
+        index = Some((rhs, b));
         counts[addr as usize] = 0;
     } else if load != v - 1 {
         return None;
@@ -402,13 +414,14 @@ mod tests {
         };
         let mut counts = [1; 6];
         let m = fold(&f, 0, &mut counts, false).unwrap();
-        assert_eq!((m.base, m.index, m.disp), (7, Some(1), 16));
+        assert_eq!((m.base, m.index, m.disp), ((0, 7), Some((1, 1)), 16));
+        assert!(m.address().eq([0, 1]));
         assert_eq!(&counts[3..5], &[0, 0]);
         assert!(fold(&f, 0, &mut [1; 6], true).is_none());
         assert!(fold(&f, 5, &mut [1; 6], false).is_none());
         assert!(fold(&f, 0, &mut [1, 1, 1, 1, 2, 1], false).is_none());
         let m = fold(&f, 0, &mut [1, 1, 1, 2, 1, 1], false).unwrap();
-        assert_eq!((m.base, m.index), (0, None));
+        assert_eq!((m.base, m.index), ((3, 0), None));
         if let Inst::Load { volatile, .. } = &mut f.insts[4] {
             *volatile = true;
         }

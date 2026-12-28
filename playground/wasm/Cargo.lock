@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "badc"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "badc_backend",
  "badc_codegen",
@@ -21,14 +21,14 @@ dependencies = [
 
 [[package]]
 name = "badc_backend"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "badc_codegen",
 ]
 
 [[package]]
 name = "badc_codegen"
-version = "0.6.1"
+version = "0.7.0"
 
 [[package]]
 name = "memchr"

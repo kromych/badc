@@ -778,8 +778,14 @@ def access_counts(text: str, arch: str) -> tuple[int, int, int, int]:
 # registers in 9 fixtures, 20 saves (0.2599 -> 0.2666). In the 9-argument
 # function of long_double_parameter_shapes.c gcc -O2 keeps the same eight
 # doubles across the call, in one callee-saved register and 7 stack slots.
+#
+# aarch64 0.268 -> 0.270: a decided branch leaves a loop in a loop directly,
+# which rids the index loops of arm_neon_permutes.c of repeated tests (49 of
+# 2,009 instructions fewer). Three of its functions then compute the address
+# of one array twice, and the second copy takes x20 (0.2676 -> 0.2686).
+# TODO: one register for both; then the ceiling can go back.
 SAVED_PER_FUNCTION: dict[str, float] = {
-    "aarch64": 0.268,
+    "aarch64": 0.270,
     "x64": 0.426,
 }
 

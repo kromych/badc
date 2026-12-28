@@ -114,6 +114,11 @@ impl Constants {
         &self.items[id.0 as usize]
     }
 
+    /// The module of a static, unless the compiler made it.
+    pub fn module_of_static(&self, id: GlobalId) -> Option<usize> {
+        self.statics.get(&id).map(|(mod_id, _)| *mod_id)
+    }
+
     /// The declaration of a static, unless the compiler made it.
     pub fn static_decl(&self, id: GlobalId) -> Option<&StaticDecl> {
         self.statics.get(&id).map(|(_, decl)| &**decl)

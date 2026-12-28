@@ -372,6 +372,47 @@ pub extern "C" fn add(a: i32, b: i32) -> i32 {
     assert!(String::from_utf8_lossy(&asm.stdout).contains("add"));
 }
 
+/// Without a `main`, all functions and statics of the file are a part of the object, those that
+/// nothing uses, too.
+#[test]
+fn an_object_of_a_file_without_an_entry() {
+    let dir = TempDir::new("badc-rust-no-entry");
+    let src = dir.join("parts.rs");
+    let text = r#"
+pub static COUNT: u8 = 1;
+static HIDDEN: [fn() -> u8; 1] = [one];
+fn one() -> u8 { static INNER: u32 = 9; 1 }
+pub mod inner {
+    pub static DEEP: &[u8] = &[1, 2];
+    pub static LOCK: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    thread_local!(static LOCAL: u8 = 3);
+}
+unsafe extern "C" { static elsewhere: u8; }
+#[unsafe(no_mangle)]
+pub extern "C" fn seven() -> i32 { 7 }
+"#;
+    std::fs::write(&src, text).unwrap();
+    let main = dir.join("main.c");
+    std::fs::write(&main, "int seven(void); int main(void) { return seven(); }").unwrap();
+    for level in ["-O0", "-O"] {
+        let object = dir.join("parts.o");
+        let exe = exe_path(&dir, "parts");
+        let mut compile = badc();
+        compile.args(["-c", level, "-o"]).arg(&object).arg(&src);
+        let mut link = badc();
+        link.arg("-o").arg(&exe).args([&main, &object]);
+        for mut command in [compile, link] {
+            let out = command.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        assert_eq!(Command::new(&exe).status().unwrap().code(), Some(7));
+    }
+}
+
 /// A program of the firmware without `std`: what `cfg` says of the target, the ABI `efiapi`,
 /// and the functions that the compiler calls for copies.
 #[test]

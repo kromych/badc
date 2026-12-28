@@ -261,9 +261,9 @@ impl Sema {
         self.args = of_env("$badc_rs_argc")
             .zip(of_env("$badc_rs_argv"))
             .map(<[_; 2]>::from);
-        let roots = self.globals.iter().filter(|g| g.is_root()).map(|g| g.id);
-        let roots: Vec<GlobalId> = roots.chain(self.args.into_iter().flatten()).collect();
-        roots.into_iter().try_for_each(|id| self.use_static(id))
+        let roots = self.statics_without_users().into_iter();
+        let mut roots = roots.chain(self.args.into_iter().flatten());
+        roots.try_for_each(|id| self.use_static(id))
     }
 
     /// Makes `f` the function that panics call (Reference, `panic.panic_handler`).
@@ -330,13 +330,31 @@ impl Sema {
         }))
     }
 
+    /// Whether nothing starts the crate, so that other programs use its functions and statics.
+    fn has_no_entry(&self) -> bool {
+        self.entry_fn.is_none()
+            && !self.config.test_mode
+            && !self.config.freestanding
+            && self.panic_handler.is_none()
+    }
+
+    /// The statics that the program has although nothing in it refers to them: the exported ones,
+    /// those with `#[used]`, and all of the crate if that is a library.
+    fn statics_without_users(&self) -> Vec<GlobalId> {
+        let is_library = self.has_no_entry();
+        let is_own = |id| {
+            let module = self.constants.module_of_static(id);
+            module.is_some_and(|m| self.modules[m].crate_root == 0)
+        };
+        let found = self.globals.iter();
+        let found = found.filter(|g| g.is_root() || is_library && !g.is_extern() && is_own(g.id));
+        found.map(|g| g.id).collect()
+    }
+
     /// The functions that the program has although nothing in it refers to them: the exported
     /// ones, and all of the crate if that is a library.
     fn functions_without_users(&self) -> Vec<Def> {
-        let is_library = self.entry_fn.is_none()
-            && !self.config.test_mode
-            && !self.config.freestanding
-            && self.panic_handler.is_none();
+        let is_library = self.has_no_entry();
         let is_root = |mod_id: usize, attrs: &[Attr]| {
             is_exported(attrs) || is_library && self.modules[mod_id].crate_root == 0
         };

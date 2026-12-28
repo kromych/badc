@@ -797,6 +797,11 @@ impl HirGlobal {
         }
     }
 
+    /// Whether the static is a part of the program, which gives it its value.
+    pub fn has_value(&self) -> bool {
+        !matches!(self.init(), None | Some(HirGlobalInit::Missing))
+    }
+
     /// Whether the object has the static although no function of the program refers to it.
     pub fn is_root(&self) -> bool {
         match &self.def {

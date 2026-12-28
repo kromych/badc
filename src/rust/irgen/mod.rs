@@ -1786,7 +1786,7 @@ fn compute_reachability(hir: &HirProgram, freestanding: bool) -> Reachability {
         }
     }
     for g in &hir.globals {
-        if g.is_root() || (is_lib && !g.is_extern() && !is_builtin(g.span)) {
+        if g.is_root() || (is_lib && g.has_value() && !is_builtin(g.span)) {
             st.mark_glo(g.id);
         }
     }

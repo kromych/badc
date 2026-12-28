@@ -667,3 +667,57 @@ fn main() {
 [4, 3, 3, 5, 5]
 [4, 5, 5, 5, 5]
 [-1, -2, 9, 3, 10, -3, 50]
+== constants of generic types whose values do not depend on the parameters
+struct Level<T>(T);
+impl<T> Level<T> {
+    const LOW: u8 = 1;
+    const HIGH: u8 = Self::LOW + 4;
+    const WIDTH: usize = std::mem::size_of::<u32>();
+    const RANGE: (u8, char) = (Self::HIGH, 'x');
+    fn name(x: u8) -> &'static str {
+        match x { Self::LOW => "low", Self::HIGH => "high", _ => "other" }
+    }
+    fn is_width(n: usize) -> bool { matches!(n, Self::WIDTH) }
+    fn is_range(r: (u8, char)) -> bool { matches!(r, Self::RANGE) }
+}
+trait Kind { const CODE: u32; const ALL: u32 = 0; }
+impl<T: Copy> Kind for Vec<T> { const CODE: u32 = 7; }
+impl<T, const N: usize> Kind for [T; N] { const CODE: u32 = 8; }
+fn kind<T: Copy, const N: usize>(code: u32) -> &'static str {
+    match code { <Vec<T>>::CODE => "vector", <[T; N]>::CODE => "array", _ => "none" }
+}
+fn main() {
+    println!("{} {} {}", Level::<u8>::name(1), Level::<String>::name(5), Level::<()>::name(9));
+    println!("{} {}", Level::<u8>::is_width(4), Level::<u8>::is_range((5, 'x')));
+    println!("{} {} {}", kind::<u8, 1>(7), kind::<u8, 2>(8), kind::<(), 0>(9));
+}
+-- prints
+low high other
+true true
+vector array none
+== constants whose values depend on the parameters are no patterns
+trait Kind { const CODE: u32; const BASE: u32 = 0; }
+impl<T: Kind> Kind for Option<T> { const CODE: u32 = T::CODE + 1; }
+struct Of<T>(T);
+impl<T> Of<T> {
+    const SIZE: usize = std::mem::size_of::<T>();
+    const TWICE: usize = Self::SIZE * 2;
+    fn is_size(n: usize) -> bool {
+        matches!(n, Self::SIZE)
+    }
+    fn is_twice(n: usize) -> bool {
+        matches!(n, Self::TWICE)
+    }
+}
+fn is_code<T: Kind>(n: u32) -> bool {
+    matches!(n, T::CODE)
+}
+fn is_next<T: Kind>(n: u32) -> bool {
+    matches!(n, <Option<T>>::CODE)
+}
+fn main() {}
+-- errors
+8:21 constant pattern cannot depend on generic parameters
+11:21 constant pattern cannot depend on generic parameters
+15:17 constant pattern cannot depend on generic parameters
+18:17 constant pattern cannot depend on generic parameters

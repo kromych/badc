@@ -21,6 +21,7 @@ mod impl_items;
 mod implied;
 pub(crate) mod infer;
 pub(crate) mod instance;
+mod known;
 mod lifetimes;
 pub(crate) mod lower;
 mod method;

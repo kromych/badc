@@ -3,6 +3,7 @@
 //! (2007): the values of the first column of a matrix of patterns are split by constructor.
 
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -175,18 +176,22 @@ fn domain(kind: IntKind) -> (u128, u128) {
     }
 }
 
-/// The value of a constant that is a pattern.
+/// The value of a constant that is a pattern. It has to be known before the values of the
+/// parameters in scope are (Reference, `patterns.const.generic`).
 fn constant(cx: &mut Cx<'_>, v: &Value, span: Span) -> Res<Constant> {
     let open = HAS_VAR | HAS_PARAM | HAS_PROJ | HAS_LOCAL;
-    match v {
+    let known = match v {
         Value::Const(def, args) if !cx.sema.tys.args_have(args, open) => {
-            cx.sema.const_value(*def, args)
+            Some((*def, Rc::clone(args)))
         }
-        _ => {
-            let msg = "constant pattern cannot depend on generic parameters";
-            Err(RustError::new(Phase::Sema, span, msg))
-        }
-    }
+        Value::Const(def, args) => cx.known_constant(*def, args)?,
+        _ => None,
+    };
+    let Some((def, args)) = known else {
+        let msg = "constant pattern cannot depend on generic parameters";
+        return Err(RustError::new(Phase::Sema, span, msg));
+    };
+    cx.sema.const_value(def, &args)
 }
 
 /// Reports the first constant in a pattern that cannot be one (Reference, `patterns.const`).

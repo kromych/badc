@@ -275,7 +275,7 @@ impl Lowerer<'_> {
                 return self.err(span, "a field or an element is a place");
             }
             ExprKind::InlineAsm(a) => return self.inline_asm(a, span),
-            ExprKind::NakedAsm(a) => HirExprKind::NakedAsm(Box::new(self.naked_asm(a, span)?)),
+            ExprKind::NakedAsm(_) => return self.err(span, NakedAsmExpr::MISPLACED),
         };
         Ok(hir(kind, ty, span))
     }

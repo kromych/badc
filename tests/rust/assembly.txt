@@ -473,3 +473,104 @@ fn main() {
 }
 -- prints
 ([11, 22, 33, 44], [11, 22], [10, 7, 9, 8])
+== what naked functions cannot be
+#![allow(unused)]
+use std::arch::{asm, global_asm, naked_asm};
+#[unsafe(naked)]
+extern "C" fn more() {
+    let _x = 1;
+    naked_asm!("ret")
+}
+fn main() {}
+-- errors
+4:1 naked functions must contain a single `naked_asm!` invocation
+== a naked function without assembly
+#[unsafe(naked)]
+extern "C" fn none() {}
+fn main() {}
+-- errors
+2:1 naked functions must contain a single `naked_asm!` invocation
+== inline assembly in a naked function
+use std::arch::asm;
+#[unsafe(naked)]
+extern "C" fn inline() {
+    unsafe { asm!("ret", options(noreturn)) }
+}
+fn main() {}
+-- errors
+4:14 the `asm!` macro is not allowed in naked functions
+== the assembly of naked functions elsewhere
+use std::arch::naked_asm;
+extern "C" fn plain() {
+    unsafe { naked_asm!("ret") }
+}
+fn closure() {
+    let _ = || unsafe { naked_asm!("ret") };
+}
+fn main() {}
+-- errors
+3:14 the `naked_asm!` macro can only be used in functions marked with `#[unsafe(naked)]`
+6:25 the `naked_asm!` macro can only be used in functions marked with `#[unsafe(naked)]`
+== patterns as parameters of a naked function
+use std::arch::naked_asm;
+#[unsafe(naked)]
+extern "C" fn pattern((a, b): (u8, u8)) {
+    naked_asm!("ret")
+}
+fn main() {}
+-- errors
+3:23 patterns not allowed in naked function parameters
+== a naked function with the ABI of Rust
+use std::arch::naked_asm;
+#[unsafe(naked)]
+fn rust() {
+    naked_asm!("ret")
+}
+fn main() {}
+-- errors
+3:1 `#[naked]` is currently unstable on `extern "Rust"` functions
+== a register for a naked function
+use std::arch::naked_asm;
+#[unsafe(naked)]
+extern "C" fn register(a: u8) {
+    naked_asm!("/* {} */ ret", in(reg) a)
+}
+fn main() {}
+-- errors
+4:32 the `in` operand cannot be used with `naked_asm!`
+== an option for assembly outside of functions
+std::arch::global_asm!("", options(nomem));
+fn main() {}
+-- errors
+1:36 the `nomem` option cannot be used with `global_asm!`
+== an output that is never written
+use std::arch::asm;
+fn never() -> ! {
+    let x;
+    unsafe {
+        asm!("/* {0} */", out(reg) x);
+    }
+    x
+}
+fn main() {}
+-- errors
+5:36 cannot use value of type `!` for inline assembly
+== the current crate without another name
+extern crate self;
+fn main() {}
+-- errors
+1:1 `extern crate self;` requires renaming
+== a list of bounds in parentheses
+trait T {}
+fn pointer() -> *mut dyn (T + Send) {
+    loop {}
+}
+fn main() {}
+-- errors
+2:26 incorrect parentheses around trait bounds
+== a lifetime in parentheses
+trait T {}
+fn reference(_: &(dyn T + ('static))) {}
+fn main() {}
+-- errors
+2:27 lifetime bounds may not be parenthesized

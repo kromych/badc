@@ -216,8 +216,7 @@ impl Sema {
                 ItemKind::GlobalAsm(asm) => {
                     self.pending_global_asms.push(PendingGlobalAsm {
                         mod_id,
-                        asm: *asm,
-                        span: item.span,
+                        asm: Rc::from(asm),
                     });
                 }
             }

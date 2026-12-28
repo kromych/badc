@@ -161,6 +161,7 @@ pub(in super::super) fn build<'u, 'a>(
             b.block(block, To::Dest(Dest::Caller))?;
             b.leave();
         }
+        Body::Asm(asm) => b.asm(&asm.operands)?,
         Body::Value(e) => {
             let is_static_mut = match decl.def.map(|id| b.cx.sema.def(id)) {
                 Some(Def::Static(id)) => b.cx.sema.globals[id.0 as usize].is_mut,

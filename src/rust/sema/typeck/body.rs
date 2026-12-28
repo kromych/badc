@@ -13,6 +13,7 @@ use super::super::scope::ValueName;
 use super::super::{Sema, TraitId};
 use super::coerce::Join;
 use super::defs::*;
+use super::expr::Direction;
 use super::infer::Hidden;
 use super::lints::Doubts;
 use super::lower::Lower;
@@ -353,13 +354,13 @@ pub(crate) struct Checker<'a> {
     pub(super) constants: Vec<ConstantPat>,
     /// The arguments of `transmute` where the body names it.
     pub(super) transmutes: Vec<(Args, Span)>,
-    /// The types of the literals behind a `-`.
     pub(super) doubts: Doubts,
+    /// The types of the literals behind a `-`.
     pub(super) negated: Vec<(Ty, Span)>,
     /// The array expressions that repeat a value which is no constant.
     pub(super) repeats: Vec<Repeat>,
-    /// The types of the operands of assembly.
-    pub(super) registers: Vec<(Ty, Span)>,
+    /// The types of the operands of assembly, and which way each goes.
+    pub(super) registers: Vec<(Ty, Span, Direction)>,
     /// The types of the variable arguments of calls.
     pub(super) variable_args: Vec<(Ty, Span)>,
     pub(super) out: BodyTypes,
@@ -401,6 +402,17 @@ pub(crate) struct BodyDecl<'a> {
 pub(crate) enum Body {
     Block(Rc<Block>),
     Value(Rc<Expr>),
+    /// The code of a naked function or of a file.
+    Asm(Rc<NakedAsmExpr>),
+}
+
+impl From<&FnBody> for Body {
+    fn from(body: &FnBody) -> Self {
+        match body {
+            FnBody::Block(block) => Self::Block(Rc::clone(block)),
+            FnBody::Asm(asm) => Self::Asm(Rc::clone(asm)),
+        }
+    }
 }
 
 impl Sema {
@@ -591,7 +603,7 @@ impl Checker<'_> {
             exits: Vec::new(),
             tries: Vec::new(),
             of: match decl.body {
-                Body::Block(_) => BodyOf::Function,
+                Body::Block(_) | Body::Asm(_) => BodyOf::Function,
                 Body::Value(_) => BodyOf::Constant,
             },
             first_local: 0,
@@ -602,6 +614,10 @@ impl Checker<'_> {
                 let ty = self.expr(e, Expect::Has(ret))?;
                 self.cx.span = e.span;
                 ty
+            }
+            Body::Asm(asm) => {
+                self.asm_operands(&asm.operands)?;
+                self.sema.tys.never
             }
         };
         self.returns(ty)?;
@@ -805,6 +821,7 @@ impl Checker<'_> {
         let mut errors = super::moves::check(&mut self.cx, &out, &flow);
         let has_moves = !errors.is_empty();
         errors.extend(self.check_transmutes());
+        errors.extend(self.check_doubts(&out.locals));
         for (callee, kind) in calls {
             if let Some(c) = out.calls.get_mut(&callee) {
                 c.kind = kind;
@@ -821,7 +838,6 @@ impl Checker<'_> {
                 self.cx.sema.surveyed.extend(found);
             }
         }
-        errors.extend(self.check_doubts(&out.locals));
         self.cx.pending = core::mem::take(&mut self.cx.waiting);
         // What a closure does with its captures tells more than the trait that it does not have.
         if !has_moves {

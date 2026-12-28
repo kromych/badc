@@ -146,6 +146,50 @@ pub(super) struct Contents {
     pub items: Vec<Item>,
 }
 
+/// `extern crate self` needs another name (Reference, `items.extern-crate.self`), and its macros
+/// are in scope without it.
+fn check_extern_self(decl: &ExternCrateDecl, attrs: &[Attr], start: Span) -> Result<(), RustError> {
+    if decl.name != "self" {
+        return Ok(());
+    }
+    let error = |span, message| Err(RustError::new(Phase::Parse, span, message));
+    if decl.alias.is_none() {
+        return error(start, "`extern crate self;` requires renaming");
+    }
+    match attrs.iter().find(|a| a.path == ["macro_use"]) {
+        Some(a) => error(
+            a.span,
+            "`#[macro_use]` is not supported on `extern crate self`",
+        ),
+        None => Ok(()),
+    }
+}
+
+/// The body of a naked function that is declared at `start`, which has to be exactly one
+/// `naked_asm!` (Reference, `attributes.codegen.naked.body`).
+fn naked_body(mut block: Block, start: Span) -> Result<FnBody, RustError> {
+    let only = match (block.stmts.pop(), block.tail.take()) {
+        (None, Some(tail)) => Some(*tail),
+        (Some(last), None) if block.stmts.is_empty() => match last.kind {
+            StmtKind::Expr { expr, .. } => Some(expr),
+            StmtKind::Let(_) => None,
+        },
+        _ => None,
+    };
+    let (message, span) = match only.map(|e| (e.kind, e.span)) {
+        Some((ExprKind::NakedAsm(asm), _)) => return Ok(FnBody::Asm(Rc::from(asm))),
+        Some((ExprKind::Block { block, .. }, _)) => return naked_body(*block, start),
+        Some((ExprKind::InlineAsm(_), at)) => {
+            ("the `asm!` macro is not allowed in naked functions", at)
+        }
+        _ => (
+            "naked functions must contain a single `naked_asm!` invocation",
+            start,
+        ),
+    };
+    Err(RustError::new(Phase::Parse, span, message))
+}
+
 /// Parses an element of the body of an impl, a trait, or an `extern` block.
 type Element<'a, T> = fn(&mut Parser<'a>, Vec<Attr>, &mut Vec<T>) -> Result<(), RustError>;
 
@@ -954,6 +998,7 @@ impl<'a> Parser<'a> {
         if self.at_kw(Kw::Extern) && self.peek(1).kind == TokenKind::Kw(Kw::Crate) {
             let (decl, end) = self.parse_extern_crate()?;
             if !self.is_dry() {
+                check_extern_self(&decl, attrs, start)?;
                 self.env.note_root(&decl.name);
             }
             return Ok(Some((
@@ -1373,6 +1418,10 @@ impl<'a> Parser<'a> {
             let end = blk.span;
             (Some(blk), end)
         };
+        let is_naked = !self.is_dry() && has_attr(attrs, "naked");
+        if is_naked {
+            self.check_naked(&params, call.abi, attrs, start)?;
+        }
         let (body, ret) = match gives {
             Gives::Result => (body, ret),
             Gives::Future | Gives::Iterator => {
@@ -1381,6 +1430,10 @@ impl<'a> Parser<'a> {
                 let ret = Some(gives.type_of(ret, span));
                 (body.map(|b| gives.body_of(b, moved, out, span)), ret)
             }
+        };
+        let body = match body {
+            Some(block) if is_naked => Some(naked_body(block, start)?),
+            body => body.map(FnBody::from),
         };
         Ok(FnDecl {
             name,
@@ -1391,12 +1444,54 @@ impl<'a> Parser<'a> {
             is_const,
             params: params.into(),
             ret,
-            body: body.map(alloc::rc::Rc::new),
+            body,
             span: start.merge(end),
             unstable: None,
             unstable_in_constants: None,
             features: self.target_features(place, attrs, call.is_unsafe)?,
         })
+    }
+
+    /// Checks the parameters and the other attributes of a naked function, whose code the
+    /// compiler adds nothing to (Reference, `attributes.codegen.naked`).
+    fn check_naked(
+        &self,
+        params: &[FnParam],
+        abi: Abi,
+        attrs: &[Attr],
+        start: Span,
+    ) -> Result<(), RustError> {
+        let error = |span, message| Err(RustError::new(Phase::Parse, span, message));
+        let excluded = ["inline", "track_caller"];
+        if let Some(attr) = attrs
+            .iter()
+            .find(|a| excluded.iter().any(|&name| a.path == [name]))
+        {
+            return error(attr.span, "attribute incompatible with `#[unsafe(naked)]`");
+        }
+        for param in params {
+            if let FnParam::Typed { pat, .. } = param
+                && !matches!(
+                    pat.kind,
+                    PatKind::Wildcard
+                        | PatKind::Ident {
+                            is_mut: false,
+                            by_ref: false,
+                            subpat: None,
+                            ..
+                        }
+                )
+            {
+                return error(
+                    pat.span,
+                    "patterns not allowed in naked function parameters",
+                );
+            }
+        }
+        match abi == Abi::RUST {
+            true => self.gate_at(Unstable::NakedRustAbi, (start, Context::default())),
+            false => Ok(()),
+        }
     }
 
     /// The features of the processor that a function with these attributes enables.

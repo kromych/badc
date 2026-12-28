@@ -28,9 +28,9 @@ impl Lowerer<'_> {
         })
     }
 
-    pub(super) fn naked_asm(&mut self, a: &NakedAsmExpr, span: Span) -> Res<HirNakedAsm> {
+    pub(super) fn naked_asm(&mut self, a: &NakedAsmExpr) -> Res<HirNakedAsm> {
         let asm = self.asm_operands(&a.operands, &mut Vec::new())?;
-        asm.naked(&a.templates, &a.options, span)
+        asm.naked(&a.templates, &a.options, a.span)
     }
 
     /// The operands. `stmts` computes those that must be evaluated before the code runs and in
@@ -225,17 +225,13 @@ impl Sema {
         for item in core::mem::take(&mut self.pending_global_asms) {
             match self.lower_file_asm(&item) {
                 Ok(asm) => self.file_asm.push(asm),
-                Err(e) => self.errors.push(e.or_at(item.span)),
+                Err(e) => self.errors.push(e.or_at(item.asm.span)),
             }
         }
     }
 
     /// The code of a `global_asm!` item.
     fn lower_file_asm(&mut self, item: &PendingGlobalAsm) -> Res<HirNakedAsm> {
-        let asm = Rc::new(Expr {
-            kind: ExprKind::NakedAsm(Box::new(item.asm.clone())),
-            span: item.span,
-        });
         let types = self.check_body_types(&BodyDecl {
             scope: Rc::new(Scope {
                 mod_id: item.mod_id,
@@ -246,13 +242,10 @@ impl Sema {
             params: &[],
             sig: Sig::of_value(self.tys.never),
             opaques: Vec::new(),
-            body: &Body::Value(Rc::clone(&asm)),
+            body: &Body::Asm(Rc::clone(&item.asm)),
         })?;
         let mut l = Lowerer::new(self, item.mod_id, TY_NEVER);
         l.types = Rc::new(types);
-        match &asm.kind {
-            ExprKind::NakedAsm(a) => l.naked_asm(a, item.span),
-            _ => l.err(item.span, "the item is not assembly"),
-        }
+        l.naked_asm(&item.asm)
     }
 }

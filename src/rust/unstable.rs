@@ -24,6 +24,7 @@ pub enum Unstable {
     MacroAttr,
     MacroDerive,
     MetaVarConcat,
+    NakedRustAbi,
     MetaVarExpr,
     NegativeImpl,
     ReprSimd,
@@ -96,6 +97,10 @@ impl Unstable {
             ),
             MacroAttr => (&["macro_attr"], "`macro_rules!` attributes are unstable"),
             MacroDerive => (&["macro_derive"], "`macro_rules!` derives are unstable"),
+            NakedRustAbi => (
+                &["naked_functions_rustic_abi"],
+                "`#[naked]` is currently unstable on `extern \"Rust\"` functions",
+            ),
             MetaVarConcat => (
                 &["macro_metavar_expr_concat"],
                 "the `concat` meta-variable expression is unstable",

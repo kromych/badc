@@ -956,13 +956,27 @@ pub struct FnDecl {
     /// Shared by the clones of the declaration, as the body is.
     pub params: alloc::rc::Rc<[FnParam]>,
     pub ret: Option<TypeExpr>,
-    pub body: Option<alloc::rc::Rc<Block>>,
+    pub body: Option<FnBody>,
     /// The feature that crates other than the library must turn on to use the function.
     pub unstable: Option<alloc::rc::Rc<str>>,
     /// The same for its use in constants.
     pub unstable_in_constants: Option<alloc::rc::Rc<str>>,
     pub features: TargetFeatures,
     pub span: Span,
+}
+
+/// What a function does. The clones of its declaration share it.
+#[derive(Debug, Clone)]
+pub enum FnBody {
+    Block(Rc<Block>),
+    /// The `naked_asm!` that is all of a naked function.
+    Asm(Rc<NakedAsmExpr>),
+}
+
+impl From<Block> for FnBody {
+    fn from(block: Block) -> Self {
+        Self::Block(Rc::new(block))
+    }
 }
 
 impl FnDecl {
@@ -1946,11 +1960,19 @@ pub struct TryBlockExpr {
     pub body: Block,
 }
 
+/// The arguments of `naked_asm!` or `global_asm!`.
 #[derive(Debug, Clone)]
 pub struct NakedAsmExpr {
     pub templates: Vec<String>,
     pub operands: Vec<AsmOperandSpec>,
     pub options: AsmOptions,
+    /// The invocation.
+    pub span: Span,
+}
+
+impl NakedAsmExpr {
+    pub const MISPLACED: &str = "the `naked_asm!` macro can only be used in functions marked with \
+                                 `#[unsafe(naked)]`";
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1978,7 +2000,7 @@ impl Block {
 }
 
 impl AsmOperandSpec {
-    fn parts<'a>(&'a self, f: &mut dyn FnMut(ExprPart<'a>)) {
+    pub fn parts<'a>(&'a self, f: &mut dyn FnMut(ExprPart<'a>)) {
         match &self.kind {
             AsmOperandKind::In { expr, .. }
             | AsmOperandKind::Const(expr)

@@ -1,0 +1,40 @@
+== single traits in parentheses, inputs of assembly without a value
+use std::arch::asm;
+trait Named {
+    fn name(&self) -> &'static str;
+}
+impl Named for u8 {
+    fn name(&self) -> &'static str {
+        "u8"
+    }
+}
+extern crate self as here;
+fn one(x: &dyn (Named)) -> &'static str {
+    x.name()
+}
+fn two(x: impl (Named) + (Send) + (for<'a> Fn(&'a str) -> usize)) -> usize {
+    x("four")
+}
+impl<F: Fn(&str) -> usize> Named for F {
+    fn name(&self) -> &'static str {
+        "function"
+    }
+}
+fn three<X: (?Sized) + (here::Named)>(x: &X) -> &'static str {
+    x.name()
+}
+fn leaves(end: bool) -> u32 {
+    if end {
+        return 7;
+    }
+    unsafe {
+        asm!("/* {0} */", in(reg) return 8);
+    }
+}
+fn main() {
+    println!("{} {} {}", one(&1u8), two(|s: &str| s.len()), three(&2u8));
+    println!("{} {}", leaves(true), leaves(false));
+}
+-- prints
+u8 4 u8
+7 8

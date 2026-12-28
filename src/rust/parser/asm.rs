@@ -12,7 +12,12 @@ use crate::rust::span::Span;
 use crate::rust::token::{Kw, Token, TokenKind};
 
 impl Parser<'_> {
-    pub(super) fn parse_asm(&self, args: Vec<Token>) -> Result<InlineAsmExpr, RustError> {
+    /// The arguments of `asm!`, or of the macro `fixed`, whose code cannot depend on registers.
+    pub(super) fn parse_asm(
+        &self,
+        args: Vec<Token>,
+        fixed: Option<&str>,
+    ) -> Result<InlineAsmExpr, RustError> {
         let mut sub = self.sub_parser(args);
         let (mut asm, mut disabled) = (InlineAsmExpr::default(), InlineAsmExpr::default());
         let mut has_operands = false;
@@ -24,7 +29,7 @@ impl Parser<'_> {
             };
             has_operands |= sub.at_asm_operand();
             if has_operands {
-                sub.parse_asm_operand(into)?;
+                sub.parse_asm_operand(into, fixed)?;
             } else {
                 let template = sub.parse_expr()?;
                 let ExprKind::StrLit(text) = template.kind else {
@@ -43,22 +48,19 @@ impl Parser<'_> {
         Ok(asm)
     }
 
-    /// The arguments of `name!`, which allows no operands with registers.
+    /// The arguments of `name!`, which is `naked_asm` or `global_asm`.
     pub(super) fn parse_fixed_asm(
         &self,
         name: &str,
         args: Vec<Token>,
         span: Span,
     ) -> Result<Box<NakedAsmExpr>, RustError> {
-        let asm = self.parse_asm(args)?;
-        if !asm.clobber_abis.is_empty() {
-            let message = format!("the `clobber_abi` operand cannot be used with `{name}!`");
-            return Err(RustError::new(Phase::Macro, span, message));
-        }
+        let asm = self.parse_asm(args, Some(name))?;
         Ok(Box::new(NakedAsmExpr {
             templates: asm.templates,
             operands: asm.operands,
             options: asm.options,
+            span,
         }))
     }
 
@@ -94,7 +96,11 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_asm_operand(&mut self, asm: &mut InlineAsmExpr) -> Result<(), RustError> {
+    fn parse_asm_operand(
+        &mut self,
+        asm: &mut InlineAsmExpr,
+        fixed: Option<&str>,
+    ) -> Result<(), RustError> {
         const EXPECTED: &str = "an operand, `clobber_abi`, or `options`";
         let start = self.cur().span;
         let mut name = None;
@@ -110,10 +116,20 @@ impl Parser<'_> {
                 None => return self.asm_error(EXPECTED),
             },
         };
+        if let Some(fixed) = fixed
+            && !matches!(word.as_str(), "const" | "sym" | "options")
+        {
+            // The code is all of a function or a file (Reference, `asm.operand-type`).
+            let message = match word.as_str() {
+                "clobber_abi" => format!("`clobber_abi` cannot be used with `{fixed}!`"),
+                word => format!("the `{word}` operand cannot be used with `{fixed}!`"),
+            };
+            return Err(RustError::new(Phase::Macro, self.cur().span, message));
+        }
         let kind = match word.as_str() {
             "options" if name.is_none() => {
                 self.advance();
-                return self.parse_asm_options(&mut asm.options);
+                return self.parse_asm_options(&mut asm.options, fixed);
             }
             "clobber_abi" if name.is_none() => {
                 self.advance();
@@ -220,10 +236,22 @@ impl Parser<'_> {
         Ok(Some(Box::new(self.parse_expr()?)))
     }
 
-    fn parse_asm_options(&mut self, options: &mut AsmOptions) -> Result<(), RustError> {
+    fn parse_asm_options(
+        &mut self,
+        options: &mut AsmOptions,
+        fixed: Option<&str>,
+    ) -> Result<(), RustError> {
         self.expect(&TokenKind::LParen)?;
         while !self.eat(&TokenKind::RParen) {
-            match self.asm_word().as_deref() {
+            let word = self.asm_word();
+            if let (Some(fixed), Some(word)) = (fixed, &word)
+                && !matches!(word.as_str(), "att_syntax" | "raw")
+            {
+                // They say something about the code around it (Reference, `asm.options`).
+                let message = format!("the `{word}` option cannot be used with `{fixed}!`");
+                return Err(RustError::new(Phase::Macro, self.cur().span, message));
+            }
+            match word.as_deref() {
                 Some("pure") => options.pure_asm = true,
                 Some("nomem") => options.nomem = true,
                 Some("readonly") => options.readonly = true,

@@ -99,25 +99,10 @@ pub(super) struct FnIrGen<'a, 'b> {
     pub(super) landings: Landings,
 }
 
-fn extract_naked_asm_block(block: &HirBlock) -> Option<&str> {
-    if block.stmts.is_empty()
-        && let Some(t) = &block.tail
-    {
-        return extract_naked_asm(t);
-    }
-    if block.tail.is_none()
-        && block.stmts.len() == 1
-        && let HirStmt::Expr { expr, .. } = &block.stmts[0]
-    {
-        return extract_naked_asm(expr);
-    }
-    None
-}
-
-fn extract_naked_asm(expr: &HirExpr) -> Option<&str> {
-    match &expr.kind {
+/// The code of a naked function, which has no other body.
+fn code_of_naked(f: &HirFn) -> Option<&str> {
+    match &f.body.tail.as_ref()?.kind {
         HirExprKind::NakedAsm(na) => Some(na.template.as_str()),
-        HirExprKind::Block { block, .. } => extract_naked_asm_block(block),
         _ => None,
     }
 }
@@ -126,7 +111,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     let ent_pc = m.fn_ent_pcs[&f.id];
     let abi = m.fn_abis[&f.id].clone();
 
-    if let Some(asm_text) = extract_naked_asm_block(&f.body) {
+    if let Some(asm_text) = code_of_naked(f) {
         let mut b =
             SsaBuilder::with_movable_slots(ent_pc, abi.params.len(), f.head.call.is_variadic, 0);
         b.set_conv(abi.conv);

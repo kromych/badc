@@ -1074,7 +1074,7 @@ impl Sema {
                 is_const: has_derive_const(&pd.attrs, name),
                 params: params.into(),
                 ret,
-                body: Some(alloc::rc::Rc::new(block)),
+                body: Some(block.into()),
                 span: D,
                 unstable: None,
                 unstable_in_constants: None,

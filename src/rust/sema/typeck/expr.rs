@@ -55,6 +55,13 @@ fn reads_value(p: &Pat) -> bool {
     }
 }
 
+/// Whether a register has a value before or after the assembly.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Direction {
+    In,
+    Out,
+}
+
 impl Checker<'_> {
     pub(super) fn expr(&mut self, e: &Expr, exp: Expect) -> Res<Ty> {
         let outer = core::mem::replace(&mut self.diverges, false);
@@ -392,10 +399,7 @@ impl Checker<'_> {
                 self.out.offsets.insert(expr_key(e), (of, path));
                 Ok(self.sema.tys.usize())
             }
-            ExprKind::NakedAsm(a) => {
-                self.asm_operands(&a.operands)?;
-                Ok(self.sema.tys.never)
-            }
+            ExprKind::NakedAsm(_) => self.err(NakedAsmExpr::MISPLACED),
             ExprKind::InlineAsm(a) => {
                 let reaches_end = self.asm_operands(&a.operands)?;
                 Ok(match a.options.noreturn && !reaches_end {
@@ -1650,7 +1654,7 @@ impl Checker<'_> {
     }
 
     /// Checks the operands of an `asm!`. The result says whether the end of a label is reached.
-    fn asm_operands(&mut self, operands: &[AsmOperandSpec]) -> Res<bool> {
+    pub(super) fn asm_operands(&mut self, operands: &[AsmOperandSpec]) -> Res<bool> {
         let mut reaches_end = false;
         for o in operands {
             match &o.kind {
@@ -1696,28 +1700,27 @@ impl Checker<'_> {
     /// The place that a register is for.
     fn asm_place(&mut self, e: &Expr) -> Res<()> {
         let ty = self.expr(e, Expect::None)?;
-        self.registers.push((ty, e.span));
+        self.registers.push((ty, e.span, Direction::Out));
         Ok(())
     }
 
     /// Whether the values of registers have types that fit there. Later statements can determine
     /// the types.
     pub(super) fn check_registers(&mut self) -> Res<()> {
-        for (ty, span) in core::mem::take(&mut self.registers) {
+        for (ty, span, direction) in core::mem::take(&mut self.registers) {
             self.span = span;
             let ty = self.known(ty)?;
-            self.fits_register(ty)?;
+            // An input without a value ends the code before the assembly.
+            if direction == Direction::Out || ty != self.sema.tys.never {
+                self.fits_register(ty)?;
+            }
         }
         Ok(())
     }
 
     fn fits_register(&mut self, ty: Ty) -> Res<()> {
         let fits = match self.kind(ty) {
-            TyKind::Int(_)
-            | TyKind::Float(_)
-            | TyKind::FnPtr(_)
-            | TyKind::Never
-            | TyKind::Error => true,
+            TyKind::Int(_) | TyKind::Float(_) | TyKind::FnPtr(_) | TyKind::Error => true,
             TyKind::Ptr(_, t) if self.cx.is_unsized(t) => {
                 let ty = self.show(ty);
                 let message = "cannot use value of unsized pointer type";
@@ -1751,7 +1754,8 @@ impl Checker<'_> {
         if let Some(to) = to {
             self.coerce_expr(e, ty, to)?;
         }
-        self.registers.push((to.unwrap_or(ty), e.span));
+        self.registers
+            .push((to.unwrap_or(ty), e.span, Direction::In));
         Ok(())
     }
 }

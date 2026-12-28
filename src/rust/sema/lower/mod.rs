@@ -183,7 +183,7 @@ impl Sema {
     pub(crate) fn lower_fn(&mut self, id: FnId, def: DefId, args: &Args) -> Res<HirFn> {
         let types = self.body_types(def)?;
         let declared = self.def(def);
-        let Some((decl_params, Body::Block(body))) = self.body_of(declared) else {
+        let Some((decl_params, body)) = self.body_of(declared) else {
             return Err(self.type_error("the function has no body", self.tys.error));
         };
         let span = self.item_name(declared).1;
@@ -215,7 +215,17 @@ impl Sema {
             let locals = &mut l.frame().locals;
             ids.push(locals.param(LocalName::temp("caller"), ty, false, span));
         }
-        let body = l.fn_body(&body, ret, stmts)?;
+        let body = match &body {
+            Body::Block(body) => l.fn_body(body, ret, stmts)?,
+            Body::Value(value) => return l.err(value.span, "the function is a constant"),
+            Body::Asm(asm) => {
+                let asm = HirExprKind::NakedAsm(Box::new(l.naked_asm(asm)?));
+                HirBlock {
+                    tail: Some(Box::new(hir(asm, TY_NEVER, span))),
+                    ..HirBlock::empty(span)
+                }
+            }
+        };
         let locals = l.frames.pop().map(|f| f.locals).unwrap_or_default();
         Ok(self.hir_fn(id, ids, locals.0, body, span))
     }

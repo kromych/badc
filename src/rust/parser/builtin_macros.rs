@@ -94,7 +94,7 @@ impl Parser<'_> {
                 ExprKind::StrLit(path.join("::"))
             }
             "cfg" => ExprKind::BoolLit(self.predicate(&mut self.sub_parser(args), name)?),
-            "asm" => ExprKind::InlineAsm(Box::new(self.parse_asm(args)?)),
+            "asm" => ExprKind::InlineAsm(Box::new(self.parse_asm(args, None)?)),
             "naked_asm" => ExprKind::NakedAsm(self.parse_fixed_asm(name, args, span)?),
             "compile_error" => return error(self.string_argument(name, args, span)?),
             "env" | "option_env" => {

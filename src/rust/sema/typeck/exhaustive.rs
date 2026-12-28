@@ -228,6 +228,10 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Re
     match decl.body {
         Body::Block(b) => c.block(b),
         Body::Value(e) => c.expr(e),
+        Body::Asm(asm) => asm
+            .operands
+            .iter()
+            .for_each(|o| o.parts(&mut |p| c.part(p))),
     }
     c.found
 }

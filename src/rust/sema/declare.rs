@@ -477,7 +477,7 @@ impl Sema {
             is_const: false,
             params: Rc::new([]),
             ret: Some(path_ty(&["i32"])),
-            body: Some(Rc::new(block_of(Vec::new(), Some(call)))),
+            body: Some(block_of(Vec::new(), Some(call)).into()),
             span,
             unstable: None,
             unstable_in_constants: None,

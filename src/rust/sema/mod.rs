@@ -167,8 +167,7 @@ pub(crate) struct ModuleScope {
 #[derive(Debug, Clone)]
 pub(super) struct PendingGlobalAsm {
     pub(super) mod_id: usize,
-    pub(super) asm: NakedAsmExpr,
-    pub(super) span: Span,
+    pub(super) asm: Rc<NakedAsmExpr>,
 }
 
 #[derive(Debug, Clone)]

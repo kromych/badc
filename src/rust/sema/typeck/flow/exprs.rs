@@ -14,6 +14,7 @@ use super::control::{Decided, Dest, To};
 use super::scopes::Kind;
 use super::*;
 use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Edition;
 
 impl Builder<'_, '_> {
@@ -402,9 +403,8 @@ impl Builder<'_, '_> {
                 values.into_iter().for_each(|v| self.arrives(v));
                 Ok(self.made(result))
             }
-            ExprKind::NakedAsm(a) => {
-                self.asm(&a.operands)?;
-                Ok(self.nothing(e))
+            ExprKind::NakedAsm(_) => {
+                Err(RustError::new(Phase::Sema, e.span, NakedAsmExpr::MISPLACED))
             }
             ExprKind::InlineAsm(a) => {
                 self.needs_unsafe("use of inline assembly", e.span);

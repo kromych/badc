@@ -45,6 +45,7 @@ impl Evaluated {
         match (decl.body, def) {
             (Body::Value(_), Some(Def::Static(_))) => Some(Self::Static),
             (Body::Value(_), _) => Some(Self::Constant),
+            (Body::Asm(_), _) => None,
             (Body::Block(_), def) => {
                 let decl = def.and_then(|def| cx.sema.fn_decl(def));
                 decl.filter(|f| f.is_const).map(|_| Self::Function)

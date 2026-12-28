@@ -683,48 +683,84 @@ impl<'a> Parser<'a> {
                 Some(binder) => binder,
                 None => self.parse_binder()?,
             };
-            self.skip_constness();
-            if let Some(lifetime) = self.parse_lifetime() {
-                out.push(Bound::Outlives(lifetime));
-            } else if self.eat_kw(Kw::Use) {
-                let start = self.prev_span();
-                let args = match self.at_generic_args() {
-                    true => self.parse_type_generic_args()?,
-                    false => GenericArgs::EMPTY,
-                };
-                out.push(Bound::Captures(args, start.merge(self.prev_span())));
-            } else if self.eat(&TokenKind::LParen) {
-                if self.at(&TokenKind::Kw(Kw::Use)) {
-                    let message = "precise capturing lists may not be parenthesized";
-                    return Err(RustError::new(Phase::Parse, self.cur().span, message));
-                }
-                out.append(&mut self.parse_bounds()?);
-                self.expect(&TokenKind::RParen)?;
-            } else if self.eat(&TokenKind::Question) {
-                let start = self.prev_span();
-                match self.parse_bound(binder)? {
-                    Bound::Trait(mut b) => {
-                        b.span = start.merge(b.span);
-                        out.push(Bound::Relaxed(b));
-                    }
-                    _ => {
-                        let span = start.merge(self.prev_span());
-                        return Err(RustError::new(Phase::Parse, span, Bound::WRONGLY_RELAXED));
-                    }
-                }
-            } else if self.at(&TokenKind::FragOpen(FragGroup::Ty)) && !self.is_dry() {
-                let message = "expected a trait, found type";
-                return Err(RustError::new(Phase::Parse, self.cur().span, message));
-            } else if self.is_path_start() {
-                out.push(self.parse_bound(binder)?);
-            } else {
-                break;
+            match self.parse_any_bound(binder)? {
+                Some(bound) => out.push(bound),
+                None => break,
             }
             if plus == Plus::Outside || !self.cursor.eat_first(&TokenKind::Plus) {
                 break;
             }
         }
         Ok(out)
+    }
+
+    /// Parses one bound after its binder, if there is one.
+    fn parse_any_bound(&mut self, binder: Binder) -> Result<Option<Bound>, RustError> {
+        self.skip_constness();
+        if let Some(lifetime) = self.parse_lifetime() {
+            return Ok(Some(Bound::Outlives(lifetime)));
+        }
+        let start = self.cur().span;
+        if self.eat_kw(Kw::Use) {
+            let args = match self.at_generic_args() {
+                true => self.parse_type_generic_args()?,
+                false => GenericArgs::EMPTY,
+            };
+            return Ok(Some(Bound::Captures(args, start.merge(self.prev_span()))));
+        }
+        if self.eat(&TokenKind::LParen) {
+            return self.parse_bound_in_parentheses(binder, start).map(Some);
+        }
+        if self.eat(&TokenKind::Question) {
+            return match self.parse_bound(binder)? {
+                Bound::Trait(mut b) => {
+                    b.span = start.merge(b.span);
+                    Ok(Some(Bound::Relaxed(b)))
+                }
+                _ => {
+                    let span = start.merge(self.prev_span());
+                    Err(RustError::new(Phase::Parse, span, Bound::WRONGLY_RELAXED))
+                }
+            };
+        }
+        if self.at(&TokenKind::FragOpen(FragGroup::Ty)) && !self.is_dry() {
+            let message = "expected a trait, found type";
+            return Err(RustError::new(Phase::Parse, start, message));
+        }
+        match self.is_path_start() {
+            true => self.parse_bound(binder).map(Some),
+            false => Ok(None),
+        }
+    }
+
+    /// The bound after the parenthesis at `open`. That is one trait, with its binder after the
+    /// parenthesis (Reference, `bound.syntax`).
+    fn parse_bound_in_parentheses(
+        &mut self,
+        outer: Binder,
+        open: Span,
+    ) -> Result<Bound, RustError> {
+        let error = |span, message: &str| Err(RustError::new(Phase::Parse, span, message));
+        if !outer.is_empty() {
+            return error(open, "expected a trait, found type");
+        }
+        let binder = self.parse_binder()?;
+        let start = self.cur().span;
+        let bound = match self.parse_any_bound(binder)? {
+            Some(Bound::Outlives(_)) => {
+                return error(open, "lifetime bounds may not be parenthesized");
+            }
+            Some(Bound::Captures(..)) => {
+                return error(start, "precise capturing lists may not be parenthesized");
+            }
+            Some(bound) => bound,
+            None => return error(start, "expected a trait"),
+        };
+        if self.at(&TokenKind::Plus) {
+            return error(open, "incorrect parentheses around trait bounds");
+        }
+        self.expect(&TokenKind::RParen)?;
+        Ok(bound)
     }
 
     /// Takes `const`, `[const]`, or `~const` before a trait.

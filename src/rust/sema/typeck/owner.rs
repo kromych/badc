@@ -167,7 +167,7 @@ impl Sema {
     /// The parameters and the body of `def`, if its declaration has a body.
     pub(crate) fn body_of(&self, def: Def) -> Option<(Rc<[FnParam]>, Body)> {
         if let Some(f) = self.fn_decl(def) {
-            let body = Body::Block(Rc::clone(f.body.as_ref()?));
+            let body = Body::from(f.body.as_ref()?);
             return Some((Rc::clone(&f.params), body));
         }
         let value = Rc::clone(self.value_of(def)?);

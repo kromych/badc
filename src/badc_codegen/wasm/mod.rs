@@ -33,7 +33,9 @@ use crate::badc_codegen::diag::{Code, Diagnostic, Sink};
 use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::init_table::{InitTable, init_order};
 use crate::badc_codegen::ir::{FunctionSsa, Inst};
+use crate::badc_codegen::passes::mem_calls;
 use crate::badc_codegen::program::{AliasBind, Program};
+use crate::badc_codegen::ssa::pipeline::Pass;
 use crate::badc_codegen::symbol::Linkage;
 use crate::badc_codegen::symbol::SymbolClass;
 use crate::badc_codegen::target::Target;
@@ -46,6 +48,15 @@ use encode::{MemArg, ValType, WasmEncoder, desc};
 use reloc::{
     WasmInitFunc, WasmReloc, WasmSegInfo, WasmSym, reloc_type, seg_flag, sym_flag, sym_kind,
 };
+
+/// The -O passes of this target, ahead of the last shared ones.
+static PASSES: &[Pass] = &[Pass {
+    name: "passes::mem_calls::expand_blocks",
+    when: |_, _| true,
+    run: |_, funcs| {
+        crate::badc_codegen::ssa::pool::for_each_mut(funcs, mem_calls::expand_blocks);
+    },
+}];
 
 /// Default shadow-stack reservation (1 MiB, matching WASI SDK default).
 pub const DEFAULT_STACK_SIZE: u32 = 1_048_576;
@@ -479,7 +490,7 @@ pub fn lower_unit(
         None,
         LowerMode::Full,
         "wasm32",
-        &[],
+        PASSES,
         &mut sink,
     )?;
 
@@ -1052,7 +1063,7 @@ fn pull_compiler_rt(
             None,
             LowerMode::Full,
             "wasm32",
-            &[],
+            PASSES,
             &mut rt_sink,
         )?;
         let own: BTreeSet<String> = m.strong.iter().chain(&m.weak).cloned().collect();

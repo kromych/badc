@@ -22,9 +22,75 @@ const MAX_MOVE_ACCESSES: usize = 8;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa], program: &Program) {
     let library = LibraryCalls::of(program);
-    if !library.is_empty() {
+    if !library.is_empty() || program.target.is_wasm() {
         crate::badc_codegen::ssa::pool::for_each_mut(funcs, |f| run_one(f, &library));
     }
+}
+
+/// The most loads or stores that take the place of a block copy or fill on WebAssembly.
+const MAX_BLOCK_ACCESSES: usize = 8;
+
+/// Puts loads and stores in place of the block copies and fills of a few bytes. For WebAssembly,
+/// whose instructions for them check the bounds of the blocks and often call into the engine.
+pub(crate) fn expand_blocks(func: &mut FunctionSsa) {
+    let mut plan = Plan {
+        first: func.insts.len() as ValueId,
+        ins: Vec::new(),
+    };
+    let mut expanded: Vec<ValueId> = Vec::new();
+    for v in func.blocks.iter().flat_map(|b| b.inst_range.clone()) {
+        let (dst, src, size, align) = match func.insts[v as usize] {
+            Inst::Mcpy {
+                dst,
+                src,
+                size,
+                align,
+            } => (dst, Some(src), size, align),
+            Inst::Mzero { dst, size, align } => (dst, None, size, align),
+            _ => continue,
+        };
+        let accesses = overlapping(size);
+        if accesses.is_empty() || accesses.len() > MAX_BLOCK_ACCESSES {
+            continue;
+        }
+        let at = At::Before(v);
+        for (disp, width) in accesses {
+            let align = misalignment(align, disp, width);
+            let value = match src {
+                Some(src) => plan.push(at, load((src, disp), width, align)),
+                None => plan.push(at, Inst::Imm(0)),
+            };
+            plan.push(at, store((dst, disp), width, align, value));
+        }
+        expanded.push(v);
+    }
+    if expanded.is_empty() {
+        return;
+    }
+    let rewrite = tape::insert(func, &plan.ins);
+    for v in expanded {
+        func.blank(rewrite.remap[v as usize] as usize);
+    }
+}
+
+/// The offsets and widths of accesses that cover `size` bytes. An odd rest is covered with some
+/// of the bytes before it.
+fn overlapping(size: i64) -> Vec<(i32, u32)> {
+    let (mut at, mut out) = (0, Vec::new());
+    while at < size && out.len() <= MAX_BLOCK_ACCESSES {
+        let left = size - at;
+        let covers = |w: &i64| *w >= left && *w <= size;
+        let width = match [4, 8].into_iter().find(covers) {
+            Some(width) if left < 8 && left.count_ones() > 1 => {
+                at = size - width;
+                width
+            }
+            _ => [8, 4, 2, 1].into_iter().find(|w| *w <= left).unwrap_or(1),
+        };
+        out.push((at as i32, width as u32));
+        at += width;
+    }
+    out
 }
 
 /// Puts the bulk memory instructions of WebAssembly in place of the calls that are left.
@@ -65,6 +131,18 @@ pub(crate) fn to_bulk_memory(funcs: &mut [FunctionSsa], program: &Program) {
     }
 }
 
+/// The library function that a bulk memory instruction does the work of.
+fn bulk_memory(inst: &Inst) -> Option<(LibraryFn, &[ValueId])> {
+    let Inst::Intrinsic { kind, args } = inst else {
+        return None;
+    };
+    match Intrinsic::from_i64(*kind)? {
+        Intrinsic::WasmMemoryCopy => Some((LibraryFn::Memmove, args)),
+        Intrinsic::WasmMemoryFill => Some((LibraryFn::Memset, args)),
+        _ => None,
+    }
+}
+
 fn run_one(func: &mut FunctionSsa, library: &LibraryCalls) {
     let mut expanded: Vec<(ValueId, ValueId)> = Vec::new();
     let mut plan = Plan {
@@ -72,7 +150,9 @@ fn run_one(func: &mut FunctionSsa, library: &LibraryCalls) {
         ins: Vec::new(),
     };
     for v in func.blocks.iter().flat_map(|b| b.inst_range.clone()) {
-        let Some((callee, &[dst, from, size])) = library.get(func, &func.insts[v as usize]) else {
+        let inst = &func.insts[v as usize];
+        let called = library.get(func, inst).or_else(|| bulk_memory(inst));
+        let Some((callee, &[dst, from, size])) = called else {
             continue;
         };
         let Inst::Imm(size) = func.insts[size as usize] else {
@@ -164,7 +244,8 @@ impl Plan {
                     _ => bytes & ((1 << (8 * width)) - 1),
                 };
                 let value = self.push(at, Inst::Imm(value));
-                self.store(func, at, (dst, disp), width, value);
+                let align = bound(func, (dst, disp), width);
+                self.push(at, store((dst, disp), width, align, value));
             }
             return true;
         }
@@ -189,52 +270,49 @@ impl Plan {
             return false;
         }
         // All of the source is read before a part of the destination is written.
-        let load = |&(disp, width): &(i32, u32)| {
-            let load = Inst::Load {
-                addr: from,
-                disp,
-                kind: match width {
-                    1 => LoadKind::U8,
-                    2 => LoadKind::U16,
-                    4 => LoadKind::U32,
-                    _ => LoadKind::I64,
-                },
-                volatile: false,
-                align: bound(func, (from, disp), width),
-                pc_rel: false,
-            };
-            self.push(at, load)
+        let read = |&(disp, width): &(i32, u32)| {
+            let align = bound(func, (from, disp), width);
+            self.push(at, load((from, disp), width, align))
         };
-        let values: Vec<ValueId> = pieces.iter().map(load).collect();
+        let values: Vec<ValueId> = pieces.iter().map(read).collect();
         for ((disp, width), value) in pieces.into_iter().zip(values) {
-            self.store(func, at, (dst, disp), width, value);
+            let align = bound(func, (dst, disp), width);
+            self.push(at, store((dst, disp), width, align, value));
         }
         true
     }
+}
 
-    fn store(
-        &mut self,
-        func: &FunctionSsa,
-        at: At,
-        (addr, disp): (ValueId, i32),
-        width: u32,
-        value: ValueId,
-    ) {
-        let store = Inst::Store {
-            addr,
-            disp,
-            value,
-            kind: match width {
-                1 => StoreKind::I8,
-                2 => StoreKind::I16,
-                4 => StoreKind::I32,
-                _ => StoreKind::I64,
-            },
-            volatile: false,
-            align: bound(func, (addr, disp), width),
-            pc_rel: false,
-        };
-        self.push(at, store);
+fn load((addr, disp): (ValueId, i32), width: u32, align: u8) -> Inst {
+    Inst::Load {
+        addr,
+        disp,
+        kind: match width {
+            1 => LoadKind::U8,
+            2 => LoadKind::U16,
+            4 => LoadKind::U32,
+            _ => LoadKind::I64,
+        },
+        volatile: false,
+        align,
+        pc_rel: false,
+    }
+}
+
+fn store((addr, disp): (ValueId, i32), width: u32, align: u8, value: ValueId) -> Inst {
+    Inst::Store {
+        addr,
+        disp,
+        value,
+        kind: match width {
+            1 => StoreKind::I8,
+            2 => StoreKind::I16,
+            4 => StoreKind::I32,
+            _ => StoreKind::I64,
+        },
+        volatile: false,
+        align,
+        pc_rel: false,
     }
 }
 
@@ -268,7 +346,12 @@ fn alignment(func: &FunctionSsa, v: ValueId) -> u32 {
 
 /// The `align` of an access of `width` bytes: 0 if the address has the alignment of the width.
 fn bound(func: &FunctionSsa, (addr, disp): (ValueId, i32), width: u32) -> u8 {
-    let align = 1 << (disp | alignment(func, addr) as i32).trailing_zeros();
+    misalignment(alignment(func, addr), disp, width)
+}
+
+/// [`bound`], `disp` bytes from an address that has the alignment `of`.
+fn misalignment(of: u32, disp: i32, width: u32) -> u8 {
+    let align = 1 << (disp | of as i32).trailing_zeros();
     if align >= width { 0 } else { align as u8 }
 }
 
@@ -329,6 +412,85 @@ mod tests {
             };
             assert_eq!(count(&insts, is_store), 1);
         }
+    }
+
+    /// Every byte is covered, by accesses that lie in the block: one that
+    /// takes some twice instead of two for an odd rest.
+    #[test]
+    fn short_blocks_take_few_accesses() {
+        for size in 0..=80 {
+            let accesses = overlapping(size);
+            let bytes = |&(at, width): &(i32, u32)| i64::from(at)..i64::from(at) + i64::from(width);
+            let covered: alloc::collections::BTreeSet<i64> =
+                accesses.iter().flat_map(bytes).collect();
+            if accesses.len() <= MAX_BLOCK_ACCESSES {
+                assert!(covered.into_iter().eq(0..size), "{size}: {accesses:?}");
+            }
+        }
+        let widths = |size| overlapping(size).iter().map(|a| a.1).collect::<Vec<u32>>();
+        assert_eq!(widths(3), [2, 1]);
+        assert_eq!(widths(7), [4, 4]);
+        assert_eq!(widths(13), [8, 8]);
+        assert_eq!(widths(33), [8, 8, 8, 8, 1]);
+        assert_eq!(widths(64).len(), MAX_BLOCK_ACCESSES);
+        assert!(widths(65).len() > MAX_BLOCK_ACCESSES);
+    }
+
+    /// Each load is stored before the next one, and the accesses state the
+    /// alignment that the block has.
+    #[test]
+    fn a_short_copy_and_a_fill_are_loads_and_stores() {
+        let expanded = |size| {
+            let mut b = SsaBuilder::hand_built(1, 2, false);
+            let dst = b.param_ref(0, LoadKind::I64);
+            let src = b.param_ref(1, LoadKind::I64);
+            b.mcpy(dst, src, size, 4);
+            b.mzero(src, size, 8);
+            b.return_(dst);
+            let mut f = b.finish();
+            expand_blocks(&mut f);
+            verify::check(&f).unwrap();
+            let ids = f.blocks.iter().flat_map(|b| b.inst_range.clone());
+            let insts = ids.map(|v| f.insts[v as usize].clone());
+            insts.collect::<Vec<Inst>>()
+        };
+        let is_block = |i: &Inst| matches!(i, Inst::Mcpy { .. } | Inst::Mzero { .. });
+        let insts = expanded(20);
+        assert_eq!(count(&insts, is_block), 0);
+        let accesses: Vec<(i32, u8, bool)> = (insts.iter())
+            .filter_map(|i| match *i {
+                Inst::Load { disp, align, .. } => Some((disp, align, true)),
+                Inst::Store { disp, align, .. } => Some((disp, align, false)),
+                _ => None,
+            })
+            .collect();
+        let copied = [(0, 4), (8, 4), (16, 0)];
+        let copied = copied.map(|(at, align)| [(at, align, true), (at, align, false)]);
+        let filled = [(0, 0, false), (8, 0, false), (16, 0, false)];
+        assert_eq!(accesses, [copied.as_flattened(), &filled].concat());
+        assert_eq!(count(&expanded(65), is_block), 2);
+    }
+
+    /// A bulk memory instruction of a constant size is a call like the others.
+    #[test]
+    fn a_bulk_move_of_a_few_bytes_reads_before_it_writes() {
+        let mut b = SsaBuilder::hand_built(1, 2, false);
+        let dst = b.param_ref(0, LoadKind::I64);
+        let src = b.param_ref(1, LoadKind::I64);
+        let size = b.imm(12);
+        let copy = Intrinsic::WasmMemoryCopy as i64;
+        let moved = b.intrinsic(copy, alloc::vec![dst, src, size]);
+        b.return_(moved);
+        let insts = after(b.finish(), LibraryFn::Memcpy);
+        let order: Vec<bool> = (insts.iter())
+            .filter_map(|i| match i {
+                Inst::Load { .. } => Some(true),
+                Inst::Store { .. } => Some(false),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, [true, true, false, false]);
+        assert_eq!(count(&insts, |i| matches!(i, Inst::Intrinsic { .. })), 0);
     }
 
     #[test]

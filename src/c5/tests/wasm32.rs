@@ -1247,6 +1247,67 @@ fn wasm32_objects_behind_an_address_are_in_locals() {
     check_wasm_src(&mut NodeWorker::spawn(), src);
 }
 
+/// Copies and fills of up to eight words are loads and stores, longer ones
+/// the instructions for them. A move may overlap.
+#[test]
+fn wasm32_short_copies_are_loads_and_stores() {
+    let src = r#"
+        struct P { int a, b, c, d; };
+        void assign(struct P *to, const struct P *from) { *to = *from; }
+        void copy7(char *to, const char *from) { __builtin_memcpy(to, from, 7); }
+        void copy64(char *to, const char *from) { __builtin_memcpy(to, from, 64); }
+        void move16(char *to, const char *from) { __builtin_memmove(to, from, 16); }
+        void clear24(char *to) { __builtin_memset(to, 0, 24); }
+        void copy65(char *to, const char *from) { __builtin_memcpy(to, from, 65); }
+        void clear65(char *to) { __builtin_memset(to, 0, 65); }
+
+        static char from[80], to[80];
+        static int check(int copied, char past) {
+            for (int i = 0; i < 80; i++) {
+                if (to[i] != (i < copied ? from[i] : past)) return 1;
+                to[i] = past;
+            }
+            return 0;
+        }
+        int main(void) {
+            for (int i = 0; i < 80; i++) from[i] = (char)(i + 1), to[i] = -1;
+            int failures = 0;
+            assign((struct P *)to, (const struct P *)from), failures += check(16, -1);
+            copy7(to, from), failures += check(7, -1);
+            copy64(to, from), failures += check(64, -1);
+            copy65(to, from), failures += check(65, -1);
+            move16(to, from), failures += check(16, -1);
+            move16(from + 3, from);
+            for (int i = 0; i < 16; i++) failures += from[i + 3] != i + 1;
+            clear24(to);
+            for (int i = 0; i < 80; i++) failures += to[i] != (i < 24 ? 0 : -1);
+            clear65(to);
+            for (int i = 0; i < 80; i++) failures += to[i] != (i < 65 ? 0 : -1);
+            return failures;
+        }"#;
+    let listing = emit_wasm(src, true, true).listing;
+    for (name, bulk) in [
+        ("assign", None),
+        ("copy7", None),
+        ("copy64", None),
+        ("move16", None),
+        ("clear24", None),
+        ("copy65", Some("memory.copy")),
+        ("clear65", Some("memory.fill")),
+    ] {
+        let body = listing
+            .split_once(&format!("(func ${name} "))
+            .expect(name)
+            .1;
+        let body = body.split_once("\n  )").expect("the end of a function").0;
+        let found = ["memory.copy", "memory.fill"]
+            .into_iter()
+            .find(|op| body.contains(op));
+        assert_eq!(found, bulk, "{name}:\n{body}");
+    }
+    check_wasm_src(&mut NodeWorker::spawn(), src);
+}
+
 /// The golden fib.c module folds to a constant at -O. Keep a separate
 /// execution check whose recursive calls depend on a runtime load.
 #[test]

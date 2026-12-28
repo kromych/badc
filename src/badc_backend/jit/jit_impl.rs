@@ -5,6 +5,7 @@ use crate::badc_backend::RunSources as Sources;
 use crate::badc_backend::object::weak_undef;
 use crate::badc_codegen::diag::{Code, Diagnostic};
 use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::init_table::{InitTable, TableSlot, init_order};
 use crate::badc_codegen::program::Program;
 use crate::badc_codegen::ssa::shadow;
 use crate::badc_codegen::target::Target;
@@ -1379,77 +1380,39 @@ pub(super) fn load(
     #[cfg(not(feature = "linker"))]
     let ahead = 0;
     let place = |i: usize| crate::badc_backend::joined::link_position(i, ahead);
-    // Constructor / destructor addresses in `.init_array` layout
-    // order (prioritized ascending, then unprioritized, by link order
-    // within a priority). Resolved
-    // through `pc_to_native`; DCE keeps these functions (they are
-    // roots), so a present entry is expected.
-    let ordered_addrs = |dtor: bool| -> Vec<usize> {
-        let mut v: Vec<(Option<u32>, usize, usize)> = Vec::new();
-        for (i, (unit, at)) in bound.iter().zip(&placed).enumerate() {
-            let funcs = unit
-                .program
-                .init_funcs
-                .iter()
-                .filter(|f| f.is_destructor == dtor);
-            for f in funcs {
-                if let Some(&off) = unit.build.pc_to_native.get(f.ent_pc)
-                    && off != usize::MAX
-                {
-                    v.push((f.priority, place(i), at.code.as_ptr() as usize + off));
-                }
+    // The functions that run at the start and at the end: those that a unit
+    // lists in its data, then its constructors and destructors. DCE keeps
+    // these functions (they are roots), so a present entry is expected.
+    let mut entries: Vec<(usize, InitTable, usize)> = Vec::new();
+    for (i, (unit, at)) in bound.iter().zip(&placed).enumerate() {
+        for TableSlot { table, offset } in unit.program.table_slots() {
+            if let InitTable::Crt(t) = &table
+                && t.starts_with('L')
+            {
+                return Err(C5Error::hard(
+                    crate::badc_codegen::diag::Code::UNSUPPORTED,
+                    format!(
+                        "JIT: `.CRT$X{t}` holds TLS callbacks, which need an image's TLS directory"
+                    ),
+                ));
+            }
+            let slot = (at.data_vmaddr as usize + offset) as *const usize;
+            // SAFETY: the slot lies in the unit's mapped, patched data.
+            let f = unsafe { slot.read_unaligned() };
+            if f != 0 {
+                entries.push((place(i), table, f));
             }
         }
-        v.sort_by_key(|&(p, place, _)| (p.is_none(), p.unwrap_or(0), place));
-        v.into_iter().map(|(.., addr)| addr).collect()
-    };
-    // The C runtime's `.CRT$X*` tables, ordered as link.exe orders a
-    // grouped section: by section name, then unit and slot. The
-    // initializers and constructors run ahead of the constructors above,
-    // the pre-terminators and terminators after the destructors, each
-    // table forward as the MSVC runtime calls it.
-    let mut crt: Vec<(&str, usize, usize)> = Vec::new();
-    for (i, (unit, at)) in bound.iter().zip(&placed).enumerate() {
-        let mut tables: Vec<_> = (unit.program.symbols.iter())
-            .filter(|s| {
-                s.class == crate::badc_codegen::symbol::SymbolClass::Glo as i64 && s.defined_here
-            })
-            .filter_map(|s| Some((s.section_name.as_deref()?.strip_prefix(".CRT$X")?, s)))
-            .collect();
-        if let Some((t, _)) = tables.iter().find(|(t, _)| t.starts_with('L')) {
-            return Err(C5Error::hard(
-                crate::badc_codegen::diag::Code::UNSUPPORTED,
-                format!(
-                    "JIT: `.CRT$X{t}` holds TLS callbacks, which need an image's TLS directory"
-                ),
-            ));
-        }
-        tables.retain(|(t, _)| matches!(t.as_bytes().first(), Some(b'I' | b'C' | b'P' | b'T')));
-        tables.sort_by_key(|(_, s)| s.val);
-        for (t, s) in tables {
-            for k in 0..s.data_byte_size.max(0) as usize / 8 {
-                let slot = (at.data_vmaddr as usize + s.val as usize + k * 8) as *const usize;
-                // SAFETY: the slot lies in the unit's mapped, patched data.
-                let f = unsafe { slot.read_unaligned() };
-                if f != 0 {
-                    crt.push((t, place(i), f));
-                }
+        for f in &unit.program.init_funcs {
+            if let Some(&off) = unit.build.pc_to_native.get(f.ent_pc)
+                && off != usize::MAX
+            {
+                entries.push((place(i), f.table(), at.code.as_ptr() as usize + off));
             }
         }
     }
-    crt.sort_by_key(|&(t, place, _)| (t, place));
-    let table = |t: u8| {
-        (crt.iter())
-            .filter(move |e| e.0.as_bytes()[0] == t)
-            .map(|e| e.2)
-    };
-    let init_addrs: Vec<usize> = (table(b'I').chain(table(b'C')))
-        .chain(ordered_addrs(false))
-        .collect();
-    let crt_exit: Vec<usize> = table(b'P').chain(table(b'T')).collect();
-    let fini_addrs: Vec<usize> = (crt_exit.into_iter().rev())
-        .chain(ordered_addrs(true))
-        .collect();
+    entries.sort_by_key(|e| e.0);
+    let order = init_order(entries.into_iter().map(|(_, table, f)| (table, f)));
 
     let symbols = (links.iter())
         .map(|(name, &(r, _))| (name.clone(), address(r) as usize))
@@ -1459,8 +1422,8 @@ pub(super) fn load(
         bound,
         placed,
         symbols,
-        init: init_addrs,
-        fini: fini_addrs,
+        init: order.init,
+        fini: order.fini,
         entry,
     })
 }

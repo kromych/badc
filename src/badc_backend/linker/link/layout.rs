@@ -1,13 +1,14 @@
 //! Place code, data and initialization arrays across input objects.
 
 use super::{
-    BTreeSet, BlobMap, C5Error, Code, FamilyMaps, InitArray, InitTable, InitTarget, Link, MODULE,
+    BTreeSet, BlobMap, C5Error, Code, FamilyMaps, InitArray, InitTarget, Link, MODULE,
     MovedSection, NamedExtent, NativeMachine, NativeReloc, NativeSymSection, STV_HIDDEN,
     STV_PROTECTED, SectionContribution, SectionFamily, TLS_DIRECTORY, ToString, Vec, align_up,
     align_usize, bss_alignment, copy_candidates, copy_prefix, format, group_named_bytes,
     group_named_zerofill, init_fini_frame, is_branch_reloc, link_err, moved_prefix_len,
     named_prefix_len, pe_code_section_align, plt_stub,
 };
+use crate::badc_codegen::init_table::init_order;
 
 impl<'a> Link<'a> {
     /// Keep a byte behind `fam`'s unmoved run when a label names its end.
@@ -428,7 +429,7 @@ impl<'a> Link<'a> {
 
     pub(super) fn lay_out_init_fini_arrays(&mut self) -> Result<(), C5Error> {
         let objs = self.objs;
-        let (mut init, mut fini, mut crt) = (Vec::new(), Vec::new(), Vec::new());
+        let mut entries = Vec::new();
         for (i, obj) in objs.iter().enumerate() {
             for f in &obj.init_funcs {
                 // A displaced group's table section went with its group.
@@ -439,35 +440,19 @@ impl<'a> Link<'a> {
                     InitTarget::Text(at) => Ok(self.text_map[i].at(*at)),
                     InitTarget::Named(name) => Err(name.as_str()),
                 };
-                match &f.table {
-                    InitTable::Init(p) => init.push((*p, off)),
-                    InitTable::Fini(p) => fini.push((*p, off)),
-                    InitTable::Crt(t) => crt.push((t.as_str(), off)),
-                }
+                entries.push((f.table.clone(), off));
             }
         }
-        init.sort_by_key(|&(p, _)| (p.is_none(), p.unwrap_or(0)));
-        fini.sort_by_key(|&(p, _)| (p.is_none(), p.unwrap_or(0)));
-        crt.sort_by_key(|&(t, _)| t);
-        let table = |t: u8| {
-            (crt.iter())
-                .filter(move |e| e.0.as_bytes()[0] == t)
-                .map(|e| e.1)
-        };
+        let order = init_order(entries);
         // The `.init` function runs before every constructor and the `.fini`
         // one after every destructor, as DT_INIT and DT_FINI run around
         // the arrays (gABI, Initialization and Termination Functions).
         let init_entries: Vec<_> = (self.init_code.map(Ok).into_iter())
-            .chain(table(b'I'))
-            .chain(table(b'C'))
-            .chain(init.iter().map(|e| e.1))
+            .chain(order.init)
             .collect();
-        let crt_exit: Vec<_> = table(b'P').chain(table(b'T')).collect();
         let fini_entries: Vec<_> = (self.fini_code.map(Ok).into_iter())
-            .chain(crt_exit.into_iter().rev())
-            .chain(fini.iter().map(|e| e.1))
+            .chain(order.fini)
             .collect();
-        let tls_callbacks: Vec<_> = table(b'L').collect();
         let mut placed = |array: InitArray, entries: Vec<Result<u64, &'a str>>| {
             for (k, e) in entries.iter().enumerate() {
                 if let &Err(name) = e {
@@ -481,7 +466,7 @@ impl<'a> Link<'a> {
         };
         let init_entries = placed(InitArray::Init, init_entries);
         let fini_entries = placed(InitArray::Fini, fini_entries);
-        let tls_callbacks = placed(InitArray::TlsCallbacks, tls_callbacks);
+        let tls_callbacks = placed(InitArray::TlsCallbacks, order.tls_callbacks);
         (self.init_entries, self.fini_entries) = (init_entries, fini_entries);
         self.tls_callbacks = tls_callbacks;
         if !self.tls_callbacks.is_empty() && !self.pe_image {

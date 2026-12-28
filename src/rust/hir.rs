@@ -721,11 +721,6 @@ pub enum Placement {
     /// With the other data.
     Data,
     Section(String),
-    /// The static lists functions that run at the start of the program, or at its end.
-    Startup {
-        at_exit: bool,
-        priority: Option<u32>,
-    },
 }
 
 /// Where the memory of a static is.

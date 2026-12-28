@@ -179,23 +179,22 @@ extern "C" fn second() { println!("second"); }
 extern "C" fn third() { println!("third"); }
 #[used]
 #[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
-#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(any(target_os = "linux", target_family = "wasm"), unsafe(link_section = ".init_array"))]
 #[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
 static ONE: extern "C" fn() = first;
 #[used]
 #[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func,mod_init_funcs"))]
-#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(any(target_os = "linux", target_family = "wasm"), unsafe(link_section = ".init_array"))]
 #[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
 static TWO: [extern "C" fn(); 2] = [second, first];
 #[used]
 #[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__own_init,mod_init_funcs"))]
-#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(any(target_os = "linux", target_family = "wasm"), unsafe(link_section = ".init_array"))]
 #[cfg_attr(windows, unsafe(link_section = ".CRT$XCV"))]
 static THREE: extern "C" fn() = third;
 fn main() {
     println!("main {}", TWO.len());
 }
--- wasm lacks lists of initializers
 -- prints
 first
 second

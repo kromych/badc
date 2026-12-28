@@ -3,6 +3,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::badc_codegen::init_table::InitTable;
 use crate::badc_codegen::library_fns::LibraryFn;
 
 /// One `#pragma export(<name>)` resolved against the
@@ -47,6 +48,16 @@ pub struct InitFunc {
     pub priority: Option<u32>,
     /// `true` for `((destructor))`, `false` for `((constructor))`.
     pub is_destructor: bool,
+}
+
+impl InitFunc {
+    /// The table that the function's entry joins.
+    pub fn table(&self) -> InitTable {
+        match self.is_destructor {
+            true => InitTable::Fini(self.priority),
+            false => InitTable::Init(self.priority),
+        }
+    }
 }
 
 /// Where an alias symbol's binding comes from.

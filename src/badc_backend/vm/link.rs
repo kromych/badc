@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use super::ssa;
 use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::init_table::{InitTable, TableSlot, init_order};
 use crate::badc_codegen::ir::{FunctionSsa, Inst, Terminator};
 use crate::badc_codegen::program::Program;
 use crate::badc_codegen::symbol::Linkage;
@@ -557,7 +558,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
     let mut debug_info = collect_debug.then(super::debug::VmDebugInfo::default);
     let mut file_indices: BTreeMap<String, u32> = BTreeMap::new();
     let mut seen_ext_globals: BTreeSet<String> = BTreeSet::new();
-    let mut inits: Vec<(Option<u32>, usize, bool, usize)> = Vec::new();
+    let mut inits: Vec<(usize, InitTable, usize)> = Vec::new();
     for (k, mut u) in units.into_iter().enumerate() {
         let b = &bases[k];
         let internal: BTreeSet<String> = u.internal().into_iter().map(String::from).collect();
@@ -795,8 +796,23 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 slot_value(r)?,
             );
         }
+        for TableSlot { table, offset } in program.table_slots() {
+            let is_here = |at: u64| at == offset as u64;
+            let own = program.code_relocs.iter().find(|r| is_here(r.data_offset));
+            let mut others = program.extern_data_relocs.iter();
+            let pc = match own.map(|r| super::host_index_u64(r.target_ent_pc)) {
+                Some(pc) => match u.imports.get(&pc) {
+                    Some(name) => code(name),
+                    None => Some(b.code.at(pc)),
+                },
+                None => {
+                    (others.find(|r| is_here(r.data_offset))).and_then(|r| code(&r.symbol_name))
+                }
+            };
+            inits.extend(pc.map(|pc| (u.place, table, pc)));
+        }
         for f in &program.init_funcs {
-            inits.push((f.priority, u.place, f.is_destructor, b.code.at(f.ent_pc)));
+            inits.push((u.place, f.table(), b.code.at(f.ent_pc)));
         }
         if let Some(dbg) = debug_info.as_mut() {
             let file_map = merge_source_files(dbg, &mut file_indices, &u.program, &mut funcs);
@@ -895,17 +911,10 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             image[off..off + pw].copy_from_slice(&runtime.to_le_bytes()[..pw]);
         }
     }
-    // Constructors / destructors, ordered as the native `.init_array`
-    // path runs them: prioritized ascending, then unprioritized, by link
-    // order within a priority (a stable sort keeps a unit's source order).
-    inits.sort_by_key(|&(p, place, ..)| (p.is_none(), p.unwrap_or(0), place));
-    for (_, _, dtor, pc) in inits {
-        if dtor {
-            out.fini_pcs.push(pc);
-        } else {
-            out.init_pcs.push(pc);
-        }
-    }
+    // A stable sort keeps a unit's source order.
+    inits.sort_by_key(|e| e.0);
+    let order = init_order(inits.into_iter().map(|(_, table, pc)| (table, pc)));
+    (out.init_pcs, out.fini_pcs) = (order.init, order.fini);
     out.data = image;
     out.debug = debug_info;
     Ok(out)

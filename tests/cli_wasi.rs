@@ -985,6 +985,60 @@ int main(void) {
     );
 }
 
+/// The functions that a unit puts into `.init_array` and `.fini_array` run
+/// like its constructors and destructors, also those of another unit.
+#[test]
+fn wasi_functions_in_init_array_and_fini_array_run() {
+    let dir = tempdir("init_array");
+    write_src(
+        &dir,
+        "other.c",
+        r#"
+#include <stdio.h>
+void other(void) { puts("other"); }
+void last(void) { puts("last"); }
+"#,
+    );
+    write_src(
+        &dir,
+        "main.c",
+        r#"
+#include <stdio.h>
+#define IN(s) __attribute__((used, section(s))) static void (*const
+extern void other(void), last(void);
+static void first(void) { puts("first"); }
+static void second(void) { puts("second"); }
+__attribute__((constructor)) static void constructor(void) { puts("constructor"); }
+__attribute__((destructor)) static void destructor(void) { puts("destructor"); }
+IN(".init_array") a[])(void) = {second, other};
+IN(".init_array.00101") b)(void) = first;
+IN(".fini_array.00101") c)(void) = last;
+int main(void) { puts("main"); return 0; }
+"#,
+    );
+    for (target, level) in [
+        ("wasm32-wasi", "-O0"),
+        ("wasm32-wasi", "-O"),
+        ("wasm64-wasi", "-O"),
+    ] {
+        let target = format!("--target={target}");
+        must_badc(
+            &dir,
+            &[&target, level, "-o", "tables.wasm", "main.c", "other.c"],
+        );
+        let wasm = dir.join("tables.wasm");
+        if !common::engine_runs(&wasm) {
+            continue;
+        }
+        let res = run_wasi(&wasm, &["tables"], &[], &[], b"");
+        assert_eq!(res.exit, 0, "stderr={}", res.stderr);
+        assert_eq!(
+            res.stdout, "first\nsecond\nother\nconstructor\nmain\ndestructor\nlast\n",
+            "{target} {level}"
+        );
+    }
+}
+
 #[test]
 fn wasi_reactor_mode_no_entry() {
     let dir = tempdir("reactor");

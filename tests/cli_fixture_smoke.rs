@@ -2112,6 +2112,66 @@ fn main_receives_envp_in_an_image_and_under_the_jit() {
     }
 }
 
+/// The functions that a program lists itself, in the sections that the platform
+/// has for them, run at the start and at the end like constructors and
+/// destructors: in an image, and under `--jit` and `--interp`.
+#[test]
+fn functions_in_the_sections_of_startup_tables_run() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-startup-tables");
+    let src = dir.join("tables.c");
+    std::fs::write(
+        &src,
+        "#include <stdio.h>\n\
+         #define SAY(f) static void f(void) { puts(#f); }\n\
+         SAY(first) SAY(second) SAY(third) SAY(last)\n\
+         __attribute__((constructor)) static void constructor(void) { puts(\"constructor\"); }\n\
+         #if defined(_WIN32)\n\
+         #pragma section(\".CRT$XCB\", read)\n\
+         #pragma section(\".CRT$XCC\", read)\n\
+         #pragma section(\".CRT$XTB\", read)\n\
+         #define FIRST __declspec(allocate(\".CRT$XCB\"))\n\
+         #define LISTED __declspec(allocate(\".CRT$XCC\"))\n\
+         #define LAST __declspec(allocate(\".CRT$XTB\"))\n\
+         #elif defined(__APPLE__)\n\
+         #define FIRST __attribute__((used, section(\"__DATA,__mod_init_func\")))\n\
+         #define LISTED __attribute__((used, section(\"__DATA,__own,mod_init_funcs\")))\n\
+         #define LAST __attribute__((used))\n\
+         #else\n\
+         #define FIRST __attribute__((used, section(\".init_array.00101\")))\n\
+         #define LISTED __attribute__((used, section(\".init_array\")))\n\
+         #define LAST __attribute__((used, section(\".fini_array\")))\n\
+         #endif\n\
+         FIRST void (*const a)(void) = first;\n\
+         LISTED void (*const b[])(void) = {second, third};\n\
+         LAST void (*const c)(void) = last;\n\
+         int main(void) { puts(\"main\"); return 0; }\n",
+    )
+    .expect("write tables.c");
+    let run = |cmd: &mut Command, what: &str| {
+        let out = cmd.output().expect(what);
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{what}: {errors}");
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+    };
+    let start = "first\nsecond\nthird\nconstructor\nmain\n";
+    // The loader of macOS runs no functions that a section lists for the end.
+    let ends = !cfg!(target_os = "macos");
+    let expected = [start, if ends { "last\n" } else { "" }].concat();
+    for level in ["-O0", "-O"] {
+        let exe = dir.join(format!("tables{}", std::env::consts::EXE_SUFFIX));
+        run(
+            Command::new(badc).arg(level).arg(&src).arg("-o").arg(&exe),
+            "link",
+        );
+        assert_eq!(run(&mut Command::new(&exe), "image"), expected, "{level}");
+        for mode in ["--jit", "--interp"] {
+            let out = run(Command::new(badc).args([level, mode]).arg(&src), mode);
+            assert_eq!(out, expected, "{mode} {level}");
+        }
+    }
+}
+
 /// A handler a constructor installs with `atexit` runs in the platform's
 /// order relative to the destructors: before them where the C library walks
 /// `.fini_array` after its exit chain, after them on macOS, where each

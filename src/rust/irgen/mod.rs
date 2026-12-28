@@ -315,7 +315,6 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) binding_map: BTreeMap<String, i64>,
     pub(crate) exports: Vec<ExportedFunction>,
     pub(crate) exported_objects: Vec<String>,
-    pub(crate) init_funcs: Vec<crate::badc_codegen::program::InitFunc>,
     pub(crate) entry_pc: usize,
     pub(crate) variables: Vec<VariableInfo>,
     pub(crate) reachable_fns: Vec<bool>,
@@ -401,7 +400,6 @@ impl<'a> ModuleIrGen<'a> {
             binding_map: BTreeMap::new(),
             exports: Vec::new(),
             exported_objects: Vec::new(),
-            init_funcs: Vec::new(),
             entry_pc: 0,
             variables: Vec::new(),
             reachable_fns: reach.fns,
@@ -981,7 +979,7 @@ impl<'a> ModuleIrGen<'a> {
             }
             let link_section = match placement {
                 Placement::Section(name) => Some(name.as_str()),
-                Placement::Data | Placement::Startup { .. } => None,
+                Placement::Data => None,
             };
             let is_zst_marker = !g.is_thread_local && link_section.is_some() && raw_sz == 0;
             let object = match init {
@@ -997,22 +995,6 @@ impl<'a> ModuleIrGen<'a> {
             } else {
                 !g.is_mut && addresses.is_empty() && !self.hir.types.has_interior_mutability(g.ty)
             };
-            if let &Placement::Startup { at_exit, priority } = placement {
-                for (_, address) in addresses {
-                    if let HirAddress::Fn(id) = address
-                        && let Some(&pc) = self.fn_ent_pcs.get(id)
-                        && let Some(hf) = self.hir.fns.get(id.0 as usize)
-                    {
-                        self.init_funcs
-                            .push(crate::badc_codegen::program::InitFunc {
-                                name: hf.symbol(),
-                                ent_pc: pc,
-                                priority,
-                                is_destructor: at_exit,
-                            });
-                    }
-                }
-            }
             if g.is_thread_local {
                 let cur = self.tls_data.len();
                 let aligned = cur.next_multiple_of(al);
@@ -1071,8 +1053,7 @@ impl<'a> ModuleIrGen<'a> {
             sym.is_thread_local = g.is_thread_local;
             sym.storage_is_const = is_const;
             sym.section_name = link_section.map(String::from);
-            // The table of the functions is made from the static.
-            sym.is_used = *is_used && !matches!(placement, Placement::Startup { .. });
+            sym.is_used = *is_used;
             let export_glo = link_name.is_exported() || self.asm_sym_globals.contains(&g.id);
             sym.linkage = if export_glo {
                 Linkage::External
@@ -1380,7 +1361,7 @@ impl<'a> ModuleIrGen<'a> {
             ),
             symbols: self.symbols,
             extern_function_imports: self.extern_function_imports,
-            init_funcs: self.init_funcs,
+            init_funcs: Vec::new(),
             function_aliases: Vec::new(),
         }
     }

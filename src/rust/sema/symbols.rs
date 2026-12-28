@@ -7,7 +7,6 @@ use alloc::vec::Vec;
 use super::Sema;
 use super::resolve::{attr_str, inline_of};
 use super::typeck::defs::Res;
-use crate::badc_codegen::init_table::{InitTable, init_table};
 use crate::badc_codegen::mach_o_name::{MachOSection, name as mach_o_name};
 use crate::badc_codegen::target::BinaryFormat;
 use crate::rust::ast::{Attr, FnDecl, has_attr};
@@ -88,28 +87,15 @@ impl Sema {
         let Some(name) = Self::named_section(attrs) else {
             return Ok(Placement::Data);
         };
-        match self.config.target.binary_format() {
-            BinaryFormat::MachO => {
-                let spec = Self::mach_o_specifier(&name, span)?;
-                let at_exit = match (spec.kind_name(), spec.sect) {
-                    ("mod_init_funcs", _) | ("regular", "__mod_init_func") => false,
-                    ("mod_term_funcs", _) | ("regular", "__mod_term_func") => true,
-                    _ => return Self::mach_o_section(spec, false, span).map(Placement::Section),
-                };
-                let priority = None;
-                Ok(Placement::Startup { at_exit, priority })
-            }
-            BinaryFormat::Elf => {
-                let (at_exit, priority) = match init_table(&name) {
-                    Some(InitTable::Init(priority)) => (false, priority),
-                    Some(InitTable::Fini(priority)) => (true, priority),
-                    Some(InitTable::Crt(_)) | None => return Ok(Placement::Section(name)),
-                };
-                Ok(Placement::Startup { at_exit, priority })
-            }
-            // The linker orders the tables of the C runtime by the names of their sections.
-            _ => Ok(Placement::Section(name)),
+        if !self.is_mach_o() {
+            return Ok(Placement::Section(name));
         }
+        let spec = Self::mach_o_specifier(&name, span)?;
+        // The loader does not run the functions that a section lists for the end of a program.
+        if spec.kind_name() == "mod_term_funcs" {
+            return Ok(Placement::Data);
+        }
+        Self::mach_o_section(spec, false, span).map(Placement::Section)
     }
 
     /// The head of the function `decl` of `path`.

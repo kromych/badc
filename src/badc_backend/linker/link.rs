@@ -21,7 +21,7 @@ use crate::badc_codegen::error::C5Error;
 
 use super::got_relax::{self, is_x86_64_got_pcrel, is_x86_64_got_slot_ref};
 use super::object::{
-    EH_FRAME, ElfTpoffTarget, InitTable, InitTarget, NativeMachine, NativeObject, NativeReloc,
+    EH_FRAME, ElfTpoffTarget, InitTarget, NativeMachine, NativeObject, NativeReloc,
     NativeSymSection, NativeSymbol, RelocOrigin, RelocSite, SectionFamily, SharedLibrary, SymRef,
     reloc_desc,
 };

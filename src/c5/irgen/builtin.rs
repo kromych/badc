@@ -1014,6 +1014,13 @@ impl<'a> Walker<'a> {
             };
             arg_vals.push(v);
         }
+        // `va_copy` of a list of the other convention than the function's
+        // comes with the size of the list.
+        if let (Some(VaI::VaCopy), &[dst, src, _]) = (VaI::from_i64(kind), &arg_vals[..])
+            && let Expr::IntLit { val: size, .. } = *self.ast.expr(args[2])
+        {
+            return Ok(b.mcpy(dst, src, size, 8));
+        }
         // fma / fmaf (C99 7.12.13.1) lower to the fused node so
         // the three operands round once. The parser has already
         // coerced the arguments to the matching FP width.

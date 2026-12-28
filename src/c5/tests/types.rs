@@ -2857,6 +2857,58 @@ fn va_list_is_a_char_pointer_where_the_abi_makes_it_a_cursor() {
     }
 }
 
+/// gcc's names of the lists of both x86-64 conventions, which other targets
+/// do not have: the record of System V AMD64 3.5.7 and a pointer to the next
+/// argument.
+#[test]
+fn x86_64_has_the_va_list_of_both_conventions() {
+    use crate::{CompileOptions, Compiler, Target};
+    const SRC: &str = "typedef __builtin_ms_va_list ms;\n\
+        typedef __builtin_sysv_va_list sysv;\n\
+        struct held { char c; __builtin_ms_va_list m; __builtin_sysv_va_list s; };\n\
+        _Static_assert(__builtin_types_compatible_p(ms, char *), \"ms\");\n\
+        _Static_assert(sizeof(sysv) == 24 && _Alignof(sysv) == 8, \"sysv\");\n\
+        _Static_assert(sizeof(struct held) == 40, \"members\");\n\
+        _Static_assert(__builtin_types_compatible_p(__builtin_va_list, OWN), \"own\");\n\
+        void take(ms m, sysv s) {\n\
+          _Static_assert(sizeof m == 8 && sizeof s == 8 && sizeof *s == 24, \"adjusted\"); }\n";
+    let compile = |src: String, target| {
+        let opts = CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_prototypes(true);
+        Compiler::with_options(src, target, opts).compile()
+    };
+    for (target, own, record) in [
+        (Target::LinuxX64, "sysv", "va_list"),
+        (Target::WindowsX64, "ms", "__builtin_sysv_va_list"),
+        (Target::UefiX64, "ms", "__builtin_sysv_va_list"),
+    ] {
+        let program = compile(SRC.replace("OWN", own), target);
+        let program = program.unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        let take = program.prototypes.iter().find(|(n, _)| n == "take");
+        let want = format!("void (*)(char*, {record})");
+        assert_eq!(
+            take.map(|(_, t)| t.as_str()),
+            Some(want.as_str()),
+            "{target:?}"
+        );
+    }
+    for target in [
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsAarch64,
+    ] {
+        for name in ["__builtin_ms_va_list", "__builtin_sysv_va_list"] {
+            assert!(
+                compile(format!("{name} x;\n"), target).is_err(),
+                "{target:?}: {name}"
+            );
+            let object = compile(format!("int {name};\n"), target);
+            object.unwrap_or_else(|e| panic!("{target:?}: {name}: {e}"));
+        }
+    }
+}
+
 /// Once its list ends, every constant of an enumeration with a value outside
 /// `int` has the enumerated type (C23 6.7.2.2, applied in every mode), so
 /// `U0 - 1` is unsigned and `_Generic` selects `enum U`; inside the list a

@@ -604,7 +604,12 @@ pub fn host_abi_agg_desc_conv(
 
 /// The alignment a variadic `ty` is placed and read at: 8 on 64-bit targets,
 /// natural alignment clamped to [4, 16] on wasm32.
-pub fn va_arg_align(structs: &[StructDef], target: Target, ty: i64) -> u32 {
+pub fn va_arg_align(
+    structs: &[StructDef],
+    target: Target,
+    conv: crate::badc_codegen::target::CallConv,
+    ty: i64,
+) -> u32 {
     if target.is_wasm() {
         if let Some(d) = host_abi_agg_desc(structs, target, ty) {
             return d.align.clamp(4, 16);
@@ -615,8 +620,8 @@ pub fn va_arg_align(structs: &[StructDef], target: Target, ty: i64) -> u32 {
             flat_scalar_size(ty, target).clamp(4, 16)
         };
     }
-    host_abi_agg_desc(structs, target, ty).map_or(8, |d| {
-        crate::badc_codegen::abi_classify::arg_align(d.align, d.member_align, target.abi())
+    host_abi_agg_desc_conv(structs, target, conv, ty).map_or(8, |d| {
+        crate::badc_codegen::abi_classify::arg_align(d.align, d.member_align, target.abi_for(conv))
             .clamp(8, 16)
     })
 }

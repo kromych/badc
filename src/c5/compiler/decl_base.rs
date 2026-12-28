@@ -2283,10 +2283,10 @@ impl Compiler {
             self.zig_spell_implicit_typedef(tag);
             self.next()?;
             tag
-        } else if self.is_lex_va_list_spelling() {
+        } else if let Some(row) = self.lex_va_list() {
             // GNU C `__builtin_va_list`: the target's `va_list`
             // representation, usable with no header.
-            let tag = self.builtin_va_list_tag();
+            let tag = self.builtin_va_list_tag(row);
             self.zig_spell_implicit_typedef(tag);
             self.next()?;
             tag

@@ -442,6 +442,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("win64_fp_callee_saved_pressure.c", 0),
     row("ms_abi_calling_convention.c", 0),
     row("ms_abi_long_double.c", 0),
+    row("variadic_other_convention.c", 0),
     row("variadic_fnptr_proto_erased.c", 0),
     row("union_bitfield_layout.c", 0),
     row("init_float_to_int.c", 0),

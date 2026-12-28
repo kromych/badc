@@ -594,11 +594,16 @@ impl Compiler {
         // tag, replaced in the spelling by the typedef name.
         let mut structs = self.structs.clone();
         let va_list = self.va_list_record.map(|id| {
-            let suffix = if self.va_list_is_array() { "*" } else { "" };
-            alloc::format!("struct {}{suffix}", structs[id].name)
+            let (name, suffix) = match self.target {
+                Target::ElfX64(_) => ("va_list", "*"),
+                Target::PeX64(_) => ("__builtin_sysv_va_list", "*"),
+                _ => ("va_list", ""),
+            };
+            let record = alloc::format!("struct {}{suffix}", structs[id].name);
+            (record, name)
         });
         let name_va_list = |text: String| match &va_list {
-            Some(record) => replace_word(&text, record, "va_list"),
+            Some((record, name)) => replace_word(&text, record, name),
             None => text,
         };
         let mut names: Vec<(String, &str)> = Vec::new();

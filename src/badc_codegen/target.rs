@@ -823,6 +823,34 @@ pub enum CallConv {
     Sve,
 }
 
+/// The two forms of `va_list` on x86-64.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaListX64 {
+    /// The record of System V AMD64 3.5.7.
+    SysV,
+    /// The pointer to the next argument of Microsoft x64.
+    Ms,
+}
+
+impl VaListX64 {
+    /// What `va_start` initializes in a function with the convention `conv`,
+    /// `None` where the target has a single form.
+    pub fn of(target: Target, conv: CallConv) -> Option<Self> {
+        match target.abi_row(conv) {
+            Target::ElfX64(_) => Some(Self::SysV),
+            Target::PeX64(_) => Some(Self::Ms),
+            _ => None,
+        }
+    }
+
+    pub fn conv(self) -> CallConv {
+        match self {
+            Self::SysV => CallConv::SysV,
+            Self::Ms => CallConv::Ms,
+        }
+    }
+}
+
 /// Largest alignment (in bytes) honored on a static object via C11
 /// `_Alignas` / the GNU C `aligned` attribute, whether the request comes
 /// from the declarator or the object's type. Static objects (file-scope,

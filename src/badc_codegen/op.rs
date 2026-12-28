@@ -1,3 +1,5 @@
+use super::target::VaListX64;
+
 /// Compiler-builtin intrinsic discriminant. Each lowering target
 /// dispatches on this value to emit the per-arch sequence.
 /// Keep the discriminants stable -- the `.o` SSA-body wire
@@ -313,8 +315,8 @@ impl FunctionTypeHash {
 }
 
 /// The type operand of [`Intrinsic::VaArg`], one constant packed as
-/// `eightbytes << 29 | elements << 26 | by_ref << 25 | (align == 16) << 24 |
-/// kind << 16 | size`.
+/// `list << 33 | eightbytes << 29 | elements << 26 | by_ref << 25 |
+/// (align == 16) << 24 | kind << 16 | size`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VaArgDesc {
     pub size: u32,
@@ -329,6 +331,9 @@ pub struct VaArgDesc {
     /// bits apiece from the first: 0 for none, else [`Self::EB_INTEGER`],
     /// [`Self::EB_SSE`] or [`Self::EB_SSEUP`].
     pub eightbytes: u8,
+    /// The form of the list, where it is not the one of the function's
+    /// convention.
+    pub list: Option<VaListX64>,
 }
 
 impl VaArgDesc {
@@ -358,7 +363,13 @@ impl VaArgDesc {
     }
 
     pub fn pack(self) -> i64 {
-        (i64::from(self.eightbytes & 0xf) << 29)
+        let list = match self.list {
+            None => 0,
+            Some(VaListX64::SysV) => 1,
+            Some(VaListX64::Ms) => 2,
+        };
+        (list << 33)
+            | (i64::from(self.eightbytes & 0xf) << 29)
             | (i64::from(self.elements & 7) << 26)
             | (i64::from(self.by_ref) << 25)
             | (i64::from(self.align > 8) << 24)
@@ -374,6 +385,11 @@ impl VaArgDesc {
             by_ref: (d >> 25) & 1 != 0,
             elements: ((d >> 26) & 7) as u8,
             eightbytes: ((d >> 29) & 0xf) as u8,
+            list: match (d >> 33) & 3 {
+                1 => Some(VaListX64::SysV),
+                2 => Some(VaListX64::Ms),
+                _ => None,
+            },
         }
     }
 }

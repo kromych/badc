@@ -1383,8 +1383,8 @@ pub(super) fn emit_call_indirect(
     Ok(())
 }
 
-/// System V AMD64 `va_arg` (ABI 3.5.7). `args[0]` is the `__va_list_tag`
-/// pointer, `args[1]` the packed `VaArgDesc`. Returns the address of the
+/// System V AMD64 `va_arg` (ABI 3.5.7) of the type `desc`. `args[0]` is the
+/// `__va_list_tag` pointer. Returns the address of the
 /// slot holding the next argument and advances the matching field: an
 /// integer class comes from the register save area at `gp_offset` (< 48,
 /// step 8), a floating-point one at `fp_offset` (< 176, step 16), else from
@@ -1395,22 +1395,12 @@ pub(super) fn emit_call_indirect(
 pub(super) fn emit_va_arg_sysv(
     code: &mut CodeBuf,
     args: &[u32],
+    desc: crate::badc_codegen::op::VaArgDesc,
     dst: Place,
-    func: &FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
     use crate::badc_codegen::op::VaArgDesc;
-    // Recover the packed descriptor from the `Inst::Imm` the parser
-    // folded for the type operand.
-    let descriptor = match func
-        .insts
-        .get(args.get(1).copied().unwrap_or(u32::MAX) as usize)
-    {
-        Some(Inst::Imm(d)) => *d,
-        _ => return fail("VaArg: descriptor operand is not a constant"),
-    };
-    let desc = VaArgDesc::unpack(descriptor);
     let composed = desc.kind == VaArgDesc::EIGHTBYTES;
     if args.len() != 2 + usize::from(composed) {
         return fail("VaArg: expected (ap, descriptor) and a composed aggregate's temporary");

@@ -165,3 +165,73 @@ int main(void) {
 "#;
     every_pair_agrees(MS_ABI, callee, caller, |f| f != Family::Clang);
 }
+
+/// The variable arguments of an `ms_abi` function, read there and in a
+/// function of the target's convention that gets a copy of the list. gcc's
+/// `va_arg` reads a type passed by reference in place.
+#[test]
+fn the_variable_arguments_of_an_ms_abi_function_agree_with_clang() {
+    let shared = r#"
+#include <stdarg.h>
+#ifdef __x86_64__
+typedef __builtin_ms_va_list list;
+#define list_start __builtin_ms_va_start
+#define list_copy __builtin_ms_va_copy
+#define list_end __builtin_ms_va_end
+#else
+typedef va_list list;
+#define list_start va_start
+#define list_copy va_copy
+#define list_end va_end
+#endif
+struct s1 { char v[1]; };
+struct s3 { char v[3]; };
+struct s8 { int v[2]; };
+struct s12 { int v[3]; };
+struct s40 { long long v[5]; };
+double rest(int n, list ap);
+#define READ(sum, ap) \
+    sum = sum * 10 + va_arg(ap, struct s12).v[1]; \
+    sum = sum * 10 + (double)va_arg(ap, long double); \
+    sum = sum * 10 + va_arg(ap, struct s8).v[1]; \
+    sum = sum * 10 + va_arg(ap, double); \
+    sum = sum * 10 + va_arg(ap, struct s3).v[2]; \
+    sum = sum * 10 + va_arg(ap, struct s40).v[4]; \
+    sum = sum * 10 + va_arg(ap, struct s1).v[0];
+"#;
+    let callee = r#"
+MS double both(int n, ...) {
+    list ap, copy;
+    double sum = 0;
+    list_start(ap, n);
+    list_copy(copy, ap);
+    for (int i = 0; i < n; i++) { READ(sum, ap) }
+    sum -= rest(n, copy);
+    list_end(copy);
+    list_end(ap);
+    return sum;
+}
+"#;
+    let caller = r#"
+MS double both(int n, ...);
+static double seen;
+double rest(int n, list ap) {
+    double sum = 0;
+    for (int i = 0; i < n; i++) { READ(sum, ap) }
+    seen = sum;
+    return sum - 1;
+}
+int main(void) {
+    struct s1 a = { { 7 } };
+    struct s3 b = { { 0, 0, 5 } };
+    struct s8 c = { { 0, 3 } };
+    struct s12 d = { { 0, 1, 0 } };
+    struct s40 e = { { 0, 0, 0, 0, 6 } };
+    volatile long double two = 2;
+    double same = both(2, d, two, c, 4.0, b, e, a, d, two, c, 4.0, b, e, a);
+    return seen != 12345671234567.0 ? 1 : same != 1 ? 2 : 0;
+}
+"#;
+    let shared = format!("{MS_ABI}{shared}");
+    every_pair_agrees(&shared, callee, caller, |f| f != Family::Gcc);
+}

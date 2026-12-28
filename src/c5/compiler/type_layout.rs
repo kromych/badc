@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use super::super::token::Token;
 use super::Compiler;
 use crate::badc_codegen::error::C5Error;
-use crate::badc_codegen::target::Target;
+use crate::badc_codegen::target::{Target, VaListX64};
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{StructDef, StructField};
 use crate::badc_codegen::types::{
@@ -23,6 +23,14 @@ use crate::badc_codegen::types::{
     is_struct_value_ty, pointee_size_no_struct, strip_unsigned, struct_id_of, struct_ptr_depth,
     struct_ty_for, unsigned_ty, usual_arith_common_ty, with_signedness_of,
 };
+
+/// gcc's name of the type of an x86-64 `va_list`.
+pub(super) fn va_list_name(form: VaListX64) -> &'static str {
+    match form {
+        VaListX64::SysV => "__builtin_sysv_va_list",
+        VaListX64::Ms => "__builtin_ms_va_list",
+    }
+}
 
 impl Compiler {
     /// Element size in bytes for a pointer type. Pointer-to-struct
@@ -384,41 +392,65 @@ impl Compiler {
         struct_ty_for(self.structs.len() - 1)
     }
 
-    /// True when the current identifier spells the builtin type name
-    /// `__builtin_va_list`.
-    pub(super) fn is_lex_va_list_spelling(&self) -> bool {
-        self.lex.tk == Token::Id && self.symbols[self.lex.curr_id_idx].name == "__builtin_va_list"
+    /// The platform whose `va_list` the current identifier names. On x86-64
+    /// gcc's names of the lists of both conventions are types as well, except
+    /// where the program has a typedef of that name.
+    pub(super) fn lex_va_list(&self) -> Option<Target> {
+        if self.lex.tk != Token::Id {
+            return None;
+        }
+        let symbol = &self.symbols[self.lex.curr_id_idx];
+        if symbol.name == "__builtin_va_list" {
+            return Some(self.target);
+        }
+        if !self.target.is_x86_64() || symbol.class == Token::Typedef as i64 {
+            return None;
+        }
+        [VaListX64::SysV, VaListX64::Ms]
+            .into_iter()
+            .find(|&form| symbol.name == va_list_name(form))
+            .map(|form| self.target.abi_row(form.conv()))
+    }
+
+    /// The form of the `va_list` operand of type `ty`, `None` where the
+    /// target has a single form.
+    pub(super) fn va_list_form(&self, ty: i64) -> Option<VaListX64> {
+        self.target.is_x86_64().then_some(if is_struct_ty(ty) {
+            VaListX64::SysV
+        } else {
+            VaListX64::Ms
+        })
     }
 
     /// System V AMD64 3.5.7 defines `va_list` as an array of one record.
     /// AAPCS64 Appendix B defines it as the record itself.
-    pub(super) fn va_list_is_array(&self) -> bool {
-        matches!(self.target, Target::ElfX64(_))
+    fn va_list_is_array(row: Target) -> bool {
+        matches!(row, Target::ElfX64(_))
     }
 
-    pub(super) fn builtin_va_list_tag(&mut self) -> i64 {
-        if self.va_list_is_array() {
+    pub(super) fn builtin_va_list_tag(&mut self, row: Target) -> i64 {
+        if Self::va_list_is_array(row) {
             self.pending.set_base_array(1, Vec::new(), false);
         }
-        self.va_list_base_tag()
+        self.va_list_base_tag(row)
     }
 
     /// A library builtin takes the adjusted parameter type (C17 6.7.6.3p7)
     /// without setting the array bound on a declaration in progress.
     pub(super) fn va_list_param_ty(&mut self) -> i64 {
-        let tag = self.va_list_base_tag();
-        if self.va_list_is_array() {
+        let tag = self.va_list_base_tag(self.target);
+        if Self::va_list_is_array(self.target) {
             self.ptr_level(tag)
         } else {
             tag
         }
     }
 
-    /// The record or pointer cursor underlying `__builtin_va_list`.
-    fn va_list_base_tag(&mut self) -> i64 {
+    /// The record or pointer cursor underlying the `va_list` of `row`.
+    fn va_list_base_tag(&mut self, row: Target) -> i64 {
         let ptr = self.ptr_level(crate::badc_codegen::types::void_ty());
         let uint = unsigned_ty(Ty::Int as i64);
-        let (tag, fields, size): (&str, &[(&str, usize, i64)], usize) = match self.target {
+        let (tag, fields, size): (&str, &[(&str, usize, i64)], usize) = match row {
             Target::ElfX64(_) => (
                 "__va_list_tag",
                 &[
@@ -956,7 +988,7 @@ impl Compiler {
         is_type_start_token(self.lex.tk)
             || self.is_lex_typedef_name()
             || self.is_lex_int128_spelling()
-            || self.is_lex_va_list_spelling()
+            || self.lex_va_list().is_some()
             || self.lex_sve_type().is_some()
             // A leading C23 `[[ ... ]]` attribute introduces a
             // declaration (`[[noreturn]] void f(void);`).

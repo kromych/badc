@@ -4742,6 +4742,7 @@ fn has_builtin_reports_every_accepted_builtin() {
                 builtins::Supply::Library(_)
                     | builtins::Supply::Aarch64(_)
                     | builtins::Supply::Wasm(_)
+                    | builtins::Supply::VaList(..)
             )
         })
         .map(|b| b.name.to_string())
@@ -4760,13 +4761,15 @@ fn has_builtin_reports_every_accepted_builtin() {
             .iter()
             .map(|(f, _)| format!("__builtin_{f}")),
     );
-    let simd: Vec<&str> = crate::badc_codegen::x86_simd::OPS
-        .iter()
-        .map(|o| o.name)
+    let mut x86: Vec<&str> = (builtins::BUILTINS.iter())
+        .filter(|b| matches!(b.supply, builtins::Supply::VaList(..)))
+        .map(|b| b.name)
         .collect();
+    assert!(x86.contains(&"__builtin_ms_va_start"));
+    x86.extend(crate::badc_codegen::x86_simd::OPS.iter().map(|o| o.name));
     let mut src = String::new();
     for n in (names.iter().map(String::as_str))
-        .chain(simd.iter().copied())
+        .chain(x86.iter().copied())
         .chain(a64.iter().copied())
         .chain(wasm.iter().copied())
     {
@@ -4791,7 +4794,7 @@ fn has_builtin_reports_every_accepted_builtin() {
             );
         }
         let want = if target.is_x86_64() { 'Y' } else { 'N' };
-        for n in &simd {
+        for n in &x86 {
             assert!(
                 out.contains(&format!("{want} {n}\n")),
                 "{target:?}: __has_builtin({n})"

@@ -258,7 +258,10 @@ impl Compiler {
     fn parse_ms_va_start(&mut self, name: &str) -> Result<(), C5Error> {
         self.require_variadic_function("va_start")?;
         let list_ty = self.ptr_level(self.ptr_level(plain_char_ty(self.lex.char_signed)));
+        let at = self.site();
         let list = self.parse_builtin_value(name, 0, list_ty)?;
+        let form = self.va_list_form(self.quals.pointee_ty(list_ty));
+        self.require_own_va_list(name, form, at)?;
         let mut rest = alloc::vec::Vec::new();
         let mut tys = alloc::vec::Vec::new();
         while self.list_separator(')', "argument")? {

@@ -1208,14 +1208,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             true => VaArgDesc::FLOAT,
             false => VaArgDesc::INT,
         };
-        let desc = VaArgDesc {
-            size: self.types().size_of(ty) as u32,
-            kind,
-            align: 8,
-            by_ref: false,
-            elements: 0,
-            eightbytes: 0,
-        };
+        let desc = VaArgDesc::new(self.types().size_of(ty) as u32, kind, 8);
         let desc = self.b.imm(desc.pack());
         let next = Intrinsic::VaArg as i64;
         let address = self.b.intrinsic(next, vec![list, desc]);

@@ -14,6 +14,7 @@ impl VaArgDesc {
             by_ref: false,
             elements: 0,
             eightbytes: 0,
+            list: None,
         }
     }
 

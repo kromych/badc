@@ -828,16 +828,23 @@ pub(super) fn emit_intrinsic(
         I::VaStart if sysv_variadic_callee(func, abi) => {
             emit_va_start_sysv(code, args, func, alloc, frame, abi)
         }
-        // The System V `va_list` is a `__va_list_tag` struct on this
-        // target, so `va_arg` / `va_copy` walk it whether or not the current
-        // function is itself variadic: a non-variadic forwarder receives a
-        // forwarded `va_list` and reads it the same way.
-        I::VaArg if abi.sysv_host_variadic() => {
-            emit_va_arg_sysv(code, args, dst, func, alloc, frame)
+        // A function that is not variadic, or has the other convention, reads
+        // the list it is given.
+        I::VaArg => {
+            use crate::badc_codegen::{op::VaArgDesc, target::VaListX64};
+            let Some(&Inst::Imm(d)) = args.get(1).and_then(|&d| func.insts.get(d as usize)) else {
+                return fail("VaArg: descriptor operand is not a constant");
+            };
+            let desc = VaArgDesc::unpack(d);
+            let sysv = (desc.list).map_or(abi.sysv_host_variadic(), |l| l == VaListX64::SysV);
+            if sysv {
+                emit_va_arg_sysv(code, args, desc, dst, alloc, frame)
+            } else {
+                emit_va_arg_cursor(code, args, desc, dst, alloc, frame)
+            }
         }
         I::VaCopy if abi.sysv_host_variadic() => emit_va_copy_sysv(code, args, alloc, frame),
         I::VaStart => emit_va_start_cursor(code, args, func, alloc, frame),
-        I::VaArg => emit_va_arg_cursor(code, args, dst, func, alloc, frame),
         // No teardown for the cursor model.
         I::VaEnd => Ok(()),
         I::VaCopy => emit_va_copy_cursor(code, args, alloc, frame),
@@ -1151,16 +1158,13 @@ fn emit_va_start_cursor(
 fn emit_va_arg_cursor(
     code: &mut CodeBuf,
     args: &[u32],
+    desc: crate::badc_codegen::op::VaArgDesc,
     dst: Place,
-    func: &FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
     let s0 = scratch(code, S0);
     let s1 = scratch(code, S1);
-    if args.is_empty() {
-        return fail("VaArg: expected at least the ap argument");
-    }
     let ap_place = arg_place(alloc, args, 0, "VaArg: &ap value id out of range")?;
     let ap = match ap_place {
         Place::IntReg(r) => {
@@ -1185,9 +1189,7 @@ fn emit_va_arg_cursor(
         _ => s0,
     };
     emit_mov_r_mem(code, work, ap, 0);
-    if let Some(Inst::Imm(d)) = args.get(1).and_then(|a| func.insts.get(*a as usize))
-        && crate::badc_codegen::op::VaArgDesc::unpack(*d).by_ref
-    {
+    if desc.by_ref {
         super::encode::emit_mi(code, Mnem::Add, 8, ap, 0, VA_CURSOR_STRIDE);
         emit_mov_r_mem(code, work, work, 0);
         spill_dst_to_slot(code, dst, work, frame);

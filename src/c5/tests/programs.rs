@@ -2113,6 +2113,90 @@ fn va_start_needs_a_variadic_function() {
     }
 }
 
+/// On x86-64 `va_start` initializes the `va_list` of its function's
+/// convention: on another one it would write 24 bytes over a pointer, or a
+/// pointer where the reader expects the record. clang rejects both. `va_arg`,
+/// `va_copy`, and `va_end` take a list of either convention, and the builtins
+/// that name one take that one.
+#[cfg(feature = "headers")]
+#[test]
+fn va_start_takes_the_list_of_its_function() {
+    use crate::{CompileOptions, Target};
+    for (target, own, other) in [
+        (Target::LinuxX64, "sysv", "ms"),
+        (Target::WindowsX64, "ms", "sysv"),
+        (Target::UefiX64, "ms", "sysv"),
+    ] {
+        let compile = |src: &str| {
+            let src = src
+                .replace("OTHER", &format!("__attribute__(({other}_abi))"))
+                .replace("SAME", &format!("__attribute__(({own}_abi))"))
+                .replace("other_", &format!("__builtin_{other}_"))
+                .replace("own_", &format!("__builtin_{own}_"));
+            let opts = CompileOptions::default().with_no_entry_point(true);
+            let src = format!("#include <stdarg.h>\n{src}");
+            let compiled = crate::Compiler::with_options(src, target, opts).compile();
+            compiled.map(|_| ()).map_err(|e| e.to_string())
+        };
+        let takes = format!(
+            "function with the {} convention, which takes a",
+            match other {
+                "ms" => "Microsoft x64",
+                _ => "System V",
+            }
+        );
+        let foreign = format!("{takes} `__builtin_{other}_va_list`");
+        let named = format!("`__builtin_{other}_va_end` takes a `__builtin_{other}_va_list`, not");
+        for (src, want) in [
+            (
+                "OTHER void f(int n, ...) { va_list ap; va_start(ap, n); }",
+                foreign.as_str(),
+            ),
+            (
+                "OTHER void f(int n, ...) { va_list ap; own_va_start(ap, n); }",
+                &foreign,
+            ),
+            (
+                "void f(int n, ...) { other_va_list ap; other_va_start(ap, n); }",
+                "convention, which takes a `va_list`",
+            ),
+            (
+                "void f(int n, ...) { va_list ap; other_va_end(ap); }",
+                &named,
+            ),
+            (
+                "void f(va_list a, other_va_list b) { va_copy(a, b); }",
+                "`__builtin_va_copy` are lists of two calling conventions",
+            ),
+        ] {
+            let err = compile(src).expect_err(src);
+            assert!(err.contains(want), "{target:?}: {src}\n{err}");
+        }
+        for src in [
+            "OTHER int f(int n, ...) { other_va_list ap, b; va_start(ap, n); va_copy(b, ap);\n\
+             int r = va_arg(b, int); va_end(b); other_va_end(ap); return r; }",
+            "void f(int n, ...) { own_va_list ap; va_list *p = &ap; own_va_start(*p, n); }",
+            "SAME int f(int n, ...) { va_list ap; va_start(ap, n); int r = va_arg(ap, int);\n\
+             va_end(ap); return r; }",
+            "SAME void f(int n, ...) { own_va_list ap, b; va_start(ap, n); va_copy(b, ap);\n\
+             va_list *p = &b; own_va_end(*p); va_end(ap); }",
+            "int f(other_va_list a) { other_va_list b; other_va_copy(b, a); return va_arg(b, int); }",
+            "typedef __builtin_va_list other_va_list; int f(other_va_list a) { return va_arg(a, int); }",
+        ] {
+            compile(src).unwrap_or_else(|e| panic!("{target:?}: {src}\n{e}"));
+        }
+    }
+    let src = "typedef char *va_list; void __va_start(va_list *, ...);\n\
+               __attribute__((sysv_abi)) void f(int n, ...) { va_list ap; __va_start(&ap, n); }";
+    let opts = CompileOptions::default().with_no_entry_point(true);
+    let e = crate::Compiler::with_options(src.to_string(), Target::WindowsX64, opts).compile();
+    let e = e.map(|_| ()).expect_err(src).to_string();
+    assert!(
+        e.contains("`__va_start` of a Microsoft x64 list in a function"),
+        "{e}"
+    );
+}
+
 /// C99 6.2.1p4: a parameter named like its function hides the function in
 /// the body, and the declarator still gives the type each `return`
 /// converts to. The fixture under the interpreter, for every target's data

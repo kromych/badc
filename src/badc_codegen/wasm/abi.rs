@@ -408,14 +408,7 @@ mod tests {
 
     #[test]
     fn va_arg_layout_matches_clang_wasm32() {
-        let int_d = VaArgDesc {
-            size: 4,
-            kind: VaArgDesc::INT,
-            align: 8,
-            by_ref: false,
-            elements: 0,
-            eightbytes: 0,
-        };
+        let int_d = VaArgDesc::new(4, VaArgDesc::INT, 8);
         assert_eq!(
             va_arg_wasm_layout(int_d, Target::Wasm32),
             VaArgLayout {

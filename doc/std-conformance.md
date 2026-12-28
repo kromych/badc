@@ -644,7 +644,9 @@ stream accepts writes past its size and keeps only `size` bytes of them.
   frame pointer is not in; see `-fomit-frame-pointer`), `__builtin_alloca`,
   and on AArch64 targets `__builtin_sponentry`;
 - variadic: `__builtin_va_list`, `__builtin_va_start`, `va_arg`, `va_end`, and
-  `va_copy`;
+  `va_copy`; on x86-64 targets also `__builtin_ms_va_list` and
+  `__builtin_sysv_va_list`, each with its own `va_start`, `va_end`, and
+  `va_copy`, as in gcc;
 - logging: `__builtin_os_log_format` and the constant
   `__builtin_os_log_format_buffer_size`, which lay out the buffer the Darwin
   logging functions read as clang does, with the `{public}`, `{private}`,
@@ -657,6 +659,11 @@ stream accepts writes past its size and keeps only `size` bytes of them.
 
 `__builtin_clz(0)` and `__builtin_ctz(0)` return the operand width on every
 target and in the interpreter; gcc leaves them undefined.
+
+On x86-64 the type of a list says how `va_arg` reads it, in a function of either
+convention. `va_start` takes the list of its function: `va_list` where the
+convention is the target's, else the one gcc names for `ms_abi` or `sysv_abi`.
+Another list there is an error, as in clang.
 
 The compiler's `<stdarg.h>` also defines `__gnuc_va_list` and `__va_copy`, and
 gives a header that defines `__need___va_list` only `__gnuc_va_list`, as gcc's
@@ -771,7 +778,7 @@ These take effect:
 | `used` | Keeps a definition nothing references. |
 | `naked` | The function has no prologue or epilogue. Its statements besides `asm` are those that need no frame: an object whose address is not taken lives in a register at every optimization level; a call, an object in memory, or a read of a parameter is refused. |
 | `always_inline`, `noinline`, `gnu_inline` | Inlining control. `always_inline` applies without `-O` too. |
-| `ms_abi`, `sysv_abi` | The x86-64 calling convention of a function or of a function pointer's pointee. Ignored on AArch64. |
+| `ms_abi`, `sysv_abi` | The x86-64 calling convention of a function or of a function pointer's pointee. A variadic function uses `__builtin_ms_va_list` or `__builtin_sysv_va_list` where it is not the target's. Ignored on AArch64. |
 | `cleanup(fn)` | Calls `fn` on every exit from the scope, `goto` and `asm goto` included. A jump into the scope past the declaration is rejected. |
 | `constructor`, `destructor` | Runs the function before or after `main`, with an optional priority. A destructor runs after the `atexit` handlers, as the C library walks `.fini_array`; on macOS each unit's destructors of a priority are registered with `atexit` after its constructors of that priority, as Apple clang does by default. |
 | `noreturn` | As `_Noreturn`. |

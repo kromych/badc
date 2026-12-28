@@ -224,7 +224,7 @@ impl<'a> ConstData<'a> {
 
     /// The bytes from data offset `off` to the end of the object holding
     /// it, `None` outside every object this unit defines.
-    fn remaining(&self, off: i64) -> Option<i64> {
+    pub(super) fn remaining(&self, off: i64) -> Option<i64> {
         let i = self.objects.partition_point(|&(start, _)| start <= off);
         let (start, end) = *self.objects.get(i.checked_sub(1)?)?;
         (start..=end).contains(&off).then_some(end - off)

@@ -389,6 +389,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("arrays_basic.c", 0),
     row("function_pointer_typedefs.c", 0),
     row("unions_basic.c", 0),
+    row("arguments_read_through_pointers.c", 0),
     row("array_initializers.c", 0),
     row("double_int_initializer.c", 0),
     row("tentative_definitions.c", 0),

@@ -941,6 +941,7 @@ functions, and lets locals whose lifetimes do not overlap share a stack slot.
 
 `-O` (`--optimize`) adds the SSA passes: promotion of locals to registers,
 scalar replacement of aggregates, inlining, constant folding and propagation,
+passing by value what an internal function only reads through a pointer,
 branch simplification, loop rotation, unrolling of constant-trip loops,
 vectorization of loops and of like operations on neighboring elements,
 common-subexpression elimination, store-to-load forwarding, division by

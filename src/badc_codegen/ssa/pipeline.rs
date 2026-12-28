@@ -902,6 +902,21 @@ pub(crate) static O: &[Pass] = &[
             passes::byteload::run(funcs, cx.target.is_little_endian(), cx.native.strict_align);
         },
     },
+    // Ahead of the constants, which reach a parameter only by value.
+    Pass {
+        name: "passes::by_value::run",
+        when: walked,
+        run: |cx, funcs| {
+            let escaping =
+                passes::ipa_const_param::escaping_functions(funcs, cx.program, cx.target);
+            let (program, objects, budget) = (cx.program, cx.objects, cx.split_budget());
+            for (ent_pc, slots) in
+                passes::by_value::run(funcs, &escaping, program, objects, cx.target, budget)
+            {
+                cx.free_slots(ent_pc, slots);
+            }
+        },
+    },
     // Seed a parameter every call site of an internal function
     // agrees a constant for, and record the range each parameter's
     // argument stays inside for the range analysis below. After

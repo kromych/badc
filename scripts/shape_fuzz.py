@@ -75,6 +75,10 @@ The generators:
                 call by the first name passes the same constants, the others
                 call it, take its address, or initialize an object with it. The
                 reference has one name for each function
+  arguments     internal functions that read through pointers: always, on one
+                arm, after a store or a call, after a null test, or a byte of
+                another object; called in cycles with addresses of globals,
+                members, and locals, and with null
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -2284,6 +2288,134 @@ def gen_vector_calls(rnd):
     files["vectors.h"] = "\n".join(vector_calls_header() + [d + ";" for d in declared]) + "\n"
     # Without AVX a compiler passes a 32-byte vector by a convention of its own.
     return Case(files, calls=True, flags=["-mavx2"] if platform.machine() in ("x86_64", "AMD64") else [])
+# --- arguments ---------------------------------------------------------------
+
+
+ARGUMENTS = """#include <stdio.h>
+typedef unsigned long long U;
+typedef long long S;
+typedef struct { signed char a; double d; unsigned short b; float f; int c; U e; } R;
+"""
+
+
+def gen_arguments(rnd):
+    integers = ["signed char", "unsigned char", "short", "unsigned short", "int", "unsigned", "S", "U"]
+    types = [*integers, "float", "double"]
+    members = {"signed char": "a", "double": "d", "unsigned short": "b", "float": "f", "int": "c", "U": "e"}
+    serial = itertools.count()
+    # A pointer that is only read, tested for null first, written through, or the only
+    # way to its object; or a view of an object's bytes.
+    kinds = ["read"] * 5 + ["tested", "tested", "written", "alone", "alone", "bytes"]
+
+    def parameter(i):
+        kind = rnd.choice(kinds)
+        ty = "unsigned char" if kind == "bytes" else rnd.choice([*types, "int", "double", "R"])
+        if ty == "R" and kind == "written":
+            ty = "int"
+        return (f"p{i}", ty, kind, rnd.choice([0, 0, 0, 1]) if kind == "read" and ty != "R" else 0)
+
+    functions = [[parameter(i) for i in range(rnd.randrange(1, 6))] for _ in range(5)]
+    # A result by the value of `h`, in a floating type for some.
+    results = [rnd.choice(["U", "U", "int", "double"]) for _ in functions]
+
+    def head(k):
+        text = f"static {rnd.choice(['', '', '__attribute__((noinline)) '])}{results[k]} f{k}(int n, U h"
+        for name, ty, kind, _ in functions[k]:
+            const = "" if kind == "written" else "const "
+            text += f", {const}{ty} *{'restrict ' if kind == 'alone' else ''}{name}"
+        return text + ")"
+
+    heads = [head(k) for k in range(len(functions))]
+
+    def number(x, ty):  # `x` of type `ty` as a U
+        return f"(U)(S)({x} * 2)" if ty in ("float", "double") else f"(U){x}"
+
+    def made(ty):  # a value of type `ty`
+        return f"({ty})(h & 255)" if ty in ("float", "double") else f"({ty})(h >> {rnd.randrange(9)})"
+
+    def argument(own, param, before, pad):
+        """An address for `param`; `before` takes the declarations it needs."""
+        _, ty, kind, at = param
+        table = f"g_{ty.replace(' ', '_')}"
+        if at:  # two elements
+            return rnd.choice([f"&{table}[0]", *(name for name, t, _, other in own if t == ty and other)])
+        k = next(serial)
+        if kind == "alone" or rnd.randrange(6) == 0:
+            before.append(f"{pad}{ty} t{k} = {'g_R[h % 2]' if ty == 'R' else made(ty)};\n")
+            return f"&t{k}"
+        if kind == "tested" and rnd.randrange(3) == 0:
+            return "0"
+        if kind == "bytes":
+            return f"(const unsigned char *)&g_{rnd.choice(['int', 'U', 'double'])}[h % 2] + {rnd.randrange(4)}"
+        fitting = {"written": {"written"}, "read": {"read", "written"}, "tested": {"read", "written", "tested"}}[kind]
+        ready = [name for name, t, other, _ in own if t == ty and other in fitting]
+        if ready and rnd.randrange(3):
+            return rnd.choice(ready)
+        if ty in members and rnd.randrange(3) == 0:
+            return f"&g_R[h % 2].{members[ty]}"
+        return f"&{table}[{rnd.choice(['0', '1', 'h % 2'])}]"
+
+    def read(own):
+        name, ty, kind, at = rnd.choice(own)
+        if ty == "R":
+            member = rnd.choice(list(members)[:rnd.choice([1, 2, 6])])
+            text, ty = f"{name}->{members[member]}", member
+        else:
+            text = f"{name}[{at}]" if at else f"*{name}"
+        return f"({name} ? {number(text, ty)} : 7)" if kind == "tested" else number(text, ty)
+
+    def call(own, pad):
+        k = rnd.randrange(len(functions))
+        before = []
+        args = "".join(", " + argument(own, param, before, pad) for param in functions[k])
+        value = number(f"f{k}(n - 1, h{rnd.choice(['', ' ^ 5', ' + 1'])}{args})", results[k])
+        return "".join(before) + f"{pad}h = h * 7 + {value};\n"
+
+    def statement(own, depth, pad):
+        shape = rnd.randrange(12)
+        inner = pad + "    "
+        if shape < 4:
+            return f"{pad}h = h * 31 + {read(own)};\n"
+        if shape == 4:
+            written = [(name, ty) for name, ty, kind, _ in own if kind == "written"]
+            if written:
+                name, ty = rnd.choice(written)
+                return f"{pad}*{name} = {made(ty)};\n"
+        if shape <= 5:
+            ty = rnd.choice(types)
+            return f"{pad}g_{ty.replace(' ', '_')}[h % 2] = {made(ty)};\n"
+        if shape == 6:
+            return f"{pad}if (h % 3 == {rnd.randrange(3)}) return {result};\n"
+        if shape == 7:
+            return f"{pad}if (n <= {rnd.randrange(3)}) return {result};\n"
+        if depth and shape == 8:
+            i = f"i{next(serial)}"
+            return f"{pad}for (int {i} = 0; {i} < {rnd.choice(['2', '3', '(int)(h % 3)'])}; {i}++) {{\n{block(own, depth - 1, inner)}{pad}}}\n"
+        if depth and shape == 9:
+            return f"{pad}if (h & {1 << rnd.randrange(4)}) {{\n{block(own, depth - 1, inner)}{pad}}} else {{\n{block(own, 0, inner)}{pad}}}\n"
+        return f"{pad}if (n > 0) {{\n{call(own, inner)}{pad}}}\n"
+
+    def block(own, depth, pad):
+        return "".join(statement(own, depth, pad) for _ in range(rnd.randrange(1, 5)))
+
+    src = ARGUMENTS
+    for ty in types:
+        src += f"static {ty} g_{ty.replace(' ', '_')}[2] = {{ {rnd.randrange(1, 100)}, {rnd.randrange(1, 100)} }};\n"
+    src += "static R g_R[2] = { { 1, 2.5, 3, 4.5f, 5, 6 }, { -7, 8, 9, 10, -11, 12 } };\n"
+    src += "".join(f"{h};\n" for h in heads)
+    for k, own in enumerate(functions):
+        result = {"U": "h", "int": "(int)h", "double": "(double)(h & 1023)"}[results[k]]
+        src += f"{heads[k]} {{\n{block(own, 2, '    ')}{block(own, 1, '    ')}    return {result};\n}}\n"
+    src += "int main(void) {\n    for (int n = 0; n < 4; n++)\n        for (U h = 1; h < 90; h = h * 3 + 1) {\n"
+    for k in range(len(functions)):
+        before = []
+        args = "".join(", " + argument([], param, before, " " * 12) for param in functions[k])
+        src += "".join(before) + f'            printf("f{k}(%d, %llu) = %llu\\n", n, h, {number(f"f{k}(n, h{args})", results[k])});\n'
+    src += "        }\n    for (int i = 0; i < 2; i++) {\n"
+    for ty in types:
+        src += f'        printf("{ty} %llu\\n", {number(f"g_{ty.replace(chr(32), chr(95))}[i]", ty)});\n'
+    src += "".join(f'        printf("{m} %llu\\n", {number(f"g_R[i].{m}", ty)});\n' for ty, m in members.items())
+    return Case({"main.c": src + "    }\n    return 0;\n}\n"}, ["-O1"] + SANITIZE)
 
 
 # --- names -------------------------------------------------------------------
@@ -2470,6 +2602,7 @@ GENERATORS = {
     "alignment": gen_alignment,
     "vector_calls": gen_vector_calls,
     "names": gen_names,
+    "arguments": gen_arguments,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }
@@ -2481,6 +2614,9 @@ def generate(name, seed):
 
 
 # --- building and comparing -----------------------------------------------
+
+# badc checks the rules of its SSA behind each pass, as a debug build of it does.
+BADC_FLAGS = ["-q", "--verify-ssa"]
 
 
 def run(argv, cwd):
@@ -2548,7 +2684,7 @@ def check_run(case, cc, badc, cwd, target="", self_check=False, wasm_ref_inc=Non
     out_name = "out.wasm" if wasm else "out"
     for opt in ([], ["-O"]):
         level = "-O" if opt else "-O0"
-        built = run([badc, "-q", *tflags, *opt, *contract, "main.c", "-o", out_name], cwd)
+        built = run([badc, *BADC_FLAGS, *tflags, *opt, *contract, "main.c", "-o", out_name], cwd)
         if built.returncode != 0:
             return "differ", f"badc {level}: " + first_error(built)
         got, failure = output_of(out_name if wasm else "./out", cwd, wasm=wasm)
@@ -2639,7 +2775,7 @@ def check_calls(case, cc, badc, cwd, target="", wasm_ref_inc=None, followed=None
     wasm = target.startswith("wasm")
     tflags = [f"--target={target}"] if target else []
     if wasm:
-        plain, optimized = [badc, "-q", *tflags], [badc, "-q", *tflags, "-O"]
+        plain, optimized = [badc, *BADC_FLAGS, *tflags], [badc, *BADC_FLAGS, *tflags, "-O"]
         ref_cc = (
             [cc, f"--target={target}", "-w", "-O1", "-isystem", wasm_ref_inc]
             if wasm_ref_inc is not None
@@ -2694,7 +2830,7 @@ def check_calls(case, cc, badc, cwd, target="", wasm_ref_inc=None, followed=None
     # badc links a position-independent executable; not every host compiler
     # emits code for one by default.
     reference = [cc, "-w", "-O1", "-fPIE", *case.flags]
-    plain, optimized = [badc, "-q", *case.flags], [badc, "-q", "-O", *case.flags]
+    plain, optimized = [badc, *BADC_FLAGS, *case.flags], [badc, *BADC_FLAGS, "-O", *case.flags]
 
     def pairing(callee, caller):
         for compiler, unit in ((callee, "callee"), (caller, "caller")):
@@ -2717,7 +2853,7 @@ def check_ends(case, _cc, badc, cwd, target=""):
     for opt in ([], ["-O"]):
         level = "-O" if opt else "-O0"
         try:
-            argv = [badc, "-q", "-w", *tflags, *opt, "-c", "main.c", "-o", "main.o"]
+            argv = [badc, *BADC_FLAGS, "-w", *tflags, *opt, "-c", "main.c", "-o", "main.o"]
             done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=RUN_TIMEOUT)
         except subprocess.TimeoutExpired:
             return "differ", f"badc {level}: timed out"

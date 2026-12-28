@@ -114,186 +114,61 @@ const MAX_VARYING_DEPTH: usize = 4;
 /// converged by then is treated as opaque throughout.
 const FOOTPRINT_ROUNDS: usize = 32;
 
+/// A caller parameter inheriting a callee parameter's footprint,
+/// shifted by the offset the argument carries.
+type InheritEdge = ((usize, usize), (usize, usize), i64);
+
+/// A use of the address that a parameter holds.
+pub(super) enum ParamUse {
+    /// Instruction `at` reads or writes `width` bytes from `off` on.
+    Access {
+        at: ValueId,
+        write: bool,
+        off: i64,
+        width: i64,
+    },
+    /// Call `at` passes the address, moved by `off`, as its fixed argument
+    /// `arg`.
+    Argument {
+        at: ValueId,
+        callee: usize,
+        arg: usize,
+        off: i64,
+    },
+    /// Anything else: nothing is known of the parameter.
+    Other,
+}
+
 /// What every function does with the pointer value of each of its
 /// parameters, for [`run`]'s split admission: an object whose address a
 /// call takes can still give up the fields that call cannot reach.
 ///
 /// A parameter is listed only when every use of its value is an access
-/// at a constant offset -- the address expressions [`resolve_base`]
-/// tracks -- or a fixed argument of another same-unit call, whose
-/// footprint it inherits. Any other use, a variadic body, a naked body
-/// (whose asm reads the arguments where the convention left them), a
-/// body that keeps a parameter in a frame cell (where the value reaches
-/// its uses through memory this walk does not follow), and an aggregate
-/// parameter, read through its frame object or as register parts, leave
-/// the parameter out of the map.
-/// A caller parameter inheriting a callee parameter's footprint,
-/// shifted by the offset the argument carries.
-type InheritEdge = ((usize, usize), (usize, usize), i64);
-
+/// at a constant offset or a fixed argument of another same-unit call,
+/// whose footprint it inherits ([`for_each_param_use`]).
 pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
     let mut local: BTreeMap<(usize, usize), Option<ParamFootprint>> = BTreeMap::new();
     // `(caller parameter) inherits (callee parameter) shifted by the
     // offset the argument carries`.
     let mut edges: Vec<InheritEdge> = Vec::new();
     for func in funcs {
-        if func.n_params == 0 {
-            continue;
-        }
         // The va machinery reads a variadic body's arguments off the
         // stack rather than through a `ParamRef`, and a naked body's asm
         // reads them where the convention left them.
-        if func.is_variadic || func.is_naked {
+        if func.n_params == 0 || func.is_variadic || func.is_naked {
             continue;
         }
-        let n = func.insts.len();
-        let mut state: Vec<u8> = alloc::vec![0u8; n];
-        let mut resolved: Vec<Option<(i64, i64)>> = alloc::vec![None; n];
-        for v in 0..n {
-            resolve_base(&func.insts, v as ValueId, &mut state, &mut resolved, true);
-        }
-        let np = func.n_params;
-        let mut fps: Vec<Option<ParamFootprint>> = alloc::vec![Some(ParamFootprint::default()); np];
-        for (fp, agg) in fps.iter_mut().zip(&func.param_aggs) {
-            if agg.is_some() {
-                *fp = None;
-            }
-        }
-        // A parameter whose value reaches a use through its frame cell
-        // (slot 2 + index) rather than the `ParamRef` this walk follows
-        // is not tracked. The walker emits a dead cell read beside every
-        // promoted parameter, so only a live one counts.
-        let mut used: Vec<bool> = alloc::vec![false; n];
-        let mark = |v: ValueId, used: &mut Vec<bool>| {
-            if let Some(u) = used.get_mut(v as usize) {
-                *u = true;
-            }
-        };
-        for inst in &func.insts {
-            for_each_operand(inst, |v| mark(v, &mut used));
-        }
-        for block in &func.blocks {
-            let mut term = block.terminator;
-            term.for_each_operand_mut(|v| mark(*v, &mut used));
-        }
-        for (i, inst) in func.insts.iter().enumerate() {
-            let cell = match inst {
-                Inst::LocalAddr(s) => *s,
-                Inst::LoadLocal { off, volatile, .. } if used[i] || *volatile => *off,
-                _ => continue,
-            };
-            if cell >= 2
-                && let Some(slot) = fps.get_mut((cell - 2) as usize)
-            {
-                *slot = None;
-            }
-        }
-        let at = |v: ValueId| -> Option<(i64, i64)> {
-            resolved
-                .get(v as usize)
-                .copied()
-                .flatten()
-                .filter(|&(p, _)| (p as usize) < np)
-        };
-        for (i, inst) in func.insts.iter().enumerate() {
-            match inst {
-                // An address expression is validated through its own uses.
-                Inst::BinopI {
-                    op: BinOp::Add | BinOp::Sub,
-                    ..
-                }
-                | Inst::Binop {
-                    op: BinOp::Add | BinOp::Sub,
-                    ..
-                }
-                | Inst::NonZero(_)
-                    if resolved[i].is_some() => {}
-                Inst::ParamRef { .. } => {}
-                Inst::Load {
-                    addr, disp, kind, ..
-                } => {
-                    if let Some((p, off)) = at(*addr) {
-                        add_range(
-                            &mut fps[p as usize],
-                            false,
-                            off.wrapping_add(i64::from(*disp)),
-                            i64::from(kind.bytes()),
-                        );
-                    }
-                }
-                Inst::Store {
-                    addr,
-                    disp,
-                    value,
-                    kind,
-                    ..
-                } => {
-                    if let Some((p, off)) = at(*addr) {
-                        add_range(
-                            &mut fps[p as usize],
-                            true,
-                            off.wrapping_add(i64::from(*disp)),
-                            i64::from(kind.object_bytes()),
-                        );
-                    }
-                    if let Some((p, _)) = at(*value) {
-                        fps[p as usize] = None;
-                    }
-                }
-                Inst::Mcpy { dst, src, size, .. } => {
-                    if let Some((p, off)) = at(*dst) {
-                        add_range(&mut fps[p as usize], true, off, *size);
-                    }
-                    if let Some((p, off)) = at(*src) {
-                        add_range(&mut fps[p as usize], false, off, *size);
-                    }
-                }
-                Inst::Mzero { dst, size, .. } => {
-                    if let Some((p, off)) = at(*dst) {
-                        add_range(&mut fps[p as usize], true, off, *size);
-                    }
-                }
-                Inst::Call {
-                    target_pc, call, ..
-                } => {
-                    let CallOperands {
-                        arg_aggs,
-                        args,
-                        fixed_args,
-                        ..
-                    } = &**call;
-                    for (j, &a) in args.iter().enumerate() {
-                        if let Some((p, off)) = at(a) {
-                            // A variadic argument is read off the stack,
-                            // and an aggregate one is marshalled from the
-                            // whole pointee rather than the parameter's
-                            // own accesses.
-                            if j < *fixed_args && !matches!(arg_aggs.get(j), Some(Some(_))) {
-                                edges.push(((func.ent_pc, p as usize), (*target_pc, j), off));
-                            } else {
-                                fps[p as usize] = None;
-                            }
-                        }
-                    }
-                }
-                other if !used[i] && is_unread_value(func, other) => {}
-                other => for_each_operand(other, |v| {
-                    if let Some((p, _)) = at(v) {
-                        fps[p as usize] = None;
-                    }
-                }),
-            }
-        }
-        // Returning the pointer hands the object to the caller; a
-        // terminator reading it is not modeled either.
-        for block in &func.blocks {
-            let mut term = block.terminator;
-            term.for_each_operand_mut(|v| {
-                if let Some((p, _)) = at(*v) {
-                    fps[p as usize] = None;
-                }
-            });
-        }
+        let mut fps: Vec<Option<ParamFootprint>> =
+            alloc::vec![Some(ParamFootprint::default()); func.n_params];
+        for_each_param_use(func, |p, u| match u {
+            ParamUse::Access {
+                write, off, width, ..
+            } => add_range(&mut fps[p], write, off, width),
+            ParamUse::Argument {
+                callee, arg, off, ..
+            } => edges.push(((func.ent_pc, p), (callee, arg), off)),
+            ParamUse::Other => fps[p] = None,
+        });
         for (i, fp) in fps.into_iter().enumerate() {
             local.insert((func.ent_pc, i), fp);
         }
@@ -322,6 +197,150 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
         .into_iter()
         .filter_map(|(k, v)| v.map(|fp| (k, fp)))
         .collect()
+}
+
+/// For each value that is the address in a parameter, moved by a constant or
+/// not, the parameter and the constant.
+pub(super) fn param_addresses(func: &FunctionSsa) -> Vec<Option<(i64, i64)>> {
+    let n = func.insts.len();
+    let mut state: Vec<u8> = alloc::vec![0u8; n];
+    let mut resolved: Vec<Option<(i64, i64)>> = alloc::vec![None; n];
+    for v in 0..n {
+        resolve_base(&func.insts, v as ValueId, &mut state, &mut resolved, true);
+    }
+    resolved
+}
+
+/// Calls `f` with each use of the address in a parameter of `func`; the
+/// [`param_addresses`] formed from it are not uses. One that the body keeps in
+/// a frame cell, where the value reaches its uses through memory this walk does
+/// not follow, and an aggregate, read through its frame object or as register
+/// parts, have a [`ParamUse::Other`].
+pub(super) fn for_each_param_use(func: &FunctionSsa, mut f: impl FnMut(usize, ParamUse)) {
+    let n = func.insts.len();
+    let resolved = param_addresses(func);
+    let np = func.n_params;
+    for (p, _) in (func.param_aggs.iter().enumerate()).filter(|(_, agg)| agg.is_some()) {
+        f(p, ParamUse::Other);
+    }
+    // A parameter whose value reaches a use through its frame cell
+    // (slot 2 + index) rather than the `ParamRef` this walk follows
+    // is not tracked. The walker emits a dead cell read beside every
+    // promoted parameter, so only a live one counts.
+    let mut used: Vec<bool> = alloc::vec![false; n];
+    let mut mark = |v: ValueId| {
+        if let Some(u) = used.get_mut(v as usize) {
+            *u = true;
+        }
+    };
+    for inst in &func.insts {
+        for_each_operand(inst, &mut mark);
+    }
+    for block in &func.blocks {
+        block.terminator.for_each_operand(&mut mark);
+    }
+    for (i, inst) in func.insts.iter().enumerate() {
+        let cell = match inst {
+            Inst::LocalAddr(s) => *s,
+            Inst::LoadLocal { off, volatile, .. } if used[i] || *volatile => *off,
+            _ => continue,
+        };
+        if cell >= 2 && ((cell - 2) as usize) < np {
+            f((cell - 2) as usize, ParamUse::Other);
+        }
+    }
+    let at = |v: ValueId| -> Option<(usize, i64)> {
+        let (p, off) = (*resolved.get(v as usize)?)?;
+        ((p as usize) < np).then_some((p as usize, off))
+    };
+    for (i, inst) in func.insts.iter().enumerate() {
+        let here = i as ValueId;
+        let mut access = |addr: ValueId, write, disp: i64, width: i64| {
+            if let Some((p, off)) = at(addr) {
+                let taken = accessed(off, disp, width).map(|bytes| ParamUse::Access {
+                    at: here,
+                    write,
+                    off: bytes.start,
+                    width,
+                });
+                f(p, taken.unwrap_or(ParamUse::Other));
+            }
+        };
+        match inst {
+            // An address expression is validated through its own uses.
+            Inst::BinopI {
+                op: BinOp::Add | BinOp::Sub,
+                ..
+            }
+            | Inst::Binop {
+                op: BinOp::Add | BinOp::Sub,
+                ..
+            }
+            | Inst::NonZero(_)
+                if resolved[i].is_some() => {}
+            Inst::ParamRef { .. } => {}
+            Inst::Load {
+                addr, disp, kind, ..
+            } => access(*addr, false, i64::from(*disp), i64::from(kind.bytes())),
+            Inst::Store {
+                addr,
+                disp,
+                value,
+                kind,
+                ..
+            } => {
+                let width = i64::from(kind.object_bytes());
+                access(*addr, true, i64::from(*disp), width);
+                if let Some((p, _)) = at(*value) {
+                    f(p, ParamUse::Other);
+                }
+            }
+            Inst::Mcpy { dst, src, size, .. } => {
+                access(*dst, true, 0, *size);
+                access(*src, false, 0, *size);
+            }
+            Inst::Mzero { dst, size, .. } => access(*dst, true, 0, *size),
+            Inst::Call {
+                target_pc, call, ..
+            } => {
+                let CallOperands {
+                    arg_aggs,
+                    args,
+                    fixed_args,
+                    ..
+                } = &**call;
+                for (j, &a) in args.iter().enumerate() {
+                    let Some((p, off)) = at(a) else { continue };
+                    // A variadic argument is read off the stack, and an
+                    // aggregate one is marshalled from the whole pointee
+                    // rather than the parameter's own accesses.
+                    let fixed = j < *fixed_args && !matches!(arg_aggs.get(j), Some(Some(_)));
+                    let argument = ParamUse::Argument {
+                        at: here,
+                        callee: *target_pc,
+                        arg: j,
+                        off,
+                    };
+                    f(p, if fixed { argument } else { ParamUse::Other });
+                }
+            }
+            other if !used[i] && is_unread_value(func, other) => {}
+            other => for_each_operand(other, |v| {
+                if let Some((p, _)) = at(v) {
+                    f(p, ParamUse::Other);
+                }
+            }),
+        }
+    }
+    // Returning the pointer hands the object to the caller; a
+    // terminator reading it is not modeled either.
+    for block in &func.blocks {
+        block.terminator.for_each_operand(|v| {
+            if let Some((p, _)) = at(v) {
+                f(p, ParamUse::Other);
+            }
+        });
+    }
 }
 
 /// Record one access range on a footprint, or make it opaque once it

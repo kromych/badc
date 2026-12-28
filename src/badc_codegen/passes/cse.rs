@@ -72,6 +72,8 @@ pub(crate) enum Key {
     Neg(ValueId, Marks),
     Fneg(ValueId, Marks),
     FpCast(FpCastKind, ValueId, Marks),
+    /// [`Inst::is_fp_unary`], by its kind.
+    FpUnary(i64, ValueId, Marks),
     Fma(ValueId, ValueId, ValueId, bool, bool, Marks),
     MulAdd(ValueId, ValueId, ValueId, bool, Marks),
     ShiftOp(BinOp, ValueId, ValueId, BinOp, u8, Marks),
@@ -218,6 +220,7 @@ fn remat_cost(inst: &Inst) -> u32 {
         },
         Inst::Fma { .. } | Inst::MulAdd { .. } | Inst::FpCast { .. } | Inst::BitCount { .. } => 3,
         Inst::Udiv128 { .. } => 12,
+        Inst::Intrinsic { .. } => 8,
         Inst::InlineAsm { .. } => 4,
         _ => 1,
     }
@@ -529,6 +532,9 @@ fn key_of(
             signed,
         } => Some(Key::BitField(r(*value), *lsb, *width, *signed, marks)),
         Inst::Udiv128 { hi, lo, divisor } => Some(Key::Udiv128(r(*hi), r(*lo), r(*divisor), marks)),
+        Inst::Intrinsic { kind, args } if inst.is_fp_unary() => {
+            Some(Key::FpUnary(*kind, r(args[0]), marks))
+        }
         _ => None,
     }
 }

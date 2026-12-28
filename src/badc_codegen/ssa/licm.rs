@@ -1112,6 +1112,7 @@ fn invariant_op(func: &FunctionSsa, v: ValueId) -> bool {
             ..
         } => true,
         Inst::FpCast { .. } if !func.fenv_access => true,
+        Inst::Intrinsic { .. } => inst.is_fp_unary() && func.is_pure(inst),
         Inst::InlineAsm { ref asm, .. }
             if asm.is_pure_value()
                 && !asm.operands.iter().any(|o| {

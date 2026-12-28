@@ -17,7 +17,6 @@
 use crate::badc_codegen::ir::{
     BinOp, BlockId, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, Terminator, ValueId,
 };
-use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::passes::value_range::{self, Ranges};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -958,8 +957,7 @@ impl CallSummaries {
                     | Inst::Phi { .. }
                     | Inst::AllocaInit(0)
                     | Inst::LifetimeEnd(_) => {}
-                    Inst::Intrinsic { kind, .. }
-                        if Intrinsic::from_i64(*kind).is_some_and(|i| i.is_fp_unary()) => {}
+                    inst if inst.is_fp_unary() => {}
                     Inst::InlineAsm { asm, .. } if asm.is_pure_value() => {}
                     Inst::Call {
                         target_pc, call, ..
@@ -1546,13 +1544,8 @@ impl<'o> Alias<'o> {
             | Inst::VecExtract { .. }
             | Inst::Select { .. }
             | Inst::Phi { .. } => Effect::None,
-            // One instruction on both targets: no library fallback, no
-            // `errno`.
-            Inst::Intrinsic { kind, .. }
-                if Intrinsic::from_i64(*kind).is_some_and(|i| i.is_fp_unary()) =>
-            {
-                Effect::None
-            }
+            // No library fallback, no `errno`.
+            inst if inst.is_fp_unary() => Effect::None,
             Inst::InlineAsm { asm, .. } if asm.is_pure_value() => Effect::None,
             Inst::Call {
                 target_pc, call, ..
@@ -2473,6 +2466,7 @@ fn bounded_meets(c: i64, g: u128, span: &[(i64, (i128, i128))], lo: i128, hi: i1
 mod tests {
     use super::*;
     use crate::badc_codegen::ir::{AsmBlock, Block, LoadKind, MemOrder, StoreKind, Terminator};
+    use crate::badc_codegen::op::Intrinsic;
 
     fn func(insts: Vec<Inst>) -> FunctionSsa {
         let n = insts.len() as u32;

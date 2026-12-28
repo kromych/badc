@@ -590,6 +590,46 @@ fn floating_invariants_move_unless_fenv_access_is_on() {
     m.finish();
 }
 
+/// A square root only defines its result, so that two equal ones are computed
+/// once, one of a value that a loop leaves alone ahead of the loop, and one that
+/// nothing reads not at all. Under `FENV_ACCESS` on it is an operation on the
+/// environment, and each stays (C17 7.6.1p2, F.10.4.5).
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_square_root_is_an_expression() {
+    const BODIES: &str = "double twice(double x, double y)\n\
+        { return __builtin_sqrt(x + y) * __builtin_sqrt(x + y); }\n\
+        double unread(double x) { double q = __builtin_sqrt(x); (void)q; return x; }\n\
+        void scale(double *a, double x, int n)\n\
+        { for (int i = 0; i < n; i++) a[i] *= __builtin_sqrt(x); }\n";
+    let on = format!("#pragma STDC FENV_ACCESS ON\n{BODIES}");
+    let mut m = Misses::default();
+    let x_root = |i: &X64Insn| i.op == 0x0F51;
+    // FSQRT of a double.
+    let a_root = |w: u32| w & 0xFFFF_FC00 == 0x1E61_C000;
+    for (src, counts) in [(BODIES, [1, 0]), (on.as_str(), [2, 1])] {
+        for (name, count) in ["twice", "unread"].into_iter().zip(counts) {
+            let insns = x64(src, name);
+            m.expect(insns.iter().filter(|i| x_root(i)).count() == count, || {
+                format!("x86-64 {name}, {count}: {insns:x?}")
+            });
+            let ws = a64(src, name);
+            m.expect(ws.iter().filter(|&&w| a_root(w)).count() == count, || {
+                format!("aarch64 {name}, {count}: {ws:08x?}")
+            });
+        }
+        let insns = x64(src, "scale");
+        m.expect(x64_in_loop(&insns, x_root) == (src != BODIES), || {
+            format!("x86-64 scale: {insns:x?}")
+        });
+        let ws = a64(src, "scale");
+        m.expect(a64_in_loop(&ws, a_root) == (src != BODIES), || {
+            format!("aarch64 scale: {ws:08x?}")
+        });
+    }
+    m.finish();
+}
+
 /// Every direct branch lands on an instruction that is neither the next one
 /// nor an unconditional branch.
 pub(super) fn a64_branches_land_on_code(ws: &[u32]) -> bool {

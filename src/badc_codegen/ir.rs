@@ -827,17 +827,32 @@ impl Inst {
 
     /// Whether the instruction raises a floating-point exception flag or
     /// reads a floating-point control mode (C17 7.6, F.9.1): floating
-    /// arithmetic and comparisons, scalar or vector, a fused multiply-add,
-    /// and every conversion but a bit move. A SIMD row is taken as one.
+    /// arithmetic and comparisons, scalar or vector, a fused multiply-add, a
+    /// square root or a rounding, and every conversion but a bit move. A SIMD
+    /// row is taken as one.
     pub(crate) fn touches_fenv(&self) -> bool {
+        use crate::badc_codegen::op::Intrinsic;
         match self {
             Inst::Binop { op, .. } | Inst::BinopI { op, .. } | Inst::VecBinop { op, .. } => {
                 is_fp_op(*op)
             }
             Inst::FpCast { kind, .. } => !matches!(kind, FpCastKind::FpBits | FpCastKind::BitsFp),
             Inst::Fma { .. } | Inst::SimdVal { .. } => true,
+            Inst::Intrinsic { kind, .. } => {
+                let kind = Intrinsic::from_i64(*kind);
+                kind.is_some_and(Intrinsic::is_fp_unary)
+                    && !matches!(kind, Some(Intrinsic::Fabs | Intrinsic::Fabsf))
+            }
             _ => false,
         }
+    }
+
+    /// A floating-point operation on one operand for which the targets have an
+    /// instruction. It accesses no memory.
+    pub(crate) fn is_fp_unary(&self) -> bool {
+        use crate::badc_codegen::op::Intrinsic;
+        matches!(self, Inst::Intrinsic { kind, .. }
+            if Intrinsic::from_i64(*kind).is_some_and(Intrinsic::is_fp_unary))
     }
 
     /// Whether the inst's only effect is defining its result, so it can be
@@ -899,7 +914,8 @@ impl Inst {
                 | Inst::VecConst { .. }
                 | Inst::VecExtract { .. }
                 | Inst::Select { .. }
-        ) || matches!(self, Inst::InlineAsm { asm, .. } if asm.is_pure_value())
+        ) || self.is_fp_unary()
+            || matches!(self, Inst::InlineAsm { asm, .. } if asm.is_pure_value())
     }
 
     /// Whether the inst may write memory, or transfer control to code that
@@ -930,7 +946,7 @@ impl Inst {
                 | Inst::InlineAsm { .. }
                 | Inst::AllocaInit(_)
                 | Inst::LifetimeEnd(_)
-        )
+        ) && !self.is_fp_unary()
     }
 
     /// True for the end-of-lifetime marker, which states a fact about

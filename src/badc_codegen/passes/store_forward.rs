@@ -1121,6 +1121,7 @@ fn run_one_with(
                         tables,
                     );
                 }
+                inst if inst.is_fp_unary() => {}
                 Inst::CallIndirect { .. }
                 | Inst::Intrinsic { .. }
                 | Inst::Simd { .. }
@@ -1705,7 +1706,7 @@ fn writes_memory(inst: &Inst) -> bool {
             | Inst::VecExtract { .. }
             | Inst::Select { .. }
             | Inst::Phi { .. }
-    )
+    ) && !inst.is_fp_unary()
 }
 
 /// The locations with writes that a read is compared with; past them it keeps
@@ -2208,6 +2209,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                 }
                 // A pure asm touches no memory, so every entry survives it.
                 Inst::InlineAsm { ref asm, .. } if asm.is_pure_value() => {}
+                ref inst if inst.is_fp_unary() => {}
                 // A call can write any location a pointer reaches, so
                 // the pointer table dies. A forwardable slot has no
                 // address value for a callee to write through, and an

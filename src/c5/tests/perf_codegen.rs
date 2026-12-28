@@ -930,6 +930,90 @@ fn bounded_counters_hold_no_extension_in_their_loops() {
     m.finish();
 }
 
+/// Two vectors of one iteration are loaded and stored as pairs. In the last
+/// loop the second vector reads what the first one writes, so each is stored
+/// ahead of the next load.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
+#[test]
+fn a64_a_loop_of_two_vectors_takes_them_in_pairs() {
+    const SRC: &str = "
+        void scale(double *restrict c, const double *restrict b, double a, long n)
+        { for (long j = 0; j < n; j++) c[j] += a * b[j]; }
+        void copy(long *restrict c, const long *restrict b, long n)
+        { for (long j = 0; j < n; j++) c[j] = b[j]; }
+        void ahead(double *c, double a, long n)
+        { for (long j = 0; j < n; j++) c[j + 2] = a * c[j]; }";
+    let obj = object_at(SRC, Target::LinuxAarch64, true);
+    for (name, loads, stores) in [("scale", 2, 1), ("copy", 1, 1), ("ahead", 0, 0)] {
+        let ws = function_words(&obj, name);
+        // `ldp` and `stp` of Q registers with an offset.
+        let count = |form: u32| ws.iter().filter(|&&w| w & 0xFFC0_0000 == form).count();
+        let pairs = (count(0xAD40_0000), count(0xAD00_0000));
+        assert_eq!(pairs, (loads, stores), "{name}: {ws:08x?}");
+    }
+}
+
+/// A 32-bit subscript that can wrap (C17 6.2.5p9, and `int` ones under
+/// `-fwrapv`) leaves the loop one of vectors, which ends ahead of the wrap.
+/// Subscripts a constant apart, less than a vector, do not, and neither does
+/// one that takes a read of memory ahead of the test of the trip count.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_loop_of_vectors_ends_ahead_of_a_subscript_that_wraps() {
+    const SRCS: [(&str, bool); 6] = [
+        (
+            "void f(long n, const float *restrict x, float *restrict z, float s)\n\
+             { for (long i = 0; i < n; i++) z[(int)i] = s * x[(int)i]; }",
+            true,
+        ),
+        (
+            "void f(int n, int k, int j, const double *restrict x, double *restrict z, double s)\n\
+             { for (int i = 0; i < n; i++) z[i + j * n] += s * x[i + k * n]; }",
+            true,
+        ),
+        (
+            "void f(unsigned n, unsigned k, float *z, float s)\n\
+             { for (unsigned i = 0; i < n; i++) z[i + k] *= s; }",
+            true,
+        ),
+        (
+            "void f(unsigned n, unsigned k, float *z, float s)\n\
+             { for (unsigned i = 0; i < n; i++) z[i + k] = z[i + k + 64] * s; }",
+            true,
+        ),
+        (
+            "void f(unsigned n, unsigned k, float *z, float s)\n\
+             { for (unsigned i = 0; i < n; i++) z[i + k + 1] = z[i + k] * s; }",
+            false,
+        ),
+        (
+            "void f(unsigned n, const unsigned *k, float *z, float s)\n\
+             { for (unsigned i = 0; i < n; i++) z[i + *k] *= s; }",
+            false,
+        ),
+    ];
+    // `ldr q` and `ldp q`; an instruction on 32 bytes.
+    let a64_loads_vector = |w: u32| {
+        w & 0xFFC0_0000 == 0x3DC0_0000
+            || w & 0xFFE0_0000 == 0x3CE0_0000
+            || w & 0xFFC0_0000 == 0xAD40_0000
+    };
+    let mut m = Misses::default();
+    for (src, is_vector) in SRCS {
+        let ws = a64_wrapv(src, "f");
+        m.expect(a64_in_loop(&ws, a64_loads_vector) == is_vector, || {
+            format!("aarch64: vectors {}: `{src}`: {ws:08x?}", !is_vector)
+        });
+        let caps = (usize::MAX, usize::MAX);
+        let object = object_with(src, Target::LinuxX64, true, caps, true);
+        let insns = x64_insns(&function_bytes(&object, "f"));
+        m.expect(x64_in_loop(&insns, |i| i.l256) == is_vector, || {
+            format!("x86-64: vectors {}: `{src}`: {insns:x?}", !is_vector)
+        });
+    }
+    m.finish();
+}
+
 /// A guard on another value, and a guard whose block has ended, say
 /// nothing about `i + 1`: the sum is renormalized past the increment for
 /// its 64-bit read. Under a guard on `i` itself it is not, and the one
@@ -3878,14 +3962,14 @@ void neg(v8si *r, const v8si *a) { *r = -*a; }\n\
 void add64(v16si *r, const v16si *a, const v16si *b) { *r = *a + *b; }\n";
     let mut m = Misses::default();
     // The operation's encoding with its register fields masked, its count,
-    // and the function's length: the loads, the operations, the stores and
-    // `ret`.
+    // and the function's length: the loads, the operations, the pairs of
+    // stores, and `ret`.
     for (name, op, mask, ops, len) in [
-        ("add", 0x4EA0_8400u32, 0xFFE0_FC00u32, 2, 9),
-        ("cmp", 0x4EA0_3400, 0xFFE0_FC00, 2, 9),
-        ("shl", 0x4F23_5400, 0xFFFF_FC00, 2, 7),
-        ("neg", 0x6EA0_B800, 0xFFFF_FC00, 2, 7),
-        ("add64", 0x4EA0_8400, 0xFFE0_FC00, 4, 17),
+        ("add", 0x4EA0_8400u32, 0xFFE0_FC00u32, 2, 8),
+        ("cmp", 0x4EA0_3400, 0xFFE0_FC00, 2, 8),
+        ("shl", 0x4F23_5400, 0xFFFF_FC00, 2, 6),
+        ("neg", 0x6EA0_B800, 0xFFFF_FC00, 2, 6),
+        ("add64", 0x4EA0_8400, 0xFFE0_FC00, 4, 15),
     ] {
         let words = a64(SRC, name);
         let n = words.iter().filter(|&&w| w & mask == op).count();

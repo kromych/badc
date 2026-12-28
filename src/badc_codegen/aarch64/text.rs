@@ -84,6 +84,10 @@ pub(crate) const fn s(num: u8) -> Op {
     fp(num, 2)
 }
 
+pub(crate) const fn q(num: u8) -> Op {
+    fp(num, 4)
+}
+
 /// `vN.T` of the element size log2, 128 bits wide when `q`.
 pub(crate) const fn v(num: u8, size: u8, q: bool) -> Op {
     Op::T(Opnd::VecReg { num, size, q })

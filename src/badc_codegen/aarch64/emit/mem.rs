@@ -1001,11 +1001,13 @@ pub(super) enum PairKind {
     Int32Signed,
     Fp64,
     Fp32,
+    Vector,
 }
 
 impl PairKind {
     fn width(self) -> i64 {
         match self {
+            Self::Vector => 16,
             Self::Int64 | Self::Fp64 => 8,
             Self::Uint32 | Self::Int32Signed | Self::Fp32 => 4,
         }
@@ -1117,6 +1119,7 @@ fn pair_access(
             (LoadKind::I32, Place::IntReg(r)) => Some((PairKind::Int32Signed, r)),
             (LoadKind::F64, Place::FpReg(r)) => Some((PairKind::Fp64, r)),
             (LoadKind::F32, Place::FpReg(r)) if func.is_f32(v) => Some((PairKind::Fp32, r)),
+            (LoadKind::V128, Place::FpReg(r)) => Some((PairKind::Vector, r)),
             _ => None,
         }
     };
@@ -1145,6 +1148,10 @@ fn pair_access(
                 Place::FpReg(r) => Some((PairKind::Fp32, r, vp)),
                 _ => None,
             },
+            StoreKind::V128 => match vp {
+                Place::FpReg(r) => Some((PairKind::Vector, r, vp)),
+                _ => None,
+            },
             _ => None,
         }
     };
@@ -1154,9 +1161,9 @@ fn pair_access(
             disp,
             kind,
             volatile: false,
-            align: 0,
+            align,
             pc_rel: false,
-        } if !abi.strict_align => {
+        } if !abi.strict_align && (align == 0 || kind.bytes() == 16) => {
             let Place::IntReg(br) = place_of(alloc, addr) else {
                 return None;
             };
@@ -1193,9 +1200,9 @@ fn pair_access(
             value,
             kind,
             volatile: false,
-            align: 0,
+            align,
             pc_rel: false,
-        } if !abi.strict_align => {
+        } if !abi.strict_align && (align == 0 || kind.bytes() == 16) => {
             let Place::IntReg(br) = place_of(alloc, addr) else {
                 return None;
             };
@@ -1314,7 +1321,7 @@ pub(super) fn memory_pairs(
                 if !a2.is_load || a2.kind != a1.kind || a2.base != a1.base || a1.reg == a2.reg {
                     continue;
                 }
-                let is_int = !matches!(a1.kind, PairKind::Fp64 | PairKind::Fp32);
+                let is_int = !matches!(a1.kind, PairKind::Fp64 | PairKind::Fp32 | PairKind::Vector);
                 if is_int && a1.reg == a1.base.0 {
                     continue;
                 }
@@ -1417,6 +1424,7 @@ pub(super) fn emit_memory_pair(
             r2,
         } => {
             let insn = match (is_load, kind) {
+                (_, PairKind::Vector) => super::encode::enc_q_pair_off(is_load, r1, r2, base, off),
                 (true, PairKind::Int64) => super::encode::enc_ldp_off(Reg(r1), Reg(r2), base, off),
                 (true, PairKind::Uint32) => {
                     super::encode::enc_ldp_unit_off(4, Reg(r1), Reg(r2), base, off)

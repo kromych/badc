@@ -463,6 +463,30 @@ fn cmp_and_cset() {
 }
 
 #[test]
+fn compares_with_immediates() {
+    let zr = Reg::XZR;
+    // cmp x0, #4095; cmp x0, #16, lsl #12; cmp w1, #4095, lsl #12
+    assert_eq!(enc_subs_imm(zr, r(0), 0xFFF).word, 0xF13F_FC1F);
+    assert_eq!(enc_subs_imm(zr, r(0), 0x10000).word, 0xF140_401F);
+    assert_eq!(enc_subs_imm_w(zr, r(1), 0xFFF000).word, 0x717F_FC3F);
+    // cmn x2, #1, lsl #12; cmn w3, #4095
+    assert_eq!(enc_adds_imm(zr, r(2), 0x1000).word, 0xB140_045F);
+    assert_eq!(enc_adds_imm_w(zr, r(3), 0xFFF).word, 0x313F_FC7F);
+    assert!(!is_addsub_imm(0x1001) && !is_addsub_imm(0x100_0000));
+}
+
+#[test]
+fn pairs_of_vectors() {
+    // ldp q0, q1, [x2, #32]; ldp q3, q4, [x5, #1008]; stp q30, q31, [sp, #-1024]
+    assert_eq!(enc_q_pair_off(true, 0, 1, r(2), 32).word, 0xAD41_0440);
+    assert_eq!(enc_q_pair_off(true, 3, 4, r(5), 1008).word, 0xAD5F_90A3);
+    assert_eq!(
+        enc_q_pair_off(false, 30, 31, Reg::SP, -1024).word,
+        0xAD20_7FFE
+    );
+}
+
+#[test]
 fn branches() {
     // b . - 44 bytes (-11 instructions)  ->  0x17FFFFF5
     assert_eq!(enc_b(-11).word, 0x17FF_FFF5);

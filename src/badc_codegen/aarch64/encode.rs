@@ -348,6 +348,9 @@ const D_PAIRS: [[&Form; 3]; 2] = [pair_forms("stp", Fpr(3)), pair_forms("ldp", F
 /// The SIMD&FP `STP` then `LDP` forms of S registers, by [`PairForm`].
 const S_PAIRS: [[&Form; 3]; 2] = [pair_forms("stp", Fpr(2)), pair_forms("ldp", Fpr(2))];
 
+/// The SIMD&FP `STP` then `LDP` forms of Q registers, by [`PairForm`].
+const Q_PAIRS: [[&Form; 3]; 2] = [pair_forms("stp", Fpr(4)), pair_forms("ldp", Fpr(4))];
+
 const fn pair_forms(m: &str, r: tb::A64Op) -> [&'static Form; 3] {
     [
         tb::form(m, &[r, r, Mem]),
@@ -519,6 +522,23 @@ pub(crate) fn enc_ldp_s_off(st: u8, st2: u8, rn: Reg, imm: i32) -> Insn {
         pair(S_PAIRS[1], PairForm::Offset, st, st2, rn, imm),
         "ldp",
         [t::s(st), t::s(st2), t::mem(rn, imm.into())]
+    )
+}
+
+/// `LDP` or `STP` of two Q registers at `[rn, #imm]`, a multiple of 16 in
+/// `[-1024, 1008]`.
+pub(crate) fn enc_q_pair_off(load: bool, qt: u8, qt2: u8, rn: Reg, imm: i32) -> Insn {
+    insn!(
+        pair(
+            Q_PAIRS[usize::from(load)],
+            PairForm::Offset,
+            qt,
+            qt2,
+            rn,
+            imm
+        ),
+        if load { "ldp" } else { "stp" },
+        [t::q(qt), t::q(qt2), t::mem(rn, imm.into())]
     )
 }
 

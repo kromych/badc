@@ -9,12 +9,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use badc::rust::{MacroKind, Next, ProcMacro};
+use badc::rust::{MacroKind, NESTED_REQUEST, Next, ProcMacro};
 
 use super::args::Cli;
 use super::rust::rust_debug_assertions_enabled;
@@ -468,7 +469,7 @@ impl Drop for PipeErrors {
 pub(super) struct Runners<'a> {
     macros: &'a ProcMacros<'a>,
     env: Vec<(&'a str, &'a str)>,
-    running: RefCell<BTreeMap<String, Runner>>,
+    running: RefCell<BTreeMap<String, Rc<Runner>>>,
     pub(super) counts: Cell<Counts>,
 }
 
@@ -502,52 +503,67 @@ impl<'a> Runners<'a> {
         }
     }
 
+    /// Expands an invocation of `mac`. `reply` can expand others meanwhile, also of the crate
+    /// of `mac`.
     pub(super) fn expand(
         &self,
         mac: &ProcMacro,
         request: &[u8],
         reply: &mut dyn FnMut(&[u8]) -> Next,
     ) -> Result<(), String> {
-        let mut counts = self.counts.get();
-        counts.expansions += 1;
-        let mut running = self.running.borrow_mut();
-        let mut runner = match running.remove(&mac.krate) {
-            Some(runner) => runner,
-            None => {
-                let start = Instant::now();
-                let program = self.macros.program(&mac.krate)?;
-                counts.built += start.elapsed();
-                Runner::start(&program, &self.env)
-                    .map_err(|e| format!("cannot start its program: {e}"))?
-            }
-        };
-        let start = Instant::now();
+        let runner = self.runner(&mac.krate)?;
+        let is_nested = runner.is_waiting();
+        let (start, mut questions) = (Instant::now(), 0);
         let ran = runner.run(request, &mut |message| {
             let next = reply(message);
-            counts.questions += usize::from(matches!(next, Next::Answer(_)));
+            questions += usize::from(matches!(next, Next::Answer(_)));
             next
         });
-        counts.ran += start.elapsed();
+        let mut counts = self.counts.get();
+        counts.expansions += 1;
+        counts.questions += questions;
+        if !is_nested {
+            counts.ran += start.elapsed();
+        }
         self.counts.set(counts);
-        match ran {
-            Ok(true) => {
-                running.insert(mac.krate.clone(), runner);
-                Ok(())
-            }
+        let ended = match ran {
+            Ok(true) => return Ok(()),
             Ok(false) => {
-                let _ = runner.child.kill();
+                let _ = runner.child.borrow_mut().kill();
                 Ok(())
             }
             Err(e) => Err(runner.end(&e)),
+        };
+        self.running.borrow_mut().remove(&mac.krate);
+        ended
+    }
+
+    /// The program of the crate `krate`, which starts if it does not run.
+    fn runner(&self, krate: &str) -> Result<Rc<Runner>, String> {
+        if let Some(runner) = self.running.borrow().get(krate) {
+            return Ok(Rc::clone(runner));
         }
+        let start = Instant::now();
+        let program = self.macros.program(krate)?;
+        let mut counts = self.counts.get();
+        counts.built += start.elapsed();
+        self.counts.set(counts);
+        let runner = Runner::start(&program, &self.env)
+            .map_err(|e| format!("cannot start its program: {e}"))?;
+        let runner = Rc::new(runner);
+        let mut running = self.running.borrow_mut();
+        running.insert(krate.into(), Rc::clone(&runner));
+        Ok(runner)
     }
 }
 
 struct Runner {
-    child: Child,
-    answers: ChildStdout,
+    child: RefCell<Child>,
+    answers: RefCell<ChildStdout>,
     /// What the program prints on its standard error.
-    messages: Option<JoinHandle<Vec<u8>>>,
+    messages: Cell<Option<JoinHandle<Vec<u8>>>>,
+    /// The number of expansions that have not ended.
+    depth: Cell<u32>,
 }
 
 impl Runner {
@@ -569,20 +585,32 @@ impl Runner {
             text
         });
         Ok(Self {
-            child,
-            answers,
-            messages: Some(messages),
+            child: child.into(),
+            answers: answers.into(),
+            messages: Some(messages).into(),
+            depth: Cell::new(0),
         })
+    }
+
+    /// Whether the program waits for the expansion of other macros.
+    fn is_waiting(&self) -> bool {
+        self.depth.get() > 0
     }
 
     /// Sends a request and answers the messages of the program up to the last one. Returns
     /// whether the program can go on.
-    fn run(
-        &mut self,
-        request: &[u8],
-        reply: &mut dyn FnMut(&[u8]) -> Next,
-    ) -> std::io::Result<bool> {
-        self.send(request)?;
+    fn run(&self, request: &[u8], reply: &mut dyn FnMut(&[u8]) -> Next) -> std::io::Result<bool> {
+        match self.is_waiting() {
+            true => self.send(&[&[NESTED_REQUEST], request].concat())?,
+            false => self.send(request)?,
+        }
+        self.depth.update(|depth| depth + 1);
+        let ran = self.reply_all(reply);
+        self.depth.update(|depth| depth - 1);
+        ran
+    }
+
+    fn reply_all(&self, reply: &mut dyn FnMut(&[u8]) -> Next) -> std::io::Result<bool> {
         loop {
             match reply(&self.receive()?) {
                 Next::Answer(answer) => self.send(&answer)?,
@@ -592,20 +620,21 @@ impl Runner {
         }
     }
 
-    fn send(&mut self, message: &[u8]) -> std::io::Result<()> {
-        let input = self.child.stdin.as_mut();
+    fn send(&self, message: &[u8]) -> std::io::Result<()> {
+        let mut child = self.child.borrow_mut();
+        let input = child.stdin.as_mut();
         let input = input.ok_or(std::io::ErrorKind::BrokenPipe)?;
         let len = u32::try_from(message.len()).map_err(std::io::Error::other)?;
         input.write_all(&[&len.to_le_bytes(), message].concat())?;
         input.flush()
     }
 
-    fn receive(&mut self) -> std::io::Result<Vec<u8>> {
-        let mut len = [0; 4];
-        self.answers.read_exact(&mut len)?;
+    fn receive(&self) -> std::io::Result<Vec<u8>> {
+        let (mut len, mut answers) = ([0; 4], self.answers.borrow_mut());
+        answers.read_exact(&mut len)?;
         let len = u32::from_le_bytes(len);
         let mut message = Vec::new();
-        let answers = &mut self.answers;
+        let answers = &mut *answers;
         answers.take(u64::from(len)).read_to_end(&mut message)?;
         match message.len() == len as usize {
             true => Ok(message),
@@ -614,7 +643,7 @@ impl Runner {
     }
 
     /// Why the program ended without an answer.
-    fn end(mut self, error: &std::io::Error) -> String {
+    fn end(&self, error: &std::io::Error) -> String {
         let (status, messages) = self.finish();
         let how = match status {
             Ok(status) if !status.success() => status.to_string(),
@@ -626,9 +655,10 @@ impl Runner {
         }
     }
 
-    fn finish(&mut self) -> (std::io::Result<ExitStatus>, Vec<u8>) {
-        drop(self.child.stdin.take());
-        let status = self.child.wait();
+    fn finish(&self) -> (std::io::Result<ExitStatus>, Vec<u8>) {
+        let mut child = self.child.borrow_mut();
+        drop(child.stdin.take());
+        let status = child.wait();
         let messages = self.messages.take().map(JoinHandle::join);
         (status, messages.and_then(Result::ok).unwrap_or_default())
     }

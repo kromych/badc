@@ -1165,3 +1165,40 @@ fn main() {
 7 2 21
 7 (7, "B") B C
 0 1 2
+== a macro expands another one of its crate in an expression
+-- macros nested
+#![feature(proc_macro_expand)]
+extern crate proc_macro;
+use proc_macro::{Literal, TokenStream, TokenTree};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+/// The number of invocations before this one.
+#[proc_macro]
+pub fn count(_: TokenStream) -> TokenStream {
+    TokenTree::from(Literal::usize_unsuffixed(COUNT.fetch_add(1, Relaxed))).into()
+}
+/// The text of what the argument expands to, between those of the counts before and after it.
+#[proc_macro]
+pub fn show(item: TokenStream) -> TokenStream {
+    let before = COUNT.load(Relaxed);
+    let inner = item.expand_expr().map_or("an error".into(), |inner| inner.to_string());
+    let after = COUNT.load(Relaxed);
+    TokenTree::from(Literal::string(&format!("{before} {inner} {after}"))).into()
+}
+/// Invokes itself until the limit ends it.
+#[proc_macro]
+pub fn deep(_: TokenStream) -> TokenStream {
+    COUNT.fetch_add(1, Relaxed);
+    let inner = "nested::deep!()".parse::<TokenStream>().unwrap().expand_expr();
+    inner.unwrap_or_else(|_| TokenTree::from(Literal::usize_unsuffixed(0)).into())
+}
+-- program
+fn main() {
+    println!("{}", nested::show!(nested::count!()));
+    println!("{}", nested::show!(concat!("a", nested::count!(), nested::show!(nested::count!()))));
+    println!("{} {}", nested::show!(1 + 1), nested::count!());
+}
+-- prints
+0 0 1
+1 "a12 2 3" 3
+3 an error 3 3

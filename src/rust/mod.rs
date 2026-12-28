@@ -49,7 +49,7 @@ pub use diag::{Errors, Phase, RustError};
 pub use hir::HirProgram;
 pub use irgen::{LowerOptions, lower_to_program};
 pub use macro_names::{MacroImports, MacroKind, MacroNames, ProcMacro};
-pub use parser::{CfgContext, Next, ParseEnv, ParseHost, cfg_name};
+pub use parser::{CfgContext, NESTED_REQUEST, Next, ParseEnv, ParseHost, cfg_name};
 pub use sema::{SemaConfig, analyze};
 pub use span::{LineCol, Origin, Source, SourceMap, Span};
 

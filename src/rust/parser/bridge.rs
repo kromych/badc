@@ -806,6 +806,7 @@ pub(super) mod program {
 mod tests {
     use super::*;
     use crate::rust::library_files;
+    use crate::rust::parser::NESTED_REQUEST;
 
     /// The library and the compiler give the messages the same numbers.
     #[test]
@@ -818,9 +819,11 @@ mod tests {
             let (name, value) = line.split_once(": u8 = ")?;
             Some((name, value.strip_suffix(';')?.parse::<usize>().ok()?))
         });
-        let numbers: Vec<(&str, usize)> = numbers.collect();
+        let (nested, messages): (Vec<(&str, usize)>, Vec<_>) =
+            numbers.partition(|(name, _)| *name == "NESTED");
+        assert_eq!(nested, [("NESTED", usize::from(NESTED_REQUEST))]);
         let ours = MESSAGES.iter().enumerate().map(|(i, (name, _))| (*name, i));
-        assert_eq!(numbers, ours.collect::<Vec<_>>());
+        assert_eq!(messages, ours.collect::<Vec<_>>());
         for (i, (_, message)) in MESSAGES.iter().enumerate() {
             assert_eq!(*message as usize, i);
         }

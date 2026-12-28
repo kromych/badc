@@ -59,6 +59,9 @@ pub(crate) type GenericArgList = (GenericArgs, Vec<AssocConstraint>);
 /// syntax takes: a debug build used up to 33 KB for one on aarch64.
 const NESTING_COST: u32 = 4;
 
+/// What a request begins with for a program that waits for the answer to `expand_expr`.
+pub const NESTED_REQUEST: u8 = 2;
+
 /// What follows a message of the program that runs a procedural macro.
 pub enum Next {
     /// The program waits for this message.

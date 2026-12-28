@@ -65,7 +65,11 @@ pub mod proc_macro {
         pub fn expand_expr(&self) -> Result<TokenStream, ExpandError> {
             let mut question = bridge::Writer::new(bridge::EXPAND);
             question.stream(self);
-            let answer = __pipe::ask(question);
+            let mut answer = __pipe::ask(question);
+            while let Some((&bridge::NESTED, request)) = answer.split_first() {
+                bridge::expand(request);
+                answer = __pipe::answer();
+            }
             let mut answer = bridge::Reader::new(&answer);
             match answer.byte() {
                 1 => Ok(answer.stream()),
@@ -1105,6 +1109,7 @@ pub mod proc_macro {
     /// bytes. A stream is its tokens and a zero.
     pub mod bridge {
         use super::*;
+        use crate::sync::OnceLock;
 
         pub(super) const DONE: u8 = 0;
         pub(super) const LEX: u8 = 1;
@@ -1137,20 +1142,33 @@ pub mod proc_macro {
         /// A punctuation character that the next one can continue, a raw identifier.
         const FLAG: u8 = 16;
 
-        /// Expands macros until the compiler has no more. `run` gets the name of a function, the
-        /// arguments, and what an attribute applies to.
+        /// Begins an answer to `EXPAND` that is a request for another macro of the crate. The
+        /// next answer comes after its expansion.
+        pub(super) const NESTED: u8 = 2;
+
+        /// Gets the name of a function, the arguments, and what an attribute applies to.
+        type Run = fn(&str, TokenStream, TokenStream) -> TokenStream;
+
+        static RUN: OnceLock<Run> = OnceLock::new();
+
+        /// Expands macros with `run` until the compiler has no more.
         #[unstable(feature = "proc_macro_internals")]
-        pub fn serve(run: fn(&str, TokenStream, TokenStream) -> TokenStream) {
+        pub fn serve(run: Run) {
+            let _ = RUN.set(run);
             __pipe::open();
-            while let Some(message) = __pipe::receive() {
-                let mut request = Reader::new(&message);
-                let name = request.text();
-                let args = request.stream();
-                let item = request.stream();
-                let mut answer = Writer::new(DONE);
-                answer.stream(&run(name, args, item));
-                __pipe::send(&answer.0);
+            while let Some(request) = __pipe::receive() {
+                expand(&request);
             }
+        }
+
+        pub(super) fn expand(request: &[u8]) {
+            let mut request = Reader::new(request);
+            let name = request.text();
+            let args = request.stream();
+            let item = request.stream();
+            let mut answer = Writer::new(DONE);
+            answer.stream(&RUN.get().unwrap()(name, args, item));
+            __pipe::send(&answer.0);
         }
 
         pub(super) struct Writer(pub(super) Vec<u8>);
@@ -1543,10 +1561,11 @@ pub mod proc_macro {
                 panic!("procedural macro API is used outside of a procedural macro");
             }
             send(&question.0);
-            match receive() {
-                Some(answer) => answer,
-                None => crate::process::exit(1),
-            }
+            answer()
+        }
+
+        pub fn answer() -> Vec<u8> {
+            receive().unwrap_or_else(|| crate::process::exit(1))
         }
     }
 }

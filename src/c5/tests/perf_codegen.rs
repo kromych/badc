@@ -13398,6 +13398,42 @@ void any(double *restrict x, const double *restrict y, big end) {\n\
     }
 }
 
+/// The vector loop addresses the elements a constant apart from the lowest one,
+/// in one register, where the displacement reaches them: on AArch64 a multiple
+/// of 16 bytes, or less than 256. As a transfer adds the index itself there,
+/// a few accesses keep a base each.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn elements_a_constant_apart_are_addressed_from_one_register() {
+    const SRC: &str = "void relax(double *restrict to, const double *u, long n) {\n\
+    for (long x = 1; x < n; x++) to[x] = u[x] + (u[x - 1] + u[x + 1] + u[x - 640] + u[x + 640]);\n\
+}\n\
+void wide(double *restrict to, const double *u, long n) {\n\
+    for (long x = 4; x < n; x++)\n\
+        to[x] = u[x - 4] + u[x - 3] + u[x - 2] + u[x - 1] + u[x] + u[x + 1] + u[x + 2]\n\
+            + u[x - 640] + u[x + 640];\n\
+}\n";
+    for (target, relax, wide) in [(Target::LinuxX64, 1, 1), (Target::LinuxAarch64, 5, 2)] {
+        for (name, loads, registers) in [("relax", 5, relax), ("wide", 9, wide)] {
+            let dump = ssa_dump_for(SRC, name, target, true);
+            let is_load = |l: &&str| l.contains("Load ") && l.contains("kind=V");
+            let address = |l: &str| {
+                l.split_once("addr=")
+                    .map(|(_, r)| r.split([' ', ',']).next().map(String::from))
+            };
+            let mut from: Vec<_> = dump.lines().filter(is_load).map(address).collect();
+            let count = from.len();
+            from.sort();
+            from.dedup();
+            assert_eq!(
+                (count, from.len()),
+                (loads, registers),
+                "{target:?}\n{dump}"
+            );
+        }
+    }
+}
+
 /// An unsigned 64-bit value known to be below 2^63 converts to floating point
 /// with the signed instruction, as x86-64 has no other; any other value takes
 /// the sequence that halves it first.

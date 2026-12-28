@@ -523,14 +523,14 @@ fn foldable_scaled_addresses(
 
 /// The displacement an access's addressing mode reaches.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum DispMode {
+pub(crate) enum DispMode {
     Aarch64,
     X86_64,
     Wasm,
 }
 
 impl DispMode {
-    fn for_target(target: crate::badc_codegen::target::Target) -> Self {
+    pub(crate) fn for_target(target: crate::badc_codegen::target::Target) -> Self {
         if target.is_x86_64() {
             Self::X86_64
         } else if target.is_wasm() {
@@ -635,7 +635,7 @@ fn foldable_displaced_addresses(
 /// fits. Under `Wasm`, `memarg.offset` adds as unsigned 33-bit (no wrapping),
 /// so negative offsets are forbidden. Otherwise AArch64's unsigned 12-bit
 /// scaled / signed 9-bit unscaled limits apply.
-fn displacement_reaches(off: Option<i64>, w: u8, bounded: bool, mode: DispMode) -> bool {
+pub(crate) fn displacement_reaches(off: Option<i64>, w: u8, bounded: bool, mode: DispMode) -> bool {
     let Some(off) = off.filter(|&off| i32::try_from(off).is_ok()) else {
         return false;
     };

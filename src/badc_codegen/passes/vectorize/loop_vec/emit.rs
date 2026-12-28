@@ -1,6 +1,8 @@
 //! Build the vector loop and scalar tail from a checked loop plan.
 
+use super::super::super::index_fold::{DispMode, displacement_reaches};
 use super::*;
+use crate::badc_codegen::target::Target;
 
 mod jam;
 mod reuse;
@@ -1180,9 +1182,9 @@ fn emit_vec_preheader(
     if prefix != 0 {
         emit_groups(
             ec,
+            opts,
             plan,
-            &acc_start_base,
-            None,
+            (&acc_start_base, None),
             &BTreeMap::new(),
             prefix,
             None,
@@ -1209,7 +1211,7 @@ fn emit_vec_preheader(
 
 fn emit_vec_body_ops(
     ec: &mut EmitCtx<'_>,
-    _opts: &Options,
+    opts: &Options,
     plan: &LoopPlan,
     shape: &VecLoopShape,
     input: PreheaderOut,
@@ -1281,9 +1283,9 @@ fn emit_vec_body_ops(
     let forwarded = carry.map(|c| c.phi(&mut ec.b, vec_pre));
     let vec_val = emit_groups(
         ec,
+        opts,
         plan,
-        &acc_start_base,
-        byte_iv_phi,
+        (&acc_start_base, byte_iv_phi),
         &iv_vec_phis,
         shape.unroll,
         forwarded,
@@ -1305,23 +1307,68 @@ fn emit_vec_body_ops(
     }
 }
 
+/// The most accesses that keep a base each where a transfer adds the index to
+/// its base at no cost.
+const INDEXED_BASES: usize = 8;
+
+/// The base and the displacement by which each access is addressed. Accesses
+/// a constant apart are addressed from the lowest one, whose address then takes
+/// the only register, as far as the addressing mode reaches.
+fn addressed_from(
+    plan: &LoopPlan,
+    starts: &[ValueId],
+    target: Target,
+    groups: u8,
+    is_indexed: bool,
+) -> Vec<(ValueId, i32)> {
+    if is_indexed && target.is_aarch64() && starts.len() <= INDEXED_BASES {
+        return starts.iter().map(|&start| (start, 0)).collect();
+    }
+    let mode = DispMode::for_target(target);
+    let last = i64::from(groups - 1) * i64::from(plan.bytes);
+    let mut by_offset: Vec<usize> = (0..starts.len()).collect();
+    by_offset.sort_by_key(|&i| plan.accesses[i].disp);
+    let mut lowest: Vec<usize> = Vec::new();
+    let mut from = vec![(NO_VALUE, 0); starts.len()];
+    for i in by_offset {
+        let access = &plan.accesses[i];
+        let key = access.base.canonical_key();
+        let shared = lowest.iter().find_map(|&at| {
+            let low = &plan.accesses[at];
+            let apart = i32::try_from(access.disp.checked_sub(low.disp)?).ok()?;
+            let is_reached = low.base.canonical_key() == key
+                && [0, last].iter().all(|group| {
+                    displacement_reaches(Some(i64::from(apart) + group), plan.bytes, false, mode)
+                });
+            is_reached.then_some((starts[at], apart))
+        });
+        from[i] = shared.unwrap_or_else(|| {
+            lowest.push(i);
+            (starts[i], 0)
+        });
+    }
+    from
+}
+
 fn emit_groups(
     ec: &mut EmitCtx<'_>,
+    opts: &Options,
     plan: &LoopPlan,
-    acc_start_base: &[ValueId],
-    byte_iv_phi: Option<ValueId>,
+    (acc_start_base, byte_iv_phi): (&[ValueId], Option<ValueId>),
     iv_vec_phis: &BTreeMap<(VecLane, u8), ValueId>,
     groups: u8,
     forwarded: Option<reuse::Carry>,
 ) -> BTreeMap<ValueId, ValueId> {
     let mut vec_val = BTreeMap::new();
     let mut body_addr_cache = BTreeMap::new();
+    let is_indexed = byte_iv_phi.is_some();
+    let bases = addressed_from(plan, acc_start_base, opts.target, groups, is_indexed);
     let mut address = |ec: &mut EmitCtx<'_>, idx: usize| {
-        let lhs = acc_start_base[idx];
+        let (lhs, apart) = bases[idx];
         let Some(rhs) = byte_iv_phi else {
-            return lhs;
+            return (lhs, apart);
         };
-        *body_addr_cache.entry(lhs).or_insert_with(|| {
+        let addr = *body_addr_cache.entry(lhs).or_insert_with(|| {
             ec.b.push_inst(
                 Inst::Binop {
                     op: BinOp::Add,
@@ -1330,9 +1377,10 @@ fn emit_groups(
                 },
                 false,
             )
-        })
+        });
+        (addr, apart)
     };
-    for (sop, disp) in (0..groups).flat_map(|i| {
+    for (sop, group) in (0..groups).flat_map(|i| {
         let offset = i32::from(i) * i32::from(plan.bytes);
         plan.ops.iter().map(move |op| (op, offset))
     }) {
@@ -1348,11 +1396,11 @@ fn emit_groups(
                     vec_val.insert(pc, c.value);
                     continue;
                 }
-                let addr = address(ec, mem_idx);
+                let (addr, apart) = address(ec, mem_idx);
                 let lv = ec.b.push_inst(
                     Inst::Load {
                         addr,
-                        disp,
+                        disp: apart + group,
                         kind: vec_load_kind(bytes).expect("vec load kind"),
                         volatile: false,
                         align: plan.accesses[mem_idx].align,
@@ -1499,12 +1547,12 @@ fn emit_groups(
                 vec_val.insert(pc, res);
             }
             VecOp::Store { mem_idx, val } => {
-                let addr = address(ec, mem_idx);
+                let (addr, apart) = address(ec, mem_idx);
                 let vv = ec.resolve_vec(val, lane, bytes, &vec_val);
                 ec.b.push_inst(
                     Inst::Store {
                         addr,
-                        disp,
+                        disp: apart + group,
                         value: vv,
                         kind: vec_store_kind(bytes).expect("vec store kind"),
                         volatile: false,

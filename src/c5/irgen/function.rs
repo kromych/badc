@@ -521,9 +521,11 @@ impl<'a> ParamEntry<'a> {
                 }
                 // The caller's copy is the callee's to read and write
                 // (AAPCS64 B.4, Microsoft x64), which `owned_params` may use
-                // in place of this one.
+                // in place of this one where it has the alignment of the type
+                // (C17 6.7.5).
                 if self.no_seh
                     && !is_volatile_ty(pty)
+                    && i64::from(align) <= self.target.by_reference_align(self.conv)
                     && crate::c5::compiler::passes_by_reference(
                         self.structs,
                         self.target,

@@ -1040,6 +1040,19 @@ impl Target {
         self.abi_row(conv).abi()
     }
 
+    /// The most alignment that every caller of a function with the convention
+    /// `conv` gives the copy of an argument passed by reference. AAPCS64 asks
+    /// for 16 (6.8.2, stage B.6), which is what gcc gives. For an `ms_abi`
+    /// function gcc stops at 32. The compilers of the other platforms align
+    /// the copy to its type.
+    pub fn by_reference_align(self, conv: CallConv) -> i64 {
+        match (self, conv) {
+            (Target::ElfAarch64(_), _) => 16,
+            (Target::ElfX64(_), CallConv::Ms) => 32,
+            _ => i64::MAX,
+        }
+    }
+
     /// ABI description for this target. Used by both the
     /// lowering pass and the entry-stub builders. Kept as a
     /// match against `Target` so adding a target is one row

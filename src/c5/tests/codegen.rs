@@ -6165,6 +6165,45 @@ fn a_by_reference_argument_is_the_address_of_a_copy() {
     }
 }
 
+/// A parameter has the alignment of its type (C17 6.7.5). AAPCS64 promises the
+/// copy of a by-reference argument 16 bytes of it (6.8.2, stage B.6), so a
+/// callee on Linux may not use a more aligned one in place, and gcc aligns the
+/// copy for an `ms_abi` function to 32 at most. Elsewhere the copy has the
+/// alignment of the type.
+#[cfg(feature = "optimizer")]
+#[test]
+fn a_by_reference_parameter_is_used_in_place_where_its_copy_is_aligned() {
+    use crate::{CompileOptions, Target};
+    let src = "#ifdef __x86_64__\n\
+        #define MS __attribute__((ms_abi))\n\
+        #else\n\
+        #define MS\n\
+        #endif\n\
+        struct a16 { _Alignas(16) long long v[4]; };\n\
+        struct a32 { _Alignas(32) long long v[4]; };\n\
+        struct a64 { _Alignas(64) long long v[8]; };\n\
+        MS long long f(struct a16 a, struct a32 b, struct a64 c) { return a.v[1] + b.v[1] + c.v[1]; }\n";
+    for (target, in_place) in [
+        (Target::LinuxAarch64, 1),
+        (Target::LinuxX64, 2),
+        (Target::MacOSAarch64, 3),
+        (Target::WindowsAarch64, 3),
+        (Target::WindowsX64, 3),
+    ] {
+        let opts = CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true);
+        let program = crate::Compiler::with_options(src.into(), target, opts)
+            .compile()
+            .unwrap_or_else(|e| panic!("compile: {e}"));
+        let funcs =
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, true, true)
+                .expect("ssa");
+        let f = funcs.iter().find(|f| f.name == "f").expect("f");
+        assert_eq!(f.owned_params.len(), in_place, "{target:?}");
+    }
+}
+
 /// An `_Atomic` aggregate, or one with an `_Atomic` member, is no
 /// homogeneous aggregate to macOS's clang-compiled code and passes in the
 /// general registers; gcc-compiled Linux code takes `_Atomic` as a

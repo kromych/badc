@@ -305,3 +305,37 @@ int main(void) {
 "#;
     every_pair_agrees(shared, callee, caller, |_| true);
 }
+
+/// A parameter has the alignment of its type (C17 6.7.5), also where the
+/// caller's copy has less: gcc aligns one to 16 on AArch64 and to 32 for an
+/// `ms_abi` function. The callees of the host's compilers use the copy as it
+/// is, so badc's alone are checked.
+#[test]
+fn a_by_reference_parameter_has_the_alignment_of_its_type() {
+    let callee = r#"
+typedef struct { _Alignas(32) long long d[6]; } a32;
+typedef struct { _Alignas(64) long long d[8]; } a64;
+int off(const void *p, unsigned align) { return (int)((unsigned long long)p % align); }
+#ifdef __BADC_VERSION__
+#define OFF(x) off(&(x), _Alignof(__typeof__(x)))
+#else
+#define OFF(x) 0
+#endif
+MS int check(a32 a, int n, a64 b) { return OFF(a) + OFF(b) + (a.d[5] != 6) + (b.d[7] != 8) + (n != 7); }
+"#;
+    let caller = r#"
+typedef struct { _Alignas(32) long long d[6]; } a32;
+typedef struct { _Alignas(64) long long d[8]; } a64;
+MS int check(a32 a, int n, a64 b);
+a32 a = { { 1, 2, 3, 4, 5, 6 } };
+a64 b = { { 1, 2, 3, 4, 5, 6, 7, 8 } };
+// Each level moves the stack pointer by another amount.
+int deeper(int n) {
+    volatile char pad[16 * 5];
+    pad[n] = 0;
+    return check(a, 7, b) + (n ? deeper(n - 1) : 0) + pad[n];
+}
+int main(void) { return check(a, 7, b) || deeper(5); }
+"#;
+    every_pair_agrees(MS_ABI, callee, caller, |_| true);
+}

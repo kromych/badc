@@ -284,13 +284,17 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
             } else {
                 let sz = m.hir.types.size_of(pty) as i64;
                 let al = m.hir.types.align_of(pty).max(1) as u32;
-                // The caller gives its memory away, which `owned_params` uses in place.
-                b.add_owned_param(OwnedParam {
-                    base: slot,
-                    cells: (sz + 7) / 8,
-                    cell: 2 + aidx as i64,
-                    align: if al < 8 { al as u8 } else { 0 },
-                });
+                // The caller gives its memory away, which `owned_params` uses in place. One
+                // of another compiler may give it less alignment than the type has.
+                let any_caller = f.head.call.abi.is_c();
+                if !any_caller || i64::from(al) <= m.target.by_reference_align(abi.conv) {
+                    b.add_owned_param(OwnedParam {
+                        base: slot,
+                        cells: (sz + 7) / 8,
+                        cell: 2 + aidx as i64,
+                        align: if al < 8 { al as u8 } else { 0 },
+                    });
+                }
                 b.mcpy(dst, val, sz, al);
             }
         } else {

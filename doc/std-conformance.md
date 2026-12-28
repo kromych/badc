@@ -857,7 +857,8 @@ memory is at a multiple of its type's alignment (psABI 3.2.3): 32 for a 32-byte
 vector, 64 for an `_Alignas(64)` structure. `rsp` has the largest of these at
 the call, and `va_arg` rounds the overflow area up to it (3.5.7). AAPCS64 places
 a stack argument at a multiple of 8 or 16 (6.8.2), and Microsoft x64 passes such
-a type by reference.
+a type by reference. A parameter has the alignment of its type (C17 6.7.5) on
+every target, where the caller's copy has less as well.
 
 ### Intrinsic headers
 

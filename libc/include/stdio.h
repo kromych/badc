@@ -574,15 +574,7 @@ long ftell(FILE *stream);
 // POSIX large-file variants (off_t is 64-bit). Not provided on Windows
 // msvcrt under these names (`_fseeki64` / `_ftelli64` differ).
 #ifndef _WIN32
-#ifndef __BADC_OFF_T
-#define __BADC_OFF_T
-// The file offset: the SDK's and msvcrt's 64-bit long long, glibc's long.
-#if defined(__BADC_WINDOWS__) || defined(__APPLE__)
-typedef long long off_t;
-#else
-typedef long off_t;
-#endif
-#endif
+#include <__badc_off_t.h>
 int fseeko(FILE *stream, off_t offset, int whence);
 off_t ftello(FILE *stream);
 #else

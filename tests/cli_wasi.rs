@@ -301,6 +301,46 @@ int main(void) {
     }
 }
 
+/// `off_t` has 64 bits, and `struct stat` one layout, whichever header comes first.
+#[test]
+fn wasi_off_t_does_not_depend_on_the_order_of_headers() {
+    let dir = tempdir("off_t");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).expect("create work dir");
+    let body = r#"
+#include <fcntl.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+_Static_assert(sizeof(off_t) == 8 && sizeof(struct stat) == 112, "the layout of the library");
+
+int main(void) {
+    struct { struct stat st; char after[16]; } info;
+    memset(&info, 0x5a, sizeof info);
+    FILE *f = fopen("/tmp/f", "w+");
+    if (!f || fwrite("hello world", 1, 11, f) != 11 || fflush(f)) return 1;
+    if (fstat(fileno(f), &info.st) || info.st.st_size != 11 || info.st.st_mtime < 1000) return 2;
+    for (int i = 0; i < 16; i++) if (info.after[i] != 0x5a) return 3;
+    off_t far = (off_t)5 << 30;
+    if (fseeko(f, far, SEEK_SET) || ftello(f) != far) return 4;
+    if (lseek(fileno(f), 3, SEEK_SET) != 3) return 5;
+    return fclose(f) || unlink("/tmp/f") ? 6 : 0;
+}
+"#;
+    for (file, first) in [("stdio.c", "stdio.h"), ("types.c", "sys/types.h")] {
+        let source = format!("#include <{first}>\n#include <stdio.h>\n{body}");
+        write_src(&dir, file, &source);
+        let out_name = format!("{file}.wasm");
+        must_badc(&dir, &["--target=wasm32-wasi", "-o", &out_name, file]);
+        if common::requires("node", common::node_runs()) {
+            let preopens: &[(&str, &Path)] = &[("/tmp", &work)];
+            let res = run_wasi(&dir.join(&out_name), &["off"], &[], preopens, b"");
+            assert_eq!(res.exit, 0, "{file}: {}", res.stderr);
+        }
+    }
+}
+
 #[test]
 fn wasi_stdio_files_heap_math_time_regex_and_assert() {
     let dir = tempdir("hosted_libc");

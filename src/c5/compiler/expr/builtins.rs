@@ -245,8 +245,9 @@ impl Compiler {
                 | Form::Extract
                 | Form::Insert
                 | Form::MoveMask
+                | Form::FromInt
                 | Form::ToInt => i == 0,
-                Form::Vv | Form::VvI => i < 2,
+                Form::Vv | Form::VvI | Form::Count | Form::Flag => i < 2,
                 Form::Vvv | Form::VvvI => i < 3,
                 Form::CmpMask => i < 2,
                 Form::MaskBlend => i != 1,

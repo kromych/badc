@@ -110,6 +110,8 @@ fn run_one(func: &mut FunctionSsa) {
                         let vector = match row.form {
                             Form::Vv
                             | Form::VvI
+                            | Form::Count
+                            | Form::Flag
                             | Form::Vvv
                             | Form::VvvI
                             | Form::CmpMask

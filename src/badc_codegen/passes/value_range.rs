@@ -1058,10 +1058,17 @@ fn eval(inst: &Inst, params: &[Range], mut range_of: impl FnMut(ValueId) -> Rang
         Inst::Load { kind, .. } | Inst::LoadLocal { kind, .. } | Inst::LoadIndexed { kind, .. } => {
             extend_range(*kind).unwrap_or(UNIVERSE)
         }
-        // So is an SVE reduction into a narrow lane.
-        Inst::SimdVal { op, .. } => crate::badc_codegen::simd::sve_narrow_result(*op)
-            .and_then(extend_range)
-            .unwrap_or(UNIVERSE),
+        // So is an SVE reduction into a narrow lane, and an x86 row's flag,
+        // sign mask, or narrow lane.
+        Inst::SimdVal { op, .. } => match crate::badc_codegen::simd::int_bits(*op) {
+            Some(bits) => Range {
+                lo: 0,
+                hi: (1i128 << bits) - 1,
+            },
+            None => crate::badc_codegen::simd::sve_narrow_result(*op)
+                .and_then(extend_range)
+                .unwrap_or(UNIVERSE),
+        },
         // A 16-byte exchange yields whether it matched.
         Inst::AtomicCas16 { .. } => extend_range(LoadKind::U8).unwrap_or(UNIVERSE),
         Inst::AtomicLoad { width, .. } | Inst::AtomicCas { width, .. } => {

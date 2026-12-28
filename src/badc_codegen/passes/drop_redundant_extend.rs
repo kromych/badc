@@ -910,8 +910,9 @@ fn drop_call_arg_reextends(funcs: &mut [FunctionSsa]) {
     }
 }
 
-/// If `v` is a narrow integer load, or an SVE reduction into a narrow lane
-/// ([`crate::badc_codegen::simd::sve_narrow_result`]), its width in bits and whether
+/// If `v` is a narrow integer load, an SVE reduction into a narrow lane
+/// ([`crate::badc_codegen::simd::sve_narrow_result`]), or an x86 row with a narrow
+/// result ([`crate::badc_codegen::simd::int_bits`]), its width in bits and whether
 /// it sign-extends. A signed load fills the bits above its width with the
 /// sign bit; an unsigned load fills them with zero.
 fn narrow_int_load(insts: &[Inst], v: ValueId) -> Option<(u32, bool)> {
@@ -919,7 +920,10 @@ fn narrow_int_load(insts: &[Inst], v: ValueId) -> Option<(u32, bool)> {
         return None;
     }
     let kind = match insts.get(v as usize)? {
-        Inst::SimdVal { op, .. } => crate::badc_codegen::simd::sve_narrow_result(*op)?,
+        Inst::SimdVal { op, .. } => match crate::badc_codegen::simd::int_bits(*op) {
+            Some(bits) => return Some((bits, false)),
+            None => crate::badc_codegen::simd::sve_narrow_result(*op)?,
+        },
         Inst::Load { kind, .. } => *kind,
         Inst::LoadLocal { disp: 0, kind, .. } => *kind,
         Inst::LoadIndexed { kind, .. } => *kind,

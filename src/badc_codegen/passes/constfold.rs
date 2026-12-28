@@ -745,6 +745,7 @@ fn is_bool_value(func: &FunctionSsa, v: ValueId, depth: u32) -> bool {
     match func.insts.get(v as usize) {
         Some(Inst::Imm(k)) => *k == 0 || *k == 1,
         Some(Inst::Binop { op, .. }) | Some(Inst::BinopI { op, .. }) => is_comparison_op(*op),
+        Some(Inst::SimdVal { op, .. }) => crate::badc_codegen::simd::int_bits(*op) == Some(1),
         Some(Inst::Extend { value, kind, .. }) => {
             !matches!(kind, LoadKind::F32 | LoadKind::F64) && is_bool_value(func, *value, depth - 1)
         }

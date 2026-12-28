@@ -92,9 +92,12 @@ pub(crate) fn x86_mask_takes_bt(imm: i64) -> bool {
 /// The flag source whose condition can feed a branch or select.
 pub(crate) enum Condition {
     Compare(BinOp),
-    Mask { carry: bool },
+    Mask {
+        carry: bool,
+    },
     Zero,
-    Asm(u8),
+    /// The condition code that an instruction leaves its result in.
+    Code(u8),
 }
 
 /// A memory comparison reads the original load width. A consumer testing
@@ -115,7 +118,10 @@ pub(crate) fn condition(func: &FunctionSsa, v: ValueId, low_word: bool) -> Optio
             Some(Condition::Compare(op))
         }
         Inst::InlineAsm { .. } | Inst::AsmOut { .. } => {
-            asm_flag_output_nibble(func, v).map(Condition::Asm)
+            asm_flag_output_nibble(func, v).map(Condition::Code)
+        }
+        Inst::SimdVal { op, .. } => {
+            crate::badc_codegen::simd::flag_condition(op).map(Condition::Code)
         }
         Inst::Load { kind, .. }
         | Inst::LoadLocal { kind, .. }

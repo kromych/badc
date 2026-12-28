@@ -189,7 +189,7 @@ pub(super) fn fused_branch_cc(
         Condition::Mask { carry: false } | Condition::Zero => {
             return Some(FusedBranch::Jcc(if negate { Cc::E } else { Cc::Ne }));
         }
-        Condition::Asm(nibble) => {
+        Condition::Code(nibble) => {
             let cc = Cc::from_nibble(nibble)?;
             return Some(FusedBranch::Jcc(if negate { cc.flip() } else { cc }));
         }
@@ -542,7 +542,8 @@ pub(super) fn emit_inst(
         }
         Inst::Simd { op, imm, args } => emit_x86_simd(code, *op, *imm, args, alloc, frame),
         Inst::SimdVal { op, imm, args } => {
-            emit_x86_simd_val(code, *op, *imm, args, dst, alloc, frame)
+            let fused = alloc.selection.branch_fused.get(v as usize) == Some(&true);
+            emit_x86_simd_val(code, *op, *imm, args, dst, fused, alloc, frame)
         }
         Inst::VecBinop {
             op,

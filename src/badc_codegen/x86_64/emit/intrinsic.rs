@@ -98,7 +98,7 @@ pub(super) fn emit_x86_simd(
         | Form::Sve(_) => {
             return fail("x86 simd: a wide form outside the wide lowering");
         }
-        Form::Vv | Form::VvI => {
+        Form::Vv | Form::VvI | Form::Count => {
             let Some(a) = operand(code, 1, S0) else {
                 return fail("x86 simd: operand 1 has no place");
             };
@@ -133,7 +133,7 @@ pub(super) fn emit_x86_simd(
             };
             load128(code, src_x, a)?;
             // A scalar form keeps the operand's other lanes.
-            if matches!(row.sem, simd::Sem::Float(_, _, true)) {
+            if row.sem.is_scalar() {
                 load128(code, dst_x, a)?;
             }
             if row.form == Form::V {
@@ -218,6 +218,39 @@ pub(super) fn emit_x86_simd(
             let size = int_size(row.int_width.max(4));
             insn(code, row.mnem, &[imm8, gpr(x, size), xmm(dst_x)])?;
         }
+        Form::FromInt => {
+            let Some(a) = operand(code, 1, S0) else {
+                return fail("x86 simd: operand 1 has no place");
+            };
+            load128(code, dst_x, a)?;
+            let Some(x) = operand(code, 2, S0) else {
+                return fail("x86 simd: value operand has no place");
+            };
+            insn(
+                code,
+                row.mnem,
+                &[gpr(x, int_size(row.int_width)), xmm(dst_x)],
+            )?;
+        }
+        Form::Flag => {
+            let t1 = scratch(code, S1);
+            for (i, x) in [(1, dst_x), (2, src_x)] {
+                let Some(a) = operand(code, i, S0) else {
+                    return fail("x86 simd: an operand has no place");
+                };
+                load128(code, x, a)?;
+            }
+            insn(code, row.mnem, &[xmm(src_x), xmm(dst_x)])?;
+            flag_value(code, op, t1)?;
+            let Some(d) = operand(code, 0, S0) else {
+                return fail("x86 simd: destination has no place");
+            };
+            return insn(
+                code,
+                "mov",
+                &[gpr(t1, AsmRegSize::Long), at(d, AsmRegSize::Long)],
+            );
+        }
         Form::MoveMask => {
             let t1 = scratch(code, S1);
             let Some(a) = operand(code, 1, S0) else {
@@ -268,6 +301,21 @@ pub(super) fn emit_x86_simd(
     } else {
         Ok(())
     }
+}
+
+/// The condition of the [`Form::Flag`](crate::badc_codegen::simd::Form::Flag)
+/// row `op` into general register `r`, from the flags its instruction set.
+fn flag_value(code: &mut CodeBuf, op: u32, r: Reg) -> Emit {
+    use crate::badc_codegen::ir::AsmRegSize;
+    let set = match crate::badc_codegen::simd::flag_condition(op) {
+        Some(4) => "sete",
+        Some(2) => "setb",
+        _ => "seta",
+    };
+    let part = |size| super::asm::Concrete::Reg { reg: r.0, size };
+    encode_wide(code, set, &[part(AsmRegSize::Byte)])?;
+    let ops = [part(AsmRegSize::Byte), part(AsmRegSize::Long)];
+    encode_wide(code, "movzx", &ops)
 }
 
 /// Whether `row` is emitted by the VEX and EVEX lowering: a 32- or 64-byte
@@ -547,12 +595,19 @@ pub(super) fn wide_binary(
 /// its own register unless that holds the second source, then in a scratch
 /// it is copied from; an integer result goes to its register or through
 /// scratch 1 to its spill slot.
+///
+/// With `fused` a branch reads the flags of a [`Form::Flag`] row, whose value
+/// nothing else needs.
+///
+/// [`Form::Flag`]: crate::badc_codegen::simd::Form::Flag
+#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_x86_simd_val(
     code: &mut CodeBuf,
     op: u32,
     imm: Option<u8>,
     args: &[super::super::ir::ValueId],
     dst: Place,
+    fused: bool,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
@@ -562,7 +617,7 @@ pub(super) fn emit_x86_simd_val(
     use crate::badc_codegen::simd::Form;
     let row = simd::get(op);
     if wide_lowering(row) {
-        return emit_x86_simd_val_wide(code, op, imm, args, dst, alloc, frame);
+        return emit_x86_simd_val_wide(code, op, imm, args, dst, fused, alloc, frame);
     }
     let (src_x, dst_x) = (frame.fp_scratch[0], frame.fp_scratch[1]);
     let xmm = |n: u8| Concrete::Reg {
@@ -641,7 +696,7 @@ pub(super) fn emit_x86_simd_val(
         | Form::Sve(_) => {
             return fail("x86 simd: a wide form outside the wide lowering");
         }
-        Form::Vv | Form::VvI => {
+        Form::Vv | Form::VvI | Form::Count => {
             let commutes = row.form == Form::Vv && row.sem.commutes();
             let imm = (row.form == Form::VvI).then(|| imm.unwrap_or(0));
             // The VEX three-operand form where the instruction has one, which
@@ -672,14 +727,16 @@ pub(super) fn emit_x86_simd_val(
         Form::V | Form::VI => {
             let a = vector(code, 0, src_x)?;
             let w = work(None);
-            if frame.wide_regs
-                && !matches!(row.sem, simd::Sem::Float(_, _, true))
+            let scalar = row.sem.is_scalar();
+            if (frame.wide_regs || scalar)
                 && let Some(m) = super::asm::vex_mnemonic(row.mnem)
             {
-                let ops: &[Concrete] = if row.form == Form::V {
-                    &[xmm(a), xmm(w)]
-                } else {
-                    &[imm8, xmm(a), xmm(w)]
+                // The VEX form of a scalar one names the source of the other
+                // lanes.
+                let ops: &[Concrete] = match row.form {
+                    Form::V if scalar => &[xmm(a), xmm(a), xmm(w)],
+                    Form::V => &[xmm(a), xmm(w)],
+                    _ => &[imm8, xmm(a), xmm(w)],
                 };
                 let mut probe = code.probe();
                 if encode_named(&mut probe, row.mnem, true, m, ops).is_ok() {
@@ -689,7 +746,7 @@ pub(super) fn emit_x86_simd_val(
                 }
             }
             // A scalar form keeps the operand's other lanes.
-            if matches!(row.sem, simd::Sem::Float(_, _, true)) {
+            if scalar {
                 into(code, 0, w)?;
             }
             if row.form == Form::V {
@@ -760,6 +817,33 @@ pub(super) fn emit_x86_simd_val(
             let size = int_size(row.int_width.max(4));
             insn(code, row.mnem, &[imm8, gpr(x, size), xmm(w)])?;
             w
+        }
+        Form::FromInt => {
+            let a = vector(code, 0, src_x)?;
+            let w = work(None);
+            let Some(x) = materialize_int(code, place(1), S0, frame) else {
+                return fail("x86 simd: value operand has no place");
+            };
+            let Some(m) = super::asm::vex_mnemonic(row.mnem) else {
+                return fail("x86 simd: a conversion without a VEX form");
+            };
+            let ops = [gpr(x, int_size(row.int_width)), xmm(a), xmm(w)];
+            encode_named(code, row.mnem, true, m, &ops)
+                .or_else(|e| fail(alloc::format!("x86 simd: {e}")))?;
+            w
+        }
+        Form::Flag => {
+            let (a, b) = (vector(code, 0, dst_x)?, vector(code, 1, src_x)?);
+            let ops = [xmm(b), xmm(a)];
+            match super::asm::vex_mnemonic(row.mnem) {
+                Some(m) => encode_named(code, row.mnem, true, m, &ops)
+                    .or_else(|e| fail(alloc::format!("x86 simd: {e}")))?,
+                None => insn(code, row.mnem, &ops)?,
+            }
+            if fused {
+                return Ok(());
+            }
+            return int_result(code, &|code: &mut CodeBuf, r: Reg| flag_value(code, op, r));
         }
         Form::ToInt | Form::Extract | Form::MoveMask => {
             let a = vector(code, 0, src_x)?;
@@ -2191,9 +2275,9 @@ fn wide_operands(
 ) -> alloc::vec::Vec<super::asm::Concrete> {
     use super::asm::Concrete;
     use crate::badc_codegen::simd::{Form, Sem};
-    let reg = |n: u8| wide_reg(row.bytes, n);
+    let reg = |n: u8| wide_reg(row.arg_bytes(0), n);
     let src = |s: WideSrc| match s {
-        WideSrc::Reg(n) => reg(n),
+        WideSrc::Reg(n) => wide_reg(row.arg_bytes(1), n),
         WideSrc::Mem(base, disp) => Concrete::Mem {
             base: base.0,
             index: None,
@@ -2206,12 +2290,20 @@ fn wide_operands(
     if matches!(row.form, Form::VvI | Form::VI | Form::VvvI) {
         ops.push(Concrete::Imm(i64::from(imm.unwrap_or(0))));
     }
+    // The second half goes into the ymm register of the first.
+    if let (Sem::Concat, Some(b)) = (row.sem, b) {
+        ops.extend([Concrete::Imm(1), src(b), wide_reg(32, a), wide_reg(32, d)]);
+        return ops;
+    }
     match (b, row.sem) {
         (Some(b), Sem::PermVar32) => ops.extend([reg(a), src(b)]),
         (Some(b), _) => ops.extend([src(b), reg(a)]),
-        (None, _) => ops.push(wide_reg(row.arg_bytes(0), a)),
+        (None, _) => ops.push(reg(a)),
     }
-    ops.push(reg(d));
+    // The comparison of `Form::Flag` has no destination.
+    if row.form != Form::Flag {
+        ops.push(wide_reg(row.ret_bytes(), d));
+    }
     ops
 }
 
@@ -2383,11 +2475,11 @@ fn emit_x86_simd_wide(
     };
     let load = |code: &mut CodeBuf, i: usize, n: u8| -> Emit {
         let a = operand(code, i, S0)?;
-        emit_wide_load(code, w, Reg(n), a, 0);
+        emit_wide_load(code, VecWidth::of_bytes(row.arg_bytes(i - 1)), Reg(n), a, 0);
         Ok(())
     };
     match row.form {
-        Form::Vv | Form::VvI => {
+        Form::Vv | Form::VvI | Form::Count => {
             load(code, 1, dst_x)?;
             load(code, 2, src_x)?;
             let ops = wide_operands(row, imm, dst_x, Some(WideSrc::Reg(src_x)), dst_x);
@@ -2410,9 +2502,18 @@ fn emit_x86_simd_wide(
             encode_wide(code, row.mnem, &ops)?;
         }
         Form::V | Form::VI => {
-            let a = operand(code, 1, S0)?;
-            emit_wide_load(code, VecWidth::of_bytes(row.arg_bytes(0)), Reg(src_x), a, 0);
+            load(code, 1, src_x)?;
             encode_wide(code, row.mnem, &wide_operands(row, imm, src_x, None, dst_x))?;
+        }
+        Form::Flag => {
+            load(code, 1, dst_x)?;
+            load(code, 2, src_x)?;
+            let ops = wide_operands(row, imm, dst_x, Some(WideSrc::Reg(src_x)), dst_x);
+            encode_wide(code, row.mnem, &ops)?;
+            flag_value(code, op, s1)?;
+            let d = operand(code, 0, S0)?;
+            emit_mov_mem_r32(code, d, 0, s1);
+            return Ok(());
         }
         Form::Shift => {
             load(code, 1, dst_x)?;
@@ -2468,7 +2569,10 @@ fn emit_x86_simd_wide(
             load(code, 1, src_x)?;
             wide_movemask(code, row, src_x, s1)?;
             let d = operand(code, 0, S0)?;
-            emit_mov_mem_r(code, d, 0, s1);
+            match row.int_width {
+                8 => emit_mov_mem_r(code, d, 0, s1),
+                _ => emit_mov_mem_r32(code, d, 0, s1),
+            }
             return Ok(());
         }
         Form::CmpMask => {
@@ -2520,7 +2624,7 @@ fn emit_x86_simd_wide(
         _ => return fail(alloc::format!("x86 simd: {} has no wide form", row.name)),
     }
     let d = operand(code, 0, S0)?;
-    emit_wide_store(code, w, d, 0, Reg(dst_x));
+    emit_wide_store(code, VecWidth::of_bytes(row.ret_bytes()), d, 0, Reg(dst_x));
     Ok(())
 }
 
@@ -2552,12 +2656,14 @@ fn narrow(
 /// operands' registers, a spilled one loaded into an FP scratch (the last
 /// source of a three-source form read from its spill slot), and the result
 /// formed in its register or in a scratch it is stored from.
+#[allow(clippy::too_many_arguments)]
 fn emit_x86_simd_val_wide(
     code: &mut CodeBuf,
     op: u32,
     imm: Option<u8>,
     args: &[super::super::ir::ValueId],
     dst: Place,
+    fused: bool,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
@@ -2572,6 +2678,7 @@ fn emit_x86_simd_val_wide(
             .and_then(|&a| alloc.places.get(a as usize).copied())
     };
     let vector = |code: &mut CodeBuf, i: usize, scratch: u8| -> Emit<u8> {
+        let w = VecWidth::of_bytes(row.arg_bytes(i));
         match place(i).and_then(|p| materialize_wide(code, w, p, Reg(scratch), frame)) {
             Some(r) => Ok(r.0),
             None => fail(alloc::format!("x86 simd: operand {i} has no place")),
@@ -2582,7 +2689,7 @@ fn emit_x86_simd_val_wide(
         _ => sa,
     };
     match row.form {
-        Form::Vv | Form::VvI => {
+        Form::Vv | Form::VvI | Form::Count => {
             let a = vector(code, 0, sa)?;
             let b = vector(code, 1, sb)?;
             encode_wide(
@@ -2644,14 +2751,7 @@ fn emit_x86_simd_val_wide(
             return Ok(());
         }
         Form::V | Form::VI => {
-            let a = if row.arg_bytes(0) == 16 {
-                place(0)
-                    .and_then(|p| materialize_v128(code, p, Reg(sa), frame))
-                    .ok_or_else(|| super::unsupported("x86 simd: narrow operand has no place"))?
-                    .0
-            } else {
-                vector(code, 0, sa)?
-            };
+            let a = vector(code, 0, sa)?;
             encode_wide(code, row.mnem, &wide_operands(row, imm, a, None, rd))?;
         }
         Form::Shift => {
@@ -2717,30 +2817,39 @@ fn emit_x86_simd_val_wide(
             return Ok(());
         }
         Form::Widen | Form::Zext => {
-            let i = usize::from(row.form == Form::Widen);
-            let Some(b) = place(i).and_then(|p| materialize_v128(code, p, Reg(sb), frame)) else {
-                return fail(alloc::format!("x86 simd: operand {i} has no place"));
-            };
+            let part = vector(code, usize::from(row.form == Form::Widen), sb)?;
+            let part = wide_reg(row.int_width, part);
             if row.form == Form::Widen {
                 let a = vector(code, 0, sa)?;
                 let ops = [
                     super::asm::Concrete::Imm(i64::from(imm.unwrap_or(0))),
-                    wide_reg(16, b.0),
+                    part,
                     wide_reg(row.bytes, a),
                     wide_reg(row.bytes, rd),
                 ];
                 encode_wide(code, row.mnem, &ops)?;
             } else {
                 // A VEX move clears the bits above the part.
-                encode_wide(code, row.mnem, &[wide_reg(16, b.0), wide_reg(16, rd)])?;
+                encode_wide(code, row.mnem, &[part, wide_reg(row.int_width, rd)])?;
             }
         }
-        Form::MoveMask => {
+        Form::MoveMask | Form::Flag => {
             let a = vector(code, 0, sa)?;
+            if row.form == Form::Flag {
+                let b = WideSrc::Reg(vector(code, 1, sb)?);
+                encode_wide(code, row.mnem, &wide_operands(row, imm, a, Some(b), a))?;
+                if fused {
+                    return Ok(());
+                }
+            }
+            let form = |code: &mut CodeBuf, r: Reg| match row.form {
+                Form::Flag => flag_value(code, op, r),
+                _ => wide_movemask(code, row, a, r),
+            };
             return match dst {
-                Place::IntReg(r) => wide_movemask(code, row, a, Reg(r)),
+                Place::IntReg(r) => form(code, Reg(r)),
                 Place::Spill(slot) => {
-                    wide_movemask(code, row, a, s1)?;
+                    form(code, s1)?;
                     let (sbase, off) = spill_slot_addr(frame, slot);
                     emit_mov_mem_r(code, sbase, off, s1);
                     Ok(())
@@ -2755,6 +2864,7 @@ fn emit_x86_simd_val_wide(
             ));
         }
     }
+    let w = VecWidth::of_bytes(row.ret_bytes());
     mirror_wide_dst(code, w, dst, Reg(rd), frame);
     Ok(())
 }

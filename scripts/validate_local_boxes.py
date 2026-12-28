@@ -571,7 +571,8 @@ def sync_git(box: Box, github_token: str) -> int:
 
 
 # Each step's output is captured to a file rather than piped through
-# `tail`: a green step is worth three lines, but a red one has to arrive
+# `tail`: a green step is worth three lines and the checks that its tests
+# skipped, which another machine may run, but a red one has to arrive
 # whole. Truncating uniformly discarded exactly the part that names the
 # failure -- cargo prints `failures:`, the test name and `test result:
 # FAILED` before the final `error:` line, so a tail of the merged stream
@@ -580,7 +581,9 @@ FAIL_TAIL_LINES = 120
 
 STEP_FN = (
     "step() { "
-    'log=$(mktemp); if "$@" > "$log" 2>&1; then tail -3 "$log"; rm -f "$log"; '
+    'log=$(mktemp); if "$@" > "$log" 2>&1; then '
+    'grep "^cargo_test.py: " "$log" || true; '
+    'grep -v "^cargo_test.py: " "$log" | tail -3; rm -f "$log"; '
     'else rc=$?; echo "--- lane step FAILED (rc=$rc): $*"; '
     f'tail -{FAIL_TAIL_LINES} "$log"; rm -f "$log"; exit $rc; fi; '
     "}"

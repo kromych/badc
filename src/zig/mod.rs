@@ -36,7 +36,7 @@ use crate::badc_codegen::program::Program;
 use crate::badc_codegen::target::Target;
 
 pub use diag::{Phase, SourceRef, ZigError, ZigNote};
-pub use graph::{GraphBuilder, GraphError, Loaded, LoadedGraph, Loader};
+pub use graph::{FilePaths, GraphBuilder, GraphError, Loaded, LoadedGraph, Loader};
 pub use hir::HirProgram;
 pub use irgen::{LowerOptions, lower_to_program};
 pub use parser::{parse, parse_zon};
@@ -44,12 +44,12 @@ pub use sema::{BuildMode, SemaConfig, SourceFile, analyze, fit_comptime_depth_to
 pub use span::{LineCol, LineMap, Span};
 pub use types::FileId;
 
-/// Reads the file `@embedFile(path)` names in a file, for a path that only
+/// Reads the file `@embedFile(name)` takes in a file, for a name that only
 /// comptime evaluation gives.
 #[derive(Clone)]
 pub struct EmbedLoader(pub Rc<EmbedFn>);
 
-/// The bytes of the file a path names, read relative to the file with the id.
+/// The bytes a name takes in the file with the id ([`FilePaths::embed_target`]).
 pub type EmbedFn = dyn Fn(FileId, &str) -> Option<Vec<u8>>;
 
 impl core::fmt::Debug for EmbedLoader {

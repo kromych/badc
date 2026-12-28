@@ -142,8 +142,8 @@ impl Loader for FsLoader<'_> {
         }))
     }
 
-    fn embed(&mut self, from: &str, path: &str) -> Option<Vec<u8>> {
-        embed_beside(from, path)
+    fn embed(&mut self, from: Option<&str>, path: &str) -> Option<Vec<u8>> {
+        embed_bytes(from, path)
     }
 }
 
@@ -192,8 +192,11 @@ fn unreadable(e: String) -> ! {
     std::process::exit(1);
 }
 
-/// The bytes of `path` beside the file whose key is `from`.
-fn embed_beside(from: &str, path: &str) -> Option<Vec<u8>> {
+/// The bytes of `path`, beside the file whose key is `from` if there is one.
+fn embed_bytes(from: Option<&str>, path: &str) -> Option<Vec<u8>> {
+    let Some(from) = from else {
+        return std::fs::read(path).ok();
+    };
     let dir = Path::new(from).parent().filter(|_| from != "-")?;
     std::fs::read(dir.join(path)).ok()
 }
@@ -249,8 +252,8 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         match arg {
             ZigModuleArg::Module(name, path) => module = add(&mut builder, name, path),
             ZigModuleArg::Dep(name, path) => {
-                if let (Some(m), Some(dep)) = (module, add(&mut builder, name, path)) {
-                    builder.add_dep(m, name, dep);
+                if let Some(m) = module {
+                    builder.add_dep(m, name, path);
                 }
             }
         }
@@ -310,9 +313,12 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         cli.front.x86_isa_chosen.then_some(cli.codegen.x86_features),
     );
     opts.x86_features = cli.codegen.x86_features;
-    let keys = loaded.keys;
+    let paths = loaded.paths;
     opts.embed_loader = Some(badc::zig::EmbedLoader(std::rc::Rc::new(
-        move |fid, path| embed_beside(keys.get(fid.0 as usize)?, path),
+        move |fid, name| {
+            let (from, path) = paths.embed_target(fid, name);
+            embed_bytes(from, path)
+        },
     )));
 
     let graph = loaded.graph;

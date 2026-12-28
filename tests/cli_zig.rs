@@ -375,7 +375,13 @@ fn zig_modules_have_their_own_imports() {
         ),
         (
             "both.zig",
-            "const t = @import(\"types.zig\");\npub fn main() u8 {\n    return t.local;\n}\n",
+            "const m = @import(\"types\");\nconst t = @import(\"types.zig\");\n\
+             pub fn main() u8 {\n    return t.local + m.local;\n}\n",
+        ),
+        (
+            "both_later.zig",
+            "const t = @import(\"types.zig\");\nconst m = @import(\"types\");\n\
+             pub fn main() u8 {\n    return t.local + m.local;\n}\n",
         ),
     ];
     for (name, text) in files {
@@ -404,6 +410,7 @@ fn zig_modules_have_their_own_imports() {
     );
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
 
+    let types_dep = [format!("--zig-dep=types={}", path("types.zig"))];
     for (root, flags, want) in [
         (
             "other.zig",
@@ -412,8 +419,13 @@ fn zig_modules_have_their_own_imports() {
         ),
         (
             "both.zig",
-            &[format!("--zig-dep=types={}", path("types.zig"))][..],
+            &types_dep[..],
             "file exists in modules 'types' and 'root'",
+        ),
+        (
+            "both_later.zig",
+            &types_dep[..],
+            "file exists in modules 'root' and 'types'",
         ),
     ] {
         let out = badc()
@@ -425,6 +437,40 @@ fn zig_modules_have_their_own_imports() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && err.contains(want), "{root}: {err}");
     }
+}
+
+/// `@embedFile` of a dependency's name takes its root file, whatever the
+/// file holds; a dependency no file imports is not read as Zig.
+#[test]
+fn embed_file_takes_the_root_file_of_a_dependency() {
+    let dir = TempDir::new("badc-cli-zig-embed-dep");
+    let path = |name: &str| dir.join(name).display().to_string();
+    std::fs::write(dir.join("glyphs.ttf"), [0xffu8, 0, 7, 40]).unwrap();
+    std::fs::write(dir.join("notes.txt"), "not zig {").unwrap();
+    std::fs::write(
+        dir.join("main.zig"),
+        r#"
+const glyphs = @embedFile("glyphs");
+fn asset(comptime name: []const u8) []const u8 {
+    return @embedFile("gly" ++ name);
+}
+pub fn main() u8 {
+    if (glyphs[0] != 0xff or glyphs.len != 4 or glyphs[4] != 0) return 1;
+    if (@embedFile("notes.txt").len != 9) return 2;
+    return asset("phs")[3] + glyphs[2] - 5;
+}
+"#,
+    )
+    .unwrap();
+    let out = badc()
+        .args(["--zig-no-stdlib", "--interp"])
+        .arg(format!("--zig-dep=glyphs={}", path("glyphs.ttf")))
+        .arg(format!("--zig-dep=notes={}", path("notes.txt")))
+        .arg(dir.join("main.zig"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(42), "{err}");
 }
 
 #[test]

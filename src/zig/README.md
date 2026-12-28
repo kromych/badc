@@ -113,7 +113,9 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
   `@import("builtin").mode` reports; Debug by default, ReleaseFast with `-O`.
   A release mode implies `-O` unless an `-O` option names the level.
 
-`@embedFile` reads a file relative to the source that embeds it.
+`@embedFile` takes the root file of the module's dependency of that name, of
+any type, or a file relative to the source that embeds it. A dependency is
+read as Zig only where a file imports it.
 
 ## WebAssembly
 

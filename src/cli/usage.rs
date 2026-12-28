@@ -936,7 +936,8 @@ Zig options (the `zig` feature; `.zig` inputs are Zig sources):
                            --zig-module, or of the root module before any,
                            is the module rooted at <path>. A `.h` <path>
                            is a C header, translated as --zig-translate-c
-                           does under the C options.
+                           does under the C options. `@embedFile(\"<name>\")`
+                           takes the file at <path> as bytes.
   --zig-translate-c        Print each C source's declarations and macros as
                            a Zig module, as `zig translate-c` does; the C
                            options apply.

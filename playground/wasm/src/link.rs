@@ -618,10 +618,9 @@ impl badc::zig::Loader for ProjectLoader<'_> {
         }))
     }
 
-    fn embed(&mut self, from: &str, path: &str) -> Option<Vec<u8>> {
-        self.virtual_files
-            .get(&resolve_rel_path(from, path))
-            .cloned()
+    fn embed(&mut self, from: Option<&str>, path: &str) -> Option<Vec<u8>> {
+        let key = resolve_rel_path(from.unwrap_or_default(), path);
+        self.virtual_files.get(&key).cloned()
     }
 }
 
@@ -668,21 +667,9 @@ fn compile_zig(
             return Err(missing(format!("the project has no file `{}`", unit.name)));
         }
     }
-    let uses_playground = unit.group.iter().any(|(_, s)| {
-        s.lines().any(|line| {
-            let code = line.split("//").next().unwrap_or("");
-            code.contains("@import(\"playground\")")
-        })
-    });
     let has_user_pg = unit.group.iter().any(|(n, _)| n == "playground.zig");
-    if let Some(root_mod) = root_id
-        && uses_playground
-        && !has_user_pg
-        && let Some(pg_mod) = builder
-            .add_module(&mut loader, "playground", "<playground.zig>")
-            .map_err(missing)?
-    {
-        builder.add_dep(root_mod, "playground", pg_mod);
+    if let Some(root) = root_id.filter(|_| !has_user_pg) {
+        builder.add_dep(root, "playground", "<playground.zig>");
     }
     let loaded = match builder.finish(&mut loader, None) {
         Ok(loaded) => loaded,

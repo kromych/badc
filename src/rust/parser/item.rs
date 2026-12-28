@@ -320,8 +320,9 @@ impl<'a> Parser<'a> {
         attrs: Vec<Attr>,
         first: Mark,
     ) -> Result<Vec<Item>, RustError> {
-        if self.is_dry() || !self.is_enabled(&attrs)? {
-            self.parse_removed_item()?;
+        let is_there = self.is_enabled(&attrs)?;
+        if self.is_dry() || !is_there {
+            self.parse_configured(first, is_there, |p| Ok(p.skim_item()?.then_some(())))?;
             return Ok(Vec::new());
         }
         if let Some(replaced) = self.expand_attribute_macro(&attrs, first)? {
@@ -398,43 +399,43 @@ impl<'a> Parser<'a> {
         Ok(derived)
     }
 
-    /// Parses an item that is no part of the program. The grammar applies to it all the same,
-    /// unlike the rules for what it means.
-    pub(super) fn parse_removed_item(&mut self) -> Result<(), RustError> {
-        self.without_macros(|p| {
-            let start = p.cur().span;
-            let vis = p.parse_vis()?;
-            if p.at_macro_rules() || p.at_macro_call() {
-                p.expect_no_vis_of_macro(start)?;
-            }
-            if p.at_macro_rules() || p.at_decl_macro() {
-                return p.skip_item().map(drop);
-            }
-            if p.at_macro_call() {
-                return p.parse_item_macro_call().map(drop);
-            }
-            let is_module = |p: &Self, i: usize| p.peek(i).kind == TokenKind::Kw(Kw::Mod);
-            if is_module(p, 0) || p.at_kw(Kw::Unsafe) && is_module(p, 1) {
-                p.eat_kw(Kw::Unsafe);
-                return p.parse_removed_module();
-            }
-            p.parse_item_after_vis(FnPlace::Free, Vec::new(), vis, start)
-                .map(drop)
-        })
+    /// Parses an item after its attributes as code that is no part of the program. The grammar
+    /// applies to it all the same, unlike the rules for what it means. Returns whether the
+    /// attributes inside of the item leave it.
+    pub(super) fn skim_item(&mut self) -> Result<bool, RustError> {
+        let start = self.cur().span;
+        let vis = self.parse_vis()?;
+        if self.at_macro_rules() || self.at_macro_call() {
+            self.expect_no_vis_of_macro(start)?;
+        }
+        if self.at_macro_rules() || self.at_decl_macro() {
+            return self.skip_item().map(|_| true);
+        }
+        if self.at_macro_call() {
+            return self.parse_item_macro_call().map(|_| true);
+        }
+        let is_module = |p: &Self, i: usize| p.peek(i).kind == TokenKind::Kw(Kw::Mod);
+        if is_module(self, 0) || self.at_kw(Kw::Unsafe) && is_module(self, 1) {
+            self.eat_kw(Kw::Unsafe);
+            return self.skim_module();
+        }
+        let item = self.parse_item_after_vis(FnPlace::Free, Vec::new(), vis, start)?;
+        Ok(item.is_some())
     }
 
-    fn parse_removed_module(&mut self) -> Result<(), RustError> {
+    fn skim_module(&mut self) -> Result<bool, RustError> {
         self.expect_kw(Kw::Mod)?;
         self.expect_ident()?;
         if self.eat(&TokenKind::Semi) {
-            return Ok(());
+            return Ok(true);
         }
         self.expect(&TokenKind::LBrace)?;
-        self.parse_inner_attrs()?;
+        let attrs = self.parse_inner_attrs()?;
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             self.parse_items_or_macro()?;
         }
-        self.expect(&TokenKind::RBrace).map(drop)
+        self.expect(&TokenKind::RBrace)?;
+        self.is_enabled(&attrs)
     }
 
     /// Whether the tokens start an invocation `path!(...)`.
@@ -513,10 +514,15 @@ impl<'a> Parser<'a> {
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let first = self.cursor.mark();
             let attrs = self.parse_outer_attrs()?;
-            if self.is_dry() || !self.is_enabled(&attrs)? {
-                self.without_macros(|p| match p.at_macro_call() {
-                    true => p.parse_item_macro_call().map(drop),
-                    false => element(p, attrs, &mut Vec::new()),
+            let is_there = self.is_enabled(&attrs)?;
+            if self.is_dry() || !is_there {
+                self.parse_configured(first, is_there, |p| {
+                    if p.at_macro_call() {
+                        return p.parse_item_macro_call().map(|_| Some(()));
+                    }
+                    let mut parsed = Vec::new();
+                    element(p, attrs, &mut parsed)?;
+                    Ok(parsed.pop().map(drop))
                 })?;
             } else if let Some(mut replaced) = self.expand_attribute_macro(&attrs, first)? {
                 replaced.made.parse_body(elements, element)?;
@@ -840,18 +846,19 @@ impl<'a> Parser<'a> {
             let message = "inherent impls cannot be default";
             return Err(RustError::new(Phase::Parse, *span, message));
         }
-        let Some((mut kind, span)) = item?.filter(|_| !self.is_dry()) else {
+        let Some((mut kind, span)) = item? else {
             return Ok(None);
         };
         if !self.is_enabled(&attrs[before..])? {
             return Ok(None);
         }
-        if has_vis && matches!(kind, ItemKind::Impl(_) | ItemKind::ExternBlock(_)) {
+        let has_no_vis = matches!(kind, ItemKind::Impl(_) | ItemKind::ExternBlock(_));
+        if has_vis && has_no_vis && !self.is_dry() {
             let message = "visibility qualifiers are not permitted here";
             return Err(RustError::new(Phase::Parse, start, message));
         }
         match &mut kind {
-            ItemKind::Fn(decl) => {
+            ItemKind::Fn(decl) if !self.is_dry() => {
                 Self::check_variadic(decl, &attrs)?;
                 check_tracked(decl.call.abi, &attrs)?;
                 decl.unstable = feature_of(&attrs, "unstable");
@@ -1145,45 +1152,38 @@ impl<'a> Parser<'a> {
     ) -> Result<(Vec<FnParam>, bool), RustError> {
         // A type that a macro puts there can come from another crate.
         let edition = self.expect(&TokenKind::LParen)?.edition();
-        let (mut params, mut is_variadic, mut is_first) = (Vec::new(), false, true);
-        while !self.at(&TokenKind::RParen) && !self.at_eof() {
-            let attrs = self.parse_outer_attrs()?;
-            let is_enabled = self.is_active(&attrs, Form::Param)?;
-            let mode = self.leave_program(!is_enabled);
-            let start = self.cur().span;
-            let param = match self.at(&TokenKind::DotDotDot) {
-                true => self.parse_variadic_end(start).map(|()| None),
-                false => self.parse_param(is_first, place, edition).map(Some),
-            };
-            is_first = false;
-            self.mode = mode;
-            let param = param?;
-            if is_enabled {
-                is_variadic = matches!(param, Some(FnParam::Variadic { .. }) | None);
-                match param {
-                    None if place.has_body() && !self.is_dry() => {
-                        let message = "missing pattern for `...` argument";
-                        return Err(RustError::new(Phase::Parse, start, message));
-                    }
-                    Some(FnParam::Typed { pat, mut ty, span }) => {
-                        // A foreign function has no parameters for types.
-                        if place.has_body() {
-                            ty.for_each_impl(&mut |t| hide_impl(t, generics));
-                        }
-                        params.push(FnParam::Typed { pat, ty, span });
-                    }
-                    // Only a body can use the list.
-                    param => params
-                        .extend(param.filter(|p| {
-                            place.has_body() || !matches!(p, FnParam::Variadic { .. })
-                        })),
+        let mut is_first = true;
+        let parsed = self.parse_forms(
+            &TokenKind::RParen,
+            |_| Form::Param,
+            |p, _| {
+                let (start, is_first) = (p.cur().span, core::mem::take(&mut is_first));
+                if !p.at(&TokenKind::DotDotDot) {
+                    return p.parse_param(is_first, place, edition).map(Some);
                 }
-            }
-            if !self.eat(&TokenKind::Comma) {
-                break;
-            }
-        }
+                p.parse_variadic_end(start)?;
+                if place.has_body() && !p.is_dry() {
+                    let message = "missing pattern for `...` argument";
+                    return Err(RustError::new(Phase::Parse, start, message));
+                }
+                Ok(None)
+            },
+        )?;
         self.expect(&TokenKind::RParen)?;
+        let is_variadic = matches!(parsed.last(), Some(Some(FnParam::Variadic { .. }) | None));
+        let mut params = Vec::with_capacity(parsed.len());
+        for mut param in parsed.into_iter().flatten() {
+            match &mut param {
+                // A foreign function has no parameters for types.
+                FnParam::Typed { ty, .. } if place.has_body() => {
+                    ty.for_each_impl(&mut |t| hide_impl(t, generics));
+                }
+                // Only a body can use the list.
+                FnParam::Variadic { .. } if !place.has_body() => continue,
+                _ => {}
+            }
+            params.push(param);
+        }
         Ok((params, is_variadic))
     }
 
@@ -1576,39 +1576,33 @@ impl<'a> Parser<'a> {
 
     fn parse_named_fields(&mut self, of: FieldsOf) -> Result<(Vec<FieldDecl>, Span), RustError> {
         self.expect(&TokenKind::LBrace)?;
-        let mut fields = Vec::new();
-        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            let attrs = self.parse_outer_attrs()?;
-            let fstart = self.cur().span;
-            let vis = self.parse_field_vis(of)?;
-            let (name, _) = self.expect_ident()?;
-            self.expect(&TokenKind::Colon)?;
-            let ty = self.parse_type()?;
-            let mut fend = ty.span;
-            if self.at(&TokenKind::Eq) {
-                self.gate(Unstable::DefaultFieldValue)?;
-            }
-            let default = if self.eat(&TokenKind::Eq) {
-                let d = self.parse_expr()?;
-                fend = d.span;
-                Some(d)
-            } else {
-                None
-            };
-            if self.is_active(&attrs, Form::Field)? {
-                fields.push(FieldDecl {
+        let fields = self.parse_forms(
+            &TokenKind::RBrace,
+            |_| Form::Field,
+            |p, attrs| {
+                let start = p.cur().span;
+                let vis = p.parse_field_vis(of)?;
+                let (name, _) = p.expect_ident()?;
+                p.expect(&TokenKind::Colon)?;
+                let ty = p.parse_type()?;
+                if p.at(&TokenKind::Eq) {
+                    p.gate(Unstable::DefaultFieldValue)?;
+                }
+                let default = match p.eat(&TokenKind::Eq) {
+                    true => Some(p.parse_expr()?),
+                    false => None,
+                };
+                let end = default.as_ref().map_or(ty.span, |d| d.span);
+                Ok(FieldDecl {
                     attrs,
                     vis,
                     name,
                     ty,
                     default,
-                    span: fstart.merge(fend),
-                });
-            }
-            if !self.eat(&TokenKind::Comma) {
-                break;
-            }
-        }
+                    span: start.merge(end),
+                })
+            },
+        )?;
         let end = self.expect(&TokenKind::RBrace)?;
         Ok((fields, end))
     }
@@ -1618,25 +1612,21 @@ impl<'a> Parser<'a> {
         of: FieldsOf,
     ) -> Result<(Vec<TupleFieldDecl>, Span), RustError> {
         self.expect(&TokenKind::LParen)?;
-        let mut fields = Vec::new();
-        while !self.at(&TokenKind::RParen) && !self.at_eof() {
-            let attrs = self.parse_outer_attrs()?;
-            let fstart = self.cur().span;
-            let vis = self.parse_field_vis(of)?;
-            let ty = self.parse_type()?;
-            let fend = ty.span;
-            if self.is_active(&attrs, Form::Field)? {
-                fields.push(TupleFieldDecl {
+        let fields = self.parse_forms(
+            &TokenKind::RParen,
+            |_| Form::Field,
+            |p, attrs| {
+                let start = p.cur().span;
+                let vis = p.parse_field_vis(of)?;
+                let ty = p.parse_type()?;
+                Ok(TupleFieldDecl {
                     attrs,
                     vis,
+                    span: start.merge(ty.span),
                     ty,
-                    span: fstart.merge(fend),
-                });
-            }
-            if !self.eat(&TokenKind::Comma) {
-                break;
-            }
-        }
+                })
+            },
+        )?;
         let end = self.expect(&TokenKind::RParen)?;
         Ok((fields, end))
     }
@@ -1648,50 +1638,11 @@ impl<'a> Parser<'a> {
         let generics = self.parse_generic_params()?;
         let where_clause = self.parse_where_clause()?;
         self.expect(&TokenKind::LBrace)?;
-        let mut variants = Vec::new();
-        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            let attrs = self.parse_outer_attrs()?;
-            let vstart = self.cur().span;
-            match self.is_active(&attrs, Form::Variant)? {
-                true => self.expect_no_vis()?,
-                false => self.parse_vis()?,
-            };
-            let (vname, mut vend) = self.expect_ident()?;
-            let kind = if self.at(&TokenKind::LBrace) {
-                let (fields, end) = self.parse_named_fields(FieldsOf::Variant)?;
-                vend = end;
-                StructKind::Named(fields)
-            } else if self.at(&TokenKind::LParen) {
-                let (fields, end) = self.parse_tuple_fields(FieldsOf::Variant)?;
-                vend = end;
-                StructKind::Tuple(fields)
-            } else {
-                StructKind::Unit
-            };
-            let discriminant = if self.eat(&TokenKind::Eq) {
-                let e = self.parse_expr()?;
-                vend = e.span;
-                Some(e)
-            } else {
-                None
-            };
-            if self.is_enabled(&attrs)? {
-                let is_default = attrs
-                    .iter()
-                    .any(|a| a.path.last().map(String::as_str) == Some("default"));
-                variants.push(VariantDecl {
-                    attrs,
-                    name: vname,
-                    kind,
-                    discriminant,
-                    is_default,
-                    span: vstart.merge(vend),
-                });
-            }
-            if !self.eat(&TokenKind::Comma) {
-                break;
-            }
-        }
+        let variants = self.parse_forms(
+            &TokenKind::RBrace,
+            |_| Form::Variant,
+            |p, attrs| p.parse_variant(attrs),
+        )?;
         let end = self.expect(&TokenKind::RBrace)?;
         let decl = AdtDecl {
             name,
@@ -1701,6 +1652,39 @@ impl<'a> Parser<'a> {
             body: AdtBody::Enum(variants),
         };
         Ok((decl, end))
+    }
+
+    fn parse_variant(&mut self, attrs: Vec<Attr>) -> Result<VariantDecl, RustError> {
+        let start = self.cur().span;
+        self.expect_no_vis()?;
+        let (name, mut end) = self.expect_ident()?;
+        let kind = if self.at(&TokenKind::LBrace) {
+            let (fields, close) = self.parse_named_fields(FieldsOf::Variant)?;
+            end = close;
+            StructKind::Named(fields)
+        } else if self.at(&TokenKind::LParen) {
+            let (fields, close) = self.parse_tuple_fields(FieldsOf::Variant)?;
+            end = close;
+            StructKind::Tuple(fields)
+        } else {
+            StructKind::Unit
+        };
+        let discriminant = match self.eat(&TokenKind::Eq) {
+            true => Some(self.parse_expr()?),
+            false => None,
+        };
+        let end = discriminant.as_ref().map_or(end, |value| value.span);
+        let is_default = attrs
+            .iter()
+            .any(|a| a.path.last().map(String::as_str) == Some("default"));
+        Ok(VariantDecl {
+            attrs,
+            name,
+            kind,
+            discriminant,
+            is_default,
+            span: start.merge(end),
+        })
     }
 
     /// The declaration of a union, and where it ends.

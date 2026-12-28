@@ -13,6 +13,7 @@ mod expand;
 mod expr;
 mod files;
 mod format_args;
+mod forms;
 mod item;
 mod locals;
 mod pat;
@@ -50,6 +51,7 @@ pub use cfg::{CfgContext, cfg_name};
 pub(crate) use cfg::{has_descriptors, has_std};
 use expand::CallSite;
 use files::{Dirs, ModuleFile};
+use forms::Edit;
 
 pub(crate) type GenericArgList = (GenericArgs, Vec<AssocConstraint>);
 
@@ -352,6 +354,8 @@ impl Place {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Program,
+    /// An item that derive macros will see, of which `cfg` and `cfg_attr` matter.
+    DeriveInput,
     /// Code that `cfg` removes, to which the grammar applies.
     Removed,
     /// The input of a macro, of which a rule looks for the end of a fragment. Another rule can
@@ -366,6 +370,8 @@ pub(crate) struct Parser<'a> {
     stream: u32,
     cursor: Cursor<'a>,
     mode: Mode,
+    /// How derive macros see what they get, in the order of the places.
+    edits: Vec<Edit>,
     /// The start of the last statement or element of a list, where an expression can have
     /// attributes (Reference, `expr.attr.restriction`), and its first one.
     whole_expr: Option<(Mark, Option<Span>)>,
@@ -391,6 +397,7 @@ impl<'a> Parser<'a> {
             stream: env.new_stream(),
             cursor: Cursor::of_parser(tokens, Span::DUMMY),
             mode: Mode::Program,
+            edits: Vec::new(),
             whole_expr: None,
             yields_to: None,
             nesting: 0,
@@ -421,11 +428,16 @@ impl<'a> Parser<'a> {
         self.mode != Mode::Program
     }
 
+    /// Whether `cfg` decides here. It does not count in code that is removed anyway.
+    fn asks_cfg(&self) -> bool {
+        matches!(self.mode, Mode::Program | Mode::DeriveInput)
+    }
+
     /// Goes on with something that is no part of the program if `is_removed`. Returns the mode to
     /// restore after it.
     fn leave_program(&mut self, is_removed: bool) -> Mode {
         let outer = self.mode;
-        if is_removed && outer == Mode::Program {
+        if is_removed && self.asks_cfg() {
             self.mode = Mode::Removed;
         }
         outer
@@ -446,7 +458,7 @@ impl<'a> Parser<'a> {
     /// The same for a part that begins with a token at `span` with this context. Macros of the
     /// library can use all.
     fn gate_at(&self, part: Unstable, (span, context): (Span, Context)) -> Result<(), RustError> {
-        let is_free = self.mode == Mode::Fragment
+        let is_free = matches!(self.mode, Mode::Fragment | Mode::DeriveInput)
             || self.mode == Mode::Removed && !part.is_never_syntax()
             || self.env.part.origin == Origin::Library
             || part.is_on(|feature| self.has_feature(feature))
@@ -837,7 +849,7 @@ impl<'a> Parser<'a> {
             FragSpec::Stmt => self.parse_stmt_fragment()?,
             FragSpec::Item => {
                 self.parse_outer_attrs()?;
-                self.parse_removed_item()?;
+                self.skim_item()?;
             }
             FragSpec::Meta => self.skip_attr_body()?,
             // The matcher takes these.

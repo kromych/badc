@@ -178,14 +178,11 @@ impl<'a> Parser<'a> {
                 true => Form::Statement,
                 false => self.form_of_expr(),
             };
-            let is_enabled = !self.is_dry() && self.is_active(&attrs, form)?;
+            let is_there = self.is_active(&attrs, form)?;
             let before = (body.stmts.len(), body.is_after_last);
-            let outer = self.leave_program(!is_enabled);
             self.whole_expr = Some((self.cursor.mark(), attrs.first().map(|a| a.span)));
-            let parsed = self.parse_stmt(body, needs_semi);
-            self.mode = outer;
-            parsed?;
-            if !is_enabled {
+            let parse = |p: &mut Self| p.parse_stmt(body, needs_semi);
+            if self.parse_configured(first, is_there, parse)?.is_none() {
                 body.stmts.truncate(before.0);
                 body.is_after_last = before.1;
             }
@@ -193,14 +190,19 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn parse_stmt(&mut self, body: &mut BlockBody, needs_semi: bool) -> Result<(), RustError> {
+    /// Parses a statement that is no item. Gives nothing if attributes inside remove it.
+    fn parse_stmt(
+        &mut self,
+        body: &mut BlockBody,
+        needs_semi: bool,
+    ) -> Result<Option<()>, RustError> {
         if self.at_kw(Kw::Let) || self.at_super_let() {
             let stmt = self.parse_let_stmt(needs_semi)?;
             body.push(stmt.kind, stmt.span);
-            return Ok(());
+            return Ok(Some(()));
         }
         if self.at_macro_call() && self.parse_macro_stmt(body)? {
-            return Ok(());
+            return Ok(Some(()));
         }
         let outer = self.blocks.borrow().len();
         let (expr, ends_by) = self.parse_stmt_expr()?;
@@ -218,11 +220,11 @@ impl<'a> Parser<'a> {
         }
         if !self.is_enabled(expr.inner_attrs())? {
             self.blocks.borrow_mut().truncate(outer);
-            return Ok(());
+            return Ok(None);
         }
         let span = expr.span;
         body.push(StmtKind::Expr { expr, has_semi }, span);
-        Ok(())
+        Ok(Some(()))
     }
 
     /// Parses a macro invocation that is a statement. Returns false, at its start, if it is
@@ -272,6 +274,10 @@ impl<'a> Parser<'a> {
     /// Parse a single statement fragment for `macro_rules!` `$s:stmt` probing
     /// (does not consume a trailing `;`).
     pub(crate) fn parse_stmt_fragment(&mut self) -> Result<(), RustError> {
+        // The empty statement (Reference, `statement.syntax`).
+        if self.eat(&TokenKind::Semi) {
+            return Ok(());
+        }
         self.parse_outer_attrs()?;
         if self.at_kw(Kw::Let) || self.at_super_let() {
             self.parse_let_stmt(false)?;
@@ -988,16 +994,20 @@ impl<'a> Parser<'a> {
             depth += 1;
         }
         if depth > 0 && self.peek(depth).kind == TokenKind::Pound {
+            let first = self.cursor.mark();
             self.advance();
             let elem = self.parse_elem_expr()?;
             self.expect(&TokenKind::FragClose(FragGroup::Expr))?;
+            if elem.is_none() {
+                self.leave_out(first);
+            }
             return Ok(elem);
         }
-        let attrs = self.parse_outer_attrs()?;
-        let form = self.form_of_expr();
-        if !self.is_active(&attrs, form)? {
-            return self.without_macros(Self::parse_expr).map(|_| None);
-        }
+        let elem = self.parse_form(Self::form_of_expr, Self::parse_elem_after_attrs)?;
+        Ok(elem.flatten())
+    }
+
+    fn parse_elem_after_attrs(&mut self, attrs: Vec<Attr>) -> Result<Option<Expr>, RustError> {
         if !self.is_dry() && self.at_macro_call() {
             let save = self.cursor.mark();
             let call = self.parse_macro_call()?;
@@ -1632,34 +1642,32 @@ impl<'a> Parser<'a> {
         let attrs = self.parse_inner_attrs()?.into();
         let mut arms = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            let arm_attrs = self.parse_outer_attrs()?;
-            let arm_enabled = !self.is_dry() && self.is_active(&arm_attrs, Form::Arm)?;
-            let mode = self.leave_program(!arm_enabled);
-            let astart = self.cur().span;
+            let mut ends_by = EndsBy::Separator;
             let outer = self.place.text.clone();
-            let arm_res = (|| -> Result<_, RustError> {
-                let (pat, bound) = self.parse_binding_pat()?;
-                self.declare(bound);
-                let guard = if self.eat_kw(Kw::If) {
-                    Some(self.parse_condition(None, true)?)
-                } else {
-                    None
-                };
-                self.expect(&TokenKind::FatArrow)?;
-                Ok((pat, guard, self.parse_stmt_expr()?))
-            })();
+            let arm = self.parse_form(
+                |_| Form::Arm,
+                |p, _| {
+                    let start = p.cur().span;
+                    let (pat, bound) = p.parse_binding_pat()?;
+                    p.declare(bound);
+                    let guard = match p.eat_kw(Kw::If) {
+                        true => Some(p.parse_condition(None, true)?),
+                        false => None,
+                    };
+                    p.expect(&TokenKind::FatArrow)?;
+                    let body;
+                    (body, ends_by) = p.parse_stmt_expr()?;
+                    let span = start.merge(body.span);
+                    Ok(MatchArm {
+                        pat,
+                        guard,
+                        body,
+                        span,
+                    })
+                },
+            );
             self.place.text = outer;
-            self.mode = mode;
-            let (pat, guard, (body, ends_by)) = arm_res?;
-            let aend = body.span;
-            if arm_enabled {
-                arms.push(MatchArm {
-                    pat,
-                    guard,
-                    body,
-                    span: astart.merge(aend),
-                });
-            }
+            arms.extend(arm?);
             let is_last = self.at(&TokenKind::RBrace);
             if !self.eat(&TokenKind::Comma) && !is_last && ends_by == EndsBy::Separator {
                 let message = "expected `,` following `match` arm";
@@ -1739,22 +1747,12 @@ impl<'a> Parser<'a> {
         parse: impl FnOnce(&mut Self, &mut [ClosureParam]) -> Result<ClosureBody, RustError>,
     ) -> Result<ClosureExpr, RustError> {
         let outer = (self.place.text.clone(), core::mem::take(&mut self.bound));
-        let mut params = Vec::new();
         self.expect_first(&TokenKind::Or)?;
-        while !self.at_first(&TokenKind::Or) && !self.at_eof() {
-            let attrs = self.parse_outer_attrs()?;
-            let is_enabled = self.is_active(&attrs, Form::Param)?;
-            let mode = self.leave_program(!is_enabled);
-            let param = self.parse_closure_param();
-            self.mode = mode;
-            let param = param?;
-            if is_enabled {
-                params.push(param);
-            }
-            if !self.eat(&TokenKind::Comma) {
-                break;
-            }
-        }
+        let mut params = self.parse_forms(
+            &TokenKind::Or,
+            |_| Form::Param,
+            |p, _| p.parse_closure_param(),
+        )?;
         self.expect_first(&TokenKind::Or)?;
         self.declare_bound();
         let (ret, body) = parse(self, &mut params)?;
@@ -1803,6 +1801,29 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// The name of a field, and the value that a struct expression gives it.
+    fn parse_field_value(&mut self) -> Result<(String, Expr), RustError> {
+        let context = self.cur().context;
+        let index = self
+            .field_index()
+            .filter(|_| self.peek(1).kind == TokenKind::Colon);
+        let (name, span) = match index {
+            Some(index) => (format!("{index}"), self.advance()),
+            None => self.expect_ident()?,
+        };
+        let value = match self.eat(&TokenKind::Colon) {
+            true => self.parse_expr()?,
+            false => Expr {
+                kind: ExprKind::Path {
+                    segs: vec![self.variable(&name, context)],
+                    args: PathArgs::EMPTY,
+                },
+                span,
+            },
+        };
+        Ok((name, value))
+    }
+
     fn parse_struct_lit_after_path(
         &mut self,
         segs: Vec<String>,
@@ -1814,7 +1835,6 @@ impl<'a> Parser<'a> {
         let mut base = None;
         let mut has_rest = false;
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            let fattrs = self.parse_outer_attrs()?;
             if self.eat(&TokenKind::DotDot) {
                 has_rest = self.at(&TokenKind::RBrace);
                 if !has_rest {
@@ -1826,28 +1846,7 @@ impl<'a> Parser<'a> {
                 }
                 break;
             }
-            let context = self.cur().context;
-            let index = self
-                .field_index()
-                .filter(|_| self.peek(1).kind == TokenKind::Colon);
-            let (fname, fspan) = match index {
-                Some(index) => (format!("{index}"), self.advance()),
-                None => self.expect_ident()?,
-            };
-            let val = if self.eat(&TokenKind::Colon) {
-                self.parse_expr()?
-            } else {
-                Expr {
-                    kind: ExprKind::Path {
-                        segs: vec![self.variable(&fname, context)],
-                        args: PathArgs::EMPTY,
-                    },
-                    span: fspan,
-                }
-            };
-            if self.is_active(&fattrs, Form::FieldValue)? {
-                fields.push((fname, val));
-            }
+            fields.extend(self.parse_form(|_| Form::FieldValue, |p, _| p.parse_field_value())?);
             if !self.eat(&TokenKind::Comma) {
                 break;
             }

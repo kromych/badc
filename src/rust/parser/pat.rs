@@ -412,20 +412,14 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::LBrace)?;
         let (mut fields, mut rest) = (Vec::new(), false);
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            let attrs = self.parse_outer_attrs()?;
             rest = self.eat(&TokenKind::DotDot);
             if rest {
-                if !attrs.is_empty() {
-                    let message = "expected identifier, found `..`";
-                    return Err(RustError::new(Phase::Parse, self.prev_span(), message));
-                }
                 break;
             }
-            let start = self.cur().span;
-            let field = self.parse_field_pat(start)?;
-            if self.is_active(&attrs, Form::PatternField)? {
-                fields.push(field);
-            }
+            fields.extend(self.parse_form(
+                |_| Form::PatternField,
+                |p, _| p.parse_field_pat(p.cur().span),
+            )?);
             if !self.eat(&TokenKind::Comma) {
                 break;
             }

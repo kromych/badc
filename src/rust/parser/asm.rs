@@ -22,22 +22,26 @@ impl Parser<'_> {
         let (mut asm, mut disabled) = (InlineAsmExpr::default(), InlineAsmExpr::default());
         let mut has_operands = false;
         while !sub.at_eof() {
+            let first = sub.cursor.mark();
             let attrs = sub.parse_outer_attrs()?;
-            let into = match self.is_enabled(&attrs)? {
+            let is_there = sub.is_enabled(&attrs)?;
+            let into = match is_there {
                 true => &mut asm,
                 false => &mut disabled,
             };
             has_operands |= sub.at_asm_operand();
-            if has_operands {
-                sub.parse_asm_operand(into, fixed)?;
-            } else {
-                let template = sub.parse_expr()?;
+            sub.parse_configured(first, is_there, |p| {
+                if has_operands {
+                    return p.parse_asm_operand(into, fixed).map(Some);
+                }
+                let template = p.parse_expr()?;
                 let ExprKind::StrLit(text) = template.kind else {
                     let message = "asm template must be a string literal";
                     return Err(RustError::new(Phase::Macro, template.span, message));
                 };
                 into.templates.push(text);
-            }
+                Ok(Some(()))
+            })?;
             if !sub.eat(&TokenKind::Comma) {
                 break;
             }

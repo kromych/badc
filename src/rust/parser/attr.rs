@@ -22,7 +22,9 @@ impl Parser<'_> {
     pub(crate) fn parse_outer_attrs(&mut self) -> Result<Vec<Attr>, RustError> {
         let mut attrs = Vec::new();
         while self.at(&TokenKind::Pound) && self.peek(1).kind == TokenKind::LBracket {
+            let first = self.cursor.mark();
             let attr = self.parse_attr(false)?;
+            self.show_attr(&attr, first)?;
             self.expand_cfg_attr(attr, &mut attrs)?;
         }
         Ok(attrs)
@@ -35,7 +37,9 @@ impl Parser<'_> {
             && self.peek(1).kind == TokenKind::Bang
             && self.peek(2).kind == TokenKind::LBracket
         {
+            let first = self.cursor.mark();
             let attr = self.parse_attr(true)?;
+            self.show_attr(&attr, first)?;
             self.expand_cfg_attr(attr, &mut attrs)?;
         }
         Ok(attrs)
@@ -43,7 +47,7 @@ impl Parser<'_> {
 
     /// Adds the attribute, or those for which a `cfg_attr` stands (Reference, `cfg.attr`).
     fn expand_cfg_attr(&self, attr: Attr, out: &mut Vec<Attr>) -> Result<(), RustError> {
-        if attr.path != ["cfg_attr"] || self.is_dry() {
+        if attr.path != ["cfg_attr"] || !self.asks_cfg() {
             out.push(attr);
             return Ok(());
         }
@@ -138,6 +142,9 @@ impl Parser<'_> {
     /// lead to undefined behavior have to be in `unsafe(..)`, and no others. Before the edition
     /// of 2024, only `naked` has to (Reference, `attributes.safety`).
     pub(super) fn is_enabled(&self, attrs: &[Attr]) -> Result<bool, RustError> {
+        if !self.asks_cfg() {
+            return Ok(true);
+        }
         for a in attrs.iter().filter(|a| a.path == ["cfg"]) {
             let items = a.args.items().unwrap_or_default();
             let mut items = items.iter();

@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 
 use super::bridge::Exchange;
 use super::files::ModuleFile;
+use super::forms::without_cfg;
 use super::item::FnPlace;
 use super::scan::scan;
 use super::{Expansion, ParseEnv, Parser, Place};
@@ -416,15 +417,16 @@ impl<'a> Parser<'a> {
         };
         self.skip_item()?;
         let body = &*self.cursor.since(start);
-        let item = |attrs: &[(Attr, Vec<Token>)]| {
-            let attrs = attrs.iter().flat_map(|(_, tokens)| tokens);
-            attrs.chain(body).cloned().collect::<Vec<_>>()
-        };
         // A derive before the attribute sees the item as it is written, and is gone after that.
         let (mut derived, mut derives, mut allowed) = (Vec::new(), Vec::new(), Vec::new());
+        let mut shown = None;
         while let Some(i) = active[..at].iter().position(|(a, _)| self.is_derive(a)) {
             let Derives { macros, rest } = self.split_derive(&active[i].1)?;
-            let input = self.derive_input(&item(&active), 1)?;
+            let shown = match &mut shown {
+                Some(shown) => shown,
+                none => none.insert(self.derive_input(body)?),
+            };
+            let input = self.shown_to_derive(&active, i, shown);
             for (mac, site) in macros {
                 derived.append(&mut self.expand_macro(&mac, Input::Derive(&input), site)?);
                 allowed.extend_from_slice(mac.allowed());
@@ -460,7 +462,10 @@ impl<'a> Parser<'a> {
             span: attr.span,
             context: tokens[2].context,
         };
-        let made = self.expand_macro(&mac, Input::Attr(args, &item(&active)), site)?;
+        // `cfg` has been decided.
+        let item = without_cfg(&active).chain(body).cloned();
+        let item = item.collect::<Vec<_>>();
+        let made = self.expand_macro(&mac, Input::Attr(args, &item), site)?;
         let mut made = self.scanned_items(made, mac.allowed());
         made.place.helpers = helpers.into();
         let derived = self.scanned_items(derived, &allowed);
@@ -529,16 +534,15 @@ impl<'a> Parser<'a> {
         if !has_macros {
             return Ok(Vec::new());
         }
-        let (mut active, mut derived, mut derives) = (Vec::new(), Vec::new(), 0);
-        let mut allowed = Vec::new();
+        let (mut active, mut derived, mut allowed) = (Vec::new(), Vec::new(), Vec::new());
         self.active_attributes(&self.cursor.between(first, start), &mut active)?;
-        for (attr, tokens) in &active {
+        let shown = self.derive_input(&self.cursor.since(start))?;
+        for (i, (attr, tokens)) in active.iter().enumerate() {
             if !self.is_derive(attr) {
                 continue;
             }
-            derives += 1;
+            let input = self.shown_to_derive(&active, i, &shown);
             for (mac, site) in self.split_derive(tokens)?.macros {
-                let input = self.derive_input(&self.cursor.since(first), derives)?;
                 derived.append(&mut self.expand_macro(&mac, Input::Derive(&input), site)?);
                 allowed.extend_from_slice(mac.allowed());
             }
@@ -581,76 +585,22 @@ impl<'a> Parser<'a> {
         Ok(Derives { macros, rest })
     }
 
-    /// The tokens of an item as the macros of its attribute `derive` number `derives` see it:
-    /// without the attributes `derive` up to that one and without what `#[cfg]` disables.
-    fn derive_input(&self, item: &[Token], mut derives: usize) -> Result<Vec<Token>, RustError> {
-        let mut sub = self.sub_parser_slice(item);
-        let mut out = Vec::with_capacity(item.len());
-        while !sub.at_eof() {
-            let start = sub.cursor.mark();
-            if sub.skip_macro_args() {
-                out.extend_from_slice(&sub.cursor.since(start));
-                continue;
-            }
-            let attrs = sub.parse_outer_attrs()?;
-            if sub.cursor.mark() == start {
-                out.push(sub.bump());
-            } else if self.env.cfg.attrs_enabled(&attrs)? {
-                let mut active = Vec::new();
-                self.active_attributes(&sub.cursor.since(start), &mut active)?;
-                active.retain(|(attr, _)| {
-                    let is_past = derives > 0 && self.is_derive(attr);
-                    derives -= usize::from(is_past);
-                    !is_past && attr.path != ["cfg"]
-                });
-                out.extend(active.into_iter().flat_map(|(_, tokens)| tokens));
-            } else {
-                sub.skip_list_element();
-            }
-        }
-        Ok(out)
+    /// The item with the attributes `active` as the macros of the one at `derive` see it: without
+    /// that one and those before it that derive as well. They see `item` of the rest.
+    fn shown_to_derive(
+        &self,
+        active: &[(Attr, Vec<Token>)],
+        derive: usize,
+        item: &[Token],
+    ) -> Vec<Token> {
+        let attrs = active.iter().enumerate();
+        let attrs = attrs.filter(|(i, (attr, _))| *i > derive || !self.is_derive(attr));
+        let attrs = attrs.flat_map(|(_, attr)| without_cfg(core::slice::from_ref(attr)));
+        attrs.chain(item).cloned().collect()
     }
 
-    /// Skips `name!(..)` or `macro_rules! name { .. }`, whose tokens have no attributes yet.
-    fn skip_macro_args(&mut self) -> bool {
-        let is_name = |i: usize| matches!(self.peek(i).kind, TokenKind::Ident(_));
-        if !is_name(0) || self.peek(1).kind != TokenKind::Bang {
-            return false;
-        }
-        let open = if is_name(2) { 3 } else { 2 };
-        if self.peek(open).kind.is_open_delim().is_none() {
-            return false;
-        }
-        self.cursor.skip(open);
-        self.cursor.skip_group();
-        true
-    }
-
-    /// Skips a field, variant, or parameter and the comma after it.
-    fn skip_list_element(&mut self) {
-        // The lists of generic arguments that are open.
-        let mut angles = 0usize;
-        while !self.at_eof() {
-            let is_close = self.cur().kind.is_close_delim().is_some();
-            if angles == 0
-                && (is_close || self.at_first(&TokenKind::Gt) || self.eat(&TokenKind::Comma))
-            {
-                return;
-            }
-            if self.cur().kind.is_open_delim().is_some() {
-                self.cursor.skip_group();
-            } else if self.eat_first(&TokenKind::Lt) {
-                angles += 1;
-            } else if self.eat_first(&TokenKind::Gt) {
-                angles -= 1;
-            } else {
-                self.cursor.skip(1);
-            }
-        }
-    }
-
-    /// Splits outer attributes into the attributes that they stand for, each with its tokens.
-    fn active_attributes(
+    /// Splits attributes into those that they stand for, each with its tokens.
+    pub(super) fn active_attributes(
         &self,
         tokens: &[Token],
         out: &mut Vec<(Attr, Vec<Token>)>,
@@ -658,13 +608,16 @@ impl<'a> Parser<'a> {
         let mut sub = self.sub_parser_slice(tokens);
         while !sub.at_eof() {
             let start = sub.cursor.mark();
-            let attr = sub.parse_attr(false)?;
+            let is_inner = sub.peek(1).kind == TokenKind::Bang;
+            let attr = sub.parse_attr(is_inner)?;
             let tokens = &*sub.cursor.since(start);
             if attr.path != ["cfg_attr"] {
                 out.push((attr, tokens.to_vec()));
                 continue;
             }
-            let [pound, open, _, _, inner @ .., _, close] = &visible(tokens)[..] else {
+            let tokens = visible(tokens);
+            let (head, tail) = tokens.split_at(if is_inner { 3 } else { 2 });
+            let [_, _, inner @ .., _, close] = tail else {
                 continue;
             };
             let mut parts = split_at_commas(inner);
@@ -675,13 +628,7 @@ impl<'a> Parser<'a> {
             // The parse of the attributes reports what is no predicate.
             if self.env.cfg.holds(&predicate.parse_meta_item()?) == Ok(true) {
                 for part in parts {
-                    let around = [
-                        core::slice::from_ref(pound),
-                        core::slice::from_ref(open),
-                        part,
-                    ];
-                    let mut attr = around.concat();
-                    attr.push(close.clone());
+                    let attr = [head, part, core::slice::from_ref(close)].concat();
                     self.active_attributes(&attr, out)?;
                 }
             }

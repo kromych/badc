@@ -70,3 +70,25 @@ fn main() {
 }
 -- error
 2:14 attributes on expressions are experimental
+== what `cfg` removes is no part of the program
+struct S { #[cfg(any())] x: nope!(), y: u8 }
+struct T(#[cfg(any())] nope!(), u8);
+#[allow(dead_code)]
+enum E { #[cfg(any())] A(nope!()), #[cfg(any())] B = nope!(), C }
+fn f(#[cfg(any())] a: nope!(), b: u8) -> u8 { b }
+struct G<#[cfg(any())] const N: usize = { nope!() }, U>(U);
+fn main() {
+    let s = S { #[cfg(any())] x: nope!(), y: 1 };
+    let S { #[cfg(any())] x: nope!(), y } = s;
+    let c = |#[cfg(any())] a: nope!(), b: u8| b;
+    let v = [#[cfg(any())] nope!(), 5];
+    let t = T(#[cfg(any())] nope!(), 3);
+    let g = G(#[cfg(any())] nope!(), 4u8);
+    #[cfg(any())] let z = nope!();
+    #[cfg(any())] nope!();
+    let m = match y { #[cfg(any())] nope!() => nope!(), #[cfg(any())] 1 if nope!() => 1, _ => 7 };
+    println!("{} {} {} {:?} {} {} {}", y, f(#[cfg(any())] nope!(), 2), c(9), v, t.0, g.0, m);
+    let _ = E::C;
+}
+-- prints
+1 2 9 [5] 3 4 7

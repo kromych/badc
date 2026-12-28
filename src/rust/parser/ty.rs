@@ -463,35 +463,35 @@ impl<'a> Parser<'a> {
         if !self.eat(&TokenKind::Lt) {
             return Ok(out);
         }
-        while !self.at_first(&TokenKind::Gt) && !self.at_eof() {
-            let attrs = self.parse_outer_attrs()?;
-            let form = match &self.cur().kind {
-                TokenKind::Lifetime(_) => Form::LifetimeParam,
-                TokenKind::Kw(Kw::Const) => Form::ConstParam,
-                _ => Form::TypeParam,
-            };
-            let is_enabled = self.is_active(&attrs, form)?;
+        let form = |p: &Self| match &p.cur().kind {
+            TokenKind::Lifetime(_) => Form::LifetimeParam,
+            TokenKind::Kw(Kw::Const) => Form::ConstParam,
+            _ => Form::TypeParam,
+        };
+        let mut has_others = false;
+        let params = self.parse_forms(&TokenKind::Gt, form, |p, attrs| {
             let may_dangle = attrs.iter().any(|a| a.path == ["may_dangle"]);
-            let start = self.cur().span;
-            let param = match is_enabled {
-                true => self.parse_generic_param(may_dangle)?,
-                false => self.without_macros(|p| p.parse_generic_param(may_dangle))?,
-            };
-            match param {
-                _ if !is_enabled => {}
-                AnyParam::Lifetime(_) if !out.params.is_empty() && !self.is_dry() => {
+            let start = p.cur().span;
+            let param = p.parse_generic_param(may_dangle)?;
+            match &param {
+                _ if p.is_dry() => {}
+                AnyParam::Lifetime(_) if has_others => {
                     let message = "lifetime parameters must be declared prior to type and const \
                                    parameters";
                     return Err(RustError::new(Phase::Parse, start, message));
                 }
-                AnyParam::Lifetime(param) => out.lifetimes.push(param),
+                AnyParam::Lifetime(_) => {}
                 AnyParam::Other(param) => {
-                    self.place.text.add_param(param.name());
-                    out.params.push(param);
+                    p.place.text.add_param(param.name());
+                    has_others = true;
                 }
             }
-            if !self.eat(&TokenKind::Comma) {
-                break;
+            Ok(param)
+        })?;
+        for param in params {
+            match param {
+                AnyParam::Lifetime(param) => out.lifetimes.push(param),
+                AnyParam::Other(param) => out.params.push(param),
             }
         }
         self.expect_first(&TokenKind::Gt)?;

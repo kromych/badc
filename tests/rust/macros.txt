@@ -612,3 +612,22 @@ fn main() {
 }
 -- prints
 [1, 2]
+== the empty statement is a statement for macros
+macro_rules! count { ($($s:stmt)*) => { 0 $(+ { let _ = stringify!($s); 1 })* }; }
+macro_rules! run { ($($s:stmt)*) => { $($s)* }; }
+macro_rules! one { ($s:stmt; $($t:tt)*) => { stringify!([$s] $($t)*) }; }
+fn main() {
+    println!("{}", count!(;));
+    println!("{}", count!(; ;));
+    println!("{}", count!(let x = 1; ; let y = 2;));
+    run!(; let a = 5; println!("{a}"););
+    println!("{}", one!(;; x));
+    println!("{}", one!(let z = 3; x y));
+}
+-- prints
+1
+2
+5
+5
+[;] x
+[let z = 3] x y

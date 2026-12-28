@@ -91,10 +91,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         if loc.ty.uses_descriptor() || loc.is_allocatable || loc.is_pointer {
             return self.eval_local_addr(lid);
         }
-        if let LocalRep::HostCaptured { capture_idx } = self.local_reps[lid.0 as usize]
+        if let LocalRep::HostCaptured { meta_slot, .. } = self.local_reps[lid.0 as usize]
             && self.local_has_captured_desc(lid)
         {
-            return self.load_host_captured_second_word(capture_idx);
+            return self.b.load_local(meta_slot, LoadKind::I64);
         }
         let rank = loc.ty.rank();
         let base_ptr = self.eval_local_addr(lid);

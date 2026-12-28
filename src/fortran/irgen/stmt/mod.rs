@@ -64,8 +64,9 @@ pub(crate) enum LocalRep {
     Common { block: CommonId, offset: u64 },
     /// Member of a local `EQUIVALENCE` stack buffer.
     EquivMember { group_slot: i64, offset: u64 },
-    /// Host-associated variable in enclosing `CONTAINS` procedure.
-    HostCaptured { capture_idx: usize },
+    /// Host-associated variable in enclosing `CONTAINS` procedure: its address, and its descriptor or
+    /// its length, as the table of the host has them at the entry.
+    HostCaptured { ptr_slot: i64, meta_slot: i64 },
 }
 
 /// Active loop/block branch targets and unwind state for `EXIT`, `CYCLE`, and label jumps.
@@ -524,8 +525,18 @@ pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
                 });
             }
             LocalStorage::HostVar { host_capture_idx } => {
+                let link = static_link_slot.expect("internal proc static link");
+                let table = b.load_local(link, LoadKind::I64);
+                let mut word = |at: usize| {
+                    let p = b.binop_imm(BinOp::Add, table, at as i64);
+                    let v = b.load(p, LoadKind::I64);
+                    let s = b.alloc_synthetic_local();
+                    b.store_local(s, v, StoreKind::I64);
+                    s
+                };
                 local_reps.push(LocalRep::HostCaptured {
-                    capture_idx: *host_capture_idx,
+                    ptr_slot: word(host_capture_idx * 16),
+                    meta_slot: word(host_capture_idx * 16 + 8),
                 });
             }
             LocalStorage::Stack => {
@@ -1221,17 +1232,6 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 .is_some_and(|a| a.const_len().is_none())
     }
 
-    pub(crate) fn load_host_captured_second_word(&mut self, capture_idx: usize) -> ValueId {
-        let sl = self.b.load_local(
-            self.static_link_slot.expect("internal proc static link"),
-            LoadKind::I64,
-        );
-        let p = self
-            .b
-            .binop_imm(BinOp::Add, sl, (capture_idx * 16 + 8) as i64);
-        self.b.load(p, LoadKind::I64)
-    }
-
     /// Build/return the host capture pointer+meta table (16 bytes per slot) for an internal `CONTAINS` proc.
     pub(crate) fn build_static_link_for_child(&mut self, child_pid: ProcId) -> ValueId {
         let captures = self.m.hir.procs[child_pid.0 as usize].host_captures.clone();
@@ -1277,7 +1277,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             }
             LocalRep::MemoryBuf { slot, .. } => self.b.local_addr(slot),
             LocalRep::DynamicBuf { ptr_slot, .. } => self.b.load_local(ptr_slot, LoadKind::I64),
-            LocalRep::ByRefParam { ptr_slot, .. } => self.b.load_local(ptr_slot, LoadKind::I64),
+            LocalRep::ByRefParam { ptr_slot, .. } | LocalRep::HostCaptured { ptr_slot, .. } => {
+                self.b.load_local(ptr_slot, LoadKind::I64)
+            }
             LocalRep::Global { id } => self.eval_global_addr(id),
             LocalRep::Common { block, offset } => self.eval_common_addr(block, offset),
             LocalRep::EquivMember { group_slot, offset } => {
@@ -1287,14 +1289,6 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 } else {
                     self.b.binop_imm(BinOp::Add, base, offset as i64)
                 }
-            }
-            LocalRep::HostCaptured { capture_idx } => {
-                let sl = self.b.load_local(
-                    self.static_link_slot.expect("internal proc static link"),
-                    LoadKind::I64,
-                );
-                let p = self.b.binop_imm(BinOp::Add, sl, (capture_idx * 16) as i64);
-                self.b.load(p, LoadKind::I64)
             }
         }
     }
@@ -1388,8 +1382,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 char_len_slot: Some(ls),
                 ..
             } => self.b.load_local(ls, LoadKind::I64),
-            LocalRep::HostCaptured { capture_idx } => {
-                let w = self.load_host_captured_second_word(capture_idx);
+            LocalRep::HostCaptured { meta_slot, .. } => {
+                let w = self.b.load_local(meta_slot, LoadKind::I64);
                 if self.local_has_captured_desc(lid) {
                     self.load_i64_if_nonnull(w, DESC_OFF_ELEM_SIZE)
                 } else {

@@ -265,8 +265,9 @@ impl FnIrGen<'_, '_> {
         self.open_scope();
         arms.iter().for_each(|a| self.record_names(&a.pat));
         self.open_scope();
-        let around = self.landings.live;
         let whole = self.whole_value(scrutinee, true);
+        // The temporaries of the scrutinee live in the arms.
+        let around = self.landings.live;
         let of_scrutinee = self.take_scope();
         let Some((known, is_packed)) = whole else {
             self.close_scope();

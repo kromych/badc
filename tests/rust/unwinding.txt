@@ -870,3 +870,139 @@ between(3): None
 both(9): None
 drop outer 9
 between(9): None
+== temporaries in the head of a branch are dropped when the branch panics
+use std::panic::catch_unwind;
+struct D(&'static str, u32);
+impl Drop for D {
+    fn drop(&mut self) {
+        print!("-{} ", self.0);
+    }
+}
+impl D {
+    fn part(&mut self) -> &mut u32 {
+        &mut self.1
+    }
+    fn found(&self) -> Option<&u32> {
+        (self.1 > 0).then_some(&self.1)
+    }
+}
+fn d(name: &'static str) -> D {
+    D(name, 1)
+}
+fn fails(n: u32) -> u32 {
+    if n < 9 {
+        panic!()
+    }
+    n
+}
+fn call(f: impl FnOnce(&mut u32) -> u32) -> u32 {
+    match d("a").part() {
+        n => f(n),
+    }
+}
+fn nested() -> u32 {
+    match d("a").part() {
+        1 => match d("b").part() {
+            n => fails(*n),
+        },
+        _ => 0,
+    }
+}
+fn guard() {
+    let _outer = d("outer");
+    match d("a").found() {
+        None => {}
+        Some(n) if fails(*n) > 0 => {}
+        Some(_) => {}
+    }
+}
+fn both() {
+    match (d("a").part(), d("b").part()) {
+        (1, n) => {
+            let _own = d("own");
+            fails(*n);
+        }
+        _ => {}
+    }
+}
+fn otherwise() {
+    if let Some(2) = d("a").found() {
+    } else {
+        fails(1);
+    }
+}
+fn chain() {
+    if let Some(m) = d("a").found()
+        && let Some(n) = d("b").found()
+    {
+        fails(m + n);
+    }
+}
+fn each() {
+    for n in d("a").found() {
+        fails(*n);
+    }
+}
+fn again() {
+    while let Some(n) = d("a").found() {
+        fails(*n);
+    }
+}
+fn left() {
+    'out: {
+        match d("a").part() {
+            1 => break 'out,
+            _ => {}
+        }
+    }
+    fails(1);
+}
+fn after() {
+    match d("a").part() {
+        1 => {}
+        _ => {}
+    }
+    fails(1);
+}
+fn main() {
+    let all: [(&str, fn()); 10] = [
+        ("call", || {
+            call(|n| fails(*n));
+        }),
+        ("nested", || {
+            nested();
+        }),
+        ("guard", guard),
+        ("both", both),
+        ("otherwise", otherwise),
+        ("chain", chain),
+        ("each", each),
+        ("again", again),
+        ("left", left),
+        ("after", after),
+    ];
+    for (name, f) in all {
+        print!("{name}: ");
+        println!("{}", catch_unwind(f).is_err());
+    }
+    // A cell that stays borrowed shows that its guard was lost.
+    let cell = std::cell::RefCell::new(Some(1));
+    let twice = std::panic::AssertUnwindSafe(|| match &mut *cell.borrow_mut() {
+        Some(_) => cell.borrow_mut().is_some(),
+        None => false,
+    });
+    println!("{} {}", catch_unwind(twice).is_err(), cell.try_borrow_mut().is_ok());
+}
+-- wasm lacks unwinding
+-- prints
+call: -a true
+nested: -b -a true
+guard: -a -outer true
+both: -own -b -a true
+otherwise: -a true
+chain: -b -a true
+each: -a true
+again: -a true
+left: -a true
+after: -a true
+true true

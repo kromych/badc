@@ -456,8 +456,8 @@ impl Known<'_> {
     }
 
     fn match_expr(&mut self, e: &HirExpr, m: &HirMatch) {
-        let around = self.around();
         self.expr(&m.scrutinee);
+        let around = self.around();
         let in_guards = self.in_force;
         let (mut next, mut done) = (self.now.take(), None);
         for arm in &m.arms {

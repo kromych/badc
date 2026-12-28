@@ -35,7 +35,8 @@ Disassembly of section .text:
                	pushq	%rbx
                	xorl	%r15d, %r15d
                	movl	$0x1, %eax
-               	shlxq	%r15, %rax, %r9
+               	shlxq	%r15, %rax, %rax
+               	movq	%rax, %r9
                	xorl	%ebp, %ebp
                	leal	-0x1(%r9), %r8d
                	movl	%r9d, %eax
@@ -206,17 +207,18 @@ Disassembly of section .text:
                	cltd
                	idivl	%r13d
                	shll	%edx
+               	movq	%rdx, %rcx
                	xorl	%r10d, %r10d
-               	movl	%r14d, %eax
-               	imull	%edx, %eax
+               	movl	%r14d, %edx
+               	imull	%ecx, %edx
                	movq	%rbx, %r11
                	testl	%r11d, %r11d
                	jl	<addr>
                	shlq	$0x8, %r10
-               	leal	(%rax,%r11), %ecx
-               	movslq	%ecx, %rcx
-               	movzbq	(%rbp,%rcx), %rcx
-               	orq	%rcx, %r10
+               	leal	(%rdx,%r11), %eax
+               	movslq	%eax, %rax
+               	movzbq	(%rbp,%rax), %rax
+               	orq	%rax, %r10
                	decl	%r11d
                	testl	%r11d, %r11d
                	jge	<addr>
@@ -226,7 +228,8 @@ Disassembly of section .text:
                	movq	$-0x1, %rax
                	shlxq	%rsi, %rax, %rax
                	orq	%rax, %r10
-               	incl	%edx
+               	leal	0x1(%rcx), %eax
+               	movq	%rax, %rdx
                	xorl	%r11d, %r11d
                	imull	%r14d, %edx
                	movq	%rbx, %rax
@@ -241,6 +244,7 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	jge	<addr>
                	shrxq	%r12, %r11, %rax
+               	nopl	(%rax)
                	testb	$0x1, %al
                	je	<addr>
                	movq	$-0x1, %rax
@@ -1167,7 +1171,8 @@ Disassembly of section .text:
                	jmp	<addr>
                	xorl	%r15d, %r15d
                	movl	$0x1, %eax
-               	shlxq	%r15, %rax, %rsi
+               	shlxq	%r15, %rax, %rax
+               	movq	%rax, %rsi
                	leal	-0x1(%rsi), %r8d
                	movl	%esi, %eax
                	shll	$0x3, %eax

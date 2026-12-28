@@ -151,7 +151,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=32
     v20  BinopI { op=shru, lhs=v19, rhs_imm=16 }          -> x6
     v21  Extend { value=v20, kind=I32 }                   -> -
     v22  BinopI { op=sub, lhs=v20, rhs_imm=16384 }        -> x6
-    v23  Extend { value=v22, kind=I32, nsw }              -> -
+    v23  Extend { value=v22, kind=I32 }                   -> -
     v24  StoreIndexed { base=v15, index=v5, scale=4, value=v22, kind=I32 } -> -
     v25  Extend { value=v5, kind=I32 }                    -> -
     v26  BinopI { op=add, lhs=v5, rhs_imm=1 }             -> -
@@ -170,7 +170,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=32
     v39  BinopI { op=shru, lhs=v38, rhs_imm=16 }          -> x6
     v40  Extend { value=v39, kind=I32 }                   -> -
     v41  BinopI { op=sub, lhs=v39, rhs_imm=16384 }        -> x6
-    v42  Extend { value=v41, kind=I32, nsw }              -> -
+    v42  Extend { value=v41, kind=I32 }                   -> -
     v43  StoreIndexed { base=v15, index=v5, scale=4, disp=4, value=v41, kind=I32 } -> -
     v44  Extend { value=v26, kind=I32 }                   -> -
     v45  BinopI { op=add, lhs=v5, rhs_imm=2 }             -> -
@@ -189,7 +189,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=32
     v58  BinopI { op=shru, lhs=v57, rhs_imm=16 }          -> x6
     v59  Extend { value=v58, kind=I32 }                   -> -
     v60  BinopI { op=sub, lhs=v58, rhs_imm=16384 }        -> x6
-    v61  Extend { value=v60, kind=I32, nsw }              -> -
+    v61  Extend { value=v60, kind=I32 }                   -> -
     v62  StoreIndexed { base=v15, index=v5, scale=4, disp=8, value=v60, kind=I32 } -> -
     v63  Extend { value=v45, kind=I32 }                   -> -
     v64  BinopI { op=add, lhs=v5, rhs_imm=3 }             -> -
@@ -208,7 +208,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=32
     v77  BinopI { op=shru, lhs=v76, rhs_imm=16 }          -> x6
     v78  Extend { value=v77, kind=I32 }                   -> -
     v79  BinopI { op=sub, lhs=v77, rhs_imm=16384 }        -> x6
-    v80  Extend { value=v79, kind=I32, nsw }              -> -
+    v80  Extend { value=v79, kind=I32 }                   -> -
     v81  StoreIndexed { base=v15, index=v5, scale=4, disp=12, value=v79, kind=I32 } -> -
     v82  Extend { value=v64, kind=I32 }                   -> -
     v83  BinopI { op=add, lhs=v5, rhs_imm=4 }             -> x0

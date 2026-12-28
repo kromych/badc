@@ -308,7 +308,7 @@ fn ent_pc=3 n_params=3 variadic=false locals=0
     v20  LoadIndexed { base=v3, index=v9, scale=4, kind=I32 } -> x1
     v21  Extend { value=v9, kind=I32 }                    -> -
     v22  Binop { op=add, lhs=v20, rhs=v9 }                -> x1
-    v23  Extend { value=v22, kind=I32, nsw }              -> -
+    v23  Extend { value=v22, kind=I32 }                   -> -
     v24  StoreIndexed { base=v1, index=v9, scale=4, value=v22, kind=I32 } -> -
     v25  Imm(0)                                           -> -
     v26  BinopI { op=add, lhs=v9, rhs_imm=1 }             -> x0

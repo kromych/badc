@@ -53,9 +53,9 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v23  Extend { value=v22, kind=I32, nsw }              -> -
     v24  Extend { value=v10, kind=I32 }                   -> -
     v25  Binop { op=add, lhs=v22, rhs=v10 }               -> x0
-    v26  Extend { value=v25, kind=I32, nsw }              -> -
+    v26  Extend { value=v25, kind=I32 }                   -> -
     v27  BinopI { op=sub, lhs=v25, rhs_imm=9 }            -> x0
-    v28  Extend { value=v27, kind=I32, nsw }              -> -
+    v28  Extend { value=v27, kind=I32 }                   -> -
     v29  Extend { value=v27, kind=I32 }                   -> -
     v30  Extend { value=v27, kind=I32 }                   -> -
     v31  Extend { value=v27, kind=I32 }                   -> -

@@ -609,7 +609,7 @@ fn register_share(target: Target, fixed: FixedRegs) -> usize {
 }
 
 /// The block holding each instruction.
-fn block_of(func: &FunctionSsa) -> Vec<BlockId> {
+pub(crate) fn block_of(func: &FunctionSsa) -> Vec<BlockId> {
     let mut block_of = vec![NO_BLOCK; func.insts.len()];
     for (b, block) in func.blocks.iter().enumerate() {
         for v in block.inst_range.clone() {

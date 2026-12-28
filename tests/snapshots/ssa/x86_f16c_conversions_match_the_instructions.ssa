@@ -100,11 +100,11 @@ fn ent_pc=874 n_params=4 variadic=false locals=0
     v80  Imm(0)                                           -> -
     v81  Extend { value=v70, kind=I32 }                   -> -
     v82  BinopI { op=add, lhs=v70, rhs_imm=31 }           -> x7
-    v83  Extend { value=v82, kind=I32, nsw }              -> -
+    v83  Extend { value=v82, kind=I32 }                   -> -
     v84  BinopI { op=and, lhs=v46, rhs_imm=4294967295 }   -> -
     v85  BitCount { op=Clz, value=v46, width=4 }          -> x2
     v86  Binop { op=sub, lhs=v82, rhs=v85 }               -> x7
-    v87  Extend { value=v86, kind=I32, nsw }              -> -
+    v87  Extend { value=v86, kind=I32 }                   -> -
     v88  Imm(0)                                           -> -
     v89  Imm(0)                                           -> -
     v90  BinopI { op=ge, lhs=v86, rhs_imm=-14 }           -> - [cmp32]
@@ -118,7 +118,7 @@ fn ent_pc=874 n_params=4 variadic=false locals=0
     v102 Imm(0)                                           -> -
     v103 Extend { value=v70, kind=I32 }                   -> -
     v104 Binop { op=sub, lhs=v94, rhs=v70 }               -> x2
-    v105 Extend { value=v104, kind=I32, nsw }             -> -
+    v105 Extend { value=v104, kind=I32 }                  -> -
     v106 Imm(0)                                           -> -
     v107 Imm(0)                                           -> -
     v108 BinopI { op=lt, lhs=v104, rhs_imm=32 }           -> - [cmp32]
@@ -183,7 +183,7 @@ fn ent_pc=874 n_params=4 variadic=false locals=0
   block 22  start_pc=0
     v145 Imm(0)                                           -> -
     v146 BinopI { op=add, lhs=v86, rhs_imm=15 }           -> x6
-    v147 Extend { value=v146, kind=I32, nsw }             -> -
+    v147 Extend { value=v146, kind=I32 }                  -> -
     v148 BinopI { op=shl, lhs=v146, rhs_imm=10 }          -> x6
     v149 Extend { value=v148, kind=I32 }                  -> -
     v150 BinopI { op=and, lhs=v148, rhs_imm=4294967295 }  -> -

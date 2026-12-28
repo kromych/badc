@@ -49,7 +49,7 @@ fn ent_pc=2 n_params=1 variadic=true locals=3
     v33  BinopI { op=add, lhs=v22, rhs_imm=4 }            -> -
     v34  Load { addr=v22, disp=4, kind=I32 }              -> x1
     v35  Binop { op=add, lhs=v29, rhs=v34 }               -> x0
-    v36  Extend { value=v35, kind=I32, nsw }              -> x0
+    v36  Extend { value=v35, kind=I32 }                   -> x0
     v37  Binop { op=add, lhs=v6, rhs=v36 }                -> x3
     v38  Imm(0)                                           -> -
     terminator Jmp(b2)

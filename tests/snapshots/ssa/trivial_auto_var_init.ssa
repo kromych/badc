@@ -152,14 +152,14 @@ fn ent_pc=13 n_params=0 variadic=false locals=2
     v10  Call { target_pc=1, args=[v8, v9], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v11  Extend { value=v10, kind=I32 }                   -> -
     v12  Binop { op=add, lhs=v5, rhs=v10 }                -> x3
-    v13  Extend { value=v12, kind=I32, nsw }              -> -
+    v13  Extend { value=v12, kind=I32 }                   -> -
     v14  LocalAddr(-2)                                    -> x0
     v15  BinopI { op=add, lhs=v14, rhs_imm=8 }            -> x7
     v16  Imm(8)                                           -> -
     v17  Call { target_pc=1, args=[v15, v16], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v18  Extend { value=v17, kind=I32 }                   -> -
     v19  Binop { op=add, lhs=v12, rhs=v17 }               -> x0
-    v20  Extend { value=v19, kind=I32, nsw }              -> -
+    v20  Extend { value=v19, kind=I32 }                   -> -
     v21  Extend { value=v19, kind=I32 }                   -> -
     v22  LifetimeEnd(-2)                                  -> -
     terminator Return(v19)
@@ -326,49 +326,49 @@ fn ent_pc=21 n_params=0 variadic=false locals=0
     v54  Call { target_pc=9, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x3
     v55  Extend { value=v54, kind=I32 }                   -> -
     v56  BinopI { op=add, lhs=v54, rhs_imm=0 }            -> -
-    v57  Extend { value=v54, kind=I32, nsw }              -> -
+    v57  Extend { value=v54, kind=I32 }                   -> -
     v58  Extend { value=v54, kind=I32 }                   -> -
     v59  Call { target_pc=0, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v60  Extend { value=v54, kind=I32 }                   -> -
     v61  Call { target_pc=10, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v62  Extend { value=v61, kind=I32 }                   -> -
     v63  Binop { op=add, lhs=v54, rhs=v61 }               -> x3
-    v64  Extend { value=v63, kind=I32, nsw }              -> -
+    v64  Extend { value=v63, kind=I32 }                   -> -
     v65  Extend { value=v63, kind=I32 }                   -> -
     v66  Call { target_pc=0, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v67  Extend { value=v63, kind=I32 }                   -> -
     v68  Imm(0)                                           -> -
     v69  Imm(0)                                           -> -
     v70  BinopI { op=add, lhs=v63, rhs_imm=0 }            -> -
-    v71  Extend { value=v63, kind=I32, nsw }              -> -
+    v71  Extend { value=v63, kind=I32 }                   -> -
     v72  Extend { value=v63, kind=I32 }                   -> -
     v73  Call { target_pc=0, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v74  Extend { value=v63, kind=I32 }                   -> -
     v75  Call { target_pc=12, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v76  Extend { value=v75, kind=I32 }                   -> -
     v77  Binop { op=add, lhs=v63, rhs=v75 }               -> x3
-    v78  Extend { value=v77, kind=I32, nsw }              -> -
+    v78  Extend { value=v77, kind=I32 }                   -> -
     v79  Extend { value=v77, kind=I32 }                   -> -
     v80  Call { target_pc=0, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v81  Extend { value=v77, kind=I32 }                   -> -
     v82  Call { target_pc=13, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v83  Extend { value=v82, kind=I32 }                   -> -
     v84  Binop { op=add, lhs=v77, rhs=v82 }               -> x3
-    v85  Extend { value=v84, kind=I32, nsw }              -> -
+    v85  Extend { value=v84, kind=I32 }                   -> -
     v86  Extend { value=v84, kind=I32 }                   -> -
     v87  Call { target_pc=0, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v88  Extend { value=v84, kind=I32 }                   -> -
     v89  Call { target_pc=14, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v90  Extend { value=v89, kind=I32 }                   -> -
     v91  Binop { op=add, lhs=v84, rhs=v89 }               -> x3
-    v92  Extend { value=v91, kind=I32, nsw }              -> -
+    v92  Extend { value=v91, kind=I32 }                   -> -
     v93  Extend { value=v91, kind=I32 }                   -> -
     v94  Call { target_pc=0, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v95  Extend { value=v91, kind=I32 }                   -> -
     v96  Call { target_pc=15, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v97  Extend { value=v96, kind=I32 }                   -> -
     v98  Binop { op=add, lhs=v91, rhs=v96 }               -> x3
-    v99  Extend { value=v98, kind=I32, nsw }              -> -
+    v99  Extend { value=v98, kind=I32 }                   -> -
     v100 Extend { value=v98, kind=I32 }                   -> -
     v101 Call { target_pc=0, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v102 Extend { value=v98, kind=I32 }                   -> -
@@ -376,7 +376,7 @@ fn ent_pc=21 n_params=0 variadic=false locals=0
     v104 Call { target_pc=16, args=[v103], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v105 Extend { value=v104, kind=I32 }                  -> -
     v106 Binop { op=add, lhs=v98, rhs=v104 }              -> x3
-    v107 Extend { value=v106, kind=I32, nsw }             -> -
+    v107 Extend { value=v106, kind=I32 }                  -> -
     v108 Extend { value=v106, kind=I32 }                  -> -
     v109 Call { target_pc=0, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v110 Extend { value=v106, kind=I32 }                  -> -
@@ -384,7 +384,7 @@ fn ent_pc=21 n_params=0 variadic=false locals=0
     v112 Call { target_pc=17, args=[v111], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v113 Extend { value=v112, kind=I32 }                  -> -
     v114 Binop { op=add, lhs=v106, rhs=v112 }             -> x3
-    v115 Extend { value=v114, kind=I32, nsw }             -> -
+    v115 Extend { value=v114, kind=I32 }                  -> -
     v116 Extend { value=v114, kind=I32 }                  -> -
     v117 Call { target_pc=0, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v118 Extend { value=v114, kind=I32 }                  -> -
@@ -392,21 +392,21 @@ fn ent_pc=21 n_params=0 variadic=false locals=0
     v120 Imm(0)                                           -> -
     v121 Imm(0)                                           -> -
     v122 BinopI { op=add, lhs=v114, rhs_imm=0 }           -> -
-    v123 Extend { value=v114, kind=I32, nsw }             -> -
+    v123 Extend { value=v114, kind=I32 }                  -> -
     v124 Extend { value=v114, kind=I32 }                  -> -
     v125 Call { target_pc=0, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v126 Extend { value=v114, kind=I32 }                  -> -
     v127 Imm(0)                                           -> -
     v128 Imm(0)                                           -> -
     v129 BinopI { op=add, lhs=v114, rhs_imm=0 }           -> -
-    v130 Extend { value=v114, kind=I32, nsw }             -> -
+    v130 Extend { value=v114, kind=I32 }                  -> -
     v131 Extend { value=v114, kind=I32 }                  -> -
     v132 Call { target_pc=0, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v133 Extend { value=v114, kind=I32 }                  -> -
     v134 Imm(0)                                           -> -
     v135 Imm(0)                                           -> -
     v136 BinopI { op=add, lhs=v114, rhs_imm=0 }           -> -
-    v137 Extend { value=v114, kind=I32, nsw }             -> -
+    v137 Extend { value=v114, kind=I32 }                  -> -
     v138 Extend { value=v114, kind=I32 }                  -> -
     v139 Call { target_pc=0, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v140 Extend { value=v114, kind=I32 }                  -> -
@@ -414,7 +414,7 @@ fn ent_pc=21 n_params=0 variadic=false locals=0
     v142 Imm(0)                                           -> -
     v143 Imm(0)                                           -> -
     v144 BinopI { op=add, lhs=v114, rhs_imm=0 }           -> -
-    v145 Extend { value=v114, kind=I32, nsw }             -> -
+    v145 Extend { value=v114, kind=I32 }                  -> -
     v146 Extend { value=v114, kind=I32 }                  -> -
     v147 BinopI { op=gt, lhs=v114, rhs_imm=100 }          -> - [cmp32]
     v148 Imm(100)                                         -> x0

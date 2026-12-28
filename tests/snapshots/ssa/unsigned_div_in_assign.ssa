@@ -32,10 +32,10 @@ fn ent_pc=0 n_params=1 variadic=false locals=0
     v26  Extend { value=v24, kind=I32 }                   -> -
     v27  Extend { value=v12, kind=I32 }                   -> -
     v28  BinopI { op=mul, lhs=v12, rhs_imm=100 }          -> x0
-    v29  Extend { value=v28, kind=I32, nsw }              -> -
+    v29  Extend { value=v28, kind=I32 }                   -> -
     v30  Extend { value=v24, kind=I32 }                   -> -
     v31  Binop { op=add, lhs=v28, rhs=v24 }               -> x0
-    v32  Extend { value=v31, kind=I32, nsw }              -> -
+    v32  Extend { value=v31, kind=I32 }                   -> -
     v33  Extend { value=v31, kind=I32 }                   -> -
     terminator Return(v31)
 ; --- SSA dump (ok=true) ent_pc=1 ---

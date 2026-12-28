@@ -23,16 +23,16 @@ fn ent_pc=0 n_params=3 variadic=false locals=0
     v20  LoadIndexed { base=v1, index=v10, scale=4, kind=I32 } -> x9
     v21  Imm(0)                                           -> -
     v22  Binop { op=div, lhs=v20, rhs=v5 }                -> x10 [div32]
-    v23  Extend { value=v22, kind=I32, nsw }              -> -
+    v23  Extend { value=v22, kind=I32 }                   -> -
     v24  LoadIndexed { base=v1, index=v10, scale=4, kind=I32 } -> -
     v25  Binop { op=div, lhs=v20, rhs=v5 }                -> - [div32]
     v26  Binop { op=mul, lhs=v25, rhs=v5 }                -> -
     v27  Binop { op=mod, lhs=v20, rhs=v5 }                -> x2 [div32]
-    v28  Extend { value=v27, kind=I32, nsw }              -> -
+    v28  Extend { value=v27, kind=I32 }                   -> -
     v29  Binop { op=add, lhs=v22, rhs=v27 }               -> x0
-    v30  Extend { value=v29, kind=I32, nsw }              -> -
+    v30  Extend { value=v29, kind=I32 }                   -> -
     v31  Binop { op=add, lhs=v11, rhs=v29 }               -> x9
-    v32  Extend { value=v31, kind=I32, nsw }              -> -
+    v32  Extend { value=v31, kind=I32 }                   -> -
     v33  Extend { value=v31, kind=I32 }                   -> -
     v34  Extend { value=v10, kind=I32 }                   -> -
     v35  BinopI { op=add, lhs=v10, rhs_imm=1 }            -> -
@@ -45,16 +45,16 @@ fn ent_pc=0 n_params=3 variadic=false locals=0
     v42  LoadIndexed { base=v1, index=v10, scale=4, disp=4, kind=I32 } -> x8
     v43  Imm(0)                                           -> -
     v44  Binop { op=div, lhs=v42, rhs=v5 }                -> x10 [div32]
-    v45  Extend { value=v44, kind=I32, nsw }              -> -
+    v45  Extend { value=v44, kind=I32 }                   -> -
     v46  LoadIndexed { base=v1, index=v10, scale=4, disp=4, kind=I32 } -> -
     v47  Binop { op=div, lhs=v42, rhs=v5 }                -> - [div32]
     v48  Binop { op=mul, lhs=v47, rhs=v5 }                -> -
     v49  Binop { op=mod, lhs=v42, rhs=v5 }                -> x2 [div32]
-    v50  Extend { value=v49, kind=I32, nsw }              -> -
+    v50  Extend { value=v49, kind=I32 }                   -> -
     v51  Binop { op=add, lhs=v44, rhs=v49 }               -> x0
-    v52  Extend { value=v51, kind=I32, nsw }              -> -
+    v52  Extend { value=v51, kind=I32 }                   -> -
     v53  Binop { op=add, lhs=v31, rhs=v51 }               -> x9
-    v54  Extend { value=v53, kind=I32, nsw }              -> -
+    v54  Extend { value=v53, kind=I32 }                   -> -
     v55  Extend { value=v53, kind=I32 }                   -> -
     v56  Extend { value=v35, kind=I32 }                   -> -
     v57  BinopI { op=add, lhs=v10, rhs_imm=2 }            -> -
@@ -67,16 +67,16 @@ fn ent_pc=0 n_params=3 variadic=false locals=0
     v64  LoadIndexed { base=v1, index=v10, scale=4, disp=8, kind=I32 } -> x8
     v65  Imm(0)                                           -> -
     v66  Binop { op=div, lhs=v64, rhs=v5 }                -> x10 [div32]
-    v67  Extend { value=v66, kind=I32, nsw }              -> -
+    v67  Extend { value=v66, kind=I32 }                   -> -
     v68  LoadIndexed { base=v1, index=v10, scale=4, disp=8, kind=I32 } -> -
     v69  Binop { op=div, lhs=v64, rhs=v5 }                -> - [div32]
     v70  Binop { op=mul, lhs=v69, rhs=v5 }                -> -
     v71  Binop { op=mod, lhs=v64, rhs=v5 }                -> x2 [div32]
-    v72  Extend { value=v71, kind=I32, nsw }              -> -
+    v72  Extend { value=v71, kind=I32 }                   -> -
     v73  Binop { op=add, lhs=v66, rhs=v71 }               -> x0
-    v74  Extend { value=v73, kind=I32, nsw }              -> -
+    v74  Extend { value=v73, kind=I32 }                   -> -
     v75  Binop { op=add, lhs=v53, rhs=v73 }               -> x9
-    v76  Extend { value=v75, kind=I32, nsw }              -> -
+    v76  Extend { value=v75, kind=I32 }                   -> -
     v77  Extend { value=v75, kind=I32 }                   -> -
     v78  Extend { value=v57, kind=I32 }                   -> -
     v79  BinopI { op=add, lhs=v10, rhs_imm=3 }            -> -
@@ -89,16 +89,16 @@ fn ent_pc=0 n_params=3 variadic=false locals=0
     v86  LoadIndexed { base=v1, index=v10, scale=4, disp=12, kind=I32 } -> x8
     v87  Imm(0)                                           -> -
     v88  Binop { op=div, lhs=v86, rhs=v5 }                -> x10 [div32]
-    v89  Extend { value=v88, kind=I32, nsw }              -> -
+    v89  Extend { value=v88, kind=I32 }                   -> -
     v90  LoadIndexed { base=v1, index=v10, scale=4, disp=12, kind=I32 } -> -
     v91  Binop { op=div, lhs=v86, rhs=v5 }                -> - [div32]
     v92  Binop { op=mul, lhs=v91, rhs=v5 }                -> -
     v93  Binop { op=mod, lhs=v86, rhs=v5 }                -> x2 [div32]
-    v94  Extend { value=v93, kind=I32, nsw }              -> -
+    v94  Extend { value=v93, kind=I32 }                   -> -
     v95  Binop { op=add, lhs=v88, rhs=v93 }               -> x0
-    v96  Extend { value=v95, kind=I32, nsw }              -> -
+    v96  Extend { value=v95, kind=I32 }                   -> -
     v97  Binop { op=add, lhs=v75, rhs=v95 }               -> x8
-    v98  Extend { value=v97, kind=I32, nsw }              -> -
+    v98  Extend { value=v97, kind=I32 }                   -> -
     v99  Extend { value=v97, kind=I32 }                   -> -
     v100 Extend { value=v79, kind=I32 }                   -> -
     v101 BinopI { op=add, lhs=v10, rhs_imm=4 }            -> x1

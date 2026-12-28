@@ -6014,10 +6014,10 @@ Disassembly of section .text:
                	cmpl	$0x4, %r14d
                	jge	<addr>
                	movl	$0x1, %eax
-               	shlxq	%r14, %rax, %rsi
+               	shlxq	%r14, %rax, %rax
+               	movslq	%eax, %rsi
                	xorl	%r11d, %r11d
-               	leal	-0x1(%rsi), %eax
-               	movslq	%eax, %rdi
+               	leaq	-0x1(%rsi), %rdi
                	movl	$0x10, %eax
                	cltd
                	idivl	%esi
@@ -6064,6 +6064,7 @@ Disassembly of section .text:
                	leaq	0x40(%rsp), %rax
                	movups	%xmm0, 0x40(%rsp)
                	jmp	<addr>
+               	nopw	(%rax,%rax)
                	cmpl	$0x1, %r14d
                	jne	<addr>
                	movups	-0x50(%rbp), %xmm14

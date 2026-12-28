@@ -265,10 +265,10 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v397 Copy { value=v387, fp=false }                    -> -
     v398 Extend { value=v387, kind=I32 }                  -> -
     v399 BinopI { op=shl, lhs=v387, rhs_imm=1 }           -> x6
-    v400 Extend { value=v399, kind=I32, nsw }             -> -
+    v400 Extend { value=v399, kind=I32 }                  -> -
     v401 BinopI { op=and, lhs=v387, rhs_imm=1 }           -> x1
     v402 Binop { op=add, lhs=v399, rhs=v401 }             -> x1
-    v403 Extend { value=v402, kind=I32, nsw }             -> -
+    v403 Extend { value=v402, kind=I32 }                  -> -
     v404 Extend { value=v402, kind=I32 }                  -> -
     v405 Extend { value=v402, kind=I32 }                  -> -
     v406 Extend { value=v402, kind=I32 }                  -> -
@@ -439,10 +439,10 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v602 Copy { value=v592, fp=false }                    -> -
     v603 Extend { value=v592, kind=I32 }                  -> -
     v604 BinopI { op=shl, lhs=v592, rhs_imm=1 }           -> x6
-    v605 Extend { value=v604, kind=I32, nsw }             -> -
+    v605 Extend { value=v604, kind=I32 }                  -> -
     v606 BinopI { op=and, lhs=v592, rhs_imm=1 }           -> x1
     v607 Binop { op=add, lhs=v604, rhs=v606 }             -> x1
-    v608 Extend { value=v607, kind=I32, nsw }             -> -
+    v608 Extend { value=v607, kind=I32 }                  -> -
     v609 Extend { value=v607, kind=I32 }                  -> -
     v610 Extend { value=v607, kind=I32 }                  -> -
     v611 Extend { value=v607, kind=I32 }                  -> -
@@ -612,10 +612,10 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v806 Copy { value=v796, fp=false }                    -> -
     v807 Extend { value=v796, kind=I32 }                  -> -
     v808 BinopI { op=shl, lhs=v796, rhs_imm=1 }           -> x7
-    v809 Extend { value=v808, kind=I32, nsw }             -> -
+    v809 Extend { value=v808, kind=I32 }                  -> -
     v810 BinopI { op=and, lhs=v796, rhs_imm=1 }           -> x2
     v811 Binop { op=add, lhs=v808, rhs=v810 }             -> x2
-    v812 Extend { value=v811, kind=I32, nsw }             -> -
+    v812 Extend { value=v811, kind=I32 }                  -> -
     v813 Extend { value=v811, kind=I32 }                  -> -
     v814 Extend { value=v811, kind=I32 }                  -> -
     v815 Extend { value=v811, kind=I32 }                  -> -
@@ -951,10 +951,10 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v1209 Copy { value=v1199, fp=false }                   -> -
     v1210 Extend { value=v1199, kind=I32 }                 -> -
     v1211 BinopI { op=shl, lhs=v1199, rhs_imm=1 }          -> x6
-    v1212 Extend { value=v1211, kind=I32, nsw }            -> -
+    v1212 Extend { value=v1211, kind=I32 }                 -> -
     v1213 BinopI { op=and, lhs=v1199, rhs_imm=1 }          -> x1
     v1214 Binop { op=add, lhs=v1211, rhs=v1213 }           -> x1
-    v1215 Extend { value=v1214, kind=I32, nsw }            -> -
+    v1215 Extend { value=v1214, kind=I32 }                 -> -
     v1216 Extend { value=v1214, kind=I32 }                 -> -
     v1217 Extend { value=v1214, kind=I32 }                 -> -
     v1218 Extend { value=v1214, kind=I32 }                 -> -
@@ -1125,10 +1125,10 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v1414 Copy { value=v1404, fp=false }                   -> -
     v1415 Extend { value=v1404, kind=I32 }                 -> -
     v1416 BinopI { op=shl, lhs=v1404, rhs_imm=1 }          -> x6
-    v1417 Extend { value=v1416, kind=I32, nsw }            -> -
+    v1417 Extend { value=v1416, kind=I32 }                 -> -
     v1418 BinopI { op=and, lhs=v1404, rhs_imm=1 }          -> x1
     v1419 Binop { op=add, lhs=v1416, rhs=v1418 }           -> x1
-    v1420 Extend { value=v1419, kind=I32, nsw }            -> -
+    v1420 Extend { value=v1419, kind=I32 }                 -> -
     v1421 Extend { value=v1419, kind=I32 }                 -> -
     v1422 Extend { value=v1419, kind=I32 }                 -> -
     v1423 Extend { value=v1419, kind=I32 }                 -> -
@@ -1299,10 +1299,10 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v1619 Copy { value=v1609, fp=false }                   -> -
     v1620 Extend { value=v1609, kind=I32 }                 -> -
     v1621 BinopI { op=shl, lhs=v1609, rhs_imm=1 }          -> x6
-    v1622 Extend { value=v1621, kind=I32, nsw }            -> -
+    v1622 Extend { value=v1621, kind=I32 }                 -> -
     v1623 BinopI { op=and, lhs=v1609, rhs_imm=1 }          -> x1
     v1624 Binop { op=add, lhs=v1621, rhs=v1623 }           -> x1
-    v1625 Extend { value=v1624, kind=I32, nsw }            -> -
+    v1625 Extend { value=v1624, kind=I32 }                 -> -
     v1626 Extend { value=v1624, kind=I32 }                 -> -
     v1627 Extend { value=v1624, kind=I32 }                 -> -
     v1628 Extend { value=v1624, kind=I32 }                 -> -

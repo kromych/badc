@@ -58,7 +58,7 @@ fn ent_pc=2 n_params=1 variadic=false locals=0
     v10  Imm(0)                                           -> -
     v11  Imm(-1)                                          -> -
     v12  BinopI { op=add, lhs=v0, rhs_imm=-1 }            -> x0
-    v13  Extend { value=v12, kind=I32, nsw }              -> -
+    v13  Extend { value=v12, kind=I32 }                   -> -
     v14  Extend { value=v12, kind=I32 }                   -> -
     v15  LifetimeEnd(0)                                   -> -
     terminator Return(v12)

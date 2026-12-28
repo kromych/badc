@@ -1389,6 +1389,54 @@ fn run_sign_extends_signed_narrow_load() {
     assert!(matches!(f.insts[1], Inst::Imm(0)), "store neutralized");
 }
 
+/// The mark of a store states that the value fits the type of the store. A
+/// slot that is read through a narrower type extends less of it, which the
+/// value need not fit.
+#[test]
+fn a_marked_store_marks_an_extension_of_its_own_width() {
+    let marked_as = |kind| {
+        let insts = alloc::vec![
+            Inst::ParamRef {
+                idx: 0,
+                kind: LoadKind::I32,
+            },
+            Inst::StoreLocal {
+                disp: 0,
+                off: -1,
+                value: 0,
+                kind: StoreKind::I32,
+                volatile: false,
+                nsw: true,
+            },
+            Inst::LoadLocal {
+                disp: 0,
+                off: -1,
+                kind,
+                volatile: false,
+            },
+        ];
+        let blocks = alloc::vec![Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 0..3,
+            terminator: Terminator::Return(Some(2)),
+        }];
+        let mut f = func_with(insts, blocks);
+        run(&mut f);
+        match f.insts[1] {
+            Inst::Extend {
+                value: 0,
+                kind: k,
+                nsw,
+            } if k == kind => nsw,
+            ref other => panic!("{other:?}"),
+        }
+    };
+    assert!(marked_as(LoadKind::I32));
+    assert!(!marked_as(LoadKind::I16));
+    assert!(!marked_as(LoadKind::I8));
+}
+
 #[test]
 fn run_masks_unsigned_narrow_load() {
     // An unsigned char (U8) slot promotes: the load becomes a mask

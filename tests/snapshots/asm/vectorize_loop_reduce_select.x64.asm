@@ -49,7 +49,8 @@ Disassembly of section .text:
                	vpaddd	%xmm1, %xmm0, %xmm0
                	vmovd	%xmm0, %ecx
                	movslq	%ecx, %rcx
-               	addl	%ecx, %edx
+               	addl	%edx, %ecx
+               	movq	%rcx, %rdx
                	vzeroupper
                	cmpl	%esi, %eax
                	jge	<addr>

@@ -31,7 +31,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v12  CallIndirect { target=v10, args=[v11], callee_variadic=false, fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v13  Extend { value=v12, kind=I32 }                   -> -
     v14  BinopI { op=sub, lhs=v12, rhs_imm=97 }           -> x3
-    v15  Extend { value=v14, kind=I32, nsw }              -> -
+    v15  Extend { value=v14, kind=I32 }                   -> -
     v16  ImmData(24)                                      -> -
     v17  BinopI { op=add, lhs=v16, rhs_imm=8 }            -> -
     v18  Load { addr=v16, disp=8, kind=I64 pc_rel }       -> x0
@@ -39,16 +39,16 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v20  CallIndirect { target=v18, args=[v19], callee_variadic=false, fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v21  Extend { value=v20, kind=I32 }                   -> -
     v22  Binop { op=add, lhs=v14, rhs=v20 }               -> x0
-    v23  Extend { value=v22, kind=I32, nsw }              -> -
+    v23  Extend { value=v22, kind=I32 }                   -> -
     v24  BinopI { op=sub, lhs=v22, rhs_imm=98 }           -> x0
-    v25  Extend { value=v24, kind=I32, nsw }              -> -
+    v25  Extend { value=v24, kind=I32 }                   -> -
     v26  ImmData(24)                                      -> -
     v27  Load { addr=v26, disp=0, kind=I64 pc_rel }       -> x1
     v28  Load { addr=v27, disp=0, kind=I32 }              -> x1
     v29  Binop { op=add, lhs=v24, rhs=v28 }               -> x0
-    v30  Extend { value=v29, kind=I32, nsw }              -> -
+    v30  Extend { value=v29, kind=I32 }                   -> -
     v31  BinopI { op=sub, lhs=v29, rhs_imm=2 }            -> x0
-    v32  Extend { value=v31, kind=I32, nsw }              -> -
+    v32  Extend { value=v31, kind=I32 }                   -> -
     v33  Extend { value=v31, kind=I32 }                   -> -
     terminator Return(v31)
 ; --- SSA dump (ok=true) ent_pc=0 ---

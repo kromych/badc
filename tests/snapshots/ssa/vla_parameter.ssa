@@ -251,13 +251,13 @@ fn ent_pc=3 n_params=0 variadic=false locals=12
   block 9  start_pc=0
     v116 Extend { value=v103, kind=I32 }                  -> -
     v117 BinopI { op=add, lhs=v103, rhs_imm=200 }         -> x1
-    v118 Extend { value=v117, kind=I32, nsw }             -> -
+    v118 Extend { value=v117, kind=I32 }                  -> -
     v119 Imm(3)                                           -> -
     v120 Imm(3)                                           -> -
     v121 Imm(30000)                                       -> -
     v122 Imm(30000)                                       -> -
     v123 BinopI { op=add, lhs=v117, rhs_imm=30000 }       -> x1
-    v124 Extend { value=v123, kind=I32, nsw }             -> -
+    v124 Extend { value=v123, kind=I32 }                  -> -
     v125 Extend { value=v123, kind=I32 }                  -> -
     v126 Extend { value=v123, kind=I32 }                  -> -
     v127 BinopI { op=ne, lhs=v123, rhs_imm=30206 }        -> x1 [cmp32]

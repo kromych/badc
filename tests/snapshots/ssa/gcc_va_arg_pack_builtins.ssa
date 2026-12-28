@@ -109,14 +109,14 @@ fn ent_pc=2 n_params=1 variadic=true locals=6
     v24  Imm(0)                                           -> -
     v25  Extend { value=v8, kind=I32 }                    -> -
     v26  BinopI { op=mul, lhs=v8, rhs_imm=1000 }          -> x1
-    v27  Extend { value=v26, kind=I32, nsw }              -> -
+    v27  Extend { value=v26, kind=I32 }                   -> -
     v28  Imm(0)                                           -> -
     v29  Imm(0)                                           -> -
     v30  Extend { value=v10, kind=I32 }                   -> -
     v31  BinopI { op=mul, lhs=v10, rhs_imm=100 }          -> x0
-    v32  Extend { value=v31, kind=I32, nsw }              -> -
+    v32  Extend { value=v31, kind=I32 }                   -> -
     v33  Binop { op=add, lhs=v26, rhs=v31 }               -> x0
-    v34  Extend { value=v33, kind=I32, nsw }              -> -
+    v34  Extend { value=v33, kind=I32 }                   -> -
     v35  LocalAddr(-3)                                    -> -
     v36  LoadLocal { off=-3, kind=F64 }                   -> d0
     v37  LocalAddr(-3)                                    -> -
@@ -131,13 +131,13 @@ fn ent_pc=2 n_params=1 variadic=true locals=6
     v46  BinopI { op=mul, lhs=v45, rhs_imm=10 }           -> x1
     v47  Extend { value=v46, kind=I32, nsw }              -> -
     v48  Binop { op=add, lhs=v33, rhs=v46 }               -> x0
-    v49  Extend { value=v48, kind=I32, nsw }              -> -
+    v49  Extend { value=v48, kind=I32 }                   -> -
     v50  Extend { value=v20, kind=I32 }                   -> -
     v51  Binop { op=add, lhs=v48, rhs=v20 }               -> x0
-    v52  Extend { value=v51, kind=I32, nsw }              -> -
+    v52  Extend { value=v51, kind=I32 }                   -> -
     v53  LoadLocal { off=2, kind=I32 }                    -> x1
     v54  Binop { op=add, lhs=v51, rhs=v53 }               -> x0
-    v55  Extend { value=v54, kind=I32, nsw }              -> -
+    v55  Extend { value=v54, kind=I32 }                   -> -
     v56  Extend { value=v54, kind=I32 }                   -> -
     v57  LifetimeEnd(-3)                                  -> -
     v58  LifetimeEnd(0)                                   -> -

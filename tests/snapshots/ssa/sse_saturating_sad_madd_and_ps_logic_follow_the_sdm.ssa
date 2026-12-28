@@ -945,7 +945,7 @@ fn ent_pc=438 n_params=0 variadic=false locals=6
     v303 Imm(16)                                          -> x0
     v304 Extend { value=v248, kind=I32 }                  -> -
     v305 Binop { op=div, lhs=v303, rhs=v248 }             -> x0 [div32]
-    v306 Extend { value=v305, kind=I32, nsw }             -> -
+    v306 Extend { value=v305, kind=I32 }                  -> -
     v307 Binop { op=lt, lhs=v301, rhs=v305 }              -> x0 [cmp32]
     terminator Bz { cond=v307, target=b51, fall=b20 }
   block 49  start_pc=0

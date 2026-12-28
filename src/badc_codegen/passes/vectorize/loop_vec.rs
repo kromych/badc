@@ -300,6 +300,24 @@ pub(crate) fn planned_headers(
     plans.iter().map(|p| p.header).collect()
 }
 
+/// The bodies, ascending, of the loops that this pass can take as far as
+/// their blocks tell: innermost, of a few blocks, and without a call.
+pub(crate) fn candidate_bodies(func: &FunctionSsa) -> Vec<Vec<BlockId>> {
+    let graph = SuccGraph::current(func);
+    let loops = natural_loops(func, &dominators(func), &graph.preds(), &rpo_numbers(func));
+    let headers: BTreeSet<BlockId> = loops.iter().map(|lp| lp.header).collect();
+    let calls = |b: BlockId| {
+        let mut insts = func.blocks[b as usize].inst_range.clone();
+        insts.any(|v| func.insts[v as usize].call_operands().is_some())
+    };
+    let fits = |b: BlockId, header: BlockId| (b == header || !headers.contains(&b)) && !calls(b);
+    (loops.into_iter())
+        .filter(|lp| lp.body.len() <= MAX_BODY_BLOCKS + 1)
+        .filter(|lp| lp.body.iter().all(|&b| fits(b, lp.header)))
+        .map(|lp| lp.body)
+        .collect()
+}
+
 /// The plans of the innermost loops outside `skip_headers`, the first only
 /// when `first`.
 fn planned_loops(

@@ -113,7 +113,7 @@ fn ent_pc=1 n_params=1 variadic=false locals=0
     v4   Call { target_pc=0, args=[v1], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v5   Extend { value=v4, kind=I32 }                    -> -
     v6   BinopI { op=shl, lhs=v4, rhs_imm=1 }             -> x0
-    v7   Extend { value=v6, kind=I32, nsw }               -> -
+    v7   Extend { value=v6, kind=I32 }                    -> -
     v8   Extend { value=v6, kind=I32 }                    -> -
     terminator Return(v6)
 ; --- SSA dump (ok=true) ent_pc=0 ---

@@ -31,7 +31,7 @@ fn ent_pc=2 n_params=1 variadic=false locals=0
     v21  Imm(0)                                           -> -
     v22  Imm(0)                                           -> -
     v23  Binop { op=add, lhs=v5, rhs=v12 }                -> x0
-    v24  Extend { value=v23, kind=I32, nsw }              -> -
+    v24  Extend { value=v23, kind=I32 }                   -> -
     v25  Extend { value=v23, kind=I32 }                   -> -
     terminator Return(v23)
 ; --- SSA dump (ok=true) ent_pc=3 ---

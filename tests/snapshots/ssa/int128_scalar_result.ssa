@@ -385,7 +385,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=2
     v316 Binop { op=or, lhs=v312, rhs=v315 }              -> x0
     v317 Extend { value=v316, kind=I32 }                  -> -
     v318 BinopI { op=mul, lhs=v316, rhs_imm=3 }           -> x1
-    v319 Extend { value=v318, kind=I32, nsw }             -> -
+    v319 Extend { value=v318, kind=I32 }                  -> -
     v320 Extend { value=v318, kind=I32 }                  -> -
     v321 Extend { value=v318, kind=I32 }                  -> -
     v322 BinopI { op=ne, lhs=v318, rhs_imm=3 }            -> x1 [cmp32]

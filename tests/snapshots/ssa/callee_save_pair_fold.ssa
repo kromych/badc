@@ -65,19 +65,19 @@ fn ent_pc=1 n_params=5 variadic=false locals=0
     v18  Imm(0)                                           -> -
     v19  Imm(0)                                           -> -
     v20  Binop { op=add, lhs=v14, rhs=v1 }                -> x0
-    v21  Extend { value=v20, kind=I32, nsw }              -> -
+    v21  Extend { value=v20, kind=I32 }                   -> -
     v22  Imm(0)                                           -> -
     v23  Binop { op=add, lhs=v20, rhs=v3 }                -> x0
-    v24  Extend { value=v23, kind=I32, nsw }              -> -
+    v24  Extend { value=v23, kind=I32 }                   -> -
     v25  Imm(0)                                           -> -
     v26  Binop { op=add, lhs=v23, rhs=v5 }                -> x0
-    v27  Extend { value=v26, kind=I32, nsw }              -> -
+    v27  Extend { value=v26, kind=I32 }                   -> -
     v28  Imm(0)                                           -> -
     v29  Binop { op=add, lhs=v26, rhs=v7 }                -> x0
-    v30  Extend { value=v29, kind=I32, nsw }              -> -
+    v30  Extend { value=v29, kind=I32 }                   -> -
     v31  Imm(0)                                           -> -
     v32  Binop { op=add, lhs=v29, rhs=v9 }                -> x0
-    v33  Extend { value=v32, kind=I32, nsw }              -> -
+    v33  Extend { value=v32, kind=I32 }                   -> -
     v34  Extend { value=v32, kind=I32 }                   -> -
     terminator Return(v32)
 ; --- SSA dump (ok=true) ent_pc=2 ---

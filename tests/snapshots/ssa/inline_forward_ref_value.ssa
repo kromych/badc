@@ -16,7 +16,7 @@ fn ent_pc=3 n_params=1 variadic=false locals=0
     v10  Extend { value=v1, kind=I32 }                    -> -
     v11  Extend { value=v1, kind=I32 }                    -> -
     v12  BinopI { op=add, lhs=v1, rhs_imm=1 }             -> x1
-    v13  Extend { value=v12, kind=I32, nsw }              -> x2
+    v13  Extend { value=v12, kind=I32 }                   -> x2
     v14  Extend { value=v13, kind=I32 }                   -> -
     v15  Extend { value=v13, kind=I32 }                   -> -
     v16  Imm(0)                                           -> -
@@ -44,7 +44,7 @@ fn ent_pc=3 n_params=1 variadic=false locals=0
     v33  Extend { value=v28, kind=I32 }                   -> -
     v34  Extend { value=v28, kind=I32 }                   -> -
     v35  BinopI { op=add, lhs=v28, rhs_imm=1 }            -> x6
-    v36  Extend { value=v35, kind=I32, nsw }              -> -
+    v36  Extend { value=v35, kind=I32 }                   -> -
     v37  Extend { value=v35, kind=I32 }                   -> -
     v38  Extend { value=v35, kind=I32 }                   -> -
     v39  Store { addr=v32, disp=0, value=v35, kind=I32 pc_rel } -> -

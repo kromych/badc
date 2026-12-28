@@ -4916,6 +4916,22 @@ __m128i isub(__m128i a, __m128i b) { return _mm_sub_epi32(b, a); }\n";
     m.finish();
 }
 
+/// An offset converted to `int` ahead of a loop is extended there once, and
+/// the loop, whose index is a sum that cannot overflow, has the vector form.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
+#[test]
+fn a_loop_from_a_converted_offset_has_the_vector_form() {
+    const SRC: &str = "void f(int *restrict p, const int *restrict q, long x)\n\
+{ int n = (int)x; for (int i = 0; i < 256; i++) p[n + i] = q[n + i] + 1; }\n";
+    let words = a64(SRC, "f");
+    let count = |mask: u32, bits: u32| words.iter().filter(|&&w| w & mask == bits).count();
+    let (sxtw, add_4s) = (
+        count(0xFFFF_FC00, 0x9340_7C00),
+        count(0xFFE0_FC00, 0x4EA0_8400),
+    );
+    assert!(sxtw == 1 && add_4s > 0, "aarch64 f: {words:08x?}");
+}
+
 /// A float converted to `int` is the 64-bit conversion's value, already
 /// sign-extended for every float the conversion is defined on (C17
 /// 6.3.1.4p1), and converted back for a comparison alone it is the float

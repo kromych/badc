@@ -59,21 +59,21 @@ fn ent_pc=6 n_params=1 variadic=false locals=32
     v44  LocalAddr(-8)                                    -> -
     v45  LoadLocal { off=-8, kind=I8, volatile }          -> x1
     v46  Binop { op=add, lhs=v42, rhs=v45 }               -> x0
-    v47  Extend { value=v46, kind=I32, nsw }              -> -
+    v47  Extend { value=v46, kind=I32 }                   -> -
     v48  Extend { value=v46, kind=I32 }                   -> -
     v49  LifetimeEnd(-8)                                  -> -
     v50  Extend { value=v46, kind=I32 }                   -> -
     v51  LocalAddr(-16)                                   -> -
     v52  LoadLocal { off=-16, kind=I8, volatile }         -> x1
     v53  Binop { op=add, lhs=v46, rhs=v52 }               -> x0
-    v54  Extend { value=v53, kind=I32, nsw }              -> -
+    v54  Extend { value=v53, kind=I32 }                   -> -
     v55  Extend { value=v53, kind=I32 }                   -> -
     v56  LifetimeEnd(-16)                                 -> -
     v57  Extend { value=v53, kind=I32 }                   -> -
     v58  LocalAddr(-24)                                   -> -
     v59  LoadLocal { off=-24, kind=I8, volatile }         -> x1
     v60  Binop { op=add, lhs=v53, rhs=v59 }               -> x0
-    v61  Extend { value=v60, kind=I32, nsw }              -> -
+    v61  Extend { value=v60, kind=I32 }                   -> -
     v62  Extend { value=v60, kind=I32 }                   -> -
     v63  LifetimeEnd(-24)                                 -> -
     v64  Extend { value=v60, kind=I32 }                   -> -
@@ -81,7 +81,7 @@ fn ent_pc=6 n_params=1 variadic=false locals=32
     v66  Imm(0)                                           -> -
     v67  LoadLocal { off=-32, kind=I8, volatile }         -> x1
     v68  Binop { op=add, lhs=v60, rhs=v67 }               -> x0
-    v69  Extend { value=v68, kind=I32, nsw }              -> -
+    v69  Extend { value=v68, kind=I32 }                   -> -
     v70  Extend { value=v68, kind=I32 }                   -> -
     v71  LifetimeEnd(-32)                                 -> -
     terminator Return(v68)

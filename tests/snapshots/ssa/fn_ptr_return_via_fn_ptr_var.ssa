@@ -67,7 +67,7 @@ fn ent_pc=3 n_params=1 variadic=false locals=0
     v13  CallIndirect { target=v11, args=[v12], callee_variadic=false, fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v14  Extend { value=v13, kind=I32 }                   -> -
     v15  Binop { op=add, lhs=v7, rhs=v13 }                -> x0
-    v16  Extend { value=v15, kind=I32, nsw }              -> -
+    v16  Extend { value=v15, kind=I32 }                   -> -
     v17  Extend { value=v15, kind=I32 }                   -> -
     terminator Return(v15)
 ; --- SSA dump (ok=true) ent_pc=4 ---

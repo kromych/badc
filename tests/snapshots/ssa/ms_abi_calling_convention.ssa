@@ -246,12 +246,12 @@ fn ent_pc=11 n_params=0 variadic=false locals=0
     v184 Imm(0)                                           -> -
     v185 Extend { value=v181, kind=I32 }                  -> -
     v186 BinopI { op=shl, lhs=v181, rhs_imm=1 }           -> x1
-    v187 Extend { value=v186, kind=I32, nsw }             -> -
+    v187 Extend { value=v186, kind=I32 }                  -> -
     v188 Imm(0)                                           -> -
     v189 Imm(0)                                           -> -
     v190 Extend { value=v181, kind=I32 }                  -> -
     v191 BinopI { op=mul, lhs=v181, rhs_imm=3 }           -> x2
-    v192 Extend { value=v191, kind=I32, nsw }             -> -
+    v192 Extend { value=v191, kind=I32 }                  -> -
     v193 Imm(0)                                           -> -
     v194 Imm(0)                                           -> -
     v195 Imm(0)                                           -> -
@@ -313,26 +313,26 @@ fn ent_pc=11 n_params=0 variadic=false locals=0
     v243 Imm(0)                                           -> -
     v244 Extend { value=v233, kind=I32 }                  -> -
     v245 BinopI { op=mul, lhs=v233, rhs_imm=10 }          -> x1
-    v246 Extend { value=v245, kind=I32, nsw }             -> -
+    v246 Extend { value=v245, kind=I32 }                  -> -
     v247 Binop { op=add, lhs=v227, rhs=v245 }             -> x1
-    v248 Extend { value=v247, kind=I32, nsw }             -> -
+    v248 Extend { value=v247, kind=I32 }                  -> -
     v249 Extend { value=v181, kind=I32 }                  -> -
     v250 Imm(200)                                         -> -
     v251 Imm(200)                                         -> -
     v252 BinopI { op=add, lhs=v247, rhs_imm=200 }         -> x1
-    v253 Extend { value=v252, kind=I32, nsw }             -> -
+    v253 Extend { value=v252, kind=I32 }                  -> -
     v254 Imm(0)                                           -> -
     v255 Extend { value=v186, kind=I32 }                  -> -
     v256 Imm(4000)                                        -> -
     v257 Imm(4000)                                        -> -
     v258 BinopI { op=add, lhs=v252, rhs_imm=4000 }        -> x1
-    v259 Extend { value=v258, kind=I32, nsw }             -> -
+    v259 Extend { value=v258, kind=I32 }                  -> -
     v260 Imm(0)                                           -> -
     v261 Extend { value=v191, kind=I32 }                  -> -
     v262 Imm(60000)                                       -> -
     v263 Imm(60000)                                       -> -
     v264 BinopI { op=add, lhs=v258, rhs_imm=60000 }       -> x1
-    v265 Extend { value=v264, kind=I32, nsw }             -> x1
+    v265 Extend { value=v264, kind=I32 }                  -> x1
     v266 BinopI { op=mul, lhs=v239, rhs_imm=100000 }      -> x0
     v267 Binop { op=add, lhs=v265, rhs=v266 }             -> x0
     v268 BinopI { op=ne, lhs=v267, rhs_imm=564243 }       -> x0

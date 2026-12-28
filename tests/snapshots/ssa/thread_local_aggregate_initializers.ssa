@@ -22,7 +22,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v8   BinopI { op=add, lhs=v1, rhs_imm=4 }             -> -
     v9   Load { addr=v1, disp=4, kind=I32 }               -> x0
     v10  Binop { op=add, lhs=v4, rhs=v9 }                 -> x0
-    v11  Extend { value=v10, kind=I32, nsw }              -> -
+    v11  Extend { value=v10, kind=I32 }                   -> -
     v12  TlsAddr(128)                                     -> x1
     v13  Imm(8)                                           -> -
     v14  BinopI { op=add, lhs=v12, rhs_imm=8 }            -> -
@@ -31,7 +31,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v17  BinopI { op=add, lhs=v15, rhs_imm=1 }            -> -
     v18  Load { addr=v15, disp=1, kind=I8 }               -> x1
     v19  Binop { op=add, lhs=v10, rhs=v18 }               -> x0
-    v20  Extend { value=v19, kind=I32, nsw }              -> -
+    v20  Extend { value=v19, kind=I32 }                   -> -
     v21  Extend { value=v19, kind=I32 }                   -> -
     terminator Return(v19)
 ; --- SSA dump (ok=true) ent_pc=9 ---

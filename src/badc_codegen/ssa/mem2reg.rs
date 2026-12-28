@@ -3037,14 +3037,16 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
             disp: 0,
             off,
             value,
+            kind: stored,
             ..
         } = func.insts[id as usize]
             && let Some(&kind) = narrow_load.get(&off)
         {
+            // The mark states that the value fits the type of the store.
             func.insts[id as usize] = Inst::Extend {
                 value,
                 kind,
-                nsw: true,
+                nsw: load_byte_width(kind) == store_byte_width(stored),
             };
         } else if let Inst::StoreLocal {
             disp: 0,

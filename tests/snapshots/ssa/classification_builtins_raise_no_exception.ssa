@@ -87,7 +87,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=12
     v81  Binop { op=sub, lhs=v75, rhs=v80 }               -> x7
     v82  Binop { op=mul, lhs=v74, rhs=v81 }               -> x2
     v83  Binop { op=add, lhs=v67, rhs=v82 }               -> x2
-    v84  Extend { value=v83, kind=I32, nsw }              -> -
+    v84  Extend { value=v83, kind=I32 }                   -> -
     v85  LoadLocal { off=-9, kind=F32, volatile }         -> d0 [f32]
     v86  StoreLocal { off=-10, value=v85, kind=F32 }      -> -
     v87  LocalAddr(-10)                                   -> -
@@ -96,7 +96,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=12
     v90  Extend { value=v89, kind=I32 }                   -> -
     v91  BinopI { op=ne, lhs=v89, rhs_imm=0 }             -> x1 [cmp32]
     v92  Binop { op=add, lhs=v83, rhs=v91 }               -> x2
-    v93  Extend { value=v92, kind=I32, nsw }              -> -
+    v93  Extend { value=v92, kind=I32 }                   -> -
     v94  LoadLocal { off=-9, kind=F32, volatile }         -> d0 [f32]
     v95  StoreLocal { off=-10, value=v94, kind=F32 }      -> -
     v96  LocalAddr(-10)                                   -> -
@@ -115,7 +115,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=12
     v107 Imm(0)                                           -> -
     v108 BinopI { op=eq, lhs=v106, rhs_imm=1 }            -> x1 [cmp32]
     v109 Binop { op=add, lhs=v92, rhs=v108 }              -> x1
-    v110 Extend { value=v109, kind=I32, nsw }             -> -
+    v110 Extend { value=v109, kind=I32 }                  -> -
     v111 BinopI { op=ne, lhs=v109, rhs_imm=2 }            -> x1 [cmp32]
     v112 Imm(1)                                           -> -
     v113 Imm(0)                                           -> -
@@ -168,7 +168,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=12
     v183 Binop { op=sub, lhs=v75, rhs=v182 }              -> x7
     v184 Binop { op=mul, lhs=v176, rhs=v183 }             -> x2
     v185 Binop { op=add, lhs=v169, rhs=v184 }             -> x2
-    v186 Extend { value=v185, kind=I32, nsw }             -> -
+    v186 Extend { value=v185, kind=I32 }                  -> -
     v187 LoadLocal { off=-8, kind=F64, volatile }         -> d0
     v188 Imm(0)                                           -> -
     v189 LocalAddr(-2)                                    -> -
@@ -177,7 +177,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=12
     v192 Extend { value=v191, kind=I32 }                  -> -
     v193 BinopI { op=ne, lhs=v191, rhs_imm=0 }            -> x1 [cmp32]
     v194 Binop { op=add, lhs=v185, rhs=v193 }             -> x2
-    v195 Extend { value=v194, kind=I32, nsw }             -> -
+    v195 Extend { value=v194, kind=I32 }                  -> -
     v196 LoadLocal { off=-8, kind=F64, volatile }         -> d0
     v197 Imm(0)                                           -> -
     v198 LocalAddr(-1)                                    -> -
@@ -196,7 +196,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=12
     v209 Imm(0)                                           -> -
     v210 BinopI { op=eq, lhs=v208, rhs_imm=1 }            -> x0 [cmp32]
     v211 Binop { op=add, lhs=v194, rhs=v210 }             -> x0
-    v212 Extend { value=v211, kind=I32, nsw }             -> -
+    v212 Extend { value=v211, kind=I32 }                  -> -
     v213 BinopI { op=ne, lhs=v211, rhs_imm=2 }            -> x0 [cmp32]
     v214 BinopI { op=ne, lhs=v213, rhs_imm=0 }            -> - [cmp32]
     v215 Imm(0)                                           -> -

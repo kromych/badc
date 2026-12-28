@@ -2602,7 +2602,7 @@ fn ent_pc=1342 n_params=6 variadic=false locals=1
     v60  Extend { value=v9, kind=I32 }                    -> -
     v61  Imm(504)                                         -> x0
     v62  Binop { op=div, lhs=v61, rhs=v9 }                -> x0 [div32]
-    v63  Extend { value=v62, kind=I32, nsw }              -> x1
+    v63  Extend { value=v62, kind=I32 }                   -> x1
     v64  ImmData(384)                                     -> -
     v65  Load { addr=v64, disp=0, kind=I64 pc_rel }       -> x0
     v66  Load { addr=v64, disp=0, kind=I64 pc_rel }       -> -
@@ -16543,7 +16543,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=29
     v28  Extend { value=v16, kind=I32 }                   -> -
     v29  Extend { value=v6, kind=I32 }                    -> -
     v30  Binop { op=div, lhs=v16, rhs=v6 }                -> x0 [div32]
-    v31  Extend { value=v30, kind=I32, nsw }              -> -
+    v31  Extend { value=v30, kind=I32 }                   -> -
     v32  Binop { op=lt, lhs=v26, rhs=v30 }                -> x0 [cmp32]
     terminator Bz { cond=v32, target=b20, fall=b12 }
   block 20  start_pc=0
@@ -16799,7 +16799,7 @@ fn ent_pc=1344 n_params=0 variadic=false locals=29
     v197 Extend { value=v16, kind=I32 }                   -> -
     v198 Extend { value=v6, kind=I32 }                    -> -
     v199 Binop { op=div, lhs=v16, rhs=v6 }                -> x0 [div32]
-    v200 Extend { value=v199, kind=I32, nsw }             -> -
+    v200 Extend { value=v199, kind=I32 }                  -> -
     v201 Binop { op=lt, lhs=v195, rhs=v199 }              -> x0 [cmp32]
     terminator Bz { cond=v201, target=b44, fall=b36 }
   block 44  start_pc=0

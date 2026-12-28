@@ -64,6 +64,8 @@ use crate::badc_codegen::ir::{
 use alloc::vec::Vec;
 
 use super::value_range::Ranges;
+use crate::badc_codegen::ssa::mem2reg::DomOrder;
+use crate::hash::HashMap;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
     crate::badc_codegen::ssa::pool::for_each_mut(funcs, |func| {
@@ -142,6 +144,9 @@ pub(crate) fn bypass_in_narrow_writes(func: &mut FunctionSsa) {
             | Inst::VecSplat { value, .. } = &mut func.insts[i]
         {
             *value = source;
+            if let Inst::StoreLocal { nsw, .. } = &mut func.insts[i] {
+                *nsw = false;
+            }
         }
     }
 }
@@ -634,7 +639,6 @@ fn resolve(redirect: &[Option<ValueId>], mut v: ValueId) -> ValueId {
 /// the call, costing save/restore traffic that outweighs the one
 /// recomputed extend.
 fn dedup_dominated_extends(func: &FunctionSsa, redirect: &mut [Option<ValueId>]) {
-    use crate::hash::HashMap;
     let mut inst_block = alloc::vec![u32::MAX; func.insts.len()];
     for (bid, block) in func.blocks.iter().enumerate() {
         for idx in block.inst_range.clone() {
@@ -1061,6 +1065,7 @@ fn run_one(func: &mut FunctionSsa) {
     let high = compute_high_observed_through(func, &collapsing, false);
     let mut reads = None;
     let mut unsigned = Vec::new();
+    let mut unread = alloc::vec![false; n];
     let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; n];
     for (idx, inst) in func.insts.iter().enumerate() {
         // (2) for the unsigned renormalization: the mask changes bits
@@ -1069,6 +1074,7 @@ fn run_one(func: &mut FunctionSsa) {
             && !high[idx]
         {
             redirect[idx] = Some(operand);
+            unread[idx] = true;
             continue;
         }
         // A signed word load whose only reader masks it to 32 bits becomes
@@ -1123,8 +1129,10 @@ fn run_one(func: &mut FunctionSsa) {
                     ..
                 })
             );
-        if load_covers || converted || collapsing[idx] || (*kind == LoadKind::I32 && !high[idx]) {
+        let same = load_covers || converted || collapsing[idx];
+        if same || (*kind == LoadKind::I32 && !high[idx]) {
             redirect[idx] = Some(*value);
+            unread[idx] = !same;
         }
     }
     for v in unsigned {
@@ -1136,7 +1144,215 @@ fn run_one(func: &mut FunctionSsa) {
         }
     }
     dedup_dominated_extends(func, &mut redirect);
+    settle_marks(func, &mut redirect, &unread, &high);
     apply_redirects(func, &redirect);
+}
+
+/// Keep the `nsw` marks true under `redirect`. A mark states that the value
+/// under it fits its kind in all 64 bits. The readers of an extension or a
+/// mask that goes, as its upper half is `unread`, can find other bits there,
+/// those of a signed 32-bit division find zeros, and an operation whose upper
+/// half is not `high`, observed, hands both on. The mark over one goes, but in
+/// a loop that can take the vector form, where the index has to be marked, the
+/// extension that it rests on ahead of the loop stays instead.
+fn settle_marks(
+    func: &mut FunctionSsa,
+    redirect: &mut [Option<ValueId>],
+    unread: &[bool],
+    high: &[bool],
+) {
+    let marked = |i: &Inst| match *i {
+        Inst::Extend {
+            value, nsw: true, ..
+        }
+        | Inst::StoreLocal {
+            value, nsw: true, ..
+        } => Some(value),
+        _ => None,
+    };
+    // The values that the upper half of a marked one comes from.
+    let comes_from = |redirect: &[Option<ValueId>], v: usize, visit: &mut dyn FnMut(ValueId)| {
+        match redirect[v] {
+            Some(t) => visit(t),
+            None if high[v] || takes_low_word(&func.insts[v]) => {}
+            None => func.insts[v].for_each_operand(visit),
+        }
+    };
+    let mut changed = changed_values(func, redirect, unread);
+    if changed.is_empty() {
+        return;
+    }
+    let mut is_under = alloc::vec![false; unread.len()];
+    let mut under: Vec<usize> = Vec::new();
+    let mut reach = |v: ValueId, under: &mut Vec<usize>| {
+        if (v as usize) < is_under.len() && !core::mem::replace(&mut is_under[v as usize], true) {
+            under.push(v as usize);
+        }
+    };
+    for v in func.insts.iter().filter_map(marked) {
+        reach(v, &mut under);
+    }
+    let mut next = 0;
+    while let Some(&v) = under.get(next) {
+        comes_from(redirect, v, &mut |o| reach(o, &mut under));
+        next += 1;
+    }
+    changed.retain(|&v| is_under[v]);
+    keep_misfits(func, redirect, unread, &mut changed);
+    if changed.is_empty() {
+        return;
+    }
+    let spread = |changed: &[usize], redirect: &[Option<ValueId>]| {
+        let mut readers: Vec<(usize, usize)> = Vec::new();
+        for &v in &under {
+            comes_from(redirect, v, &mut |o| readers.push((o as usize, v)));
+        }
+        readers.sort_unstable();
+        let mut other = alloc::vec![false; unread.len()];
+        changed.iter().for_each(|&v| other[v] = true);
+        let mut work = changed.to_vec();
+        while let Some(o) = work.pop() {
+            let first = readers.partition_point(|&(of, _)| of < o);
+            for &(_, v) in readers[first..].iter().take_while(|&&(of, _)| of == o) {
+                if !core::mem::replace(&mut other[v], true) {
+                    work.push(v);
+                }
+            }
+        }
+        other
+    };
+    let mut other = spread(&changed, redirect);
+    let marks = func.insts.iter().enumerate();
+    let untrue: Vec<(usize, ValueId)> = marks
+        .filter_map(|(m, i)| marked(i).map(|v| (m, v)))
+        .filter(|&(_, v)| other[v as usize])
+        .collect();
+    if untrue.is_empty() {
+        return;
+    }
+    let bodies = super::vectorize::loop_vec::candidate_bodies(func);
+    if !bodies.is_empty() {
+        let block_of = crate::badc_codegen::ssa::licm::block_of(func);
+        let mut is_looped = alloc::vec![false; func.blocks.len()];
+        (bodies.iter().flatten()).for_each(|&b| is_looped[b as usize] = true);
+        let in_loop = |v: usize| is_looped.get(block_of[v] as usize).is_none_or(|&l| l);
+        let mut work: Vec<ValueId> = (untrue.iter())
+            .filter(|&&(m, _)| in_loop(m))
+            .map(|&(_, v)| v)
+            .collect();
+        let mut seen = alloc::vec![false; unread.len()];
+        let mut stays = false;
+        while let Some(v) = work.pop().map(|v| v as usize) {
+            if !other.get(v).copied().unwrap_or(false) || core::mem::replace(&mut seen[v], true) {
+                continue;
+            }
+            let is_extension = matches!(func.insts[v], Inst::Extend { .. });
+            if is_extension && unread[v] && !in_loop(v) {
+                (redirect[v], stays) = (None, true);
+            } else {
+                comes_from(redirect, v, &mut |o| work.push(o));
+            }
+        }
+        if stays {
+            changed.retain(|&v| !unread[v] || redirect[v].is_some());
+            other = spread(&changed, redirect);
+        }
+    }
+    for inst in func.insts.iter_mut() {
+        if let Inst::Extend { value, nsw, .. } | Inst::StoreLocal { value, nsw, .. } = inst {
+            *nsw &= !other[*value as usize];
+        }
+    }
+}
+
+/// The values whose readers find other bits above the low word under
+/// `redirect`, by the shape of what they then read, or whose register holds
+/// zeros there in place of a sign.
+fn changed_values(func: &FunctionSsa, redirect: &[Option<ValueId>], unread: &[bool]) -> Vec<usize> {
+    use super::narrow::{ext32, is_signed_narrow_div};
+    let differs = |&v: &usize| match (redirect[v], &func.insts[v]) {
+        (Some(t), Inst::Extend { nsw, .. }) if unread[v] => !*nsw && !ext32(func, t).sign,
+        (Some(t), _) if unread[v] => !ext32(func, t).zero,
+        _ => is_signed_narrow_div(func, v as ValueId),
+    };
+    (0..unread.len()).filter(differs).collect()
+}
+
+/// Take out of `changed` the extensions of a value that fits as it is.
+fn keep_misfits(
+    func: &FunctionSsa,
+    redirect: &[Option<ValueId>],
+    unread: &[bool],
+    changed: &mut Vec<usize>,
+) {
+    use super::narrow::ext32;
+    if !changed.iter().any(|&v| unread[v]) {
+        return;
+    }
+    let block_of = crate::badc_codegen::ssa::licm::block_of(func);
+    let idom = crate::badc_codegen::ssa::mem2reg::dominators(func);
+    let dom = DomOrder::build(&idom);
+    let mut marks: HashMap<ValueId, Vec<usize>> = HashMap::default();
+    for (m, inst) in func.insts.iter().enumerate() {
+        if let Inst::Extend {
+            value, nsw: true, ..
+        } = *inst
+            && block_of[m] != BlockId::MAX
+        {
+            marks.entry(value).or_default().push(m);
+        }
+    }
+    // A value fits at `at` of `block` by its shape, where a marked extension
+    // ahead of the place states it, or where all that a phi merges does.
+    let fits = |value: ValueId, block: BlockId, at: usize| {
+        const MOST: usize = 32;
+        let (mut seen, mut next) = (alloc::vec![(value, block, at)], 0);
+        while let Some(&(v, block, at)) = seen.get(next) {
+            next += 1;
+            let is_ahead = |&m: &usize| match block_of[m] == block {
+                true => m < at,
+                false => dom.dominates(block_of[m], block, &idom),
+            };
+            if ext32(func, v).sign || marks.get(&v).is_some_and(|m| m.iter().any(is_ahead)) {
+                continue;
+            }
+            let Inst::Phi { incoming, .. } = &func.insts[v as usize] else {
+                return false;
+            };
+            for &(from, x) in incoming {
+                if !seen.iter().any(|&(y, b, _)| (y, b) == (x, from)) {
+                    seen.push((x, from, usize::MAX));
+                }
+            }
+            if seen.len() > MOST {
+                return false;
+            }
+        }
+        true
+    };
+    changed.retain(|&v| match (redirect[v], &func.insts[v]) {
+        (Some(t), Inst::Extend { .. }) if block_of[v] != BlockId::MAX => !fits(t, block_of[v], v),
+        _ => true,
+    });
+}
+
+/// Whether the upper half of the result follows from the low words of the
+/// operands: an extension, a comparison, or a mask of the low word.
+fn takes_low_word(inst: &Inst) -> bool {
+    match *inst {
+        Inst::Extend { .. } => true,
+        Inst::Binop { op, .. } | Inst::BinopI { op, .. }
+            if crate::badc_codegen::ir::is_comparison_op(op) =>
+        {
+            true
+        }
+        Inst::BinopI {
+            op: BinOp::And,
+            rhs_imm,
+            ..
+        } => rhs_imm as u64 >> 32 == 0,
+        _ => false,
+    }
 }
 
 /// Rewrite every operand, terminator value, and block accumulator. A
@@ -1910,6 +2126,223 @@ mod tests {
             terminator: Terminator::Return(None),
         };
         fresh(insts, vec![block])
+    }
+
+    /// The marks of the extensions of a block of `insts`, whose last value is
+    /// stored whole, once `run_one` has dropped the extensions. The binary
+    /// operations at `narrow` are 32-bit divisions.
+    fn marks_left(mut insts: Vec<Inst>, narrow: &[usize]) -> Vec<bool> {
+        let last = insts.len() as ValueId - 1;
+        insts.push(Inst::StoreLocal {
+            off: -1,
+            disp: 0,
+            value: last,
+            kind: StoreKind::I64,
+            volatile: false,
+            nsw: false,
+        });
+        let block = Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 0..insts.len() as u32,
+            terminator: Terminator::Return(None),
+        };
+        let mut f = fresh(insts, vec![block]);
+        f.div32 = (0..f.insts.len())
+            .map(|v| narrow.contains(&v))
+            .collect::<Vec<_>>()
+            .into();
+        run_one(&mut f);
+        (f.insts.iter())
+            .filter_map(|i| match i {
+                Inst::Extend { nsw, .. } => Some(*nsw),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `sext32(sext32(v0) op ..)`: the inner extension goes, as the operation
+    /// is read in its low word alone. The outer one is marked, and the mark
+    /// stays where the operand holds the extended value already.
+    #[test]
+    fn a_mark_goes_with_the_extension_that_it_rests_on() {
+        let load = |kind| Inst::LoadLocal {
+            off: -2,
+            disp: 0,
+            kind,
+            volatile: false,
+        };
+        let ext = |value, nsw| Inst::Extend {
+            value,
+            kind: LoadKind::I32,
+            nsw,
+        };
+        let op = |op, lhs, rhs_imm| Inst::BinopI { op, lhs, rhs_imm };
+        let sum = |first: Inst, inner: Inst| vec![first, inner, op(BinOp::Add, 1, 1), ext(2, true)];
+        let (wide, word, int) = (
+            load(LoadKind::I64),
+            load(LoadKind::U32),
+            load(LoadKind::I32),
+        );
+        // A truncated value, a word loaded as unsigned, and a masked word.
+        assert_eq!(
+            marks_left(sum(wide.clone(), ext(0, false)), &[]),
+            [false; 2]
+        );
+        assert_eq!(marks_left(sum(word, ext(0, false)), &[]), [false; 2]);
+        let mask = op(BinOp::And, 0, 0xffff_ffff);
+        assert_eq!(marks_left(sum(wide.clone(), mask), &[]), [false]);
+        // The operand is extended, or its own mark states that it fits.
+        assert_eq!(
+            marks_left(sum(int.clone(), ext(0, false)), &[]),
+            [false, true]
+        );
+        assert_eq!(marks_left(sum(wide.clone(), ext(0, true)), &[]), [true; 2]);
+        // The other bits pass through an operation, not through a mask.
+        let through = |second: Inst| {
+            let mut insts = sum(wide.clone(), ext(0, false));
+            insts.splice(2..3, [second, op(BinOp::Mul, 2, 3)]);
+            insts[4] = ext(3, true);
+            marks_left(insts, &[])
+        };
+        assert_eq!(through(op(BinOp::Add, 1, 1)), [false; 2]);
+        assert_eq!(through(op(BinOp::And, 1, 0xff)), [false, true]);
+        // A signed 32-bit quotient is zero-extended, under its own mark too.
+        let quotient = |op| {
+            let (lhs, rhs) = (0, 1);
+            let mut insts = vec![int.clone(), int.clone(), Inst::Binop { op, lhs, rhs }];
+            insts.extend([
+                ext(2, true),
+                Inst::BinopI {
+                    op: BinOp::Add,
+                    lhs: 3,
+                    rhs_imm: 1,
+                },
+            ]);
+            insts.push(ext(4, true));
+            insts
+        };
+        assert_eq!(marks_left(quotient(BinOp::Div), &[2]), [false; 2]);
+        assert_eq!(marks_left(quotient(BinOp::Div), &[]), [true; 2]);
+        assert_eq!(marks_left(quotient(BinOp::Divu), &[2]), [true; 2]);
+    }
+
+    /// `sext32(sext32(v0) + i)` in a loop: the inner extension is ahead of it
+    /// and stays, so that the sum fits its type as the mark in the loop says.
+    #[test]
+    fn an_extension_ahead_of_the_loop_of_a_mark_stays() {
+        let ext = |value, nsw| Inst::Extend {
+            value,
+            kind: LoadKind::I32,
+            nsw,
+        };
+        let store = |value| Inst::StoreLocal {
+            off: -2,
+            disp: 0,
+            value,
+            kind: StoreKind::I64,
+            volatile: false,
+            nsw: false,
+        };
+        let (op, incoming) = (BinOp::Add, vec![(0, 2), (1, 7)]);
+        let insts = vec![
+            Inst::LoadLocal {
+                off: -1,
+                disp: 0,
+                kind: LoadKind::I64,
+                volatile: false,
+            },
+            ext(0, false),
+            Inst::Imm(0),
+            Inst::Phi {
+                incoming,
+                kind: LoadKind::I64,
+            },
+            Inst::Binop { op, lhs: 1, rhs: 3 },
+            ext(4, true),
+            store(5),
+            Inst::BinopI {
+                op,
+                lhs: 3,
+                rhs_imm: 1,
+            },
+        ];
+        let block = |inst_range, terminator| Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range,
+            terminator,
+        };
+        let again = Terminator::Bnz {
+            cond: 7,
+            target: 1,
+            fall_through: 2,
+        };
+        let blocks = vec![
+            block(0..3, Terminator::Jmp(1)),
+            block(3..8, again),
+            block(8..8, Terminator::Return(None)),
+        ];
+        let mut f = fresh(insts, blocks);
+        run_one(&mut f);
+        assert!(matches!(f.insts[4], Inst::Binop { lhs: 1, .. }));
+        assert!(matches!(f.insts[5], Inst::Extend { nsw: true, .. }));
+    }
+
+    /// A counter that starts from an `int` and takes a marked step holds an
+    /// extended value in each iteration: its step stays marked.
+    #[test]
+    fn the_step_of_a_loop_counter_stays_marked() {
+        let ext = |value, nsw| Inst::Extend {
+            value,
+            kind: LoadKind::I32,
+            nsw,
+        };
+        let counter = |start: Inst| {
+            let insts = vec![
+                start,
+                Inst::Phi {
+                    incoming: vec![(0, 0), (1, 4)],
+                    kind: LoadKind::I64,
+                },
+                ext(1, false),
+                Inst::BinopI {
+                    op: BinOp::Add,
+                    lhs: 2,
+                    rhs_imm: 1,
+                },
+                ext(3, true),
+            ];
+            let block = |inst_range, terminator| Block {
+                start_pc: 0,
+                term_src: Default::default(),
+                inst_range,
+                terminator,
+            };
+            let exit = Terminator::Bnz {
+                cond: 4,
+                target: 1,
+                fall_through: 2,
+            };
+            let blocks = vec![
+                block(0..1, Terminator::Jmp(1)),
+                block(1..5, exit),
+                block(5..5, Terminator::Return(None)),
+            ];
+            let mut f = fresh(insts, blocks);
+            run_one(&mut f);
+            assert!(matches!(f.insts[3], Inst::BinopI { lhs: 1, .. }));
+            matches!(f.insts[4], Inst::Extend { nsw: true, .. })
+        };
+        let load = |kind| Inst::LoadLocal {
+            off: -1,
+            disp: 0,
+            kind,
+            volatile: false,
+        };
+        assert!(counter(Inst::Imm(0)));
+        assert!(counter(load(LoadKind::I32)));
+        assert!(!counter(load(LoadKind::I64)));
     }
 
     #[test]
@@ -3300,5 +3733,102 @@ mod tests {
             f.insts,
             f.blocks[3].terminator
         );
+    }
+
+    /// The tests that time the pass against a larger input; the test
+    /// runner runs them apart from the rest, one at a time.
+    mod scaling {
+        use super::*;
+
+        /// Loops in sequence, each with the sum of the one before it as its step, which start from
+        /// an extension that goes: the change passes through the phi of each loop in turn. Eight
+        /// times the loops take under 24 times the pass's thread CPU time, where going over all
+        /// values once for each loop took 64.
+        #[test]
+        #[cfg_attr(debug_assertions, ignore = "release builds run it")]
+        fn marks_settle_in_time_linear_in_the_loops_a_change_passes_through() {
+            use crate::c5::tests::{cpu_growth, thread_cpu_time};
+            let ext = |value, nsw| Inst::Extend {
+                value,
+                kind: LoadKind::I32,
+                nsw,
+            };
+            let store = |value| Inst::StoreLocal {
+                off: -2,
+                disp: 0,
+                value,
+                kind: StoreKind::I64,
+                volatile: false,
+                nsw: false,
+            };
+            let block = |inst_range, terminator| Block {
+                start_pc: 0,
+                term_src: Default::default(),
+                inst_range,
+                terminator,
+            };
+            // The marks are in the loops or behind them.
+            let loops = |n: u32, in_loop: bool| {
+                let wide = Inst::LoadLocal {
+                    off: -1,
+                    disp: 0,
+                    kind: LoadKind::I64,
+                    volatile: false,
+                };
+                let mut insts = vec![wide, ext(0, false), Inst::Imm(0)];
+                let mut blocks = vec![block(0..3, Terminator::Jmp(1))];
+                let mut last = 1;
+                for b in 1..=n {
+                    let phi = insts.len() as ValueId;
+                    let sum = phi + 1;
+                    insts.push(Inst::Phi {
+                        incoming: vec![(b - 1, 2), (b, sum)],
+                        kind: LoadKind::I64,
+                    });
+                    insts.push(Inst::Binop {
+                        op: BinOp::Add,
+                        lhs: phi,
+                        rhs: last,
+                    });
+                    if in_loop {
+                        insts.extend([ext(sum, true), store(sum + 1)]);
+                    }
+                    // Nothing but the marks reads the sums.
+                    let again = Terminator::Bnz {
+                        cond: 2,
+                        target: b,
+                        fall_through: b + 1,
+                    };
+                    blocks.push(block(phi..insts.len() as u32, again));
+                    last = phi;
+                }
+                let first = insts.len() as u32;
+                if !in_loop {
+                    insts.extend([ext(last, true), store(first)]);
+                }
+                blocks.push(block(first..insts.len() as u32, Terminator::Return(None)));
+                fresh(insts, blocks)
+            };
+            for in_loop in [true, false] {
+                let (small, large) = (loops(1000, in_loop), loops(8000, in_loop));
+                let cost = |f: &FunctionSsa, reps: u32| {
+                    let mut total = core::time::Duration::ZERO;
+                    for _ in 0..reps {
+                        let mut g = f.clone();
+                        let start = thread_cpu_time();
+                        run_one(&mut g);
+                        total += thread_cpu_time() - start;
+                        let marked = |i: &Inst| matches!(i, Inst::Extend { nsw: true, .. });
+                        assert_eq!(g.insts.iter().any(marked), in_loop);
+                    }
+                    total
+                };
+                let growth = cpu_growth((8, 8), || cost(&small, 8), || cost(&large, 1));
+                assert!(
+                    growth < 24.0,
+                    "8x the loops took {growth:.1}x the CPU time (marks in them: {in_loop})"
+                );
+            }
+        }
     }
 }

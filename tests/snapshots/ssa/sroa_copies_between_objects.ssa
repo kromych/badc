@@ -275,7 +275,7 @@ fn ent_pc=3 n_params=1 variadic=false locals=0
     v25  Imm(0)                                           -> -
     v26  Extend { value=v11, kind=I32 }                   -> -
     v27  Binop { op=add, lhs=v23, rhs=v11 }               -> x8
-    v28  Extend { value=v27, kind=I32, nsw }              -> -
+    v28  Extend { value=v27, kind=I32 }                   -> -
     v29  Imm(0)                                           -> -
     v30  Binop { op=and, lhs=v10, rhs=v8 }                -> x2
     v31  BinopI { op=and, lhs=v27, rhs_imm=4294967295 }   -> -

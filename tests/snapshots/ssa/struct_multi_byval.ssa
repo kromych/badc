@@ -30,82 +30,82 @@ fn ent_pc=0 n_params=8 variadic=false locals=5
     v24  Imm(0)                                           -> -
     v25  Extend { value=v6, kind=I32 }                    -> -
     v26  Binop { op=add, lhs=v0, rhs=v6 }                 -> x0
-    v27  Extend { value=v26, kind=I32, nsw }              -> -
+    v27  Extend { value=v26, kind=I32 }                   -> -
     v28  Imm(0)                                           -> -
     v29  BinopI { op=add, lhs=v26, rhs_imm=1000 }         -> x0
-    v30  Extend { value=v29, kind=I32, nsw }              -> -
+    v30  Extend { value=v29, kind=I32 }                   -> -
     v31  Imm(0)                                           -> -
     v32  Extend { value=v1, kind=I32 }                    -> -
     v33  Binop { op=add, lhs=v29, rhs=v1 }                -> x0
-    v34  Extend { value=v33, kind=I32, nsw }              -> -
+    v34  Extend { value=v33, kind=I32 }                   -> -
     v35  Imm(0)                                           -> -
     v36  Imm(0)                                           -> -
     v37  Extend { value=v10, kind=I32 }                   -> -
     v38  Binop { op=add, lhs=v33, rhs=v10 }               -> x0
-    v39  Extend { value=v38, kind=I32, nsw }              -> -
+    v39  Extend { value=v38, kind=I32 }                   -> -
     v40  Imm(0)                                           -> -
     v41  Imm(0)                                           -> -
     v42  Extend { value=v2, kind=I32 }                    -> -
     v43  Binop { op=add, lhs=v38, rhs=v2 }                -> x0
-    v44  Extend { value=v43, kind=I32, nsw }              -> -
+    v44  Extend { value=v43, kind=I32 }                   -> -
     v45  Imm(0)                                           -> -
     v46  Extend { value=v3, kind=I32 }                    -> -
     v47  Binop { op=add, lhs=v43, rhs=v3 }                -> x0
-    v48  Extend { value=v47, kind=I32, nsw }              -> -
+    v48  Extend { value=v47, kind=I32 }                   -> -
     v49  LocalAddr(-5)                                    -> -
     v50  LoadLocal { off=-5, kind=I32 }                   -> x1
     v51  Binop { op=add, lhs=v47, rhs=v50 }               -> x0
-    v52  Extend { value=v51, kind=I32, nsw }              -> -
+    v52  Extend { value=v51, kind=I32 }                   -> -
     v53  LocalAddr(-5)                                    -> -
     v54  BinopI { op=add, lhs=v49, rhs_imm=4 }            -> -
     v55  LoadLocal { off=-5, disp=4, kind=I32 }           -> x1
     v56  Binop { op=add, lhs=v51, rhs=v55 }               -> x0
-    v57  Extend { value=v56, kind=I32, nsw }              -> -
+    v57  Extend { value=v56, kind=I32 }                   -> -
     v58  LocalAddr(-5)                                    -> -
     v59  BinopI { op=add, lhs=v49, rhs_imm=8 }            -> -
     v60  LoadLocal { off=-5, disp=8, kind=I32 }           -> x1
     v61  Binop { op=add, lhs=v56, rhs=v60 }               -> x0
-    v62  Extend { value=v61, kind=I32, nsw }              -> -
+    v62  Extend { value=v61, kind=I32 }                   -> -
     v63  LocalAddr(-5)                                    -> -
     v64  BinopI { op=add, lhs=v49, rhs_imm=12 }           -> -
     v65  LoadLocal { off=-5, disp=12, kind=I32 }          -> x1
     v66  Binop { op=add, lhs=v61, rhs=v65 }               -> x0
-    v67  Extend { value=v66, kind=I32, nsw }              -> -
+    v67  Extend { value=v66, kind=I32 }                   -> -
     v68  Imm(0)                                           -> -
     v69  BinopI { op=add, lhs=v66, rhs_imm=2000 }         -> x0
-    v70  Extend { value=v69, kind=I32, nsw }              -> -
+    v70  Extend { value=v69, kind=I32 }                   -> -
     v71  LocalAddr(-3)                                    -> -
     v72  LoadLocal { off=-3, kind=I32 }                   -> x1
     v73  Binop { op=add, lhs=v69, rhs=v72 }               -> x0
-    v74  Extend { value=v73, kind=I32, nsw }              -> -
+    v74  Extend { value=v73, kind=I32 }                   -> -
     v75  LocalAddr(-3)                                    -> -
     v76  BinopI { op=add, lhs=v71, rhs_imm=4 }            -> -
     v77  LoadLocal { off=-3, disp=4, kind=I32 }           -> x1
     v78  Binop { op=add, lhs=v73, rhs=v77 }               -> x0
-    v79  Extend { value=v78, kind=I32, nsw }              -> -
+    v79  Extend { value=v78, kind=I32 }                   -> -
     v80  LocalAddr(-3)                                    -> -
     v81  BinopI { op=add, lhs=v71, rhs_imm=8 }            -> -
     v82  LoadLocal { off=-3, disp=8, kind=I32 }           -> x1
     v83  Binop { op=add, lhs=v78, rhs=v82 }               -> x0
-    v84  Extend { value=v83, kind=I32, nsw }              -> -
+    v84  Extend { value=v83, kind=I32 }                   -> -
     v85  LocalAddr(-3)                                    -> -
     v86  BinopI { op=add, lhs=v71, rhs_imm=12 }           -> -
     v87  LoadLocal { off=-3, disp=12, kind=I32 }          -> x1
     v88  Binop { op=add, lhs=v83, rhs=v87 }               -> x0
-    v89  Extend { value=v88, kind=I32, nsw }              -> -
+    v89  Extend { value=v88, kind=I32 }                   -> -
     v90  LocalAddr(-3)                                    -> -
     v91  BinopI { op=add, lhs=v71, rhs_imm=16 }           -> -
     v92  LoadLocal { off=-3, disp=16, kind=I32 }          -> x1
     v93  Binop { op=add, lhs=v88, rhs=v92 }               -> x0
-    v94  Extend { value=v93, kind=I32, nsw }              -> -
+    v94  Extend { value=v93, kind=I32 }                   -> -
     v95  LocalAddr(-3)                                    -> -
     v96  BinopI { op=add, lhs=v71, rhs_imm=20 }           -> -
     v97  LoadLocal { off=-3, disp=20, kind=I32 }          -> x1
     v98  Binop { op=add, lhs=v93, rhs=v97 }               -> x0
-    v99  Extend { value=v98, kind=I32, nsw }              -> -
+    v99  Extend { value=v98, kind=I32 }                   -> -
     v100 LoadLocal { off=9, kind=I32 }                    -> x1
     v101 Binop { op=add, lhs=v98, rhs=v100 }              -> x0
-    v102 Extend { value=v101, kind=I32, nsw }             -> x0
+    v102 Extend { value=v101, kind=I32 }                  -> x0
     v103 Store { addr=v20, disp=0, value=v102, kind=I64 pc_rel } -> -
     v104 LifetimeEnd(-3)                                  -> -
     v105 LifetimeEnd(-5)                                  -> -

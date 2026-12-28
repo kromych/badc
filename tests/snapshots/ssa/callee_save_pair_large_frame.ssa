@@ -72,13 +72,13 @@ fn ent_pc=1 n_params=2 variadic=false locals=0
     v25  Imm(0)                                           -> -
     v26  Extend { value=v3, kind=I32 }                    -> -
     v27  Binop { op=add, lhs=v18, rhs=v3 }                -> x0
-    v28  Extend { value=v27, kind=I32, nsw }              -> -
+    v28  Extend { value=v27, kind=I32 }                   -> -
     v29  Imm(0)                                           -> -
     v30  Binop { op=add, lhs=v27, rhs=v1 }                -> x0
-    v31  Extend { value=v30, kind=I32, nsw }              -> -
+    v31  Extend { value=v30, kind=I32 }                   -> -
     v32  Imm(0)                                           -> -
     v33  Binop { op=add, lhs=v30, rhs=v3 }                -> x0
-    v34  Extend { value=v33, kind=I32, nsw }              -> -
+    v34  Extend { value=v33, kind=I32 }                   -> -
     v35  Extend { value=v33, kind=I32 }                   -> -
     v36  LifetimeEnd(0)                                   -> -
     terminator Return(v33)

@@ -50,9 +50,9 @@ fn ent_pc=1 n_params=0 variadic=false locals=9
     v308 BinopI { op=and, lhs=v305, rhs_imm=4294967295 }  -> -
     v309 Extend { value=v305, kind=I32 }                  -> -
     v310 BinopI { op=shl, lhs=v305, rhs_imm=1 }           -> x0
-    v311 Extend { value=v310, kind=I32, nsw }             -> -
+    v311 Extend { value=v310, kind=I32 }                  -> -
     v312 BinopI { op=add, lhs=v310, rhs_imm=1 }           -> x0
-    v313 Extend { value=v312, kind=I32, nsw }             -> -
+    v313 Extend { value=v312, kind=I32 }                  -> -
     v314 Extend { value=v312, kind=I32 }                  -> -
     v315 LifetimeEnd(-9)                                  -> -
     terminator Return(v312)
@@ -91,9 +91,9 @@ fn ent_pc=1 n_params=0 variadic=false locals=9
     v318 BinopI { op=and, lhs=v316, rhs_imm=4294967295 }  -> -
     v319 Extend { value=v316, kind=I32 }                  -> -
     v320 BinopI { op=shl, lhs=v316, rhs_imm=1 }           -> x0
-    v321 Extend { value=v320, kind=I32, nsw }             -> -
+    v321 Extend { value=v320, kind=I32 }                  -> -
     v322 BinopI { op=add, lhs=v320, rhs_imm=2 }           -> x0
-    v323 Extend { value=v322, kind=I32, nsw }             -> -
+    v323 Extend { value=v322, kind=I32 }                  -> -
     v324 Extend { value=v322, kind=I32 }                  -> -
     v325 LifetimeEnd(-9)                                  -> -
     terminator Return(v322)

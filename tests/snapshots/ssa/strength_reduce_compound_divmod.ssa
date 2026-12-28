@@ -46,14 +46,14 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v54  Extend { value=v33, kind=I32 }                   -> -
     v55  LoadLocal { off=-28, kind=I32, volatile }        -> x10
     v56  Binop { op=div, lhs=v33, rhs=v55 }               -> x10 [div32]
-    v57  Extend { value=v56, kind=I32, nsw }              -> -
+    v57  Extend { value=v56, kind=I32 }                   -> -
     v58  Extend { value=v56, kind=I32 }                   -> -
     v59  Extend { value=v33, kind=I32 }                   -> -
     v60  LoadLocal { off=-28, kind=I32, volatile }        -> x11
     v61  Binop { op=div, lhs=v33, rhs=v60 }               -> - [div32]
     v62  Binop { op=mul, lhs=v61, rhs=v60 }               -> -
     v63  Binop { op=mod, lhs=v33, rhs=v60 }               -> x2 [div32]
-    v64  Extend { value=v63, kind=I32, nsw }              -> -
+    v64  Extend { value=v63, kind=I32 }                   -> -
     v65  Extend { value=v63, kind=I32 }                   -> -
     v66  Binop { op=ne, lhs=v46, rhs=v56 }                -> x0 [cmp32]
     terminator Bz { cond=v66, target=b2, fall=b209 }
@@ -116,14 +116,14 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v122 Extend { value=v101, kind=I32 }                  -> -
     v123 LoadLocal { off=-27, kind=I32, volatile }        -> x10
     v124 Binop { op=div, lhs=v101, rhs=v123 }             -> x10 [div32]
-    v125 Extend { value=v124, kind=I32, nsw }             -> -
+    v125 Extend { value=v124, kind=I32 }                  -> -
     v126 Extend { value=v124, kind=I32 }                  -> -
     v127 Extend { value=v101, kind=I32 }                  -> -
     v128 LoadLocal { off=-27, kind=I32, volatile }        -> x11
     v129 Binop { op=div, lhs=v101, rhs=v128 }             -> - [div32]
     v130 Binop { op=mul, lhs=v129, rhs=v128 }             -> -
     v131 Binop { op=mod, lhs=v101, rhs=v128 }             -> x2 [div32]
-    v132 Extend { value=v131, kind=I32, nsw }             -> -
+    v132 Extend { value=v131, kind=I32 }                  -> -
     v133 Extend { value=v131, kind=I32 }                  -> -
     v134 Binop { op=ne, lhs=v114, rhs=v124 }              -> x0 [cmp32]
     terminator Bz { cond=v134, target=b7, fall=b207 }
@@ -188,14 +188,14 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v192 Extend { value=v169, kind=I32 }                  -> -
     v193 LoadLocal { off=-26, kind=I32, volatile }        -> x10
     v194 Binop { op=div, lhs=v169, rhs=v193 }             -> x10 [div32]
-    v195 Extend { value=v194, kind=I32, nsw }             -> -
+    v195 Extend { value=v194, kind=I32 }                  -> -
     v196 Extend { value=v194, kind=I32 }                  -> -
     v197 Extend { value=v169, kind=I32 }                  -> -
     v198 LoadLocal { off=-26, kind=I32, volatile }        -> x11
     v199 Binop { op=div, lhs=v169, rhs=v198 }             -> - [div32]
     v200 Binop { op=mul, lhs=v199, rhs=v198 }             -> -
     v201 Binop { op=mod, lhs=v169, rhs=v198 }             -> x2 [div32]
-    v202 Extend { value=v201, kind=I32, nsw }             -> -
+    v202 Extend { value=v201, kind=I32 }                  -> -
     v203 Extend { value=v201, kind=I32 }                  -> -
     v204 Binop { op=ne, lhs=v184, rhs=v194 }              -> x0 [cmp32]
     terminator Bz { cond=v204, target=b12, fall=b205 }
@@ -257,14 +257,14 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v259 Extend { value=v239, kind=I32 }                  -> -
     v260 LoadLocal { off=-25, kind=I32, volatile }        -> x10
     v261 Binop { op=div, lhs=v239, rhs=v260 }             -> x10 [div32]
-    v262 Extend { value=v261, kind=I32, nsw }             -> -
+    v262 Extend { value=v261, kind=I32 }                  -> -
     v263 Extend { value=v261, kind=I32 }                  -> -
     v264 Extend { value=v239, kind=I32 }                  -> -
     v265 LoadLocal { off=-25, kind=I32, volatile }        -> x11
     v266 Binop { op=div, lhs=v239, rhs=v265 }             -> - [div32]
     v267 Binop { op=mul, lhs=v266, rhs=v265 }             -> -
     v268 Binop { op=mod, lhs=v239, rhs=v265 }             -> x2 [div32]
-    v269 Extend { value=v268, kind=I32, nsw }             -> -
+    v269 Extend { value=v268, kind=I32 }                  -> -
     v270 Extend { value=v268, kind=I32 }                  -> -
     v271 Binop { op=ne, lhs=v251, rhs=v261 }              -> x0 [cmp32]
     terminator Bz { cond=v271, target=b17, fall=b203 }
@@ -328,14 +328,14 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v328 Extend { value=v306, kind=I32 }                  -> -
     v329 LoadLocal { off=-24, kind=I32, volatile }        -> x10
     v330 Binop { op=div, lhs=v306, rhs=v329 }             -> x10 [div32]
-    v331 Extend { value=v330, kind=I32, nsw }             -> -
+    v331 Extend { value=v330, kind=I32 }                  -> -
     v332 Extend { value=v330, kind=I32 }                  -> -
     v333 Extend { value=v306, kind=I32 }                  -> -
     v334 LoadLocal { off=-24, kind=I32, volatile }        -> x11
     v335 Binop { op=div, lhs=v306, rhs=v334 }             -> - [div32]
     v336 Binop { op=mul, lhs=v335, rhs=v334 }             -> -
     v337 Binop { op=mod, lhs=v306, rhs=v334 }             -> x2 [div32]
-    v338 Extend { value=v337, kind=I32, nsw }             -> -
+    v338 Extend { value=v337, kind=I32 }                  -> -
     v339 Extend { value=v337, kind=I32 }                  -> -
     v340 Binop { op=ne, lhs=v320, rhs=v330 }              -> x0 [cmp32]
     terminator Bz { cond=v340, target=b22, fall=b201 }
@@ -384,7 +384,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v382 Imm(0)                                           -> -
     v383 Imm(0)                                           -> -
     v384 Imm(1)                                           -> -
-    v385 Extend { value=v374, kind=I32, nsw }             -> -
+    v385 Extend { value=v374, kind=I32 }                  -> -
     v386 Extend { value=v374, kind=I32 }                  -> -
     v387 Extend { value=v374, kind=I32 }                  -> -
     v388 Imm(0)                                           -> -
@@ -393,14 +393,14 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v391 Extend { value=v374, kind=I32 }                  -> -
     v392 LoadLocal { off=-23, kind=I32, volatile }        -> x8
     v393 Binop { op=div, lhs=v374, rhs=v392 }             -> x8 [div32]
-    v394 Extend { value=v393, kind=I32, nsw }             -> -
+    v394 Extend { value=v393, kind=I32 }                  -> -
     v395 Extend { value=v393, kind=I32 }                  -> -
     v396 Extend { value=v374, kind=I32 }                  -> -
     v397 LoadLocal { off=-23, kind=I32, volatile }        -> x9
     v398 Binop { op=div, lhs=v374, rhs=v397 }             -> - [div32]
     v399 Binop { op=mul, lhs=v398, rhs=v397 }             -> -
     v400 Binop { op=mod, lhs=v374, rhs=v397 }             -> x2 [div32]
-    v401 Extend { value=v400, kind=I32, nsw }             -> -
+    v401 Extend { value=v400, kind=I32 }                  -> -
     v402 Extend { value=v400, kind=I32 }                  -> -
     v403 Binop { op=ne, lhs=v374, rhs=v393 }              -> x0 [cmp32]
     terminator Bz { cond=v403, target=b27, fall=b199 }
@@ -463,7 +463,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v447 Imm(-1)                                          -> -
     v448 Imm(0)                                           -> -
     v449 Neg(v437)                                        -> x8
-    v450 Extend { value=v449, kind=I32, nsw }             -> -
+    v450 Extend { value=v449, kind=I32 }                  -> -
     v451 Extend { value=v449, kind=I32 }                  -> -
     v452 Extend { value=v437, kind=I32 }                  -> -
     v453 Imm(0)                                           -> -
@@ -472,14 +472,14 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v456 Extend { value=v437, kind=I32 }                  -> -
     v457 LoadLocal { off=-22, kind=I32, volatile }        -> x9
     v458 Binop { op=div, lhs=v437, rhs=v457 }             -> x9 [div32]
-    v459 Extend { value=v458, kind=I32, nsw }             -> -
+    v459 Extend { value=v458, kind=I32 }                  -> -
     v460 Extend { value=v458, kind=I32 }                  -> -
     v461 Extend { value=v437, kind=I32 }                  -> -
     v462 LoadLocal { off=-22, kind=I32, volatile }        -> x10
     v463 Binop { op=div, lhs=v437, rhs=v462 }             -> - [div32]
     v464 Binop { op=mul, lhs=v463, rhs=v462 }             -> -
     v465 Binop { op=mod, lhs=v437, rhs=v462 }             -> x2 [div32]
-    v466 Extend { value=v465, kind=I32, nsw }             -> -
+    v466 Extend { value=v465, kind=I32 }                  -> -
     v467 Extend { value=v465, kind=I32 }                  -> -
     v468 Binop { op=ne, lhs=v449, rhs=v458 }              -> x0 [cmp32]
     terminator Bz { cond=v468, target=b35, fall=b37 }
@@ -544,14 +544,14 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v524 Extend { value=v503, kind=I32 }                  -> -
     v525 LoadLocal { off=-21, kind=I32, volatile }        -> x10
     v526 Binop { op=div, lhs=v503, rhs=v525 }             -> x10 [div32]
-    v527 Extend { value=v526, kind=I32, nsw }             -> -
+    v527 Extend { value=v526, kind=I32 }                  -> -
     v528 Extend { value=v526, kind=I32 }                  -> -
     v529 Extend { value=v503, kind=I32 }                  -> -
     v530 LoadLocal { off=-21, kind=I32, volatile }        -> x11
     v531 Binop { op=div, lhs=v503, rhs=v530 }             -> - [div32]
     v532 Binop { op=mul, lhs=v531, rhs=v530 }             -> -
     v533 Binop { op=mod, lhs=v503, rhs=v530 }             -> x2 [div32]
-    v534 Extend { value=v533, kind=I32, nsw }             -> -
+    v534 Extend { value=v533, kind=I32 }                  -> -
     v535 Extend { value=v533, kind=I32 }                  -> -
     v536 Binop { op=ne, lhs=v516, rhs=v526 }              -> x0 [cmp32]
     terminator Bz { cond=v536, target=b40, fall=b197 }
@@ -615,14 +615,14 @@ fn ent_pc=1 n_params=0 variadic=false locals=28
     v593 Extend { value=v571, kind=I32 }                  -> -
     v594 LoadLocal { off=-20, kind=I32, volatile }        -> x10
     v595 Binop { op=div, lhs=v571, rhs=v594 }             -> x10 [div32]
-    v596 Extend { value=v595, kind=I32, nsw }             -> -
+    v596 Extend { value=v595, kind=I32 }                  -> -
     v597 Extend { value=v595, kind=I32 }                  -> -
     v598 Extend { value=v571, kind=I32 }                  -> -
     v599 LoadLocal { off=-20, kind=I32, volatile }        -> x11
     v600 Binop { op=div, lhs=v571, rhs=v599 }             -> - [div32]
     v601 Binop { op=mul, lhs=v600, rhs=v599 }             -> -
     v602 Binop { op=mod, lhs=v571, rhs=v599 }             -> x2 [div32]
-    v603 Extend { value=v602, kind=I32, nsw }             -> -
+    v603 Extend { value=v602, kind=I32 }                  -> -
     v604 Extend { value=v602, kind=I32 }                  -> -
     v605 Binop { op=ne, lhs=v585, rhs=v595 }              -> x0 [cmp32]
     terminator Bz { cond=v605, target=b45, fall=b195 }
@@ -4268,7 +4268,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=17
     v201 Extend { value=v200, kind=I32 }                  -> -
     v202 LoadLocal { off=-2, kind=I32, volatile }         -> x6
     v203 Binop { op=div, lhs=v200, rhs=v202 }             -> x0 [div32]
-    v204 Extend { value=v203, kind=I32, nsw }             -> x0
+    v204 Extend { value=v203, kind=I32 }                  -> x0
     v205 LocalAddr(-17)                                   -> x7
     v206 Extend { value=v193, kind=I32 }                  -> -
     v207 LoadIndexed { base=v205, index=v193, scale=4, kind=I32 } -> x2

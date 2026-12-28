@@ -1231,7 +1231,7 @@ fn ent_pc=497 n_params=1 variadic=false locals=4
     v181 Imm(16)                                          -> x0
     v182 Extend { value=v164, kind=I32 }                  -> -
     v183 Binop { op=div, lhs=v181, rhs=v164 }             -> x0 [div32]
-    v184 Extend { value=v183, kind=I32, nsw }             -> -
+    v184 Extend { value=v183, kind=I32 }                  -> -
     v185 Binop { op=lt, lhs=v179, rhs=v183 }              -> x0 [cmp32]
     terminator Bz { cond=v185, target=b17, fall=b2 }
   block 17  start_pc=0
@@ -5538,7 +5538,7 @@ fn ent_pc=503 n_params=0 variadic=false locals=10
     v293 Imm(16)                                          -> x0
     v294 Extend { value=v278, kind=I32 }                  -> -
     v295 Binop { op=div, lhs=v293, rhs=v278 }             -> x0 [div32]
-    v296 Extend { value=v295, kind=I32, nsw }             -> -
+    v296 Extend { value=v295, kind=I32 }                  -> -
     v297 Binop { op=lt, lhs=v291, rhs=v295 }              -> x0 [cmp32]
     terminator Bz { cond=v297, target=b56, fall=b25 }
   block 56  start_pc=0

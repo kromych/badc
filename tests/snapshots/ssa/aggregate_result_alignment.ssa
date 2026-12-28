@@ -324,7 +324,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=2
     v65  Binop { op=sub, lhs=v63, rhs=v64 }               -> x1
     v66  Extend { value=v65, kind=I32 }                   -> -
     v67  Binop { op=add, lhs=v61, rhs=v65 }               -> x1
-    v68  Extend { value=v67, kind=I32, nsw }              -> -
+    v68  Extend { value=v67, kind=I32 }                   -> -
     v69  LocalAddr(-66)                                   -> x0
     v70  Imm(0)                                           -> -
     v71  Imm(0)                                           -> -
@@ -371,7 +371,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=2
     v112 Extend { value=v110, kind=I32 }                  -> -
     v113 Extend { value=v110, kind=I32 }                  -> -
     v114 Binop { op=add, lhs=v67, rhs=v110 }              -> x1
-    v115 Extend { value=v114, kind=I32, nsw }             -> -
+    v115 Extend { value=v114, kind=I32 }                  -> -
     v116 Imm(0)                                           -> -
     v117 Imm(3)                                           -> -
     v118 LocalAddr(-67)                                   -> x0
@@ -401,7 +401,7 @@ fn ent_pc=7 n_params=1 variadic=false locals=2
     v142 Extend { value=v140, kind=I32 }                  -> -
     v143 Extend { value=v140, kind=I32 }                  -> -
     v144 Binop { op=add, lhs=v114, rhs=v140 }             -> x1
-    v145 Extend { value=v144, kind=I32, nsw }             -> -
+    v145 Extend { value=v144, kind=I32 }                  -> -
     v146 LocalAddr(-65)                                   -> -
     v147 Imm(0)                                           -> -
     v148 Imm(0)                                           -> -
@@ -433,12 +433,12 @@ fn ent_pc=7 n_params=1 variadic=false locals=2
     v174 Extend { value=v172, kind=I32 }                  -> -
     v175 Extend { value=v172, kind=I32 }                  -> -
     v176 Binop { op=add, lhs=v144, rhs=v172 }             -> x0
-    v177 Extend { value=v176, kind=I32, nsw }             -> -
+    v177 Extend { value=v176, kind=I32 }                  -> -
     v178 Imm(0)                                           -> -
     v179 BinopI { op=mul, lhs=v54, rhs_imm=100 }          -> x1
     v180 Extend { value=v179, kind=I32, nsw }             -> -
     v181 Binop { op=add, lhs=v176, rhs=v179 }             -> x0
-    v182 Extend { value=v181, kind=I32, nsw }             -> -
+    v182 Extend { value=v181, kind=I32 }                  -> -
     v183 Imm(0)                                           -> -
     v184 Imm(0)                                           -> -
     v185 Imm(0)                                           -> -
@@ -490,10 +490,10 @@ fn ent_pc=7 n_params=1 variadic=false locals=2
     v231 Imm(0)                                           -> -
     v232 Imm(0)                                           -> -
     v233 BinopI { op=add, lhs=v181, rhs_imm=3 }           -> x0
-    v234 Extend { value=v233, kind=I32, nsw }             -> -
+    v234 Extend { value=v233, kind=I32 }                  -> -
     v235 Imm(0)                                           -> -
     v236 BinopI { op=sub, lhs=v233, rhs_imm=3 }           -> x0
-    v237 Extend { value=v236, kind=I32, nsw }             -> -
+    v237 Extend { value=v236, kind=I32 }                  -> -
     v238 Extend { value=v236, kind=I32 }                  -> -
     terminator Return(v236)
 ; --- SSA dump (ok=true) ent_pc=9 ---
@@ -624,7 +624,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=4
     v12  BinopI { op=sub, lhs=v11, rhs_imm=2 }            -> x1
     v13  Extend { value=v12, kind=I32 }                   -> -
     v14  Binop { op=add, lhs=v9, rhs=v12 }                -> x1
-    v15  Extend { value=v14, kind=I32, nsw }              -> -
+    v15  Extend { value=v14, kind=I32 }                   -> -
     v16  LocalAddr(-46)                                   -> x0
     v17  Imm(2)                                           -> -
     v18  Imm(2)                                           -> x6
@@ -668,7 +668,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=4
     v56  Extend { value=v54, kind=I32 }                   -> -
     v57  Extend { value=v54, kind=I32 }                   -> -
     v58  Binop { op=add, lhs=v14, rhs=v54 }               -> x1
-    v59  Extend { value=v58, kind=I32, nsw }              -> -
+    v59  Extend { value=v58, kind=I32 }                   -> -
     v60  Imm(2)                                           -> -
     v61  LocalAddr(-47)                                   -> x0
     v62  Imm(2)                                           -> -
@@ -696,7 +696,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=4
     v84  Extend { value=v82, kind=I32 }                   -> -
     v85  Extend { value=v82, kind=I32 }                   -> -
     v86  Binop { op=add, lhs=v58, rhs=v82 }               -> x0
-    v87  Extend { value=v86, kind=I32, nsw }              -> -
+    v87  Extend { value=v86, kind=I32 }                   -> -
     v88  Extend { value=v86, kind=I32 }                   -> -
     v89  LifetimeEnd(-47)                                 -> -
     v90  LifetimeEnd(-46)                                 -> -
@@ -770,7 +770,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=4
     v150 Extend { value=v148, kind=I32 }                  -> -
     v151 Extend { value=v148, kind=I32 }                  -> -
     v152 Binop { op=add, lhs=v108, rhs=v148 }             -> x1
-    v153 Extend { value=v152, kind=I32, nsw }             -> -
+    v153 Extend { value=v152, kind=I32 }                  -> -
     v154 Imm(4)                                           -> -
     v155 LocalAddr(-50)                                   -> x0
     v156 Imm(4)                                           -> -
@@ -798,7 +798,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=4
     v178 Extend { value=v176, kind=I32 }                  -> -
     v179 Extend { value=v176, kind=I32 }                  -> -
     v180 Binop { op=add, lhs=v152, rhs=v176 }             -> x1
-    v181 Extend { value=v180, kind=I32, nsw }             -> -
+    v181 Extend { value=v180, kind=I32 }                  -> -
     v182 LocalAddr(-48)                                   -> -
     v183 Imm(4)                                           -> -
     v184 Imm(64)                                          -> -
@@ -827,7 +827,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=4
     v207 Extend { value=v205, kind=I32 }                  -> -
     v208 Extend { value=v205, kind=I32 }                  -> -
     v209 Binop { op=add, lhs=v180, rhs=v205 }             -> x0
-    v210 Extend { value=v209, kind=I32, nsw }             -> -
+    v210 Extend { value=v209, kind=I32 }                  -> -
     v211 Extend { value=v209, kind=I32 }                  -> -
     v212 LifetimeEnd(-48)                                 -> -
     v213 LifetimeEnd(-50)                                 -> -

@@ -57,7 +57,7 @@ fn ent_pc=20 n_params=0 variadic=false locals=4
     v147 BinopI { op=and, lhs=v145, rhs_imm=4294967295 }  -> -
     v148 Extend { value=v145, kind=I32 }                  -> -
     v149 BinopI { op=add, lhs=v145, rhs_imm=1 }           -> x0
-    v150 Extend { value=v149, kind=I32, nsw }             -> -
+    v150 Extend { value=v149, kind=I32 }                  -> -
     v151 Extend { value=v149, kind=I32 }                  -> -
     v152 LifetimeEnd(-3)                                  -> -
     v153 LifetimeEnd(-4)                                  -> -

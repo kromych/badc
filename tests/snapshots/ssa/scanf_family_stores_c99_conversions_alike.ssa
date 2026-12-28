@@ -660,7 +660,7 @@ fn ent_pc=9 n_params=0 variadic=false locals=38
     v434 BinopI { op=and, lhs=v3, rhs_imm=4294967295 }    -> -
     v435 Extend { value=v3, kind=I32 }                    -> -
     v436 BinopI { op=add, lhs=v3, rhs_imm=1 }             -> x0
-    v437 Extend { value=v436, kind=I32, nsw }             -> -
+    v437 Extend { value=v436, kind=I32 }                  -> -
     v438 Extend { value=v436, kind=I32 }                  -> -
     v439 LifetimeEnd(-33)                                 -> -
     v440 LifetimeEnd(-35)                                 -> -

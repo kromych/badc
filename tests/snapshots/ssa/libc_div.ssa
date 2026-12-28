@@ -51,14 +51,14 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v8   Extend { value=v5, kind=I32 }                    -> -
     v9   Imm(0)                                           -> -
     v10  Binop { op=div, lhs=v2, rhs=v5 }                 -> x6 [div32]
-    v11  Extend { value=v10, kind=I32, nsw }              -> -
+    v11  Extend { value=v10, kind=I32 }                   -> -
     v12  Imm(0)                                           -> -
     v13  Imm(0)                                           -> -
     v14  Imm(0)                                           -> -
     v15  Binop { op=div, lhs=v2, rhs=v5 }                 -> - [div32]
     v16  Binop { op=mul, lhs=v10, rhs=v5 }                -> x1
     v17  Binop { op=sub, lhs=v2, rhs=v16 }                -> x3
-    v18  Extend { value=v17, kind=I32, nsw }              -> -
+    v18  Extend { value=v17, kind=I32 }                   -> -
     v19  Imm(0)                                           -> -
     v20  Imm(0)                                           -> -
     v21  Imm(0)                                           -> -
@@ -97,14 +97,14 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v48  Extend { value=v45, kind=I32 }                   -> -
     v49  Imm(0)                                           -> -
     v50  Binop { op=div, lhs=v42, rhs=v45 }               -> x6 [div32]
-    v51  Extend { value=v50, kind=I32, nsw }              -> -
+    v51  Extend { value=v50, kind=I32 }                   -> -
     v52  Imm(0)                                           -> -
     v53  Imm(0)                                           -> -
     v54  Imm(0)                                           -> -
     v55  Binop { op=div, lhs=v42, rhs=v45 }               -> - [div32]
     v56  Binop { op=mul, lhs=v50, rhs=v45 }               -> x1
     v57  Binop { op=sub, lhs=v42, rhs=v56 }               -> x3
-    v58  Extend { value=v57, kind=I32, nsw }              -> -
+    v58  Extend { value=v57, kind=I32 }                   -> -
     v59  Imm(0)                                           -> -
     v60  Imm(0)                                           -> -
     v61  Imm(0)                                           -> -

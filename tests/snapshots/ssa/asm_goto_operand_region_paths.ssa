@@ -272,13 +272,13 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
   block 30  start_pc=0
     v163 Extend { value=v44, kind=I32 }                   -> -
     v164 BinopI { op=add, lhs=v44, rhs_imm=2 }            -> x0
-    v165 Extend { value=v164, kind=I32, nsw }             -> -
+    v165 Extend { value=v164, kind=I32 }                  -> -
     v166 Extend { value=v164, kind=I32 }                  -> -
     terminator Jmp(b27)
   block 31  start_pc=0
     v153 Extend { value=v39, kind=I32 }                   -> -
     v154 BinopI { op=add, lhs=v39, rhs_imm=2 }            -> x0
-    v155 Extend { value=v154, kind=I32, nsw }             -> -
+    v155 Extend { value=v154, kind=I32 }                  -> -
     v156 Extend { value=v154, kind=I32 }                  -> -
     terminator Jmp(b24)
   block 32  start_pc=0

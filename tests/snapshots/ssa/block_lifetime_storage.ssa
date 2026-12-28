@@ -222,7 +222,7 @@ fn ent_pc=7 n_params=0 variadic=false locals=2
     v177 Extend { value=v165, kind=I32 }                  -> -
     v178 LoadLocal { off=-1, kind=I32 }                   -> x2
     v179 Binop { op=add, lhs=v165, rhs=v178 }             -> x2
-    v180 Extend { value=v179, kind=I32, nsw }             -> -
+    v180 Extend { value=v179, kind=I32 }                  -> -
     v181 LifetimeEnd(-1)                                  -> -
     v182 Extend { value=v149, kind=I32 }                  -> -
     v183 BinopI { op=add, lhs=v149, rhs_imm=1 }           -> x0

@@ -85,13 +85,13 @@ fn ent_pc=10 n_params=1 variadic=false locals=256
     v30  Imm(0)                                           -> -
     v31  LoadLocal { off=-256, kind=I8, volatile }        -> x1
     v32  Binop { op=add, lhs=v25, rhs=v31 }               -> x0
-    v33  Extend { value=v32, kind=I32, nsw }              -> -
+    v33  Extend { value=v32, kind=I32 }                   -> -
     v34  LocalAddr(-256)                                  -> -
     v35  Imm(2047)                                        -> -
     v36  BinopI { op=add, lhs=v29, rhs_imm=2047 }         -> -
     v37  LoadLocal { off=-256, disp=2047, kind=I8, volatile } -> x1
     v38  Binop { op=sub, lhs=v32, rhs=v37 }               -> x0
-    v39  Extend { value=v38, kind=I32, nsw }              -> -
+    v39  Extend { value=v38, kind=I32 }                   -> -
     v40  Extend { value=v38, kind=I32 }                   -> -
     v41  LifetimeEnd(-256)                                -> -
     terminator Return(v38)
@@ -741,7 +741,7 @@ fn ent_pc=12 n_params=0 variadic=false locals=13
     v482 Extend { value=v395, kind=I32 }                  -> -
     v483 Extend { value=v402, kind=I32 }                  -> -
     v484 Binop { op=add, lhs=v395, rhs=v402 }             -> x0
-    v485 Extend { value=v484, kind=I32, nsw }             -> x0
+    v485 Extend { value=v484, kind=I32 }                  -> x0
     v486 Imm(2)                                           -> -
     v487 BinopI { op=shru, lhs=v485, rhs_imm=63 }         -> x1
     v488 Binop { op=add, lhs=v485, rhs=v487 }             -> x0
@@ -769,7 +769,7 @@ fn ent_pc=12 n_params=0 variadic=false locals=13
     v506 LocalAddr(-12)                                   -> -
     v507 Extend { value=v395, kind=I32 }                  -> -
     v508 BinopI { op=sub, lhs=v395, rhs_imm=1 }           -> x0
-    v509 Extend { value=v508, kind=I32, nsw }             -> -
+    v509 Extend { value=v508, kind=I32 }                  -> -
     v510 StoreLocal { off=-12, value=v508, kind=I32 }     -> -
     v511 LocalAddr(-7)                                    -> -
     v512 LocalAddr(-12)                                   -> -
@@ -794,7 +794,7 @@ fn ent_pc=12 n_params=0 variadic=false locals=13
     v527 Extend { value=v395, kind=I32 }                  -> -
     v528 Extend { value=v402, kind=I32 }                  -> -
     v529 Binop { op=add, lhs=v395, rhs=v402 }             -> x0
-    v530 Extend { value=v529, kind=I32, nsw }             -> x0
+    v530 Extend { value=v529, kind=I32 }                  -> x0
     v531 Imm(2)                                           -> -
     v532 BinopI { op=shru, lhs=v530, rhs_imm=63 }         -> x2
     v533 Binop { op=add, lhs=v530, rhs=v532 }             -> x0

@@ -141,11 +141,11 @@ fn ent_pc=9 n_params=2 variadic=false locals=0
     v5   Imm(0)                                           -> -
     v6   Imm(0)                                           -> -
     v7   Binop { op=div, lhs=v1, rhs=v3 }                 -> x0 [div32]
-    v8   Extend { value=v7, kind=I32, nsw }               -> x1
+    v8   Extend { value=v7, kind=I32 }                    -> x1
     v9   Imm(0)                                           -> -
     v10  Binop { op=mul, lhs=v7, rhs=v3 }                 -> x0
     v11  Binop { op=sub, lhs=v1, rhs=v10 }                -> x2
-    v12  Extend { value=v11, kind=I32, nsw }              -> x0
+    v12  Extend { value=v11, kind=I32 }                   -> x0
     v13  Imm(0)                                           -> -
     v14  Imm(0)                                           -> -
     v15  Imm(0)                                           -> -

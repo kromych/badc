@@ -123,7 +123,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v90  Imm(0)                                           -> -
     v91  Extend { value=v87, kind=I32 }                   -> -
     v92  BinopI { op=add, lhs=v87, rhs_imm=3 }            -> x0
-    v93  Extend { value=v92, kind=I32, nsw }              -> -
+    v93  Extend { value=v92, kind=I32 }                   -> -
     v94  Imm(9)                                           -> -
     v95  BinopI { op=ne, lhs=v92, rhs_imm=9 }             -> x0 [cmp32]
     terminator Bz { cond=v95, target=b5, fall=b4 }

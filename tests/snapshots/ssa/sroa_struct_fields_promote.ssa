@@ -111,9 +111,9 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v105 Imm(0)                                           -> -
     v106 Extend { value=v99, kind=I32 }                   -> -
     v107 BinopI { op=shl, lhs=v99, rhs_imm=4 }            -> x0
-    v108 Extend { value=v107, kind=I32, nsw }             -> -
+    v108 Extend { value=v107, kind=I32 }                  -> -
     v109 Binop { op=add, lhs=v2, rhs=v107 }               -> x0
-    v110 Extend { value=v109, kind=I32, nsw }             -> x0
+    v110 Extend { value=v109, kind=I32 }                  -> x0
     v111 Extend { value=v110, kind=I32 }                  -> -
     v112 Extend { value=v110, kind=I32 }                  -> -
     v113 Imm(0)                                           -> -
@@ -299,9 +299,9 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v179 Imm(0)                                           -> -
     v180 Extend { value=v173, kind=I32 }                  -> -
     v181 BinopI { op=shl, lhs=v173, rhs_imm=4 }           -> x0
-    v182 Extend { value=v181, kind=I32, nsw }             -> -
+    v182 Extend { value=v181, kind=I32 }                  -> -
     v183 Binop { op=add, lhs=v2, rhs=v181 }               -> x0
-    v184 Extend { value=v183, kind=I32, nsw }             -> x0
+    v184 Extend { value=v183, kind=I32 }                  -> x0
     v185 Extend { value=v184, kind=I32 }                  -> -
     v186 Extend { value=v184, kind=I32 }                  -> -
     v187 Imm(0)                                           -> -

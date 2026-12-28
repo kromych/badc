@@ -2188,7 +2188,7 @@ fn ent_pc=397 n_params=2 variadic=false locals=5
     v423 Extend { value=v422, kind=I32 }                  -> -
     v424 Imm(16)                                          -> x0
     v425 Binop { op=div, lhs=v424, rhs=v77 }              -> x0 [div32]
-    v426 Extend { value=v425, kind=I32, nsw }             -> -
+    v426 Extend { value=v425, kind=I32 }                  -> -
     v427 Binop { op=lt, lhs=v422, rhs=v425 }              -> x0 [cmp32]
     terminator Bz { cond=v427, target=b43, fall=b11 }
   block 43  start_pc=0

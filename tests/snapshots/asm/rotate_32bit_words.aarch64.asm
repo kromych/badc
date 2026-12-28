@@ -145,7 +145,8 @@ Disassembly of section .text:
                	ldr	w1, [sp, #0x30]
                	mov	x0, x20
                	bl	<addr>
-               	ldr	w4, [sp, #0x30]
+               	ldr	w1, [sp, #0x30]
+               	mov	x4, x1
                	mov	x1, #0x0                // =0
                	mov	x2, x1
                	b	<addr>
@@ -166,7 +167,8 @@ Disassembly of section .text:
                	bl	<addr>
                	mov	x1, #0x20               // =32
                	ldr	w2, [sp, #0x30]
-               	sub	x4, x1, x2
+               	sub	x1, x1, x2
+               	mov	x4, x1
                	mov	x1, #0x0                // =0
                	mov	x2, x1
                	b	<addr>

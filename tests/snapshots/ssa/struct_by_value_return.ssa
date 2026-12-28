@@ -97,7 +97,7 @@ fn ent_pc=3 n_params=2 variadic=false locals=0
     v14  Imm(0)                                           -> -
     v15  Extend { value=v1, kind=I32 }                    -> -
     v16  Binop { op=add, lhs=v0, rhs=v1 }                 -> x2
-    v17  Extend { value=v16, kind=I32, nsw }              -> -
+    v17  Extend { value=v16, kind=I32 }                   -> -
     v18  Imm(0)                                           -> -
     v19  Imm(0)                                           -> -
     v20  Imm(0)                                           -> -
@@ -108,7 +108,7 @@ fn ent_pc=3 n_params=2 variadic=false locals=0
     v25  Imm(0)                                           -> -
     v26  Extend { value=v8, kind=I32 }                    -> -
     v27  Binop { op=add, lhs=v4, rhs=v8 }                 -> x1
-    v28  Extend { value=v27, kind=I32, nsw }              -> -
+    v28  Extend { value=v27, kind=I32 }                   -> -
     v29  Imm(0)                                           -> -
     v30  Imm(0)                                           -> -
     v31  LifetimeEnd(0)                                   -> -
@@ -151,7 +151,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v23  Extend { value=v22, kind=I32 }                   -> -
     v24  Extend { value=v22, kind=I32 }                   -> -
     v25  BinopI { op=add, lhs=v22, rhs_imm=1185161 }      -> x0
-    v26  Extend { value=v25, kind=I32, nsw }              -> -
+    v26  Extend { value=v25, kind=I32 }                   -> -
     v27  Extend { value=v25, kind=I32 }                   -> -
     v28  Extend { value=v25, kind=I32 }                   -> -
     v29  Imm(0)                                           -> -
@@ -347,7 +347,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v183 Imm(0)                                           -> -
     v184 Extend { value=v162, kind=I32 }                  -> -
     v185 Binop { op=add, lhs=v147, rhs=v162 }             -> x1
-    v186 Extend { value=v185, kind=I32, nsw }             -> -
+    v186 Extend { value=v185, kind=I32 }                  -> -
     v187 Imm(0)                                           -> -
     v188 Imm(0)                                           -> -
     v189 Imm(0)                                           -> -
@@ -358,7 +358,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v194 Imm(0)                                           -> -
     v195 Extend { value=v165, kind=I32 }                  -> -
     v196 Binop { op=add, lhs=v150, rhs=v165 }             -> x0
-    v197 Extend { value=v196, kind=I32, nsw }             -> -
+    v197 Extend { value=v196, kind=I32 }                  -> -
     v198 Imm(0)                                           -> -
     v199 Imm(0)                                           -> -
     v200 LifetimeEnd(0)                                   -> -

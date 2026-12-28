@@ -95,7 +95,7 @@ fn ent_pc=1 n_params=2 variadic=false locals=0
     v61  Call { target_pc=1, args=[v1, v12], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v62  Extend { value=v61, kind=I32 }                   -> -
     v63  Binop { op=add, lhs=v15, rhs=v61 }               -> x15
-    v64  Extend { value=v63, kind=I32, nsw }              -> -
+    v64  Extend { value=v63, kind=I32 }                   -> -
     v65  Imm(0)                                           -> -
     terminator Jmp(b3)
   block 12  start_pc=0

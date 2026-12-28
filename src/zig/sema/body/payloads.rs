@@ -1,7 +1,7 @@
 //! Error and optional payloads, captures, and propagation.
 
-use super::super::CallPos;
 use super::super::comptime_val::*;
+use super::super::{CallPos, Peer};
 use super::{FnAnalyzer, LocalEntry, ResultLoc, Scope, UnwrapRef};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
@@ -450,9 +450,9 @@ impl<'a> FnAnalyzer<'a> {
             };
             let handler = self.coerce_hir(handler, hty);
             let else_ty = self.place_ptr_ty(&handler, hty, true);
-            let then_at = Some(self.expr_span(place_expr));
-            let else_at = Some(self.expr_span(rhs_expr));
-            let res_ty = self.peer(span, (then_ty, then_at), (else_ty, else_at));
+            let then_peer = Peer::typed(then_ty, Some(self.expr_span(place_expr)));
+            let else_peer = Peer::typed(else_ty, Some(self.expr_span(rhs_expr)));
+            let res_ty = self.peer(span, then_peer, else_peer);
             let else_ptr = HirExpr {
                 kind: HirExprKind::AddrOf(Box::new(handler)),
                 ty: else_ty,
@@ -887,7 +887,7 @@ impl<'a> FnAnalyzer<'a> {
             },
             _ => {
                 let at = Some(self.expr_span(lhs_expr));
-                let r = self.check_err_handler(rhs_expr, capture, (payload_ty, at), rl);
+                let r = self.check_err_handler(rhs_expr, capture, Peer::typed(payload_ty, at), rl);
                 self.check_branch(r, rl.ty())
             }
         };
@@ -899,9 +899,9 @@ impl<'a> FnAnalyzer<'a> {
         } else if rhs.ty == TypeId::NORETURN {
             payload_ty
         } else {
-            let l_at = Some(self.expr_span(lhs_expr));
-            let r_at = Some(self.expr_span(rhs_expr));
-            self.merge_type(target_ty, span, (payload_ty, l_at), (rhs.ty, r_at))
+            let l_peer = self.peer_of(&payload, self.expr_span(lhs_expr));
+            let r_peer = self.peer_of(&rhs, self.expr_span(rhs_expr));
+            self.merge_type(target_ty, span, l_peer, r_peer)
         };
         let ok_val = match discard {
             true => self.discard_value(payload),

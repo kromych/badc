@@ -15412,6 +15412,82 @@ pub fn main() u8 {
     run_zig_both(src, 42);
 }
 
+/// Zig resolves the peers of a merge at once. An integer whose value is
+/// known joins a type that holds the value; one that is not has to fit.
+#[test]
+fn a_known_integer_joins_what_its_value_coerces_to() {
+    let src = r#"
+fn Peer(a: anytype, b: anytype, c: anytype) type { return @TypeOf(a, b, c); }
+fn pick(n: u8, f: f32, i: i8) f32 {
+    return switch (n) {
+        0 => @as(u32, 7),
+        1 => f,
+        else => i,
+    };
+}
+pub fn main() u8 {
+    var f: f32 = 12;
+    var g: f64 = 2;
+    var small: u8 = 3;
+    var i: i8 = -3;
+    _ = .{ &f, &g, &small, &i };
+    var bad: u8 = 0;
+    if (@TypeOf(@as(u32, 12), f) != f32) bad |= 1;
+    if (@TypeOf(@as(u32, 12), small, f) != f32) bad |= 2;
+    if (@TypeOf(@as(i16, -3), f, g, 1, 2.5) != f64) bad |= 4;
+    if (@TypeOf(@as(u32, 5), i) != u32) bad |= 8;
+    if (@TypeOf(small, @as(i8, 5)) != u8 or @TypeOf(i, @as(u8, 5)) != i8) bad |= 16;
+    const x = if (f > 3) @as(u32, 4) else f;
+    if (@TypeOf(x) != f32 or x != 4) bad |= 32;
+    if (pick(0, f, i) + pick(1, f, i) + pick(2, f, i) != 16) bad |= 64;
+    if (small + @as(i8, 4) != 7) bad |= 128;
+    if (@TypeOf(@as(c_longdouble, 1), g, f) == c_longdouble) return 200;
+    if (@TypeOf(&[2]u8{ 1, 2 }, &[3]u8{ 1, 2, 3 }, @as([*]const u8, &.{})) != [*]const u8) return 201;
+    return bad;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
+/// The conflicts that Zig reports between the peers of a merge.
+#[test]
+fn peers_that_do_not_join_are_named() {
+    let vars = "var u: u8 = 1; var w: u32 = 1; var i: i8 = 1; var f: f32 = 1; var c = true;
+        _ = .{ &u, &w, &i, &f, &c };";
+    for (merge, want) in [
+        ("@TypeOf(w, f)", "incompatible types: `u32` and `f32`"),
+        ("@TypeOf(f, u, w)", "incompatible types: `f32` and `u32`"),
+        ("@TypeOf(u, i)", "incompatible types: `u8` and `i8`"),
+        ("if (c) u else i", "incompatible types: `u8` and `i8`"),
+        ("w + i", "incompatible types: `u32` and `i8`"),
+        (
+            "if (c) @as(u32, 16777217) else f",
+            "type `f32` cannot represent integer value `16777217`",
+        ),
+        (
+            "if (c) .{ w, 1 } else .{ f, 2 }",
+            "struct field `0` has conflicting types",
+        ),
+        (
+            "@TypeOf(&[2]u8{ 1, 2 }, @as([]const u16, &.{}))",
+            "incompatible types: `*const [2]u8` and `[]const u16`",
+        ),
+        (
+            "@TypeOf(@as([*]const u8, &.{}), @as([]const u8, &.{}))",
+            "incompatible types: `[*]const u8` and `[]const u8`",
+        ),
+        (
+            "@TypeOf(@as([]const u8, &.{}), @as([*]const u8, &.{}))",
+            "incompatible types: `[]const u8` and `[*]const u8`",
+        ),
+    ] {
+        let src = format!("pub fn main() void {{ {vars} const x = {merge}; _ = x; }}");
+        let errs = compile_errors(&src);
+        let first = errs.first().map_or("", |e| e.message.as_str());
+        assert_eq!(first, want, "{merge}");
+    }
+}
+
 /// At comptime `try` returns, and the `else` of a `while` captures, an error
 /// of the operand's error set.
 #[test]

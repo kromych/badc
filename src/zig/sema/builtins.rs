@@ -484,13 +484,13 @@ impl Sema {
                 });
                 let mut peers = Vec::new();
                 for (cv, &a) in vals?.into_iter().zip(args) {
-                    let ty = match cv.val {
-                        ComptimeVal::FnTemplate(key) if cv.ty == TypeId::TYPE => {
-                            self.fn_template_value(key).ty
-                        }
-                        _ => cv.ty,
-                    };
-                    peers.push((ty, Some(self.expr_span(file, a))));
+                    let mut peer = Peer::valued(&cv, Some(self.expr_span(file, a)));
+                    if let ComptimeVal::FnTemplate(key) = cv.val
+                        && cv.ty == TypeId::TYPE
+                    {
+                        peer.ty = self.fn_template_value(key).ty;
+                    }
+                    peers.push(peer);
                 }
                 let res_ty = self.peer_types_at(file, span, &peers);
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(res_ty)))
@@ -1214,7 +1214,8 @@ impl Sema {
                 let a = self.arg_val(file, cid, frame, lhs, None)?;
                 let b = self.arg_val(file, cid, frame, rhs, None)?;
                 let (a_at, b_at) = (self.expr_span(file, lhs), self.expr_span(file, rhs));
-                let ty = self.peer_type_at(file, span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
+                let (pa, pb) = (Peer::valued(&a, Some(a_at)), Peer::valued(&b, Some(b_at)));
+                let ty = self.peer_type_at(file, span, pa, pb);
                 let a = self.coerce_comptime(file, span, a, ty);
                 let b = self.coerce_comptime(file, span, b, ty);
                 if !self.check_overflow_type(file, span, ty) {
@@ -2394,8 +2395,8 @@ impl Sema {
         if self.types.is_int(scalar) || self.types.is_float(scalar) {
             return Some(ty);
         }
-        let l = self.types.type_name(lhs.0);
-        let r = self.types.type_name(rhs.0);
+        let l = self.types.type_name(lhs.ty);
+        let r = self.types.type_name(rhs.ty);
         self.err(
             file,
             span,
@@ -2415,7 +2416,8 @@ impl Sema {
         a: TypedComptime,
         b: TypedComptime,
     ) -> Option<TypedComptime> {
-        let pty = self.division_builtin_type(file, span, (a.ty, None), (b.ty, None))?;
+        let (pa, pb) = (Peer::valued(&a, None), Peer::valued(&b, None));
+        let pty = self.division_builtin_type(file, span, pa, pb)?;
         if matches!(a.val, ComptimeVal::RuntimeValue) || matches!(b.val, ComptimeVal::RuntimeValue)
         {
             return Some(TypedComptime::new(pty, ComptimeVal::RuntimeValue));
@@ -2638,20 +2640,20 @@ impl Sema {
             true => core::cmp::Ordering::Greater,
             false => core::cmp::Ordering::Less,
         };
-        let ((first, first_at), rest) = vals.split_first()?;
-        let mut best = first.clone();
-        for (cur, cur_at) in rest {
-            let val = self.pick_min_max(&best, cur, want);
-            let ty = self.peer_type_at(
-                file,
-                span,
-                (best.ty, Some(*first_at)),
-                (cur.ty, Some(*cur_at)),
-            );
-            best = TypedComptime::new(ty, val);
-        }
         let ops: Vec<_> = vals.iter().map(|(v, _)| (v.ty, Some(&v.val))).collect();
-        let ty = self.min_max_types(&ops, is_max).map_or(best.ty, |(r, _)| r);
+        let ty = match self.min_max_types(&ops, is_max) {
+            Some((ty, _)) => ty,
+            None => {
+                let peer = |(v, at): &(TypedComptime, Span)| Peer::valued(v, Some(*at));
+                let peers: Vec<Peer> = vals.iter().map(peer).collect();
+                self.peer_types_at(file, span, &peers)
+            }
+        };
+        let ((first, _), rest) = vals.split_first()?;
+        let mut best = first.clone();
+        for (cur, _) in rest {
+            best = TypedComptime::new(ty, self.pick_min_max(&best, cur, want));
+        }
         Some(TypedComptime::new(ty, best.val))
     }
 

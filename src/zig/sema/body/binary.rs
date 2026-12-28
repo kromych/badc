@@ -148,9 +148,9 @@ impl<'a> FnAnalyzer<'a> {
             } else if r.ty == TypeId::NORETURN {
                 inner_ty
             } else {
-                let l_at = Some(self.expr_span(lhs_expr));
-                let r_at = Some(self.expr_span(rhs_expr));
-                self.merge_type(target_ty, span, (inner_ty, l_at), (r.ty, r_at))
+                let l_peer = self.peer_of(&unwrapped, self.expr_span(lhs_expr));
+                let r_peer = self.peer_of(&r, self.expr_span(rhs_expr));
+                self.merge_type(target_ty, span, l_peer, r_peer)
             };
             let unwrap = match discard {
                 true => self.discard_value(unwrapped),
@@ -453,8 +453,6 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
         }
-        let l = self.known_int_operand(l, r.ty);
-        let r = self.known_int_operand(r, l.ty);
         // Optional == null or null == Optional
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
             let l_null = l.ty == TypeId::NULL || self.is_null_literal(lhs_expr);
@@ -509,7 +507,7 @@ impl<'a> FnAnalyzer<'a> {
                 return self.binary_hir(op, l, r, span);
             }
             let (l_at, r_at) = (self.expr_span(lhs_expr), self.expr_span(rhs_expr));
-            let pty = self.peer(span, (l.ty, Some(l_at)), (r.ty, Some(r_at)));
+            let pty = self.peer(span, self.peer_of(&l, l_at), self.peer_of(&r, r_at));
             if !self.sema.types.equality_comparable(pty) {
                 let sym = if op == BinaryOp::Eq { "==" } else { "!=" };
                 let name = self.sema.types.type_name(pty);
@@ -707,7 +705,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         let pty = match cmp.then(|| self.sema.int_cmp_type(l.ty, r.ty)).flatten() {
             Some(t) => t,
-            None => self.peer(span, (l.ty, Some(l.span)), (r.ty, Some(r.span))),
+            None => self.peer(span, self.peer_of(&l, l.span), self.peer_of(&r, r.span)),
         };
         let operands = (l.ty, r.ty);
         let l = self.coerce_hir(l, pty);

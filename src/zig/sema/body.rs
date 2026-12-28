@@ -675,8 +675,8 @@ impl<'a> FnAnalyzer<'a> {
             };
             let at = Some(self.expr_span(e));
             elem_ty = Some(match elem_ty {
-                None => (ety, at),
-                Some(t) => (self.peer(span, t, (ety, at)), t.1),
+                None => Peer::typed(ety, at),
+                Some(t) => Peer::typed(self.peer(span, t, Peer::typed(ety, at)), t.at),
             });
             sentinels.push(sentinel);
             by_ptr |= ptr;
@@ -715,7 +715,7 @@ impl<'a> FnAnalyzer<'a> {
                 HirExprKind::StructInit(inits),
             )
         } else {
-            let ety = elem_ty.map_or(TypeId::U8, |t| t.0);
+            let ety = elem_ty.map_or(TypeId::U8, |t| t.ty);
             let sentinel = match sentinels[..] {
                 [a, b] => super::eval::cat_sentinel(a, b),
                 [a] => a,
@@ -1219,7 +1219,7 @@ impl<'a> FnAnalyzer<'a> {
     /// The type of a merge of results `a` and `b` at `at`: the result type
     /// `target_ty` if it fixes one, else their peer type.
     fn merge_type(&mut self, target_ty: Option<TypeId>, at: Span, a: Peer, b: Peer) -> TypeId {
-        self.merge_in(target_ty, at, a, b, false)
+        self.merge_in(target_ty, at, [a, b], false)
     }
 
     /// `merge_type`, of the values of a destructuring when `elems`.
@@ -1227,14 +1227,28 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         target_ty: Option<TypeId>,
         at: Span,
-        a: Peer,
-        b: Peer,
+        peers: [Peer; 2],
         elems: bool,
     ) -> TypeId {
         match self.result_type(target_ty) {
             Some(t) => t,
-            None => self.sema.peer_type_in(self.file, at, a, b, elems),
+            None => self.sema.peer_types_in(self.file, at, &peers, elems),
         }
+    }
+
+    /// The value `h` as a peer that comes from `at`.
+    fn peer_of(&self, h: &HirExpr, at: Span) -> Peer {
+        // Only a number's value matters, or one that holds a number's.
+        let counts = match self.sema.types.get(h.ty) {
+            TypeKind::Int { .. } | TypeKind::Optional(_) | TypeKind::ErrorUnion { .. } => true,
+            TypeKind::Struct(s) => s.is_tuple,
+            _ => false,
+        };
+        let known = counts.then(|| self.known_operand(h)).flatten();
+        known.map_or(Peer::typed(h.ty, Some(at)), |v| Peer {
+            ty: h.ty,
+            ..Peer::valued(&v, Some(at))
+        })
     }
 
     /// A result type fixes the merge at runtime. Otherwise a later peer
@@ -1244,7 +1258,7 @@ impl<'a> FnAnalyzer<'a> {
             if !self.sema.comptime_only(t) {
                 return Some(t);
             }
-            peers.insert(0, (t, None));
+            peers.insert(0, Peer::typed(t, None));
         }
         (!peers.is_empty()).then(|| self.sema.peer_types_in(self.file, at, &peers, rl.elems()))
     }
@@ -1252,17 +1266,6 @@ impl<'a> FnAnalyzer<'a> {
     /// The peer type of `a` and `b`, reported as incompatible at `at`.
     fn peer(&mut self, at: Span, a: Peer, b: Peer) -> TypeId {
         self.sema.peer_type_at(self.file, at, a, b)
-    }
-
-    /// The operand `h` beside an operand of type `other`: a
-    /// comptime-known integer takes a float's type whatever its width, as
-    /// Zig's `fixed_float` peer strategy admits it.
-    fn known_int_operand(&mut self, h: HirExpr, other: TypeId) -> HirExpr {
-        let t = &self.sema.types;
-        if !t.is_int(h.ty) || !t.is_float(other) || self.constant_operand(&h).is_none() {
-            return h;
-        }
-        self.coerce_hir(h, other)
     }
 
     /// The literal `v` of the float type `ty`, rounded to its precision.

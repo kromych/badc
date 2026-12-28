@@ -1036,7 +1036,7 @@ impl<'a> FnAnalyzer<'a> {
                     let a = self.check_expr(args[0], None);
                     let b = self.check_expr(args[1], None);
                     let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
-                    let ty = self.peer(span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
+                    let ty = self.peer(span, self.peer_of(&a, a_at), self.peer_of(&b, b_at));
                     if !self.sema.check_overflow_type(self.file, span, ty) {
                         return self.void_expr(span);
                     }
@@ -1176,7 +1176,7 @@ impl<'a> FnAnalyzer<'a> {
                     };
                 }
                 let peers: Vec<Peer> = (hargs.iter().zip(args))
-                    .map(|(h, &a)| (h.ty, Some(self.expr_span(a))))
+                    .map(|(h, &a)| self.peer_of(h, self.expr_span(a)))
                     .collect();
                 let pty = self.sema.peer_types_at(self.file, span, &peers);
                 let hargs: Vec<HirExpr> =
@@ -1230,15 +1230,11 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(h) = self.fold_binary_builtin(name, &a, &b, span) {
                     return Self::after_operand(a, Self::after_operand(b, h));
                 }
-                let a = self.known_int_operand(a, b.ty);
-                let b = self.known_int_operand(b, a.ty);
-                let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
-                let Some(pty) = self.sema.division_builtin_type(
-                    self.file,
-                    span,
-                    (a.ty, Some(a_at)),
-                    (b.ty, Some(b_at)),
-                ) else {
+                let (pa, pb) = (
+                    self.peer_of(&a, self.expr_span(args[0])),
+                    self.peer_of(&b, self.expr_span(args[1])),
+                );
+                let Some(pty) = self.sema.division_builtin_type(self.file, span, pa, pb) else {
                     return self.void_expr(span);
                 };
                 let a = self.coerce_hir(a, pty);

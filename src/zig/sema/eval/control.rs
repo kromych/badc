@@ -473,7 +473,7 @@ impl Sema {
             TypeKind::ErrorUnion { err, payload } => (*payload, *err),
             _ => (TypeId::VOID, TypeId::VOID),
         };
-        let mut res: Peer = (TypeId::NORETURN, None);
+        let mut peers: Vec<Peer> = Vec::new();
         for (&(body, cap), cap_ty) in branches.iter().zip([then_ty, else_ty]) {
             frame.push_scope();
             if let Some(cap) = cap {
@@ -492,16 +492,14 @@ impl Sema {
             frame.pop_scope();
             let at = body.map(|b| self.expr_span(file, b));
             match flow {
-                EvalFlow::Value(v) if res.0 == TypeId::NORETURN => res = (v.ty, at),
-                EvalFlow::Value(v) => {
-                    let span = at.or(res.1).unwrap_or_default();
-                    res.0 = self.peer_type_at(file, span, res, (v.ty, at));
-                }
+                EvalFlow::Value(v) => peers.push(Peer::valued(&v, at)),
                 EvalFlow::Err => return EvalFlow::Err,
                 _ => {}
             }
         }
-        EvalFlow::Value(TypedComptime::new(res.0, ComptimeVal::RuntimeValue))
+        let at = peers.iter().rev().find_map(|p| p.at).unwrap_or_default();
+        let ty = self.peer_types_at(file, at, &peers);
+        EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::RuntimeValue))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -961,8 +959,12 @@ impl Sema {
                 };
                 let place = self.types.field_place(attrs, cond.ty, i);
                 let fptr = self.types.place_ptr(u.fields[i].ty, place);
-                result.ty =
-                    self.peer_type_at(file, prong.span, (result.ty, None), (fptr, Some(at)));
+                result.ty = self.peer_type_at(
+                    file,
+                    prong.span,
+                    Peer::typed(result.ty, None),
+                    Peer::typed(fptr, Some(at)),
+                );
             }
         }
         result

@@ -41,7 +41,7 @@ impl<'a> FnAnalyzer<'a> {
         {
             let span = ast.expr(e).span;
             let discard = *rl == ResultLoc::Discard;
-            let peer = Some(peer).filter(|p| p.0 != TypeId::NORETURN && !discard);
+            let peer = Some(peer).filter(|p| p.ty != TypeId::NORETURN && !discard);
             return self.check_switch(Label::name_of(&label), cond, &prongs, rl, span, peer);
         }
         self.check_expr_rl(e, rl)
@@ -107,7 +107,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 Some(id) => {
                     let mut peers = popped.breaks;
-                    peers.push((res.ty, Some(res.span)));
+                    peers.push(self.peer_of(&res, res.span));
                     let ty = self.merge_peers(rl, span, peers).unwrap_or(TypeId::VOID);
                     self.labeled_value(id, ty, res, span)
                 }
@@ -269,7 +269,7 @@ impl<'a> FnAnalyzer<'a> {
             .iter()
             .map(|c| &c.body)
             .chain(else_hir.as_ref())
-            .map(|b| (b.ty, Some(b.span)))
+            .map(|b| self.peer_of(b, b.span))
             .collect();
         let mut breaks = 0;
         if label.is_some() {
@@ -277,7 +277,7 @@ impl<'a> FnAnalyzer<'a> {
             breaks = sc.breaks.len();
             peers.extend(sc.breaks);
         }
-        let completes = peers.iter().any(|p| p.0 != TypeId::NORETURN);
+        let completes = peers.iter().any(|p| p.ty != TypeId::NORETURN);
         let other = other.filter(|_| target_ty.is_none() && completes);
         let merged = other.is_some();
         if let Some(peer) = other {
@@ -673,8 +673,8 @@ impl<'a> FnAnalyzer<'a> {
                                     pty = self.sema.peer_type_at(
                                         self.file,
                                         p.span,
-                                        (pty, None),
-                                        (next, Some(cap.span)),
+                                        Peer::typed(pty, None),
+                                        Peer::typed(next, Some(cap.span)),
                                     );
                                 }
                             }

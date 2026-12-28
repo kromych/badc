@@ -18,7 +18,7 @@ mod inferred;
 mod layout;
 mod options;
 mod panic;
-mod peers;
+pub mod peers;
 mod reify;
 mod switch_cover;
 mod symbols;
@@ -43,6 +43,7 @@ use self::comptime_val::{
     ComptimeHeap, ComptimeKey, ComptimePtr, ComptimeVal, FnTemplateKey, TypedComptime,
     serialize_comptime,
 };
+pub use self::peers::Peer;
 
 /// Where a value goes, as AstGen's `ResultInfo.Loc`: an `if`, `switch`,
 /// `catch` or `orelse` passes its own to its branches, and a labeled block
@@ -320,10 +321,6 @@ pub type FnMemoKey = (FnTemplateKey, Vec<(TypeId, Option<ComptimeKey>)>);
 /// The name a `@call` argument tuple that is not a literal is bound to; no
 /// identifier spells it.
 pub const CALL_ARGS: &str = "@call args";
-
-/// A peer of a peer type resolution: its type and, when known, where it
-/// comes from.
-pub type Peer = (TypeId, Option<Span>);
 
 pub struct Sema {
     pub files: Vec<SourceFile>,

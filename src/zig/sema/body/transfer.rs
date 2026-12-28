@@ -1,5 +1,6 @@
 //! Returns, breaks, and continues across scopes.
 
+use super::super::Peer;
 use super::super::comptime_val::*;
 use super::super::eval::DeferItem;
 use super::{FnAnalyzer, ResultLoc, constant_of};
@@ -104,7 +105,9 @@ impl<'a> FnAnalyzer<'a> {
     pub(super) fn leave_fn(&mut self, value: Option<Box<HirExpr>>, span: Span) -> HirExpr {
         let kind = match self.inlined.last() {
             Some(f) => {
-                self.scopes[0].breaks.push((self.ret_ty, Some(span)));
+                self.scopes[0]
+                    .breaks
+                    .push(Peer::typed(self.ret_ty, Some(span)));
                 HirExprKind::Break {
                     label: f.label,
                     value,
@@ -378,7 +381,8 @@ impl<'a> FnAnalyzer<'a> {
         let val = value.map(|ve| {
             let h = self.check_operand(ve, &rl, comptime);
             let at = self.expr_span(ve);
-            self.scopes[sidx].breaks.push((h.ty, Some(at)));
+            let peer = self.peer_of(&h, at);
+            self.scopes[sidx].breaks.push(peer);
             // Without a result type, the operand is coerced once, to the peer
             // type of all the `break`s, where its block or loop ends.
             Box::new(match self.result_type(target_ty) {
@@ -437,7 +441,9 @@ impl<'a> FnAnalyzer<'a> {
     /// `break`'s operand, coerced.
     pub(super) fn void_break(&mut self, sidx: usize, span: Span) -> Option<Box<HirExpr>> {
         let target_ty = self.scopes[sidx].break_rl.ty();
-        self.scopes[sidx].breaks.push((TypeId::VOID, Some(span)));
+        self.scopes[sidx]
+            .breaks
+            .push(Peer::typed(TypeId::VOID, Some(span)));
         let t = self.result_type(target_ty).filter(|&t| t != TypeId::VOID)?;
         self.void_under(Some(t), span).map(Box::new)
     }

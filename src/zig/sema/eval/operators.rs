@@ -1,7 +1,7 @@
 //! Compile-time scalar and vector operators, equality, and comparisons.
 
 use super::super::comptime_val::*;
-use super::super::{EvalSite, Sema};
+use super::super::{EvalSite, Peer, Sema};
 use super::{EvalFlow, EvalFrame, cat_sentinel, exact_small};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::{F128, Format};
@@ -432,7 +432,7 @@ impl Sema {
                 self.ensure_pointee_layout(lv.ty);
                 self.types.offset_ptr(lv.ty, index)
             } else {
-                self.peer_type_at(file, span, (lv.ty, None), (rv.ty, None))
+                self.peer_type_at(file, span, Peer::valued(&lv, None), Peer::valued(&rv, None))
             };
             let operands = [(lv.ty, Some(&lv.val)), (rv.ty, Some(&rv.val))];
             if !self.check_runtime_division(file, span, op, operands, res_ty) {
@@ -492,7 +492,9 @@ impl Sema {
                 let elem = match (self.is_tuple(lv.ty), self.is_tuple(rv.ty)) {
                     (true, _) => re,
                     (_, true) => le,
-                    _ => self.peer_type_at(file, span, (le, None), (re, None)),
+                    _ => {
+                        self.peer_type_at(file, span, Peer::typed(le, None), Peer::typed(re, None))
+                    }
                 };
                 (elem, cat_sentinel(ls, rs), lp || rp)
             } else {
@@ -617,7 +619,7 @@ impl Sema {
             return EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(result)));
         }
         // Arithmetic & bitwise on ints/floats.
-        let pty = self.peer_type_at(file, span, (lv.ty, None), (rv.ty, None));
+        let pty = self.peer_type_at(file, span, Peer::valued(&lv, None), Peer::valued(&rv, None));
         if self.types.is_float(pty) {
             let (Some(x), Some(y)) = (self.float_value(&lv, pty), self.float_value(&rv, pty))
             else {

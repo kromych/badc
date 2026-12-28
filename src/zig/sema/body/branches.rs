@@ -1,5 +1,6 @@
 //! Conditional expressions and result locations shared by branches and loop exits.
 
+use super::super::Peer;
 use super::super::comptime_val::*;
 use super::{
     BreakOperandFn, FnAnalyzer, LocalEntry, ResultLoc, Scope, after_effects, comptime_number,
@@ -123,7 +124,7 @@ impl<'a> FnAnalyzer<'a> {
             return TypeId::NORETURN;
         }
         if let Some(e) = else_hir.filter(|e| e.ty != TypeId::NORETURN) {
-            sc.breaks.push((e.ty, Some(e.span)));
+            sc.breaks.push(self.peer_of(e, e.span));
         }
         let count = sc.breaks.len();
         let ty = self
@@ -224,12 +225,28 @@ impl<'a> FnAnalyzer<'a> {
     /// `break`s or its result type make that a value to merge.
     pub(super) fn loop_completion(&mut self, sc: &Scope, span: Span) -> Option<HirExpr> {
         if sc.break_rl.ty().is_none_or(|t| t == TypeId::VOID)
-            && sc.breaks.iter().all(|p| p.0 == TypeId::VOID)
+            && sc.breaks.iter().all(|p| p.ty == TypeId::VOID)
         {
             return None;
         }
         let t = self.result_type(sc.break_rl.ty());
         self.void_under(t, span)
+    }
+
+    /// The branches of an `if`, whose `else` may be implicit, as peers.
+    fn branch_peers(
+        &self,
+        then_branch: (ExprId, &HirExpr),
+        else_branch: (Option<ExprId>, &HirExpr),
+    ) -> [Peer; 2] {
+        let (else_expr, eb) = else_branch;
+        [
+            self.peer_of(then_branch.1, self.expr_span(then_branch.0)),
+            match else_expr {
+                Some(e) => self.peer_of(eb, self.expr_span(e)),
+                None => Peer::typed(eb.ty, None),
+            },
+        ]
     }
 
     pub(super) fn loop_peer_type(
@@ -645,15 +662,8 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     None => self.void_expr(span),
                 };
-                let then_at = Some(self.expr_span(then_expr));
-                let else_at = else_expr.map(|e| self.expr_span(e));
-                let p = self.merge_in(
-                    target_ty,
-                    span,
-                    (then_body.ty, then_at),
-                    (eb.ty, else_at),
-                    elems,
-                );
+                let peers = self.branch_peers((then_expr, &then_body), (else_expr, &eb));
+                let p = self.merge_in(target_ty, span, peers, elems);
                 let merged = [then_body.ty, eb.ty].map(|t| t != TypeId::NORETURN);
                 self.check_runtime_merge(target_ty.unwrap_or(p), merged, cond_expr, span);
                 let res_ty = target_ty.unwrap_or(p);
@@ -813,25 +823,18 @@ impl<'a> FnAnalyzer<'a> {
                             span: ec.span,
                         });
                     }
-                    let then_at = Some(self.expr_span(then_expr));
+                    let then_peer = self.peer_of(&then_body, self.expr_span(then_expr));
                     let name = else_capture.map(|c| c.name.as_str());
-                    let eb = self.check_err_handler(ee, name, (then_body.ty, then_at), rl);
+                    let eb = self.check_err_handler(ee, name, then_peer, rl);
                     let eb = self.check_branch(eb, target_ty);
                     self.scopes.pop();
                     (estmts, eb)
                 });
                 let (estmts, eb) = else_body.unwrap_or_else(|| (Vec::new(), self.void_expr(span)));
-                let then_at = Some(self.expr_span(then_expr));
-                let else_at = else_expr.map(|e| self.expr_span(e));
+                let peers = self.branch_peers((then_expr, &then_body), (else_expr, &eb));
                 let res_ty = match target_ty {
                     Some(t) => t,
-                    None => (self.sema).peer_type_in(
-                        self.file,
-                        span,
-                        (then_body.ty, then_at),
-                        (eb.ty, else_at),
-                        elems,
-                    ),
+                    None => (self.sema).peer_types_in(self.file, span, &peers, elems),
                 };
                 let merged = [then_body.ty, eb.ty].map(|t| t != TypeId::NORETURN);
                 self.check_runtime_merge(res_ty, merged, cond_expr, span);
@@ -893,15 +896,8 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     None => self.void_expr(span),
                 };
-                let then_at = Some(self.expr_span(then_expr));
-                let else_at = else_expr.map(|e| self.expr_span(e));
-                let p = self.merge_in(
-                    target_ty,
-                    span,
-                    (then_b.ty, then_at),
-                    (eb.ty, else_at),
-                    elems,
-                );
+                let peers = self.branch_peers((then_expr, &then_b), (else_expr, &eb));
+                let p = self.merge_in(target_ty, span, peers, elems);
                 let merged = [then_b.ty, eb.ty].map(|t| t != TypeId::NORETURN);
                 self.check_runtime_merge(target_ty.unwrap_or(p), merged, cond_expr, span);
                 let res_ty = match target_ty {

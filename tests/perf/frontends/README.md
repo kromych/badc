@@ -68,10 +68,35 @@ After one warm-up it shuffles execution
 order for five rounds (`--trials`) and reports the median process time
 in milliseconds. For a port of Fibonacci that finishes in less than
 10 ms during warm-up, it checks 256 calls per process and divides by 256.
-The JSON includes the individual samples and call counts.
+A process that lost the CPU far more often than the others of its row
+runs again.
+
+Where the host lets `perf stat` count (`kernel.perf_event_paranoid` of 2
+or less), each run also gives its instructions, cycles, branches, branch
+misses, and L1 data cache load misses, all in user mode. Without counters
+the runner says so and reports times only; it changes no system setting.
+The last column names the measure that decides a row: the time while the
+rounds of both programs stay within 5% of their medians, else the cycles
+where those do, else the instructions.
+
+The JSON holds every round of every program with all its measures, the
+machine, and the compiler versions.
 
 Read each row as a comparison of two builds of the same source. A ratio
-above one means badc took longer. Startup, initialization, validation,
+above one means badc took longer. More instructions than the reference
+mean a missed optimization; about as many instructions with more cycles
+mean dependencies, memory, or branches, or that a loop starts at a less
+favorable address. Startup, initialization, validation,
 and runtime library costs are included, so small differences across
 languages are hard to interpret. Build failures, timeouts, and incorrect
 results fail the run. Timings have no pass threshold.
+
+## Two builds of badc
+
+```sh
+BADC=target/release/badc python3 tests/perf/frontend_bench.py --baseline target/before/badc
+```
+
+`--baseline` takes another badc in place of the upstream compilers, so it
+shows what a change to badc does to every kernel in every language, on a
+host that has none of those compilers.

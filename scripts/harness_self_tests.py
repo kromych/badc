@@ -43,6 +43,7 @@ CHECKS = [
     ["scripts/measure_header_targets.py", "--self-test"],
     ["scripts/feature_combos.py", "--self-test"],
     ["tests/perf/run.py", "--self-test"],
+    ["tests/perf/frontend_bench.py", "--self-test"],
     ["scripts/perf_publish.py", "--self-test"],
     ["scripts/perf_backfill.py", "--self-test"],
     ["scripts/csmith_fuzz.py", "--self-test"],

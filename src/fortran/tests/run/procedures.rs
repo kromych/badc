@@ -5413,3 +5413,76 @@ end program
     let entry = &f.blocks[0].inst_range;
     assert!(words.iter().all(|v| entry.contains(v)));
 }
+
+/// `ALLOCATE` of a small object takes a block and fills it with zeros, which
+/// the stores to the object replace; an array comes from `calloc`.
+#[test]
+#[cfg(feature = "linker")]
+fn a_small_object_is_allocated_without_calloc() {
+    let source = |object: &str, bounds: &str| {
+        format!(
+            r#"
+module m
+  implicit none
+  type node
+    integer :: a, b
+    type(node), pointer :: next => null()
+    integer, allocatable :: list(:)
+  end type
+  {object}, pointer :: head{bounds}
+end module
+program p
+  use m
+  implicit none
+  allocate(head{size})
+  if (.not. associated(head)) stop 1
+  stop 42
+end program
+"#,
+            size = if bounds.is_empty() { "" } else { "(4)" },
+        )
+    };
+    for (object, bounds, called, other) in [
+        ("type(node)", "", "malloc", "calloc"),
+        ("real(8)", "", "malloc", "calloc"),
+        ("real(8)", "(:)", "calloc", "malloc"),
+    ] {
+        let src = source(object, bounds);
+        assert_eq!(run_all(&src), 42, "{src}");
+        let prog = compile_source(&src).unwrap();
+        let native = crate::NativeOptions {
+            output_kind: crate::OutputKind::Relocatable,
+            ..crate::NativeOptions::new().with_optimize()
+        };
+        let target = crate::Target::LinuxX64;
+        let code = crate::emit_native_with_options(&prog, target, native).unwrap();
+        let names = |name: &str| {
+            let name = format!("\0{name}\0");
+            code.windows(name.len()).any(|w| w == name.as_bytes())
+        };
+        assert!(names(called) && !names(other), "{src}");
+    }
+    let src = r#"
+program p
+  implicit none
+  type node
+    integer :: a = 5, b
+    type(node), pointer :: next => null()
+    integer, allocatable :: list(:)
+  end type
+  type(node), pointer :: head
+  integer :: i
+  do i = 1, 100
+    allocate(head)
+    if (head%a /= 5 .or. associated(head%next) .or. allocated(head%list)) stop 1
+    head%a = i
+    allocate(head%list(i))
+    head%next => head
+    deallocate(head%list)
+    deallocate(head)
+  end do
+  stop 42
+end program
+"#;
+    assert_eq!(run_all(src), 42);
+}

@@ -229,6 +229,8 @@ stands in for the VS Code API.
   that serve its request, and that the walkthrough's steps name the
   extension's commands.
 * `project`: the files a request sends, entry points, `-O` handling.
+* `package`: the runtime that `build.py` stages for a package, away from the
+  repository.
 * `run`: requests in order with streamed output, the host's caps, timeouts
   and stops, and the Run command in the mock.
 * `semanticTokens`: tokens split at line ends, each language's sample,

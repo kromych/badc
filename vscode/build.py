@@ -3,14 +3,16 @@
 and with --vsix package it.
 
 vscode/runtime/ receives playground/worker_thread.mjs and the files of
-playground/site/ the extension loads; playground/build.py runs first when the
-module is missing. The manifest's referenced files must exist and the JSON
-among them parse. --vsix writes vscode/dist/<name>-<version>.vsix, the zip
-layout `code --install-extension` reads.
+playground/site/ the extension loads, with those they import;
+playground/build.py runs first when the module is missing. The manifest's
+referenced files must exist and the JSON among them parse. --vsix writes
+vscode/dist/<name>-<version>.vsix, the zip layout
+`code --install-extension` reads.
 """
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -39,24 +41,38 @@ SITE_FILES = (
     "transfer.js",
 )
 
+IMPORT = re.compile(r'\b(?:from|import)\s*\(?\s*"\./([\w./-]+)"')
+
 EXTENSION_DIRS = ("src", "syntaxes", "languages", "snippets", "walkthrough", "runtime")
 EXTENSION_ROOT_FILES = ("package.json", "README.md")
 
 
-def stage_runtime(rebuild: bool) -> None:
+def with_imports(site: Path) -> list[str]:
+    """SITE_FILES and what their scripts import, directly or not."""
+    files = list(SITE_FILES)
+    for name in files:
+        if name.endswith(".js"):
+            named = IMPORT.findall((site / name).read_text(encoding="utf-8"))
+            files += [f for f in dict.fromkeys(named) if f not in files]
+    return files
+
+
+def stage_runtime(rebuild: bool, runtime: Path) -> None:
     site = PLAYGROUND / "site"
     if rebuild or not all((site / name).is_file() for name in SITE_FILES):
         subprocess.run([sys.executable, str(PLAYGROUND / "build.py")], cwd=REPO, check=True)
-    shutil.rmtree(RUNTIME_DIR, ignore_errors=True)
-    (RUNTIME_DIR / "site").mkdir(parents=True)
-    for name in SITE_FILES:
-        shutil.copyfile(site / name, RUNTIME_DIR / "site" / name)
+    if runtime == RUNTIME_DIR:
+        shutil.rmtree(runtime, ignore_errors=True)
+    (runtime / "site").mkdir(parents=True)
+    files = with_imports(site)
+    for name in files:
+        shutil.copyfile(site / name, runtime / "site" / name)
     if (site / "examples").is_dir():
-        shutil.copytree(site / "examples", RUNTIME_DIR / "site" / "examples")
-    shutil.copyfile(PLAYGROUND / "worker_thread.mjs", RUNTIME_DIR / "worker_thread.mjs")
+        shutil.copytree(site / "examples", runtime / "site" / "examples")
+    shutil.copyfile(PLAYGROUND / "worker_thread.mjs", runtime / "worker_thread.mjs")
     # The page's scripts are ES modules; Node needs to be told.
-    (RUNTIME_DIR / "package.json").write_text('{ "type": "module" }\n', encoding="utf-8")
-    print(f"staged {len(SITE_FILES) + 1} files in vscode/runtime/")
+    (runtime / "package.json").write_text('{ "type": "module" }\n', encoding="utf-8")
+    print(f"staged {len(files) + 1} files in {runtime}")
 
 
 def referenced_files(pkg: dict) -> list:
@@ -157,8 +173,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--vsix", action="store_true", help="write vscode/dist/<name>-<version>.vsix")
     ap.add_argument("--rebuild-wasm", action="store_true", help="run playground/build.py first")
+    ap.add_argument("--runtime", type=Path, metavar="DIR", help="stage the runtime in DIR, which has none, and stop")
     args = ap.parse_args()
-    stage_runtime(args.rebuild_wasm)
+    stage_runtime(args.rebuild_wasm, args.runtime or RUNTIME_DIR)
+    if args.runtime:
+        return 0
     pkg = validate_manifest()
     if args.vsix:
         package_vsix(pkg)

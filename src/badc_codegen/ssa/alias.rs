@@ -624,14 +624,53 @@ fn sole_object_root(func: &FunctionSsa, form: &Form) -> (Option<i64>, Option<i64
     (slot, obj)
 }
 
-fn same_multi_cell(func: &FunctionSsa, a: i64, b: i64) -> bool {
-    if a == b {
-        return true;
+/// The storage an address is in, as far as its form tells.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Storage {
+    /// The local object whose first cell this is.
+    Local(i64),
+    Argument,
+    Data,
+    Unknown,
+}
+
+impl Storage {
+    /// Whether no byte is in both. An address stays in the object it is
+    /// computed from (C17 6.5.6p8), and gcc documents the same for arithmetic
+    /// on one that was converted to an integer. Of two objects in the data
+    /// image this is not assumed: programs walk from one to the next where
+    /// they share a section.
+    pub(crate) fn is_apart(self, other: Self) -> bool {
+        use Storage::{Argument, Data, Local};
+        match (self, other) {
+            (Local(a), Local(b)) => a != b,
+            (Local(_) | Argument, Data) | (Data, Local(_) | Argument) => true,
+            _ => false,
+        }
     }
-    func.multi_cell_slots.iter().any(|&(base, cells)| {
-        let end = base.saturating_add(cells);
-        (base..end).contains(&a) && (base..end).contains(&b)
-    })
+}
+
+/// The cells of the local objects of more than one, as spans in order. Those
+/// that share storage, as objects do whose lifetimes exclude each other, are
+/// one span; members of the over-aligned region, by the slots that name them.
+fn local_spans(func: &FunctionSsa) -> Vec<(i64, i64)> {
+    let end = |&(base, cells): &(i64, i64)| (base, base.saturating_add(cells));
+    let mut spans: Vec<(i64, i64)> = func.multi_cell_slots.iter().map(end).collect();
+    let mut region: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
+    for m in &func.over_aligned {
+        let named = region.entry(m.off).or_insert((m.slot, m.slot + 1));
+        *named = (named.0.min(m.slot), named.1.max(m.slot + 1));
+    }
+    spans.extend(region.into_values());
+    spans.sort_unstable();
+    spans.dedup_by(|next, last| {
+        let shares = next.0 < last.1;
+        if shares {
+            last.1 = last.1.max(next.1);
+        }
+        shares
+    });
+    spans
 }
 
 fn looks_like_ptr_base(func: &FunctionSsa, v: ValueId) -> bool {
@@ -1143,6 +1182,8 @@ pub(crate) struct Alias<'o> {
     summaries: Option<&'o CallSummaries>,
     call_syms: BTreeMap<u32, u32>,
     private_slots: Option<BTreeSet<i64>>,
+    /// [`local_spans`] of the function.
+    locals: Vec<(i64, i64)>,
 }
 
 impl<'o> Alias<'o> {
@@ -1184,7 +1225,41 @@ impl<'o> Alias<'o> {
             summaries,
             call_syms,
             private_slots: None,
+            locals: local_spans(func),
         }
+    }
+
+    /// The first cell of the local object that slot `off` is in.
+    pub(crate) fn local_of(&self, off: i64) -> i64 {
+        let i = self.locals.partition_point(|s| s.0 <= off);
+        let span = self.locals[..i].last().filter(|s| off < s.1);
+        span.map_or(off, |s| s.0)
+    }
+
+    pub(crate) fn storage_of_slot(&self, off: i64) -> Storage {
+        if off < 0 {
+            Storage::Local(self.local_of(off))
+        } else {
+            Storage::Argument
+        }
+    }
+
+    fn storage_of(&self, func: &FunctionSsa, form: &Form) -> Storage {
+        let slot = |&(t, _): &(Term, i64)| match t {
+            Term::Slot(off) => Some(off),
+            _ => None,
+        };
+        match frame_or_data(func, form) {
+            None => Storage::Unknown,
+            Some(false) => Storage::Data,
+            Some(true) => (form.terms.iter().find_map(slot))
+                .map_or(Storage::Unknown, |off| self.storage_of_slot(off)),
+        }
+    }
+
+    /// The storage that `access` is in.
+    pub(crate) fn storage(&self, func: &FunctionSsa, access: &Access) -> Storage {
+        self.storage_of(func, &access.form)
     }
 
     /// The object holding data image offset `k`.
@@ -1553,9 +1628,7 @@ impl<'o> Alias<'o> {
         if call.ret_slot_local != 0 {
             let disjoint_ret = acc_obj.is_some()
                 || acc_slot.is_some_and(|s| {
-                    s < 0
-                        && s != call.ret_slot_local
-                        && !same_multi_cell(func, s, call.ret_slot_local)
+                    s < 0 && self.local_of(s) != self.local_of(call.ret_slot_local)
                 });
             if !disjoint_ret {
                 return true;
@@ -1679,7 +1752,7 @@ impl<'o> Alias<'o> {
             (Some(s), None) => {
                 acc_obj.is_some()
                     || acc_slot
-                        .is_some_and(|a| s < 0 && a < 0 && a != s && !same_multi_cell(func, a, s))
+                        .is_some_and(|a| s < 0 && a < 0 && self.local_of(a) != self.local_of(s))
             }
             (None, Some(o)) => acc_slot.is_some() || acc_obj.is_some_and(|a| a != o),
             _ => false,
@@ -1719,10 +1792,7 @@ impl<'o> Alias<'o> {
         {
             return true;
         }
-        if let (Some(left), Some(right)) =
-            (frame_or_data(func, &a.form), frame_or_data(func, &b.form))
-            && left != right
-        {
+        if (self.storage_of(func, &a.form)).is_apart(self.storage_of(func, &b.form)) {
             return true;
         }
         let diff = a.form.plus(&b.form.clone().scale(-1));
@@ -2615,6 +2685,48 @@ mod tests {
         let mut q = Alias::new(&f, &[]);
         let a = q.access(&f, 5, 0).unwrap();
         assert!(!q.in_object(&f, &a));
+    }
+
+    /// An address with subscripts stays in its local object. Objects that
+    /// share cells may meet, as may members of the over-aligned region that
+    /// share bytes of it, and so may a local object and one behind a pointer.
+    #[test]
+    fn two_local_objects_are_apart_unless_they_share_storage() {
+        let mut f = func(alloc::vec![
+            param(0),
+            binop_i(BinOp::And, 0, 7),
+            binop_i(BinOp::Shl, 1, 3),
+            Inst::LocalAddr(-8),
+            Inst::LocalAddr(-4),
+            Inst::LocalAddr(-3),
+            add(3, 2),
+            add(4, 2),
+            store(6, 0, StoreKind::I64),
+            load(7, 0),
+            load(5, 0),
+            load(0, 0),
+        ]);
+        f.multi_cell_slots = alloc::vec![(-8, 4), (-4, 4)];
+        assert!(apart(&f, 8, 9));
+        assert!(apart(&f, 8, 10));
+        assert!(!apart(&f, 8, 11));
+        let q = Alias::new(&f, &[]);
+        let of = |v| q.storage(&f, &q.access(&f, v, 0).unwrap());
+        assert_eq!([9, 10].map(of), [Storage::Local(-4); 2]);
+        f.multi_cell_slots = alloc::vec![(-8, 6), (-4, 4)];
+        assert!(!apart(&f, 8, 9));
+        // The slots of members of the region name bytes that they do not hold.
+        f.multi_cell_slots.clear();
+        let member = |slot, off| crate::badc_codegen::ir::RegionMember {
+            slot,
+            off,
+            align: 64,
+            size: 64,
+        };
+        f.over_aligned = alloc::vec![member(-8, 0), member(-4, 64)];
+        assert!(apart(&f, 8, 9));
+        f.over_aligned = alloc::vec![member(-8, 0), member(-4, 0)];
+        assert!(!apart(&f, 8, 9));
     }
 
     /// Offsets compare within one object; two objects may always meet.

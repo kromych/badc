@@ -1526,7 +1526,12 @@ fn coalesce_with_parameters(
     retarget_slots(f, &new_off, &movable);
     let color_of = |off: i64| keyed_group(off).and_then(|g| sg_of.get(&g).map(|&sg| g_color[sg]));
     shared_cells.extend(relayout_region(f, &new_off, &movable, color_of));
-    f.multi_cell_slots.clear();
+    // No object keeps its extent, but the storage that several share does: two
+    // of them may have different first cells there.
+    f.multi_cell_slots = (0..g_ncolors)
+        .filter(|&c| g_members[c] > 1 && !g_color_region[c])
+        .map(|c| (-(g_color_mag[c] + g_color_width[c]), g_color_width[c]))
+        .collect();
     f.locals = new_locals;
 
     dwarf_moves(&new_off, (&shared_cells, &shared_runs), (total, floor))
@@ -3105,6 +3110,7 @@ mod tests {
             matches!(f.insts[3], Inst::LocalAddr(-2)),
             "the 2-cell group packs against the color's high end"
         );
+        assert_eq!(f.multi_cell_slots, [(-4, 4)], "the storage the two share");
     }
 
     /// A multi-block function whose blocks are the given instruction

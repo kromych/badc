@@ -2333,6 +2333,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("const_scalar_load_folds.c", 0).skip(CLI, NEEDS_O),
     row("const_struct_array_inline_accessor.c", 0).skip(CLI, NEEDS_O),
     row("const_time_des_round_wide_imm.c", 24),
+    row("copies_that_read_what_they_write.c", 0),
     no_status("cpu_relax_hint.c", NO_REFERENCE),
     no_status("data_pack_object_align.c", NO_REFERENCE),
     row("dead_arm_config_predicate_undefined.c", 0).skip(CLI, NEEDS_O),

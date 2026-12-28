@@ -69,10 +69,11 @@
 
 use super::value_range;
 use crate::badc_codegen::ir::{
-    BinOp, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, StoreKind, ValueId,
+    BinOp, Block, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, StoreKind,
+    ValueId,
 };
 use crate::badc_codegen::op::Intrinsic;
-use crate::badc_codegen::ssa::alias::{Access, Alias, CallSummaries, Effect, Term};
+use crate::badc_codegen::ssa::alias::{Access, Alias, CallSummaries, Effect, Storage, Term};
 use crate::badc_codegen::ssa::mem2reg::{Preds, address_free_slots};
 use crate::badc_codegen::ssa::operands::accessed;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -1707,100 +1708,132 @@ fn writes_memory(inst: &Inst) -> bool {
     )
 }
 
-/// Drop each store or zero fill a later one in its block overwrites, with
-/// no access between that may read the bytes: nothing reads what it
-/// writes. Two writes through one base ([`resolve_base_offset`](super::byteload::resolve_base_offset)), or with `slots`
-/// to one frame slot, compare by their byte ranges. A load through that base or of that
-/// slot keeps the stores whose bytes it reads; any other read of memory --
-/// a load through another base or of another slot, a call, an asm
-/// statement, a copy, a volatile or atomic access -- keeps every earlier
-/// store, and a store between, which only writes, keeps none. A store whose value something reads through its id stays.
-/// A function with a `__try` region, whose handlers may read memory a
-/// fault between the stores leaves, keeps its stores.
+/// The locations with writes that a read is compared with; past them it keeps
+/// every store.
+const MOST_WRITTEN: usize = 64;
+
+/// What the offsets of a write count from: a pointer, cell 0 of the frame for
+/// a write of a local object or of an argument, named by its first cell, or a
+/// member of the over-aligned region, whose slot is only a name.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum At {
+    Pointer(ValueId),
+    Frame(i64),
+    Member(i64),
+}
+
+/// The byte ranges `(start, width)` that the later stores of a block write to
+/// one location. A store's range is at most [`NEAR`] bytes, so the ranges that
+/// can cover or overlap given bytes start within that of them; a fill's or a
+/// copy's may be longer, and those few are searched.
+struct Written {
+    storage: Storage,
+    near: BTreeSet<(i64, i64)>,
+    wide: Vec<(i64, i64)>,
+}
+
+const NEAR: i64 = u8::MAX as i64;
+
+impl Written {
+    fn new(storage: Storage) -> Self {
+        Self {
+            storage,
+            near: BTreeSet::new(),
+            wide: Vec::new(),
+        }
+    }
+
+    /// Whether one range covers `w` bytes at `at`.
+    fn covers(&self, at: i64, w: i64) -> bool {
+        let covers = |&(a, aw): &(i64, i64)| a <= at && at + w <= a + aw;
+        let from = (at.saturating_add(w).saturating_sub(NEAR), 0);
+        self.wide.iter().any(covers)
+            || (0..=NEAR).contains(&w) && self.near.range(from..=(at, NEAR)).any(covers)
+    }
+
+    fn push(&mut self, at: i64, w: i64) {
+        if w > NEAR {
+            self.wide.push((at, w));
+        } else {
+            self.near.insert((at, w));
+        }
+    }
+
+    /// Keep the ranges that `w` bytes at `at` do not overlap.
+    fn keep_apart(&mut self, at: i64, w: i64) {
+        let meets = |&(a, aw): &(i64, i64)| a < at.saturating_add(w) && at < a + aw;
+        self.wide.retain(|r| !meets(r));
+        if w > 0 {
+            let window = (at.saturating_sub(NEAR), 0)..(at.saturating_add(w), 0);
+            let hit: Vec<_> = self
+                .near
+                .range(window)
+                .filter(|r| meets(r))
+                .copied()
+                .collect();
+            for r in hit {
+                self.near.remove(&r);
+            }
+        }
+    }
+}
+
+/// Drop each store, fill, or copy a later one in its block overwrites, with
+/// no access between that may read the bytes: nothing reads what it writes.
+/// Two writes compare by their byte ranges if they go through one base
+/// ([`resolve_base_offset`](super::byteload::resolve_base_offset)) or to one
+/// local object, `slots` including those that name a frame slot. A load or
+/// the source of a copy keeps the writes of the bytes it reads and of storage
+/// it may be in ([`Alias::storage`]); any other read of memory -- a call, an
+/// asm statement, a volatile or atomic access -- keeps every earlier write,
+/// and a store between, which only writes, keeps none. A store whose value
+/// something reads through its id stays. A function with a `__try` region,
+/// whose handlers may read memory a fault between the stores leaves, keeps its
+/// stores.
 pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
-    if func.has_seh() {
+    let is_write = |i: &Inst| {
+        matches!(
+            i,
+            Inst::Store { .. } | Inst::Mzero { .. } | Inst::Mcpy { .. }
+        ) || slots && matches!(i, Inst::StoreLocal { .. })
+    };
+    let has_two = |b: &Block| {
+        let insts = b.inst_range.start as usize..b.inst_range.end as usize;
+        func.insts[insts]
+            .iter()
+            .filter(|i| is_write(i))
+            .nth(1)
+            .is_some()
+    };
+    if func.has_seh() || !func.blocks.iter().any(has_two) {
         return;
     }
     let uses = crate::badc_codegen::ssa::operands::compute_use_counts(func);
-    let reads = |inst: &Inst| {
-        matches!(
-            inst,
-            Inst::Load { .. }
-                | Inst::LoadLocal { .. }
-                | Inst::LoadIndexed { .. }
-                | Inst::SegLoad { .. }
-        )
+    let alias = Alias::new(func, &[]);
+    let members: BTreeSet<i64> = func.over_aligned.iter().map(|m| m.slot).collect();
+    let in_frame = |off: i64, at: i64| match members.contains(&off) {
+        true => (At::Member(off), at),
+        false => (At::Frame(alias.local_of(off)), off * 8 + at),
     };
-    // A location: a pointer base, or a frame slot by its offset.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-    enum At {
-        Base(ValueId),
-        Slot(i64),
-    }
-    // The byte ranges the later stores of a block write, by location and
-    // start. A store's range is at most 255 bytes, so the ranges that can
-    // cover or overlap given bytes start within 255 of them; a zero fill's
-    // may be longer, and those few are searched.
-    #[derive(Default)]
-    struct Written {
-        near: crate::hash::HashMap<At, BTreeSet<(i64, i64)>>,
-        wide: Vec<(At, i64, i64)>,
-    }
-    const NEAR: i64 = u8::MAX as i64;
-    impl Written {
-        /// Whether one range covers `w` bytes at `at` of `base`.
-        fn covers(&self, base: At, at: i64, w: i64) -> bool {
-            let covers = |a: i64, aw: i64| a <= at && at + w <= a + aw;
-            self.wide
-                .iter()
-                .any(|&(b, a, aw)| b == base && covers(a, aw))
-                || (0..=NEAR).contains(&w)
-                    && self.near.get(&base).is_some_and(|held| {
-                        let from = (at.saturating_add(w).saturating_sub(NEAR), 0);
-                        held.range(from..=(at, NEAR)).any(|&(a, aw)| covers(a, aw))
-                    })
-        }
-
-        fn push(&mut self, base: At, at: i64, w: i64) {
-            if w > NEAR {
-                self.wide.push((base, at, w));
-            } else {
-                self.near.entry(base).or_default().insert((at, w));
-            }
-        }
-
-        /// Keep the ranges of `base` that `w` bytes at `at` do not overlap.
-        fn keep_apart(&mut self, base: At, at: i64, w: i64) {
-            let apart = |a: i64, aw: i64| !(a < at + w && at < a + aw);
-            self.wide.retain(|&(b, a, aw)| b == base && apart(a, aw));
-            self.near.retain(|b, _| *b == base);
-            if w > 0
-                && let Some(held) = self.near.get_mut(&base)
-            {
-                let window = (at.saturating_sub(NEAR), 0)..(at.saturating_add(w), 0);
-                let hit: Vec<(i64, i64)> = (held.range(window))
-                    .filter(|&&(a, aw)| !apart(a, aw))
-                    .copied()
-                    .collect();
-                for r in hit {
-                    held.remove(&r);
-                }
-            }
-        }
-
-        fn clear(&mut self) {
-            self.near.clear();
-            self.wide.clear();
-        }
-    }
     let through = |addr: ValueId, disp: i32| {
         let (base, at) = super::byteload::resolve_base_offset(func, addr, disp);
-        (At::Base(base), at)
+        match func.insts.get(base as usize) {
+            Some(&Inst::LocalAddr(off)) => in_frame(off, at),
+            _ => (At::Pointer(base), at),
+        }
     };
     let mut dead = Vec::new();
-    for block in &func.blocks {
-        let mut written = Written::default();
+    for (b, block) in func.blocks.iter().enumerate() {
+        let storage = |at: At| match at {
+            At::Frame(off) | At::Member(off) => alias.storage_of_slot(off),
+            At::Pointer(base) => {
+                let access = alias.slice(func, base, 0, 1, b as BlockId, true);
+                alias.storage(func, &access)
+            }
+        };
+        let mut written: crate::hash::HashMap<At, Written> = Default::default();
         for i in block.inst_range.clone().rev() {
+            let used = uses[i as usize] > 0;
             let store = match func.insts[i as usize] {
                 Inst::Store {
                     addr,
@@ -1809,11 +1842,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
                     volatile: false,
                     pc_rel: false,
                     ..
-                } => Some((
-                    through(addr, disp),
-                    i64::from(kind.object_bytes()),
-                    uses[i as usize] > 0,
-                )),
+                } => Some((through(addr, disp), i64::from(kind.object_bytes()))),
                 Inst::StoreLocal {
                     off,
                     disp,
@@ -1821,23 +1850,27 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
                     volatile: false,
                     ..
                 } if slots => Some((
-                    (At::Slot(off), i64::from(disp)),
+                    in_frame(off, i64::from(disp)),
                     i64::from(kind.object_bytes()),
-                    uses[i as usize] > 0,
                 )),
-                Inst::Mzero { dst, size, .. } => Some((through(dst, 0), size, false)),
+                Inst::Mzero { dst, size, .. } | Inst::Mcpy { dst, size, .. } => {
+                    Some((through(dst, 0), size))
+                }
                 _ => None,
             };
-            if let Some(((base, at), w, used)) = store {
-                if written.covers(base, at, w) {
+            if let Some(((base, at), w)) = store {
+                let held = (written.entry(base)).or_insert_with(|| Written::new(storage(base)));
+                if held.covers(at, w) {
                     if !used {
                         dead.push(i);
+                        continue;
                     }
                 } else {
-                    written.push(base, at, w);
+                    held.push(at, w);
                 }
-                continue;
             }
+            // The bytes that a read is of, or the storage where that is all
+            // that its address tells.
             let read = match func.insts[i as usize] {
                 Inst::Load {
                     addr,
@@ -1846,38 +1879,65 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
                     volatile: false,
                     pc_rel: false,
                     ..
-                } if uses[i as usize] > 0 => Some((through(addr, disp), kind)),
+                } if used => Some((through(addr, disp), i64::from(kind.bytes()))),
                 Inst::LoadLocal {
                     off,
                     disp,
                     kind,
                     volatile: false,
-                } if uses[i as usize] > 0 => Some(((At::Slot(off), i64::from(disp)), kind)),
+                } if used => Some((in_frame(off, i64::from(disp)), i64::from(kind.bytes()))),
+                Inst::Mcpy { src, size, .. } => Some((through(src, 0), size)),
                 _ => None,
             };
-            if let Some(((base, at), kind)) = read {
-                let w = i64::from(kind.bytes());
-                written.keep_apart(base, at, w);
-                continue;
+            let from = match read {
+                Some(((base, _), _)) => storage(base),
+                None => match &func.insts[i as usize] {
+                    Inst::LoadIndexed { .. } if used => (alias.access(func, i, b as BlockId))
+                        .map_or(Storage::Unknown, |a| alias.storage(func, &a)),
+                    Inst::Mzero { .. }
+                    | Inst::Store {
+                        volatile: false, ..
+                    }
+                    | Inst::StoreLocal {
+                        volatile: false, ..
+                    } => continue,
+                    // A plain load nothing reads is not emitted.
+                    inst if !writes_memory(inst)
+                        && (!reads_memory(inst) || !used && func.is_pure(inst)) =>
+                    {
+                        continue;
+                    }
+                    _ => {
+                        written.clear();
+                        continue;
+                    }
+                },
+            };
+            if written.len() > MOST_WRITTEN {
+                written.clear();
             }
-            match func.insts[i as usize] {
-                Inst::Store {
-                    volatile: false, ..
+            written.retain(|base, held| {
+                let same = read.filter(|((of, _), _)| of == base);
+                if let Some(((_, at), w)) = same {
+                    held.keep_apart(at, w);
                 }
-                | Inst::StoreLocal {
-                    volatile: false, ..
-                } => {}
-                // A plain load nothing reads is not emitted.
-                ref inst
-                    if !writes_memory(inst)
-                        && (!reads(inst) || (uses[i as usize] == 0 && func.is_pure(inst))) => {}
-                _ => written.clear(),
-            }
+                same.is_some() || held.storage.is_apart(from)
+            });
         }
     }
     for i in dead {
         func.blank(i as usize);
     }
+}
+
+fn reads_memory(inst: &Inst) -> bool {
+    matches!(
+        inst,
+        Inst::Load { .. }
+            | Inst::LoadLocal { .. }
+            | Inst::LoadIndexed { .. }
+            | Inst::SegLoad { .. }
+    )
 }
 
 /// A location the block prefix has written a known constant to.

@@ -607,6 +607,176 @@ fn a_zero_fill_is_a_store_to_overwrite() {
     assert!(first_goes(store(StoreKind::I32), zero(8)));
 }
 
+/// Between two stores to one element of a local array, a read keeps the first
+/// if it may be of that element: one of the array with an unknown subscript,
+/// one through a pointer, or a copy of the element. One of another array, or
+/// of the data image, does not.
+#[test]
+fn a_read_of_another_object_keeps_no_store() {
+    let survives = |between: Inst| {
+        let store = |value| Inst::StoreLocal {
+            off: -4,
+            disp: 8,
+            value,
+            kind: StoreKind::I64,
+            volatile: false,
+            nsw: false,
+        };
+        let insts = alloc::vec![
+            Inst::ParamRef {
+                idx: 0,
+                kind: LoadKind::I64
+            },
+            Inst::ParamRef {
+                idx: 1,
+                kind: LoadKind::U8
+            },
+            Inst::LocalAddr(-4),
+            Inst::LocalAddr(-8),
+            Inst::ImmData(64),
+            store(0),
+            between,
+            store(1),
+        ];
+        let mut f = fresh(insts, Terminator::Return(Some(6)));
+        f.multi_cell_slots = alloc::vec![(-4, 4), (-8, 4)];
+        super::drop_overwritten_stores(&mut f, true);
+        matches!(f.insts[5], Inst::StoreLocal { .. })
+    };
+    let element = |base| Inst::LoadIndexed {
+        base,
+        index: 1,
+        index_ext: crate::badc_codegen::ir::IndexExt::None,
+        scale: 8,
+        disp: 0,
+        kind: LoadKind::I64,
+        abs_base: false,
+    };
+    assert!(!survives(element(3)));
+    assert!(!survives(element(4)));
+    assert!(survives(element(2)));
+    assert!(survives(element(0)));
+    let copy = |src, size| Inst::Mcpy {
+        dst: 0,
+        src,
+        size,
+        align: 8,
+    };
+    assert!(!survives(copy(3, 32)));
+    assert!(!survives(copy(2, 8)));
+    assert!(survives(copy(2, 16)));
+    assert!(survives(copy(0, 8)));
+}
+
+/// A copy reads its source ahead of the bytes it writes: a store to what it
+/// reads stays, also where the copy then writes the same bytes.
+#[test]
+fn a_copy_keeps_the_stores_to_what_it_reads() {
+    let kept = |at: i32, dst: i64, src: i64| {
+        let param = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I64,
+        };
+        let at_offset = |rhs_imm| Inst::BinopI {
+            op: BinOp::Add,
+            lhs: 0,
+            rhs_imm,
+        };
+        let insts = alloc::vec![
+            param(0),
+            param(1),
+            at_offset(dst),
+            at_offset(src),
+            Inst::Store {
+                addr: 0,
+                disp: at,
+                value: 1,
+                kind: StoreKind::I64,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            },
+            Inst::Mcpy {
+                dst: 2,
+                src: 3,
+                size: 16,
+                align: 8,
+            },
+        ];
+        let mut f = fresh(insts, Terminator::Return(None));
+        super::drop_overwritten_stores(&mut f, true);
+        matches!(f.insts[4], Inst::Store { .. })
+    };
+    assert!(!kept(32, 32, 48));
+    assert!(!kept(40, 32, 48));
+    assert!(kept(48, 32, 48));
+    assert!(kept(40, 32, 40));
+    assert!(kept(48, 32, 40));
+    assert!(kept(40, 40, 32));
+}
+
+/// The slots of two 16-byte members of the over-aligned region can be
+/// neighbors, and the bytes of the members are not. A write through the
+/// address of a member is one of its bytes, and a read through a pointer that
+/// may lead to it keeps the store.
+#[test]
+fn a_member_of_the_region_keeps_the_stores_to_another() {
+    let store = |off, disp| Inst::StoreLocal {
+        off,
+        disp,
+        value: 0,
+        kind: StoreKind::I64,
+        volatile: false,
+        nsw: false,
+    };
+    let through = |addr, disp| Inst::Store {
+        addr,
+        disp,
+        value: 0,
+        kind: StoreKind::I64,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    };
+    let kept_beside = |first: Inst, between: Inst, second: Inst| {
+        let param = Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64,
+        };
+        let insts = alloc::vec![param, Inst::LocalAddr(-4), first, between, second];
+        let mut f = fresh(insts, Terminator::Return(Some(3)));
+        f.multi_cell_slots = alloc::vec![(-4, 2), (-3, 2)];
+        let member = |slot, off| crate::badc_codegen::ir::RegionMember {
+            slot,
+            off,
+            align: 16,
+            size: 16,
+        };
+        f.over_aligned = alloc::vec![member(-4, 0), member(-3, 16)];
+        super::drop_overwritten_stores(&mut f, true);
+        !matches!(f.insts[2], Inst::Imm(0))
+    };
+    let kept = |first, second| kept_beside(first, Inst::Imm(0), second);
+    let read = |addr| Inst::Load {
+        addr,
+        disp: 8,
+        kind: LoadKind::I64,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    };
+    assert!(kept(store(-3, 0), store(-4, 8)));
+    assert!(kept(store(-4, 8), store(-3, 0)));
+    assert!(!kept(store(-3, 8), store(-3, 8)));
+    assert!(kept(store(-3, 0), through(1, 8)));
+    assert!(kept(through(1, 8), store(-3, 0)));
+    assert!(!kept(store(-4, 8), through(1, 8)));
+    assert!(!kept(through(1, 8), store(-4, 8)));
+    assert!(kept_beside(store(-4, 8), read(0), through(1, 8)));
+    assert!(kept_beside(store(-4, 8), read(1), through(1, 8)));
+    assert!(!kept_beside(store(-4, 0), read(1), through(1, 0)));
+}
+
 /// A copy of the bytes one store just wrote whole stores that value at
 /// the destination, and its value is the destination address; a copy
 /// wider than the store stays.

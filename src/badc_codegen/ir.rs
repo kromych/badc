@@ -2805,8 +2805,9 @@ pub struct FunctionSsa {
     /// address). Declared groups may overlap a reused slot across disjoint
     /// scopes. `slot_coalesce` reserves these so a coalesced scalar never
     /// lands on an interior cell, which is referenced by no instruction, and
-    /// `passes::sroa` reads them as its candidate set. Empty for SSA built
-    /// outside the walker.
+    /// `passes::sroa` reads them as its candidate set. Once the coalescer has
+    /// packed the frame it lists the storage that several objects share. Empty
+    /// for SSA built outside the walker.
     pub multi_cell_slots: Vec<(i64, i64)>,
     /// Base (lowest-address) slot of each automatic object that is
     /// an array, or an aggregate with an array member at any depth --

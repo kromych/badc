@@ -11123,11 +11123,11 @@ fn x64_a_loop_over_two_of_twenty_fields_reads_no_memory() {
 #[test]
 fn fields_a_strided_loop_does_not_store_are_read_before_it() {
     const SRC: &str = "struct body { double x, y, z, vx, vy, vz, mass; };\n\
-struct body rows[5];\n\
+struct body rows[64];\n\
 void pull(void) {\n\
-    for (int i = 0; i < 5; i++) {\n\
+    for (int i = 0; i < 64; i++) {\n\
         struct body *bi = &rows[i];\n\
-        for (int j = i + 1; j < 5; j++) {\n\
+        for (int j = i + 1; j < 64; j++) {\n\
             struct body *bj = &rows[j];\n\
             double dx = bi->x - bj->x, dy = bi->y - bj->y, dz = bi->z - bj->z;\n\
             bi->vx -= dx * bj->mass;\n\

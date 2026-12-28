@@ -29,8 +29,8 @@
 //!   successor inside the loop;
 //! * every header phi merges exactly the preheader and latch values;
 //! * no volatile access (C99 6.7.3p6 forbids duplicating the access),
-//!   `Mcpy`, atomic, intrinsic, `AllocaInit`, or `TailExt` in the
-//!   loop; calls are cloned per copy;
+//!   `Mcpy`, atomic, `AllocaInit`, `TailExt`, or intrinsic other than a
+//!   square root and the like in the loop; calls are cloned per copy;
 //! * the trip count evaluates to a constant `<= MAX_TRIP` by abstract
 //!   interpretation of the header condition and latch step over the
 //!   shared VM evaluator (`crate::badc_codegen::ir::eval`), starting from constant phi
@@ -110,6 +110,8 @@ const MAX_LOOP_BLOCKS: usize = 6;
 const MAX_LOOPS_PER_FUNC: usize = 16;
 const MAX_FUNC_INSTS: usize = 4096;
 
+mod nest;
+
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
     crate::badc_codegen::ssa::pool::for_each_mut(funcs, |func| {
         run_one(func);
@@ -152,7 +154,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
     }
     let mut implied = false;
     let mut expanded = false;
-    for _ in 0..MAX_LOOPS_PER_FUNC {
+    for left in (0..MAX_LOOPS_PER_FUNC).rev() {
         if emitted_insts(func) > MAX_FUNC_INSTS && live_insts(func) > MAX_FUNC_INSTS {
             return expanded;
         }
@@ -163,6 +165,11 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
             Found::Branching if !implied => {
                 implied = true;
                 super::simplify_branches::run_implied(func);
+                continue;
+            }
+            _ if nest::expand(func, left) => {
+                expanded = true;
+                super::constfold::run_one(func);
                 continue;
             }
             _ => return expanded,
@@ -623,7 +630,7 @@ fn find_unrollable(func: &FunctionSsa) -> Found {
     let loops = natural_loops(func, &idom, &preds, &rpo);
     let mut live: Option<Vec<bool>> = None;
     let plan = loops.iter().find_map(|l| {
-        let shape = try_shape(func, l.header, &l.body, &preds)
+        let shape = try_shape(func, l.header, &l.body, &preds, |c| c.trips(func))
             .filter(|s| s.trip <= MAX_TRIP && s.region_blocks() <= MAX_REGION_BLOCKS)?;
         let cap = if shape.chain_exits.iter().any(Option::is_some) {
             MAX_EXIT_REGION_INSTS
@@ -648,17 +655,7 @@ fn find_unrollable(func: &FunctionSsa) -> Found {
         return Found::Loop(Box::new(plan));
     }
     let branching = loops.iter().any(|l| {
-        let inside = |b: BlockId| l.body.binary_search(&b).is_ok();
-        let forks = |b: &BlockId| {
-            *b != l.header
-                && matches!(
-                    func.blocks[*b as usize].terminator,
-                    Terminator::Bz { target, fall_through, .. }
-                    | Terminator::Bnz { target, fall_through, .. }
-                        if inside(target) && inside(fall_through)
-                )
-        };
-        l.body.iter().any(forks)
+        nest::is_forked(func, l)
             && Counter::of(func, l.header, &l.body, &preds)
                 .and_then(|c| c.trips(func))
                 .is_some_and(|trip| trip <= MAX_TRIP)
@@ -732,6 +729,66 @@ struct Counter {
     latch: BlockId,
     /// One entry per header phi.
     phis: Vec<HeaderPhi>,
+    /// The phis of the preheader that the loop starts with.
+    merges: Vec<Merge>,
+}
+
+/// A phi whose input one branch decides, on `cond`.
+struct Merge {
+    phi: ValueId,
+    cond: ValueId,
+    nonzero: ValueId,
+    zero: ValueId,
+}
+
+impl Merge {
+    /// The value `phi`, if it is a phi of block `b`, and a branch leads to `b`
+    /// both ways, each directly or through a block of its own.
+    fn of(func: &FunctionSsa, phi: ValueId, b: BlockId, preds: &Preds) -> Option<Merge> {
+        if !func.blocks[b as usize].inst_range.contains(&phi) {
+            return None;
+        }
+        let Inst::Phi { incoming, .. } = &func.insts[phi as usize] else {
+            return None;
+        };
+        let [(p, at_p), (q, at_q)] = incoming[..] else {
+            return None;
+        };
+        // The branch, and the successor that it takes to come by `from`.
+        let way = |from: BlockId| match func.blocks[from as usize].terminator {
+            Terminator::Jmp(_) => match preds[from as usize][..] {
+                [fork] if from != 0 => Some((fork, from)),
+                _ => None,
+            },
+            _ => Some((from, b)),
+        };
+        let ((fork, by_p), (other, by_q)) = (way(p)?, way(q)?);
+        let (cond, if_nonzero, if_zero) = match func.blocks[fork as usize].terminator {
+            Terminator::Bnz {
+                cond,
+                target,
+                fall_through,
+            } => (cond, target, fall_through),
+            Terminator::Bz {
+                cond,
+                target,
+                fall_through,
+            } => (cond, fall_through, target),
+            _ => return None,
+        };
+        let (nonzero, zero) = match (if_nonzero, if_zero) {
+            _ if fork != other || by_p == by_q => return None,
+            to if to == (by_p, by_q) => (at_p, at_q),
+            to if to == (by_q, by_p) => (at_q, at_p),
+            _ => return None,
+        };
+        Some(Merge {
+            phi,
+            cond,
+            nonzero,
+            zero,
+        })
+    }
 }
 
 impl Counter {
@@ -797,6 +854,8 @@ impl Counter {
         if phis.is_empty() {
             return None;
         }
+        let starts = phis.iter().map(|&(_, init, _)| init);
+        let merges = starts.filter_map(|v| Merge::of(func, v, pre, preds));
         Some(Counter {
             cond,
             target,
@@ -804,20 +863,15 @@ impl Counter {
             enter,
             exit,
             latch,
+            merges: merges.collect(),
             phis,
         })
     }
 
     fn trips(&self, func: &FunctionSsa) -> Option<usize> {
-        count_trips(
-            func,
-            self.cond,
-            self.target,
-            self.exit,
-            self.is_bz,
-            &self.phis,
-        )
-        .or_else(|| address_trips(func, self))
+        Steps::start(func, self, &BTreeMap::new())
+            .count()
+            .or_else(|| address_trips(func, self))
     }
 }
 
@@ -904,11 +958,36 @@ fn address_trips(func: &FunctionSsa, c: &Counter) -> Option<usize> {
         })
 }
 
+/// Whether a copy of a loop may hold another copy of `inst`. A volatile
+/// access is performed strictly per the abstract machine (C99 5.1.2.3p2 /
+/// 6.7.3p6).
+fn is_cloneable(inst: &Inst) -> bool {
+    let is_kept_single = matches!(
+        inst,
+        Inst::Load { volatile: true, .. }
+            | Inst::Store { volatile: true, .. }
+            | Inst::LoadLocal { volatile: true, .. }
+            | Inst::StoreLocal { volatile: true, .. }
+            | Inst::Mcpy { .. }
+            | Inst::AtomicRmw { .. }
+            | Inst::AtomicCas { .. }
+            | Inst::AtomicCas16 { .. }
+            | Inst::AtomicLoad { .. }
+            | Inst::AtomicStore { .. }
+            | Inst::Intrinsic { .. }
+            | Inst::AllocaInit(_)
+            | Inst::BlockAddr(_)
+    );
+    !is_kept_single || inst.is_fp_unary()
+}
+
+/// The shape of a loop that counts, with the trip count that `trips` gives.
 fn try_shape(
     func: &FunctionSsa,
     header: BlockId,
     body: &[BlockId],
     preds: &Preds,
+    trips: impl FnOnce(&Counter) -> Option<usize>,
 ) -> Option<LoopShape> {
     let h = header;
     if body.len() < 2 || body.len() > MAX_LOOP_BLOCKS {
@@ -962,25 +1041,9 @@ fn try_shape(
     }
     for b in core::iter::once(h).chain(chain.iter().copied()) {
         for pc in func.blocks[b as usize].inst_range.clone() {
-            match &func.insts[pc as usize] {
-                Inst::Phi { .. } if b != h => return None,
-                // A volatile access is performed strictly per the
-                // abstract machine (C99 5.1.2.3p2 / 6.7.3p6); cloning
-                // duplicates it.
-                Inst::Load { volatile: true, .. }
-                | Inst::Store { volatile: true, .. }
-                | Inst::LoadLocal { volatile: true, .. }
-                | Inst::StoreLocal { volatile: true, .. } => return None,
-                Inst::Mcpy { .. }
-                | Inst::AtomicRmw { .. }
-                | Inst::AtomicCas { .. }
-                | Inst::AtomicCas16 { .. }
-                | Inst::AtomicLoad { .. }
-                | Inst::AtomicStore { .. }
-                | Inst::Intrinsic { .. }
-                | Inst::AllocaInit(_)
-                | Inst::BlockAddr(_) => return None,
-                _ => {}
+            let inst = &func.insts[pc as usize];
+            if !is_cloneable(inst) || b != h && matches!(inst, Inst::Phi { .. }) {
+                return None;
             }
         }
     }
@@ -994,7 +1057,7 @@ fn try_shape(
     if counter.phis.iter().any(|&(_, init, _)| in_loop(init)) {
         return None;
     }
-    let trip = counter.trips(func)?;
+    let trip = trips(&counter)?;
     Some(LoopShape {
         header: h,
         chain,
@@ -1121,58 +1184,78 @@ pub(crate) fn bind_phis_of(
     state.extend(bound);
 }
 
-/// Count iterations by abstract interpretation: bind each phi to its
-/// constant init, evaluate the header condition, and step every phi
-/// through its latch operand. A phi whose value stops being constant
-/// carries `None` and poisons only what reads it. Unknown condition
-/// or more than `COUNT_CAP` iterations means no constant trip.
-///
-/// A mid-body exit only shortens the run, so the header's count stays
-/// an upper bound on the copies that can execute.
-fn count_trips(
-    func: &FunctionSsa,
-    cond: ValueId,
-    target: BlockId,
-    exit: BlockId,
-    is_bz: bool,
-    phis: &[HeaderPhi],
-) -> Option<usize> {
-    let mut state: BTreeMap<ValueId, Option<i64>> = BTreeMap::new();
-    {
-        let empty = BTreeMap::new();
+/// The iterations of a loop by abstract interpretation: each header phi is
+/// bound to its constant init and stepped through its latch operand. A phi
+/// whose value stops being constant carries `None` and poisons only what reads
+/// it.
+struct Steps<'a> {
+    func: &'a FunctionSsa,
+    counter: &'a Counter,
+    state: BTreeMap<ValueId, Option<i64>>,
+    cache: BTreeMap<ValueId, Option<i64>>,
+}
+
+impl<'a> Steps<'a> {
+    /// The first iteration, where `outside` has the values of the phis of
+    /// loops around this one.
+    fn start(
+        func: &'a FunctionSsa,
+        counter: &'a Counter,
+        outside: &BTreeMap<ValueId, Option<i64>>,
+    ) -> Self {
         let mut cache = BTreeMap::new();
-        for &(phi, init, _) in phis {
-            let v = eval_value(func, init, &empty, &mut cache, 0, &func.cmp32);
-            state.insert(phi, v);
+        let mut value = |v| eval_value(func, v, outside, &mut cache, 0, &func.cmp32);
+        let mut state = outside.clone();
+        for &(phi, init, _) in &counter.phis {
+            let mut start = value(init);
+            if let (None, Some(m)) = (start, counter.merges.iter().find(|m| m.phi == init)) {
+                start = value(m.cond).and_then(|c| value(if c != 0 { m.nonzero } else { m.zero }));
+            }
+            state.insert(phi, start);
+        }
+        let cache = BTreeMap::new();
+        Steps {
+            func,
+            counter,
+            state,
+            cache,
         }
     }
-    for k in 0..=COUNT_CAP {
-        let mut cache = BTreeMap::new();
-        let c = eval_value(func, cond, &state, &mut cache, 0, &func.cmp32)?;
+
+    fn value(&mut self, v: ValueId) -> Option<i64> {
+        let cmp32 = &self.func.cmp32;
+        eval_value(self.func, v, &self.state, &mut self.cache, 0, cmp32)
+    }
+
+    /// Whether the header leaves the loop in this iteration.
+    fn is_end(&mut self) -> Option<bool> {
+        let c = self.value(self.counter.cond)?;
         // The branch takes `target` when the condition fires (`Bz`:
         // cond == 0; `Bnz`: cond != 0) and the fall-through arm
         // otherwise; the loop exits when that successor is `exit`.
-        let fired = if is_bz { c == 0 } else { c != 0 };
-        if fired == (target == exit) {
-            return Some(k);
-        }
-        if k == COUNT_CAP {
-            return None;
-        }
-        let next: Vec<(ValueId, Option<i64>)> = phis
-            .iter()
-            .map(|&(phi, _, back)| {
-                (
-                    phi,
-                    eval_value(func, back, &state, &mut cache, 0, &func.cmp32),
-                )
-            })
-            .collect();
-        for (phi, v) in next {
-            state.insert(phi, v);
-        }
+        let fired = if self.counter.is_bz { c == 0 } else { c != 0 };
+        Some(fired == (self.counter.target == self.counter.exit))
     }
-    None
+
+    fn step(&mut self) {
+        let phis = self.counter.phis.iter();
+        let next: Vec<_> = (phis.map(|&(phi, _, back)| (phi, self.value(back)))).collect();
+        self.state.extend(next);
+        self.cache.clear();
+    }
+
+    /// The iterations up to the one that leaves the loop, if that is known and
+    /// within `COUNT_CAP`. A mid-body exit only shortens the run, so this stays
+    /// an upper bound on the copies that can execute.
+    fn count(mut self) -> Option<usize> {
+        for k in 0..=COUNT_CAP {
+            if self.is_end()? {
+                return Some(k);
+            }
+            self.step();
+        }
+        None
+    }
 }
 
 /// Exit edges reaching a block. Only whether more than one does, and

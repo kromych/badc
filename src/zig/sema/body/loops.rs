@@ -71,7 +71,7 @@ impl<'a> FnAnalyzer<'a> {
         }
         // As AstGen's `whileExpr`, the condition is outside the loop's own
         // `break` and `continue` targets.
-        let cond_raw = self.check_expr(cond_expr, None);
+        let cond_raw = self.check_captured(cond_expr, capture.is_some_and(|c| c.is_ptr));
         if !self
             .sema
             .check_condition(self.file, cond_expr, cond_raw.ty, capture, else_capture)

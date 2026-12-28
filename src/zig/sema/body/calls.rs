@@ -80,7 +80,7 @@ impl<'a> FnAnalyzer<'a> {
         } = ce.kind.clone()
         {
             // The same checked base supplies the namespace or method receiver.
-            let recv_hir = self.check_expr(base, None);
+            let recv_hir = self.check_captured(base, true);
             let recv_ct = self
                 .bound_constant(base)
                 .or_else(|| self.constant_operand(&recv_hir));

@@ -348,13 +348,14 @@ impl Sema {
     /// payload of one: a local the env binds `&name` for.
     pub(super) fn in_runtime_local(&self, file: FileId, frame: &EvalFrame, mut e: ExprId) -> bool {
         loop {
-            match &self.files[file.0 as usize].ast.expr(e).kind {
-                ExprKind::Field { base, .. }
-                | ExprKind::Index { base, .. }
-                | ExprKind::UnwrapOptional(base)
-                | ExprKind::Try(base) => e = *base,
+            let kind = &self.files[file.0 as usize].ast.expr(e).kind;
+            match kind {
+                ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => e = *base,
                 ExprKind::Ident(n) => return frame.lookup(&format!("&{n}")).is_some(),
-                _ => return false,
+                _ => match kind.unwrapped() {
+                    Some(operand) => e = operand,
+                    None => return false,
+                },
             }
         }
     }
@@ -444,10 +445,10 @@ impl Sema {
                 };
                 self.types.elem_place(b, elem, index)
             }
-            ExprKind::UnwrapOptional(b) | ExprKind::Try(b) => {
-                self.runtime_place_attrs(file, cid, frame, b)
-            }
-            _ => temp,
+            kind => match kind.unwrapped() {
+                Some(b) => self.runtime_place_attrs(file, cid, frame, b),
+                None => temp,
+            },
         }
     }
 
@@ -925,7 +926,8 @@ impl Sema {
                 };
                 self.deref_slot(v)
             }
-            ExprKind::Try(inner) | ExprKind::UnwrapOptional(inner) => {
+            // An unwrap of a place that holds a payload is the payload's place.
+            ref kind if let Some(inner) = kind.unwrapped() => {
                 let (slot, mut path, ty, attrs) =
                     self.resolve_place(file, cid, frame, inner, consts)?;
                 let payload = match self.types.get(ty) {

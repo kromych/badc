@@ -830,3 +830,21 @@ pub enum ExprKind {
     },
     Asm(Box<AsmExpr>),
 }
+
+impl ExprKind {
+    /// The operand of `.?`, `try`, `catch` or `orelse`, whose payload the
+    /// expression is while the operand holds one.
+    pub fn unwrapped(&self) -> Option<ExprId> {
+        match self {
+            Self::UnwrapOptional(operand)
+            | Self::Try(operand)
+            | Self::Catch { lhs: operand, .. }
+            | Self::Binary {
+                op: BinaryOp::Orelse,
+                lhs: operand,
+                ..
+            } => Some(*operand),
+            _ => None,
+        }
+    }
+}

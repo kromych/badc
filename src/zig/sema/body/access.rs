@@ -1,7 +1,7 @@
 //! Fields, slices, and assignment through a place.
 
 use super::super::comptime_val::*;
-use super::{FnAnalyzer, LocalEntry};
+use super::{FnAnalyzer, LocalEntry, ResultLoc};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
 use crate::zig::span::Span;
@@ -81,8 +81,112 @@ impl<'a> FnAnalyzer<'a> {
             ExprKind::Index { base, index } => self
                 .check_index(base, index, span, Access::Address)
                 .read(self, target, span),
-            _ => self.check_expr(expr, target),
+            _ => match self.check_branch_place(expr) {
+                Some(place) => place,
+                None => {
+                    let value = self.check_expr(expr, target);
+                    self.referenced(expr, value)
+                }
+            },
         }
+    }
+
+    /// `value`, which `expr` gives, where a place is asked for. The contents
+    /// of a place that `expr` does not name, as in `@as(T, place)`, are copied
+    /// to a temporary.
+    fn referenced(&mut self, expr: ExprId, value: HirExpr) -> HirExpr {
+        let reads_place = matches!(
+            value.kind,
+            HirExprKind::Local(_)
+                | HirExprKind::Global(_)
+                | HirExprKind::Deref(_)
+                | HirExprKind::Field { .. }
+                | HirExprKind::Index { .. }
+                | HirExprKind::UnionPayload { .. }
+                | HirExprKind::OptionalUnwrap { .. }
+                | HirExprKind::ErrorUnionPayload(_)
+        );
+        if !reads_place || self.names_place(expr) {
+            return value;
+        }
+        let (ty, span) = (value.ty, value.span);
+        let local = self.alloc_local(String::from("__copy"), ty, false, None, span);
+        let init = HirStmt::InitLocal {
+            local,
+            value: Some(value),
+            span,
+        };
+        let copy = HirExpr {
+            kind: HirExprKind::Local(local),
+            ty,
+            span,
+        };
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts: vec![init],
+                result: Some(Box::new(copy)),
+                ty,
+                span,
+            }),
+            ty,
+            span,
+        }
+    }
+
+    /// Whether AstGen passes the result location `ref` on to the place that
+    /// `expr` names.
+    fn names_place(&self, expr: ExprId) -> bool {
+        match &self.sema.files[self.file.0 as usize].ast.expr(expr).kind {
+            ExprKind::BuiltinCall { name, .. } => name == "field",
+            ExprKind::Comptime(e) | ExprKind::NoSuspend(e) => self.names_place(*e),
+            kind => self.is_place_syntax(expr) || kind.unwrapped().is_some(),
+        }
+    }
+
+    /// The place a branching or unwrapping `expr`, or a part of one, gives: as
+    /// AstGen's `ref` result location, its operand or its branches are taken
+    /// by reference. `None` when `expr` is none of them.
+    pub(super) fn check_branch_place(&mut self, expr: ExprId) -> Option<HirExpr> {
+        let by_ref = ResultLoc::Ref(None);
+        let mut whole = expr;
+        while let ExprKind::Field { base, .. }
+        | ExprKind::Index { base, .. }
+        | ExprKind::UnwrapOptional(base) =
+            self.sema.files[self.file.0 as usize].ast.expr(whole).kind
+        {
+            whole = base;
+        }
+        if whole != expr {
+            let in_place = self.passes_result(whole, &by_ref)
+                || self.unwrap_ref_operand(whole).is_some()
+                || !self.names_place(whole);
+            return in_place.then(|| self.check_place_expr(expr, None));
+        }
+        let ptr = match self.passes_result(expr, &by_ref) {
+            true => self.check_expr_rl(expr, &by_ref),
+            false => self.check_addr_of_unwrap(expr, self.expr_span(expr))?,
+        };
+        let TypeKind::Pointer(p) = self.sema.types.get(ptr.ty) else {
+            return Some(ptr);
+        };
+        Some(HirExpr {
+            ty: p.child,
+            span: ptr.span,
+            kind: HirExprKind::Deref(Box::new(ptr)),
+        })
+    }
+
+    /// The operand of a condition or a `switch`, which one that captures a
+    /// pointer (`by_ref`) takes in place.
+    pub(super) fn check_captured(&mut self, expr: ExprId, by_ref: bool) -> HirExpr {
+        if !by_ref {
+            return self.check_expr(expr, None);
+        }
+        self.check_branch_place(expr).unwrap_or_else(|| {
+            let value = self.check_expr(expr, None);
+            self.referenced(expr, value)
+        })
     }
 
     /// Only projections of the destination can select a comptime field.
@@ -100,7 +204,7 @@ impl<'a> FnAnalyzer<'a> {
                 self.check_builtin_field(&args, None, span, true)
             }
             ExprKind::Index { base, index } => self.check_index(base, index, span, Access::Store),
-            _ => Runtime(self.check_expr(expr, None)),
+            _ => Runtime(self.check_captured(expr, true)),
         }
     }
 
@@ -693,7 +797,7 @@ impl<'a> FnAnalyzer<'a> {
         sentinel_expr: Option<ExprId>,
         span: Span,
     ) -> HirExpr {
-        let base = self.check_expr(base_expr, None);
+        let base = self.check_captured(base_expr, true);
         let base_ty = base.ty;
         let lo_raw = self.check_expr(start_expr, Some(TypeId::USIZE));
         let ct_start = self

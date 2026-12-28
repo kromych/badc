@@ -970,7 +970,7 @@ impl Sema {
         result
     }
 
-    /// The comptime variable and the path in it that the operand `e` of a
+    /// The comptime object and the path in it that the operand `e` of a
     /// capturing `if`, `switch` or `continue` names, when `e` is a place with
     /// no call in it.
     pub(super) fn operand_place(
@@ -983,7 +983,7 @@ impl Sema {
         if !self.is_plain_place(file, e) {
             return None;
         }
-        let (slot, path, _, attrs) = self.resolve_var_place(file, cid, frame, e)?;
+        let (slot, path, _, attrs) = self.resolve_place(file, cid, frame, e, true)?;
         Some((slot, path, attrs))
     }
 
@@ -1033,12 +1033,14 @@ impl Sema {
     /// again evaluates nothing twice.
     fn is_plain_place(&self, file: FileId, mut e: ExprId) -> bool {
         loop {
-            match &self.files[file.0 as usize].ast.expr(e).kind {
+            let kind = &self.files[file.0 as usize].ast.expr(e).kind;
+            if let Some(operand) = kind.unwrapped() {
+                e = operand;
+                continue;
+            }
+            match kind {
                 ExprKind::Ident(_) => return true,
-                ExprKind::Field { base, .. }
-                | ExprKind::Deref(base)
-                | ExprKind::UnwrapOptional(base)
-                | ExprKind::Try(base) => e = *base,
+                ExprKind::Field { base, .. } | ExprKind::Deref(base) => e = *base,
                 ExprKind::Index { base, index } => {
                     let ast = &self.files[file.0 as usize].ast;
                     if !matches!(

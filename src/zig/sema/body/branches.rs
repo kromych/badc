@@ -520,7 +520,7 @@ impl<'a> FnAnalyzer<'a> {
     ) -> HirExpr {
         let (target_ty, elems) = (rl.ty(), rl.elems());
 
-        let cond = self.check_expr(cond_expr, None);
+        let cond = self.check_captured(cond_expr, capture.is_some_and(|c| c.is_ptr));
         if !self
             .sema
             .check_condition(self.file, cond_expr, cond.ty, capture, else_capture)

@@ -220,7 +220,7 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The operand of an unwrap that Zig evaluates by reference under `&`:
     /// a place, or a `try`, `catch` or `orelse` of one, recursively.
-    fn unwrap_ref_operand(&self, e: ExprId) -> Option<UnwrapRef> {
+    pub(super) fn unwrap_ref_operand(&self, e: ExprId) -> Option<UnwrapRef> {
         let ast = &self.sema.files[self.file.0 as usize].ast;
         let is_ref = |e: ExprId| {
             matches!(

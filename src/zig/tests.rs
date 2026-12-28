@@ -15412,6 +15412,293 @@ pub fn main() u8 {
     run_zig_both(src, 42);
 }
 
+/// AstGen takes the operand of a pointer capture, a store, a slice, and a
+/// method call by reference, through `orelse`, `catch`, `try` and branches.
+#[test]
+fn a_place_is_reached_through_an_unwrap_and_a_branch() {
+    let src = r#"
+const P = struct {
+    n: u32,
+    a: [2]u8 = .{ 0, 0 },
+    fn inc(p: *P) void { p.n += 1; }
+};
+const U = union(enum) { a: u32, b: u8 };
+var o: ?P = .{ .n = 1 };
+var e: anyerror!P = .{ .n = 1 };
+var oo: ??u32 = @as(?u32, 5);
+var u: ?U = .{ .a = 5 };
+fn stores() !u8 {
+    (o orelse return 1).n = 7;
+    (e catch return 1).n = 8;
+    (try e).a[1] = 3;
+    (e catch return 1).a[1] += 3;
+    (o orelse return 1).inc();
+    if (o.?.n != 8 or (try e).n != 8 or (try e).a[1] != 6) return 1;
+    (o orelse return 1) = .{ .n = 20 };
+    (try e) = .{ .n = 21 };
+    return if (o.?.n == 20 and (try e).n == 21) 0 else 1;
+}
+fn captures() u8 {
+    switch (u orelse return 2) {
+        .a => |*v| v.* += 1,
+        .b => {},
+    }
+    if (oo orelse return 2) |*p| p.* += 1;
+    while (oo orelse return 2) |*p| {
+        p.* += 1;
+        if (p.* > 8) break;
+    }
+    return if (u.?.a == 6 and oo.?.? == 9) 0 else 2;
+}
+fn branches(c: bool) u8 {
+    var x: U = .{ .a = 1 };
+    var y: U = .{ .a = 2 };
+    var q: ?u32 = 4;
+    var r: ?u32 = 5;
+    switch (if (c) x else y) {
+        .a => |*v| v.* = 30,
+        .b => {},
+    }
+    if (if (c) q else r) |*v| v.* = 40;
+    switch (blk: {
+        break :blk x;
+    }) {
+        .a => |*v| v.* += 50,
+        .b => {},
+    }
+    return if (x.a == 51 and y.a == 30 and q.? == 4 and r.? == 40) 0 else 4;
+}
+fn slices(n: usize) u8 {
+    var arr: ?[3]u8 = .{ 1, 2, 3 };
+    (arr orelse return 8)[n..][0] = 9;
+    return if (arr.?[1] == 9) 0 else 8;
+}
+const W = struct { p: P = .{ .n = 1 }, e: [2]P = .{ .{ .n = 1 }, .{ .n = 1 } }, q: ?U = .{ .a = 1 } };
+fn parts(w: *?W, i: usize) u8 {
+    (w.* orelse return 32).p.inc();
+    (w.* orelse return 32).e[1].inc();
+    (w.* orelse return 32).e[i].inc();
+    if ((w.* orelse return 32).q) |*q| q.a += 5;
+    switch ((w.* orelse return 32).q.?) {
+        .a => |*v| v.* += 1,
+        .b => {},
+    }
+    const s = (w.* orelse return 32).p.a[1..];
+    s[0] = 9;
+    const r = w.*.?;
+    return if (r.p.n == 2 and r.e[1].n == 3 and r.q.?.a == 7 and r.p.a[1] == 9) 0 else 32;
+}
+fn knownParts() u8 {
+    var w: ?W = .{};
+    return parts(&w, 1);
+}
+fn known() u8 {
+    var x: ?P = .{ .n = 1 };
+    var v: ?U = .{ .a = 1 };
+    (x orelse unreachable).inc();
+    (x orelse unreachable).n += 1;
+    switch (v orelse unreachable) {
+        .a => |*w| w.* += 1,
+        .b => {},
+    }
+    const n = x.?.n;
+    (x orelse unreachable) = .{ .n = 11 };
+    return if (n == 3 and v.?.a == 2 and x.?.n == 11) 0 else 16;
+}
+pub fn main() u8 {
+    var c = false;
+    var n: usize = 1;
+    _ = .{ &c, &n };
+    const s = stores() catch 1;
+    var w: ?W = .{};
+    const at_comptime = comptime known() | knownParts();
+    return s | captures() | branches(c) | slices(n) | known() | parts(&w, n) | at_comptime;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
+/// A call through a type that a branch or an unwrap gives, and a method on a
+/// variable that one of them, or a labeled block, selects.
+#[test]
+fn a_branch_supplies_the_namespace_or_the_receiver_of_a_call() {
+    let src = r#"
+const A = struct { fn make() u8 { return 3; } };
+const B = struct { fn make() u8 { return 4; } };
+const P = struct { n: u8, fn inc(p: *P) void { p.n += 1; } };
+pub fn main() u8 {
+    var bad: u8 = 0;
+    if ((if (true) A else B).make() != 3) bad |= 1;
+    if ((switch (@as(u8, 2)) { 1 => A, else => B }).make() != 4) bad |= 2;
+    if ((@as(?type, B) orelse A).make() != 4) bad |= 8;
+    var x: P = .{ .n = 1 };
+    var y: P = .{ .n = 1 };
+    var c = false;
+    _ = .{ &x, &y, &c };
+    (if (c) x else y).inc();
+    (blk: { break :blk x; }).inc();
+    if (x.n != 2 or y.n != 2) bad |= 16;
+    var arr: ?[2]P = .{ x, y };
+    (arr orelse return 32)[1].inc();
+    if (arr.?[1].n != 3) bad |= 64;
+    return bad;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
+/// The payload of a constant, and of a value no variable holds, is constant.
+#[test]
+fn an_unwrapped_constant_is_no_place_to_store() {
+    for src in [
+        "const o: ?u32 = 3; pub fn main() void { (o orelse return) = 4; }",
+        "const U = union(enum) { a: u32 }; fn f() ?U { return .{ .a = 1 }; }
+         pub fn main() void { switch (f() orelse return) { .a => |*v| v.* = 1 } }",
+    ] {
+        let errs = compile_errors(src);
+        let texts: Vec<_> = errs.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(texts, ["cannot assign to constant"], "{src}");
+    }
+}
+
+/// `@as(T, place)` is a value: a reference to it is one to a constant of its
+/// own, which a store to the place does not change.
+#[test]
+fn a_reference_to_a_value_does_not_reach_its_source() {
+    let src = r#"
+const C = struct {
+    n: u32,
+    a: [2]u32 = .{ 1, 2 },
+    fn get(c: *const C) u32 { return c.n; }
+};
+const U = union(enum) { a: u32, b: C };
+const F = packed struct(u32) { x: u2 = 1, c: Kind = .two, z: u24 = 0 };
+const Kind = enum(u6) {
+    one = 1,
+    two = 2,
+    fn value(k: Kind) u32 { return @intFromEnum(k); }
+};
+fn late(p: *const u32, x: *u32) u32 {
+    x.* = 50;
+    return p.*;
+}
+fn pick(f: *const F, yes: bool) u32 {
+    return (if (yes) @as(Kind, f.c) else Kind.one).value();
+}
+pub fn main() u8 {
+    var x: u32 = 1;
+    var c: C = .{ .n = 2 };
+    var u: U = .{ .a = 3 };
+    var o: ?u32 = 4;
+    var bad: u8 = 0;
+    const p = &@as(u32, x);
+    const q = &@as(C, c);
+    x = 10;
+    c.n = 20;
+    if (p.* != 1 or q.n != 2 or @TypeOf(p) != *const u32) bad |= 1;
+    if (late(&@as(u32, x), &x) != 10) bad |= 2;
+    switch (@as(U, u)) {
+        .a => |*v| {
+            u = .{ .a = 30 };
+            if (v.* != 3) bad |= 4;
+        },
+        .b => {},
+    }
+    if (@as(?u32, o)) |*v| {
+        o = 40;
+        if (v.* != 4) bad |= 8;
+    }
+    const s = @as(C, c).a[0..];
+    c.a[0] = 9;
+    if (s[0] != 1) bad |= 16;
+    const f = &@field(c, "n");
+    f.* = 8;
+    if (c.n != 8 or @as(C, c).get() != 8) bad |= 32;
+    var yes = true;
+    _ = &yes;
+    if (pick(&.{}, yes) != 2 or pick(&.{}, !yes) != 1) bad |= 64;
+    return bad;
+}
+"#;
+    run_zig_both(src, 0);
+    for src in [
+        "const C = struct { n: u32, fn inc(c: *C) void { c.n += 1; } };
+         pub fn main() void { var c: C = .{ .n = 2 }; @as(C, c).inc(); c.n = 1; }",
+        "const U = union(enum) { a: u32 };
+         pub fn main() void { var u: U = .{ .a = 3 }; switch (@as(U, u)) { .a => |*v| v.* = 4 } u = .{ .a = 1 }; }",
+    ] {
+        assert_eq!(compile_errors(src).len(), 1, "{src}");
+    }
+}
+
+/// A pointer capture of a constant points into it, as `&(c catch ...)` does.
+#[test]
+fn a_pointer_capture_of_a_constant_points_into_it() {
+    let src = r#"
+fn same() bool {
+    const e: anyerror!usize = 0;
+    const o: ?usize = 0;
+    const captured = if (e) |*v| v else |_| unreachable;
+    return captured == &(e catch unreachable) and (if (o) |*v| v else unreachable) == &o.?;
+}
+pub fn main() u8 {
+    return if (comptime same()) 0 else 1;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
+/// `@Struct`, `@Enum` and `@Union` give the same type for the same arguments
+/// at one place, which bears the name of the first declaration or call.
+#[test]
+fn a_reified_type_is_its_call_and_its_arguments() {
+    let src = r#"
+const std = @import("std");
+fn Lanes(comptime T: type) type {
+    const info = @typeInfo(T).@"struct";
+    var types: [info.field_names.len]type = undefined;
+    for (info.field_types, 0..) |t, i| types[i] = @Vector(4, t);
+    return @Struct(.auto, null, info.field_names, &types, &@splat(.{}));
+}
+fn Two(comptime b: bool) type {
+    if (b) return @Struct(.auto, null, &.{"a"}, &.{u8}, &.{.{}});
+    return @Struct(.auto, null, &.{"a"}, &.{u8}, &.{.{}});
+}
+fn En(comptime n: usize) type {
+    return @Enum(u8, .exhaustive, (&[_][]const u8{ "x", "y", "z" })[0..n], (&[_]u8{ 0, 1, 2 })[0..n]);
+}
+fn Un(comptime T: type) type {
+    return @Union(.auto, null, &.{ "i", "f" }, &.{ T, f32 }, &.{ .{}, .{} });
+}
+const A = struct { x: f32, y: f32 };
+const B = struct { x: f32, y: f32 };
+const C = struct { x: f32, z: f32 };
+const Top = @Struct(.auto, null, &.{"a"}, &.{u8}, &.{.{}});
+const TopE = @Enum(u8, .nonexhaustive, &.{"q"}, &.{3});
+const Holder = struct {
+    r: @Struct(.auto, null, &.{"a"}, &.{u8}, &.{.{}}),
+    s: struct { a: u8 },
+};
+fn named(comptime T: type, comptime name: []const u8) bool {
+    return std.mem.eql(u8, @typeName(T), name);
+}
+fn anon(comptime field: []const u8) bool {
+    return std.mem.startsWith(u8, @typeName(@FieldType(Holder, field)), "root.Holder__struct_");
+}
+pub fn main() u8 {
+    const Loc = @Struct(.@"extern", null, &.{"a"}, &.{u8}, &.{.{}});
+    const ids = Lanes(A) == Lanes(B) and Lanes(A) != Lanes(C) and Two(true) != Two(false) and
+        En(2) == En(2) and En(2) != En(3) and Un(u8) == Un(u8) and Un(u8) != Un(i8);
+    const names = named(Lanes(B), "root.Lanes(root.A)") and named(Two(true), "root.Two(true)") and
+        named(En(2), "root.En(2)") and named(Un(u8), "root.Un(u8)") and
+        named(Top, "root.Top") and named(TopE, "root.TopE") and named(Loc, "root.main.Loc") and
+        anon("r") and anon("s");
+    return @as(u8, @intFromBool(!ids)) + 2 * @as(u8, @intFromBool(!names));
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// Zig resolves the peers of a merge at once. An integer whose value is
 /// known joins a type that holds the value; one that is not has to fit.
 #[test]

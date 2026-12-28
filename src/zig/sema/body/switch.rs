@@ -58,7 +58,8 @@ impl<'a> FnAnalyzer<'a> {
         other: Option<Peer>,
     ) -> HirExpr {
         let target_ty = rl.ty();
-        let cond = self.check_expr(cond_expr, None);
+        let has_ptr_cap = (prongs.iter()).any(|p| p.capture.as_ref().is_some_and(|c| c.is_ptr));
+        let cond = self.check_captured(cond_expr, has_ptr_cap);
         let cond_ty = cond.ty;
         let env = self.current_comptime_env();
         let site = EvalSite {
@@ -122,9 +123,6 @@ impl<'a> FnAnalyzer<'a> {
         };
         let tag_ty = tag.unwrap_or(cond_ty);
 
-        let has_ptr_cap = prongs
-            .iter()
-            .any(|p| p.capture.as_ref().is_some_and(|c| c.is_ptr));
         let (cond_init_stmt, cond_ref, operand_loc) = if has_ptr_cap {
             let pty = self.place_ptr_ty(&cond, cond_ty, false);
             let ploc = self.alloc_local(String::from("__swp"), pty, false, None, span);

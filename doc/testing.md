@@ -329,6 +329,21 @@ borrow checker accepts some correct functions that rustc rejects; `--precise "ru
 five programs of each topic on the Linux and macOS lanes, and the daily fuzz workflow 20
 from a seed that follows the run number.
 
+### The Rust library
+
+```sh
+python3 scripts/rust_library.py --badc target/release/badc --rustc "rustc +1.100.1"
+```
+
+`scripts/rust_library.py` compares the trait impls of the bundled library with those of
+std. `impls` makes a function for each impl in std's documentation, whose body needs that
+impl as it is stated: badc has to accept what rustc accepts. `traits` and `params` make
+tables of which types have which traits, so that impls that std does not have show as
+well. Both compilers only check the programs, so `--target` compares the library of
+another system, for which the reference needs its std (`rustup target add`). The script
+needs the component `rust-docs`, and takes about three minutes. Run it when the library
+or the version that it follows changes.
+
 ### Reducing a case
 
 ```sh

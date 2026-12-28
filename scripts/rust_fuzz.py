@@ -161,14 +161,14 @@ class Compilers:
         return result.returncode, result.stdout.split("\n")
 
 
-def errors_at(messages: str, source: Path) -> dict[int, str]:
+def errors_at(messages: str, source: Path, length: int = 200) -> dict[int, str]:
     """The errors by their lines: `path:1:2: error: message` of badc, and `error: message` with
     `--> path:1:2` below of the reference."""
     path = re.escape(str(source))
     ours = re.findall(rf"^{path}:(\d+):\d+: error: ([^\n]*)", messages, re.M)
     pattern = rf"^(error[^\n]*)\n(?:[^\n]*\n)??\s*--> {path}:(\d+):\d+"
     theirs = [(line, text) for text, line in re.findall(pattern, messages, re.M)]
-    return {int(line): text[:200] for line, text in reversed(ours + theirs)}
+    return {int(line): text[:length] for line, text in reversed(ours + theirs)}
 
 
 def first_message(result: subprocess.CompletedProcess) -> str:

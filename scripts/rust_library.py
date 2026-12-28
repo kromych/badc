@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""The trait impls of badc's Rust library, compared with those of std.
+
+  impls    a function for each impl in the documentation of std whose body needs that impl
+           as it is stated; badc has to accept those that rustc accepts
+  traits   whether each documented type has each documented trait, as a table of constants that
+           both compilers evaluate
+  params   the same for a list of types and the traits that have one of them as a parameter
+
+Nothing is run, so `--target` compares the library of any target for which the reference has std.
+The documentation is the component `rust-docs` of a toolchain, by default of the active one
+(`--docs`). What the reference (`--rustc`) does not know, such as unstable items and those of
+other systems, is left out. `--badc-home` names the library of a badc that is not installed.
+Run it when the library or the version that it follows changes. The run and all its
+processes have the limits of `capped.py` for memory and time.
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import html
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+
+import capped
+from rust_fuzz import errors_at
+
+SECONDS = 600
+# What takes the place of the parameters of a type in the table.
+ARGUMENTS = {
+    "I": "std::vec::IntoIter<u8>", "F": "fn()", "P": "fn(&u8) -> bool", "W": "Vec<u8>",
+    "R": "std::io::Empty", "Ptr": "&'static u8",
+}
+PLAIN = ["u8", "i32", "f64", "bool", "char", "()", "usize", "u128", "String", "std::cell::Cell<u8>"]
+AROUND = [
+    "&'static {}", "&'static mut {}", "*const {}", "*mut {}", "Box<{}>", "std::rc::Rc<{}>",
+    "std::sync::Arc<{}>", "[{}; 2]", "({}, u8)", "Option<{}>", "[{}]", "std::pin::Pin<Box<{}>>",
+]
+OTHERS = [
+    "str", "[u8]", "dyn std::any::Any", "dyn std::fmt::Debug + Send + Sync", "fn(u8) -> u8",
+    'unsafe extern "C" fn(u8)', "&'static str", "Box<dyn Fn()>", "Box<dyn std::error::Error>",
+]
+INTEGERS = ["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "isize", "u128", "i128"]
+NUMBERS = [
+    *INTEGERS, "f32", "f64", "std::num::NonZero<u8>", "std::num::Wrapping<u32>",
+    "std::num::Saturating<u32>", "&'static u8", "&'static u32", "&'static f64",
+    "std::time::Duration", "std::time::Instant", "std::time::SystemTime",
+]
+UNSIZED = ["str", "[u8]", "std::ffi::OsStr", "std::path::Path", "std::ffi::CStr"]
+POINTERS = ["&'static {}", "Box<{}>", "std::rc::Rc<{}>", "std::sync::Arc<{}>", "std::borrow::Cow<'static, {}>"]
+VALUES = [
+    "bool", "char", "()", "String", "std::ffi::OsString", "std::path::PathBuf", "std::ffi::CString",
+    "Vec<u8>", "[u8; 4]", "&'static [u8; 4]", "&'static mut [u8]", "&'static char", "&'static String",
+    "std::collections::VecDeque<u8>", "std::collections::BinaryHeap<u8>",
+    "std::collections::BTreeSet<u8>", "std::collections::HashSet<u8>",
+    "std::collections::LinkedList<u8>", "std::collections::BTreeMap<u8, u8>",
+    "std::collections::HashMap<u8, u8>", "(u8, u8)", "[(u8, u8); 2]", "std::net::Ipv4Addr",
+    "std::net::Ipv6Addr", "std::net::IpAddr", "std::net::SocketAddr", "std::net::SocketAddrV4",
+    "(std::net::IpAddr, u16)", "[u16; 8]", "[u8; 16]", "Option<u8>", "Box<u8>", "std::cell::Cell<u8>",
+    "std::cell::RefCell<u8>", "std::sync::Mutex<u8>", "std::sync::OnceLock<u8>",
+    "std::sync::atomic::AtomicU32", "std::task::Poll<u8>", "std::ops::Range<usize>",
+    "std::ops::RangeFull", "std::ops::RangeFrom<usize>", "std::io::Error", "std::io::ErrorKind",
+    "std::fs::File", "std::process::Stdio", "std::process::ExitCode", "std::num::ParseIntError",
+    "std::num::TryFromIntError", "std::convert::Infallible", "Box<dyn std::error::Error + Send + Sync>",
+    "std::path::Component<'static>", "std::ptr::NonNull<u8>", "*const u8", "*mut u8", "std::task::Waker",
+]
+CONVERSIONS = [
+    "std::convert::From", "std::convert::TryFrom", "std::iter::FromIterator", "std::iter::Extend",
+    "std::iter::Sum", "std::iter::Product",
+]
+RELATIONS = [
+    "std::cmp::PartialEq", "std::cmp::PartialOrd", "std::convert::AsRef", "std::convert::AsMut",
+    "std::borrow::Borrow", "std::borrow::BorrowMut", "std::ops::Index", "std::ops::IndexMut",
+]
+# Whether a type or its parts have a destructor is not a part of its interface.
+NO_INTERFACE = "std::ops::Drop"
+# What std has on some systems only.
+OF_SYSTEMS = {("std::sync::OnceState", "std::marker::Send")}
+# The reference's names of the targets.
+CARGO_TARGETS = {
+    "linux-x64": "x86_64-unknown-linux-gnu", "linux-aarch64": "aarch64-unknown-linux-gnu",
+    "macos-aarch64": "aarch64-apple-darwin", "windows-x64": "x86_64-pc-windows-msvc",
+    "windows-arm64": "aarch64-pc-windows-msvc", "wasm32": "wasm32-unknown-unknown",
+}
+OPERATORS = ["Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr"]
+
+
+def split(text: str, separator: str = ",") -> list[str]:
+    """The parts of `text` between the separators that no bracket contains."""
+    parts, start, depth = [], 0, 0
+    for i, c in enumerate(text):
+        if c in "<([{":
+            depth += 1
+        elif c in ")]}" or c == ">" and text[i - 1] != "-":
+            depth -= 1
+        elif depth == 0 and text.startswith(separator, i):
+            parts.append(text[start:i])
+            start = i + len(separator)
+    return [part.strip() for part in [*parts, text[start:]] if part.strip()]
+
+
+def bracketed(text: str) -> list[str]:
+    """The parts of the list in `<` and `>` at the start of `text`."""
+    depth = 0
+    for i, c in enumerate(text):
+        depth += (c == "<") - (c == ">" and text[i - 1] != "-")
+        if depth == 0:
+            return split(text[1:i])
+    raise ValueError(text)
+
+
+def name_of(parameter: str) -> str:
+    return re.split(r"[:=]", parameter.removeprefix("const "))[0].strip()
+
+
+def plain(markup: str) -> str:
+    """The text of a declaration, with the names of the items as paths."""
+    linked = r'<a class="(?:struct|enum|trait|union|type|constant|fn)"[^>]*title="[a-z]+ ([\w:]+)"[^>]*>[^<]*</a>'
+    markup = re.sub(linked, r"\1", re.sub(r'<div class="where">', " ", markup))
+    return " ".join(html.unescape(re.sub(r"<[^>]*>", "", markup)).split())
+
+
+def pages(docs: Path):
+    """The pages of the items of std: their modules, kinds, names, and texts."""
+    for page in sorted((docs / "std").rglob("*.html")):
+        kind, _, name = page.name.removesuffix(".html").partition(".")
+        if kind in ("struct", "enum", "union", "trait", "primitive"):
+            module = "::".join(page.parent.relative_to(docs).parts)
+            yield module, kind, name, page.read_text(encoding="utf-8")
+
+
+@dataclasses.dataclass
+class Impl:
+    header: str
+    generics: list[str]
+    trait: str
+    type: str
+    where: list[str]
+
+    @staticmethod
+    def parse(header: str) -> Impl | None:
+        """Reads `impl<..> Trait for Type where ..`. An impl of a type itself is none, and neither is
+        one that only the compiler can state."""
+        if any(text in header for text in ("{", "…", "std::simd", "F: FnPtr")):
+            return None
+        text = re.sub(r"^(unsafe )?impl", "impl", header).replace("impl const ", "impl ").replace("[const] ", "")
+        text = re.sub(r"core::core_arch::(\w+)::(?:\w+::)*", r"std::arch::\1::", text)
+        text, *where = split(text.replace("impl<", "impl <", 1), " where ")
+        head, *of = split(text.removeprefix("impl"), " for ")
+        if not of or head.startswith("!") or " !" in head:
+            return None
+        generics = bracketed(head) if head.startswith("<") else []
+        trait = split(head, " ")[-1]
+        self = Impl(header, generics, trait, " for ".join(of), split(where[0]) if where else [])
+        return self.without_allocators().with_named_lifetimes()
+
+    def map(self, change) -> Impl:
+        lists = ([change(x) for x in self.generics], [change(x) for x in self.where])
+        return Impl(self.header, lists[0], change(self.trait), change(self.type), lists[1])
+
+    def without_allocators(self) -> Impl:
+        """The global allocator is the only one that a stable program can name."""
+        found = {name_of(x) for x in [*self.generics, *self.where] if re.search(r":.*\bAllocator\b", x)}
+        self.generics = [x for x in self.generics if name_of(x) not in found]
+        self.where = [x for x in self.where if name_of(x) not in found]
+        for name in found:
+            self = self.map(lambda x, a=name: re.sub(rf"<{a}>", "", re.sub(rf", {a}\b(?=[,>])", "", x)))
+        return self
+
+    def with_named_lifetimes(self) -> Impl:
+        text = " ".join([self.trait, self.type, *self.where, *self.generics])
+        if re.search(r"&(?!')|'_", text):
+            self = self.map(lambda x: re.sub(r"&(?!')", "&'z ", x).replace("'_", "'z"))
+            self.generics.insert(0, "'z")
+        # The header implies that the types outlive the references to them.
+        lifetimes = [name_of(x) for x in self.generics if x.startswith("'")]
+        types = [name_of(x) for x in self.generics if not x.startswith(("'", "const "))]
+        self.where += [f"{t}: {l}" for t in types for l in lifetimes]
+        return self
+
+    def check(self, n: int, is_sized: bool) -> str:
+        """A function that needs the impl, on one line."""
+        lifetimes = [x for x in self.generics if x.startswith("'")]
+        others = [x.split(" = ")[0] for x in self.generics if not x.startswith("'")]
+        of = "X" if is_sized else "X: ?Sized"
+        needs = ", ".join([*self.where, f"X: {self.trait}"])
+        has = f" where {', '.join(self.where)}" if self.where else ""
+        arguments = ", ".join([self.type, *map(name_of, others)])
+        return (
+            f"mod m{n} {{ fn is<{', '.join([*lifetimes, of, *others])}>() where {needs} {{}} "
+            f"pub fn f<{', '.join([*lifetimes, *others])}>(){has} {{ is::<{arguments}>() }} }}"
+        )
+
+
+def documented_impls(docs: Path) -> list[Impl]:
+    headers = set()
+    for *_, text in pages(docs):
+        for section in re.findall(r'<section id="impl-[^"]*" class="impl">(.*?)</section>', text, re.S):
+            found = re.search(r'<h3 class="code-header">(.*?)</h3>', section, re.S)
+            if found:
+                headers.add(plain(found[1]))
+    return [found for found in map(Impl.parse, sorted(headers)) if found and found.trait != NO_INTERFACE]
+
+
+def documented_types(docs: Path) -> tuple[list[str], list[str]]:
+    """The types with arguments for their parameters, and the traits without parameters."""
+    types, traits = set(), set()
+    for module, kind, name, text in pages(docs):
+        declared = re.search(r'<pre class="rust item-decl"><code>(.*?)</code></pre>', text, re.S)
+        if kind == "primitive" or not declared:
+            continue
+        found = re.search(rf"\b{kind} {name}(<.*)?", plain(declared[1]))
+        parameters = bracketed(found[1]) if found and found[1] else []
+        if kind == "trait":
+            if not parameters and f"{module}::{name}" != NO_INTERFACE:
+                traits.add(f"{module}::{name}")
+            continue
+        arguments = []
+        for parameter in parameters:
+            if parameter.startswith("'"):
+                arguments.append("'static")
+            elif parameter.startswith("const "):
+                arguments.append("3" if "usize" in parameter else "true")
+            elif "Allocator" not in parameter and " = " not in parameter:
+                arguments.append(ARGUMENTS.get(name_of(parameter), "u8"))
+        types.add(f"{module}::{name}" + (f"<{', '.join(arguments)}>" if arguments else ""))
+    return [*PLAIN, *OTHERS, *(a.format(t) for t in PLAIN for a in AROUND), *sorted(types)], sorted(traits)
+
+
+def with_parameters() -> tuple[list[str], list[str]]:
+    sized = [*NUMBERS, *VALUES, *(p.format(t) for t in UNSIZED for p in POINTERS)]
+    types = [*sized, *UNSIZED]
+    traits = [f"{t}<{a}>" for t in CONVERSIONS for a in sized] + [f"{t}<{a}>" for t in RELATIONS for a in types]
+    operands = [*NUMBERS, "bool", "String", "&'static str", "std::collections::BTreeSet<u8>"]
+    names = [*OPERATORS, *(f"{name}Assign" for name in OPERATORS)]
+    return types, traits + [f"std::ops::{name}<{a}>" for name in names for a in operands]
+
+
+class Compilers:
+    def __init__(self, args: argparse.Namespace, work: Path):
+        self.badc, self.home, self.rustc, self.work = args.badc, args.badc_home, args.rustc.split(), work
+        self.target = args.target
+
+    def run(self, command: list[str]) -> subprocess.CompletedProcess:
+        environment = os.environ | ({"BADC_HOME": self.home} if self.home else {})
+        return subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=SECONDS,
+                              env=environment)
+
+    def reference(self, source: Path) -> subprocess.CompletedProcess:
+        target = ["--target", CARGO_TARGETS[self.target]] if self.target else []
+        metadata = ["--emit=metadata", "-o", str(source.with_suffix(".rmeta"))]
+        return self.run([*self.rustc, "--edition", "2024", "-A", "warnings", *target, *metadata, str(source)])
+
+    def ours(self, source: Path) -> subprocess.CompletedProcess:
+        target = [f"--target={self.target}"] if self.target else []
+        return self.run([self.badc, "--edition", "2024", *target, "-fsyntax-only", str(source)])
+
+
+def check_impls(compilers: Compilers, docs: Path) -> list[str]:
+    impls = documented_impls(docs)
+    source, is_sized = compilers.work / "impls.rs", [True] * len(impls)
+    kept = list(range(len(impls)))
+
+    def write() -> None:
+        lines = ["#![allow(warnings)]", *(impls[i].check(i, is_sized[i]) for i in kept), "fn main() {}", ""]
+        source.write_text("\n".join(lines))
+
+    while True:
+        write()
+        result = compilers.reference(source)
+        if not result.returncode:
+            break
+        dropped = set()
+        for line, message in errors_at(result.stderr, source).items():
+            i = kept[line - 2]
+            if "size for values" in message and is_sized[i]:
+                is_sized[i] = False
+            else:
+                dropped.add(i)
+        if not dropped and all(is_sized):
+            sys.exit(f"rust_library.py: {result.stderr[:600]}")
+        kept = [i for i in kept if i not in dropped]
+    result = compilers.ours(source)
+    missing = errors_at(result.stderr, source)
+    print(f"impls: {len(impls)} in the documentation, {len(kept)} with the reference, {len(missing)} not with badc")
+    if result.returncode and not missing:
+        return [result.stderr[:600]]
+    return [f"{impls[kept[line - 2]].header}\n    {message}" for line, message in sorted(missing.items())]
+
+
+def table(types: list[str], traits: list[str]) -> str:
+    """A program with a constant for each type, whose evaluation fails with a digit for each trait.
+    An inherent constant that needs the trait comes before one of a trait that every type has."""
+    probes = [
+        f"mod t{i} {{ pub struct P<T: ?Sized>(std::marker::PhantomData<T>); "
+        f"pub trait No {{ const HAS: u8 = b'0'; }} impl<T: ?Sized> No for P<T> {{}} "
+        f"impl<T: ?Sized + {trait}> P<T> {{ pub const HAS: u8 = b'1'; }} }}"
+        for i, trait in enumerate(traits)
+    ]
+    rows = [
+        f"const _: () = {{ const ROW: &[u8] = &["
+        f"{', '.join(f'{{ use t{i}::*; <P<{of}>>::HAS }}' for i in range(len(traits)))}]; "
+        'if let Ok(row) = std::str::from_utf8(ROW) { panic!("{}", row) } };'
+        for of in types
+    ]
+    return "\n".join(["#![allow(warnings)]", *probes, *rows, "fn main() {}", ""])
+
+
+def evaluated(compile: Callable, source: Path, types: list[str], traits: list[str]) -> tuple[dict, dict]:
+    """The digits for the types, and the messages for the types and traits that have other errors."""
+    source.write_text(table(types, traits))
+    result, digits, errors = compile(source), {}, {}
+    names = dict(enumerate([*traits, *types], start=2))
+    for line, message in errors_at(result.stderr, source, 1 << 16).items():
+        found = re.search(r"evaluation panicked: ([01]+)$", message)
+        (digits if found else errors)[names[line]] = found[1] if found else message
+    if not errors and len(digits) != len(types):
+        sys.exit(f"rust_library.py: {result.stderr[:600]}")
+    return digits, errors
+
+
+def check_table(compilers: Compilers, name: str, types: list[str], traits: list[str]) -> list[str]:
+    source, found, types = compilers.work / f"{name}.rs", [], list(dict.fromkeys(types))
+    while True:
+        want, errors = evaluated(compilers.reference, source, types, traits)
+        if not errors:
+            have, errors = evaluated(compilers.ours, source, types, traits)
+            found += [f"{of}: {message}" for of, message in errors.items()]
+        if not errors:
+            break
+        types, traits = ([name for name in names if name not in errors] for names in (types, traits))
+    for of in types:
+        for trait, a, b in zip(traits, want[of], have[of]):
+            if a != b and (of, trait) not in OF_SYSTEMS:
+                found.append(f"{of}: {trait}, only with {'badc' if b == '1' else 'the reference'}")
+    print(f"{name}: {len(types)} types and {len(traits)} traits, {len(found)} differences")
+    return found
+
+
+def self_test() -> None:
+    assert split("a<b, c>, fn() -> d, (e, f)") == ["a<b, c>", "fn() -> d", "(e, f)"]
+    markup = '<a class="trait" href="x" title="trait std::os::fd::AsFd">AsFd</a> for &amp;T<div class="where">where\n T: X</div>'
+    assert plain(markup) == "std::os::fd::AsFd for &T where T: X", plain(markup)
+    found = Impl.parse("impl<T: Fd + ?Sized, A: Allocator> Fd for Box<T, A>")
+    assert found and (found.generics, found.trait, found.type) == (["T: Fd + ?Sized"], "Fd", "Box<T>"), found
+    assert bracketed("<A, F: Fn() -> B>(F)") == ["A", "F: Fn() -> B"]
+    assert Impl.parse("impl<T> Box<T>") is None and Impl.parse("impl<T> !Send for *const T") is None
+    found = Impl.parse("impl<T, F: Fn(T) -> T> Own<F> for &T where T: Copy,")
+    assert found and found.check(3, True) == (
+        "mod m3 { fn is<'z, X, T, F: Fn(T) -> T>() where T: Copy, T: 'z, F: 'z, X: Own<F> {} "
+        "pub fn f<'z, T, F: Fn(T) -> T>() where T: Copy, T: 'z, F: 'z { is::<&'z T, T, F>() } }"
+    ), found.check(3, True)
+    program = table(["u8", "str"], ["Copy"])
+    assert program.count("::HAS") == 2 and program.splitlines()[3].count("P<str>") == 1, program
+    print("rust_library.py self-test ok")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("parts", nargs="*", metavar="PART", help="impls, traits, or params (default: all)")
+    parser.add_argument("--badc", default="badr", help="the compiler, with the Rust frontend")
+    parser.add_argument("--badc-home", default="", help="the folder with its library")
+    parser.add_argument("--rustc", default=os.environ.get("BADC_RUST_REFERENCE", "rustc"))
+    parser.add_argument("--docs", help="the folder `html` of the documentation")
+    parser.add_argument("--target", choices=CARGO_TARGETS, help="badc's name of the target (default: this machine)")
+    parser.add_argument("--gib", type=float, default=capped.MAX_GIB, help="the limit for memory")
+    parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.self_test:
+        self_test()
+        return 0
+    if not args.inside:
+        return capped.run([sys.executable, __file__, "--inside", *sys.argv[1:]], args.gib, 3600)
+    parts = args.parts or ["impls", "traits", "params"]
+    if set(parts) - {"impls", "traits", "params"}:
+        parser.error("the parts are impls, traits, and params")
+    if not args.docs:
+        root = subprocess.run(["rustc", "--print", "sysroot"], capture_output=True, text=True, check=True)
+        args.docs = str(Path(root.stdout.strip()) / "share/doc/rust/html")
+    docs = Path(args.docs)
+    if not (docs / "std").is_dir():
+        sys.exit(f"rust_library.py: no documentation in {docs}: `rustup component add rust-docs`, or --docs")
+    differences = []
+    with tempfile.TemporaryDirectory(prefix="rust_library") as folder:
+        compilers = Compilers(args, Path(folder))
+        if "impls" in parts:
+            differences += check_impls(compilers, docs)
+        if "traits" in parts:
+            differences += check_table(compilers, "traits", *documented_types(docs))
+        if "params" in parts:
+            differences += check_table(compilers, "params", *with_parameters())
+    for difference in differences:
+        print(difference)
+    return int(bool(differences))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

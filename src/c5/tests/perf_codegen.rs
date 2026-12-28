@@ -11198,6 +11198,37 @@ fn x64_a_loop_over_two_of_twenty_fields_reads_no_memory() {
     }
 }
 
+/// A vector operation takes a general register as its scratch only if it
+/// needs one. Where all of them hold values, the loop would store one of
+/// these and load it again in each iteration.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
+#[test]
+fn x64_a_vector_loop_saves_no_general_register() {
+    const SRC: &str = "void mul(const double *x, double *y, double *z, int n) {\n\
+    for (int i = 0; i < n; i++) {\n\
+        double s = 0;\n\
+        for (int j = 0; j < n; j++) s += x[j] / ((i + j) * (i + j + 1) / 2 + i + 1);\n\
+        y[i] = s;\n\
+    }\n\
+    for (int i = 0; i < n; i++) {\n\
+        double s = 0;\n\
+        for (int j = 0; j < n; j++) s += y[j] / ((i + j) * (i + j + 1) / 2 + j + 1);\n\
+        z[i] = s;\n\
+    }\n\
+}\n";
+    let insns = x64(SRC, "mul");
+    let backs = insns.iter().filter(|i| i.is_jcc() && i.target() < i.at);
+    let bodies = backs.map(|b| (insns.iter()).filter(|i| (b.target()..b.at).contains(&i.at)));
+    // The innermost loops with a 256-bit conversion of four integers.
+    let bodies: Vec<Vec<&X64Insn>> = (bodies.map(Iterator::collect))
+        .filter(|b: &Vec<_>| b.iter().any(|i| i.op == 0x0FE6 && i.l256) && b.len() < 40)
+        .collect();
+    assert_eq!(bodies.len(), 2);
+    for i in bodies.iter().flatten() {
+        assert_ne!(i.mem_base(), Some(4), "{i:x?}");
+    }
+}
+
 /// Rows of a 56-byte struct indexed by two counters: row `i`'s position and
 /// mass are read once before the inner loop, whose stores reach only the
 /// velocity fields of rows `i` and `j`. Row `j`'s position and mass are one

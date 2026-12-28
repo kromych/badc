@@ -2565,7 +2565,6 @@ fn emit_x86_simd_wide(
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
-    let s1 = scratch(code, S1);
     use crate::badc_codegen::simd;
     use crate::badc_codegen::simd::Form;
     let row = simd::get(op);
@@ -2617,6 +2616,7 @@ fn emit_x86_simd_wide(
             load(code, 2, src_x)?;
             let ops = wide_operands(row, imm, dst_x, Some(WideSrc::Reg(src_x)), dst_x);
             encode_wide(code, row.mnem, &ops)?;
+            let s1 = scratch(code, S1);
             flag_value(code, op, s1)?;
             let d = operand(code, 0, S0)?;
             emit_mov_mem_r32(code, d, 0, s1);
@@ -2674,6 +2674,7 @@ fn emit_x86_simd_wide(
         }
         Form::MoveMask => {
             load(code, 1, src_x)?;
+            let s1 = scratch(code, S1);
             wide_movemask(code, row, src_x, s1)?;
             let d = operand(code, 0, S0)?;
             match row.int_width {
@@ -2692,6 +2693,7 @@ fn emit_x86_simd_wide(
                 k1(),
             ];
             encode_wide(code, row.mnem, &ops)?;
+            let s1 = scratch(code, S1);
             kmov(code, s1, false)?;
             let d = operand(code, 0, S0)?;
             emit_mov_mem_r(code, d, 0, s1);
@@ -2774,7 +2776,6 @@ fn emit_x86_simd_val_wide(
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
-    let s1 = scratch(code, S1);
     use crate::badc_codegen::simd;
     use crate::badc_codegen::simd::Form;
     let row = simd::get(op);
@@ -2875,6 +2876,7 @@ fn emit_x86_simd_val_wide(
             return match dst {
                 Place::IntReg(r) => kmov(code, Reg(r), false),
                 Place::Spill(slot) => {
+                    let s1 = scratch(code, S1);
                     kmov(code, s1, false)?;
                     let (sbase, off) = spill_slot_addr(frame, slot);
                     emit_mov_mem_r(code, sbase, off, s1);
@@ -2946,6 +2948,7 @@ fn emit_x86_simd_val_wide(
             return match dst {
                 Place::IntReg(r) => form(code, Reg(r)),
                 Place::Spill(slot) => {
+                    let s1 = scratch(code, S1);
                     form(code, s1)?;
                     let (sbase, off) = spill_slot_addr(frame, slot);
                     emit_mov_mem_r(code, sbase, off, s1);
@@ -3383,7 +3386,6 @@ fn emit_vec_insert_gpr(
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
-    let s1 = scratch(code, S1);
     use super::asm::Concrete;
     use crate::badc_codegen::ir::AsmRegSize;
     let (sa, sb) = (frame.fp_scratch[0], frame.fp_scratch[1]);
@@ -3411,6 +3413,7 @@ fn emit_vec_insert_gpr(
             } else {
                 ("vmovd", AsmRegSize::Long)
             };
+            let s1 = scratch(code, S1);
             encode_wide(code, mnem, &[wide_reg(16, f.0), q(s1, size)])?;
             s1
         }

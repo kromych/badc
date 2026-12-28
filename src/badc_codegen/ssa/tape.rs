@@ -103,6 +103,7 @@ fn keyed(func: &mut FunctionSsa) -> Keyed<'_> {
         edges_split: _,
         fenv_access: _,
         ret_low_word: _,
+        short_addresses: _,
     } = func;
     Keyed {
         insts,

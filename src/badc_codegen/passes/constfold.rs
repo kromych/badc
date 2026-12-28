@@ -688,7 +688,10 @@ fn is_bool_value(func: &FunctionSsa, v: ValueId, depth: u32) -> bool {
 /// over a provably 0/1 `x` (`is_bool_value`) -- the short-circuit lowering
 /// re-normalizes an `&&` / `||` operand a comparison or `!` already
 /// normalized -- an integer operation by its identity constant, `x & x` /
-/// `x | x`, and a copy between general registers.
+/// `x | x`, the low word of an address that has no more, two tests of which
+/// one implies the other, a copy between general
+/// registers, a merge of one value ([`merged_value`]), the bits of a double
+/// read back as the double, and an [`Inst::NonZero`] that says nothing new.
 fn forwarded_operand(func: &FunctionSsa, idx: usize) -> Option<ValueId> {
     if func.is_f32(idx as ValueId) {
         return None;
@@ -724,10 +727,40 @@ fn forwarded_operand(func: &FunctionSsa, idx: usize) -> Option<ValueId> {
         BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor => imm == 0,
         BinOp::Shl | BinOp::Shr | BinOp::Shru => imm == 0,
         BinOp::Mul | BinOp::Div | BinOp::Divu => imm == 1,
-        BinOp::And => imm == -1,
+        BinOp::And => imm == -1 || imm == 0xffff_ffff && is_short_address(func, lhs),
         _ => false,
     };
     identity.then_some(lhs)
+}
+
+/// Whether `v` is an address that its low 32 bits hold: one of an object of
+/// the frame or of the program, inside the object, of a function, or of a
+/// thread's storage, where addresses have 32 bits. A sum with any other value
+/// can leave the address space, and wraps in it.
+fn is_short_address(func: &FunctionSsa, v: ValueId) -> bool {
+    let of = |v: ValueId| func.insts.get(v as usize);
+    func.short_addresses
+        && match of(v) {
+            Some(
+                Inst::LocalAddr(_)
+                | Inst::ImmData(_)
+                | Inst::ImmCode(_)
+                | Inst::ImmExtCode(_)
+                | Inst::TlsAddr(_),
+            ) => true,
+            Some(&Inst::BinopI {
+                op: BinOp::Add,
+                lhs,
+                rhs_imm,
+            }) => match of(lhs) {
+                Some(&Inst::LocalAddr(base)) => {
+                    let object = func.multi_cell_slots.iter().find(|o| o.0 == base);
+                    (0..=8 * object.map_or(1, |o| o.1)).contains(&rhs_imm)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
 }
 
 /// The operand of `v`'s definition when that definition is a negate.
@@ -1865,6 +1898,7 @@ mod tests {
             edges_split: false,
             fenv_access: false,
             ret_low_word: false,
+            short_addresses: false,
             n_params: 0,
             is_variadic: false,
             is_inline: false,
@@ -2199,6 +2233,49 @@ mod tests {
         assert_eq!(run(-2, 63), 1, "bit 0 cleared");
         assert_eq!(run(0x1f_ffff, 42), 1, "bit 21 cleared");
         assert_eq!(run(0x7fff_ffff, 32), 1, "bit 31 cleared");
+    }
+
+    /// The low word of an address is the address where it has 32 bits, also of
+    /// one inside an object. Elsewhere, and past the object, bits can be lost.
+    #[test]
+    fn the_low_word_of_a_short_address_is_the_address() {
+        let masked = |address: Inst, short: bool| {
+            let low = Inst::BinopI {
+                op: BinOp::And,
+                lhs: 1,
+                rhs_imm: 0xffff_ffff,
+            };
+            let read = Inst::Load {
+                addr: 2,
+                disp: 0,
+                kind: LoadKind::I64,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            };
+            let mut f = fresh(vec![Inst::LocalAddr(-3), address, low, read]);
+            f.multi_cell_slots = vec![(-3, 3)];
+            f.short_addresses = short;
+            run_one(&mut f);
+            !matches!(f.insts[3], Inst::Load { addr: 2, .. })
+        };
+        let member = |rhs_imm| Inst::BinopI {
+            op: BinOp::Add,
+            lhs: 0,
+            rhs_imm,
+        };
+        for (address, is_short) in [
+            (Inst::LocalAddr(-3), true),
+            (Inst::ImmData(16), true),
+            (member(8), true),
+            (member(24), true),
+            (member(25), false),
+            (member(-8), false),
+            (member(0xffff_fff8), false),
+        ] {
+            assert_eq!(masked(address.clone(), true), is_short, "{address:?}");
+            assert!(!masked(address, false));
+        }
     }
 
     /// A negated constant is the constant with its sign bit flipped: bit

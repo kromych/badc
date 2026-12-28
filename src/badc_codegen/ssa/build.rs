@@ -370,6 +370,7 @@ impl SsaBuilder {
             edges_split: false,
             fenv_access: false,
             ret_low_word: false,
+            short_addresses: false,
         };
         let mut b = Self {
             func,

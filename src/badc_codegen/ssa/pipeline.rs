@@ -343,6 +343,11 @@ pub(crate) fn optimize_unit(
         super::emit_common::unwind_free_jumps(&mut ssa_funcs, imports, target);
     }
     super::emit_common::check_frame_limits(&ssa_funcs)?;
+    // The folds that ran on a body so far did not know that its addresses are short.
+    for f in ssa_funcs.iter_mut().filter(|_| target.is_ilp32()) {
+        f.short_addresses = true;
+        f.settled = Default::default();
+    }
     let objects = super::alias::data_objects(program);
     let mut cx = Cx::new(
         evaluate,

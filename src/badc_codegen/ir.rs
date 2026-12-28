@@ -2746,6 +2746,9 @@ pub struct FunctionSsa {
     /// (`codegen::return_rides_low_word` at the target): no reader of the
     /// returned value sees bits 32..63.
     pub ret_low_word: bool,
+    /// The target has 32-bit addresses (`Target::is_ilp32`): the value of one
+    /// has its upper half clear.
+    pub short_addresses: bool,
     /// Negative frame slot holding the caller-supplied indirect-result
     /// address (AAPCS64 x8) for a function returning an aggregate
     /// larger than 16 bytes. The prologue stores x8 here; the callee
@@ -3448,6 +3451,7 @@ impl crate::badc_codegen::layout::DataOffsets for FunctionSsa {
             edges_split: _,
             fenv_access: _,
             ret_low_word: _,
+            short_addresses: _,
         } = self;
         for i in insts.iter_mut() {
             i.remap_data_offsets(r);

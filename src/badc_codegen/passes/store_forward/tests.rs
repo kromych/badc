@@ -75,6 +75,7 @@ fn fresh(insts: Vec<Inst>, term: Terminator) -> FunctionSsa {
         edges_split: false,
         fenv_access: false,
         ret_low_word: false,
+        short_addresses: false,
         insts: insts.into(),
         blocks: alloc::vec![Block {
             start_pc: 0,

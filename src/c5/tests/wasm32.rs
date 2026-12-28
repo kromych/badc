@@ -1208,6 +1208,45 @@ fn wasm32_simd128_autovec_slp_gnu_vectors_and_gating() {
     );
 }
 
+/// An object whose address goes to an inlined function or into a pointer
+/// variable is a value in locals: the read of a 32-bit pointer takes the low
+/// word of the address, which is all of it.
+#[test]
+fn wasm32_objects_behind_an_address_are_in_locals() {
+    let src = r#"
+        struct V { long long x, y; };
+        struct W { int n; struct V v; };
+        static inline long long sum(const struct V *v) { return v->x + v->y; }
+        long long inlined(long long a, long long b) {
+            struct V v = { a, b };
+            return sum(&v);
+        }
+        long long member(long long a, long long b) {
+            struct W w = { 1, { a, b } };
+            return sum(&w.v) + w.n;
+        }
+        long long variable(long long a, long long b) {
+            struct V v = { a, b }, *p = &v;
+            return p->x * p->y;
+        }
+        int main(void) {
+            volatile long long five = 5;
+            return inlined(five, 6) != 11 || member(five, 6) != 12 || variable(five, 6) != 30;
+        }"#;
+    let listing = emit_wasm(src, true, true).listing;
+    for name in ["inlined", "member", "variable"] {
+        let body = listing
+            .split_once(&format!("(func ${name} "))
+            .expect(name)
+            .1;
+        let body = body.split_once("\n  )").expect("the end of a function").0;
+        for op in ["global.set", ".load", ".store", "memory."] {
+            assert!(!body.contains(op), "{name} has {op}:\n{body}");
+        }
+    }
+    check_wasm_src(&mut NodeWorker::spawn(), src);
+}
+
 /// The golden fib.c module folds to a constant at -O. Keep a separate
 /// execution check whose recursive calls depend on a runtime load.
 #[test]

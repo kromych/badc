@@ -240,9 +240,9 @@ pub(super) fn emit_x86_simd(
             let Some(p) = operand(code, 1, S1) else {
                 return fail("x86 simd: pointer operand has no place");
             };
-            // `rdrand` sets the carry flag when the value is valid; the
-            // stores in between leave the flags alone.
-            insn(code, "rdrand", &[gpr(t0, size)])?;
+            // `rdrand` and `rdseed` set the carry flag when the value is
+            // valid; the stores in between leave the flags alone.
+            insn(code, row.mnem, &[gpr(t0, size)])?;
             insn(code, "mov", &[gpr(t0, size), at(p, size)])?;
             insn(code, "setc", &[gpr(t0, AsmRegSize::Byte)])?;
             insn(

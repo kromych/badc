@@ -69,13 +69,14 @@ pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> A
     } else {
         None
     };
+    let vector = matches!(types.get(ty), TypeKind::Struct(s) if s.repr.is_simd);
     AggDesc {
         size,
         align,
         member_align,
         fields,
         homogeneous,
-        vector: false,
+        vector,
     }
 }
 
@@ -124,19 +125,11 @@ pub(crate) fn rust_return_abi(
         let desc = scalar_desc(types, ty).filter(|desc| desc.size <= 8);
         return desc.map_or(RustReturnAbi::OutPtr, RustReturnAbi::Regs);
     }
-    let aarch64 = target.is_aarch64();
-    let win64 = matches!(target, Target::PeX64(_));
     let desc = build_agg_desc(types, target, ty);
     if desc.homogeneous.is_some() {
         return RustReturnAbi::Regs(desc);
     }
-    if win64 {
-        if matches!(desc.size, 1 | 2 | 4 | 8) {
-            RustReturnAbi::Regs(desc)
-        } else {
-            RustReturnAbi::OutPtr
-        }
-    } else if !aarch64 {
+    if !target.is_aarch64() {
         match classify_aggregate(&desc, target.abi(), true) {
             AggClass::ReturnIndirect => RustReturnAbi::OutPtr,
             _ => RustReturnAbi::Regs(desc),

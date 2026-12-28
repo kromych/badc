@@ -1,6 +1,7 @@
 // The binary128 (TF) and x87 extended (XF) routines of libgcc and
 // compiler-rt, offered on demand like divti3.c. A binary128 value crosses a
-// call as a 16-byte vector, where the psABI passes `_Float128`. As libgcc's
+// call as a 16-byte vector, where the psABI passes `_Float128`, and on
+// Windows x64 as a structure, by address both ways as with gcc. As libgcc's
 // soft-fp, each operation rounds in the dynamic direction and raises the
 // IEEE flags, in the FPCR and FPSR, the MXCSR, or under the interpreter
 // (`__BADC_INTERP__`) through <fenv.h>. Nothing is offered without FP
@@ -12,10 +13,15 @@ typedef unsigned long long __bq_u64;
 typedef long long __bq_s64;
 typedef unsigned __int128 __bq_u128;
 typedef __int128 __bq_s128;
-#ifdef __wasm__
+#if defined(__wasm__)
 typedef long double __bq_tf;
+#elif defined(_WIN32) && defined(__x86_64__)
+typedef struct {
+    __bq_u64 w[2];
+} __bq_tf;
 #else
 typedef __bq_u64 __bq_tf __attribute__((vector_size(16)));
+#define __BQ_VECTOR 1
 #endif
 
 // A format: precision with the leading bit, exponent bias and width.
@@ -111,7 +117,7 @@ struct __bq_val {
     __bq_u128 sig;
 };
 
-#ifdef __wasm__
+#ifndef __BQ_VECTOR
 static __bq_u128 __bq_bits(__bq_tf v) {
     union {
         __bq_tf f;

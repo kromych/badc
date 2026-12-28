@@ -814,12 +814,16 @@ SSE and SSEUP and gives it one `xmm0`-`xmm7` register. AAPCS64 (6.4.2, stage
 C.1) assigns a 64- or 128-bit short vector to `v0`-`v7`. A result is returned
 in `xmm0` or `v0`. A variadic vector uses the same registers, counted in `al`
 on System V and read back from the vector save area. Windows x64 passes a
-16-byte vector by implicit reference, as its convention states, and macOS
+16-byte vector by implicit reference and returns it in `xmm0`, as its
+convention states, and macOS
 arm64 puts variadic arguments on the stack, as its variant of AAPCS64 states.
 On System V a named 32-byte vector argument or result takes one ymm register,
 counted with `xmm0`-`xmm7`, as the psABI passes `__m256` under AVX, which the
 x86-64-v3 baseline has; an unnamed one goes to memory, and so does a 64-byte
-vector, as the psABI passes `__m512` without AVX-512, under `-mavx512f` too. AAPCS64 passes a vector wider than 16 bytes by reference. A
+vector, as the psABI passes `__m512` without AVX-512, under `-mavx512f` too.
+A structure or union with a 32-byte vector is in the ymm register where its
+other members leave the class of each eightbyte as the vector has it, as a
+second vector or a `double` at the start of a union does. AAPCS64 passes a vector wider than 16 bytes by reference. A
 floating-point vector of one element also goes to memory on System V
 ([Divergences](#argument-passing-the-abi-documents-leave-open)). A struct of
 two to four vectors of one width, an AAPCS64 homogeneous vector aggregate,

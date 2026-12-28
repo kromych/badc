@@ -158,7 +158,7 @@ pub(crate) fn c3_return_abi(types: &TypeTable, target: Target, ty: TypeId) -> C3
     if desc.homogeneous.is_some() {
         return C3ReturnAbi::Regs(desc);
     }
-    if win64 {
+    if win64 && !types.is_simd_vector(ty) {
         if matches!(desc.size, 1 | 2 | 4 | 8) {
             C3ReturnAbi::Regs(desc)
         } else {

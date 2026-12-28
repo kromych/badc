@@ -1636,6 +1636,29 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
     }
 }
 
+/// Windows x64 returns a 16-byte vector in xmm0, and a structure of one
+/// through the hidden pointer.
+#[test]
+fn a_vector_result_is_in_a_register_on_windows_x64() {
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
+    use crate::zig::{CompileOptions, compile_source_with_options};
+    let src = r#"
+        const Held = extern struct { v: @Vector(4, f32) };
+        export fn bare(v: @Vector(4, f32)) @Vector(4, f32) { return v; }
+        export fn held(v: @Vector(4, f32)) Held { return .{ .v = v }; }
+        pub fn main() void {}
+    "#;
+    for (target, structure) in [(Target::WindowsX64, false), (Target::LinuxX64, true)] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile the vectors");
+        let funcs = produce_ssa_funcs(&prog, target, false, true).expect("lower the vectors");
+        for (name, in_register) in [("bare", true), ("held", structure)] {
+            let f = funcs.iter().find(|f| f.name == name).expect(name);
+            assert_eq!(f.ret_agg.is_some(), in_register, "{target:?} {name}");
+        }
+    }
+}
+
 #[test]
 fn external_calls_mark_only_the_returns_twice_callers() {
     use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;

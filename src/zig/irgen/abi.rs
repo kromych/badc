@@ -116,19 +116,11 @@ pub(crate) fn zig_return_abi(types: &TypeTable, target: Target, ty: TypeId) -> Z
             _ => ZigReturnAbi::Regs(desc),
         };
     }
-    let aarch64 = target.is_aarch64();
-    let win64 = matches!(target, Target::PeX64(_));
     let desc = build_agg_desc(types, target, ty);
     if desc.homogeneous.is_some() {
         return ZigReturnAbi::Regs(desc);
     }
-    if win64 {
-        if matches!(desc.size, 1 | 2 | 4 | 8) {
-            ZigReturnAbi::Regs(desc)
-        } else {
-            ZigReturnAbi::OutPtr
-        }
-    } else if !aarch64 {
+    if !target.is_aarch64() {
         match classify_aggregate(&desc, target.abi(), true) {
             AggClass::ReturnIndirect => ZigReturnAbi::OutPtr,
             _ => ZigReturnAbi::Regs(desc),

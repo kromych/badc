@@ -14001,12 +14001,28 @@ fn half_precision_conversions_resolve_on_demand() {
     }
 }
 
-// A program calling the binary128 routines of libgcc and compiler-rt through
-// prototypes that carry the value in a 16-byte vector, the register gcc and
-// clang pass `_Float128` in. The expected images are libgcc's.
-const BINARY128_ROUTINES_SRC: &str = "\
+// The type of a binary128 value: a 16-byte vector, the register gcc and clang
+// pass `_Float128` in. On Windows x64 gcc returns the value through a hidden
+// pointer, as it does a structure. `W(v, n)` is a half of it.
+macro_rules! binary128_type {
+    () => {
+        "\
 typedef unsigned long long u64;\n\
+#if defined(_WIN32) && defined(__x86_64__)\n\
+typedef struct { u64 w[2]; } tf;\n\
+#define W(v, n) ((v).w[n])\n\
+#else\n\
 typedef u64 tf __attribute__((vector_size(16)));\n\
+#define W(v, n) ((v)[n])\n\
+#endif\n"
+    };
+}
+
+// A program calling the binary128 routines of libgcc and compiler-rt through
+// their prototypes. The expected images are libgcc's.
+const BINARY128_ROUTINES_SRC: &str = concat!(
+    binary128_type!(),
+    "\
 extern tf __addtf3(tf, tf);\n\
 extern tf __subtf3(tf, tf);\n\
 extern tf __multf3(tf, tf);\n\
@@ -14025,7 +14041,7 @@ extern tf fmodq(tf, tf);\n\
 extern float __trunctfhf2(tf);\n\
 static tf q(u64 hi, u64 lo) { tf v = {lo, hi}; return v; }\n\
 static unsigned half(float f) { union { float f; unsigned u; } v = {f}; return v.u & 0xffff; }\n\
-static int is(tf v, u64 hi, u64 lo) { return v[1] == hi && v[0] == lo; }\n\
+static int is(tf v, u64 hi, u64 lo) { return W(v, 1) == hi && W(v, 0) == lo; }\n\
 int main(void) {\n\
     tf one = q(0x3fff000000000000ULL, 0), three = q(0x4000800000000000ULL, 0);\n\
     tf tiny = q(0x3f8f000000000000ULL, 0), nan = q(0x7fff800000000000ULL, 0);\n\
@@ -14049,7 +14065,8 @@ int main(void) {\n\
     if (half(__trunctfhf2(q(0x400effe000000000ULL, 0))) != 0x7c00) return 17;\n\
     return 0;\n\
 }\n\
-";
+"
+);
 
 /// The embedded compiler runtime supplies the binary128 arithmetic,
 /// comparisons, conversions and rounding functions on demand, with libgcc's
@@ -14084,9 +14101,10 @@ fn binary128_routines_resolve_on_demand() {
 // up only upward, an exact zero sum is -0 only downward, a signaling NaN
 // operand signals, and a conversion out of range saturates and raises
 // invalid alone.
-const BINARY128_FENV_SRC: &str = "\
+const BINARY128_FENV_SRC: &str = concat!(
+    binary128_type!(),
+    "\
 #include <fenv.h>\n\
-typedef unsigned long long tf __attribute__((vector_size(16)));\n\
 tf __addtf3(tf, tf), __divtf3(tf, tf), __extenddftf2(double);\n\
 double __trunctfdf2(tf);\n\
 int __lttf2(tf, tf), __eqtf2(tf, tf);\n\
@@ -14105,9 +14123,9 @@ int main(void) {\n\
         if (!fetestexcept(FE_INEXACT)) return 20 + i;\n\
         if (d != (i < 2 ? 0x1.199999999999ap+0 : 0x1.1999999999999p+0)) return 30 + i;\n\
         tf q = __divtf3(one, three);\n\
-        if (q[0] != (i == 1 ? 0x5555555555555556ull : 0x5555555555555555ull)) return 40 + i;\n\
+        if (W(q, 0) != (i == 1 ? 0x5555555555555556ull : 0x5555555555555555ull)) return 40 + i;\n\
         tf z = __addtf3(one, m_one);\n\
-        if (z[1] != (i == 2 ? 1ull << 63 : 0) || z[0]) return 50 + i;\n\
+        if (W(z, 1) != (i == 2 ? 1ull << 63 : 0) || W(z, 0)) return 50 + i;\n\
     }\n\
     fesetround(FE_TONEAREST);\n\
     feclearexcept(FE_ALL_EXCEPT);\n\
@@ -14133,7 +14151,8 @@ int main(void) {\n\
     if (__fixunstfdi(big) != ~0ull || fetestexcept(FE_ALL_EXCEPT) != FE_INVALID) return 67;\n\
     return 0;\n\
 }\n\
-";
+"
+);
 
 /// The binary128 routines round in the dynamic direction and raise the
 /// flags libgcc's raise: under the interpreter through its own

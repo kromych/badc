@@ -773,7 +773,6 @@ pub fn struct_return_abi_conv(
         target,
         Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_)
     );
-    let win64 = matches!(row, Target::PeX64(_));
     if !aarch64 && !matches!(row, Target::ElfX64(_) | Target::PeX64(_)) {
         return StructReturnAbi::OutPtr;
     }
@@ -801,20 +800,10 @@ pub fn struct_return_abi_conv(
     if homogeneous.is_some() {
         return StructReturnAbi::Regs(desc);
     }
-    if win64 {
-        // Win64: a 1-, 2-, 4-, or 8-byte aggregate returns by value in
-        // rax; any other size returns through a caller-allocated buffer
-        // whose pointer is the hidden first integer argument (rcx),
-        // returned in rax -- the c5 out-pointer convention already
-        // matches that, so keep it.
-        if matches!(size, 1 | 2 | 4 | 8) {
-            StructReturnAbi::Regs(desc)
-        } else {
-            StructReturnAbi::OutPtr
-        }
-    } else if !aarch64 {
+    if !aarch64 {
         // System V AMD64 3.2.3: the eightbyte classes place the value in
-        // rax/rdx, xmm0/xmm1 or st(0). A MEMORY-class one returns through
+        // rax/rdx, xmm0/xmm1 or st(0). Win64 returns 1, 2, 4, or 8 bytes in
+        // rax and a 16-byte vector in xmm0. Any other value returns through
         // the hidden pointer the caller passes as the first integer
         // argument, which the c5 out-pointer convention matches.
         match crate::badc_codegen::abi_classify::classify_aggregate(&desc, row.abi(), true) {

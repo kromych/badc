@@ -532,7 +532,8 @@ impl Marshal<'_> {
 #[allow(clippy::too_many_arguments)]
 /// Store a register-classed <= 16-byte aggregate return into the caller's
 /// result temp at `[base + disp]`: INTEGER eightbytes from rax:rdx, SSE from
-/// xmm0:xmm1 (System V AMD64 3.2.3); Win64 returns one INTEGER eightbyte.
+/// xmm0:xmm1 (System V AMD64 3.2.3); Win64 returns one INTEGER eightbyte or
+/// a 16-byte vector.
 fn store_agg_return(
     code: &mut CodeBuf,
     desc: &super::super::ir::AggDesc,

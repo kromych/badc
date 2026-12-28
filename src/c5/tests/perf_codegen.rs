@@ -8033,6 +8033,22 @@ v8si chosen(int c, const v8si *p) { v8si z = {0}; if (c) z = *p; return z; }\n";
     }
 }
 
+/// Windows x64 takes a 16-byte vector by its address and returns it in xmm0,
+/// as a function with `ms_abi` does on System V. Without a hidden pointer the
+/// argument's address is in rcx.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_16_byte_vector_is_returned_in_xmm0_on_windows_x64() {
+    const SRC: &str = "typedef float v4sf __attribute__((vector_size(16)));\n\
+__attribute__((ms_abi)) v4sf same(v4sf a) { return a; }\n";
+    for target in [Target::LinuxX64, Target::WindowsX64] {
+        let insns = x64_insns(&function_bytes(&object_at(SRC, target, true), "same"));
+        // movups (%rcx), %xmm0
+        let load = (insns.iter()).any(|i| (i.rex, i.op, i.modrm) == (0, 0x0F10, Some(1)));
+        assert!(load, "{target:?}: {insns:x?}");
+    }
+}
+
 /// x86-64: a vector loop's accumulator is a phi of 256 bits, which its
 /// predecessors' edge moves have set when the loop header is entered: no
 /// `vzeroupper` stands inside a loop running 256-bit code, where it would

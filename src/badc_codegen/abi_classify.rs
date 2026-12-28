@@ -270,7 +270,7 @@ pub fn classify_aggregate(desc: &AggDesc, abi: Abi, is_return: bool) -> AggClass
     match abi.arch {
         Arch::X86_64 => {
             if abi.position_indexed_args {
-                classify_win64(desc.size, is_return)
+                classify_win64(desc, is_return)
             } else {
                 classify_sysv(desc, is_return)
             }
@@ -332,14 +332,16 @@ fn classify_wasm32(desc: &AggDesc, is_return: bool) -> AggClass {
 /// Win64 (x64): an aggregate whose size is exactly 1, 2, 4, or 8
 /// bytes is passed / returned by value in a single GPR; every
 /// other size goes by implicit reference (argument) or hidden
-/// pointer (return).
-fn classify_win64(size: u32, is_return: bool) -> AggClass {
-    if matches!(size, 1 | 2 | 4 | 8) {
+/// pointer (return), but for the result `__m128`, which is in xmm0.
+fn classify_win64(desc: &AggDesc, is_return: bool) -> AggClass {
+    if matches!(desc.size, 1 | 2 | 4 | 8) {
         AggClass::Regs(alloc::vec![RegClass::Integer])
-    } else if is_return {
-        AggClass::ReturnIndirect
-    } else {
+    } else if !is_return {
         AggClass::ByRef
+    } else if desc.vector && desc.size == 16 {
+        AggClass::Regs(alloc::vec![RegClass::Vector])
+    } else {
+        AggClass::ReturnIndirect
     }
 }
 
@@ -1321,13 +1323,23 @@ mod tests {
     #[test]
     fn vector16_by_reference_on_win64() {
         // Win64 passes a 16-byte value by an implicit reference whatever
-        // its type; only 1, 2, 4 and 8 bytes ride a register.
+        // its type; only 1, 2, 4 and 8 bytes ride a register. The result
+        // `__m128` is in xmm0, and a structure of one through the hidden
+        // pointer as any structure of its size.
+        let held = desc(16, &vec(16));
+        let bare = AggDesc {
+            vector: true,
+            ..held.clone()
+        };
+        for d in [&held, &bare] {
+            assert_eq!(classify_aggregate(d, win64(), false), AggClass::ByRef);
+        }
         assert_eq!(
-            classify_aggregate(&desc(16, &vec(16)), win64(), false),
-            AggClass::ByRef
+            classify_aggregate(&bare, win64(), true),
+            AggClass::Regs(alloc::vec![RegClass::Vector])
         );
         assert_eq!(
-            classify_aggregate(&desc(16, &vec(16)), win64(), true),
+            classify_aggregate(&held, win64(), true),
             AggClass::ReturnIndirect
         );
         assert_eq!(

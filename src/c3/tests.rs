@@ -9038,6 +9038,28 @@ fn a_windows_program_requests_the_libraries_c3c_links_by_default() {
     assert_eq!(linux.default_libs, ["Kernel32", "lib_a"]);
 }
 
+/// Windows x64 returns an `@simd` vector of 16 bytes in xmm0, and a structure
+/// of one and a plain vector, which crosses as an array, through the hidden
+/// pointer.
+#[test]
+fn a_simd_vector_result_is_in_a_register_on_windows_x64() {
+    let src = "typedef Lanes = float[<4>] @simd;\n\
+               struct Held { Lanes v; }\n\
+               fn Lanes bare(Lanes v) @export(\"bare\") => v;\n\
+               fn Held held(Lanes v) @export(\"held\") => { v };\n\
+               fn float[<4>] plain(float[<4>] v) @export(\"plain\") => v;\n\
+               fn int main() => 0;\n";
+    let target = Target::WindowsX64;
+    let opts = CompileOptions::default().with_target(target);
+    let prog = compile_source_with_options(src, &opts).expect("compiles");
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&prog, target, false, true)
+        .expect("ssa");
+    for (name, in_register) in [("bare", true), ("held", false), ("plain", false)] {
+        let f = funcs.iter().find(|f| f.name == name).expect(name);
+        assert_eq!(f.ret_agg.is_some(), in_register, "{name}");
+    }
+}
+
 /// The `(gpr, fpr)` masks an `asm { }` block's template takes as clobbers.
 #[cfg(feature = "inline-asm")]
 fn asm_writes(target: crate::badc_codegen::target::Target, t: &str) -> (u32, u32) {

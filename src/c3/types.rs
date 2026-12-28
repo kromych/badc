@@ -1123,6 +1123,14 @@ impl TypeTable {
         )
     }
 
+    /// Whether `id` is a vector declared `@simd`, which crosses a call as a
+    /// vector; another one crosses it as the array of its elements.
+    pub fn is_simd_vector(&self, id: TypeId) -> bool {
+        let repr = self.underlying_repr(id);
+        self.vector_info(repr)
+            .is_some_and(|key| self.simd_vec_cache.get(&key) == Some(&repr))
+    }
+
     pub fn vector_info(&self, id: TypeId) -> Option<(TypeId, u64)> {
         match self.get(self.underlying_repr(id)).kind {
             TypeKind::Vector { elem, len } => Some((elem, len)),

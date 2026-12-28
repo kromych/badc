@@ -175,11 +175,8 @@ pub mod proc_macro {
             for stream in streams {
                 if self.is_empty() {
                     *self = stream;
-                } else if !stream.is_empty() {
-                    let trees = self.__trees();
-                    for tree in stream {
-                        trees.push(tree);
-                    }
+                } else if let Some(trees) = stream.0 {
+                    self.__trees().extend(Rc::unwrap_or_clone(trees));
                 }
             }
         }
@@ -211,7 +208,7 @@ pub mod proc_macro {
             type Item = TokenTree;
 
             fn next(&mut self) -> Option<TokenTree> {
-                self.0.next()
+                self.0.next().map(TokenTree::__alone)
             }
 
             fn size_hint(&self) -> (usize, Option<usize>) {
@@ -365,6 +362,18 @@ pub mod proc_macro {
     impl !Sync for TokenTree {}
 
     impl TokenTree {
+        // A stream knows which of its tokens touch in the source text. A single token does not,
+        // so what a macro builds of single ones is printed with spaces.
+        fn __alone(mut self) -> TokenTree {
+            match &mut self {
+                TokenTree::Group(t) => t.touches = (false, false),
+                TokenTree::Ident(t) => t.touches = false,
+                TokenTree::Punct(t) => t.touches = false,
+                TokenTree::Literal(t) => t.touches = false,
+            }
+            self
+        }
+
         pub fn span(&self) -> Span {
             match self {
                 TokenTree::Group(t) => t.span(),

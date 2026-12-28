@@ -934,3 +934,89 @@ use alloc::vec;
 pub fn f() { ::alloc::vec::Vec::<u8>::new(); mem::drop(1); }
 -- errors
 4:5 unresolved import `std`
+== macros see an item as `cfg` leaves it, and spaces between single tokens
+-- macros text
+extern crate proc_macro;
+use proc_macro::{TokenStream, TokenTree};
+fn name(item: &TokenStream) -> String {
+    let mut words = item.clone().into_iter().map(|tree| tree.to_string());
+    words.find(|word| word == "struct").unwrap();
+    words.next().unwrap()
+}
+/// Gives the type the text of the item, and that of its tokens put together again.
+#[proc_macro_derive(Text, attributes(helper))]
+pub fn text(item: TokenStream) -> TokenStream {
+    let name = name(&item);
+    let again: TokenStream = item.clone().into_iter().collect();
+    let text = [item.to_string(), again.to_string()];
+    let generics = if name == "Fields" { "<'a, U>" } else { "" };
+    format!("impl{generics} {name}{generics} {{ const TEXT: [&str; 2] = {text:?}; }}").parse().unwrap()
+}
+#[proc_macro_attribute]
+pub fn show(_: TokenStream, item: TokenStream) -> TokenStream {
+    let text = item.to_string();
+    let mut out: TokenStream = format!("const SHOWN: &str = {text:?};").parse().unwrap();
+    out.extend(item);
+    out
+}
+/// Joins the fields' types from their single tokens.
+#[proc_macro]
+pub fn types(input: TokenStream) -> TokenStream {
+    let mut types = vec![TokenStream::new()];
+    for tree in input {
+        match tree {
+            TokenTree::Punct(p) if p.as_char() == ',' => types.push(TokenStream::new()),
+            tree => types.last_mut().unwrap().extend([tree]),
+        }
+    }
+    let types: Vec<String> = types.iter().map(|t| format!("&[{t}]")).collect();
+    format!("{types:?}").parse().unwrap()
+}
+-- program
+#![allow(dead_code, unused_macros)]
+use text::{Text, show, types};
+#[derive(Text)]
+#[helper]
+struct Fields<'a, #[cfg(any())] T: Into<Vec<u8>>, U> {
+    #[cfg(any())] a: Vec<Vec<u8>>,
+    #[cfg_attr(all(), helper(1), cfg_attr(any(), helper(2)), cfg_attr(all(), helper(3)))] b: &'a U,
+    #[cfg_attr(all(), cfg(any()))] c: u8,
+    #[cfg_attr(any(), cfg(any()))] d: Vec<Vec<u8>>,
+}
+#[derive(Text)]
+struct Block([u8; {
+    const N: usize = { #[cfg(any())] { 1 } #[cfg_attr(any(), helper)] { 2 } };
+    #[cfg(any())] macro_rules! m { () => {} }
+    #[cfg(any())] use std::x;
+    struct Q { #[cfg(any())] z: u8, y: u8 }
+    impl Q {
+        #[cfg(any())] fn g() {}
+        fn h(y: u8) -> u8 {
+            let Q { #[cfg(any())] z, y } = Q { #[cfg(any())] z: 1, y };
+            let c = |#[cfg(any())] x: u8, y: u8| y;
+            match y { #[cfg(any())] 1 => 2, _ => c(#[cfg(any())] 1, y) }
+        }
+        fn i() { #![cfg(any())] }
+    }
+    trait R { #[cfg(any())] type A; fn j(); }
+    mod n { #![cfg(any())] }
+    N
+}]);
+#[show]
+#[cfg(all())]
+struct Shown { #[cfg(any())] a: u8, b: u8 }
+/// The text without its line breaks, whose places are not specified.
+fn on_a_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+fn main() {
+    println!("{}\n{}", on_a_line(Fields::<u8>::TEXT[0]), on_a_line(Fields::<u8>::TEXT[1]));
+    println!("{}\n{}", on_a_line(Block::TEXT[0]), SHOWN);
+    println!("{:?}", types!(u8, Vec<u8>, &'static str, a::B));
+}
+-- prints
+#[helper] struct Fields<'a, U> { #[helper(1)] #[helper(3)] b: &'a U, d: Vec<Vec<u8>>, }
+#[helper] struct Fields < 'a, U > { #[helper(1)] #[helper(3)] b: &'a U, d: Vec<Vec<u8>>, }
+struct Block([u8; { const N: usize = { { 2 } }; struct Q { y: u8 } impl Q { fn h(y: u8) -> u8 { let Q { y } = Q { y }; let c = |y: u8| y; match y { _ => c(y) } } } trait R { fn j(); } N }]);
+struct Shown { #[cfg(any())] a: u8, b: u8 }
+["&[u8]", "&[Vec < u8 >]", "&[& 'static str]", "&[a :: B]"]

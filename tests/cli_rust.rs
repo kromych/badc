@@ -1027,6 +1027,86 @@ fn a_crate_with_another_key_keeps_its_name() {
     );
 }
 
+/// A library that an option names for a crate is linked if the program uses the crate, and
+/// nothing looks for it otherwise. An attribute with the name of the library gets that of the
+/// option.
+#[test]
+fn the_library_of_a_crate_is_linked_if_the_program_uses_the_crate() {
+    let dir = TempDir::new("badc-cli-rust-extern-link");
+    let file = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let whole = "int number(void) { return 41; }\n";
+    let archive = |name: &str, text: &str| {
+        let c = file("n.c", text);
+        let made = badc()
+            .args(["--ar", "-o"])
+            .args([dir.join(name), c])
+            .output()
+            .unwrap();
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+    };
+    archive("libplain.a", whole);
+    archive("libnamed.a", whole);
+    archive("liblower.a", "int lower(void) { return 41; }\n");
+    let upper = "int lower(void); int number(void) { return lower(); }\n";
+    archive("libupper.a", upper);
+    let block =
+        "unsafe extern \"C\" { safe fn number() -> i32; }\npub fn next() -> i32 { number() + 1 }";
+    let plain = file("plain.rs", block);
+    let named = file("named.rs", &format!("#[link(name = \"other\")]\n{block}"));
+    let uses = |name: &str| format!("fn main() {{ println!(\"{{}}\", {name}); }}");
+    let run = |main: &str, options: &[&str]| {
+        let exe = exe_path(&dir, "main");
+        let _ = std::fs::remove_file(&exe);
+        let built = badc()
+            .args(["--extern", &format!("plain={}", plain.display())])
+            .args(["--extern", &format!("named={}", named.display())])
+            .args(options)
+            .arg(format!("-L{}", dir.display()))
+            .arg(file("main.rs", main))
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        match built.status.success() {
+            true => String::from_utf8(Command::new(&exe).output().unwrap().stdout).unwrap(),
+            false => String::from_utf8_lossy(&built.stderr).into_owned(),
+        }
+    };
+    // What `cfg` removes is no use.
+    let removed = "#[cfg(nothing)] use named::next;\n#[cfg(nothing)] fn f() { named::next(); }\n";
+    let missing = ["--extern-link", "named:static=missing"];
+    let of_plain = ["--extern-link", "plain:static=plain"];
+    let both = [of_plain, missing].concat();
+    assert_eq!(run(&uses("plain::next()"), &both).trim(), "42");
+    let main = format!("{removed}{}", uses("plain::next()"));
+    assert_eq!(run(&main, &both).trim(), "42");
+    let text = run(&uses("named::next()"), &both);
+    assert!(
+        text.contains("cannot find") && text.contains("missing"),
+        "{text}"
+    );
+    // The order of the libraries has no meaning.
+    for (a, b) in [("lower", "upper"), ("upper", "lower")] {
+        let (a, b) = (format!("plain:static={a}"), format!("plain:static={b}"));
+        let two = ["--extern-link", &a, "--extern-link", &b];
+        assert_eq!(run(&uses("plain::next()"), &two).trim(), "42");
+    }
+    let renamed = ["--extern-link", "named:static=other:named"];
+    assert_eq!(run(&uses("named::next()"), &renamed).trim(), "42");
+    let wrong = run("fn main() {}", &["--extern-link", "plain:odd=x"]);
+    assert!(wrong.contains("unknown library kind `odd`"), "{wrong}");
+    let own = "unsafe extern \"C\" { safe fn number() -> i32; }\nfn main() { println!(\"{}\", number()); }";
+    assert_eq!(run(own, &["--extern-link", ":plain"]).trim(), "41");
+}
+
 #[test]
 fn rust_cross_crate_macro_export_dollar_crate_and_include() {
     let dir = TempDir::new("badc-cli-rust-xmacro");

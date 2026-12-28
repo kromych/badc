@@ -325,6 +325,46 @@ pub(crate) fn find_windows_system_dll(name: &str, target: Target) -> Option<badc
     }
 }
 
+/// What to say of a library that no search path has.
+fn library_not_found(name: &str, search_paths: &[String], target: Target) -> String {
+    let spellings: Vec<String> = if let Some(file) = name.strip_prefix(':') {
+        vec![file.to_string()]
+    } else if target.binary_format() == badc::BinaryFormat::Wasm {
+        vec![format!("lib{name}.a")]
+    } else if target.binary_format() == badc::BinaryFormat::Pe {
+        pe_library_spellings(name).into()
+    } else {
+        library_spellings(name, target).into()
+    };
+    let names: Vec<String> = spellings.iter().map(|s| format!("`{s}`")).collect();
+    let listed = match names.as_slice() {
+        [one] => one.clone(),
+        [a, b] => format!("{a} or {b}"),
+        [rest @ .., last] => format!("{}, or {last}", rest.join(", ")),
+        [] => unreachable!("a library has a spelling"),
+    };
+    format!(
+        "cannot find {listed} on any search path ({} probed; -L<dir> names a directory, \
+         --sysroot=<dir> the root of the target's standard ones)",
+        search_paths.len()
+    )
+}
+
+/// The file of a library that is no framework.
+#[cfg(feature = "rust")]
+pub(crate) fn find_native_link(
+    link: &NativeLink,
+    search_paths: &[String],
+    target: Target,
+) -> Option<String> {
+    let name = &link.name;
+    match link.kind {
+        _ if link.is_verbatim => find_library(&format!(":{name}"), search_paths, target),
+        LinkKind::Static { .. } => find_archive(name, search_paths, target),
+        _ => find_library(name, search_paths, target),
+    }
+}
+
 /// The archive of the static library `name`, or what else has the name.
 #[cfg(feature = "rust")]
 fn find_archive(name: &str, search_paths: &[String], target: Target) -> Option<String> {
@@ -390,44 +430,44 @@ pub(crate) fn ingest_rust_native_links(
         eprint_diagnostic(format!("badc: error: {message}"));
         std::process::exit(1);
     };
-    for NativeLink {
-        name,
-        kind,
-        is_verbatim,
-    } in native_links.iter().map(|link| &**link)
-    {
-        let mut is_whole = false;
-        let found = match kind {
+    let add = |inputs: &mut Inputs, link: &NativeLink| {
+        let name = &link.name;
+        let is_whole = matches!(link.kind, LinkKind::Static { is_whole: true });
+        let found = match link.kind {
             LinkKind::Framework => match find_framework(name, &framework_dirs) {
                 None => fail(format!("cannot find framework `{name}`")),
                 found => found,
             },
-            LinkKind::RawDylib => None,
-            LinkKind::Dylib | LinkKind::Static { .. }
-                if !cli.freestanding && badc::c_library_part(name, cli.target) =>
-            {
-                continue;
-            }
-            _ if *is_verbatim => find_library(&format!(":{name}"), &lib_paths, cli.target),
-            LinkKind::Dylib => find_library(name, &lib_paths, cli.target),
-            LinkKind::Static { is_whole: all } => {
-                is_whole = *all;
-                find_archive(name, &lib_paths, cli.target)
-            }
+            LinkKind::RawDylib => return,
+            _ if !cli.freestanding && badc::c_library_part(name, cli.target) => return,
+            _ => find_native_link(link, &lib_paths, cli.target),
         };
         let Some(path) = found else {
             if is_pe && let Some(lib) = find_windows_system_dll(name, cli.target) {
-                merge_shared(inputs, lib);
+                return merge_shared(inputs, lib);
             }
-            continue;
+            let name = match link.is_verbatim {
+                true => format!(":{name}"),
+                false => name.clone(),
+            };
+            eprintln!("badc: {}", library_not_found(&name, &lib_paths, cli.target));
+            std::process::exit(1);
         };
         if inputs.shared_lib_paths.contains(&path) {
-            continue;
+            return;
         }
         if let Err(e) = ingest_linker_input(inputs, &path, &lib_paths, cli.target, is_whole, 0) {
             fail(e);
         }
-    }
+    };
+    // The static libraries of a crate are parts of it (Reference, the modifier `bundle`), so
+    // each finds what it needs in any other one.
+    let is_static = |link: &&std::rc::Rc<NativeLink>| matches!(link.kind, LinkKind::Static { .. });
+    let (archives, others): (Vec<_>, Vec<_>) = native_links.iter().partition(is_static);
+    inputs.ordered.push(LinkInput::Group(true));
+    archives.into_iter().for_each(|link| add(inputs, link));
+    inputs.ordered.push(LinkInput::Group(false));
+    others.into_iter().for_each(|link| add(inputs, link));
 }
 
 /// Extract the file entries of a GNU ld script's GROUP / INPUT /
@@ -1032,28 +1072,8 @@ impl Inputs {
                         .push(LinkInput::Shared(self.shared_libs.len() - 1));
                 }
                 None => {
-                    let spellings: Vec<String> = if let Some(file) = name.strip_prefix(':') {
-                        vec![file.to_string()]
-                    } else if cli.target.binary_format() == badc::BinaryFormat::Wasm {
-                        vec![format!("lib{name}.a")]
-                    } else if cli.target.binary_format() == badc::BinaryFormat::Pe {
-                        pe_library_spellings(&name).into()
-                    } else {
-                        library_spellings(&name, cli.target).into()
-                    };
-                    let names: Vec<String> = spellings.iter().map(|s| format!("`{s}`")).collect();
-                    let listed = match names.as_slice() {
-                        [one] => one.clone(),
-                        [a, b] => format!("{a} or {b}"),
-                        [rest @ .., last] => format!("{}, or {last}", rest.join(", ")),
-                        [] => unreachable!("a library has a spelling"),
-                    };
-                    eprintln!(
-                        "badc: cannot find {listed} on any search path \
-                         ({} probed; -L<dir> names a directory, --sysroot=<dir> the \
-                         root of the target's standard ones)",
-                        search_paths.len()
-                    );
+                    let message = library_not_found(&name, &search_paths, cli.target);
+                    eprintln!("badc: {message}");
                     std::process::exit(1);
                 }
             }

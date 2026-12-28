@@ -40,7 +40,7 @@ use super::ast::*;
 use super::diag::{Phase, RustError};
 use super::hir::*;
 use super::limit::RecursionLimit;
-use super::links::NativeLink;
+use super::links::NativeLinks;
 use super::lints::AllowedLints;
 use super::span::{Edition, Origin, SourceMap, Span};
 use super::types::*;
@@ -241,7 +241,7 @@ pub(crate) struct Sema {
     pub(crate) extern_fns: Vec<HirExternFn>,
     pub(crate) globals: Vec<HirGlobal>,
     pub(crate) entry_fn: Option<FnId>,
-    pub(crate) native_links: Vec<Rc<NativeLink>>,
+    pub(crate) native_links: NativeLinks,
     pub(crate) errors: Vec<RustError>,
     /// The errors of the bodies of the crate after the first one of each.
     pub(crate) more_errors: Vec<RustError>,
@@ -370,7 +370,7 @@ impl Sema {
             extern_fns: Vec::new(),
             globals: Vec::new(),
             entry_fn: None,
-            native_links: Vec::new(),
+            native_links: NativeLinks::default(),
             errors: Vec::new(),
             more_errors: Vec::new(),
             is_surveyed: cfg!(feature = "codegen_test")
@@ -576,7 +576,7 @@ impl Sema {
             method_places: self.method_places,
             location_ty,
             tracked: self.track_caller_fns,
-            native_links: self.native_links,
+            native_links: self.native_links.into_all(),
         })
     }
 
@@ -752,6 +752,7 @@ impl Sema {
         self.declare_crates(&crates);
         crates.rotate_left(1);
         for (root, krate) in crates {
+            self.native_links.give(root, krate.links);
             self.collect_module_items(root, krate.items);
         }
         self.log_phase("collect");

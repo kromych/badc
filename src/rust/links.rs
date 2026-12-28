@@ -1,6 +1,7 @@
 //! The native libraries that `extern` blocks name, and what their items are imported by
 //! (Reference, `items.extern.attributes`).
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -33,6 +34,63 @@ pub enum LinkKind {
     Framework,
     /// A DLL of which only the block itself says what it exports.
     RawDylib,
+}
+
+/// A library that an option names for a crate, as what builds the crate says.
+#[derive(Debug, Clone)]
+pub struct GivenLink {
+    /// The name that attributes have for it.
+    name: String,
+    library: NativeLink,
+    /// Otherwise an attribute with the name says the kind.
+    has_kind: bool,
+}
+
+/// The native libraries of a program.
+#[derive(Debug, Default)]
+pub struct NativeLinks {
+    /// What options name for the crates, by the numbers of these.
+    given: BTreeMap<usize, Vec<GivenLink>>,
+    /// The names in the attributes of each of these crates.
+    named: BTreeMap<usize, BTreeSet<String>>,
+    found: Vec<Rc<NativeLink>>,
+}
+
+impl NativeLinks {
+    pub fn give(&mut self, krate: usize, links: Vec<GivenLink>) {
+        if !links.is_empty() {
+            self.given.insert(krate, links);
+        }
+    }
+
+    /// The library that an attribute in a crate names by `link`.
+    pub fn of_attribute(&mut self, krate: usize, mut link: NativeLink) -> Rc<NativeLink> {
+        if let Some(given) = self.given.get(&krate) {
+            let names = self.named.entry(krate).or_default();
+            names.insert(link.name.clone());
+            link = GivenLink::applied(given, link);
+        }
+        self.add(link)
+    }
+
+    fn add(&mut self, link: NativeLink) -> Rc<NativeLink> {
+        if let Some(found) = self.found.iter().find(|found| ***found == link) {
+            return Rc::clone(found);
+        }
+        let link = Rc::new(link);
+        self.found.push(Rc::clone(&link));
+        link
+    }
+
+    pub fn into_all(mut self) -> Vec<Rc<NativeLink>> {
+        for (krate, given) in core::mem::take(&mut self.given) {
+            let names = self.named.remove(&krate).unwrap_or_default();
+            for link in given.iter().filter_map(|link| link.unnamed(&names)) {
+                self.add(link.clone());
+            }
+        }
+        self.found
+    }
 }
 
 /// What an attribute `link` names.
@@ -137,6 +195,63 @@ impl Link {
             Some((_, span)) => Err(error(span, "import name type is only supported on x86")),
             None => Ok(is_active.then_some(Self::Library(link))),
         }
+    }
+}
+
+impl GivenLink {
+    /// Reads `[<kind>[:<modifiers>]=]<name>[:<other name>]`, the form of rustc's option `-l`.
+    pub fn parse(text: &str, target: Target) -> Result<Self, String> {
+        let (how, names) = match text.split_once('=') {
+            Some((how, names)) => (Some(how), names),
+            None => (None, text),
+        };
+        let (name, own) = names.split_once(':').unwrap_or((names, names));
+        if name.is_empty() || own.is_empty() {
+            return Err("library name must not be empty".into());
+        }
+        let mut library = NativeLink {
+            name: own.into(),
+            kind: LinkKind::Dylib,
+            is_verbatim: false,
+        };
+        if let Some(how) = how {
+            let (kind, modifiers) = match how.split_once(':') {
+                Some((kind, modifiers)) => (kind, Some(modifiers)),
+                None => (how, None),
+            };
+            if !matches!(kind, "static" | "dylib" | "framework") {
+                let known = "expected one of: static, dylib, framework";
+                return Err(format!("unknown library kind `{kind}`, {known}"));
+            }
+            library.kind = LinkKind::parse(kind, target)?;
+            modifiers.map_or(Ok(()), |modifiers| library.modify(modifiers))?;
+        }
+        Ok(Self {
+            name: name.into(),
+            library,
+            has_kind: how.is_some(),
+        })
+    }
+
+    pub fn library(&self) -> &NativeLink {
+        &self.library
+    }
+
+    /// What the attribute that names `link` stands for in a crate for which options name `given`.
+    fn applied(given: &[Self], link: NativeLink) -> NativeLink {
+        match given.iter().find(|g| g.name == link.name) {
+            Some(g) if g.has_kind => g.library.clone(),
+            Some(g) => NativeLink {
+                kind: link.kind,
+                ..g.library.clone()
+            },
+            None => link,
+        }
+    }
+
+    /// The library, unless an attribute names it. `names` has those of all attributes.
+    fn unnamed(&self, names: &BTreeSet<String>) -> Option<&NativeLink> {
+        (!names.contains(&self.name)).then_some(&self.library)
     }
 }
 

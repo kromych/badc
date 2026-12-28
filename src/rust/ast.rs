@@ -11,7 +11,7 @@ pub use super::attr::*;
 use super::call_kind::CallKind;
 use super::expansions::ExpansionId;
 use super::limit::RecursionLimit;
-use super::links::NativeLink;
+use super::links::{GivenLink, NativeLink};
 use super::lints::AllowedLints;
 use super::names;
 use super::span::{Edition, Span};
@@ -333,6 +333,8 @@ pub struct Crate {
     pub path_roots: BTreeSet<String>,
     /// A crate of procedural macros, which run on this machine. A program has nothing of it.
     pub is_for_host: bool,
+    /// The libraries that the options name for it.
+    pub links: Vec<GivenLink>,
 }
 
 /// From where an item can be used (Reference, `vis`).

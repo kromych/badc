@@ -15,9 +15,11 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use badc::rust::links::GivenLink;
 use badc::rust::{MacroKind, NESTED_REQUEST, Next, ProcMacro};
 
 use super::args::Cli;
+use super::inputs::find_native_link;
 use super::rust::rust_debug_assertions_enabled;
 use super::rust_crates::crate_names;
 
@@ -266,15 +268,20 @@ impl Job {
                 option("--extern-cfg", format!("{name}:{key}{value}"));
             }
         }
-        let (mut dirs, mut archives) = (BTreeSet::new(), BTreeSet::new());
+        // Where the build scripts of the crates write comes before what others name.
+        let (mut dirs, mut libraries) = (Vec::new(), Vec::new());
         for (name, key, value) in &cli.front.rust.extern_envs {
             if crates.contains(name) {
                 option("--extern-env", format!("{name}:{key}={value}"));
-                // The libraries that the build script of the crate has made.
-                if key == "OUT_DIR" && !value.is_empty() {
-                    dirs.insert(value.clone());
-                    archives.extend(static_libraries(Path::new(value)));
+                if key == "OUT_DIR" && !value.is_empty() && !dirs.contains(value) {
+                    dirs.push(value.clone());
                 }
+            }
+        }
+        for (name, library) in &cli.front.rust.extern_links {
+            if crates.contains(name) {
+                option("--extern-link", format!("{name}:{library}"));
+                libraries.extend(GivenLink::parse(library, badc::Target::host()));
             }
         }
         for (owner, alias, target) in &cli.front.rust.extern_deps {
@@ -291,11 +298,10 @@ impl Job {
             option("--sysroot", sysroot.to_string_lossy().into_owned());
         }
         dirs.extend(cli.link.library_paths.iter().cloned());
-        dirs.into_iter().for_each(|dir| option("-L", dir));
+        dirs.iter().for_each(|dir| option("-L", dir.clone()));
         for dir in &cli.link.framework_paths {
             option("-F", dir.clone());
         }
-        args.extend(archives.iter().map(|a| a.to_string_lossy().into_owned()));
 
         // The macros that the crate itself uses are built in the same way.
         if cli.front.rust.optimize_macros {
@@ -312,8 +318,10 @@ impl Job {
         for parsed in crates.iter().filter_map(|name| parsed.get(name)) {
             key.add(&parsed.digest.0.to_le_bytes());
         }
-        for archive in &archives {
-            let modified = std::fs::metadata(archive).and_then(|meta| meta.modified());
+        let host = badc::Target::host();
+        let files = libraries.iter();
+        for file in files.filter_map(|given| find_native_link(given.library(), &dirs, host)) {
+            let modified = std::fs::metadata(file).and_then(|meta| meta.modified());
             let modified = modified.unwrap_or(UNIX_EPOCH).duration_since(UNIX_EPOCH);
             key.add(&modified.unwrap_or_default().as_nanos().to_le_bytes());
         }
@@ -392,18 +400,6 @@ impl Job {
             _ => Ok(self.program),
         }
     }
-}
-
-fn static_libraries(dir: &Path) -> Vec<PathBuf> {
-    let extension = if cfg!(windows) { "lib" } else { "a" };
-    let is_library = |path: &PathBuf| {
-        let found = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case(extension));
-        found && path.is_file()
-    };
-    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
-    entries.map(|e| e.path()).filter(is_library).collect()
 }
 
 /// The source of the program that runs `macros`.

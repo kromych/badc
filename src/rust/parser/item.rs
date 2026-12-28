@@ -2325,7 +2325,9 @@ impl<'a> Parser<'a> {
                 return Err(RustError::new(Phase::Parse, at, message));
             }
         }
-        self.env.note_imports(&tree);
+        if !self.is_dry() {
+            self.env.note_imports(&tree);
+        }
         Ok(tree)
     }
 

@@ -37,6 +37,8 @@ pub(crate) struct RustOptions {
     /// `--extern-deps`: the names of all other crates that the paths of a crate can begin with.
     /// Without it they are those of all `--extern` options.
     pub(crate) extern_lists: Vec<(String, Vec<String>)>,
+    /// `--extern-link`: a crate, empty for the one to compile, and a library that it needs.
+    pub(crate) extern_links: Vec<(String, String)>,
     pub(crate) crate_name: Option<String>,
     /// `--rust-runs-macros-of`: the program calls the functions of this procedural macro crate.
     pub(crate) runs_macros_of: Option<String>,
@@ -92,6 +94,7 @@ impl Parser {
             "--extern-env" => "<crate>:<name>=<value>",
             "--extern-dep" => "<crate>:<name>=<other>",
             "--extern-deps" => "<crate>:<name>,..",
+            "--extern-link" => "<crate>:<library>",
             _ => return Ok(false),
         };
         let missing = format!("badc: error: {name} requires {form}");
@@ -142,6 +145,7 @@ impl Parser {
                         let (alias, other) = split(rest, '=').ok_or_else(wrong)?;
                         rust.extern_deps.push((krate, alias, other));
                     }
+                    "--extern-link" => rust.extern_links.push((krate, rest.to_string())),
                     _ => {
                         let names = rest.split(',').filter(|name| !name.is_empty());
                         let names = names.map(String::from).collect();

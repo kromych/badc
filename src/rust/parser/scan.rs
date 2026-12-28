@@ -159,11 +159,14 @@ impl Scan<'_> {
         let at = p.position();
         let attrs = p.parse_outer_attrs()?;
         let is_enabled = self.env.cfg.attrs_enabled(&attrs).unwrap_or(false);
-        if !is_enabled || attrs.iter().all(is_builtin) {
-            return self.declare(p, at, &attrs, is_enabled);
+        if is_enabled && attrs.iter().all(is_builtin) {
+            return self.declare(p, at, &attrs);
+        }
+        p.skip_item()?;
+        if !is_enabled {
+            return Ok(());
         }
         // An attribute macro can replace the item.
-        p.skip_item()?;
         let place = p.place.clone();
         self.waiting.push(Waiting {
             at,
@@ -180,102 +183,76 @@ impl Scan<'_> {
         p: &mut Parser<'_>,
         at: (u32, Mark),
         attrs: &[Attr],
-        is_enabled: bool,
     ) -> Result<(), RustError> {
         let vis = p.parse_vis()?;
         if p.at_macro_rules() {
             let def = Rc::new(p.parse_macro_rules(attrs)?);
-            if is_enabled {
-                p.place.define(Rc::clone(&def));
-                let mut rules = self.env.rules.borrow_mut();
-                rules.insert(at, Rc::clone(&def));
-                drop(rules);
-                if def.is_exported {
-                    let (name, span) = (def.name.clone(), def.span);
-                    let is_repeated = self.env.names.borrow_mut().export(p.place.module, def);
-                    self.expect_new(is_repeated, &name, span);
-                }
+            p.place.define(Rc::clone(&def));
+            let mut rules = self.env.rules.borrow_mut();
+            rules.insert(at, Rc::clone(&def));
+            drop(rules);
+            if def.is_exported {
+                let (name, span) = (def.name.clone(), def.span);
+                let is_repeated = self.env.names.borrow_mut().export(p.place.module, def);
+                self.expect_new(is_repeated, &name, span);
             }
         } else if p.at_decl_macro() {
             let def = p.parse_decl_macro(attrs)?;
-            if is_enabled {
-                let (name, span) = (def.name.clone(), def.span);
-                let mac = MacroRef::Rules(Rc::new(def));
-                let mut names = self.env.names.borrow_mut();
-                let is_repeated = names.declare(p.place.module, &name, mac, p.place.decl(vis));
-                drop(names);
-                self.expect_new(is_repeated, &name, span);
-            }
+            let (name, span) = (def.name.clone(), def.span);
+            let mac = MacroRef::Rules(Rc::new(def));
+            let mut names = self.env.names.borrow_mut();
+            let is_repeated = names.declare(p.place.module, &name, mac, p.place.decl(vis));
+            drop(names);
+            self.expect_new(is_repeated, &name, span);
         } else if p.eat_kw(Kw::Use) {
             let tree = p.parse_use_tree()?;
             p.expect(&TokenKind::Semi)?;
-            if is_enabled {
-                let mut names = self.env.names.borrow_mut();
-                names.import(p.place.module, &tree, p.place.decl(vis), &p.place.text);
-            }
+            let mut names = self.env.names.borrow_mut();
+            names.import(p.place.module, &tree, p.place.decl(vis), &p.place.text);
         } else if p.at_kw(Kw::Extern) && p.peek(1).kind == TokenKind::Kw(Kw::Crate) {
             let (krate, _) = p.parse_extern_crate()?;
-            if is_enabled {
-                let alias = krate.alias.as_deref();
-                let mut names = self.env.names.borrow_mut();
-                names.extern_crate(p.place.module, &krate.name, alias, p.place.decl(vis));
-                if let Some(listed) = macro_use_names(attrs) {
-                    names.use_macros_of(p.place.module, &krate.name, listed);
-                }
+            let alias = krate.alias.as_deref();
+            let mut names = self.env.names.borrow_mut();
+            names.extern_crate(p.place.module, &krate.name, alias, p.place.decl(vis));
+            if let Some(listed) = macro_use_names(attrs) {
+                names.use_macros_of(p.place.module, &krate.name, listed);
             }
         } else if p.at_kw(Kw::Mod) {
-            self.module(p, attrs, vis, is_enabled)?;
+            self.module(p, attrs, vis)?;
         } else if p.at_macro_call() {
             let at = p.position();
             let call = p.parse_item_macro_call()?;
-            if is_enabled {
-                self.call(p, at, call);
-            }
+            self.call(p, at, call);
         } else {
-            if is_enabled {
-                self.declare_proc_macros(p, attrs);
-                if let Some(name) = p.item_name() {
-                    let mut names = self.env.names.borrow_mut();
-                    names.declare_item(p.place.module, name);
-                }
+            self.declare_proc_macros(p, attrs);
+            if let Some(name) = p.item_name() {
+                let mut names = self.env.names.borrow_mut();
+                names.declare_item(p.place.module, name);
             }
             for nested in p.skip_item()? {
-                if is_enabled {
-                    let mut sub = p.at_mark(nested);
-                    sub.place.module = self.env.names.borrow_mut().block(p.place.module);
-                    // The parse reports the error.
-                    let _ = self.item(&mut sub);
-                }
+                let mut sub = p.at_mark(nested);
+                sub.place.module = self.env.names.borrow_mut().block(p.place.module);
+                // The parse reports the error.
+                let _ = self.item(&mut sub);
             }
         }
         Ok(())
     }
 
-    fn module(
-        &mut self,
-        p: &mut Parser<'_>,
-        attrs: &[Attr],
-        vis: Vis,
-        is_enabled: bool,
-    ) -> Result<(), RustError> {
+    fn module(&mut self, p: &mut Parser<'_>, attrs: &[Attr], vis: Vis) -> Result<(), RustError> {
         let start = p.expect_kw(Kw::Mod)?;
         let (name, end) = p.expect_ident()?;
-        if is_enabled {
-            let mut names = self.env.names.borrow_mut();
-            let module = names.child(p.place.module, &name);
-            names.set_decl(module, p.place.decl(vis));
-            drop(names);
-            self.note_prelude(module, attrs);
-        }
+        let mut names = self.env.names.borrow_mut();
+        let module = names.child(p.place.module, &name);
+        names.set_decl(module, p.place.decl(vis));
+        drop(names);
+        self.note_prelude(module, attrs);
         let (open, is_file) = (p.cursor.mark(), p.eat(&TokenKind::Semi));
         if !is_file {
             p.expect(&TokenKind::LBrace)?;
         }
         let path = path_attr(attrs);
-        let (text, is_open) = if !is_enabled {
-            (p.place.text.clone(), false)
-        } else if is_file {
-            let module = self.env.names.borrow_mut().child(p.place.module, &name);
+        let (text, is_open) = if is_file {
             let span = start.merge(end);
             let file = self.env.read_module(&p.place.dirs, &name, path, span);
             let Ok(file) = file else {
@@ -300,7 +277,7 @@ impl Scan<'_> {
             p.cursor.reset(open);
             p.cursor.skip_group();
         }
-        if is_open || (is_enabled && has_attr(attrs, "macro_use")) {
+        if is_open || has_attr(attrs, "macro_use") {
             p.place.text = text;
         }
         Ok(())
@@ -444,7 +421,7 @@ impl Scan<'_> {
             return Some(after);
         }
         p.cursor.reset(start);
-        let declared = self.declare(&mut p, at, &attrs, true);
+        let declared = self.declare(&mut p, at, &attrs);
         if named.has_derive
             && declared.is_ok()
             && let Ok(made) = p.derived_items((at.1, start))

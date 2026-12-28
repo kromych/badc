@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use badc::rust::span::{CrateText, Edition};
+use badc::rust::diag::Phase;
+use badc::rust::links::GivenLink;
+use badc::rust::span::{CrateText, Edition, Span};
 use badc::rust::{
     CfgContext, CompileOptions, CrateGraph, CrateNames, Errors, MacroNames, Next, Origin, ParseEnv,
     ParseHost, ProcMacro, RustError, Source, SourceMap,
@@ -242,7 +244,19 @@ impl<'a> Loader<'a> {
                 names.close_externs(parse.root);
             }
         }
+        let links = front.rust.extern_links.iter();
+        let links = links.filter(|(owner, _)| owner == name.unwrap_or_default());
+        let links = links.map(|(owner, library)| {
+            GivenLink::parse(library, self.cli.target).map_err(|message| {
+                let message = format!("--extern-link {owner}:{library}: {message}");
+                vec![RustError::new(Phase::Parse, Span::DUMMY, message)]
+            })
+        });
+        let links = links.collect::<Result<Vec<_>, _>>()?;
         let mut krate = parse.parse(source);
+        if let Ok(krate) = &mut krate {
+            krate.links = links;
+        }
         let mut expanded = self.expanded.get();
         expanded += host.runners.counts.get();
         self.expanded.set(expanded);
@@ -253,6 +267,7 @@ impl<'a> Loader<'a> {
             if let (Ok(krate), false) = (&mut krate, macros.is_empty() || is_run) {
                 krate.items = Vec::new();
                 krate.path_roots.clear();
+                krate.links.clear();
                 krate.is_for_host = true;
             }
             self.macros
@@ -295,6 +310,7 @@ struct Ingredients<'a> {
     edition: Edition,
     cfgs: BTreeSet<&'a (String, Option<String>)>,
     env: Vec<(&'a str, &'a str)>,
+    links: Vec<&'a str>,
     /// The names that it has for others, with the numbers of those, and whether these are all.
     names: (BTreeMap<String, Option<usize>>, bool),
 }
@@ -306,6 +322,7 @@ impl<'a> Ingredients<'a> {
         let edition = rust.extern_editions.iter().rfind(|(of, _)| of == name);
         let cfgs = rust.extern_cfgs.iter().filter(|(of, _)| of == name);
         let env = rust.extern_envs.iter().filter(|(of, ..)| of == name);
+        let links = rust.extern_links.iter().filter(|(of, _)| of == name);
         let names = crate_names(cli, name);
         let numbers = (names.known.into_iter()).map(|(name, of)| (name, known.get(&of).copied()));
         Self {
@@ -313,6 +330,7 @@ impl<'a> Ingredients<'a> {
             edition: edition.map(|e| e.1).unwrap_or_default(),
             cfgs: cfgs.map(|(_, cfg)| cfg).collect(),
             env: env.map(|(_, k, v)| (k.as_str(), v.as_str())).collect(),
+            links: links.map(|(_, library)| library.as_str()).collect(),
             names: (numbers.collect(), names.is_complete),
         }
     }

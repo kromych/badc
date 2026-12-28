@@ -1047,7 +1047,10 @@ Rust options (the `rust` feature; `.rs` inputs are Rust sources):
   --extern-deps <crate>:<name>,..
                            The crates that it can name (default: all of them).
   --extern-dep <crate>:<name>=<other>
-                           The crate that it calls <name>."
+                           The crate that it calls <name>.
+  --extern-link <crate>:[<kind>[:<modifiers>]=]<library>
+                           A native library to link if the program uses the
+                           crate. The kinds are static, dylib, and framework."
     };
 }
 

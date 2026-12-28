@@ -287,6 +287,7 @@ impl<'a> ParseEnv<'a> {
                     items,
                     path_roots: self.path_roots(),
                     is_for_host: false,
+                    links: Vec::new(),
                 });
             }
             Ok(_) => {}
@@ -749,7 +750,9 @@ impl<'a> Parser<'a> {
         }
         if let [root, next, ..] = &segs[..] {
             let has_root = root.is_empty() || root == names::ROOT;
-            self.env.note_root(if has_root { next } else { root });
+            if !self.is_dry() {
+                self.env.note_root(if has_root { next } else { root });
+            }
         }
         if is_type {
             self.expect(&TokenKind::FragClose(FragGroup::Ty))?;

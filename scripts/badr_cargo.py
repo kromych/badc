@@ -35,6 +35,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -73,6 +74,20 @@ def package_env(package: dict, target: dict) -> dict[str, str]:
     return env
 
 
+def script_features(out_dir: str) -> list[str] | None:
+    """The features with which Cargo compiled the script that wrote to `out_dir`, a folder
+    `<package>/<hash>/out`. Cargo's messages do not say them, but what it keeps about the run
+    names the compiled script by a hash."""
+    own = Path(out_dir).parent
+    runs = own.glob("fingerprint/run-build-script-*.json")
+    hashes = {dep[3] for run in runs for dep in json.loads(run.read_text(encoding="utf-8"))["deps"]}
+    for script in own.parent.glob("*/fingerprint/build-script-*.json"):
+        its_hash = bytes.fromhex(script.with_suffix("").read_text(encoding="utf-8"))
+        if int.from_bytes(its_hash, "little") in hashes:
+            return sorted(json.loads(json.loads(script.read_text(encoding="utf-8"))["features"]))
+    return None
+
+
 class Scripts:
     """What the build scripts have reported, by package."""
 
@@ -84,10 +99,12 @@ class Scripts:
                 if message not in runs:
                     runs.append(message)
 
-    def of(self, package_id: str) -> dict:
-        """The last run counts where Cargo ran a script for the host and for the target."""
-        runs = self.found.get(package_id)
-        return runs[-1] if runs else {}
+    def of(self, unit: dict) -> dict:
+        """The run with the features of the unit. The last one counts where Cargo ran a script for
+        the host and for the target."""
+        runs = self.found.get(unit["pkg_id"], [])
+        same = [run for run in runs if run.get("features") == sorted(unit["features"])]
+        return (same or runs or [{}])[-1]
 
     @staticmethod
     def link_args(run: dict, is_bin: bool, name: str) -> list[str]:
@@ -100,7 +117,7 @@ class Scripts:
         if not outputs:
             return []
         found = []
-        for line in outputs[0].read_text(errors="replace").splitlines():
+        for line in outputs[0].read_text(encoding="utf-8", errors="replace").splitlines():
             m = re.match(r"cargo::?rustc-(?:cdylib-)?link-arg(-bins|-bin|-tests|-examples)?=(.*)", line)
             if not m:
                 continue
@@ -183,12 +200,12 @@ class Plan:
         unit = self.units[index]
         features = [f'feature="{name}"' for name in unit["features"]]
         flags = self.flag_cfgs if unit.get("platform") or not self.has_target else []
-        return features + list(self.scripts.of(unit["pkg_id"]).get("cfgs", [])) + flags
+        return features + list(self.scripts.of(unit).get("cfgs", [])) + flags
 
     def env(self, index: int) -> dict[str, str]:
         unit = self.units[index]
         env = package_env(self.package(index), unit["target"])
-        run = self.scripts.of(unit["pkg_id"])
+        run = self.scripts.of(unit)
         if run.get("out_dir"):
             env["OUT_DIR"] = run["out_dir"]
         env.update(dict(run.get("env", [])))
@@ -215,14 +232,24 @@ class Plan:
                 args += ["--extern-cfg", f"{key}:{cfg}"]
             for name, value in self.env(index).items():
                 args += ["--extern-env", f"{key}:{name}={value}"]
-            args += self.names(key, index)
+            args += self.names(key, index) + self.libraries(key, index)
         unit = self.units[self.root]
-        args += self.names("", self.root)
+        args += self.names("", self.root) + self.libraries("", self.root)
         args += ["--edition", unit["target"]["edition"]]
         args += ["--crate-name", crate_name(unit["target"]["name"])]
         for cfg in self.cfgs(self.root):
             args += ["--cfg", cfg]
         return args
+
+    def libraries(self, key: str, index: int) -> list[str]:
+        """The native libraries that the build script of the package names. Cargo gives them to
+        the library crate of the package if it has one."""
+        unit = self.units[index]
+        kinds = {kind for target in self.package(index).get("targets", []) for kind in target["kind"]}
+        if kinds & LIB_KINDS and not set(unit["target"]["kind"]) & LIB_KINDS:
+            return []
+        given = dict.fromkeys(self.scripts.of(unit).get("linked_libs", []))
+        return [word for library in given for word in ("--extern-link", f"{key}:{library}")]
 
     def names(self, key: str, index: int) -> list[str]:
         dependencies = self.dependencies(index)
@@ -233,29 +260,34 @@ class Plan:
         return args
 
     def link_options(self) -> list[str]:
+        """Where the native libraries are, and the arguments for the linker."""
         paths: list[str] = []
-        libs: list[str] = []
         extra: list[str] = []
         root = self.units[self.root]
-        packages = [self.units[i]["pkg_id"] for i in [*self.crates, self.root]]
-        for package_id in dict.fromkeys(packages):
-            run = self.scripts.of(package_id)
+        units = [self.units[i] for i in [*self.crates, self.root]]
+        for unit in {unit["pkg_id"]: unit for unit in units}.values():
+            run = self.scripts.of(unit)
             for path in run.get("linked_paths", []):
                 kind, separator, rest = path.partition("=")
                 option = "-F" if separator and kind == "framework" else "-L"
                 paths.append(option + (rest if separator else path))
-            for lib in run.get("linked_libs", []):
-                kind, separator, name = lib.partition("=")
-                kind, name = (kind, name) if separator else ("dylib", lib)
-                name = name.partition(":")[2] or name
-                if kind == "framework":
-                    libs += ["-framework", name]
-                else:
-                    libs.append(f"-l{name}")
         is_bin = "bin" in root["target"]["kind"]
-        for argument in Scripts.link_args(self.scripts.of(root["pkg_id"]), is_bin, root["target"]["name"]):
+        for argument in Scripts.link_args(self.scripts.of(root), is_bin, root["target"]["name"]):
             extra += [argument] if argument.startswith("-Wl,") else ["-Xlinker", argument]
-        return [*dict.fromkeys(paths), *unique_libs(libs), *extra]
+        return [*dict.fromkeys(paths), *extra]
+
+    def has_harness(self, index: int) -> bool:
+        """Whether a test gets its `main` from the compiler. Only the manifest says so."""
+        target = self.units[index]["target"]
+        manifest = Path(self.package(index)["manifest_path"])
+        if not manifest.is_file():
+            return True
+        described = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        kind = "lib" if set(target["kind"]) & LIB_KINDS else target["kind"][0]
+        entries = described.get(kind, [])
+        entries = [entries] if isinstance(entries, dict) else entries
+        same = [e for e in entries if kind == "lib" or e.get("name") == target["name"]]
+        return all(entry.get("harness", True) for entry in same)
 
     def profile_options(self) -> list[str]:
         profile = self.units[self.root]["profile"]
@@ -265,19 +297,6 @@ class Plan:
         if profile["panic"] == "abort":
             args.append("--rust-panic=abort")
         return args
-
-
-def unique_libs(libs: list[str]) -> list[str]:
-    """Each library once, a framework with its option."""
-    found: list[str] = []
-    seen = set()
-    words = iter(libs)
-    for word in words:
-        entry = [word, next(words)] if word == "-framework" else [word]
-        if tuple(entry) not in seen:
-            seen.add(tuple(entry))
-            found += entry
-    return found
 
 
 def quoted(argument: str) -> str:
@@ -331,7 +350,7 @@ def ask_cargo(args: argparse.Namespace) -> dict:
     command = "test" if args.action == "test" else "build"
 
     def run(cmd: list[str], extra: dict[str, str]) -> str:
-        done = subprocess.run(cmd, env={**env, **extra}, stdout=subprocess.PIPE, text=True)
+        done = subprocess.run(cmd, env={**env, **extra}, stdout=subprocess.PIPE, text=True, encoding="utf-8")
         if done.returncode:
             sys.exit(f"badr_cargo: `{' '.join(cmd)}` failed")
         return done.stdout
@@ -347,6 +366,8 @@ def ask_cargo(args: argparse.Namespace) -> dict:
     checked = run(["cargo", "check", "--message-format=json", *flags, *tests], {})
     messages = [json.loads(line) for line in checked.splitlines() if line.startswith("{")]
     kept = [m for m in messages if m.get("reason") == "build-script-executed"]
+    for message in kept:
+        message["features"] = script_features(message["out_dir"])
     if args.workspace:
         # The flags for rustc are the same for all, and this asks about one library.
         members = [p for p in described["packages"] if p["id"] in set(described["workspace_members"])]
@@ -414,7 +435,8 @@ def build(args: argparse.Namespace, record: dict) -> int:
     if args.target:
         options.append(f"--target={args.target}")
     if args.action == "test":
-        options.append("--rust-test")
+        # `cfg(test)` holds for both.
+        options += ["--rust-test"] if plan.has_harness(root) else ["--cfg", "test"]
     if args.action == "check":
         options.append("-fsyntax-only")
     if args.out:
@@ -429,10 +451,11 @@ def build(args: argparse.Namespace, record: dict) -> int:
         name, _, path = exe.partition("=")
         env[f"CARGO_BIN_EXE_{name}"] = str(Path(path).resolve())
     badc = str(Path(args.badc).resolve()) if os.path.dirname(args.badc) else args.badc
-    with tempfile.NamedTemporaryFile("w", suffix=".rsp", delete=False) as file:
-        file.write("\n".join(map(quoted, options)) + "\n")
+    text = "\n".join(map(quoted, options)) + "\n"
+    with tempfile.NamedTemporaryFile("w", suffix=".rsp", encoding="utf-8", delete=False) as file:
+        file.write(text)
     if args.keep:
-        Path(args.keep).write_text(Path(file.name).read_text())
+        Path(args.keep).write_text(text, encoding="utf-8")
     if args.verbose:
         print(f"badr_cargo: {len(plan.crates)} crates, options in {args.keep or file.name}", file=sys.stderr)
     try:
@@ -462,7 +485,8 @@ def self_test() -> None:
     }
     message = {
         "reason": "build-script-executed", "package_id": "app 1.0.0", "cfgs": ["fast"], "env": [["K", "a\nb"]],
-        "linked_libs": ["static=z", "framework=Metal", "static=z"], "linked_paths": ["native=/lib", "/other"], "out_dir": "",
+        "linked_libs": ["static=z", "framework=Metal", "static=z"],
+        "linked_paths": ["native=/lib", "/other"], "out_dir": "",
     }
     plan = Plan({"units": units, "roots": [0]}, packages, Scripts([message]), 0)
     assert plan.source(1) == str(Path("/a-b-1.0.0.rs"))
@@ -483,9 +507,35 @@ def self_test() -> None:
     given = 'fast\npanic="abort"\ntarget_abi="x"\ntarget_feature="avx2"\ntarget_os="linux"\nunix\nway="soft"\n'
     assert added_cfgs(given, plain) == ["fast", 'target_feature="avx2"', 'way="soft"']
     assert plan.env(0)["K"] == "a\nb" and "OUT_DIR" not in plan.env(0)
-    assert plan.link_options() == ["-L/lib", "-L/other", "-lz", "-framework", "Metal"]
+    assert plan.link_options() == ["-L/lib", "-L/other"]
+    assert text.count("--extern-link") == 2 and "--extern-link :static=z --extern-link :framework=Metal" in text
+    packages["app 1.0.0"]["targets"] = [{"kind": ["bin"]}, {"kind": ["lib"]}]
+    assert plan.libraries("", 0) == []
     assert plan.profile_options() == ["-O", "--rust-no-debug-assertions", "--rust-panic=abort"]
     assert quoted('a "b" \\') == '"a \\"b\\" \\\\"'
+    with tempfile.TemporaryDirectory() as folder:
+        for run, script, features in (("1", "2", ["a", "b"]), ("3", "4", [])):
+            compiled = [1, "build_script_build", False, 256 + int(script)]
+            for kind, own, text in (
+                ("run-build-script-build-script-build", run, {"deps": [compiled]}),
+                ("build-script-build-script-build", script, {"features": json.dumps(features), "deps": []}),
+            ):
+                kept = Path(folder) / own / "fingerprint"
+                kept.mkdir(parents=True)
+                (kept / f"{kind}.json").write_text(json.dumps(text))
+                (kept / kind).write_text((256 + int(own)).to_bytes(8, "little").hex())
+        assert script_features(f"{folder}/1/out") == ["a", "b"] and script_features(f"{folder}/3/out") == []
+        assert script_features(f"{folder}/5/out") is None
+    runs = [message | {"features": f, "out_dir": o} for f, o in ((["std"], "/1"), (["std", "x"], "/2"))]
+    assert Plan({"units": units, "roots": [0]}, packages, Scripts(runs), 0).env(0)["OUT_DIR"] == "/1"
+    with tempfile.TemporaryDirectory() as folder:
+        manifest = Path(folder) / "Cargo.toml"
+        manifest.write_text('[lib]\n[[test]]\nname = "own"\nharness = false\n[[test]]\nname = "other"\n')
+        targets = (("own", "test"), ("other", "test"), ("own", "lib"))
+        tests = [unit(name, kind, [], mode="test") for name, kind in targets]
+        of_tests = {u["pkg_id"]: packages["app 1.0.0"] | {"manifest_path": str(manifest)} for u in tests}
+        plan = Plan({"units": tests, "roots": [0]}, of_tests, Scripts([]), 0)
+        assert [plan.has_harness(i) for i in range(3)] == [False, True, True]
     for name in ("output", "run/stdout"):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / name
@@ -538,12 +588,12 @@ def main() -> int:
     args = parser.parse_args(argv[:split])
     args.badc_options = argv[split + 1 :]
     if args.from_record:
-        record = json.loads((Path(args.from_record) / "cargo.json").read_text())
+        record = json.loads((Path(args.from_record) / "cargo.json").read_text(encoding="utf-8"))
     else:
         record = ask_cargo(args)
     if args.record:
         Path(args.record).mkdir(parents=True, exist_ok=True)
-        (Path(args.record) / "cargo.json").write_text(json.dumps(record))
+        (Path(args.record) / "cargo.json").write_text(json.dumps(record), encoding="utf-8")
         return 0
     if args.list:
         packages = {p["id"]: p for p in record["packages"]}

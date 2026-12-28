@@ -18,7 +18,9 @@ badc --rust-test util/src/lib.rs -o util-tests && ./util-tests
 `badc --help` lists the options. A build tool passes each dependency with
 `--extern`, and its edition, predicates, and variables with `--extern-edition`,
 `--extern-cfg`, and `--extern-env`. `--extern-deps` says which crates a
-dependency can name; without it, a crate can name all of them.
+dependency can name; without it, a crate can name all of them. `--extern-link`
+names a native library in the form of rustc's `-l`, which is linked if the
+program uses the crate.
 
 `scripts/badr_cargo.py` does that for the packages of Cargo: it asks Cargo for the
 crates of a target and for the results of their build scripts, and runs badc once.

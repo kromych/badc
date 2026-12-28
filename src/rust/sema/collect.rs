@@ -228,7 +228,10 @@ impl Sema {
 
     /// Declares the items of an `extern` block. The first library is the one they are looked for in.
     fn collect_extern_block(&mut self, mod_id: usize, block: ExternBlock) {
-        let links: Vec<_> = block.links.into_iter().map(Rc::new).collect();
+        let krate = self.modules[mod_id].crate_root;
+        let links = block.links.into_iter();
+        let links = links.map(|link| self.native_links.of_attribute(krate, link));
+        let links: Vec<_> = links.collect();
         let wasm_module: Option<Rc<str>> = block.wasm_module.map(Rc::from);
         for item in block.items {
             let by = item.decl;
@@ -275,11 +278,6 @@ impl Sema {
                     let at = (mod_id, item.span);
                     self.declare_foreign_type(at, name, item.attrs.into_vec(), by);
                 }
-            }
-        }
-        for link in links {
-            if !self.native_links.contains(&link) {
-                self.native_links.push(link);
             }
         }
     }

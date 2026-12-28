@@ -196,6 +196,7 @@ pub mod __io_error {
     /// The system's text for an error number.
     #[cfg(has_descriptors)]
     fn __os_error_text(code: i32) -> String {
+        #[link(name = "c")]
         unsafe extern "C" {
             // glibc keeps the name `strerror_r` for a function that returns the text.
             #[cfg_attr(all(target_os = "linux", target_env = "gnu"), link_name = "__xpg_strerror_r")]

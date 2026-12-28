@@ -1389,6 +1389,7 @@ pub mod fs {
             ) -> c_int;
         }
         #[cfg(target_os = "macos")]
+        #[link(name = "c")]
         unsafe extern "C" {
             fn fsetattrlist(
                 fd: c_int, list: *mut c_void, buf: *mut c_void, size: usize, options: u32,

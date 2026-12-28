@@ -679,3 +679,77 @@ fn symbols_have_ascii_names() {
     expect_compile_err("#[unsafe(no_mangle)] pub fn \u{e9}() {}", message);
     expect_compile_err("#[unsafe(no_mangle)] pub static \u{e9}: u8 = 1;", message);
 }
+
+/// A function of the system that no C header declares has a library in the source of `std`. So the
+/// link has to find only functions that badc's C library defines.
+#[test]
+fn std_names_the_library_of_each_function_of_the_system() {
+    const SOURCE: &str = r#"
+use std::io::{self, IsTerminal, Read, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::sync::{Condvar, Mutex, mpsc, RwLock};
+use std::time::{Duration, Instant, SystemTime};
+use std::{env, fs, process, thread};
+thread_local!(static T: std::cell::RefCell<String> = std::cell::RefCell::new(String::new()));
+fn files() -> io::Result<()> {
+    let dir = env::temp_dir().join("badc-names");
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("a"), "a")?;
+    fs::copy(dir.join("a"), dir.join("b"))?;
+    fs::rename(dir.join("b"), dir.join("c"))?;
+    fs::hard_link(dir.join("a"), dir.join("d"))?;
+    let file = fs::File::open(dir.join("a"))?;
+    file.sync_data()?;
+    file.set_times(fs::FileTimes::new().set_modified(SystemTime::now()))?;
+    file.try_clone()?.metadata()?.permissions();
+    file.lock()?;
+    for entry in fs::read_dir(&dir)? { entry?.file_type()?; }
+    fs::canonicalize(&dir)?;
+    fs::remove_dir_all(&dir)
+}
+fn network() -> io::Result<()> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let mut stream = TcpStream::connect(listener.local_addr()?)?;
+    stream.set_read_timeout(Some(Duration::from_millis(1)))?;
+    stream.write_all(b"x")?;
+    listener.accept()?.0.read(&mut [0])?;
+    UdpSocket::bind("localhost:0")?.local_addr()?;
+    Ok(())
+}
+fn threads() {
+    T.with(|t| t.borrow_mut().push('x'));
+    let (send, receive) = mpsc::channel();
+    let work = thread::Builder::new().name("w".into()).stack_size(1 << 20);
+    work.spawn(move || { thread::sleep(Duration::from_millis(1)); send.send(1).unwrap() }).unwrap();
+    println!("{:?} {:?}", receive.recv(), thread::available_parallelism());
+    let (lock, ready) = (Mutex::new(false), Condvar::new());
+    drop(ready.wait_timeout(lock.lock().unwrap(), Duration::from_millis(1)));
+    drop(RwLock::new(1).read());
+}
+fn main() {
+    println!("{:?} {:?}", files(), network());
+    threads();
+    println!("{:?}", process::Command::new("true").arg("x").env("A", "b").output());
+    println!("{:?} {:?} {:?}", env::current_exe(), env::current_dir(), env::vars().count());
+    println!("{:?} {}", Instant::now().elapsed(), io::stdout().is_terminal());
+    println!("{}", io::Error::from_raw_os_error(2));
+    let x = env::args().count() as f64;
+    println!("{} {} {}", x.mul_add(x, x), x.sinh(), (x as f32).mul_add(2.0, 1.0));
+    println!("{:?}", std::collections::HashMap::from([(1, 2)]));
+}
+"#;
+    for target in [Target::MacOSAarch64, Target::LinuxX64, Target::LinuxAarch64] {
+        with_large_stack(move || {
+            let options = CompileOptions::default().with_target(target);
+            let program = compile_source_with_options(SOURCE, &options).expect("the program");
+            let foreign = program.symbols.iter();
+            let foreign = foreign.filter(|s| !s.defined_here && s.is_fun_entity());
+            for symbol in foreign {
+                let definition = alloc::format!(" {}(", symbol.name);
+                let mut sources = crate::runtime::embedded_libc().iter();
+                let is_ours = sources.any(|(_, source)| source.contains(&definition));
+                assert!(is_ours, "{target:?}: `{}` has no library", symbol.name);
+            }
+        });
+    }
+}

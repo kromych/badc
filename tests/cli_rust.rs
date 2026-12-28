@@ -3557,3 +3557,72 @@ fn main() {
         }
     }
 }
+
+/// A program names the library that has a function which it declares, unless badc's C library
+/// defines the function. Without one, it does not name the library.
+#[test]
+fn a_function_of_mathematics_has_its_library_or_a_definition() {
+    let dir = TempDir::new("badc-cli-rust-math-library");
+    let (src, exe) = (dir.join("prog.rs"), dir.join("prog"));
+    let link = |target: &str, text: String| {
+        std::fs::write(&src, text).unwrap();
+        let mut cmd = badc();
+        cmd.arg(format!("--target={target}")).arg(&src);
+        let out = cmd.arg("-o").arg(&exe).output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{target}: {errors}");
+        std::fs::read(&exe).unwrap()
+    };
+    // The symbols of `.dynsym` that the program does not define.
+    let undefined = |image: &[u8]| -> Vec<String> {
+        let int = |at: usize, len: usize| {
+            let bytes = image[at..][..len].iter().rev();
+            bytes.fold(0, |value, byte| value << 8 | usize::from(*byte))
+        };
+        let section = |i: usize| {
+            let header = int(40, 8) + 64 * i;
+            let field = |at: usize, len: usize| int(header + at, len);
+            (field(4, 4), field(24, 8), field(32, 8), field(40, 4))
+        };
+        const SHT_DYNSYM: usize = 11;
+        let dynsym = (0..int(60, 2)).map(section).find(|s| s.0 == SHT_DYNSYM);
+        let (_, start, size, names) = dynsym.unwrap();
+        let symbols = (start..start + size).step_by(24);
+        let name = |symbol: usize| {
+            let name = &image[section(names).1 + int(symbol, 4)..];
+            let len = name.iter().position(|byte| *byte == 0).unwrap();
+            String::from_utf8_lossy(&name[..len]).into_owned()
+        };
+        symbols.filter(|s| int(s + 6, 2) == 0).map(name).collect()
+    };
+    let names_library = |image: &[u8]| image.windows(10).any(|w| w == b"libm.so.6\0");
+    for target in ["linux-x64", "linux-aarch64"] {
+        for (name, params, args) in [
+            ("fma", "x: f64, y: f64, z: f64", "x, x, x"),
+            ("sqrt", "x: f64", "x"),
+            ("fdim", "x: f64, y: f64", "x, x"),
+            ("scalbln", "x: f64, n: std::ffi::c_long", "x, 2"),
+            ("copysign", "x: f64, y: f64", "x, x"),
+            ("cbrt", "x: f64", "x"),
+        ] {
+            let text = format!(
+                "unsafe extern \"C\" {{ fn {name}({params}) -> f64; }}\n\
+                 fn main() {{ let x = std::env::args().count() as f64; \
+                 println!(\"{{}}\", unsafe {{ {name}({args}) }}); }}"
+            );
+            let image = link(target, text);
+            // The `scalbln` of badc's C library calls `ldexp`.
+            let foreign = [name, "ldexp"];
+            let is_foreign = undefined(&image)
+                .iter()
+                .any(|symbol| foreign.contains(&symbol.as_str()));
+            assert_eq!(names_library(&image), is_foreign, "{target}: {name}");
+            assert!(
+                is_foreign || !matches!(name, "sqrt" | "cbrt"),
+                "{target}: {name}"
+            );
+        }
+        let image = link(target, "fn main() { println!(\"none\"); }".into());
+        assert!(!names_library(&image), "{target}");
+    }
+}

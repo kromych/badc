@@ -932,6 +932,7 @@ pub mod thread {
             unsafe {
                 #[cfg(target_os = "macos")]
                 {
+                    #[link(name = "c")]
                     unsafe extern "C" {
                         fn _tlv_atexit(f: extern "C" fn(*mut u8), data: *mut u8);
                     }
@@ -939,6 +940,7 @@ pub mod thread {
                 }
                 #[cfg(target_os = "linux")]
                 {
+                    #[link(name = "c")]
                     unsafe extern "C" {
                         fn __cxa_thread_atexit_impl(
                             f: extern "C" fn(*mut u8),

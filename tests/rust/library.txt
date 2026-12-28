@@ -1634,3 +1634,12 @@ old new false
 Err(PermissionDenied)
 NotFound NotFound
 true true
+
+== a fused product without other functions of the math library
+// On some systems these are in a library of their own, which the program has to name.
+fn main() {
+    let x = std::env::args().count() as f32;
+    println!("{} {}", x.mul_add(2.0, 0.5), f64::from(x).mul_add(2.0, 0.5));
+}
+-- prints
+2.5 2.5

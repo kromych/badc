@@ -468,8 +468,13 @@ impl<'a> ModuleIrGen<'a> {
             let pc = self.wasm_import(name, None, (&params, ret, sig.is_variadic));
             return CCallee::prototyped(pc, &params, ret, sig.is_variadic, self.target);
         }
-        let export = self.c_library_export(name);
-        CCallee::Binding(self.ensure_binding(export, name, Some(sig)))
+        if let Some(export) = self.target.c_library_binding(name) {
+            return CCallee::Binding(self.ensure_binding(export.into(), name, Some(sig)));
+        }
+        let ret = c5_type_tag(&self.hir.types, sig.ret);
+        let pc = self.ensure_extern_c_fn_pc(name, ret.unwrap_or_else(void_ty), sig.is_variadic);
+        let fixed = sig.is_variadic.then_some(sig.params.len());
+        CCallee::external(pc, fixed, ret, self.target)
     }
 
     /// The types of C with the parameters and the result that a function of WebAssembly has for
@@ -520,12 +525,8 @@ impl<'a> ModuleIrGen<'a> {
         pc
     }
 
-    /// The entry point `name` of the target's C library. The bundled library also declares
-    /// some that no C header does.
-    fn c_library_export(&self, name: &str) -> Export {
-        if let Some(export) = self.target.c_library_binding(name) {
-            return export.into();
-        }
+    /// The function `name` of the system's C library, which no header declares.
+    fn undeclared_export(&self, name: &str) -> Export {
         let library = self.target.c_library_binding("malloc");
         let mut export = Export::from(library.expect("the C library has `malloc`"));
         export.symbol = match self.target {
@@ -902,26 +903,22 @@ impl<'a> ModuleIrGen<'a> {
                 self.extern_fn_pcs.insert(ef.id, pc);
                 continue;
             }
-            let is_system = ef.is_system && !self.freestanding;
-            let dll = ef
-                .import
-                .library
-                .as_ref()
-                .filter(|_| self.target.is_windows());
-            let dll = dll.map(|library| &library.name);
-            let export = match dll {
-                Some(dll) if is_system => Some(Export {
-                    dylib: dll.clone(),
+            // The bundled library names the one of the system that has a function without a
+            // declaration in C. Any other function is left to the link.
+            let library = ef.import.library.as_ref();
+            let library = library.filter(|_| ef.is_system && !self.freestanding);
+            let library = library.map(|library| library.name.as_str());
+            let symbol = &ef.import.symbol;
+            let known = self.target.c_library_binding(symbol).filter(|e| !e.data);
+            let export = match (library, known) {
+                (Some(dll), _) if self.target.is_windows() => Some(Export {
+                    dylib: String::from(dll),
                     path: format!("{dll}.dll"),
-                    symbol: ef.import.symbol.clone(),
+                    symbol: symbol.clone(),
                 }),
-                _ if is_system && !self.target.is_windows() => {
-                    Some(self.c_library_export(&ef.import.symbol))
-                }
-                _ => {
-                    let known = self.target.c_library_binding(&ef.import.symbol);
-                    known.filter(|e| !e.data).map(Export::from)
-                }
+                (_, Some(known)) => Some(Export::from(known)),
+                (Some("c"), None) => Some(self.undeclared_export(symbol)),
+                _ => None,
             };
             if let Some(export) = export {
                 let binding = self.ensure_binding(export, &ef.import.symbol, Some(sig));

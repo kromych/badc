@@ -160,10 +160,21 @@ fn compared_truncations(func: &mut FunctionSsa) {
 /// A constant written into a lane of an 8-byte vector that is itself a
 /// constant -- zero, undefined, or a `VecConst` -- is the constant with that
 /// lane replaced: the vector's one 64-bit lane, which the targets build
-/// in a general register and move over whole.
+/// in a general register and move over whole. A splat of a constant is a
+/// `VecConst` as well.
 fn fold_constant_lanes(func: &mut FunctionSsa) -> bool {
     let mut changed = false;
     for i in 0..func.insts.len() {
+        // A splat of a value that has become a constant.
+        if let Inst::VecSplat { value, kind, bytes } = func.insts[i]
+            && let Some(&Inst::Imm(imm)) = func.insts.get(value as usize)
+            && (imm == 0 || kind == integer_kind(store_width(kind)))
+        {
+            let kind = integer_kind(store_width(kind));
+            func.insts[i] = Inst::VecConst { imm, kind, bytes };
+            changed = true;
+            continue;
+        }
         let Inst::VecInsert {
             vec,
             value,
@@ -421,10 +432,8 @@ fn fold_constant_halves(func: &mut FunctionSsa) -> bool {
         else {
             return None;
         };
-        if !matches!(
-            kind,
-            StoreKind::I8 | StoreKind::I16 | StoreKind::I32 | StoreKind::I64
-        ) {
+        // The constant of a floating lane is its bits.
+        if store_width(kind) > 8 {
             return None;
         }
         let w = u32::from(store_width(kind));
@@ -512,6 +521,16 @@ fn fold_constant_halves(func: &mut FunctionSsa) -> bool {
         changed = true;
     }
     changed
+}
+
+/// The store of an integer of `width` bytes.
+fn integer_kind(width: u8) -> StoreKind {
+    match width {
+        1 => StoreKind::I8,
+        2 => StoreKind::I16,
+        4 => StoreKind::I32,
+        _ => StoreKind::I64,
+    }
 }
 
 /// Bytes a lane insert of `kind` writes.

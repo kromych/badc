@@ -565,9 +565,17 @@ pub(super) fn emit_inst(
             kind,
             bytes,
         } => {
+            // A load clears the register above its scalar.
+            let is_clear = match fcx.func.insts[*value as usize] {
+                Inst::Load { kind: from, .. } => matches!(
+                    (from, *kind),
+                    (LoadKind::F64, StoreKind::F64) | (LoadKind::F32, StoreKind::F32)
+                ),
+                _ => false,
+            };
             let blank = match fcx.func.insts[*vec as usize] {
                 Inst::Undef => Some(true),
-                Inst::Imm(0) => Some(false),
+                Inst::Imm(0) => Some(is_clear && *off == 0 && *bytes == 16),
                 _ => None,
             };
             let lane = (*vec, *value, *off, *kind, *bytes);

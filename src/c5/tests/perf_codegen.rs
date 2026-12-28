@@ -4065,6 +4065,31 @@ __m256i four(long long a, long long b, long long c, long long d) {\n\
     m.finish();
 }
 
+/// The first lane written into a vector of zeros clears the others: an
+/// integer is `vmovd`, another one beside it `vpinsrd`, and a number from
+/// memory is its load. Each zero took a write of its own. Over a vector of
+/// other lanes it is an insert, also where the result takes its register.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_lane_beside_zeros_clears_the_vector() {
+    const SRC: &str = "typedef int v4si __attribute__((vector_size(16)));\n\
+typedef float v4sf __attribute__((vector_size(16)));\n\
+typedef double v2df __attribute__((vector_size(16)));\n\
+v4si one(int n) { return (v4si){n, 0, 0, 0}; }\n\
+v4si two(int n, int m) { return (v4si){n, 0, m, 0}; }\n\
+v4sf load(const float *p) { return (v4sf){*p, 0, 0, 0}; }\n\
+v2df pair(const double *p) { return (v2df){*p, 0}; }\n\
+v4sf over(float x, v4sf v) { v[0] = x; return v; }\n";
+    let mut m = Misses::default();
+    for name in ["one", "two", "load", "pair", "over"] {
+        let (insns, count) = (x64(SRC, name), if name == "two" { 3 } else { 2 });
+        m.expect(insns.len() == count, || {
+            format!("x86-64 {name}: {insns:x?}")
+        });
+    }
+    m.finish();
+}
+
 /// An FMA3 intrinsic is its instruction over the whole vector, the result
 /// in the accumulator's register: a step of `y = a * x + y` over 8 floats
 /// is two loads, `vfmadd231ps` and a store. Each took a scalar fused

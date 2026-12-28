@@ -3212,6 +3212,39 @@ pub(super) fn emit_vec_insert(
         mirror(code, rd);
         return Ok(());
     }
+    // A float in a register: `vinsertps` also clears the lanes of a zero
+    // vector.
+    if kind == StoreKind::F32
+        && bytes == 16
+        && let Place::FpReg(v) = place_of(alloc, value)
+        && let Some(base) = match place_of(alloc, vec) {
+            _ if blank.is_some() => Some(v),
+            Place::FpReg(n) if !alloc.scalar_as_vector(vec) => Some(n),
+            _ => None,
+        }
+    {
+        let rd = match dst {
+            Place::FpReg(r) => r,
+            _ => sa,
+        };
+        let lane = off / 4;
+        let cleared = if blank == Some(false) {
+            0xf & !(1 << lane)
+        } else {
+            0
+        };
+        if (lane, cleared, base, rd) != (0, 0, v, v) {
+            let ops = [
+                Concrete::Imm(i64::from(lane << 4 | cleared)),
+                wide_reg(16, v),
+                wide_reg(16, base),
+                wide_reg(16, rd),
+            ];
+            encode_wide(code, "vinsertps", &ops)?;
+        }
+        mirror(code, rd);
+        return Ok(());
+    }
     // Doubles in registers: the low one of each paired by `vunpcklpd`, and
     // a low one over a vector of no value is its own register.
     if kind == StoreKind::F64
@@ -3285,9 +3318,10 @@ fn emit_vec_insert_gpr(
         }
     };
     // The value into a general register first, as the result may take a
-    // float value's register.
+    // float value's register. The bits of a constant are in one already.
+    let is_gpr = matches!(place_of(alloc, value), Place::IntReg(_));
     let gpr = match kind {
-        StoreKind::F32 | StoreKind::F64 => {
+        StoreKind::F32 | StoreKind::F64 if !is_gpr => {
             let Some(f) = materialize_fp(code, place_of(alloc, value), Reg(sb), frame) else {
                 return fail("VecInsert: value has no place");
             };

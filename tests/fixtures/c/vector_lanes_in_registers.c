@@ -18,6 +18,7 @@ typedef float v4f __attribute__((vector_size(16)));
 typedef double v2d __attribute__((vector_size(16)));
 typedef int v8i __attribute__((vector_size(32)));
 typedef double v4d __attribute__((vector_size(32)));
+typedef float v8f __attribute__((vector_size(32)));
 typedef short v16s __attribute__((vector_size(32)));
 typedef int v16i __attribute__((vector_size(64)));
 typedef long long v8l __attribute__((vector_size(64)));
@@ -87,6 +88,36 @@ __attribute__((noinline)) struct v2f3 three(float a, float b, float c) {
     s.c = (v2f){c, 0};
     return s;
 }
+
+/* The scalar comes first, so the result may take its register. */
+#define FIRST(T, V, LANE)                                                     \
+    __attribute__((noinline)) V first_##V##_##LANE(T x, V v) {                \
+        v[LANE] = x;                                                          \
+        return v;                                                             \
+    }                                                                         \
+    static int wrong_##V##_##LANE(void) {                                     \
+        V v;                                                                  \
+        int lanes = (int)(sizeof v / sizeof v[0]), bad = 0;                   \
+        for (int i = 0; i < lanes; i++) v[i] = (T)(i + 1);                    \
+        v = first_##V##_##LANE((T)100, v);                                    \
+        for (int i = 0; i < lanes; i++)                                       \
+            bad |= v[i] != (T)(i == LANE ? 100 : i + 1);                      \
+        return bad;                                                           \
+    }
+FIRST(float, v2f, 0)
+FIRST(float, v2f, 1)
+FIRST(float, v4f, 0)
+FIRST(float, v4f, 1)
+FIRST(double, v2d, 0)
+FIRST(double, v2d, 1)
+FIRST(int, v4i, 0)
+FIRST(float, v8f, 0)
+FIRST(float, v8f, 4)
+FIRST(float, v8f, 5)
+FIRST(double, v4d, 0)
+FIRST(double, v4d, 2)
+FIRST(int, v8i, 0)
+FIRST(int, v8i, 4)
 
 int main(void) {
     v16c c;
@@ -158,5 +189,9 @@ int main(void) {
     struct v2f3 t = three(1, 2, 3);
     if (t.a[0] != 1 || t.a[1] != 0 || t.b[0] != 0 || t.b[1] != 2 || t.c[0] != 3 || t.c[1] != 0)
         return 24;
+    if (wrong_v2f_0() || wrong_v2f_1() || wrong_v4f_0() || wrong_v4f_1()) return 25;
+    if (wrong_v2d_0() || wrong_v2d_1() || wrong_v4i_0()) return 26;
+    if (wrong_v8f_0() || wrong_v8f_4() || wrong_v8f_5()) return 27;
+    if (wrong_v4d_0() || wrong_v4d_2() || wrong_v8i_0() || wrong_v8i_4()) return 28;
     return 0;
 }

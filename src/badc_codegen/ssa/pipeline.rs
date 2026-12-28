@@ -1038,6 +1038,7 @@ pub(crate) static O: &[Pass] = &[
             let max = if cx.target.is_x86_64() { 32 } else { 16 };
             super::pool::for_each_mut(funcs, |f| {
                 super::vector_slots::form_splats(f, max);
+                super::vector_slots::clear_zero_lanes(f);
                 super::vector_slots::form_parts(f);
             });
         },

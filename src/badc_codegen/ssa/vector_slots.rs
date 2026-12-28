@@ -451,6 +451,76 @@ pub(crate) fn form_splats(func: &mut FunctionSsa, max: u8) {
     }
 }
 
+/// Each chain of lane inserts writing every lane of a vector, some of them
+/// with zero, as the inserts of its other lanes into the zero vector: the
+/// first of them clears the lanes that it does not write (`movd`).
+pub(crate) fn clear_zero_lanes(func: &mut FunctionSsa) {
+    let n = func.insts.len();
+    let (mut uses, mut inner) = (alloc::vec![0u32; n], alloc::vec![false; n]);
+    let mut count = |a: ValueId| {
+        if let Some(u) = uses.get_mut(a as usize) {
+            *u += 1;
+        }
+    };
+    for inst in &func.insts {
+        inst.for_each_operand(&mut count);
+        if let Inst::VecInsert { vec, .. } = *inst {
+            inner[vec as usize] = true;
+        }
+    }
+    for b in &func.blocks {
+        b.terminator.for_each_operand(&mut count);
+    }
+    for i in (0..n).filter(|&i| !inner[i]) {
+        let Inst::VecInsert { kind, bytes, .. } = func.insts[i] else {
+            continue;
+        };
+        let Some(width) = lane_store_bytes(kind) else {
+            continue;
+        };
+        let all = u64::MAX >> (64 - u32::from(bytes / width));
+        let (mut chain, mut lanes) = (Vec::new(), Vec::new());
+        let (mut seen, mut at) = (0u64, i as ValueId);
+        while seen != all {
+            match func.insts[at as usize] {
+                Inst::VecInsert {
+                    vec,
+                    value,
+                    off,
+                    kind: k,
+                    bytes: b,
+                } if (k, b) == (kind, bytes) && (chain.is_empty() || uses[at as usize] == 1) => {
+                    let lane = 1 << (off / width);
+                    // A lane written later wins over one written before it.
+                    if seen & lane == 0 && !matches!(func.insts[value as usize], Inst::Imm(0)) {
+                        lanes.push((value, off));
+                    }
+                    seen |= lane;
+                    chain.push(at);
+                    at = vec;
+                }
+                _ => break,
+            }
+        }
+        if seen != all || lanes.is_empty() || lanes.len() == chain.len() {
+            continue;
+        }
+        let (last, unused) = chain.split_at(lanes.len());
+        unused.iter().for_each(|&v| func.blank(v as usize));
+        let mut vec = unused[0];
+        for (&v, &(value, off)) in last.iter().zip(&lanes).rev() {
+            func.insts[v as usize] = Inst::VecInsert {
+                vec,
+                value,
+                off,
+                kind,
+                bytes,
+            };
+            vec = v;
+        }
+    }
+}
+
 /// Each chain of lane inserts writing every lane of a vector with the lane
 /// of one wider source vector at a common shift, as that source's part at
 /// the shift: its 128-bit part of a 32- or 64-byte one, or its 8-byte part

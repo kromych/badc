@@ -2,6 +2,7 @@
 //! value of the operand is handled by one item or range, or by `else`, and an
 //! `else` handles some value.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -263,6 +264,46 @@ impl Sema {
             TypeKind::ErrorSet(_) | TypeKind::AnyError => ComptimeVal::Error(v.low_u128() as u16),
             _ => switch_comptime(&self.types, ty, v),
         }
+    }
+
+    /// The operands of type `ty` that the prong at `index` is analyzed with
+    /// when the operand is known only at run time: one for each value of an
+    /// `inline` prong, else one.
+    pub(super) fn prong_operands(
+        &mut self,
+        file: FileId,
+        ty: TypeId,
+        (prongs, checked): (&[SwitchProng], &[CheckedProng]),
+        index: usize,
+    ) -> Vec<ComptimeVal> {
+        let (prong, arm) = (&prongs[index], &checked[index]);
+        let holding = |f: &SelectedField| ComptimeVal::Union {
+            field_idx: f.index,
+            payload: Box::new(ComptimeVal::RuntimeValue),
+        };
+        if !prong.is_inline {
+            let first = self.selected_fields(ty, arm).first().map(holding);
+            return vec![first.unwrap_or(ComptimeVal::RuntimeValue)];
+        }
+        let site = (file, prong.span);
+        let values = if prong.is_else {
+            let tag_ty = match self.types.get(ty) {
+                TypeKind::Union(u) => u.tag_ty.unwrap_or(ty),
+                _ => ty,
+            };
+            let covered: Vec<_> = checked.iter().flat_map(|c| c.ranges.clone()).collect();
+            let mut values = (self.inline_else_values(site, tag_ty, &covered)).unwrap_or_default();
+            values.retain(|v| !covered.iter().any(|(lo, hi)| lo <= v && v <= hi));
+            values
+        } else {
+            self.inline_prong_values(site, &arm.ranges)
+        };
+        (values.into_iter())
+            .map(|v| match self.selected_field(ty, &v, prong.span) {
+                Some(f) => holding(&f),
+                None => self.item_value(ty, v),
+            })
+            .collect()
     }
 
     /// The type of a capture at `at` of the fields `fields` of the union

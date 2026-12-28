@@ -14,7 +14,7 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::layout::LayoutReason;
-use super::{CallSite, DeclBinding, EvalSite, ResultLoc, Sema};
+use super::{CallSite, DeclBinding, EvalSite, Peer, ResultLoc, Sema};
 use crate::badc_codegen::bigint::BigInt;
 
 mod calls;
@@ -149,6 +149,16 @@ pub(crate) struct EvalFrame {
     arg_flow: Option<EvalFlow>,
     /// The name of a container the call returns: `Fn(args)`.
     type_name: Option<String>,
+    /// The blocks, `switch`es, and loops of an `@TypeOf` operand that are
+    /// being typed, the innermost last.
+    exits: Vec<TypedExit>,
+}
+
+/// What `break`s leave in an `@TypeOf` operand, and the values they give it.
+pub(super) struct TypedExit {
+    pub(super) label: Option<String>,
+    pub(super) is_loop: bool,
+    pub(super) peers: Vec<Peer>,
 }
 
 impl EvalFrame {
@@ -165,6 +175,7 @@ impl EvalFrame {
             ret_ty: None,
             arg_flow: None,
             type_name: None,
+            exits: Vec::new(),
         }
     }
 
@@ -175,6 +186,23 @@ impl EvalFrame {
         let result = f(self);
         self.mode = outer;
         result
+    }
+
+    /// Enters a construct that `break`s can leave. Only the type of an
+    /// `@TypeOf` operand needs all of them.
+    pub(super) fn enter(&mut self, label: Option<&str>, is_loop: bool) {
+        if self.mode.type_only {
+            self.exits.push(TypedExit {
+                label: label.map(String::from),
+                is_loop,
+                peers: Vec::new(),
+            });
+        }
+    }
+
+    /// Leaves the construct that `enter` entered last.
+    pub(super) fn leave(&mut self) -> Option<TypedExit> {
+        self.mode.type_only.then(|| self.exits.pop()).flatten()
     }
 
     fn push_scope(&mut self) {
@@ -815,6 +843,10 @@ impl Sema {
             | ExprKind::CharLit(_)
             | ExprKind::StringLit(_)
             | ExprKind::EnumLiteral(_)) => self.eval_literal(file, span, kind, target_ty),
+            ExprKind::Unreachable if frame.mode.type_only => {
+                let ty = TypeId::NORETURN;
+                EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::RuntimeValue))
+            }
             ExprKind::Unreachable => {
                 self.err(
                     file,
@@ -1082,9 +1114,10 @@ impl Sema {
                 stmts,
             } => {
                 self.comptime_blocks.push((label.name.clone(), target_ty));
+                frame.enter(Some(&label.name), false);
                 let flow = self.eval_comptime_block(file, cid, frame, Some(&label.name), &stmts);
                 self.comptime_blocks.pop();
-                flow
+                self.with_breaks(file, frame, expr_id, flow)
             }
             ExprKind::Block { label: None, stmts } => {
                 self.eval_comptime_block(file, cid, frame, None, &stmts)
@@ -1106,6 +1139,38 @@ impl Sema {
                 else_expr,
                 rl,
                 false,
+            ),
+            ExprKind::While {
+                label,
+                is_inline: false,
+                cond,
+                capture,
+                cont,
+                body,
+                else_capture,
+                else_expr,
+            } if frame.mode.type_only => self.typeof_while(
+                (file, cid),
+                frame,
+                Label::name_of(&label),
+                (cond, capture.as_ref(), cont, body),
+                (else_expr, else_capture.as_ref()),
+                target_ty.filter(|_| !is_statement),
+            ),
+            ExprKind::For {
+                label,
+                is_inline: false,
+                inputs,
+                captures,
+                body,
+                else_expr,
+            } if frame.mode.type_only => self.typeof_for(
+                (file, cid),
+                frame,
+                Label::name_of(&label),
+                (&inputs, &captures, body),
+                else_expr,
+                target_ty.filter(|_| !is_statement),
             ),
             ExprKind::While {
                 label,
@@ -1396,10 +1461,22 @@ impl Sema {
                 }
             }
             ComptimeVal::RuntimeValue => {
-                let pty = match self.types.get(val.ty) {
-                    TypeKind::ErrorUnion { payload, .. } => *payload,
-                    _ => val.ty,
+                let (err, pty) = match self.types.get(val.ty) {
+                    TypeKind::ErrorUnion { payload, err } => (*err, *payload),
+                    _ => (val.ty, val.ty),
                 };
+                if frame.mode.type_only {
+                    let unknown = TypedComptime::new(err, ComptimeVal::RuntimeValue);
+                    let captured = capture.map(|name| (name, unknown));
+                    return self.typeof_handled(
+                        (file, cid),
+                        frame,
+                        (lhs, pty),
+                        captured,
+                        rhs,
+                        target_ty,
+                    );
+                }
                 EvalFlow::Value(TypedComptime::new(pty, ComptimeVal::RuntimeValue))
             }
             _ => EvalFlow::Value(val),

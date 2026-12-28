@@ -15802,6 +15802,82 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// The operand of `@TypeOf` is analyzed as any other expression: its type is
+/// that of all its branches, and of the `break`s that leave it.
+#[test]
+fn a_typeof_operand_has_the_type_of_all_its_branches() {
+    let src = r#"
+const U = union(enum) { a: u8, b: u16, c: struct { x: u32 }, v };
+const E = error{ One, Two };
+var n: u8 = 1;
+var u: U = .{ .a = 1 };
+var o: ?u8 = 1;
+fn fails() E!u8 { return n; }
+fn wide(a: anytype, b: u8) @TypeOf(switch (b) { 0 => a, else => @as(u32, 1) }) {
+    return a + b;
+}
+pub fn main() u8 {
+    var bad: u8 = 0;
+    if (@TypeOf(switch (n) {
+        0 => @as(u16, 1),
+        1 => @as(u32, 3),
+        else => 8,
+    }) != u32) bad |= 1;
+    if (@TypeOf(switch (u) {
+        .a, .b => |x| x,
+        .c => |x| x.x,
+        else => 0,
+    }) != u32) bad |= 1;
+    if (@TypeOf(switch (u) {
+        .a => |*x| x.*,
+        inline .b, .v => |x, t| if (t == .b) x else 7,
+        else => |x| @as(u64, @intFromBool(x == .c)),
+    }) != u64) bad |= 1;
+    if (@TypeOf(blk: {
+        if (n == 3) break :blk @as(u16, 1);
+        if (n == 4) break :blk null;
+        break :blk @as(u8, 3);
+    }) != ?u16) bad |= 2;
+    if (@TypeOf(sw: switch (n) {
+        0 => continue :sw 1,
+        1 => break :sw @as(u16, 5),
+        2...9 => @as(i32, 1),
+        else => return 1,
+    }) != i32) bad |= 2;
+    if (@TypeOf(while (n < 5) : (n += 1) {
+        if (n == 3) break @as(u24, 1);
+    } else 7) != u24) bad |= 4;
+    if (@TypeOf(while (o) |*x| : (o = null) {
+        if (x.* == 3) break x;
+    } else unreachable) != *u8) bad |= 4;
+    if (@TypeOf(out: while (true) {
+        for ("abc", 0..) |c, i| {
+            if (c == 'b') break :out c;
+            if (i == n) break :out i;
+        }
+    }) != usize) bad |= 4;
+    if (@TypeOf(for (0..n) |i| {
+        if (i == 3) break @as(u8, 1);
+    } else @as(u16, 700)) != u16) bad |= 8;
+    if (@TypeOf(blk: {
+        var i: u8 = 0;
+        i += n;
+        _ = &i;
+        break :blk if (i == 0) @as(u8, 1) else @as(u16, 2);
+    }) != u16) bad |= 16;
+    if (@TypeOf(fails() catch |x| switch (x) {
+        error.One => @as(u16, 1),
+        error.Two => 2,
+    }) != u16) bad |= 32;
+    if (@TypeOf(o orelse if (n == 1) @as(u32, 1) else return 2) != u32) bad |= 32;
+    if (@TypeOf(wide(@as(u8, 1), 0)) != u32 or wide(@as(u8, 1), 2) != 3) bad |= 64;
+    if (n != 1 or o.? != 1) bad |= 128;
+    return bad;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// `@Struct`, `@Enum` and `@Union` give the same type for the same arguments
 /// at one place, which bears the name of the first declaration or call.
 #[test]

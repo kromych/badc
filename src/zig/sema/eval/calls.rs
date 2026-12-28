@@ -121,7 +121,23 @@ impl Sema {
                 let (_, _, memo) = self.instance_params(key, &fdecl.proto, &specs, site)?;
                 Some(self.inferred_error_set(&memo, &specs))
             });
-        let ret_ty = self.instance_return_type(key, &env, fdecl.proto.ret_ty, inferred.flatten());
+        // The type of a run-time call does not depend on the values of its
+        // run-time arguments.
+        let mut typed_env = None;
+        if mode.type_only && !site.inline && !self.is_inline_fn(key) {
+            let env = typed_env.insert(env.clone());
+            for p in fdecl.proto.params.iter().filter(|p| !p.is_comptime) {
+                if let Some(name) = &p.name
+                    && let Some(LocalSlot::Const(v)) = env.get_mut(name)
+                    && !self.comptime_only(v.ty)
+                {
+                    v.val = ComptimeVal::RuntimeValue;
+                }
+            }
+        }
+        let env_of_type = typed_env.as_ref().unwrap_or(&env);
+        let ret_ty =
+            self.instance_return_type(key, env_of_type, fdecl.proto.ret_ty, inferred.flatten());
         if self.reports > diags {
             return None;
         }

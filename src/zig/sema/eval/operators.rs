@@ -259,6 +259,10 @@ impl Sema {
                     ComptimeVal::Optional(None) | ComptimeVal::Null => {
                         self.eval_expr_flow(file, cid, frame, rhs_expr, target_ty)
                     }
+                    ComptimeVal::RuntimeValue if frame.mode.type_only => {
+                        let payload = (lhs_expr, inner_ty.unwrap_or(lv.ty));
+                        self.typeof_handled((file, cid), frame, payload, None, rhs_expr, target_ty)
+                    }
                     ComptimeVal::RuntimeValue => EvalFlow::Value(TypedComptime::new(
                         inner_ty.unwrap_or(lv.ty),
                         ComptimeVal::RuntimeValue,

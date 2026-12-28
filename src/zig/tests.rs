@@ -15518,6 +15518,36 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// A method that takes a pointer to mutable gets the address of the receiver,
+/// which is constant for a constant, a parameter, and a value no variable
+/// holds. Zig reports it at the `.` of the call.
+#[test]
+fn a_method_does_not_change_a_constant_receiver() {
+    let decls = "const P = struct { n: u32, fn inc(p: *P) void { p.n += 1; } };
+        fn f() P { return .{ .n = 1 }; } fn g() ?P { return f(); }\n";
+    for (body, at) in [
+        ("f().inc();", ".inc"),
+        ("const p: P = .{ .n = 1 }; p.inc();", ".inc"),
+        ("const p = f(); p.inc();", ".inc"),
+        ("(g() orelse return).inc();", ".inc"),
+        ("comptime { const p: P = .{ .n = 1 }; p.inc(); }", ".inc"),
+    ] {
+        let src = format!("{decls}pub fn main() void {{ {body} }}");
+        let errs = compile_errors(&src);
+        assert_eq!(errs.len(), 1, "{body}: {errs:?}");
+        assert_eq!(
+            errs[0].message, "expected type `*root.P`, found `*const root.P`",
+            "{body}"
+        );
+        if !body.starts_with("comptime") {
+            let dot = decls.len() + src[decls.len()..].find(at).unwrap();
+            assert_eq!(errs[0].span.start as usize, dot, "{body}");
+        }
+    }
+    let param = format!("{decls}fn h(p: P) void {{ p.inc(); }} pub fn main() void {{ h(f()); }}");
+    assert_eq!(compile_errors(&param).len(), 1);
+}
+
 /// A call through a type that a branch or an unwrap gives, and a method on a
 /// variable that one of them, or a labeled block, selects.
 #[test]

@@ -100,6 +100,17 @@ impl<'a> FnAnalyzer<'a> {
             };
             let method = (self.sema.types.container_id_of(recv_struct_ty))
                 .and_then(|tcid| self.sema.resolve_container_decl(tcid, &name));
+            // Zig reports a receiver at the `.` of the call.
+            let recv_hir = match method.is_some() {
+                true => HirExpr {
+                    span: Span {
+                        start: name_at.start.saturating_sub(1),
+                        end: name_at.end,
+                    },
+                    ..recv_hir
+                },
+                false => recv_hir,
+            };
             if let Some(key) = method
                 .as_ref()
                 .and_then(|b| b.fn_template(&self.sema.types).cloned())
@@ -226,7 +237,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 recv = match p_expected {
                     Some(et) => self.method_receiver(recv, et, span),
-                    None => self.receiver_address(recv, span),
+                    None => self.receiver_address(recv),
                 };
                 ct_env.insert(
                     pname,
@@ -602,19 +613,15 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// The receiver of a method call as its first parameter, of type `et`,
-    /// takes it: by address (`val` -> `&val`) or through the pointer
-    /// (`*T` -> `T`) as that parameter needs.
+    /// takes it: by address (`val` -> `&val`), which is constant where the
+    /// place is, or through the pointer (`*T` -> `T`) as that parameter needs.
     fn method_receiver(&mut self, recv: HirExpr, et: TypeId, span: Span) -> HirExpr {
         let inner = self.sema.receiver_type(et);
         let recv = match (self.sema.types.get(inner), self.sema.types.get(recv.ty)) {
             (TypeKind::Pointer(ep), r) if ep.size == PtrSize::One => {
                 match matches!(r, TypeKind::Pointer(_)) {
                     true => recv,
-                    false => HirExpr {
-                        kind: HirExprKind::AddrOf(Box::new(recv)),
-                        ty: inner,
-                        span,
-                    },
+                    false => self.receiver_address(recv),
                 }
             }
             (TypeKind::Pointer(_), _) => recv,
@@ -645,13 +652,13 @@ impl<'a> FnAnalyzer<'a> {
     /// The receiver of a method call as an `anytype` first parameter: Zig's
     /// `fieldCallBind` passes its address, or the receiver itself when it is
     /// a single-item pointer.
-    fn receiver_address(&mut self, recv: HirExpr, span: Span) -> HirExpr {
+    fn receiver_address(&mut self, recv: HirExpr) -> HirExpr {
         let single_ptr = matches!(self.sema.types.get(recv.ty),
             TypeKind::Pointer(p) if p.size == PtrSize::One);
         if single_ptr || self.sema.comptime_only(recv.ty) {
             return recv;
         }
-        let child = recv.ty;
+        let (child, span) = (recv.ty, recv.span);
         let ty = self.place_ptr_ty(&recv, child, false);
         HirExpr {
             kind: HirExprKind::AddrOf(Box::new(recv)),

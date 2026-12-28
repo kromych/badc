@@ -1890,6 +1890,7 @@ fn main() {
 -- prints
 true true
 NotFound false
+-- wasm lacks processes
 == the constants of the modules of numbers are those of the types
 #![allow(deprecated)]
 fn main() {
@@ -1910,3 +1911,66 @@ fn main() {
 2.220446049250313e-16 -1.7976931348623157e308 2.2250738585072014e-308 1.7976931348623157e308
 NaN inf -inf
 -128 65535
+== the times of a file, a link, and what it leads to
+use std::fs::{self, FileTimes};
+use std::time::{Duration, SystemTime};
+fn at(seconds: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
+}
+fn modified(m: std::io::Result<fs::Metadata>) -> u64 {
+    m.unwrap().modified().unwrap().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs()
+}
+fn main() {
+    let file = std::env::temp_dir().join(format!("times-{}", std::process::id()));
+    fs::write(&file, "x").unwrap();
+    fs::set_times(&file, FileTimes::new().set_modified(at(1_000_000_000))).unwrap();
+    print!("{} ", modified(fs::metadata(&file)));
+    let later = FileTimes::new().set_modified(at(1_100_000_000)).set_accessed(at(900_000_000));
+    fs::set_times_nofollow(&file, later).unwrap();
+    println!("{}", modified(fs::metadata(&file)));
+    #[cfg(unix)]
+    {
+        use std::os::unix::prelude::FileTypeExt;
+        let link = file.with_extension("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        fs::set_times_nofollow(&link, FileTimes::new().set_modified(at(5))).unwrap();
+        fs::set_times(&link, FileTimes::new().set_modified(at(7))).unwrap();
+        assert_eq!((modified(fs::symlink_metadata(&link)), modified(fs::metadata(&link))), (5, 7));
+        fs::remove_file(link).unwrap();
+        assert!(fs::metadata("/dev/null").unwrap().file_type().is_char_device());
+    }
+    fs::remove_file(&file).unwrap();
+    let changed = fs::set_times(&file, FileTimes::new().set_modified(at(1)));
+    println!("{:?}", changed.unwrap_err().kind());
+}
+-- wasm lacks file times
+-- prints
+1000000000 1100000000
+NotFound
+== a shared pointer to the result of a function
+use std::rc::Rc;
+use std::sync::Arc;
+struct Named(&'static str);
+impl Drop for Named {
+    fn drop(&mut self) {
+        print!("-{} ", self.0);
+    }
+}
+fn main() {
+    let first = Arc::new(Named("first"));
+    let place = Arc::as_ptr(&first);
+    let second = Arc::map(first, |old| Named(if old.0 == "first" { "second" } else { "?" }));
+    println!("{} {}", second.0, Arc::as_ptr(&second) == place);
+    let shared = second.clone();
+    let third = Arc::map(second, |old| Named(if old.0 == "second" { "third" } else { "?" }));
+    println!("{} {} {}", third.0, shared.0, Arc::strong_count(&shared));
+    println!("{}", Rc::map(Rc::new((Named("pair"), 5u8)), |pair| u64::from(pair.1) + 1));
+    let (start, len, capacity) = Vec::from_fn(3, |i| i * 2).into_parts();
+    println!("{:?}", unsafe { Vec::from_parts(start, len, capacity) });
+}
+-- prints
+-first second true
+third second 1
+-pair 6
+[0, 2, 4]
+-third -second 

@@ -19,6 +19,7 @@ mod __os_str {
     }
 
     pub mod os_str {
+        pub use super::{OsStr, OsString};
         use crate::fmt;
 
         pub struct Display<'a> {

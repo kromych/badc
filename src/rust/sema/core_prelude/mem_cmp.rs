@@ -634,6 +634,10 @@ pub mod mem {
     pub const unsafe fn align_of_val_raw<T: ?Sized>(_val: *const T) -> usize {
         1
     }
+    #[deprecated(note = "use `align_of` instead", since = "1.2.0")]
+    pub fn min_align_of<T>() -> usize { align_of::<T>() }
+    #[deprecated(note = "use `align_of_val` instead", since = "1.2.0")]
+    pub fn min_align_of_val<T: ?Sized>(val: &T) -> usize { align_of_val(val) }
     #[rustc_intrinsic]
     pub const fn needs_drop<T: ?Sized>() -> bool {
         false

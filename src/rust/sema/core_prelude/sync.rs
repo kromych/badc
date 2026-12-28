@@ -125,6 +125,20 @@ macro_rules! __shared_pointer {
                     Some((&raw const (*ptr).value).read())
                 }
             }
+            /// The result of `f`, in the same memory if `this` is the only pointer and the types have
+            /// one layout.
+            pub fn map<U>(this: $Rc<T>, f: impl FnOnce(&T) -> U) -> $Rc<U> {
+                if Layout::new::<T>() != Layout::new::<U>() || !$Rc::is_unique(&this) {
+                    return $Rc::new(f(&this));
+                }
+                unsafe {
+                    let ptr = $Rc::into_raw(this);
+                    let value = ptr.read();
+                    let mut to = $Rc::from_raw(ptr.cast::<MaybeUninit<U>>());
+                    $Rc::get_mut_unchecked(&mut to).write(f(&value));
+                    to.assume_init()
+                }
+            }
             pub fn unwrap_or_clone(this: $Rc<T>) -> T
             where
                 T: Clone,

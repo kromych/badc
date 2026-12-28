@@ -197,6 +197,20 @@ pub mod os {
         pub mod io {
             pub use crate::os::fd::*;
         }
+        #[allow(non_camel_case_types)]
+        pub mod raw {
+            pub type uid_t = u32;
+            pub type gid_t = u32;
+            pub type pid_t = i32;
+            #[cfg(target_os = "macos")]
+            use crate::os::darwin::raw as platform;
+            #[cfg(target_os = "linux")]
+            use crate::os::linux::raw as platform;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            pub use platform::{
+                blkcnt_t, blksize_t, dev_t, ino_t, mode_t, nlink_t, off_t, pthread_t, time_t,
+            };
+        }
 
         pub mod fs {
             use crate::ffi::{c_char, c_int};
@@ -380,7 +394,9 @@ pub mod os {
         pub mod prelude {
             pub use crate::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
             pub use crate::os::unix::ffi::{OsStrExt, OsStringExt};
-            pub use crate::os::unix::fs::{DirEntryExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+            pub use crate::os::unix::fs::{
+                DirEntryExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
+            };
             pub use crate::os::unix::process::{CommandExt, ExitStatusExt};
             pub use crate::os::unix::thread::JoinHandleExt;
         }
@@ -391,12 +407,56 @@ pub mod os {
         pub mod fs {
             pub use crate::os::darwin::fs::{FileTimesExt, MetadataExt};
         }
+        pub use crate::os::darwin::raw;
     }
     #[cfg(target_os = "macos")]
     pub mod darwin {
+        #[allow(non_camel_case_types)]
+        pub mod raw {
+            use crate::ffi::c_long;
+            pub type blkcnt_t = u64;
+            pub type blksize_t = u64;
+            pub type dev_t = u64;
+            pub type ino_t = u64;
+            pub type mode_t = u32;
+            pub type nlink_t = u64;
+            pub type off_t = u64;
+            pub type time_t = i64;
+            pub type pthread_t = usize;
+            #[repr(C)]
+            #[derive(Clone)]
+            pub struct stat {
+                pub st_dev: i32,
+                pub st_mode: u16,
+                pub st_nlink: u16,
+                pub st_ino: u64,
+                pub st_uid: u32,
+                pub st_gid: u32,
+                pub st_rdev: i32,
+                pub st_atime: c_long,
+                pub st_atime_nsec: c_long,
+                pub st_mtime: c_long,
+                pub st_mtime_nsec: c_long,
+                pub st_ctime: c_long,
+                pub st_ctime_nsec: c_long,
+                pub st_birthtime: c_long,
+                pub st_birthtime_nsec: c_long,
+                pub st_size: i64,
+                pub st_blocks: i64,
+                pub st_blksize: i32,
+                pub st_flags: u32,
+                pub st_gen: u32,
+                pub st_lspare: i32,
+                pub st_qspare: [i64; 2],
+            }
+        }
         pub mod fs {
             /// The fields of `struct stat`, which `os::unix::fs::MetadataExt` also has.
             pub trait MetadataExt: crate::os::unix::fs::MetadataExt {
+                #[deprecated(since = "1.8.0", note = "other methods of this trait are now preferred")]
+                fn as_raw_stat(&self) -> &crate::os::darwin::raw::stat;
+                fn st_lspare(&self) -> u32;
+                fn st_qspare(&self) -> [u64; 2];
                 fn st_dev(&self) -> u64 { self.dev() }
                 fn st_ino(&self) -> u64 { self.ino() }
                 fn st_mode(&self) -> u32 { self.mode() }
@@ -425,9 +485,83 @@ pub mod os {
     }
     #[cfg(target_os = "linux")]
     pub mod linux {
+        #[allow(non_camel_case_types)]
+        pub mod raw {
+            pub type dev_t = u64;
+            pub type mode_t = u32;
+            pub type pthread_t = crate::ffi::c_ulong;
+            pub use self::arch::{blkcnt_t, blksize_t, ino_t, nlink_t, off_t, stat, time_t};
+            #[cfg(target_arch = "x86_64")]
+            mod arch {
+                use crate::ffi::{c_int, c_long};
+                pub type blkcnt_t = u64;
+                pub type blksize_t = u64;
+                pub type ino_t = u64;
+                pub type nlink_t = u64;
+                pub type off_t = u64;
+                pub type time_t = i64;
+                #[repr(C)]
+                #[derive(Clone)]
+                pub struct stat {
+                    pub st_dev: u64,
+                    pub st_ino: u64,
+                    pub st_nlink: u64,
+                    pub st_mode: u32,
+                    pub st_uid: u32,
+                    pub st_gid: u32,
+                    pub __pad0: c_int,
+                    pub st_rdev: u64,
+                    pub st_size: i64,
+                    pub st_blksize: i64,
+                    pub st_blocks: i64,
+                    pub st_atime: i64,
+                    pub st_atime_nsec: c_long,
+                    pub st_mtime: i64,
+                    pub st_mtime_nsec: c_long,
+                    pub st_ctime: i64,
+                    pub st_ctime_nsec: c_long,
+                    pub __unused: [c_long; 3],
+                }
+            }
+            #[cfg(target_arch = "aarch64")]
+            mod arch {
+                use crate::ffi::{c_int, c_long};
+                pub type blkcnt_t = i64;
+                pub type blksize_t = i32;
+                pub type ino_t = u64;
+                pub type nlink_t = u32;
+                pub type off_t = i64;
+                pub type time_t = c_long;
+                #[repr(C)]
+                #[derive(Clone)]
+                pub struct stat {
+                    pub st_dev: u64,
+                    pub st_ino: u64,
+                    pub st_mode: u32,
+                    pub st_nlink: u32,
+                    pub st_uid: u32,
+                    pub st_gid: u32,
+                    pub st_rdev: u64,
+                    pub __pad1: u64,
+                    pub st_size: i64,
+                    pub st_blksize: i32,
+                    pub __pad2: c_int,
+                    pub st_blocks: i64,
+                    pub st_atime: time_t,
+                    pub st_atime_nsec: c_long,
+                    pub st_mtime: time_t,
+                    pub st_mtime_nsec: c_long,
+                    pub st_ctime: time_t,
+                    pub st_ctime_nsec: c_long,
+                    pub __unused: [c_int; 2],
+                }
+            }
+        }
         pub mod fs {
             /// The fields of `struct stat`, which `os::unix::fs::MetadataExt` also has.
             pub trait MetadataExt: crate::os::unix::fs::MetadataExt {
+                #[deprecated(since = "1.8.0", note = "other methods of this trait are now preferred")]
+                fn as_raw_stat(&self) -> &crate::os::linux::raw::stat;
                 fn st_dev(&self) -> u64 { self.dev() }
                 fn st_ino(&self) -> u64 { self.ino() }
                 fn st_mode(&self) -> u32 { self.mode() }
@@ -445,7 +579,6 @@ pub mod os {
                 fn st_blksize(&self) -> u64 { self.blksize() }
                 fn st_blocks(&self) -> u64 { self.blocks() }
             }
-            impl MetadataExt for crate::fs::Metadata {}
         }
         pub mod net {
             pub trait SocketAddrExt {

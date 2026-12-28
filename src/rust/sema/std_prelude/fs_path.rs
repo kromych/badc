@@ -832,7 +832,8 @@ pub mod fs {
 
     pub use self::sys::{
         canonicalize, copy, hard_link, metadata, read_dir, read_link, remove_dir, remove_dir_all,
-        remove_file, rename, set_permissions, symlink_metadata, DirEntry, File, ReadDir,
+        remove_file, rename, set_permissions, set_times, set_times_nofollow, symlink_metadata,
+        DirEntry, File, ReadDir,
     };
     #[cfg(has_descriptors)]
     pub(crate) use self::sys::c_path as __c_path;
@@ -1188,6 +1189,8 @@ pub mod fs {
 
         #[cfg(target_os = "macos")]
         mod target {
+            pub use crate::os::darwin::raw::stat;
+
             pub const O_APPEND: i32 = 0x8;
             pub const O_CREAT: i32 = 0x200;
             pub const O_TRUNC: i32 = 0x400;
@@ -1200,32 +1203,6 @@ pub mod fs {
             pub const AT_REMOVEDIR: i32 = 0x80;
             pub const ELOOP: i32 = 62;
 
-            #[derive(Copy, Clone)]
-            #[repr(C)]
-            pub struct stat {
-                pub st_dev: i32,
-                pub st_mode: u16,
-                pub st_nlink: u16,
-                pub st_ino: u64,
-                pub st_uid: u32,
-                pub st_gid: u32,
-                pub st_rdev: i32,
-                pub st_atime: i64,
-                pub st_atime_nsec: i64,
-                pub st_mtime: i64,
-                pub st_mtime_nsec: i64,
-                pub st_ctime: i64,
-                pub st_ctime_nsec: i64,
-                pub st_birthtime: i64,
-                pub st_birthtime_nsec: i64,
-                pub st_size: i64,
-                pub st_blocks: i64,
-                pub st_blksize: i32,
-                pub st_flags: u32,
-                pub st_gen: u32,
-                st_lspare: i32,
-                st_qspare: [i64; 2],
-            }
             #[repr(C)]
             pub struct dirent {
                 pub d_ino: u64,
@@ -1238,6 +1215,8 @@ pub mod fs {
         }
         #[cfg(target_os = "linux")]
         mod target {
+            pub use crate::os::linux::raw::stat;
+
             pub const O_APPEND: i32 = 0x400;
             pub const O_CREAT: i32 = 0x40;
             pub const O_TRUNC: i32 = 0x200;
@@ -1256,53 +1235,6 @@ pub mod fs {
             pub const AT_REMOVEDIR: i32 = 0x200;
             pub const ELOOP: i32 = 40;
 
-            #[cfg(target_arch = "x86_64")]
-            #[derive(Copy, Clone)]
-            #[repr(C)]
-            pub struct stat {
-                pub st_dev: u64,
-                pub st_ino: u64,
-                pub st_nlink: u64,
-                pub st_mode: u32,
-                pub st_uid: u32,
-                pub st_gid: u32,
-                __pad0: i32,
-                pub st_rdev: u64,
-                pub st_size: i64,
-                pub st_blksize: i64,
-                pub st_blocks: i64,
-                pub st_atime: i64,
-                pub st_atime_nsec: i64,
-                pub st_mtime: i64,
-                pub st_mtime_nsec: i64,
-                pub st_ctime: i64,
-                pub st_ctime_nsec: i64,
-                __unused: [i64; 3],
-            }
-            #[cfg(target_arch = "aarch64")]
-            #[derive(Copy, Clone)]
-            #[repr(C)]
-            pub struct stat {
-                pub st_dev: u64,
-                pub st_ino: u64,
-                pub st_mode: u32,
-                pub st_nlink: u32,
-                pub st_uid: u32,
-                pub st_gid: u32,
-                pub st_rdev: u64,
-                __pad1: u64,
-                pub st_size: i64,
-                pub st_blksize: i32,
-                __pad2: i32,
-                pub st_blocks: i64,
-                pub st_atime: i64,
-                pub st_atime_nsec: i64,
-                pub st_mtime: i64,
-                pub st_mtime_nsec: i64,
-                pub st_ctime: i64,
-                pub st_ctime_nsec: i64,
-                __unused: [i32; 2],
-            }
             #[repr(C)]
             pub struct dirent {
                 pub d_ino: u64,
@@ -1394,6 +1326,9 @@ pub mod fs {
             fn fsetattrlist(
                 fd: c_int, list: *mut c_void, buf: *mut c_void, size: usize, options: u32,
             ) -> c_int;
+            fn setattrlist(
+                path: *const c_char, list: *mut c_void, buf: *mut c_void, size: usize, options: u32,
+            ) -> c_int;
             fn fclonefileat(from: c_int, dir: c_int, to: *const c_char, flags: c_int) -> c_int;
             fn copyfile_state_alloc() -> *mut c_void;
             fn copyfile_state_free(state: *mut c_void) -> c_int;
@@ -1403,6 +1338,9 @@ pub mod fs {
         #[cfg(target_os = "linux")]
         unsafe extern "C" {
             fn futimens(fd: c_int, times: *const timespec) -> c_int;
+            fn utimensat(
+                dir: c_int, path: *const c_char, times: *const timespec, flags: c_int,
+            ) -> c_int;
             fn syscall(number: crate::ffi::c_long, ...) -> crate::ffi::c_long;
         }
 
@@ -1464,47 +1402,11 @@ pub mod fs {
             }
             #[cfg(target_os = "macos")]
             pub fn set_times(&self, times: super::FileTimes) -> io::Result<()> {
-                #[repr(C)]
-                struct attrlist {
-                    bitmapcount: u16,
-                    reserved: u16,
-                    commonattr: u32,
-                    volattr: u32,
-                    dirattr: u32,
-                    fileattr: u32,
-                    forkattr: u32,
-                }
-                const ATTR_BIT_MAP_COUNT: u16 = 5;
-                // The values follow each other in the order of their bits.
-                let given = [(0x200, times.0.created), (0x400, times.0.modified), (0x1000, times.0.accessed)];
-                let mut list = attrlist {
-                    bitmapcount: ATTR_BIT_MAP_COUNT,
-                    reserved: 0,
-                    commonattr: 0,
-                    volattr: 0,
-                    dirattr: 0,
-                    fileattr: 0,
-                    forkattr: 0,
-                };
-                let mut values = Vec::new();
-                for (bit, time) in given {
-                    if let Some(time) = time {
-                        list.commonattr |= bit;
-                        values.push(to_timespec(time));
-                    }
-                }
-                let size = values.len() * size_of::<timespec>();
-                __cvt(unsafe {
-                    fsetattrlist(self.fd(), (&raw mut list).cast(), values.as_mut_ptr().cast(), size, 0)
-                })
-                .map(drop)
+                times.0.apply(|list, values, size| unsafe { fsetattrlist(self.fd(), list, values, size, 0) })
             }
             #[cfg(target_os = "linux")]
             pub fn set_times(&self, times: super::FileTimes) -> io::Result<()> {
-                const UTIME_OMIT: timespec = timespec { tv_sec: 0, tv_nsec: 0x3fff_fffe };
-                let given = [times.0.accessed, times.0.modified]
-                    .map(|time| time.map_or(UTIME_OMIT, to_timespec));
-                __cvt(unsafe { futimens(self.fd(), given.as_ptr()) }).map(drop)
+                __cvt(unsafe { futimens(self.fd(), times.0.specs().as_ptr()) }).map(drop)
             }
 
             pub fn lock(&self) -> io::Result<()> { self.flock(LOCK_EX) }
@@ -1740,6 +1642,52 @@ pub mod fs {
             #[cfg(target_os = "macos")]
             created: Option<SystemTime>,
         }
+        impl FileTimes {
+            /// Calls `set` with an attribute list, the values, and their size.
+            #[cfg(target_os = "macos")]
+            fn apply(
+                self,
+                set: impl FnOnce(*mut c_void, *mut c_void, usize) -> c_int,
+            ) -> io::Result<()> {
+                #[repr(C)]
+                struct attrlist {
+                    bitmapcount: u16,
+                    reserved: u16,
+                    commonattr: u32,
+                    volattr: u32,
+                    dirattr: u32,
+                    fileattr: u32,
+                    forkattr: u32,
+                }
+                const ATTR_BIT_MAP_COUNT: u16 = 5;
+                // The values follow each other in the order of their bits.
+                let given = [(0x200, self.created), (0x400, self.modified), (0x1000, self.accessed)];
+                let mut list = attrlist {
+                    bitmapcount: ATTR_BIT_MAP_COUNT,
+                    reserved: 0,
+                    commonattr: 0,
+                    volattr: 0,
+                    dirattr: 0,
+                    fileattr: 0,
+                    forkattr: 0,
+                };
+                let mut values = Vec::new();
+                for (bit, time) in given {
+                    if let Some(time) = time {
+                        list.commonattr |= bit;
+                        values.push(to_timespec(time));
+                    }
+                }
+                let size = values.len() * size_of::<timespec>();
+                __cvt(set((&raw mut list).cast(), values.as_mut_ptr().cast(), size)).map(drop)
+            }
+            /// The times of the access and of the change, as `utimensat` takes them.
+            #[cfg(target_os = "linux")]
+            fn specs(self) -> [timespec; 2] {
+                const UTIME_OMIT: timespec = timespec { tv_sec: 0, tv_nsec: 0x3fff_fffe };
+                [self.accessed, self.modified].map(|time| time.map_or(UTIME_OMIT, to_timespec))
+            }
+        }
         #[cfg(target_os = "macos")]
         impl crate::os::macos::fs::FileTimesExt for super::FileTimes {
             fn set_created(mut self, t: SystemTime) -> super::FileTimes {
@@ -1906,10 +1854,17 @@ pub mod fs {
         }
         #[cfg(target_os = "macos")]
         impl crate::os::macos::fs::MetadataExt for Metadata {
+            fn as_raw_stat(&self) -> &stat { &self.0.stat }
+            fn st_lspare(&self) -> u32 { self.0.stat.st_lspare as u32 }
+            fn st_qspare(&self) -> [u64; 2] { self.0.stat.st_qspare.map(|part| part as u64) }
             fn st_birthtime(&self) -> i64 { self.0.stat.st_birthtime }
             fn st_birthtime_nsec(&self) -> i64 { self.0.stat.st_birthtime_nsec }
             fn st_flags(&self) -> u32 { self.0.stat.st_flags }
             fn st_gen(&self) -> u32 { self.0.stat.st_gen }
+        }
+        #[cfg(target_os = "linux")]
+        impl crate::os::linux::fs::MetadataExt for Metadata {
+            fn as_raw_stat(&self) -> &stat { &self.0.stat }
         }
 
         /// An open directory, closed when its iterator and all entries are gone.
@@ -2043,6 +1998,29 @@ pub mod fs {
         pub fn set_permissions<P: AsRef<Path>>(path: P, perm: Permissions) -> io::Result<()> {
             let path = c_path(&path)?;
             __cvt_r(|| unsafe { chmod(path.as_ptr(), perm.0.mode.0) }).map(drop)
+        }
+        pub fn set_times<P: AsRef<Path>>(path: P, times: super::FileTimes) -> io::Result<()> {
+            set_times_at(path.as_ref(), times, true)
+        }
+        pub fn set_times_nofollow<P: AsRef<Path>>(path: P, times: super::FileTimes) -> io::Result<()> {
+            set_times_at(path.as_ref(), times, false)
+        }
+        #[cfg(target_os = "macos")]
+        fn set_times_at(path: &Path, times: super::FileTimes, follow: bool) -> io::Result<()> {
+            const FSOPT_NOFOLLOW: u32 = 1;
+            let path = c_path(path)?;
+            let options = if follow { 0 } else { FSOPT_NOFOLLOW };
+            times.0.apply(|list, values, size| unsafe {
+                setattrlist(path.as_ptr(), list, values, size, options)
+            })
+        }
+        #[cfg(target_os = "linux")]
+        fn set_times_at(path: &Path, times: super::FileTimes, follow: bool) -> io::Result<()> {
+            const AT_SYMLINK_NOFOLLOW: c_int = 0x100;
+            let path = c_path(path)?;
+            let flags = if follow { 0 } else { AT_SYMLINK_NOFOLLOW };
+            let times = times.0.specs();
+            __cvt(unsafe { utimensat(AT_FDCWD, path.as_ptr(), times.as_ptr(), flags) }).map(drop)
         }
         pub fn read_link<P: AsRef<Path>>(path: P) -> io::Result<PathBuf> {
             let path = c_path(&path)?;
@@ -2525,6 +2503,10 @@ pub mod fs {
         pub fn set_permissions<P: AsRef<Path>>(_: P, _: Permissions) -> io::Result<()> {
             unsupported()
         }
+        pub fn set_times<P: AsRef<Path>>(_: P, _: super::FileTimes) -> io::Result<()> { unsupported() }
+        pub fn set_times_nofollow<P: AsRef<Path>>(_: P, _: super::FileTimes) -> io::Result<()> {
+            unsupported()
+        }
         pub fn remove_dir_all<P: AsRef<Path>>(path: P) -> io::Result<()> {
             let path = path.as_ref();
             if !symlink_metadata(path)?.is_dir() {
@@ -2572,6 +2554,7 @@ pub mod fs {
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
         const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
         const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
         const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
         /// Set in the tags of links and mount points, which name another entry.
@@ -3348,6 +3331,12 @@ pub mod fs {
         pub fn set_permissions<P: AsRef<Path>>(path: P, perm: Permissions) -> io::Result<()> {
             let path = w_path(&path)?;
             __win_cvt(unsafe { SetFileAttributesW(path.as_ptr(), perm.0.attrs) })
+        }
+        pub fn set_times<P: AsRef<Path>>(path: P, times: super::FileTimes) -> io::Result<()> {
+            open_entry(path.as_ref(), FILE_WRITE_ATTRIBUTES, true)?.set_times(times)
+        }
+        pub fn set_times_nofollow<P: AsRef<Path>>(path: P, times: super::FileTimes) -> io::Result<()> {
+            open_entry(path.as_ref(), FILE_WRITE_ATTRIBUTES, false)?.set_times(times)
         }
         fn final_path(file: &File) -> io::Result<PathBuf> {
             fill_wide(|buf, size| unsafe { GetFinalPathNameByHandleW(file.handle(), buf, size, 0) })

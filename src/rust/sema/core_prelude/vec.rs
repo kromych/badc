@@ -167,7 +167,6 @@ pub mod vec {
             let ptr = unsafe { NonNull::new_unchecked(ptr) };
             unsafe { Vec::from_parts(ptr, length, capacity) }
         }
-        #[unstable(feature = "box_vec_non_null")]
         #[rustc_const_unstable(feature = "const_heap")]
         #[badc_checked]
         pub const unsafe fn from_parts(ptr: NonNull<T>, length: usize, capacity: usize) -> Vec<T> {
@@ -181,13 +180,11 @@ pub mod vec {
             let this = ManuallyDrop::new(self);
             (this.buf.as_ptr(), this.len, this.capacity())
         }
-        #[unstable(feature = "box_vec_non_null")]
         #[rustc_const_unstable(feature = "const_heap")]
         pub const fn into_parts(self) -> (NonNull<T>, usize, usize) {
             let this = ManuallyDrop::new(self);
             (this.buf.ptr(), this.len, this.capacity())
         }
-        #[unstable(feature = "vec_from_fn")]
         pub fn from_fn<F: FnMut(usize) -> T>(length: usize, f: F) -> Vec<T> {
             (0..length).map(f).collect()
         }
@@ -213,7 +210,7 @@ pub mod vec {
         pub const fn as_ptr(&self) -> *const T { self.buf.as_ptr() }
         #[inline]
         pub const fn as_mut_ptr(&mut self) -> *mut T { self.buf.as_ptr() }
-        #[unstable(feature = "box_vec_non_null")]
+        #[unstable(feature = "vec_as_non_null")]
         #[inline]
         pub const fn as_non_null(&mut self) -> NonNull<T> { self.buf.ptr() }
         #[inline]
@@ -336,7 +333,6 @@ pub mod vec {
 
         #[track_caller]
         pub fn insert(&mut self, index: usize, element: T) { let _ = self.insert_mut(index, element); }
-        #[unstable(feature = "push_mut")]
         #[track_caller]
         pub fn insert_mut(&mut self, index: usize, element: T) -> &mut T {
             let len = self.len;

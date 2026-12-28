@@ -135,6 +135,13 @@ impl Parser<'_> {
                     },
                 }
             }
+            "is_loongarch_feature_detected"
+            | "is_riscv_feature_detected"
+            | "is_s390x_feature_detected"
+                if super::has_std(self.env.cfg.target) =>
+            {
+                return error("This macro cannot be used on the current target.".into());
+            }
             "is_aarch64_feature_detected" | "is_x86_feature_detected" => {
                 if !super::has_std(self.env.cfg.target) {
                     return error(format!("cannot find macro `{name}` in this scope"));

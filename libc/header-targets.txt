@@ -217,6 +217,10 @@ sys/wait.h	y	y	y	-	-
 sys/resource.h	y	y	y	-	-
 wctype.h	y	y	y	y	y
 sys/ioctl.h	y	y	y	-	-
+sys/ioccom.h	y	-	-	-	-
+sys/filio.h	y	-	-	-	-
+sys/ttycom.h	y	-	-	-	-
+asm/ioctls.h	-	y	y	-	-
 sys/time.h	y	y	y	y	y
 sys/times.h	y	y	y	-	-
 termios.h	y	y	y	-	-

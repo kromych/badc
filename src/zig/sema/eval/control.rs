@@ -538,18 +538,21 @@ impl Sema {
             if self.runtime_cond(file, cond, &cv) {
                 return EvalFlow::Err;
             }
-            let (keep_going, cap_val, err_code) = match self.types.get(cv.ty).clone() {
+            let (keep_going, cap_val, failed) = match self.types.get(cv.ty).clone() {
                 TypeKind::Optional(inner_ty) => match cv.val {
                     ComptimeVal::Optional(Some(v)) => {
                         (true, Some(TypedComptime::new(inner_ty, *v)), None)
                     }
                     _ => (false, None, None),
                 },
-                TypeKind::ErrorUnion { payload, .. } => match cv.val {
+                TypeKind::ErrorUnion { err, payload } => match cv.val {
                     ComptimeVal::ErrorUnion(Ok(v)) => {
                         (true, Some(TypedComptime::new(payload, *v)), None)
                     }
-                    ComptimeVal::ErrorUnion(Err(c)) => (false, None, Some(c)),
+                    ComptimeVal::ErrorUnion(Err(c)) => {
+                        let e = TypedComptime::new(err, ComptimeVal::Error(c));
+                        (false, None, Some(e))
+                    }
                     _ => (false, None, None),
                 },
                 _ => {
@@ -563,14 +566,8 @@ impl Sema {
             if !keep_going {
                 if let Some(ee) = else_expr {
                     frame.push_scope();
-                    if let (Some(ec), Some(code)) = (else_capture, err_code) {
-                        frame.insert(
-                            ec.name.clone(),
-                            LocalSlot::Const(TypedComptime::new(
-                                TypeId::ANYERROR,
-                                ComptimeVal::Error(code),
-                            )),
-                        );
+                    if let (Some(ec), Some(e)) = (else_capture, failed) {
+                        frame.insert(ec.name.clone(), LocalSlot::Const(e));
                     }
                     let r = self.eval_expr_flow(file, cid, frame, ee, target_ty);
                     frame.pop_scope();

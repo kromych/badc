@@ -15412,6 +15412,63 @@ pub fn main() u8 {
     run_zig_both(src, 42);
 }
 
+/// At comptime `try` returns, and the `else` of a `while` captures, an error
+/// of the operand's error set.
+#[test]
+fn a_comptime_error_has_the_error_set_of_its_operand() {
+    let src = r#"
+const E = error{ End, Failed };
+fn next(n: *u8) E!u8 {
+    if (n.* == 3) return error.End;
+    n.* += 1;
+    return n.*;
+}
+fn skip(n: *u8) E!void { while (true) _ = try next(n); }
+fn forward(n: *u8) E!void { return skip(n); }
+fn sum() u8 {
+    var n: u8 = 0;
+    var s: u8 = 0;
+    while (next(&n)) |v| s += v else |err| switch (err) {
+        error.End => s += 10,
+        error.Failed => s += 100,
+    }
+    forward(&n) catch |err| switch (err) {
+        error.End => s += 20,
+        error.Failed => s += 100,
+    };
+    return s;
+}
+fn inferred(n: *u8) !u8 { return try next(n) + 5; }
+fn caught() u8 {
+    var n: u8 = 3;
+    return inferred(&n) catch |err| switch (err) {
+        error.End => 6,
+        error.Failed => 100,
+    };
+}
+pub fn main() u8 { return comptime sum() + caught(); }
+"#;
+    run_zig_both(src, 42);
+}
+
+/// An error that the function's error set does not hold is reported at the
+/// operand of the `try` that returns it.
+#[test]
+fn a_comptime_try_checks_the_error_set_of_the_function() {
+    let src = r#"
+fn g() error{ A, B }!u8 { return error.B; }
+fn f() error{A}!u8 { return try g(); }
+pub fn main() u8 { return comptime f() catch 3; }
+"#;
+    let errs = compile_errors(src);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(
+        errs[0].message,
+        "expected type `error{A}!u8`, found `error{A,B}`"
+    );
+    assert_eq!(errs[0].span.start as usize, src.find("g(); }").unwrap());
+}
+
 /// Zig evaluates a call with a comptime-only return type at comptime, its
 /// arguments included.
 #[test]

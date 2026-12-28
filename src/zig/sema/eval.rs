@@ -450,6 +450,21 @@ impl Sema {
         }
     }
 
+    /// `v`, which the function `frame` evaluates returns at `span`, as its
+    /// return type.
+    fn returned(
+        &mut self,
+        file: FileId,
+        span: Span,
+        frame: &EvalFrame,
+        v: TypedComptime,
+    ) -> TypedComptime {
+        match frame.ret_ty {
+            Some(ty) => self.coerce_comptime(file, span, v, ty),
+            None => v,
+        }
+    }
+
     /// The value of `expr`, and whether a `return` it ran produced it.
     pub(super) fn eval_comptime_with_slots(
         &mut self,
@@ -902,10 +917,10 @@ impl Sema {
                         EvalFlow::Value(TypedComptime::new(pty, *v))
                     }
                     ComptimeVal::ErrorUnion(Err(code)) | ComptimeVal::Error(code) => {
-                        EvalFlow::Return(TypedComptime::new(
-                            TypeId::ANYERROR,
-                            ComptimeVal::Error(code),
-                        ))
+                        let set = self.error_set_of(val.ty).unwrap_or(val.ty);
+                        let e = TypedComptime::new(set, ComptimeVal::Error(code));
+                        let at = self.expr_span(file, inner);
+                        EvalFlow::Return(self.returned(file, at, frame, e))
                     }
                     ComptimeVal::RuntimeValue => {
                         let pty = match self.types.get(val.ty) {
@@ -1164,7 +1179,8 @@ impl Sema {
                     },
                     (None, _) => TypedComptime::new(TypeId::VOID, ComptimeVal::Void),
                 };
-                EvalFlow::Return(v)
+                let at = val_expr.map_or(span, |e| self.expr_span(file, e));
+                EvalFlow::Return(self.returned(file, at, frame, v))
             }
             ExprKind::Break { label, value } => {
                 let block = (self.comptime_blocks.iter())

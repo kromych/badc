@@ -38,6 +38,8 @@ use core::cell::RefCell;
 use crate::badc_codegen::program::Program;
 use crate::badc_codegen::target::Target;
 
+use target_features::available;
+
 pub use diag::{Errors, Phase, RustError};
 pub use hir::HirProgram;
 pub use irgen::{LowerOptions, lower_to_program};
@@ -57,6 +59,7 @@ pub struct CompileOptions {
     pub unwinds: bool,
     pub freestanding: bool,
     pub no_fp_regs: bool,
+    pub extensions: Vec<&'static str>,
     /// The program describes its types and variables to a debugger.
     pub debug_info: bool,
     pub library: LibrarySources,
@@ -74,6 +77,7 @@ impl Default for CompileOptions {
             unwinds: true,
             freestanding: false,
             no_fp_regs: false,
+            extensions: Vec::new(),
             debug_info: true,
             library: LibrarySources::default(),
             cfg_flags: BTreeSet::new(),
@@ -118,6 +122,12 @@ impl CompileOptions {
         self
     }
 
+    /// The extensions of the processor that the code can use, by the names of C's options.
+    pub fn with_extensions(mut self, names: Vec<&'static str>) -> Self {
+        self.extensions = names;
+        self
+    }
+
     pub fn with_library(mut self, sources: LibrarySources) -> Self {
         self.library = sources;
         self
@@ -138,6 +148,7 @@ impl CompileOptions {
             target: self.target,
             debug_assertions: self.debug_assertions,
             unwinds: self.unwinds,
+            features: available(self.target, &self.extensions, self.no_fp_regs),
             test_mode: self.test_mode,
             flags: self.cfg_flags.clone(),
             key_values: self.cfg_kvs.clone(),

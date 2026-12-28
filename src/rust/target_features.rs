@@ -1,6 +1,7 @@
 //! The features of processors that a function can enable (Reference,
 //! `attributes.codegen.target_feature`).
 
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -25,6 +26,12 @@ struct Feature {
     name: &'static str,
     access: Access,
     implies: &'static [&'static str],
+}
+
+impl Feature {
+    fn is_stable(&self) -> bool {
+        matches!(self.access, Access::Stable)
+    }
 }
 
 const fn stable(name: &'static str, implies: &'static [&'static str]) -> Feature {
@@ -78,6 +85,51 @@ pub fn baseline(target: Target) -> &'static [&'static str] {
         ],
         _ => &["fxsr", "sse", "sse2"],
     }
+}
+
+/// The features by the names that C compilers have for them in their options, where the names
+/// differ.
+const OTHER_NAMES: &[(&str, &[&str])] = &[
+    ("bmi", &["bmi1"]),
+    ("cx16", &["cmpxchg16b"]),
+    ("fp16fml", &["fhm"]),
+    ("jscvt", &["jsconv"]),
+    ("memtag", &["mte"]),
+    ("pauth", &["paca", "pacg"]),
+    ("pclmul", &["pclmulqdq"]),
+    ("profile", &["spe"]),
+    ("rdma", &["rdm"]),
+    ("rdrnd", &["rdrand"]),
+    ("rng", &["rand"]),
+    ("simd", &["neon"]),
+];
+
+/// The features that all code of a program can use: those of the target, and the extensions
+/// that options add, by C's names. Code that leaves the floating-point and vector registers
+/// alone has none of those that use them.
+pub fn available(
+    target: Target,
+    extensions: &[&'static str],
+    no_fp_regs: bool,
+) -> BTreeSet<&'static str> {
+    let closure = |name: &str| {
+        let mut names = Vec::new();
+        if let Some(feature) = find(target, name) {
+            add(feature, target, &mut names);
+        }
+        names
+    };
+    let mut all: BTreeSet<&str> = baseline(target).iter().copied().collect();
+    for extension in extensions {
+        let other = OTHER_NAMES.iter().find(|(name, _)| name == extension);
+        for name in other.map_or(core::slice::from_ref(extension), |(_, names)| names) {
+            all.extend(closure(name));
+        }
+    }
+    let is_stable = |name: &str| find(target, name).is_some_and(|f| f.is_stable());
+    let uses_fp_regs = |name: &str| closure(name).iter().any(|n| matches!(*n, "neon" | "sse"));
+    all.retain(|name| is_stable(name) && !(no_fp_regs && uses_fp_regs(name)));
+    all
 }
 
 /// The features of the processors that `target` is for, sorted by name.
@@ -468,7 +520,7 @@ const WASM: &[Feature] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::{AARCH64, Target, WASM, X86, baseline, find};
+    use super::{AARCH64, Target, Vec, WASM, X86, available, baseline, find};
 
     #[test]
     fn the_tables_are_sorted_and_closed() {
@@ -490,5 +542,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn features_that_general_registers_suffice_for() {
+        let general = |target| available(target, &[], true);
+        assert!(general(Target::LinuxX64).iter().eq(&["fxsr"]));
+        assert!(general(Target::LinuxAarch64).is_empty());
+        let mac = general(Target::MacOSAarch64);
+        assert!(mac.contains("lse") && !mac.contains("sha2"), "{mac:?}");
+    }
+
+    /// `rustc -C target-cpu=x86-64-v3 --print cfg` has these, and `movbe`, which the options
+    /// of badc do not know.
+    #[test]
+    fn features_that_options_add() {
+        use crate::badc_codegen::X86Features;
+        let level = X86Features::for_cpu("x86-64-v3").expect("a level");
+        let names: Vec<&str> = level.names().filter(|n| n.1).map(|n| n.0).collect();
+        let all = available(Target::LinuxX64, &names, false);
+        let expected = [
+            "avx",
+            "avx2",
+            "bmi1",
+            "bmi2",
+            "cmpxchg16b",
+            "f16c",
+            "fma",
+            "fxsr",
+            "lzcnt",
+            "popcnt",
+            "sse",
+            "sse2",
+            "sse3",
+            "sse4.1",
+            "sse4.2",
+            "ssse3",
+            "xsave",
+        ];
+        assert!(all.iter().eq(&expected), "{all:?}");
+        let crypto = available(
+            Target::LinuxAarch64,
+            &["simd", "rdma", "sha2", "pauth"],
+            false,
+        );
+        assert!(
+            crypto.iter().eq(&["neon", "paca", "pacg", "rdm", "sha2"]),
+            "{crypto:?}"
+        );
     }
 }

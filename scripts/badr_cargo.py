@@ -30,6 +30,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 LIB_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
@@ -119,9 +120,13 @@ class Plan:
         scripts: Scripts,
         root: int,
         workspace: str | None = None,
+        flag_cfgs: Sequence[str] = (),
     ) -> None:
         self.units, self.packages, self.scripts, self.root = graph["units"], packages, scripts, root
         self.workspace = workspace
+        self.flag_cfgs = list(flag_cfgs)
+        # With a target of its own, that is where Cargo uses the flags, and not for the host.
+        self.has_target = any(unit.get("platform") for unit in self.units)
         self.crates: list[int] = []
         seen = {root}
 
@@ -172,7 +177,8 @@ class Plan:
     def cfgs(self, index: int) -> list[str]:
         unit = self.units[index]
         features = [f'feature="{name}"' for name in unit["features"]]
-        return features + list(self.scripts.of(unit["pkg_id"]).get("cfgs", []))
+        flags = self.flag_cfgs if unit.get("platform") or not self.has_target else []
+        return features + list(self.scripts.of(unit["pkg_id"]).get("cfgs", [])) + flags
 
     def env(self, index: int) -> dict[str, str]:
         unit = self.units[index]
@@ -297,6 +303,17 @@ def selection(args: argparse.Namespace) -> list[str]:
     return flags + ["--locked"] * (not args.unlocked) + ["--offline"] * args.offline
 
 
+def added_cfgs(given: str, plain: str) -> list[str]:
+    """The predicates that the flags for rustc set (`RUSTFLAGS`), such as those of a program
+    or the features of a processor, from what `--print cfg` says with and without them. What
+    else describes the target or the build is up to badc's options."""
+    known = {"debug_assertions", "overflow_checks", "panic", "ub_checks", "unix", "windows"}
+    before = set(plain.splitlines())
+    added = [line for line in given.splitlines() if line not in before]
+    names = {c: c.partition("=")[0] for c in added}
+    return [c for c, n in names.items() if n == "target_feature" or n not in known and not n.startswith("target_")]
+
+
 def ask_cargo(args: argparse.Namespace) -> dict:
     """The unit graph, the packages, and the results of the build scripts."""
     flags = selection(args)
@@ -322,11 +339,16 @@ def ask_cargo(args: argparse.Namespace) -> dict:
     checked = run(["cargo", "check", "--message-format=json", *flags, *tests], {})
     messages = [json.loads(line) for line in checked.splitlines() if line.startswith("{")]
     kept = [m for m in messages if m.get("reason") == "build-script-executed"]
+    ask = ["cargo", "rustc", "--print", "cfg", "-Zunstable-options", *flags]
+    given = run(ask, {"RUSTC_BOOTSTRAP": "1"})
+    # An empty list of flags takes the place of all others.
+    plain = run(ask, {"RUSTC_BOOTSTRAP": "1", "CARGO_ENCODED_RUSTFLAGS": ""})
     return {
         "graph": json.loads(graph),
         "packages": described["packages"],
         "workspace": described["workspace_root"],
         "messages": kept,
+        "cfgs": added_cfgs(given, plain),
     }
 
 
@@ -356,7 +378,8 @@ def build(args: argparse.Namespace, record: dict) -> int:
     packages = {p["id"]: p for p in record["packages"]}
     root = find_root(record["graph"], args, packages)
     workspace = record.get("workspace")
-    plan = Plan(record["graph"], packages, Scripts(record["messages"]), root, workspace)
+    scripts, cfgs = Scripts(record["messages"]), record.get("cfgs", [])
+    plan = Plan(record["graph"], packages, scripts, root, workspace, cfgs)
     unit = plan.units[root]
     options = [*args.badc_options, *plan.profile_options()]
     if args.target:
@@ -422,6 +445,12 @@ def self_test() -> None:
     assert "--extern-deps a_b:c --extern-dep a_b:c=c__v0_2_0" in text, text
     assert "--extern-deps :a_b,old --extern-dep :old=c__v0_1_0" in text, text
     assert '--cfg feature="std" --cfg fast' in text, text
+    units[0]["platform"] = "some-target"
+    flagged = Plan({"units": units, "roots": [0]}, packages, Scripts([]), 0, None, ['way="soft"'])
+    assert flagged.cfgs(0) == ['feature="std"', 'way="soft"'] and flagged.cfgs(1) == ['feature="std"']
+    plain = 'panic="unwind"\ntarget_os="linux"\nunix\n'
+    given = 'fast\npanic="abort"\ntarget_abi="x"\ntarget_feature="avx2"\ntarget_os="linux"\nunix\nway="soft"\n'
+    assert added_cfgs(given, plain) == ["fast", 'target_feature="avx2"', 'way="soft"']
     assert plan.env(0)["K"] == "a\nb" and "OUT_DIR" not in plan.env(0)
     assert plan.link_options() == ["-L/lib", "-L/other", "-lz", "-framework", "Metal"]
     assert plan.profile_options() == ["-O", "--rust-no-debug-assertions", "--rust-panic=abort"]

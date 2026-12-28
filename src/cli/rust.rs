@@ -149,6 +149,14 @@ fn library_sources(cli: &Cli) -> LibrarySources {
     })
 }
 
+/// The extensions of a processor that are on.
+fn named_extensions(all: Option<impl Iterator<Item = (&'static str, bool)>>) -> Vec<&'static str> {
+    let all = all.into_iter().flatten();
+    all.filter(|&(_, is_on)| is_on)
+        .map(|(name, _)| name)
+        .collect()
+}
+
 fn build_compile_options(cli: &Cli) -> CompileOptions {
     let mut opts = CompileOptions::default()
         .with_library(library_sources(cli))
@@ -160,6 +168,10 @@ fn build_compile_options(cli: &Cli) -> CompileOptions {
         .with_freestanding(cli.front.freestanding || cli.freestanding)
         .with_no_fp_regs(cli.codegen.no_fp_regs);
     opts.debug_info = cli.codegen.emit_debug_info || cli.assembly;
+    opts = opts.with_extensions(match cli.target.is_aarch64() {
+        true => named_extensions(cli.front.aarch64_features.map(|f| f.names())),
+        false => named_extensions(Some(cli.codegen.x86_features.names())),
+    });
     for (k, v) in &cli.front.rust.cfgs {
         match v {
             Some(val) => {

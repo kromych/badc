@@ -10,7 +10,7 @@ use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::lexer::lex_text;
 use crate::rust::span::Edition;
-use crate::rust::target_features::baseline;
+use crate::rust::target_features::available;
 use crate::rust::token::TokenKind;
 
 /// Target and feature configuration used to evaluate `#[cfg(...)]` and `cfg!(...)`.
@@ -20,6 +20,8 @@ pub struct CfgContext {
     pub debug_assertions: bool,
     /// Whether a panic runs destructors, for `cfg(panic = "unwind")`.
     pub unwinds: bool,
+    /// The features of the processor that all code can use.
+    pub features: BTreeSet<&'static str>,
     pub test_mode: bool,
     pub flags: BTreeSet<String>,
     pub key_values: BTreeMap<String, Vec<String>>,
@@ -90,6 +92,7 @@ impl CfgContext {
             target,
             debug_assertions: true,
             unwinds: true,
+            features: available(target, &[], false),
             test_mode: false,
             flags: BTreeSet::new(),
             key_values: BTreeMap::new(),
@@ -149,7 +152,7 @@ impl CfgContext {
             "target_pointer_width" => val.parse() == Ok(8 * self.target.ptr_width_bytes() as u32),
             "target_has_atomic" => matches!(val, "8" | "16" | "32" | "64" | "ptr"),
             "target_feature" => {
-                baseline(self.target).contains(&val)
+                self.features.contains(val)
                     || self
                         .key_values
                         .get("target_feature")

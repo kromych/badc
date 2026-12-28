@@ -529,10 +529,11 @@ def pack_commands(box: Box) -> list[tuple[str, str]]:
 def box_prepare_command(box: Box) -> str:
     """Make the box's tree a git repository; an existing directory becomes one."""
     if box.kind == "windows":
-        # Git for Windows converts line endings on checkout by default, which
-        # would rewrite fixtures and snapshots.
+        # The tree gets the line endings of CI's checkouts: Git for Windows
+        # converts them. One with others is checked out anew, without its index.
         path = box.remote_path.replace("/", "\\")
-        return f'cmd /c "mkdir {path} 2>NUL & cd /d {path} && git init -q && git config core.autocrlf false"'
+        convert = "(git config --local core.autocrlf | findstr true >NUL || del /q .git\\index 2>NUL & git config core.autocrlf true)"
+        return f'cmd /c "mkdir {path} 2>NUL & cd /d {path} && git init -q && {convert}"'
     return f"mkdir -p {box.remote_path} && cd {box.remote_path} && {{ test -d .git || git init -q; }}"
 
 
@@ -544,8 +545,11 @@ def box_checkout_command(box: Box, commit: str) -> str:
     if box.kind == "windows":
         path = box.remote_path.replace("/", "\\")
         guard = r"(if exist scripts\lane_guard.py python scripts\lane_guard.py check)"
+        # Other attributes can mean other line endings for files that stay the same.
+        renew = (f"(git diff --quiet HEAD {commit} -- .gitattributes 2>NUL"
+                 r" || del /q .git\index 2>NUL || ver >NUL)")
         return (
-            f'cmd /c "cd /d {path} && {guard} && '
+            f'cmd /c "cd /d {path} && {guard} && {renew} && '
             f'git checkout -q -f --detach {commit} && git clean -ffdq"'
         )
     guard = "{ ! test -f scripts/lane_guard.py || python3 scripts/lane_guard.py check; }"
@@ -1317,11 +1321,13 @@ def self_test() -> int:
     assert '"--no-verify"' in Path(__file__).read_text().split("def sync_git", 1)[1].split("\ndef ", 1)[0]
     for cmd in (box_prepare_command(lin), checkout):
         assert subprocess.run(["bash", "-n"], input=cmd, text=True).returncode == 0, cmd
-    # A Windows lane runs the same steps under cmd.exe, with line endings kept
-    # as committed and the pack commands behind PowerShell.
+    # A Windows lane runs the same steps under cmd.exe, and the pack commands
+    # behind PowerShell.
     assert box_checkout_command(win, commit) == (
         f'cmd /c "cd /d R:\\src\\compilers\\badc\\ && '
         r'(if exist scripts\lane_guard.py python scripts\lane_guard.py check) && '
+        f'(git diff --quiet HEAD {commit} -- .gitattributes 2>NUL'
+        r' || del /q .git\index 2>NUL || ver >NUL) && '
         f'git checkout -q -f --detach {commit} && git clean -ffdq"'
     ), box_checkout_command(win, commit)
     # Neither kind checks out over a tree a previous run's lane still runs
@@ -1342,7 +1348,7 @@ def self_test() -> int:
         free = subprocess.run(check, cwd=tree, capture_output=True).returncode
         assert (busy, free) == (75, 0), (busy, free)
     prepare = box_prepare_command(win)
-    assert "git init -q && git config core.autocrlf false" in prepare, prepare
+    assert "git init -q && (" in prepare and "git config core.autocrlf true)" in prepare, prepare
     assert [k for k, _ in pack_commands(win)] == ["uploadpack", "receivepack"] and not pack_commands(lin)
     if host_load.fcntl is not None:
         self_test_box_locks(lin)

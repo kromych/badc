@@ -4,8 +4,13 @@
 tests/diagnostics/*.txt text eol=lf
 # Assembly and SSA snapshots are regenerated and diffed the same way.
 tests/snapshots/** text eol=lf
+# The parts of the Rust programs in the test lists end with a line feed.
+tests/rust/*.txt text eol=lf
 # The frontend smokes' lists of expected keys, written with LF by --record.
 demos/*/expected/*.txt text eol=lf
+# The library of Rust, which the compiler embeds, is the same on every host.
+src/rust/sema/core_prelude/** text eol=lf
+src/rust/sema/std_prelude/** text eol=lf
 # These files join with LF separators into a single source per Zig module.
 src/zig/std/*.zig text eol=lf
 src/zig/compiler_rt/*.zig text eol=lf

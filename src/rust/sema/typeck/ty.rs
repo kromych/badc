@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::hash::{Hash, Hasher};
 
-use crate::hash::HashMap;
+use crate::hash::{HashMap, HashSet};
 
 use super::super::TraitId;
 use super::super::constant::ExprId;
@@ -305,6 +305,15 @@ pub(crate) const HAS_ERROR: u8 = 16;
 pub(crate) const HAS_OPAQUE: u8 = 32;
 /// Function pointers and objects, which can bind lifetimes.
 pub(crate) const HAS_BINDER: u8 = 64;
+/// Structs, enums, unions, and traits that are not public.
+pub(crate) const HAS_HIDDEN: u8 = 128;
+
+/// What a program declares without `pub`.
+#[derive(Default)]
+pub(crate) struct Hidden {
+    pub adts: HashSet<AdtId>,
+    pub traits: HashSet<TraitId>,
+}
 
 struct Entry {
     kind: TyKind,
@@ -330,6 +339,8 @@ pub(crate) struct TyTable {
     forms: HashMap<(u32, Form), u32>,
     names: Vec<Rc<str>>,
     name_ids: HashMap<Rc<str>, Symbol>,
+    /// It is complete before the first type with something of it is made.
+    pub hidden: Hidden,
     pub unit: Ty,
     pub never: Ty,
     pub bool: Ty,
@@ -514,6 +525,7 @@ impl TyTable {
             forms: HashMap::default(),
             names: Vec::new(),
             name_ids: HashMap::default(),
+            hidden: Hidden::default(),
             unit: none,
             never: none,
             bool: none,
@@ -635,6 +647,7 @@ impl TyTable {
                 }
             })
         };
+        let hidden = |is_hidden: bool| if is_hidden { HAS_HIDDEN } else { 0 };
         match kind {
             TyKind::Never
             | TyKind::Bool
@@ -646,15 +659,15 @@ impl TyTable {
             TyKind::Array(t, c) => of(t) | const_flags(*c),
             TyKind::Tuple(ts) => all(ts),
             TyKind::FnPtr(f) => all(&f.params) | of(&f.ret) | HAS_BINDER,
-            TyKind::Adt(_, a) => args(a),
+            TyKind::Adt(id, a) => args(a) | hidden(self.hidden.adts.contains(id)),
             TyKind::FnDef(_, a) => args(a),
             TyKind::Param(..) => HAS_PARAM,
-            TyKind::Proj(_, _, a) => args(a) | HAS_PROJ,
+            TyKind::Proj(id, _, a) => args(a) | HAS_PROJ | hidden(self.hidden.traits.contains(id)),
             TyKind::Closure(_, a) | TyKind::Coroutine(_, a) => args(a) | HAS_LOCAL,
             TyKind::Opaque(_, _, a) => args(a) | HAS_OPAQUE,
             TyKind::Dyn(d) => {
                 let principal = match &d.principal {
-                    Principal::Trait(_, a) => args(a),
+                    Principal::Trait(id, a) => args(a) | hidden(self.hidden.traits.contains(id)),
                     Principal::Fn(_, params, ret) => all(params) | of(ret),
                     Principal::None => 0,
                 };

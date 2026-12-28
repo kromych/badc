@@ -302,6 +302,11 @@ impl Sema {
                     let of_trait = &scope.generics.params[scope.generics.parent..];
                     let of_impl = &info.generics.params[info.generics.parent..];
                     of.check_types(of_impl, of_trait, &decl.name)?;
+                    if let Some(tr) = self.trait_impl(ours.0)?.trait_ref.clone()
+                        && let Some(why) = self.exposed_part(info.sig.ret, &tr)
+                    {
+                        return Err(error(a.ty.span, why));
+                    }
                     let declared = self.trait_clauses(theirs.0, Some(name))?;
                     let declared = (declared.own().0, &args[..]);
                     return self.compare_bounds(ours.0, own.demands.own().0, declared);

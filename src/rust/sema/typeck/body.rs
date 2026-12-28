@@ -862,7 +862,8 @@ impl Checker<'_> {
             return self.err("type annotations needed for the arguments of a function");
         }
         super::exhaustive::check_constants(&mut self.cx, &out, &self.constants)?;
-        let errors = super::exhaustive::check(&mut self.cx, &out, decl);
+        let mut errors = super::privacy::check(self.cx.sema, &out, decl);
+        errors.extend(super::exhaustive::check(&mut self.cx, &out, decl));
         let is_own = self.is_own(decl);
         self.report(errors, is_own)?;
         let borrows = super::borrows::Borrows::without_lifetimes(&mut self.cx, &out, decl);

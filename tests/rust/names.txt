@@ -403,3 +403,69 @@ fn main() {}
 31:22 type arguments are not allowed on module `shapes`
 34:18 type arguments are not allowed on module `shapes`
 37:27 type arguments are not allowed on this type
+== types that an alias or a function leads to, and that are private
+mod m {
+    struct Priv;
+    pub struct Pub<T = Alias>(pub T);
+    pub type Alias = Priv;
+    pub trait Trait { type X; }
+    impl Trait for Priv { type X = u8; }
+    pub fn get() -> Priv { Priv }
+    pub fn boxed() -> Vec<Option<Priv>> { Vec::new() }
+    pub mod inner { pub(super) struct Near; pub fn near() -> Near { Near } pub(crate) struct Own; }
+    fn here() { let a = get(); let b: Alias = a; let c = inner::near(); }
+}
+mod n { use super::m::*; pub fn there() { let c = inner::near(); let d = inner::Own; } }
+struct Named { a: m::Alias }
+fn with(a: &m::Pub) {}
+fn main() {
+    let a = m::get();
+    let v = m::boxed();
+    v.len();
+    match m::get() { x => {} }
+    m::Pub(m::get());
+    let f = || m::get();
+    let g = |x: u8| { [1u8, 2].len(); };
+    m::inner::Own;
+}
+-- errors
+12:51 type `Near` is private
+13:* *
+14:* *
+16:13 type `Priv` is private
+17:13 type `Priv` is private
+18:5 type `Priv` is private
+19:11 type `Priv` is private
+20:5 type `Priv` is private
+21:* *
+== an associated type that is less visible than its impl
+struct Bar;
+trait Priv {}
+pub trait Pub { type A; type B; type C; }
+impl Pub for u8 { type A = Bar; type B = Box<dyn Priv>; type C = u8; }
+impl Pub for Bar { type A = Bar; type B = Bar; type C = Bar; }
+impl Pub for [Bar; 2] { type A = Bar; type B = (); type C = (); }
+trait Own { type A; }
+impl Own for u8 { type A = Bar; }
+mod m { struct In; pub(crate) struct Of; impl crate::Pub for Of { type A = In; type B = Of; type C = (); } }
+fn main() {}
+-- errors
+4:* *
+9:* *
+== private types where the code can name them
+mod m {
+    struct Priv { a: u8 }
+    pub struct Pub(Priv);
+    impl Default for Pub { fn default() -> Pub { Pub(Priv { a: 3 }) } }
+    impl Pub { pub fn get(&self) -> u8 { let Priv { a } = &self.0; *a } }
+    pub fn hidden() -> impl Fn() -> u8 { let p = Priv { a: 4 }; move || p.a }
+    pub fn object() -> Box<dyn Iterator<Item = u8>> { struct Local(u8); impl Iterator for Local { type Item = u8; fn next(&mut self) -> Option<u8> { self.0 += 1; (self.0 < 3).then_some(self.0) } } Box::new(Local(0)) }
+    macro_rules! make { ($e:expr) => { $crate::m::Pub::get(&$e) } }
+    pub(crate) use make;
+}
+fn main() {
+    let p = m::Pub::default();
+    println!("{} {} {:?} {}", p.get(), m::hidden()(), m::object().collect::<Vec<_>>(), m::make!(p));
+}
+-- prints
+3 4 [1, 2] 3

@@ -1016,7 +1016,12 @@ impl<'a> Lower<'a> {
         let what = match primitive.or(found) {
             Some(TypeName::Adt(AdtId::Generic(gid)) | TypeName::Alias(gid)) => {
                 let given = Given::new(args, last);
-                return self.nominal(gid, given).map_err(|e| e.or_at(last));
+                let ty = self.nominal(gid, given).map_err(|e| e.or_at(last))?;
+                // An alias, or a default argument, can stand for something private.
+                return match self.sema.private_part(ty, mod_id) {
+                    Some(why) => self.err(span, why),
+                    None => Ok(ty),
+                };
             }
             Some(TypeName::Primitive(id)) => {
                 let what = alloc::format!("builtin type `{}`", names::path(segs));

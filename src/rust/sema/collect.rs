@@ -142,6 +142,9 @@ impl Sema {
                 ItemKind::Trait(tr) => {
                     let id = TraitId(self.traits.len() as u32);
                     self.declare_name(mod_id, &tr.name, TypeName::Trait(id), by);
+                    if by.vis != Vis::Pub && self.sources.origin(item.span) != Origin::Library {
+                        self.tys.hidden.traits.insert(id);
+                    }
                     let decl = Rc::from(tr);
                     self.traits.push(TraitTemplate { mod_id, decl });
                 }

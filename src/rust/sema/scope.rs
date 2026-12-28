@@ -382,7 +382,7 @@ impl Sema {
     }
 
     /// Whether all of `inner` is in `outer`.
-    fn is_within(&self, inner: Reach, outer: Reach) -> bool {
+    pub(super) fn is_within(&self, inner: Reach, outer: Reach) -> bool {
         match (inner, outer) {
             (_, Reach::Everywhere) => true,
             (Reach::Everywhere, Reach::Module(_)) => false,
@@ -391,7 +391,7 @@ impl Sema {
     }
 
     /// The narrower of the two, one of which contains the other.
-    fn narrower(&self, a: Reach, b: Reach) -> Reach {
+    pub(super) fn narrower(&self, a: Reach, b: Reach) -> Reach {
         if self.is_within(a, b) { a } else { b }
     }
 
@@ -827,12 +827,22 @@ impl Sema {
     }
 
     /// From where the type `adt` can be used by its name.
-    fn reach_of_adt(&self, adt: AdtId) -> Reach {
+    pub(super) fn reach_of_adt(&self, adt: AdtId) -> Reach {
         let find = || {
             let decl = self.adt_decl(adt).ok()?;
             let name = self.tys.find_symbol(&decl.name)?;
             let own = self.modules[decl.mod_id].names.types.get(&name)?.own?;
             (own.to == TypeName::Adt(adt)).then_some(own.reach)
+        };
+        find().unwrap_or(Reach::Everywhere)
+    }
+
+    pub(super) fn reach_of_trait(&self, id: TraitId) -> Reach {
+        let find = || {
+            let of = &self.traits[id.0 as usize];
+            let name = self.tys.find_symbol(&of.decl.name)?;
+            let own = self.modules[of.mod_id].names.types.get(&name)?.own?;
+            (own.to == TypeName::Trait(id)).then_some(own.reach)
         };
         find().unwrap_or(Reach::Everywhere)
     }

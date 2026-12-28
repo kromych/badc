@@ -33,6 +33,7 @@ pub(crate) mod owner;
 mod pat;
 mod path;
 mod positions;
+mod privacy;
 mod promote;
 mod recursion;
 pub(crate) mod repr;

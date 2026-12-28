@@ -14,7 +14,7 @@ use super::typeck::defs::{AdtKind, CtorKind, Res, Scope};
 use super::typeck::ty::{AdtId, Args};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
-use crate::rust::span::Span;
+use crate::rust::span::{Origin, Span};
 use crate::rust::types::*;
 
 /// What a struct or union consists of, or a variant of an enum.
@@ -217,6 +217,9 @@ impl Sema {
         }
         if has_attr(&attrs, "non_exhaustive") {
             self.non_exhaustive.insert(id);
+        }
+        if by.vis != Vis::Pub && self.sources.origin(decl.span) != Origin::Library {
+            self.tys.hidden.adts.insert(id);
         }
         self.declare_adt_name(decl.mod_id, &decl.name, id, by);
         self.queue_derives(decl, attrs);

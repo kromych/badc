@@ -13,42 +13,46 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v7   Imm(5)                                           -> -
     v8   Imm(5)                                           -> -
     v9   Imm(5)                                           -> -
-    v10  Imm(0)                                           -> -
-    v11  ImmCode(ent_pc=1)                                -> -
-    v12  Imm(0)                                           -> -
-    v13  Imm(3)                                           -> -
-    v14  Imm(1083179008)                                  -> - [f32]
-    v15  Imm(0)                                           -> -
-    v16  Imm(3)                                           -> -
-    v17  Imm(4)                                           -> -
-    v18  Imm(7)                                           -> -
-    v19  Imm(7)                                           -> -
+    v10  Imm(5)                                           -> -
+    v11  Imm(0)                                           -> -
+    v12  ImmCode(ent_pc=1)                                -> -
+    v13  Imm(0)                                           -> -
+    v14  Imm(3)                                           -> -
+    v15  Imm(1083179008)                                  -> - [f32]
+    v16  Imm(0)                                           -> -
+    v17  Imm(3)                                           -> -
+    v18  Imm(4)                                           -> -
+    v19  Imm(4)                                           -> -
     v20  Imm(7)                                           -> -
     v21  Imm(7)                                           -> -
-    v22  Imm(0)                                           -> -
-    v23  Imm(10)                                          -> -
-    v24  ImmCode(ent_pc=3)                                -> -
-    v25  Imm(1075838976)                                  -> - [f32]
-    v26  Imm(10)                                          -> -
-    v27  Imm(10)                                          -> -
-    v28  Imm(2)                                           -> -
-    v29  Imm(12)                                          -> -
-    v30  Imm(12)                                          -> -
-    v31  Imm(12)                                          -> -
+    v22  Imm(7)                                           -> -
+    v23  Imm(7)                                           -> -
+    v24  Imm(0)                                           -> -
+    v25  Imm(10)                                          -> -
+    v26  ImmCode(ent_pc=3)                                -> -
+    v27  Imm(1075838976)                                  -> - [f32]
+    v28  Imm(10)                                          -> -
+    v29  Imm(10)                                          -> -
+    v30  Imm(2)                                           -> -
+    v31  Imm(2)                                           -> -
     v32  Imm(12)                                          -> -
     v33  Imm(12)                                          -> -
     v34  Imm(12)                                          -> -
-    v35  Imm(0)                                           -> -
-    v36  Imm(1080033280)                                  -> - [f32]
-    v37  Imm(0)                                           -> -
-    v38  Imm(1073741824)                                  -> - [f32]
-    v39  Imm(1088421888)                                  -> - [f32]
-    v40  Imm(7)                                           -> -
-    v41  Imm(7)                                           -> -
-    v42  Imm(7)                                           -> -
-    v43  Imm(0)                                           -> -
-    v44  Imm(0)                                           -> x0
-    terminator Return(v44)
+    v35  Imm(12)                                          -> -
+    v36  Imm(12)                                          -> -
+    v37  Imm(12)                                          -> -
+    v38  Imm(0)                                           -> -
+    v39  Imm(1080033280)                                  -> - [f32]
+    v40  Imm(0)                                           -> -
+    v41  Imm(1073741824)                                  -> - [f32]
+    v42  Imm(1088421888)                                  -> - [f32]
+    v43  Imm(7)                                           -> -
+    v44  Imm(7)                                           -> -
+    v45  Imm(7)                                           -> -
+    v46  Imm(7)                                           -> -
+    v47  Imm(0)                                           -> -
+    v48  Imm(0)                                           -> x0
+    terminator Return(v48)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

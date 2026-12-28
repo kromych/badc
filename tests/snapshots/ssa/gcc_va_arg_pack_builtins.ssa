@@ -128,21 +128,22 @@ fn ent_pc=2 n_params=1 variadic=true locals=6
     v43  LoadLocal { off=-3, disp=16, kind=F64 }          -> d1
     v44  Binop { op=fadd, lhs=v40, rhs=v43 }              -> d0
     v45  FpCast { kind=FpToInt, value=v44 }               -> x1
-    v46  BinopI { op=mul, lhs=v45, rhs_imm=10 }           -> x1
-    v47  Extend { value=v46, kind=I32, nsw }              -> -
-    v48  Binop { op=add, lhs=v33, rhs=v46 }               -> x0
-    v49  Extend { value=v48, kind=I32 }                   -> -
-    v50  Extend { value=v20, kind=I32 }                   -> -
-    v51  Binop { op=add, lhs=v48, rhs=v20 }               -> x0
-    v52  Extend { value=v51, kind=I32 }                   -> -
-    v53  LoadLocal { off=2, kind=I32 }                    -> x1
-    v54  Binop { op=add, lhs=v51, rhs=v53 }               -> x0
-    v55  Extend { value=v54, kind=I32 }                   -> -
-    v56  Extend { value=v54, kind=I32 }                   -> -
-    v57  LifetimeEnd(-3)                                  -> -
-    v58  LifetimeEnd(0)                                   -> -
-    v59  LifetimeEnd(-6)                                  -> -
-    terminator Return(v54)
+    v46  Extend { value=v45, kind=I32, nsw }              -> -
+    v47  BinopI { op=mul, lhs=v45, rhs_imm=10 }           -> x1
+    v48  Extend { value=v47, kind=I32, nsw }              -> -
+    v49  Binop { op=add, lhs=v33, rhs=v47 }               -> x0
+    v50  Extend { value=v49, kind=I32 }                   -> -
+    v51  Extend { value=v20, kind=I32 }                   -> -
+    v52  Binop { op=add, lhs=v49, rhs=v20 }               -> x0
+    v53  Extend { value=v52, kind=I32 }                   -> -
+    v54  LoadLocal { off=2, kind=I32 }                    -> x1
+    v55  Binop { op=add, lhs=v52, rhs=v54 }               -> x0
+    v56  Extend { value=v55, kind=I32 }                   -> -
+    v57  Extend { value=v55, kind=I32 }                   -> -
+    v58  LifetimeEnd(-3)                                  -> -
+    v59  LifetimeEnd(0)                                   -> -
+    v60  LifetimeEnd(-6)                                  -> -
+    terminator Return(v55)
 ; --- SSA dump (ok=true) ent_pc=10 ---
 ; name=main
 fn ent_pc=10 n_params=0 variadic=false locals=11

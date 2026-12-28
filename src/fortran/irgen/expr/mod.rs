@@ -110,10 +110,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         match (rv, to) {
             (RVal::Scalar(v), BaseType::Integer(k)) => {
                 let i = self.to_i64(v, from);
+                let is_real = matches!(from, BaseType::Real(_));
                 let out = match k {
                     1 => self.b.extend(i, LoadKind::I8),
                     2 => self.b.extend(i, LoadKind::I16),
-                    4 => self.b.extend(i, LoadKind::I32),
+                    // 10.1.5: the result of a conversion has to fit.
+                    4 => self.b.extend_marked(i, LoadKind::I32, is_real),
                     _ => i,
                 };
                 RVal::Scalar(out)

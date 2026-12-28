@@ -2371,6 +2371,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("float_is_four_bytes.c", 0),
     row("float_long_double_suffix.c", 0),
     row("float_ternary_promote.c", 0),
+    row("float_to_int_through_a_wider_type.c", 0),
     row("float_variadic_promotion.c", 0),
     row("fnptr_param_indirection.c", 0),
     row("for_init_declaration.c", 0),

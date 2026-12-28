@@ -4913,6 +4913,28 @@ fn run_all(src: &str) -> i64 {
     run_vm(src)
 }
 
+/// A cast of an integer to a narrower type takes its low bits, also of one
+/// that a cast of a floating-point value made.
+#[test]
+fn a_narrowed_integer_from_a_float_keeps_its_low_bits() {
+    let src = r#"
+fn long low32(double d) @noinline => (int)(long)d;
+fn long low16(double d) @noinline => (short)(long)d;
+fn long low8(double d) @noinline => (ichar)(uint)d;
+fn long direct(double d) @noinline => (int)d;
+fn int main() {
+    double d = 3000040136;
+    double* p = &d;
+    if (low32(*p) != -1294927160) return 1;
+    if (low16(*p) != -1336) return 2;
+    if (low8(*p) != -56) return 3;
+    if (direct(-*p / 2) != -1500020068) return 4;
+    return 0;
+}
+"#;
+    assert_eq!(run_all(src), 0);
+}
+
 #[test]
 fn arithmetic_control_flow_and_recursion() {
     let src = r#"

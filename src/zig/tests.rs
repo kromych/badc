@@ -1398,6 +1398,35 @@ pub fn main() u8 {
     );
 }
 
+/// `@truncate` takes the low bits of an integer that `@intFromFloat` made;
+/// `@intFromFloat` on its own needs a value that fits its type.
+#[test]
+fn a_truncated_integer_from_a_float_keeps_its_low_bits() {
+    run_zig_both(
+        r#"
+noinline fn low32(d: f64) i64 {
+    const wide: i64 = @intFromFloat(d);
+    return @as(i32, @truncate(wide));
+}
+noinline fn low16(d: f64) i64 {
+    return @as(i16, @truncate(@as(i64, @intFromFloat(d))));
+}
+noinline fn direct(d: f64) i64 {
+    return @as(i32, @intFromFloat(d));
+}
+pub fn main() u8 {
+    var d: f64 = 3000040136;
+    _ = &d;
+    if (low32(d) != -1294927160) return 1;
+    if (low16(d) != -1336) return 2;
+    if (direct(-d / 2) != -1500020068) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn f16_runtime_ops_nested_packed_structs_and_bitops() {
     run_zig_opt_verified(

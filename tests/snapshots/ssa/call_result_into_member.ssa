@@ -1381,17 +1381,18 @@ fn ent_pc=35 n_params=1 variadic=false locals=2
     v24  LocalAddr(-2)                                    -> -
     v25  LoadLocal { off=-2, kind=F32 }                   -> d0 [f32]
     v26  FpCast { kind=FpToInt, value=v25 }               -> x0
-    v27  Imm(0)                                           -> -
-    v28  Binop { op=eq, lhs=v26, rhs=v1 }                 -> x0
-    v29  BinopI { op=ne, lhs=v28, rhs_imm=0 }             -> - [cmp32]
-    v30  Imm(0)                                           -> -
+    v27  Extend { value=v26, kind=I32, nsw }              -> -
+    v28  Imm(0)                                           -> -
+    v29  Binop { op=eq, lhs=v26, rhs=v1 }                 -> x0 [cmp32]
+    v30  BinopI { op=ne, lhs=v29, rhs_imm=0 }             -> - [cmp32]
+    v31  Imm(0)                                           -> -
     terminator Jmp(b2)
   block 2  start_pc=0
-    v31  Phi { incoming=[b3:v22, b1:v28], kind=I64 }      -> x0
-    v32  Imm(0)                                           -> -
-    v33  Extend { value=v31, kind=I32 }                   -> -
-    v34  LifetimeEnd(-2)                                  -> -
-    terminator Return(v31)
+    v32  Phi { incoming=[b3:v22, b1:v29], kind=I64 }      -> x0
+    v33  Imm(0)                                           -> -
+    v34  Extend { value=v32, kind=I32 }                   -> -
+    v35  LifetimeEnd(-2)                                  -> -
+    terminator Return(v32)
   block 3  start_pc=0
     terminator Jmp(b2)
 ; --- SSA dump (ok=true) ent_pc=36 ---
@@ -1452,18 +1453,19 @@ fn ent_pc=37 n_params=1 variadic=false locals=14
     v27  LocalAddr(-7)                                    -> -
     v28  LoadLocal { off=-7, kind=F32 }                   -> d0 [f32]
     v29  FpCast { kind=FpToInt, value=v28 }               -> x0
-    v30  Imm(0)                                           -> -
-    v31  Binop { op=eq, lhs=v29, rhs=v1 }                 -> x0
-    v32  BinopI { op=ne, lhs=v31, rhs_imm=0 }             -> - [cmp32]
-    v33  Imm(0)                                           -> -
+    v30  Extend { value=v29, kind=I32, nsw }              -> -
+    v31  Imm(0)                                           -> -
+    v32  Binop { op=eq, lhs=v29, rhs=v1 }                 -> x0 [cmp32]
+    v33  BinopI { op=ne, lhs=v32, rhs_imm=0 }             -> - [cmp32]
+    v34  Imm(0)                                           -> -
     terminator Jmp(b2)
   block 2  start_pc=0
-    v34  Phi { incoming=[b3:v25, b1:v31], kind=I64 }      -> x0
-    v35  Imm(0)                                           -> -
-    v36  Extend { value=v34, kind=I32 }                   -> -
-    v37  LifetimeEnd(-7)                                  -> -
-    v38  LifetimeEnd(-14)                                 -> -
-    terminator Return(v34)
+    v35  Phi { incoming=[b3:v25, b1:v32], kind=I64 }      -> x0
+    v36  Imm(0)                                           -> -
+    v37  Extend { value=v35, kind=I32 }                   -> -
+    v38  LifetimeEnd(-7)                                  -> -
+    v39  LifetimeEnd(-14)                                 -> -
+    terminator Return(v35)
   block 3  start_pc=0
     terminator Jmp(b2)
 ; --- SSA dump (ok=true) ent_pc=38 ---
@@ -1509,17 +1511,18 @@ fn ent_pc=38 n_params=1 variadic=false locals=2
     v33  LocalAddr(-2)                                    -> -
     v34  LoadLocal { off=-2, kind=F32 }                   -> d0 [f32]
     v35  FpCast { kind=FpToInt, value=v34 }               -> x0
-    v36  Imm(0)                                           -> -
-    v37  Binop { op=eq, lhs=v35, rhs=v1 }                 -> x0
-    v38  BinopI { op=ne, lhs=v37, rhs_imm=0 }             -> - [cmp32]
-    v39  Imm(0)                                           -> -
+    v36  Extend { value=v35, kind=I32, nsw }              -> -
+    v37  Imm(0)                                           -> -
+    v38  Binop { op=eq, lhs=v35, rhs=v1 }                 -> x0 [cmp32]
+    v39  BinopI { op=ne, lhs=v38, rhs_imm=0 }             -> - [cmp32]
+    v40  Imm(0)                                           -> -
     terminator Jmp(b2)
   block 2  start_pc=0
-    v40  Phi { incoming=[b3:v31, b1:v37], kind=I64 }      -> x0
-    v41  Imm(0)                                           -> -
-    v42  Extend { value=v40, kind=I32 }                   -> -
-    v43  LifetimeEnd(-2)                                  -> -
-    terminator Return(v40)
+    v41  Phi { incoming=[b3:v31, b1:v38], kind=I64 }      -> x0
+    v42  Imm(0)                                           -> -
+    v43  Extend { value=v41, kind=I32 }                   -> -
+    v44  LifetimeEnd(-2)                                  -> -
+    terminator Return(v41)
   block 3  start_pc=0
     terminator Jmp(b2)
 ; --- SSA dump (ok=true) ent_pc=39 ---
@@ -1588,18 +1591,19 @@ fn ent_pc=40 n_params=1 variadic=false locals=14
     v27  LocalAddr(-7)                                    -> -
     v28  LoadLocal { off=-7, kind=F32 }                   -> d0 [f32]
     v29  FpCast { kind=FpToInt, value=v28 }               -> x0
-    v30  Imm(0)                                           -> -
-    v31  Binop { op=eq, lhs=v29, rhs=v1 }                 -> x0
-    v32  BinopI { op=ne, lhs=v31, rhs_imm=0 }             -> - [cmp32]
-    v33  Imm(0)                                           -> -
+    v30  Extend { value=v29, kind=I32, nsw }              -> -
+    v31  Imm(0)                                           -> -
+    v32  Binop { op=eq, lhs=v29, rhs=v1 }                 -> x0 [cmp32]
+    v33  BinopI { op=ne, lhs=v32, rhs_imm=0 }             -> - [cmp32]
+    v34  Imm(0)                                           -> -
     terminator Jmp(b2)
   block 2  start_pc=0
-    v34  Phi { incoming=[b3:v25, b1:v31], kind=I64 }      -> x0
-    v35  Imm(0)                                           -> -
-    v36  Extend { value=v34, kind=I32 }                   -> -
-    v37  LifetimeEnd(-7)                                  -> -
-    v38  LifetimeEnd(-14)                                 -> -
-    terminator Return(v34)
+    v35  Phi { incoming=[b3:v25, b1:v32], kind=I64 }      -> x0
+    v36  Imm(0)                                           -> -
+    v37  Extend { value=v35, kind=I32 }                   -> -
+    v38  LifetimeEnd(-7)                                  -> -
+    v39  LifetimeEnd(-14)                                 -> -
+    terminator Return(v35)
   block 3  start_pc=0
     terminator Jmp(b2)
 ; --- SSA dump (ok=true) ent_pc=41 ---

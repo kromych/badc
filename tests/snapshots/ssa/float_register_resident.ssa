@@ -172,8 +172,9 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v166 Imm(0)                                           -> -
     v167 Imm(0)                                           -> - [f32]
     v168 Imm(45)                                          -> -
-    v169 Imm(45)                                          -> x0
-    terminator Return(v169)
+    v169 Imm(45)                                          -> -
+    v170 Imm(45)                                          -> x0
+    terminator Return(v170)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

@@ -685,7 +685,7 @@ Disassembly of section .text:
                	str	x20, [sp, #-0x30]!
                	stp	x29, x30, [sp, #0x20]
                	add	x29, sp, #0x20
-               	sxtw	x20, w0
+               	mov	x20, x0
                	mov	x0, #0x55               // =85
                	strb	w0, [sp, #0x1c]
                	mov	x0, x20
@@ -702,7 +702,7 @@ Disassembly of section .text:
                	b.ne	<addr>
                	ldr	s0, [sp, #0x10]
                	fcvtzs	x0, s0
-               	cmp	x0, x20
+               	cmp	w0, w20
                	cset	x1, eq
                	mov	x0, x1
                	ldp	x29, x30, [sp, #0x20]
@@ -736,7 +736,7 @@ Disassembly of section .text:
                	str	x20, [sp, #-0x90]!
                	stp	x29, x30, [sp, #0x80]
                	add	x29, sp, #0x80
-               	sxtw	x20, w0
+               	mov	x20, x0
                	add	x0, sp, #0x48
                	stp	xzr, xzr, [x0]
                	stp	xzr, xzr, [x0, #0x10]
@@ -753,7 +753,7 @@ Disassembly of section .text:
                	b.ne	<addr>
                	ldr	s0, [sp, #0x10]
                	fcvtzs	x0, s0
-               	cmp	x0, x20
+               	cmp	w0, w20
                	cset	x1, eq
                	mov	x0, x1
                	ldp	x29, x30, [sp, #0x80]
@@ -764,7 +764,7 @@ Disassembly of section .text:
                	str	x20, [sp, #-0x30]!
                	stp	x29, x30, [sp, #0x20]
                	add	x29, sp, #0x20
-               	sxtw	x20, w0
+               	mov	x20, x0
                	mov	x0, #0x55               // =85
                	strb	w0, [sp, #0x1c]
                	mov	x0, x20
@@ -785,7 +785,7 @@ Disassembly of section .text:
                	b.ne	<addr>
                	ldr	s0, [sp, #0x10]
                	fcvtzs	x0, s0
-               	cmp	x0, x20
+               	cmp	w0, w20
                	cset	x1, eq
                	mov	x0, x1
                	ldp	x29, x30, [sp, #0x20]
@@ -823,7 +823,7 @@ Disassembly of section .text:
                	str	x20, [sp, #-0x90]!
                	stp	x29, x30, [sp, #0x80]
                	add	x29, sp, #0x80
-               	sxtw	x20, w0
+               	mov	x20, x0
                	add	x0, sp, #0x48
                	stp	xzr, xzr, [x0]
                	stp	xzr, xzr, [x0, #0x10]
@@ -840,7 +840,7 @@ Disassembly of section .text:
                	b.ne	<addr>
                	ldr	s0, [sp, #0x10]
                	fcvtzs	x0, s0
-               	cmp	x0, x20
+               	cmp	w0, w20
                	cset	x1, eq
                	mov	x0, x1
                	ldp	x29, x30, [sp, #0x80]

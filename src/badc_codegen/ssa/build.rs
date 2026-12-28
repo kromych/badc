@@ -1961,6 +1961,15 @@ impl SsaBuilder {
         id
     }
 
+    /// A float truncated to `int`, in a language that defines the conversion
+    /// only where the value fits (C17 6.3.1.4p1), as the mark of the extension
+    /// states. A conversion to a wider type and from there to `int` drops the
+    /// upper bits, and takes [`Self::extend`].
+    pub fn fp_to_fitting_int(&mut self, value: ValueId) -> ValueId {
+        let v = self.fp_cast(FpCastKind::FpToInt, value);
+        self.extend_marked(v, LoadKind::I32, true)
+    }
+
     /// `Inst::FpCast` producing a single-precision result. Used for the
     /// direct `int -> float` conversion (C99 6.3.1.4): the per-arch emit
     /// picks the single-precision converter (`scvtf s` / `cvtsi2ss`) from

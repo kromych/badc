@@ -1107,7 +1107,7 @@ fn run_one(func: &mut FunctionSsa) {
             redirect[idx] = Some(lhs);
             continue;
         }
-        let Inst::Extend { value, kind, .. } = inst else {
+        let Inst::Extend { value, kind, nsw } = inst else {
             continue;
         };
         let load_covers = narrow_int_load(&func.insts, *value)
@@ -1119,9 +1119,10 @@ fn run_one(func: &mut FunctionSsa) {
                     lbits < ebits
                 }
             });
-        // A conversion to `int` is already the sign-extended value for
-        // every operand it is defined on (C17 6.3.1.4p1).
-        let converted = *kind == LoadKind::I32
+        // A marked extension of a conversion from floating point is one to
+        // `int`, whose 64-bit result fits (`SsaBuilder::fp_to_fitting_int`).
+        let converted = *nsw
+            && *kind == LoadKind::I32
             && matches!(
                 func.insts.get(*value as usize),
                 Some(Inst::FpCast {
@@ -2126,6 +2127,46 @@ mod tests {
             terminator: Terminator::Return(None),
         };
         fresh(insts, vec![block])
+    }
+
+    /// The 64-bit result of a conversion from floating point is an `int` where
+    /// the extension over it is marked. Another one drops the upper bits.
+    #[test]
+    fn a_marked_extension_of_a_conversion_from_a_float_goes() {
+        for (nsw, stored) in [(true, 1), (false, 2)] {
+            let insts = vec![
+                Inst::ParamRef {
+                    idx: 0,
+                    kind: LoadKind::F64,
+                },
+                Inst::FpCast {
+                    kind: FpCastKind::FpToInt,
+                    value: 0,
+                },
+                Inst::Extend {
+                    value: 1,
+                    kind: LoadKind::I32,
+                    nsw,
+                },
+                Inst::StoreLocal {
+                    off: -1,
+                    disp: 0,
+                    value: 2,
+                    kind: StoreKind::I64,
+                    volatile: false,
+                    nsw: false,
+                },
+            ];
+            let block = Block {
+                start_pc: 0,
+                term_src: Default::default(),
+                inst_range: 0..4,
+                terminator: Terminator::Return(None),
+            };
+            let mut f = fresh(insts, vec![block]);
+            run_one(&mut f);
+            assert!(matches!(f.insts[3], Inst::StoreLocal { value, .. } if value == stored));
+        }
     }
 
     /// The marks of the extensions of a block of `insts`, whose last value is

@@ -139,15 +139,16 @@ fn ent_pc=3 n_params=1 variadic=false locals=2
     v10  LocalAddr(-1)                                    -> -
     v11  LoadLocal { off=-1, kind=F32 }                   -> d0 [f32]
     v12  FpCast { kind=FpToInt, value=v11 }               -> x0
-    v13  LocalAddr(-2)                                    -> -
-    v14  BinopI { op=add, lhs=v8, rhs_imm=4 }             -> -
-    v15  StoreLocal { off=-2, disp=4, value=v12, kind=I32 } -> -
-    v16  LocalAddr(-2)                                    -> -
-    v17  LifetimeEnd(-2)                                  -> -
-    v18  LifetimeEnd(-1)                                  -> -
-    v19  LoadLocal { off=-2, kind=I64 }                   -> x0
-    v20  AggParts { desc=0, parts=[v19], fp_mask=0x0 }    -> -
-    terminator Return(v20)
+    v13  Extend { value=v12, kind=I32, nsw }              -> -
+    v14  LocalAddr(-2)                                    -> -
+    v15  BinopI { op=add, lhs=v8, rhs_imm=4 }             -> -
+    v16  StoreLocal { off=-2, disp=4, value=v12, kind=I32 } -> -
+    v17  LocalAddr(-2)                                    -> -
+    v18  LifetimeEnd(-2)                                  -> -
+    v19  LifetimeEnd(-1)                                  -> -
+    v20  LoadLocal { off=-2, kind=I64 }                   -> x0
+    v21  AggParts { desc=0, parts=[v20], fp_mask=0x0 }    -> -
+    terminator Return(v21)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=bump
 fn ent_pc=4 n_params=1 variadic=false locals=2
@@ -282,18 +283,19 @@ fn ent_pc=6 n_params=2 variadic=false locals=2
     v40  LocalAddr(-2)                                    -> -
     v41  Load { addr=v8, disp=-16, kind=F64 }             -> d0
     v42  FpCast { kind=FpToInt, value=v41 }               -> x7
-    v43  Binop { op=add, lhs=v39, rhs=v42 }               -> x2
-    v44  Store { addr=v38, disp=0, value=v43, kind=I32 pc_rel } -> -
-    v45  Extend { value=v43, kind=I32 }                   -> -
+    v43  Extend { value=v42, kind=I32, nsw }              -> -
+    v44  Binop { op=add, lhs=v39, rhs=v42 }               -> x2
+    v45  Store { addr=v38, disp=0, value=v44, kind=I32 pc_rel } -> -
+    v46  Extend { value=v44, kind=I32 }                   -> -
     terminator Jmp(b1)
   block 5  start_pc=0
-    v46  ImmData(16)                                      -> -
-    v47  Load { addr=v46, disp=0, kind=I32 pc_rel }       -> x2
-    v48  LocalAddr(-2)                                    -> -
-    v49  Load { addr=v8, disp=-16, kind=I32 }             -> x7
-    v50  Binop { op=add, lhs=v47, rhs=v49 }               -> x2
-    v51  Store { addr=v46, disp=0, value=v50, kind=I32 pc_rel } -> -
-    v52  Extend { value=v50, kind=I32 }                   -> -
+    v47  ImmData(16)                                      -> -
+    v48  Load { addr=v47, disp=0, kind=I32 pc_rel }       -> x2
+    v49  LocalAddr(-2)                                    -> -
+    v50  Load { addr=v8, disp=-16, kind=I32 }             -> x7
+    v51  Binop { op=add, lhs=v48, rhs=v50 }               -> x2
+    v52  Store { addr=v47, disp=0, value=v51, kind=I32 pc_rel } -> -
+    v53  Extend { value=v51, kind=I32 }                   -> -
     terminator Jmp(b1)
   block 6  start_pc=0
     v24  Imm(0)                                           -> -

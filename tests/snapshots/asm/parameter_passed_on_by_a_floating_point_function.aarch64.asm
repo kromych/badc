@@ -57,7 +57,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	b.ne	<addr>
                	fcvtzs	x0, d8
-               	cmp	x0, #0x1c8
+               	cmp	w0, #0x1c8
                	cset	x0, eq
                	cmp	w0, #0x0
                	cset	x0, eq

@@ -86,21 +86,22 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v32  Imm(4613374868287651840)                         -> -
     v33  Imm(-4609997168567123968)                        -> -
     v34  Imm(-2)                                          -> -
-    v35  Imm(0)                                           -> -
+    v35  Imm(-2)                                          -> -
     v36  Imm(0)                                           -> -
-    v37  Imm(4748581863621132288)                         -> -
-    v38  Imm(3000000000)                                  -> -
-    v39  Imm(0)                                           -> -
+    v37  Imm(0)                                           -> -
+    v38  Imm(4748581863621132288)                         -> -
+    v39  Imm(3000000000)                                  -> -
     v40  Imm(0)                                           -> -
     v41  Imm(0)                                           -> -
     v42  Imm(0)                                           -> -
-    v43  Imm(4890909195324358656)                         -> -
-    v44  Imm(-4332462841530417152)                        -> -
-    v45  Imm(-9223372036854775808)                        -> -
+    v43  Imm(0)                                           -> -
+    v44  Imm(4890909195324358656)                         -> -
+    v45  Imm(-4332462841530417152)                        -> -
     v46  Imm(-9223372036854775808)                        -> -
-    v47  Imm(0)                                           -> -
-    v48  Extend { value=v27, kind=I32 }                   -> -
+    v47  Imm(-9223372036854775808)                        -> -
+    v48  Imm(0)                                           -> -
     v49  Extend { value=v27, kind=I32 }                   -> -
+    v50  Extend { value=v27, kind=I32 }                   -> -
     terminator Return(v27)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

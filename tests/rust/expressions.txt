@@ -669,6 +669,15 @@ fn f(p: *const dyn A) -> *const (dyn A + Send) { p as *const (dyn A + Send) }
 fn main() {}
 -- error
 2:50 cannot add auto trait `Send` to dyn bound via pointer cast
+== a cast of a floating-point number goes through each type
+#[inline(never)] fn low32(d: f64) -> i64 { d as i64 as i32 as i64 } #[inline(never)] fn low16(d: f64) -> i64 { d as i64 as i16 as i64 }
+#[inline(never)] fn low8(d: f64) -> i64 { d as u32 as i8 as i64 } #[inline(never)] fn direct(d: f64) -> i64 { d as i32 as i64 }
+#[inline(never)] fn at(p: &[i32], d: f64) -> i32 { p[(d as i64 as i32 + 2) as usize] }
+fn main() { let d = std::hint::black_box(3000040136.0); println!("{} {} {} {} {}", low32(d), low16(d), low8(d), direct(d), direct(-d));
+  println!("{} {}", at(&[10, 20, 30, 40], 4294967295.0), low32(f64::NAN)); }
+-- prints
+-1294927160 -1336 -56 2147483647 -2147483648
+20 0
 == a cast of a number to a character
 fn f(x: u32) -> char { x as char }
 fn main() {}

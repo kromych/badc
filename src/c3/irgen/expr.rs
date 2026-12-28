@@ -2440,7 +2440,11 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 } else {
                     v
                 };
-                let unsigned = self.m.typed.types.int_info(ut).is_some_and(|(_, s)| !s);
+                let target = self.m.typed.types.int_info(ut);
+                if target == Some((32, true)) {
+                    return self.b.fp_to_fitting_int(v64);
+                }
+                let unsigned = target.is_some_and(|(_, s)| !s);
                 let kind = if unsigned {
                     FpCastKind::UFpToInt
                 } else {

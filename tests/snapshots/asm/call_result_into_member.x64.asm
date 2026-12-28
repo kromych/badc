@@ -912,7 +912,7 @@ Disassembly of section .text:
 <local_F3>:
                	subq	$0x20, %rsp
                	pushq	%rbx
-               	movslq	%edi, %rbx
+               	movq	%rdi, %rbx
                	movb	$0x55, 0x1c(%rsp)
                	movq	%rbx, %rdi
                	callq	<addr>
@@ -928,7 +928,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movss	0x10(%rsp), %xmm0
                	cvttss2si	%xmm0, %rax
-               	cmpq	%rbx, %rax
+               	cmpl	%ebx, %eax
                	sete	%al
                	movzbq	%al, %rax
                	popq	%rbx
@@ -981,7 +981,7 @@ Disassembly of section .text:
                	subq	$0x80, %rsp
                	pushq	%rbx
                	subq	$0x40, %rsp
-               	movslq	%edi, %rbx
+               	movq	%rdi, %rbx
                	leaq	0x50(%rsp), %r9
                	xorps	%xmm14, %xmm14
                	movups	%xmm14, (%r9)
@@ -1014,7 +1014,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movss	0x88(%rsp), %xmm0
                	cvttss2si	%xmm0, %rax
-               	cmpq	%rbx, %rax
+               	cmpl	%ebx, %eax
                	sete	%al
                	movzbq	%al, %rax
                	addq	$0x40, %rsp
@@ -1025,7 +1025,7 @@ Disassembly of section .text:
 <local_FI>:
                	subq	$0x20, %rsp
                	pushq	%rbx
-               	movslq	%edi, %rbx
+               	movq	%rdi, %rbx
                	movb	$0x55, 0x1c(%rsp)
                	movq	%rbx, %rdi
                	callq	<addr>
@@ -1046,7 +1046,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movss	0x10(%rsp), %xmm0
                	cvttss2si	%xmm0, %rax
-               	cmpq	%rbx, %rax
+               	cmpl	%ebx, %eax
                	sete	%al
                	movzbq	%al, %rax
                	popq	%rbx
@@ -1098,7 +1098,7 @@ Disassembly of section .text:
                	subq	$0x80, %rsp
                	pushq	%rbx
                	subq	$0x40, %rsp
-               	movslq	%edi, %rbx
+               	movq	%rdi, %rbx
                	leaq	0x50(%rsp), %r9
                	xorps	%xmm14, %xmm14
                	movups	%xmm14, (%r9)
@@ -1131,7 +1131,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movss	0x88(%rsp), %xmm0
                	cvttss2si	%xmm0, %rax
-               	cmpq	%rbx, %rax
+               	cmpl	%ebx, %eax
                	sete	%al
                	movzbq	%al, %rax
                	addq	$0x40, %rsp

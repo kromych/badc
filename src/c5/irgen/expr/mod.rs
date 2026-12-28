@@ -694,6 +694,10 @@ impl<'a> Walker<'a> {
                 let d = b.fp_widen_to_f64(v);
                 return b.fp_cast(FpCastKind::UFpToInt, d);
             }
+            // The default level takes the 64-bit result as it is, which fits.
+            if self.optimize && super::access::load_kind_for(to_ty, self.target) == LoadKind::I32 {
+                return b.fp_to_fitting_int(v);
+            }
             return b.fp_cast(FpCastKind::FpToInt, v);
         }
         // FP-to-FP cast (C99 6.3.1.5): `(double)f` widens, `(float)d`

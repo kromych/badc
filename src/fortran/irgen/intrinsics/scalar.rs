@@ -91,8 +91,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let mut fpm = FpMask::EMPTY;
                 fpm.set(0);
                 let r = self.b.call_c(round_b, alloc::vec![f], fpm, true);
-                let i = self.b.fp_cast(FpCastKind::FpToInt, r);
-                self.coerce_rval_base(RVal::Scalar(i), BaseType::INT8, res_base)
+                self.coerce_rval_base(RVal::Scalar(r), BaseType::Real(8), res_base)
             }
             Floor | Ceiling => {
                 let Some((RVal::Scalar(v), bt)) = arg0 else {
@@ -105,8 +104,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     Intrinsic::Ceil
                 };
                 let r = self.b.intrinsic(intr as i64, alloc::vec![f]);
-                let i = self.b.fp_cast(FpCastKind::FpToInt, r);
-                self.coerce_rval_base(RVal::Scalar(i), BaseType::INT8, res_base)
+                self.coerce_rval_base(RVal::Scalar(r), BaseType::Real(8), res_base)
             }
             Aint | Anint => {
                 let Some((RVal::Scalar(v), bt)) = arg0 else {

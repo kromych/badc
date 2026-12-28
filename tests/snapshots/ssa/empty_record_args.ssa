@@ -54,18 +54,19 @@ fn ent_pc=2 n_params=7 variadic=false locals=3
     v19  Imm(1200)                                        -> -
     v20  Imm(0)                                           -> -
     v21  FpCast { kind=FpToInt, value=v5 }                -> x0
-    v22  BinopI { op=mul, lhs=v21, rhs_imm=10 }           -> x0
-    v23  Extend { value=v22, kind=I32, nsw }              -> -
-    v24  BinopI { op=add, lhs=v22, rhs_imm=1200 }         -> x0
-    v25  Extend { value=v24, kind=I32, nsw }              -> -
-    v26  Imm(0)                                           -> -
-    v27  BinopI { op=add, lhs=v24, rhs_imm=4 }            -> x0
-    v28  Extend { value=v27, kind=I32, nsw }              -> -
-    v29  Extend { value=v27, kind=I32 }                   -> -
-    v30  LifetimeEnd(-3)                                  -> -
-    v31  LifetimeEnd(-2)                                  -> -
-    v32  LifetimeEnd(-1)                                  -> -
-    terminator Return(v27)
+    v22  Extend { value=v21, kind=I32, nsw }              -> -
+    v23  BinopI { op=mul, lhs=v21, rhs_imm=10 }           -> x0
+    v24  Extend { value=v23, kind=I32, nsw }              -> -
+    v25  BinopI { op=add, lhs=v23, rhs_imm=1200 }         -> x0
+    v26  Extend { value=v25, kind=I32, nsw }              -> -
+    v27  Imm(0)                                           -> -
+    v28  BinopI { op=add, lhs=v25, rhs_imm=4 }            -> x0
+    v29  Extend { value=v28, kind=I32, nsw }              -> -
+    v30  Extend { value=v28, kind=I32 }                   -> -
+    v31  LifetimeEnd(-3)                                  -> -
+    v32  LifetimeEnd(-2)                                  -> -
+    v33  LifetimeEnd(-1)                                  -> -
+    terminator Return(v28)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=last
 fn ent_pc=3 n_params=3 variadic=false locals=1
@@ -154,15 +155,16 @@ fn ent_pc=5 n_params=1 variadic=true locals=4
     v41  Extend { value=v40, kind=I32, nsw }              -> -
     v42  Imm(0)                                           -> -
     v43  FpCast { kind=FpToInt, value=v25 }               -> x1
-    v44  BinopI { op=mul, lhs=v43, rhs_imm=1000 }         -> x1
-    v45  Extend { value=v44, kind=I32, nsw }              -> -
-    v46  Binop { op=add, lhs=v40, rhs=v44 }               -> x0
-    v47  Extend { value=v46, kind=I32, nsw }              -> -
-    v48  Extend { value=v46, kind=I32 }                   -> -
-    v49  LifetimeEnd(-4)                                  -> -
+    v44  Extend { value=v43, kind=I32, nsw }              -> -
+    v45  BinopI { op=mul, lhs=v43, rhs_imm=1000 }         -> x1
+    v46  Extend { value=v45, kind=I32, nsw }              -> -
+    v47  Binop { op=add, lhs=v40, rhs=v45 }               -> x0
+    v48  Extend { value=v47, kind=I32, nsw }              -> -
+    v49  Extend { value=v47, kind=I32 }                   -> -
     v50  LifetimeEnd(-4)                                  -> -
-    v51  LifetimeEnd(-3)                                  -> -
-    terminator Return(v46)
+    v51  LifetimeEnd(-4)                                  -> -
+    v52  LifetimeEnd(-3)                                  -> -
+    terminator Return(v47)
 ; --- SSA dump (ok=true) ent_pc=6 ---
 ; name=main
 fn ent_pc=6 n_params=0 variadic=false locals=5

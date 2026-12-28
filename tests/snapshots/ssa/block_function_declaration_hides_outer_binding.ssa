@@ -153,10 +153,11 @@ fn ent_pc=20 n_params=2 variadic=false locals=0
     v10  Imm(4621819117588971520)                         -> -
     v11  Binop { op=fmul, lhs=v3, rhs=v10 }               -> d0
     v12  FpCast { kind=FpToInt, value=v11 }               -> x1
-    v13  Binop { op=add, lhs=v6, rhs=v12 }                -> x0
-    v14  Extend { value=v13, kind=I32, nsw }              -> -
-    v15  Extend { value=v13, kind=I32 }                   -> -
-    terminator Return(v13)
+    v13  Extend { value=v12, kind=I32, nsw }              -> -
+    v14  Binop { op=add, lhs=v6, rhs=v12 }                -> x0
+    v15  Extend { value=v14, kind=I32, nsw }              -> -
+    v16  Extend { value=v14, kind=I32 }                   -> -
+    terminator Return(v14)
 ; --- SSA dump (ok=true) ent_pc=21 ---
 ; name=big
 fn ent_pc=21 n_params=1 variadic=false locals=0

@@ -230,6 +230,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let v = float_to_limbs(&mut self.b, fv, n);
                     return self.store_int_limbs(&v, dst_ty);
                 }
+                if signed && bits == 32 {
+                    return IrVal::Scalar(self.b.fp_to_fitting_int(fv));
+                }
                 let fk = if signed {
                     FpCastKind::FpToInt
                 } else {

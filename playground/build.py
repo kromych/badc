@@ -26,7 +26,7 @@ EXAMPLES_JS = HERE / "site" / "examples.js"
 EXAMPLE_FILES = HERE / "site" / "examples"
 LIMITS_JS = HERE / "site" / "limits.js"
 # The languages an example may come in, in the order the page offers them.
-LANGS = ("c", "modula2", "hare", "c3", "zig", "fortran", "asm")
+LANGS = ("c", "modula2", "hare", "c3", "zig", "fortran", "rust", "asm")
 TARGET = "wasm32-unknown-unknown"
 # The wasm features rustc enables for the target, by its names, and the
 # wasm-opt flags that allow them. wasm-opt is told each one, so the result
@@ -58,8 +58,9 @@ def wasm_opt_features() -> list[str]:
 
 def lead_first(lang: str, files: list[dict]) -> list[dict]:
     """The files with the one the editor opens first: the assembly source, or
-    `main.*`, the Modula-2 program module, or the Fortran `PROGRAM` unit; the
-    language's own sources come before C ones, and headers last."""
+    `main.*`, the root of a Rust library, the Modula-2 program module, or the
+    Fortran `PROGRAM` unit; the language's own sources come before C ones, and
+    headers last."""
     def rank(f: dict) -> int:
         name = f["name"]
         if lang == "asm":
@@ -67,6 +68,7 @@ def lead_first(lang: str, files: list[dict]) -> list[dict]:
         program = re.match(r"\s*(\(\*.*?\*\)\s*)*MODULE\s", f["content"], re.S)
         f_prog = re.search(r"(?im)^\s*program\b", f["content"])
         if (name.startswith("main.")
+                or (lang == "rust" and name == "lib.rs")
                 or (name.endswith(".mod") and program)
                 or (lang == "fortran" and f_prog)):
             return 0

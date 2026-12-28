@@ -737,7 +737,7 @@ export const MCP_TOOLS = [
   {
     name: "playground_load_starter",
     description:
-      "Load a clean, compiling starter template for any (target, binary_kind, language) combination: C, Assembly, Zig, C3, Hare, Modula-2, Fortran, Windows Driver (.sys), UEFI (.efi), Freestanding ELF, Shared Library, or macOS Bundle.",
+      "Load a clean, compiling starter template for any (target, binary_kind, language) combination: C, Assembly, Zig, C3, Hare, Modula-2, Fortran, Rust, Windows Driver (.sys), UEFI (.efi), Freestanding ELF, Shared Library, or macOS Bundle.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1170,7 +1170,7 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
 
   function validateCompilable(files) {
     if (!files.some((f) => isCompilableFilename(f.name))) {
-      return "Project has no compilable source file (.c, .zig, .c3, .ha, .mod, .f90, .s, .S).";
+      return "Project has no compilable source file (.c, .zig, .c3, .ha, .mod, .f90, .rs, .s, .S).";
     }
     const bytes = projectTotalBytes(files);
     if (bytes > MAX_PROJECT_BYTES) {
@@ -2433,6 +2433,7 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
             target: proj.target,
             flags: proj.flags,
             files: proj.files,
+            activeFile: proj.activeFile,
             startAction,
             breakpoints: bps,
           },

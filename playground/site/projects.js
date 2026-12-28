@@ -86,7 +86,7 @@ export function defaultContentForNewFile(name, existingFiles = []) {
     const firstHeader = existingFiles.find((f) => f.name.toLowerCase().endsWith(".h"));
     return firstHeader ? `#include "${firstHeader.name}"\n\n` : `/* ${name} */\n`;
   }
-  if (kind === "zig" || kind === "hare") {
+  if (kind === "zig" || kind === "hare" || kind === "rust") {
     return `// ${name}\n`;
   }
   if (kind === "c3") {

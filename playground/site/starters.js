@@ -576,6 +576,22 @@ contains
     end function fib
 end program fibonacci
 `,
+  rust: `// Rust, checked and compiled by badc's own frontend
+fn fib(n: u32) -> u64 {
+    let (mut a, mut b) = (0, 1);
+    for _ in 0..n {
+        (a, b) = (b, a + b);
+    }
+    a
+}
+
+fn main() {
+    println!("Hello from Rust!");
+    for i in 0..=10 {
+        println!("fib({i:2}) = {}", fib(i));
+    }
+}
+`,
 };
 
 // An example names a `target` only when it is bound to that target's OS; the
@@ -599,6 +615,7 @@ export const EXAMPLES = [
       c3: { files: [{ name: "main.c3", content: LANGUAGE_STARTERS.c3 }] },
       zig: { files: [{ name: "main.zig", content: LANGUAGE_STARTERS.zig }] },
       fortran: { files: [{ name: "main.f90", content: LANGUAGE_STARTERS.fortran }] },
+      rust: { files: [{ name: "main.rs", content: LANGUAGE_STARTERS.rust }] },
       asm: (target) => ({
         files: [{ name: "main.s", content: getAsmStarter(target) }],
         mode: "build",
@@ -1038,7 +1055,7 @@ export function buildExampleTree(examples = EXAMPLES) {
 
 /// The languages an example comes in, in the page's order.
 export function exampleLanguages(ex) {
-  return ["c", "modula2", "hare", "c3", "zig", "fortran", "asm"].filter((l) => exampleVariant(ex, l, "linux-x64"));
+  return ["c", "modula2", "hare", "c3", "zig", "fortran", "rust", "asm"].filter((l) => exampleVariant(ex, l, "linux-x64"));
 }
 
 export function isStarterSource(src) {

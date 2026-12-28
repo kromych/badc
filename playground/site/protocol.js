@@ -100,10 +100,10 @@ export function encodeRunRequest({ mode, target, flags, source, binaryKind, file
   return f.finish();
 }
 
-// wasm_debug_start: target, flags, the files. The program is compiled and
-// none of it runs until the `begin` command.
-export function encodeDebugStart({ target, flags, files }) {
-  return new Frames().str(target || "linux-x64").str(flags || "").files(files).finish();
+// wasm_debug_start: target, flags, the files, then the active file's name.
+// The program is compiled and none of it runs until the `begin` command.
+export function encodeDebugStart({ target, flags, files, activeFile }) {
+  return new Frames().str(target || "linux-x64").str(flags || "").files(files).str(activeFile || "").finish();
 }
 
 // wasm_debug_cmd: the operation's name, then its operands.

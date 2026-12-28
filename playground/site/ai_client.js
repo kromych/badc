@@ -89,7 +89,7 @@ const AI_TOOLS = [
       properties: {
         query: { type: "string", description: "Keyword search query (omit to list all matching examples)." },
         group: { type: "string", description: "Optional group filter: 'root', 'Linux', 'macOS', 'Windows', or 'Windows/Drivers'." },
-        language: { type: "string", enum: ["c", "modula2", "hare", "c3", "zig", "fortran", "asm"] },
+        language: { type: "string", enum: ["c", "modula2", "hare", "c3", "zig", "fortran", "rust", "asm"] },
       },
       required: [],
     },
@@ -102,7 +102,7 @@ const AI_TOOLS = [
       properties: {
         id: { type: "string", description: "Exact example ID (e.g. 'hello-fib', 'win-driver-minifilter')." },
         query: { type: "string", description: "Search query to find and load an example if ID is unknown (e.g. 'fibonacci', 'minifilter', 'sudoku')." },
-        language: { type: "string", enum: ["c", "modula2", "hare", "c3", "zig", "fortran", "asm"], description: "Optional language variant to load (e.g. 'c', 'modula2', 'zig', 'fortran')." },
+        language: { type: "string", enum: ["c", "modula2", "hare", "c3", "zig", "fortran", "rust", "asm"], description: "Optional language variant to load (e.g. 'c', 'modula2', 'zig', 'rust')." },
         group: { type: "string", description: "Optional OS/group filter to narrow query matches." },
       },
       required: [],
@@ -1084,7 +1084,7 @@ function safeJsonParse(raw) {
 function buildSystemPrompt(projectContext, toolsEnabled) {
   const base = [
     "You are a coding assistant in the badc compiler playground, which runs badc compiled to WebAssembly.",
-    "badc compiles C17/C23 (with MSVC SEH __try/__except/__finally/__leave on PE targets and #pragma subsystem, entrypoint, dylib and binding), Modula-2, Hare, C3, Zig, Fortran, and x86-64/AArch64 assembly.",
+    "badc compiles C17/C23 (with MSVC SEH __try/__except/__finally/__leave on PE targets and #pragma subsystem, entrypoint, dylib and binding), Modula-2, Hare, C3, Zig, Fortran, Rust, and x86-64/AArch64 assembly.",
     `Targets: linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-arm64. A project holds at most ${MAX_SAVED_BYTES / 1024} KiB of source; a run stops at the time limit set in Settings.`,
     "Answer concisely and solve the request.",
   ];

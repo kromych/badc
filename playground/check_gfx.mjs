@@ -917,7 +917,7 @@ int main(void) {
 }
 
 
-// 12. The bindings of Modula-2, Hare, C3, Zig and Fortran compile and draw frames
+// 12. The bindings of Modula-2, Hare, C3, Zig, Fortran, and Rust compile and draw frames
 {
   const langs = [
     {
@@ -1011,6 +1011,22 @@ pub fn main() void {
 end program demo
 `,
     },
+    {
+      name: "Rust",
+      file: "main.rs",
+      src: `use playground::{self as pg, Color, Colormap};
+fn main() {
+    assert!(pg::init(160, 120, "Rust"));
+    while pg::frame() {
+        let s = pg::slider("s", "Scale", 0.5..=2.0, 1.0, 0.1);
+        pg::clear(Color::rgb(16, 20, 32));
+        pg::circle(80.0, 60.0, 20.0 * s, Colormap::Plasma.color(0.6));
+        pg::polygon(&[[10.0, 10.0], [50.0, 10.0], [30.0, 40.0]], Color::rgb(200, 80, 40));
+        pg::text(8.0, 8.0, 12.0, Color::rgb(255, 255, 255), "Rust");
+    }
+}
+`,
+    },
   ];
   for (const l of langs) {
     resetCapture();
@@ -1031,7 +1047,7 @@ end program demo
     assert.ok(parsed1.cmds.some((c) => c.op === OP.CLEAR), `${l.name} CLEAR`);
     assert.ok(parsed1.cmds.some((c) => c.op === OP.TEXT), `${l.name} TEXT`);
   }
-  console.log("12. Multi-language bindings (Modula-2, Hare, C3, Zig, Fortran): ok");
+  console.log("12. Multi-language bindings (Modula-2, Hare, C3, Zig, Fortran, Rust): ok");
 }
 
 // 13. A frame's work on the page is bounded: pg_present() waits for the page's
@@ -1193,7 +1209,9 @@ int main(void) {
   }
   const functions = [...header.matchAll(/^extern\s[^(;]*\b(pg_\w+)\s*\(/gm)].map((m) => m[1]);
   assert.ok(consts.size > 80 && functions.length > 60, `${consts.size} constants, ${functions.length} functions`);
+  const rust = await readFile(new URL("./wasm/rust/playground.rs", import.meta.url), "utf8");
   const binding = (name) => {
+    if (name === "PLAYGROUND_RUST") return rust;
     const m = new RegExp(`pub const ${name}: &str = r#"([\\s\\S]*?)"#;`).exec(rs);
     assert.ok(m, name);
     return m[1];
@@ -1210,6 +1228,7 @@ int main(void) {
     ["C3", "PLAYGROUND_C3", /^const \w+ (\w+)\s*=\s*([^;]+);/gm, bare],
     ["Zig", "PLAYGROUND_ZIG", /^pub const (\w+):\s*\w+\s*=\s*([^;]+);/gm, bare],
     ["Fortran", "PLAYGROUND_FORTRAN", /parameter :: PG_(\w+)\s*=\s*(\S+)/gm, (n) => fortranNames.get(n) || n],
+    ["Rust", "PLAYGROUND_RUST", /^\s+PG_(\w+) = ([^,;]+),$/gm, (n) => n],
   ];
   const gaps = [];
   for (const [lang, name, constRe, spell] of langs) {
@@ -1228,7 +1247,7 @@ int main(void) {
   console.log(`14. Bindings declare the header's ${functions.length} functions and ${consts.size} constants: ok`);
 }
 
-// 15. The colormaps of the C3, Zig and Fortran bindings are the header's:
+// 15. The colormaps of the C3, Zig, Fortran, and Rust bindings are the header's:
 // each map at t = i/40 for i from -2 to 42, as 32-bit values.
 {
   const runFile = (file, src) => {
@@ -1281,11 +1300,20 @@ pub fn main() void {
   end do
 end program cm
 `,
+    "main.rs": `use playground::Colormap::{Coolwarm, Gray, Inferno, Plasma, Turbo, Viridis};
+fn main() {
+    for map in [Viridis, Plasma, Inferno, Turbo, Coolwarm, Gray] {
+        for i in -2..=42 {
+            println!("{}", map.color(i as f32 / 40.0).0 as i32);
+        }
+    }
+}
+`,
   };
   for (const [file, src] of Object.entries(others)) {
     assert.equal(runFile(file, src), c, `${file}'s colormaps differ from the header's`);
   }
-  console.log("15. The C3, Zig and Fortran colormaps are the header's: ok");
+  console.log("15. The C3, Zig, Fortran, and Rust colormaps are the header's: ok");
 }
 
 // 16. Every run above, repeated by the Wasm engine with the same inputs, sends
@@ -1298,6 +1326,21 @@ end program cm
     assertSameRun(`${name}: ${content.trim().slice(0, 60)}`, run, wasmRun);
   }
   console.log(`16. The Wasm engine repeats ${recorded.length} runs frame for frame: ok`);
+
+  // 17. The Rust crate checks the size of a picture, also where `usize` has 32
+  // bits. A panic aborts under the Wasm engine, so its exit status is another.
+  const content = `use playground::{self as pg, Filter, Rect};
+fn main() {
+    pg::init(16, 16, "Rust");
+    pg::blit(&[], 65536, 65536, Rect::new(0.0, 0.0, 1.0, 1.0), Filter::Nearest);
+}
+`;
+  const request = { flags: "-O", files: [{ name: "main.rs", content }] };
+  for (const [run, code] of [[pg.runInterp(request), 101], [await pg.runWasm(request), 134]]) {
+    assert.equal(run.meta.exit_code, code);
+    assert.match(run.stderr, /at main\.rs:4:5:\n.*a picture of 65536 by 65536 pixels/);
+  }
+  console.log("17. The Rust crate refuses a picture without its pixels, under both engines: ok");
 }
 
 console.log("all graphics runtime checks passed");

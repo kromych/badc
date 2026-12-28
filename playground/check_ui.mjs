@@ -1313,7 +1313,7 @@ async function run(cdp, origin) {
     mockAi.close();
   }
 
-  // Fortran frontend UI: radio switch, syntax highlighting, run output, Asm
+  // Fortran and Rust frontend UI: radio switch, syntax highlighting, run output, Asm
   // line tracking, and no horizontal overflow of the language switcher.
   await cdp.eval(`document.getElementById("dbg-stop-btn").click()`);
   await cdp.waitFor(`!document.getElementById("code-editor").readOnly`, "the editor unlocked after stop");
@@ -1379,7 +1379,22 @@ async function run(cdp, origin) {
   await cdp.eval(`document.querySelector('.tab[data-mode="asm"]').click()`);
   await cdp.waitFor(`document.querySelector("#asm-pre .asm-line.asm-mapped")`, "Fortran mapped assembly");
   await cdp.shot("fortran-asm");
-  cdp.ok("15. Fortran UI: radio switch, syntax highlighting, run output, 150% wrap, Asm line tracking: ok");
+
+  await cdp.eval(`document.querySelector('.tab[data-mode="run"]').click()`);
+  await cdp.eval(`document.querySelector('input[name="lang"][value="rust"]').click()`);
+  await cdp.waitFor(`document.getElementById("editor-filename").textContent === "main.rs"`, "Rust starter loaded");
+  await cdp.waitFor(`document.getElementById("stdout-pre").textContent.includes("Hello from Rust!")`, "Rust stdout");
+  const rustUi = await cdp.eval(`(() => {
+    const hl = document.getElementById("code-highlight");
+    const count = (kind) => hl.querySelectorAll(".tok-" + kind).length;
+    return { kw: count("kw"), type: count("type"), macro: count("macro"), cmt: count("cmt"), str: count("str") };
+  })()`);
+  assert.ok(Object.values(rustUi).every((n) => n > 0) && rustUi.kw > 5, `Rust highlight: ${JSON.stringify(rustUi)}`);
+  assert.ok((await cdp.eval(`document.getElementById("stdout-pre").textContent`)).includes("fib(10) = 55"));
+  await cdp.eval(`document.querySelector('.tab[data-mode="asm"]').click()`);
+  await cdp.waitFor(`document.querySelector("#asm-pre .asm-line.asm-mapped")`, "Rust mapped assembly");
+  await cdp.shot("rust-asm");
+  cdp.ok("15. Fortran and Rust UI: radio switch, syntax highlighting, run output, 150% wrap, Asm line tracking: ok");
 
   // The browser offers to install the page as an app.
   const { installabilityErrors } = await cdp.send("Page.getInstallabilityErrors");

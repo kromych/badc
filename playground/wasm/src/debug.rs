@@ -250,9 +250,10 @@ fn read_breakpoints(req: &[u8], pos: &mut usize) -> Option<Vec<(String, u32)>> {
     Some(bps)
 }
 
-/// Compiles a program for the debugger: target and flags as strings, then the
-/// files. None of the program runs until `begin`, which carries the
-/// breakpoints, so the page sets them as they are when the program starts.
+/// Compiles a program for the debugger: target and flags as strings, the
+/// files, then the name of the active one if the host gives it. None of the
+/// program runs until `begin`, which carries the breakpoints, so the page sets
+/// them as they are when the program starts.
 pub fn handle_debug_start(req: &[u8]) -> u64 {
     fit_expr_depth_to_stack(WASM_STACK_BYTES);
     ACTIVE_SESSION.with(|slot| *slot.borrow_mut() = None);
@@ -266,6 +267,7 @@ pub fn handle_debug_start(req: &[u8]) -> u64 {
         Ok(files) => files,
         Err(msg) => return debug_error_json(&msg, None),
     };
+    let active = read_lp_str(req, &mut pos).and_then(|name| sanitize_project_path(name).ok());
 
     let default_target = Target::parse(Some(target_s)).unwrap_or(Target::LinuxX64);
     let now_epoch = epoch_secs();
@@ -294,7 +296,12 @@ pub fn handle_debug_start(req: &[u8]) -> u64 {
     let user_file_names: Vec<String> = project_files.iter().map(|f| f.name.clone()).collect();
     let copts = attach_playground_headers(copts, prepared.virtual_files);
 
-    let units = link::project_units(project_files, parsed.frontend, &parsed.language_options);
+    let units = link::project_units(
+        project_files,
+        active.as_deref(),
+        parsed.frontend,
+        &parsed.language_options,
+    );
     let units: Vec<&ProjectFile> = units.iter().collect();
 
     let compiled = match compile_interp_project(

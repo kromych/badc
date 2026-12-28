@@ -2274,6 +2274,10 @@ function defaultNewFilenameForLang(lang) {
       return "helper.ha";
     case "modula2":
       return "Helper.mod";
+    case "fortran":
+      return "helper.f90";
+    case "rust":
+      return "helper.rs";
     case "asm":
       return "helper.s";
     default:

@@ -6,6 +6,7 @@ hare ha
 c3 c3 c3i
 zig zig
 fortran f90 f95 f03 f08 f for f77 ftn
+rust rs
 asm s asm
 asm_cpp S sx
 `;

@@ -2283,18 +2283,6 @@ impl<'a> Cx<'a> {
             TyKind::FnDef(..) | TyKind::FnPtr(_) | TyKind::Never if clones => Vec::new(),
             TyKind::Tuple(ts) if clones => self.each(tr.trait_id, &ts),
             TyKind::Coroutine(..) if id == self.lang.future => Vec::new(),
-            // A function item has the impls of its pointer type.
-            TyKind::FnDef(..) => {
-                let Some(ptr) = self.fn_ptr_of(ty) else {
-                    return Answer::No;
-                };
-                let mut args = tr.args.to_vec();
-                args[0] = Arg::Ty(ptr);
-                alloc::vec![Pred::Trait(TraitRef {
-                    trait_id: tr.trait_id,
-                    args: args.into(),
-                })]
-            }
             _ => return Answer::No,
         };
         Answer::Yes(Selection::Builtin(nested))

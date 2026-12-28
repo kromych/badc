@@ -293,6 +293,13 @@ impl Checker<'_> {
         let preds = self.sema.adt_preds(adt)?;
         self.require_all(&preds, &args);
         self.check_destructor(def)?;
+        // The last field of a struct can be unsized, but no parameter can.
+        if let (AdtKind::Struct, Some(last)) = (info.kind, v.fields.last()) {
+            let ty = self.sema.tys.subst(last.ty, &args);
+            let ty = self.normalize(ty);
+            let span = self.span;
+            self.cx.sized.push((ty, span));
+        }
         Ok(self.fn_value(def, args))
     }
 

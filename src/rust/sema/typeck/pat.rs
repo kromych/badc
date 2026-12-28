@@ -37,7 +37,10 @@ enum PatPath {
 /// What a pattern is a part of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PatternOf {
+    /// A `let` that all values match.
     Let,
+    /// `if let`, `while let`, or `let` with `else`.
+    Condition,
     Match,
     For,
     Parameter,
@@ -46,7 +49,7 @@ pub(super) enum PatternOf {
 impl PatternOf {
     fn noun(self) -> &'static str {
         match self {
-            PatternOf::Let => "let binding",
+            PatternOf::Let | PatternOf::Condition => "let binding",
             PatternOf::Match => "match binding",
             PatternOf::For => "for binding",
             PatternOf::Parameter => "function parameter",
@@ -186,15 +189,17 @@ impl Checker<'_> {
     }
 
     /// The type of the elements of an array or a slice, and that of its rest, for a pattern or an
-    /// assignment that names `first` elements at the start and `last` ones at the end.
+    /// assignment that names `first` elements at the start and `last` ones at the end. If it has
+    /// to match, and has no rest, an open type is the array with as many elements.
     pub(super) fn elements(
         &mut self,
         ty: Ty,
         (first, last): (usize, usize),
         has_rest: bool,
+        has_to_match: bool,
     ) -> Res<(Ty, Ty)> {
         let count = (first + last) as i128;
-        if self.is_var(ty) && !has_rest {
+        if self.is_var(ty) && !has_rest && has_to_match {
             let elem = self.fresh();
             let array = TyKind::Array(elem, Const::Value(count));
             let array = self.sema.tys.mk(array);
@@ -377,7 +382,8 @@ impl Checker<'_> {
                 self.one_rest([&p.prefix, &p.suffix], "slice")?;
                 let (ty, mode) = self.peel(key, ty, mode, None)?;
                 let named = (p.prefix.len(), p.suffix.len());
-                let (elem, rest) = self.elements(ty, named, p.rest.is_some())?;
+                let has_to_match = self.pattern_of == PatternOf::Let;
+                let (elem, rest) = self.elements(ty, named, p.rest.is_some(), has_to_match)?;
                 for q in &p.prefix {
                     self.pat(q, elem, mode, out)?;
                 }

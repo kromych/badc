@@ -652,7 +652,11 @@ impl Checker<'_> {
             }
             self.diverges = diverges;
         }
-        let bindings = self.pattern(&l.pat, ty, PatternOf::Let)?;
+        let of = match l.else_blk {
+            Some(_) => PatternOf::Condition,
+            None => PatternOf::Let,
+        };
+        let bindings = self.pattern(&l.pat, ty, of)?;
         self.bind(bindings);
         Ok(())
     }
@@ -662,7 +666,7 @@ impl Checker<'_> {
         let ty = self.expr(scrutinee, Expect::None)?;
         self.is_read_by(scrutinee, [pat].into_iter());
         let ty = self.matched_ty(scrutinee, ty);
-        let bindings = self.pattern(pat, ty, PatternOf::Let)?;
+        let bindings = self.pattern(pat, ty, PatternOf::Condition)?;
         self.bind(bindings);
         Ok(())
     }
@@ -1633,7 +1637,7 @@ impl Checker<'_> {
             ExprKind::Array(es) => {
                 let rest = self.rest_among(es, "slice")?;
                 let named = rest.map_or((es.len(), 0), |r| (r, es.len() - r - 1));
-                let (elem, _) = self.elements(ty, named, rest.is_some())?;
+                let (elem, _) = self.elements(ty, named, rest.is_some(), true)?;
                 for e in es.iter().filter(|e| !is_rest(e)) {
                     self.assign_to(e, elem)?;
                 }

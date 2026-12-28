@@ -1366,3 +1366,46 @@ fn main() {}
 10:7 no method named `none` found for struct `String` in the current scope
 11:19 mismatched types
 12:21 mismatched types
+== a function item has only the impls that every function has
+trait Foo { fn go(&self) -> u8; }
+impl Foo for fn() -> u8 { fn go(&self) -> u8 { self() } }
+fn f() -> u8 { 1 }
+fn need<T: Foo>(t: T) -> u8 { t.go() }
+fn main() {
+    need(f);
+    let d: &dyn Foo = &f;
+    println!("{:?}", f);
+    println!("{:p}", f);
+    need(f as fn() -> u8);
+    (f as fn() -> u8).go();
+    println!("{:p}", f as fn() -> u8);
+}
+-- errors
+6:10 the trait bound `fn() -> u8 {f}: Foo` is not satisfied
+7:23 the trait bound `fn() -> u8 {f}: Foo` is not satisfied
+8:22 *
+9:22 the trait bound `fn() -> u8 {f}:
+== only a pattern that has to match tells the length of an array
+struct Zeroes;
+impl Into<[usize; 2]> for Zeroes { fn into(self) -> [usize; 2] { [0; 2] } }
+impl Into<[usize; 3]> for Zeroes { fn into(self) -> [usize; 3] { [0; 3] } }
+fn main() {
+    let [a, b] = Zeroes.into();
+    let [c, d, e] = Zeroes.into();
+    let (x, y); [x, y] = Zeroes.into();
+    let [f, g] = Zeroes.into() else { return };
+}
+-- errors
+8:* *
+== the constructor of an unsized struct is no function
+struct Test([i32]);
+struct A<X: ?Sized>(X);
+fn main() {
+    let x: fn(_) -> Test = Test;
+    A as fn(str) -> A<str>;
+    let a: &A<[u8]> = &A([1, 2]);
+    println!("{}", a.0.len());
+}
+-- errors
+4:28 the size for values of type `[i32]` cannot be known at compilation time
+5:5 the size for values of type `str` cannot be known at compilation time

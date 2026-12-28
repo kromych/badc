@@ -317,6 +317,62 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         Some(HirStmt { label, kind, span })
     }
 
+    /// Whether two designators may have storage in common. A pointer leads to
+    /// any of them. Of two variables, both have to be members of an EQUIVALENCE
+    /// group, lie in one COMMON block, or be what a dummy argument with the
+    /// TARGET attribute may stand for (Fortran 2018, 15.5.2.13).
+    fn may_share(&self, a: &HirExpr, b: &HirExpr) -> bool {
+        /// The designator, and the ones that it selects a part of.
+        fn parts(e: &HirExpr) -> impl Iterator<Item = &HirExpr> {
+            core::iter::successors(Some(e), |e| match &e.kind {
+                HirExprKind::ArrayIndex { base, .. }
+                | HirExprKind::ArraySection { base, .. }
+                | HirExprKind::Substring { base, .. }
+                | HirExprKind::Field { base, .. } => Some(&**base),
+                _ => None,
+            })
+        }
+        if [a, b]
+            .map(parts)
+            .into_iter()
+            .flatten()
+            .any(|e| self.hir_expr_is_pointer(e))
+        {
+            return true;
+        }
+        // The storage of the variable, and whether other names may stand for it.
+        let variable = |e| match parts(e).last()?.kind {
+            HirExprKind::Local(id) => {
+                let storage = &self.locals[id.0 as usize].storage;
+                Some((Some(id), storage.clone(), self.shared_lids.contains(&id)))
+            }
+            HirExprKind::Global(id) => Some((None, LocalStorage::Global(id), false)),
+            _ => None,
+        };
+        let (Some(a), Some(b)) = (variable(a), variable(b)) else {
+            return false;
+        };
+        let common = |s: &LocalStorage| match s {
+            LocalStorage::Common { block, .. } => Some(*block),
+            LocalStorage::Global(id) => (self.ctx.globals[id.0 as usize].common_alias).map(|c| c.0),
+            _ => None,
+        };
+        use LocalStorage::{Global, HostVar, Param, Stack};
+        match (&a.1, &b.1) {
+            _ if a.0.is_some() && a.0 == b.0 => true,
+            (Stack, Stack) | (Param { .. }, Param { .. }) | (HostVar { .. }, HostVar { .. }) => {
+                a.2 && b.2
+            }
+            (Stack, _) | (_, Stack) => false,
+            (Param { .. }, _) => a.2,
+            (_, Param { .. }) => b.2,
+            (HostVar { .. }, _) => a.2,
+            (_, HostVar { .. }) => b.2,
+            (Global(a), Global(b)) if a == b => true,
+            (a, b) => common(a).is_some_and(|c| common(b) == Some(c)),
+        }
+    }
+
     fn lower_assign_stmt(&mut self, lhs: &Expr, rhs: &Expr, span: Span) -> HirStmtKind {
         let hlhs = self.lower_lvalue(lhs);
         let hrhs = self.lower_expr(rhs);
@@ -326,10 +382,15 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             && let Some(sig) = self.resolve_defined_assignment(&hlhs.ty, &hrhs.ty)
         {
             let callee = self.callee_from_sig(&sig);
-            let rhs_is_paren = expr_has_paren_in_designator(rhs);
+            // The second argument is the right side in parentheses, so a value,
+            // which matters where the call can change it through the first.
+            let takes_value =
+                (sig.params.get(1)).is_some_and(|p| !p.is_pointer && !p.is_allocatable);
+            let is_value =
+                expr_has_paren_in_designator(rhs) || takes_value && self.may_share(&hlhs, &hrhs);
             let args = self.marshal_explicit_args(
                 &sig,
-                &[(None, hlhs, false), (None, hrhs, rhs_is_paren)],
+                &[(None, hlhs, false), (None, hrhs, is_value)],
                 span,
             );
             HirStmtKind::Call {

@@ -214,7 +214,17 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             }
             return existing;
         }
-        let (ty, is_alloc, is_ptr, is_host_opt, is_host_intent_in, host_dims, host_clen, cap_idx) = {
+        let (
+            ty,
+            is_alloc,
+            is_ptr,
+            is_host_opt,
+            is_host_intent_in,
+            is_host_shared,
+            host_dims,
+            host_clen,
+            cap_idx,
+        ) = {
             let h = self.host.as_deref_mut().expect("host");
             let loc = &h.host_locals[hlid.0 as usize];
             let ty = loc.ty.clone();
@@ -222,6 +232,8 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             let is_ptr = loc.is_pointer;
             let is_host_opt = h.host_optional_lids.contains(&hlid);
             let is_host_intent_in = h.host_intent_in_lids.contains(&hlid);
+            let is_host_shared = h.host_shared_lids.contains(&hlid)
+                || matches!(loc.storage, LocalStorage::Common { .. });
             let host_dims = loc.dim_exprs.clone();
             let host_clen = loc.char_len_expr.clone();
             let cap_idx = if let Some(&ci) = h.shared_capture_map.get(&hlid) {
@@ -238,6 +250,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 is_ptr,
                 is_host_opt,
                 is_host_intent_in,
+                is_host_shared,
                 host_dims,
                 host_clen,
                 cap_idx,
@@ -267,6 +280,9 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         }
         if is_host_intent_in {
             self.intent_in_lids.insert(lid);
+        }
+        if is_host_shared {
+            self.shared_lids.insert(lid);
         }
         self.captured_host_locals.insert(hlid, lid);
         if bind_in_scope {

@@ -82,6 +82,7 @@ pub(crate) struct HostView<'a> {
     pub host_var_types: &'a BTreeMap<String, FType>,
     pub host_optional_lids: &'a BTreeSet<LocalId>,
     pub host_intent_in_lids: &'a BTreeSet<LocalId>,
+    pub host_shared_lids: &'a BTreeSet<LocalId>,
     pub shared_captures: Vec<LocalId>,
     pub shared_capture_map: BTreeMap<LocalId, usize>,
 }
@@ -156,6 +157,9 @@ pub(crate) struct ProcAnalyzer<'a, 'h, 'hv> {
     pub(super) result_local: Option<LocalId>,
     pub(super) optional_param_lids: BTreeSet<LocalId>,
     pub(super) intent_in_lids: BTreeSet<LocalId>,
+    /// Members of EQUIVALENCE groups, dummy arguments with the TARGET attribute,
+    /// and the variables of the host that are either or lie in a COMMON block.
+    pub(super) shared_lids: BTreeSet<LocalId>,
     pub(super) active_do_lids: BTreeSet<LocalId>,
     pub(super) captured_host_locals: BTreeMap<LocalId, LocalId>,
     pub(super) var_types: BTreeMap<String, FType>,
@@ -358,6 +362,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             result_local: None,
             optional_param_lids: BTreeSet::new(),
             intent_in_lids: BTreeSet::new(),
+            shared_lids: BTreeSet::new(),
             active_do_lids: BTreeSet::new(),
             captured_host_locals: BTreeMap::new(),
             var_types: BTreeMap::new(),

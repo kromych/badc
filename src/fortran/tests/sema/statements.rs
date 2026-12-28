@@ -865,3 +865,100 @@ fn control_statements_and_constructs_rejected() {
         );
     }
 }
+
+/// A defined assignment passes the variable on its right side where it cannot
+/// share storage with the left side, and a copy of it elsewhere.
+#[test]
+fn defined_assignments_copy_what_the_left_side_may_overlap() {
+    use crate::fortran::hir::{HirCallArg, HirStmtKind};
+    let src = r#"
+module m
+  type t
+    sequence
+    integer :: a, b
+  end type
+  type(t), target :: g, h
+  interface assignment(=)
+    module procedure put
+  end interface
+contains
+  subroutine put(l, r)
+    type(t), intent(inout) :: l
+    type(t), intent(in) :: r
+    l%a = r%b
+  end subroutine
+  subroutine apart(p, q, d)
+    type(t), intent(inout) :: p, q
+    type(t), target, intent(inout) :: d
+    type(t) :: x, y, u, v, c1, c2
+    equivalence (u, v)
+    common /one/ c1
+    common /two/ c2
+    x = y
+    x = p
+    p = q
+    p = g
+    g = h
+    d = p
+    x = d
+    u = x
+    p = v
+    c1 = c2
+    g = c1
+  contains
+    subroutine inner(e)
+      type(t), intent(inout) :: e
+      x = y
+      e = x
+      g = x
+      p = u
+    end subroutine
+  end subroutine
+  subroutine shared(d, e)
+    type(t), target, intent(inout) :: d, e
+    type(t), pointer :: w
+    type(t) :: x(2), u, v, c1, c2
+    equivalence (u, v), (c1, c2)
+    common /one/ c1
+    x(1) = x(2)
+    d = e
+    d = g
+    c1 = d
+    u = v
+    c1 = c2
+    w = x(1)
+    g = w
+  contains
+    subroutine inner(f)
+      type(t), target, intent(inout) :: f
+      type(t) :: c3
+      common /one/ c3
+      x(1) = x(2)
+      f = x(1)
+      u = v
+      g = d
+      c3 = c1
+    end subroutine
+  end subroutine
+end module
+"#;
+    let (program, _) = analyze_source_with_options(src, &CompileOptions::default()).unwrap();
+    let copies = |name: &str| -> Vec<bool> {
+        let calls = program.procs.iter().filter(|p| p.name == name);
+        let bodies = calls.flat_map(|p| &p.body);
+        bodies
+            .filter_map(|s| match &s.kind {
+                HirStmtKind::Call { args, .. } => match &args[1] {
+                    HirCallArg::Expr { force_copy, .. } => Some(*force_copy),
+                    _ => panic!("an expression"),
+                },
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(copies("apart"), [false; 11]);
+    assert_eq!(copies("shared"), [true; 8]);
+    let inner = copies("inner");
+    assert_eq!(inner[..4], [false; 4]);
+    assert_eq!(inner[4..], [true; 5]);
+}

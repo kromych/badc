@@ -2656,6 +2656,9 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     if st.attr_intent_in.contains(pname) {
                         self.intent_in_lids.insert(pid_lid);
                     }
+                    if st.attr_target.contains(pname) && !is_val {
+                        self.shared_lids.insert(pid_lid);
+                    }
                     if self.external_names.contains_key(pname) {
                         if let Some(ft) = st.declared_types.get(pname) {
                             self.var_types.insert(pname.clone(), ft.clone());
@@ -3260,6 +3263,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             host_var_types: &self.var_types,
             host_optional_lids: &self.optional_param_lids,
             host_intent_in_lids: &self.intent_in_lids,
+            host_shared_lids: &self.shared_lids,
             shared_captures: Vec::new(),
             shared_capture_map: BTreeMap::new(),
         };

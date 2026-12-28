@@ -515,8 +515,10 @@ impl<'a> ParamEntry<'a> {
                 let align = self.structs[id].align.max(1) as u32;
                 // The caller's copy is the callee's to read and write
                 // (AAPCS64 B.4, Microsoft x64), which `owned_params` may use
-                // in place of this one.
+                // in place of this one. The caller aligns that copy to 16
+                // bytes at most, so an over-aligned type keeps the entry copy.
                 if self.no_seh
+                    && align <= 16
                     && !is_volatile_ty(pty)
                     && crate::c5::compiler::passes_by_reference(
                         self.structs,

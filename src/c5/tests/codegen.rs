@@ -6164,6 +6164,39 @@ fn a_by_reference_argument_is_the_address_of_a_copy() {
     }
 }
 
+/// The caller aligns a by-reference copy to 16 bytes at most (AAPCS64 B.4),
+/// so a parameter whose type is aligned past 16 keeps its entry copy: the
+/// owned-parameter record that lets the body use the caller's copy is
+/// recorded only for a type aligned to 16 bytes or less.
+#[test]
+fn an_over_aligned_by_reference_parameter_keeps_its_entry_copy() {
+    use crate::Target;
+    let src = "typedef struct { _Alignas(32) long long d[6]; } S;\n\
+        typedef struct { _Alignas(16) long long d[4]; } T;\n\
+        int misaligned(const S *s) { return (int)((unsigned long long)s % _Alignof(S)); }\n\
+        int over(S s) { return misaligned(&s); }\n\
+        int within(T t) { return (int)t.d[0]; }\n\
+        int main(void) { return 0; }\n";
+    let target = Target::LinuxAarch64;
+    let program = crate::Compiler::with_target(src.into(), target)
+        .compile()
+        .unwrap_or_else(|e| panic!("compile: {e}"));
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, true, true)
+        .expect("ssa");
+    let over = funcs.iter().find(|f| f.name == "over").expect("over");
+    assert!(
+        over.owned_params.is_empty(),
+        "a type aligned to 32 must keep its entry copy: {:?}",
+        over.owned_params
+    );
+    let within = funcs.iter().find(|f| f.name == "within").expect("within");
+    assert_eq!(
+        within.owned_params.len(),
+        1,
+        "a type aligned to 16 may use the caller's copy"
+    );
+}
+
 /// An `_Atomic` aggregate, or one with an `_Atomic` member, is no
 /// homogeneous aggregate to macOS's clang-compiled code and passes in the
 /// general registers; gcc-compiled Linux code takes `_Atomic` as a

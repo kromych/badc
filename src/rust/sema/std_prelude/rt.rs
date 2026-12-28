@@ -11,6 +11,13 @@ pub mod rt {
             // A write to a closed pipe is an error and does not end the program.
             unsafe { signal(SIGPIPE, SIG_IGN) };
         }
+        // The interpreter has standard streams and stacks of its own.
+        #[cfg(any(unix, windows))]
+        if crate::__frames::are_known() {
+            #[cfg(unix)]
+            crate::__start::open_streams();
+            crate::__stack_end::watch();
+        }
         return crate::thread::__run_main(|| {
             // A panic that nothing else catches ends the program.
             let main = || crate::backtrace::__rust_begin_short_backtrace(main);

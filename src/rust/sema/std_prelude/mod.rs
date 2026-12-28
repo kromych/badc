@@ -13,6 +13,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("std/testing.rs", include_str!("testing.rs")),
     ("std/std_streams.rs", include_str!("std_streams.rs")),
     ("std/fs_path.rs", include_str!("fs_path.rs")),
+    ("std/start.rs", include_str!("start.rs")),
     ("std/rt.rs", include_str!("rt.rs")),
     ("std/env.rs", include_str!("env.rs")),
     ("std/process.rs", include_str!("process.rs")),

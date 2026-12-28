@@ -300,6 +300,13 @@ mod __frames {
         )
     }
 
+    /// Whether the frames of the program are in the table: not those of the interpreter.
+    pub fn are_known() -> bool {
+        let mut registers = Registers { values: [0; COUNT] };
+        unsafe { save(&mut registers) };
+        registers.values[PC] != 0
+    }
+
     /// Gives `f` the address behind the call in each frame, from that of the caller on, until it
     /// returns `false` or a frame is not one of the program.
     #[inline(never)]

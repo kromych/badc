@@ -3397,3 +3397,90 @@ fn main() {
         }
     }
 }
+
+/// A thread whose stack is used up says so, also if one frame is larger than the page behind the
+/// stack, and ends the program. Another access that fails does not say that. A program without
+/// standard streams gets others in their place.
+#[test]
+fn a_thread_says_that_its_stack_is_used_up() {
+    const PROGRAM: &str = r#"
+use std::hint::black_box;
+#[inline(never)]
+fn deep() { let buf = [0u8; 1000]; black_box(&buf); deep(); black_box(&buf); }
+#[inline(never)]
+fn wide() { let buf = [0u8; 1_000_000]; black_box(&buf); wide(); black_box(&buf); }
+fn thread(f: fn()) {
+    let builder = std::thread::Builder::new().name("other".into()).stack_size(1 << 21);
+    builder.spawn(f).unwrap().join().unwrap();
+}
+fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("deep") => deep(),
+        Some("wide") => wide(),
+        Some("other deep") => thread(deep),
+        Some("other wide") => thread(wide),
+        Some("null") => println!("{}", unsafe { black_box(8 as *const u32).read_volatile() }),
+        _ => {
+            (0..50).for_each(|_| thread(|| ()));
+            let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+            #[cfg(unix)]
+            std::process::exit(std::os::fd::AsRawFd::as_raw_fd(&file).min(3));
+            #[cfg(not(unix))]
+            std::process::exit(3 + 0 * file.metadata().unwrap().len() as i32);
+        }
+    }
+}
+"#;
+    let dir = TempDir::new("badc-rust-stack");
+    std::fs::write(dir.join("main.rs"), PROGRAM).unwrap();
+    let program = exe_path(&dir, "main");
+    for level in ["-O0", "-O"] {
+        let mut command = badc();
+        let out = command.arg(level).arg(dir.join("main.rs")).arg("-o");
+        let out = out.arg(&program).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{level}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        for (which, thread) in [
+            ("deep", Some("'main'")),
+            ("wide", Some("'main'")),
+            ("other deep", Some("'other'")),
+            ("other wide", Some("'other'")),
+            ("null", None),
+        ] {
+            let out = Command::new(&program).arg(which).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{level} {which}: {text}");
+            let is_said = text.contains("has overflowed its stack");
+            assert_eq!(is_said, thread.is_some(), "{level} {which}: {text}");
+            assert!(
+                thread.is_none_or(|t| text.contains(t)),
+                "{level} {which}: {text}"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                let is_abort = out.status.signal() == Some(6);
+                assert_eq!(
+                    is_abort,
+                    thread.is_some(),
+                    "{level} {which}: {:?}",
+                    out.status
+                );
+            }
+        }
+        assert_eq!(
+            Command::new(&program).status().unwrap().code(),
+            Some(3),
+            "{level}"
+        );
+        #[cfg(unix)]
+        {
+            let shell = format!("'{}' <&- >&- 2>&-", program.display());
+            let status = Command::new("sh").arg("-c").arg(shell).status().unwrap();
+            assert_eq!(status.code(), Some(3), "{level}: without streams");
+        }
+    }
+}

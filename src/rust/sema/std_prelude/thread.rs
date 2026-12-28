@@ -337,6 +337,8 @@ pub mod thread {
     /// Runs all of a new thread, for which `data` is a `Box<Main>`. That is freed before the
     /// thread drops its values, which the allocator can use.
     fn __run_thread(data: *mut u8) {
+        #[cfg(any(unix, windows))]
+        let _stack = crate::__stack_end::HandlerStack::new();
         __at_exit::expect();
         {
             let main = unsafe { Box::from_raw(data.cast::<Main>()) };

@@ -452,6 +452,10 @@ fn agg_pieces(d: &crate::badc_codegen::ir::AggDesc, whole_vector: u32) -> Vec<(u
         return alloc::vec![(0, d.size)];
     }
     let mut fields: Vec<(u32, u32)> = d.fields.iter().map(|f| (f.offset, f.size)).collect();
+    // The fields of an aggregate that no convention passes in registers can be left out.
+    if fields.is_empty() {
+        fields.push((0, d.size));
+    }
     fields.sort_unstable();
     fields.dedup();
     let overlap = fields.windows(2).any(|w| w[0].0 + w[0].1 > w[1].0);

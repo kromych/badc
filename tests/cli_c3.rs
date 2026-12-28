@@ -448,6 +448,68 @@ fn c3_native_exe_o0_and_opt() {
 
 /// `$$sysclock` reads the processor's counter in a native executable: nonzero,
 /// and not decreasing across a loop.
+/// The inliner copies a result that the function does not build in place, whatever its size.
+#[test]
+fn c3_large_results_of_inlined_functions_are_copied_whole() {
+    let dir = TempDir::new("badc-c3-large-results");
+    let src = dir.join("large.c3");
+    let text = r#"module large;
+struct Big { int[30] a; long tail; }
+Big stored;
+fn Big pick(int x)
+{
+	if (x > 2) return stored;
+	Big b;
+	b.a[0] = x;
+	b.a[29] = x + 1;
+	b.tail = 7;
+	return b;
+}
+fn Big copy(Big* p) => *p;
+fn Big change(Big v, int x) { v.a[5] = x; return v; }
+fn bool is(Big* v, int first, int last, long tail)
+{
+	return v.a[0] == first && v.a[29] == last && v.tail == tail;
+}
+fn int main()
+{
+	stored.a[0] = 11;
+	stored.a[29] = 12;
+	stored.tail = 13;
+	Big made = pick(1);
+	Big read = pick(5);
+	Big copied = copy(&read);
+	Big changed = change(copied, 99);
+	if (!is(&made, 1, 2, 7)) return 1;
+	if (!is(&read, 11, 12, 13)) return 2;
+	if (!is(&copied, 11, 12, 13)) return 3;
+	if (!is(&changed, 11, 12, 13) || changed.a[5] != 99) return 4;
+	return 0;
+}
+"#;
+    std::fs::write(&src, text).unwrap();
+    for level in ["-O0", "-O"] {
+        let exe = exe_path(&dir, "large");
+        let mut build = badc();
+        build.arg(level).arg("-o").arg(&exe).arg(&src);
+        let out = build.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut runs = vec![Command::new(&exe)];
+        for mode in ["--jit", "--interp"] {
+            let mut run = badc();
+            run.args([level, mode]).arg(&src);
+            runs.push(run);
+        }
+        for mut run in runs {
+            assert_eq!(run.status().unwrap().code(), Some(0), "{level}: {run:?}");
+        }
+    }
+}
+
 #[test]
 fn c3_sysclock_reads_the_processors_counter_natively() {
     let dir = TempDir::new("badc-cli-c3-sysclock");

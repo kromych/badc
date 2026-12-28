@@ -718,3 +718,29 @@ fn main() {
 -- wasm lacks threads
 -- prints unlike rustc
 15
+
+== an enum without values has the alignment that it asks for
+// The Reference: the effect is the same as that of the modifier on a struct around the enum.
+// rustc rejects the modifier on `Empty` and ignores it on `Absent`.
+use std::convert::Infallible;
+#[repr(align(16))]
+enum Empty {}
+#[repr(align(16))]
+enum Absent {
+    X(Infallible),
+    Y(Infallible),
+}
+#[repr(Rust)]
+enum Plain {}
+struct Around(u8, Empty);
+fn main() {
+    println!("{} {}", size_of::<Empty>(), align_of::<Empty>());
+    println!("{} {}", size_of::<Absent>(), align_of::<Absent>());
+    println!("{} {}", size_of::<Plain>(), align_of::<Plain>());
+    println!("{} {}", size_of::<Around>(), align_of::<Around>());
+}
+-- prints unlike rustc
+0 16
+0 16
+0 1
+16 16

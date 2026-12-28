@@ -749,7 +749,7 @@ fn cap(packed: Option<u32>) -> u64 {
 }
 
 /// The alignment that `align(..)` demands.
-fn at_least(repr: Repr) -> u64 {
+pub(super) fn at_least(repr: Repr) -> u64 {
     repr.align.map_or(1, |a| u64::from(a.max(1)))
 }
 

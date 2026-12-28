@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use super::layout::{Around, Placed, types_of};
+use super::layout::{Around, Placed, at_least, types_of};
 use super::niche::shortest_range;
 use super::*;
 
@@ -130,7 +130,8 @@ impl TypeTable {
             false => Placed::nowhere(tys.len()),
         };
         let variants: Vec<Placed> = tys.iter().enumerate().map(place).collect();
-        let (size, align, niche) = only.map_or((0, 1, None), |i| {
+        // An enum without values has the alignment that it asks for, as a struct around it would.
+        let (size, align, niche) = only.map_or((0, at_least(repr), None), |i| {
             (variants[i].size, variants[i].align, variants[i].niche)
         });
         PlacedEnum {

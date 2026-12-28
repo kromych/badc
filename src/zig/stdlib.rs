@@ -213,6 +213,8 @@ pub(crate) fn target_tags(
         Target::WindowsAarch64 => ("aarch64", "windows", "msvc", "coff"),
         Target::CorgosX64 => ("x86_64", "other", "none", "elf"),
         Target::CorgosAarch64 => ("aarch64", "other", "none", "elf"),
+        Target::UefiX64 => ("x86_64", "uefi", "msvc", "coff"),
+        Target::UefiAarch64 => ("aarch64", "uefi", "msvc", "coff"),
         Target::Wasm32 => ("wasm32", "freestanding", "none", "wasm"),
         Target::Wasm32Wasi => ("wasm32", "wasi", "musl", "wasm"),
         Target::Wasm64 => ("wasm64", "freestanding", "none", "wasm"),

@@ -3032,10 +3032,10 @@ fn patch_got_call(
     label: &str,
 ) -> Result<(), C5Error> {
     match target {
-        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
             patch_adrp_ldr(code, code_vmaddr, instr_offset, target_vmaddr, part, label)
         }
-        Target::ElfX64(_) | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::PeX64(_) => {
             crate::badc_codegen::require_whole_addr(part, label)?;
             patch_call_qword_rip32(code, code_vmaddr, instr_offset, target_vmaddr, label)
         }
@@ -3086,10 +3086,10 @@ fn patch_got_data_load(
     label: &str,
 ) -> Result<(), C5Error> {
     match target {
-        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
             patch_adrp_ldr(code, code_vmaddr, instr_offset, target_vmaddr, part, label)
         }
-        Target::ElfX64(_) | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::PeX64(_) => {
             crate::badc_codegen::require_whole_addr(part, label)?;
             let op_off = instr_offset as usize + 1;
             if code[op_off] != 0x8D {
@@ -3147,10 +3147,10 @@ fn patch_addr_load(
     label: &str,
 ) -> Result<(), C5Error> {
     match target {
-        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
             patch_adrp_add(code, code_vmaddr, instr_offset, target_vmaddr, part, label)
         }
-        Target::ElfX64(_) | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::PeX64(_) => {
             let field = crate::badc_codegen::x86_disp32_field(instr_offset, part, label)?;
             patch_rip_disp32(code, code_vmaddr, field, target_vmaddr, label)
         }

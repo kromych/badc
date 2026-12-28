@@ -173,9 +173,9 @@ pub(super) fn populate_call_result_hints(
     let (ret_int, ret_fp) = match target {
         Target::MacOSAarch64
         | Target::ElfAarch64(_)
-        | Target::WindowsAarch64
+        | Target::PeAarch64(_)
         | Target::ElfX64(_)
-        | Target::WindowsX64 => (0u8, 0u8),
+        | Target::PeX64(_) => (0u8, 0u8),
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => return,
     };
     for (idx, inst) in func.insts.iter().enumerate() {
@@ -226,9 +226,9 @@ pub(super) fn populate_return_hints(
     let (ret_int, ret_fp) = match target {
         Target::MacOSAarch64
         | Target::ElfAarch64(_)
-        | Target::WindowsAarch64
+        | Target::PeAarch64(_)
         | Target::ElfX64(_)
-        | Target::WindowsX64 => (0u8, 0u8),
+        | Target::PeX64(_) => (0u8, 0u8),
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => return,
     };
 

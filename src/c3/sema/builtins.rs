@@ -76,17 +76,20 @@ impl Analyzer {
                     Target::MacOSAarch64 => 11,
                     Target::LinuxAarch64 | Target::LinuxX64 => 9,
                     Target::WindowsX64 | Target::WindowsAarch64 => 15,
-                    Target::Wasm32 | Target::Wasm64 | Target::CorgosAarch64 | Target::CorgosX64 => {
-                        1
-                    }
+                    Target::Wasm32
+                    | Target::Wasm64
+                    | Target::CorgosAarch64
+                    | Target::CorgosX64
+                    | Target::UefiAarch64
+                    | Target::UefiX64 => 1,
                     Target::Wasm32Wasi | Target::Wasm64Wasi => 34,
                 };
                 return Some(ConstVal::Int(ord));
             }
             "ARCH_TYPE" => {
                 let ord = match self.target {
-                    Target::ElfX64(_) | Target::WindowsX64 => 32,
-                    Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => 3,
+                    Target::ElfX64(_) | Target::PeX64(_) => 32,
+                    Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => 3,
                     Target::Wasm32 | Target::Wasm32Wasi => 47,
                     Target::Wasm64 | Target::Wasm64Wasi => 48,
                 };
@@ -637,9 +640,7 @@ impl Analyzer {
                 if args.is_empty() || args.len() > 7 {
                     self.err(span, "$$syscall takes a number and up to 6 arguments");
                 }
-                if matches!(self.target, Target::WindowsX64 | Target::WindowsAarch64)
-                    || self.target.is_wasm()
-                {
+                if self.target.is_pe() || self.target.is_wasm() {
                     self.err(
                         span,
                         "$$syscall is not supported on Windows or WebAssembly targets",

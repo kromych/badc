@@ -66,6 +66,9 @@ pub(crate) fn post_write_native(
         Target::CorgosAarch64 | Target::CorgosX64 => {
             Some("a CorgOS ELF on a different host; it won't run here")
         }
+        Target::UefiAarch64 | Target::UefiX64 => {
+            Some("a UEFI PE on a different host; it won't run here")
+        }
         Target::WindowsX64 if !cfg!(all(target_os = "windows", target_arch = "x86_64")) => {
             Some("a Windows/x86_64 PE on a different host; it won't run here")
         }

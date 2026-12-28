@@ -138,6 +138,12 @@ pub(crate) fn link_image_with_prebuilt(
         source_objs.push(Some(tu.obj));
     }
     stats.mark("compile");
+    // The firmware runs an application that starts at `efi_main`, unless the
+    // program or an option asks for something else.
+    if cli.target.is_uefi() {
+        entry_override.get_or_insert_with(|| String::from("efi_main"));
+        subsystem_override.get_or_insert(badc::Subsystem::EfiApplication);
+    }
     // `--freestanding` drops the embedded startup runtime: the
     // program's own entry becomes the image entry and the entry
     // adapter resolves to it. A freestanding build is requested only

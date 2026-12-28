@@ -1653,7 +1653,7 @@ pub(super) fn detect_tail_call<'a>(
                 target: fn_val,
                 jmp_reg,
                 stage,
-                win64: target.is_windows(),
+                win64: target.is_pe(),
             }
         }
     };

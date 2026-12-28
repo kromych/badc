@@ -3,7 +3,7 @@
 // general registers only, so that kernels can link them, and they are weak: a
 // program may define some of them.
 
-#ifdef __corgos__
+#if defined(__corgos__) || defined(__UEFI__)
 
 typedef __SIZE_TYPE__ size_t;
 typedef unsigned char byte;

@@ -43,6 +43,8 @@ impl TargetSet {
             Target::Wasm64Wasi => 256,
             Target::CorgosAarch64 => 512,
             Target::CorgosX64 => 1024,
+            Target::UefiAarch64 => 2048,
+            Target::UefiX64 => 4096,
         })
     }
 
@@ -69,18 +71,21 @@ const ALL: TargetSet = POSIX.or(WINDOWS);
 const ALL_WASI: TargetSet = ALL.or(WASI);
 const POSIX_WASI: TargetSet = POSIX.or(WASI);
 const CORGOS: TargetSet = TargetSet::of(Target::CorgosAarch64).or(TargetSet::of(Target::CorgosX64));
+const UEFI: TargetSet = TargetSet::of(Target::UefiAarch64).or(TargetSet::of(Target::UefiX64));
 /// Every target, also those without a C library, for the headers of the compiler.
-const COMPILER_ALL: TargetSet = ALL.or(WASM).or(CORGOS);
+const COMPILER_ALL: TargetSet = ALL.or(WASM).or(CORGOS).or(UEFI);
 /// A header only other bundled headers include: no reference toolchain ships
 /// the name, so a program's `#include` does not find it.
 const INTERNAL: TargetSet = TargetSet(0);
 const X86_64: TargetSet = TargetSet::of(Target::LinuxX64)
     .or(TargetSet::of(Target::WindowsX64))
-    .or(TargetSet::of(Target::CorgosX64));
+    .or(TargetSet::of(Target::CorgosX64))
+    .or(TargetSet::of(Target::UefiX64));
 const AARCH64: TargetSet = MACOS
     .or(TargetSet::of(Target::LinuxAarch64))
     .or(TargetSet::of(Target::WindowsAarch64))
-    .or(TargetSet::of(Target::CorgosAarch64));
+    .or(TargetSet::of(Target::CorgosAarch64))
+    .or(TargetSet::of(Target::UefiAarch64));
 
 /// The registry entry spelled `name` between the `#include` delimiters
 /// (`"sys/syscall.h"`), whichever targets it is served on.
@@ -395,7 +400,7 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("stddef.h", COMPILER_ALL, compiler),
     header!("stdint.h", COMPILER_ALL, compiler),
     header!("inttypes.h", ALL_WASI),
-    header!("setjmp.h", COMPILER_ALL),
+    header!("setjmp.h", ALL.or(WASM)),
     header!("limits.h", COMPILER_ALL, compiler),
     header!("string.h", ALL_WASI),
     header!("sched.h", ALL_WASI),

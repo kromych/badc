@@ -246,7 +246,7 @@ fn output_marker_is_version_only_and_present_in_every_target() {
                     "marker not in __TEXT,__const"
                 );
             }
-            Target::WindowsX64 | Target::WindowsAarch64 => {
+            Target::PeX64(_) | Target::PeAarch64(_) => {
                 let (_, toff, tlen) = pe_section(&bytes, ".text").expect(".text section");
                 assert!(
                     !contains(&bytes[toff..toff + tlen], needle),
@@ -538,7 +538,7 @@ fn string_literals_land_read_only_in_every_target() {
                     "literal also present in writable __DATA,__data"
                 );
             }
-            Target::WindowsX64 | Target::WindowsAarch64 => {
+            Target::PeX64(_) | Target::PeAarch64(_) => {
                 const MEM_READ: u32 = 0x4000_0000;
                 const MEM_WRITE: u32 = 0x8000_0000;
                 let (chars, off, len) = pe_section(&bytes, ".rdata").expect(".rdata section");
@@ -669,7 +669,7 @@ fn relocated_const_lands_in_relro_region_in_every_target() {
                     "relocated const also present in writable __DATA,__data"
                 );
             }
-            Target::WindowsX64 | Target::WindowsAarch64 => {
+            Target::PeX64(_) | Target::PeAarch64(_) => {
                 let (chars, off, len) = pe_section(&image, ".rdata").expect(".rdata section");
                 assert_eq!(
                     chars & MEM_READ,
@@ -819,7 +819,7 @@ fn relro_const_leaves_the_rodata_prefix_intact_in_every_target() {
                     "pure const demoted into __DATA_CONST"
                 );
             }
-            Target::WindowsX64 | Target::WindowsAarch64 => {
+            Target::PeX64(_) | Target::PeAarch64(_) => {
                 let (chars, off, len) = pe_section(&image, ".rdata").expect(".rdata section");
                 assert_eq!(chars & MEM_WRITE, 0, "{target:?}: .rdata is writable");
                 assert!(
@@ -1107,7 +1107,7 @@ fn single_tu_const_storage_splits_into_regions_in_every_target() {
                     "const storage also present in writable __DATA,__data"
                 );
             }
-            Target::WindowsX64 | Target::WindowsAarch64 => {
+            Target::PeX64(_) | Target::PeAarch64(_) => {
                 let (chars, off, len) = pe_section(&image, ".rdata").expect(".rdata section");
                 assert_eq!(
                     chars & MEM_READ,
@@ -3958,7 +3958,7 @@ fn import_slot_layout(
 ) -> Option<(u64, alloc::vec::Vec<u8>, core::ops::Range<u64>)> {
     use crate::Target;
     match target {
-        Target::WindowsX64 | Target::WindowsAarch64 => {
+        Target::PeX64(_) | Target::PeAarch64(_) => {
             let (text_rva, text) = pe_text_section(image)?;
             let slot = pe_iat_slot_rva(image, pe_import)? as u64;
             Some((text_rva as u64, text.to_vec(), slot..slot + 8))
@@ -3991,7 +3991,7 @@ fn count_slot_references(
     use crate::Target;
     let (mut through, mut addressed) = (0usize, 0usize);
     match target {
-        Target::ElfX64(_) | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::PeX64(_) => {
             // `REX.W 8B /r` loads and `REX.W 8D /r` takes the address;
             // both are 7 bytes with a RIP-relative modrm (mod 00, rm 101).
             for i in 0..code.len().saturating_sub(7) {
@@ -4007,7 +4007,7 @@ fn count_slot_references(
                 }
             }
         }
-        Target::ElfAarch64(_) | Target::WindowsAarch64 | Target::MacOSAarch64 => {
+        Target::ElfAarch64(_) | Target::PeAarch64(_) | Target::MacOSAarch64 => {
             let word = |i: usize| u32::from_le_bytes(code[i..i + 4].try_into().unwrap());
             for i in (0..code.len().saturating_sub(7)).step_by(4) {
                 let adrp = word(i);

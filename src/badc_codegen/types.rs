@@ -92,7 +92,7 @@ pub fn unsigned_ty(ty: i64) -> i64 {
 /// The `size_t` type tag: `unsigned long` on LP64 and ILP32,
 /// `unsigned long long` on LLP64.
 pub fn size_t_ty(target: crate::badc_codegen::Target) -> i64 {
-    match target.is_windows() {
+    match target.is_pe() {
         true => unsigned_ty(Ty::LongLong as i64),
         false => unsigned_ty(Ty::Long as i64),
     }

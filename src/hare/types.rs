@@ -312,8 +312,8 @@ impl TypeStore {
             Target::ElfX64(_) => 24,
             Target::ElfAarch64(_) => 32,
             Target::MacOSAarch64
-            | Target::WindowsX64
-            | Target::WindowsAarch64
+            | Target::PeX64(_)
+            | Target::PeAarch64(_)
             | Target::Wasm64
             | Target::Wasm64Wasi => 8,
             Target::Wasm32 | Target::Wasm32Wasi => 4,

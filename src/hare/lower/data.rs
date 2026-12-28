@@ -944,7 +944,7 @@ fn object_symbol(target: Target, link_name: &str) -> String {
 fn table_section(target: Target, table: &str) -> String {
     match target {
         Target::MacOSAarch64 => format!("__DATA,__hare_{table}"),
-        Target::WindowsX64 | Target::WindowsAarch64 => format!("hare_{table}"),
+        Target::PeX64(_) | Target::PeAarch64(_) => format!("hare_{table}"),
         Target::ElfX64(_)
         | Target::ElfAarch64(_)
         | Target::Wasm32

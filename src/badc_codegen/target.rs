@@ -19,19 +19,12 @@ pub enum Target {
     /// x86-64 in ELF, with the calls of the System V psABI. See
     /// [`Target::LinuxX64`] and [`Target::CorgosX64`].
     ElfX64(ElfSystem),
-    /// Windows on x86_64. PE32+ with a console subsystem; binds
-    /// against `msvcrt.dll` for the libc shapes and `kernel32.dll`
-    /// for `VirtualProtect` / `LoadLibraryA` / friends. Tested via
-    /// WINE on macOS hosts since native Windows runners aren't in
-    /// the CI matrix.
-    WindowsX64,
-    /// Windows on AArch64. Same PE32+ container as `WindowsX64`,
-    /// just with the COFF `Machine` field set to `IMAGE_FILE_MACHINE_ARM64`
-    /// and the entry stub / mprotect thunk emitted as aarch64
-    /// instructions. AAPCS64 calling convention; the existing
-    /// aarch64 lowering reuses verbatim (no Windows-specific arm64
-    /// ABI knobs).
-    WindowsAarch64,
+    /// x86-64 in PE32+, with the calls of the Microsoft x64 convention. See
+    /// [`Target::WindowsX64`] and [`Target::UefiX64`].
+    PeX64(PeSystem),
+    /// AArch64 in PE32+, with the calls of AAPCS64. See
+    /// [`Target::WindowsAarch64`] and [`Target::UefiAarch64`].
+    PeAarch64(PeSystem),
     /// Freestanding WebAssembly (32-bit linear memory, ILP32 data model).
     Wasm32,
     /// Hosted WebAssembly targeting WASI Preview 1 (32-bit linear memory,
@@ -55,7 +48,18 @@ pub enum ElfSystem {
     Corgos,
 }
 
-/// The ELF targets by their system.
+/// The system that runs a PE image. The code generator does not ask for it,
+/// as for that of an ELF image ([`ElfSystem`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeSystem {
+    Windows,
+    /// The firmware of a machine (UEFI). An image is an application or a
+    /// driver that starts at `efi_main` and imports nothing; there is no C
+    /// library.
+    Uefi,
+}
+
+/// The ELF and PE targets by their system.
 #[allow(non_upper_case_globals)]
 impl Target {
     /// Linux on AArch64. Links against `libc.so.6` via
@@ -65,6 +69,13 @@ impl Target {
     pub const LinuxX64: Target = Target::ElfX64(ElfSystem::Linux);
     pub const CorgosAarch64: Target = Target::ElfAarch64(ElfSystem::Corgos);
     pub const CorgosX64: Target = Target::ElfX64(ElfSystem::Corgos);
+    /// Windows on x86-64: `msvcrt.dll` is the C library, and `kernel32.dll`
+    /// has the functions of the system.
+    pub const WindowsX64: Target = Target::PeX64(PeSystem::Windows);
+    /// Windows on AArch64, with the same libraries.
+    pub const WindowsAarch64: Target = Target::PeAarch64(PeSystem::Windows);
+    pub const UefiX64: Target = Target::PeX64(PeSystem::Uefi);
+    pub const UefiAarch64: Target = Target::PeAarch64(PeSystem::Uefi);
 }
 
 /// Object / image container format. A toolchain uses one throughout --
@@ -287,6 +298,8 @@ impl Target {
             Target::CorgosX64 => "corgos-x64",
             Target::WindowsX64 => "windows-x64",
             Target::WindowsAarch64 => "windows-arm64",
+            Target::UefiAarch64 => "uefi-aarch64",
+            Target::UefiX64 => "uefi-x64",
             Target::Wasm32 => "wasm32",
             Target::Wasm32Wasi => "wasm32-wasi",
             Target::Wasm64 => "wasm64",
@@ -294,13 +307,31 @@ impl Target {
         }
     }
 
-    /// Windows targets follow LLP64: `long` is 32 bits, `long long`
-    /// is 64 bits, pointer is 64 bits. Linux and macOS follow LP64
+    /// Whether objects and images are in PE/COFF, whose targets have the
+    /// Microsoft C ABI. They follow LLP64: `long` is 32 bits, `long long`
+    /// is 64 bits, pointer is 64 bits. The ELF targets and macOS follow LP64
     /// (long is 64 bits). The data-model choice matters at every
     /// `long`-typed memory access -- size, alignment, load / store
     /// op, and the C99 usual-arithmetic-conversions rank.
+    pub fn is_pe(self) -> bool {
+        self.pe_system().is_some()
+    }
+
+    /// The system that runs an image of the target, of those in PE.
+    pub fn pe_system(self) -> Option<PeSystem> {
+        match self {
+            Target::PeX64(system) | Target::PeAarch64(system) => Some(system),
+            _ => None,
+        }
+    }
+
+    /// Whether the system is Windows, with its C library and its DLLs.
     pub fn is_windows(self) -> bool {
-        matches!(self, Target::WindowsX64 | Target::WindowsAarch64)
+        self.pe_system() == Some(PeSystem::Windows)
+    }
+
+    pub fn is_uefi(self) -> bool {
+        self.pe_system() == Some(PeSystem::Uefi)
     }
 
     /// Whether an object without an inline atomic width can use the
@@ -331,7 +362,7 @@ impl Target {
     /// Whether the target has no C library and no runtime that starts a
     /// program, as with `--freestanding`.
     pub fn is_freestanding(self) -> bool {
-        self.is_corgos() || matches!(self, Target::Wasm32 | Target::Wasm64)
+        self.is_corgos() || self.is_uefi() || matches!(self, Target::Wasm32 | Target::Wasm64)
     }
 
     /// Whether the target is WebAssembly (32-bit or 64-bit, freestanding or WASI).
@@ -365,8 +396,8 @@ impl Target {
             Target::MacOSAarch64
             | Target::ElfAarch64(_)
             | Target::ElfX64(_)
-            | Target::WindowsX64
-            | Target::WindowsAarch64
+            | Target::PeX64(_)
+            | Target::PeAarch64(_)
             | Target::Wasm64
             | Target::Wasm64Wasi => 8,
         }
@@ -377,7 +408,7 @@ impl Target {
     pub fn is_aarch64(self) -> bool {
         matches!(
             self,
-            Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64
+            Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_)
         )
     }
 
@@ -389,8 +420,8 @@ impl Target {
             Target::MacOSAarch64
             | Target::ElfAarch64(_)
             | Target::ElfX64(_)
-            | Target::WindowsX64
-            | Target::WindowsAarch64
+            | Target::PeX64(_)
+            | Target::PeAarch64(_)
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
@@ -402,7 +433,7 @@ impl Target {
     /// address spaces (`__seg_gs` / `__seg_fs`), whose accesses ride a
     /// segment-override prefix that only the x86 encoder emits.
     pub fn is_x86_64(self) -> bool {
-        matches!(self, Target::ElfX64(_) | Target::WindowsX64)
+        matches!(self, Target::ElfX64(_) | Target::PeX64(_))
     }
 
     /// The ceiling on a vector type's alignment, `None` where the ABI gives
@@ -434,20 +465,20 @@ impl Target {
     /// Whether aggregates take the MS record layout, the PE targets' C ABI
     /// (MSVC).
     pub fn ms_layout(self) -> bool {
-        self.is_windows()
+        self.is_pe()
     }
 
     /// Whether the Microsoft C extensions (`-fms-extensions`) apply: on the
     /// PE targets.
     pub fn ms_extensions(self) -> bool {
-        self.is_windows()
+        self.is_pe()
     }
 
     /// Whether the OS ABI reserves x18, AAPCS64's platform register, so no
     /// code may allocate it: Windows keeps the TEB pointer there and Darwin
-    /// reserves it. Linux leaves it a temporary.
+    /// reserves it, and the firmware may use it. Linux leaves it a temporary.
     pub fn reserves_platform_register(self) -> bool {
-        matches!(self, Target::WindowsAarch64 | Target::MacOSAarch64)
+        matches!(self, Target::PeAarch64(_) | Target::MacOSAarch64)
     }
 
     /// Container format the target's toolchain uses for objects,
@@ -457,7 +488,7 @@ impl Target {
         match self {
             Target::MacOSAarch64 => BinaryFormat::MachO,
             Target::ElfAarch64(_) | Target::ElfX64(_) => BinaryFormat::Elf,
-            Target::WindowsX64 | Target::WindowsAarch64 => BinaryFormat::Pe,
+            Target::PeX64(_) | Target::PeAarch64(_) => BinaryFormat::Pe,
             Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
                 BinaryFormat::Wasm
             }
@@ -477,8 +508,8 @@ impl Target {
     }
 
     /// The `wchar_t` the target's platform ABI defines. 2 bytes and
-    /// unsigned on Windows, whose wide-string APIs take UTF-16 code
-    /// units, and likewise on any target under `-fshort-wchar`
+    /// unsigned on the PE targets, whose systems take strings of UTF-16
+    /// code units, and likewise on any target under `-fshort-wchar`
     /// (`short_wchar`). At 4 bytes AAPCS64 makes the type unsigned
     /// while the Linux/x86-64 psABI and Apple's arm64 ABI make it
     /// signed. Sole source of the type for the lexer's wide literals,
@@ -486,7 +517,7 @@ impl Target {
     /// `__WCHAR_MIN__` predefines, and the `<stddef.h>` typedef that
     /// keys on them.
     pub fn wchar_type(self, short_wchar: bool) -> WcharType {
-        if short_wchar || self.is_windows() {
+        if short_wchar || self.is_pe() {
             WcharType {
                 bytes: 2,
                 signed: false,
@@ -501,7 +532,7 @@ impl Target {
 
     /// In-memory format a declared `long double` object takes: x87 80-bit
     /// in 16 bytes on System V x86-64, IEEE binary128 on AArch64 Linux,
-    /// binary64 on macOS/arm64 and both Windows targets.
+    /// binary64 on macOS/arm64 and the PE targets.
     pub fn long_double(self) -> LongDoubleKind {
         match self {
             Target::ElfX64(_) => LongDoubleKind::X87,
@@ -510,9 +541,7 @@ impl Target {
             | Target::Wasm32Wasi
             | Target::Wasm64
             | Target::Wasm64Wasi => LongDoubleKind::Binary128,
-            Target::MacOSAarch64 | Target::WindowsX64 | Target::WindowsAarch64 => {
-                LongDoubleKind::F64
-            }
+            Target::MacOSAarch64 | Target::PeX64(_) | Target::PeAarch64(_) => LongDoubleKind::F64,
         }
     }
 
@@ -533,7 +562,7 @@ impl Target {
                 fast32: CInt::Int,
             };
         }
-        let lp64 = !i386 && !self.is_ilp32() && !self.is_windows();
+        let lp64 = !i386 && !self.is_ilp32() && !self.is_pe();
         let apple = self == Target::MacOSAarch64;
         let (fast16, fast32) = match (lp64, apple) {
             (true, false) => (CInt::Long, CInt::Long),
@@ -547,7 +576,7 @@ impl Target {
                 CInt::LongLong
             },
             intmax: if lp64 { CInt::Long } else { CInt::LongLong },
-            intptr: match (i386, self.is_windows()) {
+            intptr: match (i386, self.is_pe()) {
                 (true, _) => CInt::Int,
                 (false, true) => CInt::LongLong,
                 (false, false) => CInt::Long,
@@ -580,6 +609,8 @@ impl Target {
             Target::MacOSAarch64 => StdStream::Data(["__stdinp", "__stdoutp", "__stderrp"][n]),
             Target::ElfX64(_)
             | Target::ElfAarch64(_)
+            | Target::UefiX64
+            | Target::UefiAarch64
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
@@ -658,7 +689,7 @@ impl Target {
     ];
 
     /// Every target, in the order the driver lists them.
-    pub const ALL: [Target; 11] = [
+    pub const ALL: [Target; 13] = [
         Target::MacOSAarch64,
         Target::LinuxAarch64,
         Target::LinuxX64,
@@ -666,6 +697,8 @@ impl Target {
         Target::WindowsAarch64,
         Target::CorgosAarch64,
         Target::CorgosX64,
+        Target::UefiAarch64,
+        Target::UefiX64,
         Target::Wasm32,
         Target::Wasm32Wasi,
         Target::Wasm64,
@@ -694,6 +727,8 @@ impl Target {
             | "aarch64-pc-windows-msvc" => Some(Target::WindowsAarch64),
             "corgos-aarch64" | "aarch64-unknown-corgos" => Some(Target::CorgosAarch64),
             "corgos-x64" | "x86_64-unknown-corgos" => Some(Target::CorgosX64),
+            "uefi-aarch64" | "aarch64-unknown-uefi" => Some(Target::UefiAarch64),
+            "uefi-x64" | "x86_64-unknown-uefi" => Some(Target::UefiX64),
             "wasm32" | "wasm32-unknown-unknown" => Some(Target::Wasm32),
             "wasm32-wasi" | "wasm32-wasip1" => Some(Target::Wasm32Wasi),
             "wasm64" | "wasm64-unknown-unknown" => Some(Target::Wasm64),

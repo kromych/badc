@@ -1055,11 +1055,11 @@ pub fn lower_arch(
     }
     match target {
         #[cfg(badc_aarch64)]
-        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
             aarch64::lower(evaluate, program, target, options, imports, prebuilt, mode)
         }
         #[cfg(badc_x86_64)]
-        Target::ElfX64(_) | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::PeX64(_) => {
             x86_64::lower(evaluate, program, target, options, imports, prebuilt, mode)
         }
         #[allow(unreachable_patterns)]
@@ -1289,10 +1289,10 @@ pub(crate) fn encode_file_asm_section_code(
     class: ElfClass,
 ) -> Result<Vec<crate::badc_codegen::asm::AsmError>, crate::badc_codegen::asm::AsmErrors> {
     match target {
-        Target::ElfX64(_) | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::PeX64(_) => {
             x86_64::emit::encode_x86_file_asm_section_code(blocks, class)
         }
-        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
             aarch64::emit::encode_a64_file_asm_section_code(blocks, target.binary_format())
                 .map(|()| Vec::new())
         }

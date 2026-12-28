@@ -1015,7 +1015,7 @@ impl Compiler {
             self.target,
             crate::Target::MacOSAarch64
                 | crate::Target::ElfAarch64(_)
-                | crate::Target::WindowsAarch64
+                | crate::Target::PeAarch64(_)
         );
         let resolved =
             if aarch64 {

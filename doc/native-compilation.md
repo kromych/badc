@@ -53,6 +53,10 @@ Applications can continue to import compiler types through `badc`.
 | `linux-x64`     | `linux-x86-64`, `x86_64-unknown-linux-gnu`                      | ELF    | LP64       |
 | `windows-x64`   | `windows-x86-64`, `x86_64-pc-windows-gnu`, `x86_64-pc-windows-msvc` | PE32+  | LLP64      |
 | `windows-arm64` | `windows-aarch64`, `aarch64-pc-windows-gnullvm`, `aarch64-pc-windows-msvc` | PE32+  | LLP64      |
+| `corgos-aarch64` | `aarch64-unknown-corgos`                                       | ELF    | LP64       |
+| `corgos-x64`    | `x86_64-unknown-corgos`                                         | ELF    | LP64       |
+| `uefi-aarch64`  | `aarch64-unknown-uefi`                                          | PE32+  | LLP64      |
+| `uefi-x64`      | `x86_64-unknown-uefi`                                           | PE32+  | LLP64      |
 | `wasm32`        | `wasm32-unknown-unknown`                                        | WebAssembly | ILP32 |
 | `wasm32-wasi`   | `wasm32-wasip1`                                                 | WebAssembly | ILP32 |
 | `wasm64`        | `wasm64-unknown-unknown`                                        | WebAssembly | LP64  |
@@ -89,7 +93,24 @@ Calls the compiler emits itself, such as `memcpy` or `memset`, are the
 program's to define. `-ffreestanding` is a compile option only: it sets
 `__STDC_HOSTED__` to 0 and implies `-fno-builtin`.
 
-An EFI image is a PE image with an EFI subsystem; see
+The systems of the `corgos` and `uefi` targets have no C library and nothing
+that starts a program, so these targets imply `--freestanding`. There the
+functions that the compiler calls itself (`memcpy`, `memmove`, `memset`,
+`memcmp`, `bcmp`, `strlen`, and its arithmetic helpers) join a link that needs
+them and does not define them.
+
+- `corgos`: an image is linked with `-T <script>`, is position-independent
+  unless `-no-pie` says otherwise, and starts at `_start` or what the script
+  names. C has `__corgos__`; `target_os` of Rust is `corgos`.
+- `uefi`: an image is an EFI application that starts at `efi_main`, unless
+  `--subsystem=` and `--entry=` or the pragmas say otherwise. C has
+  `__UEFI__`; `target_os` of Rust and the OS tag of Zig are `uefi`. The
+  firmware of an x86-64 machine does not enable the AVX state, so `uefi-x64`
+  keeps to the general registers as under `-mgeneral-regs-only`. `-msse2`
+  lifts that for a program that enables the state itself.
+
+An EFI image can also be built for a Windows target: it is a PE image with an
+EFI subsystem; see
 [Windows subsystems](#windows-subsystems-and-default-libraries).
 
 ## Instruction-set baseline

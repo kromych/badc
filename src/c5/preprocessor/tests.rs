@@ -6114,7 +6114,7 @@ fn a_redefinition_replaces_the_cached_body() {
     assert!(out.contains("(9 + 1)") && out.contains("(9 - 1)"), "{out}");
 }
 
-const PREDEFINE_TARGETS: [(&str, Target); 11] = [
+const PREDEFINE_TARGETS: [(&str, Target); 13] = [
     ("linux-x64", Target::LinuxX64),
     ("linux-aarch64", Target::LinuxAarch64),
     ("macos-aarch64", Target::MacOSAarch64),
@@ -6122,6 +6122,8 @@ const PREDEFINE_TARGETS: [(&str, Target); 11] = [
     ("windows-aarch64", Target::WindowsAarch64),
     ("corgos-x64", Target::CorgosX64),
     ("corgos-aarch64", Target::CorgosAarch64),
+    ("uefi-x64", Target::UefiX64),
+    ("uefi-aarch64", Target::UefiAarch64),
     ("wasm32", Target::Wasm32),
     ("wasm32-wasi", Target::Wasm32Wasi),
     ("wasm64", Target::Wasm64),
@@ -6166,6 +6168,7 @@ fn target_predefines_are_locked() {
     ];
     const X86_64: &[(&str, &str)] = &[("__SEG_FS", "1"), ("__SEG_GS", "1")];
     const CORGOS: &[(&str, &str)] = &[("__corgos__", "1")];
+    const UEFI: &[(&str, &str)] = &[("__UEFI__", "1")];
     const MACOS: &[(&str, &str)] = &[
         ("__APPLE__", "1"),
         ("__APPLE_CC__", "1"),
@@ -6211,6 +6214,7 @@ fn target_predefines_are_locked() {
         .chain(MACOS)
         .chain(LINUX)
         .chain(CORGOS)
+        .chain(UEFI)
         .chain(ELF)
         .chain(ALWAYS_PIC)
         .chain(WINDOWS)
@@ -6226,6 +6230,18 @@ fn target_predefines_are_locked() {
             Target::LinuxAarch64 => AARCH64.iter().chain(LINUX).chain(ELF).copied().collect(),
             Target::CorgosX64 => X86_64.iter().chain(CORGOS).chain(ELF).copied().collect(),
             Target::CorgosAarch64 => AARCH64.iter().chain(CORGOS).chain(ELF).copied().collect(),
+            Target::UefiX64 => X86_64
+                .iter()
+                .chain(UEFI)
+                .chain(ALWAYS_PIC)
+                .copied()
+                .collect(),
+            Target::UefiAarch64 => AARCH64
+                .iter()
+                .chain(UEFI)
+                .chain(ALWAYS_PIC)
+                .copied()
+                .collect(),
             Target::MacOSAarch64 => AARCH64
                 .iter()
                 .chain(MACOS)
@@ -7445,7 +7461,7 @@ fn has_attribute_reports_what_the_parser_applies() {
         ] {
             assert!(has(n), "{target:?}: {n}");
         }
-        assert_eq!(has("dllimport"), target.is_windows(), "{target:?}");
+        assert_eq!(has("dllimport"), target.is_pe(), "{target:?}");
         let mach_o = target.binary_format() == crate::badc_codegen::target::BinaryFormat::MachO;
         assert_eq!(has("availability"), mach_o, "{target:?}");
         assert!(has("unavailable"), "{target:?}");

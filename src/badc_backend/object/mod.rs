@@ -402,8 +402,8 @@ fn resolve_single_tu_extern_refs(
         .map(|(local, _host, _dylib)| local.clone())
         .collect();
     let machine = match target {
-        Target::ElfX64(_) | Target::WindowsX64 => Machine::X86_64,
-        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => Machine::Aarch64,
+        Target::ElfX64(_) | Target::PeX64(_) => Machine::X86_64,
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => Machine::Aarch64,
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
             return Err(C5Error::hard(
                 Code::UNSUPPORTED,
@@ -579,7 +579,7 @@ pub fn emit_native_reporting(
     let ((image, dsym), listing, listing_lines) = match build.listing.take() {
         Some(mut l) if output_kind == OutputKind::Relocatable => {
             let machine = match target {
-                Target::ElfX64(_) | Target::WindowsX64 => Machine::X86_64,
+                Target::ElfX64(_) | Target::PeX64(_) => Machine::X86_64,
                 Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
                     return Err(C5Error::hard(
                         Code::UNSUPPORTED,
@@ -966,10 +966,8 @@ fn write_image_for(
     #[cfg(feature = "std")]
     if build.output_kind == OutputKind::Relocatable {
         let machine = match target {
-            Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => {
-                Machine::Aarch64
-            }
-            Target::ElfX64(_) | Target::WindowsX64 => Machine::X86_64,
+            Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => Machine::Aarch64,
+            Target::ElfX64(_) | Target::PeX64(_) => Machine::X86_64,
             Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
                 return Err(C5Error::hard(
                     Code::UNSUPPORTED,
@@ -1005,8 +1003,8 @@ fn write_image_for(
         Target::MacOSAarch64 => mach_o::write(program, build),
         Target::ElfAarch64(_) => elf::write(program, build, Machine::Aarch64),
         Target::ElfX64(_) => elf::write(program, build, Machine::X86_64),
-        Target::WindowsX64 => pe(Machine::X86_64),
-        Target::WindowsAarch64 => pe(Machine::Aarch64),
+        Target::PeX64(_) => pe(Machine::X86_64),
+        Target::PeAarch64(_) => pe(Machine::Aarch64),
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
             Err(C5Error::hard(
                 Code::UNSUPPORTED,

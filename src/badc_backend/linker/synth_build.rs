@@ -786,10 +786,10 @@ fn x86_64_unwind(
     functions: &FunctionTable,
 ) -> Result<Vec<crate::badc_codegen::FnUnwind>, C5Error> {
     use crate::badc_codegen::{FnUnwind, UnwindSteps};
-    if !matches!(target, Target::WindowsX64 | Target::ElfX64(_)) {
+    if !matches!(target, Target::PeX64(_) | Target::ElfX64(_)) {
         return Ok(Vec::new());
     }
-    let functions = recorded_unwind(merged, functions, target == Target::WindowsX64)?;
+    let functions = recorded_unwind(merged, functions, matches!(target, Target::PeX64(_)))?;
     let mut out = Vec::with_capacity(functions.len());
     for (begin, end, steps) in functions {
         let (leaf, steps, saves, exits) = match steps {
@@ -917,7 +917,7 @@ fn synth_dynamic_exports(
     let macos_exec = target == Target::MacOSAarch64 && is_exec;
     let flagged_exec = matches!(
         target,
-        Target::ElfX64(_) | Target::ElfAarch64(_) | Target::WindowsX64 | Target::WindowsAarch64
+        Target::ElfX64(_) | Target::ElfAarch64(_) | Target::PeX64(_) | Target::PeAarch64(_)
     ) && is_exec;
     let library = output_kind == OutputKind::SharedLibrary
         && target.binary_format() != crate::badc_codegen::target::BinaryFormat::Pe;
@@ -1160,10 +1160,10 @@ fn synth_merged_dwarf(
 
 fn check_target_machine(target: Target, machine: NativeMachine) -> Result<(), C5Error> {
     let expect = match target {
-        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
             NativeMachine::Aarch64
         }
-        Target::ElfX64(_) | Target::WindowsX64 => NativeMachine::X86_64,
+        Target::ElfX64(_) | Target::PeX64(_) => NativeMachine::X86_64,
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
             return Err(C5Error::hard(
                 crate::badc_codegen::diag::Code::UNSUPPORTED,

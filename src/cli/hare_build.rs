@@ -310,6 +310,8 @@ fn platform(target: Target, libc: bool) -> Option<Platform> {
         }
         Target::CorgosX64
         | Target::CorgosAarch64
+        | Target::UefiX64
+        | Target::UefiAarch64
         | Target::Wasm32
         | Target::Wasm32Wasi
         | Target::Wasm64
@@ -338,6 +340,14 @@ fn default_tags(cli: &BuildCli, is_test: bool, libc: bool) -> BTreeSet<String> {
         }
         Target::CorgosAarch64 => {
             tags.insert(String::from("corgos"));
+            tags.insert(String::from("aarch64"));
+        }
+        Target::UefiX64 => {
+            tags.insert(String::from("uefi"));
+            tags.insert(String::from("x86_64"));
+        }
+        Target::UefiAarch64 => {
+            tags.insert(String::from("uefi"));
             tags.insert(String::from("aarch64"));
         }
         Target::MacOSAarch64 => {
@@ -1149,8 +1159,10 @@ fn default_out_path(root: &Path, target: Target) -> PathBuf {
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| String::from("a.out"))
     };
-    let cand = if matches!(target, Target::WindowsX64 | Target::WindowsAarch64) {
+    let cand = if target.is_windows() {
         PathBuf::from(format!("{stem}.exe"))
+    } else if target.is_uefi() {
+        PathBuf::from(format!("{stem}.efi"))
     } else if target.is_wasm() {
         PathBuf::from(format!("{stem}.wasm"))
     } else {
@@ -1244,7 +1256,7 @@ fn emit_table_test_runner(
             "section$start$__DATA$__hare_test",
             "section$end$__DATA$__hare_test",
         ),
-        Target::WindowsX64 | Target::WindowsAarch64 => ("__start_hare_test", "__stop_hare_test"),
+        Target::PeX64(_) | Target::PeAarch64(_) => ("__start_hare_test", "__stop_hare_test"),
         _ => ("__hare_test_array_start", "__hare_test_array_end"),
     };
     let runner_src = format!(

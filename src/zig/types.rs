@@ -101,9 +101,9 @@ impl CallConvKind {
             Self::C => match target {
                 Target::MacOSAarch64 => "aarch64_aapcs_darwin",
                 Target::ElfAarch64(_) => "aarch64_aapcs",
-                Target::WindowsAarch64 => "aarch64_aapcs_win",
+                Target::PeAarch64(_) => "aarch64_aapcs_win",
                 Target::ElfX64(_) => "x86_64_sysv",
-                Target::WindowsX64 => "x86_64_win",
+                Target::PeX64(_) => "x86_64_win",
                 Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
                     "wasm_mvp"
                 }
@@ -121,7 +121,7 @@ impl CallConvKind {
             "naked" | "Naked" => Self::Naked,
             _ if name == Self::C.zig_name(target) => Self::C,
             "x86_64_win" if matches!(target, Target::ElfX64(_)) => Self::X86_64Win,
-            "x86_64_sysv" if target == Target::WindowsX64 => Self::X86_64Sysv,
+            "x86_64_sysv" if matches!(target, Target::PeX64(_)) => Self::X86_64Sysv,
             _ => return None,
         })
     }

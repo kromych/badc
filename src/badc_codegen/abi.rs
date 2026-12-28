@@ -1030,8 +1030,8 @@ impl Target {
     /// relocation shapes or type widths changes.
     pub fn abi_row(self, conv: CallConv) -> Target {
         match (self, conv) {
-            (Target::ElfX64(_) | Target::WindowsX64, CallConv::Ms) => Target::WindowsX64,
-            (Target::ElfX64(_) | Target::WindowsX64, CallConv::SysV) => Target::LinuxX64,
+            (Target::ElfX64(_) | Target::PeX64(_), CallConv::Ms) => Target::WindowsX64,
+            (Target::ElfX64(_) | Target::PeX64(_), CallConv::SysV) => Target::LinuxX64,
             _ => self,
         }
     }
@@ -1124,7 +1124,7 @@ impl Target {
                 sibling_calls: true,
                 fixed_regs: FixedRegs::NONE,
             },
-            Target::WindowsX64 => Abi {
+            Target::PeX64(_) => Abi {
                 arch: Arch::X86_64,
                 int_arg_regs: WIN64_INT_ARGS,
                 shadow_space: 32,
@@ -1144,7 +1144,7 @@ impl Target {
                 sibling_calls: true,
                 fixed_regs: FixedRegs::NONE,
             },
-            Target::WindowsAarch64 => Abi {
+            Target::PeAarch64(_) => Abi {
                 arch: Arch::Aarch64,
                 int_arg_regs: AARCH64_INT_ARGS,
                 shadow_space: 0,
@@ -1195,7 +1195,7 @@ impl Target {
     /// macOS) -- 8 bytes; LLP64 (Windows) and ILP32 (Wasm32) -- 4 bytes.
     pub fn long_width_bytes(self) -> usize {
         match self {
-            Target::WindowsX64 | Target::WindowsAarch64 | Target::Wasm32 | Target::Wasm32Wasi => 4,
+            Target::PeX64(_) | Target::PeAarch64(_) | Target::Wasm32 | Target::Wasm32Wasi => 4,
             Target::MacOSAarch64
             | Target::ElfAarch64(_)
             | Target::ElfX64(_)

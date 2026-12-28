@@ -175,7 +175,7 @@ impl<'a> Walker<'a> {
         matches!(
             self.target.abi_row(conv),
             crate::Target::ElfX64(_)
-                | crate::Target::WindowsX64
+                | crate::Target::PeX64(_)
                 | crate::Target::Wasm32
                 | crate::Target::Wasm32Wasi
                 | crate::Target::Wasm64
@@ -429,7 +429,7 @@ impl<'a> Walker<'a> {
     fn pass_copy(&self, b: &mut SsaBuilder, args: &mut CallArgs<'_>, i: usize, ty: i64) {
         let size = self.struct_size(ty);
         let align = self.struct_align(ty);
-        let win64 = matches!(self.target.abi_row(args.conv), crate::Target::WindowsX64);
+        let win64 = matches!(self.target.abi_row(args.conv), crate::Target::PeX64(_));
         let copy_align = if win64 { align.max(16) } else { align };
         let slot = b.alloc_synthetic_struct(size, i64::from(copy_align));
         let dst = b.local_addr(slot);

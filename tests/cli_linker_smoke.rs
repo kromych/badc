@@ -12448,6 +12448,65 @@ fn corgos_images_are_position_independent_and_need_no_c_library() {
     }
 }
 
+/// An image for UEFI is an application of the firmware: it starts at
+/// `efi_main`, imports nothing, and can be loaded at any address. The support
+/// functions of the compiler join it, and on x86-64 its code leaves the vector
+/// registers alone, whose state the firmware need not enable.
+#[test]
+fn uefi_images_are_applications_of_the_firmware() {
+    let dir = TempDir::new("badc-uefi");
+    let src = dir.join("a.c");
+    let text = "#if !defined(__UEFI__) || defined(_WIN32) || __STDC_HOSTED__\n\
+        #error \"the names of the target\"\n\
+        #endif\n\
+        #include <stddef.h>\n\
+        _Static_assert(sizeof(long) == 4 && sizeof(wchar_t) == 2, \"the types\");\n\
+        void *memmove(void *, const void *, size_t);\n\
+        struct big { long words[999]; } from, to;\n\
+        struct big *where = &to;\n\
+        size_t efi_main(void *image, size_t n) {\n\
+        \u{20}   *where = from;\n\
+        \u{20}   for (size_t i = 0; i < 900; i++) to.words[i] += from.words[i + 9];\n\
+        \u{20}   memmove(&from, image, n);\n\
+        \u{20}   return 0;\n\
+        }\n";
+    std::fs::write(&src, text).unwrap();
+    for (target, machine) in [("uefi-x64", 0x8664), ("uefi-aarch64", 0xaa64)] {
+        let made = Command::new(badc())
+            .args(["-O", &format!("--target={target}")])
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let bytes = std::fs::read(dir.join("a.efi")).unwrap();
+        let half = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let coff = word(0x3c) as usize + 4;
+        let optional = coff + 20;
+        const EFI_APPLICATION: u16 = 10;
+        assert_eq!(
+            (half(coff), half(optional + 68)),
+            (machine, EFI_APPLICATION)
+        );
+        assert_ne!(word(optional + 16), 0, "{target}: the entry");
+        // The directories of the imports and of the base relocations.
+        let directory = |i: usize| word(optional + 112 + 8 * i + 4);
+        assert_eq!(directory(1), 0, "{target}: imports");
+        assert_ne!(directory(5), 0, "{target}: relocations");
+    }
+    let listing = Command::new(badc())
+        .args(["-O", "--target=uefi-x64", "-S", "-o", "-"])
+        .arg(&src)
+        .output()
+        .unwrap();
+    let listing = String::from_utf8_lossy(&listing.stdout).into_owned();
+    assert!(listing.contains("efi_main"), "{listing}");
+    assert!(
+        !listing.contains("%xmm") && !listing.contains("%ymm"),
+        "{listing}"
+    );
+}
+
 // A script link writes `ET_EXEC`; `-pie` makes it the
 // position-independent `ET_DYN` form.
 #[test]

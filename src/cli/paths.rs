@@ -190,6 +190,7 @@ pub(crate) fn existing_dirs(root: &Path, dirs: &[String]) -> Vec<String> {
 /// | mode     | target            | extension |
 /// |----------|-------------------|-----------|
 /// | exe      | windows-*         | `.exe`    |
+/// | exe      | uefi-*            | `.efi`    |
 /// | exe      | macos / linux     | (drop ext) / `.bin` |
 /// | shared   | macos-aarch64     | `.dylib`  |
 /// | shared   | linux-*           | `.so`     |
@@ -217,6 +218,9 @@ pub(crate) fn default_output_path(source: &str, target: Target, mode: Mode) -> P
     }
     if is_windows {
         return p.with_extension("exe");
+    }
+    if target.is_uefi() {
+        return p.with_extension("efi");
     }
     match p.extension() {
         Some(_) => p.with_extension(""),

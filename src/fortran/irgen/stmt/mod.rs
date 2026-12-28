@@ -2610,7 +2610,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     ret_dst = Some(dst);
                 }
                 self.emit_cleanup_stack_allocatables();
-                if self.m.target == Target::WindowsX64 {
+                if matches!(self.m.target, Target::PeX64(_)) {
                     let rv = ret_dst
                         .or_else(|| {
                             self.ret_ptr_slot

@@ -1893,7 +1893,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     ) -> ValueId {
         let sz = self.m.typed.types.size_of(ty) as i64;
         let al = self.m.typed.types.align_of(ty).max(1) as i64;
-        let copy_al = if self.m.target == Target::WindowsX64 {
+        let copy_al = if matches!(self.m.target, Target::PeX64(_)) {
             al.max(16)
         } else {
             al

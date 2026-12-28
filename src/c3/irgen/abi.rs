@@ -47,7 +47,7 @@ impl C3ReturnAbi {
 /// Build the host-ABI `AggDesc` for any C3 aggregate type.
 pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> AggDesc {
     let ut = types.underlying_repr(ty);
-    let size = if (matches!(target, Target::MacOSAarch64 | Target::WindowsAarch64)
+    let size = if (matches!(target, Target::MacOSAarch64 | Target::PeAarch64(_))
         || target.is_wasm())
         && is_empty_struct(types, ut)
     {
@@ -95,15 +95,15 @@ pub(crate) fn c3_param_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -
         target,
         Target::MacOSAarch64
             | Target::ElfAarch64(_)
-            | Target::WindowsAarch64
+            | Target::PeAarch64(_)
             | Target::ElfX64(_)
-            | Target::WindowsX64
+            | Target::PeX64(_)
     ) {
         return None;
     }
     let desc = build_agg_desc(types, target, ty);
     if desc.homogeneous.is_none() {
-        if target == Target::WindowsX64 {
+        if matches!(target, Target::PeX64(_)) {
             if !matches!(desc.size, 1 | 2 | 4 | 8) {
                 return None;
             }
@@ -128,8 +128,8 @@ pub(crate) fn c3_passes_by_reference(
     let homogeneous = || homogeneous_aggregate(types, target, ty).is_some();
     match target {
         Target::ElfAarch64(_) | Target::MacOSAarch64 => size > 16 && !homogeneous(),
-        Target::WindowsAarch64 => size > 16 && (variadic || !homogeneous()),
-        Target::WindowsX64 => !matches!(size, 1 | 2 | 4 | 8),
+        Target::PeAarch64(_) => size > 16 && (variadic || !homogeneous()),
+        Target::PeX64(_) => !matches!(size, 1 | 2 | 4 | 8),
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
             !variadic && c3_param_agg_desc(types, target, ty).is_none()
         }
@@ -150,8 +150,8 @@ pub(crate) fn c3_return_abi(types: &TypeTable, target: Target, ty: TypeId) -> C3
         };
     }
     let aarch64 = target.is_aarch64();
-    let win64 = target == Target::WindowsX64;
-    if !aarch64 && !matches!(target, Target::ElfX64(_) | Target::WindowsX64) {
+    let win64 = matches!(target, Target::PeX64(_));
+    if !aarch64 && !matches!(target, Target::ElfX64(_) | Target::PeX64(_)) {
         return C3ReturnAbi::OutPtr;
     }
     let desc = build_agg_desc(types, target, ty);

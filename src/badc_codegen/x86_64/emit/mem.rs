@@ -139,7 +139,7 @@ pub(super) fn emit_tls_addr(
             spill_dst_to_slot(code, dst, rd, frame);
             Ok(())
         }
-        Target::WindowsX64 => {
+        Target::PeX64(_) => {
             if !(i32::MIN as i64..=i32::MAX as i64).contains(&offset) {
                 return fail("TlsAddr: offset out of i32 range");
             }

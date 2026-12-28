@@ -263,7 +263,7 @@ impl FpEnv {
     pub(super) fn new(target: Target) -> Self {
         let aarch64 = target.is_aarch64();
         let lrint_out_of_range = match target {
-            Target::WindowsX64 | Target::WindowsAarch64 => OutOfRange::Zero,
+            Target::PeX64(_) | Target::PeAarch64(_) => OutOfRange::Zero,
             _ if aarch64 => OutOfRange::Saturate,
             _ => OutOfRange::Minimum,
         };
@@ -741,7 +741,7 @@ impl FpEnv {
             | Target::Wasm32Wasi
             | Target::Wasm64
             | Target::Wasm64Wasi => [0, 0x800, 0x400, 0xc00],
-            Target::WindowsX64 | Target::WindowsAarch64 => [0, 0x200, 0x100, 0x300],
+            Target::PeX64(_) | Target::PeAarch64(_) => [0, 0x200, 0x100, 0x300],
             Target::ElfAarch64(_) | Target::MacOSAarch64 => [0, 0x40_0000, 0x80_0000, 0xc0_0000],
         }
     }
@@ -754,7 +754,7 @@ impl FpEnv {
             | Target::Wasm32Wasi
             | Target::Wasm64
             | Target::Wasm64Wasi => [0x01, 0x04, 0x08, 0x10, 0x20],
-            Target::WindowsX64 | Target::WindowsAarch64 => [0x10, 0x08, 0x04, 0x02, 0x01],
+            Target::PeX64(_) | Target::PeAarch64(_) => [0x10, 0x08, 0x04, 0x02, 0x01],
             Target::ElfAarch64(_) | Target::MacOSAarch64 => [0x01, 0x02, 0x04, 0x08, 0x10],
         }
     }
@@ -931,8 +931,8 @@ impl FpEnv {
                 img.extend(u64::from(flags).to_le_bytes());
                 img.extend(u64::from(round).to_le_bytes());
             }
-            Target::WindowsX64 | Target::WindowsAarch64 => {
-                let masks = if self.target == Target::WindowsX64 {
+            Target::PeX64(_) | Target::PeAarch64(_) => {
+                let masks = if matches!(self.target, Target::PeX64(_)) {
                     0x3f00_003f
                 } else {
                     0x3f
@@ -963,7 +963,7 @@ impl FpEnv {
             | Target::Wasm64
             | Target::Wasm64Wasi => (word(0, 4), word(4, 4)),
             Target::MacOSAarch64 => (word(8, 4), word(0, 4)),
-            Target::WindowsX64 | Target::WindowsAarch64 => (word(0, 4), word(4, 4)),
+            Target::PeX64(_) | Target::PeAarch64(_) => (word(0, 4), word(4, 4)),
         };
         let dirs = self.round_macros();
         let pick = dirs.iter().position(|&m| m == round & dirs[3]).unwrap_or(0);

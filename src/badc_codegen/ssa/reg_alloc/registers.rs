@@ -166,10 +166,10 @@ impl RegBanks {
 /// System V.
 pub(crate) fn fp_callee_saved(target: Target, r: u8) -> bool {
     match target {
-        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
             (8..=15).contains(&r)
         }
-        Target::WindowsX64 => (6..=15).contains(&r),
+        Target::PeX64(_) => (6..=15).contains(&r),
         Target::ElfX64(_)
         | Target::Wasm32
         | Target::Wasm32Wasi
@@ -184,7 +184,7 @@ pub(crate) fn fp_callee_saved(target: Target, r: u8) -> bool {
 pub(crate) fn callee_saved_keeps(target: Target, width: VecWidth) -> bool {
     match width {
         VecWidth::Scalar => (0..32).any(|r| fp_callee_saved(target, r)),
-        VecWidth::V128 => target == Target::WindowsX64,
+        VecWidth::V128 => matches!(target, Target::PeX64(_)),
         _ => false,
     }
 }
@@ -736,7 +736,7 @@ impl Rows {
     /// decisions.
     fn for_target(target: Target) -> Self {
         match target {
-            Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => Self {
+            Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => Self {
                 // AAPCS64 caller-saved (volatile) registers: x0..x7
                 // are the arg / return regs, x8 is the indirect-return
                 // slot, x9..x15 are general scratch. A single flat
@@ -781,7 +781,7 @@ impl Rows {
                 // join the caller-saved bank (`RegBanks::new`).
                 fp_scratch: &[14, 15, 8, 9, 10, 11, 12, 13],
             },
-            Target::WindowsX64 => Self {
+            Target::PeX64(_) => Self {
                 // Win64 callee-saved GPRs: rbx, rsi, rdi, r12, r13, r14,
                 // r15. Caller-saved: rax, the argument registers rcx,
                 // rdx, r8, r9, and r10 and r11 last, as on System V.

@@ -2226,7 +2226,7 @@ pub(super) fn unwind_free_jumps(
     let named = |binding: i64, name: &str| {
         (imports.imports.iter()).any(|i| i.binding_idx == binding && i.local_name == name)
     };
-    let arm64 = target == crate::badc_codegen::target::Target::WindowsAarch64;
+    let arm64 = target.is_aarch64();
     for f in funcs {
         for inst in &mut f.insts {
             let swap = match inst {

@@ -362,7 +362,7 @@ pub(super) fn emit_tls_addr(
             });
             Ok(())
         }
-        Target::WindowsAarch64 => {
+        Target::PeAarch64(_) => {
             // x18 is the TEB pointer; TEB+0x58 holds the per-thread TLS array,
             // indexed by `_tls_index` (loaded into x17) to the module's block base
             // in x16. A unit-local access bakes the variable's offset within its

@@ -177,7 +177,7 @@ fn forward_result(
     incoming: &[ValueId],
     target: Target,
 ) {
-    let windows_out = target == Target::WindowsX64;
+    let windows_out = matches!(target, Target::PeX64(_));
     let bits = |b: &mut SsaBuilder| {
         let s = b.alloc_synthetic_struct(16, 8);
         let addr = b.local_addr(s);

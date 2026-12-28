@@ -913,7 +913,7 @@ pub fn assign_operand_regs(
     // A callee-saved register is usable too: the emitter saves and restores
     // every operand register in the frame's asm scratch region, so one is
     // preserved across the block; the pool order makes that the last resort.
-    let pool = if target.is_windows() {
+    let pool = if target.is_pe() {
         &WIN64_POOL
     } else {
         &SYSV_POOL

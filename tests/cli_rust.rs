@@ -369,6 +369,53 @@ pub extern "C" fn add(a: i32, b: i32) -> i32 {
     assert!(String::from_utf8_lossy(&asm.stdout).contains("add"));
 }
 
+/// A program of the firmware without `std`: what `cfg` says of the target, the ABI `efiapi`,
+/// and the functions that the compiler calls for copies.
+#[test]
+fn a_program_for_uefi() {
+    const PROGRAM: &str = r#"
+#![no_std]
+#![no_main]
+#[cfg(not(all(target_os = "uefi", not(unix), not(windows), panic = "abort")))]
+compile_error!("what the target is");
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+compile_error!("the vector registers");
+#[panic_handler]
+fn panicked(_: &core::panic::PanicInfo) -> ! { loop {} }
+#[derive(Clone, Copy)]
+struct Big([u64; 300]);
+#[inline(never)]
+fn next(b: &Big) -> Big { let mut n = *b; n.0[7] += 1; n }
+#[unsafe(no_mangle)]
+extern "efiapi" fn efi_main(image: usize, table: *mut Big) -> usize {
+    let big = next(unsafe { &*table });
+    unsafe { *table = big };
+    image + big.0[7] as usize
+}
+"#;
+    let dir = TempDir::new("badc-cli-rust-uefi");
+    let src = dir.join("app.rs");
+    std::fs::write(&src, PROGRAM).unwrap();
+    for target in ["uefi-x64", "uefi-aarch64"] {
+        let app = dir.join(format!("{target}.efi"));
+        let target = format!("--target={target}");
+        let args = ["--edition", "2024", "-O", "--rust-panic=abort", &target];
+        let out = badc()
+            .args(args)
+            .arg("-o")
+            .arg(&app)
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(std::fs::read(&app).unwrap().starts_with(b"MZ"));
+    }
+}
+
 /// A function hands a large argument on where it is, and a large result is built in the memory
 /// that it is for: no function here copies the value or has a frame for it.
 #[test]

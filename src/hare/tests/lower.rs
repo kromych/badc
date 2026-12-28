@@ -937,13 +937,13 @@ export fn main() void = { _ = test_main(); };
                 assert!(!tmp_hfa3);
                 assert!(d_big.by_ref);
             }
-            Target::WindowsX64 => {
+            Target::PeX64(_) => {
                 assert!(d_mixed.by_ref);
                 assert!(!d_hfa2.by_ref);
                 assert!(d_hfa3.by_ref);
                 assert!(d_big.by_ref);
             }
-            Target::WindowsAarch64 => {
+            Target::PeAarch64(_) => {
                 assert!(!d_mixed.by_ref);
                 assert!(d_hfa3.by_ref);
                 assert!(d_big.by_ref);

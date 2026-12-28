@@ -392,7 +392,7 @@ fn abi_size(structs: &[StructDef], target: Target, id: usize) -> u32 {
     if matches!(
         target,
         Target::MacOSAarch64
-            | Target::WindowsAarch64
+            | Target::PeAarch64(_)
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
@@ -543,9 +543,9 @@ pub fn host_abi_agg_desc_conv(
         target,
         Target::MacOSAarch64
             | Target::ElfAarch64(_)
-            | Target::WindowsAarch64
+            | Target::PeAarch64(_)
             | Target::ElfX64(_)
-            | Target::WindowsX64
+            | Target::PeX64(_)
     ) {
         return None;
     }
@@ -560,7 +560,7 @@ pub fn host_abi_agg_desc_conv(
     // the size / FP-class gates.
     let homogeneous = homogeneous_aggregate(structs, target, ty);
     if homogeneous.is_none() {
-        if matches!(row, Target::WindowsX64) {
+        if matches!(row, Target::PeX64(_)) {
             // Win64: only a 1-, 2-, 4-, or 8-byte aggregate is passed by
             // value in a register; any other goes by reference
             // (`passes_by_reference`), as its copy's address.
@@ -689,8 +689,8 @@ pub fn passes_by_reference(
     let homogeneous = || homogeneous_aggregate(structs, target, ty).is_some();
     match target.abi_row(conv) {
         Target::ElfAarch64(_) | Target::MacOSAarch64 => size > 16 && !homogeneous(),
-        Target::WindowsAarch64 => size > 16 && (variadic || !homogeneous()),
-        Target::WindowsX64 => !matches!(size, 1 | 2 | 4 | 8),
+        Target::PeAarch64(_) => size > 16 && (variadic || !homogeneous()),
+        Target::PeX64(_) => !matches!(size, 1 | 2 | 4 | 8),
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
             wasm_agg_desc(structs, target, id).is_none()
         }
@@ -771,10 +771,10 @@ pub fn struct_return_abi_conv(
     }
     let aarch64 = matches!(
         target,
-        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_)
     );
-    let win64 = matches!(row, Target::WindowsX64);
-    if !aarch64 && !matches!(row, Target::ElfX64(_) | Target::WindowsX64) {
+    let win64 = matches!(row, Target::PeX64(_));
+    if !aarch64 && !matches!(row, Target::ElfX64(_) | Target::PeX64(_)) {
         return StructReturnAbi::OutPtr;
     }
     let id = struct_id_of(ty);

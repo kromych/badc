@@ -668,8 +668,8 @@ fn install_data_model(
             macros.insert(name.to_string(), "1".to_string());
         }
     }
-    // Windows is LLP64 -- 32-bit `long`, 64-bit pointer -- so neither.
-    let model_macros: &[&str] = match (ilp32, target.is_windows()) {
+    // The PE targets are LLP64 -- 32-bit `long`, 64-bit pointer -- so neither.
+    let model_macros: &[&str] = match (ilp32, target.is_pe()) {
         (true, _) => &["__ILP32__", "_ILP32"],
         (false, false) => &["__LP64__", "_LP64"],
         (false, true) => &[],
@@ -803,7 +803,7 @@ fn install_stdint_model(macros: &mut HashMap<String, String>, target: Target, i3
     // `wint_t`, as each platform's C library makes it: glibc's `unsigned
     // int`, Apple's `int`, the Windows C runtime's `unsigned short`.
     let (wint, wint_size, wint_min, wint_max) = match target {
-        Target::WindowsX64 | Target::WindowsAarch64 => ("unsigned short", "2", "0", "0xffff"),
+        Target::PeX64(_) | Target::PeAarch64(_) => ("unsigned short", "2", "0", "0xffff"),
         Target::ElfX64(_) | Target::ElfAarch64(_) => ("unsigned int", "4", "0U", "0xffffffffU"),
         Target::MacOSAarch64
         | Target::Wasm32
@@ -836,7 +836,7 @@ fn install_stdint_model(macros: &mut HashMap<String, String>, target: Target, i3
         ("INT_FAST32", bits(model.fast32)),
         ("INT_FAST64", 64),
         ("SIG_ATOMIC", 32),
-        ("WINT", if target.is_windows() { 16 } else { 32 }),
+        ("WINT", if target.is_pe() { 16 } else { 32 }),
     ] {
         macros.insert(format!("__{name}_WIDTH__"), width.to_string());
     }
@@ -856,6 +856,7 @@ enum PredefOn {
     Linux,
     Corgos,
     Windows,
+    Uefi,
     /// Targets whose objects are ELF, whichever the OS.
     Elf,
     /// Targets whose code is position-independent whatever the flags:
@@ -872,7 +873,7 @@ impl PredefOn {
             PredefOn::Every => true,
             PredefOn::Aarch64 => matches!(
                 target,
-                Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64
+                Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_)
             ),
             PredefOn::X86_64 => target.is_x86_64(),
             PredefOn::Wasm => target.is_wasm(),
@@ -882,7 +883,8 @@ impl PredefOn {
             PredefOn::MacOS => matches!(target, Target::MacOSAarch64),
             PredefOn::Linux => target.is_linux(),
             PredefOn::Corgos => target.is_corgos(),
-            PredefOn::Windows => matches!(target, Target::WindowsX64 | Target::WindowsAarch64),
+            PredefOn::Windows => target.is_windows(),
+            PredefOn::Uefi => target.is_uefi(),
             PredefOn::Elf => target.binary_format() == BinaryFormat::Elf,
             PredefOn::AlwaysPic => matches!(
                 target.binary_format(),
@@ -1036,6 +1038,7 @@ static PREDEFINES: &[(PredefOn, &[(&str, &str)])] = &[
         ],
     ),
     (PredefOn::Corgos, &[("__corgos__", "1")]),
+    (PredefOn::Uefi, &[("__UEFI__", "1")]),
     (
         PredefOn::Windows,
         // `_WIN64` holds because both Windows targets are 64-bit.
@@ -1313,7 +1316,7 @@ impl Preprocessor {
         features: crate::badc_codegen::Aarch64Features,
         short_wchar: bool,
     ) {
-        let pe = self.target.is_windows();
+        let pe = self.target.is_pe();
         for (name, value) in features.macros(short_wchar || pe, pe) {
             self.macros.insert(name.into(), value.into());
         }

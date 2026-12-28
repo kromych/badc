@@ -26,8 +26,8 @@ impl VaArgDesc {
             Target::ElfAarch64(_) | Target::MacOSAarch64 => {
                 agg.size > 16 && agg.homogeneous.is_none()
             }
-            Target::WindowsAarch64 => agg.size > 16,
-            Target::WindowsX64 => !matches!(agg.size, 1 | 2 | 4 | 8),
+            Target::PeAarch64(_) => agg.size > 16,
+            Target::PeX64(_) => !matches!(agg.size, 1 | 2 | 4 | 8),
             Target::ElfX64(_) => false,
             Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
                 wasm_by_ref

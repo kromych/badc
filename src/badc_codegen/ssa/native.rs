@@ -60,7 +60,7 @@ pub(crate) fn compile_function_to_bytes(
                 "native single-function lowering is not supported for WebAssembly",
             ))
         }
-        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
             use super::aarch64::{Fixup, PltCallFixup};
             let mut code = super::code_buf::CodeBuf::default();
             let mut fixups: Vec<Fixup> = Vec::new();
@@ -172,7 +172,7 @@ pub(crate) fn compile_function_to_bytes(
             }
             Ok(code.into_bytes())
         }
-        Target::ElfX64(_) | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::PeX64(_) => {
             use super::x86_64::{Fixup, PltCallFixup};
             let mut code = super::code_buf::CodeBuf::default();
             let mut fixups: Vec<Fixup> = Vec::new();

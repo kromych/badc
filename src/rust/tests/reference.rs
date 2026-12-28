@@ -68,6 +68,8 @@ pub(crate) fn check(src: &str, target: Option<Target>, flags: &[&str]) -> Result
         // The nearest that rustc has.
         Target::CorgosX64 => "x86_64-unknown-none",
         Target::CorgosAarch64 => "aarch64-unknown-none",
+        Target::UefiX64 => "x86_64-unknown-uefi",
+        Target::UefiAarch64 => "aarch64-unknown-uefi",
         Target::Wasm32 => "wasm32-unknown-unknown",
         Target::Wasm32Wasi => "wasm32-wasip1",
         Target::Wasm64 => "wasm64-unknown-unknown",

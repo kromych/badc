@@ -2297,7 +2297,7 @@ impl Libc {
             | Target::Wasm64
             | Target::Wasm64Wasi => Libc::Glibc,
             Target::MacOSAarch64 => Libc::Apple,
-            Target::WindowsX64 | Target::WindowsAarch64 => Libc::Ucrt,
+            Target::PeX64(_) | Target::PeAarch64(_) => Libc::Ucrt,
         }
     }
 

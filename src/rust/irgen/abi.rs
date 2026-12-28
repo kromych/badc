@@ -94,7 +94,7 @@ pub(crate) fn rust_param_agg_desc(
     }
     let desc = build_agg_desc(types, target, ty);
     if desc.homogeneous.is_none() {
-        if target == Target::WindowsX64 {
+        if matches!(target, Target::PeX64(_)) {
             if !matches!(desc.size, 1 | 2 | 4 | 8) {
                 return None;
             }
@@ -117,7 +117,7 @@ pub(crate) fn rust_return_abi(
         return RustReturnAbi::Scalar;
     }
     let aarch64 = target.is_aarch64();
-    let win64 = target == Target::WindowsX64;
+    let win64 = matches!(target, Target::PeX64(_));
     let desc = build_agg_desc(types, target, ty);
     if desc.homogeneous.is_some() {
         return RustReturnAbi::Regs(desc);

@@ -2168,7 +2168,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             AggArg::Copy => {
                 let sz = self.m.hir.types.base_size_of(base).max(1) as i64;
                 let al = self.m.hir.types.base_align_of(base).max(1) as u32;
-                let win64 = matches!(target.abi_row(CallConv::Target), Target::WindowsX64);
+                let win64 = matches!(target.abi_row(CallConv::Target), Target::PeX64(_));
                 let copy_al = if win64 { al.max(16) } else { al };
                 let slot = self.b.alloc_synthetic_struct(sz, i64::from(copy_al));
                 let dst = self.b.local_addr(slot);

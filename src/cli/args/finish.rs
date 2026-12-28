@@ -140,11 +140,13 @@ impl Parser {
                 self.target_spec.as_deref().unwrap_or_default()
             ))
         })?;
-        // The system has no C library and no runtime that starts a program, and
-        // its images are position-independent.
-        if target.is_corgos() {
+        // These systems have no C library and no runtime that starts a program.
+        if target.is_corgos() || target.is_uefi() {
             self.freestanding = true;
             self.front.freestanding = true;
+        }
+        // The images of this one are position-independent.
+        if target.is_corgos() {
             let code = &mut self.codegen;
             if !code.fpic && !code.fno_pic {
                 (code.fpic, code.fpie, code.pic_level) = (true, true, 2);
@@ -687,6 +689,11 @@ impl Parser {
     /// `-msse2` and an extension that needs SSE bring the registers back, in
     /// command-line order.
     fn apply_x86_isa(&mut self, target: Target) -> Result<(), ParseError> {
+        // The firmware does not enable the state of the vector registers.
+        if target == Target::UefiX64 {
+            let general = String::from("-mgeneral-regs-only");
+            self.isa_args.insert(0, general);
+        }
         if self.isa_args.is_empty() || !target.is_x86_64() {
             return Ok(());
         }

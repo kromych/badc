@@ -202,7 +202,7 @@ pub(crate) fn frame_pointer_free(
         a.mcount_frame = entry.profile.is_some_and(|call| call.after_prologue);
         a
     };
-    if !matches!(target, Target::ElfX64(_) | Target::WindowsX64)
+    if !matches!(target, Target::ElfX64(_) | Target::PeX64(_))
         || !native.omits_frame_pointer()
         || target.abi_row(func.conv) != target
         || abi.mcount_frame
@@ -327,7 +327,7 @@ pub(crate) fn compute_frame_with_tail_calls(
     // the unwind codes reach them (`emit_prologue`). With no frame pointer
     // the first push takes the place `push rbp` would.
     let saved_fpr_bytes = alloc.fp_used.len() as u32 * 16;
-    let win64 = target == Target::WindowsX64;
+    let win64 = matches!(target, Target::PeX64(_));
     let saves_first = win64 && func.frees_rbp;
     let pushed = alloc.gpr_used.len() as u32 * 8;
     let saves_top = match (win64, saves_first) {

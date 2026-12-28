@@ -238,7 +238,7 @@ impl<'a> ParamEntry<'a> {
             && matches!(
                 abi_target,
                 Target::ElfX64(_)
-                    | Target::WindowsX64
+                    | Target::PeX64(_)
                     | Target::Wasm32
                     | Target::Wasm32Wasi
                     | Target::Wasm64

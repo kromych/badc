@@ -22,7 +22,7 @@ pub(crate) fn executable_c_library(cli: &Cli) -> Option<badc::TargetCLibrary> {
 /// universal (fat) Mach-O container's slice.
 pub(crate) fn target_machine(target: Target) -> badc::NativeMachine {
     match target {
-        badc::Target::ElfX64(_) | badc::Target::WindowsX64 => badc::NativeMachine::X86_64,
+        badc::Target::ElfX64(_) | badc::Target::PeX64(_) => badc::NativeMachine::X86_64,
         _ => badc::NativeMachine::Aarch64,
     }
 }
@@ -41,6 +41,7 @@ pub(crate) fn target_platform(target: Target) -> &'static str {
         badc::Target::LinuxAarch64 | badc::Target::LinuxX64 => "linux",
         badc::Target::CorgosAarch64 | badc::Target::CorgosX64 => "corgos",
         badc::Target::WindowsAarch64 | badc::Target::WindowsX64 => "windows",
+        badc::Target::UefiAarch64 | badc::Target::UefiX64 => "uefi",
         badc::Target::Wasm32 => "wasm32",
         badc::Target::Wasm64 => "wasm64",
         badc::Target::Wasm32Wasi | badc::Target::Wasm64Wasi => "wasi",

@@ -61,6 +61,8 @@ impl Target {
             Target::LinuxX64 => &tables::LINUX_X64,
             Target::CorgosAarch64 => &tables::CORGOS_AARCH64,
             Target::CorgosX64 => &tables::CORGOS_X64,
+            Target::UefiAarch64 => &tables::UEFI_AARCH64,
+            Target::UefiX64 => &tables::UEFI_X64,
             Target::WindowsX64 => &tables::WINDOWS_X64,
             Target::WindowsAarch64 => &tables::WINDOWS_ARM64,
             Target::Wasm32 => &tables::WASM32,

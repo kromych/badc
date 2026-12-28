@@ -640,7 +640,7 @@ impl<'a> ModuleIrGen<'a> {
                 let addr = b.local_addr(rs);
                 b.return_(addr);
             }
-            RetAbi::ComplexOutPtr { .. } if self.target == Target::WindowsX64 => {
+            RetAbi::ComplexOutPtr { .. } if matches!(self.target, Target::PeX64(_)) => {
                 b.return_(out_ptr_arg.unwrap_or(res));
             }
             RetAbi::CStruct { .. } => b.return_(out_ptr_arg.unwrap_or(res)),
@@ -1406,7 +1406,7 @@ pub(crate) fn ret_tag_for_abi(ret: &RetAbi, target: Target) -> i64 {
     match ret {
         RetAbi::Scalar(bt) => c5_base_tag(*bt),
         RetAbi::AltReturnI32 => Ty::Int as i64,
-        RetAbi::ComplexOutPtr { .. } if target == Target::WindowsX64 => Ty::LongLong as i64,
+        RetAbi::ComplexOutPtr { .. } if matches!(target, Target::PeX64(_)) => Ty::LongLong as i64,
         RetAbi::ComplexRegs { .. } => Ty::LongLong as i64,
         RetAbi::CStruct { ty, .. } => *ty,
         RetAbi::Void | RetAbi::CharHidden | RetAbi::HiddenPtr | RetAbi::ComplexOutPtr { .. } => {
@@ -1537,7 +1537,7 @@ pub(crate) fn configure_builder_ret_abi(
             b.set_ret_type_tag(Ty::Int as i64, target);
             false
         }
-        RetAbi::ComplexOutPtr { .. } if target == Target::WindowsX64 => {
+        RetAbi::ComplexOutPtr { .. } if matches!(target, Target::PeX64(_)) => {
             b.set_ret_is_fp(false);
             b.set_ret_type_tag(Ty::LongLong as i64, target);
             false
@@ -1664,7 +1664,7 @@ pub(crate) fn classify_ret_abi(
         BaseType::Character(_) => RetAbi::CharHidden,
         BaseType::Derived(_) => RetAbi::HiddenPtr,
         BaseType::Complex(k) => {
-            if target.is_wasm() || (target == Target::WindowsX64 && k >= 8) {
+            if target.is_wasm() || (matches!(target, Target::PeX64(_)) && k >= 8) {
                 RetAbi::ComplexOutPtr { kind: k }
             } else {
                 RetAbi::ComplexRegs {

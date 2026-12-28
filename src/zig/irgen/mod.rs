@@ -88,7 +88,7 @@ impl AbiSig {
     /// A variadic Windows ARM64 call passes even named homogeneous
     /// aggregates as integers, or by address when larger than two words.
     fn variadic(&mut self, target: Target) {
-        if target.abi_row(self.conv) == Target::WindowsAarch64 {
+        if matches!(target.abi_row(self.conv), Target::PeAarch64(_)) {
             for slot in &mut self.param_agg_descs {
                 if let Some(desc) = slot {
                     if desc.size > 16 {

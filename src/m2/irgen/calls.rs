@@ -559,7 +559,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                         let t = self.types().get(resolved);
                         // Microsoft x64 aligns the copy passed by reference to 16.
                         let win64_copy = matches!(form, Some(AggArg::Copy))
-                            && self.module.target == Target::WindowsX64;
+                            && matches!(self.module.target, Target::PeX64(_));
                         let align = if win64_copy { t.align.max(16) } else { t.align };
                         let slot = self.b.alloc_synthetic_struct(t.size as i64, align as i64);
                         let addr = self.b.local_addr(slot);

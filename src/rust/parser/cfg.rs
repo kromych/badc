@@ -69,6 +69,7 @@ fn target_names(target: Target) -> TargetNames {
         Target::LinuxX64 | Target::LinuxAarch64 => ("linux", Some("unix"), "gnu", "unknown"),
         Target::CorgosX64 | Target::CorgosAarch64 => ("corgos", None, "", "unknown"),
         Target::WindowsX64 | Target::WindowsAarch64 => ("windows", Some("windows"), "msvc", "pc"),
+        Target::UefiX64 | Target::UefiAarch64 => ("uefi", None, "", "unknown"),
         Target::Wasm32 | Target::Wasm64 => ("unknown", Some("wasm"), "", "unknown"),
         Target::Wasm32Wasi | Target::Wasm64Wasi => ("wasi", Some("wasm"), "p1", "unknown"),
     };

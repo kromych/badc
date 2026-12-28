@@ -8435,6 +8435,8 @@ fn syscall_numbers_on_every_target() {
             | crate::Target::WindowsAarch64
             | crate::Target::CorgosX64
             | crate::Target::CorgosAarch64
+            | crate::Target::UefiX64
+            | crate::Target::UefiAarch64
             | crate::Target::Wasm32
             | crate::Target::Wasm32Wasi
             | crate::Target::Wasm64

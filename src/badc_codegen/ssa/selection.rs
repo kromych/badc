@@ -294,7 +294,9 @@ fn place_survives(
         Place::Spill(_) => true,
         Place::IntReg(r) if target.is_aarch64() => (20..=28).contains(&r),
         Place::IntReg(r) if matches!(target, Target::ElfX64(_)) => matches!(r, 3 | 5 | 12..=15),
-        Place::IntReg(r) if target == Target::WindowsX64 => matches!(r, 3 | 5 | 6 | 7 | 12..=15),
+        Place::IntReg(r) if matches!(target, Target::PeX64(_)) => {
+            matches!(r, 3 | 5 | 6 | 7 | 12..=15)
+        }
         _ => false,
     };
     for p in (from + 1)..to {

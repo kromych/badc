@@ -1741,7 +1741,7 @@ impl<'a> ModuleIrGen<'a> {
                 b.jmp(cond_bb);
                 b.switch_to(done_bb);
 
-                let slice_align = if self.target == Target::WindowsX64 {
+                let slice_align = if matches!(self.target, Target::PeX64(_)) {
                     16
                 } else {
                     ptr_w_i64
@@ -2097,7 +2097,7 @@ impl<'a> ModuleIrGen<'a> {
         let fns = (self.typed.fn_links.iter())
             .filter(|(id, _)| r.fns.contains(id) || r.extern_fns.contains(id));
         let globals = (self.typed.global_links.iter()).filter(|(id, _)| r.globals.contains(id));
-        let windows = matches!(self.target, Target::WindowsX64 | Target::WindowsAarch64);
+        let windows = matches!(self.target, Target::PeX64(_) | Target::PeAarch64(_));
         let implied = WINDOWS_DEFAULT_LIBS.iter().filter(|_| windows);
         let mut out: Vec<String> = Vec::new();
         for name in fns.map(|(_, l)| l).chain(globals.map(|(_, l)| l)).flatten() {

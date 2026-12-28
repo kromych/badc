@@ -326,8 +326,12 @@ Compile knobs:
   --target=<spec>, -target <spec>
                            Pick the binary format (one of
                            macos-aarch64, linux-aarch64, linux-x64,
-                           windows-x64, windows-arm64). Defaults to
-                           the host. --interp compiles for the target
+                           windows-x64, windows-arm64, corgos-aarch64,
+                           corgos-x64, uefi-aarch64, uefi-x64, wasm32,
+                           wasm32-wasi, wasm64, wasm64-wasi). Defaults
+                           to the host. The corgos and uefi targets
+                           imply --freestanding.
+                           --interp compiles for the target
                            (its data model, predefined macros and
                            headers) and interprets that program; its
                            C library calls go to the interpreter's

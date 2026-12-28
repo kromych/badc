@@ -69,7 +69,7 @@ impl Unit {
     }
 
     fn lp64(&self) -> bool {
-        !self.ilp32 && !self.target.is_windows()
+        !self.ilp32 && !self.target.is_pe()
     }
 
     fn bits(&self, t: CInt) -> u32 {
@@ -85,7 +85,7 @@ impl Unit {
 
     fn wchar(&self) -> CInt {
         match self.target {
-            _ if self.short_wchar || self.target.is_windows() => CInt::UShort,
+            _ if self.short_wchar || self.target.is_pe() => CInt::UShort,
             Target::ElfAarch64(_) => CInt::UInt,
             _ => CInt::Int,
         }
@@ -94,7 +94,7 @@ impl Unit {
     fn wint(&self) -> CInt {
         match self.target {
             Target::MacOSAarch64 => CInt::Int,
-            _ if self.target.is_windows() => CInt::UShort,
+            _ if self.target.is_pe() => CInt::UShort,
             _ => CInt::UInt,
         }
     }
@@ -148,7 +148,7 @@ impl Unit {
 
     /// Aro's `isPICdefault`: Darwin and Windows on 64-bit targets.
     fn pic(&self) -> bool {
-        !self.ilp32 && (self.target.is_windows() || self.target == Target::MacOSAarch64)
+        !self.ilp32 && (self.target.is_pe() || self.target == Target::MacOSAarch64)
     }
 
     fn spell(&self, t: CInt) -> &'static str {
@@ -319,6 +319,7 @@ impl Unit {
                      #define __ENVIRONMENT_OS_VERSION_MIN_REQUIRED__ {version}"
                 );
             }
+            Target::UefiX64 | Target::UefiAarch64 => define(w, "__UEFI__"),
             // Aro predefines no macro of these, nor of a Wasm architecture.
             Target::CorgosX64
             | Target::CorgosAarch64
@@ -1243,14 +1244,14 @@ mod tests {
     #[test]
     fn exclusions_name_builtins_badc_has() {
         use Target::*;
-        let x86 = [Target::LinuxX64, WindowsX64];
-        let a64 = [Target::LinuxAarch64, MacOSAarch64, WindowsAarch64];
+        let x86 = [Target::LinuxX64, Target::WindowsX64];
+        let a64 = [Target::LinuxAarch64, MacOSAarch64, Target::WindowsAarch64];
         let all = [
             Target::LinuxX64,
-            WindowsX64,
+            Target::WindowsX64,
             Target::LinuxAarch64,
             MacOSAarch64,
-            WindowsAarch64,
+            Target::WindowsAarch64,
         ];
         let lists: [(&str, &str, &[_]); 5] = [
             (LACKS_LIBRARY, "__builtin_", &all),

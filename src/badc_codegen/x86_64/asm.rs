@@ -1220,17 +1220,55 @@ pub fn splice_rex(code: &mut Vec<u8>, at: usize, rex: u8) -> Result<(), String> 
     Ok(())
 }
 
-/// The compare and imm8 predicate a `cmp<predicate>{ss,sd,ps,pd}` mnemonic
-/// spells (Intel SDM, CMPPS).
-fn sse_cmp_predicate(name: &str) -> Option<(&'static str, usize)> {
-    const PREDICATES: [&str; 8] = ["eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord"];
-    let body = name.strip_prefix("cmp")?;
-    ["cmpss", "cmpsd", "cmpps", "cmppd"]
-        .into_iter()
-        .find_map(|compare| {
-            let predicate = body.strip_suffix(&compare[3..])?;
-            Some((compare, PREDICATES.iter().position(|p| *p == predicate)?))
-        })
+/// The predicates of a floating-point compare, by the immediate (Intel SDM,
+/// VCMPPD). The SSE instructions have the first eight.
+const COMPARE_PREDICATES: [&str; 32] = [
+    "eq_oq", "lt_os", "le_os", "unord_q", "neq_uq", "nlt_us", "nle_us", "ord_q", "eq_uq", "nge_us",
+    "ngt_us", "false_oq", "neq_oq", "ge_os", "gt_os", "true_uq", "eq_os", "lt_oq", "le_oq",
+    "unord_s", "neq_us", "nlt_uq", "nle_uq", "ord_s", "eq_us", "nge_uq", "ngt_uq", "false_os",
+    "neq_os", "ge_oq", "gt_oq", "true_us",
+];
+
+/// The name of a predicate: the first word alone for the first one with it.
+pub(crate) fn predicate_name(immediate: usize) -> &'static str {
+    let stem = |i: usize| COMPARE_PREDICATES[i].split('_').next();
+    match (0..immediate).any(|i| stem(i) == stem(immediate)) {
+        true => COMPARE_PREDICATES[immediate],
+        false => stem(immediate).unwrap_or_default(),
+    }
+}
+
+/// The compare and the immediate that a mnemonic with a predicate in it
+/// spells: `cmpneqsd`, `vcmpnge_uqps`, `vpcmpltud`.
+fn compare_predicate(name: &str) -> Option<(String, usize)> {
+    let (v, body) = name
+        .strip_prefix('v')
+        .map_or(("", name), |body| ("v", body));
+    if let Some(body) = body.strip_prefix("cmp") {
+        let is_sse = v.is_empty();
+        let kinds = ["ss", "sd", "ps", "pd", "sh", "ph"];
+        let mut kinds = kinds.into_iter().take(if is_sse { 4 } else { 6 });
+        let kind = kinds.find(|k| body.ends_with(k))?;
+        let named = body.strip_suffix(kind)?;
+        let is_whole = |i: usize| !is_sse && COMPARE_PREDICATES[i] == named;
+        let mut predicates = 0..if is_sse { 8 } else { 32 };
+        let predicate = predicates.find(|&i| predicate_name(i) == named || is_whole(i))?;
+        return Some((format!("{v}cmp{kind}"), predicate));
+    }
+    let body = name.strip_prefix("vpcmp")?;
+    let mut kinds = ["ub", "uw", "ud", "uq", "b", "w", "d", "q"].into_iter();
+    let kind = kinds.find(|k| body.ends_with(k))?;
+    let predicate = match body.strip_suffix(kind)? {
+        // The equality of signed numbers is an instruction of its own.
+        "eq" if kind.len() == 2 => 0,
+        "lt" => 1,
+        "le" => 2,
+        "neq" => 4,
+        "nlt" => 5,
+        "nle" => 6,
+        _ => return None,
+    };
+    Some((format!("vpcmp{kind}"), predicate))
 }
 
 /// The VEX form `{vex}` selects, also of a name whose bare spelling is EVEX.
@@ -2248,12 +2286,10 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         let folded = fold_mnemonic_case(mnem_tok);
         let mnem_tok = folded.as_deref().unwrap_or(mnem_tok);
         // `cmpneqsd a, b` is `cmpsd $4, a, b`.
-        let spelled;
-        let (mnem_tok, rest) = match sse_cmp_predicate(mnem_tok) {
-            Some((compare, predicate)) => {
-                spelled = format!("${predicate}, {rest}");
-                (compare, spelled.as_str())
-            }
+        let spelled = compare_predicate(mnem_tok);
+        let spelled = spelled.map(|(compare, p)| (compare, format!("${p}, {rest}")));
+        let (mnem_tok, rest) = match &spelled {
+            Some((compare, rest)) => (compare.as_str(), rest.as_str()),
             None => (mnem_tok, rest),
         };
         let (mnemonic, suffix) = match force_vex {

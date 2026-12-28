@@ -781,8 +781,8 @@ fn no_base_scaled_index() {
     );
 }
 
-/// An SSE compare spelled with its predicate is the compare with that
-/// immediate first; `cmpsd` and `cmpss` themselves name none.
+/// A compare spelled with its predicate is the compare with that immediate
+/// first; `cmpsd` and `cmpss` themselves name none.
 #[test]
 fn a_compare_spelled_with_its_predicate_takes_that_immediate() {
     for (text, compare, predicate) in [
@@ -803,9 +803,31 @@ fn a_compare_spelled_with_its_predicate_takes_that_immediate() {
         assert_eq!(spelled[0].operands, plain[0].operands, "{text}");
         assert_eq!(spelled[0].operands[0], AsmOpnd::Imm(predicate), "{text}");
     }
-    assert_eq!(sse_cmp_predicate("cmpsd"), None);
-    assert_eq!(sse_cmp_predicate("cmpxchg"), None);
-    assert_eq!(sse_cmp_predicate("cmpneqsd"), Some(("cmpsd", 4)));
+    let spelled = |name| compare_predicate(name).map(|(compare, p)| format!("{compare} {p}"));
+    for name in [
+        "cmpsd",
+        "cmpxchg",
+        "cmpeq_oqps",
+        "cmpgeps",
+        "vcmpps",
+        "vpcmpud",
+        "vpcmpeqd",
+    ] {
+        assert_eq!(spelled(name), None, "{name}");
+    }
+    for (name, compare) in [
+        ("vcmpeqph", "vcmpph 0"),
+        ("vcmpneq_uqss", "vcmpss 4"),
+        ("vcmpeq_uqpd", "vcmppd 8"),
+        ("vcmpgesd", "vcmpsd 13"),
+        ("vcmpeq_osss", "vcmpss 16"),
+        ("vcmptrue_uspd", "vcmppd 31"),
+        ("vpcmpequb", "vpcmpub 0"),
+        ("vpcmpltd", "vpcmpd 1"),
+        ("vpcmpnleuq", "vpcmpuq 6"),
+    ] {
+        assert_eq!(spelled(name).as_deref(), Some(compare), "{name}");
+    }
 }
 
 /// A register is written with `%`, so a direct branch target that

@@ -142,12 +142,6 @@ pub(crate) fn concrete(c: super::asm::Concrete) -> String {
 /// `name` with AT&T-order assembler operands `ops`.
 pub(crate) fn att(name: &str, ops: &[super::asm::Concrete]) -> String {
     use super::asm::Concrete;
-    const PREDICATES: [&str; 32] = [
-        "eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord", "eq_uq", "nge", "ngt", "false",
-        "neq_oq", "ge", "gt", "true", "eq_os", "lt_oq", "le_oq", "unord_s", "neq_us", "nlt_uq",
-        "nle_uq", "ord_s", "eq_us", "nge_uq", "ngt_uq", "false_os", "neq_os", "ge_oq", "gt_oq",
-        "true_us",
-    ];
     // A compare's predicate immediate reads as the mnemonic it names.
     let (v, rest) = match name.strip_prefix('v') {
         Some(rest) => ("v", rest),
@@ -158,10 +152,8 @@ pub(crate) fn att(name: &str, ops: &[super::asm::Concrete]) -> String {
         && let Some(&Concrete::Imm(p)) = ops.first()
         && (0..if v.is_empty() { 8 } else { 32 }).contains(&p)
     {
-        return att(
-            &format!("{v}cmp{}{kind}", PREDICATES[p as usize]),
-            &ops[1..],
-        );
+        let predicate = super::asm::predicate_name(p as usize);
+        return att(&format!("{v}cmp{predicate}{kind}"), &ops[1..]);
     }
     // A far or near indirect branch's operand takes AT&T's `*`.
     let indirect = ["call", "jmp", "lcall", "ljmp"]

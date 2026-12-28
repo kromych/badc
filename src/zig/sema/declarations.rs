@@ -365,11 +365,14 @@ impl Sema {
                     // Container-level `const`: evaluate at comptime
                     if let Some(init_expr) = vdecl.init {
                         let env = BTreeMap::new();
+                        let name = |s: &Self| {
+                            let parent = s.types.type_name(s.containers[cid.0 as usize].ty);
+                            format!("{parent}.{}", vdecl.name)
+                        };
                         let cv = if self.is_container_expr(file, init_expr) {
-                            let parent = self.types.type_name(self.containers[cid.0 as usize].ty);
-                            let name = format!("{parent}.{}", vdecl.name);
-                            self.named_container(file, cid, &env, init_expr, name)
+                            self.named_container(file, cid, &env, init_expr, name(self))
                         } else {
+                            self.name_reified(file, init_expr, name);
                             self.eval_initializer(file, cid, init_expr, explicit_ty, stop)?
                         };
                         let at = self.files[file.0 as usize].ast.expr(init_expr).span;

@@ -1623,8 +1623,11 @@ impl Sema {
         span: Span,
         vars: bool,
     ) -> String {
-        let base = self.types.type_name(self.containers[cid.0 as usize].ty);
-        match enclosing_decl(&self.files[file.0 as usize].ast, span, vars) {
+        let container = &self.containers[cid.0 as usize];
+        let base = self.types.type_name(container.ty);
+        // A declaration that holds `cid` itself is part of `base` already.
+        let within = container.parent.map(|_| container.span);
+        match enclosing_decl(&self.files[file.0 as usize].ast, span, vars, within) {
             Some((name, true)) => format!("{base}.test.{name}"),
             Some((name, false)) => format!("{base}.{name}"),
             None => base,
@@ -1660,8 +1663,21 @@ impl Sema {
         expr: ExprId,
         var: &str,
     ) -> TypedComptime {
+        let name = self.local_type_name(file, cid, expr, var);
+        self.named_container(file, cid, env, expr, name)
+    }
+
+    /// The name of the type that `expr`, the initializer of the local `var`,
+    /// makes.
+    pub(super) fn local_type_name(
+        &self,
+        file: FileId,
+        cid: ContainerId,
+        expr: ExprId,
+        var: &str,
+    ) -> String {
         let scope = self.scope_name(file, cid, self.expr_span(file, expr), false);
-        self.named_container(file, cid, env, expr, format!("{scope}.{var}"))
+        format!("{scope}.{var}")
     }
 
     /// `Fn(arg,...)`, the name of a container a call of `name` in `cid` with
@@ -3253,16 +3269,24 @@ impl Sema {
 
 /// The name of the innermost function or test of `ast` whose body holds `span`.
 fn enclosing_fn_name(ast: &AstFile, span: Span) -> Option<String> {
-    enclosing_decl(ast, span, false).map(|(name, _)| name)
+    enclosing_decl(ast, span, false, None).map(|(name, _)| name)
 }
 
 /// The name of the innermost function or test of `ast` whose body holds
 /// `span`, or, with `vars`, a container-level variable whose initializer
-/// does, and whether it is a test.
-fn enclosing_decl(ast: &AstFile, span: Span, vars: bool) -> Option<(String, bool)> {
+/// does, and whether it is a test. With `within`, the container there holds
+/// the declaration.
+fn enclosing_decl(
+    ast: &AstFile,
+    span: Span,
+    vars: bool,
+    within: Option<Span>,
+) -> Option<(String, bool)> {
+    let covers = |outer: Span, s: Span| outer.start <= s.start && s.end <= outer.end;
     let holds = |b: ExprId| {
         let s = ast.expr(b).span;
-        (s.start <= span.start && span.end <= s.end).then_some(s.end - s.start)
+        (covers(s, span) && within.is_none_or(|c| c != s && covers(c, s)))
+            .then_some(s.end - s.start)
     };
     let fns = ast.decls.iter().filter_map(|d| match &d.kind {
         DeclKind::Fn(f) => Some((

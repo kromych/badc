@@ -1173,10 +1173,15 @@ impl Sema {
                     (Some(e), Some(name)) if self.is_container_expr(file, e) => {
                         self.named_container(file, cid, &frame.env(), e, name.clone())
                     }
-                    (Some(e), _) => match self.eval_expr_flow(file, cid, frame, e, ret_target) {
-                        EvalFlow::Value(v) => v,
-                        other => return other,
-                    },
+                    (Some(e), name) => {
+                        if let Some(name) = name.clone() {
+                            self.name_reified(file, e, |_| name);
+                        }
+                        match self.eval_expr_flow(file, cid, frame, e, ret_target) {
+                            EvalFlow::Value(v) => v,
+                            other => return other,
+                        }
+                    }
                     (None, _) => TypedComptime::new(TypeId::VOID, ComptimeVal::Void),
                 };
                 let at = val_expr.map_or(span, |e| self.expr_span(file, e));

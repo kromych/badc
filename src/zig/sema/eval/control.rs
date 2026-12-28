@@ -140,6 +140,7 @@ impl Sema {
                 let val = if let Some(ie) = vd.init.filter(|&e| self.is_container_expr(file, e)) {
                     self.local_container(file, cid, &env, ie, &vd.name)
                 } else if let Some(ie) = vd.init {
+                    self.name_reified(file, ie, |s| s.local_type_name(file, cid, ie, &vd.name));
                     match self.eval_expr_flow(file, cid, frame, ie, explicit_ty) {
                         EvalFlow::Value(v) => v,
                         other => return other,

@@ -589,6 +589,11 @@ impl<'a> FnAnalyzer<'a> {
                     || (!runtime_branch && explicit_ty.is_some_and(|t| self.sema.comptime_only(t)));
                 let diags = self.sema.reports;
                 let mut stop = None;
+                if let Some(ie) = vd.init {
+                    let (file, cid) = (self.file, self.cid);
+                    (self.sema)
+                        .name_reified(file, ie, |s| s.local_type_name(file, cid, ie, &vd.name));
+                }
                 let live = match vd.init {
                     Some(ie)
                         if (vd.is_const || comptime_decl)

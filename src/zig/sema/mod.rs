@@ -371,6 +371,11 @@ pub struct Sema {
     /// Tuple types by their field types and comptime field values.
     tuple_types: BTreeMap<Vec<(TypeId, Option<ComptimeKey>)>, TypeId>,
     anon_struct_types: BTreeMap<AnonStructKey, TypeId>,
+    /// The types of each `@Struct`, `@Enum` and `@Union` call, by its place.
+    reified_types: BTreeMap<(FileId, u32, u32, reify::ReifiedShape), TypeId>,
+    /// The name for the type that the call at a place makes, which is the
+    /// next expression evaluated.
+    reified_name: Option<(FileId, Span, String)>,
     pub errors_map: BTreeMap<String, u16>,
     pub hir_globals: Vec<HirGlobal>,
     pub hir_extern_fns: Vec<HirExternFn>,
@@ -511,6 +516,8 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         unsettled: Vec::new(),
         tuple_types: BTreeMap::new(),
         anon_struct_types: BTreeMap::new(),
+        reified_types: BTreeMap::new(),
+        reified_name: None,
         errors_map: BTreeMap::new(),
         hir_globals: Vec::new(),
         hir_extern_fns: Vec::new(),

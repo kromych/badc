@@ -18582,9 +18582,7 @@ fn label_addr_table_is_relocated_read_only_data() {
             "{target:?}: one relocation per entry"
         );
         // One text-side reference per table: the dispatch load's address
-        // materialization. Filling a table with stores took a text
-        // reference per entry plus two for the once-guard, so the count
-        // is what tells the two schemes apart.
+        // materialization. Stores to its entries would add their own.
         let text_refs = |sec: &str| {
             let idx = elf_section_symbol_index(&bytes, sec)
                 .unwrap_or_else(|| panic!("{target:?}: no `{sec}` section symbol"));
@@ -18618,41 +18616,6 @@ fn label_addr_table_is_relocated_read_only_data() {
         // The relocation-free const object in the same unit still lands
         // read-only, so the placement rule is unchanged for it.
         assert_eq!(objs["ro"].0, ".rodata", "{target:?}: plain const placement");
-    }
-}
-
-#[cfg(all(badc_aarch64, badc_x86_64))]
-#[test]
-#[cfg(feature = "native-emit")]
-fn runtime_initialized_const_storage_stays_writable() {
-    // A table mixing a label address with a value only the running program
-    // knows is still filled by stores at the declaration point, so no
-    // `const` spelling may put it on a read-only page -- and its trailing
-    // once-guard byte sits past the symbol's extent, so a carve would
-    // separate the two.
-    use crate::badc_backend::object::elf_abi::SHF_WRITE;
-    let src = "\
-        void *runtime_target(void);\n\
-        int a(int k) { static const void *const t[2] = {&&L0, (void *)runtime_target()};\n\
-          goto *t[k]; L0: return 1; }\n";
-    for target in [
-        crate::badc_codegen::Target::LinuxX64,
-        crate::badc_codegen::Target::LinuxAarch64,
-    ] {
-        let bytes = reloc_tu(src, target, false);
-        let sections = elf_sections(&bytes);
-        let objs = elf_data_objects(&bytes);
-        let (sec, _, _, _) = &objs["t.0"];
-        let flags = sections
-            .iter()
-            .find(|(n, _, _, _)| n == sec)
-            .expect("section")
-            .2;
-        assert_ne!(
-            flags & SHF_WRITE,
-            0,
-            "{target:?}: `t.0` is filled by stores, so `{sec}` must be writable"
-        );
     }
 }
 

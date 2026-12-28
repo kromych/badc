@@ -190,7 +190,7 @@ impl<'a> RelocWriter<'a> {
                 continue;
             };
             let val = sym.val as u64;
-            let read_only = sym.storage_is_const && !sym.runtime_initialized;
+            let read_only = sym.storage_is_const;
             let shape = match sym.section_name.as_deref() {
                 Some(name) => {
                     let flags = match read_only {

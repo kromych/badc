@@ -3157,6 +3157,58 @@ fn label_addr_table_relocation() {
 }
 
 #[test]
+fn a_label_address_initializes_any_member_of_a_static_object() {
+    // GNU C labels as values: `&&label` is an address constant wherever the
+    // initializer of a static object names one, also behind a designator
+    // spelled like a variable.
+    let src = r#"
+typedef struct { union { const void *at; int op; }; union { long n; char c[4]; }; } Step;
+struct deep { int k; struct { const void *a[2]; } in; };
+static int run(int which, const void *at) {
+    static Step end[] = { { .at = &&done } };
+    static Step two[2] = { { .at = &&one }, { { .at = &&done }, { 7 } } };
+    static Step single = { .at = &&one };
+    static struct deep d = { 3, { { &&one, &&done } } };
+    static struct deep dd[2] = { [1] = { .in.a[1] = &&one } };
+    int n = 0;
+    switch (which) {
+    case 0: goto *end[0].at;
+    case 1: goto *two[0].at;
+    case 2: goto *two[1].at;
+    case 3: goto *single.at;
+    case 4: goto *d.in.a[0];
+    default: goto *dd[1].in.a[1];
+    }
+one:
+    n += 10;
+done:
+    return n + (int)two[1].n + d.k + (dd[0].in.a[1] == at);
+}
+int main(void) {
+    int bad = 0;
+    for (int i = 0; i < 6; i++)
+        bad |= (run(i, 0) != (i == 0 || i == 2 ? 11 : 21)) << i;
+    return bad;
+}
+"#;
+    assert_eq!(run_str(src), 0);
+}
+
+#[test]
+fn a_static_label_table_takes_constant_elements_only() {
+    // C17 6.7.9p4: an initializer of an object with static storage duration
+    // holds constant expressions, beside a label address, too.
+    let e = crate::Compiler::new(alloc::string::String::from(
+        "void *f(void);\n\
+         int g(int k) { static const void *const t[2] = {&&L, (void *)f()};\n\
+         goto *t[k]; L: return 1; }",
+    ))
+    .compile()
+    .unwrap_err();
+    assert!(alloc::format!("{e}").contains("constant"), "{e}");
+}
+
+#[test]
 fn label_address_arithmetic_is_rejected() {
     // A label address is a link-time constant but has no integer value:
     // only `goto *` gives it meaning. Arithmetic on one has to be a

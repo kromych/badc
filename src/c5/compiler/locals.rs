@@ -18,7 +18,7 @@ use alloc::format;
 
 use super::super::token::Token;
 use super::Compiler;
-use super::initializer::{DataStore, DesignatorRule, InitTarget};
+use super::initializer::{DataStore, InitTarget};
 use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{

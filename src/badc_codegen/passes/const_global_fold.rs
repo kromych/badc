@@ -119,9 +119,6 @@ impl<'a> ConstData<'a> {
                     // A thread-local object's bytes live in `tls_data`;
                     // `val` would index the wrong image here.
                     && !s.is_thread_local
-                    // An object filled by stores at its declaration point
-                    // (a `&&label` element) leaves the image zeroed.
-                    && !s.runtime_initialized
                     // A strong definition elsewhere replaces a weak one at
                     // link time, so this image is not necessarily the
                     // object's value.

@@ -928,7 +928,6 @@ impl Compiler {
             if s.class != Token::Glo as i64
                 || !s.storage_is_const
                 || !initialized
-                || s.runtime_initialized
                 || s.is_extern_decl
             {
                 return Ok(None);

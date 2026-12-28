@@ -494,6 +494,83 @@ fn the_allocation_check_reports_a_shared_register_and_a_value_across_a_call() {
     );
 }
 
+/// `x * K >> 64` twice with one constant, the product of the first spilled in
+/// between: its site takes the first two registers of the scratch order that
+/// no value holds, and no value holds the constant's any longer. There the
+/// constant is set again; in a register past those two it is not.
+#[test]
+fn a_constant_does_not_outlive_its_register_as_scratch() {
+    const K: i64 = 0x5555_5555_5555_5556;
+    let binop = |op, lhs, rhs| Inst::Binop { op, lhs, rhs };
+    let insts = vec![
+        Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64,
+        },
+        Inst::Imm(K),
+        binop(BinOp::Mulhu, 0, 1),
+        Inst::BinopI {
+            op: BinOp::Mul,
+            lhs: 2,
+            rhs_imm: 6,
+        },
+        Inst::Imm(K),
+        binop(BinOp::Mulhu, 0, 4),
+        binop(BinOp::Sub, 5, 3),
+    ];
+    let func = FunctionSsa {
+        blocks: vec![crate::badc_codegen::ir::Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 0..7,
+            terminator: Terminator::Return(Some(6)),
+        }]
+        .into(),
+        insts: insts.into(),
+        ..Default::default()
+    };
+    // The constant in `r`, with the registers of `through` held across each
+    // instruction beside the parameter's.
+    let held = |r: u8, through: &[u8]| {
+        let reg = Place::IntReg;
+        let places = [
+            reg(7),
+            reg(r),
+            reg(2),
+            Place::Spill(0),
+            reg(r),
+            reg(2),
+            reg(0),
+        ];
+        let bit = |p: Place| match p {
+            Place::IntReg(r) => 1u16 << r,
+            _ => 0,
+        };
+        let touched = (func.insts.iter().zip(places)).map(|(inst, place)| {
+            let mut at = bit(place);
+            for_each_operand(inst, |v| at |= bit(places[v as usize]));
+            at
+        });
+        let through = through.iter().fold(1u16 << 7, |m, &r| m | 1 << r);
+        let sites = ScratchSites {
+            masks: super::super::liveness::RegisterMasks {
+                touched: touched.collect(),
+                through: vec![through; places.len()],
+                block_end: vec![0],
+            },
+            borrow_slot: 1,
+            writable: 0b1111_1100_0111,
+        };
+        let uses = [2, 1, 1, 1, 1, 1, 1];
+        imm_already_held(&func, &places, &uses, Some(&sites), Target::LinuxX64)[4]
+    };
+    assert!(!held(10, &[]));
+    assert!(!held(11, &[]));
+    assert!(held(9, &[]), "r10 and r11 are free");
+    assert!(!held(9, &[10]), "r11 and r9 are");
+    assert!(held(8, &[10]));
+}
+
 /// A reader that takes a floating load as its memory operand addresses
 /// the load there, so its site reads the load's address: a scratch the
 /// site takes to reload a spilled index is not the base's register.

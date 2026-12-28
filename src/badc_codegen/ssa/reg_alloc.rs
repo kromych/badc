@@ -433,7 +433,13 @@ impl Allocation {
             }
             EmitOnly {
                 arm_forms: self.folded.arm.resolve(self, &high_observed),
-                imm_held: imm_already_held(func, &self.places, &self.use_counts, target),
+                imm_held: imm_already_held(
+                    func,
+                    &self.places,
+                    &self.use_counts,
+                    self.scratch_sites.as_ref(),
+                    target,
+                ),
                 fp_mem_operand: if target.is_x86_64() {
                     fp_memory_operands(func, &self.use_counts, self.folded.fp_literals.clone())
                 } else {

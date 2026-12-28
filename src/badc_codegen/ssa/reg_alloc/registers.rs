@@ -824,6 +824,16 @@ pub struct ScratchSites {
     pub writable: u16,
 }
 
+impl ScratchSites {
+    /// The registers no value holds that the site of `v` may write as its
+    /// scratch: the first two of the order the emitter plans the site from.
+    pub(super) fn unheld_scratch(&self, v: usize) -> u16 {
+        let held = self.masks.touched[v] | self.masks.through[v];
+        let unheld = (X86_SCRATCH_ORDER.iter()).filter(|&&r| (self.writable & !held) >> r & 1 != 0);
+        unheld.take(2).fold(0, |m, &r| m | 1 << r)
+    }
+}
+
 /// The x86-64 registers a lowering takes first as scratch
 /// (`ScratchPlan`), which the caller-saved banks list last.
 pub(crate) const X86_SCRATCH_PAIR: [u8; 2] = [10, 11];

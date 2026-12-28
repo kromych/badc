@@ -335,6 +335,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("sroa_block_copies.c", 0),
     row("sroa_copies_between_objects.c", 0),
     row("register_aggregates_beside_copies.c", 0),
+    row("remainders_past_the_registers.c", 0),
     row("address_phi_object_or_pointer.c", 0),
     row("zero_stored_through_an_index.c", 0),
     row("range_unproved_comparisons_stay.c", 0),

@@ -337,6 +337,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
             }
             HirExprKind::Index { base, index } => {
+                // The base is a place. Its pointer is loaded after the index
+                // is evaluated, which can store to it.
+                let base_addr = self.lower_lvalue(base);
                 let iv = self.lower_expr(index);
                 let idx = self.as_scalar(iv, index.ty);
                 // The length an index is checked against, and whether a
@@ -345,45 +348,32 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let (ptr, elem_ty) = match self.types().get(base.ty).clone() {
                     TypeKind::Array(a) => {
                         bound = Some((Err(a.len), a.sentinel.is_some()));
-                        (self.lower_lvalue(base), a.child)
+                        (base_addr, a.child)
                     }
                     TypeKind::Vector(v) => {
                         bound = Some((Err(u64::from(v.len)), false));
-                        (self.lower_lvalue(base), v.child)
+                        (base_addr, v.child)
                     }
-                    TypeKind::Pointer(p) => match p.size {
-                        PtrSize::Slice => {
-                            let ptr_lk = self.m.ptr_load_kind();
-                            let saddr = self.lower_lvalue(base);
-                            let ptr = self.b.load(saddr, ptr_lk);
-                            if self.safety {
-                                let at =
-                                    self.b
-                                        .binop_imm(BinOp::Add, saddr, self.m.ptr_size() as i64);
-                                let len = self.b.load(at, ptr_lk);
-                                bound = Some((Ok(len), p.sentinel.is_some()));
+                    TypeKind::Pointer(p) => {
+                        let ptr_lk = self.m.ptr_load_kind();
+                        let ptr = self.b.load(base_addr, ptr_lk);
+                        let child = match self.types().get(p.child) {
+                            TypeKind::Array(a) if p.size == PtrSize::One => {
+                                bound = Some((Err(a.len), a.sentinel.is_some()));
+                                a.child
                             }
-                            (ptr, p.child)
+                            _ => p.child,
+                        };
+                        if p.size == PtrSize::Slice && self.safety {
+                            let at =
+                                self.b
+                                    .binop_imm(BinOp::Add, base_addr, self.m.ptr_size() as i64);
+                            let len = self.b.load(at, ptr_lk);
+                            bound = Some((Ok(len), p.sentinel.is_some()));
                         }
-                        PtrSize::One => {
-                            let pv = self.lower_expr(base);
-                            let ptr = self.as_scalar(pv, base.ty);
-                            let child = match self.types().get(p.child).clone() {
-                                TypeKind::Array(a) => {
-                                    bound = Some((Err(a.len), a.sentinel.is_some()));
-                                    a.child
-                                }
-                                _ => p.child,
-                            };
-                            (ptr, child)
-                        }
-                        PtrSize::Many | PtrSize::C => {
-                            let pv = self.lower_expr(base);
-                            let ptr = self.as_scalar(pv, base.ty);
-                            (ptr, p.child)
-                        }
-                    },
-                    _ => (self.lower_lvalue(base), TypeId::U8),
+                        (ptr, child)
+                    }
+                    _ => (base_addr, TypeId::U8),
                 };
                 if let Some((len, sentinel)) = bound.filter(|_| self.safety) {
                     let len = len.unwrap_or_else(|n| self.b.imm(n as i64));

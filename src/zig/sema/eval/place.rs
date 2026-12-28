@@ -29,6 +29,10 @@ impl Sema {
         let EvalFlow::Value(b) = self.eval_expr_flow(file, cid, frame, base, None) else {
             return None;
         };
+        if !matches!(b.val, ComptimeVal::Ptr(ComptimePtr::Bytes { .. })) {
+            return None;
+        }
+        let (b, i) = (self.eval_index((file, cid), frame, (base, b), index)).ok()?;
         let ComptimeVal::Ptr(ComptimePtr::Bytes {
             bytes,
             offset,
@@ -39,9 +43,6 @@ impl Sema {
             return None;
         };
         let TypeKind::Pointer(p) = self.types.get(b.ty).clone() else {
-            return None;
-        };
-        let EvalFlow::Value(i) = self.eval_usize_operand(file, cid, frame, index) else {
             return None;
         };
         let i = i.as_usize()?;

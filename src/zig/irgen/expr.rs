@@ -361,7 +361,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     fn lower_operand(&mut self, e: &HirExpr, later: &[&HirExpr]) -> IrVal {
         let v = self.lower_expr(e);
         match v {
-            IrVal::Addr(_) if !self.terminated && !later.iter().all(|l| self.writes_nothing(l)) => {
+            IrVal::Addr(_)
+                if !self.terminated && !later.iter().all(|l| l.writes_nothing(self.types())) =>
+            {
                 let tmp = self.alloc_temp_addr(e.ty);
                 self.copy_val_to_addr(v, tmp, e.ty);
                 IrVal::Addr(tmp)
@@ -375,43 +377,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         (0..es.len())
             .map(|i| self.lower_operand(es[i], &es[i + 1..]))
             .collect()
-    }
-
-    /// Whether evaluating `e` writes no memory: a constant, a read of a
-    /// variable, of a field or element, or through a pointer that is not
-    /// volatile, or arithmetic of those. A safety check counts as writing
-    /// nothing: when it fails it does not return, so no operand is read after.
-    fn writes_nothing(&self, e: &HirExpr) -> bool {
-        use HirExprKind as K;
-        match &e.kind {
-            K::Void | K::Comptime(_) | K::Undef | K::Null | K::Bool(_) | K::Int(_) => true,
-            K::WideInt(_) | K::Float(_) | K::ErrorCode(_) | K::EnumLiteral(_) => true,
-            K::ConstData { .. } | K::ConstAggregate { .. } | K::FnAddr(_) => true,
-            K::ExternFnAddr(_) | K::Local(_) | K::Global(_) => true,
-            K::Deref(p) => {
-                let volatile =
-                    matches!(self.types().get(p.ty), TypeKind::Pointer(i) if i.is_volatile);
-                !volatile && self.writes_nothing(p)
-            }
-            K::AddrOf(x) | K::SlicePtr(x) | K::SliceLen(x) | K::OptionalIsSome(x) => {
-                self.writes_nothing(x)
-            }
-            K::ErrorUnionOk(x) | K::ErrorUnionErr(x) | K::ErrorUnionCode(x) => {
-                self.writes_nothing(x)
-            }
-            K::ErrorUnionPayload(x) | K::UnionTag(x) => self.writes_nothing(x),
-            K::Field { base, .. } | K::PtrByteOffset { base, .. } => self.writes_nothing(base),
-            K::OptionalUnwrap { base, .. } | K::UnionPayload { base, .. } => {
-                self.writes_nothing(base)
-            }
-            K::Unary { operand, .. } | K::Cast { operand, .. } => self.writes_nothing(operand),
-            K::Index { base: a, index: b }
-            | K::Binary { lhs: a, rhs: b, .. }
-            | K::OverflowOp { lhs: a, rhs: b, .. } => {
-                self.writes_nothing(a) && self.writes_nothing(b)
-            }
-            _ => false,
-        }
     }
 
     fn copy_val_to_addr(&mut self, val: IrVal, dst_addr: ValueId, ty: TypeId) {

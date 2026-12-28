@@ -1017,9 +1017,10 @@ impl Sema {
                     EvalFlow::Value(v) => v,
                     other => return other,
                 };
-                let idx_val = match self.eval_usize_operand(file, cid, frame, index) {
-                    EvalFlow::Value(v) => v,
-                    other => return other,
+                let operands = self.eval_index((file, cid), frame, (base, base_val), index);
+                let (base_val, idx_val) = match operands {
+                    Ok(operands) => operands,
+                    Err(other) => return other,
                 };
                 // A run-time index selects an element known only at run time.
                 if matches!(idx_val.val, ComptimeVal::RuntimeValue) {
@@ -1236,6 +1237,33 @@ impl Sema {
         }
     }
 
+    /// The operands of `base[index]` for the value of `base`, which is
+    /// evaluated first. What it names in a comptime object is read again once
+    /// the index is evaluated, which can store to it.
+    pub(super) fn eval_index(
+        &mut self,
+        (file, cid): (FileId, ContainerId),
+        frame: &mut EvalFrame,
+        (base, mut base_val): (ExprId, TypedComptime),
+        index: ExprId,
+    ) -> Result<(TypedComptime, TypedComptime), EvalFlow> {
+        let kind = &self.files[file.0 as usize].ast.expr(index).kind;
+        let place = match kind {
+            ExprKind::Ident(_) | ExprKind::IntLit(_) => None,
+            _ => self.operand_place(file, cid, frame, base),
+        };
+        let idx = match self.eval_usize_operand(file, cid, frame, index) {
+            EvalFlow::Value(v) => v,
+            other => return Err(other),
+        };
+        if let Some((slot, path, _)) = place
+            && let Some(val) = self.heap.read_path(&self.types, slot, &path)
+        {
+            base_val.val = val;
+        }
+        Ok((base_val, idx))
+    }
+
     pub(super) fn report_slice_base(&mut self, file: FileId, span: Span, ty: TypeId) {
         let name = self.types.type_name(ty);
         self.err(file, span, format!("slice of non-array type `{name}`"));
@@ -1253,29 +1281,25 @@ impl Sema {
         sentinel: Option<ExprId>,
     ) -> EvalFlow {
         let EvalSite { file, cid, .. } = site;
-        let lo_known = match self.eval_usize_operand(file, cid, frame, start) {
-            EvalFlow::Value(v) => v.as_usize(),
-            other => return other,
-        };
-        let hi = match end {
-            Some(e) => match self.eval_usize_operand(file, cid, frame, e) {
-                EvalFlow::Value(v) => SliceEnd::Explicit(v.as_usize()),
-                other => return other,
-            },
-            None => SliceEnd::Len,
-        };
-        // Slice an array through the place it names, preserving its address.
+        // The base is evaluated first: an array as the place it names, which
+        // keeps its address, a pointer or slice in a place that the bounds can
+        // store to as that place.
+        let mut held = None;
         let (base_val, place) = if let Some((slot, path, bty, attrs)) =
             self.resolve_place(file, cid, frame, base, true)
-            && matches!(self.types.get(bty), TypeKind::Array(_))
         {
-            let ptr_ty = self.types.place_ptr(bty, attrs);
-            let ptr = ComptimePtr::Slot {
-                slot,
-                path,
-                offset: 0,
-            };
-            (TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr)), None)
+            if matches!(self.types.get(bty), TypeKind::Array(_)) {
+                let ptr_ty = self.types.place_ptr(bty, attrs);
+                let ptr = ComptimePtr::Slot {
+                    slot,
+                    path,
+                    offset: 0,
+                };
+                (TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr)), None)
+            } else {
+                held = Some((slot, path));
+                (TypedComptime::new(bty, ComptimeVal::Undef), None)
+            }
         } else if let Some((id, offset, gty, attrs)) =
             self.resolve_comptime_global_lvalue(file, cid, frame, base)
             && matches!(self.types.get(gty), TypeKind::Array(_))
@@ -1294,6 +1318,24 @@ impl Sema {
                 .in_runtime_local(file, frame, base)
                 .then(|| self.runtime_place_attrs(file, cid, frame, base));
             (v, place)
+        };
+        let lo_known = match self.eval_usize_operand(file, cid, frame, start) {
+            EvalFlow::Value(v) => v.as_usize(),
+            other => return other,
+        };
+        let hi = match end {
+            Some(e) => match self.eval_usize_operand(file, cid, frame, e) {
+                EvalFlow::Value(v) => SliceEnd::Explicit(v.as_usize()),
+                other => return other,
+            },
+            None => SliceEnd::Len,
+        };
+        let base_val = match held {
+            Some((slot, path)) => TypedComptime {
+                val: (self.heap.read_path(&self.types, slot, &path)).unwrap_or(ComptimeVal::Undef),
+                ..base_val
+            },
+            None => base_val,
         };
         let Some(elem_ty) = self.list_elem_ty(base_val.ty) else {
             self.report_slice_base(file, site.span, base_val.ty);

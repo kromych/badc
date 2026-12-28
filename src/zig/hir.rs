@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use super::sema::comptime_val::ComptimeVal;
 use super::span::{LineMap, Span};
-use super::types::{CallConvKind, FileId, TypeId, TypeTable};
+use super::types::{CallConvKind, FileId, TypeId, TypeKind, TypeTable};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::F128;
 
@@ -981,6 +981,42 @@ impl HirBlock {
 }
 
 impl HirExpr {
+    /// Whether evaluating the expression writes no memory: a constant, a read
+    /// of a variable, of a field or element, or through a pointer that is not
+    /// volatile, or arithmetic of those. A safety check counts as writing
+    /// nothing: when it fails it does not return, so no operand is read after.
+    pub fn writes_nothing(&self, types: &TypeTable) -> bool {
+        use HirExprKind as K;
+        match &self.kind {
+            K::Void | K::Comptime(_) | K::Undef | K::Null | K::Bool(_) | K::Int(_) => true,
+            K::WideInt(_) | K::Float(_) | K::ErrorCode(_) | K::EnumLiteral(_) => true,
+            K::ConstData { .. } | K::ConstAggregate { .. } | K::FnAddr(_) => true,
+            K::ExternFnAddr(_) | K::Local(_) | K::Global(_) => true,
+            K::Deref(p) => {
+                let volatile = matches!(types.get(p.ty), TypeKind::Pointer(i) if i.is_volatile);
+                !volatile && p.writes_nothing(types)
+            }
+            K::AddrOf(x) | K::SlicePtr(x) | K::SliceLen(x) | K::OptionalIsSome(x) => {
+                x.writes_nothing(types)
+            }
+            K::ErrorUnionOk(x) | K::ErrorUnionErr(x) | K::ErrorUnionCode(x) => {
+                x.writes_nothing(types)
+            }
+            K::ErrorUnionPayload(x) | K::UnionTag(x) => x.writes_nothing(types),
+            K::Field { base, .. } | K::PtrByteOffset { base, .. } => base.writes_nothing(types),
+            K::OptionalUnwrap { base, .. } | K::UnionPayload { base, .. } => {
+                base.writes_nothing(types)
+            }
+            K::Unary { operand, .. } | K::Cast { operand, .. } => operand.writes_nothing(types),
+            K::Index { base: a, index: b }
+            | K::Binary { lhs: a, rhs: b, .. }
+            | K::OverflowOp { lhs: a, rhs: b, .. } => {
+                a.writes_nothing(types) && b.writes_nothing(types)
+            }
+            _ => false,
+        }
+    }
+
     /// Calls `f` on each direct subexpression.
     pub fn for_each_child(&self, f: &mut dyn FnMut(&HirExpr)) {
         each_child!(&self.kind, f, iter, as_ref)

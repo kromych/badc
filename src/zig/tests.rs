@@ -15591,6 +15591,74 @@ fn an_unwrapped_constant_is_no_place_to_store() {
     }
 }
 
+/// AstGen evaluates the base of an element or a slice, a place, before the
+/// index and the bounds, and reads its pointer after them.
+#[test]
+fn a_base_is_evaluated_before_its_index() {
+    let src = r#"
+const Trace = struct {
+    s: [8]u8 = @splat(0),
+    n: usize = 0,
+    fn at(t: *Trace, k: u8, v: usize) usize {
+        t.s[t.n] = k;
+        t.n += 1;
+        return v;
+    }
+    fn is(t: *const Trace, want: []const u8) bool {
+        for (want, 0..) |k, i| if (t.s[i] != k) return false;
+        return t.n == want.len;
+    }
+};
+const S = struct {
+    a: [3]u8 = .{ 1, 2, 3 },
+    b: [2][2]u8 = .{ .{ 4, 5 }, .{ 6, 7 } },
+    p: []const u8 = "abc",
+    fn move(s: *S) usize {
+        s.p = "xyz";
+        return 1;
+    }
+};
+const table = [2]S{ .{}, .{} };
+fn order() u32 {
+    var local = [2]S{ .{}, .{} };
+    const slice: []S = &local;
+    const many: [*]S = &local;
+    var bad: u32 = 0;
+    var t: Trace = .{};
+    var sum: u32 = table[t.at('a', 1)].a[t.at('b', 1)];
+    if (!t.is("ab")) bad |= 1;
+    t = .{};
+    sum += local[t.at('a', 1)].b[t.at('b', 0)][t.at('c', 1)];
+    if (!t.is("abc")) bad |= 2;
+    t = .{};
+    slice[t.at('a', 0)].a[t.at('b', 2)] = @intCast(t.at('c', 9));
+    if (!t.is("abc")) bad |= 4;
+    t = .{};
+    many[t.at('a', 1)].a[t.at('b', 2)] += @intCast(t.at('c', 9));
+    if (!t.is("abc")) bad |= 8;
+    t = .{};
+    const part = local[t.at('a', 0)].a[t.at('b', 1)..t.at('c', 3)];
+    if (!t.is("abc")) bad |= 16;
+    t = .{};
+    const tail = slice[t.at('a', 0)..][t.at('b', 1)].p[t.at('c', 1)..];
+    if (!t.is("abc")) bad |= 32;
+    if (sum != 2 + 5 or part[1] != 9 or local[1].a[2] != 12 or tail.len != 2) bad |= 64;
+    var s: S = .{};
+    if (s.p[s.move()] != 'y') bad |= 128;
+    s = .{};
+    if (s.p[s.move()..2][0] != 'y') bad |= 256;
+    s = .{};
+    if ((&s.p[s.move()]).* != 'y') bad |= 512;
+    return bad;
+}
+pub fn main() u8 {
+    const bad = order();
+    return if (bad > 255) 255 else @intCast(bad);
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// `@as(T, place)` is a value: a reference to it is one to a constant of its
 /// own, which a store to the place does not change.
 #[test]

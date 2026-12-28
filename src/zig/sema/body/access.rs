@@ -10,6 +10,7 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
+use alloc::vec::Vec;
 
 /// A field or element used as the destination of an assignment. A
 /// comptime field has a default value in the type and no storage.
@@ -655,6 +656,39 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// `e`, evaluated ahead of the operands that follow it and read after
+    /// them: with `by_ref` the place, which they can store to, else the value.
+    fn held(&mut self, e: HirExpr, by_ref: bool, stmts: &mut Vec<HirStmt>) -> HirExpr {
+        let (ty, span) = (e.ty, e.span);
+        let init = match by_ref {
+            true => HirExpr {
+                ty: self.place_ptr_ty(&e, ty, false),
+                span,
+                kind: HirExprKind::AddrOf(Box::new(e)),
+            },
+            false => e,
+        };
+        let local = self.alloc_local(String::from("__held"), init.ty, false, None, span);
+        let held = HirExpr {
+            kind: HirExprKind::Local(local),
+            ty: init.ty,
+            span,
+        };
+        stmts.push(HirStmt::InitLocal {
+            local,
+            value: Some(init),
+            span,
+        });
+        match by_ref {
+            true => HirExpr {
+                kind: HirExprKind::Deref(Box::new(held)),
+                ty,
+                span,
+            },
+            false => held,
+        }
+    }
+
     /// Address of a checked immutable object, with its original allocation
     /// and path. Projecting a field or an element must not copy it.
     pub(super) fn constant_place(&self, base: &HirExpr) -> Option<ComptimePtr> {
@@ -804,6 +838,7 @@ impl<'a> FnAnalyzer<'a> {
             .known_operand(&lo_raw)
             .and_then(|v| u64::try_from(v.val.as_int()?).ok());
         let lo = self.coerce_hir(lo_raw, TypeId::USIZE);
+        let hi_raw = end_expr.map(|e| self.check_expr(e, Some(TypeId::USIZE)));
         let env = self.current_comptime_env();
         let elem = match self.sema.types.get(base.ty) {
             TypeKind::Array(a) => a.child,
@@ -832,6 +867,14 @@ impl<'a> FnAnalyzer<'a> {
             Some(ComptimeVal::Bytes(b)) => Some(b.len() as u64),
             _ => None,
         };
+        // The base is evaluated first. The bounds can store to it, and its
+        // pointer and length are read after them.
+        let types = &self.sema.types;
+        let is_array = matches!(types.get(base.ty), TypeKind::Array(_));
+        let bounds = [Some(&lo), hi_raw.as_ref()];
+        let stores = !(bounds.iter().flatten()).all(|e| e.writes_nothing(types));
+        let mut stmts = Vec::new();
+        let base = self.held(base, is_array || stores, &mut stmts);
         let (base_ptr, base_len, base_ct_len, elem_ty) = match self.sema.types.get(base.ty).clone()
         {
             TypeKind::Array(a) => {
@@ -863,36 +906,13 @@ impl<'a> FnAnalyzer<'a> {
                         .sema
                         .types
                         .intern_many_ptr(p.child, p.is_const, p.sentinel);
-                    let tmp = self.alloc_local(String::from("__sl"), base.ty, false, None, span);
                     let ptr = HirExpr {
-                        kind: HirExprKind::Block(HirBlock {
-                            label: None,
-                            stmts: vec![HirStmt::InitLocal {
-                                local: tmp,
-                                value: Some(base),
-                                span,
-                            }],
-                            result: Some(Box::new(HirExpr {
-                                kind: HirExprKind::SlicePtr(Box::new(HirExpr {
-                                    kind: HirExprKind::Local(tmp),
-                                    ty: self.locals[tmp.0 as usize].ty,
-                                    span,
-                                })),
-                                ty: mptr,
-                                span,
-                            })),
-                            ty: mptr,
-                            span,
-                        }),
+                        kind: HirExprKind::SlicePtr(Box::new(base.clone())),
                         ty: mptr,
                         span,
                     };
                     let len = HirExpr {
-                        kind: HirExprKind::SliceLen(Box::new(HirExpr {
-                            kind: HirExprKind::Local(tmp),
-                            ty: self.locals[tmp.0 as usize].ty,
-                            span,
-                        })),
+                        kind: HirExprKind::SliceLen(Box::new(base)),
                         ty: TypeId::USIZE,
                         span,
                     };
@@ -941,10 +961,22 @@ impl<'a> FnAnalyzer<'a> {
                 self.sema.err(self.file, span, msg);
             }
             let ty = self.sema.types.offset_ptr(base_ty, ct_start);
-            return self.advance_ptr(base_ptr, lo, elem_ty, ty, span);
+            // The pointer is read after the start is evaluated.
+            let lo = self.held(lo, false, &mut stmts);
+            let result = self.advance_ptr(base_ptr, lo, elem_ty, ty, span);
+            return HirExpr {
+                kind: HirExprKind::Block(HirBlock {
+                    label: None,
+                    stmts,
+                    result: Some(Box::new(result)),
+                    ty,
+                    span,
+                }),
+                ty,
+                span,
+            };
         }
 
-        let hi_raw = end_expr.map(|e| self.check_expr(e, Some(TypeId::USIZE)));
         let ct_end = match &hi_raw {
             Some(h) => self
                 .known_operand(h)
@@ -1027,20 +1059,20 @@ impl<'a> FnAnalyzer<'a> {
             plus_one(local(hi_local, TypeId::USIZE), sent.is_some()),
         ];
         checks.extend(check_len.map(|len| plus_one(len, seq_sentinel.is_some())));
-        let mut stmts = vec![
+        stmts.extend([
             HirStmt::InitLocal {
                 local: lo_local,
                 value: Some(lo),
                 span,
             },
             HirStmt::InitLocal {
-                local: ptr_local,
-                value: Some(new_ptr),
+                local: hi_local,
+                value: Some(hi),
                 span,
             },
             HirStmt::InitLocal {
-                local: hi_local,
-                value: Some(hi),
+                local: ptr_local,
+                value: Some(new_ptr),
                 span,
             },
             HirStmt::Expr(HirExpr {
@@ -1051,7 +1083,7 @@ impl<'a> FnAnalyzer<'a> {
                 ty: TypeId::VOID,
                 span,
             }),
-        ];
+        ]);
         if let Some(value) = sent {
             let len = HirExpr {
                 kind: HirExprKind::Binary {

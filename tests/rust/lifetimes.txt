@@ -3165,3 +3165,41 @@ fn main() {}
 14:200 lifetime may not live long enough
 18:39 mismatched types
 19:* mismatched types
+== closures in functions whose declarations have errors in their lifetimes
+trait Take<T> { fn take(self, value: T); }
+fn undeclared<F: Take<&'zz str>>(f: F) {
+    |text: &str| f.take(text);
+}
+fn unnamed<F>(f: F) where F: Take<&str> {
+    let call = |text: &str| f.take(text);
+    call("x");
+}
+struct Holder<F>(F);
+impl<F: Take<&'yy str>> Holder<F> {
+    fn call(self) {
+        let call = |text: &str| self.0.take(text);
+        call("x")
+    }
+    async fn wait(self, text: &str) {
+        async { self.0.take(text) }.await
+    }
+}
+fn in_argument(f: impl Take<&str>) {
+    |text: &str| f.take(text);
+}
+fn is_send(_: impl Send) {}
+async fn future<F: Take<&'zz str> + Send>(f: F) {
+    async {}.await;
+    f.take("x");
+}
+fn sends<F: Take<&'xx str> + Send>(f: F) {
+    is_send(future(f));
+}
+fn main() {}
+-- errors
+2:24 use of undeclared lifetime name `'zz`
+5:35 `&` without an explicit lifetime name cannot be used here
+10:15 use of undeclared lifetime name `'yy`
+19:30 anonymous lifetimes in `impl Trait` are unstable
+23:26 use of undeclared lifetime name `'zz`
+27:19 use of undeclared lifetime name `'xx`

@@ -151,6 +151,16 @@ pub(super) struct Borrows<'u, 'a> {
 
 /// The errors in the use of references in the body of `decl`, whose types are `out`.
 pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Res<Vec<RustError>> {
+    if let Some(def) = decl.def
+        && cx.sema.has_lifetime_errors(def)?
+    {
+        // What the body can assume is not known, nor what its coroutines hold.
+        let unknown: Rc<[Ty]> = Rc::new([cx.sema.tys.error]);
+        for &id in out.closures.keys() {
+            cx.sema.set_held(id, Rc::clone(&unknown));
+        }
+        return Ok(Vec::new());
+    }
     let mut before = HashMap::default();
     let mut turns = 0;
     let (flow, mut borrows) = loop {

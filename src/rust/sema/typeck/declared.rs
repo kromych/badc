@@ -1062,6 +1062,18 @@ impl Sema {
         errors
     }
 
+    /// Whether a lifetime in the declaration of `def`, or of the impl or trait that it is in, is
+    /// an error.
+    pub(super) fn has_lifetime_errors(&mut self, def: DefId) -> Res<bool> {
+        let is_clear = match self.def(def) {
+            Def::Inherent(i, _) => self.impl_lifetimes(ImplId::Inherent(i))?.errors.is_empty(),
+            Def::ImplItem(i, _) => self.impl_lifetimes(ImplId::Trait(i))?.errors.is_empty(),
+            Def::Trait(tid, _) => self.trait_lifetimes(tid)?.errors.is_empty(),
+            _ => true,
+        };
+        Ok(!is_clear || !self.def_lifetimes(def)?.errors.is_empty())
+    }
+
     fn trait_lifetime_errors(&mut self, tid: TraitId) -> Res<Vec<RustError>> {
         let mut errors = self.trait_lifetimes(tid)?.errors.clone();
         let decl = Rc::clone(&self.traits[tid.0 as usize].decl);

@@ -308,13 +308,6 @@ impl PathArgs {
         }
     }
 
-    pub fn into_adt_args(self) -> GenericArgs {
-        match self.into_parts() {
-            (parent, own) if own.is_absent() => parent,
-            (_, own) => own,
-        }
-    }
-
     pub fn is_empty(&self) -> bool {
         self.0.is_none()
     }
@@ -1616,7 +1609,7 @@ pub struct TupleStructPat {
 #[derive(Debug, Clone)]
 pub struct StructPat {
     pub path: Vec<String>,
-    pub ty_args: GenericArgs,
+    pub args: PathArgs,
     pub fields: Vec<FieldPat>,
     pub rest: bool,
 }
@@ -1913,7 +1906,7 @@ pub struct MethodCallExpr {
 #[derive(Debug, Clone)]
 pub struct StructLitExpr {
     pub path: Vec<String>,
-    pub ty_args: GenericArgs,
+    pub args: PathArgs,
     pub fields: Vec<(String, Expr)>,
     /// `..value`
     pub base: Option<Box<Expr>>,

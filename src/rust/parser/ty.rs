@@ -795,7 +795,14 @@ impl<'a> Parser<'a> {
 
     /// Parses the generic arguments of a path that names no trait bound.
     pub(crate) fn parse_type_generic_args(&mut self) -> Result<GenericArgs, RustError> {
-        Ok(self.parse_path_args_with_assoc()?.0)
+        let (args, constraints) = self.parse_path_args_with_assoc()?;
+        match constraints.first() {
+            Some(first) if !self.is_dry() => {
+                let message = "associated item constraints are not allowed here";
+                Err(RustError::new(Phase::Sema, first.span, message))
+            }
+            _ => Ok(args),
+        }
     }
 
     fn parse_const_generic_arg(&mut self) -> Result<Expr, RustError> {

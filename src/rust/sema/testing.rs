@@ -123,7 +123,7 @@ impl Sema {
             list.push(Expr {
                 kind: ExprKind::StructLit(Box::new(StructLitExpr {
                     path: names::library(&["$testing", "Test"]),
-                    ty_args: GenericArgs::EMPTY,
+                    args: PathArgs::EMPTY,
                     fields: fields
                         .map(|(name, value)| (String::from(name), value))
                         .into(),

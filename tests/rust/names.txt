@@ -332,3 +332,74 @@ fn main() {
 }
 -- prints
 first second 10
+== a constraint among the arguments of a method
+#[cfg(any())]
+fn left_out(_: Vec<Item = u8>) {}
+fn main() {
+    0.clone::<T = u8>();
+}
+-- errors
+4:15 associated item constraints are not allowed here
+== a constraint among the arguments of a struct
+struct Held<T>(T);
+fn take(_: Held<Item = u8>) {}
+fn main() {}
+-- errors
+2:12 *
+== arguments of paths where nothing takes them
+mod shapes {
+    pub struct Held<T>(pub T);
+    pub enum Maybe<T> {
+        One(T),
+        None,
+    }
+    pub const SIDES: u8 = 4;
+    pub static COUNT: u8 = 3;
+    pub fn make() -> u8 {
+        1
+    }
+    pub(super) use self::Maybe::None as Nothing;
+}
+type Alias<T> = Option<T>;
+fn constants() {
+    let _ = shapes::SIDES::<u8>;
+}
+fn statics() {
+    let _ = shapes::COUNT::<u8>;
+}
+fn modules() {
+    let _ = shapes::<u8>::make();
+}
+fn modules_of_structs() {
+    let _ = shapes::<i32>::Held(0);
+}
+fn modules_of_variants() {
+    let _: shapes::Maybe<u8> = shapes::<u8>::Nothing;
+}
+fn literals() {
+    let _ = shapes::<u8>::Nothing {};
+}
+fn patterns(held: shapes::Held<u8>) {
+    let shapes::<u8>::Held { 0: _ } = held;
+}
+fn aliases() {
+    let _ = Alias::None::<u8>;
+}
+fn allowed() {
+    let _ = Option::<u8>::None;
+    let _ = Option::None::<u8>;
+    let _ = Alias::<u8>::None;
+    let _ = shapes::Held::<u8>(1);
+    let _ = shapes::Maybe::One::<u8>(1);
+    let _ = shapes::Maybe::<u8>::None;
+}
+fn main() {}
+-- errors
+16:* *
+19:* *
+22:22 type arguments are not allowed on module `shapes`
+25:22 type arguments are not allowed on module `shapes`
+28:41 type arguments are not allowed on module `shapes`
+31:22 type arguments are not allowed on module `shapes`
+34:18 type arguments are not allowed on module `shapes`
+37:27 type arguments are not allowed on this type

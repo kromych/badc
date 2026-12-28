@@ -1849,7 +1849,7 @@ impl<'a> Parser<'a> {
         Ok(Expr {
             kind: ExprKind::StructLit(Box::new(StructLitExpr {
                 path: segs,
-                ty_args: args.into_adt_args(),
+                args,
                 fields,
                 base,
                 has_rest,

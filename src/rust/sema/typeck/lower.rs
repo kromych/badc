@@ -240,6 +240,18 @@ const OF_BOUND: [&str; 2] = [
     "the return type of `Fn` trait bounds",
 ];
 
+/// The error if there are arguments for `what`, which takes none.
+pub(super) fn refuse_args(args: &GenericArgs, what: &str) -> Res<()> {
+    let (kind, span) = match (args.lifetimes(), args.first()) {
+        ([first, ..], _) => ("lifetime", first.span),
+        ([], Some(first @ GenericArg::Type(_))) => ("type", first.span()),
+        ([], Some(first @ GenericArg::Const(_))) => ("const", first.span()),
+        ([], None) => return Ok(()),
+    };
+    let message = alloc::format!("{kind} arguments are not allowed on {what}");
+    Err(RustError::new(Phase::Sema, span, message))
+}
+
 impl<'a> Lower<'a> {
     pub fn new(sema: &'a mut Sema, scope: &Rc<Scope>) -> Self {
         Self {
@@ -1050,17 +1062,7 @@ impl<'a> Lower<'a> {
 
     /// `ty`, for which a path can have no arguments.
     fn without_args(&self, ty: Ty, args: &GenericArgs, what: &str) -> Res<Ty> {
-        if let [first, ..] = args.lifetimes() {
-            let message = alloc::format!("lifetime arguments are not allowed on {what}");
-            return self.err(first.span, message);
-        }
-        let kind = match args.first() {
-            None => return Ok(ty),
-            Some(GenericArg::Type(_)) => "type",
-            Some(GenericArg::Const(_)) => "const",
-        };
-        let message = alloc::format!("{kind} arguments are not allowed on {what}");
-        self.err(args[0].span(), message)
+        refuse_args(args, what).map(|()| ty)
     }
 
     /// The generic struct, enum, union, or alias `gid` with the arguments `given`.

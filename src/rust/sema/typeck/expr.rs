@@ -1083,7 +1083,7 @@ impl Checker<'_> {
     }
 
     fn struct_literal(&mut self, e: &Expr, s: &StructLitExpr, exp: Expect) -> Res<Ty> {
-        let (variant, args) = self.find_variant(&s.path, &s.ty_args, e.span)?;
+        let (variant, args) = self.find_variant(&s.path, &s.args, e.span)?;
         let ty = self.sema.tys.adt(variant.adt, args.clone());
         self.cx.sized.push((ty, e.span));
         self.bounds_of_literal(e, s, &variant, &args)?;
@@ -1577,7 +1577,7 @@ impl Checker<'_> {
                 Ok(())
             }
             ExprKind::StructLit(s) => {
-                let (variant, args) = self.variant_path(&s.path, &s.ty_args, lhs.span)?;
+                let (variant, args) = self.variant_path(&s.path, &s.args, lhs.span)?;
                 let own = self.sema.tys.adt(variant.adt, args.clone());
                 self.equate(ty, own)?;
                 if s.base.is_some() {

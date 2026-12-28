@@ -315,7 +315,7 @@ impl Checker<'_> {
                 self.elems(&p.elems, p.rest_pos, &fields, mode, out)
             }
             PatKind::Struct(p) => {
-                let (variant, args) = self.variant_path(&p.path, &p.ty_args, pat.span)?;
+                let (variant, args) = self.variant_path(&p.path, &p.args, pat.span)?;
                 let (_, mode) = self.peel_to(key, ty, mode, &variant, &args)?;
                 let fields = self.variant_fields(&variant, &args)?;
                 self.out.variants.insert(key, variant);

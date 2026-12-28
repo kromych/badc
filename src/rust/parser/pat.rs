@@ -433,7 +433,7 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::RBrace)?;
         Ok(PatKind::Struct(Box::new(StructPat {
             path,
-            ty_args: args.into_adt_args(),
+            args,
             fields,
             rest,
         })))

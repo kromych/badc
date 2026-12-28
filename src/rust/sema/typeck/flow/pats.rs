@@ -449,7 +449,7 @@ impl Builder<'_, '_> {
         let whole: Vec<String>;
         let (named, path, args) = match &pat.kind {
             PatKind::TupleStruct(t) => (borrows::Named::Ctor, &t.path, t.args.adt_args()),
-            PatKind::Struct(s) => (borrows::Named::Type, &s.path, &s.ty_args),
+            PatKind::Struct(s) => (borrows::Named::Type, &s.path, s.args.adt_args()),
             PatKind::Path(path, args) => (borrows::Named::Ctor, path, args),
             // `Enum::<'a>::Variant`
             PatKind::QualifiedPath(q) if q.trait_path.is_none() => match &q.self_ty.kind {

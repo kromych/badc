@@ -443,7 +443,7 @@ fn variant_pat(v: &VariantDecl, prefix: &str) -> (Pat, Vec<(String, String)>) {
                 Pat {
                     kind: PatKind::Struct(Box::new(StructPat {
                         path: vec![String::from("Self"), v.name.clone()],
-                        ty_args: GenericArgs::EMPTY,
+                        args: PathArgs::EMPTY,
                         fields: pfields,
                         rest: false,
                     })),
@@ -538,7 +538,7 @@ fn struct_literal(name: &str, fields: Vec<(String, Expr)>) -> Expr {
     Expr {
         kind: ExprKind::StructLit(Box::new(StructLitExpr {
             path: vec![String::from(name)],
-            ty_args: GenericArgs::EMPTY,
+            args: PathArgs::EMPTY,
             fields,
             base: None,
             has_rest: false,
@@ -594,7 +594,7 @@ fn build_clone_body(name: &str, body: &AdtBody, is_packed: bool) -> Block {
                         Expr {
                             kind: ExprKind::StructLit(Box::new(StructLitExpr {
                                 path: vec![String::from("Self"), v.name.clone()],
-                                ty_args: GenericArgs::EMPTY,
+                                args: PathArgs::EMPTY,
                                 fields,
                                 base: None,
                                 has_rest: false,
@@ -686,7 +686,7 @@ fn build_default_body(name: &str, body: &AdtBody) -> Option<Block> {
                     Expr {
                         kind: ExprKind::StructLit(Box::new(StructLitExpr {
                             path: vec![String::from("Self"), v.name.clone()],
-                            ty_args: GenericArgs::EMPTY,
+                            args: PathArgs::EMPTY,
                             fields,
                             base: None,
                             has_rest: false,

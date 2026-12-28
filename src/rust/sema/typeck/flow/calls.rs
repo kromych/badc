@@ -194,7 +194,7 @@ impl Builder<'_, '_> {
         let result = self.result(e);
         let owner = Owner {
             path: &s.path,
-            args: &s.ty_args,
+            args: s.args.adt_args(),
             span: e.span,
         };
         self.relate_adt(owner, Named::Type, result);

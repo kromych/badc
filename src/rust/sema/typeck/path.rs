@@ -60,7 +60,13 @@ impl Checker<'_> {
                 return self.ctor(adt, 0, args.to_vec());
             }
         }
-        match self.item_path(segs)? {
+        let item = self.item_path(segs)?;
+        if let Some(item) = item
+            && !args.is_empty()
+        {
+            self.check_path_args(segs, item, args)?;
+        }
+        match item {
             Some(ValueName::Const(id)) => self.const_item(id),
             Some(ValueName::Static(id)) => self.static_item(id),
             Some(ValueName::Fn(def)) => {
@@ -93,6 +99,43 @@ impl Checker<'_> {
                 }
                 self.assoc_path(owner, args.parent_ty_args(), name, args.ty_args(), span)
             }
+        }
+    }
+
+    /// The error if the path of `item` has arguments where nothing takes them.
+    pub(super) fn check_path_args(
+        &mut self,
+        segs: &[String],
+        item: ValueName,
+        args: &PathArgs,
+    ) -> Res<()> {
+        let [owner @ .., name] = segs else {
+            return Ok(());
+        };
+        let what = match item {
+            ValueName::Const(_) => Some("constant"),
+            ValueName::Static(_) => Some("static"),
+            _ => None,
+        };
+        if let Some(what) = what {
+            let what = alloc::format!("{what} `{}`", names::written(name));
+            super::lower::refuse_args(args.ty_args(), &what)?;
+        }
+        self.refuse_args_of_module(owner, args)
+    }
+
+    /// The error if a path has arguments after the module `owner`.
+    fn refuse_args_of_module(&mut self, owner: &[String], args: &PathArgs) -> Res<()> {
+        let given = args.parent_ty_args();
+        let Some(name) = owner.last().filter(|_| !given.is_absent()) else {
+            return Ok(());
+        };
+        match self.sema.name_if_usable::<TypeName>(owner, self.mod_id()) {
+            Some(TypeName::Module(_)) => {
+                let what = alloc::format!("module `{}`", names::written(name));
+                super::lower::refuse_args(given, &what)
+            }
+            _ => Ok(()),
         }
     }
 
@@ -335,6 +378,15 @@ impl Checker<'_> {
             return self.assoc_value(found, self_ty, name, own);
         }
         let ty = self.type_path(owner, owner_args, span)?;
+        // The arguments of an enum can follow its variant, but not those of an alias.
+        if let Some(TypeName::Alias(_)) = found
+            && !own.is_absent()
+        {
+            let ty = self.structural(ty)?;
+            if self.variant_of(ty, name)?.is_some() {
+                super::lower::refuse_args(own, "this type")?;
+            }
+        }
         self.type_assoc(ty, name, own)
     }
 
@@ -507,7 +559,7 @@ impl Checker<'_> {
     pub(super) fn variant_path(
         &mut self,
         segs: &[String],
-        given: &GenericArgs,
+        given: &PathArgs,
         span: Span,
     ) -> Res<(Variant, Vec<Arg>)> {
         let (variant, args) = self.find_variant(segs, given, span)?;
@@ -519,10 +571,12 @@ impl Checker<'_> {
     pub(super) fn find_variant(
         &mut self,
         segs: &[String],
-        given: &GenericArgs,
+        given: &PathArgs,
         span: Span,
     ) -> Res<(Variant, Vec<Arg>)> {
         let (name, owner) = segs.split_last().unwrap_or((&segs[0], &[]));
+        self.refuse_args_of_module(owner, given)?;
+        let given = given.adt_args();
         let found = match self.names_type(&segs[0]) {
             true => None,
             false => self.sema.meaning::<TypeName>(segs, self.mod_id(), span)?,

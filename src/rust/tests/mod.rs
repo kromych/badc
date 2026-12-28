@@ -12,6 +12,7 @@ mod patterns;
 pub(crate) mod reference;
 mod regressions;
 mod traits_const_dyn;
+mod vectors;
 
 use crate::{
     NativeOptions, OutputKind, Target, Vm, emit_native_with_options, jit_run_with_options,

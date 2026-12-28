@@ -196,7 +196,18 @@ impl Lowerer<'_> {
                         }
                     }
                     if let Some(name) = self.sema.intrinsic_name(d) {
-                        return self.intrinsic(&name, &a, values, ret, span);
+                        let row = name.strip_suffix(')').and_then(|n| n.split_once('('));
+                        let list = name.strip_prefix('[').and_then(|n| n.strip_suffix(']'));
+                        if let Some(list) = list {
+                            return self.elements(d, list, &a, values, ret, span);
+                        }
+                        return match row {
+                            Some(row) => self.instruction(d, row, &a, values, ret, span),
+                            None if name.contains('{') => {
+                                self.assembly(d, &name, &a, values, ret, span)
+                            }
+                            None => self.intrinsic(&name, &a, values, ret, span),
+                        };
                     }
                     let callee = self.sema.instance_with(d, &a, demands)?;
                     let mut args = values;

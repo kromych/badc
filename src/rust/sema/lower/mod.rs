@@ -8,6 +8,7 @@ mod consts;
 mod expr;
 mod extend;
 mod functions;
+mod instruction;
 mod intrinsics;
 mod pat;
 mod place;

@@ -524,6 +524,92 @@ fn main() {}
     }
 }
 
+/// The vector functions of x86-64 are single instructions on registers, also through functions of
+/// the program that are inlined: nothing here goes through the stack.
+#[test]
+fn vector_functions_are_instructions_on_registers() {
+    const PROGRAM: &str = r#"
+use std::arch::x86_64::*;
+#[target_feature(enable = "sse2")]
+fn rotate<const N: i32, const M: i32>(a: __m128i) -> __m128i {
+    _mm_or_si128(_mm_slli_epi32::<N>(a), _mm_srli_epi32::<M>(a))
+}
+#[target_feature(enable = "sse2")]
+#[unsafe(export_name = "mix")]
+pub fn mix([a, b, c, d]: [__m128i; 4]) -> __m128i {
+    let a = _mm_add_epi32(a, b);
+    let d = rotate::<16, 16>(_mm_xor_si128(d, a));
+    let c = _mm_add_epi32(c, d);
+    rotate::<12, 20>(_mm_xor_si128(b, c))
+}
+#[target_feature(enable = "avx,fma")]
+#[unsafe(export_name = "dot")]
+pub fn dot(a: &[__m256; 2], b: &[__m256; 2]) -> f32 {
+    let s = _mm256_fmadd_ps(a[0], b[0], _mm256_mul_ps(a[1], b[1]));
+    let s = _mm_add_ps(_mm256_castps256_ps128(s), _mm256_extractf128_ps::<1>(s));
+    let s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+    _mm_cvtss_f32(_mm_add_ss(s, _mm_shuffle_ps::<1>(s, s)))
+}
+#[target_feature(enable = "avx2")]
+#[unsafe(export_name = "find")]
+pub unsafe fn find(mut p: *const u8, end: *const u8, byte: u8) -> u32 {
+    let wanted = _mm256_set1_epi8(byte as i8);
+    while p < end {
+        let part = unsafe { _mm256_loadu_si256(p.cast()) };
+        let mask = _mm256_movemask_epi8(_mm256_cmpeq_epi8(part, wanted)) as u32;
+        if mask != 0 { return mask; }
+        p = unsafe { p.add(32) };
+    }
+    0
+}
+#[target_feature(enable = "avx")]
+#[unsafe(export_name = "is_zero")]
+pub fn is_zero(a: &__m256i) -> bool { _mm256_testz_si256(*a, *a) != 0 }
+#[target_feature(enable = "sse4.1")]
+#[unsafe(export_name = "make")]
+pub fn make(n: i32, x: f32) -> __m128i {
+    let n = _mm_insert_epi32::<2>(_mm_cvtsi32_si128(n), n);
+    _mm_xor_si128(_mm_shuffle_epi8(n, _mm_setr_epi8(1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14)),
+        _mm_castps_si128(_mm_set1_ps(x)))
+}
+fn main() {}
+"#;
+    let dir = TempDir::new("badc-cli-rust-vectors");
+    let src = dir.join("v.rs");
+    std::fs::write(&src, PROGRAM).unwrap();
+    let args = [
+        "--edition",
+        "2024",
+        "-O",
+        "--target=linux-x64",
+        "-S",
+        "-o",
+        "-",
+    ];
+    let out = badc().args(args).arg(&src).output().unwrap();
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{errors}");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    // The instructions that each function needs, with the loads, the loop, and the return.
+    for (name, most) in [
+        ("mix", 18),
+        ("dot", 16),
+        ("find", 18),
+        ("is_zero", 8),
+        ("make", 9),
+    ] {
+        let label = format!("{name}:");
+        let body = text.lines().skip_while(|l| l.trim() != label).skip(1);
+        let body: Vec<&str> = body
+            .take_while(|l| !l.ends_with(':') || l.starts_with('.'))
+            .filter(|l| !l.trim().is_empty() && !l.ends_with(':') && !l.contains("nop"))
+            .collect();
+        assert!((3..=most).contains(&body.len()), "{name}: {body:#?}");
+        let uses_stack = |l: &&str| l.contains("sp)") || l.contains("bp)") || l.contains("call");
+        assert!(!body.iter().any(uses_stack), "{name}: {body:#?}");
+    }
+}
+
 /// Volatile accesses all happen, as often and in the order that the program states, each with
 /// the width of its type, and a loop reads again each time.
 #[test]

@@ -34,6 +34,7 @@ mod atomic;
 mod control;
 mod coroutine;
 mod ops;
+mod simd;
 mod variant;
 use variant::FieldValue;
 pub(super) use variant::{Test, switch_key};
@@ -1428,6 +1429,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 HirExprKind::ArrayRepeat { value, len } => {
                     return self.eval_array_repeat(value, *len, ty, Some(d), 8);
                 }
+                HirExprKind::Simd(s) => return self.eval_simd(s, ty, Some(d)),
                 HirExprKind::Value(object) if object.data.is_zero() => {
                     let to = self.agg_dst_addr(d);
                     return self.write_zero(to, ty);
@@ -1684,6 +1686,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.eval_builtin_int(*op, lhs, rhs.as_deref(), ty)
             }
             HirExprKind::BuiltinFloat { op, value } => self.eval_builtin_float(*op, value, ty),
+            HirExprKind::Simd(s) => self.eval_simd(s, ty, None),
             HirExprKind::NakedAsm(na) => {
                 let asm = AsmBlock {
                     template: na.template.as_bytes().to_vec(),

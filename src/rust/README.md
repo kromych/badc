@@ -159,8 +159,8 @@ With the feature `codegen_test` there are aids for work on the checks:
   functions of the library without their feature (E0658), and generic parameters in
   the constants of types. The borrows of a `#[thread_local]` static do not end with the
   thread. Errors in the declarations of a dependency are not reported either.
-- **Library.** Allocator parameters of collections, and most of the vector functions of
-  x86-64. With `-O`, backtraces do not list calls that were inlined.
+- **Library.** Allocator parameters of collections. With `-O`, backtraces do not list calls
+  that were inlined.
 - **Identifiers** are not normalized: two spellings of a letter with an accent are two
   names.
 - **WebAssembly.** A panic ends the program; there are no exceptions of WebAssembly

@@ -1078,6 +1078,7 @@ impl Machine<'_> {
             HirExprKind::NakedAsm(_) | HirExprKind::InlineAsm(_) => {
                 return self.unsupported("assembly", e.span);
             }
+            HirExprKind::Simd(_) => return self.unsupported("vector instructions", e.span),
             HirExprKind::VaStart | HirExprKind::VaArg(_) => {
                 return self.fail(e.span, "variable arguments are not allowed in constants");
             }

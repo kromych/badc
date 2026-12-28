@@ -2800,7 +2800,10 @@ fn status() -> i32 {
             && _mm256_extract_epi64(_mm256_mul_epu32(avx_a, avx_b), 0) == 10
             && _mm256_extract_epi32(_mm256_zextsi128_si256(a), 0) == 1
             && _mm256_extract_epi32(_mm256_zextsi128_si256(a), 4) == 0
-            && _mm_cmpeq_epu8_mask(_mm_set1_epi8(7), _mm_set1_epi8(7)) == 0xFFFF
+            && (!is_x86_feature_detected!("avx512bw")
+                || !is_x86_feature_detected!("avx512vl")
+                || !is_x86_feature_detected!("avx512vnni")
+                || _mm_cmpeq_epu8_mask(_mm_set1_epi8(7), _mm_set1_epi8(7)) == 0xFFFF
             && {
                 let z0 = _mm512_set4_epi32(4, 3, 2, 1);
                 let z1 = _mm512_setr_epi32(
@@ -2836,7 +2839,7 @@ fn status() -> i32 {
                     && _mm256_extract_epi32(_mm512_castsi512_si256(z_tern), 0) == 10
                     && _mm256_extract_epi32(_mm512_castsi512_si256(reloaded), 0) == 140
                     && eq64m == u64::MAX
-            }
+            })
     };
     let mut asm_ref = 0u64;
     if false {

@@ -18,6 +18,7 @@ use super::names;
 use super::span::{SourceMap, Span};
 use super::types::{TY_UNIT, TypeId, TypeKind, TypeTable};
 use crate::badc_codegen::ir::{AtomicRmwOp, MemOrder};
+use crate::badc_codegen::simd;
 use crate::hash::HashMap;
 use crate::rust::call_kind::{Abi, CallKind};
 
@@ -1293,6 +1294,7 @@ impl HirExpr {
                 lhs.may_write() || rhs.as_ref().is_some_and(|e| e.may_write())
             }
             K::BuiltinFloat { value, .. } => value.may_write(),
+            K::Simd(s) => simd::get(s.op).writes_memory() || s.args.iter().any(HirExpr::may_write),
             K::TupleInit(elems) | K::ArrayInit(elems) => elems.iter().any(HirExpr::may_write),
             K::StructInit { fields } => fields.iter().any(|(_, e)| e.may_write()),
             K::EnumInit(init) => init.fields.iter().any(|(_, e)| e.may_write()),
@@ -1438,6 +1440,18 @@ pub struct HirNakedAsm {
     pub template: String,
     pub sym_fns: Vec<FnId>,
     pub sym_globals: Vec<GlobalId>,
+}
+
+/// An instruction on vectors.
+#[derive(Debug, Clone)]
+pub struct HirSimd {
+    /// The row of the tables in `badc_codegen::simd`.
+    pub op: u32,
+    pub imm: Option<u8>,
+    /// Evaluated in this order.
+    pub args: Vec<HirExpr>,
+    /// The operands of the instruction, by their positions in `args`.
+    pub order: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -1626,6 +1640,7 @@ pub enum HirExprKind {
         op: BuiltinFloatOp,
         value: Box<HirExpr>,
     },
+    Simd(Box<HirSimd>),
     /// Ends with a message.
     Panic(String),
     NakedAsm(Box<HirNakedAsm>),
@@ -1802,6 +1817,11 @@ macro_rules! each_part {
                         }
                     }
                     K::BuiltinFloat { value, .. } => f($Part::Expr(value)),
+                    K::Simd(s) => {
+                        for e in & $($mutable)? s.args {
+                            f($Part::Expr(e));
+                        }
+                    }
                     K::BuiltinInt { lhs, rhs, .. } => {
                         f($Part::Expr(lhs));
                         if let Some(e) = rhs {

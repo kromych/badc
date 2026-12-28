@@ -4,6 +4,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use super::super::preprocessor::builtins::library_prototype;
 use crate::badc_codegen::library_fns::LibraryFn;
 
 use super::{
@@ -402,6 +403,7 @@ impl Compiler {
                     LaxVectors::None
                 }),
             nostdinc: opts.library_headers_withdrawn(),
+            undeclaring_headers: opts.undeclaring_headers.clone(),
             freestanding: opts.freestanding,
             static_storage_limit: opts.static_storage_limit,
             x86_features: opts.x86_features,
@@ -870,10 +872,10 @@ impl Compiler {
         // Auto-include retry. Each pass that fails on an undeclared
         // function names the header declaring it; force-include that
         // header and run again. Looping (rather than retrying once)
-        // resolves several independent missing headers. The
-        // force-include set only grows, and a header already in it ends
-        // the loop, so progress is monotone.
-        let mut infos: Vec<String> = Vec::new();
+        // resolves several independent missing headers. A header that
+        // another C library supplies need not declare the function; a
+        // builtin then takes its own prototype. Both sets only grow, and a
+        // header in both ends the loop.
         let mut autos: Vec<crate::badc_codegen::program::AutoInclude> = Vec::new();
         loop {
             let e = match result {
@@ -882,7 +884,10 @@ impl Compiler {
                     // pipeline the CLI colourizes (`info:` -> bold
                     // green), oldest first above the retry pass's own
                     // warnings.
-                    for info in infos.into_iter().rev() {
+                    for a in autos.iter().rev() {
+                        let (name, header) = (&a.name, &a.header);
+                        let info =
+                            format!("info: auto-including <{header}> for undeclared `{name}`");
                         prog.notes.insert(0, info);
                     }
                     for a in &mut autos {
@@ -905,17 +910,21 @@ impl Compiler {
                 None => return Err(e),
             };
             if opts.force_includes.iter().any(|h| h == header) {
-                return Err(e);
+                if opts.undeclaring_headers.iter().any(|h| h == header)
+                    || library_prototype(&name).is_none()
+                {
+                    return Err(e);
+                }
+                autos.retain(|a| a.name != name);
+                opts.undeclaring_headers.push(header.to_string());
+            } else {
+                opts.force_includes.push(header.to_string());
+                autos.push(crate::badc_codegen::program::AutoInclude {
+                    name,
+                    header: header.to_string(),
+                    bound: false,
+                });
             }
-            opts.force_includes.push(header.to_string());
-            infos.push(format!(
-                "info: auto-including <{header}> for undeclared `{name}`"
-            ));
-            autos.push(crate::badc_codegen::program::AutoInclude {
-                name,
-                header: header.to_string(),
-                bound: false,
-            });
             let mut pass = Self::build_retry(&source, target, opts.clone(), pp_reuse.as_ref());
             pass.unit_text = Some(source.clone());
             result = pass.compile_one_pass();

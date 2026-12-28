@@ -12031,6 +12031,36 @@ fn a_freestanding_unit_takes_the_isdigit_builtin_it_probes() {
         .expect("__builtin_isdigit needs no library function");
 }
 
+/// A fortified header of another C library calls the checking builtins and
+/// does not declare the functions they stand for, which gcc and clang know
+/// by themselves. An undeclared function that is no builtin stays an error.
+#[test]
+fn a_builtin_declares_what_another_librarys_header_does_not() {
+    use crate::{CompileOptions, Compiler, Target};
+    let header = "#pragma once\nvoid *memcpy(void *, const void *, unsigned long);
+        void *memset(void *, int, unsigned long);
+        #define memcpy(d, s, n) __builtin___memcpy_chk(d, s, n, __builtin_object_size(d, 0))
+        #define memset(d, c, n) __builtin___memset_chk(d, c, n, __builtin_object_size(d, 0))\n";
+    let compile = |body: &str| {
+        let files = [(String::from("other/string.h"), header.as_bytes().to_vec())];
+        let opts = CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_isystem_paths(alloc::vec!["other".into()])
+            .with_files(files.into_iter().collect());
+        let src = format!("#include <string.h>\nchar d[8];\n{body}\n");
+        Compiler::with_options(src, Target::MacOSAarch64, opts).compile()
+    };
+    let prog = compile("void f(const char *s, int n) { memcpy(d, s, n); memset(d, n, n); }")
+        .expect("the builtins declare their functions");
+    assert!(prog.auto_includes.is_empty(), "{:?}", prog.auto_includes);
+    assert!(prog.notes.is_empty(), "{:?}", prog.notes);
+    let err = compile("void f(const char *s) { stpcpy(d, s); }").expect_err("undeclared");
+    assert!(
+        format!("{err:?}").contains("unknown function `stpcpy`"),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn nostdinc_declines_the_auto_include_retry() {
     // A unit built with `-nostdinc` asked for no library headers, so the

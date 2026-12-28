@@ -20,7 +20,8 @@ impl Compiler {
             || self.freestanding
             || self.preprocessed
             || self.library_name_is_opaque(name)
-            || super::super::headers::header_declaring(name, self.target).is_none()
+            || super::super::headers::header_declaring(name, self.target)
+                .is_none_or(|h| self.undeclaring_headers.iter().any(|u| u == h))
     }
 
     /// External function `name` with its builtin's prototype, in the slot

@@ -339,6 +339,10 @@ pub struct CompileOptions {
     pub freestanding: bool,
     /// `-include FILE` -- headers force-included before the source.
     pub force_includes: Vec<String>,
+    /// Headers that the search finds in another C library, and that do not
+    /// declare a function the auto-include retry included them for. A builtin
+    /// for a function of one takes its own prototype.
+    pub(crate) undeclaring_headers: Vec<String>,
     /// The translation time `__DATE__` / `__TIME__` report, as seconds
     /// since the Unix epoch (C99 6.10.8p1). `None` takes the clock at
     /// translation; the driver resolves `SOURCE_DATE_EPOCH` or one
@@ -2749,6 +2753,9 @@ pub struct Compiler {
     /// `-nostdlibinc`), read where `no_builtin` is.
     @[keep Unit]
     nostdinc: bool,
+    /// Mirror of [`CompileOptions::undeclaring_headers`].
+    @[keep Unit]
+    undeclaring_headers: Vec<String>,
     /// Mirror of [`CompileOptions::freestanding`], read where `nostdinc` is.
     @[keep Unit]
     freestanding: bool,

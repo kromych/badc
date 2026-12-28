@@ -1029,25 +1029,36 @@ fn gc_sections_drops_what_the_entry_does_not_reach() {
 #[test]
 fn an_executable_exports_names_on_request() {
     let script = parse_linker_script(DYN_SCRIPT).expect("script parses");
-    let exports = |shared, export_dynamic| {
+    let exports = |shared, export_dynamic, shared_libs| {
         let opts = LdsOptions {
             emit: LdsEmit::Dyn,
             gc_sections: true,
             shared,
             symbolic: true,
             export_dynamic,
+            shared_libs,
             ..LdsOptions::default()
         };
         let res = link_with_script(&script, gc_objects(), &opts).expect("links");
         let is_kept = image_symbols(&res.image).iter().any(|s| s.0 == "dead");
         let names = image_dynsyms(&res.image).into_iter().map(|s| s.0);
         let names: BTreeSet<String> = names.filter(|n| !n.is_empty()).collect();
-        assert_eq!(names.contains("dead"), names.contains("live"), "{names:?}");
-        (names.is_empty(), names.contains("dead"), is_kept)
+        assert_eq!(names.contains("dead"), is_kept, "{names:?}");
+        (names.contains("dead"), names.contains("live"))
     };
-    assert_eq!(exports(false, false), (true, false, false));
-    assert_eq!(exports(false, true), (false, true, true));
-    assert_eq!(exports(true, false), (false, true, true));
+    assert_eq!(exports(false, false, Vec::new()), (false, false));
+    assert_eq!(exports(false, true, Vec::new()), (true, true));
+    assert_eq!(exports(true, false, Vec::new()), (true, true));
+
+    // A library that refers to a name, or has a definition of its own, gets
+    // that of the executable.
+    let mut refers = shared_input("libone.so", &["other"], &[]);
+    refers.lib.references.insert(String::from("dead"));
+    assert_eq!(exports(false, false, alloc::vec![refers]), (true, false));
+    for (functions, data) in [(&["dead"][..], &[][..]), (&[], &["dead"])] {
+        let defines = shared_input("libone.so", functions, data);
+        assert_eq!(exports(false, false, alloc::vec![defines]), (true, false));
+    }
 }
 
 /// Without the option nothing is collected.

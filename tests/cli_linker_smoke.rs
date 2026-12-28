@@ -20979,42 +20979,61 @@ fn the_ld_persona_searches_past_an_incompatible_library() {
     }
 }
 
+/// The section headers of an ELF32 image: `(type, flags, offset, size, link)`.
+#[cfg(target_os = "linux")]
+fn elf32_sections(b: &[u8]) -> Vec<[usize; 5]> {
+    let word = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes([b[48], b[49]]) as usize;
+    let headers = (0..count).map(|i| word(32) + i * 40);
+    let fields = headers.map(|at| [4, 8, 16, 20, 24].map(|field| word(at + field)));
+    fields.collect()
+}
+
+/// `(name, section)` of the entries of an ELF32 symbol table.
+#[cfg(target_os = "linux")]
+fn elf32_symbols(b: &[u8], sections: &[[usize; 5]], table: usize) -> Vec<(String, u16)> {
+    let [_, _, off, size, strings] = sections[table];
+    let strings = &b[sections[strings][2]..];
+    let entries = b[off..off + size].as_chunks::<16>().0.iter();
+    let symbols = entries.map(|s| {
+        let name = &strings[u32::from_le_bytes(s[..4].try_into().unwrap()) as usize..];
+        let end = name.iter().position(|&c| c == 0).unwrap();
+        let name = String::from_utf8_lossy(&name[..end]).into_owned();
+        (name, u16::from_le_bytes([s[14], s[15]]))
+    });
+    symbols.collect()
+}
+
 /// `(type, symbol)` of every dynamic relocation of an ELF32 image, sorted.
 #[cfg(target_os = "linux")]
 fn elf32_dynamic_relocs(path: &Path) -> Vec<(u32, String)> {
     let b = std::fs::read(path).expect("read image");
-    let u16_at = |at: usize| u16::from_le_bytes([b[at], b[at + 1]]) as usize;
-    let u32_at = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
-    let (shoff, shnum) = (u32_at(32), u16_at(48));
-    // (type, flags, offset, size, link) of section `i`.
-    let sh = |i: usize| {
-        let at = shoff + i * 40;
-        (
-            u32_at(at + 4),
-            u32_at(at + 8),
-            u32_at(at + 16),
-            u32_at(at + 20),
-            u32_at(at + 24),
-        )
-    };
+    let sections = elf32_sections(&b);
     let mut out = Vec::new();
-    for i in 0..shnum {
-        let (kind, flags, off, size, link) = sh(i);
+    for &[kind, flags, off, size, link] in &sections {
         if kind != 9 || flags & 2 == 0 {
             continue;
         }
-        let (_, _, sym_off, _, str_link) = sh(link);
-        let str_off = sh(str_link).2;
-        for e in (off..off + size).step_by(8) {
-            let info = u32_at(e + 4);
-            let name_at = str_off + u32_at(sym_off + (info >> 8) * 16);
-            let end = b[name_at..].iter().position(|&c| c == 0).unwrap();
-            let name = String::from_utf8_lossy(&b[name_at..name_at + end]).into_owned();
-            out.push(((info & 0xff) as u32, name));
+        let symbols = elf32_symbols(&b, &sections, link);
+        for e in b[off..off + size].as_chunks::<8>().0 {
+            let info = u32::from_le_bytes(e[4..].try_into().unwrap());
+            out.push((info & 0xff, symbols[(info >> 8) as usize].0.clone()));
         }
     }
     out.sort();
     out
+}
+
+/// The names that the dynamic symbol table of an ELF32 image defines, sorted.
+#[cfg(target_os = "linux")]
+fn elf32_dynamic_definitions(path: &Path) -> Vec<String> {
+    let b = std::fs::read(path).expect("read image");
+    let sections = elf32_sections(&b);
+    let table = (sections.iter().position(|s| s[0] == 11)).expect("a dynamic symbol table");
+    let symbols = elf32_symbols(&b, &sections, table).into_iter();
+    let mut names: Vec<String> = symbols.filter(|s| s.1 != 0).map(|s| s.0).collect();
+    names.sort();
+    names
 }
 
 // An i386 library and the executables calling it, linked by the GNU ld
@@ -21023,7 +21042,8 @@ fn elf32_dynamic_relocs(path: &Path) -> Vec<(u32, String)> {
 // and relocations naming them unless -Bsymbolic or -Bsymbolic-functions
 // binds them in place, and a PIE and a position-dependent executable
 // import through lazy PLT entries, the latter reading the library's object
-// through a copy. Each image's dynamic relocations are the set GNU ld 2.46.1
+// through a copy. Both export their definitions of names that the library
+// defines too. Each image's dynamic relocations are the set GNU ld 2.46.1
 // writes, type for type (R_386_32 1, COPY 5, GLOB_DAT 6, JUMP_SLOT 7,
 // RELATIVE 8; bfd 2.42 writes no JUMP_SLOT for the library's `f`); where an
 // i386 loader is installed, each executable prints what the bindings give.
@@ -21168,6 +21188,10 @@ fn an_i386_shared_library_and_its_executables_bind_as_gnu_ld_binds_them() {
                     relocs(&want_relocs),
                     "{flag:?} {kind}"
                 );
+                // The library defines the first two as well.
+                let mut want_names = vec!["f", "g"];
+                want_names.extend((kind == "-no-pie").then_some("lib_data"));
+                assert_eq!(elf32_dynamic_definitions(&exe), want_names, "{kind}");
                 if let Some(loader) = loader {
                     let out = run(
                         Command::new(loader)

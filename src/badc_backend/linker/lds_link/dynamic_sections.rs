@@ -437,11 +437,14 @@ impl<'a> LdsLinker<'a> {
 
     /// Whether the dynamic symbol table has the definition of `name`, if its
     /// visibility and the version script allow it. An executable exports a
-    /// name on request, or if a shared object of the link refers to it.
+    /// name on request, or if a shared object of the link refers to it or
+    /// defines it too: the loader binds the object's own references to the
+    /// definition of the executable.
     pub(super) fn is_exported(&self, name: &str) -> bool {
+        let has = |l: &DynamicImage| l.references.contains(name) || l.exports.contains(name);
         self.opts.shared
             || self.opts.export_dynamic
-            || (self.opts.shared_libs.iter()).any(|l| l.lib.references.contains(name))
+            || (self.opts.shared_libs.iter()).any(|l| has(&l.lib))
     }
 
     /// Defined symbols a loader may resolve against: global or weak,

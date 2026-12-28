@@ -8471,6 +8471,39 @@ fn x64_is_save(i: &X64Insn) -> bool {
 /// store of the incoming register into the slot and one read of it back.
 const BITS: &str = "unsigned long long bits(double d) { return *(unsigned long long *)&d; }\n";
 
+/// A parameter is a constant when every call passes that constant, but not in
+/// a function that code outside the unit calls: the startup code a constructor
+/// and the exit code a destructor, or a caller for which `used` stands. The
+/// calls such a function makes count as well.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_function_called_from_outside_the_unit_keeps_its_parameters() {
+    const SRC: &str = "static int last;\n\
+#define APART __attribute__((noinline)) static void\n\
+APART inner(int n) { last ^= n; }\n\
+APART shared(int n) { last *= n; }\n\
+__attribute__((constructor)) APART starts(int n) { last = n; }\n\
+__attribute__((destructor)) APART ends(int n) { last -= n; shared(3); }\n\
+__attribute__((used)) APART named(int n) { last += n; }\n\
+int main(void) { starts(5); inner(7); shared(4); named(6); ends(8); return last; }\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        for (name, is_read) in [
+            ("inner", false),
+            ("shared", true),
+            ("starts", true),
+            ("ends", true),
+            ("named", true),
+        ] {
+            let dump = ssa_dump_for(SRC, name, target, true);
+            assert_eq!(
+                dump.contains("ParamRef(0"),
+                is_read,
+                "{target:?} {name}\n{dump}"
+            );
+        }
+    }
+}
+
 /// The address of a parameter escaping into a call: the home store and the
 /// address materialization both have to survive.
 const KEEP: &str = "void sink(double *);\n\

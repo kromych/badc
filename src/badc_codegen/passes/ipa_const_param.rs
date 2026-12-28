@@ -47,6 +47,7 @@
 use super::value_range::{Range, UNIVERSE};
 use crate::badc_codegen::ir::CallOperands;
 use crate::badc_codegen::ir::{FunctionSsa, Inst, LoadKind, NO_VALUE, ValueId};
+use crate::badc_codegen::symbol::SymbolClass;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -123,17 +124,22 @@ fn identifier_runs<'a>(texts: &[&'a [u8]]) -> crate::hash::HashSet<&'a [u8]> {
 /// Entry PCs whose function can be reached other than through the
 /// `Inst::Call` sites in `funcs`: a body materializes the address, a
 /// static or `_Thread_local` initializer holds it, an alias gives it a
-/// second name, an asm template names it, or a scope table names it for
-/// the language handler. Any of those admits a call the pass cannot see
-/// the arguments of. Assembly names a function as `target` spells it.
+/// second name, an asm template names it, a scope table names it for the
+/// language handler, code outside the unit calls it, or the `used`
+/// attribute says that something does. Any of those admits a call the pass
+/// cannot see. Assembly names a function as `target` spells it.
 pub(crate) fn escaping_functions(
     funcs: &[FunctionSsa],
     program: &crate::badc_codegen::program::Program,
     target: crate::badc_codegen::target::Target,
 ) -> BTreeSet<usize> {
+    let used = (program.symbols.iter())
+        .filter(|s| s.is_used && s.defined_here && s.class == SymbolClass::Fun as i64);
     let mut out: BTreeSet<usize> = (program.code_relocs.iter())
         .chain(&program.tls_code_relocs)
         .map(|r| r.target_ent_pc as usize)
+        .chain(program.called_from_outside())
+        .chain(used.map(|s| s.val as usize))
         .collect();
     let mut named: BTreeSet<&str> = program
         .function_aliases

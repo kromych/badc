@@ -3256,6 +3256,59 @@ fn in_process_runs_keep_a_64k_alignment() {
     }
 }
 
+// The startup code calls a constructor and the exit code a destructor, so the
+// arguments these pass on count among a function's in every kind of run, and a
+// direct call of either is not its only call.
+#[test]
+fn calls_from_constructors_and_destructors_keep_their_arguments() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-ctor-calls");
+    let (src, image) = (dir.join("calls.c"), dir.join("calls.exe"));
+    std::fs::write(
+        &src,
+        "#include <stdio.h>\n\
+         enum { DIRECT = 0x5a17c3 };\n\
+         static int total;\n\
+         __attribute__((noinline)) static void add(int n) { total += n == 10 ? 1000 : n; }\n\
+         __attribute__((constructor)) static void first(void) { add(10); }\n\
+         __attribute__((constructor)) static void starts(int n) { add(n == DIRECT ? 1 : 100); }\n\
+         __attribute__((destructor)) static void ends(int n) {\n\
+         add(n == DIRECT ? 2 : 200);\n\
+         printf(\"%d\\n\", total);\n\
+         }\n\
+         int main(void) {\n\
+         add(20);\n\
+         starts(DIRECT);\n\
+         printf(\"%d\\n\", total);\n\
+         ends(DIRECT);\n\
+         return 0;\n\
+         }\n",
+    )
+    .expect("write source");
+    for level in ["-O0", "-O"] {
+        let built = (Command::new(badc).args(["-q", level, "-o"]).arg(&image))
+            .arg(&src)
+            .status()
+            .expect("run badc");
+        assert!(built.success(), "{level}");
+        let in_process = |mode| {
+            let mut run = Command::new(badc);
+            run.args([mode, "-q", level]).arg(&src);
+            run
+        };
+        for (mode, mut run) in [
+            ("image", Command::new(&image)),
+            ("jit", in_process("--jit")),
+            ("interp", in_process("--interp")),
+        ] {
+            let out = run.output().expect("run the program");
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let totals: Vec<&str> = text.split_whitespace().collect();
+            assert_eq!(totals, ["1121", "1123", "1323"], "{mode} {level}");
+        }
+    }
+}
+
 // `--install <dir>` writes every embedded header under <dir>/include
 // (recreating subdirectories) and the runtime source under <dir>/lib.
 #[test]

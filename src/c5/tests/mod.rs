@@ -1844,10 +1844,11 @@ pub fn compile_str_bare_for(src: &str, target: crate::Target) -> Program {
 /// bundled headers under the wrong OS macros: on a Windows host the
 /// `<stdlib.h>` `_WIN32` branch then contributes an `environ` symbol
 /// that collides with the runtime's when the image is emitted as ELF.
-/// `program` as a single image for `target`, else, when the image leaves a
-/// name undefined, linked as the driver links it: the on-demand compiler
-/// runtime and C library sources a single image has no link step for
-/// define what a fixture's library calls need.
+/// `program` as a single image for `target`, else, when it has initializers
+/// or the image leaves a name undefined, linked as the driver links it: the
+/// startup code that calls the initializers, and the on-demand compiler
+/// runtime and C library sources that define what a fixture's library calls
+/// need, come with the link.
 // TODO(#2774): a single image takes the compiler-runtime routines itself.
 #[cfg(all(feature = "linker", target_os = "linux"))]
 pub fn single_image_or_linked(
@@ -1855,16 +1856,17 @@ pub fn single_image_or_linked(
     target: crate::Target,
     opts: crate::NativeOptions,
 ) -> Result<Vec<u8>, String> {
-    match crate::emit_native_with_options(program, target, opts.clone()) {
-        Ok(bytes) => Ok(bytes),
-        Err(e)
-            if (e.diagnostics().iter())
-                .any(|d| d.code == crate::badc_codegen::diag::Code::UNDEFINED_SYMBOL) =>
-        {
-            link_executable_with_runtime(program, target, opts).map_err(|e| format!("link: {e}"))
+    let is_undefined = |e: &crate::C5Error| {
+        let undefined = crate::badc_codegen::diag::Code::UNDEFINED_SYMBOL;
+        e.diagnostics().iter().any(|d| d.code == undefined)
+    };
+    if program.init_funcs.is_empty() {
+        match crate::emit_native_with_options(program, target, opts.clone()) {
+            Err(e) if is_undefined(&e) => {}
+            image => return image.map_err(|e| format!("emit_native: {e}")),
         }
-        Err(e) => Err(format!("emit_native: {e}")),
     }
+    link_executable_with_runtime(program, target, opts).map_err(|e| format!("link: {e}"))
 }
 
 #[cfg(feature = "linker")]

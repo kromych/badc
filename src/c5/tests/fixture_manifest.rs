@@ -2153,6 +2153,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("crt_initializer_tables_run.c", 0),
     row("tls_callbacks_run.c", 0),
     row("constructor_table_entry_names_its_slot.c", 0),
+    row("helpers_that_constructors_call.c", 0),
     row("environ_address_names_the_vector.c", 0),
     row("isa_availability_follows_cpuid.c", 0),
     row("interlocked_functions_out_of_line.c", 0),

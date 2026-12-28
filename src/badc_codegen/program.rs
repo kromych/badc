@@ -721,6 +721,15 @@ impl Program {
         }
     }
 
+    /// The entry pcs of the functions that code outside the unit calls: the
+    /// startup code, the users of an export, and the loader.
+    pub fn called_from_outside(&self) -> impl Iterator<Item = usize> + '_ {
+        let entry = self.entry_name.is_some().then_some(self.entry_pc);
+        (self.init_funcs.iter().map(|f| f.ent_pc))
+            .chain(self.exports.iter().map(|e| e.ent_pc))
+            .chain(entry)
+    }
+
     /// The notes of the references left undefined, by link name.
     pub fn undefined_notes(&self) -> alloc::collections::BTreeMap<String, String> {
         (self.symbols.iter())

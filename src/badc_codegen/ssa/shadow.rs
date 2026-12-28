@@ -561,16 +561,7 @@ impl<'p> ReachGraph<'p> {
                 work.push(Node::Func(pc));
             }
         }
-        // Referenced from `.init_array`, the export table, the image header.
-        for f in &program.init_funcs {
-            work.push(Node::Func(f.ent_pc));
-        }
-        for e in &program.exports {
-            work.push(Node::Func(e.ent_pc));
-        }
-        if program.entry_name.is_some() {
-            work.push(Node::Func(program.entry_pc));
-        }
+        work.extend(program.called_from_outside().map(Node::Func));
         // The NULL guard.
         if !self.starts.is_empty() {
             work.push(Node::Data(0));

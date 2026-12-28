@@ -222,23 +222,27 @@ pub(crate) fn mark_abs_bases(func: &mut FunctionSsa, extern_bases: bool) {
         .iter()
         .enumerate()
         .filter_map(|(i, inst)| {
-            let (base, ext, scale, width) = match inst {
+            let (base, ext, scale, disp, width) = match inst {
                 Inst::LoadIndexed {
                     base,
                     index_ext,
                     scale,
+                    disp,
                     kind,
                     ..
-                } => (*base, *index_ext, *scale, gpr(int_load_width(*kind))?),
+                } => (*base, *index_ext, *scale, *disp, int_load_width(*kind)),
                 Inst::StoreIndexed {
                     base,
                     index_ext,
                     scale,
+                    disp,
                     kind,
                     ..
-                } => (*base, *index_ext, *scale, gpr(int_store_width(*kind))?),
+                } => (*base, *index_ext, *scale, *disp, int_store_width(*kind)),
                 _ => return None,
             };
+            let width = gpr(width)?;
+            beside_symbol(disp.into())?;
             let data = matches!(func.insts.get(base as usize), Some(Inst::ImmData(_)));
             (ext == IndexExt::None
                 && scale == width
@@ -256,8 +260,17 @@ pub(crate) fn mark_abs_bases(func: &mut FunctionSsa, extern_bases: bool) {
     }
 }
 
+/// `disp` if the 32 bits that hold the address of a symbol in an x86-64
+/// operand hold the sum as well: the small code model keeps 2^24 bytes at the
+/// end of its 2 GiB free for that (psABI 3.5.1).
+fn beside_symbol(disp: i64) -> Option<i32> {
+    const ROOM: i64 = 1 << 24;
+    let disp = i32::try_from(disp).ok()?;
+    (-ROOM..ROOM).contains(&disp.into()).then_some(disp)
+}
+
 /// Resolve `v` plus `disp` through copies and constant offsets to an
-/// `Inst::ImmData` value and a total signed 32-bit displacement.
+/// `Inst::ImmData` value and a total displacement [`beside_symbol`].
 pub(crate) fn pc_rel_data(
     func: &FunctionSsa,
     mut v: ValueId,
@@ -265,7 +278,7 @@ pub(crate) fn pc_rel_data(
 ) -> Option<(ValueId, i32)> {
     for _ in 0..func.insts.len().min(16) {
         match func.insts.get(v as usize)? {
-            Inst::ImmData(_) => return i32::try_from(disp).ok().map(|d| (v, d)),
+            Inst::ImmData(_) => return beside_symbol(disp).map(|d| (v, d)),
             Inst::Copy { value, .. } => v = *value,
             Inst::BinopI {
                 op: BinOp::Add,

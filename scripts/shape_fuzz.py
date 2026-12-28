@@ -59,6 +59,10 @@ The generators:
                 parameter that can leave other bits above the low word of its
                 register, as an offset, a start, or a bound of loops over
                 arrays, in constant accesses, comparisons, and conversions
+  far           constants of any size added to the integer value of an address.
+                The functions that `main` calls reach an object once all are
+                summed modulo 2^64. The others access memory or name a number
+                of bytes that no object has: they are built, and never called
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -1414,6 +1418,120 @@ def gen_pointers(rnd):
     return Case({"main.c": src + "    }\n    return 0;\n}\n"}, ["-O1"] + SANITIZE)
 
 
+# --- far --------------------------------------------------------------------
+
+
+FAR = """#include <stdio.h>
+#include <string.h>
+typedef unsigned long long U;
+typedef struct { long long a, b, c; } F;
+static const U table[8] = { 3, 5, 7, 11, 13, 17, 19, 23 };
+static U data[8] = { 2, 4, 6, 8, 10, 12, 14, 16 };
+static _Thread_local U own[8] = { 9, 8, 7, 6, 5, 4, 3, 2 };
+static U ends(U *p) { return p[0] + p[2]; }
+static void both(U *p, U v) { p[0] = v; p[2] = v * 3; }
+static F made(U v) { F f = { v, v + 1, v + 2 }; return f; }
+static U sum(F f) { return f.a + f.b * 3 + f.c * 5; }
+"""
+# The objects of eight words that an address is made of: how a function has
+# one, the start of it, and whether it can be written.
+FAR_OBJECTS = [
+    ("    U z[8] = { x, x + 1, x + 2, x + 3, 4, 5, 6, 7 };\n", "z", True),
+    ("    struct { U a; F f; U b[4]; } z = { x, { 1, x, 2 }, { x, 3, x, 4 } };\n", "&z", True),
+    ("    U *z = data;\n", "z", True),
+    ("    U z[8];\n    memcpy(z, table, sizeof z);\n", "z", True),
+    ("", "table", False),
+    ("", "data", True),
+    ("", "own", True),
+]
+
+
+def far_constant(rnd):
+    """A number of bytes at or near a bound of a width, a displacement, or an
+    object."""
+    near = rnd.choice([0, 0, 0, 1, 8, 16, rnd.randrange(64)]) * rnd.choice([1, -1])
+    return (rnd.choice([1 << 63, 1 << 63, (1 << 63) - 1, 0, 1 << 60, 1 << 47, 1 << 31, 1 << 30, 1 << 28, 1 << 32]) + near) % (1 << 64)
+
+
+def gen_far(rnd):
+    def hexed(c):
+        return f"{c:#x}ull"
+
+    def added(at, constants):
+        """`at` with each of `constants` added, and the sum of them."""
+        text, total = at, 0
+        for c in constants:
+            minus = rnd.random() < 0.4
+            text = f"({text} {'-' if minus else '+'} {hexed(-c % (1 << 64) if minus else c)})"
+            total += c
+        return text, total % (1 << 64)
+
+    def reached(at, offset):
+        """The address `offset` bytes from `at` by way of constants that leave
+        the object, and what has to be done ahead of it."""
+        constants = [far_constant(rnd) for _ in range(rnd.randrange(1, 3))]
+        text, total = added(at, constants)
+        rest = (offset - total) % (1 << 64)
+        shape = rnd.randrange(5)
+        if shape == 0:
+            return "", f"({text} + {hexed(rest)})"
+        name = f"t{next(serial)}"
+        if shape == 4:
+            c = far_constant(rnd)
+            return f"    U {name} = {hexed((offset - c) % (1 << 64))} + zero;\n", f"((unsigned char *){at} + ({name} + {hexed(c)}))"
+        if shape == 1:
+            return f"    U {name} = {text};\n    {name} += {hexed(rest)};\n", name
+        # The rest is the value of a variable, which a constant of the same
+        # size brings back.
+        scale = rnd.choice([1, 8]) if rest % 8 == 0 else 1
+        index = f"({name} + {hexed(-(rest // scale) % (1 << 64))}) * {scale}"
+        if shape == 2:
+            return f"    U {name} = {hexed(2 * (rest // scale) % (1 << 64))} + zero;\n", f"({text} + {index})"
+        return f"    U {name} = {hexed(rest // scale)} + zero;\n", f"({text} + {name} * {scale})"
+
+    def access(at, writes, inside):
+        """Statements that access up to 32 bytes at `at`."""
+        kinds = ["load", "bytes", "copy", "call", "float", "loop"] + ["store", "fill", "into", "both", "struct"] * writes
+        kind = rnd.choice(kinds)
+        ty = rnd.choice(["U", "U", "unsigned", "unsigned short", "unsigned char"])
+        size = rnd.choice([8, 16, 24, 32]) if inside else rnd.choice([24, 32, *[hexed(far_constant(rnd)) for _ in range(3)]])
+        return {
+            "load": f"r = r * 5 + *({ty} *){at} + (({ty} *){at})[{rnd.randrange(3)}];",
+            "bytes": "r = r * 5 + (" + " | ".join(f"(U)((unsigned char *){at})[{i}] << {8 * i}" for i in range(4)) + ");",
+            "copy": f"{{ U v[4] = {{ r, r }}; memcpy(v, (void *){at}, {size}); r = r * 5 + v[0] + v[3]; }}",
+            "call": f"r = r * 5 + ends((U *){at});",
+            "float": f"{{ double v; memcpy(&v, (void *){at}, 8); U w; memcpy(&w, &v, 8); r += w ^ x; }}",
+            "loop": f"for (int i = 0; i < 4; i++) r = r * 5 + (({ty} *){at})[i];",
+            "store": f"*({ty} *){at} = ({ty})(x * 7); r += *({ty} *){at};",
+            "fill": f"memset((void *){at}, {rnd.randrange(3)}, {size});",
+            "into": f"{{ U v[4] = {{ x, r, 3, x }}; memcpy((void *){at}, v, {size}); }}",
+            "both": f"both((U *){at}, x + r);",
+            "struct": f"*(F *){at} = made(x + r); r += sum(*(F *){at});",
+        }[kind]
+
+    serial = itertools.count()
+    inside, outside = [], []
+    for k in range(8):
+        decl, start, writes = rnd.choice(FAR_OBJECTS)
+        body = decl + f"    U r = x, at = (U){start};\n"
+        for _ in range(rnd.randrange(1, 4)):
+            ahead, at = reached("at", 8 * rnd.randrange(5))
+            body += ahead + f"    {access(at, writes, True)}\n"
+        last = f"    for (int i = 0; i < 8; i++) r = r * 31 + ((U *){start})[i];\n"
+        inside.append(f"__attribute__((noinline)) U f{k}(U x, U zero) {{\n{body}{last}    return r;\n}}\n")
+    for k in range(12):
+        decl, start, writes = rnd.choice(FAR_OBJECTS)
+        at = added("at", [far_constant(rnd) for _ in range(rnd.randrange(1, 4))])[0]
+        body = decl + f"    U r = x, at = (U){start};\n    if (way) {{ {access(at, writes, False)} }}\n"
+        if rnd.random() < 0.5:
+            body += f"    else {{ {access('at', writes, False)} }}\n"
+        outside.append(f"U g{k}(int way, U x) {{\n{body}    return r + ((U *){start})[1];\n}}\n")
+    calls = "".join(f'    printf("f{k} %llu\\n", f{k}({rnd.randrange(1, 1000)} + zero, zero));\n' for k in range(len(inside)))
+    src = FAR + "".join(inside + outside)
+    src += f"int main(void) {{\n    volatile U none = 0;\n    U zero = none;\n{calls}    return 0;\n}}\n"
+    return Case({"main.c": src}, ["-O1", "-fno-strict-aliasing"])
+
+
 # --- pressure ----------------------------------------------------------------
 
 
@@ -1911,6 +2029,7 @@ GENERATORS = {
     "pointers": gen_pointers,
     "lanes": gen_lanes,
     "offsets": gen_offsets,
+    "far": gen_far,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }
@@ -2370,6 +2489,9 @@ def self_test():
     dropped = {generate("dropped", seed).files["main.c"] for seed in range(400)}
     check("dropped reaches every static in every operand", len(dropped), len(DROPPED_STATICS) * len(DROPPED_OPERANDS))
     check("the first difference names both sides", first_difference("a\nb\n", "a\nc\n"), "reference `b`, badc `c`")
+    far = [generate("far", seed).files["main.c"] for seed in range(60)]
+    check("far calls no function that leaves its object", any(re.search(r"\bg\d+\(", m.split("int main")[1]) for m in far), False)
+    check("far adds the constant that has no opposite", any("0x8000000000000000ull" in m for m in far))
     mutants = [generate("mutated", seed).files["main.c"] for seed in range(40)]
     check("mutated cuts some programs short", any(m.count("{") > m.count("}") for m in mutants))
     check("mutated keeps most of a program", sum(len(m) > 200 for m in mutants) > 30)

@@ -10235,6 +10235,38 @@ fn static_object_access_is_rip_relative() {
     }
 }
 
+/// The small code model leaves room for a displacement below 2^24 beside
+/// the address of a symbol (x86-64 psABI 3.5.1), relative to the program
+/// counter as in 32 bits of its own. For a larger one the address is in a
+/// register.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
+#[test]
+fn x64_a_displacement_beside_a_symbol_has_a_limit() {
+    let src = |k: &str| {
+        format!(
+            "char g[64];\n\
+long load(void) {{ return *(long *)((unsigned long)g + {k}); }}\n\
+void store(long x) {{ *(long *)((unsigned long)g + {k}) = x; }}\n\
+long at(long i) {{ return *(long *)((unsigned long)g + {k} + i * 8); }}\n"
+        )
+    };
+    let has_no_base = |i: &X64Insn| i.modrm.is_some() && !i.reg_form() && i.mem_base().is_none();
+    let plain = ["load", "store"].map(|name| (name, false));
+    let optimized = ["load", "store", "at"].map(|name| (name, true));
+    for (name, optimize) in plain.into_iter().chain(optimized) {
+        let is_beside = |k: &str| {
+            let insns = x64_at(&src(k), name, optimize);
+            insns.iter().any(|i| i.op != 0x8D && has_no_base(i))
+        };
+        for near in ["56UL", "0xfffff8UL", "-0x1000000UL"] {
+            assert!(is_beside(near), "{name} at {near} (optimize {optimize})");
+        }
+        for far in ["0x1000000UL", "-0x1000008UL", "0x7ffffff8UL"] {
+            assert!(!is_beside(far), "{name} at {far} (optimize {optimize})");
+        }
+    }
+}
+
 /// On aarch64 a static object read or written at its own address takes
 /// the `adrp` page alone, the access carrying the low 12 bits: no `add`
 /// of the page offset, the `adrp` hoisted out of a loop. A member at a

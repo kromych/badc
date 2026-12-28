@@ -10763,7 +10763,10 @@ fn a_compiled_resource_file_becomes_the_images_rsrc() {
         res_entry(10, 7, 0x409, b"seven"),
     ]
     .concat();
-    std::fs::write(dir.join("app.res"), res).expect("write .res");
+    // rc.exe names its output as it is told, and the contents decide.
+    for name in ["app.res", "app.lib"] {
+        std::fs::write(dir.join(name), &res).expect("write .res");
+    }
     write_source(
         &dir,
         "app.c",
@@ -10773,13 +10776,16 @@ fn a_compiled_resource_file_becomes_the_images_rsrc() {
          void *r = FindResourceA(0, (const char *)7, (const char *)10);\n\
          return r && SizeofResource(0, r) == 5 ? 0 : 1; }\n",
     );
-    for target in ["windows-x64", "windows-arm64"] {
+    let inputs: [&[&str]; 3] = [&["app.res"], &["app.lib"], &["-L.", "-lapp"]];
+    let targets = ["windows-x64", "windows-arm64"];
+    for (target, input) in targets.iter().flat_map(|t| inputs.map(|i| (t, i))) {
         run(
             Command::new(badc())
                 .arg(format!("--target={target}"))
-                .args(["app.c", "app.res", "-o", "app.exe"])
+                .args(["app.c", "-o", "app.exe"])
+                .args(input)
                 .current_dir(&dir),
-            &format!("{target}: link"),
+            &format!("{target}: link with {input:?}"),
         );
         let pe = std::fs::read(dir.join("app.exe")).expect("read image");
         let u32_at = |off: usize| u32::from_le_bytes(pe[off..off + 4].try_into().unwrap());

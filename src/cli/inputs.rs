@@ -576,11 +576,19 @@ pub(crate) fn read_shared_library(
     Ok(Some(lib))
 }
 
+/// Whether the file at `path` has compiled resources.
+fn holds_resources(path: &str) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 32];
+    let file = std::fs::File::open(path);
+    file.is_ok_and(|mut file| file.read_exact(&mut head).is_ok()) && badc::is_resource_file(&head)
+}
+
 /// Ingest one resolved `-l` / positional linker input, following GNU
 /// ld scripts. A static archive (`!<arch>` / `!<thin>`) is recorded
 /// positionally; an ELF shared object, a Mach-O dylib, a `.tbd` text stub
-/// and a PE DLL are parsed for their canonical name + exports; a binary
-/// in another container is rejected by name, since the fallthrough
+/// and a PE DLL are parsed for their canonical name + exports; compiled
+/// resources join the objects; a binary in another container is rejected by name, since the fallthrough
 /// would read it as a linker script and resolve to no inputs at all;
 /// anything else is treated as a linker script whose GROUP / INPUT /
 /// AS_NEEDED file list is resolved recursively, as one group. Each
@@ -610,6 +618,9 @@ fn ingest_linker_input(
             path: path.to_string(),
             whole,
         });
+        return Ok(());
+    } else if badc::is_resource_file(bytes) {
+        inputs.ordered.push(LinkInput::Object(path.to_string()));
         return Ok(());
     } else if let Some(lib) = read_shared_library(path, bytes, target)? {
         lib
@@ -906,6 +917,9 @@ impl Inputs {
                 "so" | "dylib" | "tbd" | "dll" if !takes_prog_args || cli.mode == Mode::Jit => {
                     InputKind::Shared
                 }
+                // Build tools name rc.exe's output `.lib` as well, and link.exe
+                // goes by what is in the file.
+                "a" | "lib" if holds_resources(a) => InputKind::Object,
                 "a" | "lib" => InputKind::Archive,
                 // In --jit / --interp the first unrecognized entry starts the
                 // program's argv (`badc --jit foo.c arg1 arg2`).

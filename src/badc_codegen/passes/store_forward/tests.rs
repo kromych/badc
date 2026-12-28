@@ -3,6 +3,7 @@ use crate::badc_codegen::ir::CallOperands;
 use crate::badc_codegen::ir::{
     Block, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, StoreKind, Terminator,
 };
+use crate::badc_codegen::ssa::reg_alloc::BankCapacity;
 use alloc::vec::Vec;
 
 fn fresh(insts: Vec<Inst>, term: Terminator) -> FunctionSsa {
@@ -2261,7 +2262,7 @@ fn live_filler(start: ValueId) -> Vec<Inst> {
 
 #[test]
 fn a_long_store_forward_needs_register_headroom() {
-    for (params, gprs, forward) in [(2u8, 14, true), (2, 4, false), (10, 14, false)] {
+    for (params, gprs, forward) in [(2u8, 9, true), (2, 4, false), (10, 9, false)] {
         let mut insts: Vec<_> = (0..params).map(param).collect();
         insts.push(store_at(1, StoreKind::I64));
         insts.extend(live_filler(insts.len() as ValueId));
@@ -2282,11 +2283,79 @@ fn a_long_store_forward_needs_register_headroom() {
         }
         let ret = insts.len() as ValueId - 1;
         let mut f = fresh(insts, Terminator::Return(Some(ret)));
-        super::run_one_with(&mut f, &[], &super::CallSummaries::empty(), gprs);
+        let banks = BankCapacity {
+            total: [gprs, 32],
+            callee: [0, 8],
+        };
+        super::run_one_with(&mut f, &[], &super::CallSummaries::empty(), Some(banks));
         let Inst::Binop { rhs, .. } = f.insts[reload as usize + 1] else {
             panic!()
         };
         assert_eq!(rhs, if forward { 1 } else { reload });
+    }
+}
+
+/// Past the distance a constant always serves; another value not across a call,
+/// nor where the function would have to save a register for it.
+#[test]
+fn a_far_forward_takes_no_saved_register() {
+    let call = || Inst::Call {
+        target_pc: 0,
+        call: Default::default(),
+    };
+    let double = Inst::ParamRef {
+        idx: 1,
+        kind: LoadKind::F64,
+    };
+    for (value, call, callee, is_kept) in [
+        (Inst::Imm(5), None, 8, true),
+        (param(1), None, 0, true),
+        (param(1), Some(call()), 0, false),
+        (param(1), None, 8, false),
+        (double.clone(), None, 0, true),
+        (double, None, 8, false),
+    ] {
+        let is_fp = matches!(
+            value,
+            Inst::ParamRef {
+                kind: LoadKind::F64,
+                ..
+            }
+        );
+        let (stored, kind) = match is_fp {
+            true => (StoreKind::F64, LoadKind::F64),
+            false => (StoreKind::I64, LoadKind::I64),
+        };
+        let mut insts = alloc::vec![param(0), value];
+        insts.push(Inst::StoreLocal {
+            off: -1,
+            disp: 0,
+            value: 1,
+            kind: stored,
+            volatile: false,
+            nsw: false,
+        });
+        insts.extend(live_filler(3));
+        insts.extend(call);
+        let read = insts.len() as ValueId;
+        insts.push(Inst::LoadLocal {
+            off: -1,
+            disp: 0,
+            kind,
+            volatile: false,
+        });
+        insts.push(store_at(read, stored));
+        let mut f = fresh(insts, Terminator::Return(Some(read - 1)));
+        f.locals = 1;
+        let banks = BankCapacity {
+            total: [9, 9],
+            callee: [callee; 2],
+        };
+        super::run_one_with(&mut f, &[], &super::CallSummaries::empty(), Some(banks));
+        let &Inst::Store { value, .. } = &f.insts[read as usize + 1] else {
+            panic!()
+        };
+        assert_eq!(value == 1, is_kept, "{:?}", f.insts);
     }
 }
 

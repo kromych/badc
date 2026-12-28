@@ -17,10 +17,8 @@ pub(crate) fn profiling() -> bool {
 
 fn is_call(inst: &Inst) -> bool {
     match inst {
-        Inst::Call { .. }
-        | Inst::CallExt { .. }
-        | Inst::CallIndirect { .. }
-        | Inst::Intrinsic { .. } => true,
+        Inst::Call { .. } | Inst::CallExt { .. } | Inst::CallIndirect { .. } => true,
+        Inst::Intrinsic { .. } => !inst.is_fp_unary(),
         Inst::InlineAsm { asm, .. } => {
             let reg_free = asm.clobber_regs == 0 && asm.clobber_fp_regs == 0;
             !(reg_free && (asm.template.is_empty() || asm.is_pure_value()))
@@ -404,103 +402,11 @@ impl Limits {
     }
 }
 
-/// Live counts after each instruction of a single straight-line leaf.
-pub(crate) struct Leaf {
-    at: Vec<[u32; 2]>,
-    last: Vec<usize>,
-}
-
-pub(crate) struct Extension {
-    value: usize,
-    bank: usize,
-    end: usize,
-    pub(crate) peak: [u32; 2],
-    pub(crate) limiting: [usize; 2],
-}
-
-impl Leaf {
-    pub(crate) fn new(func: &FunctionSsa) -> Option<Self> {
-        let [block] = &func.blocks[..] else {
-            return None;
-        };
-        if !matches!(
-            block.terminator,
-            crate::badc_codegen::ir::Terminator::Return(_)
-        ) || func
-            .insts
-            .iter()
-            .any(|inst| is_call(inst) || matches!(inst, Inst::InlineAsm { .. } | Inst::Phi { .. }))
-        {
-            return None;
-        }
-        let counts = super::operands::compute_use_counts(func);
-        let reads = super::operands::operands_read(func, &counts);
-        let mut last: Vec<_> = (0..reads.len()).collect();
-        for (i, inst) in func.insts.iter().enumerate() {
-            if reads[i] {
-                for_each_operand(inst, |v| {
-                    if let Some(slot) = last.get_mut(v as usize) {
-                        *slot = i
-                    }
-                });
-            }
-        }
-        block.terminator.for_each_operand(|v| {
-            if let Some(slot) = last.get_mut(v as usize) {
-                *slot = reads.len()
-            }
-        });
-        Some(Self {
-            at: pressure(func, &reads).at,
-            last,
-        })
-    }
-
-    pub(crate) fn extension(
-        &self,
-        value: ValueId,
-        end: usize,
-        bank: usize,
-        temporaries: [u32; 2],
-    ) -> Extension {
-        let value = value as usize;
-        let mut proposal = Extension {
-            value,
-            bank,
-            end,
-            peak: [0; 2],
-            limiting: [end; 2],
-        };
-        for (i, row) in self.at.iter().enumerate().take(end).skip(self.last[value]) {
-            for (k, &extra) in temporaries.iter().enumerate() {
-                let n = row[k] + u32::from(k == bank) + extra;
-                if n > proposal.peak[k] {
-                    proposal.peak[k] = n;
-                    proposal.limiting[k] = i;
-                }
-            }
-        }
-        proposal
-    }
-
-    pub(crate) fn accept(&mut self, change: Extension, redirect: bool) {
-        let Extension {
-            value, bank, end, ..
-        } = change;
-        for i in self.last[value]..end {
-            self.at[i][bank] += 1;
-        }
-        // A redirected source takes over the reload's existing interval.
-        let last = if redirect { self.last[end] } else { end };
-        self.last[value] = self.last[value].max(last);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use crate::badc_codegen::ir::{Block, FpCastKind, LoadKind, Terminator};
+    use crate::badc_codegen::ir::{Block, LoadKind, Terminator};
     use alloc::vec;
 
     fn block(inst_range: core::ops::Range<u32>, terminator: Terminator) -> Block {
@@ -608,72 +514,5 @@ mod tests {
         assert_eq!(query(&mut regions), Some([0, 1]));
         regions.charge(GPR);
         assert_eq!(query(&mut regions), Some([1, 1]));
-    }
-
-    #[test]
-    fn leaf_peaks_follow_last_uses_in_both_banks_and_exclude_calls() {
-        let mut f = FunctionSsa {
-            insts: vec![
-                Inst::ParamRef {
-                    idx: 0,
-                    kind: LoadKind::I64,
-                },
-                Inst::ParamRef {
-                    idx: 1,
-                    kind: LoadKind::F64,
-                },
-                Inst::Neg(0),
-                Inst::FpCast {
-                    kind: FpCastKind::FpBits,
-                    value: 1,
-                },
-                Inst::Binop {
-                    op: crate::badc_codegen::ir::BinOp::Add,
-                    lhs: 0,
-                    rhs: 3,
-                },
-            ]
-            .into(),
-            blocks: vec![block(0..5, Terminator::Return(Some(4)))].into(),
-            ..Default::default()
-        };
-        let leaf = Leaf::new(&f).unwrap();
-        assert_eq!(leaf.at, [[1, 0], [1, 1], [1, 1], [2, 0], [1, 0]]);
-        assert_eq!(leaf.last, [4, 3, 2, 4, 5]);
-        for call in [
-            Inst::Call {
-                target_pc: 0,
-                call: Default::default(),
-            },
-            Inst::CallIndirect {
-                target: 0,
-                call: Default::default(),
-            },
-        ] {
-            f.insts[2] = call;
-            assert!(Leaf::new(&f).is_none());
-        }
-    }
-
-    #[test]
-    fn accepted_ranges_charge_only_new_overlap_in_their_bank() {
-        let mut p = Leaf {
-            at: alloc::vec![[1,5];10],
-            last: (0..10).collect(),
-        };
-        let a = p.extension(0, 4, GPR, [0, 0]);
-        assert_eq!(a.peak, [2, 5]);
-        p.accept(a, false);
-        assert_eq!(p.extension(0, 3, GPR, [0, 0]).peak, [0, 0]);
-        let overlap = p.extension(2, 6, GPR, [0, 0]);
-        assert_eq!(overlap.peak, [3, 5]);
-        assert_eq!(overlap.limiting[GPR], 2);
-        assert_eq!(p.extension(4, 7, GPR, [0, 0]).peak, [2, 5]);
-        assert_eq!(p.extension(2, 6, FP, [1, 0]).peak, [3, 6]);
-        p.last[7] = 9;
-        let b = p.extension(4, 7, GPR, [0, 0]);
-        p.accept(b, true);
-        assert_eq!(p.last[4], 9);
-        assert_eq!(p.at[8], [1, 5]);
     }
 }

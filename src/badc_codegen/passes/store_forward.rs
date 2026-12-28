@@ -67,6 +67,7 @@
 //! its own slot: slot coalescing gives a dead slot's cells to a later
 //! object, whose writes an address-free slot's entries survive.
 
+use super::layout::{natural_loops, rpo_numbers};
 use super::value_range;
 use crate::badc_codegen::ir::{
     BinOp, Block, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, StoreKind,
@@ -74,10 +75,13 @@ use crate::badc_codegen::ir::{
 };
 use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::ssa::alias::{Access, Alias, CallSummaries, Effect, Storage, Term};
-use crate::badc_codegen::ssa::mem2reg::{Preds, address_free_slots};
-use crate::badc_codegen::ssa::operands::accessed;
+use crate::badc_codegen::ssa::mem2reg::{Preds, address_free_slots, dominators};
+use crate::badc_codegen::ssa::operands::{accessed, compute_use_counts, operands_read};
+use crate::badc_codegen::ssa::pressure::{Pressure, Regions, pressure};
+use crate::badc_codegen::ssa::reg_alloc::{BankCapacity, produces_fp_result};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 
 /// True for the integer store kinds the pass forwards from. Floating
 /// stores still clear aliasing entries but never seed a forward, so an
@@ -131,14 +135,10 @@ fn lane_kind(kind: LoadKind, bytes: u8) -> bool {
     }
 }
 
-/// Default instruction distance between the store or first load and the
-/// consuming load for forwarding to fire. Forwarding removes a reload
-/// but keeps the value live across this span; past a bound the extended
-/// live range costs more in spills than the reload it removes, so a
-/// value cheap to reload (a load from a still-valid address) is better
-/// rematerialized. Sized to cover adjacent struct-field and pointer
-/// re-reads while leaving the scattered re-reads of an unrolled loop to
-/// reload.
+/// The distance in instructions from the store or first load to the consuming
+/// load within which a forward costs nothing. Forwarding removes a reload but
+/// keeps the value live across this span, which past the bound can cost more
+/// in spills than the reload ([`Reach`]).
 const MAX_FORWARD_DISTANCE: u32 = 16;
 
 /// Distance between two instruction indices in emitted instructions:
@@ -188,6 +188,63 @@ fn emitted_span(func: &FunctionSsa, preds: &Preds) -> impl Fn(u32, usize) -> u32
     }
 }
 
+/// The free registers that a value kept for a far read leaves.
+const FAR_HEADROOM: u32 = 2;
+
+/// Decides whether a value stays in its register up to a read of the location
+/// that holds it.
+struct Reach<'a, S> {
+    /// The distance of two instructions ([`emitted_span`]).
+    span: S,
+    preds: &'a Preds,
+    block_of: &'a [BlockId],
+    /// The registers of the target; without them only a near read qualifies.
+    banks: Option<BankCapacity>,
+    /// What is live at each point, and the loops around each block, measured
+    /// for the first far read.
+    measured: &'a OnceCell<(Pressure, Vec<u32>)>,
+    regions: Option<Regions<'a>>,
+}
+
+impl<S: Fn(u32, usize) -> u32> Reach<'_, S> {
+    /// Whether `value`, which is kept up to instruction `until`, serves the read
+    /// `idx` in block `b`: a constant or a near one always, a far one if a
+    /// register is free on the way, without a call. The value then counts as
+    /// live up to that read.
+    fn serves(
+        &mut self,
+        func: &FunctionSsa,
+        value: ValueId,
+        until: &mut u32,
+        (idx, b): (ValueId, usize),
+    ) -> bool {
+        let inst = &func.insts[value as usize];
+        if matches!(inst, Inst::Imm(_)) || (self.span)(*until, idx as usize) <= MAX_FORWARD_DISTANCE
+        {
+            return true;
+        }
+        let Some(banks) = self.banks else {
+            return false;
+        };
+        let (p, depth) = (self.measured).get_or_init(|| measure(func, self.preds));
+        let regions = (self.regions).get_or_insert_with(|| Regions::new(p, self.preds, depth));
+        let start = self.block_of[*until as usize];
+        let Some(cost) = regions.region_cost(func, start, b as BlockId, *until, idx) else {
+            return false;
+        };
+        let bank = usize::from(produces_fp_result(inst));
+        // A register that the function has to save pays in a loop alone.
+        let saved = if depth[b] == 0 { banks.callee[bank] } else { 0 };
+        let has_call = cost.call_peak.is_some() || cost.empty_call_peak.is_some();
+        if has_call || cost.peak[bank] + 1 + FAR_HEADROOM > banks.total[bank] - saved {
+            return false;
+        }
+        regions.charge(bank);
+        *until = idx;
+        true
+    }
+}
+
 /// A known-available memory value within the current extended block.
 #[derive(Clone, Copy)]
 struct Entry {
@@ -197,9 +254,11 @@ struct Entry {
     /// The value id that holds the location's contents.
     value: ValueId,
     /// Instruction index of the store or load that produced this entry.
+    src_idx: u32,
+    /// The last instruction that `value` is kept for, `src_idx` at first.
     /// Forwarding is bounded by the distance from here to the consuming
     /// load.
-    src_idx: u32,
+    until: u32,
     /// `Some(kind)` for a load-origin entry, whose value carries that
     /// load kind's extension; `None` for a store-origin entry, whose
     /// value is the raw stored register.
@@ -229,8 +288,9 @@ struct PtrTable {
 }
 
 impl PtrTable {
-    fn find(&self, addr: ValueId, disp: i32, width: u8) -> Option<Entry> {
-        Some(self.by_addr.get(&addr)?.get(&(disp, width))?.0)
+    fn find(&mut self, addr: ValueId, disp: i32, width: u8) -> Option<&mut Entry> {
+        let held = self.by_addr.get_mut(&addr)?.get_mut(&(disp, width))?;
+        Some(&mut held.0)
     }
 
     /// The entries at `addr` with displacement `disp`, of any width.
@@ -383,6 +443,7 @@ struct SlotEntry {
     width: u8,
     value: ValueId,
     src_idx: u32,
+    until: u32,
     /// As [`Entry::load_kind`].
     load_kind: Option<LoadKind>,
 }
@@ -396,7 +457,7 @@ struct IndexedEntry {
     scale: u8,
     width: u8,
     value: ValueId,
-    src_idx: u32,
+    until: u32,
     load_kind: Option<LoadKind>,
 }
 
@@ -407,7 +468,7 @@ struct SegEntry {
     addr: ValueId,
     width: u8,
     value: ValueId,
-    src_idx: u32,
+    until: u32,
     load_kind: Option<LoadKind>,
 }
 
@@ -649,21 +710,30 @@ pub(crate) fn run_with_summaries(
     // A `__try` region's stores are the handler's to read.
     crate::badc_codegen::ssa::pool::for_each_mut(funcs, |func| {
         if !func.has_seh() {
-            run_one_with(func, objects, summaries, limits.of(func).total[0]);
+            run_one_with(func, objects, summaries, Some(limits.of(func)));
         }
     });
 }
 
+/// What is live at each point of `func`, and the loops around each block.
+fn measure(func: &FunctionSsa, preds: &Preds) -> (Pressure, Vec<u32>) {
+    let reads = operands_read(func, &compute_use_counts(func));
+    let loops = natural_loops(func, &dominators(func), preds, &rpo_numbers(func));
+    let depth = |b| loops.iter().filter(|l| l.contains(b)).count() as u32;
+    let depths = (0..func.blocks.len() as BlockId).map(depth).collect();
+    (pressure(func, &reads), depths)
+}
+
 /// The forwarding within one function, whose calls may write anything.
 pub(super) fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
-    run_one_with(func, objects, &CallSummaries::empty(), u32::MAX);
+    run_one_with(func, objects, &CallSummaries::empty(), None);
 }
 
 fn run_one_with(
     func: &mut FunctionSsa,
     objects: &[(i64, i64)],
     summaries: &CallSummaries,
-    gprs: u32,
+    banks: Option<BankCapacity>,
 ) {
     let n = func.insts.len();
     if n == 0 {
@@ -690,10 +760,15 @@ fn run_one_with(
     // A block one predecessor alone reaches starts from what that block
     // ended with: the predecessor dominates it, and no other path enters.
     let preds = crate::badc_codegen::ssa::mem2reg::predecessors(func);
-    let span = emitted_span(func, &preds);
-    use crate::badc_codegen::ssa::pressure::{GPR, Leaf};
-    let mut pressure = None;
-    let limit = gprs.saturating_sub(2).min(8);
+    let measured = OnceCell::new();
+    let mut reach = Reach {
+        span: emitted_span(func, &preds),
+        preds: &preds,
+        block_of: &block_of,
+        banks,
+        measured: &measured,
+        regions: None,
+    };
     // Whether `value` read where block `b` reads it already holds what an
     // extension to `kind` would produce: computed on the first narrow
     // forward.
@@ -729,13 +804,13 @@ fn run_one_with(
             // A copy of a copy reads the first source; the load then
             // forwards from what that source holds.
             for _ in 0..copies.len() {
-                let Some(load) = copy_source(func, &copies, i, &span) else {
+                let Some(load) = copy_source(func, &copies, i, &reach.span) else {
                     break;
                 };
                 func.insts[i] = load;
                 any = true;
             }
-            if let Some(dst) = copy_as_store(func, i, (&table, &slot_table), &span) {
+            if let Some(dst) = copy_as_store(func, i, (&table, &slot_table), &reach.span) {
                 redirect[i] = Some(dst);
                 any = true;
             }
@@ -760,54 +835,14 @@ fn run_one_with(
                     let disp = *disp;
                     let kind = *kind;
                     let w = kind.bytes();
-                    let mut charge = None;
-                    let hit = table.find(addr, disp, w).filter(|e| {
-                        let distance = span(e.src_idx, i);
-                        if distance <= MAX_FORWARD_DISTANCE {
-                            return true;
-                        }
-                        if e.load_kind.is_some()
-                            || distance > 3 * MAX_FORWARD_DISTANCE
-                            || limit == 0
-                            || reuse_for(func, e.load_kind, e.value, kind, i).is_none()
-                        {
-                            return false;
-                        }
-                        let Some(leaf) = pressure.get_or_insert_with(|| Leaf::new(func)) else {
-                            return false;
-                        };
-                        let value = resolve(&redirect, e.value);
-                        let change = leaf.extension(value, i, GPR, [0, 0]);
-                        #[cfg(feature = "codegen_test")]
-                        if crate::badc_codegen::ssa::pressure::profiling() {
-                            std::eprintln!(
-                                "pressure forward {} {value} {i} {} {} {limit}",
-                                func.name,
-                                change.limiting[GPR],
-                                change.peak[GPR]
-                            );
-                        }
-                        if change.peak[GPR] > limit {
-                            return false;
-                        }
-                        charge = Some(change);
-                        true
+                    let hit = table.find(addr, disp, w).and_then(|e| {
+                        let serves = reuse_for(func, e.load_kind, e.value, kind, i).is_some()
+                            && reach.serves(func, e.value, &mut e.until, (idx, b));
+                        serves.then_some((e.value, e.load_kind))
                     });
-                    if let Some(e) = hit {
-                        let k = fits(func, b, e.value, e.load_kind, kind);
-                        let direct = take(
-                            func,
-                            &mut redirect,
-                            &mut rewrites,
-                            i,
-                            e.value,
-                            e.load_kind,
-                            k,
-                        );
-                        if let (Some(Some(leaf)), Some(change)) = (&mut pressure, charge) {
-                            leaf.accept(change, direct);
-                        }
-                        any |= direct;
+                    if let Some((value, load_kind)) = hit {
+                        let k = fits(func, b, value, load_kind, kind);
+                        any |= take(func, &mut redirect, &mut rewrites, i, value, load_kind, k);
                     }
                     // Record this load so a later identical one forwards:
                     // one that did not forward stands in for an entry too
@@ -823,6 +858,7 @@ fn run_one_with(
                                 width: w,
                                 value: i as ValueId,
                                 src_idx: idx,
+                                until: idx,
                                 load_kind: Some(kind),
                             },
                             read.as_ref(),
@@ -892,6 +928,7 @@ fn run_one_with(
                             width: w,
                             value,
                             src_idx: idx,
+                            until: idx,
                             load_kind: origin,
                         };
                         accesses[i].get_or_insert_with(|| written.clone());
@@ -918,7 +955,7 @@ fn run_one_with(
                         &mut slot_table,
                         (off, disp, kind),
                         (idx, b),
-                        &span,
+                        &mut reach,
                         &mut fits,
                         out,
                     );
@@ -956,6 +993,7 @@ fn run_one_with(
                             width: kind.object_bytes(),
                             value,
                             src_idx: idx,
+                            until: idx,
                             load_kind: origin,
                         });
                     }
@@ -974,8 +1012,15 @@ fn run_one_with(
                 } => {
                     let at = (*seg, *addr, *kind);
                     let out = (&mut redirect[..], &mut rewrites);
-                    any |=
-                        forward_seg_load(func, &mut seg_table, at, (idx, b), &span, &mut fits, out);
+                    any |= forward_seg_load(
+                        func,
+                        &mut seg_table,
+                        at,
+                        (idx, b),
+                        &mut reach,
+                        &mut fits,
+                        out,
+                    );
                 }
                 Inst::SegStore {
                     addr,
@@ -994,7 +1039,7 @@ fn run_one_with(
                             addr,
                             width: kind.object_bytes(),
                             value,
-                            src_idx: idx,
+                            until: idx,
                             load_kind: origin,
                         });
                     }
@@ -1055,7 +1100,7 @@ fn run_one_with(
                         &mut indexed,
                         at,
                         (idx, b),
-                        &span,
+                        &mut reach,
                         &mut fits,
                         out,
                     );
@@ -1083,7 +1128,7 @@ fn run_one_with(
                             scale: *scale,
                             width: kind.object_bytes(),
                             value: *value,
-                            src_idx: idx,
+                            until: idx,
                             load_kind: origin,
                         });
                     }
@@ -1157,7 +1202,7 @@ fn forward_slot_load<F>(
     slot_table: &mut Vec<SlotEntry>,
     (off, disp, kind): (i64, i32, LoadKind),
     (idx, b): (ValueId, usize),
-    span: &impl Fn(u32, usize) -> u32,
+    reach: &mut Reach<'_, impl Fn(u32, usize) -> u32>,
     fits: &mut F,
     (redirect, rewrites): (&mut [Option<ValueId>], &mut Vec<(usize, Inst)>),
 ) -> bool
@@ -1168,15 +1213,13 @@ where
     let w = kind.bytes();
     let same = |e: &SlotEntry| e.off == off && e.disp == disp && e.width == w;
     // A load no entry serves seeds one for the next load of its kind.
-    let hit = slot_table
-        .iter()
-        .rev()
-        .find(|e| {
-            same(e)
-                && reuse_for(func, e.load_kind, e.value, kind, i).is_some()
-                && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
-        })
-        .copied();
+    let hit = slot_table.iter_mut().rev().find_map(|e| {
+        let serves = same(e)
+            && reuse_for(func, e.load_kind, e.value, kind, i).is_some()
+            && reach.serves(func, e.value, &mut e.until, (idx, b));
+        serves.then_some(*e)
+    });
+    let near = |e: &SlotEntry| (reach.span)(e.until, i) <= MAX_FORWARD_DISTANCE;
     // A lane of a vector the slot holds whole is that lane of the vector's register.
     let lane = |e: &SlotEntry| {
         let at = disp - e.disp;
@@ -1186,7 +1229,7 @@ where
             && at >= 0
             && at + i32::from(w) <= i32::from(e.width)
             && at % i32::from(w) == 0
-            && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
+            && near(e)
     };
     // Two doubles the slot holds side by side are a 16-byte vector: the high one
     // inserted over the low one's register.
@@ -1199,7 +1242,7 @@ where
                     && e.disp == at
                     && e.width == 8
                     && e.load_kind == Some(LoadKind::F64)
-                    && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
+                    && near(e)
             })
             .copied()
     };
@@ -1217,6 +1260,7 @@ where
                 width: w,
                 value: i as ValueId,
                 src_idx: idx,
+                until: idx,
                 load_kind: Some(kind),
             });
         }
@@ -1251,6 +1295,7 @@ where
             width: w,
             value: i as ValueId,
             src_idx: idx,
+            until: idx,
             load_kind: Some(kind),
         });
     }
@@ -1265,7 +1310,7 @@ fn forward_seg_load<F>(
     seg_table: &mut Vec<SegEntry>,
     (seg, addr, kind): (crate::badc_codegen::ir::AsmSeg, ValueId, LoadKind),
     (idx, b): (ValueId, usize),
-    span: &impl Fn(u32, usize) -> u32,
+    reach: &mut Reach<'_, impl Fn(u32, usize) -> u32>,
     fits: &mut F,
     (redirect, rewrites): (&mut [Option<ValueId>], &mut Vec<(usize, Inst)>),
 ) -> bool
@@ -1275,11 +1320,11 @@ where
     let i = idx as usize;
     let w = kind.bytes();
     let same = |e: &SegEntry| (e.seg, e.addr, e.width) == (seg, addr, w);
-    let hit = seg_table
-        .iter()
-        .find(|e| same(e))
-        .copied()
-        .filter(|e| span(e.src_idx, i) <= MAX_FORWARD_DISTANCE);
+    let hit = seg_table.iter_mut().find(|e| same(e)).and_then(|e| {
+        let serves = reuse_for(func, e.load_kind, e.value, kind, i).is_some()
+            && reach.serves(func, e.value, &mut e.until, (idx, b));
+        serves.then_some(*e)
+    });
     let mut direct = false;
     if let Some(e) = hit {
         let k = fits(func, b, e.value, e.load_kind, kind);
@@ -1292,7 +1337,7 @@ where
             addr,
             width: w,
             value: i as ValueId,
-            src_idx: idx,
+            until: idx,
             load_kind: Some(kind),
         });
     }
@@ -1306,7 +1351,7 @@ fn forward_indexed_load<F>(
     indexed: &mut Vec<IndexedEntry>,
     (base, index, ext, scale, kind): (ValueId, ValueId, IndexExt, u8, LoadKind),
     (idx, b): (ValueId, usize),
-    span: &impl Fn(u32, usize) -> u32,
+    reach: &mut Reach<'_, impl Fn(u32, usize) -> u32>,
     fits: &mut F,
     (redirect, rewrites): (&mut [Option<ValueId>], &mut Vec<(usize, Inst)>),
 ) -> bool
@@ -1318,11 +1363,11 @@ where
     let same = |e: &IndexedEntry| {
         (e.base, e.index, e.index_ext, e.scale, e.width) == (base, index, ext, scale, w)
     };
-    let hit = indexed
-        .iter()
-        .find(|e| same(e))
-        .copied()
-        .filter(|e| span(e.src_idx, i) <= MAX_FORWARD_DISTANCE);
+    let hit = indexed.iter_mut().find(|e| same(e)).and_then(|e| {
+        let serves = reuse_for(func, e.load_kind, e.value, kind, i).is_some()
+            && reach.serves(func, e.value, &mut e.until, (idx, b));
+        serves.then_some(*e)
+    });
     let mut direct = false;
     if let Some(e) = hit {
         let k = fits(func, b, e.value, e.load_kind, kind);
@@ -1337,7 +1382,7 @@ where
             scale,
             width: w,
             value: i as ValueId,
-            src_idx: idx,
+            until: idx,
             load_kind: Some(kind),
         });
     }

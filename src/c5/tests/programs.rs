@@ -525,6 +525,28 @@ fn get_cpuid_leaf_checks() {
     }
 }
 
+/// The interpreter reads a template from `.intel_syntax` to `.att_syntax` as
+/// the native lowering does, and reports one that is malformed as it would.
+#[cfg(feature = "inline-asm")]
+#[test]
+fn the_interpreter_reads_intel_syntax() {
+    use crate::{Compiler, Target};
+    let run = |lines: &str| {
+        let src = format!(
+            "int main(void) {{ unsigned x = 20, y, z; \
+             __asm__(\".intel_syntax noprefix\\n\\t{lines}\\n\\t.att_syntax\\n\\tadd $1, %0\" \
+             : \"=&r\"(y), \"=&r\"(z) : \"r\"(x) : \"cc\"); return (int)y; }}"
+        );
+        let program = Compiler::with_options(src, Target::LinuxX64, Default::default())
+            .compile()
+            .expect("a template is read when it runs");
+        super::Vm::new(program).run()
+    };
+    let lines = "mov %1, %2\\n\\tmov %0, 1\\n\\txchg %0, %1\\n\\tadd %0, %2\\n\\tadd %0, %1";
+    assert_eq!(run(lines).expect("interpreted run"), 42);
+    assert!(run("mov %0, [").is_err());
+}
+
 /// The interpreter runs an inline asm template in the assembler syntax of
 /// the target the program was compiled for: AArch64 integer instructions on
 /// the general registers, its loads and stores of one register and `fmov` on

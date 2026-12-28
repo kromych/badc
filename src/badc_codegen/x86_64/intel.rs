@@ -94,10 +94,11 @@ fn statement(piece: &str, intel: &mut bool, consts: &BTreeSet<&str>) -> Result<S
     Ok(out)
 }
 
-/// The instruction prefixes written as words before the mnemonic.
+/// The instruction prefixes written as words before the mnemonic, and what
+/// asks for one of several encodings in their place.
 const PREFIXES: &[&str] = &[
-    "lock", "rep", "repe", "repz", "repne", "repnz", "notrack", "bnd", "xacquire", "xrelease",
-    "data16", "data32", "addr32",
+    "{vex}", "{disp32}", "lock", "rep", "repe", "repz", "repne", "repnz", "notrack", "bnd",
+    "xacquire", "xrelease", "data16", "data32", "addr32",
 ];
 
 /// An Intel-syntax operand.
@@ -317,11 +318,10 @@ fn is_branch(m: &str) -> bool {
 /// which states the operation width: where no general register but a shift
 /// count states it (`crc32` reads its source width from the letter), and on
 /// a catalog instruction where it gives the memory operand that width. A
-/// vector
-/// instruction's memory width follows from its mnemonic or is a broadcast
-/// element, but for the integer source of a convert.
+/// vector instruction's memory width follows from its mnemonic or is a
+/// broadcast element, but for the integer source of a convert.
 fn takes_size_letter(mnem: &str, ops: &[Op], bytes: u32) -> bool {
-    if ops.iter().any(is_vector) {
+    if ops.iter().any(is_vector) || super::simd::has_vectors(mnem) {
         return mnem.contains("cvtsi2") || mnem.contains("cvtusi2");
     }
     let stated = ops

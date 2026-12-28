@@ -349,6 +349,16 @@ pub(super) fn run_inline_asm(
             // an ahead-of-time / JIT construct, executed natively there.
             // The interpreter is single-threaded: a fence orders nothing.
             Mnemonic::Table("mfence" | "lfence" | "sfence") => {}
+            Mnemonic::Table("xchg") => {
+                let (a, size) = value_of(&ops[0], &xregs);
+                let (b, _) = value_of(&ops[1], &xregs);
+                let w = insn.suffix.unwrap_or(size);
+                for (to, value) in [(&ops[0], b), (&ops[1], a)] {
+                    if let Some(r) = dst_reg(to) {
+                        xregs[r] = merge_width(xregs[r], value, w);
+                    }
+                }
+            }
             Mnemonic::Table(name @ ("shld" | "shrd")) => {
                 let (count, _) = value_of(&ops[0], &xregs);
                 let (src, _) = value_of(&ops[1], &xregs);

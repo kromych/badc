@@ -3563,6 +3563,23 @@ mod code_mode_tests {
         }
     }
 
+    /// `{vex}` asks for the VEX form of a name that means the EVEX one
+    /// without it, in both syntaxes. The bytes are clang's.
+    #[test]
+    fn a_pseudo_prefix_selects_the_vex_form() {
+        #[rustfmt::skip]
+        let cases: &[(&str, &[u8])] = &[
+            ("{vex} vpdpbusd %ymm2, %ymm1, %ymm0", &[0xc4, 0xe2, 0x75, 0x50, 0xc2]),
+            (".intel_syntax noprefix\n{vex} vpdpbusd ymm0, ymm1, ymm2", &[0xc4, 0xe2, 0x75, 0x50, 0xc2]),
+            (".intel_syntax noprefix\nvpdpbusd ymm0, ymm1, ymm2", &[0x62, 0xf2, 0x75, 0x28, 0x50, 0xc2]),
+            (".intel_syntax noprefix\n{vex} vpmadd52luq xmm3, xmm4, xmm5", &[0xc4, 0xe2, 0xd9, 0xb4, 0xdd]),
+            (".intel_syntax noprefix\n{vex} vcvtneps2bf16 xmm1, ymm2", &[0xc4, 0xe2, 0x7e, 0x72, 0xca]),
+        ];
+        for &(src, bytes) in cases {
+            assert_eq!(assemble(&alloc::format!("{src}\n")), bytes, "{src}");
+        }
+    }
+
     /// GNU as refuses these: a rounding control on a form without it, on a
     /// packed form under 512 bits, or with a memory operand; a gather with no
     /// mask or a zeroing one; a vector index outside a gather or scatter.

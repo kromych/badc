@@ -2569,7 +2569,15 @@ fn resolve_evex(
             width,
         }),
         _ if evex_reg || evex_only_operand || d != super::simd::Decor::default() => {
-            let (name, width) = super::simd::evex_mnemonic(name).ok_or_else(|| {
+            // The size letter of `vcvtsi2sdq` is not in the catalog's name.
+            let base = match mnemonic {
+                Mnemonic::Simd(n) => n.name(),
+                _ => name,
+            };
+            let found = [name, base]
+                .into_iter()
+                .find_map(super::simd::evex_mnemonic);
+            let (name, width) = found.ok_or_else(|| {
                 format!("inline asm: `{name}` has no EVEX (AVX-512) form these operands can take")
             })?;
             Ok(Mnemonic::Avx512 {
@@ -2583,7 +2591,8 @@ fn resolve_evex(
 }
 
 /// The EVEX form of a vector instruction whose operand references turned out
-/// to name a register that only EVEX encodes, or `mnemonic` itself.
+/// to name a register that only EVEX encodes or what no VEX form takes, or
+/// `mnemonic` itself.
 pub(crate) fn settle_registers(
     mnemonic: Mnemonic,
     operands: &[Concrete],
@@ -2597,7 +2606,16 @@ pub(crate) fn settle_registers(
         }
         _ => false,
     };
-    if !operands.iter().any(needs_evex) {
+    let shapes = operands.iter().rev().map(|o| {
+        use super::simd::Shape;
+        Some(match o {
+            Concrete::Reg { .. } => Shape::Reg(*o),
+            Concrete::Imm(_) => Shape::Imm,
+            _ => Shape::Mem,
+        })
+    });
+    let shapes: Vec<_> = shapes.collect();
+    if !operands.iter().any(needs_evex) && !super::simd::evex_only(n, &shapes) {
         return Ok(mnemonic);
     }
     let (name, width) = super::simd::evex_mnemonic(n.name())

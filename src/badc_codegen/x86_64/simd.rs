@@ -93,6 +93,15 @@ fn in_bank(o: &Concrete, base: u8, count: u8) -> Option<u8> {
     }
 }
 
+/// Whether the instruction `name` has a vector or an opmask register among its
+/// operands.
+pub(crate) fn has_vectors(name: &str) -> bool {
+    let is_vector = |p: &VPat| !matches!(p, VPat::R(_) | VPat::RM(..) | VPat::M(_) | VPat::Imm8);
+    let mut simd = by_name(name).into_iter().flat_map(|m| m.forms());
+    simd.any(|f| f.ops.iter().any(is_vector))
+        || evex_forms(name).iter().any(|f| f.ops.iter().any(is_vector))
+}
+
 pub(crate) fn takes_mask(m: SMnem) -> bool {
     m.forms()
         .iter()

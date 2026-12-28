@@ -15,7 +15,12 @@ options of badc.
 `cargo check` needs rustc, for the build scripts and the checks. It works in a
 target directory of its own (`--target-dir`). With `--record DIR` the script
 writes what Cargo said to DIR and builds nothing; with `--from-record DIR` it
-builds from there without Cargo.
+builds from there without Cargo. A record of a `--workspace` serves for all its
+targets, which `--list` prints:
+
+    python3 scripts/badr_cargo.py test --workspace --exclude fuzz --record all
+    python3 scripts/badr_cargo.py test --from-record all --list
+    python3 scripts/badr_cargo.py test --from-record all --badc badr -p hello --lib -o tests
 
 Options after `--` go to badc, before those that the script makes. badc runs in the
 root of the workspace, as rustc does under Cargo.
@@ -290,6 +295,9 @@ def selection(args: argparse.Namespace) -> list[str]:
     flags = ["--manifest-path", args.manifest_path] if args.manifest_path else []
     if args.package:
         flags += ["-p", args.package]
+    if args.workspace:
+        flags += ["--workspace", *(f"--exclude={name}" for name in args.exclude)]
+        flags += ["--tests"] * (args.action == "test")
     for kind in ("bin", "test", "example"):
         if getattr(args, kind):
             flags += [f"--{kind}", getattr(args, kind)]
@@ -339,6 +347,12 @@ def ask_cargo(args: argparse.Namespace) -> dict:
     checked = run(["cargo", "check", "--message-format=json", *flags, *tests], {})
     messages = [json.loads(line) for line in checked.splitlines() if line.startswith("{")]
     kept = [m for m in messages if m.get("reason") == "build-script-executed"]
+    if args.workspace:
+        # The flags for rustc are the same for all, and this asks about one library.
+        members = [p for p in described["packages"] if p["id"] in set(described["workspace_members"])]
+        libraries = [p["name"] for p in members if any(set(t["kind"]) & LIB_KINDS for t in p["targets"])]
+        one = argparse.Namespace(**vars(args) | {"workspace": False, "package": libraries[0], "lib": True})
+        flags = selection(one)
     ask = ["cargo", "rustc", "--print", "cfg", "-Zunstable-options", *flags]
     given = run(ask, {"RUSTC_BOOTSTRAP": "1"})
     # An empty list of flags takes the place of all others.
@@ -350,6 +364,21 @@ def ask_cargo(args: argparse.Namespace) -> dict:
         "messages": kept,
         "cfgs": added_cfgs(given, plain),
     }
+
+
+def is_mode(unit: dict, action: str) -> bool:
+    return unit["mode"] == ("test" if action == "test" else "build")
+
+
+def selections(graph: dict, action: str, packages: dict[str, dict]) -> list[str]:
+    """The options that select each target of a record."""
+    found = []
+    for unit in (graph["units"][index] for index in graph["roots"]):
+        kinds, name = set(unit["target"]["kind"]), unit["target"]["name"]
+        kind = "--lib" if kinds & LIB_KINDS else f"--{min(kinds)} {name}"
+        if is_mode(unit, action):
+            found.append(f"-p {packages[unit['pkg_id']]['name']} {kind}")
+    return found
 
 
 def find_root(graph: dict, args: argparse.Namespace, packages: dict[str, dict]) -> int:
@@ -365,8 +394,8 @@ def find_root(graph: dict, args: argparse.Namespace, packages: dict[str, dict]) 
             args.lib and bool(kinds & LIB_KINDS),
             not (args.bin or args.test or args.example or args.lib),
         ]
-        is_mode = unit["mode"] == ("test" if args.action == "test" else "build")
-        if any(wanted) and is_mode and (not args.package or packages[unit["pkg_id"]]["name"] == args.package):
+        is_package = not args.package or packages[unit["pkg_id"]]["name"] == args.package
+        if any(wanted) and is_mode(unit, args.action) and is_package:
             found.append(index)
     if len(found) != 1:
         names = [graph["units"][i]["target"]["name"] for i in found or graph["roots"]]
@@ -439,6 +468,8 @@ def self_test() -> None:
     assert plan.source(1) == str(Path("/a-b-1.0.0.rs"))
     within = Plan({"units": units, "roots": [0]}, packages, Scripts([]), 0, str(Path("/")))
     assert within.source(1) == "a-b-1.0.0.rs"
+    assert selections({"units": units, "roots": [0, 1]}, "build", packages) == ["-p app --bin app", "-p a-b --lib"]
+    assert selections({"units": units, "roots": [0, 1]}, "test", packages) == []
     options = plan.options()
     text = " ".join(options)
     assert "--extern c__v0_1_0=/c-0.1.0.rs" in text and "--extern a_b=/a-b-1.0.0.rs" in text, text
@@ -474,6 +505,9 @@ def main() -> int:
     parser.add_argument("--badc", default="badr", help="the compiler, with the Rust frontend")
     parser.add_argument("--manifest-path")
     parser.add_argument("-p", "--package")
+    parser.add_argument("--workspace", action="store_true", help="with --record: all packages")
+    parser.add_argument("--exclude", action="append", default=[], metavar="NAME", help="but not this one")
+    parser.add_argument("--list", action="store_true", help="print the targets of the record")
     parser.add_argument("--lib", action="store_true")
     parser.add_argument("--bin")
     parser.add_argument("--test")
@@ -510,6 +544,10 @@ def main() -> int:
     if args.record:
         Path(args.record).mkdir(parents=True, exist_ok=True)
         (Path(args.record) / "cargo.json").write_text(json.dumps(record))
+        return 0
+    if args.list:
+        packages = {p["id"]: p for p in record["packages"]}
+        print("\n".join(selections(record["graph"], args.action, packages)))
         return 0
     return build(args, record)
 

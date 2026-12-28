@@ -2838,14 +2838,22 @@ pub mod fs {
                 let mut at = OVERLAPPED::at(0);
                 let locked =
                     __win_cvt(unsafe { LockFileEx(self.handle(), flags, 0, u32::MAX, u32::MAX, &mut at) });
-                match locked {
-                    // The handle was opened for overlapped operation.
-                    Err(e) if e.raw_os_error() == Some(ERROR_IO_PENDING) => {
-                        let mut count = 0;
-                        __win_cvt(unsafe { GetOverlappedResult(self.handle(), &at, &mut count, 1) })
-                    }
-                    locked => locked,
+                self.finish(locked, &at, &mut 0)
+            }
+            /// Waits for the operation at `at`, which only starts if the handle was opened for
+            /// overlapped ones.
+            fn finish(&self, started: io::Result<()>, at: *const OVERLAPPED, count: &mut u32) -> io::Result<()> {
+                const STATUS_PENDING: usize = 0x103;
+                let is_pending = |e: &io::Error| e.raw_os_error() == Some(ERROR_IO_PENDING);
+                if at.is_null() || !started.as_ref().is_err_and(is_pending) {
+                    return started;
                 }
+                // The end of any operation on the handle ends the wait, and counts as success.
+                while unsafe { ptr::read_volatile(&raw const (*at).Internal) } == STATUS_PENDING {
+                    unsafe { GetOverlappedResult(self.handle(), at, count, 1) };
+                    crate::thread::yield_now();
+                }
+                __win_cvt(unsafe { GetOverlappedResult(self.handle(), at, count, 0) })
             }
             fn try_lock_file(&self, flags: u32) -> Result<(), TryLockError> {
                 self.lock_file(flags | LOCK_FAIL_IMMEDIATELY).map_err(|e| match e.raw_os_error() {
@@ -2860,7 +2868,9 @@ pub mod fs {
                 let mut at = at.map(OVERLAPPED::at);
                 let at = at.as_mut().map_or(ptr::null_mut(), |at| at as *mut OVERLAPPED);
                 let mut read = 0;
-                match __win_cvt(unsafe { ReadFile(self.handle(), buf.as_mut_ptr(), count, &mut read, at) }) {
+                let started =
+                    __win_cvt(unsafe { ReadFile(self.handle(), buf.as_mut_ptr(), count, &mut read, at) });
+                match self.finish(started, at, &mut read) {
                     Ok(()) => Ok(read as usize),
                     // The end of a pipe or, with an offset, of the file.
                     Err(e) if matches!(e.raw_os_error(), Some(ERROR_BROKEN_PIPE | ERROR_HANDLE_EOF)) => Ok(0),
@@ -2872,7 +2882,9 @@ pub mod fs {
                 let mut at = at.map(OVERLAPPED::at);
                 let at = at.as_mut().map_or(ptr::null_mut(), |at| at as *mut OVERLAPPED);
                 let mut written = 0;
-                __win_cvt(unsafe { WriteFile(self.handle(), buf.as_ptr(), count, &mut written, at) })?;
+                let started =
+                    __win_cvt(unsafe { WriteFile(self.handle(), buf.as_ptr(), count, &mut written, at) });
+                self.finish(started, at, &mut written)?;
                 Ok(written as usize)
             }
             pub(super) fn __read(&self, buf: &mut [u8]) -> io::Result<usize> { self.read_from(buf, None) }

@@ -2078,3 +2078,59 @@ true
 [2, 4, 1]
 drop 4
 drop 3
+== reads and writes at an offset wait on handles for overlapped operation
+use std::fs::{self, OpenOptions};
+use std::thread;
+#[cfg(windows)]
+fn open(options: &mut OpenOptions) -> &mut OpenOptions {
+    use std::os::windows::fs::OpenOptionsExt;
+    const OVERLAPPED: u32 = 0x4000_0000;
+    options.custom_flags(OVERLAPPED)
+}
+#[cfg(windows)]
+use std::os::windows::fs::FileExt;
+#[cfg(not(windows))]
+fn open(options: &mut OpenOptions) -> &mut OpenOptions {
+    options
+}
+#[cfg(not(windows))]
+trait FileExt: std::os::unix::fs::FileExt {
+    fn seek_read(&self, buf: &mut [u8], at: u64) -> std::io::Result<usize> { self.read_at(buf, at) }
+    fn seek_write(&self, buf: &[u8], at: u64) -> std::io::Result<usize> { self.write_at(buf, at) }
+}
+#[cfg(not(windows))]
+impl FileExt for fs::File {}
+const PART: usize = 1 << 20;
+fn main() {
+    let path = std::env::temp_dir().join(format!("overlapped-{}", std::process::id()));
+    let file = open(OpenOptions::new().read(true).write(true).create_new(true)).open(&path).unwrap();
+    let part = |i: usize| vec![i as u8 + 1; PART];
+    // Several operations are under way on the handle at the same time. On Windows, the reference
+    // ends the program if it finds that.
+    thread::scope(|s| {
+        for i in 0..8 {
+            let (file, part) = (&file, &part);
+            s.spawn(move || assert_eq!(file.seek_write(&part(i), (i * PART) as u64).unwrap(), PART));
+        }
+    });
+    let right = thread::scope(|s| {
+        let read = |i: usize| {
+            let mut found = vec![0; PART];
+            let count = file.seek_read(&mut found, (i * PART) as u64).unwrap();
+            count == PART && found == part(i)
+        };
+        let all: Vec<_> = (0..8).map(|i| s.spawn(move || read(i))).collect();
+        all.into_iter().map(|t| t.join().unwrap()).filter(|ok| *ok).count()
+    });
+    let mut end = [0; 4];
+    println!("{right} {:?}", file.seek_read(&mut end, (8 * PART) as u64));
+    println!("{:?} {end:?}", file.seek_read(&mut end, (8 * PART - 2) as u64));
+    file.lock().unwrap();
+    file.unlock().unwrap();
+    drop(file);
+    fs::remove_file(&path).unwrap();
+}
+-- wasm lacks threads
+-- prints
+8 Ok(0)
+Ok(2) [8, 8, 0, 0]

@@ -103,7 +103,7 @@ pub(crate) fn to_bulk_memory(funcs: &mut [FunctionSsa], program: &Program) {
         let mut results: Vec<(ValueId, ValueId)> = Vec::new();
         for v in func.blocks.iter().flat_map(|b| b.inst_range.clone()) {
             if let Some((callee, &[to, ..])) = library.get(func, &func.insts[v as usize])
-                && callee != LibraryFn::Strlen
+                && callee.fills_memory()
             {
                 results.push((v, to));
             }
@@ -221,7 +221,7 @@ impl Plan {
         if size == 0 {
             return true;
         }
-        if callee == LibraryFn::Strlen {
+        if !callee.fills_memory() {
             return false;
         }
         let pieces = pieces(size);

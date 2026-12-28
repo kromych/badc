@@ -2519,6 +2519,135 @@ def gen_names(rnd):
     return Case({"main.c": NAMES + label + "".join(t for t, _ in texts) + body, "reference.c": NAMES + plain_functions + plain_body})
 
 
+# --- blocks ------------------------------------------------------------------
+
+
+BLOCKS = """#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef unsigned long long U;
+typedef long long S;
+typedef struct { double x; int a; short b; signed char c; } R;
+static void *kept;
+__attribute__((noinline)) static U opaque(const void *p, int n) {
+    U h = 5;
+    for (int i = 0; i < n; i++) h = h * 33 + ((const unsigned char *)p)[i];
+    return h;
+}
+"""
+
+
+def gen_blocks(rnd):
+    """Heap blocks of a constant size, most of which stay in their function."""
+    types = ["unsigned char", "short", "int", "unsigned", "S", "U", "float", "double", "R"]
+    serial = itertools.count()
+
+    def value(ty, text):  # of type `ty`, from the U `text`
+        return f"({ty})(({text}) & 1023)" if ty in ("float", "double") else f"({ty})({text})"
+
+    def read(ty, place):
+        if ty == "R":
+            return f"((U)(S){place}.x + (U){place}.a * 3 + (U){place}.b * 5 + (U){place}.c)"
+        return f"(U)(S){place}" if ty in ("float", "double") else f"(U){place}"
+
+    def write(ty, place, text):
+        if ty == "R":
+            return f"{place}.x = (double)(({text}) & 255), {place}.a = (int)({text}), {place}.b = (short)({text}), {place}.c = 7;"
+        return f"{place} = {value(ty, text)};"
+
+    def element(block):
+        name, _, n = block
+        shape = rnd.randrange(4)
+        if shape == 0:
+            return f"{name}[h % {n}]"
+        at = rnd.randrange(n)
+        return f"(*({name} + {at}))" if shape == 1 else f"{name}[{at}]"
+
+    def allocate(ty, n, pad):
+        """A block with a value in each element: its declaration and its name."""
+        k = next(serial)
+        i, each = f"i{k}", f"for (int i{k} = 0; i{k} < {n}; i{k}++)"
+        if rnd.randrange(3) == 0:
+            size = rnd.choice([f"{n}, sizeof({ty})", f"sizeof({ty}), {n}", f"1, {n} * sizeof({ty})"])
+            text = f"{pad}{ty} *p{k} = calloc({size});\n"
+        else:
+            text = f"{pad}{ty} *p{k} = malloc({rnd.choice([f'{n} * sizeof({ty})', f'sizeof({ty}[{n}])'])});\n"
+            fill = write(ty, f"p{k}[{i}]", f"h + {i} * {rnd.randrange(1, 9)}")
+            if ty == "R" and rnd.randrange(2):  # the padding, too, where bytes are read
+                fill = f"memset(&p{k}[{i}], (int)(h & 3), sizeof(R));"
+            elif rnd.randrange(3) == 0:
+                each, fill = f"for ({ty} *q{k} = p{k}; q{k} != p{k} + {n}; q{k}++)", write(ty, f"(*q{k})", f"h ^ {k}")
+            text += f"{pad}{each} {{ {fill} }}\n"
+        if rnd.randrange(4) == 0:
+            text = text.replace(";\n", f";\n{pad}if (!p{k}) abort();\n", 1)
+        return text, (f"p{k}", ty, n)
+
+    def statement(own, depth, pad):
+        shape, inner = rnd.randrange(16), pad + "    "
+        block = name, ty, n = rnd.choice(own)
+        k = next(serial)
+        same = [b for b in own if b[1] == ty and b[0] != name]
+        if shape < 3:
+            return f"{pad}h = h * 31 + {read(ty, element(block))};\n"
+        if shape < 5:
+            return f"{pad}{write(ty, element(block), f'h * {rnd.randrange(3, 30)}')}\n"
+        if shape == 5:
+            return f"{pad}for (int i{k} = 0; i{k} < {n}; i{k}++) h = h * 5 + {read(ty, f'{name}[i{k}]')};\n"
+        if shape == 6:  # a pointer that steps
+            return f"{pad}for ({ty} *q{k} = {name} + {n}; q{k} != {name};) {{ q{k}--; h += {read(ty, f'(*q{k})')} * 3; }}\n"
+        if shape == 7 and same:
+            other, _, m = rnd.choice(same)
+            size = f"{min(n, m)} * sizeof({ty})"
+            return f"{pad}{rnd.choice([f'memcpy({name}, {other}, {size})', f'*{name} = *{other}'])};\n"
+        if shape == 8 and same:  # one of two blocks
+            other, _, m = rnd.choice(same)
+            place = f"q{k}[{rnd.randrange(min(n, m))}]"
+            return (f"{pad}{ty} *q{k} = h & {1 << rnd.randrange(3)} ? {name} : {other};\n"
+                    f"{pad}h ^= {read(ty, place)};\n{pad}{write(ty, place, 'h')}\n")
+        if shape == 9 and same:
+            other, _, m = rnd.choice(same)
+            if n == m:
+                return f"{pad}if (h % 3) {{ {ty} *t{k} = {name}; {name} = {other}; {other} = t{k}; }}\n"
+            return f"{pad}h += {name} == {other};\n"
+        if shape == 10 and rnd.randrange(3) == 0 and ty not in ("R",):  # the address leaves
+            return f"{pad}{rnd.choice([f'h ^= opaque({name}, {n});', f'kept = {name};'])}\n"
+        if shape == 11:
+            leave = "".join(f"free({b[0]}); " for b in own if rnd.randrange(8))
+            return f"{pad}if (h % {rnd.randrange(5, 9)} == 1) {{ {leave}return h; }}\n"
+        if depth and shape == 12:
+            return (f"{pad}for (int i{k} = 0; i{k} < {rnd.choice(['2', '3', '(int)(h % 4)'])}; i{k}++) {{\n"
+                    f"{scope(own, depth - 1, inner)}{pad}}}\n")
+        if depth and shape == 13:
+            return (f"{pad}if (h & {1 << rnd.randrange(4)}) {{\n{scope(own, depth - 1, inner)}{pad}}}"
+                    f" else {{\n{scope(own, 0, inner)}{pad}}}\n")
+        if shape == 14:  # a block that the next iteration reads
+            return (f"{pad}{{ {ty} *last = 0;\n{pad}  for (int i{k} = 0; i{k} < 3; i{k}++) {{\n"
+                    f"{inner}{ty} *next = calloc(2, sizeof({ty}));\n{inner}{write(ty, 'next[1]', f'h + i{k}')}\n"
+                    f"{inner}if (last) {{ h += {read(ty, 'last[1]')}; free(last); }}\n{inner}last = next;\n"
+                    f"{pad}  }}\n{pad}  free(last); }}\n")
+        return f"{pad}h += {name} != 0;\n"
+
+    def scope(own, depth, pad):
+        """Statements, with blocks of their own that they free."""
+        text, mine = "", []
+        for _ in range(rnd.choice([0, 1, 1, 2]) if own else rnd.choice([1, 2, 3])):
+            ty = rnd.choice([*types, *(b[1] for b in own)])
+            made, block = allocate(ty, rnd.choice([1, 2, 3, 4, 5, 8, 16, 70]), pad)
+            text, mine = text + made, [*mine, block]
+        inside = [*own, *mine]
+        text += "".join(statement(inside, depth, pad) for _ in range(rnd.randrange(2, 7)))
+        frees = [f"free({b[0]});" for b in mine]
+        rnd.shuffle(frees)
+        return text + "".join(f"{pad}{f}\n" for f in frees)
+
+    src = BLOCKS
+    for k in range(4):
+        src += f"static U f{k}(U h) {{\n{scope([], 2, '    ')}    return h;\n}}\n"
+    src += "int main(void) {\n    for (U h = 1; h < 3000; h = h * 3 + 1) {\n"
+    src += "".join(f'        printf("f{k}(%llu) = %llu\\n", h, f{k}(h));\n' for k in range(4))
+    return Case({"main.c": src + "    }\n    return kept == &kept;\n}\n"}, ["-O1"] + SANITIZE)
+
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -2603,6 +2732,7 @@ GENERATORS = {
     "vector_calls": gen_vector_calls,
     "names": gen_names,
     "arguments": gen_arguments,
+    "blocks": gen_blocks,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }

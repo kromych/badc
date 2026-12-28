@@ -14,10 +14,21 @@ pub enum LibraryFn {
     Memmove,
     Memset,
     Strlen,
+    Malloc,
+    Calloc,
+    Free,
 }
 
 impl LibraryFn {
-    pub const ALL: [Self; 4] = [Self::Memcpy, Self::Memmove, Self::Memset, Self::Strlen];
+    pub const ALL: [Self; 7] = [
+        Self::Memcpy,
+        Self::Memmove,
+        Self::Memset,
+        Self::Strlen,
+        Self::Malloc,
+        Self::Calloc,
+        Self::Free,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -25,7 +36,15 @@ impl LibraryFn {
             Self::Memmove => "memmove",
             Self::Memset => "memset",
             Self::Strlen => "strlen",
+            Self::Malloc => "malloc",
+            Self::Calloc => "calloc",
+            Self::Free => "free",
         }
+    }
+
+    /// Whether the function writes a size of bytes, its third argument, at its first one.
+    pub(crate) fn fills_memory(self) -> bool {
+        matches!(self, Self::Memcpy | Self::Memmove | Self::Memset)
     }
 }
 

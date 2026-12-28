@@ -15,6 +15,7 @@ use super::emit_common::{ExternFnTarget, time_pass_arch};
 use super::shadow::{LiveSets, ParamRanges, ReachGraph};
 use crate::badc_codegen::diag::Sink;
 use crate::badc_codegen::ir::{CallOperands, FunctionSsa};
+use crate::badc_codegen::library_fns::LibraryCalls;
 use crate::badc_codegen::passes::{self, inline};
 use crate::badc_codegen::program::Program;
 use crate::badc_codegen::target::Target;
@@ -1215,6 +1216,22 @@ pub(crate) static O: &[Pass] = &[
                 &cx.param_ranges,
                 false,
             );
+        },
+    },
+    // Small heap blocks that stay in their function move to its frame, and
+    // split there. Inlining has made their sizes constants by now.
+    Pass {
+        name: "passes::heap_objects::run",
+        when: walked,
+        run: |cx, funcs| {
+            let budget = cx.split_budget();
+            let library = LibraryCalls::of(cx.program);
+            free_from_each(cx, funcs, |f| {
+                if !passes::heap_objects::run(f, &library) {
+                    return Vec::new();
+                }
+                passes::sroa::run(f, budget, &Default::default())
+            });
         },
     },
     // Full unrolling of the loops that inlining made: an iterator's `next`

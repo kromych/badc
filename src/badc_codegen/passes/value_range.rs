@@ -20,7 +20,8 @@
 //! preserves the comparison -- a mask that clears no bit the operand can
 //! hold, an exclusive-or or constant offset under an equality -- the
 //! comparison is rewritten onto that value and the bound recorded there
-//! too, along with the comparison's own answer and its negation. A
+//! too, along with the comparison's own answer and its negation. Of two
+//! values without a bound the walk keeps the [`Order`]. A
 //! comparison the ranges settle, or one a dominating branch already
 //! answered, is rewritten to that answer, which is what the branch
 //! folder and the unreachable-block prune in
@@ -266,6 +267,113 @@ impl Unsigned {
     }
 }
 
+/// The outcomes that comparing two integers can have, as bits of
+/// [`Order::accepted`]: read as signed ones, and as unsigned. Equal values are
+/// so in both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Order {
+    signed: u8,
+    unsigned: u8,
+}
+
+impl Bounds for Order {
+    const ALL: Order = Order::ANY;
+    fn meet(self, other: Order) -> Order {
+        Order::meet(self, other)
+    }
+}
+
+impl Order {
+    pub(super) const ANY: Order = Order {
+        signed: 7,
+        unsigned: 7,
+    };
+    pub(super) const EQUAL: Order = Order {
+        signed: 2,
+        unsigned: 2,
+    };
+
+    /// The outcomes that `op` accepts -- 1 for less, 2 for equal, 4 for greater
+    /// -- and whether it reads unsigned values; a test for equality has no
+    /// order. One of the three holds for any two integers, so `op` fails for
+    /// the others. Floating-point values, which may be unordered, are compared
+    /// by operations of their own.
+    fn accepted(op: BinOp) -> Option<(u8, Option<bool>)> {
+        Some(match op {
+            BinOp::Eq => (2, None),
+            BinOp::Ne => (5, None),
+            BinOp::Lt => (1, Some(false)),
+            BinOp::Le => (3, Some(false)),
+            BinOp::Gt => (4, Some(false)),
+            BinOp::Ge => (6, Some(false)),
+            BinOp::Ult => (1, Some(true)),
+            BinOp::Ule => (3, Some(true)),
+            BinOp::Ugt => (4, Some(true)),
+            BinOp::Uge => (6, Some(true)),
+            _ => return None,
+        })
+    }
+
+    /// What is left where `op` holds, or where it does not.
+    pub(super) fn of(op: BinOp, holds: bool) -> Option<Order> {
+        let (accepted, order) = Self::accepted(op)?;
+        let some = if holds { accepted } else { accepted ^ 7 };
+        let (signed, unsigned) = match order {
+            None => (some, some),
+            Some(false) => (some, 7),
+            Some(true) => (7, some),
+        };
+        Some(Order { signed, unsigned }.settled())
+    }
+
+    fn settled(self) -> Order {
+        let is_equal = self.signed == 2 || self.unsigned == 2;
+        let may_be_equal = self.signed & self.unsigned & 2;
+        let of = |some: u8| {
+            if is_equal {
+                some & 2
+            } else {
+                some & 5 | may_be_equal
+            }
+        };
+        Order {
+            signed: of(self.signed),
+            unsigned: of(self.unsigned),
+        }
+    }
+
+    pub(super) fn meet(self, other: Order) -> Order {
+        Order {
+            signed: self.signed & other.signed,
+            unsigned: self.unsigned & other.unsigned,
+        }
+        .settled()
+    }
+
+    /// The same of the two values in the other order.
+    pub(super) fn swapped(self) -> Order {
+        let of = |some: u8| (some & 1) << 2 | some & 2 | some >> 2;
+        Order {
+            signed: of(self.signed),
+            unsigned: of(self.unsigned),
+        }
+    }
+
+    /// Whether `op` holds, if that is the same for all of them.
+    pub(super) fn decide(self, op: BinOp) -> Option<bool> {
+        let (accepted, order) = Self::accepted(op)?;
+        let some = match order {
+            Some(true) => self.unsigned,
+            _ => self.signed,
+        };
+        match some & accepted {
+            _ if some == 0 => None,
+            0 => Some(false),
+            both => (both == some).then_some(true),
+        }
+    }
+}
+
 /// Expression identity: `(tag, a, b, imm)`. Two instructions with the
 /// same key compute the same value wherever both are in scope, because
 /// their operands are SSA values. Pure integer arithmetic and
@@ -398,6 +506,14 @@ fn key_of(func: &FunctionSsa, canon: &[ValueId], v: ValueId) -> Key {
         }
         _ => opaque_key(c(v)),
     }
+}
+
+/// The key of the [`Order`] of two values that a comparison reads at one width,
+/// and whether it is that of `b` and `a`.
+fn pair_key(canon: &[ValueId], a: ValueId, b: ValueId, narrow: bool) -> (Key, bool) {
+    let of = |v: ValueId| canon.get(v as usize).copied().unwrap_or(v);
+    let (a, b) = (of(a), of(b));
+    ((11, a.min(b), a.max(b), narrow.into()), a > b)
 }
 
 /// The part of an indexed load's key past its base and index.
@@ -2240,6 +2356,45 @@ fn apply_edge(
     }
 }
 
+/// Records the order of two values that the edge from `pred` implies, where the
+/// branch tests a comparison of the two or what is made of its result.
+fn apply_pair(
+    func: &FunctionSsa,
+    tables: &Tables<'_>,
+    pairs: &mut Facts<Order>,
+    pred: BlockId,
+    mut holds: bool,
+) {
+    let (Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. }) =
+        func.blocks[pred as usize].terminator
+    else {
+        return;
+    };
+    let mut v = cond;
+    for _ in 0..8 {
+        (v, holds) = match func.insts.get(v as usize) {
+            Some(&Inst::Binop { op, lhs, rhs }) => {
+                if let Some(order) = Order::of(op, holds) {
+                    let narrow = width_of(func, v, op) != Width::Full;
+                    let (key, is_swapped) = pair_key(&tables.numbers.canon, lhs, rhs, narrow);
+                    pairs.narrow(key, if is_swapped { order.swapped() } else { order });
+                }
+                return;
+            }
+            Some(&Inst::BinopI {
+                op: op @ (BinOp::Eq | BinOp::Ne),
+                lhs,
+                rhs_imm: 0,
+            }) if width_of(func, v, op) == Width::Full => (lhs, holds == (op == BinOp::Ne)),
+            Some(_) => match peel(&func.insts, tables.def, BinOp::Ne, v, 0) {
+                Some((inner, 0)) => (inner, holds),
+                _ => return,
+            },
+            None => return,
+        };
+    }
+}
+
 /// The unsigned order that the edge from `pred` implies: the lesser of two
 /// values is below the greatest that the other can be, and the greater above
 /// the least.
@@ -2378,6 +2533,7 @@ fn survey(func: &FunctionSsa, params: &[Range], visit: &mut Visit<'_>) -> Rewrit
     }
     let mut facts: Facts<Range> = Facts::default();
     let mut orders: Facts<Unsigned> = Facts::default();
+    let mut pairs: Facts<Order> = Facts::default();
     let Rewrites {
         mut folded,
         mut unsigned,
@@ -2397,20 +2553,22 @@ fn survey(func: &FunctionSsa, params: &[Range], visit: &mut Visit<'_>) -> Rewrit
     // reuse after a rewind is unobservable.
     enum Step {
         Enter(BlockId),
-        Leave([usize; 2], u64),
+        Leave([usize; 3], u64),
     }
     let mut stack = alloc::vec![Step::Enter(0)];
     while let Some(step) = stack.pop() {
         let b = match step {
-            Step::Leave([mark, order_mark], at) => {
+            Step::Leave([mark, order_mark, pair_mark], at) => {
                 facts.rewind(mark);
                 orders.rewind(order_mark);
+                pairs.rewind(pair_mark);
                 epoch = at;
                 continue;
             }
             Step::Enter(b) => b,
         };
-        stack.push(Step::Leave([facts.mark(), orders.mark()], epoch));
+        let marks = [facts.mark(), orders.mark(), pairs.mark()];
+        stack.push(Step::Leave(marks, epoch));
         // A block reached from one predecessor carries that edge's
         // condition; with more than one predecessor the paths disagree,
         // and a joined-over path may have written the memory a load
@@ -2436,6 +2594,7 @@ fn survey(func: &FunctionSsa, params: &[Range], visit: &mut Visit<'_>) -> Rewrit
                     load_epoch: &load_epoch,
                     params,
                 };
+                apply_pair(func, &tables, &mut pairs, p, holds);
                 apply_order(func, &tables, &facts, &mut orders, epoch, p, holds);
                 apply_edge(func, &tables, &mut facts, epoch, p, holds);
             }
@@ -2497,6 +2656,15 @@ fn survey(func: &FunctionSsa, params: &[Range], visit: &mut Visit<'_>) -> Rewrit
                 }
                 Inst::Binop { op, lhs, rhs } if width_of(func, pc, op) == Width::Full => {
                     order(lhs).decide(op, order(rhs))
+                }
+                _ => None,
+            });
+            let decided = decided.or_else(|| match *inst {
+                Inst::Binop { op, lhs, rhs } if comparison(op).is_some() => {
+                    let narrow = width_of(func, pc, op) != Width::Full;
+                    let (key, is_swapped) = pair_key(canon, lhs, rhs, narrow);
+                    let order = pairs.get(key);
+                    (if is_swapped { order.swapped() } else { order }).decide(op)
                 }
                 _ => None,
             });
@@ -4130,6 +4298,122 @@ mod tests {
             "a divisor above 2^63 bounds nothing: {:?}",
             f.insts[3]
         );
+    }
+
+    /// A comparison of two values decides another of the same two exactly if
+    /// that one has a single answer for all values that take the branch.
+    #[test]
+    fn a_comparison_of_two_values_decides_the_others_of_the_two() {
+        use BinOp::*;
+        const OPS: [BinOp; 10] = [Eq, Ne, Lt, Le, Gt, Ge, Ult, Ule, Ugt, Uge];
+        // Signed and unsigned order agree, disagree, and are of equal values.
+        const VALUES: [(i64, i64); 5] = [(1, 2), (2, 1), (-1, 1), (1, -1), (3, 3)];
+        let param = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I64,
+        };
+        let tested = |op, lhs, rhs| Inst::Binop { op, lhs, rhs };
+        let block = |inst_range, terminator| Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range,
+            terminator,
+        };
+        // How the branch reads the first comparison: itself, masked, or inverted.
+        for (first, second, is_swapped, form) in OPS.iter().flat_map(|&a| {
+            (OPS.iter()).flat_map(move |&b| (0..6).map(move |k| (a, b, k & 1 == 1, k / 2)))
+        }) {
+            let (l, r) = if is_swapped { (1, 0) } else { (0, 1) };
+            let made = match form {
+                2 => Inst::BinopI {
+                    op: Eq,
+                    lhs: 2,
+                    rhs_imm: 0,
+                },
+                _ => Inst::BinopI {
+                    op: And,
+                    lhs: 2,
+                    rhs_imm: 255,
+                },
+            };
+            let cond = if form == 0 { 2 } else { 3 };
+            let insts = vec![param(0), param(1), tested(first, 0, 1), made];
+            let insts = [insts, vec![tested(second, l, r); 2]].concat();
+            let mut f = fresh(insts, 2);
+            f.blocks = vec![
+                block(
+                    0..4,
+                    Terminator::Bnz {
+                        cond,
+                        target: 1,
+                        fall_through: 2,
+                    },
+                ),
+                block(4..5, Terminator::Return(Some(4))),
+                block(5..6, Terminator::Return(Some(5))),
+            ]
+            .into();
+            run_one(&mut f, &[]);
+            let holds =
+                |op, (a, b): (i64, i64)| super::super::narrow::fold_at_width(op, a, b, false);
+            for (v, is_taken) in [(4, true), (5, false)] {
+                let mut answers: Vec<Option<i64>> = (VALUES.iter())
+                    .filter(|&&at| (holds(first, at) == Some(1)) == (is_taken != (form == 2)))
+                    .map(|&(a, b)| holds(second, if is_swapped { (b, a) } else { (a, b) }))
+                    .collect();
+                answers.dedup();
+                let decided = match f.insts[v] {
+                    Inst::Imm(k) => Some(k),
+                    _ => None,
+                };
+                let wanted = if let [one] = answers[..] { one } else { None };
+                assert_eq!(
+                    decided, wanted,
+                    "{first:?} {second:?} {is_swapped} {form} {v}"
+                );
+            }
+        }
+    }
+
+    /// Two tests of one pair leave less than either, and one of another width
+    /// says nothing.
+    #[test]
+    fn tests_of_one_pair_add_up() {
+        let build = |ops: [BinOp; 3], is_narrow: bool| {
+            let param = |idx| Inst::ParamRef {
+                idx,
+                kind: LoadKind::I64,
+            };
+            let compared = ops.map(|op| Inst::Binop { op, lhs: 0, rhs: 1 });
+            let mut f = fresh([vec![param(0), param(1)], compared.to_vec()].concat(), 2);
+            let block = |inst_range, terminator| Block {
+                start_pc: 0,
+                term_src: Default::default(),
+                inst_range,
+                terminator,
+            };
+            let on = |cond, target| Terminator::Bnz {
+                cond,
+                target,
+                fall_through: 3,
+            };
+            f.blocks = vec![
+                block(0..3, on(2, 1)),
+                block(3..4, on(3, 2)),
+                block(4..5, Terminator::Return(Some(4))),
+                block(5..5, Terminator::Return(None)),
+            ]
+            .into();
+            if is_narrow {
+                f.cmp32 = vec![false, false, false, false, true].into();
+            }
+            run_one(&mut f, &[]);
+            matches!(f.insts[4], Inst::Imm(1))
+        };
+        assert!(build([BinOp::Ule, BinOp::Ne, BinOp::Ult], false));
+        assert!(build([BinOp::Le, BinOp::Ge, BinOp::Eq], false));
+        assert!(!build([BinOp::Ule, BinOp::Ne, BinOp::Lt], false));
+        assert!(!build([BinOp::Ule, BinOp::Ne, BinOp::Ult], true));
     }
 
     /// A branch on a masked or offset expression bounds the value it was

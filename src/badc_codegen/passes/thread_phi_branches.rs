@@ -32,6 +32,7 @@ use super::constfold_branch::{block_index, edge_truth};
 use super::merge_blocks::reads_alike;
 use super::narrow::is_cmp32;
 use super::unroll::{bind_phis_of, eval_value};
+use super::value_range::Order;
 use crate::badc_codegen::ir::{BinOp, BlockId, FunctionSsa, Inst, LoadKind, Terminator, ValueId};
 use crate::badc_codegen::ssa::mem2reg::{SuccGraph, predecessors};
 use crate::badc_codegen::ssa::repair;
@@ -670,27 +671,6 @@ fn edge_decides(
         .or_else(|| edge_compares(func, block_of, preds, (p, head), cond))
 }
 
-/// The outcomes of a comparison that `op` accepts -- 1 for less, 2 for equal,
-/// 4 for greater -- and whether the order is unsigned; a test for equality has
-/// no order. One of the three holds for any two integers, so `op` fails for
-/// the others. Comparisons of floating-point values, which may be unordered,
-/// are operations of their own and not among these.
-fn outcomes(op: BinOp) -> Option<(u8, Option<bool>)> {
-    Some(match op {
-        BinOp::Eq => (2, None),
-        BinOp::Ne => (5, None),
-        BinOp::Lt => (1, Some(false)),
-        BinOp::Le => (3, Some(false)),
-        BinOp::Gt => (4, Some(false)),
-        BinOp::Ge => (6, Some(false)),
-        BinOp::Ult => (1, Some(true)),
-        BinOp::Ule => (3, Some(true)),
-        BinOp::Ugt => (4, Some(true)),
-        BinOp::Uge => (6, Some(true)),
-        _ => return None,
-    })
-}
-
 /// Whether the comparison `cond` holds on the edge `p -> head`: with what `p`
 /// feeds the phis of `head`, its operands are one value, or a branch among the
 /// last four on the only way to `p` compared the two. The smaller of two
@@ -705,7 +685,6 @@ fn edge_compares(
     let &Inst::Binop { op, lhs, rhs } = func.insts.get(cond as usize)? else {
         return None;
     };
-    let (accepted, order) = outcomes(op)?;
     // What `head` computes anew is another value than the one tested before.
     let fed = |v: ValueId| match func.insts.get(v as usize)? {
         _ if block_of.get(v as usize) != Some(&head) => Some(v),
@@ -713,32 +692,31 @@ fn edge_compares(
         _ => None,
     };
     let (a, b) = (fed(lhs)?, fed(rhs)?);
-    let decided = |possible: u8| match possible & accepted {
-        0 => Some(false),
-        some => (some == possible).then_some(true),
-    };
     if a == b {
-        return decided(2);
+        return Order::EQUAL.decide(op);
     }
+    let mut order = Order::ANY;
     let (mut from, mut to) = (p, head);
     for _ in 0..4 {
         let block = func.blocks.get(from as usize)?;
         if let Terminator::Bz { cond: test, .. } | Terminator::Bnz { cond: test, .. } =
             block.terminator
-            && let Some(&Inst::Binop { op, lhs, rhs }) = func.insts.get(test as usize)
+            && let Some(&Inst::Binop {
+                op: tested,
+                lhs,
+                rhs,
+            }) = func.insts.get(test as usize)
             && ((lhs, rhs) == (a, b) || (lhs, rhs) == (b, a))
-            && let Some((mut possible, tested)) = outcomes(op)
-            && (order.is_none() || tested.is_none() || order == tested)
             && is_cmp32(&func.cmp32, test) == is_cmp32(&func.cmp32, cond)
             && let Some(holds) = edge_truth(func, from, to, test)
+            && let Some(left) = Order::of(tested, holds)
         {
-            if !holds {
-                possible ^= 7;
-            }
-            if (lhs, rhs) == (b, a) {
-                possible = (possible & 1) << 2 | possible & 2 | possible >> 2;
-            }
-            if let Some(holds) = decided(possible) {
+            order = order.meet(if (lhs, rhs) == (a, b) {
+                left
+            } else {
+                left.swapped()
+            });
+            if let Some(holds) = order.decide(op) {
                 return Some(holds);
             }
         }

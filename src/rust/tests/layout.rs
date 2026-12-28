@@ -323,6 +323,49 @@ fn status() -> i32 {
     run_rust_both(src, 42);
 }
 
+/// The operand of a transmutation is made in the memory of the result, which is never that of the
+/// place it is assigned to: the operand can read that one.
+#[test]
+fn a_transmuted_value_reads_the_place_it_is_assigned_to() {
+    let src = r#"
+use std::mem::transmute;
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C, align(16))]
+struct Lanes([u32; 4]);
+const ZERO: Lanes = Lanes([0; 4]);
+#[inline(never)]
+fn reverse(x: &mut Lanes) {
+    *x = unsafe { transmute([x.0[3], x.0[2], x.0[1], x.0[0]]) };
+}
+#[inline(never)]
+fn splat(x: &mut Lanes) { *x = unsafe { transmute([x.0[2]; 4]) }; }
+#[inline(never)]
+fn swap(mut pair: (u64, u64)) -> (u64, u64) {
+    pair = unsafe { transmute([pair.1, pair.0]) };
+    pair
+}
+#[inline(never)]
+fn mix(mut x: [Lanes; 2]) -> [Lanes; 2] {
+    x[0] = unsafe { transmute([x[1].0[0], x[0].0[0], x[0].0[1], x[1].0[3]]) };
+    x[1] = unsafe { transmute([x[0].0[0], x[1].0[0], x[1].0[1], 9]) };
+    x
+}
+fn main() -> std::process::ExitCode {
+    let mut x = Lanes([1, 2, 3, 4]);
+    reverse(&mut x);
+    assert_eq!(x, Lanes([4, 3, 2, 1]));
+    assert_eq!(mix([x, Lanes([5, 6, 7, 8])]), [Lanes([5, 4, 3, 8]), Lanes([5, 5, 6, 9])]);
+    splat(&mut x);
+    assert_eq!((x, swap((1, 2))), (Lanes([2; 4]), (2, 1)));
+    let mut zero = ZERO;
+    zero.0[1] = 5;
+    assert_eq!((zero, ZERO), (Lanes([0, 5, 0, 0]), Lanes([0; 4])));
+    42.into()
+}
+"#;
+    run_rust_both(src, 42);
+}
+
 #[test]
 fn private_types_do_not_pass_through_glob_imports() {
     let src = r#"

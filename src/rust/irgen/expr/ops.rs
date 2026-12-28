@@ -238,12 +238,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.eval_parts(parts, ty, dst)
     }
 
+    /// The array with `len` elements of the same value. A loop writes more than `most` of them.
     pub(super) fn eval_array_repeat(
         &mut self,
         value: &HirExpr,
         len: u64,
         ty: TypeId,
         dst: Option<AggDst>,
+        most: u64,
     ) -> IrVal {
         let elem_ty = value.ty;
         if self.types().is_zero_sized(ty) {
@@ -255,17 +257,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             None => self.alloc_temp_addr(ty),
         };
         if is_all_zero_expr(value, self.types()) {
-            let total_sz = self.types().size_of(ty) as i64;
-            let al = self.types().align_of(ty).max(1) as u32;
-            self.b.mzero(addr, total_sz, al);
-            return IrVal::Addr(addr);
+            return self.write_zero(addr, ty);
         }
         let vv = self.eval_expr(value);
         if self.terminated {
             return IrVal::Void;
         }
         let esz = self.types().size_of(elem_ty) as i64;
-        if len <= 8 {
+        if len <= most {
             for i in 0..(len as i64) {
                 let off = i * esz;
                 let eaddr = if off == 0 {

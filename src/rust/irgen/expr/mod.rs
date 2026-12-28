@@ -1426,7 +1426,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return self.eval_array_init(elems, ty, Some(d));
                 }
                 HirExprKind::ArrayRepeat { value, len } => {
-                    return self.eval_array_repeat(value, *len, ty, Some(d));
+                    return self.eval_array_repeat(value, *len, ty, Some(d), 8);
+                }
+                HirExprKind::Value(object) if object.data.is_zero() => {
+                    let to = self.agg_dst_addr(d);
+                    return self.write_zero(to, ty);
+                }
+                HirExprKind::Transmute(inner) if self.has_room_for(inner.ty, ty) => {
+                    return self.eval_as(inner, ty, Some(d));
                 }
                 _ => {}
             }
@@ -1477,6 +1484,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let pc = self.m.extern_fn_pcs[eid];
                     IrVal::Scalar(self.b.imm_code(pc))
                 }
+            }
+            HirExprKind::Value(object) if object.data.is_zero() && self.is_vector(ty) => {
+                let to = self.alloc_temp_addr(ty);
+                self.write_zero(to, ty)
             }
             HirExprKind::Value(object) => {
                 let off = self.m.place_of_object(object);
@@ -1554,6 +1565,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let vtable = self.vtable_word(vtable, *vtable_slot as u64);
                 self.wide_pointer(data, vtable, ty)
             }
+            HirExprKind::Transmute(inner) if self.has_room_for(inner.ty, ty) => {
+                self.eval_as(inner, ty, None)
+            }
             HirExprKind::Transmute(inner) => self.eval_transmute(inner, ty),
             HirExprKind::StructInit { fields } => self.eval_struct_init(fields, ty, None),
             HirExprKind::UnionInit(value) => self.eval_union_init(value, ty, None),
@@ -1561,7 +1575,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::TupleInit(elems) => self.eval_tuple_init(elems, ty, None),
             HirExprKind::ArrayInit(elems) => self.eval_array_init(elems, ty, None),
             HirExprKind::ArrayRepeat { value, len } => {
-                self.eval_array_repeat(value, *len, ty, None)
+                self.eval_array_repeat(value, *len, ty, None, 8)
             }
             HirExprKind::Field { base, field_idx } => {
                 let (baddr, bpacked) = self.eval_lvalue_addr(base);
@@ -1775,6 +1789,54 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let data = self.as_scalar(data, e.ty);
         let metadata = metadata(self);
         self.wide_pointer(data, metadata, ty)
+    }
+
+    fn is_vector(&self, ty: TypeId) -> bool {
+        matches!(self.types().get(ty), TypeKind::Struct(s) if s.repr.is_simd)
+    }
+
+    /// The value of the type `ty` whose bytes are all zero, at `to`.
+    pub(super) fn write_zero(&mut self, to: ValueId, ty: TypeId) -> IrVal {
+        let types = self.types();
+        let (size, align) = (types.size_of(ty) as i64, types.align_of(ty).max(1) as u32);
+        self.b.mzero(to, size, align);
+        IrVal::Addr(to)
+    }
+
+    /// Whether a value of the type `inner` can be made in the memory of a value of the type `ty`
+    /// with the same size.
+    fn has_room_for(&self, inner: TypeId, ty: TypeId) -> bool {
+        let types = self.types();
+        let is_object = |ty| types.is_aggregate(ty) && !types.is_zero_sized(ty);
+        is_object(inner)
+            && is_object(ty)
+            && types.size_of(inner) == types.size_of(ty)
+            && types.align_of(inner) <= types.align_of(ty)
+    }
+
+    /// The value of `inner` as one of the type `ty`, which has room for it.
+    fn eval_as(&mut self, inner: &HirExpr, ty: TypeId, dst: Option<AggDst>) -> IrVal {
+        let to = match dst {
+            Some(d) => self.agg_dst_addr(d),
+            None => self.alloc_temp_addr(ty),
+        };
+        match &inner.kind {
+            // `ssa::vector_slots` makes one instruction of the stores of all lanes.
+            HirExprKind::ArrayRepeat { value, len } if self.is_vector(ty) => {
+                let to = Some(AggDst::FreshAddr(to));
+                self.eval_array_repeat(value, *len, inner.ty, to, *len);
+            }
+            _ => {
+                self.eval_part(inner, to, inner.ty, false);
+            }
+        }
+        if self.terminated {
+            return IrVal::Void;
+        }
+        if self.overflow_checks {
+            self.check_tags(to, ty);
+        }
+        IrVal::Addr(to)
     }
 
     /// The bytes of `inner` as a value of the type `ty`.

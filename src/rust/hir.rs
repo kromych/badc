@@ -529,7 +529,7 @@ impl HirData {
     }
 
     /// Whether all bytes have the value 0.
-    fn is_zero(&self) -> bool {
+    pub fn is_zero(&self) -> bool {
         let is_plain = self.addresses.is_empty() && self.unset.is_empty();
         is_plain && self.bytes.iter().all(|&b| b == 0)
     }

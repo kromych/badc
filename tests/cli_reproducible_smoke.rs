@@ -442,6 +442,37 @@ fn environment_knobs_do_not_reach_a_production_build() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The sum overflows with an argument, which C17 6.5p5 leaves undefined.
+const OVERFLOWING: &str = "#include <limits.h>\n\
+                           __attribute__((noinline)) long long next(int x) { return x + 1; }\n\
+                           int main(int argc, char **argv) {\n\
+                           return next(argc > 1 ? INT_MAX : 41) == 42 ? 0 : 3; }\n";
+
+// `BADC_CHECK_MARKS` makes a program stop where a value does not fit its type
+// although the named pass leaves it marked as one that does.
+#[test]
+fn a_marked_value_that_does_not_fit_stops_a_checked_program() {
+    let dir = tempdir("marks");
+    let src = write(&dir, "m.c", OVERFLOWING);
+    for pass in ["drop_redundant_extend::run", "layout::run"] {
+        let exe = dir.join(format!("m{}{}", pass.len(), std::env::consts::EXE_SUFFIX));
+        let args = [
+            "-q",
+            "-O",
+            "-o",
+            exe.to_str().unwrap(),
+            src.to_str().unwrap(),
+        ];
+        let out = run(&dir, &args, &[("BADC_CHECK_MARKS", pass)]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let end = |args: &[&str]| Command::new(&exe).args(args).status().expect("run").code();
+        assert_eq!(end(&[]), Some(0), "{pass}");
+        let checked = cfg!(feature = "codegen_test");
+        assert_eq!(end(&["overflow"]) != Some(3), checked, "{pass}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn multi_tu_wasm32_build_is_byte_for_byte_deterministic() {
     let dir = tempdir("wasm32-multi");

@@ -8,6 +8,8 @@ pub(crate) mod block_plan;
 pub mod bodies;
 pub mod build;
 pub mod cfi;
+#[cfg(feature = "codegen_test")]
+mod check_marks;
 pub mod code_buf;
 #[cfg(feature = "std")]
 pub mod dump;

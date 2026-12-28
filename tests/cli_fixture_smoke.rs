@@ -26,7 +26,9 @@ use common::TempDir;
 mod manifest {
     include!("../src/c5/tests/fixture_manifest.rs");
 }
-use manifest::{BADC_FIXTURES, CLI_A64, CLI_X64, FIXTURES, Fixture, NO_STATUS};
+use manifest::{
+    BADC_FIXTURES, CLI_A64, CLI_X64, ELF, ELF_X64, FIXTURES, Fixture, NATIVE, NO_STATUS,
+};
 
 /// The manifest's row of `name`.
 fn row(name: &str) -> &'static Fixture {
@@ -485,6 +487,81 @@ fn linked_image_fixtures_run_on_the_native_target() {
         LINKED_IMAGE_RUN_FIXTURES.len() * 2,
         failures.join("\n  ")
     );
+}
+
+/// Fixtures whose programs overflow a signed type on purpose, which C17
+/// 6.5p5 leaves undefined.
+const OVERFLOWING_FIXTURES: &[&str] = &[
+    "add_three_operand_lea.c",
+    "gcc_vector_arith_ops.c",
+    "return_low_word.c",
+    "stacked_sign_extend_collapse.c",
+    "struct_stack_param_tail.c",
+    "vector_arithmetic_in_whole_registers.c",
+    "wrap_signed.c",
+    "zero_test_of_a_wrapped_result.c",
+];
+
+/// A pass can mark a value as one that fits its type, and later passes rely
+/// on that. `BADC_CHECK_MARKS` makes a program stop where such a value does
+/// not fit; each fixture that runs on this host ends as without the check.
+#[test]
+fn marked_values_fit_their_types_in_every_fixture() {
+    let runner = match (std::env::consts::OS, std::env::consts::ARCH) {
+        _ if !cfg!(feature = "codegen_test") => return,
+        ("macos", "aarch64") => NATIVE,
+        ("linux", "aarch64") => ELF,
+        ("linux", "x86_64") => ELF_X64,
+        _ => return,
+    };
+    let fixtures: Vec<&Fixture> = (FIXTURES.iter())
+        .filter(|f| f.exit != NO_STATUS && f.kept_off() & runner == 0)
+        .filter(|f| !OVERFLOWING_FIXTURES.contains(&f.name))
+        .collect();
+    let (dir, tmp) = (fixtures_dir(), TempDir::new("badc-cli-marks"));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failures = std::sync::Mutex::new(Vec::new());
+    let check = || {
+        while let Some(f) = fixtures.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            let src = dir.join(f.name);
+            let flags = snapshot_flags(&src);
+            if flags.iter().any(|flag| flag == "-c") {
+                continue;
+            }
+            // How the program ends, checked after `pass` or not at all.
+            let end = |pass: &str| {
+                let exe = tmp.join(format!("{}{}", f.name, pass.len()));
+                let built = Command::new(env!("CARGO_BIN_EXE_badc"))
+                    .env("BADC_CHECK_MARKS", pass)
+                    .args(["-q", "-w", "-O"])
+                    .args(&flags)
+                    .arg("-o")
+                    .arg(&exe)
+                    .arg(&src)
+                    .output()
+                    .expect("run badc");
+                assert!(built.status.success(), "{} does not build", f.name);
+                let status = run_with_deadline(&exe, 60);
+                let _ = std::fs::remove_file(&exe);
+                status
+            };
+            for pass in ["passes::drop_redundant_extend::run", "passes::layout::run"] {
+                let ended = end(pass);
+                // The status in the table is not the one at -O for a few.
+                if ended != Some(f.exit) && ended != end("no pass") {
+                    let line = format!("{} after {pass}: {ended:?}, not {}", f.name, f.exit);
+                    failures.lock().unwrap().push(line);
+                }
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(check);
+        }
+    });
+    let failures = failures.into_inner().unwrap();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 // A quoted `#include "header"` resolves against the directory of the

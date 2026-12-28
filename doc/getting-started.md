@@ -291,7 +291,10 @@ These help when badc itself is the suspect:
 * A badc built with the `codegen_test` feature prints each function's SSA
   after every pass whose name contains `BADC_DUMP_AFTER` (`all` for every
   pass), for the functions `BADC_DUMP_FN` names, comma-separated: the first
-  pass whose output is wrong.
+  pass whose output is wrong. With `BADC_CHECK_MARKS=<pass>`, by the end of
+  the name, the program traps where a value does not fit its type although
+  the pass leaves it marked as one that does. Either the program overflows,
+  or a pass up to there is wrong.
 
 ## C as a script
 

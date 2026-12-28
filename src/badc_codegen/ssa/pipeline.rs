@@ -215,6 +215,8 @@ impl Pipeline {
         pass: impl FnOnce(&mut Funcs) -> R,
     ) -> R {
         let r = time_pass_arch(label, self.arch, || pass(funcs));
+        #[cfg(feature = "codegen_test")]
+        super::check_marks::after_pass(funcs, label, self.arch);
         self.after(funcs, label);
         r
     }

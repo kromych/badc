@@ -94,10 +94,10 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     debug too. The profiles, filters, and test lists for all three are
     in `scripts/frontend_checks.py`.
   * on the Linux and macOS lanes, `scripts/shape_fuzz.py --count 20`: 20 generated
-    programs each of ten constructs csmith does not emit (designated initializers
-    that override one another, structure layout, structures passed between badc
-    and the lane's own compiler, floating point, `__int128`, `switch`,
-    variable-length arrays, ...), built by the lane's reference compiler and by
+    programs from each of its generators of what csmith does not emit (designated
+    initializers that override one another, structure layout, structures passed
+    between badc and the lane's own compiler, floating point, `__int128`, `switch`,
+    variable-length arrays, lanes of vectors, ...), built by the lane's reference compiler and by
     badc at -O0 and -O, the outputs compared, and 20 of those programs with
     tokens cut, dropped and replaced, which badc has to end with a diagnostic
     or an object. On the Linux lanes 20 more go through the reference

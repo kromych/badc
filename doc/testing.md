@@ -269,6 +269,12 @@ links every pairing with badc. Where a generator cannot rule out undefined
 behavior by construction, the reference build traps on it and the program is
 skipped.
 
+Two generators aim at what an optimizer takes for granted. `offsets` makes an
+`int` with each kind of operation, load, call, and parameter that leaves other
+bits above the low word of its register, and uses it as the offset, the start,
+or the bound of a loop over arrays. `lanes` writes and copies vectors by lanes,
+often with writes that nothing reads.
+
 The `mutated` generator takes another generator's program and cuts it short
 or drops, repeats, swaps and replaces tokens. Nothing is compared: `badc -c`
 at `-O0` and `-O` has to end each with a diagnostic or an object, and a

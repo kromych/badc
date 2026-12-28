@@ -52,6 +52,13 @@ The generators:
                 step, up, down, in inner loops, by turns, and in the functions
                 that they call, into an object that the caller reads and
                 writes on both sides of the call
+  lanes         lanes written into vectors of 8 to 32 bytes, copies whose lanes
+                are replaced and partly or never read while the first one is
+                stored, vectors that `if`s and loops change, and constants
+  offsets       an `int` from an operation, a conversion, a load, a call, or a
+                parameter that can leave other bits above the low word of its
+                register, as an offset, a start, or a bound of loops over
+                arrays, in constant accesses, comparisons, and conversions
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -1518,6 +1525,315 @@ def gen_pressure(rnd):
     return Case({"main.c": src + "    }\n    return 0;\n}\n"}, ["-O1"] + SANITIZE)
 
 
+# --- lanes -------------------------------------------------------------------
+
+
+# name: (lanes, element, bytes of an element)
+VECTORS = {
+    "v2f": (2, "float", 4), "v2i": (2, "int", 4), "v4i": (4, "int", 4), "v4f": (4, "float", 4),
+    "v2l": (2, "long long", 8), "v2d": (2, "double", 8), "v8s": (8, "short", 2), "v16c": (16, "signed char", 1),
+    "v8i": (8, "int", 4), "v8f": (8, "float", 4), "v4l": (4, "long long", 8), "v4d": (4, "double", 8),
+}
+
+
+def vector_function(rnd, f):
+    """Function `f` over one vector type. Whole numbers, kept small, make the floating lanes exact."""
+    name = rnd.choice(list(VECTORS))
+    lanes, element, width = VECTORS[name]
+    size, floating = lanes * width, element in ("float", "double")
+    others = [o for o, (n, _, w) in VECTORS.items() if o != name and n * w == size]
+    names = [f"v{i}" for i in range(rnd.randint(2, 4))]
+    serial = itertools.count()
+
+    def var():
+        return rnd.choice(names)
+
+    def scalar(depth=0):
+        pick = rnd.random()
+        if pick < .5:
+            return f"{var()}[{rnd.randrange(lanes)}]"
+        if pick < .75 or depth > 1:
+            return rnd.choice(["x", "x", f"({element})c"])
+        if pick < .85:
+            return str(rnd.randrange(-30, 30))
+        return f"({element})({scalar(depth + 1)} {rnd.choice('+-')} {scalar(depth + 1)})"
+
+    def of(values):
+        return f"({name}){{{', '.join(values)}}}"
+
+    def vector():
+        shape = rnd.randrange(8)
+        if shape == 0:
+            return of(f"({element})({scalar()})" for _ in range(lanes))
+        if shape == 1:
+            order, source = rnd.sample(range(lanes), lanes), var()
+            return of(f"{source}[{i}]" for i in order)
+        if shape == 2:
+            return of([str(rnd.randrange(-9, 9))] * lanes)
+        if shape == 3:
+            return of(str(rnd.randrange(-40, 40)) for _ in range(lanes))
+        if shape == 4:
+            return f"in[{rnd.randrange(3)}]"
+        if shape == 5:
+            return var()
+        return f"{var()} {rnd.choice('+-')} {var()}" + ("" if floating else f" {rnd.choice('^&|')} {var()}")
+
+    def bounded(v):
+        if not floating:
+            return []
+        return [f"for (int i = 0; i < {lanes}; i++) if ({v}[i] > 1000 || {v}[i] < -1000) {v}[i] = i;"]
+
+    def replaced_copy():
+        first, copy = var(), f"w{next(serial)}"
+        lines = [f"{name} {copy} = {first};"]
+        if rnd.random() < .7:
+            lines.insert(rnd.randrange(2), f"out[{rnd.randrange(4)}] = {first};")
+        written = rnd.sample(range(lanes), rnd.choice([1, lanes - 1, lanes, lanes]))
+        lines += [f"{copy}[{i}] = ({element})({scalar()});" for i in written]
+        if rnd.random() < .35:
+            lines.append(f"h += (u64)(long long){copy}[{rnd.randrange(lanes)}];")
+        if rnd.random() < .3:
+            v = var()
+            lines += [f"{v} = {copy};", *bounded(v)]
+        return lines
+
+    def statement(depth):
+        pick, v = rnd.random(), var()
+        if pick < .2:
+            return [f"{v}[{rnd.randrange(lanes)}] = ({element})({scalar()});", *bounded(v)]
+        if pick < .32:
+            return replaced_copy()
+        if pick < .42:
+            return [f"{v} = {vector()};", *bounded(v)]
+        if pick < .5:
+            return [f"out[{rnd.randrange(4)}] = {v};"]
+        if pick < .56:
+            return [f"h = hash(h, &{v}, {size});"]
+        if pick < .62:
+            return [f"if (c & {1 << rnd.randrange(3)}) {v} = {var()};"]
+        if pick < .67 and others:
+            other = rnd.choice(others)
+            write = f"q[{rnd.randrange(VECTORS[other][0])}] = {rnd.randrange(1, 60)};"
+            return [f"{{ {other} q; memcpy(&q, &{v}, sizeof q); {write} h = hash(h, &q, sizeof q); }}"]
+        if pick < .72:
+            half = size // 2
+            to, start = rnd.choice([0, half]), rnd.choice([0, half]) + rnd.randrange(2) * size
+            return [f"memcpy((char *)&{v} + {to}, (const char *)in + {start}, {half});"]
+        if pick < .77:
+            return [f"{v}[(c + {rnd.randrange(8)}) & {lanes - 1}] = ({element}){rnd.randrange(-9, 9)};"]
+        if pick < .81:
+            return [f"x = ({element}){scalar()};", "if (x > 1000 || x < -1000) x = 3;"]
+        if depth > 1:
+            return [f"h = h * 33 + (u64)(long long){v}[{rnd.randrange(lanes)}];"]
+        body = block(depth + 1, rnd.randint(1, 4))
+        if pick < .91:
+            test = rnd.choice([f"c & {1 << rnd.randrange(3)}", f"{scalar()} > 0"])
+            return [f"if ({test}) {{", *body, "} else {", *block(depth + 1, rnd.randint(0, 3)), "}"]
+        i, trips = f"j{next(serial)}", rnd.choice(["c", "3", "(c & 3)", "4"])
+        if rnd.random() < .3:
+            body.append(f"if (h & {1 << rnd.randrange(4)}) {rnd.choice(['break', 'continue'])};")
+        return [f"for (int {i} = 0; {i} < {trips}; {i}++) {{", *body, "}"]
+
+    def block(depth, count):
+        return [line for _ in range(count) for line in statement(depth)]
+
+    starts = [f"{name} {v} = {rnd.choice([f'in[{i % 3}]', 'a', f'make_{name}(c + {i})'])};" for i, v in enumerate(names)]
+    lines = ["u64 h = 1;", *starts, *block(0, rnd.randint(3, 9)), f"h = hash(h, &{var()}, {size});", "return h;"]
+    head = f"__attribute__((noinline)) static u64 f{f}({name} *out, const {name} *in, {name} a, {element} x, int c) {{\n"
+    return name, element, head + "".join(f"    {line}\n" for line in lines) + "}\n"
+
+
+def gen_lanes(rnd):
+    src = "#include <stdio.h>\n#include <string.h>\ntypedef unsigned long long u64;\nstatic volatile int one = 1;\n"
+    src += ("static u64 hash(u64 h, const void *p, int n) {\n    const unsigned char *b = p;\n"
+            "    for (int i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001B3ULL;\n    return h;\n}\n")
+    for name, (lanes, element, width) in VECTORS.items():
+        src += f"typedef {element} {name} __attribute__((vector_size({lanes * width})));\n"
+        src += (f"static {name} make_{name}(int k) {{\n    {name} v;\n    for (int i = 0; i < {lanes}; i++) "
+                f"v[i] = ({element})((k + i * 5) * 11 % 97 - 40);\n    return v;\n}}\n")
+    calls = ""
+    for f in range(6):
+        name, element, text = vector_function(rnd, f)
+        src += text
+        calls += (f"        {{\n            {name} out[4], in[3];\n"
+                  f"            for (int i = 0; i < 4; i++) out[i] = make_{name}(i + 50 * one);\n"
+                  f"            for (int i = 0; i < 3; i++) in[i] = make_{name}(k * 7 + i * one);\n"
+                  f"            s = hash(s * 31 + f{f}(out, in, make_{name}(k + 20), ({element})(k - 4), k), out, sizeof out);\n"
+                  f'            printf("f{f} %d: %llx\\n", k, s);\n        }}\n')
+    src += f"int main(void) {{\n    u64 s = 1;\n    for (int k = 0; k < 9; k++) {{\n{calls}    }}\n    return 0;\n}}\n"
+    return Case({"main.c": src}, ["-O1", "-fwrapv"])
+
+
+# --- offsets -------------------------------------------------------------------
+
+WORD = 1 << 32
+
+
+def rotated(value, by):
+    return (value << by | value >> (32 - by)) % WORD
+
+
+def wrapped_int(rnd):
+    """The types of two operands, an `int` expression of them, and the operands for a value of it. The register that holds the
+    result has, or can have, other bits above its low word than its sign: after a wrap, a conversion, a 32-bit operation, a
+    load, or a call, and in a parameter."""
+    odd, other, down = rnd.randrange(3, WORD, 2), rnd.randrange(WORD), rnd.randint(2, 9)
+    high, by, count = rnd.randrange(1, 1 << 30), rnd.randint(1, 31), rnd.randint(0, 31)
+    few = rnd.randint(1, 20)
+    sign = lambda v: -1 if v < 0 else 1
+    swapped = lambda v: int.from_bytes((v % WORD).to_bytes(4, "little"), "big")
+    inverse = lambda v: v * pow(odd, -1, WORD) % WORD
+    product = lambda v: (f"(int)(word({odd}u) * word({inverse(v)}u))", 0)
+    pair = lambda v: (odd, inverse(v))
+    return rnd.choice([
+        ("unsigned", "unsigned", "(int)(X * Y)", pair),
+        ("unsigned", "unsigned", "(int)(X + Y)", lambda v: (other, (v - other) % WORD)),
+        ("unsigned", "unsigned", "(int)(X - Y)", lambda v: (other, (other - v) % WORD)),
+        ("unsigned", "unsigned", "(int)(X ^ Y)", lambda v: (other, other ^ v % WORD)),
+        ("unsigned", "unsigned", "(int)~(X + Y)", lambda v: (other, (~v - other) % WORD)),
+        ("unsigned", "unsigned", "(short)(X * Y)", lambda v: (odd, v * pow(odd, -1, 1 << 16) % (1 << 16))),
+        ("unsigned", "unsigned", "(signed char)(X * Y)", lambda v: (odd, v * pow(odd, -1, 1 << 8) % (1 << 8))),
+        ("long long", "int", "(int)(X + Y)", lambda v: (high * WORD + v % WORD, 0)),
+        ("long long", "int", "(int)(X - Y)", lambda v: (-high * WORD + v % WORD, 0)),
+        ("unsigned long long", "int", "(int)(X >> Y)", lambda v: (v % WORD << 32 | high, 32)),
+        # 32-bit shifts, rotates, byte swaps, and bit counts.
+        ("int", "int", "X >> Y", lambda v: ((v << few) + high % (1 << few), few)),
+        ("unsigned", "int", "(int)(X << Y) >> Y", lambda v: (v % (1 << 32 - few) | other << 32 - few & 0xFFFFFFFF, few)),
+        ("unsigned", "int", "(int)(X << Y | X >> (32 - Y))", lambda v: (rotated(v % WORD, 32 - by), by)),
+        ("unsigned", "int", "(int)(X >> Y | X << (32 - Y))", lambda v: (rotated(v % WORD, by), by)),
+        ("unsigned", "int", "(int)__builtin_bswap32(X) + Y", lambda v: (swapped(v), 0)),
+        ("unsigned", "int", "(short)__builtin_bswap16((unsigned short)X) + Y", lambda v: (swapped(v) >> 16, 0)),
+        ("unsigned", "int", "__builtin_popcount(X) - Y", lambda v: ((1 << count) - 1, count - v)),
+        ("unsigned", "int", "__builtin_clz(X) - Y", lambda v: (1 << 31 - count, count - v)),
+        ("unsigned long long", "int", "__builtin_ctzll(X) - Y", lambda v: (high * 2 + 1 << count, count - v)),
+        ("int", "int", "X / Y", lambda v: (v * down + sign(v) * (abs(v) % down), down)),
+        ("int", "int", "X % Y", lambda v: (sign(v) * (abs(v) + 3 * (abs(v) + down)), abs(v) + down)),
+        # Selects, comparisons, and conversions.
+        ("unsigned", "unsigned", "(int)(Y & 1 ? X : X ^ Y)", lambda v: ((v % WORD) if other & 1 else v % WORD ^ other, other)),
+        ("int", "int", "(X > Y ? X : Y)", lambda v: (v, v - down)),
+        ("int", "int", "(X > Y) - (X < Y) + X - 1", lambda v: (v, v - down)),
+        ("double", "double", "(int)(X * Y)", lambda v: (v * 2, 0.5)),
+        ("float", "int", "(int)X + Y", lambda v: (v, 0)),
+        ("double", "int", "(int)(long long)X + Y", lambda v: (high % (1 << 20) * WORD + v % WORD, 0)),
+        ("double", "int", "(int)(unsigned)X + Y", lambda v: (v % WORD, 0)),
+        ("double", "int", "(short)(long long)X + Y", lambda v: ((other >> 16) * (1 << 16) + v % (1 << 16), 0)),
+        ("double", "int", "(signed char)(unsigned)X + Y", lambda v: ((other >> 8) * (1 << 8) + v % (1 << 8), 0)),
+        # Loads, bit-fields, atomic operations, vector lanes, and asm outputs.
+        ("unsigned *", "int", "(int)*X + Y", lambda v: (f"&(unsigned){{ {v % WORD}u }}", 0)),
+        ("short *", "int", "*X + Y", lambda v: (f"&(short){{ {v} }}", 0)),
+        ("signed char *", "int", "*X + Y", lambda v: (f"&(signed char){{ {v} }}", 0)),
+        ("unsigned char *", "int", "(signed char)*X + Y", lambda v: (f"&(unsigned char){{ {v % 256} }}", 0)),
+        ("struct B *", "int", "X->b + Y", lambda v: (f"&(struct B){{ 3, {v} }}", 0)),
+        ("int *", "int", "__atomic_fetch_add(X, Y, __ATOMIC_SEQ_CST)", lambda v: (f"&(int){{ {v} }}", 5)),
+        ("int *", "int", "__atomic_exchange_n(X, Y, __ATOMIC_SEQ_CST)", lambda v: (f"&(int){{ {v} }}", 5)),
+        ("int *", "int", "__atomic_load_n(X, __ATOMIC_ACQUIRE) - Y", lambda v: (f"&(int){{ {v + 5} }}", 5)),
+        ("int", "int", "((I4){ Y, X, 7, 9 } + (I4){ 0, 1, 2, 3 })[1] - 1", lambda v: (v, 3)),
+        ("unsigned", "unsigned", "through((int)(X * Y))", pair),
+        ("unsigned", "unsigned", "second((int)(X * Y))", pair),
+        # The results of calls, and parameters.
+        ("int", "int", "sum(X, Y)", lambda v: (v - 7, 7)),
+        ("unsigned", "unsigned", "wrap(X, Y)", pair),
+        ("unsigned", "unsigned", "(int)uwrap(X, Y)", pair),
+        ("unsigned", "unsigned", "swrap(X, Y)", lambda v: (odd, v * pow(odd, -1, 1 << 16) % (1 << 16))),
+        ("unsigned", "unsigned", "(*indirect)(X, Y)", pair),
+        ("unsigned", "unsigned", "varied(1, (int)(X * Y))", pair),
+        ("int", "int", "X", product),
+        ("int", "int", "X + Y", product),
+        ("short", "int", "X + Y", lambda v: (f"(short)(word({odd}u) * word({inverse(v)}u))", 0)),
+    ])
+
+
+OFFSET_PRELUDE = """#include <stdarg.h>
+#include <stdio.h>
+#define N __attribute__((noinline))
+typedef unsigned long long u64;
+typedef int I4 __attribute__((vector_size(16)));
+struct B { signed a : 4; signed b : 9; };
+static unsigned char bytes[64];
+N unsigned word(unsigned x) { return x; }
+N int sum(int a, int b) { return a + b; }
+N int wrap(unsigned a, unsigned b) { return (int)(a * b); }
+N unsigned uwrap(unsigned a, unsigned b) { return a * b; }
+N short swrap(unsigned a, unsigned b) { return (short)(a * b); }
+N int varied(int n, ...) { va_list l; va_start(l, n); int r = va_arg(l, int); va_end(l); return r; }
+int (*volatile indirect)(unsigned, unsigned) = wrap;
+#ifdef __wasm__
+static inline int through(int x) { return x; }
+static inline int second(int x) { return x; }
+#else
+static inline int through(int x) { int r; __asm__("" : "=r"(r) : "0"(x)); return r; }
+static inline int second(int x) { int r, s; __asm__("" : "=r"(r), "=r"(s) : "0"(1), "1"(x)); return r == 1 ? s : 0; }
+#endif
+"""
+
+
+def constant(ty, value):
+    suffix = {"unsigned": "u", "long long": "LL", "unsigned long long": "ULL"}.get(ty, "")
+    return value if isinstance(value, str) else repr(float(value)) if ty in ("float", "double") else f"({value}{suffix})"
+
+
+def offset_statement(rnd, names, element):
+    """A loop over the arrays around `p` and `q`, an access of them, or another use, with one of `names`: each is at most 40 from
+    zero, and each index within 400 of the pointer."""
+    trip, step = rnd.choice([3, 16, 32, 61, 64, 64, 64, 100]), rnd.randint(1, 9)
+    n, m = rnd.choice(names), rnd.choice(names)
+    head, i = rnd.choice([(f"int i = 0; i < {trip}; i++", "i")] * 5 + [
+        ("int i = 0; i < c; i++", "i"), (f"long i = 0; i < {trip}; i++", "i"), (f"int i = {trip} - 1; i >= 0; i--", "i"),
+        (f"int i = 0; i < {trip}; i += 2", "i"), (f"unsigned i = 0; i < {trip}; i++", "(int)i")])
+
+    def at(v):
+        return rnd.choice([f"{v} + {i}"] * 4 + [
+            f"{i} + {v}", f"{i} - {v}", f"2 * {v} + {i}", f"{v} + 1 + {i}", f"{v} + 2 * {i}", f"{v} - {i}",
+            f"({v} & 63) + {i}", f"{v} * 3 + {i}", f"{v} - {m} + {i}"])
+
+    place, value = at(n), f"({element})(q[{at(n)}] + {step})"
+    body = rnd.choice([
+        f"p[{place}] = {value};", f"p[{place}] = {value};", f"p[{at(m)}] = {value};", f"p[{place}] += {value};",
+        f"p[{place}] = ({element})(i + {step});", f"t += q[{place}];", f"t += {n} + (int)i;",
+        f"h = (h ^ (u64)(long long)q[{place}]) * 0x100000001B3ULL;", f"{{ p[{place}] = {value}; t += q[{at(m)}]; }}"])
+    return rnd.choice([f"    for ({head}) {body}\n"] * 7 + [
+        f"    for (int i = {n}; i < {rnd.randint(41, 90)}; i++) p[i] = ({element})(q[i] + {step});\n",
+        f"    for (int i = {-rnd.randint(41, 90)}; i < {n}; i++) p[i] = ({element})(q[i] + {step});\n",
+        f"    for (int j = 0; j < 3; j++)\n        for (int i = 0; i < 32; i++) p[{n} + 40 * j + i] = ({element})(q[{m} + i] + j);\n",
+        f"    h += (u64)(long long)({n} {rnd.choice('+-')} {step}){rnd.choice(['', ' + 1', ' - 7'])};\n"
+        f"    for (int i = 0; i < 64; i++) h = (h ^ bytes[i]) * 0x100000001B3ULL;\n",
+        f"    p[{n} + 1] = {step};\n    p[{n} + c] = {step + 1};\n    t += p[{n} + 1];\n    p[{m} + 2] = p[{n} + 1];\n",
+        f"    h = h * 31 + (u64){n} + (u64)({n} {rnd.choice(['<', '>=', '==', '!='])} {rnd.choice([m, -step])});\n",
+        f"    h += (u64)(long long)((double){n} * 3) ^ (u64)((long long){n} * {1 << step});\n",
+        f"    switch ({n}) {{ case -3: h += 5; break; case -2: h ^= 9; break; case -1: h *= 7; break; case 0: h--; break; "
+        f"case {step}: h += 3; }}\n",
+        f"    if (p + {n} < p + {m}) h ^= (u64)(q + {n} - q);\n",
+        f"    h ^= (u64)(long long)(({n} - 100) / {step} + ({n} - 100) % {step + 1}) + (u64)(long long)sum({n}, {step});\n"])
+
+
+def gen_offsets(rnd):
+    src, calls = OFFSET_PRELUDE, ""
+    for f in range(8):
+        element = rnd.choice(["int", "int", "unsigned", "short", "signed char", "long long", "float", "double"])
+        ints = [wrapped_int(rnd) for _ in range(rnd.randint(1, 3))]
+        params = "".join(f", {a} x{k}, {b} y{k}" for k, (a, b, *_) in enumerate(ints))
+        names = [f"n{k}" for k in range(len(ints))]
+        named = lambda k, text: re.sub(r"\b[XY]\b", lambda operand: operand[0].lower() + str(k), text)
+        lines = "".join(f"    int n{k} = {named(k, text)};\n" for k, (_, _, text, _) in enumerate(ints))
+        if len(names) > 1 and rnd.random() < 0.4:
+            lines += f"    int j = c > 2 ? {names[0]} : {names[1]};\n"
+            names.append("j")
+        lines += "".join(offset_statement(rnd, names, element) for _ in range(rnd.randint(1, 3)))
+        total = "double" if element in ("float", "double") else "long long"
+        src += (f"N u64 f{f}({element} *p, const {element} *q, int c{params}) {{\n    u64 h = 1;\n"
+                f"    {total} t = 0;\n{lines}    return h * 31 + (u64)(long long)t;\n}}\n")
+        for value in (rnd.randint(-40, -1), rnd.randint(0, 40), rnd.randint(-40, 40)):
+            args = "".join(f", {constant(a, x)}, {constant(b, y)}" for a, b, _, of in ints
+                           for x, y in [of(rnd.choice([value, value, rnd.randint(-40, 40)]))])
+            calls += (f"    {{\n        static {element} to[1024], from[1024];\n"
+                      f"        for (int i = 0; i < 1024; i++) from[i] = ({element})(i * 7 % 101 - 50);\n"
+                      f"        u64 r = f{f}(to + 512, from + 512, {rnd.randint(1, 5)}{args});\n"
+                      f"        for (unsigned i = 0; i < sizeof to; i++) r = (r ^ ((const unsigned char *)to)[i]) * 0x100000001B3ULL;\n"
+                      f'        printf("f{f}: %llx\\n", r);\n        fflush(stdout);\n    }}\n')
+    src += f"int main(void) {{\n    for (int i = 0; i < 64; i++) bytes[i] = (unsigned char)(i * 37);\n{calls}    return 0;\n}}\n"
+    return Case({"main.c": src}, ["-O1", *SANITIZE])
+
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -1593,6 +1909,8 @@ GENERATORS = {
     "iterators": gen_iterators,
     "pressure": gen_pressure,
     "pointers": gen_pointers,
+    "lanes": gen_lanes,
+    "offsets": gen_offsets,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }

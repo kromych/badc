@@ -67,9 +67,6 @@ struct SwitchArmOperand<'h> {
     covered: &'h [(BigInt, BigInt)],
 }
 
-/// The most values one `inline` prong is expanded to.
-const MAX_INLINE_PRONG_VALUES: i128 = 1 << 16;
-
 /// What a pass over the `break`s to a label makes of each one's operand,
 /// given the operand, if any, and the `break`'s span.
 type BreakOperandFn<'a, 'f> =

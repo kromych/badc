@@ -902,10 +902,12 @@ impl Sema {
                 let ty = u.fields.get(*i).map_or(TypeId::VOID, |f| f.ty);
                 (Some(ComptimePathStep::Field(*i)), ty, (**payload).clone())
             }
-            (ComptimeVal::Error(code), TypeKind::ErrorSet(names)) if !names.is_empty() => {
+            (ComptimeVal::Error(_) | ComptimeVal::RuntimeValue, TypeKind::ErrorSet(names))
+                if !names.is_empty() =>
+            {
                 let mut names = names.clone();
                 let mut codes = Vec::new();
-                if prong.is_inline {
+                if let (true, ComptimeVal::Error(code)) = (prong.is_inline, &cond.val) {
                     codes.push(*code);
                 } else {
                     let listed = if prong.is_else {
@@ -930,8 +932,20 @@ impl Sema {
             _ => None,
         };
         let mut result = self.bind_payload(by_ptr, place.clone(), (cond.ty, step), ty, val);
+        // A capture of several fields has the type of them all.
+        let at = prong.capture.as_ref().map_or(prong.span, |c| c.span);
+        let group = match prong.is_inline {
+            true => Vec::new(),
+            false => self.selected_fields(cond.ty, &checked[index]),
+        };
         if !by_ptr {
-            return result;
+            return match group.len() > 1 {
+                true => match self.capture_type((file, at), cond.ty, &group, None) {
+                    Some(ty) => self.coerce_comptime(file, at, result, ty),
+                    None => result,
+                },
+                false => result,
+            };
         }
         let attrs = match place {
             Some((_, _, attrs)) => attrs,
@@ -950,23 +964,10 @@ impl Sema {
         result.ty = self
             .types
             .place_ptr(ty, self.types.field_place(attrs, cond.ty, i));
-        if !prong.is_inline
-            && prong.cases.len() > 1
-            && let TypeKind::Union(u) = self.types.get(cond.ty).clone()
+        if group.len() > 1
+            && let Some(ty) = self.capture_type((file, at), cond.ty, &group, Some(attrs))
         {
-            for &(at, ref tag) in &checked[index].values {
-                let Some(i) = u.field_with_tag(&self.types, &tag.val) else {
-                    continue;
-                };
-                let place = self.types.field_place(attrs, cond.ty, i);
-                let fptr = self.types.place_ptr(u.fields[i].ty, place);
-                result.ty = self.peer_type_at(
-                    file,
-                    prong.span,
-                    Peer::typed(result.ty, None),
-                    Peer::typed(fptr, Some(at)),
-                );
-            }
+            result.ty = ty;
         }
         result
     }

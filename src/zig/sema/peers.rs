@@ -142,27 +142,58 @@ impl Sema {
     /// destructuring, which Zig stores element by element: a tuple's elements
     /// join as values of their own.
     pub fn peer_types_in(&mut self, file: FileId, at: Span, peers: &[Peer], elems: bool) -> TypeId {
+        self.resolve_peers((file, at), peers, elems)
+            .unwrap_or_else(|(first, mut lines)| {
+                let (_, msg) = lines.remove(0);
+                self.err_with_notes(file, at, &msg, lines);
+                first
+            })
+    }
+
+    /// The peer type of the payloads that a capture at `at` takes, or with
+    /// `by_ref` of the pointers to them.
+    pub fn capture_peers(
+        &mut self,
+        (file, at): (FileId, Span),
+        peers: &[Peer],
+        by_ref: bool,
+    ) -> Option<TypeId> {
+        let (_, mut lines) = match self.resolve_peers((file, at), peers, false) {
+            Ok(ty) => return Some(ty),
+            Err(conflict) => conflict,
+        };
+        if by_ref {
+            let note = "this coercion is only possible when capturing by value";
+            lines.push((at, String::from(note)));
+        }
+        self.err_with_notes(file, at, "capture group with incompatible types", lines);
+        None
+    }
+
+    /// The peer type of `peers`, or the first one's type and the lines that
+    /// tell of the conflict.
+    fn resolve_peers(
+        &mut self,
+        (file, at): (FileId, Span),
+        peers: &[Peer],
+        elems: bool,
+    ) -> Result<TypeId, (TypeId, Vec<(Span, String)>)> {
         // A branch that does not complete is no peer.
         let mut live = peers.iter().filter(|p| p.ty != TypeId::NORETURN);
         let Some(first) = live.next() else {
-            return TypeId::NORETURN;
+            return Ok(TypeId::NORETURN);
         };
         if live.all(|p| p.ty == first.ty) {
-            return first.ty;
+            return Ok(first.ty);
         }
         let slots: Vec<Slot> = (peers.iter())
             .map(|p| (p.ty != TypeId::NORETURN).then_some((p.ty, p.known)))
             .collect();
-        match self.join_peers((file, at), slots, elems) {
-            Ok(ty) => ty,
-            Err(conflict) => {
-                self.report_conflict((file, at), peers, conflict);
-                first.ty
-            }
-        }
+        (self.join_peers((file, at), slots, elems))
+            .map_err(|conflict| (first.ty, self.conflict_lines(at, peers, conflict)))
     }
 
-    fn report_conflict(&mut self, (file, at): (FileId, Span), peers: &[Peer], conflict: Conflict) {
+    fn conflict_lines(&self, at: Span, peers: &[Peer], conflict: Conflict) -> Vec<(Span, String)> {
         let mut types: Vec<TypeId> = peers.iter().map(|p| p.ty).collect();
         let mut lines: Vec<(Span, String)> = Vec::new();
         let mut conflict = conflict;
@@ -181,8 +212,7 @@ impl Sema {
         for (i, name) in &names {
             lines.extend(peers[*i].at.map(|at| (at, format!("type `{name}` here"))));
         }
-        let (_, msg) = lines.remove(0);
-        self.err_with_notes(file, at, &msg, lines);
+        lines
     }
 
     fn strategy_of(&self, ty: TypeId) -> Strategy {

@@ -3,21 +3,20 @@
 use super::super::EvalSite;
 use super::super::Peer;
 use super::super::comptime_val::*;
-use super::super::switch_cover::CheckedProng;
-use super::{
-    FnAnalyzer, LocalEntry, MAX_INLINE_PRONG_VALUES, ResultLoc, Scope, SwitchArmOperand,
-    take_sole_constant,
-};
+use super::super::switch_cover::{CheckedProng, SelectedField};
+use super::{FnAnalyzer, LocalEntry, ResultLoc, Scope, SwitchArmOperand, take_sole_constant};
 use crate::badc_codegen::bigint::BigInt;
 use crate::zig::ast::*;
 use crate::zig::hir::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
 use alloc::boxed::Box;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+
+/// The union fields and the values that one arm of a prong stands for.
+type SwitchArmItems = (Vec<SelectedField>, Vec<(BigInt, BigInt)>);
 
 impl<'a> FnAnalyzer<'a> {
     /// The handler `e` of an error captured as `capture`. As Zig's
@@ -195,28 +194,31 @@ impl<'a> FnAnalyzer<'a> {
                 else_prong = Some(p);
                 continue;
             }
-            let ranges = arm_cases.ranges;
-            let arms: Vec<Vec<(BigInt, BigInt)>> = if p.is_inline {
-                self.inline_prong_values(&ranges, p.span)
-                    .into_iter()
-                    .map(|v| vec![(v.clone(), v)])
-                    .collect()
+            let fields = self.sema.selected_fields(cond_ty, &arm_cases);
+            let arms: Vec<_> = if p.is_inline {
+                let site = (self.file, p.span);
+                let values = self.sema.inline_prong_values(site, &arm_cases.ranges);
+                let arm = |v| self.inline_arm(cond_ty, v, p.span);
+                values.into_iter().map(arm).collect()
             } else {
-                vec![ranges]
+                vec![(fields, arm_cases.ranges)]
             };
-            for ranges in arms {
-                let field = self.union_field_for(cond_ty, &ranges);
+            for (fields, ranges) in arms {
                 let body = if self.uninhabited_switch_arm(cond_ty, &ranges, false) {
                     self.unreachable_expr(p.span)
                 } else {
-                    self.check_switch_arm(p, &arm, field, &ranges, rl)
+                    self.check_switch_arm(p, &arm, &fields, &ranges, rl)
                 };
                 cases.push(HirSwitchCase { ranges, body });
             }
         }
         if let Some(p) = else_prong {
             let expanded = match p.is_inline {
-                true => self.inline_else_values(tag_ty, &cases, p.span),
+                true => {
+                    let covered: Vec<_> = cases.iter().flat_map(|c| c.ranges.clone()).collect();
+                    let site = (self.file, p.span);
+                    self.sema.inline_else_values(site, tag_ty, &covered)
+                }
                 false => None,
             };
             match expanded {
@@ -228,17 +230,13 @@ impl<'a> FnAnalyzer<'a> {
                         if covered {
                             continue;
                         }
-                        let ranges = [(v.clone(), v)];
-                        let field = self.union_field_for(cond_ty, &ranges);
+                        let (fields, ranges) = self.inline_arm(cond_ty, v, p.span);
                         let body = if self.uninhabited_switch_arm(cond_ty, &ranges, false) {
                             self.unreachable_expr(p.span)
                         } else {
-                            self.check_switch_arm(p, &arm, field, &ranges, rl)
+                            self.check_switch_arm(p, &arm, &fields, &ranges, rl)
                         };
-                        cases.push(HirSwitchCase {
-                            ranges: ranges.into(),
-                            body,
-                        });
+                        cases.push(HirSwitchCase { ranges, body });
                     }
                 }
                 _ => {
@@ -253,7 +251,7 @@ impl<'a> FnAnalyzer<'a> {
                             covered: &covered,
                             ..arm
                         };
-                        self.check_switch_arm(p, &arm, None, &[], rl)
+                        self.check_switch_arm(p, &arm, &[], &[], rl)
                     };
                     else_hir = Some(body);
                 }
@@ -425,104 +423,50 @@ impl<'a> FnAnalyzer<'a> {
         None
     }
 
-    /// The values an `inline else` prong is analyzed with, as Zig's
-    /// `iterateUnhandledItems`: the named tags of an enum or a tagged union,
-    /// and each `bool` or integer value the other prongs leave.
-    fn inline_else_values(
+    /// The union field and the values of the arm an `inline` prong has for `v`.
+    fn inline_arm(&self, cond_ty: TypeId, v: BigInt, at: Span) -> SwitchArmItems {
+        let field = self.sema.selected_field(cond_ty, &v, at);
+        (field.into_iter().collect(), vec![(v.clone(), v)])
+    }
+
+    /// The payloads of `fields` in the operand, which is one of them, as a
+    /// value of the type `ty`.
+    fn captured_payload(
         &mut self,
-        tag_ty: TypeId,
-        cases: &[HirSwitchCase],
-        span: Span,
-    ) -> Option<Vec<BigInt>> {
-        self.sema.ensure_type_laid_out(tag_ty);
-        let scalar = self.sema.types.backing_int_of(tag_ty).unwrap_or(tag_ty);
-        let types = &self.sema.types;
-        if let Some(values) = types.named_tag_values(tag_ty) {
-            return Some(
-                values
-                    .into_iter()
-                    .map(|v| tag_value(types, tag_ty, &v))
-                    .collect(),
-            );
-        }
-        let (min, max) = match (types.get(tag_ty), types.int_info(scalar)) {
-            (TypeKind::Bool, _) => (BigInt::from_i128(0), BigInt::from_i128(1)),
-            (_, Some((signed, bits))) => BigInt::int_range(signed, bits),
-            (TypeKind::ErrorSet(names), _) => {
-                let codes = names.iter().filter_map(|n| self.sema.errors_map.get(n));
-                return Some(codes.map(|&c| BigInt::from_i128(i128::from(c))).collect());
-            }
-            (TypeKind::AnyError, _) => {
-                let msg = "cannot enumerate values of type `anyerror` for `inline else`";
-                self.sema.err(self.file, span, msg);
-                return Some(Vec::new());
-            }
-            _ => return None,
-        };
-        let mut covered: Vec<_> = cases
-            .iter()
-            .flat_map(|c| c.ranges.iter().cloned())
-            .collect();
-        covered.sort();
-        let (one, mut next, mut free) = (BigInt::from_i128(1), min, Vec::new());
-        for (lo, hi) in covered {
-            if lo > next {
-                free.push((next.clone(), lo.sub(&one)));
-            }
-            if hi >= next {
-                next = hi.add(&one);
-            }
-        }
-        if next <= max {
-            free.push((next, max));
-        }
-        Some(self.inline_prong_values(&free, span))
-    }
-
-    /// Each value of an `inline` prong's ranges: the prong is analyzed once
-    /// per value, as Zig instantiates it.
-    fn inline_prong_values(&mut self, ranges: &[(BigInt, BigInt)], span: Span) -> Vec<BigInt> {
-        let one = BigInt::from_i128(1);
-        let count = (ranges.iter()).fold(BigInt::from_i128(0), |n, (lo, hi)| {
-            n.add(&hi.sub(lo)).add(&one)
-        });
-        if count > BigInt::from_i128(MAX_INLINE_PRONG_VALUES) {
-            self.sema.err(
-                self.file,
-                span,
-                format!("an inline prong names {count} values; at most {MAX_INLINE_PRONG_VALUES} are expanded"),
-            );
-            return Vec::new();
-        }
-        let mut values = Vec::new();
-        for (lo, hi) in ranges {
-            let mut v = lo.clone();
-            while v <= *hi {
-                let next = v.add(&one);
-                values.push(core::mem::replace(&mut v, next));
-            }
-        }
-        values
-    }
-
-    /// The union field whose tag the last single value of `ranges` names.
-    fn union_field_for(
-        &self,
-        cond_ty: TypeId,
+        op: &SwitchArmOperand<'_>,
+        fields: &[SelectedField],
         ranges: &[(BigInt, BigInt)],
-    ) -> Option<(usize, TypeId)> {
-        let types = &self.sema.types;
-        let TypeKind::Union(u) = types.get(cond_ty) else {
-            return None;
-        };
-        let tag_ty = u.tag_ty?;
-        let tag = |f: &&UnionFieldInfo| tag_value(types, tag_ty, f.tag());
-        ranges
-            .iter()
-            .filter(|(lo, hi)| lo == hi)
-            .filter_map(|(v, _)| u.fields.iter().enumerate().find(|(_, f)| tag(f) == *v))
-            .map(|(idx, f)| (idx, f.ty))
-            .next_back()
+        (ty, at): (TypeId, Span),
+    ) -> HirExpr {
+        let same = fields.iter().all(|f| f.ty == ty);
+        let mut payloads = fields.iter().map(|f| HirExpr {
+            kind: HirExprKind::UnionPayload {
+                base: Box::new(op.cond_ref.clone()),
+                field_idx: f.index,
+                checked: false,
+            },
+            ty: f.ty,
+            span: at,
+        });
+        if same && let Some(payload) = payloads.next() {
+            return payload;
+        }
+        let cases = (payloads.collect::<Vec<_>>().into_iter().zip(ranges))
+            .map(|(payload, range)| HirSwitchCase {
+                ranges: vec![range.clone()],
+                body: self.coerce_hir(payload, ty),
+            })
+            .collect();
+        HirExpr {
+            kind: HirExprKind::Switch {
+                label: None,
+                cond: Box::new(op.disc.clone()),
+                cases,
+                else_expr: Some(Box::new(self.unreachable_expr(at))),
+            },
+            ty,
+            span: at,
+        }
     }
 
     /// A prong with no possible operand is unreachable.
@@ -565,7 +509,7 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// A prong's body for one arm: `field` is the union field the arm
+    /// A prong's body for one arm: `fields` are the union fields the arm
     /// selects, and `ranges` the values it matches. The value an `inline`
     /// arm stands for is comptime-known to its captures (the payload
     /// capture only for an integer or enum operand); a tag capture is
@@ -606,7 +550,7 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         p: &SwitchProng,
         op: &SwitchArmOperand<'_>,
-        field: Option<(usize, TypeId)>,
+        fields: &[SelectedField],
         ranges: &[(BigInt, BigInt)],
         rl: &ResultLoc,
     ) -> HirExpr {
@@ -627,56 +571,35 @@ impl<'a> FnAnalyzer<'a> {
                 TypeKind::Int { .. } | TypeKind::Enum(_) | TypeKind::Bool | TypeKind::ErrorSet(_)
             );
             match tag {
-                Some(v) if field.is_none() && !cap.is_ptr && scalar => {
-                    let (ty, v) = match self.sema.types.get(op.cond_ty) {
-                        TypeKind::Bool => {
-                            (op.cond_ty, ComptimeVal::Bool(v != BigInt::from_i128(0)))
-                        }
-                        TypeKind::ErrorSet(_) => {
-                            let ty = self.error_capture_ty(op, p, ranges).unwrap_or(op.cond_ty);
-                            (ty, ComptimeVal::Error(v.low_u128() as u16))
-                        }
-                        _ => (op.cond_ty, switch_comptime(&self.sema.types, op.cond_ty, v)),
-                    };
-                    let val = TypedComptime::new(ty, v);
+                Some(v) if fields.is_empty() && !cap.is_ptr && scalar => {
+                    let ty = self.error_capture_ty(op, p, ranges).unwrap_or(op.cond_ty);
+                    let val = TypedComptime::new(ty, self.sema.item_value(op.cond_ty, v));
                     self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
                 }
                 _ => {
-                    let base = match field {
-                        Some((field_idx, fty)) => HirExpr {
-                            kind: HirExprKind::UnionPayload {
-                                base: Box::new(op.cond_ref.clone()),
-                                field_idx,
-                                checked: false,
-                            },
-                            ty: fty,
-                            span: cap.span,
-                        },
-                        None => {
+                    // A capture of several fields has the type of them all.
+                    let place = cap.is_ptr.then(|| self.place_attrs(op.cond_ref));
+                    let group = (fields.len() > 1).then(|| {
+                        let site = (self.file, cap.span);
+                        self.sema.capture_type(site, op.cond_ty, fields, place)
+                    });
+                    let base = match (fields, group.flatten()) {
+                        ([], _) => {
                             let mut b = op.cond_ref.clone();
                             b.ty = self.error_capture_ty(op, p, ranges).unwrap_or(b.ty);
                             b
                         }
+                        (_, Some(ty)) if !cap.is_ptr => {
+                            self.captured_payload(op, fields, ranges, (ty, cap.span))
+                        }
+                        ([first, ..], _) => {
+                            let at = (first.ty, cap.span);
+                            self.captured_payload(op, &fields[..1], ranges, at)
+                        }
                     };
                     let (cap_ty, cap_init) = if cap.is_ptr {
-                        let mut pty = self.place_ptr_ty(&base, base.ty, false);
-                        if field.is_some() && !p.is_inline && ranges.len() > 1 {
-                            let attrs = self.place_attrs(op.cond_ref);
-                            for range in ranges {
-                                if let Some((i, ty)) =
-                                    self.union_field_for(op.cond_ty, core::slice::from_ref(range))
-                                {
-                                    let place = self.sema.types.field_place(attrs, op.cond_ty, i);
-                                    let next = self.sema.types.place_ptr(ty, place);
-                                    pty = self.sema.peer_type_at(
-                                        self.file,
-                                        p.span,
-                                        Peer::typed(pty, None),
-                                        Peer::typed(next, Some(cap.span)),
-                                    );
-                                }
-                            }
-                        }
+                        let own = self.place_ptr_ty(&base, base.ty, false);
+                        let pty = group.flatten().unwrap_or(own);
                         let addr = HirExpr {
                             kind: HirExprKind::AddrOf(Box::new(base)),
                             ty: pty,

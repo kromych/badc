@@ -15659,6 +15659,62 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// The capture of a prong for several fields of a union has the peer type of
+/// the payloads, and takes the active one coerced to it.
+#[test]
+fn a_capture_of_several_fields_is_coerced_to_one_type() {
+    let src = r#"
+const U = union(enum) { a: u8, b: u16, c: u32, s: []const u8, p: *const [3]u8, o: ?u8, n };
+fn number(u: U) u32 {
+    return switch (u) {
+        .c, .b, .a => |x| x,
+        else => 0,
+    };
+}
+fn last(u: U) u8 {
+    return switch (u) {
+        .s, .p => |x| x[x.len - 1],
+        .o, .a => |x| x orelse 99,
+        else => 0,
+    };
+}
+fn add(u: *U) void {
+    switch (u.*) {
+        .a => |*x| x.* += 1,
+        inline .b, .c => |*x| x.* += 2,
+        else => {},
+    }
+}
+fn check() u8 {
+    var u: U = .{ .c = 0xffff_ffff };
+    if (number(u) != 0xffff_ffff) return 1;
+    u = .{ .a = 200 };
+    if (number(u) != 200 or last(u) != 200) return 2;
+    u = .{ .b = 60000 };
+    add(&u);
+    if (number(u) != 60002) return 3;
+    u = .{ .s = "slice" };
+    if (last(u) != 'e') return 4;
+    u = .{ .p = "abc" };
+    if (last(u) != 'c') return 5;
+    u = .{ .o = null };
+    if (last(u) != 99) return 6;
+    return 0;
+}
+pub fn main() u8 {
+    const known = comptime check();
+    return if (known != 0) known + 100 else check();
+}
+"#;
+    run_zig_both(src, 0);
+    let errs = compile_errors(
+        "const U = union(enum) { a: u8, d: i8, n };\n\
+         pub fn main() void { var u: U = .n; _ = &u; switch (u) { .d, .a => |x| _ = x, .n => {} } }",
+    );
+    let texts: Vec<_> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(texts, ["capture group with incompatible types"]);
+}
+
 /// `@as(T, place)` is a value: a reference to it is one to a constant of its
 /// own, which a store to the place does not change.
 #[test]

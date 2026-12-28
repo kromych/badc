@@ -9,13 +9,13 @@ use alloc::vec::Vec;
 
 use crate::zig::ast::{ExprId, ExprKind, StmtKind, SwitchCase, SwitchProng};
 use crate::zig::span::Span;
-use crate::zig::types::{ContainerId, FileId, TypeId, TypeKind};
+use crate::zig::types::{ContainerId, FileId, PlaceAttrs, TypeId, TypeKind, UnionFieldInfo};
 
 use super::comptime_val::{
-    ComptimeVal, TypedComptime, switch_value, tag_value, unnamed_enum_ranges,
+    ComptimeVal, TypedComptime, switch_comptime, switch_value, tag_value, unnamed_enum_ranges,
 };
 use super::eval::EvalEnv;
-use super::{EvalSite, Sema};
+use super::{EvalSite, Peer, Sema};
 use crate::badc_codegen::bigint::BigInt;
 
 /// The values a `switch` operand type takes, as the validation sees them.
@@ -30,6 +30,9 @@ enum Domain {
     Unchecked,
 }
 
+/// The most values one `inline` prong is expanded to.
+const MAX_INLINE_PRONG_VALUES: i128 = 1 << 16;
+
 /// The checked items of one prong, shared by coverage checking,
 /// comptime dispatch and the ranges emitted for runtime dispatch.
 #[derive(Default)]
@@ -38,6 +41,15 @@ pub(super) struct CheckedProng {
     pub(super) ranges: Vec<(BigInt, BigInt)>,
     unnamed: bool,
     otherwise: bool,
+}
+
+/// A field of a union that an item of a prong selects.
+#[derive(Clone, Copy)]
+pub(super) struct SelectedField {
+    pub(super) index: usize,
+    pub(super) ty: TypeId,
+    /// Where the item is.
+    pub(super) at: Span,
 }
 
 impl Sema {
@@ -130,6 +142,152 @@ impl Sema {
                         .is_some_and(|n| arm.ranges.iter().any(|(a, b)| a <= n && n <= b))
             })
             .or_else(|| arms.iter().position(|arm| arm.otherwise))
+    }
+
+    /// The field that the item with the value `tag` at `at` selects in the
+    /// tagged union `cond_ty`.
+    pub(super) fn selected_field(
+        &self,
+        cond_ty: TypeId,
+        tag: &BigInt,
+        at: Span,
+    ) -> Option<SelectedField> {
+        let TypeKind::Union(u) = self.types.get(cond_ty) else {
+            return None;
+        };
+        let tag_ty = u.tag_ty?;
+        let named = |f: &UnionFieldInfo| tag_value(&self.types, tag_ty, f.tag()) == *tag;
+        let index = u.fields.iter().position(named)?;
+        let ty = u.fields[index].ty;
+        Some(SelectedField { index, ty, at })
+    }
+
+    /// The fields that the items of a prong select in the union `cond_ty`.
+    pub(super) fn selected_fields(
+        &self,
+        cond_ty: TypeId,
+        prong: &CheckedProng,
+    ) -> Vec<SelectedField> {
+        let items = prong.values.iter().zip(&prong.ranges);
+        items
+            .filter_map(|((at, _), (tag, _))| self.selected_field(cond_ty, tag, *at))
+            .collect()
+    }
+
+    /// The values an `inline else` prong is analyzed with, as Zig's
+    /// `iterateUnhandledItems`: the named tags of an enum or a tagged union,
+    /// and each `bool` or integer value that the prongs with the values
+    /// `covered` leave.
+    pub(super) fn inline_else_values(
+        &mut self,
+        (file, span): (FileId, Span),
+        tag_ty: TypeId,
+        covered: &[(BigInt, BigInt)],
+    ) -> Option<Vec<BigInt>> {
+        self.ensure_type_laid_out(tag_ty);
+        let scalar = self.types.backing_int_of(tag_ty).unwrap_or(tag_ty);
+        let types = &self.types;
+        if let Some(values) = types.named_tag_values(tag_ty) {
+            return Some(
+                values
+                    .into_iter()
+                    .map(|v| tag_value(types, tag_ty, &v))
+                    .collect(),
+            );
+        }
+        let (min, max) = match (types.get(tag_ty), types.int_info(scalar)) {
+            (TypeKind::Bool, _) => (BigInt::from_i128(0), BigInt::from_i128(1)),
+            (_, Some((signed, bits))) => BigInt::int_range(signed, bits),
+            (TypeKind::ErrorSet(names), _) => {
+                let codes = names.iter().filter_map(|n| self.errors_map.get(n));
+                return Some(codes.map(|&c| BigInt::from_i128(i128::from(c))).collect());
+            }
+            (TypeKind::AnyError, _) => {
+                let msg = "cannot enumerate values of type `anyerror` for `inline else`";
+                self.err(file, span, msg);
+                return Some(Vec::new());
+            }
+            _ => return None,
+        };
+        let mut covered = covered.to_vec();
+        covered.sort();
+        let (one, mut next, mut free) = (BigInt::from_i128(1), min, Vec::new());
+        for (lo, hi) in covered {
+            if lo > next {
+                free.push((next.clone(), lo.sub(&one)));
+            }
+            if hi >= next {
+                next = hi.add(&one);
+            }
+        }
+        if next <= max {
+            free.push((next, max));
+        }
+        Some(self.inline_prong_values((file, span), &free))
+    }
+
+    /// Each value of an `inline` prong's ranges: the prong is analyzed once
+    /// per value, as Zig instantiates it.
+    pub(super) fn inline_prong_values(
+        &mut self,
+        (file, span): (FileId, Span),
+        ranges: &[(BigInt, BigInt)],
+    ) -> Vec<BigInt> {
+        let one = BigInt::from_i128(1);
+        let count = (ranges.iter()).fold(BigInt::from_i128(0), |n, (lo, hi)| {
+            n.add(&hi.sub(lo)).add(&one)
+        });
+        if count > BigInt::from_i128(MAX_INLINE_PRONG_VALUES) {
+            self.err(
+                file,
+                span,
+                format!("an inline prong names {count} values; at most {MAX_INLINE_PRONG_VALUES} are expanded"),
+            );
+            return Vec::new();
+        }
+        let mut values = Vec::new();
+        for (lo, hi) in ranges {
+            let mut v = lo.clone();
+            while v <= *hi {
+                let next = v.add(&one);
+                values.push(core::mem::replace(&mut v, next));
+            }
+        }
+        values
+    }
+
+    /// The operand of type `ty` that an item with the value `v` selects.
+    pub(super) fn item_value(&self, ty: TypeId, v: BigInt) -> ComptimeVal {
+        match self.types.get(ty) {
+            TypeKind::Bool => ComptimeVal::Bool(v != BigInt::from_i128(0)),
+            TypeKind::ErrorSet(_) | TypeKind::AnyError => ComptimeVal::Error(v.low_u128() as u16),
+            _ => switch_comptime(&self.types, ty, v),
+        }
+    }
+
+    /// The type of a capture at `at` of the fields `fields` of the union
+    /// `holder`, which any of them can fill: the peer type of the payloads.
+    /// A capture by reference in a place with the attributes `place` has the
+    /// peer type of the pointers.
+    pub(super) fn capture_type(
+        &mut self,
+        (file, at): (FileId, Span),
+        holder: TypeId,
+        fields: &[SelectedField],
+        place: Option<PlaceAttrs>,
+    ) -> Option<TypeId> {
+        let payloads = fields.iter().map(|f| Peer::typed(f.ty, Some(f.at)));
+        let payloads: Vec<Peer> = payloads.collect();
+        let ty = self.capture_peers((file, at), &payloads, false)?;
+        let Some(attrs) = place else {
+            return Some(ty);
+        };
+        let pointers = fields.iter().map(|f| {
+            let place = self.types.field_place(attrs, holder, f.index);
+            Peer::typed(self.types.place_ptr(f.ty, place), Some(f.at))
+        });
+        let pointers: Vec<Peer> = pointers.collect();
+        self.capture_peers((file, at), &pointers, true)
     }
 
     pub(super) fn switch_tag(&self, cond: &TypedComptime) -> TypedComptime {

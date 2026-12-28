@@ -67,6 +67,56 @@ struct EmitCtx<'a> {
 }
 
 impl<'a> EmitCtx<'a> {
+    /// The iterations out of the first `n` that pass every limit. With
+    /// `first` the index of the first one, iteration `k` passes
+    /// `first + k < end` if `first <= end` and `k < end - first`, and
+    /// `first + k != end` if `k < end - first`, modulo 2^64.
+    fn within_limits(&mut self, plan: &LoopPlan, n: ValueId) -> ValueId {
+        let binop = |op, lhs, rhs| Inst::Binop { op, lhs, rhs };
+        let select = |cond, a, b| Inst::Select {
+            cond,
+            a,
+            b,
+            kind: LoadKind::I64,
+        };
+        let mut n = n;
+        for &Limit { order, offset, end } in &plan.limits {
+            let start = match self.b.func.insts[plan.init as usize] {
+                Inst::Imm(c) => Some(c.wrapping_add(offset)),
+                _ => None,
+            };
+            let first = match start {
+                Some(c) => self.b.push_inst(Inst::Imm(c), false),
+                None => {
+                    let sum = Inst::BinopI {
+                        op: BinOp::Add,
+                        lhs: plan.init,
+                        rhs_imm: offset,
+                    };
+                    self.b.push_inst(sum, false)
+                }
+            };
+            let end = match end {
+                End::Const(c) => self.b.push_inst(Inst::Imm(c), false),
+                End::Value(v) => v,
+            };
+            let mut passes = self.b.push_inst(binop(BinOp::Sub, end, first), false);
+            let ahead = match order {
+                Order::Below => Some(BinOp::Le),
+                Order::BelowUnsigned if start != Some(0) => Some(BinOp::Ule),
+                Order::BelowUnsigned | Order::Unequal => None,
+            };
+            if let Some(op) = ahead {
+                let is_ahead = self.b.push_inst(binop(op, first, end), false);
+                let none = self.b.push_inst(Inst::Imm(0), false);
+                passes = self.b.push_inst(select(is_ahead, passes, none), false);
+            }
+            let is_less = self.b.push_inst(binop(BinOp::Ult, passes, n), false);
+            n = self.b.push_inst(select(is_less, passes, n), false);
+        }
+        n
+    }
+
     fn ensure_scalar(&mut self, v: ValueId) -> ValueId {
         if is_available_at_pre(v, self.pre, &self.idom, &self.dom, &self.holder) {
             return v;
@@ -753,6 +803,23 @@ fn emit_vec_preheader(
                 false,
             );
             (ok, diff)
+        };
+        let (ok_trip, n_iters) = if plan.limits.is_empty() {
+            (ok_trip, n_iters)
+        } else {
+            let n = ec.within_limits(plan, n_iters);
+            let is_enough = Inst::BinopI {
+                op: BinOp::Uge,
+                lhs: n,
+                rhs_imm: min_trip,
+            };
+            let is_enough = ec.b.push_inst(is_enough, false);
+            let both = Inst::Binop {
+                op: BinOp::And,
+                lhs: ok_trip,
+                rhs: is_enough,
+            };
+            (ec.b.push_inst(both, false), n)
         };
         let after_guard = alias_block.unwrap_or(vec_pre);
         ec.b.seal_block(

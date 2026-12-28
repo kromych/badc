@@ -2444,6 +2444,8 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("long_double_constant_image.c", 0),
     row("long_double_computes_in_its_format.c", 0),
     row("loops_whose_first_iteration_differs.c", 0),
+    row("loops_with_several_ends.c", 0),
+    row("loops_with_several_indices.c", 0),
     row("macro_arg_blue_paint.c", 0),
     row("macro_argument_rescan.c", 0),
     row("macro_paste_empty_arg_placemarker.c", 0),

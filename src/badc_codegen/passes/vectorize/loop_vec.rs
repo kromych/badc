@@ -31,10 +31,13 @@ use crate::badc_codegen::simd::{Addend, FOp, Form, Sem};
 
 mod countdown;
 mod emit;
+mod limits;
+mod pointers;
 #[cfg(test)]
 mod tests;
 
 use emit::apply_plan;
+use limits::{End, Limit, Order};
 
 const MAX_LOOPS_PER_FUNC: usize = 16;
 const MAX_BODY_BLOCKS: usize = 4;
@@ -49,6 +52,9 @@ type BaseDispKey = (BaseKey, i64);
 pub(crate) fn run_one(func: &mut FunctionSsa, opts: &Options, objects: &[(i64, i64)]) -> usize {
     if opts.strict_align || func.blocks.len() < 3 {
         return 0;
+    }
+    if let Some(changed) = with_counts(func, opts, objects) {
+        *func = changed;
     }
     let mut vectorized_headers: BTreeSet<BlockId> = BTreeSet::new();
     let mut pruned_any = false;
@@ -71,6 +77,20 @@ pub(crate) fn run_one(func: &mut FunctionSsa, opts: &Options, objects: &[(i64, i
         super::super::split_crit_edges::run(core::slice::from_mut(func));
     }
     count
+}
+
+/// `func` with the loops over pointers that have a plan once they count
+/// ([`pointers::counted`]).
+fn with_counts(func: &FunctionSsa, opts: &Options, objects: &[(i64, i64)]) -> Option<FunctionSsa> {
+    let (trial, changed) = pointers::counted(func, None)?;
+    let plans = planned_loops(&trial, opts, objects, &BTreeSet::new(), false);
+    let planned: BTreeSet<BlockId> = (plans.iter().map(|p| p.header))
+        .filter(|h| changed.contains(h))
+        .collect();
+    if planned.len() == changed.len() {
+        return Some(trial);
+    }
+    pointers::counted(func, (!planned.is_empty()).then_some(&planned)?.into()).map(|c| c.0)
 }
 
 #[derive(Clone, Debug)]
@@ -230,6 +250,7 @@ struct LoopPlan {
     bound: BoundVal,
     is_unsigned: bool,
     const_trip: Option<u64>,
+    limits: Vec<Limit>,
     lane: VecLane,
     bytes: u8,
     vf: u8,
@@ -259,7 +280,9 @@ struct LoopCandidate {
     init: ValueId,
     bound: BoundVal,
     is_unsigned: bool,
+    /// The number of iterations, unless a limit can end the loop earlier.
     const_trip: Option<u64>,
+    limits: Vec<Limit>,
     header_reds: Vec<HeaderReduction>,
 }
 
@@ -468,7 +491,14 @@ fn analyze_loop_shape(
             ref term if matches!(cand.bound, BoundVal::Countdown(_)) => {
                 countdown::checked_successor(func, term, cand.iv_phi, cand.init, cand.const_trip?)?
             }
-            _ => return None,
+            ref term => {
+                let is_available = |v| is_available_at_pre(v, cand.pre, idom, dom, holder);
+                let (next, limit) =
+                    limits::recognize(func, term, cand.iv_phi, &in_loop, &is_available)?;
+                cand.limits.push(limit);
+                cand.const_trip = None;
+                next
+            }
         };
         prev = cur;
         cur = next;
@@ -564,6 +594,8 @@ fn analyze_loop_header(
             }
             Inst::Imm(_)
             | Inst::Undef
+            | Inst::LocalAddr(_)
+            | Inst::ImmData(_)
             | Inst::LifetimeEnd(_)
             | Inst::Copy { .. }
             | Inst::Extend { .. } => {}
@@ -626,6 +658,7 @@ fn analyze_loop_header(
             bound,
             is_unsigned,
             const_trip,
+            limits: Vec::new(),
             header_reds,
         },
         enter,
@@ -1805,12 +1838,11 @@ fn plan_loop(
     let mut mem_lane_opt: Option<VecLane> = None;
     let mut n_stores = 0usize;
 
+    // The scalar loop that limits keep computes what they leave the loop with.
+    let is_left = |uses: &[BlockId]| uses.iter().any(|&b| !cand.contains_block(b));
     for &b in &cand.body_blocks {
         for pc in func.blocks[b as usize].inst_range.clone() {
-            if use_blocks[pc as usize]
-                .iter()
-                .any(|&ub| !cand.contains_block(ub))
-            {
+            if cand.limits.is_empty() && is_left(&use_blocks[pc as usize]) {
                 return None;
             }
             let inst = &func.insts[pc as usize];
@@ -2062,6 +2094,7 @@ fn plan_loop(
                 bound: cand.bound,
                 is_unsigned: cand.is_unsigned,
                 const_trip: cand.const_trip,
+                limits: cand.limits.clone(),
                 lane,
                 bytes,
                 vf,

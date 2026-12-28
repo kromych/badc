@@ -75,6 +75,25 @@ fn object_with(
     .unwrap_or_else(|e| panic!("emit ({target:?}): {e}"))
 }
 
+/// [`object_with_pool`] with the loops left scalar.
+#[cfg(feature = "optimizer")]
+fn scalar_object(src: &str, target: Target, caps: (usize, usize)) -> Vec<u8> {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    let options = CompileOptions::default().with_no_entry_point(true);
+    let program = Compiler::with_options(src.to_string(), target, options.with_optimize(true))
+        .compile()
+        .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        vectorize_loops: false,
+        ..NativeOptions::new().with_optimize()
+    };
+    crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(caps.0, caps.1, || {
+        emit_native_with_options(&program, target, opts)
+    })
+    .unwrap_or_else(|e| panic!("emit ({target:?}): {e}"))
+}
+
 /// The `-O` object of `src` under the `-ffixed-` reservations `names`.
 fn object_fixed(src: &str, target: Target, names: &[&str]) -> Vec<u8> {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
@@ -10526,7 +10545,8 @@ float sq(float x) { return x * g[0] / g[1]; }\n";
     let frame = |i: &X64Insn| matches!(i.mem_base(), Some(4 | 5));
     // The VEX scalar arithmetic (0F 58..5E) and FMA (0F 38 99..BF) rows.
     let arith = |i: &X64Insn| i.vex && matches!(i.op, 0x0F58..=0x0F5E | 0x3899..=0x38BF);
-    let insns = x64(SRC, "sum");
+    let scalar = scalar_object(SRC, Target::LinuxX64, (usize::MAX, usize::MAX));
+    let insns = x64_insns(&function_bytes(&scalar, "sum"));
     let back = insns.iter().find(|b| b.is_jcc() && b.target() <= b.at);
     let in_loop = |i: &&X64Insn| back.is_some_and(|b| i.at >= b.target() && i.at <= b.at);
     let fma_in_loop = insns.iter().filter(in_loop).filter(|i| arith(i)).count();
@@ -10580,7 +10600,11 @@ static double bench_ms(void) {\n\
 fn moved_loads_past_the_bank_are_read_where_they_are_used() {
     let src = horner_perf_source();
     let mut m = Misses::default();
-    let insns = x64(&src, "main");
+    let whole = (usize::MAX, usize::MAX);
+    let insns = x64_insns(&function_bytes(
+        &scalar_object(&src, Target::LinuxX64, whole),
+        "main",
+    ));
     let frame = |i: &X64Insn| matches!(i.mem_base(), Some(4 | 5));
     let fma = |i: &X64Insn| i.vex && matches!(i.op, 0x3899..=0x38BF);
     let inner: Vec<&[X64Insn]> = (insns.iter().enumerate())
@@ -10599,7 +10623,7 @@ fn moved_loads_past_the_bank_are_read_where_they_are_used() {
         || format!("x86-64 main: {insns:x?}"),
     );
     let ws = function_words(
-        &object_with_pool(&src, Target::LinuxAarch64, (usize::MAX, 12)),
+        &scalar_object(&src, Target::LinuxAarch64, (usize::MAX, 12)),
         "main",
     );
     // FMADD (scalar, double), BL, and a load or store (op0 bits 27 and 25
@@ -11114,7 +11138,8 @@ fn a_pointer_stepped_in_a_loop_is_read_through_its_step() {
     });
     // A zero stored through a stepped pointer: `strh wzr, [xN], #2`.
     const CLEAR: &str = "void clear(unsigned short *p, long n) { while (n--) *p++ = 0; }\n";
-    let ws = a64(CLEAR, "clear");
+    let whole = (usize::MAX, usize::MAX);
+    let ws = function_words(&scalar_object(CLEAR, Target::LinuxAarch64, whole), "clear");
     m.expect(ws.iter().any(|&w| w & 0xFFFF_FC1F == 0x7800_241F), || {
         format!("aarch64 clear: {ws:08x?}")
     });
@@ -12624,25 +12649,9 @@ fn a_shared_scaled_index_folds_into_every_access() {
 void fscale(double *a, const double *b, double x, int n) {\n\
     for (int i = 0; i < n; i++) a[i] = b[i] * x;\n\
 }\n";
-    let scalar_obj = |target: Target| {
-        let program = crate::Compiler::with_options(
-            SRC.to_string(),
-            target,
-            crate::CompileOptions::default()
-                .with_no_entry_point(true)
-                .with_optimize(true),
-        )
-        .compile()
-        .expect("compile");
-        let opts = crate::NativeOptions {
-            output_kind: crate::OutputKind::Relocatable,
-            vectorize_loops: false,
-            ..crate::NativeOptions::new().with_optimize()
-        };
-        crate::emit_native_with_options(&program, target, opts).expect("emit")
-    };
-    let x_obj = scalar_obj(Target::LinuxX64);
-    let a_obj = scalar_obj(Target::LinuxAarch64);
+    let whole = (usize::MAX, usize::MAX);
+    let x_obj = scalar_object(SRC, Target::LinuxX64, whole);
+    let a_obj = scalar_object(SRC, Target::LinuxAarch64, whole);
     for name in ["icopy", "fscale"] {
         let insns = x64_insns(&function_bytes(&x_obj, name));
         // `shl` by an immediate, or an `add` / `lea` forming an address.
@@ -13425,6 +13434,47 @@ double generated(unsigned long long word, int n) {\n\
     };
     assert_eq!(moves("orbit"), (0, 0));
     assert_eq!(moves("generated"), (1, 1));
+}
+
+/// Tests of the index against values from ahead of the loop, as the checks of
+/// subscripts are, and a pointer that steps to an end leave a loop to the
+/// vectorizer. A test of what the loop computes does not, nor does an end
+/// that may be no whole number of steps away.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn loops_with_several_ends_vectorize() {
+    const SRC: &str = "typedef unsigned long word;\n\
+void checked(double *x, const double *y, word n, word nx, word ny) {\n\
+    for (word i = 0; i < n; i++) {\n\
+        if (i >= nx || i >= ny) __builtin_trap();\n\
+        x[i] += y[i];\n\
+    }\n\
+}\n\
+void zipped(double *x, const double *y, word nx, word ny) {\n\
+    double *end = x + nx;\n\
+    const double *last = y + ny;\n\
+    while (x != end && y != last) *x++ += *y++;\n\
+}\n\
+void until_zero(double *x, const double *y, word n) {\n\
+    for (word i = 0; i < n; i++) {\n\
+        if (y[i] == 0) break;\n\
+        x[i] += y[i];\n\
+    }\n\
+}\n\
+void to_an_end(double *x, double *end) {\n\
+    for (; x != end; x++) *x += 1;\n\
+}\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        for (name, vector) in [
+            ("checked", true),
+            ("zipped", true),
+            ("until_zero", false),
+            ("to_an_end", false),
+        ] {
+            let dump = ssa_dump_for(SRC, name, target, true);
+            assert_eq!(dump.contains("kind=V"), vector, "{target:?}\n{dump}");
+        }
+    }
 }
 
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]

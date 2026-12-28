@@ -353,6 +353,7 @@ pub(crate) mod __nonzero {
             impl Neg for NonZero<$int> {
                 type Output = Self;
                 #[inline]
+                #[rustc_inherit_overflow_checks]
                 fn neg(self) -> Self {
                     Self(-self.0)
                 }

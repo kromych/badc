@@ -96,7 +96,7 @@ macro_rules! impl_int_pow {
             #[track_caller]
             pub const fn strict_pow(self, exp: u32) -> $t {
                 let (r, overflowed) = self.overflowing_pow(exp);
-                if overflowed { panic!("attempt to multiply with overflow") }
+                if overflowed { panic!("attempt to exponentiate with overflow") }
                 r
             }
             #[track_caller]

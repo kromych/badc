@@ -583,3 +583,36 @@ disabled backtrace <disabled>
 ["speak", "deep", "deep"]
 in a destructor: true
 true
+== arithmetic of the library that overflows
+use std::hint::black_box as bb;
+use std::num::NonZero;
+use std::panic::{UnwindSafe, catch_unwind};
+// With the checks `f` fails, and without them it wraps.
+fn run<T: PartialEq>(f: impl FnOnce() -> T + UnwindSafe, wrapped: T, message: &str) {
+    let is_right = match catch_unwind(f) {
+        Ok(n) => !cfg!(debug_assertions) && n == wrapped,
+        Err(e) => cfg!(debug_assertions) && e.downcast_ref::<&str>() == Some(&message),
+    };
+    println!("{is_right}");
+}
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let negated = "attempt to negate with overflow";
+    run(|| -bb(NonZero::<i8>::MIN), NonZero::<i8>::MIN, negated);
+    run(|| -&bb(NonZero::<i64>::MIN), NonZero::<i64>::MIN, negated);
+    run(|| bb(NonZero::<i32>::MIN).abs(), NonZero::<i32>::MIN, negated);
+    run(|| bb(100i8).pow(2), 16, "attempt to exponentiate with overflow");
+    run(|| bb(200u8).next_power_of_two(), 0, "attempt to add with overflow");
+    run(|| [100u8, 200].iter().sum::<u8>(), 44, "attempt to add with overflow");
+    let e = catch_unwind(|| bb(100u8).strict_pow(2)).unwrap_err();
+    println!("{}", e.downcast_ref::<&str>().unwrap());
+}
+-- wasm lacks unwinding
+-- prints
+true
+true
+true
+true
+true
+true
+attempt to exponentiate with overflow

@@ -41,7 +41,6 @@ Disassembly of section .text:
                	imull	$0x7, %edi, %edi
                	addl	%edi, %esi
                	incl	%esi
-               	andl	$0xff, %esi
                	movb	%sil, (%rcx,%rax)
                	leaq	0x1(%rax), %rsi
                	imull	$0xd, %esi, %edi
@@ -50,7 +49,6 @@ Disassembly of section .text:
                	imull	$0x7, %esi, %esi
                	addl	%edi, %esi
                	incl	%esi
-               	andl	$0xff, %esi
                	movb	%sil, 0x1(%rcx,%rax)
                	leaq	0x2(%rax), %rsi
                	imull	$0xd, %esi, %edi
@@ -59,7 +57,6 @@ Disassembly of section .text:
                	imull	$0x7, %esi, %esi
                	addl	%edi, %esi
                	incl	%esi
-               	andl	$0xff, %esi
                	movb	%sil, 0x2(%rcx,%rax)
                	leaq	0x3(%rax), %rsi
                	imull	$0xd, %esi, %edi
@@ -68,7 +65,6 @@ Disassembly of section .text:
                	imull	$0x7, %esi, %esi
                	addl	%edi, %esi
                	incl	%esi
-               	andl	$0xff, %esi
                	movb	%sil, 0x3(%rcx,%rax)
                	addq	$0x4, %rax
                	cmpl	$0x200, %eax            # imm = 0x200

@@ -571,13 +571,13 @@ fn ent_pc=7 n_params=0 variadic=false locals=2
     v239 Imm(0)                                           -> -
     terminator Jmp(b20)
   block 19  start_pc=0
-    v243 LocalAddr(-46)                                   -> x2
+    v243 LocalAddr(-46)                                   -> x1
     v244 Extend { value=v240, kind=I32 }                  -> -
     v245 Binop { op=add, lhs=v243, rhs=v240 }             -> -
-    v246 LoadLocal { off=-1, kind=I64, volatile }         -> x1
-    v247 Binop { op=add, lhs=v246, rhs=v240 }             -> x1
-    v248 BinopI { op=and, lhs=v247, rhs_imm=255 }         -> x1
-    v249 StoreIndexed { base=v243, index=v240, scale=1, value=v248, kind=I8 } -> -
+    v246 LoadLocal { off=-1, kind=I64, volatile }         -> x2
+    v247 Binop { op=add, lhs=v246, rhs=v240 }             -> x2
+    v248 BinopI { op=and, lhs=v247, rhs_imm=255 }         -> -
+    v249 StoreIndexed { base=v243, index=v240, scale=1, value=v247, kind=I8 } -> -
     v250 Extend { value=v240, kind=I32 }                  -> -
     v251 BinopI { op=add, lhs=v240, rhs_imm=1 }           -> x0
     v252 Extend { value=v251, kind=I32, nsw }             -> -

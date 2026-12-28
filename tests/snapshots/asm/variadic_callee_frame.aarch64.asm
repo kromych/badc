@@ -157,8 +157,7 @@ Disassembly of section .text:
                	ldrsw	x0, [x0]
                	sub	x1, x29, #0x20
                	mov	x1, sp
-               	and	x2, x0, #0xff
-               	strb	w2, [sp]
+               	strb	w0, [sp]
                	adrp	x2, <page>
                	str	x1, [x2, #0x20]
                	and	x1, x1, #0x3f

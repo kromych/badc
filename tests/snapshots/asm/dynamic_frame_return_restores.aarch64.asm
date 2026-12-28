@@ -14,7 +14,6 @@ Disassembly of section .text:
                	brk	#0x1
 
 <touch>:
-               	and	x1, x1, #0xff
                	strb	w1, [x0]
                	ret
 

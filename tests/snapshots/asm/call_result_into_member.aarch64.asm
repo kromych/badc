@@ -103,7 +103,6 @@ Disassembly of section .text:
                	strb	w0, [sp, #0x19]
                	mov	x0, x20
                	bl	<addr>
-               	and	x0, x0, #0xff
                	strb	w0, [sp, #0x18]
                	add	x0, sp, #0x18
                	bl	<addr>
@@ -130,7 +129,6 @@ Disassembly of section .text:
                	mov	x21, x0
                	mov	x0, x1
                	bl	<addr>
-               	and	x0, x0, #0xff
                	strb	w0, [x21]
                	ldp	x16, x17, [x21]
                	stp	x16, x17, [x20]
@@ -175,7 +173,6 @@ Disassembly of section .text:
                	strb	w0, [sp, #0x1a]
                	mov	x0, x20
                	bl	<addr>
-               	and	x0, x0, #0xffff
                	strh	w0, [sp, #0x18]
                	add	x0, sp, #0x18
                	bl	<addr>
@@ -202,7 +199,6 @@ Disassembly of section .text:
                	mov	x21, x0
                	mov	x0, x1
                	bl	<addr>
-               	and	x0, x0, #0xffff
                	strh	w0, [x21]
                	ldp	x16, x17, [x21]
                	stp	x16, x17, [x20]

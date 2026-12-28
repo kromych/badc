@@ -49,15 +49,14 @@ Disassembly of section .text:
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%rcx, %rsp
-               	movl	$0x20, %edx
                	xorl	%eax, %eax
                	movl	$0x3, %r11d
                	vmovd	%r11d, %xmm0
                	vpbroadcastb	%xmm0, %xmm0
-               	leaq	(%rcx,%rax), %rsi
-               	movups	%xmm0, (%rsi)
+               	leaq	(%rcx,%rax), %rdx
+               	movups	%xmm0, (%rdx)
                	addq	$0x10, %rax
-               	cmpq	%rdx, %rax
+               	cmpq	$0x20, %rax
                	jne	<addr>
                	movq	-0x1020(%rbp), %rax
                	movq	-0x1018(%rbp), %rdx
@@ -110,15 +109,14 @@ Disassembly of section .text:
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%rcx, %rsp
-               	movl	$0x20, %edx
                	xorl	%eax, %eax
                	movl	$0x3, %r11d
                	vmovd	%r11d, %xmm0
                	vpbroadcastb	%xmm0, %xmm0
-               	leaq	(%rcx,%rax), %rdi
-               	movups	%xmm0, (%rdi)
+               	leaq	(%rcx,%rax), %rdx
+               	movups	%xmm0, (%rdx)
                	addq	$0x10, %rax
-               	cmpq	%rdx, %rax
+               	cmpq	$0x20, %rax
                	jne	<addr>
                	testl	%esi, %esi
                	je	<addr>

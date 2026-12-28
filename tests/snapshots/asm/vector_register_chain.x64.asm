@@ -149,28 +149,24 @@ Disassembly of section .text:
                	imull	$0x25, %r8d, %r8d
                	addl	%edx, %r8d
                	addl	$0x5, %r8d
-               	andl	$0xff, %r8d
                	movb	%r8b, (%rsi,%rax)
                	leal	0x1(%rax), %r8d
                	imull	%ecx, %r8d
                	imull	$0x25, %r8d, %r8d
                	addl	%edx, %r8d
                	addl	$0x5, %r8d
-               	andl	$0xff, %r8d
                	movb	%r8b, 0x1(%rsi,%rax)
                	leal	0x2(%rax), %r8d
                	imull	%ecx, %r8d
                	imull	$0x25, %r8d, %r8d
                	addl	%edx, %r8d
                	addl	$0x5, %r8d
-               	andl	$0xff, %r8d
                	movb	%r8b, 0x2(%rdi,%rax)
                	leal	0x3(%rax), %r8d
                	imull	%ecx, %r8d
                	imull	$0x25, %r8d, %r8d
                	addl	%edx, %r8d
                	addl	$0x5, %r8d
-               	andl	$0xff, %r8d
                	movb	%r8b, 0x3(%rdi,%rax)
                	addq	$0x4, %rax
                	cmpl	$0x30, %eax

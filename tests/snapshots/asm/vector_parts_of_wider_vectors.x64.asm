@@ -176,10 +176,9 @@ Disassembly of section .text:
                	leave
                	retq
                	xorl	%eax, %eax
-               	movq	-0x8(%rbp), %rcx
-               	addl	%eax, %ecx
-               	andl	$0xff, %ecx
-               	movb	%cl, (%rsp,%rax)
+               	movq	-0x8(%rbp), %rdx
+               	addl	%eax, %edx
+               	movb	%dl, (%rsp,%rax)
                	incq	%rax
                	cmpl	$0x10, %eax
                	jl	<addr>
@@ -197,6 +196,7 @@ Disassembly of section .text:
                	cmpl	%ecx, %esi
                	jne	<addr>
                	incq	%rax
+               	nopl	(%rax,%rax)
                	cmpl	$0x8, %eax
                	jl	<addr>
                	xorl	%eax, %eax

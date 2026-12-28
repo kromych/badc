@@ -45,39 +45,33 @@ Disassembly of section .text:
                	movq	%rdx, %rcx
                	cmpl	$0x21, %ecx
                	jl	<addr>
-               	leaq	0x218(%rsp), %r8
+               	leaq	0x218(%rsp), %rsi
                	leaq	0x8(%rsp), %r9
                	leaq	0x110(%rsp), %r10
-               	xorl	%ecx, %ecx
-               	movl	$0x21, %edx
-               	cmpq	$0x8, %rdx
-               	jl	<addr>
-               	movq	%rdx, %rcx
-               	andq	$-0x4, %rcx
-               	movq	%rcx, %rsi
-               	shlq	$0x3, %rsi
+               	movl	$0x20, %ecx
                	xorl	%edx, %edx
                	vmovq	%rdi, %xmm1
                	vpbroadcastq	%xmm1, %ymm1
-               	leaq	(%r9,%rdx), %r11
-               	vmovups	(%r11), %ymm0
+               	leaq	(%r9,%rdx), %r8
+               	vmovups	(%r8), %ymm0
                	vpxor	(%r10,%rdx), %ymm0, %ymm2
                	vpand	%ymm2, %ymm1, %ymm2
                	vpxor	%ymm2, %ymm0, %ymm0
-               	leaq	(%r8,%rdx), %r11
-               	vmovups	%ymm0, (%r11)
+               	leaq	(%rsi,%rdx), %r8
+               	vmovups	%ymm0, (%r8)
                	addq	$0x20, %rdx
-               	cmpq	%rsi, %rdx
+               	cmpq	$0x100, %rdx            # imm = 0x100
                	jne	<addr>
                	vzeroupper
+               	nopl	(%rax,%rax)
                	cmpl	$0x21, %ecx
                	jge	<addr>
-               	movq	0x8(%rsp,%rcx,8), %rsi
-               	movq	%rsi, %rdx
+               	movq	0x8(%rsp,%rcx,8), %r8
+               	movq	%r8, %rdx
                	xorq	0x110(%rsp,%rcx,8), %rdx
                	andq	%rdi, %rdx
-               	xorq	%rdx, %rsi
-               	movq	%rsi, 0x218(%rsp,%rcx,8)
+               	xorq	%rdx, %r8
+               	movq	%r8, 0x218(%rsp,%rcx,8)
                	incq	%rcx
                	cmpl	$0x21, %ecx
                	jl	<addr>

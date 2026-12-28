@@ -130,7 +130,6 @@ Disassembly of section .text:
                	ldrb	w4, [x1, x0]
                	ldrb	w5, [x2, x0]
                	add	x4, x4, x5
-               	and	x4, x4, #0xff
                	strb	w4, [x3, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -155,7 +154,6 @@ Disassembly of section .text:
                	ldrb	w2, [x4, x0]
                	ldrb	w3, [x5, x0]
                	sub	x2, x2, x3
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -180,7 +178,6 @@ Disassembly of section .text:
                	ldrb	w2, [x4, x0]
                	ldrb	w3, [x5, x0]
                	mul	x2, x2, x3
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -269,7 +266,6 @@ Disassembly of section .text:
                	ldrb	w2, [x4, x0]
                	ldrb	w3, [x5, x0]
                	sdiv	w2, w2, w3
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -375,7 +371,6 @@ Disassembly of section .text:
                	ldrb	w3, [x5, x0]
                	sdiv	w17, w2, w3
                	msub	w2, w17, w3, w2
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -761,7 +756,6 @@ Disassembly of section .text:
                	ldrh	w2, [x4, x0, lsl #1]
                	ldrh	w3, [x5, x0, lsl #1]
                	add	x2, x2, x3
-               	and	x2, x2, #0xffff
                	strh	w2, [x1, x0, lsl #1]
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
@@ -786,7 +780,6 @@ Disassembly of section .text:
                	ldrh	w2, [x4, x0, lsl #1]
                	ldrh	w3, [x5, x0, lsl #1]
                	sub	x2, x2, x3
-               	and	x2, x2, #0xffff
                	strh	w2, [x1, x0, lsl #1]
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
@@ -811,7 +804,6 @@ Disassembly of section .text:
                	ldrh	w2, [x4, x0, lsl #1]
                	ldrh	w3, [x5, x0, lsl #1]
                	mul	x2, x2, x3
-               	and	x2, x2, #0xffff
                	strh	w2, [x1, x0, lsl #1]
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
@@ -864,7 +856,6 @@ Disassembly of section .text:
                	ldrh	w2, [x4, x0, lsl #1]
                	ldrh	w3, [x5, x0, lsl #1]
                	sdiv	w2, w2, w3
-               	and	x2, x2, #0xffff
                	strh	w2, [x1, x0, lsl #1]
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
@@ -926,7 +917,6 @@ Disassembly of section .text:
                	ldrh	w3, [x5, x0, lsl #1]
                	sdiv	w17, w2, w3
                	msub	w2, w17, w3, w2
-               	and	x2, x2, #0xffff
                	strh	w2, [x1, x0, lsl #1]
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
@@ -1039,22 +1029,14 @@ Disassembly of section .text:
                	ldrsh	x10, [sp, #0x6e]
                	ldrsh	x11, [sp, #0x7e]
                	sdiv	x10, x10, x11
-               	and	x0, x0, #0xffff
                	strh	w0, [sp, #0x140]
-               	and	x0, x2, #0xffff
-               	strh	w0, [sp, #0x142]
-               	and	x0, x3, #0xffff
-               	strh	w0, [sp, #0x144]
-               	and	x0, x6, #0xffff
-               	strh	w0, [sp, #0x146]
-               	and	x0, x7, #0xffff
-               	strh	w0, [sp, #0x148]
-               	and	x0, x8, #0xffff
-               	strh	w0, [sp, #0x14a]
-               	and	x0, x9, #0xffff
-               	strh	w0, [sp, #0x14c]
-               	and	x0, x10, #0xffff
-               	strh	w0, [sp, #0x14e]
+               	strh	w2, [sp, #0x142]
+               	strh	w3, [sp, #0x144]
+               	strh	w6, [sp, #0x146]
+               	strh	w7, [sp, #0x148]
+               	strh	w8, [sp, #0x14a]
+               	strh	w9, [sp, #0x14c]
+               	strh	w10, [sp, #0x14e]
                	mov	x0, #0x0                // =0
                	ldrsh	x2, [x4, x0, lsl #1]
                	ldrsh	x3, [x5, x0, lsl #1]
@@ -1107,22 +1089,14 @@ Disassembly of section .text:
                	ldrsh	x11, [sp, #0x7e]
                	sdiv	x17, x10, x11
                	msub	x10, x17, x11, x10
-               	and	x0, x0, #0xffff
                	strh	w0, [sp, #0x140]
-               	and	x0, x2, #0xffff
-               	strh	w0, [sp, #0x142]
-               	and	x0, x3, #0xffff
-               	strh	w0, [sp, #0x144]
-               	and	x0, x6, #0xffff
-               	strh	w0, [sp, #0x146]
-               	and	x0, x7, #0xffff
-               	strh	w0, [sp, #0x148]
-               	and	x0, x8, #0xffff
-               	strh	w0, [sp, #0x14a]
-               	and	x0, x9, #0xffff
-               	strh	w0, [sp, #0x14c]
-               	and	x0, x10, #0xffff
-               	strh	w0, [sp, #0x14e]
+               	strh	w2, [sp, #0x142]
+               	strh	w3, [sp, #0x144]
+               	strh	w6, [sp, #0x146]
+               	strh	w7, [sp, #0x148]
+               	strh	w8, [sp, #0x14a]
+               	strh	w9, [sp, #0x14c]
+               	strh	w10, [sp, #0x14e]
                	mov	x0, #0x0                // =0
                	ldrsh	x2, [x4, x0, lsl #1]
                	ldrsh	x3, [x5, x0, lsl #1]
@@ -1706,7 +1680,6 @@ Disassembly of section .text:
                	ldrb	w1, [x3, x0]
                	ldrb	w2, [x4, x0]
                	add	x1, x1, x2
-               	and	x1, x1, #0xff
                	strb	w1, [x5, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
@@ -1730,7 +1703,6 @@ Disassembly of section .text:
                	ldrb	w2, [x4, x0]
                	ldrb	w3, [x5, x0]
                	mul	x2, x2, x3
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
@@ -1755,15 +1727,14 @@ Disassembly of section .text:
                	add	v1.4s, v1.4s, v2.4s
                	str	q0, [sp, #0x140]
                	str	q1, [sp, #0x150]
-               	mov	x3, #0x20               // =32
-               	add	x4, sp, #0x190
+               	add	x3, sp, #0x190
                	mov	x0, #0x0                // =0
                	ldr	q0, [x1, x0]
                	ldr	q1, [x2, x0]
                	add	v0.4s, v0.4s, v1.4s
-               	str	q0, [x4, x0]
+               	str	q0, [x3, x0]
                	add	x0, x0, #0x10
-               	cmp	x0, x3
+               	cmp	x0, #0x20
                	b.ne	<addr>
                	add	x2, sp, #0x140
                	add	x1, sp, #0x190
@@ -1785,14 +1756,13 @@ Disassembly of section .text:
                	sub	v1.4s, v1.4s, v2.4s
                	str	q0, [sp, #0x140]
                	str	q1, [sp, #0x150]
-               	mov	x4, #0x20               // =32
                	mov	x0, #0x0                // =0
                	ldr	q0, [x2, x0]
                	ldr	q1, [x3, x0]
                	sub	v0.4s, v0.4s, v1.4s
                	str	q0, [x1, x0]
                	add	x0, x0, #0x10
-               	cmp	x0, x4
+               	cmp	x0, #0x20
                	b.ne	<addr>
                	add	x1, sp, #0x140
                	add	x2, sp, #0x190
@@ -1824,7 +1794,6 @@ Disassembly of section .text:
                	ldrb	w2, [x4, x0]
                	ldrb	w3, [x1, x0]
                	lsl	x2, x2, x3
-               	and	x2, x2, #0xff
                	strb	w2, [x5, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -1850,7 +1819,6 @@ Disassembly of section .text:
                	ldrb	w2, [x4, x0]
                	ldrb	w3, [x5, x0]
                	lsr	x2, x2, x3
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -2033,7 +2001,6 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	ldrb	w2, [x3, x0]
                	sub	x2, x2, #0x40
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -2104,7 +2071,6 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	ldrb	w2, [x3, x0]
                	add	x2, x2, #0x64
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -2176,7 +2142,6 @@ Disassembly of section .text:
                	mov	x1, #0x0                // =0
                	ldrb	w3, [x4, x1]
                	mul	x3, x3, x0
-               	and	x3, x3, #0xff
                	strb	w3, [x2, x1]
                	add	x1, x1, #0x1
                	cmp	w1, #0x10
@@ -3077,26 +3042,17 @@ Disassembly of section .text:
                	mul	x9, x9, x0
                	ldrh	w10, [sp, #0x4e]
                	mul	x10, x10, x0
-               	and	x1, x1, #0xffff
                	strh	w1, [sp, #0x140]
-               	and	x1, x3, #0xffff
-               	strh	w1, [sp, #0x142]
-               	and	x1, x5, #0xffff
-               	strh	w1, [sp, #0x144]
-               	and	x1, x6, #0xffff
-               	strh	w1, [sp, #0x146]
-               	and	x1, x7, #0xffff
-               	strh	w1, [sp, #0x148]
-               	and	x1, x8, #0xffff
-               	strh	w1, [sp, #0x14a]
-               	and	x1, x9, #0xffff
-               	strh	w1, [sp, #0x14c]
-               	and	x1, x10, #0xffff
-               	strh	w1, [sp, #0x14e]
+               	strh	w3, [sp, #0x142]
+               	strh	w5, [sp, #0x144]
+               	strh	w6, [sp, #0x146]
+               	strh	w7, [sp, #0x148]
+               	strh	w8, [sp, #0x14a]
+               	strh	w9, [sp, #0x14c]
+               	strh	w10, [sp, #0x14e]
                	mov	x1, #0x0                // =0
                	ldrh	w3, [x4, x1, lsl #1]
                	mul	x3, x3, x0
-               	and	x3, x3, #0xffff
                	strh	w3, [x2, x1, lsl #1]
                	add	x1, x1, #0x1
                	cmp	w1, #0x8
@@ -3193,7 +3149,6 @@ Disassembly of section .text:
                	mov	x2, #0x40               // =64
                	ldrb	w3, [x4, x0]
                	sub	x2, x2, x3
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -3338,7 +3293,6 @@ Disassembly of section .text:
                	mov	x2, #0xfa               // =250
                	ldrb	w3, [x4, x0]
                	sdiv	w2, w2, w3
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -3428,7 +3382,6 @@ Disassembly of section .text:
                	ldrb	w3, [x4, x0]
                	sdiv	w17, w2, w3
                	msub	w2, w17, w3, w2
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -3572,7 +3525,6 @@ Disassembly of section .text:
                	mov	x2, #0x3                // =3
                	ldrb	w3, [x4, x0]
                	lsl	x2, x2, x3
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -3645,7 +3597,6 @@ Disassembly of section .text:
                	mov	x2, #0x80               // =128
                	ldrb	w3, [x4, x0]
                	lsr	x2, x2, x3
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -3901,7 +3852,6 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	ldrb	w2, [x3, x0]
                	neg	x2, x2
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -3965,7 +3915,6 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	ldrb	w2, [x3, x0]
                	mvn	x2, x2
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -4523,22 +4472,14 @@ Disassembly of section .text:
                	ldrsh	x9, [sp, #0x7e]
                	sdiv	x9, x2, x9
                	add	x2, sp, #0x120
-               	and	x1, x1, #0xffff
                	strh	w1, [sp, #0x120]
-               	and	x1, x3, #0xffff
-               	strh	w1, [sp, #0x122]
-               	and	x1, x4, #0xffff
-               	strh	w1, [sp, #0x124]
-               	and	x1, x5, #0xffff
-               	strh	w1, [sp, #0x126]
-               	and	x1, x6, #0xffff
-               	strh	w1, [sp, #0x128]
-               	and	x1, x7, #0xffff
-               	strh	w1, [sp, #0x12a]
-               	and	x1, x8, #0xffff
-               	strh	w1, [sp, #0x12c]
-               	and	x1, x9, #0xffff
-               	strh	w1, [sp, #0x12e]
+               	strh	w3, [sp, #0x122]
+               	strh	w4, [sp, #0x124]
+               	strh	w5, [sp, #0x126]
+               	strh	w6, [sp, #0x128]
+               	strh	w7, [sp, #0x12a]
+               	strh	w8, [sp, #0x12c]
+               	strh	w9, [sp, #0x12e]
                	add	x1, sp, #0x140
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x1]
@@ -4566,22 +4507,14 @@ Disassembly of section .text:
                	ldrsh	x9, [sp, #0x6e]
                	ldrsh	x10, [sp, #0x7e]
                	sdiv	x9, x9, x10
-               	and	x0, x0, #0xffff
                	strh	w0, [sp, #0x140]
-               	and	x0, x3, #0xffff
-               	strh	w0, [sp, #0x142]
-               	and	x0, x4, #0xffff
-               	strh	w0, [sp, #0x144]
-               	and	x0, x5, #0xffff
-               	strh	w0, [sp, #0x146]
-               	and	x0, x6, #0xffff
-               	strh	w0, [sp, #0x148]
-               	and	x0, x7, #0xffff
-               	strh	w0, [sp, #0x14a]
-               	and	x0, x8, #0xffff
-               	strh	w0, [sp, #0x14c]
-               	and	x0, x9, #0xffff
-               	strh	w0, [sp, #0x14e]
+               	strh	w3, [sp, #0x142]
+               	strh	w4, [sp, #0x144]
+               	strh	w5, [sp, #0x146]
+               	strh	w6, [sp, #0x148]
+               	strh	w7, [sp, #0x14a]
+               	strh	w8, [sp, #0x14c]
+               	strh	w9, [sp, #0x14e]
                	mov	x0, #0x0                // =0
                	ldrb	w3, [x1, x0]
                	ldrb	w4, [x2, x0]
@@ -4893,7 +4826,6 @@ Disassembly of section .text:
                	add	x3, sp, #0x1a0
                	ldrb	w2, [x1, x0]
                	sub	x2, x2, #0xc0
-               	and	x2, x2, #0xff
                	strb	w2, [x3, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -4974,7 +4906,6 @@ Disassembly of section .text:
                	add	x3, x3, x3, lsl #1
                	and	x3, x3, #0xff
                	sub	x2, x3, x2
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -5134,7 +5065,6 @@ Disassembly of section .text:
                	ldrb	w2, [x4, x0]
                	ldrb	w3, [x5, x0]
                	add	x2, x2, x3
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
@@ -5179,7 +5109,6 @@ Disassembly of section .text:
                	ldrb	w4, [x2, x0]
                	ldrb	w5, [x3, x0]
                	sdiv	w4, w4, w5
-               	and	x4, x4, #0xff
                	strb	w4, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10

@@ -1787,12 +1787,9 @@ Disassembly of section .text:
                	popq	%r15
                	addq	$0x438, %rsp            # imm = 0x438
                	retq
-               	movl	%r8d, %eax
-               	andl	$0xff, %eax
-               	movb	%al, 0x8(%r13)
+               	movb	%r8b, 0x8(%r13)
                	movslq	%r8d, %rax
                	sarq	$0x8, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x9(%r13)
                	jmp	<addr>
 

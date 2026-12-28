@@ -11,24 +11,24 @@ fn ent_pc=0 n_params=0 variadic=false locals=6
     terminator Jmp(b1)
   block 1  start_pc=0
     v74  Imm(24)                                          -> -
-    v75  Imm(48)                                          -> x1
-    v76  LocalAddr(-6)                                    -> x2
+    v75  Imm(48)                                          -> -
+    v76  LocalAddr(-6)                                    -> x1
     v77  Imm(0)                                           -> x0
-    v78  VecConst { imm=0, kind=I16, bytes=16 }           -> d0
-    v79  Imm(1)                                           -> x6
-    v80  VecInsert { vec=v78, value=v79, off=2, kind=I16, bytes=16 } -> d0
-    v81  Imm(2)                                           -> x6
-    v82  VecInsert { vec=v80, value=v81, off=4, kind=I16, bytes=16 } -> d0
-    v83  Imm(3)                                           -> x6
-    v84  VecInsert { vec=v82, value=v83, off=6, kind=I16, bytes=16 } -> d0
-    v85  Imm(4)                                           -> x6
-    v86  VecInsert { vec=v84, value=v85, off=8, kind=I16, bytes=16 } -> d0
-    v87  Imm(5)                                           -> x6
-    v88  VecInsert { vec=v86, value=v87, off=10, kind=I16, bytes=16 } -> d0
-    v89  Imm(6)                                           -> x6
-    v90  VecInsert { vec=v88, value=v89, off=12, kind=I16, bytes=16 } -> d0
-    v91  Imm(7)                                           -> x6
-    v92  VecInsert { vec=v90, value=v91, off=14, kind=I16, bytes=16 } -> d0
+    v78  VecConst { imm=0, kind=I16, bytes=16 }           -> -
+    v79  Imm(1)                                           -> -
+    v80  VecInsert { vec=v78, value=v79, off=2, kind=I16, bytes=16 } -> -
+    v81  Imm(2)                                           -> -
+    v82  VecInsert { vec=v80, value=v81, off=4, kind=I16, bytes=16 } -> -
+    v83  Imm(3)                                           -> -
+    v84  VecInsert { vec=v82, value=v83, off=6, kind=I16, bytes=16 } -> -
+    v85  Imm(4)                                           -> -
+    v86  VecInsert { vec=v84, value=v85, off=8, kind=I16, bytes=16 } -> -
+    v87  Imm(5)                                           -> -
+    v88  VecConst { imm=844433520132096, kind=I64, bytes=16 } -> d0
+    v89  Imm(6)                                           -> -
+    v90  VecConst { imm=1970350607106052, kind=I64, bytes=8 } -> d1
+    v91  Imm(7)                                           -> -
+    v92  VecInsert { vec=v88, value=v90, off=8, kind=F64, bytes=16 } -> d0
     v93  VecConst { imm=8, kind=I16, bytes=16 }           -> d1
     v94  VecConst { imm=3, kind=I16, bytes=16 }           -> d2
     terminator Jmp(b2)
@@ -36,13 +36,13 @@ fn ent_pc=0 n_params=0 variadic=false locals=6
     v95  Phi { incoming=[b1:v77, b4:v101], kind=I64 }     -> x0
     v96  Phi { incoming=[b1:v92, b4:v100], kind=V128 }    -> d0
     v97  VecBinop { op=Mul, lane=I16, bytes=16, lhs=v96, rhs=v94 } -> d3
-    v98  Binop { op=add, lhs=v76, rhs=v95 }               -> x6
+    v98  Binop { op=add, lhs=v76, rhs=v95 }               -> x2
     v99  Store { addr=v98, disp=0, value=v97, kind=V128, align=2 } -> -
     v100 VecBinop { op=Add, lane=I16, bytes=16, lhs=v96, rhs=v93 } -> d0
     v101 BinopI { op=add, lhs=v95, rhs_imm=16 }           -> x0
     terminator Jmp(b3)
   block 3  start_pc=0
-    v102 Binop { op=ne, lhs=v101, rhs=v75 }               -> x6
+    v102 BinopI { op=ne, lhs=v101, rhs_imm=48 }           -> x2
     terminator Bnz { cond=v102, target=b4, fall=b5 }
   block 4  start_pc=0
     terminator Jmp(b2)
@@ -50,8 +50,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=6
     terminator Jmp(b6)
   block 6  start_pc=0
     v5   Phi { incoming=[b5:v74], kind=I64 }              -> -
-    v6   Extend { value=v5, kind=I32 }                    -> -
-    v7   BinopI { op=lt, lhs=v5, rhs_imm=24 }             -> - [cmp32]
+    v6   Imm(24)                                          -> -
+    v7   Imm(0)                                           -> -
     terminator Jmp(b7)
   block 7  start_pc=0
     v19  LocalAddr(-6)                                    -> x0

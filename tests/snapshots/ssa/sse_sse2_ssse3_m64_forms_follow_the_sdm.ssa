@@ -1238,10 +1238,10 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
   block 28  start_pc=0
     v1082 Imm(0)                                           -> -
     v1083 Imm(0)                                           -> -
-    v1084 Imm(0)                                           -> x2
-    v1085 VecInsert { vec=v1084, value=v9, off=0, kind=I64, bytes=16 } -> d2
-    v1086 Imm(0)                                           -> x2
-    v1087 Copy { value=v1085, fp=true }                    -> d2
+    v1084 Undef                                            -> -
+    v1085 Imm(0)                                           -> x2
+    v1086 Imm(0)                                           -> -
+    v1087 VecInsert { vec=v1085, value=v9, off=0, kind=I64, bytes=16 } -> d2
     v1088 Imm(0)                                           -> -
     v1089 SimdVal { op=__builtin_ia32_pmovmskb128, imm=None, args=[v1087] } -> x6
     v1090 Imm(0)                                           -> -
@@ -1258,10 +1258,10 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
   block 29  start_pc=0
     v1100 Imm(0)                                           -> -
     v1101 Imm(0)                                           -> -
-    v1102 Imm(0)                                           -> x6
-    v1103 VecInsert { vec=v1102, value=v9, off=0, kind=I64, bytes=16 } -> d2
+    v1102 Undef                                            -> -
+    v1103 Imm(0)                                           -> -
     v1104 Imm(0)                                           -> -
-    v1105 Copy { value=v1103, fp=true }                    -> d2
+    v1105 VecInsert { vec=v1085, value=v9, off=0, kind=I64, bytes=16 } -> d2
     v1106 Imm(0)                                           -> -
     v1107 SimdVal { op=__builtin_ia32_pmovmskb128, imm=None, args=[v1105] } -> x6
     v1108 Imm(0)                                           -> -
@@ -1514,7 +1514,7 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1361 Imm(0)                                           -> -
     v1362 Imm(0)                                           -> -
     v1363 Imm(0)                                           -> -
-    v1364 VecInsert { vec=v4, value=v1086, off=0, kind=I32, bytes=8 } -> d0
+    v1364 VecInsert { vec=v4, value=v1085, off=0, kind=I32, bytes=8 } -> d0
     v1365 Imm(0)                                           -> -
     terminator Jmp(b35)
   block 33  start_pc=0
@@ -1571,7 +1571,7 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     terminator Jmp(b35)
   block 35  start_pc=0
     v1366 Phi { incoming=[b32:v1364, b34:v1437], kind=F64 } -> d0
-    v1367 Phi { incoming=[b32:v1086, b34:v1431], kind=I64 } -> x2
+    v1367 Phi { incoming=[b32:v1085, b34:v1431], kind=I64 } -> x2
     v1368 Imm(0)                                           -> -
     v1369 VecExtract { vec=v1366, off=0, kind=I32, bytes=8 } -> x1
     v1370 BinopI { op=lt, lhs=v1369, rhs_imm=8 }           -> x1
@@ -1618,14 +1618,14 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1464 Imm(0)                                           -> -
     v1465 Imm(0)                                           -> -
     v1466 Imm(0)                                           -> -
-    v1467 Imm(0)                                           -> x1
-    v1468 VecInsert { vec=v1467, value=v9, off=0, kind=I64, bytes=16 } -> d3
+    v1467 Undef                                            -> -
+    v1468 Imm(0)                                           -> x6
     v1469 Imm(0)                                           -> -
     v1470 Imm(0)                                           -> -
     v1471 Imm(0)                                           -> -
     v1472 Imm(8)                                           -> -
     v1473 Imm(0)                                           -> -
-    v1474 Copy { value=v1468, fp=true }                    -> d3
+    v1474 VecInsert { vec=v1468, value=v9, off=0, kind=I64, bytes=16 } -> d3
     v1475 Imm(0)                                           -> -
     v1476 Imm(0)                                           -> -
     v1477 Imm(0)                                           -> -
@@ -1633,7 +1633,7 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1479 SimdVal { op=__builtin_ia32_pshuflw, imm=Some(0), args=[v1474] } -> d3
     v1480 Imm(0)                                           -> -
     v1481 Imm(0)                                           -> -
-    v1482 VecExtract { vec=v1479, off=0, kind=I64, bytes=16 } -> x7
+    v1482 VecExtract { vec=v1479, off=0, kind=I64, bytes=16 } -> x8
     v1483 Imm(0)                                           -> -
     v1484 Imm(0)                                           -> -
     v1485 Imm(0)                                           -> -
@@ -1673,7 +1673,7 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1519 Imm(0)                                           -> -
     v1520 Imm(0)                                           -> -
     v1521 BinopI { op=shru, lhs=v9, rhs_imm=0 }            -> -
-    v1522 BinopI { op=shl, lhs=v9, rhs_imm=48 }            -> x6
+    v1522 BinopI { op=shl, lhs=v9, rhs_imm=48 }            -> x7
     v1523 Binop { op=or, lhs=v1515, rhs=v1522 }            -> x1
     v1524 Binop { op=eq, lhs=v1482, rhs=v1523 }            -> x1
     v1525 Imm(0)                                           -> -
@@ -1683,14 +1683,14 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1527 Imm(0)                                           -> -
     v1528 Imm(0)                                           -> -
     v1529 Imm(0)                                           -> -
-    v1530 Imm(0)                                           -> x1
-    v1531 VecInsert { vec=v1530, value=v9, off=0, kind=I64, bytes=16 } -> d3
+    v1530 Undef                                            -> -
+    v1531 Imm(0)                                           -> -
     v1532 Imm(0)                                           -> -
     v1533 Imm(0)                                           -> -
     v1534 Imm(0)                                           -> -
     v1535 Imm(8)                                           -> -
     v1536 Imm(0)                                           -> -
-    v1537 Copy { value=v1531, fp=true }                    -> d3
+    v1537 VecInsert { vec=v1468, value=v9, off=0, kind=I64, bytes=16 } -> d3
     v1538 Imm(0)                                           -> -
     v1539 Imm(0)                                           -> -
     v1540 Imm(0)                                           -> -
@@ -1698,7 +1698,7 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1542 SimdVal { op=__builtin_ia32_pshuflw, imm=Some(0), args=[v1537] } -> d3
     v1543 Imm(0)                                           -> -
     v1544 Imm(0)                                           -> -
-    v1545 VecExtract { vec=v1542, off=0, kind=I64, bytes=16 } -> x7
+    v1545 VecExtract { vec=v1542, off=0, kind=I64, bytes=16 } -> x6
     v1546 Imm(0)                                           -> -
     v1547 Imm(0)                                           -> -
     v1548 Imm(0)                                           -> -
@@ -1752,14 +1752,14 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1600 Imm(0)                                           -> -
     v1601 Imm(0)                                           -> -
     v1602 Imm(0)                                           -> -
-    v1603 Imm(0)                                           -> x1
-    v1604 VecInsert { vec=v1603, value=v9, off=0, kind=I64, bytes=16 } -> d3
+    v1603 Undef                                            -> -
+    v1604 Imm(0)                                           -> x6
     v1605 Imm(0)                                           -> -
     v1606 Imm(0)                                           -> -
     v1607 Imm(0)                                           -> -
     v1608 Imm(8)                                           -> -
     v1609 Imm(0)                                           -> -
-    v1610 Copy { value=v1604, fp=true }                    -> d3
+    v1610 VecInsert { vec=v1604, value=v9, off=0, kind=I64, bytes=16 } -> d3
     v1611 Imm(0)                                           -> -
     v1612 Imm(0)                                           -> -
     v1613 Imm(0)                                           -> -
@@ -1767,7 +1767,7 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1615 SimdVal { op=__builtin_ia32_pshuflw, imm=Some(27), args=[v1610] } -> d3
     v1616 Imm(0)                                           -> -
     v1617 Imm(0)                                           -> -
-    v1618 VecExtract { vec=v1615, off=0, kind=I64, bytes=16 } -> x6
+    v1618 VecExtract { vec=v1615, off=0, kind=I64, bytes=16 } -> x7
     v1619 Imm(0)                                           -> -
     v1620 Imm(0)                                           -> -
     v1621 Imm(0)                                           -> -
@@ -1807,7 +1807,7 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1655 Imm(0)                                           -> -
     v1656 Imm(0)                                           -> -
     v1657 BinopI { op=shru, lhs=v9, rhs_imm=0 }            -> -
-    v1658 BinopI { op=shl, lhs=v9, rhs_imm=48 }            -> x7
+    v1658 BinopI { op=shl, lhs=v9, rhs_imm=48 }            -> x8
     v1659 Binop { op=or, lhs=v1651, rhs=v1658 }            -> x2
     v1660 Binop { op=eq, lhs=v1618, rhs=v1659 }            -> x2
     v1661 Imm(0)                                           -> -
@@ -1817,14 +1817,14 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1663 Imm(0)                                           -> -
     v1664 Imm(0)                                           -> -
     v1665 Imm(0)                                           -> -
-    v1666 Imm(0)                                           -> x2
-    v1667 VecInsert { vec=v1666, value=v9, off=0, kind=I64, bytes=16 } -> d3
+    v1666 Undef                                            -> -
+    v1667 Imm(0)                                           -> -
     v1668 Imm(0)                                           -> -
     v1669 Imm(0)                                           -> -
     v1670 Imm(0)                                           -> -
     v1671 Imm(8)                                           -> -
     v1672 Imm(0)                                           -> -
-    v1673 Copy { value=v1667, fp=true }                    -> d3
+    v1673 VecInsert { vec=v1604, value=v9, off=0, kind=I64, bytes=16 } -> d3
     v1674 Imm(0)                                           -> -
     v1675 Imm(0)                                           -> -
     v1676 Imm(0)                                           -> -
@@ -1886,14 +1886,14 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1736 Imm(0)                                           -> -
     v1737 Imm(0)                                           -> -
     v1738 Imm(0)                                           -> -
-    v1739 Imm(0)                                           -> x1
-    v1740 VecInsert { vec=v1739, value=v9, off=0, kind=I64, bytes=16 } -> d3
+    v1739 Undef                                            -> -
+    v1740 Imm(0)                                           -> x8
     v1741 Imm(0)                                           -> -
     v1742 Imm(0)                                           -> -
     v1743 Imm(0)                                           -> -
     v1744 Imm(8)                                           -> -
     v1745 Imm(0)                                           -> -
-    v1746 Copy { value=v1740, fp=true }                    -> d3
+    v1746 VecInsert { vec=v1740, value=v9, off=0, kind=I64, bytes=16 } -> d3
     v1747 Imm(0)                                           -> -
     v1748 Imm(0)                                           -> -
     v1749 Imm(0)                                           -> -
@@ -1901,7 +1901,7 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1751 SimdVal { op=__builtin_ia32_pshuflw, imm=Some(78), args=[v1746] } -> d3
     v1752 Imm(0)                                           -> -
     v1753 Imm(0)                                           -> -
-    v1754 VecExtract { vec=v1751, off=0, kind=I64, bytes=16 } -> x9
+    v1754 VecExtract { vec=v1751, off=0, kind=I64, bytes=16 } -> x10
     v1755 Imm(0)                                           -> -
     v1756 Imm(0)                                           -> -
     v1757 Imm(0)                                           -> -
@@ -1931,9 +1931,9 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1781 Imm(0)                                           -> -
     v1782 Imm(0)                                           -> -
     v1783 BinopI { op=shru, lhs=v9, rhs_imm=0 }            -> -
-    v1784 BinopI { op=and, lhs=v9, rhs_imm=65535 }         -> x8
+    v1784 BinopI { op=and, lhs=v9, rhs_imm=65535 }         -> x9
     v1785 BinopI { op=and, lhs=v1784, rhs_imm=65535 }      -> -
-    v1786 BinopI { op=shl, lhs=v1784, rhs_imm=32 }         -> x8
+    v1786 BinopI { op=shl, lhs=v1784, rhs_imm=32 }         -> x9
     v1787 Binop { op=or, lhs=v1777, rhs=v1786 }            -> x6
     v1788 Imm(1)                                           -> -
     v1789 Imm(1)                                           -> -
@@ -1951,14 +1951,14 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1799 Imm(0)                                           -> -
     v1800 Imm(0)                                           -> -
     v1801 Imm(0)                                           -> -
-    v1802 Imm(0)                                           -> x6
-    v1803 VecInsert { vec=v1802, value=v9, off=0, kind=I64, bytes=16 } -> d3
+    v1802 Undef                                            -> -
+    v1803 Imm(0)                                           -> -
     v1804 Imm(0)                                           -> -
     v1805 Imm(0)                                           -> -
     v1806 Imm(0)                                           -> -
     v1807 Imm(8)                                           -> -
     v1808 Imm(0)                                           -> -
-    v1809 Copy { value=v1803, fp=true }                    -> d3
+    v1809 VecInsert { vec=v1740, value=v9, off=0, kind=I64, bytes=16 } -> d3
     v1810 Imm(0)                                           -> -
     v1811 Imm(0)                                           -> -
     v1812 Imm(0)                                           -> -
@@ -2020,14 +2020,14 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1872 Imm(0)                                           -> -
     v1873 Imm(0)                                           -> -
     v1874 Imm(0)                                           -> -
-    v1875 Imm(0)                                           -> x1
-    v1876 VecInsert { vec=v1875, value=v9, off=0, kind=I64, bytes=16 } -> d3
+    v1875 Undef                                            -> -
+    v1876 Imm(0)                                           -> x8
     v1877 Imm(0)                                           -> -
     v1878 Imm(0)                                           -> -
     v1879 Imm(0)                                           -> -
     v1880 Imm(8)                                           -> -
     v1881 Imm(0)                                           -> -
-    v1882 Copy { value=v1876, fp=true }                    -> d3
+    v1882 VecInsert { vec=v1876, value=v9, off=0, kind=I64, bytes=16 } -> d3
     v1883 Imm(0)                                           -> -
     v1884 Imm(0)                                           -> -
     v1885 Imm(0)                                           -> -
@@ -2035,7 +2035,7 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1887 SimdVal { op=__builtin_ia32_pshuflw, imm=Some(147), args=[v1882] } -> d3
     v1888 Imm(0)                                           -> -
     v1889 Imm(0)                                           -> -
-    v1890 VecExtract { vec=v1887, off=0, kind=I64, bytes=16 } -> x8
+    v1890 VecExtract { vec=v1887, off=0, kind=I64, bytes=16 } -> x9
     v1891 Imm(0)                                           -> -
     v1892 Imm(0)                                           -> -
     v1893 Imm(0)                                           -> -
@@ -2085,14 +2085,14 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v1935 Imm(0)                                           -> -
     v1936 Imm(0)                                           -> -
     v1937 Imm(0)                                           -> -
-    v1938 Imm(0)                                           -> x2
-    v1939 VecInsert { vec=v1938, value=v9, off=0, kind=I64, bytes=16 } -> d3
+    v1938 Undef                                            -> -
+    v1939 Imm(0)                                           -> -
     v1940 Imm(0)                                           -> -
     v1941 Imm(0)                                           -> -
     v1942 Imm(0)                                           -> -
     v1943 Imm(8)                                           -> -
     v1944 Imm(0)                                           -> -
-    v1945 Copy { value=v1939, fp=true }                    -> d3
+    v1945 VecInsert { vec=v1876, value=v9, off=0, kind=I64, bytes=16 } -> d3
     v1946 Imm(0)                                           -> -
     v1947 Imm(0)                                           -> -
     v1948 Imm(0)                                           -> -
@@ -2154,14 +2154,14 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v2008 Imm(0)                                           -> -
     v2009 Imm(0)                                           -> -
     v2010 Imm(0)                                           -> -
-    v2011 Imm(0)                                           -> x1
-    v2012 VecInsert { vec=v2011, value=v9, off=0, kind=I64, bytes=16 } -> d3
+    v2011 Undef                                            -> -
+    v2012 Imm(0)                                           -> x7
     v2013 Imm(0)                                           -> -
     v2014 Imm(0)                                           -> -
     v2015 Imm(0)                                           -> -
     v2016 Imm(8)                                           -> -
     v2017 Imm(0)                                           -> -
-    v2018 Copy { value=v2012, fp=true }                    -> d3
+    v2018 VecInsert { vec=v2012, value=v9, off=0, kind=I64, bytes=16 } -> d3
     v2019 Imm(0)                                           -> -
     v2020 Imm(0)                                           -> -
     v2021 Imm(0)                                           -> -
@@ -2169,7 +2169,7 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v2023 SimdVal { op=__builtin_ia32_pshuflw, imm=Some(228), args=[v2018] } -> d3
     v2024 Imm(0)                                           -> -
     v2025 Imm(0)                                           -> -
-    v2026 VecExtract { vec=v2023, off=0, kind=I64, bytes=16 } -> x7
+    v2026 VecExtract { vec=v2023, off=0, kind=I64, bytes=16 } -> x8
     v2027 Imm(0)                                           -> -
     v2028 Imm(0)                                           -> -
     v2029 Imm(0)                                           -> -
@@ -2219,14 +2219,14 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v2071 Imm(0)                                           -> -
     v2072 Imm(0)                                           -> -
     v2073 Imm(0)                                           -> -
-    v2074 Imm(0)                                           -> x1
-    v2075 VecInsert { vec=v2074, value=v9, off=0, kind=I64, bytes=16 } -> d3
+    v2074 Undef                                            -> -
+    v2075 Imm(0)                                           -> -
     v2076 Imm(0)                                           -> -
     v2077 Imm(0)                                           -> -
     v2078 Imm(0)                                           -> -
     v2079 Imm(8)                                           -> -
     v2080 Imm(0)                                           -> -
-    v2081 Copy { value=v2075, fp=true }                    -> d3
+    v2081 VecInsert { vec=v2012, value=v9, off=0, kind=I64, bytes=16 } -> d3
     v2082 Imm(0)                                           -> -
     v2083 Imm(0)                                           -> -
     v2084 Imm(0)                                           -> -
@@ -2288,14 +2288,14 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v2144 Imm(0)                                           -> -
     v2145 Imm(0)                                           -> -
     v2146 Imm(0)                                           -> -
-    v2147 Imm(0)                                           -> x2
-    v2148 VecInsert { vec=v2147, value=v9, off=0, kind=I64, bytes=16 } -> d3
+    v2147 Undef                                            -> -
+    v2148 Imm(0)                                           -> x2
     v2149 Imm(0)                                           -> -
     v2150 Imm(0)                                           -> -
     v2151 Imm(0)                                           -> -
     v2152 Imm(8)                                           -> -
     v2153 Imm(0)                                           -> -
-    v2154 Copy { value=v2148, fp=true }                    -> d3
+    v2154 VecInsert { vec=v2148, value=v9, off=0, kind=I64, bytes=16 } -> d3
     v2155 Imm(0)                                           -> -
     v2156 Imm(0)                                           -> -
     v2157 Imm(0)                                           -> -
@@ -2353,14 +2353,14 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v2207 Imm(0)                                           -> -
     v2208 Imm(0)                                           -> -
     v2209 Imm(0)                                           -> -
-    v2210 Imm(0)                                           -> x2
-    v2211 VecInsert { vec=v2210, value=v9, off=0, kind=I64, bytes=16 } -> d3
+    v2210 Undef                                            -> -
+    v2211 Imm(0)                                           -> x2
     v2212 Imm(0)                                           -> -
     v2213 Imm(0)                                           -> -
     v2214 Imm(0)                                           -> -
     v2215 Imm(8)                                           -> -
     v2216 Imm(0)                                           -> -
-    v2217 Copy { value=v2211, fp=true }                    -> d3
+    v2217 VecInsert { vec=v2211, value=v9, off=0, kind=I64, bytes=16 } -> d3
     v2218 Imm(0)                                           -> -
     v2219 Imm(0)                                           -> -
     v2220 Imm(0)                                           -> -
@@ -3367,10 +3367,10 @@ fn ent_pc=439 n_params=0 variadic=false locals=8
     v3258 Imm(1)                                           -> -
     v3259 Imm(256)                                         -> -
     v3260 Imm(255)                                         -> -
-    v3261 BinopI { op=and, lhs=v3257, rhs_imm=255 }        -> x2
+    v3261 BinopI { op=and, lhs=v3257, rhs_imm=255 }        -> -
     v3262 Imm(0)                                           -> -
     v3263 BinopI { op=and, lhs=v3261, rhs_imm=255 }        -> -
-    v3264 StoreIndexed { base=v3191, index=v3207, scale=1, disp=1, value=v3261, kind=I8 } -> -
+    v3264 StoreIndexed { base=v3191, index=v3207, scale=1, disp=1, value=v3257, kind=I8 } -> -
     terminator Jmp(b63)
   block 67  start_pc=0
     v3225 Imm(0)                                           -> -
@@ -4767,9 +4767,9 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2535 Phi { incoming=[b15:v980, b122:v2534], kind=I64 } -> x1
     v2536 Extend { value=v2535, kind=I32 }                 -> -
     v2537 Extend { value=v2535, kind=I32 }                 -> -
-    v2538 Extend { value=v2535, kind=I16 }                 -> x1
+    v2538 Extend { value=v2535, kind=I16 }                 -> -
     v2539 Undef                                            -> x2
-    v2540 VecInsert { vec=v2539, value=v2538, off=0, kind=I16, bytes=8 } -> d1
+    v2540 VecInsert { vec=v2539, value=v2535, off=0, kind=I16, bytes=8 } -> d1
     v2541 Imm(0)                                           -> -
     v2542 Imm(0)                                           -> -
     v2543 Imm(2)                                           -> -
@@ -4795,9 +4795,9 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2572 Phi { incoming=[b17:v980, b120:v2571], kind=I64 } -> x1
     v2573 Extend { value=v2572, kind=I32 }                 -> -
     v2574 Extend { value=v2572, kind=I32 }                 -> -
-    v2575 Extend { value=v2572, kind=I16 }                 -> x1
+    v2575 Extend { value=v2572, kind=I16 }                 -> -
     v2576 Imm(0)                                           -> -
-    v2577 VecInsert { vec=v2540, value=v2575, off=2, kind=I16, bytes=8 } -> d1
+    v2577 VecInsert { vec=v2540, value=v2572, off=2, kind=I16, bytes=8 } -> d1
     v2578 Imm(0)                                           -> -
     v2579 Imm(0)                                           -> -
     v2580 Imm(4)                                           -> -
@@ -4823,9 +4823,9 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2609 Phi { incoming=[b19:v980, b118:v2608], kind=I64 } -> x1
     v2610 Extend { value=v2609, kind=I32 }                 -> -
     v2611 Extend { value=v2609, kind=I32 }                 -> -
-    v2612 Extend { value=v2609, kind=I16 }                 -> x1
+    v2612 Extend { value=v2609, kind=I16 }                 -> -
     v2613 Imm(0)                                           -> -
-    v2614 VecInsert { vec=v2577, value=v2612, off=4, kind=I16, bytes=8 } -> d1
+    v2614 VecInsert { vec=v2577, value=v2609, off=4, kind=I16, bytes=8 } -> d1
     v2615 Imm(0)                                           -> -
     v2616 Imm(0)                                           -> -
     v2617 Imm(6)                                           -> -
@@ -4851,9 +4851,9 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2646 Phi { incoming=[b21:v980, b116:v2645], kind=I64 } -> x0
     v2647 Extend { value=v2646, kind=I32 }                 -> -
     v2648 Extend { value=v2646, kind=I32 }                 -> -
-    v2649 Extend { value=v2646, kind=I16 }                 -> x0
+    v2649 Extend { value=v2646, kind=I16 }                 -> -
     v2650 Imm(0)                                           -> -
-    v2651 VecInsert { vec=v2614, value=v2649, off=6, kind=I16, bytes=8 } -> d0
+    v2651 VecInsert { vec=v2614, value=v2646, off=6, kind=I16, bytes=8 } -> d0
     v2652 Imm(0)                                           -> -
     v2653 Imm(0)                                           -> -
     v2654 LifetimeEnd(0)                                   -> -
@@ -5258,9 +5258,9 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2678 Phi { incoming=[b29:v1352, b114:v2677], kind=I64 } -> x1
     v2679 Extend { value=v2678, kind=I32 }                 -> -
     v2680 Extend { value=v2678, kind=I32 }                 -> -
-    v2681 Extend { value=v2678, kind=I16 }                 -> x1
+    v2681 Extend { value=v2678, kind=I16 }                 -> -
     v2682 Undef                                            -> x2
-    v2683 VecInsert { vec=v2682, value=v2681, off=0, kind=I16, bytes=8 } -> d1
+    v2683 VecInsert { vec=v2682, value=v2678, off=0, kind=I16, bytes=8 } -> d1
     v2684 Imm(0)                                           -> -
     v2685 Imm(0)                                           -> -
     v2686 Imm(2)                                           -> -
@@ -5286,9 +5286,9 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2715 Phi { incoming=[b31:v1352, b112:v2714], kind=I64 } -> x1
     v2716 Extend { value=v2715, kind=I32 }                 -> -
     v2717 Extend { value=v2715, kind=I32 }                 -> -
-    v2718 Extend { value=v2715, kind=I16 }                 -> x1
+    v2718 Extend { value=v2715, kind=I16 }                 -> -
     v2719 Imm(0)                                           -> -
-    v2720 VecInsert { vec=v2683, value=v2718, off=2, kind=I16, bytes=8 } -> d1
+    v2720 VecInsert { vec=v2683, value=v2715, off=2, kind=I16, bytes=8 } -> d1
     v2721 Imm(0)                                           -> -
     v2722 Imm(0)                                           -> -
     v2723 Imm(4)                                           -> -
@@ -5314,9 +5314,9 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2752 Phi { incoming=[b33:v1352, b110:v2751], kind=I64 } -> x1
     v2753 Extend { value=v2752, kind=I32 }                 -> -
     v2754 Extend { value=v2752, kind=I32 }                 -> -
-    v2755 Extend { value=v2752, kind=I16 }                 -> x1
+    v2755 Extend { value=v2752, kind=I16 }                 -> -
     v2756 Imm(0)                                           -> -
-    v2757 VecInsert { vec=v2720, value=v2755, off=4, kind=I16, bytes=8 } -> d1
+    v2757 VecInsert { vec=v2720, value=v2752, off=4, kind=I16, bytes=8 } -> d1
     v2758 Imm(0)                                           -> -
     v2759 Imm(0)                                           -> -
     v2760 Imm(6)                                           -> -
@@ -5342,9 +5342,9 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2789 Phi { incoming=[b35:v1352, b108:v2788], kind=I64 } -> x0
     v2790 Extend { value=v2789, kind=I32 }                 -> -
     v2791 Extend { value=v2789, kind=I32 }                 -> -
-    v2792 Extend { value=v2789, kind=I16 }                 -> x0
+    v2792 Extend { value=v2789, kind=I16 }                 -> -
     v2793 Imm(0)                                           -> -
-    v2794 VecInsert { vec=v2757, value=v2792, off=6, kind=I16, bytes=8 } -> d0
+    v2794 VecInsert { vec=v2757, value=v2789, off=6, kind=I16, bytes=8 } -> d0
     v2795 Imm(0)                                           -> -
     v2796 Imm(0)                                           -> -
     v2797 LifetimeEnd(0)                                   -> -
@@ -5459,9 +5459,9 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2821 Phi { incoming=[b39:v1442, b106:v2820], kind=I64 } -> x1
     v2822 Extend { value=v2821, kind=I32 }                 -> -
     v2823 Extend { value=v2821, kind=I32 }                 -> -
-    v2824 Extend { value=v2821, kind=I8 }                  -> x1
+    v2824 Extend { value=v2821, kind=I8 }                  -> -
     v2825 Imm(0)                                           -> -
-    v2826 VecInsert { vec=v1427, value=v2824, off=0, kind=I8, bytes=8 } -> d1
+    v2826 VecInsert { vec=v1427, value=v2821, off=0, kind=I8, bytes=8 } -> d1
     v2827 Imm(0)                                           -> -
     v2828 Imm(0)                                           -> -
     v2829 Imm(1)                                           -> -
@@ -5487,9 +5487,9 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2858 Phi { incoming=[b41:v1442, b104:v2857], kind=I64 } -> x1
     v2859 Extend { value=v2858, kind=I32 }                 -> -
     v2860 Extend { value=v2858, kind=I32 }                 -> -
-    v2861 Extend { value=v2858, kind=I8 }                  -> x1
+    v2861 Extend { value=v2858, kind=I8 }                  -> -
     v2862 Imm(0)                                           -> -
-    v2863 VecInsert { vec=v2826, value=v2861, off=1, kind=I8, bytes=8 } -> d1
+    v2863 VecInsert { vec=v2826, value=v2858, off=1, kind=I8, bytes=8 } -> d1
     v2864 Imm(0)                                           -> -
     v2865 Imm(0)                                           -> -
     v2866 Imm(2)                                           -> -
@@ -5515,9 +5515,9 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2895 Phi { incoming=[b43:v1442, b102:v2894], kind=I64 } -> x1
     v2896 Extend { value=v2895, kind=I32 }                 -> -
     v2897 Extend { value=v2895, kind=I32 }                 -> -
-    v2898 Extend { value=v2895, kind=I8 }                  -> x1
+    v2898 Extend { value=v2895, kind=I8 }                  -> -
     v2899 Imm(0)                                           -> -
-    v2900 VecInsert { vec=v2863, value=v2898, off=2, kind=I8, bytes=8 } -> d1
+    v2900 VecInsert { vec=v2863, value=v2895, off=2, kind=I8, bytes=8 } -> d1
     v2901 Imm(0)                                           -> -
     v2902 Imm(0)                                           -> -
     v2903 Imm(3)                                           -> -
@@ -5543,9 +5543,9 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2932 Phi { incoming=[b45:v1442, b100:v2931], kind=I64 } -> x0
     v2933 Extend { value=v2932, kind=I32 }                 -> -
     v2934 Extend { value=v2932, kind=I32 }                 -> -
-    v2935 Extend { value=v2932, kind=I8 }                  -> x0
+    v2935 Extend { value=v2932, kind=I8 }                  -> -
     v2936 Imm(0)                                           -> -
-    v2937 VecInsert { vec=v2900, value=v2935, off=3, kind=I8, bytes=8 } -> d0
+    v2937 VecInsert { vec=v2900, value=v2932, off=3, kind=I8, bytes=8 } -> d0
     v2938 Imm(0)                                           -> -
     v2939 Imm(0)                                           -> -
     v2940 LifetimeEnd(0)                                   -> -
@@ -6934,13 +6934,13 @@ fn ent_pc=444 n_params=0 variadic=false locals=13
     v28  Undef                                            -> -
     v29  Imm(0)                                           -> -
     v30  Undef                                            -> -
-    v31  VecInsert { vec=v30, value=v21, off=0, kind=I64, bytes=16 } -> -
+    v31  Imm(0)                                           -> -
     v32  Imm(0)                                           -> -
     v33  Imm(0)                                           -> -
     v34  Imm(0)                                           -> -
     v35  Imm(8)                                           -> -
     v36  Imm(0)                                           -> -
-    v37  VecInsert { vec=v31, value=v33, off=8, kind=I64, bytes=16 } -> -
+    v37  VecInsert { vec=v31, value=v21, off=0, kind=I64, bytes=16 } -> -
     v38  Imm(0)                                           -> -
     v39  Imm(0)                                           -> -
     v40  LifetimeEnd(0)                                   -> -
@@ -7927,14 +7927,14 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v165 Imm(0)                                           -> -
     v166 Undef                                            -> -
     v167 Imm(0)                                           -> -
-    v168 Imm(0)                                           -> x0
-    v169 VecInsert { vec=v168, value=v9, off=0, kind=I64, bytes=16 } -> d2
+    v168 Undef                                            -> -
+    v169 Imm(0)                                           -> x0
     v170 Imm(0)                                           -> -
     v171 Imm(0)                                           -> -
     v172 Imm(0)                                           -> -
     v173 Imm(8)                                           -> -
     v174 Imm(0)                                           -> -
-    v175 Copy { value=v169, fp=true }                     -> d2
+    v175 VecInsert { vec=v169, value=v9, off=0, kind=I64, bytes=16 } -> d2
     v176 Imm(0)                                           -> -
     v177 Imm(0)                                           -> -
     v178 LifetimeEnd(0)                                   -> -
@@ -7987,14 +7987,14 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v316 Imm(0)                                           -> -
     v317 Undef                                            -> -
     v318 Imm(0)                                           -> -
-    v319 Imm(0)                                           -> x1
-    v320 VecInsert { vec=v319, value=v9, off=0, kind=I64, bytes=16 } -> d2
+    v319 Undef                                            -> -
+    v320 Imm(0)                                           -> x1
     v321 Imm(0)                                           -> -
     v322 Imm(0)                                           -> -
     v323 Imm(0)                                           -> -
     v324 Imm(8)                                           -> -
     v325 Imm(0)                                           -> -
-    v326 Copy { value=v320, fp=true }                     -> d2
+    v326 VecInsert { vec=v320, value=v9, off=0, kind=I64, bytes=16 } -> d2
     v327 Imm(0)                                           -> -
     v328 Imm(0)                                           -> -
     v329 LifetimeEnd(0)                                   -> -
@@ -8009,14 +8009,14 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v338 Imm(0)                                           -> -
     v339 Undef                                            -> -
     v340 Imm(0)                                           -> -
-    v341 Imm(0)                                           -> x1
-    v342 VecInsert { vec=v341, value=v11, off=0, kind=I64, bytes=16 } -> d3
+    v341 Undef                                            -> -
+    v342 Imm(0)                                           -> -
     v343 Imm(0)                                           -> -
     v344 Imm(0)                                           -> -
     v345 Imm(0)                                           -> -
     v346 Imm(8)                                           -> -
     v347 Imm(0)                                           -> -
-    v348 Copy { value=v342, fp=true }                     -> d3
+    v348 VecInsert { vec=v320, value=v11, off=0, kind=I64, bytes=16 } -> d3
     v349 Imm(0)                                           -> -
     v350 Imm(0)                                           -> -
     v351 LifetimeEnd(0)                                   -> -
@@ -8089,14 +8089,14 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v402 Imm(0)                                           -> -
     v403 Undef                                            -> -
     v404 Imm(0)                                           -> -
-    v405 Imm(0)                                           -> x1
-    v406 VecInsert { vec=v405, value=v9, off=0, kind=I64, bytes=16 } -> d2
+    v405 Undef                                            -> -
+    v406 Imm(0)                                           -> x1
     v407 Imm(0)                                           -> -
     v408 Imm(0)                                           -> -
     v409 Imm(0)                                           -> -
     v410 Imm(8)                                           -> -
     v411 Imm(0)                                           -> -
-    v412 Copy { value=v406, fp=true }                     -> d2
+    v412 VecInsert { vec=v406, value=v9, off=0, kind=I64, bytes=16 } -> d2
     v413 Imm(0)                                           -> -
     v414 Imm(0)                                           -> -
     v415 LifetimeEnd(0)                                   -> -
@@ -8111,14 +8111,14 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v424 Imm(0)                                           -> -
     v425 Undef                                            -> -
     v426 Imm(0)                                           -> -
-    v427 Imm(0)                                           -> x1
-    v428 VecInsert { vec=v427, value=v11, off=0, kind=I64, bytes=16 } -> d3
+    v427 Undef                                            -> -
+    v428 Imm(0)                                           -> -
     v429 Imm(0)                                           -> -
     v430 Imm(0)                                           -> -
     v431 Imm(0)                                           -> -
     v432 Imm(8)                                           -> -
     v433 Imm(0)                                           -> -
-    v434 Copy { value=v428, fp=true }                     -> d3
+    v434 VecInsert { vec=v406, value=v11, off=0, kind=I64, bytes=16 } -> d3
     v435 Imm(0)                                           -> -
     v436 Imm(0)                                           -> -
     v437 LifetimeEnd(0)                                   -> -
@@ -8169,14 +8169,14 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v475 Imm(0)                                           -> -
     v476 Undef                                            -> -
     v477 Imm(0)                                           -> -
-    v478 Imm(0)                                           -> x1
-    v479 VecInsert { vec=v478, value=v9, off=0, kind=I64, bytes=16 } -> d2
+    v478 Undef                                            -> -
+    v479 Imm(0)                                           -> x1
     v480 Imm(0)                                           -> -
     v481 Imm(0)                                           -> -
     v482 Imm(0)                                           -> -
     v483 Imm(8)                                           -> -
     v484 Imm(0)                                           -> -
-    v485 Copy { value=v479, fp=true }                     -> d2
+    v485 VecInsert { vec=v479, value=v9, off=0, kind=I64, bytes=16 } -> d2
     v486 Imm(0)                                           -> -
     v487 Imm(0)                                           -> -
     v488 LifetimeEnd(0)                                   -> -
@@ -8191,14 +8191,14 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v497 Imm(0)                                           -> -
     v498 Undef                                            -> -
     v499 Imm(0)                                           -> -
-    v500 Imm(0)                                           -> x1
-    v501 VecInsert { vec=v500, value=v11, off=0, kind=I64, bytes=16 } -> d3
+    v500 Undef                                            -> -
+    v501 Imm(0)                                           -> -
     v502 Imm(0)                                           -> -
     v503 Imm(0)                                           -> -
     v504 Imm(0)                                           -> -
     v505 Imm(8)                                           -> -
     v506 Imm(0)                                           -> -
-    v507 Copy { value=v501, fp=true }                     -> d3
+    v507 VecInsert { vec=v479, value=v11, off=0, kind=I64, bytes=16 } -> d3
     v508 Imm(0)                                           -> -
     v509 Imm(0)                                           -> -
     v510 LifetimeEnd(0)                                   -> -
@@ -8245,14 +8245,14 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v220 Imm(0)                                           -> -
     v221 Undef                                            -> -
     v222 Imm(0)                                           -> -
-    v223 Imm(0)                                           -> x0
-    v224 VecInsert { vec=v223, value=v9, off=0, kind=I64, bytes=16 } -> d2
+    v223 Undef                                            -> -
+    v224 Imm(0)                                           -> x0
     v225 Imm(0)                                           -> -
     v226 Imm(0)                                           -> -
     v227 Imm(0)                                           -> -
     v228 Imm(8)                                           -> -
     v229 Imm(0)                                           -> -
-    v230 Copy { value=v224, fp=true }                     -> d2
+    v230 VecInsert { vec=v224, value=v9, off=0, kind=I64, bytes=16 } -> d2
     v231 Imm(0)                                           -> -
     v232 Imm(0)                                           -> -
     v233 LifetimeEnd(0)                                   -> -
@@ -8297,14 +8297,14 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v265 Imm(0)                                           -> -
     v266 Undef                                            -> -
     v267 Imm(0)                                           -> -
-    v268 Imm(0)                                           -> x0
-    v269 VecInsert { vec=v268, value=v9, off=0, kind=I64, bytes=16 } -> d2
+    v268 Undef                                            -> -
+    v269 Imm(0)                                           -> x0
     v270 Imm(0)                                           -> -
     v271 Imm(0)                                           -> -
     v272 Imm(0)                                           -> -
     v273 Imm(8)                                           -> -
     v274 Imm(0)                                           -> -
-    v275 Copy { value=v269, fp=true }                     -> d2
+    v275 VecInsert { vec=v269, value=v9, off=0, kind=I64, bytes=16 } -> d2
     v276 Imm(0)                                           -> -
     v277 Imm(0)                                           -> -
     v278 LifetimeEnd(0)                                   -> -
@@ -10045,14 +10045,14 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v2968 Imm(0)                                           -> -
     v2969 Undef                                            -> -
     v2970 Imm(0)                                           -> -
-    v2971 Imm(0)                                           -> x0
-    v2972 VecInsert { vec=v2971, value=v9, off=0, kind=I64, bytes=16 } -> d2
+    v2971 Undef                                            -> -
+    v2972 Imm(0)                                           -> x0
     v2973 Imm(0)                                           -> -
     v2974 Imm(0)                                           -> -
     v2975 Imm(0)                                           -> -
     v2976 Imm(8)                                           -> -
     v2977 Imm(0)                                           -> -
-    v2978 Copy { value=v2972, fp=true }                    -> d2
+    v2978 VecInsert { vec=v2972, value=v9, off=0, kind=I64, bytes=16 } -> d2
     v2979 Imm(0)                                           -> -
     v2980 Imm(0)                                           -> -
     v2981 LifetimeEnd(0)                                   -> -
@@ -10067,14 +10067,14 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v2990 Imm(0)                                           -> -
     v2991 Undef                                            -> -
     v2992 Imm(0)                                           -> -
-    v2993 Imm(0)                                           -> x0
-    v2994 VecInsert { vec=v2993, value=v11, off=0, kind=I64, bytes=16 } -> d3
+    v2993 Undef                                            -> -
+    v2994 Imm(0)                                           -> -
     v2995 Imm(0)                                           -> -
     v2996 Imm(0)                                           -> -
     v2997 Imm(0)                                           -> -
     v2998 Imm(8)                                           -> -
     v2999 Imm(0)                                           -> -
-    v3000 Copy { value=v2994, fp=true }                    -> d3
+    v3000 VecInsert { vec=v2972, value=v11, off=0, kind=I64, bytes=16 } -> d3
     v3001 Imm(0)                                           -> -
     v3002 Imm(0)                                           -> -
     v3003 LifetimeEnd(0)                                   -> -
@@ -10215,14 +10215,14 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v849 Imm(0)                                           -> -
     v850 Undef                                            -> -
     v851 Imm(0)                                           -> -
-    v852 Imm(0)                                           -> x0
-    v853 VecInsert { vec=v852, value=v9, off=0, kind=I64, bytes=16 } -> d2
+    v852 Undef                                            -> -
+    v853 Imm(0)                                           -> x2
     v854 Imm(0)                                           -> -
-    v855 Imm(0)                                           -> x2
+    v855 Imm(0)                                           -> -
     v856 Imm(0)                                           -> -
     v857 Imm(8)                                           -> -
     v858 Imm(0)                                           -> -
-    v859 Copy { value=v853, fp=true }                     -> d2
+    v859 VecInsert { vec=v853, value=v9, off=0, kind=I64, bytes=16 } -> d2
     v860 Imm(0)                                           -> -
     v861 Imm(0)                                           -> -
     v862 LifetimeEnd(0)                                   -> -
@@ -10237,14 +10237,14 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v871 Imm(0)                                           -> -
     v872 Undef                                            -> -
     v873 Imm(0)                                           -> -
-    v874 Imm(0)                                           -> x0
-    v875 VecInsert { vec=v874, value=v11, off=0, kind=I64, bytes=16 } -> d3
+    v874 Undef                                            -> -
+    v875 Imm(0)                                           -> -
     v876 Imm(0)                                           -> -
     v877 Imm(0)                                           -> -
     v878 Imm(0)                                           -> -
     v879 Imm(8)                                           -> -
     v880 Imm(0)                                           -> -
-    v881 Copy { value=v875, fp=true }                     -> d3
+    v881 VecInsert { vec=v853, value=v11, off=0, kind=I64, bytes=16 } -> d3
     v882 Imm(0)                                           -> -
     v883 Imm(0)                                           -> -
     v884 LifetimeEnd(0)                                   -> -
@@ -10284,11 +10284,11 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v916 Imm(0)                                           -> -
     v917 Imm(0)                                           -> -
     v918 Imm(0)                                           -> -
-    v919 VecInsert { vec=v4, value=v855, off=0, kind=I32, bytes=8 } -> d1
+    v919 VecInsert { vec=v4, value=v853, off=0, kind=I32, bytes=8 } -> d1
     v920 Imm(0)                                           -> -
     terminator Jmp(b103)
   block 102  start_pc=0
-    v977 Phi { incoming=[b105:v855, b106:v974], kind=I64 } -> x0
+    v977 Phi { incoming=[b105:v853, b106:v974], kind=I64 } -> x0
     v978 Imm(0)                                           -> -
     v979 Imm(8)                                           -> -
     v980 Extend { value=v932, kind=I32 }                  -> -
@@ -10310,7 +10310,7 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     terminator Jmp(b103)
   block 103  start_pc=0
     v924 Phi { incoming=[b101:v919, b102:v994], kind=F64 } -> d1
-    v925 Phi { incoming=[b101:v855, b102:v988], kind=I64 } -> x1
+    v925 Phi { incoming=[b101:v853, b102:v988], kind=I64 } -> x1
     v926 Imm(0)                                           -> -
     v927 VecExtract { vec=v924, off=0, kind=I32, bytes=8 } -> x0
     v928 BinopI { op=lt, lhs=v927, rhs_imm=8 }            -> x0
@@ -10382,14 +10382,14 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v1005 Imm(0)                                           -> -
     v1006 Undef                                            -> -
     v1007 Imm(0)                                           -> -
-    v1008 Imm(0)                                           -> x0
-    v1009 VecInsert { vec=v1008, value=v11, off=0, kind=I64, bytes=16 } -> d2
+    v1008 Undef                                            -> -
+    v1009 Imm(0)                                           -> x0
     v1010 Imm(0)                                           -> -
-    v1011 Imm(0)                                           -> x0
+    v1011 Imm(0)                                           -> -
     v1012 Imm(0)                                           -> -
     v1013 Imm(8)                                           -> -
     v1014 Imm(0)                                           -> -
-    v1015 Copy { value=v1009, fp=true }                    -> d2
+    v1015 VecInsert { vec=v1009, value=v11, off=0, kind=I64, bytes=16 } -> d2
     v1016 Imm(0)                                           -> -
     v1017 Imm(0)                                           -> -
     v1018 LifetimeEnd(0)                                   -> -
@@ -10499,14 +10499,14 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v1122 Imm(0)                                           -> -
     v1123 Undef                                            -> -
     v1124 Imm(0)                                           -> -
-    v1125 Imm(0)                                           -> x2
-    v1126 VecInsert { vec=v1125, value=v9, off=0, kind=I64, bytes=16 } -> d3
+    v1125 Undef                                            -> -
+    v1126 Imm(0)                                           -> -
     v1127 Imm(0)                                           -> -
     v1128 Imm(0)                                           -> -
     v1129 Imm(0)                                           -> -
     v1130 Imm(8)                                           -> -
     v1131 Imm(0)                                           -> -
-    v1132 Copy { value=v1126, fp=true }                    -> d3
+    v1132 VecInsert { vec=v1009, value=v9, off=0, kind=I64, bytes=16 } -> d3
     v1133 Imm(0)                                           -> -
     v1134 Imm(0)                                           -> -
     v1135 LifetimeEnd(0)                                   -> -
@@ -10608,8 +10608,8 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v3141 Extend { value=v3140, kind=I32, nsw }            -> -
     terminator Jmp(b110)
   block 110  start_pc=0
-    v3107 Phi { incoming=[b108:v1011, b109:v3140], kind=I64 } -> x0
-    v3108 Phi { incoming=[b108:v1011, b109:v3138], kind=I64 } -> x1
+    v3107 Phi { incoming=[b108:v1009, b109:v3140], kind=I64 } -> x0
+    v3108 Phi { incoming=[b108:v1009, b109:v3138], kind=I64 } -> x1
     v3109 Extend { value=v3107, kind=I32 }                 -> -
     v3110 BinopI { op=lt, lhs=v3107, rhs_imm=8 }           -> x2 [cmp32]
     terminator Bz { cond=v3110, target=b111, fall=b109 }

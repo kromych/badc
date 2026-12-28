@@ -37,12 +37,7 @@ Disassembly of section .text:
                	add	x3, sp, #0x218
                	add	x4, sp, #0x8
                	add	x5, sp, #0x110
-               	mov	x1, #0x0                // =0
-               	mov	x2, #0x21               // =33
-               	cmp	x2, #0x4
-               	b.lt	<addr>
-               	and	x1, x2, #0xfffffffffffffffe
-               	lsl	x7, x1, #3
+               	mov	x1, #0x20               // =32
                	mov	x2, #0x0                // =0
                	dup	v1.2d, x6
                	ldr	q0, [x4, x2]
@@ -52,7 +47,7 @@ Disassembly of section .text:
                	eor	v0.16b, v0.16b, v2.16b
                	str	q0, [x3, x2]
                	add	x2, x2, #0x10
-               	cmp	x2, x7
+               	cmp	x2, #0x100
                	b.ne	<addr>
                	cmp	w1, #0x21
                	b.ge	<addr>

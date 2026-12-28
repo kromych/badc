@@ -497,52 +497,52 @@ fn ent_pc=2 n_params=0 variadic=false locals=7
     v168 Imm(0)                                           -> -
     terminator Jmp(b1)
   block 1  start_pc=0
-    v192 Imm(32)                                          -> x1
-    v193 LocalAddr(-4)                                    -> x2
+    v192 Imm(32)                                          -> -
+    v193 LocalAddr(-4)                                    -> x1
     v194 Imm(0)                                           -> x0
-    v195 VecConst { imm=0, kind=I8, bytes=16 }            -> d0
-    v196 Imm(1)                                           -> x6
-    v197 VecInsert { vec=v195, value=v196, off=1, kind=I8, bytes=16 } -> d0
-    v198 Imm(2)                                           -> x6
-    v199 VecInsert { vec=v197, value=v198, off=2, kind=I8, bytes=16 } -> d0
-    v200 Imm(3)                                           -> x6
-    v201 VecInsert { vec=v199, value=v200, off=3, kind=I8, bytes=16 } -> d0
-    v202 Imm(4)                                           -> x6
-    v203 VecInsert { vec=v201, value=v202, off=4, kind=I8, bytes=16 } -> d0
-    v204 Imm(5)                                           -> x6
-    v205 VecInsert { vec=v203, value=v204, off=5, kind=I8, bytes=16 } -> d0
-    v206 Imm(6)                                           -> x6
-    v207 VecInsert { vec=v205, value=v206, off=6, kind=I8, bytes=16 } -> d0
-    v208 Imm(7)                                           -> x6
-    v209 VecInsert { vec=v207, value=v208, off=7, kind=I8, bytes=16 } -> d0
-    v210 Imm(8)                                           -> x6
-    v211 VecInsert { vec=v209, value=v210, off=8, kind=I8, bytes=16 } -> d0
-    v212 Imm(9)                                           -> x6
-    v213 VecInsert { vec=v211, value=v212, off=9, kind=I8, bytes=16 } -> d0
-    v214 Imm(10)                                          -> x6
-    v215 VecInsert { vec=v213, value=v214, off=10, kind=I8, bytes=16 } -> d0
-    v216 Imm(11)                                          -> x6
-    v217 VecInsert { vec=v215, value=v216, off=11, kind=I8, bytes=16 } -> d0
-    v218 Imm(12)                                          -> x6
-    v219 VecInsert { vec=v217, value=v218, off=12, kind=I8, bytes=16 } -> d0
-    v220 Imm(13)                                          -> x6
-    v221 VecInsert { vec=v219, value=v220, off=13, kind=I8, bytes=16 } -> d0
-    v222 Imm(14)                                          -> x6
-    v223 VecInsert { vec=v221, value=v222, off=14, kind=I8, bytes=16 } -> d0
-    v224 Imm(15)                                          -> x6
-    v225 VecInsert { vec=v223, value=v224, off=15, kind=I8, bytes=16 } -> d0
+    v195 VecConst { imm=0, kind=I8, bytes=16 }            -> -
+    v196 Imm(1)                                           -> -
+    v197 VecInsert { vec=v195, value=v196, off=1, kind=I8, bytes=16 } -> -
+    v198 Imm(2)                                           -> -
+    v199 VecInsert { vec=v197, value=v198, off=2, kind=I8, bytes=16 } -> -
+    v200 Imm(3)                                           -> -
+    v201 VecInsert { vec=v199, value=v200, off=3, kind=I8, bytes=16 } -> -
+    v202 Imm(4)                                           -> -
+    v203 VecInsert { vec=v201, value=v202, off=4, kind=I8, bytes=16 } -> -
+    v204 Imm(5)                                           -> -
+    v205 VecInsert { vec=v203, value=v204, off=5, kind=I8, bytes=16 } -> -
+    v206 Imm(6)                                           -> -
+    v207 VecInsert { vec=v205, value=v206, off=6, kind=I8, bytes=16 } -> -
+    v208 Imm(7)                                           -> -
+    v209 VecInsert { vec=v207, value=v208, off=7, kind=I8, bytes=16 } -> -
+    v210 Imm(8)                                           -> -
+    v211 VecInsert { vec=v209, value=v210, off=8, kind=I8, bytes=16 } -> -
+    v212 Imm(9)                                           -> -
+    v213 VecInsert { vec=v211, value=v212, off=9, kind=I8, bytes=16 } -> -
+    v214 Imm(10)                                          -> -
+    v215 VecInsert { vec=v213, value=v214, off=10, kind=I8, bytes=16 } -> -
+    v216 Imm(11)                                          -> -
+    v217 VecInsert { vec=v215, value=v216, off=11, kind=I8, bytes=16 } -> -
+    v218 Imm(12)                                          -> -
+    v219 VecInsert { vec=v217, value=v218, off=12, kind=I8, bytes=16 } -> -
+    v220 Imm(13)                                          -> -
+    v221 VecConst { imm=506097522914230528, kind=I64, bytes=16 } -> d0
+    v222 Imm(14)                                          -> -
+    v223 VecConst { imm=1084818905618843912, kind=I64, bytes=8 } -> d1
+    v224 Imm(15)                                          -> -
+    v225 VecInsert { vec=v221, value=v223, off=8, kind=F64, bytes=16 } -> d0
     v226 VecConst { imm=16, kind=I8, bytes=16 }           -> d1
     terminator Jmp(b2)
   block 2  start_pc=0
     v227 Phi { incoming=[b1:v194, b4:v232], kind=I64 }    -> x0
     v228 Phi { incoming=[b1:v225, b4:v231], kind=V128 }   -> d0
-    v229 Binop { op=add, lhs=v193, rhs=v227 }             -> x6
+    v229 Binop { op=add, lhs=v193, rhs=v227 }             -> x2
     v230 Store { addr=v229, disp=0, value=v228, kind=V128, align=1 } -> -
     v231 VecBinop { op=Add, lane=I8, bytes=16, lhs=v228, rhs=v226 } -> d0
     v232 BinopI { op=add, lhs=v227, rhs_imm=16 }          -> x0
     terminator Jmp(b3)
   block 3  start_pc=0
-    v233 Binop { op=ne, lhs=v232, rhs=v192 }              -> x6
+    v233 BinopI { op=ne, lhs=v232, rhs_imm=32 }           -> x2
     terminator Bnz { cond=v233, target=b4, fall=b5 }
   block 4  start_pc=0
     terminator Jmp(b2)
@@ -550,8 +550,8 @@ fn ent_pc=2 n_params=0 variadic=false locals=7
     terminator Jmp(b6)
   block 6  start_pc=0
     v169 Phi { incoming=[b5:v192], kind=I64 }             -> -
-    v170 Extend { value=v169, kind=I32 }                  -> -
-    v171 BinopI { op=lt, lhs=v169, rhs_imm=32 }           -> - [cmp32]
+    v170 Imm(32)                                          -> -
+    v171 Imm(0)                                           -> -
     terminator Jmp(b7)
   block 7  start_pc=0
     v180 LocalAddr(-7)                                    -> -

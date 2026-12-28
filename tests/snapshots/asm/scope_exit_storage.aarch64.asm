@@ -14,50 +14,27 @@ Disassembly of section .text:
                	brk	#0x1
 
 <fill>:
-               	mov	x3, #0x200              // =512
                	mov	x2, #0x0                // =0
-               	movi	v0.2d, #0000000000000000
-               	mov	x4, #0x1                // =1
-               	mov	v0.b[1], w4
-               	mov	x4, #0x2                // =2
-               	mov	v0.b[2], w4
-               	mov	x4, #0x3                // =3
-               	mov	v0.b[3], w4
-               	mov	x4, #0x4                // =4
-               	mov	v0.b[4], w4
-               	mov	x4, #0x5                // =5
-               	mov	v0.b[5], w4
-               	mov	x4, #0x6                // =6
-               	mov	v0.b[6], w4
-               	mov	x4, #0x7                // =7
-               	mov	v0.b[7], w4
-               	mov	x4, #0x8                // =8
-               	mov	v0.b[8], w4
-               	mov	x4, #0x9                // =9
-               	mov	v0.b[9], w4
-               	mov	x4, #0xa                // =10
-               	mov	v0.b[10], w4
-               	mov	x4, #0xb                // =11
-               	mov	v0.b[11], w4
-               	mov	x4, #0xc                // =12
-               	mov	v0.b[12], w4
-               	mov	x4, #0xd                // =13
-               	mov	v0.b[13], w4
-               	mov	x4, #0xe                // =14
-               	mov	v0.b[14], w4
-               	mov	x4, #0xf                // =15
-               	mov	v0.b[15], w4
+               	mov	x16, #0x100             // =256
+               	movk	x16, #0x302, lsl #16
+               	movk	x16, #0x504, lsl #32
+               	movk	x16, #0x706, lsl #48
+               	dup	v0.2d, x16
+               	mov	x16, #0x908             // =2312
+               	movk	x16, #0xb0a, lsl #16
+               	movk	x16, #0xd0c, lsl #32
+               	movk	x16, #0xf0e, lsl #48
+               	fmov	d1, x16
+               	mov	v0.d[1], v1.d[0]
                	movi	v1.16b, #0x10
                	lsl	x17, x1, #5
-               	sub	x4, x17, x1
-               	dup	v2.16b, w4
-               	movi	v3.2d, #0xffffffffffffffff
-               	add	v4.16b, v2.16b, v0.16b
-               	and	v4.16b, v4.16b, v3.16b
-               	str	q4, [x0, x2]
+               	sub	x3, x17, x1
+               	dup	v2.16b, w3
+               	add	v3.16b, v2.16b, v0.16b
+               	str	q3, [x0, x2]
                	add	v0.16b, v0.16b, v1.16b
                	add	x2, x2, #0x10
-               	cmp	x2, x3
+               	cmp	x2, #0x200
                	b.ne	<addr>
                	str	w1, [x0, #0x200]
                	mvn	x1, x1

@@ -92,22 +92,22 @@ fn ent_pc=4 n_params=0 variadic=false locals=1
     v35  LifetimeEnd(-1)                                  -> -
     terminator Return(v34)
   block 7  start_pc=0
-    v36  Imm(65535)                                       -> x6
+    v36  Imm(65535)                                       -> -
     v37  Imm(0)                                           -> -
     v38  Imm(1)                                           -> x0
     v39  Imm(0)                                           -> -
     terminator Jmp(b8)
   block 8  start_pc=0
-    v235 Imm(20)                                          -> x1
-    v236 Binop { op=add, lhs=v38, rhs=v235 }              -> x1
+    v235 Imm(20)                                          -> -
+    v236 Imm(21)                                          -> -
     v237 VecConst { imm=0, kind=I64, bytes=32 }           -> d0
-    v238 Imm(1)                                           -> x2
+    v238 Imm(1)                                           -> x1
     v239 VecInsert { vec=v237, value=v238, off=8, kind=I64, bytes=32 } -> d0
-    v240 Imm(2)                                           -> x2
+    v240 Imm(2)                                           -> x1
     v241 VecInsert { vec=v239, value=v240, off=16, kind=I64, bytes=32 } -> d0
-    v242 Imm(3)                                           -> x2
+    v242 Imm(3)                                           -> x1
     v243 VecInsert { vec=v241, value=v242, off=24, kind=I64, bytes=32 } -> d0
-    v244 VecSplat { value=v38, kind=I64, bytes=32 }       -> d1
+    v244 VecConst { imm=1, kind=I64, bytes=32 }           -> d1
     v245 VecBinop { op=Add, lane=I64, bytes=32, lhs=v244, rhs=v243 } -> d0
     v246 VecConst { imm=4, kind=I64, bytes=32 }           -> d3
     v247 VecConst { imm=15, kind=I64, bytes=32 }          -> d4
@@ -128,7 +128,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=1
     v260 BinopI { op=add, lhs=v251, rhs_imm=4 }           -> x0
     terminator Jmp(b10)
   block 10  start_pc=0
-    v261 Binop { op=ne, lhs=v260, rhs=v236 }              -> x2
+    v261 BinopI { op=ne, lhs=v260, rhs_imm=21 }           -> x1
     terminator Bnz { cond=v261, target=b11, fall=b12 }
   block 11  start_pc=0
     terminator Jmp(b9)
@@ -139,13 +139,13 @@ fn ent_pc=4 n_params=0 variadic=false locals=1
     v265 SimdVal { op=__builtin_ia32_psrldqi128, imm=Some(8), args=[v264] } -> d1
     v266 VecBinop { op=And, lane=I64, bytes=16, lhs=v264, rhs=v265 } -> d0
     v267 VecExtract { vec=v266, off=0, kind=I64, bytes=16 } -> x0
-    v268 Binop { op=and, lhs=v36, rhs=v267 }              -> x0
+    v268 BinopI { op=and, lhs=v267, rhs_imm=65535 }       -> x0
     terminator Jmp(b13)
   block 13  start_pc=0
     v40  Phi { incoming=[b12:v236], kind=I64 }            -> -
     v41  Phi { incoming=[b12:v268], kind=I64 }            -> x0
-    v42  BinopI { op=and, lhs=v40, rhs_imm=4294967295 }   -> -
-    v43  BinopI { op=ule, lhs=v40, rhs_imm=20 }           -> - [cmp32]
+    v42  Imm(21)                                          -> -
+    v43  Imm(0)                                           -> -
     terminator Jmp(b14)
   block 14  start_pc=0
     v60  Imm(20)                                          -> -

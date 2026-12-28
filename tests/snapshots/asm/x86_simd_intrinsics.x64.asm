@@ -411,26 +411,15 @@ Disassembly of section .text:
                	vpinsrb	$0x6, %eax, %xmm1, %xmm1
                	movl	$0x8, %eax
                	vpinsrb	$0x7, %eax, %xmm1, %xmm1
-               	vmovq	%xmm1, %rax
-               	vmovq	%rax, %xmm1
+               	vmovq	%xmm1, %rcx
                	xorl	%eax, %eax
-               	movapd	%xmm1, %xmm2
-               	vpinsrq	$0x1, %rax, %xmm2, %xmm2
+               	vmovq	%rcx, %xmm1
                	vmovd	%xmm1, %ecx
                	cmpq	$0x4030201, %rcx        # imm = 0x4030201
                	jne	<addr>
                	vpextrd	$0x1, %xmm1, %ecx
                	cmpq	$0x8070605, %rcx        # imm = 0x8070605
                	jne	<addr>
-               	vpextrd	$0x2, %xmm2, %ecx
-               	testq	%rcx, %rcx
-               	jne	<addr>
-               	vpextrd	$0x3, %xmm2, %ecx
-               	testq	%rcx, %rcx
-               	je	<addr>
-               	movl	$0x4c, %eax
-               	addq	$0x98, %rsp
-               	retq
                	movabsq	$-0x1111111111111112, %r11 # imm = 0xEEEEEEEEEEEEEEEE
                	vmovq	%r11, %xmm1
                	vpbroadcastq	%xmm1, %xmm1
@@ -530,5 +519,8 @@ Disassembly of section .text:
                	addq	$0x98, %rsp
                	retq
                	movl	$0x4d, %eax
+               	addq	$0x98, %rsp
+               	retq
+               	movl	$0x4c, %eax
                	addq	$0x98, %rsp
                	retq

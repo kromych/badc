@@ -154,22 +154,18 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	imull	$0x1d, %eax, %edx
                	addl	$0x3, %edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x18(%rsp,%rax)
                	leal	0x1(%rax), %edx
                	imull	$0x1d, %edx, %edx
                	addl	$0x3, %edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x19(%rsp,%rax)
                	leal	0x2(%rax), %edx
                	imull	$0x1d, %edx, %edx
                	addl	$0x3, %edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x1a(%rsp,%rax)
                	leal	0x3(%rax), %edx
                	imull	$0x1d, %edx, %edx
                	addl	$0x3, %edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x1b(%rsp,%rax)
                	addq	$0x4, %rax
                	cmpl	$0xc8, %eax

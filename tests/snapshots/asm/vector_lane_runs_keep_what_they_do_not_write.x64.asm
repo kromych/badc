@@ -195,11 +195,10 @@ Disassembly of section .text:
                	addq	$0x58, %rsp
                	retq
                	xorl	%eax, %eax
-               	imull	$0xd, %eax, %ecx
+               	imull	$0xd, %eax, %edx
                	movl	0x48(%rsp), %esi
-               	addl	%esi, %ecx
-               	andl	$0xff, %ecx
-               	movb	%cl, 0x28(%rsp,%rax)
+               	addl	%esi, %edx
+               	movb	%dl, 0x28(%rsp,%rax)
                	incq	%rax
                	cmpl	$0x10, %eax
                	jl	<addr>

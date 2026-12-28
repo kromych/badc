@@ -374,49 +374,34 @@ Disassembly of section .text:
                	and	x0, x0, #0xff
                	mov	v0.b[0], w0
                	add	x1, x0, #0x1
-               	and	x1, x1, #0xff
                	mov	v0.b[1], w1
                	add	x1, x0, #0x2
-               	and	x1, x1, #0xff
                	mov	v0.b[2], w1
                	add	x1, x0, #0x3
-               	and	x1, x1, #0xff
                	mov	v0.b[3], w1
                	add	x1, x0, #0x4
-               	and	x1, x1, #0xff
                	mov	v0.b[4], w1
                	add	x1, x0, #0x5
-               	and	x1, x1, #0xff
                	mov	v0.b[5], w1
                	add	x1, x0, #0x6
-               	and	x1, x1, #0xff
                	mov	v0.b[6], w1
                	add	x1, x0, #0x7
-               	and	x1, x1, #0xff
                	mov	v0.b[7], w1
                	add	x1, x0, #0x8
-               	and	x1, x1, #0xff
                	mov	v0.b[8], w1
                	add	x1, x0, #0x9
-               	and	x1, x1, #0xff
                	mov	v0.b[9], w1
                	add	x1, x0, #0xa
-               	and	x1, x1, #0xff
                	mov	v0.b[10], w1
                	add	x1, x0, #0xb
-               	and	x1, x1, #0xff
                	mov	v0.b[11], w1
                	add	x1, x0, #0xc
-               	and	x1, x1, #0xff
                	mov	v0.b[12], w1
                	add	x1, x0, #0xd
-               	and	x1, x1, #0xff
                	mov	v0.b[13], w1
                	add	x1, x0, #0xe
-               	and	x1, x1, #0xff
                	mov	v0.b[14], w1
                	add	x0, x0, #0xf
-               	and	x0, x0, #0xff
                	mov	v0.b[15], w0
                	ret
 

@@ -1138,28 +1138,28 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     terminator Jmp(b1)
   block 1  start_pc=0
     v107 Imm(180)                                         -> -
-    v108 Imm(1440)                                        -> x1
-    v109 ImmData(16)                                      -> x6
+    v108 Imm(1440)                                        -> -
+    v109 ImmData(16)                                      -> x1
     v110 Imm(0)                                           -> x0
     v111 VecConst { imm=0, kind=I64, bytes=32 }           -> d0
-    v112 Imm(1)                                           -> x7
+    v112 Imm(1)                                           -> x6
     v113 VecInsert { vec=v111, value=v112, off=8, kind=I64, bytes=32 } -> d0
-    v114 Imm(2)                                           -> x7
+    v114 Imm(2)                                           -> x6
     v115 VecInsert { vec=v113, value=v114, off=16, kind=I64, bytes=32 } -> d0
-    v116 Imm(3)                                           -> x7
+    v116 Imm(3)                                           -> x6
     v117 VecInsert { vec=v115, value=v116, off=24, kind=I64, bytes=32 } -> d0
     v118 VecConst { imm=4, kind=I64, bytes=32 }           -> d1
     terminator Jmp(b2)
   block 2  start_pc=0
     v119 Phi { incoming=[b1:v110, b4:v124], kind=I64 }    -> x0
     v120 Phi { incoming=[b1:v117, b4:v123], kind=V256 }   -> d0
-    v121 Binop { op=add, lhs=v109, rhs=v119 }             -> x7
+    v121 Binop { op=add, lhs=v109, rhs=v119 }             -> x6
     v122 Store { addr=v121, disp=0, value=v120, kind=V256, align=8 } -> -
     v123 VecBinop { op=Add, lane=I64, bytes=32, lhs=v120, rhs=v118 } -> d0
     v124 BinopI { op=add, lhs=v119, rhs_imm=32 }          -> x0
     terminator Jmp(b3)
   block 3  start_pc=0
-    v125 Binop { op=ne, lhs=v124, rhs=v108 }              -> x7
+    v125 BinopI { op=ne, lhs=v124, rhs_imm=1440 }         -> x6
     terminator Bnz { cond=v125, target=b4, fall=b5 }
   block 4  start_pc=0
     terminator Jmp(b2)
@@ -1167,8 +1167,8 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     terminator Jmp(b6)
   block 6  start_pc=0
     v6   Phi { incoming=[b5:v107], kind=I64 }             -> -
-    v7   Extend { value=v6, kind=I32 }                    -> -
-    v8   BinopI { op=lt, lhs=v6, rhs_imm=180 }            -> - [cmp32]
+    v7   Imm(180)                                         -> -
+    v8   Imm(0)                                           -> -
     terminator Jmp(b7)
   block 7  start_pc=0
     v17  Imm(0)                                           -> x0

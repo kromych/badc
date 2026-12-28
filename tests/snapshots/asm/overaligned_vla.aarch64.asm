@@ -14,8 +14,7 @@ Disassembly of section .text:
                	brk	#0x1
 
 <touch>:
-               	and	x2, x1, #0xff
-               	strb	w2, [x0]
+               	strb	w1, [x0]
                	adrp	x0, <page>
                	ldrsw	x2, [x0, #0x20]
                	add	x1, x2, x1

@@ -4087,16 +4087,16 @@ fn ent_pc=492 n_params=6 variadic=false locals=128
     v435 BinopI { op=add, lhs=v0, rhs_imm=8 }             -> -
     v436 Imm(0)                                           -> -
     v437 Extend { value=v301, kind=I32 }                  -> -
-    v438 BinopI { op=and, lhs=v301, rhs_imm=255 }         -> x0
-    v439 Store { addr=v0, disp=8, value=v438, kind=I8 }   -> -
+    v438 BinopI { op=and, lhs=v301, rhs_imm=255 }         -> -
+    v439 Store { addr=v0, disp=8, value=v301, kind=I8 }   -> -
     v440 Imm(0)                                           -> -
     v441 BinopI { op=add, lhs=v0, rhs_imm=8 }             -> -
     v442 Imm(1)                                           -> -
     v443 BinopI { op=add, lhs=v0, rhs_imm=9 }             -> -
     v444 Extend { value=v301, kind=I32 }                  -> x0
     v445 BinopI { op=shr, lhs=v444, rhs_imm=8 }           -> x0
-    v446 BinopI { op=and, lhs=v445, rhs_imm=255 }         -> x0
-    v447 Store { addr=v0, disp=9, value=v446, kind=I8 }   -> -
+    v446 BinopI { op=and, lhs=v445, rhs_imm=255 }         -> -
+    v447 Store { addr=v0, disp=9, value=v445, kind=I8 }   -> -
     terminator Jmp(b83)
 ; --- SSA dump (ok=true) ent_pc=493 ---
 ; name=implicit_length

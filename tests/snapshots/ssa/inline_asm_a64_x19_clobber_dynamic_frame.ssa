@@ -28,18 +28,18 @@ fn ent_pc=1 n_params=1 variadic=false locals=516
     v22  Imm(0)                                           -> -
     terminator Jmp(b1)
   block 1  start_pc=0
-    v60  Imm(32)                                          -> x2
+    v60  Imm(32)                                          -> -
     v61  Imm(0)                                           -> x0
     v62  VecConst { imm=3, kind=I8, bytes=16 }            -> d0
     terminator Jmp(b2)
   block 2  start_pc=0
     v63  Phi { incoming=[b1:v61, b4:v66], kind=I64 }      -> x0
-    v64  Binop { op=add, lhs=v18, rhs=v63 }               -> x6
+    v64  Binop { op=add, lhs=v18, rhs=v63 }               -> x2
     v65  Store { addr=v64, disp=0, value=v62, kind=V128, align=1 } -> -
     v66  BinopI { op=add, lhs=v63, rhs_imm=16 }           -> x0
     terminator Jmp(b3)
   block 3  start_pc=0
-    v67  Binop { op=ne, lhs=v66, rhs=v60 }                -> x6
+    v67  BinopI { op=ne, lhs=v66, rhs_imm=32 }            -> x2
     terminator Bnz { cond=v67, target=b4, fall=b5 }
   block 4  start_pc=0
     terminator Jmp(b2)
@@ -47,7 +47,7 @@ fn ent_pc=1 n_params=1 variadic=false locals=516
     terminator Jmp(b6)
   block 6  start_pc=0
     v54  Phi { incoming=[b5:v60], kind=I64 }              -> -
-    v55  BinopI { op=lt, lhs=v54, rhs_imm=32 }            -> - [cmp32]
+    v55  Imm(0)                                           -> -
     terminator Jmp(b7)
   block 7  start_pc=0
     v23  Imm(42)                                          -> -
@@ -112,18 +112,18 @@ fn ent_pc=2 n_params=2 variadic=false locals=516
     v22  Imm(0)                                           -> -
     terminator Jmp(b1)
   block 1  start_pc=0
-    v60  Imm(32)                                          -> x2
+    v60  Imm(32)                                          -> -
     v61  Imm(0)                                           -> x0
     v62  VecConst { imm=3, kind=I8, bytes=16 }            -> d0
     terminator Jmp(b2)
   block 2  start_pc=0
     v63  Phi { incoming=[b1:v61, b4:v66], kind=I64 }      -> x0
-    v64  Binop { op=add, lhs=v18, rhs=v63 }               -> x7
+    v64  Binop { op=add, lhs=v18, rhs=v63 }               -> x2
     v65  Store { addr=v64, disp=0, value=v62, kind=V128, align=1 } -> -
     v66  BinopI { op=add, lhs=v63, rhs_imm=16 }           -> x0
     terminator Jmp(b3)
   block 3  start_pc=0
-    v67  Binop { op=ne, lhs=v66, rhs=v60 }                -> x7
+    v67  BinopI { op=ne, lhs=v66, rhs_imm=32 }            -> x2
     terminator Bnz { cond=v67, target=b4, fall=b5 }
   block 4  start_pc=0
     terminator Jmp(b2)
@@ -131,7 +131,7 @@ fn ent_pc=2 n_params=2 variadic=false locals=516
     terminator Jmp(b6)
   block 6  start_pc=0
     v54  Phi { incoming=[b5:v60], kind=I64 }              -> -
-    v55  BinopI { op=lt, lhs=v54, rhs_imm=32 }            -> - [cmp32]
+    v55  Imm(0)                                           -> -
     terminator Jmp(b7)
   block 7  start_pc=0
     v23  Imm(0)                                           -> -

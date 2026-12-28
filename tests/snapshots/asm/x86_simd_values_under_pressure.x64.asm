@@ -113,8 +113,6 @@ Disassembly of section .text:
                	movups	%xmm14, 0x150(%rsp)
                	movl	$0x3, %ecx
                	vmovd	%ecx, %xmm0
-               	xorl	%eax, %eax
-               	vpinsrd	$0x1, %eax, %xmm0, %xmm0
                	vmovq	%xmm0, %rcx
                	movl	$0x40, %edx
                	cmpq	$0x40, %rcx
@@ -141,7 +139,6 @@ Disassembly of section .text:
                	vpxor	%xmm4, %xmm3, %xmm3
                	vpaddd	%xmm3, %xmm2, %xmm2
                	incl	%esi
-               	nopl	(%rax)
                	cmpl	$0x4, %esi
                	jl	<addr>
                	xorl	%ecx, %ecx
@@ -294,7 +291,7 @@ Disassembly of section .text:
                	incq	%rcx
                	cmpl	$0x4, %ecx
                	jge	<addr>
-               	movl	0x390(%rsp,%rcx,4), %edx
+               	movl	%cs:0x390(%rsp,%rcx,4), %edx
                	cmpl	0x380(%rsp,%rcx,4), %edx
                	ja	<addr>
                	movl	0x380(%rsp,%rcx,4), %edx
@@ -371,6 +368,7 @@ Disassembly of section .text:
                	cmpl	$0x4, %eax
                	jl	<addr>
                	incl	%r8d
+               	nopw	(%rax,%rax)
                	cmpl	$0x4, %r8d
                	jl	<addr>
                	movups	0x170(%rsp), %xmm14
@@ -431,8 +429,7 @@ Disassembly of section .text:
                	retq
                	leaq	<rip>, %rax
                	movups	(%rax), %xmm0
-               	movapd	%xmm0, %xmm1
-               	sqrtss	%xmm0, %xmm1
+               	vsqrtss	%xmm0, %xmm0, %xmm1
                	vmovaps	%xmm1, %xmm0
                	ucomiss	<rip>, %xmm0
                	jp	<addr>

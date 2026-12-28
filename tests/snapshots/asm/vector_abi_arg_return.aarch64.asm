@@ -82,49 +82,34 @@ Disassembly of section .text:
                	and	x0, x0, #0xff
                	mov	v0.b[0], w0
                	add	x1, x0, #0x1
-               	and	x1, x1, #0xff
                	mov	v0.b[1], w1
                	add	x1, x0, #0x2
-               	and	x1, x1, #0xff
                	mov	v0.b[2], w1
                	add	x1, x0, #0x3
-               	and	x1, x1, #0xff
                	mov	v0.b[3], w1
                	add	x1, x0, #0x4
-               	and	x1, x1, #0xff
                	mov	v0.b[4], w1
                	add	x1, x0, #0x5
-               	and	x1, x1, #0xff
                	mov	v0.b[5], w1
                	add	x1, x0, #0x6
-               	and	x1, x1, #0xff
                	mov	v0.b[6], w1
                	add	x1, x0, #0x7
-               	and	x1, x1, #0xff
                	mov	v0.b[7], w1
                	add	x1, x0, #0x8
-               	and	x1, x1, #0xff
                	mov	v0.b[8], w1
                	add	x1, x0, #0x9
-               	and	x1, x1, #0xff
                	mov	v0.b[9], w1
                	add	x1, x0, #0xa
-               	and	x1, x1, #0xff
                	mov	v0.b[10], w1
                	add	x1, x0, #0xb
-               	and	x1, x1, #0xff
                	mov	v0.b[11], w1
                	add	x1, x0, #0xc
-               	and	x1, x1, #0xff
                	mov	v0.b[12], w1
                	add	x1, x0, #0xd
-               	and	x1, x1, #0xff
                	mov	v0.b[13], w1
                	add	x1, x0, #0xe
-               	and	x1, x1, #0xff
                	mov	v0.b[14], w1
                	add	x0, x0, #0xf
-               	and	x0, x0, #0xff
                	mov	v0.b[15], w0
                	ret
 
@@ -356,51 +341,30 @@ Disassembly of section .text:
                	add	sp, sp, #0x70
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x1, #0x20               // =32
-               	mov	x2, sp
-               	add	x3, sp, #0x20
+               	mov	x1, sp
+               	add	x2, sp, #0x20
                	mov	x0, #0x0                // =0
-               	movi	v0.2d, #0000000000000000
-               	mov	x4, #0x1                // =1
-               	mov	v0.b[1], w4
-               	mov	x4, #0x2                // =2
-               	mov	v0.b[2], w4
-               	mov	x4, #0x3                // =3
-               	mov	v0.b[3], w4
-               	mov	x4, #0x4                // =4
-               	mov	v0.b[4], w4
-               	mov	x4, #0x5                // =5
-               	mov	v0.b[5], w4
-               	mov	x4, #0x6                // =6
-               	mov	v0.b[6], w4
-               	mov	x4, #0x7                // =7
-               	mov	v0.b[7], w4
-               	mov	x4, #0x8                // =8
-               	mov	v0.b[8], w4
-               	mov	x4, #0x9                // =9
-               	mov	v0.b[9], w4
-               	mov	x4, #0xa                // =10
-               	mov	v0.b[10], w4
-               	mov	x4, #0xb                // =11
-               	mov	v0.b[11], w4
-               	mov	x4, #0xc                // =12
-               	mov	v0.b[12], w4
-               	mov	x4, #0xd                // =13
-               	mov	v0.b[13], w4
-               	mov	x4, #0xe                // =14
-               	mov	v0.b[14], w4
-               	mov	x4, #0xf                // =15
-               	mov	v0.b[15], w4
+               	mov	x16, #0x100             // =256
+               	movk	x16, #0x302, lsl #16
+               	movk	x16, #0x504, lsl #32
+               	movk	x16, #0x706, lsl #48
+               	dup	v0.2d, x16
+               	mov	x16, #0x908             // =2312
+               	movk	x16, #0xb0a, lsl #16
+               	movk	x16, #0xd0c, lsl #32
+               	movk	x16, #0xf0e, lsl #48
+               	fmov	d1, x16
+               	mov	v0.d[1], v1.d[0]
                	movi	v1.16b, #0x10
                	movi	v2.16b, #0x1
                	movi	v3.16b, #0x46
                	add	v4.16b, v0.16b, v2.16b
-               	str	q4, [x2, x0]
+               	str	q4, [x1, x0]
                	add	v4.16b, v0.16b, v3.16b
-               	str	q4, [x3, x0]
+               	str	q4, [x2, x0]
                	add	v0.16b, v0.16b, v1.16b
                	add	x0, x0, #0x10
-               	cmp	x0, x1
+               	cmp	x0, #0x20
                	b.ne	<addr>
                	mov	x0, sp
                	add	x1, sp, #0x20

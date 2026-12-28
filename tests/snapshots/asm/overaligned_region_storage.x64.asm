@@ -31,7 +31,6 @@ Disassembly of section .text:
                	jge	<addr>
                	leal	(%rax,%rax,2), %ecx
                	addl	%edx, %ecx
-               	andl	$0xff, %ecx
                	movb	%cl, (%rdi,%rax)
                	incq	%rax
                	cmpl	%esi, %eax

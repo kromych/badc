@@ -200,22 +200,18 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	imull	$0x25, %eax, %edx
                	addl	$0xb, %edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x30(%rsp,%rax)
                	leal	0x1(%rax), %edx
                	imull	$0x25, %edx, %edx
                	addl	$0xb, %edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x31(%rsp,%rax)
                	leal	0x2(%rax), %edx
                	imull	$0x25, %edx, %edx
                	addl	$0xb, %edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x32(%rsp,%rax)
                	leal	0x3(%rax), %edx
                	imull	$0x25, %edx, %edx
                	addl	$0xb, %edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x33(%rsp,%rax)
                	addq	$0x4, %rax
                	cmpl	$0x12c, %eax            # imm = 0x12C
@@ -236,7 +232,6 @@ Disassembly of section .text:
                	leaq	0x30(%rsp), %rsi
                	movl	$0x12c, %edx            # imm = 0x12C
                	callq	<addr>
-               	nopl	(%rax)
                	cmpl	%eax, %ebp
                	jne	<addr>
                	movq	0x18(%rsp,%rbx,8), %rdi
@@ -255,7 +250,7 @@ Disassembly of section .text:
                	movl	$0x12c, %edx            # imm = 0x12C
                	callq	<addr>
                	movq	%rax, %rbp
-               	movq	%cs:0x18(%rsp,%rbx,8), %rdi
+               	movq	0x18(%rsp,%rbx,8), %rdi
                	leaq	0x30(%rsp), %rsi
                	movl	$0x12c, %edx            # imm = 0x12C
                	callq	<addr>

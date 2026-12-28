@@ -3305,24 +3305,24 @@ fn ent_pc=394 n_params=2 variadic=false locals=5
     v2044 Imm(4)                                           -> -
     v2045 Extend { value=v1992, kind=I32 }                 -> -
     v2046 Imm(0)                                           -> -
-    v2047 Undef                                            -> x0
-    v2048 VecInsert { vec=v2047, value=v1992, off=0, kind=I32, bytes=16 } -> d0
+    v2047 Undef                                            -> -
+    v2048 Imm(0)                                           -> -
     v2049 Imm(0)                                           -> -
-    v2050 Imm(0)                                           -> x0
+    v2050 Imm(0)                                           -> -
     v2051 Imm(0)                                           -> -
     v2052 Imm(4)                                           -> -
     v2053 Imm(0)                                           -> -
-    v2054 VecInsert { vec=v2048, value=v2050, off=4, kind=I32, bytes=16 } -> d0
+    v2054 Imm(0)                                           -> -
     v2055 Imm(0)                                           -> -
     v2056 Imm(0)                                           -> -
     v2057 Imm(8)                                           -> -
     v2058 Imm(0)                                           -> -
-    v2059 VecInsert { vec=v2054, value=v2050, off=8, kind=I32, bytes=16 } -> d0
+    v2059 Imm(0)                                           -> x0
     v2060 Imm(0)                                           -> -
     v2061 Imm(0)                                           -> -
     v2062 Imm(12)                                          -> -
     v2063 Imm(0)                                           -> -
-    v2064 VecInsert { vec=v2059, value=v2050, off=12, kind=I32, bytes=16 } -> d0
+    v2064 VecInsert { vec=v2059, value=v1992, off=0, kind=I32, bytes=16 } -> d0
     v2065 Imm(0)                                           -> -
     v2066 Imm(0)                                           -> -
     v2067 Imm(0)                                           -> -
@@ -3351,7 +3351,7 @@ fn ent_pc=394 n_params=2 variadic=false locals=5
     v3069 Extend { value=v3068, kind=I32, nsw }            -> -
     terminator Jmp(b207)
   block 207  start_pc=0
-    v3058 Phi { incoming=[b205:v2050, b206:v3068], kind=I64 } -> x0
+    v3058 Phi { incoming=[b205:v2059, b206:v3068], kind=I64 } -> x0
     v3059 Phi { incoming=[b205:v2075, b206:v3066], kind=I64 } -> x1
     v3060 Extend { value=v3058, kind=I32 }                 -> -
     v3061 BinopI { op=lt, lhs=v3058, rhs_imm=16 }          -> x7 [cmp32]
@@ -6667,14 +6667,14 @@ fn ent_pc=395 n_params=3 variadic=false locals=5
     v1910 Imm(0)                                           -> -
     v1911 Copy { value=v1904, fp=false }                   -> -
     v1912 Imm(0)                                           -> -
-    v1913 Imm(0)                                           -> x0
-    v1914 VecInsert { vec=v1913, value=v1904, off=0, kind=I64, bytes=16 } -> d2
+    v1913 Undef                                            -> -
+    v1914 Imm(0)                                           -> x0
     v1915 Imm(0)                                           -> -
-    v1916 Imm(0)                                           -> x0
+    v1916 Imm(0)                                           -> -
     v1917 Imm(0)                                           -> -
     v1918 Imm(8)                                           -> -
     v1919 Imm(0)                                           -> -
-    v1920 Copy { value=v1914, fp=true }                    -> d2
+    v1920 VecInsert { vec=v1914, value=v1904, off=0, kind=I64, bytes=16 } -> d2
     v1921 Imm(0)                                           -> -
     v1922 Imm(0)                                           -> -
     v1923 Imm(0)                                           -> -
@@ -6703,7 +6703,7 @@ fn ent_pc=395 n_params=3 variadic=false locals=5
     v2830 Extend { value=v2829, kind=I32, nsw }            -> -
     terminator Jmp(b198)
   block 198  start_pc=0
-    v2819 Phi { incoming=[b196:v1916, b197:v2829], kind=I64 } -> x0
+    v2819 Phi { incoming=[b196:v1914, b197:v2829], kind=I64 } -> x0
     v2820 Phi { incoming=[b196:v1931, b197:v2827], kind=I64 } -> x1
     v2821 Extend { value=v2819, kind=I32 }                 -> -
     v2822 BinopI { op=lt, lhs=v2819, rhs_imm=16 }          -> x7 [cmp32]

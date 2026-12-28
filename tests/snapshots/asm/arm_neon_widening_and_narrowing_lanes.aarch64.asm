@@ -131,7 +131,6 @@ Disassembly of section .text:
                	and	x12, x12, #0xffff
                	and	x13, x13, #0xffff
                	sub	x12, x12, x13
-               	and	x12, x12, #0xffff
                	strh	w12, [sp, #0x194]
                	ldrsb	x12, [x9, x2]
                	ldrsb	x13, [x14, x2]
@@ -140,7 +139,6 @@ Disassembly of section .text:
                	and	x12, x12, #0xffff
                	and	x13, x13, #0xffff
                	sub	x12, x12, x13
-               	and	x12, x12, #0xffff
                	strh	w12, [sp, #0x196]
                	add	x12, x8, x0
                	strh	w12, [sp, #0x198]
@@ -391,7 +389,6 @@ Disassembly of section .text:
                	sub	x15, x11, x10
                	cmp	w10, w11
                	csel	x10, x14, x15, gt
-               	and	x10, x10, #0xffff
                	strh	w10, [sp, #0x194]
                	ldrb	w10, [x12, x2]
                	ldrb	w11, [x13, x2]
@@ -399,7 +396,6 @@ Disassembly of section .text:
                	sub	x13, x11, x10
                	cmp	w10, w11
                	csel	x10, x12, x13, gt
-               	and	x10, x10, #0xffff
                	strh	w10, [sp, #0x196]
                	add	x10, x7, x0
                	strh	w10, [sp, #0x198]

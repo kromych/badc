@@ -509,10 +509,10 @@ fn ent_pc=14 n_params=0 variadic=false locals=5
     v234 Imm(0)                                           -> -
     v235 BinopI { op=and, lhs=v225, rhs_imm=255 }         -> x0
     v236 StoreLocal { off=-4, value=v235, kind=I8 }       -> -
-    v237 BinopI { op=and, lhs=v228, rhs_imm=255 }         -> x2
-    v238 StoreLocal { off=-4, disp=1, value=v237, kind=I8 } -> -
-    v239 BinopI { op=and, lhs=v230, rhs_imm=255 }         -> x6
-    v240 StoreLocal { off=-4, disp=2, value=v239, kind=I8 } -> -
+    v237 BinopI { op=and, lhs=v228, rhs_imm=255 }         -> -
+    v238 StoreLocal { off=-4, disp=1, value=v228, kind=I8 } -> -
+    v239 BinopI { op=and, lhs=v230, rhs_imm=255 }         -> -
+    v240 StoreLocal { off=-4, disp=2, value=v230, kind=I8 } -> -
     v241 BinopI { op=and, lhs=v232, rhs_imm=255 }         -> x1
     v242 StoreLocal { off=-4, disp=3, value=v241, kind=I8 } -> -
     v243 LifetimeEnd(0)                                   -> -

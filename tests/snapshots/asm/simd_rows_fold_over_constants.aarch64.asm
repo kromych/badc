@@ -37,7 +37,6 @@ Disassembly of section .text:
                	mov	x17, #0x5677            // =22135
                	movk	x17, #0x1234, lsl #16
                	sub	x0, x0, x17
-               	sxth	x0, w0
                	mov	v3.h[0], w0
                	mov	x0, #-0x2               // =-2
                	mov	v3.h[1], w0

@@ -52,10 +52,10 @@ fn ent_pc=1337 n_params=0 variadic=false locals=0
     v46  Load { addr=v17, disp=0, kind=I32, volatile pc_rel } -> x0
     v47  BinopI { op=sub, lhs=v46, rhs_imm=305419895 }    -> x0
     v48  Extend { value=v47, kind=I32, nsw }              -> -
-    v49  Extend { value=v47, kind=I16 }                   -> x0
+    v49  Extend { value=v47, kind=I16 }                   -> -
     v50  Imm(0)                                           -> -
     v51  Undef                                            -> x1
-    v52  VecInsert { vec=v51, value=v49, off=0, kind=I16, bytes=16 } -> d3
+    v52  VecInsert { vec=v51, value=v47, off=0, kind=I16, bytes=16 } -> d3
     v53  Imm(0)                                           -> -
     v54  Imm(-2)                                          -> x0
     v55  Imm(0)                                           -> -

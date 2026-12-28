@@ -366,9 +366,7 @@ Disassembly of section .text:
                	shrq	$0x18, %rcx
                	andl	$0xff, %eax
                	movb	%al, 0x20(%rsp)
-               	andl	$0xff, %edx
                	movb	%dl, 0x21(%rsp)
-               	andl	$0xff, %esi
                	movb	%sil, 0x22(%rsp)
                	andl	$0xff, %ecx
                	movb	%cl, 0x23(%rsp)

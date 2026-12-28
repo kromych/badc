@@ -28,10 +28,9 @@ Disassembly of section .text:
 <main>:
                	subq	$0x48, %rsp
                	xorl	%eax, %eax
-               	imull	$0x25, %eax, %ecx
-               	addl	$0xb, %ecx
-               	andl	$0xff, %ecx
-               	movb	%cl, (%rsp,%rax)
+               	imull	$0x25, %eax, %edx
+               	addl	$0xb, %edx
+               	movb	%dl, (%rsp,%rax)
                	incq	%rax
                	cmpl	$0x3d, %eax
                	jl	<addr>

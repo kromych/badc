@@ -1426,12 +1426,10 @@ Disassembly of section .text:
                	pushq	%rbp
                	pushq	%rbx
                	callq	<addr>
-               	vmovd	%xmm0, %r11d
-               	vmovd	%r11d, %xmm14
+               	vinsertps	$0x0, %xmm0, %xmm0, %xmm14 # xmm14 = xmm0[0,1,2,3]
                	movups	%xmm14, 0xb0(%rsp)
                	callq	<addr>
-               	vmovd	%xmm0, %r11d
-               	vmovd	%r11d, %xmm14
+               	vinsertps	$0x0, %xmm0, %xmm0, %xmm14 # xmm14 = xmm0[0,1,2,3]
                	movups	%xmm14, 0x90(%rsp)
                	movsd	%xmm0, 0xa0(%rsp)
                	callq	<addr>

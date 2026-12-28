@@ -555,7 +555,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #8
+               	lsr	x1, x1, #11
                	strb	w1, [sp, #0x20]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -583,7 +583,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #8
+               	lsr	x1, x1, #11
                	strb	w1, [sp, #0x21]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -611,7 +611,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #8
+               	lsr	x1, x1, #11
                	strb	w1, [sp, #0x22]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -639,7 +639,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #8
+               	lsr	x1, x1, #11
                	strb	w1, [sp, #0x23]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -667,7 +667,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #8
+               	lsr	x1, x1, #11
                	strb	w1, [sp, #0x24]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -696,7 +696,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #8
+               	lsr	x1, x1, #11
                	strb	w1, [sp, #0x25]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -724,7 +724,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #8
+               	lsr	x1, x1, #11
                	strb	w1, [sp, #0x26]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -752,7 +752,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #8
+               	lsr	x1, x1, #11
                	strb	w1, [sp, #0x27]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -780,7 +780,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #8
+               	lsr	x1, x1, #11
                	strb	w1, [sp, #0x28]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -808,7 +808,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #8
+               	lsr	x1, x1, #11
                	strb	w1, [sp, #0x29]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -836,7 +836,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x0, x1, #11, #8
+               	lsr	x0, x1, #11
                	strb	w0, [sp, #0x2a]
                	adrp	x0, <page>
                	ldr	x1, [x0, #0x10]
@@ -865,7 +865,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #8
+               	lsr	x1, x1, #11
                	strb	w1, [sp, #0x2b]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -893,7 +893,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #8
+               	lsr	x1, x1, #11
                	strb	w1, [sp, #0x2c]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -921,7 +921,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #8
+               	lsr	x1, x1, #11
                	strb	w1, [sp, #0x2d]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -949,7 +949,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #8
+               	lsr	x1, x1, #11
                	strb	w1, [sp, #0x2e]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -977,7 +977,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #8
+               	lsr	x1, x1, #11
                	strb	w1, [sp, #0x2f]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -1380,7 +1380,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #16
+               	lsr	x1, x1, #11
                	strh	w1, [sp, #0x20]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -1408,7 +1408,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #16
+               	lsr	x1, x1, #11
                	strh	w1, [sp, #0x22]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -1436,7 +1436,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #16
+               	lsr	x1, x1, #11
                	strh	w1, [sp, #0x24]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -1464,7 +1464,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #16
+               	lsr	x1, x1, #11
                	strh	w1, [sp, #0x26]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -1492,7 +1492,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #16
+               	lsr	x1, x1, #11
                	strh	w1, [sp, #0x28]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -1521,7 +1521,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #16
+               	lsr	x1, x1, #11
                	strh	w1, [sp, #0x2a]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -1549,7 +1549,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #16
+               	lsr	x1, x1, #11
                	strh	w1, [sp, #0x2c]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -1577,7 +1577,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #16
+               	lsr	x1, x1, #11
                	strh	w1, [sp, #0x2e]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -1605,7 +1605,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #16
+               	lsr	x1, x1, #11
                	strh	w1, [sp, #0x30]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -1633,7 +1633,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #16
+               	lsr	x1, x1, #11
                	strh	w1, [sp, #0x32]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -1661,7 +1661,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x0, x1, #11, #16
+               	lsr	x0, x1, #11
                	strh	w0, [sp, #0x34]
                	adrp	x0, <page>
                	ldr	x1, [x0, #0x10]
@@ -1690,7 +1690,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #16
+               	lsr	x1, x1, #11
                	strh	w1, [sp, #0x36]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -1718,7 +1718,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #16
+               	lsr	x1, x1, #11
                	strh	w1, [sp, #0x38]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -1746,7 +1746,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #16
+               	lsr	x1, x1, #11
                	strh	w1, [sp, #0x3a]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -1774,7 +1774,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #16
+               	lsr	x1, x1, #11
                	strh	w1, [sp, #0x3c]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557
@@ -1802,7 +1802,7 @@ Disassembly of section .text:
                	movk	x17, #0x1405, lsl #48
                	add	x1, x1, x17
                	str	x1, [x0, #0x10]
-               	ubfx	x1, x1, #11, #16
+               	lsr	x1, x1, #11
                	strh	w1, [sp, #0x3e]
                	ldr	x1, [x0, #0x10]
                	mov	x17, #0x7f2d            // =32557

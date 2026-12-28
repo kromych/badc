@@ -19,86 +19,70 @@ Disassembly of section .text:
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
-               	and	x2, x0, #0xff
-               	mov	v0.b[0], w2
+               	mov	v0.b[0], w0
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
-               	and	x2, x0, #0xff
-               	mov	v0.b[1], w2
+               	mov	v0.b[1], w0
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
-               	and	x2, x0, #0xff
-               	mov	v0.b[2], w2
+               	mov	v0.b[2], w0
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
-               	and	x2, x0, #0xff
-               	mov	v0.b[3], w2
+               	mov	v0.b[3], w0
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
-               	and	x2, x0, #0xff
-               	mov	v0.b[4], w2
+               	mov	v0.b[4], w0
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
-               	and	x2, x0, #0xff
-               	mov	v0.b[5], w2
+               	mov	v0.b[5], w0
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
-               	and	x2, x0, #0xff
-               	mov	v0.b[6], w2
+               	mov	v0.b[6], w0
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
-               	and	x2, x0, #0xff
-               	mov	v0.b[7], w2
+               	mov	v0.b[7], w0
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
                	str	x0, [x1, #0x10]
-               	and	x0, x0, #0xff
                	mov	v0.b[8], w0
                	adrp	x1, <page>
                	ldr	x0, [x1, #0x10]
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
-               	and	x2, x0, #0xff
-               	mov	v0.b[9], w2
+               	mov	v0.b[9], w0
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
-               	and	x2, x0, #0xff
-               	mov	v0.b[10], w2
+               	mov	v0.b[10], w0
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
-               	and	x2, x0, #0xff
-               	mov	v0.b[11], w2
+               	mov	v0.b[11], w0
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
-               	and	x2, x0, #0xff
-               	mov	v0.b[12], w2
+               	mov	v0.b[12], w0
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
-               	and	x2, x0, #0xff
-               	mov	v0.b[13], w2
+               	mov	v0.b[13], w0
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
-               	and	x2, x0, #0xff
-               	mov	v0.b[14], w2
+               	mov	v0.b[14], w0
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
                	str	x0, [x1, #0x10]
-               	and	x0, x0, #0xff
                	mov	v0.b[15], w0
                	ret
 

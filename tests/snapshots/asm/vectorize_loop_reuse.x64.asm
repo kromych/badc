@@ -104,14 +104,12 @@ Disassembly of section .text:
                	movzbq	%r10b, %r10
                	andq	%r10, %rcx
                	shlq	$0x3, %r14
-               	movq	0x48(%rsp), %r11
-               	addq	%r14, %r11
-               	movl	$0x8, %r10d
-               	decq	%r10
-               	subq	%rdi, %r11
-               	addq	%r10, %r11
-               	addq	%r15, %r10
-               	cmpq	%r10, %r11
+               	movq	0x48(%rsp), %r10
+               	addq	%r14, %r10
+               	subq	%rdi, %r10
+               	addq	$0x7, %r10
+               	leaq	0x7(%r15), %r11
+               	cmpq	%r11, %r10
                	setae	%r10b
                	movzbq	%r10b, %r10
                	andq	%r10, %rcx
@@ -165,7 +163,7 @@ Disassembly of section .text:
                	testl	%ecx, %ecx
                	jle	<addr>
                	vmovq	(%rdi,%rax,8), %xmm1
-               	leal	%cs:(%r14,%rax), %r10d
+               	leal	(%r14,%rax), %r10d
                	movslq	%r10d, %r10
                	vmulsd	(%rsi,%r10,8), %xmm0, %xmm2
                	addsd	%xmm2, %xmm1

@@ -162,21 +162,17 @@ Disassembly of section .text:
                	vpbroadcastb	%xmm1, %ymm1
                	vmovd	%edx, %xmm2
                	vpbroadcastb	%xmm2, %ymm2
-               	vpcmpeqd	%ymm3, %ymm3, %ymm3
-               	vpaddb	%ymm0, %ymm2, %ymm4
-               	vpand	%ymm3, %ymm4, %ymm4
+               	vpaddb	%ymm0, %ymm2, %ymm3
                	leaq	(%rdi,%rcx), %r8
-               	vmovups	%ymm4, (%r8)
+               	vmovups	%ymm3, (%r8)
                	vpaddb	%ymm1, %ymm0, %ymm0
                	addq	$0x20, %rcx
                	cmpq	%rax, %rcx
                	jne	<addr>
                	vzeroupper
-               	nop
                	cmpq	%rsi, %rax
                	jae	<addr>
                	leal	(%rdx,%rax), %ecx
-               	andl	$0xff, %ecx
                	movb	%cl, (%rdi,%rax)
                	incq	%rax
                	cmpq	%rsi, %rax
@@ -218,10 +214,8 @@ Disassembly of section .text:
                	pushq	%rbx
                	movslq	%edi, %rbx
                	leal	-0x64(%rbx), %eax
-               	movsbq	%al, %rax
                	movb	%al, -0x30(%rbp)
                	imull	$0xfffffed4, %ebx, %eax # imm = 0xFFFFFED4
-               	movswq	%ax, %rax
                	movw	%ax, -0x28(%rbp)
                	imull	$0x186a0, %ebx, %eax    # imm = 0x186A0
                	movl	%eax, -0x20(%rbp)

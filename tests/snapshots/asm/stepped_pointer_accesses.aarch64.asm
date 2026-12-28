@@ -290,9 +290,7 @@ Disassembly of section .text:
                	mov	x4, #0x7                // =7
                	subs	x2, x2, #0x1
                	b.lo	<addr>
-               	add	x0, x0, #0x2
-               	and	x5, x3, #0xffff
-               	sturh	w5, [x0, #-0x2]
+               	strh	w3, [x0], #0x2
                	str	w3, [x1], #0x4
                	mul	x3, x3, x4
                	add	x3, x3, #0x1
@@ -359,11 +357,9 @@ Disassembly of section .text:
                	fmov	d4, #20.00000000
                	mul	x1, x0, x3
                	add	x1, x1, #0xc8
-               	and	x1, x1, #0xff
                	strb	w1, [x7, x0]
                	mul	x1, x0, x4
                	add	x1, x1, x5
-               	and	x1, x1, #0xffff
                	strh	w1, [x8, x0, lsl #1]
                	add	x1, x0, #0x1
                	mul	x13, x1, x6

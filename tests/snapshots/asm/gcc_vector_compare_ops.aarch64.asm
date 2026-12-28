@@ -797,22 +797,14 @@ Disassembly of section .text:
                	cmp	w11, w12
                	cset	x11, ne
                	neg	x11, x11
-               	and	x2, x2, #0xffff
                	strh	w2, [sp, #0x100]
-               	and	x2, x3, #0xffff
-               	strh	w2, [sp, #0x102]
-               	and	x2, x6, #0xffff
-               	strh	w2, [sp, #0x104]
-               	and	x2, x7, #0xffff
-               	strh	w2, [sp, #0x106]
-               	and	x2, x8, #0xffff
-               	strh	w2, [sp, #0x108]
-               	and	x2, x9, #0xffff
-               	strh	w2, [sp, #0x10a]
-               	and	x2, x10, #0xffff
-               	strh	w2, [sp, #0x10c]
-               	and	x2, x11, #0xffff
-               	strh	w2, [sp, #0x10e]
+               	strh	w3, [sp, #0x102]
+               	strh	w6, [sp, #0x104]
+               	strh	w7, [sp, #0x106]
+               	strh	w8, [sp, #0x108]
+               	strh	w9, [sp, #0x10a]
+               	strh	w10, [sp, #0x10c]
+               	strh	w11, [sp, #0x10e]
                	ldrsh	x2, [x5, x0, lsl #1]
                	ldrsh	x3, [x4, x0, lsl #1]
                	cmp	w3, w2

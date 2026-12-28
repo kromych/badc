@@ -296,24 +296,24 @@ fn ent_pc=491 n_params=0 variadic=false locals=80
     v305 Imm(0)                                           -> -
     v306 Imm(3)                                           -> x1
     v307 Imm(0)                                           -> -
-    v308 Imm(0)                                           -> x0
-    v309 VecInsert { vec=v308, value=v306, off=0, kind=I32, bytes=16 } -> d0
+    v308 Undef                                            -> -
+    v309 Imm(0)                                           -> -
     v310 Imm(0)                                           -> -
-    v311 Imm(0)                                           -> x0
+    v311 Imm(0)                                           -> -
     v312 Imm(0)                                           -> -
     v313 Imm(4)                                           -> -
     v314 Imm(0)                                           -> -
-    v315 VecInsert { vec=v309, value=v311, off=4, kind=I32, bytes=16 } -> d0
+    v315 Imm(0)                                           -> -
     v316 Imm(0)                                           -> -
     v317 Imm(0)                                           -> -
     v318 Imm(8)                                           -> -
     v319 Imm(0)                                           -> -
-    v320 VecInsert { vec=v315, value=v311, off=8, kind=I32, bytes=16 } -> -
+    v320 Imm(0)                                           -> x0
     v321 Imm(0)                                           -> -
     v322 Imm(0)                                           -> -
     v323 Imm(12)                                          -> -
     v324 Imm(0)                                           -> -
-    v325 VecInsert { vec=v320, value=v311, off=12, kind=I32, bytes=16 } -> -
+    v325 VecInsert { vec=v320, value=v306, off=0, kind=I32, bytes=16 } -> d0
     v326 Imm(0)                                           -> -
     v327 Imm(0)                                           -> -
     v328 Imm(0)                                           -> -
@@ -326,7 +326,7 @@ fn ent_pc=491 n_params=0 variadic=false locals=80
     v335 Imm(0)                                           -> -
     v336 Imm(0)                                           -> -
     v337 Imm(0)                                           -> -
-    v338 VecExtract { vec=v315, off=0, kind=I64, bytes=16 } -> x1
+    v338 VecExtract { vec=v325, off=0, kind=I64, bytes=16 } -> x1
     v339 BinopI { op=ugt, lhs=v338, rhs_imm=64 }          -> -
     v340 Imm(64)                                          -> x2
     v341 BinopI { op=ugt, lhs=v338, rhs_imm=64 }          -> x0

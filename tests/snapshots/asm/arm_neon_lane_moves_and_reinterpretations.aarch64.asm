@@ -913,7 +913,6 @@ Disassembly of section .text:
 <w_vdup_n_s8>:
                	ldr	d0, [x1]
                	smov	x1, v0.b[0]
-               	sxtb	x1, w1
                	dup	v0.8b, w1
                	str	d0, [x0]
                	ret
@@ -921,7 +920,6 @@ Disassembly of section .text:
 <w_vmovq_n_s8>:
                	ldr	q0, [x1]
                	smov	x1, v0.b[0]
-               	sxtb	x1, w1
                	dup	v0.16b, w1
                	str	q0, [x0]
                	ret
@@ -953,7 +951,6 @@ Disassembly of section .text:
 <w_vdup_n_u8>:
                	ldr	d0, [x1]
                	umov	w1, v0.b[0]
-               	and	x1, x1, #0xff
                	dup	v0.8b, w1
                	str	d0, [x0]
                	ret
@@ -961,7 +958,6 @@ Disassembly of section .text:
 <w_vmovq_n_u8>:
                	ldr	q0, [x1]
                	umov	w1, v0.b[0]
-               	and	x1, x1, #0xff
                	dup	v0.16b, w1
                	str	q0, [x0]
                	ret
@@ -993,7 +989,6 @@ Disassembly of section .text:
 <w_vdup_n_p8>:
                	ldr	d0, [x1]
                	umov	w1, v0.b[0]
-               	and	x1, x1, #0xff
                	dup	v0.8b, w1
                	str	d0, [x0]
                	ret
@@ -1001,7 +996,6 @@ Disassembly of section .text:
 <w_vmovq_n_p8>:
                	ldr	q0, [x1]
                	umov	w1, v0.b[0]
-               	and	x1, x1, #0xff
                	dup	v0.16b, w1
                	str	q0, [x0]
                	ret
@@ -1033,7 +1027,6 @@ Disassembly of section .text:
 <w_vdup_n_s16>:
                	ldr	d0, [x1]
                	smov	x1, v0.h[0]
-               	sxth	x1, w1
                	dup	v0.4h, w1
                	str	d0, [x0]
                	ret
@@ -1041,7 +1034,6 @@ Disassembly of section .text:
 <w_vmovq_n_s16>:
                	ldr	q0, [x1]
                	smov	x1, v0.h[0]
-               	sxth	x1, w1
                	dup	v0.8h, w1
                	str	q0, [x0]
                	ret
@@ -1073,7 +1065,6 @@ Disassembly of section .text:
 <w_vdup_n_u16>:
                	ldr	d0, [x1]
                	umov	w1, v0.h[0]
-               	and	x1, x1, #0xffff
                	dup	v0.4h, w1
                	str	d0, [x0]
                	ret
@@ -1081,7 +1072,6 @@ Disassembly of section .text:
 <w_vmovq_n_u16>:
                	ldr	q0, [x1]
                	umov	w1, v0.h[0]
-               	and	x1, x1, #0xffff
                	dup	v0.8h, w1
                	str	q0, [x0]
                	ret
@@ -1113,7 +1103,6 @@ Disassembly of section .text:
 <w_vdup_n_p16>:
                	ldr	d0, [x1]
                	umov	w1, v0.h[0]
-               	and	x1, x1, #0xffff
                	dup	v0.4h, w1
                	str	d0, [x0]
                	ret
@@ -1121,7 +1110,6 @@ Disassembly of section .text:
 <w_vmovq_n_p16>:
                	ldr	q0, [x1]
                	umov	w1, v0.h[0]
-               	and	x1, x1, #0xffff
                	dup	v0.8h, w1
                	str	q0, [x0]
                	ret
@@ -1464,16 +1452,12 @@ Disassembly of section .text:
 
 <w_vget_lane_u8>:
                	ldr	d0, [x1]
-               	umov	w1, v0.b[7]
-               	and	x1, x1, #0xff
-               	strb	w1, [x0]
+               	st1	{ v0.b }[7], [x0]
                	ret
 
 <w_vgetq_lane_u8>:
                	ldr	q0, [x1]
-               	umov	w1, v0.b[1]
-               	and	x1, x1, #0xff
-               	strb	w1, [x0]
+               	st1	{ v0.b }[1], [x0]
                	ret
 
 <w_vset_lane_u8>:
@@ -1512,16 +1496,12 @@ Disassembly of section .text:
 
 <w_vget_lane_p8>:
                	ldr	d0, [x1]
-               	umov	w1, v0.b[7]
-               	and	x1, x1, #0xff
-               	strb	w1, [x0]
+               	st1	{ v0.b }[7], [x0]
                	ret
 
 <w_vgetq_lane_p8>:
                	ldr	q0, [x1]
-               	umov	w1, v0.b[1]
-               	and	x1, x1, #0xff
-               	strb	w1, [x0]
+               	st1	{ v0.b }[1], [x0]
                	ret
 
 <w_vset_lane_p8>:
@@ -1604,16 +1584,12 @@ Disassembly of section .text:
 
 <w_vget_lane_u16>:
                	ldr	d0, [x1]
-               	umov	w1, v0.h[3]
-               	and	x1, x1, #0xffff
-               	strh	w1, [x0]
+               	st1	{ v0.h }[3], [x0]
                	ret
 
 <w_vgetq_lane_u16>:
                	ldr	q0, [x1]
-               	umov	w1, v0.h[1]
-               	and	x1, x1, #0xffff
-               	strh	w1, [x0]
+               	st1	{ v0.h }[1], [x0]
                	ret
 
 <w_vset_lane_u16>:
@@ -1652,16 +1628,12 @@ Disassembly of section .text:
 
 <w_vget_lane_p16>:
                	ldr	d0, [x1]
-               	umov	w1, v0.h[3]
-               	and	x1, x1, #0xffff
-               	strh	w1, [x0]
+               	st1	{ v0.h }[3], [x0]
                	ret
 
 <w_vgetq_lane_p16>:
                	ldr	q0, [x1]
-               	umov	w1, v0.h[1]
-               	and	x1, x1, #0xffff
-               	strh	w1, [x0]
+               	st1	{ v0.h }[1], [x0]
                	ret
 
 <w_vset_lane_p16>:
@@ -6019,28 +5991,28 @@ Disassembly of section .text:
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w3, w1
-               	ubfx	x3, x3, #7, #8
+               	lsr	x3, x3, #7
                	strb	w3, [x2, x0]
                	add	x3, x0, #0x1
                	eor	w1, w1, w1, lsl #13
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w4, w1
-               	ubfx	x4, x4, #7, #8
+               	lsr	x4, x4, #7
                	strb	w4, [x2, x3]
                	add	x3, x0, #0x2
                	eor	w1, w1, w1, lsl #13
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w4, w1
-               	ubfx	x4, x4, #7, #8
+               	lsr	x4, x4, #7
                	strb	w4, [x2, x3]
                	add	x3, x0, #0x3
                	eor	w1, w1, w1, lsl #13
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w4, w1
-               	ubfx	x4, x4, #7, #8
+               	lsr	x4, x4, #7
                	strb	w4, [x2, x3]
                	add	x0, x0, #0x4
                	cmp	w0, #0x40

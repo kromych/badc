@@ -175,7 +175,6 @@ Disassembly of section .text:
                	mov	x1, sp
                	ldr	x2, [sp, #0xa8]
                	add	x2, x2, x0
-               	and	x2, x2, #0xff
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10

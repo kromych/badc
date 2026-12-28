@@ -23,7 +23,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=2
     v17  Imm(0)                                           -> -
     v18  Imm(0)                                           -> -
     v19  Imm(0)                                           -> -
-    v20  ImmData(1)                                       -> x9
+    v20  ImmData(1)                                       -> x8
     v21  Imm(0)                                           -> -
     v22  Imm(0)                                           -> -
     v23  Undef                                            -> x1
@@ -87,8 +87,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=2
     v77  BinopI { op=add, lhs=v26, rhs_imm=1 }            -> x6
     v78  Extend { value=v77, kind=I32, nsw }              -> -
     v79  Binop { op=add, lhs=v75, rhs=v26 }               -> -
-    v80  BinopI { op=and, lhs=v70, rhs_imm=255 }          -> x8
-    v81  StoreIndexed { base=v75, index=v26, scale=1, value=v80, kind=I8 } -> -
+    v80  BinopI { op=and, lhs=v70, rhs_imm=255 }          -> -
+    v81  StoreIndexed { base=v75, index=v26, scale=1, value=v70, kind=I8 } -> -
     v82  LifetimeEnd(-1)                                  -> -
     v83  Extend { value=v77, kind=I32 }                   -> -
     v84  BinopI { op=lt, lhs=v77, rhs_imm=4 }             -> x2 [cmp32]

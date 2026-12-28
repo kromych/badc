@@ -37,16 +37,15 @@ Disassembly of section .text:
                	str	x1, [sp, #0x200]
                	mov	x1, #0x320              // =800
                	str	w1, [sp, #0x208]
-               	mov	x1, #0xa0               // =160
-               	add	x2, x0, #0x10
-               	add	x3, x0, #0xb4
-               	add	x4, x0, #0x158
+               	add	x1, x0, #0x10
+               	add	x2, x0, #0xb4
+               	add	x3, x0, #0x158
                	mov	x0, #0x0                // =0
                	mov	x16, #0x100000000       // =4294967296
                	dup	v0.2d, x16
-               	mov	x5, #0x2                // =2
-               	movk	x5, #0x3, lsl #32
-               	mov	v0.d[1], x5
+               	mov	x4, #0x2                // =2
+               	movk	x4, #0x3, lsl #32
+               	mov	v0.d[1], x4
                	movi	v1.4s, #0x4
                	mov	x16, #0x3e8             // =1000
                	dup	v2.4s, w16
@@ -55,14 +54,14 @@ Disassembly of section .text:
                	mov	x16, #0xbb8             // =3000
                	dup	v4.4s, w16
                	add	v5.4s, v0.4s, v2.4s
-               	str	q5, [x2, x0]
+               	str	q5, [x1, x0]
                	add	v5.4s, v0.4s, v3.4s
-               	str	q5, [x3, x0]
+               	str	q5, [x2, x0]
                	add	v5.4s, v0.4s, v4.4s
-               	str	q5, [x4, x0]
+               	str	q5, [x3, x0]
                	add	v0.4s, v0.4s, v1.4s
                	add	x0, x0, #0x10
-               	cmp	x0, x1
+               	cmp	x0, #0xa0
                	b.ne	<addr>
                	add	x0, sp, #0x210
                	mov	x1, #0x7e               // =126

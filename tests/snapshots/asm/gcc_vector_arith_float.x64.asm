@@ -572,21 +572,15 @@ Disassembly of section .text:
                	vaddps	%xmm1, %xmm0, %xmm0
                	vmovaps	%xmm0, %xmm1
                	vmulss	<rip>, %xmm1, %xmm1
-               	vmovd	%xmm1, %r11d
-               	vmovd	%r11d, %xmm1
                	vpermilps	$0x1, %xmm0, %xmm2 # xmm2 = xmm0[1,0,0,0]
                	vmulss	<rip>, %xmm2, %xmm2
-               	vmovd	%xmm2, %r11d
-               	vpinsrd	$0x1, %r11d, %xmm1, %xmm1
+               	vinsertps	$0x10, %xmm2, %xmm1, %xmm1 # xmm1 = xmm1[0],xmm2[0],xmm1[2,3]
                	vpermilps	$0x2, %xmm0, %xmm2 # xmm2 = xmm0[2,0,0,0]
                	vmulss	<rip>, %xmm2, %xmm2
-               	vmovd	%xmm2, %r11d
-               	vpinsrd	$0x2, %r11d, %xmm1, %xmm1
+               	vinsertps	$0x20, %xmm2, %xmm1, %xmm1 # xmm1 = xmm1[0,1],xmm2[0],xmm1[3]
                	vpermilps	$0x3, %xmm0, %xmm0 # xmm0 = xmm0[3,0,0,0]
                	vmulss	<rip>, %xmm0, %xmm0
-               	vmovd	%xmm0, %r11d
-               	vmovdqa	%xmm1, %xmm0
-               	vpinsrd	$0x3, %r11d, %xmm0, %xmm0
+               	vinsertps	$0x30, %xmm0, %xmm1, %xmm0 # xmm0 = xmm1[0,1,2],xmm0[0]
                	movups	0x20(%rsp), %xmm1
                	vsubps	%xmm1, %xmm0, %xmm0
                	movups	%xmm0, (%rsp)

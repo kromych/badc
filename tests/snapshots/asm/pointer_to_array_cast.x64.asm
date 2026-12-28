@@ -27,24 +27,14 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x38, %rsp
-               	movl	$0x30, %ecx
-               	leaq	(%rsp), %rdx
+               	leaq	(%rsp), %rcx
                	xorl	%eax, %eax
-               	vpxor	%xmm0, %xmm0, %xmm0
-               	movl	$0x1, %esi
-               	vpinsrw	$0x1, %esi, %xmm0, %xmm0
-               	movl	$0x2, %esi
-               	vpinsrw	$0x2, %esi, %xmm0, %xmm0
-               	movl	$0x3, %esi
-               	vpinsrw	$0x3, %esi, %xmm0, %xmm0
-               	movl	$0x4, %esi
-               	vpinsrw	$0x4, %esi, %xmm0, %xmm0
-               	movl	$0x5, %esi
-               	vpinsrw	$0x5, %esi, %xmm0, %xmm0
-               	movl	$0x6, %esi
-               	vpinsrw	$0x6, %esi, %xmm0, %xmm0
-               	movl	$0x7, %esi
-               	vpinsrw	$0x7, %esi, %xmm0, %xmm0
+               	movabsq	$0x3000200010000, %r11  # imm = 0x3000200010000
+               	vmovq	%r11, %xmm0
+               	vpbroadcastq	%xmm0, %xmm0
+               	movabsq	$0x7000600050004, %r11  # imm = 0x7000600050004
+               	vmovq	%r11, %xmm1
+               	vunpcklpd	%xmm1, %xmm0, %xmm0 # xmm0 = xmm0[0],xmm1[0]
                	movl	$0x8, %r11d
                	vmovd	%r11d, %xmm1
                	vpbroadcastw	%xmm1, %xmm1
@@ -52,11 +42,11 @@ Disassembly of section .text:
                	vmovd	%r11d, %xmm2
                	vpbroadcastw	%xmm2, %xmm2
                	vpmullw	%xmm2, %xmm0, %xmm3
-               	leaq	(%rdx,%rax), %rsi
-               	movups	%xmm3, (%rsi)
+               	leaq	(%rcx,%rax), %rdx
+               	movups	%xmm3, (%rdx)
                	vpaddw	%xmm1, %xmm0, %xmm0
                	addq	$0x10, %rax
-               	cmpq	%rcx, %rax
+               	cmpq	$0x30, %rax
                	jne	<addr>
                	leaq	(%rsp), %rax
                	leaq	0x10(%rax), %rcx

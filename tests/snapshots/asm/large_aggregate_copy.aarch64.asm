@@ -21,59 +21,37 @@ Disassembly of section .text:
                	sub	sp, sp, #0x1, lsl #12   // =0x1000
                	str	xzr, [sp]
                	sub	sp, sp, #0x330
-               	mov	x0, #0x0                // =0
-               	mov	x2, #0x2328             // =9000
-               	mov	x3, sp
-               	cmp	w2, #0x20
-               	b.lt	<addr>
-               	and	x0, x2, #0xfffffffffffffff0
-               	mov	x4, sp
+               	mov	x0, #0x2320             // =8992
+               	mov	x2, sp
                	mov	x1, #0x0                // =0
-               	movi	v0.2d, #0000000000000000
-               	mov	x5, #0x1                // =1
-               	mov	v0.b[1], w5
-               	mov	x5, #0x2                // =2
-               	mov	v0.b[2], w5
-               	mov	x5, #0x3                // =3
-               	mov	v0.b[3], w5
-               	mov	x5, #0x4                // =4
-               	mov	v0.b[4], w5
-               	mov	x5, #0x5                // =5
-               	mov	v0.b[5], w5
-               	mov	x5, #0x6                // =6
-               	mov	v0.b[6], w5
-               	mov	x5, #0x7                // =7
-               	mov	v0.b[7], w5
-               	mov	x5, #0x8                // =8
-               	mov	v0.b[8], w5
-               	mov	x5, #0x9                // =9
-               	mov	v0.b[9], w5
-               	mov	x5, #0xa                // =10
-               	mov	v0.b[10], w5
-               	mov	x5, #0xb                // =11
-               	mov	v0.b[11], w5
-               	mov	x5, #0xc                // =12
-               	mov	v0.b[12], w5
-               	mov	x5, #0xd                // =13
-               	mov	v0.b[13], w5
-               	mov	x5, #0xe                // =14
-               	mov	v0.b[14], w5
-               	mov	x5, #0xf                // =15
-               	mov	v0.b[15], w5
+               	mov	x16, #0x100             // =256
+               	movk	x16, #0x302, lsl #16
+               	movk	x16, #0x504, lsl #32
+               	movk	x16, #0x706, lsl #48
+               	dup	v0.2d, x16
+               	mov	x16, #0x908             // =2312
+               	movk	x16, #0xb0a, lsl #16
+               	movk	x16, #0xd0c, lsl #32
+               	movk	x16, #0xf0e, lsl #48
+               	fmov	d1, x16
+               	mov	v0.d[1], v1.d[0]
                	movi	v1.16b, #0x10
                	movi	v2.16b, #0x7f
                	and	v3.16b, v0.16b, v2.16b
-               	str	q3, [x4, x1]
+               	str	q3, [x2, x1]
                	add	v0.16b, v0.16b, v1.16b
                	add	x1, x1, #0x10
                	cmp	x1, x0
                	b.ne	<addr>
-               	cmp	w0, w2
+               	mov	x17, #0x2328            // =9000
+               	cmp	w0, w17
                	b.ge	<addr>
-               	and	x1, x0, #0x7f
-               	strb	w1, [x3, x0]
+               	mov	x1, sp
+               	and	x2, x0, #0x7f
+               	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
-               	cmp	w0, w2
+               	mov	x17, #0x2328            // =9000
+               	cmp	w0, w17
                	b.lt	<addr>
                	mov	x0, #0x4d2              // =1234
                	str	w0, [sp, #0x2328]

@@ -26,15 +26,13 @@ Disassembly of section .text:
                	int3
 
 <s8c>:
-               	movsbq	%dil, %rax
-               	vmovd	%eax, %xmm0
+               	vmovd	%edi, %xmm0
                	vpbroadcastb	%xmm0, %xmm0
                	vmovq	%xmm0, %xmm0            # xmm0 = xmm0[0],zero
                	retq
 
 <s4s>:
-               	movswq	%di, %rax
-               	vmovd	%eax, %xmm0
+               	vmovd	%edi, %xmm0
                	vpbroadcastw	%xmm0, %xmm0
                	vmovq	%xmm0, %xmm0            # xmm0 = xmm0[0],zero
                	retq
@@ -51,13 +49,11 @@ Disassembly of section .text:
                	retq
 
 <s16c>:
-               	movsbq	%dil, %rax
-               	vmovd	%eax, %xmm0
+               	vmovd	%edi, %xmm0
                	vpbroadcastb	%xmm0, %xmm0
                	retq
 
 <s8us>:
-               	andl	$0xffff, %edi           # imm = 0xFFFF
                	vmovd	%edi, %xmm0
                	vpbroadcastw	%xmm0, %xmm0
                	retq
@@ -81,7 +77,6 @@ Disassembly of section .text:
                	retq
 
 <s32uc>:
-               	andl	$0xff, %edi
                	vmovd	%edi, %xmm0
                	vpbroadcastb	%xmm0, %ymm0
                	retq

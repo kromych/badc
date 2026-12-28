@@ -429,72 +429,72 @@ fn ent_pc=7 n_params=0 variadic=false locals=8
     v194 Imm(0)                                           -> -
     terminator Jmp(b33)
   block 33  start_pc=0
-    v523 Imm(64)                                          -> x1
-    v524 ImmData(80)                                      -> x2
-    v525 ImmData(16)                                      -> x6
+    v523 Imm(64)                                          -> -
+    v524 ImmData(80)                                      -> x1
+    v525 ImmData(16)                                      -> x2
     v526 Imm(0)                                           -> x0
     v527 VecConst { imm=0, kind=I8, bytes=32 }            -> d0
-    v528 Imm(1)                                           -> x7
+    v528 Imm(1)                                           -> x6
     v529 VecInsert { vec=v527, value=v528, off=1, kind=I8, bytes=32 } -> d0
-    v530 Imm(2)                                           -> x7
+    v530 Imm(2)                                           -> x6
     v531 VecInsert { vec=v529, value=v530, off=2, kind=I8, bytes=32 } -> d0
-    v532 Imm(3)                                           -> x7
+    v532 Imm(3)                                           -> x6
     v533 VecInsert { vec=v531, value=v532, off=3, kind=I8, bytes=32 } -> d0
-    v534 Imm(4)                                           -> x7
+    v534 Imm(4)                                           -> x6
     v535 VecInsert { vec=v533, value=v534, off=4, kind=I8, bytes=32 } -> d0
-    v536 Imm(5)                                           -> x7
+    v536 Imm(5)                                           -> x6
     v537 VecInsert { vec=v535, value=v536, off=5, kind=I8, bytes=32 } -> d0
-    v538 Imm(6)                                           -> x7
+    v538 Imm(6)                                           -> x6
     v539 VecInsert { vec=v537, value=v538, off=6, kind=I8, bytes=32 } -> d0
-    v540 Imm(7)                                           -> x7
+    v540 Imm(7)                                           -> x6
     v541 VecInsert { vec=v539, value=v540, off=7, kind=I8, bytes=32 } -> d0
-    v542 Imm(8)                                           -> x7
+    v542 Imm(8)                                           -> x6
     v543 VecInsert { vec=v541, value=v542, off=8, kind=I8, bytes=32 } -> d0
-    v544 Imm(9)                                           -> x7
+    v544 Imm(9)                                           -> x6
     v545 VecInsert { vec=v543, value=v544, off=9, kind=I8, bytes=32 } -> d0
-    v546 Imm(10)                                          -> x7
+    v546 Imm(10)                                          -> x6
     v547 VecInsert { vec=v545, value=v546, off=10, kind=I8, bytes=32 } -> d0
-    v548 Imm(11)                                          -> x7
+    v548 Imm(11)                                          -> x6
     v549 VecInsert { vec=v547, value=v548, off=11, kind=I8, bytes=32 } -> d0
-    v550 Imm(12)                                          -> x7
+    v550 Imm(12)                                          -> x6
     v551 VecInsert { vec=v549, value=v550, off=12, kind=I8, bytes=32 } -> d0
-    v552 Imm(13)                                          -> x7
+    v552 Imm(13)                                          -> x6
     v553 VecInsert { vec=v551, value=v552, off=13, kind=I8, bytes=32 } -> d0
-    v554 Imm(14)                                          -> x7
+    v554 Imm(14)                                          -> x6
     v555 VecInsert { vec=v553, value=v554, off=14, kind=I8, bytes=32 } -> d0
-    v556 Imm(15)                                          -> x7
+    v556 Imm(15)                                          -> x6
     v557 VecInsert { vec=v555, value=v556, off=15, kind=I8, bytes=32 } -> d0
-    v558 Imm(16)                                          -> x7
+    v558 Imm(16)                                          -> x6
     v559 VecInsert { vec=v557, value=v558, off=16, kind=I8, bytes=32 } -> d0
-    v560 Imm(17)                                          -> x7
+    v560 Imm(17)                                          -> x6
     v561 VecInsert { vec=v559, value=v560, off=17, kind=I8, bytes=32 } -> d0
-    v562 Imm(18)                                          -> x7
+    v562 Imm(18)                                          -> x6
     v563 VecInsert { vec=v561, value=v562, off=18, kind=I8, bytes=32 } -> d0
-    v564 Imm(19)                                          -> x7
+    v564 Imm(19)                                          -> x6
     v565 VecInsert { vec=v563, value=v564, off=19, kind=I8, bytes=32 } -> d0
-    v566 Imm(20)                                          -> x7
+    v566 Imm(20)                                          -> x6
     v567 VecInsert { vec=v565, value=v566, off=20, kind=I8, bytes=32 } -> d0
-    v568 Imm(21)                                          -> x7
+    v568 Imm(21)                                          -> x6
     v569 VecInsert { vec=v567, value=v568, off=21, kind=I8, bytes=32 } -> d0
-    v570 Imm(22)                                          -> x7
+    v570 Imm(22)                                          -> x6
     v571 VecInsert { vec=v569, value=v570, off=22, kind=I8, bytes=32 } -> d0
-    v572 Imm(23)                                          -> x7
+    v572 Imm(23)                                          -> x6
     v573 VecInsert { vec=v571, value=v572, off=23, kind=I8, bytes=32 } -> d0
-    v574 Imm(24)                                          -> x7
+    v574 Imm(24)                                          -> x6
     v575 VecInsert { vec=v573, value=v574, off=24, kind=I8, bytes=32 } -> d0
-    v576 Imm(25)                                          -> x7
+    v576 Imm(25)                                          -> x6
     v577 VecInsert { vec=v575, value=v576, off=25, kind=I8, bytes=32 } -> d0
-    v578 Imm(26)                                          -> x7
+    v578 Imm(26)                                          -> x6
     v579 VecInsert { vec=v577, value=v578, off=26, kind=I8, bytes=32 } -> d0
-    v580 Imm(27)                                          -> x7
+    v580 Imm(27)                                          -> x6
     v581 VecInsert { vec=v579, value=v580, off=27, kind=I8, bytes=32 } -> d0
-    v582 Imm(28)                                          -> x7
+    v582 Imm(28)                                          -> x6
     v583 VecInsert { vec=v581, value=v582, off=28, kind=I8, bytes=32 } -> d0
-    v584 Imm(29)                                          -> x7
+    v584 Imm(29)                                          -> x6
     v585 VecInsert { vec=v583, value=v584, off=29, kind=I8, bytes=32 } -> d0
-    v586 Imm(30)                                          -> x7
+    v586 Imm(30)                                          -> x6
     v587 VecInsert { vec=v585, value=v586, off=30, kind=I8, bytes=32 } -> d0
-    v588 Imm(31)                                          -> x7
+    v588 Imm(31)                                          -> x6
     v589 VecInsert { vec=v587, value=v588, off=31, kind=I8, bytes=32 } -> d0
     v590 VecConst { imm=32, kind=I8, bytes=32 }           -> d1
     v591 VecConst { imm=1, kind=I8, bytes=32 }            -> d2
@@ -504,15 +504,15 @@ fn ent_pc=7 n_params=0 variadic=false locals=8
     v593 Phi { incoming=[b33:v526, b36:v601], kind=I64 }  -> x0
     v594 Phi { incoming=[b33:v589, b36:v600], kind=V256 } -> d0
     v595 VecBinop { op=Add, lane=I8, bytes=32, lhs=v594, rhs=v591 } -> d4
-    v596 Binop { op=add, lhs=v524, rhs=v593 }             -> x7
+    v596 Binop { op=add, lhs=v524, rhs=v593 }             -> x6
     v597 Store { addr=v596, disp=0, value=v595, kind=V256, align=1 } -> -
-    v598 Binop { op=add, lhs=v525, rhs=v593 }             -> x7
+    v598 Binop { op=add, lhs=v525, rhs=v593 }             -> x6
     v599 Store { addr=v598, disp=0, value=v592, kind=V256, align=1 } -> -
     v600 VecBinop { op=Add, lane=I8, bytes=32, lhs=v594, rhs=v590 } -> d0
     v601 BinopI { op=add, lhs=v593, rhs_imm=32 }          -> x0
     terminator Jmp(b35)
   block 35  start_pc=0
-    v602 Binop { op=ne, lhs=v601, rhs=v523 }              -> x7
+    v602 BinopI { op=ne, lhs=v601, rhs_imm=64 }           -> x6
     terminator Bnz { cond=v602, target=b36, fall=b37 }
   block 36  start_pc=0
     terminator Jmp(b34)
@@ -520,8 +520,8 @@ fn ent_pc=7 n_params=0 variadic=false locals=8
     terminator Jmp(b38)
   block 38  start_pc=0
     v204 Phi { incoming=[b37:v523], kind=I64 }            -> -
-    v205 Extend { value=v204, kind=I32 }                  -> -
-    v206 BinopI { op=lt, lhs=v204, rhs_imm=64 }           -> - [cmp32]
+    v205 Imm(64)                                          -> -
+    v206 Imm(0)                                           -> -
     terminator Jmp(b39)
   block 39  start_pc=0
     v222 Imm(40)                                          -> -

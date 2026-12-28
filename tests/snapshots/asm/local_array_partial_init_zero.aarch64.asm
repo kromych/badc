@@ -17,15 +17,14 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0xb0
-               	mov	x1, #0xa0               // =160
-               	mov	x2, sp
+               	mov	x1, sp
                	mov	x0, #0x0                // =0
                	mov	x16, #0xbeef            // =48879
                	movk	x16, #0xdead, lsl #16
                	dup	v0.4s, w16
-               	str	q0, [x2, x0]
+               	str	q0, [x1, x0]
                	add	x0, x0, #0x10
-               	cmp	x0, x1
+               	cmp	x0, #0xa0
                	b.ne	<addr>
                	mov	x3, sp
                	ldr	w0, [sp]
@@ -48,14 +47,13 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x19
                	b.lt	<addr>
-               	mov	x2, #0xa0               // =160
                	mov	x0, #0x0                // =0
                	mov	x16, #0x5678            // =22136
                	movk	x16, #0x1234, lsl #16
                	dup	v0.4s, w16
                	str	q0, [x3, x0]
                	add	x0, x0, #0x10
-               	cmp	x0, x2
+               	cmp	x0, #0xa0
                	b.ne	<addr>
                	ldr	w0, [sp]
                	ldr	w2, [sp, #0x9c]

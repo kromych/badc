@@ -16070,6 +16070,25 @@ fn a64_asm_clobbering_x30_saves_lr() {
     );
 }
 
+/// A store or a splat of a byte reads nothing above it, so the conversions
+/// to a byte before it are not there.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_narrow_store_needs_no_extension() {
+    const SRC: &str = "typedef signed char v16qi __attribute__((vector_size(16)));\n\
+void byte(unsigned char *p, int x) { *p = (unsigned char)x; }\n\
+void same(unsigned char *p, unsigned char x) { *p = (signed char)x; }\n\
+void half(short *p, long long x) { p[4] = (short)(unsigned short)x; }\n\
+v16qi splat(unsigned char x) { return (signed char)x - (v16qi){0}; }\n";
+    let mut m = Misses::default();
+    for (name, count) in [("byte", 2), ("same", 2), ("half", 2), ("splat", 3)] {
+        let (a, x) = (a64(SRC, name), x64(SRC, name));
+        m.expect(a.len() == 2, || format!("aarch64 {name}: {a:x?}"));
+        m.expect(x.len() == count, || format!("x86-64 {name}: {x:x?}"));
+    }
+    m.finish();
+}
+
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn adjacent_gpr_round_trip_copies_elided() {

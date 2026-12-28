@@ -17,31 +17,25 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x30
-               	mov	x1, #0x30               // =48
-               	mov	x2, sp
+               	mov	x1, sp
                	mov	x0, #0x0                // =0
-               	movi	v0.2d, #0000000000000000
-               	mov	x3, #0x1                // =1
-               	mov	v0.h[1], w3
-               	mov	x3, #0x2                // =2
-               	mov	v0.h[2], w3
-               	mov	x3, #0x3                // =3
-               	mov	v0.h[3], w3
-               	mov	x3, #0x4                // =4
-               	mov	v0.h[4], w3
-               	mov	x3, #0x5                // =5
-               	mov	v0.h[5], w3
-               	mov	x3, #0x6                // =6
-               	mov	v0.h[6], w3
-               	mov	x3, #0x7                // =7
-               	mov	v0.h[7], w3
+               	mov	x16, #0x10000           // =65536
+               	movk	x16, #0x2, lsl #32
+               	movk	x16, #0x3, lsl #48
+               	dup	v0.2d, x16
+               	mov	x16, #0x4               // =4
+               	movk	x16, #0x5, lsl #16
+               	movk	x16, #0x6, lsl #32
+               	movk	x16, #0x7, lsl #48
+               	fmov	d1, x16
+               	mov	v0.d[1], v1.d[0]
                	movi	v1.8h, #0x8
                	movi	v2.8h, #0x3
                	mul	v3.8h, v0.8h, v2.8h
-               	str	q3, [x2, x0]
+               	str	q3, [x1, x0]
                	add	v0.8h, v0.8h, v1.8h
                	add	x0, x0, #0x10
-               	cmp	x0, x1
+               	cmp	x0, #0x30
                	b.ne	<addr>
                	mov	x0, sp
                	add	x1, x0, #0x10

@@ -610,8 +610,8 @@ fn ent_pc=16 n_params=4 variadic=false locals=0
     v18  BinopI { op=add, lhs=v9, rhs_imm=2 }             -> x7
     v19  Imm(0)                                           -> -
     v20  BinopI { op=and, lhs=v12, rhs_imm=4294967295 }   -> -
-    v21  BinopI { op=and, lhs=v12, rhs_imm=65535 }        -> x0
-    v22  Store { addr=v18, disp=-2, value=v21, kind=I16 } -> -
+    v21  BinopI { op=and, lhs=v12, rhs_imm=65535 }        -> -
+    v22  Store { addr=v18, disp=-2, value=v12, kind=I16 } -> -
     v23  Imm(0)                                           -> -
     v24  BinopI { op=add, lhs=v10, rhs_imm=4 }            -> x6
     v25  Imm(0)                                           -> -
@@ -752,8 +752,8 @@ fn ent_pc=20 n_params=0 variadic=false locals=42
     v21  Extend { value=v20, kind=I32, nsw }              -> -
     v22  BinopI { op=add, lhs=v20, rhs_imm=200 }          -> x1
     v23  Extend { value=v22, kind=I32, nsw }              -> -
-    v24  BinopI { op=and, lhs=v22, rhs_imm=255 }          -> x1
-    v25  StoreIndexed { base=v7, index=v14, scale=1, value=v24, kind=I8 } -> -
+    v24  BinopI { op=and, lhs=v22, rhs_imm=255 }          -> -
+    v25  StoreIndexed { base=v7, index=v14, scale=1, value=v22, kind=I8 } -> -
     v26  ImmData(112)                                     -> -
     v27  Extend { value=v14, kind=I32 }                   -> -
     v28  BinopI { op=shl, lhs=v14, rhs_imm=1 }            -> -
@@ -762,8 +762,8 @@ fn ent_pc=20 n_params=0 variadic=false locals=42
     v31  Extend { value=v30, kind=I32, nsw }              -> -
     v32  BinopI { op=add, lhs=v30, rhs_imm=40000 }        -> x1
     v33  Extend { value=v32, kind=I32, nsw }              -> -
-    v34  BinopI { op=and, lhs=v32, rhs_imm=65535 }        -> x1
-    v35  StoreIndexed { base=v8, index=v14, scale=2, value=v34, kind=I16 } -> -
+    v34  BinopI { op=and, lhs=v32, rhs_imm=65535 }        -> -
+    v35  StoreIndexed { base=v8, index=v14, scale=2, value=v32, kind=I16 } -> -
     v36  ImmData(240)                                     -> -
     v37  Extend { value=v14, kind=I32 }                   -> -
     v38  BinopI { op=shl, lhs=v14, rhs_imm=2 }            -> -

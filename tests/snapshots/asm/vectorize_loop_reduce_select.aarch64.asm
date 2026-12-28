@@ -299,7 +299,6 @@ Disassembly of section .text:
                	ret
 
 <horner_deg4_f64>:
-               	mov	x3, #0x100              // =256
                	mov	x2, #0x0                // =0
                	ldr	d0, [x1, #0x18]
                	dup	v3.2d, v0.d[0]
@@ -324,7 +323,7 @@ Disassembly of section .text:
                	fadd	d0, d0, d2
                	fadd	d0, d0, d1
                	add	x2, x2, #0x10
-               	cmp	x2, x3
+               	cmp	x2, #0x100
                	b.ne	<addr>
                	ret
 
@@ -335,15 +334,14 @@ Disassembly of section .text:
                	str	d8, [sp]
                	stp	x20, x21, [sp, #0x10]
                	stp	x22, x23, [sp, #0x20]
-               	mov	x1, #0x110              // =272
-               	add	x2, sp, #0x7a8
-               	add	x3, sp, #0x8b8
+               	add	x1, sp, #0x7a8
+               	add	x2, sp, #0x8b8
                	mov	x0, #0x0                // =0
                	mov	x16, #0x100000000       // =4294967296
                	dup	v0.2d, x16
-               	mov	x4, #0x2                // =2
-               	movk	x4, #0x3, lsl #32
-               	mov	v0.d[1], x4
+               	mov	x3, #0x2                // =2
+               	movk	x3, #0x3, lsl #32
+               	mov	v0.d[1], x3
                	movi	v1.4s, #0x4
                	movi	v2.4s, #0x13
                	mov	x16, #0x190             // =400
@@ -354,13 +352,13 @@ Disassembly of section .text:
                	dup	v5.4s, w16
                	mul	v6.4s, v0.4s, v2.4s
                	sub	v6.4s, v6.4s, v3.4s
-               	str	q6, [x2, x0]
+               	str	q6, [x1, x0]
                	add	v6.4s, v0.4s, v4.4s
                	mul	v6.4s, v6.4s, v5.4s
-               	str	q6, [x3, x0]
+               	str	q6, [x2, x0]
                	add	v0.4s, v0.4s, v1.4s
                	add	x0, x0, #0x10
-               	cmp	x0, x1
+               	cmp	x0, #0x110
                	b.ne	<addr>
                	add	x0, sp, #0xad0
                	adrp	x1, <page>
@@ -658,8 +656,7 @@ Disassembly of section .text:
                	stp	x16, x17, [x0, #0x10]
                	ldr	x16, [x1, #0x20]
                	str	x16, [x0, #0x20]
-               	mov	x1, #0x100              // =256
-               	add	x2, sp, #0x6a8
+               	add	x1, sp, #0x6a8
                	mov	x0, #0x0                // =0
                	mov	x16, #0x100000000       // =4294967296
                	dup	v0.2d, x16
@@ -672,10 +669,10 @@ Disassembly of section .text:
                	scvtf	v4.2d, v4.2d
                	mov	v5.16b, v2.16b
                	fmla	v5.2d, v4.2d, v3.d[0]
-               	str	q5, [x2, x0]
+               	str	q5, [x1, x0]
                	add	v0.4s, v0.4s, v1.4s
                	add	x0, x0, #0x10
-               	cmp	x0, x1
+               	cmp	x0, #0x100
                	b.ne	<addr>
                	add	x0, sp, #0x6a8
                	str	wzr, [sp, #0xb18]

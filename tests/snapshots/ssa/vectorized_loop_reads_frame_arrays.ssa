@@ -41,37 +41,37 @@ fn ent_pc=1 n_params=2 variadic=false locals=99
     v10  BinopI { op=lt, lhs=v8, rhs_imm=33 }             -> x2 [cmp32]
     terminator Bz { cond=v10, target=b3, fall=b1 }
   block 3  start_pc=0
-    v32  LocalAddr(-33)                                   -> x8
+    v32  LocalAddr(-33)                                   -> x6
     v33  LocalAddr(-99)                                   -> x9
     v34  LocalAddr(-66)                                   -> x10
     v35  Imm(0)                                           -> -
-    v36  Imm(0)                                           -> x1
+    v36  Imm(0)                                           -> -
     terminator Jmp(b4)
   block 4  start_pc=0
-    v73  Imm(33)                                          -> x2
-    v74  BinopI { op=ge, lhs=v73, rhs_imm=8 }             -> x6
-    terminator Bz { cond=v74, target=b16, fall=b5 }
+    v73  Imm(33)                                          -> -
+    v74  Imm(1)                                           -> -
+    terminator Jmp(b5)
   block 5  start_pc=0
-    v75  BinopI { op=and, lhs=v73, rhs_imm=-4 }           -> x1
-    v76  BinopI { op=shl, lhs=v75, rhs_imm=3 }            -> x6
+    v75  Imm(32)                                          -> x1
+    v76  Imm(256)                                         -> -
     v77  Imm(0)                                           -> x2
     v78  VecSplat { value=v1, kind=I64, bytes=32 }        -> d1
     terminator Jmp(b6)
   block 6  start_pc=0
     v79  Phi { incoming=[b5:v77, b8:v89], kind=I64 }      -> x2
-    v80  Binop { op=add, lhs=v33, rhs=v79 }               -> x11
+    v80  Binop { op=add, lhs=v33, rhs=v79 }               -> x8
     v81  Load { addr=v80, disp=0, kind=V256, align=8 }    -> d0
-    v82  Binop { op=add, lhs=v34, rhs=v79 }               -> x11
+    v82  Binop { op=add, lhs=v34, rhs=v79 }               -> x8
     v83  Load { addr=v82, disp=0, kind=V256, align=8 }    -> d2
     v84  VecBinop { op=Xor, lane=I64, bytes=32, lhs=v81, rhs=v83 } -> d2
     v85  VecBinop { op=And, lane=I64, bytes=32, lhs=v78, rhs=v84 } -> d2
     v86  VecBinop { op=Xor, lane=I64, bytes=32, lhs=v81, rhs=v85 } -> d0
-    v87  Binop { op=add, lhs=v32, rhs=v79 }               -> x11
+    v87  Binop { op=add, lhs=v32, rhs=v79 }               -> x8
     v88  Store { addr=v87, disp=0, value=v86, kind=V256, align=8 } -> -
     v89  BinopI { op=add, lhs=v79, rhs_imm=32 }           -> x2
     terminator Jmp(b7)
   block 7  start_pc=0
-    v90  Binop { op=ne, lhs=v89, rhs=v76 }                -> x11
+    v90  BinopI { op=ne, lhs=v89, rhs_imm=256 }           -> x8
     terminator Bnz { cond=v90, target=b8, fall=b9 }
   block 8  start_pc=0
     terminator Jmp(b6)
@@ -81,18 +81,18 @@ fn ent_pc=1 n_params=2 variadic=false locals=99
     v61  BinopI { op=shl, lhs=v59, rhs_imm=3 }            -> -
     v62  Binop { op=add, lhs=v32, rhs=v61 }               -> -
     v63  Binop { op=add, lhs=v33, rhs=v61 }               -> -
-    v64  LoadIndexed { base=v33, index=v59, scale=8, kind=I64 } -> x6
+    v64  LoadIndexed { base=v33, index=v59, scale=8, kind=I64 } -> x8
     v65  LoadIndexed { base=v33, index=v59, scale=8, kind=I64 } -> -
     v66  Binop { op=add, lhs=v34, rhs=v61 }               -> -
     v67  LoadIndexed { base=v34, index=v59, scale=8, kind=I64 } -> x2
     v68  Binop { op=xor, lhs=v64, rhs=v67 }               -> x2
     v69  Binop { op=and, lhs=v1, rhs=v68 }                -> x2
-    v70  Binop { op=xor, lhs=v64, rhs=v69 }               -> x6
+    v70  Binop { op=xor, lhs=v64, rhs=v69 }               -> x8
     v71  StoreIndexed { base=v32, index=v59, scale=8, value=v70, kind=I64 } -> -
     v72  BinopI { op=add, lhs=v59, rhs_imm=1 }            -> x1
     terminator Jmp(b11)
   block 11  start_pc=0
-    v59  Phi { incoming=[b16:v36, b10:v72, b9:v75], kind=I64 } -> x1
+    v59  Phi { incoming=[b10:v72, b9:v75], kind=I64 }     -> x1
     v60  BinopI { op=lt, lhs=v59, rhs_imm=33 }            -> x2 [cmp32]
     terminator Bz { cond=v60, target=b12, fall=b10 }
   block 12  start_pc=0
@@ -125,8 +125,6 @@ fn ent_pc=1 n_params=2 variadic=false locals=99
     v57  LifetimeEnd(-66)                                 -> -
     v58  LifetimeEnd(-99)                                 -> -
     terminator Return(v40)
-  block 16  start_pc=0
-    terminator Jmp(b11)
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=main
 fn ent_pc=2 n_params=0 variadic=false locals=0

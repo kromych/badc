@@ -311,8 +311,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=26
     v10  Extend { value=v9, kind=I32, nsw }               -> -
     v11  BinopI { op=add, lhs=v9, rhs_imm=3 }             -> x2
     v12  Extend { value=v11, kind=I32, nsw }              -> -
-    v13  BinopI { op=and, lhs=v11, rhs_imm=255 }          -> x2
-    v14  StoreIndexed { base=v6, index=v3, scale=1, value=v13, kind=I8 } -> -
+    v13  BinopI { op=and, lhs=v11, rhs_imm=255 }          -> -
+    v14  StoreIndexed { base=v6, index=v3, scale=1, value=v11, kind=I8 } -> -
     v15  Extend { value=v3, kind=I32 }                    -> -
     v16  BinopI { op=add, lhs=v3, rhs_imm=1 }             -> x2
     v17  Extend { value=v16, kind=I32, nsw }              -> -
@@ -323,8 +323,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=26
     v22  Extend { value=v21, kind=I32, nsw }              -> -
     v23  BinopI { op=add, lhs=v21, rhs_imm=3 }            -> x2
     v24  Extend { value=v23, kind=I32, nsw }              -> -
-    v25  BinopI { op=and, lhs=v23, rhs_imm=255 }          -> x2
-    v26  StoreIndexed { base=v6, index=v3, scale=1, disp=1, value=v25, kind=I8 } -> -
+    v25  BinopI { op=and, lhs=v23, rhs_imm=255 }          -> -
+    v26  StoreIndexed { base=v6, index=v3, scale=1, disp=1, value=v23, kind=I8 } -> -
     v27  Extend { value=v16, kind=I32 }                   -> -
     v28  BinopI { op=add, lhs=v3, rhs_imm=2 }             -> x2
     v29  Extend { value=v28, kind=I32, nsw }              -> -
@@ -335,8 +335,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=26
     v34  Extend { value=v33, kind=I32, nsw }              -> -
     v35  BinopI { op=add, lhs=v33, rhs_imm=3 }            -> x2
     v36  Extend { value=v35, kind=I32, nsw }              -> -
-    v37  BinopI { op=and, lhs=v35, rhs_imm=255 }          -> x2
-    v38  StoreIndexed { base=v6, index=v3, scale=1, disp=2, value=v37, kind=I8 } -> -
+    v37  BinopI { op=and, lhs=v35, rhs_imm=255 }          -> -
+    v38  StoreIndexed { base=v6, index=v3, scale=1, disp=2, value=v35, kind=I8 } -> -
     v39  Extend { value=v28, kind=I32 }                   -> -
     v40  BinopI { op=add, lhs=v3, rhs_imm=3 }             -> x2
     v41  Extend { value=v40, kind=I32, nsw }              -> -
@@ -347,8 +347,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=26
     v46  Extend { value=v45, kind=I32, nsw }              -> -
     v47  BinopI { op=add, lhs=v45, rhs_imm=3 }            -> x2
     v48  Extend { value=v47, kind=I32, nsw }              -> -
-    v49  BinopI { op=and, lhs=v47, rhs_imm=255 }          -> x2
-    v50  StoreIndexed { base=v6, index=v3, scale=1, disp=3, value=v49, kind=I8 } -> -
+    v49  BinopI { op=and, lhs=v47, rhs_imm=255 }          -> -
+    v50  StoreIndexed { base=v6, index=v3, scale=1, disp=3, value=v47, kind=I8 } -> -
     v51  Extend { value=v40, kind=I32 }                   -> -
     v52  BinopI { op=add, lhs=v3, rhs_imm=4 }             -> x0
     v53  Extend { value=v52, kind=I32, nsw }              -> -

@@ -696,7 +696,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x10(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -714,7 +713,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x11(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -732,7 +730,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x12(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -750,7 +747,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x13(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -768,7 +764,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x14(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -786,7 +781,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x15(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -804,7 +798,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x16(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -822,7 +815,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x17(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -840,7 +832,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x18(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -858,7 +849,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x19(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -876,7 +866,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x1a(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -894,7 +883,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x1b(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -912,7 +900,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x1c(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -930,7 +917,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x1d(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -948,7 +934,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x1e(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -966,7 +951,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xff, %eax
                	movb	%al, 0x1f(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -991,7 +975,7 @@ Disassembly of section .text:
                	movzbq	0x30(%rsp,%rax), %rdi
                	cmpl	%esi, %edi
                	jne	<addr>
-               	movzbq	0x40(%rsp,%rax), %rdx
+               	movzbq	%cs:0x40(%rsp,%rax), %rdx
                	cmpl	%ecx, %edx
                	jne	<addr>
                	incq	%rax
@@ -1057,21 +1041,13 @@ Disassembly of section .text:
                	vpextrw	$0x7, %xmm1, %ebx
                	movswq	%bx, %rbx
                	shlxq	%rbx, %r11, %r11
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, (%rdi)
-               	andl	$0xffff, %ecx           # imm = 0xFFFF
                	movw	%cx, 0x2(%rdi)
-               	andl	$0xffff, %edx           # imm = 0xFFFF
                	movw	%dx, 0x4(%rdi)
-               	andl	$0xffff, %esi           # imm = 0xFFFF
                	movw	%si, 0x6(%rdi)
-               	andl	$0xffff, %r8d           # imm = 0xFFFF
                	movw	%r8w, 0x8(%rdi)
-               	andl	$0xffff, %r9d           # imm = 0xFFFF
                	movw	%r9w, 0xa(%rdi)
-               	andl	$0xffff, %r10d          # imm = 0xFFFF
                	movw	%r10w, 0xc(%rdi)
-               	andl	$0xffff, %r11d          # imm = 0xFFFF
                	movw	%r11w, 0xe(%rdi)
                	vpextrw	$0x0, %xmm0, %eax
                	movswq	%ax, %rax
@@ -1113,21 +1089,13 @@ Disassembly of section .text:
                	vpextrw	$0x7, %xmm1, %ebx
                	movswq	%bx, %rbx
                	sarxq	%rbx, %r11, %r11
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0x10(%rdi)
-               	andl	$0xffff, %ecx           # imm = 0xFFFF
                	movw	%cx, 0x12(%rdi)
-               	andl	$0xffff, %edx           # imm = 0xFFFF
                	movw	%dx, 0x14(%rdi)
-               	andl	$0xffff, %esi           # imm = 0xFFFF
                	movw	%si, 0x16(%rdi)
-               	andl	$0xffff, %r8d           # imm = 0xFFFF
                	movw	%r8w, 0x18(%rdi)
-               	andl	$0xffff, %r9d           # imm = 0xFFFF
                	movw	%r9w, 0x1a(%rdi)
-               	andl	$0xffff, %r10d          # imm = 0xFFFF
                	movw	%r10w, 0x1c(%rdi)
-               	andl	$0xffff, %r11d          # imm = 0xFFFF
                	movw	%r11w, 0x1e(%rdi)
                	popq	%rbx
                	retq
@@ -1480,7 +1448,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, (%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1498,7 +1465,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0x2(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1516,7 +1482,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0x4(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1534,7 +1499,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0x6(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1552,7 +1516,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0x8(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1570,7 +1533,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0xa(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1588,7 +1550,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0xc(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1606,7 +1567,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0xe(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1624,7 +1584,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0x10(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1642,7 +1601,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0x12(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1660,7 +1618,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0x14(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1678,7 +1635,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0x16(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1696,7 +1652,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0x18(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1714,7 +1669,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0x1a(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1732,7 +1686,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0x1c(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1750,7 +1703,6 @@ Disassembly of section .text:
                	addq	%r11, %rax
                	movq	%rax, <rip> # <addr>
                	shrq	$0xb, %rax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0x1e(%rsp)
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
@@ -1782,6 +1734,7 @@ Disassembly of section .text:
                	cmpl	$0x10, %eax
                	jl	<addr>
                	incl	%ebx
+               	nopl	(%rax)
                	cmpl	$0x14, %ebx
                	jl	<addr>
                	xorl	%eax, %eax

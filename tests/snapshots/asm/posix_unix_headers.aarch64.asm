@@ -18,12 +18,11 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x80
                	mov	x1, sp
-               	mov	x2, #0x80               // =128
                	mov	x0, #0x0                // =0
                	movi	v0.2d, #0000000000000000
                	str	q0, [x1, x0]
                	add	x0, x0, #0x10
-               	cmp	x0, x2
+               	cmp	x0, #0x80
                	b.ne	<addr>
                	ldrb	w0, [sp]
                	orr	x0, x0, #0x8

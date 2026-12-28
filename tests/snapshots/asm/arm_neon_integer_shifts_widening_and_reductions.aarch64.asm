@@ -4417,65 +4417,49 @@ Disassembly of section .text:
 <w_vaddv_u8>:
                	ldr	d0, [x1]
                	addv	b0, v0.8b
-               	umov	w1, v0.b[0]
-               	and	x1, x1, #0xff
-               	strb	w1, [x0]
+               	str	b0, [x0]
                	ret
 
 <w_vaddvq_u8>:
                	ldr	q0, [x1]
                	addv	b0, v0.16b
-               	umov	w1, v0.b[0]
-               	and	x1, x1, #0xff
-               	strb	w1, [x0]
+               	str	b0, [x0]
                	ret
 
 <w_vaddlv_u8>:
                	ldr	d0, [x1]
                	uaddlv	h0, v0.8b
-               	smov	x1, v0.h[0]
-               	and	x1, x1, #0xffff
-               	strh	w1, [x0]
+               	str	h0, [x0]
                	ret
 
 <w_vaddlvq_u8>:
                	ldr	q0, [x1]
                	uaddlv	h0, v0.16b
-               	smov	x1, v0.h[0]
-               	and	x1, x1, #0xffff
-               	strh	w1, [x0]
+               	str	h0, [x0]
                	ret
 
 <w_vmaxv_u8>:
                	ldr	d0, [x1]
                	umaxv	b0, v0.8b
-               	umov	w1, v0.b[0]
-               	and	x1, x1, #0xff
-               	strb	w1, [x0]
+               	str	b0, [x0]
                	ret
 
 <w_vmaxvq_u8>:
                	ldr	q0, [x1]
                	umaxv	b0, v0.16b
-               	umov	w1, v0.b[0]
-               	and	x1, x1, #0xff
-               	strb	w1, [x0]
+               	str	b0, [x0]
                	ret
 
 <w_vminv_u8>:
                	ldr	d0, [x1]
                	uminv	b0, v0.8b
-               	umov	w1, v0.b[0]
-               	and	x1, x1, #0xff
-               	strb	w1, [x0]
+               	str	b0, [x0]
                	ret
 
 <w_vminvq_u8>:
                	ldr	q0, [x1]
                	uminv	b0, v0.16b
-               	umov	w1, v0.b[0]
-               	and	x1, x1, #0xff
-               	strb	w1, [x0]
+               	str	b0, [x0]
                	ret
 
 <w_vaddv_s16>:
@@ -4529,17 +4513,13 @@ Disassembly of section .text:
 <w_vaddv_u16>:
                	ldr	d0, [x1]
                	addv	h0, v0.4h
-               	smov	x1, v0.h[0]
-               	and	x1, x1, #0xffff
-               	strh	w1, [x0]
+               	str	h0, [x0]
                	ret
 
 <w_vaddvq_u16>:
                	ldr	q0, [x1]
                	addv	h0, v0.8h
-               	smov	x1, v0.h[0]
-               	and	x1, x1, #0xffff
-               	strh	w1, [x0]
+               	str	h0, [x0]
                	ret
 
 <w_vaddlv_u16>:
@@ -4557,33 +4537,25 @@ Disassembly of section .text:
 <w_vmaxv_u16>:
                	ldr	d0, [x1]
                	umaxv	h0, v0.4h
-               	smov	x1, v0.h[0]
-               	and	x1, x1, #0xffff
-               	strh	w1, [x0]
+               	str	h0, [x0]
                	ret
 
 <w_vmaxvq_u16>:
                	ldr	q0, [x1]
                	umaxv	h0, v0.8h
-               	smov	x1, v0.h[0]
-               	and	x1, x1, #0xffff
-               	strh	w1, [x0]
+               	str	h0, [x0]
                	ret
 
 <w_vminv_u16>:
                	ldr	d0, [x1]
                	uminv	h0, v0.4h
-               	smov	x1, v0.h[0]
-               	and	x1, x1, #0xffff
-               	strh	w1, [x0]
+               	str	h0, [x0]
                	ret
 
 <w_vminvq_u16>:
                	ldr	q0, [x1]
                	uminv	h0, v0.8h
-               	smov	x1, v0.h[0]
-               	and	x1, x1, #0xffff
-               	strh	w1, [x0]
+               	str	h0, [x0]
                	ret
 
 <w_vaddv_s32>:
@@ -5056,28 +5028,28 @@ Disassembly of section .text:
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w3, w1
-               	ubfx	x3, x3, #5, #8
+               	lsr	x3, x3, #5
                	strb	w3, [x2, x0]
                	add	x3, x0, #0x1
                	eor	w1, w1, w1, lsl #13
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w4, w1
-               	ubfx	x4, x4, #5, #8
+               	lsr	x4, x4, #5
                	strb	w4, [x2, x3]
                	add	x3, x0, #0x2
                	eor	w1, w1, w1, lsl #13
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w4, w1
-               	ubfx	x4, x4, #5, #8
+               	lsr	x4, x4, #5
                	strb	w4, [x2, x3]
                	add	x3, x0, #0x3
                	eor	w1, w1, w1, lsl #13
                	eor	x1, x1, x1, lsr #17
                	eor	x1, x1, x1, lsl #5
                	mov	w4, w1
-               	ubfx	x4, x4, #5, #8
+               	lsr	x4, x4, #5
                	strb	w4, [x2, x3]
                	add	x0, x0, #0x4
                	cmp	w0, #0x60
@@ -5153,7 +5125,6 @@ Disassembly of section .text:
                	msub	w4, w17, w5, w4
                	add	x5, x21, #0x2
                	sub	x4, x4, x5
-               	and	x4, x4, #0xff
                	strb	w4, [x2, x1]
                	add	x0, x0, #0x1
                	cmp	w0, w26

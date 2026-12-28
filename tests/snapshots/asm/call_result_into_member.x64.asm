@@ -124,7 +124,6 @@ Disassembly of section .text:
                	movb	$0x55, 0x19(%rsp)
                	movq	%rbx, %rdi
                	callq	<addr>
-               	andl	$0xff, %eax
                	movb	%al, 0x18(%rsp)
                	leaq	0x18(%rsp), %rdi
                	callq	<addr>
@@ -160,7 +159,6 @@ Disassembly of section .text:
                	movq	%rdi, %rbx
                	movq	%rsi, %rdi
                	callq	<addr>
-               	andl	$0xff, %eax
                	movb	%al, 0x10(%rsp)
                	leaq	0x10(%rsp), %rax
                	movups	(%rax), %xmm14
@@ -221,7 +219,6 @@ Disassembly of section .text:
                	movb	$0x55, 0x1a(%rsp)
                	movq	%rbx, %rdi
                	callq	<addr>
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0x18(%rsp)
                	leaq	0x18(%rsp), %rdi
                	callq	<addr>
@@ -257,7 +254,6 @@ Disassembly of section .text:
                	movq	%rdi, %rbx
                	movq	%rsi, %rdi
                	callq	<addr>
-               	andl	$0xffff, %eax           # imm = 0xFFFF
                	movw	%ax, 0x10(%rsp)
                	leaq	0x10(%rsp), %rax
                	movups	(%rax), %xmm14

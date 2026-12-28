@@ -28,7 +28,7 @@ Disassembly of section .text:
 <main>:
                	subq	$0x18, %rsp
                	xorl	%eax, %eax
-               	leaq	<rip>, %r9 # <addr>
+               	leaq	<rip>, %r8 # <addr>
                	movq	%rax, %rdx
                	cmpl	$0x4, %eax
                	sete	%sil
@@ -37,14 +37,12 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	%rax, %rcx
                	andq	$0x7, %rcx
-               	movzbq	(%r9,%rcx), %rcx
+               	movzbq	(%r8,%rcx), %rcx
                	incl	%eax
                	testl	%esi, %esi
                	jne	<addr>
                	leaq	0x1(%rdx), %rsi
-               	movl	%ecx, %r8d
-               	andl	$0xff, %r8d
-               	movb	%r8b, (%rsp,%rdx)
+               	movb	%cl, (%rsp,%rdx)
                	cmpl	$0x4, %esi
                	jge	<addr>
                	movq	%rsi, %rdx

@@ -86,15 +86,15 @@ fn ent_pc=0 n_params=3 variadic=false locals=0
     v90  VecInsert { vec=v88, value=v89, off=31, kind=I8, bytes=32 } -> d0
     v91  VecConst { imm=32, kind=I8, bytes=32 }           -> d1
     v92  VecSplat { value=v5, kind=I8, bytes=32 }         -> d2
-    v93  VecConst { imm=255, kind=I8, bytes=32 }          -> d3
+    v93  VecConst { imm=255, kind=I8, bytes=32 }          -> -
     terminator Jmp(b3)
   block 3  start_pc=0
     v94  Phi { incoming=[b2:v27, b5:v101], kind=I64 }     -> x1
     v95  Phi { incoming=[b2:v90, b5:v100], kind=V256 }    -> d0
-    v96  VecBinop { op=Add, lane=I8, bytes=32, lhs=v92, rhs=v95 } -> d4
-    v97  VecBinop { op=And, lane=I8, bytes=32, lhs=v96, rhs=v93 } -> d4
+    v96  VecBinop { op=Add, lane=I8, bytes=32, lhs=v92, rhs=v95 } -> d3
+    v97  VecBinop { op=And, lane=I8, bytes=32, lhs=v96, rhs=v93 } -> -
     v98  Binop { op=add, lhs=v1, rhs=v94 }                -> x8
-    v99  Store { addr=v98, disp=0, value=v97, kind=V256, align=1 } -> -
+    v99  Store { addr=v98, disp=0, value=v96, kind=V256, align=1 } -> -
     v100 VecBinop { op=Add, lane=I8, bytes=32, lhs=v95, rhs=v91 } -> d0
     v101 BinopI { op=add, lhs=v94, rhs_imm=32 }           -> x1
     terminator Jmp(b4)
@@ -111,8 +111,8 @@ fn ent_pc=0 n_params=3 variadic=false locals=0
     v17  Binop { op=add, lhs=v1, rhs=v11 }                -> -
     v18  Imm(0)                                           -> -
     v19  Binop { op=add, lhs=v5, rhs=v11 }                -> x1
-    v20  BinopI { op=and, lhs=v19, rhs_imm=255 }          -> x1
-    v21  StoreIndexed { base=v1, index=v11, scale=1, value=v20, kind=I8 } -> -
+    v20  BinopI { op=and, lhs=v19, rhs_imm=255 }          -> -
+    v21  StoreIndexed { base=v1, index=v11, scale=1, value=v19, kind=I8 } -> -
     v22  Imm(0)                                           -> -
     v23  BinopI { op=add, lhs=v11, rhs_imm=1 }            -> x0
     v24  Imm(0)                                           -> -
@@ -233,12 +233,12 @@ fn ent_pc=5 n_params=1 variadic=false locals=519
     v3   Imm(0)                                           -> -
     v4   BinopI { op=sub, lhs=v1, rhs_imm=100 }           -> x0
     v5   Extend { value=v4, kind=I32, nsw }               -> -
-    v6   Extend { value=v4, kind=I8 }                     -> x0
-    v7   StoreLocal { off=-6, value=v6, kind=I8, volatile } -> -
+    v6   Extend { value=v4, kind=I8 }                     -> -
+    v7   StoreLocal { off=-6, value=v4, kind=I8, volatile } -> -
     v8   BinopI { op=mul, lhs=v1, rhs_imm=-300 }          -> x0
     v9   Extend { value=v8, kind=I32, nsw }               -> -
-    v10  Extend { value=v8, kind=I16 }                    -> x0
-    v11  StoreLocal { off=-5, value=v10, kind=I16, volatile } -> -
+    v10  Extend { value=v8, kind=I16 }                    -> -
+    v11  StoreLocal { off=-5, value=v8, kind=I16, volatile } -> -
     v12  BinopI { op=mul, lhs=v1, rhs_imm=100000 }        -> x0
     v13  Extend { value=v12, kind=I32, nsw }              -> -
     v14  StoreLocal { off=-4, value=v12, kind=I32, volatile } -> -

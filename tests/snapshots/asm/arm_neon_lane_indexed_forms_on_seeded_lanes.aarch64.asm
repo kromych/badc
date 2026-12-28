@@ -3417,7 +3417,6 @@ Disassembly of section .text:
                	ldr	q1, [x16]
                	ldr	q0, [sp, #0xa10]
                	smov	x0, v0.h[3]
-               	sxth	x0, w0
                	dup	v2.4h, w0
                	ldr	q4, [sp, #0xa20]
                	mul	v2.8h, v4.8h, v2.h[0]
@@ -3446,13 +3445,11 @@ Disassembly of section .text:
                	mla	v19.4s, v1.4s, v6.s[0]
                	str	q19, [sp, #0x7e0]
                	smov	x0, v0.h[5]
-               	and	x0, x0, #0xffff
                	dup	v6.4h, w0
                	mov	v19.16b, v14.16b
                	mls	v19.4h, v8.4h, v6.h[0]
                	str	d19, [sp, #0xbf8]
                	smov	x0, v0.h[1]
-               	sxth	x0, w0
                	dup	v6.4h, w0
                	smull	v6.4s, v8.4h, v6.h[0]
                	str	q6, [sp, #0x7f0]
@@ -3467,14 +3464,12 @@ Disassembly of section .text:
                	smlal	v20.2d, v13.2s, v19.s[0]
                	str	q20, [sp, #0x810]
                	smov	x0, v0.h[6]
-               	sxth	x0, w0
                	dup	v19.4h, w0
                	dup	v18.8h, v19.h[0]
                	mov	v20.16b, v1.16b
                	smlsl2	v20.4s, v4.8h, v18.8h
                	str	q20, [sp, #0x820]
                	smov	x0, v0.h[0]
-               	sxth	x0, w0
                	dup	v19.4h, w0
                	dup	v17.8h, v19.h[0]
                	sqdmulh	v4.8h, v4.8h, v17.8h
@@ -3484,7 +3479,6 @@ Disassembly of section .text:
                	sqrdmulh	v4.2s, v13.2s, v4.s[0]
                	str	d4, [sp, #0xc00]
                	smov	x0, v0.h[2]
-               	sxth	x0, w0
                	dup	v0.4h, w0
                	sqdmull	v0.4s, v8.4h, v0.h[0]
                	str	q0, [sp, #0x840]

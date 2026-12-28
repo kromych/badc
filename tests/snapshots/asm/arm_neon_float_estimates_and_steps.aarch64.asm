@@ -418,18 +418,12 @@ Disassembly of section .text:
                	ldr	x16, [sp, #0xb0]
                	cmp	w16, #0x100
                	b.lt	<addr>
-               	mov	x0, #0x0                // =0
-               	fmov	d17, x0
-               	fmov	s0, s17
-               	mov	x0, #0x80000000         // =2147483648
-               	fmov	d17, x0
-               	mov	v0.s[1], v17.s[0]
-               	mov	x0, #0x7f800000         // =2139095040
-               	fmov	d17, x0
-               	mov	v0.s[2], v17.s[0]
-               	mov	x0, #0xff800000         // =4286578688
-               	fmov	d17, x0
-               	mov	v0.s[3], v17.s[0]
+               	mov	x16, #-0x8000000000000000 // =-9223372036854775808
+               	dup	v0.2d, x16
+               	mov	x16, #0x7f800000        // =2139095040
+               	movk	x16, #0xff80, lsl #48
+               	fmov	d1, x16
+               	mov	v0.d[1], v1.d[0]
                	frecpe	v1.4s, v0.4s
                	frsqrte	v16.4s, v0.4s
                	str	q16, [sp, #0xb0]
@@ -689,8 +683,7 @@ Disassembly of section .text:
                	mov	x16, #0x7f800000        // =2139095040
                	fmov	s0, w16
                	dup	v0.4s, v0.s[0]
-               	movi	d1, #0000000000000000
-               	dup	v1.4s, v1.s[0]
+               	movi	v1.2d, #0000000000000000
                	frecps	v2.4s, v0.4s, v1.4s
                	mov	s4, v2.s[1]
                	fmov	s2, #2.00000000

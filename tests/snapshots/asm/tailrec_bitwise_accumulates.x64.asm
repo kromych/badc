@@ -65,24 +65,22 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	addq	$0x18, %rsp
                	retq
-               	movl	$0xffff, %esi           # imm = 0xFFFF
                	movl	$0x1, %eax
-               	movl	$0x14, %ecx
-               	addq	%rax, %rcx
                	vpxor	%xmm0, %xmm0, %xmm0
-               	movl	$0x1, %edx
+               	movl	$0x1, %ecx
                	vextracti128	$0x0, %ymm0, %xmm15
-               	vpinsrq	$0x1, %rdx, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rcx, %xmm15, %xmm15
                	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
-               	movl	$0x2, %edx
+               	movl	$0x2, %ecx
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x0, %rdx, %xmm15, %xmm15
+               	vpinsrq	$0x0, %rcx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x3, %edx
+               	movl	$0x3, %ecx
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x1, %rdx, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rcx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	vmovq	%rax, %xmm1
+               	movl	$0x1, %r11d
+               	vmovq	%r11, %xmm1
                	vpbroadcastq	%xmm1, %ymm1
                	vpaddq	%ymm0, %ymm1, %ymm0
                	movl	$0x4, %r11d
@@ -106,7 +104,7 @@ Disassembly of section .text:
                	vpand	%ymm7, %ymm1, %ymm1
                	vpaddq	%ymm3, %ymm0, %ymm0
                	addq	$0x4, %rax
-               	cmpq	%rcx, %rax
+               	cmpq	$0x15, %rax
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1
@@ -115,7 +113,7 @@ Disassembly of section .text:
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpand	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	andl	%esi, %eax
+               	andl	$0xffff, %eax           # imm = 0xFFFF
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x3, %eax

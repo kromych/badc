@@ -58,7 +58,6 @@ Disassembly of section .text:
                	ret
                	str	w0, [sp, #0x8]
                	ldrsw	x0, [sp, #0x8]
-               	and	x0, x0, #0xff
                	strb	w0, [sp]
                	adrp	x0, <page>
                	ldr	x1, [x0, #0x10]
@@ -73,7 +72,6 @@ Disassembly of section .text:
                	mov	x0, #0xff               // =255
                	str	w0, [sp, #0x8]
                	ldrsw	x0, [sp, #0x8]
-               	and	x0, x0, #0xff
                	strb	w0, [sp]
                	adrp	x0, <page>
                	ldr	x1, [x0, #0x10]

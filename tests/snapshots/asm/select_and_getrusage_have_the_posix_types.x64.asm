@@ -49,13 +49,12 @@ Disassembly of section .text:
                	addq	$0x1c8, %rsp            # imm = 0x1C8
                	retq
                	leaq	%cs:0xb0(%rsp), %rcx
-               	movl	$0x80, %edx
                	xorl	%eax, %eax
                	vpxor	%xmm0, %xmm0, %xmm0
-               	leaq	(%rcx,%rax), %rsi
-               	vmovups	%ymm0, (%rsi)
+               	leaq	(%rcx,%rax), %rdx
+               	vmovups	%ymm0, (%rdx)
                	addq	$0x20, %rax
-               	cmpq	%rdx, %rax
+               	cmpq	$0x80, %rax
                	jne	<addr>
                	vzeroupper
                	movslq	0x8(%rsp), %rax
@@ -101,13 +100,12 @@ Disassembly of section .text:
                	leaq	0x30(%rsp), %rdi
                	callq	<addr>
                	leaq	0xb0(%rsp), %rcx
-               	movl	$0x80, %edx
                	xorl	%eax, %eax
                	vpxor	%xmm0, %xmm0, %xmm0
-               	leaq	(%rcx,%rax), %rsi
-               	vmovups	%ymm0, (%rsi)
+               	leaq	(%rcx,%rax), %rdx
+               	vmovups	%ymm0, (%rdx)
                	addq	$0x20, %rax
-               	cmpq	%rdx, %rax
+               	cmpq	$0x80, %rax
                	jne	<addr>
                	vzeroupper
                	leaq	0xb0(%rsp), %rsi

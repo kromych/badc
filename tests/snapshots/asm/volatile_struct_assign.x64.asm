@@ -70,22 +70,18 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	imull	$0x7, %eax, %edx
                	incl	%edx
-               	andl	$0xff, %edx
                	movb	%dl, (%rcx,%rax)
                	leal	0x1(%rax), %edx
                	imull	$0x7, %edx, %edx
                	incl	%edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x1(%rcx,%rax)
                	leal	0x2(%rax), %edx
                	imull	$0x7, %edx, %edx
                	incl	%edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x2(%rcx,%rax)
                	leal	0x3(%rax), %edx
                	imull	$0x7, %edx, %edx
                	incl	%edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x3(%rcx,%rax)
                	addq	$0x4, %rax
                	cmpl	$0x400, %eax            # imm = 0x400

@@ -265,25 +265,19 @@ Disassembly of section .text:
                	mov	v4.16b, v21.16b
                	sqdmlsl	v4.2d, v6.2s, v7.2s
                	str	q4, [sp, #0xf0]
-               	smov	x2, v1.h[0]
-               	smov	x3, v2.h[0]
-               	sxth	x5, w2
-               	sxth	x3, w3
+               	smov	x3, v1.h[0]
+               	smov	x5, v2.h[0]
                	mov	x2, #0x0                // =0
                	fmov	d4, x2
-               	mov	v4.h[0], w5
+               	mov	v4.h[0], w3
                	fmov	d5, x2
-               	mov	v5.h[0], w3
+               	mov	v5.h[0], w5
                	sqdmulh	v4.4h, v4.4h, v5.4h
                	smov	x3, v4.h[0]
-               	sxth	x3, w3
                	strh	w3, [sp, #0x1b8]
                	smov	x3, v19.h[1]
                	smov	x5, v1.h[1]
                	smov	x8, v2.h[1]
-               	sxth	x3, w3
-               	sxth	x5, w5
-               	sxth	x8, w8
                	fmov	d4, x2
                	mov	v4.h[0], w3
                	fmov	d5, x2
@@ -292,7 +286,6 @@ Disassembly of section .text:
                	mov	v6.h[0], w8
                	sqrdmlah	v4.4h, v5.4h, v6.4h
                	smov	x3, v4.h[0]
-               	sxth	x3, w3
                	strh	w3, [sp, #0x1c0]
                	smov	x3, v0.s[0]
                	smov	x5, v3.s[0]
@@ -303,8 +296,6 @@ Disassembly of section .text:
                	str	w3, [sp, #0x1c8]
                	smov	x3, v1.h[2]
                	smov	x5, v2.h[2]
-               	sxth	x3, w3
-               	sxth	x5, w5
                	fmov	d4, x2
                	mov	v4.h[0], w3
                	fmov	d5, x2
@@ -315,8 +306,6 @@ Disassembly of section .text:
                	smov	x3, v0.s[1]
                	smov	x5, v1.h[3]
                	smov	x8, v2.h[3]
-               	sxth	x5, w5
-               	sxth	x8, w8
                	fmov	s1, w3
                	fmov	d2, x2
                	mov	v2.h[0], w5

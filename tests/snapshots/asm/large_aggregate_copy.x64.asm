@@ -33,12 +33,7 @@ Disassembly of section .text:
                	subq	$0x1000, %rsp           # imm = 0x1000
                	movq	$0x0, (%rsp)
                	subq	$0x330, %rsp            # imm = 0x330
-               	xorl	%eax, %eax
-               	movl	$0x2328, %ecx           # imm = 0x2328
-               	cmpl	$0x40, %ecx
-               	jl	<addr>
-               	movq	%rcx, %rax
-               	andq	$-0x20, %rax
+               	movl	$0x2320, %eax           # imm = 0x2320
                	leaq	-0x2330(%rbp), %rdx
                	xorl	%ecx, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0

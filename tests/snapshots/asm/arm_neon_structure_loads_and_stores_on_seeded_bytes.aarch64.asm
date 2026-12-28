@@ -54,8 +54,7 @@ Disassembly of section .text:
                	eor	x2, x2, x2, lsr #7
                	eor	x2, x2, x2, lsl #17
                	str	x2, [x1, #0x10]
-               	and	x1, x2, #0xff
-               	strb	w1, [x3, x0]
+               	strb	w2, [x3, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x200
                	b.lt	<addr>

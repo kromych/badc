@@ -77,7 +77,6 @@ Disassembly of section .text:
                	add	x3, sp, #0x20
                	lsl	x4, x1, #3
                	lsr	x4, x20, x4
-               	and	x4, x4, #0xff
                	strb	w4, [x3, x1]
                	add	x1, x1, #0x1
                	cmp	w1, #0x8
@@ -98,7 +97,6 @@ Disassembly of section .text:
                	add	x3, sp, #0x28
                	lsl	x4, x1, #3
                	lsr	x4, x20, x4
-               	and	x4, x4, #0xff
                	strb	w4, [x3, x1]
                	add	x1, x1, #0x1
                	cmp	w1, #0x8
@@ -121,7 +119,6 @@ Disassembly of section .text:
                	add	x3, sp, #0x30
                	lsl	x4, x0, #3
                	lsr	x4, x2, x4
-               	and	x4, x4, #0xff
                	strb	w4, [x3, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x4
@@ -144,7 +141,6 @@ Disassembly of section .text:
                	add	x3, sp, #0x38
                	lsl	x4, x0, #3
                	lsr	x4, x2, x4
-               	and	x4, x4, #0xff
                	strb	w4, [x3, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x4
@@ -167,7 +163,6 @@ Disassembly of section .text:
                	add	x3, sp, #0x40
                	lsl	x4, x0, #3
                	lsr	x4, x2, x4
-               	and	x4, x4, #0xff
                	strb	w4, [x3, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x4
@@ -189,7 +184,6 @@ Disassembly of section .text:
                	add	x2, sp, #0x48
                	lsl	x3, x0, #3
                	lsr	x3, x21, x3
-               	and	x3, x3, #0xff
                	strb	w3, [x2, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x2
@@ -211,7 +205,6 @@ Disassembly of section .text:
                	add	x2, sp, #0x50
                	lsl	x3, x0, #3
                	lsr	x3, x21, x3
-               	and	x3, x3, #0xff
                	strb	w3, [x2, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x2
@@ -248,7 +241,6 @@ Disassembly of section .text:
                	add	x3, sp, #0x58
                	lsl	x4, x1, #3
                	lsr	x4, x21, x4
-               	and	x4, x4, #0xff
                	strb	w4, [x3, x1]
                	add	x1, x1, #0x1
                	cmp	w1, #0x4

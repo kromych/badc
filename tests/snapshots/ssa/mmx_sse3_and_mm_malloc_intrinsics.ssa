@@ -1178,7 +1178,7 @@ fn ent_pc=406 n_params=0 variadic=false locals=1
     v111 SimdVal { op=__builtin_ia32_paddusb, imm=None, args=[v109, v27] } -> d1
     v112 VecExtract { vec=v111, off=0, kind=I64, bytes=8 } -> x0
     v113 BinopI { op=ne, lhs=v112, rhs_imm=-1 }           -> x0
-    terminator Bz { cond=v113, target=b31, fall=b3 }
+    terminator Bz { cond=v113, target=b30, fall=b3 }
   block 3  start_pc=0
     v114 Imm(10)                                          -> x0
     v115 LifetimeEnd(0)                                   -> -
@@ -1187,11 +1187,11 @@ fn ent_pc=406 n_params=0 variadic=false locals=1
     v118 LifetimeEnd(0)                                   -> -
     terminator Jmp(b4)
   block 4  start_pc=0
-    v262 Phi { incoming=[b3:v114, b35:v139, b38:v156, b41:v171, b45:v240, b47:v251, b48:v257], kind=I64 } -> x0
+    v262 Phi { incoming=[b3:v114, b34:v139, b37:v156, b40:v171, b44:v240, b46:v251, b47:v257], kind=I64 } -> x0
     v263 Extend { value=v262, kind=I32 }                  -> -
     v264 Imm(0)                                           -> -
     v265 Imm(0)                                           -> -
-    terminator Bnz { cond=v262, target=b30, fall=b5 }
+    terminator Bnz { cond=v262, target=b29, fall=b5 }
   block 5  start_pc=0
     v32  Call { target_pc=403, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v33  Extend { value=v32, kind=I32 }                   -> x0
@@ -1204,7 +1204,7 @@ fn ent_pc=406 n_params=0 variadic=false locals=1
   block 6  start_pc=0
     terminator Jmp(b7)
   block 7  start_pc=0
-    v39  Phi { incoming=[b30:v262, b6:v33], kind=I64 }    -> x0
+    v39  Phi { incoming=[b29:v262, b6:v33], kind=I64 }    -> x0
     v40  Extend { value=v39, kind=I32 }                   -> -
     v41  Extend { value=v39, kind=I32 }                   -> -
     terminator Return(v39)
@@ -1243,14 +1243,14 @@ fn ent_pc=406 n_params=0 variadic=false locals=1
     v51  Imm(0)                                           -> -
     terminator Bz { cond=v50, target=b14, fall=b10 }
   block 14  start_pc=0
-    v53  Imm(0)                                           -> x0
+    v53  Imm(0)                                           -> -
     terminator Jmp(b15)
   block 15  start_pc=0
-    v266 Imm(100)                                         -> x1
-    v267 BinopI { op=ge, lhs=v266, rhs_imm=64 }           -> x6 [cmp32]
-    terminator Bz { cond=v267, target=b29, fall=b16 }
+    v266 Imm(100)                                         -> -
+    v267 Imm(1)                                           -> -
+    terminator Jmp(b16)
   block 16  start_pc=0
-    v268 BinopI { op=and, lhs=v266, rhs_imm=-32 }         -> x0
+    v268 Imm(96)                                          -> x0
     v269 Imm(0)                                           -> x1
     v270 VecConst { imm=0, kind=I8, bytes=32 }            -> d0
     v271 Imm(1)                                           -> x6
@@ -1326,7 +1326,7 @@ fn ent_pc=406 n_params=0 variadic=false locals=1
     v339 BinopI { op=add, lhs=v334, rhs_imm=32 }          -> x1
     terminator Jmp(b18)
   block 18  start_pc=0
-    v340 Binop { op=ne, lhs=v339, rhs=v268 }              -> x6
+    v340 BinopI { op=ne, lhs=v339, rhs_imm=96 }           -> x6
     terminator Bnz { cond=v340, target=b19, fall=b20 }
   block 19  start_pc=0
     terminator Jmp(b17)
@@ -1342,7 +1342,7 @@ fn ent_pc=406 n_params=0 variadic=false locals=1
     v63  Extend { value=v62, kind=I32, nsw }              -> -
     terminator Jmp(b22)
   block 22  start_pc=0
-    v54  Phi { incoming=[b29:v53, b21:v62, b20:v268], kind=I64 } -> x0
+    v54  Phi { incoming=[b21:v62, b20:v268], kind=I64 }   -> x0
     v55  Extend { value=v54, kind=I32 }                   -> -
     v56  BinopI { op=lt, lhs=v54, rhs_imm=100 }           -> x1 [cmp32]
     terminator Bz { cond=v56, target=b23, fall=b21 }
@@ -1388,45 +1388,43 @@ fn ent_pc=406 n_params=0 variadic=false locals=1
     v86  Imm(0)                                           -> x0
     terminator Jmp(b11)
   block 29  start_pc=0
-    terminator Jmp(b22)
-  block 30  start_pc=0
     terminator Jmp(b7)
-  block 31  start_pc=0
+  block 30  start_pc=0
     v119 VecConst { imm=5, kind=I16, bytes=8 }            -> d1
     v120 VecConst { imm=7, kind=I16, bytes=8 }            -> d2
     v121 SimdVal { op=__builtin_ia32_psubusw, imm=None, args=[v119, v120] } -> d1
     v122 VecExtract { vec=v121, off=0, kind=I64, bytes=8 } -> x0
     v123 BinopI { op=ne, lhs=v122, rhs_imm=0 }            -> -
-    terminator Bnz { cond=v122, target=b35, fall=b32 }
-  block 32  start_pc=0
+    terminator Bnz { cond=v122, target=b34, fall=b31 }
+  block 31  start_pc=0
     v124 VecConst { imm=-32000, kind=I16, bytes=8 }       -> d1
     v125 VecConst { imm=1000, kind=I16, bytes=8 }         -> d2
     v126 SimdVal { op=__builtin_ia32_psubsw, imm=None, args=[v124, v125] } -> d1
     v127 VecExtract { vec=v126, off=0, kind=I64, bytes=8 } -> x0
     v128 BinopI { op=ne, lhs=v127, rhs_imm=-9223231297218904064 } -> x0
-    terminator Bnz { cond=v128, target=b35, fall=b33 }
-  block 33  start_pc=0
+    terminator Bnz { cond=v128, target=b34, fall=b32 }
+  block 32  start_pc=0
     v129 VecConst { imm=-1, kind=I16, bytes=8 }           -> d2
     v130 VecConst { imm=1, kind=I16, bytes=8 }            -> d1
     v131 SimdVal { op=__builtin_ia32_paddusw, imm=None, args=[v129, v130] } -> d2
     v132 VecExtract { vec=v131, off=0, kind=I64, bytes=8 } -> x0
     v133 BinopI { op=ne, lhs=v132, rhs_imm=-1 }           -> x0
-    terminator Bnz { cond=v133, target=b35, fall=b34 }
-  block 34  start_pc=0
+    terminator Bnz { cond=v133, target=b34, fall=b33 }
+  block 33  start_pc=0
     v134 VecConst { imm=-100, kind=I8, bytes=8 }          -> d2
     v135 VecConst { imm=100, kind=I8, bytes=8 }           -> -
     v136 SimdVal { op=__builtin_ia32_psubsb, imm=None, args=[v134, v27] } -> d0
     v137 VecExtract { vec=v136, off=0, kind=I64, bytes=8 } -> x0
     v138 BinopI { op=ne, lhs=v137, rhs_imm=-9187201950435737472 } -> x0
-    terminator Bz { cond=v138, target=b36, fall=b35 }
-  block 35  start_pc=0
+    terminator Bz { cond=v138, target=b35, fall=b34 }
+  block 34  start_pc=0
     v139 Imm(11)                                          -> x0
     v140 LifetimeEnd(0)                                   -> -
     v141 LifetimeEnd(0)                                   -> -
     v142 LifetimeEnd(0)                                   -> -
     v143 LifetimeEnd(0)                                   -> -
     terminator Jmp(b4)
-  block 36  start_pc=0
+  block 35  start_pc=0
     v144 ImmData(8)                                       -> -
     v145 Load { addr=v144, disp=0, kind=F64 pc_rel }      -> d0
     v146 ImmData(16)                                      -> -
@@ -1434,43 +1432,43 @@ fn ent_pc=406 n_params=0 variadic=false locals=1
     v148 SimdVal { op=__builtin_ia32_pmaddwd, imm=None, args=[v145, v147] } -> d0
     v149 VecExtract { vec=v148, off=0, kind=I64, bytes=8 } -> x0
     v150 BinopI { op=ne, lhs=v149, rhs_imm=227633266705 } -> x0
-    terminator Bnz { cond=v150, target=b38, fall=b37 }
-  block 37  start_pc=0
+    terminator Bnz { cond=v150, target=b37, fall=b36 }
+  block 36  start_pc=0
     v151 VecConst { imm=-32768, kind=I16, bytes=8 }       -> d0
     v152 VecConst { imm=-32768, kind=I16, bytes=8 }       -> -
     v153 SimdVal { op=__builtin_ia32_pmaddwd, imm=None, args=[v151, v151] } -> d0
     v154 VecExtract { vec=v153, off=0, kind=I64, bytes=8 } -> x0
     v155 BinopI { op=ne, lhs=v154, rhs_imm=-9223372034707292160 } -> x0
-    terminator Bz { cond=v155, target=b39, fall=b38 }
-  block 38  start_pc=0
+    terminator Bz { cond=v155, target=b38, fall=b37 }
+  block 37  start_pc=0
     v156 Imm(12)                                          -> x0
     v157 LifetimeEnd(0)                                   -> -
     v158 LifetimeEnd(0)                                   -> -
     v159 LifetimeEnd(0)                                   -> -
     v160 LifetimeEnd(0)                                   -> -
     terminator Jmp(b4)
-  block 39  start_pc=0
+  block 38  start_pc=0
     v161 VecConst { imm=-2, kind=I16, bytes=8 }           -> d0
     v162 VecConst { imm=16384, kind=I16, bytes=8 }        -> d2
     v163 SimdVal { op=__builtin_ia32_pmulhw, imm=None, args=[v161, v162] } -> d0
     v164 VecExtract { vec=v163, off=0, kind=I64, bytes=8 } -> x0
     v165 BinopI { op=ne, lhs=v164, rhs_imm=-1 }           -> x0
-    terminator Bnz { cond=v165, target=b41, fall=b40 }
-  block 40  start_pc=0
+    terminator Bnz { cond=v165, target=b40, fall=b39 }
+  block 39  start_pc=0
     v166 VecConst { imm=300, kind=I16, bytes=8 }          -> d0
     v167 VecConst { imm=300, kind=I16, bytes=8 }          -> -
     v168 SimdVal { op=__builtin_ia32_pmullw, imm=None, args=[v166, v166] } -> d0
     v169 VecExtract { vec=v168, off=0, kind=I64, bytes=8 } -> x0
     v170 BinopI { op=ne, lhs=v169, rhs_imm=6886108903932714896 } -> x0
-    terminator Bz { cond=v170, target=b42, fall=b41 }
-  block 41  start_pc=0
+    terminator Bz { cond=v170, target=b41, fall=b40 }
+  block 40  start_pc=0
     v171 Imm(13)                                          -> x0
     v172 LifetimeEnd(0)                                   -> -
     v173 LifetimeEnd(0)                                   -> -
     v174 LifetimeEnd(0)                                   -> -
     v175 LifetimeEnd(0)                                   -> -
     terminator Jmp(b4)
-  block 42  start_pc=0
+  block 41  start_pc=0
     v176 LifetimeEnd(0)                                   -> -
     v177 LifetimeEnd(0)                                   -> -
     v178 LifetimeEnd(0)                                   -> -
@@ -1523,8 +1521,8 @@ fn ent_pc=406 n_params=0 variadic=false locals=1
     v225 SimdVal { op=__builtin_ia32_pcmpeqw, imm=None, args=[v222, v224] } -> d0
     v226 VecExtract { vec=v225, off=0, kind=I64, bytes=8 } -> x0
     v227 BinopI { op=ne, lhs=v226, rhs_imm=281470681808895 } -> x0
-    terminator Bnz { cond=v227, target=b45, fall=b43 }
-  block 43  start_pc=0
+    terminator Bnz { cond=v227, target=b44, fall=b42 }
+  block 42  start_pc=0
     v228 ImmData(40)                                      -> -
     v229 Load { addr=v228, disp=0, kind=F64 pc_rel }      -> d0
     v230 ImmData(48)                                      -> -
@@ -1532,37 +1530,37 @@ fn ent_pc=406 n_params=0 variadic=false locals=1
     v232 SimdVal { op=__builtin_ia32_pcmpgtd, imm=None, args=[v229, v231] } -> d0
     v233 VecExtract { vec=v232, off=0, kind=I64, bytes=8 } -> x0
     v234 BinopI { op=ne, lhs=v233, rhs_imm=4294967295 }   -> x0
-    terminator Bnz { cond=v234, target=b45, fall=b44 }
-  block 44  start_pc=0
+    terminator Bnz { cond=v234, target=b44, fall=b43 }
+  block 43  start_pc=0
     v235 VecConst { imm=-1, kind=I8, bytes=8 }            -> d0
     v236 VecConst { imm=0, kind=I64, bytes=8 }            -> d2
     v237 SimdVal { op=__builtin_ia32_pcmpgtb, imm=None, args=[v235, v236] } -> d0
     v238 VecExtract { vec=v237, off=0, kind=I64, bytes=8 } -> x0
     v239 BinopI { op=ne, lhs=v238, rhs_imm=0 }            -> -
-    terminator Bz { cond=v238, target=b46, fall=b45 }
-  block 45  start_pc=0
+    terminator Bz { cond=v238, target=b45, fall=b44 }
+  block 44  start_pc=0
     v240 Imm(17)                                          -> x0
     v241 LifetimeEnd(0)                                   -> -
     v242 LifetimeEnd(0)                                   -> -
     v243 LifetimeEnd(0)                                   -> -
     v244 LifetimeEnd(0)                                   -> -
     terminator Jmp(b4)
-  block 46  start_pc=0
+  block 45  start_pc=0
     v245 ImmData(56)                                      -> -
     v246 Load { addr=v245, disp=0, kind=F64 pc_rel }      -> d0
     v247 VecConst { imm=1, kind=I16, bytes=8 }            -> -
     v248 VecBinop { op=Add, lane=I16, bytes=8, lhs=v246, rhs=v130 } -> d0
     v249 VecExtract { vec=v248, off=0, kind=I64, bytes=8 } -> x0
     v250 BinopI { op=ne, lhs=v249, rhs_imm=1407392063619074 } -> x0
-    terminator Bz { cond=v250, target=b48, fall=b47 }
-  block 47  start_pc=0
+    terminator Bz { cond=v250, target=b47, fall=b46 }
+  block 46  start_pc=0
     v251 Imm(18)                                          -> x0
     v252 LifetimeEnd(0)                                   -> -
     v253 LifetimeEnd(0)                                   -> -
     v254 LifetimeEnd(0)                                   -> -
     v255 LifetimeEnd(0)                                   -> -
     terminator Jmp(b4)
-  block 48  start_pc=0
+  block 47  start_pc=0
     v256 InlineAsm { template="emms", ops=0, args=[] }    -> -
     v257 Imm(0)                                           -> x0
     v258 LifetimeEnd(0)                                   -> -

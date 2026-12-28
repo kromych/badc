@@ -375,7 +375,6 @@ Disassembly of section .text:
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>
                	movl	-0x58(%rbp), %eax
-               	movsbq	%al, %rax
                	vmovdqa	%xmm0, %xmm2
                	vpinsrb	$0x5, %eax, %xmm2, %xmm2
                	vinserti128	$0x0, %xmm2, %ymm0, %ymm2
@@ -400,8 +399,7 @@ Disassembly of section .text:
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	%rdi, <rip> # <addr>
-               	movl	-0x58(%rbp), %eax
-               	movsbq	%al, %rax
+               	movl	%cs:-0x58(%rbp), %eax
                	vextracti128	$0x1, %ymm0, %xmm2
                	vpinsrb	$0xe, %eax, %xmm2, %xmm2
                	vinserti128	$0x1, %xmm2, %ymm0, %ymm2
@@ -451,7 +449,7 @@ Disassembly of section .text:
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	%rdi, <rip> # <addr>
-               	movq	-0x48(%rbp), %rax
+               	movq	%cs:-0x48(%rbp), %rax
                	vextracti128	$0x1, %ymm0, %xmm2
                	vpinsrq	$0x0, %rax, %xmm2, %xmm2
                	vinserti128	$0x1, %xmm2, %ymm0, %ymm2
@@ -1074,38 +1072,30 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rbx
-               	xorl	%eax, %eax
-               	movl	$0x15, %ecx
-               	movabsq	$-0x340d631b7bdddcdb, %rdx # imm = 0xCBF29CE484222325
-               	leaq	<rip>, %rsi # <addr>
-               	cmpl	$0x8, %ecx
-               	jl	<addr>
-               	movq	%rcx, %rax
-               	andq	$-0x4, %rax
-               	movq	%rax, %rdi
-               	shlq	$0x3, %rdi
-               	leaq	<rip>, %r8 # <addr>
+               	movl	$0x14, %eax
+               	leaq	<rip>, %rdx # <addr>
                	xorl	%ecx, %ecx
                	movabsq	$-0x340d631b7bdddcdb, %r11 # imm = 0xCBF29CE484222325
                	vmovq	%r11, %xmm0
                	vpbroadcastq	%xmm0, %ymm0
-               	leaq	(%r8,%rcx), %r9
-               	vmovups	%ymm0, (%r9)
+               	leaq	(%rdx,%rcx), %rsi
+               	vmovups	%ymm0, (%rsi)
                	addq	$0x20, %rcx
-               	cmpq	%rdi, %rcx
+               	cmpq	$0xa0, %rcx
                	jne	<addr>
                	vzeroupper
-               	nop
+               	nopl	(%rax,%rax)
                	cmpl	$0x15, %eax
                	jge	<addr>
-               	movq	%rdx, (%rsi,%rax,8)
+               	leaq	<rip>, %rcx # <addr>
+               	movabsq	$-0x340d631b7bdddcdb, %rdx # imm = 0xCBF29CE484222325
+               	movq	%rdx, (%rcx,%rax,8)
                	incq	%rax
                	cmpl	$0x15, %eax
                	jl	<addr>
                	xorl	%ebx, %ebx
                	callq	<addr>
                	incl	%ebx
-               	nopw	(%rax,%rax)
                	cmpl	$0x190, %ebx            # imm = 0x190
                	jl	<addr>
                	xorl	%eax, %eax

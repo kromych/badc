@@ -205,19 +205,15 @@ Disassembly of section .text:
                	jne	<addr>
                	xorl	%eax, %eax
                	leal	(%rax,%rax,2), %edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x20(%rsp,%rax)
                	leal	0x1(%rax), %edx
                	leal	(%rdx,%rdx,2), %edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x21(%rsp,%rax)
                	leal	0x2(%rax), %ecx
                	leal	(%rcx,%rcx,2), %ecx
-               	andl	$0xff, %ecx
                	movb	%cl, 0x22(%rsp,%rax)
                	leal	0x3(%rax), %ecx
                	leal	(%rcx,%rcx,2), %ecx
-               	andl	$0xff, %ecx
                	movb	%cl, 0x23(%rsp,%rax)
                	addq	$0x4, %rax
                	cmpl	$0x200, %eax            # imm = 0x200

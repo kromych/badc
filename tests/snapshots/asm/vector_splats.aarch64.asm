@@ -14,12 +14,10 @@ Disassembly of section .text:
                	brk	#0x1
 
 <s8c>:
-               	sxtb	x0, w0
                	dup	v0.8b, w0
                	ret
 
 <s4s>:
-               	sxth	x0, w0
                	dup	v0.4h, w0
                	ret
 
@@ -32,12 +30,10 @@ Disassembly of section .text:
                	ret
 
 <s16c>:
-               	sxtb	x0, w0
                	dup	v0.16b, w0
                	ret
 
 <s8us>:
-               	and	x0, x0, #0xffff
                	dup	v0.8h, w0
                	ret
 
@@ -63,7 +59,6 @@ Disassembly of section .text:
                	sub	sp, sp, #0x10
                	str	x8, [sp, #0x8]
                	ldr	x1, [sp, #0x8]
-               	and	x0, x0, #0xff
                	dup	v0.16b, w0
                	str	q0, [x1]
                	str	q0, [x1, #0x10]

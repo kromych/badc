@@ -553,8 +553,8 @@ fn ent_pc=1337 n_params=0 variadic=false locals=23
     v1431 BinopI { op=and, lhs=v1407, rhs_imm=4294967295 } -> -
     v1432 LocalAddr(-11)                                   -> -
     v1433 Call { target_pc=874, args=[v1427, v1415, v1407, v1432], fixed_args=4, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v1434 BinopI { op=and, lhs=v1433, rhs_imm=65535 }      -> x0
-    v1435 StoreLocal { off=-12, value=v1434, kind=I16 }    -> -
+    v1434 BinopI { op=and, lhs=v1433, rhs_imm=65535 }      -> -
+    v1435 StoreLocal { off=-12, value=v1433, kind=I16 }    -> -
     v1436 Imm(0)                                           -> -
     v1437 Imm(1)                                           -> -
     v1438 Imm(1)                                           -> -
@@ -651,8 +651,8 @@ fn ent_pc=1337 n_params=0 variadic=false locals=23
     v1388 BinopI { op=and, lhs=v1366, rhs_imm=4294967295 } -> -
     v1389 LocalAddr(-11)                                   -> -
     v1390 Call { target_pc=874, args=[v1384, v1387, v1366, v1389], fixed_args=4, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v1391 BinopI { op=and, lhs=v1390, rhs_imm=65535 }      -> x0
-    v1392 StoreLocal { off=-14, value=v1391, kind=I16 }    -> -
+    v1391 BinopI { op=and, lhs=v1390, rhs_imm=65535 }      -> -
+    v1392 StoreLocal { off=-14, value=v1390, kind=I16 }    -> -
     v1393 Imm(0)                                           -> -
     v1394 Imm(1)                                           -> -
     v1395 Imm(1)                                           -> -
@@ -711,8 +711,8 @@ fn ent_pc=1337 n_params=0 variadic=false locals=23
     v1518 BinopI { op=and, lhs=v1496, rhs_imm=4294967295 } -> -
     v1519 LocalAddr(-11)                                   -> -
     v1520 Call { target_pc=874, args=[v1514, v1517, v1496, v1519], fixed_args=4, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v1521 BinopI { op=and, lhs=v1520, rhs_imm=65535 }      -> x0
-    v1522 StoreLocal { off=-16, value=v1521, kind=I16 }    -> -
+    v1521 BinopI { op=and, lhs=v1520, rhs_imm=65535 }      -> -
+    v1522 StoreLocal { off=-16, value=v1520, kind=I16 }    -> -
     v1523 Imm(0)                                           -> -
     v1524 Imm(1)                                           -> -
     v1525 Imm(1)                                           -> -
@@ -774,8 +774,8 @@ fn ent_pc=1337 n_params=0 variadic=false locals=23
     v1476 BinopI { op=and, lhs=v1454, rhs_imm=4294967295 } -> -
     v1477 LocalAddr(-11)                                   -> -
     v1478 Call { target_pc=874, args=[v1472, v1475, v1454, v1477], fixed_args=4, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v1479 BinopI { op=and, lhs=v1478, rhs_imm=65535 }      -> x0
-    v1480 StoreLocal { off=-18, value=v1479, kind=I16 }    -> -
+    v1479 BinopI { op=and, lhs=v1478, rhs_imm=65535 }      -> -
+    v1480 StoreLocal { off=-18, value=v1478, kind=I16 }    -> -
     v1481 Imm(0)                                           -> -
     v1482 Imm(1)                                           -> -
     v1483 Imm(1)                                           -> -
@@ -836,8 +836,8 @@ fn ent_pc=1337 n_params=0 variadic=false locals=23
     v1347 BinopI { op=and, lhs=v1325, rhs_imm=4294967295 } -> -
     v1348 LocalAddr(-11)                                   -> -
     v1349 Call { target_pc=874, args=[v1343, v1328, v1325, v1348], fixed_args=4, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v1350 BinopI { op=and, lhs=v1349, rhs_imm=65535 }      -> x0
-    v1351 StoreLocal { off=-20, value=v1350, kind=I16 }    -> -
+    v1350 BinopI { op=and, lhs=v1349, rhs_imm=65535 }      -> -
+    v1351 StoreLocal { off=-20, value=v1349, kind=I16 }    -> -
     v1352 Imm(0)                                           -> -
     v1353 Imm(1)                                           -> -
     v1354 Imm(1)                                           -> -
@@ -1551,8 +1551,8 @@ fn ent_pc=1337 n_params=0 variadic=false locals=23
     v1141 BinopI { op=and, lhs=v683, rhs_imm=4294967295 }  -> -
     v1142 LocalAddr(-8)                                    -> -
     v1143 Call { target_pc=874, args=[v1137, v1140, v683, v1142], fixed_args=4, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v1144 BinopI { op=and, lhs=v1143, rhs_imm=65535 }      -> x0
-    v1145 StoreIndexed { base=v677, index=v1125, scale=2, value=v1144, kind=I16 } -> -
+    v1144 BinopI { op=and, lhs=v1143, rhs_imm=65535 }      -> -
+    v1145 StoreIndexed { base=v677, index=v1125, scale=2, value=v1143, kind=I16 } -> -
     v1146 Extend { value=v1125, kind=I32 }                 -> -
     v1147 BinopI { op=add, lhs=v1125, rhs_imm=1 }          -> x3
     v1148 Extend { value=v1147, kind=I32, nsw }            -> -
@@ -1686,8 +1686,8 @@ fn ent_pc=1337 n_params=0 variadic=false locals=23
     v1269 BinopI { op=and, lhs=v1241, rhs_imm=4294967295 } -> -
     v1270 LocalAddr(-8)                                    -> -
     v1271 Call { target_pc=874, args=[v1265, v1268, v1241, v1270], fixed_args=4, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v1272 BinopI { op=and, lhs=v1271, rhs_imm=65535 }      -> x0
-    v1273 StoreIndexed { base=v1233, index=v1253, scale=2, value=v1272, kind=I16 } -> -
+    v1272 BinopI { op=and, lhs=v1271, rhs_imm=65535 }      -> -
+    v1273 StoreIndexed { base=v1233, index=v1253, scale=2, value=v1271, kind=I16 } -> -
     v1274 Extend { value=v1253, kind=I32 }                 -> -
     v1275 BinopI { op=add, lhs=v1253, rhs_imm=1 }          -> x3
     v1276 Extend { value=v1275, kind=I32, nsw }            -> -

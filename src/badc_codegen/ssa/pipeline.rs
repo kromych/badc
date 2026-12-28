@@ -1387,6 +1387,7 @@ pub(crate) static O: &[Pass] = &[
                     &[],
                     passes::drop_redundant_extend::run_late_one,
                 );
+                passes::drop_redundant_extend::bypass_in_narrow_writes(f);
             });
         },
     },

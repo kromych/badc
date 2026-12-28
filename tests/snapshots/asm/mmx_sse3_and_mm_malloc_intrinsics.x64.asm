@@ -332,12 +332,7 @@ Disassembly of section .text:
                	je	<addr>
                	testb	$0x3f, %dl
                	jne	<addr>
-               	xorl	%eax, %eax
-               	movl	$0x64, %ecx
-               	cmpl	$0x40, %ecx
-               	jl	<addr>
-               	movq	%rcx, %rax
-               	andq	$-0x20, %rax
+               	movl	$0x60, %eax
                	xorl	%ecx, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0
                	movl	$0x1, %esi
@@ -471,10 +466,9 @@ Disassembly of section .text:
                	vmovups	%ymm0, (%rsi)
                	vpaddb	%ymm1, %ymm0, %ymm0
                	addq	$0x20, %rcx
-               	cmpq	%rax, %rcx
+               	cmpq	$0x60, %rcx
                	jne	<addr>
                	vzeroupper
-               	nopl	(%rax)
                	cmpl	$0x64, %eax
                	jge	<addr>
                	movb	%al, (%rdx,%rax)

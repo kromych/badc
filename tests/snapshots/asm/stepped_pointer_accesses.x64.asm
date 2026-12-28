@@ -271,9 +271,7 @@ Disassembly of section .text:
                	subq	$0x1, %rdx
                	jb	<addr>
                	addq	$0x2, %rdi
-               	movl	%ecx, %eax
-               	andl	$0xffff, %eax           # imm = 0xFFFF
-               	movw	%ax, -0x2(%rdi)
+               	movw	%cx, -0x2(%rdi)
                	addq	$0x4, %rsi
                	movl	%ecx, -0x4(%rsi)
                	imull	$0x7, %ecx, %eax
@@ -328,11 +326,9 @@ Disassembly of section .text:
                	leaq	<rip>, %rbx # <addr>
                	imull	$0x25, %eax, %ecx
                	addl	$0xc8, %ecx
-               	andl	$0xff, %ecx
                	movb	%cl, (%rdi,%rax)
                	imull	$0x1003, %eax, %ecx     # imm = 0x1003
                	addl	$0x9c40, %ecx           # imm = 0x9C40
-               	andl	$0xffff, %ecx           # imm = 0xFFFF
                	movw	%cx, (%r8,%rax,2)
                	leaq	0x1(%rax), %rcx
                	imull	$0x9e3779b9, %ecx, %edx # imm = 0x9E3779B9

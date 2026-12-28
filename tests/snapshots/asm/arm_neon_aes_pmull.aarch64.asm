@@ -105,10 +105,8 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x40
-               	mov	x0, #0x5                // =5
-               	strb	w0, [sp]
-               	mov	x0, #0x2a               // =42
-               	strb	w0, [sp, #0x1]
+               	mov	x0, #0x2a05             // =10757
+               	strh	w0, [sp]
                	mov	x0, #0x4f               // =79
                	strb	w0, [sp, #0x2]
                	mov	x0, #0x74               // =116
@@ -152,57 +150,45 @@ Disassembly of section .text:
                	str	q16, [sp, #0x30]
                	mov	x0, #0xa0               // =160
                	bl	<addr>
-               	and	x0, x0, #0xff
                	strb	w0, [sp, #0x20]
                	mov	x0, #0x71               // =113
                	strb	w0, [sp, #0x21]
                	mov	x0, #0xbc               // =188
                	bl	<addr>
-               	and	x0, x0, #0xff
                	strb	w0, [sp, #0x22]
                	mov	x0, #0x4                // =4
                	strb	w0, [sp, #0x23]
                	mov	x0, #0x10               // =16
                	bl	<addr>
-               	and	x0, x0, #0xff
                	strb	w0, [sp, #0x24]
                	mov	x0, #0x94               // =148
                	bl	<addr>
-               	and	x0, x0, #0xff
                	strb	w0, [sp, #0x25]
                	mov	x0, #0x34               // =52
                	bl	<addr>
-               	and	x0, x0, #0xff
                	strb	w0, [sp, #0x26]
                	mov	x0, #0xf0               // =240
                	bl	<addr>
-               	and	x0, x0, #0xff
                	strb	w0, [sp, #0x27]
                	mov	x0, #0xd0               // =208
                	bl	<addr>
-               	and	x0, x0, #0xff
                	strb	w0, [sp, #0x28]
                	mov	x0, #0x4b               // =75
                	strb	w0, [sp, #0x29]
                	mov	x0, #0xfc               // =252
                	bl	<addr>
-               	and	x0, x0, #0xff
                	strb	w0, [sp, #0x2a]
                	mov	x0, #0xe0               // =224
                	bl	<addr>
-               	and	x0, x0, #0xff
                	strb	w0, [sp, #0x2b]
                	mov	x0, #0xe0               // =224
                	bl	<addr>
-               	and	x0, x0, #0xff
                	strb	w0, [sp, #0x2c]
                	mov	x0, #0x84               // =132
                	bl	<addr>
-               	and	x0, x0, #0xff
                	strb	w0, [sp, #0x2d]
                	mov	x0, #0x4                // =4
                	bl	<addr>
-               	and	x0, x0, #0xff
                	strb	w0, [sp, #0x2e]
                	mov	x0, #0x9                // =9
                	strb	w0, [sp, #0x2f]

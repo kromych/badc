@@ -108,6 +108,58 @@ pub(crate) fn run_late_one(func: &mut FunctionSsa) {
     run_one(func);
 }
 
+/// A store or a lane of a vector takes the low bytes of its value. Where it
+/// is the only reader of an extension or a mask that keeps them, it reads the
+/// operand of that one.
+pub(crate) fn bypass_in_narrow_writes(func: &mut FunctionSsa) {
+    let mut reads = None;
+    for i in 0..func.insts.len() {
+        let (Inst::Store { value, kind, .. }
+        | Inst::StoreLocal { value, kind, .. }
+        | Inst::StoreIndexed { value, kind, .. }
+        | Inst::VecInsert { value, kind, .. }
+        | Inst::VecSplat { value, kind, .. }) = func.insts[i]
+        else {
+            continue;
+        };
+        let Some(bytes @ 1..=4) = kind.int_bytes() else {
+            continue;
+        };
+        let mut source = value;
+        while let Some(inner) = low_bytes_operand(&func.insts, source, bytes)
+            && reads
+                .get_or_insert_with(|| crate::badc_codegen::ssa::operands::compute_use_counts(func))
+                [source as usize]
+                == 1
+        {
+            source = inner;
+        }
+        if source != value
+            && let Inst::Store { value, .. }
+            | Inst::StoreLocal { value, .. }
+            | Inst::StoreIndexed { value, .. }
+            | Inst::VecInsert { value, .. }
+            | Inst::VecSplat { value, .. } = &mut func.insts[i]
+        {
+            *value = source;
+        }
+    }
+}
+
+/// The operand of the extension or mask `v`, if its low `bytes` bytes are
+/// those of `v`.
+fn low_bytes_operand(insts: &[Inst], v: ValueId, bytes: u8) -> Option<ValueId> {
+    match *insts.get(v as usize)? {
+        Inst::Extend { value, kind, .. } if kind.bytes() >= bytes => Some(value),
+        Inst::BinopI {
+            op: BinOp::And,
+            lhs,
+            rhs_imm,
+        } if rhs_imm.trailing_ones() >= 8 * u32::from(bytes) => Some(lhs),
+        _ => None,
+    }
+}
+
 /// Mark `v`'s upper bits as observed and enqueue it for propagation.
 fn observe(hi: &mut [bool], work: &mut Vec<ValueId>, v: ValueId) {
     if (v as usize) < hi.len() && !hi[v as usize] {
@@ -2159,6 +2211,38 @@ mod tests {
             run_one(&mut f);
             assert_eq!(first_operand(&f.insts[3]), 2, "{mask:#x}");
         }
+    }
+
+    /// A byte that is stored or splatted is the low byte of what an
+    /// extension or a mask of its width reads; a narrower one changes it, and
+    /// one with another reader stays for both.
+    #[test]
+    fn a_narrow_write_reads_before_an_extension_of_its_width() {
+        let written = |bits: i64, kind, other_reader: bool| {
+            let mut f = extend_over_add_feeding_store(kind);
+            f.insts[2] = Inst::BinopI {
+                op: BinOp::And,
+                lhs: 1,
+                rhs_imm: (1 << bits) - 1,
+            };
+            f.insts[3] = Inst::Extend {
+                value: 2,
+                kind: LoadKind::I16,
+                nsw: false,
+            };
+            if other_reader {
+                f.blocks[0].terminator = Terminator::Return(Some(3));
+            }
+            bypass_in_narrow_writes(&mut f);
+            match f.insts[4] {
+                Inst::Store { value, .. } => value,
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(written(8, StoreKind::I8, false), 1);
+        assert_eq!(written(8, StoreKind::I16, false), 2);
+        assert_eq!(written(16, StoreKind::I32, false), 3);
+        assert_eq!(written(8, StoreKind::I8, true), 3);
     }
 
     #[test]

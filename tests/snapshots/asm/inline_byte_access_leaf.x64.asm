@@ -30,38 +30,30 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	imull	$0x7, %eax, %edx
                	incl	%edx
-               	andl	$0xff, %edx
                	movb	%dl, (%rsp,%rax)
                	imull	$0xd, %eax, %esi
                	addl	$0x5, %esi
-               	andl	$0xff, %esi
                	movb	%sil, 0x40(%rsp,%rax)
                	leal	0x1(%rax), %esi
                	imull	$0x7, %esi, %edi
                	incl	%edi
-               	andl	$0xff, %edi
                	movb	%dil, 0x1(%rsp,%rax)
                	imull	$0xd, %esi, %esi
                	addl	$0x5, %esi
-               	andl	$0xff, %esi
                	movb	%sil, 0x41(%rsp,%rax)
                	leal	0x2(%rax), %esi
                	imull	$0x7, %esi, %edi
                	incl	%edi
-               	andl	$0xff, %edi
                	movb	%dil, 0x2(%rsp,%rax)
                	imull	$0xd, %esi, %esi
                	addl	$0x5, %esi
-               	andl	$0xff, %esi
                	movb	%sil, 0x42(%rsp,%rax)
                	leal	0x3(%rax), %esi
                	imull	$0x7, %esi, %edi
                	incl	%edi
-               	andl	$0xff, %edi
                	movb	%dil, 0x3(%rsp,%rax)
                	imull	$0xd, %esi, %ecx
                	addl	$0x5, %ecx
-               	andl	$0xff, %ecx
                	movb	%cl, 0x43(%rsp,%rax)
                	addq	$0x4, %rax
                	cmpl	$0x40, %eax

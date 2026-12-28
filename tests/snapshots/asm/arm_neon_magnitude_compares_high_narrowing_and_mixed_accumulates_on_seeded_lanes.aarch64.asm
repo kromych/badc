@@ -763,10 +763,8 @@ Disassembly of section .text:
                	suqadd	d6, d7
                	mov	x0, v6.d[0]
                	str	x0, [sp, #0x240]
-               	smov	x0, v4.b[3]
-               	and	x1, x0, #0xff
-               	smov	x0, v5.b[4]
-               	sxtb	x3, w0
+               	smov	x1, v4.b[3]
+               	smov	x3, v5.b[4]
                	mov	x0, #0x0                // =0
                	fmov	d6, x0
                	mov	v6.b[0], w1
@@ -774,19 +772,15 @@ Disassembly of section .text:
                	mov	v7.b[0], w3
                	usqadd	v6.8b, v7.8b
                	umov	w1, v6.b[0]
-               	and	x1, x1, #0xff
                	strb	w1, [sp, #0x250]
                	smov	x1, v1.h[2]
                	smov	x3, v2.h[5]
-               	and	x3, x3, #0xffff
-               	sxth	x1, w1
                	fmov	d6, x0
                	mov	v6.h[0], w1
                	fmov	d7, x0
                	mov	v7.h[0], w3
                	suqadd	v6.4h, v7.4h
                	smov	x1, v6.h[0]
-               	sxth	x1, w1
                	strh	w1, [sp, #0x248]
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]

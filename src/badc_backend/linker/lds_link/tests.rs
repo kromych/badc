@@ -2516,8 +2516,9 @@ VERSION { LINUX_2.6 { global: __vdso_time; time; local: *; }; }
 /// pack-relative-relocs`.
 #[test]
 fn scriptless_shared_link_uses_the_default_script() {
-    let script = parse_linker_script(&super::super::default_script::default_script(true))
-        .expect("the built-in default script parses");
+    let script = super::super::default_script::default_script(true)
+        .replace("/DISCARD/ :", "defined = .;\n  /DISCARD/ :");
+    let script = parse_linker_script(&script).expect("the built-in default script parses");
     let a = TestObj::new()
         .sec(
             ".text",
@@ -2566,9 +2567,11 @@ fn scriptless_shared_link_uses_the_default_script() {
     // for: the tables are built from the same set the sizing pass
     // measured, or the writer refuses the link.
     assert!(
-        dynsym.iter().any(|d| d.0 == "_end"),
+        dynsym.iter().any(|d| d.0 == "defined"),
         "a script-defined symbol reaches .dynsym"
     );
+    // One that it provides is there if something refers to it, as with GNU ld.
+    assert!(dynsym.iter().all(|d| d.0 != "_end"), "{dynsym:?}");
     assert_eq!(
         sec(".dynsym").3 as usize,
         dynsym.len() * 24,

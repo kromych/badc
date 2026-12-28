@@ -40,6 +40,7 @@ pub fn default_script(shared: bool) -> String {
   .plt : {{ *(.plt) }}
   .text : {{ *(.text .text.* .gnu.linkonce.t.*) }}
   .fini : {{ KEEP (*(SORT_NONE(.fini))) }}
+  PROVIDE (__etext = .); PROVIDE (_etext = .); PROVIDE (etext = .);
   .rodata : {{ *(.rodata .rodata.* .gnu.linkonce.r.*) }}
   .eh_frame_hdr : {{ *(.eh_frame_hdr) }}
   .eh_frame : {{ KEEP (*(.eh_frame)) *(.eh_frame.*) }}
@@ -70,8 +71,10 @@ pub fn default_script(shared: bool) -> String {
   .got : {{ *(.got) *(.igot) }}
   .got.plt : {{ *(.got.plt) *(.igot.plt) }}
   .data : {{ *(.data .data.* .gnu.linkonce.d.*) }}
+  PROVIDE (_edata = .); PROVIDE (edata = .);
+  PROVIDE (__bss_start = .);
   .bss : {{ *(.dynbss) *(.bss .bss.* .gnu.linkonce.b.*) *(COMMON) }}
-  _end = .; PROVIDE (end = .);
+  PROVIDE (_end = .); PROVIDE (end = .);
 
   /DISCARD/ : {{ *(.note.GNU-stack) *(.gnu_debuglink) *(.gnu.lto_*) }}
 }}

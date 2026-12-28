@@ -13911,7 +13911,6 @@ fn outline_atomics_run_correct() {
 // A program calling the libgcc / compiler-rt __int128 division helpers
 // through their prototypes, as a gcc or clang object does. The expected
 // values are computed apart from badc's own division.
-#[cfg(not(windows))]
 const TI_DIVISION_SRC: &str = "\
 typedef unsigned __int128 u128; typedef __int128 s128; typedef unsigned long long u64;\n\
 extern u128 __udivti3(u128, u128);\n\
@@ -14276,7 +14275,6 @@ fn x87_extended_routines_round_and_raise_as_the_387() {
 // A program calling libgcc's __int128 shift, multiply, negate, compare and
 // bit-count helpers through their prototypes, as a gcc object does. The
 // expected values are computed apart from badc's own arithmetic.
-#[cfg(not(windows))]
 const TI_INTEGER_SRC: &str = "\
 typedef unsigned __int128 u128; typedef __int128 s128; typedef unsigned long long u64;\n\
 extern s128 __ashlti3(s128, int);\n\
@@ -14314,12 +14312,11 @@ int main(void) {\n\
 
 // The embedded compiler-rt object supplies them on demand, with libgcc's
 // results.
-#[cfg(not(windows))]
 #[test]
 fn int128_integer_helpers_resolve_on_demand() {
     let dir = tempdir("ti-integer");
     let src = write_source(&dir, "m.c", TI_INTEGER_SRC);
-    let exe = dir.join("m");
+    let exe = dir.join(format!("m{}", std::env::consts::EXE_SUFFIX));
     run(
         Command::new(badc())
             .arg("-o")
@@ -14341,12 +14338,11 @@ fn int128_integer_helpers_resolve_on_demand() {
 
 // The embedded compiler-rt object supplies the __int128 division helpers a
 // program references, with libgcc's results.
-#[cfg(not(windows))]
 #[test]
 fn int128_division_helpers_resolve_on_demand() {
     let dir = tempdir("ti-division");
     let src = write_source(&dir, "m.c", TI_DIVISION_SRC);
-    let exe = dir.join("m");
+    let exe = dir.join(format!("m{}", std::env::consts::EXE_SUFFIX));
     run(
         Command::new(badc())
             .arg("-o")

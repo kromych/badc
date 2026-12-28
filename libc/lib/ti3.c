@@ -1,7 +1,7 @@
 // libgcc's __int128 shift, multiply, negate, compare and bit-count
 // helpers, which gcc calls where badc computes inline. On demand, apart
-// from divti3.c. TODO: Windows, with divti3.c.
-#if defined(__SIZEOF_INT128__) && !defined(_WIN32)
+// from divti3.c.
+#if defined(__SIZEOF_INT128__)
 
 typedef unsigned __int128 __bcrt_u128;
 typedef __int128 __bcrt_s128;
@@ -40,4 +40,4 @@ int __popcountti2(__bcrt_u128 a) {
 
 int __parityti2(__bcrt_u128 a) { return __popcountti2(a) & 1; }
 
-#endif // __SIZEOF_INT128__ && !_WIN32
+#endif // __SIZEOF_INT128__

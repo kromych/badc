@@ -1088,6 +1088,25 @@ fn a_load_that_could_fault_or_change_stays() {
     );
 }
 
+/// A load through a parameter moves if its bytes are in the object that each
+/// call passes the address of, and stays if there may be none.
+#[test]
+fn a_load_from_the_object_of_a_parameter_moves_out() {
+    let moved = |object: Vec<u64>| {
+        let mut f = sum_loop(load_at(8), vec![]);
+        f.insts[0] = Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64,
+        };
+        f.param_objects = object;
+        plan_loads(&f, 0, &[], &Weights::default()).len()
+    };
+    assert_eq!(moved(vec![16]), 1);
+    assert_eq!(moved(vec![15]), 0);
+    assert_eq!(moved(vec![0]), 0);
+    assert_eq!(moved(vec![]), 0);
+}
+
 /// An x86-64 floating add takes the load as its memory operand, a load
 /// the loop still issues: moving it saves one there as on AArch64.
 #[test]

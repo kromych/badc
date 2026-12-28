@@ -144,6 +144,44 @@ end subroutine
     assert!(!read.any(|l| l.contains("Extend {")), "{dump}");
 }
 
+/// A scalar dummy that is not optional is present (F2018 15.5.2.12p2), and a
+/// procedure that changes `a` does so through `a` alone (15.5.2.13), so the
+/// scalars are read ahead of the loop, whether it runs or not.
+#[test]
+#[cfg(all(feature = "optimizer", feature = "std", badc_x86_64))]
+fn scalar_dummies_are_read_ahead_of_a_loop() {
+    let source = |attribute: &str| {
+        format!(
+            r#"
+subroutine rows(n, a, p, q, f)
+  implicit none
+  integer, intent(in) :: n, p, q
+  real(8), intent(inout) :: a(n,n)
+  real(8), intent(in){attribute} :: f
+  integer :: r
+  do r = 1, n
+    a(p,r) = a(p,r) * f + a(q,r)
+  end do
+end subroutine
+"#
+        )
+    };
+    let read_in_loop = |src: &str| {
+        let target = Target::LinuxX64;
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).unwrap();
+        let native = crate::NativeOptions::new().with_optimize().with_dump_ssa();
+        let lowered = crate::badc_codegen::lower_for(&prog, target, native).unwrap();
+        let dump = lowered.ssa_dump;
+        let body = dump.split("  block ").find(|b| b.contains("op=fmul"));
+        // A load that nothing reads has no register.
+        let is_load = |l: &&str| l.contains(" Load {") && !l.ends_with("-> -");
+        body.expect("the loop").lines().filter(is_load).count()
+    };
+    assert_eq!(read_in_loop(&source("")), 0);
+    assert_eq!(read_in_loop(&source(", optional")), 1);
+}
+
 /// Every use of a named constant reads one place, so the uses in a loop share
 /// the address of a row.
 #[test]

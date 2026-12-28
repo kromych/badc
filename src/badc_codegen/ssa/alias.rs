@@ -41,6 +41,16 @@ pub(crate) enum Term {
     Ext(ValueId, bool),
 }
 
+/// The bytes of the object that each call passes the address of for `v`, a
+/// parameter of `func`.
+fn param_object(func: &FunctionSsa, v: ValueId) -> Option<i64> {
+    let Some(&Inst::ParamRef { idx, .. }) = func.insts.get(v as usize) else {
+        return None;
+    };
+    let size = *func.param_objects.get(idx as usize)?;
+    i64::try_from(size).ok().filter(|&size| size > 0)
+}
+
 /// `c + sum(k * x)` modulo 2^64; terms sorted, coefficients non-zero.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Form {
@@ -2079,23 +2089,29 @@ impl<'o> Alias<'o> {
         }
     }
 
-    /// Whether every byte `a` covers lies in the file-scope object its
-    /// base names, for every value its terms take where it executes.
+    /// Whether every byte `a` covers lies in the object its base names, for
+    /// every value its terms take where it executes: a file-scope object, or
+    /// the one that each call passes for a parameter
+    /// ([`FunctionSsa::param_objects`]).
     pub(crate) fn in_object(&mut self, func: &FunctionSsa, a: &Access) -> bool {
         let mut span: Vec<(i64, (i128, i128))> = Vec::new();
-        let mut base = None;
+        let mut size = None;
         for &(t, k) in &a.form.terms {
+            let object = match t {
+                Term::Object(start) => (self.object_of(start)).map(|(start, end)| end - start),
+                Term::Value(v) => param_object(func, v),
+                _ => None,
+            };
             match t {
-                Term::Object(start) if k == 1 => base = Some(start),
+                _ if k == 1 && size.is_none() && object.is_some() => size = object,
                 Term::Value(_) | Term::Ext(..) => span.push((k, self.bounds(func, a.block, t))),
                 _ => return false,
             }
         }
-        let Some((start, end)) = base.and_then(|start| self.object_of(start)) else {
+        let (Some(size), Some((lo, hi))) = (size, sum_bounds(a.form.c, &span)) else {
             return false;
         };
-        let size = (end - start) as i128;
-        sum_bounds(a.form.c, &span).is_some_and(|(lo, hi)| lo >= 0 && hi + a.width as i128 <= size)
+        lo >= 0 && hi + a.width as i128 <= i128::from(size)
     }
 
     pub(crate) fn sweep_rel(

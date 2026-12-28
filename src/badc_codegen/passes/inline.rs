@@ -113,6 +113,13 @@ fn body_cap(func: &FunctionSsa, cap: u32) -> usize {
 /// that is large on its own still absorbs small helpers up to it.
 const CALLER_INST_BUDGET: usize = 2048;
 
+/// How far past its budget a caller is folded, to be measured as the later
+/// passes leave it: they take a part of what the splices added.
+const FOLDED_AWAY: usize = CALLER_INST_BUDGET / 2;
+
+/// Instructions that splices have to add to a caller before it is folded again.
+const REFOLD_GROWTH: usize = CALLER_INST_BUDGET / 4;
+
 /// Body-size bound for a function only one call site reaches. Its
 /// out-of-line copy is dead once that site is spliced, so the unit shrinks
 /// by it; the bound limits how far a caller grows by absorbing such
@@ -122,6 +129,7 @@ const CALLED_ONCE_CAP: u32 = 512;
 /// Body-size bound for a non-escaping internal function reached by 2..=4 call
 /// sites that pass distinct compile-time constants to at least one parameter,
 /// unlocking per-site specialization that out-of-line IPSCCP cannot perform.
+/// It is held against what each site's constants leave of the body.
 const SPECIALIZED_CAP: u32 = 192;
 const SPECIALIZED_MAX_SITES: usize = 4;
 
@@ -189,6 +197,9 @@ pub(crate) struct Limits {
     /// budget. Unset, only an `always_inline` one does: a later run takes
     /// callees another pass shrank, which the source asked nothing of.
     pub(crate) marked_past_budget: bool,
+    /// The registers that aggregates are split into after the pass, if they
+    /// are ([`settled_form`]).
+    pub(crate) split: Option<super::sroa::Budget>,
 }
 
 impl StackGrowth {
@@ -1115,8 +1126,10 @@ impl CalleeFacts {
     /// With the body's own cells, from before any splice into it, and those of
     /// the bodies `spliced` into it, if its frame is repacked.
     fn with_frame(mut self, own: FrameUse, spliced: Option<FrameUse>) -> CalleeFacts {
-        self.own = own;
-        self.own.chain += self.relocated.len() as i64;
+        // The form that the sites get may have lost some of them.
+        self.own.apart = own.apart.min(self.lasting_cost);
+        self.own.chain =
+            (own.chain + self.relocated.len() as i64).min(self.lasting_cost - self.own.apart);
         let bodies = spliced.unwrap_or(FrameUse {
             chain: self.lasting_cost,
             apart: 0,
@@ -1384,18 +1397,9 @@ fn emitted_over(func: &FunctionSsa, live: &[bool]) -> usize {
         + func.blocks.len()
 }
 
-/// [`emitted_inst_count`] of a leaf `func` once the cleanup that follows
-/// this pass has run on it: constants folded into immediates and
-/// displacements, products fused into multiply-adds. The arena still
-/// holds each constant index's chain and the separate multiply and add,
-/// so a leaf measuring over `bound` is measured again on a cleaned copy;
-/// one past four times the bound is not worth the copy. A body that calls
-/// is measured as it stands: splicing it adds its calls' work to the
-/// caller, where a leaf's splice removes the only call. A call that ends
-/// its path is no such work.
-fn emitted_after_cleanup(func: &FunctionSsa, bound: usize) -> usize {
-    let n = emitted_inst_count(func);
-    let calls = (func.blocks.iter())
+/// Whether `func` has a call that may return.
+fn calls(func: &FunctionSsa) -> bool {
+    (func.blocks.iter())
         .filter(|b| b.terminator != Terminator::Unreachable)
         .flat_map(|b| b.inst_range.clone())
         .any(|i| {
@@ -1403,15 +1407,73 @@ fn emitted_after_cleanup(func: &FunctionSsa, bound: usize) -> usize {
                 func.insts[i as usize],
                 Inst::Call { .. } | Inst::CallIndirect { .. } | Inst::CallExt { .. }
             )
-        });
-    if calls || n <= bound || n > bound.saturating_mul(4) {
+        })
+}
+
+/// `n`, the [`emitted_inst_count`] of a leaf `func`, once the cleanup that
+/// follows this pass has run on it: constants folded into immediates and
+/// displacements, products fused into multiply-adds, and a value read
+/// again, such as an argument passed by reference, read once. The arena
+/// still holds each constant index's chain, the separate multiply and add,
+/// and each read, so a leaf measuring over `bound` is measured again on a
+/// cleaned copy; one past four times the bound is not worth the copy. A body that calls
+/// is measured as it stands: splicing it adds its calls' work to the
+/// caller, where a leaf's splice removes the only call. A call that ends
+/// its path is no such work.
+fn emitted_after_cleanup(func: &FunctionSsa, n: usize, bound: usize) -> usize {
+    if n <= bound || n > bound.saturating_mul(4) || calls(func) {
         return n;
     }
     let mut copy = [func.clone()];
     super::constfold::run_one(&mut copy[0]);
     super::fma::run(&mut copy, false);
     super::index_fold::run(&mut copy);
+    super::store_forward::run_one(&mut copy[0], &[]);
     emitted_inst_count(&copy[0]).min(n)
+}
+
+/// The form of a callee, of `whole` instructions, that the bounds are held
+/// against and that a site takes a copy of, as the passes after this one leave
+/// it: constants are folded, blocks in a row are one, aggregates that `split`
+/// finds registers for are values, the branches those values decide are gone,
+/// and so are the slots nothing names any longer.
+///
+/// `None` for a body that is read as it stands. Those passes fold each copy of
+/// it in any case, so one inside its bound has a form only for its aggregates.
+/// One past it that calls keeps the calls, and has none without an aggregate to
+/// split. Nor has one that a request splices whatever its size, one past four
+/// times its bound, or one with over-aligned objects, which the packing names
+/// past the cells that a splice makes room for.
+fn settled_form(
+    func: &FunctionSsa,
+    whole: usize,
+    cap: u32,
+    split: super::sroa::Budget,
+) -> Option<FunctionSsa> {
+    let bound = body_cap(func, cap);
+    let is_plain = func.blocks.len() == 1 && func.multi_cell_slots.is_empty();
+    if !func.over_aligned.is_empty()
+        || func.is_always_inline
+        || func.is_noinline
+        || func.has_seh()
+        || is_plain && whole <= bound
+        || whole > bound.saturating_mul(4)
+        || whole > bound && func.multi_cell_slots.is_empty() && calls(func)
+    {
+        return None;
+    }
+    let mut form = func.clone();
+    if !func.multi_cell_slots.is_empty() {
+        super::constfold::run_one(&mut form);
+        let whole_objects = form.body_key();
+        super::sroa::run(&mut form, split, &Default::default());
+        if form.body_key() == whole_objects && (whole <= bound || calls(func)) {
+            return None;
+        }
+    }
+    super::simplify_branches::run_merging(&mut form);
+    crate::badc_codegen::ssa::slot_coalesce::drop_unreferenced(&mut form);
+    Some(form)
 }
 
 /// Code the emit issues for each function once this pass has spliced
@@ -1432,16 +1494,12 @@ fn emitted_after_cleanup(func: &FunctionSsa, bound: usize) -> usize {
 /// first, so one pass settles every count. A body `shape` rejects is
 /// neither admitted nor counted, and its entry stays 0.
 fn inlined_inst_counts(
-    funcs: &[FunctionSsa],
-    shape: &[bool],
+    funcs: &[&FunctionSsa],
+    idx_of: &Indices,
+    own: &[Option<usize>],
     sccs: &CallGraphSccs,
     cap: u32,
 ) -> Vec<usize> {
-    let idx_of = Indices::new(funcs);
-    let mut own: Vec<(&FunctionSsa, bool)> = funcs.iter().zip(shape.iter().copied()).collect();
-    let own = crate::badc_codegen::ssa::pool::map_mut(&mut own, |&mut (f, admitted)| {
-        admitted.then(|| emitted_after_cleanup(f, body_cap(f, cap)))
-    });
     let mut order: Vec<usize> = (0..funcs.len()).collect();
     order.sort_by_key(|&i| sccs.comp[i]);
     let mut est = vec![0usize; funcs.len()];
@@ -1450,8 +1508,8 @@ fn inlined_inst_counts(
         let Some(mut n) = own[i] else {
             continue;
         };
-        for inst in &funcs[i].insts {
-            let Inst::Call { target_pc, .. } = inst else {
+        for pc in funcs[i].blocks.iter().flat_map(|b| b.inst_range.clone()) {
+            let Inst::Call { target_pc, .. } = &funcs[i].insts[pc as usize] else {
                 continue;
             };
             let Some(j) = idx_of.get(*target_pc) else {
@@ -1465,9 +1523,83 @@ fn inlined_inst_counts(
             n = n.saturating_add(est[j].saturating_sub(1));
         }
         est[i] = n;
-        admitted[i] = shape[i] && n <= body_cap(&funcs[i], cap);
+        admitted[i] = n <= body_cap(funcs[i], cap);
     }
     est
+}
+
+/// What a round found of a function as a callee.
+struct Verdict {
+    /// The bound of the phase that it was judged in.
+    cap: u32,
+    /// The bound that it was judged at: `cap`, or its size if the constants
+    /// of its sites leave no more than `cap` of it.
+    bound: u32,
+    /// Its size ([`emitted_after_cleanup`]), if it is a candidate.
+    size: Option<usize>,
+    /// The [`settled_form`] that it is on, if that is not the body.
+    form: Option<FunctionSsa>,
+}
+
+/// What `func`, of `whole` instructions, is as a callee under `cap`. `passed`
+/// has the constants of each of its sites, if the phase may take a body for
+/// what they leave of it.
+fn judge_callee(
+    func: &FunctionSsa,
+    whole: usize,
+    cap: u32,
+    abi: Abi,
+    split: Option<super::sroa::Budget>,
+    passed: Option<&Vec<Vec<Option<Inst>>>>,
+) -> Verdict {
+    let verdict = |bound, size, form| Verdict {
+        cap,
+        bound,
+        size,
+        form,
+    };
+    let size = |body: &FunctionSsa, n: usize, bound: u32| {
+        let limit = body_cap(body, bound);
+        let n = emitted_after_cleanup(body, n, limit);
+        (n <= limit && is_inline_candidate(body, u32::MAX, abi, None)).then_some(n)
+    };
+    // The passes after this one fold a copy as they would the form. The form
+    // is for a body that is no candidate without the folds, and for one with
+    // aggregates, whose cells a caller would get.
+    let has_aggregates = !func.multi_cell_slots.is_empty();
+    if !has_aggregates && let Some(n) = size(func, whole, cap) {
+        return verdict(cap, Some(n), None);
+    }
+    let form = split.and_then(|split| settled_form(func, whole, cap, split));
+    let read = form.as_ref().unwrap_or(func);
+    let n = form.as_ref().map_or(whole, emitted_inst_count);
+    let is_near = n > cap as usize && n <= 4 * cap as usize;
+    let fits = |sites: &Vec<Vec<Option<Inst>>>| fits_each_site(read, sites, cap as usize);
+    let bound = match is_near && passed.is_some_and(fits) {
+        true => n as u32,
+        false => cap,
+    };
+    if let Some(form) = form
+        && let Some(n) = size(&form, n, bound)
+    {
+        return verdict(bound, Some(n), Some(form));
+    }
+    // A form that the splice does not take leaves the body, which it may: the
+    // split can read the cell of an aggregate parameter other than through its
+    // address.
+    let is_new = has_aggregates || bound > cap;
+    let size = is_new.then(|| size(func, whole, bound)).flatten();
+    verdict(bound, size, None)
+}
+
+/// What the rounds keep of a function until they change its body.
+#[derive(Default)]
+struct Known {
+    /// Its [`emitted_inst_count`].
+    size: Option<usize>,
+    /// The entry PCs that it calls, one for each site.
+    targets: Option<Vec<usize>>,
+    verdict: Option<Verdict>,
 }
 
 /// A function that a round splices into, with what the pass keeps for it.
@@ -1476,6 +1608,8 @@ struct Caller<'a> {
     func: &'a mut FunctionSsa,
     regions: &'a mut Option<CallerRegions>,
     cycle_budget: &'a mut BTreeMap<usize, usize>,
+    /// Its size when it was folded last, by this pass or ahead of it.
+    folded: &'a mut usize,
 }
 
 /// What a round did to a caller.
@@ -1506,6 +1640,7 @@ pub(crate) fn run(
         stack,
         repacked,
         marked_past_budget,
+        split,
     }: Limits,
     abi: Abi,
     code_syms: &BTreeMap<u32, usize>,
@@ -1540,23 +1675,14 @@ pub(crate) fn run(
     // and the devirt sweep admits no edge that reaches stack-pointer asm
     // or closes a cycle.
     let orig_locals: Vec<i64> = funcs.iter().map(|f| f.locals).collect();
-    // Each body's lasting cells, and its emitted size where `baseline`
-    // holds none yet, on the backend threads.
-    let sizes = {
-        let baseline = &*baseline;
-        crate::badc_codegen::ssa::pool::map_mut(funcs, |f| {
-            let live = live_inst_mask(f);
-            let emitted = (!baseline.contains_key(&f.ent_pc)).then(|| emitted_over(f, &live));
-            (lasting_use(f, &live, true), emitted)
-        })
-    };
-    let own: Vec<FrameUse> = sizes.iter().map(|&(own, _)| own).collect();
+    // Each body's lasting cells and emitted size, on the backend threads.
+    let sizes = crate::badc_codegen::ssa::pool::map_mut(funcs, |f| {
+        let live = live_inst_mask(f);
+        (lasting_use(f, &live, true), emitted_over(f, &live))
+    });
+    let own_use: Vec<FrameUse> = sizes.iter().map(|&(own, _)| own).collect();
     let orig_insts: Vec<usize> = (funcs.iter().zip(&sizes))
-        .map(|(f, &(_, emitted))| {
-            *baseline
-                .entry(f.ent_pc)
-                .or_insert_with(|| emitted.unwrap_or_else(|| emitted_inst_count(f)))
-        })
+        .map(|(f, &(_, emitted))| *baseline.entry(f.ent_pc).or_insert(emitted))
         .collect();
     let sccs = call_graph_sccs(funcs);
     let cyclic = &sccs.cyclic;
@@ -1590,10 +1716,15 @@ pub(crate) fn run(
         Specialized,
     }
     let size_cap = cap;
-    // Per function, its candidacy at the cap it was judged at, kept while
-    // its body is: a round's splices and devirtualizations clear the
-    // entries of the functions they rewrite.
-    let mut verdicts: Vec<Option<(u32, bool)>> = alloc::vec![None; funcs.len()];
+    // Kept while the function's body is: a round's splices and
+    // devirtualizations clear the entries of the functions they rewrite.
+    let mut known: Vec<Known> = (sizes.iter())
+        .map(|&(_, size)| Known {
+            size: Some(size),
+            ..Default::default()
+        })
+        .collect();
+    let mut folded: Vec<usize> = sizes.iter().map(|&(_, size)| size).collect();
     for phase in [Phase::Size, Phase::CalledOnce, Phase::Specialized] {
         let cap = match phase {
             Phase::Size => size_cap,
@@ -1615,14 +1746,24 @@ pub(crate) fn run(
                 for fi in
                     devirtualize_indirect_calls(funcs, &sp_tainted, &regions, code_syms, extern_fns)
                 {
-                    verdicts[fi] = None;
+                    known[fi] = Known::default();
                 }
             }
+            for (f, known) in funcs.iter().zip(&mut known) {
+                known.targets.get_or_insert_with(|| direct_targets(f));
+            }
+            let targets = |i: usize| known[i].targets.as_deref().expect("found above");
             let sites = if phase != Phase::Size {
-                call_site_counts(funcs, &indices, escaping)
+                call_site_counts(funcs, &targets, &indices, escaping)
             } else {
                 BTreeMap::new()
             };
+            let mut called = vec![false; funcs.len()];
+            for &target in (0..funcs.len()).flat_map(targets) {
+                if let Some(i) = indices.get(target) {
+                    called[i] = true;
+                }
+            }
             let specialized = if phase == Phase::Specialized {
                 distinct_const_arg_callees(funcs)
             } else {
@@ -1635,9 +1776,9 @@ pub(crate) fn run(
             // Shape and own-size verdict first; the expanded-size estimate
             // then declines a body whose own calls this pass will splice
             // into it, which the caller would pay once per site.
-            let phase_ok: Vec<bool> = (funcs.iter())
-                .map(|f| match phase {
-                    Phase::Size => true,
+            let phase_ok: Vec<bool> = (funcs.iter().zip(called))
+                .map(|(f, is_called)| match phase {
+                    Phase::Size => is_called,
                     Phase::CalledOnce => {
                         f.is_internal
                             && sites.get(&f.ent_pc) == Some(&1)
@@ -1655,50 +1796,59 @@ pub(crate) fn run(
                     }
                 })
                 .collect();
+            let passed = if phase == Phase::Specialized {
+                let callees = funcs.iter().zip(&phase_ok).filter(|f| *f.1);
+                passed_constants(funcs, &callees.map(|f| f.0.ent_pc).collect())
+            } else {
+                BTreeMap::new()
+            };
             // The verdicts this round lacks, found on the backend threads.
-            let mut judged: Vec<(&mut FunctionSsa, bool)> = (funcs.iter_mut().enumerate())
-                .map(|(fi, f)| {
-                    let stale = !matches!(verdicts[fi], Some((at, _)) if at == cap);
-                    (f, phase_ok[fi] && stale)
+            let mut judged: Vec<(&FunctionSsa, &mut Known)> = (funcs.iter().zip(&mut known))
+                .zip(&phase_ok)
+                .filter(|((_, known), ok)| {
+                    **ok && known.verdict.as_ref().is_none_or(|v| v.cap != cap)
                 })
+                .map(|(judged, _)| judged)
                 .collect();
-            let fresh = crate::badc_codegen::ssa::pool::map_mut(&mut judged, |(f, judge)| {
-                (*judge).then(|| is_inline_candidate(f, cap, abi, None))
+            crate::badc_codegen::ssa::pool::for_each_mut(&mut judged, |(f, known)| {
+                let whole = *known.size.get_or_insert_with(|| emitted_inst_count(f));
+                let passed = passed.get(&f.ent_pc);
+                known.verdict = Some(judge_callee(f, whole, cap, abi, split, passed));
             });
-            drop(judged);
-            for (verdict, admitted) in verdicts.iter_mut().zip(fresh) {
-                if let Some(admitted) = admitted {
-                    *verdict = Some((cap, admitted));
-                }
-            }
-            let shape: Vec<bool> = (phase_ok.iter().zip(&verdicts))
-                .map(|(&ok, verdict)| ok && verdict.is_some_and(|(_, admitted)| admitted))
+            let own: Vec<Option<usize>> = (phase_ok.iter().zip(&known))
+                .map(|(&ok, known)| known.verdict.as_ref().filter(|_| ok)?.size)
                 .collect();
-            let est = inlined_inst_counts(funcs, &shape, &sccs, cap);
-            let admitted: Vec<bool> = (shape.iter().zip(&est).zip(funcs.iter()))
-                .map(|((&ok, &est), f)| ok && est <= body_cap(f, cap))
+            let form = |i: usize| known[i].verdict.as_ref().and_then(|v| v.form.as_ref());
+            let read: Vec<&FunctionSsa> = (funcs.iter().enumerate())
+                .map(|(i, f)| form(i).unwrap_or(f))
+                .collect();
+            let est = inlined_inst_counts(&read, &indices, &own, &sccs, cap);
+            let bound = |i: usize| known[i].verdict.as_ref().map_or(cap, |v| v.bound);
+            let admitted: Vec<bool> = (0..funcs.len())
+                .map(|i| own[i].is_some() && est[i] <= body_cap(&funcs[i], bound(i)))
                 .collect();
             if !admitted.contains(&true) {
                 break;
             }
             // The functions that this round may rewrite. A candidate among
             // them is read as it was before the round.
-            let is_caller = crate::badc_codegen::ssa::pool::map_mut(funcs, |f| {
-                let own = f.ent_pc;
-                let is_site = |i: &Inst| {
-                    matches!(i, Inst::Call { target_pc, .. } if *target_pc != own
-                        && indices.get(*target_pc).is_some_and(|i| admitted[i]))
-                };
-                // A spliced body would take no part of the caller's `__try`
-                // regions; such a caller keeps its calls.
-                !f.has_seh() && f.insts.iter().any(is_site)
-            });
+            let is_caller: Vec<bool> = (funcs.iter().enumerate())
+                .map(|(i, f)| {
+                    let is_site = |&to: &usize| {
+                        to != f.ent_pc && indices.get(to).is_some_and(|i| admitted[i])
+                    };
+                    // A spliced body would take no part of the caller's `__try`
+                    // regions; such a caller keeps its calls.
+                    !f.has_seh() && known[i].targets.iter().flatten().any(is_site)
+                })
+                .collect();
             let mut copied: Vec<&FunctionSsa> = (funcs.iter().enumerate())
-                .filter(|&(i, _)| admitted[i] && is_caller[i])
+                .filter(|&(i, _)| admitted[i] && is_caller[i] && form(i).is_none())
                 .map(|(_, f)| f)
                 .collect();
             let copies = crate::badc_codegen::ssa::pool::map_mut(&mut copied, |f| f.clone());
             let mut bodies: Vec<&FunctionSsa> = copies.iter().collect();
+            bodies.extend((0..funcs.len()).filter(|&i| admitted[i]).filter_map(form));
             let mut callers: Vec<Caller<'_>> = Vec::new();
             let spliced: Vec<Option<FrameUse>> = (regions.iter())
                 .map(|r| match r {
@@ -1706,16 +1856,18 @@ pub(crate) fn run(
                     None => Some(FrameUse::default()),
                 })
                 .collect();
-            let states = regions.iter_mut().zip(&mut cycle_budgets);
-            for (fi, (func, (regions, cycle_budget))) in funcs.iter_mut().zip(states).enumerate() {
+            let states = regions.iter_mut().zip(&mut cycle_budgets).zip(&mut folded);
+            for (fi, (func, state)) in funcs.iter_mut().zip(states).enumerate() {
+                let ((regions, cycle_budget), folded) = state;
                 if is_caller[fi] {
                     callers.push(Caller {
                         fi,
                         func,
                         regions,
                         cycle_budget,
+                        folded,
                     });
-                } else if admitted[fi] {
+                } else if admitted[fi] && form(fi).is_none() {
                     bodies.push(func);
                 }
             }
@@ -1724,7 +1876,7 @@ pub(crate) fn run(
             // per call site.
             let found = crate::badc_codegen::ssa::pool::map_mut(&mut bodies, |c| {
                 let i = indices.get(c.ent_pc);
-                let (own, spliced) = i.map_or_else(Default::default, |i| (own[i], spliced[i]));
+                let (own, spliced) = i.map_or_else(Default::default, |i| (own_use[i], spliced[i]));
                 callee_facts(c).with_frame(own, spliced)
             });
             let facts: FactsMap = (bodies.iter().map(|c| c.ent_pc)).zip(found).collect();
@@ -1750,9 +1902,11 @@ pub(crate) fn run(
                 );
                 for (pc, f) in &pools[0].map {
                     eprintln!(
-                        "[inline] candidate ent_pc={pc} name={n} insts={i}",
+                        "[inline] candidate ent_pc={pc} name={n} insts={i} emitted={e} est={t}",
                         n = f.name,
-                        i = f.insts.len()
+                        i = f.insts.len(),
+                        e = emitted_inst_count(f),
+                        t = indices.get(*pc).map_or(0, |i| est[i]),
                     );
                 }
             }
@@ -1782,10 +1936,31 @@ pub(crate) fn run(
                 // The frame as shared regions lay it out ([`CallerRegions`]).
                 let locals =
                     (c.regions.as_ref()).map_or(caller.locals, |r| r.pooled_locals(caller.locals));
-                let only_marked = (recursive && locals > RECURSIVE_FRAME_SLOTS)
-                    || (caller.insts.len() + caller.blocks.len()
-                        > orig_insts[fi] + CALLER_INST_BUDGET
-                        && emitted_inst_count(caller) > orig_insts[fi] + CALLER_INST_BUDGET);
+                let budget = orig_insts[fi] + CALLER_INST_BUDGET;
+                let past_budget = |caller: &FunctionSsa| {
+                    let most = caller.insts.len() + caller.blocks.len();
+                    let size = (most > budget).then(|| emitted_inst_count(caller));
+                    size.filter(|&size| size > budget)
+                };
+                // The budget is for what the passes after this one leave of
+                // the bodies spliced so far.
+                let mut excess = past_budget(caller);
+                let most = budget + FOLDED_AWAY;
+                let folds = split.is_some()
+                    && !caller.has_seh()
+                    && excess.is_some_and(|n| n <= most && n >= *c.folded + REFOLD_GROWTH);
+                if folds {
+                    super::simplify_branches::run_merging(caller);
+                    *c.folded = emitted_inst_count(caller);
+                    excess = past_budget(caller);
+                }
+                // The cells that nothing names any longer go when the frame is
+                // packed.
+                let is_deep = recursive
+                    && locals > RECURSIVE_FRAME_SLOTS
+                    && lasting_cells(caller, &live_inst_mask(caller), true, 0)
+                        > RECURSIVE_FRAME_SLOTS;
+                let only_marked = is_deep || excess.is_some();
                 // Once a caller's frame has grown past CALLER_FRAME_SLOTS and
                 // multiplied its pre-inline size, keep a mandatory request and
                 // any candidate whose splice relocates no frame slots -- the
@@ -1802,7 +1977,11 @@ pub(crate) fn run(
                     .view(caller.ent_pc, caller.section.clone());
                 // The room below measures the whole caller.
                 if local.is_empty() || !calls_a_candidate(caller, &local) {
-                    return Rewritten::No;
+                    return if folds {
+                        Rewritten::Maybe
+                    } else {
+                        Rewritten::No
+                    };
                 }
                 // A caller with phis can inline single-block callees. The
                 // flat splice keeps block ids fixed, so a phi's incoming.0
@@ -1830,7 +2009,7 @@ pub(crate) fn run(
                         cyclic,
                         sp_tainted: &sp_tainted,
                         orig_locals: orig_locals[fi],
-                        own_cells: own[fi].cells(),
+                        own_cells: own_use[fi].cells(),
                         stack,
                         cycle_of: &cycle_of,
                         cycle_budget: c.cycle_budget,
@@ -1865,7 +2044,7 @@ pub(crate) fn run(
                 changed |= rewritten == Rewritten::Spliced;
                 // Its candidacy may have changed with the caller.
                 if rewritten != Rewritten::No {
-                    verdicts[c.fi] = None;
+                    known[c.fi] = Known::default();
                 }
             }
             if !changed {
@@ -1876,7 +2055,7 @@ pub(crate) fn run(
     }
     #[cfg(feature = "codegen_test")]
     if trace {
-        let bodies = funcs.iter().zip(&own).zip(&orig_locals).zip(&regions);
+        let bodies = funcs.iter().zip(&own_use).zip(&orig_locals).zip(&regions);
         for (((f, own), before), r) in bodies {
             if let Some(r) = r {
                 let bodies = r.pooled_locals(f.locals) - before;
@@ -2098,28 +2277,32 @@ pub(crate) fn inline_self(
     originals
 }
 
-/// The number of `Inst::Call` sites per target entry PC in the functions
-/// that something still reaches: one whose every site has taken its body is
-/// dropped after the pass, and its own calls with it.
-fn call_site_counts(
-    funcs: &mut [FunctionSsa],
+/// The entry PCs that `func` calls, one for each site.
+fn direct_targets(func: &FunctionSsa) -> Vec<usize> {
+    let sites = func.blocks.iter().flat_map(|b| b.inst_range.clone());
+    let target = |v| match func.insts[v as usize] {
+        Inst::Call { target_pc, .. } => Some(target_pc),
+        _ => None,
+    };
+    sites.filter_map(target).collect()
+}
+
+/// The number of `Inst::Call` sites per target entry PC, which `targets` lists
+/// for each function, in the functions that something still reaches: one whose
+/// every site has taken its body is dropped after the pass, and its own calls
+/// with it.
+fn call_site_counts<'a>(
+    funcs: &[FunctionSsa],
+    targets: &dyn Fn(usize) -> &'a [usize],
     indices: &Indices,
     escaping: &BTreeSet<usize>,
 ) -> BTreeMap<usize, usize> {
-    let targets = crate::badc_codegen::ssa::pool::map_mut(funcs, |f| {
-        let sites = f.blocks.iter().flat_map(|b| b.inst_range.clone());
-        let target = |v| match f.insts[v as usize] {
-            Inst::Call { target_pc, .. } => Some(target_pc),
-            _ => None,
-        };
-        sites.filter_map(target).collect::<Vec<usize>>()
-    });
     let is_root = |f: &FunctionSsa| !f.is_internal || escaping.contains(&f.ent_pc);
     let mut reached: Vec<bool> = funcs.iter().map(is_root).collect();
     let mut work: Vec<usize> = (0..funcs.len()).filter(|&i| reached[i]).collect();
     let mut sites: BTreeMap<usize, usize> = BTreeMap::new();
     while let Some(i) = work.pop() {
-        for &target in &targets[i] {
+        for &target in targets(i) {
             *sites.entry(target).or_default() += 1;
             if let Some(callee) = indices.get(target)
                 && !core::mem::replace(&mut reached[callee], true)
@@ -2185,6 +2368,49 @@ fn distinct_const_arg_callees(funcs: &[FunctionSsa]) -> BTreeSet<usize> {
                 .then_some(pc)
         })
         .collect()
+}
+
+/// The constants that each call of one of `callees` passes, by position.
+fn passed_constants(
+    funcs: &[FunctionSsa],
+    callees: &BTreeSet<usize>,
+) -> BTreeMap<usize, Vec<Vec<Option<Inst>>>> {
+    let mut sites: BTreeMap<usize, Vec<Vec<Option<Inst>>>> = BTreeMap::new();
+    for f in funcs.iter().filter(|_| !callees.is_empty()) {
+        let is_foreign = |v| f.extern_imm_data_refs.iter().any(|&(of, _)| of == v);
+        let constant = |&v: &ValueId| match f.insts.get(v as usize) {
+            Some(k @ Inst::Imm(_)) => Some(k.clone()),
+            Some(k @ Inst::ImmData(_)) if !is_foreign(v) => Some(k.clone()),
+            _ => None,
+        };
+        for v in f.blocks.iter().flat_map(|b| b.inst_range.clone()) {
+            if let Inst::Call { target_pc, call } = &f.insts[v as usize]
+                && callees.contains(target_pc)
+            {
+                let passed = call.args.iter().map(constant).collect();
+                sites.entry(*target_pc).or_default().push(passed);
+            }
+        }
+    }
+    sites
+}
+
+/// Whether the constants of each of `sites` leave at most `cap` instructions of
+/// `callee`.
+fn fits_each_site(callee: &FunctionSsa, sites: &[Vec<Option<Inst>>], cap: usize) -> bool {
+    let fits = |passed: &Vec<Option<Inst>>| {
+        let mut body = callee.clone();
+        for v in 0..body.insts.len() {
+            if let Inst::ParamRef { idx, .. } = body.insts[v]
+                && let Some(Some(constant)) = passed.get(idx as usize)
+            {
+                body.insts[v] = constant.clone();
+            }
+        }
+        super::simplify_branches::run_merging(&mut body);
+        emitted_inst_count(&body) <= cap
+    };
+    !sites.is_empty() && sites.iter().all(fits)
 }
 
 /// Standalone devirtualization sweep for after the inline run: the

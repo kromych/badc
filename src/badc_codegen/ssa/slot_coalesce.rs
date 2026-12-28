@@ -1049,6 +1049,33 @@ fn coalesce_with_parameters(
     protected: bool,
     params: &[i64],
 ) -> Moves<Option<i64>> {
+    let dedicated = !shares_storage(f);
+    place_slots(f, compact, dedicated, protected, params)
+}
+
+/// Drop the slots that nothing names and number the others densely. No two
+/// come to share storage, so an object that stays keeps its extent, which
+/// the passes that split and promote objects read.
+pub(crate) fn drop_unreferenced(f: &mut FunctionSsa) {
+    let objects = f.multi_cell_slots.clone();
+    let moves = place_slots(f, true, true, false, &[]);
+    if moves.is_empty() {
+        return;
+    }
+    let kept = objects.into_iter().filter_map(|(base, cells)| {
+        let to = moves.get(base).unwrap_or(Some(base));
+        to.map(|to| (to, cells))
+    });
+    f.multi_cell_slots = kept.collect();
+}
+
+fn place_slots(
+    f: &mut FunctionSsa,
+    compact: bool,
+    dedicated: bool,
+    protected: bool,
+    params: &[i64],
+) -> Moves<Option<i64>> {
     // A returns-twice call (setjmp family / vfork) re-enters the frame after
     // the first-return path ran, and stack-pointer asm (longjmp / stack-switch
     // idioms) parks an activation the CFG does not model. Live ranges from
@@ -1058,7 +1085,6 @@ fn coalesce_with_parameters(
     // justifies; keeping a slot no instruction and no `FunctionSsa` field
     // names is not, so such a function still drops its unreferenced slots and
     // renumbers the survivors one-to-one below.
-    let dedicated = !shares_storage(f);
     // A non-negative `synthetic_base` marks a walker-built function, one
     // with no declared locals included; hand-built SSA (sys-trampolines)
     // carries -1 and is left alone -- its slot model is not the walker's.
@@ -2263,6 +2289,32 @@ mod tests {
         let mut f = build();
         assert!(coalesce(&mut f, false, false).is_empty());
         assert_eq!(f.locals, 10);
+    }
+
+    /// The slots left keep storage of their own, and an object its extent.
+    #[test]
+    fn dropping_unreferenced_slots_keeps_the_objects() {
+        let load = |addr| Inst::Load {
+            addr,
+            disp: 0,
+            kind: LoadKind::I64,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        };
+        let insts = alloc::vec![Inst::LocalAddr(-9), load(0), Inst::LocalAddr(-3), load(2)];
+        let mut f = one_block(insts, 3, 12);
+        f.multi_cell_slots = alloc::vec![(-12, 2), (-9, 3), (-5, 2)];
+        drop_unreferenced(&mut f);
+        assert_eq!(f.locals, 4);
+        let slots: Vec<i64> = (f.insts.iter())
+            .filter_map(|i| match i {
+                Inst::LocalAddr(slot) => Some(*slot),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(f.multi_cell_slots, [(slots[0], 3)]);
+        assert!(!(slots[0]..slots[0] + 3).contains(&slots[1]), "{slots:?}");
     }
 
     /// A region member is keyed past the original frame and keeps no locals

@@ -2545,6 +2545,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("struct_array_init_from_elem_values.c", 0),
     row("struct_fn_ptr_field_deref_call.c", 0),
     row("struct_member_array_range_designator.c", 0),
+    row("structures_through_helpers.c", 0),
     row("switch_break_calls.c", 44).skip(WINDOWS, WIN_STATUS),
     row("switch_no_jump_tables.c", 0),
     row("syscall_numbers.c", 0).skip(WINDOWS, "the target has no `<sys/syscall.h>`"),

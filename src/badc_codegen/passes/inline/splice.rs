@@ -1761,6 +1761,7 @@ fn merge_frames(original: &mut FunctionSsa, plans: &[SitePlan<'_>]) -> MergedFra
             let base_off = (m.realign_region_bytes + align - 1) & !(align - 1);
             let mut appended = false;
             for member in &callee.over_aligned {
+                debug_assert!(-member.slot <= p.needed, "a slot past the callee's cells");
                 let rec = crate::badc_codegen::ir::RegionMember {
                     slot: member.slot - base,
                     off: base_off + member.off,
@@ -2504,11 +2505,23 @@ fn splice_multi_block(
                     let requested = placement.regions.requested;
                     let grown = pooled - placement.orig_locals - requested + charge;
                     let own = placement.own_cells + requested;
+                    let refused = |why: &str| {
+                        #[cfg(feature = "codegen_test")]
+                        if std::env::var("BADC_LOG_INLINE").is_ok() {
+                            eprintln!(
+                                "[inline] refused callee={} in caller={}: {why}",
+                                c.name, caller.name
+                            );
+                        }
+                        #[cfg(not(feature = "codegen_test"))]
+                        let _ = why;
+                    };
                     if !c.is_always_inline
                         && charge > 0
                         && (grown > CALLER_FRAME_ABS_SLOTS
                             || placement.stack.exceeded(own + grown, own))
                     {
+                        refused("its frame");
                         unaffordable.insert(*target_pc);
                         continue;
                     }
@@ -2525,7 +2538,10 @@ fn splice_multi_block(
                     {
                         match room.checked_sub(f.emitted) {
                             Some(left) => *room = left,
-                            None => continue,
+                            None => {
+                                refused("the caller's size");
+                                continue;
+                            }
                         }
                     }
                     let region_base = if needed > 0 {

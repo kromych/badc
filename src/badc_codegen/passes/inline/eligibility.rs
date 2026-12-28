@@ -241,7 +241,7 @@ fn shape_admits(
     // body that fits under it needs no count.
     let bound = body_cap(func, cap);
     if func.insts.len() + func.blocks.len() > bound {
-        let n = emitted_after_cleanup(func, bound);
+        let n = emitted_after_cleanup(func, emitted_inst_count(func), bound);
         if n > bound {
             say(format_args!("{n} insts > cap {bound}"));
             return None;

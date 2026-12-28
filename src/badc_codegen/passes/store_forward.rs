@@ -654,8 +654,8 @@ pub(crate) fn run_with_summaries(
     });
 }
 
-#[cfg(test)]
-fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
+/// The forwarding within one function, whose calls may write anything.
+pub(super) fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
     run_one_with(func, objects, &CallSummaries::empty(), u32::MAX);
 }
 

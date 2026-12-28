@@ -89,6 +89,19 @@ pub(crate) fn run_implied(func: &mut FunctionSsa) {
     );
 }
 
+/// [`run_implied`] that merges the blocks of a straight line as well: all
+/// that can be done for a body with nothing else in view.
+pub(crate) fn run_merging(func: &mut FunctionSsa) {
+    run_one(
+        func,
+        &Opts {
+            implied_ranges: true,
+            merge_blocks: true,
+            ..CLEANUP
+        },
+    );
+}
+
 /// The `-O` form: const-object loads, select consumers, and null
 /// comparisons of non-null symbol addresses fold inside the same fixed
 /// point. When `resolve_constant_p` is set, surviving deferred

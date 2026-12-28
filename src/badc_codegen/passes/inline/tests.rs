@@ -259,6 +259,196 @@ fn valueless_callee_is_not_spliced_under_a_read_result() {
     assert_eq!(calls(&funcs[0]), 0, "an unread result is spliced");
 }
 
+/// A function of these blocks, which read `n_params` 64-bit parameters.
+fn function(
+    ent_pc: usize,
+    n_params: usize,
+    insts: Vec<Inst>,
+    blocks: &[(core::ops::Range<u32>, Terminator)],
+) -> FunctionSsa {
+    let block = |(inst_range, terminator): &(core::ops::Range<u32>, Terminator)| Block {
+        start_pc: 0,
+        term_src: Default::default(),
+        inst_range: inst_range.clone(),
+        terminator: *terminator,
+    };
+    FunctionSsa {
+        ent_pc,
+        n_params,
+        is_internal: true,
+        inst_src: alloc::vec![Default::default(); insts.len()],
+        f32_values: alloc::vec![false; insts.len()].into(),
+        blocks: blocks.iter().map(block).collect::<Vec<_>>().into(),
+        insts: insts.into(),
+        ..Default::default()
+    }
+}
+
+fn param(idx: u32) -> Inst {
+    let kind = LoadKind::I64;
+    Inst::ParamRef { idx, kind }
+}
+
+fn times(lhs: ValueId, rhs_imm: i64) -> Inst {
+    let op = BinOp::Mul;
+    Inst::BinopI { op, lhs, rhs_imm }
+}
+
+fn plus(lhs: ValueId, rhs: ValueId) -> Inst {
+    let op = BinOp::Add;
+    Inst::Binop { op, lhs, rhs }
+}
+
+fn call_with(target_pc: usize, args: &[ValueId]) -> Inst {
+    let mut inst = call_to(target_pc);
+    if let Inst::Call { call, .. } = &mut inst {
+        (call.args, call.fixed_args) = (args.to_vec(), args.len());
+    }
+    inst
+}
+
+/// A caller past its budget is measured with what it has spliced so far
+/// folded. Each of these bodies folds to a constant with the argument that
+/// it gets, so all of them fit.
+#[test]
+fn the_budget_of_a_caller_is_for_what_is_left_of_the_splices() {
+    let chain: u32 = 40;
+    let mut body = alloc::vec![param(0)];
+    body.extend((0..chain).map(|lhs| times(lhs, 5)));
+    let end = body.len() as u32;
+    let result = Terminator::Return(Some(chain));
+    let callee = function(
+        100,
+        1,
+        body,
+        &[(0..end, Terminator::Jmp(1)), (end..end, result)],
+    );
+    let mut sums = alloc::vec![Inst::Imm(7), Inst::Imm(0)];
+    for _ in 0..150 {
+        let sum = sums.len() as ValueId - 1;
+        sums.extend([call_with(100, &[0]), plus(sum, sum + 1)]);
+    }
+    let end = sums.len() as u32;
+    let caller = function(1, 0, sums, &[(0..end, Terminator::Return(Some(end - 1)))]);
+    let registers = super::super::sroa::Budget {
+        usable: 12,
+        caller: 8,
+        unaligned: true,
+    };
+    for (split, left) in [(None, true), (Some(registers), false)] {
+        let mut funcs = alloc::vec![caller.clone(), callee.clone()];
+        funcs[0].is_internal = false;
+        let limits = Limits {
+            cap: 64,
+            stack: StackGrowth::DEFAULT,
+            repacked: false,
+            marked_past_budget: true,
+            split,
+        };
+        run_within(&mut funcs, limits, Target::LinuxX64.abi(), &BTreeMap::new());
+        assert_eq!(calls_to(&funcs[0], 100) > 0, left);
+    }
+}
+
+/// Two sites pass different constants to a function past the bound. It goes
+/// into both if that leaves a body inside the bound at each of them.
+#[test]
+fn a_function_is_weighed_by_what_the_constants_of_a_site_leave() {
+    let calls_left = |arm: u32, second: Inst| {
+        // `p0 ? p1 * 5 * 5 ... : p1 * 7 * 7 ...`
+        let mut body = alloc::vec![param(0), param(1)];
+        for factor in [5, 7] {
+            let start = body.len() as u32;
+            body.push(times(1, factor));
+            body.extend((start..start + arm - 1).map(|lhs| times(lhs, factor)));
+        }
+        let end = body.len() as u32;
+        body.push(Inst::Phi {
+            incoming: alloc::vec![(1, 1 + arm), (2, end - 1)],
+            kind: LoadKind::I64,
+        });
+        let either = Terminator::Bnz {
+            cond: 0,
+            target: 1,
+            fall_through: 2,
+        };
+        let blocks = [
+            (0..2, either),
+            (2..2 + arm, Terminator::Jmp(3)),
+            (2 + arm..end, Terminator::Jmp(3)),
+            (end..end + 1, Terminator::Return(Some(end))),
+        ];
+        let callee = function(100, 2, body, &blocks);
+        let sites = [call_with(100, &[1, 0]), call_with(100, &[2, 0])];
+        let mut insts = alloc::vec![param(0), Inst::Imm(1), second];
+        insts.extend(sites.into_iter().chain([plus(3, 4)]));
+        let caller = function(1, 1, insts, &[(0..6, Terminator::Return(Some(5)))]);
+        let mut funcs = alloc::vec![caller, callee];
+        funcs[0].is_internal = false;
+        run(&mut funcs, 32, Target::LinuxX64.abi(), &BTreeMap::new());
+        calls_to(&funcs[0], 100)
+    };
+    assert_eq!(calls_left(150, Inst::Imm(0)), 0);
+    assert_eq!(calls_left(250, Inst::Imm(0)), 2);
+    // Both pass the same, or one of them no constant.
+    assert_eq!(calls_left(150, Inst::Imm(1)), 2);
+    assert_eq!(calls_left(150, plus(0, 0)), 2);
+}
+
+/// An argument passed by reference that a leaf reads in every term of a sum
+/// is weighed as one read, unless a store between two of them can change it.
+#[test]
+fn an_argument_read_again_is_weighed_as_one_read() {
+    let calls_left = |terms: i32, stores: bool| {
+        let read = |addr, disp| Inst::Load {
+            addr,
+            disp,
+            kind: LoadKind::I64,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        };
+        let mut body = alloc::vec![param(0), param(1)];
+        let mut sum = 0;
+        for disp in (0..terms).map(|i| 8 * i) {
+            let at = body.len() as ValueId;
+            let (lhs, rhs) = (at, at + 1);
+            let op = BinOp::Mul;
+            body.extend([read(0, disp), read(1, 0)]);
+            body.extend([Inst::Binop { op, lhs, rhs }, plus(sum, at + 2)]);
+            sum = at + 3;
+            if stores {
+                body.push(Inst::Store {
+                    addr: 0,
+                    disp,
+                    value: sum,
+                    kind: StoreKind::I64,
+                    volatile: false,
+                    align: 0,
+                    pc_rel: false,
+                });
+            }
+        }
+        let end = body.len() as u32;
+        let callee = function(100, 2, body, &[(0..end, Terminator::Return(Some(sum)))]);
+        let insts = alloc::vec![
+            param(0),
+            param(1),
+            call_with(100, &[0, 1]),
+            call_with(100, &[1, 0]),
+            plus(2, 3)
+        ];
+        let caller = function(1, 2, insts, &[(0..5, Terminator::Return(Some(4)))]);
+        let mut funcs = alloc::vec![caller, callee];
+        funcs[0].is_internal = false;
+        run(&mut funcs, 32, Target::LinuxX64.abi(), &BTreeMap::new());
+        calls_to(&funcs[0], 100)
+    };
+    assert_eq!(calls_left(8, false), 0);
+    assert_eq!(calls_left(6, true), 2);
+    assert_eq!(calls_left(5, true), 0);
+}
+
 /// A call-free (pooled) callee spliced at 8 sites grows the caller's
 /// frame by one region, not one per site.
 #[test]
@@ -779,6 +969,7 @@ fn a_large_frame_callee_stays_out_of_a_small_caller() {
                 stack,
                 repacked: false,
                 marked_past_budget: true,
+                split: None,
             },
             abi,
             &BTreeMap::new(),
@@ -1168,6 +1359,27 @@ fn self_recursive_callee_is_rejected() {
     assert_eq!(reason, "self-recursive");
 }
 
+/// A recursive caller's frame is charged for the cells that its code names.
+/// One that earlier passes emptied takes a small callee, one that holds an
+/// object of that size does not.
+#[test]
+fn a_recursive_caller_is_judged_by_the_cells_it_uses() {
+    let cells = RECURSIVE_FRAME_SLOTS + 8;
+    let recursive = || {
+        let mut f = summing_caller(1, 100, 2);
+        f.insts[0] = call_to(1);
+        f.locals = cells;
+        f
+    };
+    let calls_left = |caller: FunctionSsa| {
+        let mut funcs = alloc::vec![caller, flat_leaf(100, 0)];
+        run(&mut funcs, 32, Target::LinuxX64.abi(), &BTreeMap::new());
+        calls_to(&funcs[0], 100)
+    };
+    assert_eq!(calls_left(recursive()), 0);
+    assert_eq!(calls_left(with_own_object(recursive(), cells)), 1);
+}
+
 /// A byte-access helper the way the byte-merge pass leaves it: one
 /// wide load plus a byte-order reversal carrying the result, with
 /// the superseded per-byte tree still in the arena unread.
@@ -1375,13 +1587,15 @@ fn expanded_body_over_the_cap_stays_out_of_line() {
     assert_eq!(emitted_inst_count(&mid), 3);
     let funcs = alloc::vec![leaf, mid];
     let sccs = call_graph_sccs(&funcs);
+    let read: Vec<&FunctionSsa> = funcs.iter().collect();
+    let own: Vec<_> = funcs.iter().map(|f| Some(emitted_inst_count(f))).collect();
     // 3 + 2 * (22 - 1): each site trades its one call for the body.
     assert_eq!(
-        inlined_inst_counts(&funcs, &[true, true], &sccs, 32),
+        inlined_inst_counts(&read, &Indices::new(&funcs), &own, &sccs, 32),
         alloc::vec![22, 45]
     );
     let admitted = |cap: u32| {
-        let e = inlined_inst_counts(&funcs, &[true, true], &sccs, cap);
+        let e = inlined_inst_counts(&read, &Indices::new(&funcs), &own, &sccs, cap);
         (0..2).filter(|&i| e[i] <= cap as usize).count()
     };
     // The leaf fits a cap of 32; the mid-level body does not, though
@@ -1411,8 +1625,10 @@ fn a_call_inside_a_cycle_does_not_expand_the_estimate() {
     let funcs = alloc::vec![mutual(1, 2), mutual(2, 1)];
     let sccs = call_graph_sccs(&funcs);
     assert_eq!(sccs.cyclic, BTreeSet::from([1, 2]));
+    let read: Vec<&FunctionSsa> = funcs.iter().collect();
+    let own: Vec<_> = funcs.iter().map(|f| Some(emitted_inst_count(f))).collect();
     assert_eq!(
-        inlined_inst_counts(&funcs, &[true, true], &sccs, 32),
+        inlined_inst_counts(&read, &Indices::new(&funcs), &own, &sccs, 32),
         alloc::vec![2, 2]
     );
 }
@@ -3021,6 +3237,7 @@ fn a_run_without_the_inline_exemption_stops_at_the_budget() {
                 stack: StackGrowth::DEFAULT,
                 repacked: false,
                 marked_past_budget: exempt,
+                split: None,
             },
             abi,
             &BTreeMap::new(),
@@ -3092,14 +3309,25 @@ fn run_repacked(
     code_syms: &BTreeMap<u32, usize>,
     repacked: bool,
 ) {
+    let limits = Limits {
+        cap,
+        stack: StackGrowth::DEFAULT,
+        repacked,
+        marked_past_budget: true,
+        split: None,
+    };
+    run_within(funcs, limits, abi, code_syms);
+}
+
+fn run_within(
+    funcs: &mut [FunctionSsa],
+    limits: Limits,
+    abi: Abi,
+    code_syms: &BTreeMap<u32, usize>,
+) {
     super::run(
         funcs,
-        Limits {
-            cap,
-            stack: StackGrowth::DEFAULT,
-            repacked,
-            marked_past_budget: true,
-        },
+        limits,
         abi,
         code_syms,
         &BTreeMap::new(),
@@ -3459,16 +3687,18 @@ fn a_body_without_callers_holds_no_call_sites() {
         is_internal: true,
         ..f
     };
-    let mut funcs = alloc::vec![
+    let funcs = alloc::vec![
         multi_call_caller(1, 0, 600, 1),
         internal(multi_call_caller(2, 0, 600, 1)),
         internal(multi_call_caller(600, 0, 700, 2)),
         internal(leaf(700)),
     ];
     let indices = Indices::new(&funcs);
+    let called: Vec<Vec<usize>> = funcs.iter().map(direct_targets).collect();
+    let targets = |i: usize| called[i].as_slice();
     for (escaping, of_600) in [(BTreeSet::new(), 1), (BTreeSet::from([2]), 2)] {
         assert_eq!(
-            call_site_counts(&mut funcs, &indices, &escaping),
+            call_site_counts(&funcs, &targets, &indices, &escaping),
             BTreeMap::from([(600, of_600), (700, 2)])
         );
     }
@@ -3540,6 +3770,222 @@ fn a_call_that_ends_its_path_leaves_a_leaf() {
     let returning = guarded_sum(20, Terminator::Jmp(1));
     let raw = emitted_inst_count(&failing);
     assert_eq!(raw, 2 + 4 * 20 + 1 + 3);
-    assert_eq!(emitted_after_cleanup(&failing, 64), raw - 2 * 20);
-    assert_eq!(emitted_after_cleanup(&returning, 64), raw);
+    assert_eq!(emitted_after_cleanup(&failing, raw, 64), raw - 2 * 20);
+    assert_eq!(emitted_after_cleanup(&returning, raw, 64), raw);
+}
+
+/// `n` parameters stored to an object of `n` cells and read back into a sum.
+/// Before it is read, `leaves` may take its address, value 0, away.
+fn sum_through_object(n: u32, leaves: Option<Inst>) -> FunctionSsa {
+    let slot = -i64::from(n) - 2;
+    let mut insts = alloc::vec![Inst::LocalAddr(slot)];
+    for idx in 0..n {
+        let value = insts.len() as ValueId;
+        insts.extend([
+            Inst::ParamRef {
+                idx,
+                kind: LoadKind::I64,
+            },
+            Inst::Store {
+                addr: 0,
+                disp: 8 * idx as i32,
+                value,
+                kind: StoreKind::I64,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            },
+        ]);
+    }
+    insts.extend(leaves);
+    let mut sum = NO_VALUE;
+    for idx in 0..n {
+        let at = insts.len() as ValueId;
+        insts.push(Inst::Load {
+            addr: 0,
+            disp: 8 * idx as i32,
+            kind: LoadKind::I64,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        });
+        if sum == NO_VALUE {
+            sum = at;
+            continue;
+        }
+        insts.push(Inst::Binop {
+            op: BinOp::Add,
+            lhs: sum,
+            rhs: at,
+        });
+        sum = at + 1;
+    }
+    let len = insts.len() as u32;
+    FunctionSsa {
+        ent_pc: 5,
+        n_params: n as usize,
+        locals: i64::from(n) + 2,
+        synthetic_base: 0,
+        multi_cell_slots: alloc::vec![(slot, i64::from(n))],
+        inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); insts.len()],
+        f32_values: alloc::vec![false; insts.len()].into(),
+        blocks: alloc::vec![Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 0..len,
+            terminator: Terminator::Return(Some(sum)),
+        }]
+        .into(),
+        insts: insts.into(),
+        ..Default::default()
+    }
+}
+
+/// The [`settled_form`] of `f` as the judgement of a callee asks for it.
+fn form_of(f: &FunctionSsa, cap: u32, split: super::super::sroa::Budget) -> Option<FunctionSsa> {
+    settled_form(f, emitted_inst_count(f), cap, split)
+}
+
+/// The parts of an object that two calls fill are values. The cleanup stays with the second call
+/// and reads what the first one gave, and what follows the calls runs only where they return.
+#[test]
+fn a_settled_body_keeps_the_cleanup_of_its_call() {
+    use crate::badc_codegen::ir::{FpMask, LoadKind, OnPanic, StoreKind};
+    use crate::badc_codegen::passes::invokes;
+    use crate::badc_codegen::ssa::build::SsaBuilder;
+    use crate::badc_codegen::target::CallConv;
+    let call = |b: &mut SsaBuilder, callee, args: Vec<ValueId>, on_panic| {
+        let fixed = args.len();
+        let conv = CallConv::Target;
+        let v = b.call(callee, args, fixed, false, FpMask::EMPTY, conv);
+        b.set_on_panic(on_panic);
+        v
+    };
+    let mut b = SsaBuilder::hand_built(10, 0, false);
+    let pair = b.alloc_synthetic_struct(16, 8);
+    let cleanup = b.new_block();
+    let first = call(&mut b, 30, Vec::new(), OnPanic::Leaves);
+    let at = b.local_addr(pair);
+    b.store(at, first, StoreKind::I64);
+    let second = call(&mut b, 31, Vec::new(), OnPanic::Leaves);
+    b.clean_up(cleanup);
+    let behind = b.binop_imm(BinOp::Add, at, 8);
+    b.store(behind, second, StoreKind::I64);
+    let parts = [at, behind].map(|at| b.load(at, LoadKind::I64));
+    let sum = b.binop(BinOp::Add, parts[0], parts[1]);
+    b.return_(sum);
+    b.switch_to(cleanup);
+    let made = b.load(at, LoadKind::I64);
+    call(&mut b, 33, alloc::vec![made], OnPanic::Never);
+    call(&mut b, 34, Vec::new(), OnPanic::GoesOn);
+    b.unreachable();
+    let split = super::super::sroa::Budget {
+        usable: 12,
+        caller: 8,
+        unaligned: true,
+    };
+    let settled = form_of(&b.finish(), 16, split).expect("holds an object");
+    crate::badc_codegen::ssa::verify::check(&settled).unwrap();
+    assert!((settled.insts.iter()).all(|i| !matches!(i, Inst::Load { .. } | Inst::Store { .. })));
+    let to = |callee: usize| {
+        let is_it = |i: &Inst| matches!(i, Inst::Call { target_pc, .. } if *target_pc == callee);
+        settled.insts.iter().position(is_it).map(|v| v as ValueId)
+    };
+    let is_invoke = |b: &&Block| matches!(b.terminator, Terminator::Invoke { .. });
+    let mut landings = settled.blocks.iter().filter(is_invoke);
+    let of_second = landings
+        .next()
+        .and_then(|b| invokes::last_call(&settled, b));
+    assert!(of_second.is_some() && of_second == to(31));
+    assert!(landings.next().is_none());
+    let in_cleanup = to(33).and_then(|v| settled.insts[v as usize].call_operands());
+    assert_eq!(
+        in_cleanup.map(|c| c.args.clone()),
+        to(30).map(|v| alloc::vec![v])
+    );
+}
+
+/// A callee is weighed, charged, and spliced with its small aggregates in
+/// registers. An object whose address leaves the body keeps its cells and
+/// its extent, and only the unused cells around it go. A body that calls has no
+/// form where no object can be split.
+#[test]
+fn a_callee_is_read_with_its_aggregates_in_registers() {
+    let split = super::super::sroa::Budget {
+        usable: 12,
+        caller: 8,
+        unaligned: true,
+    };
+    let form = |f: &FunctionSsa| form_of(f, 16, split).expect("holds an object");
+    let body = sum_through_object(4, None);
+    let settled = form(&body);
+    assert!((settled.insts.iter()).all(|i| !matches!(i, Inst::Load { .. } | Inst::Store { .. })));
+    assert_eq!((settled.locals, settled.multi_cell_slots.len()), (0, 0));
+    assert_eq!(emitted_inst_count(&settled), 4 + 3 + 1);
+    assert_eq!(callee_facts(&settled).frame_cost, 0);
+    assert_eq!(callee_facts(&body).frame_cost, 6);
+
+    let stored = Inst::Store {
+        addr: 1,
+        disp: 0,
+        value: 0,
+        kind: StoreKind::I64,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    };
+    let kept = form(&sum_through_object(4, Some(stored)));
+    assert_eq!(
+        (kept.locals, &kept.multi_cell_slots[..]),
+        (4, &[(-4, 4)][..])
+    );
+    assert!(matches!(kept.insts[0], Inst::LocalAddr(-4)));
+    let mut passed = call_to(900);
+    if let Inst::Call { call, .. } = &mut passed {
+        call.args = alloc::vec![0];
+    }
+    assert!(form_of(&sum_through_object(4, Some(passed)), 16, split).is_none());
+
+    let mandatory = FunctionSsa {
+        is_always_inline: true,
+        ..body.clone()
+    };
+    assert!(form_of(&mandatory, 16, split).is_none());
+
+    // A body of one block without an aggregate is read as it stands. Blocks
+    // in a row count as the one that they become.
+    let row = |n: u32| {
+        let jump = |b: u32| Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 1..1,
+            terminator: match b + 1 < n {
+                true => Terminator::Jmp(b + 1),
+                false => Terminator::Return(Some(0)),
+            },
+        };
+        let mut f = leaf(6);
+        let mut blocks: Vec<Block> = (0..n).map(jump).collect();
+        blocks[0].inst_range = 0..f.insts.len() as u32;
+        f.blocks = blocks.into();
+        f
+    };
+    assert!(form_of(&row(1), 16, split).is_none());
+    assert!(form_of(&row(100), 16, split).is_none());
+    let settled = form_of(&row(40), 16, split).expect("of several blocks");
+    assert_eq!(settled.blocks.len(), 1);
+
+    // The packing names such an object past the cells of the frame.
+    let aligned = FunctionSsa {
+        over_aligned: alloc::vec![crate::badc_codegen::ir::RegionMember {
+            slot: -6,
+            off: 0,
+            size: 32,
+            align: 32,
+        }],
+        frame_align: 32,
+        realign_region_bytes: 32,
+        ..body
+    };
+    assert!(form_of(&aligned, 16, split).is_none());
 }

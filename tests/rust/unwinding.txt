@@ -1731,3 +1731,67 @@ drop 1
 drop 2
 drop 3
 drop 4
+== the cleanups in a body stay with its calls where the body takes the place of a call
+use std::cell::Cell;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+/// Writes its number behind the others when it is dropped.
+struct Note<'a>(&'a Cell<u64>, u64);
+impl Drop for Note<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() * 100 + self.1)
+    }
+}
+#[inline(never)]
+fn checked(x: u64) -> u64 {
+    if x == 3 {
+        std::panic::resume_unwind(Box::new(x))
+    }
+    x * 2
+}
+/// Each caller leaves one arm of the `match`, with calls of its own or none.
+fn turn(kind: u32, v: u64, log: &Cell<u64>) -> u64 {
+    let _turn = Note(log, 10 + v);
+    match kind {
+        0 => checked(v),
+        1 => (0..v).fold(v, |a, x| a.wrapping_mul(31) + x),
+        2 => v.wrapping_mul(v).rotate_left(5) ^ (v << 3) ^ (v >> 2),
+        _ => {
+            let first = Note(log, 20 + checked(v + 1));
+            first.1 ^ checked(v + 2)
+        }
+    }
+}
+fn sum(values: &[u64], log: &Cell<u64>) -> u64 {
+    let _whole = Note(log, 30);
+    let of_one = |&v| {
+        let _one = Note(log, 10 + v);
+        checked(v)
+    };
+    values.iter().map(of_one).sum()
+}
+fn main() {
+    let log = Cell::new(0);
+    let run = |name: &str, values: &[u64], f: &dyn Fn(u64) -> u64| {
+        for &v in values {
+            let result = catch_unwind(AssertUnwindSafe(|| f(v)));
+            println!("{name} {v}: {:?}, dropped {}", result.ok(), log.take());
+        }
+    };
+    run("one call", &[2, 3], &|v| turn(0, v, &log));
+    run("a loop", &[3], &|v| turn(1, v, &log));
+    run("no call", &[3], &|v| turn(2, v, &log));
+    run("two calls", &[5, 2, 1], &|v| turn(3, v, &log));
+    run("a sum", &[4, 3], &|v| sum(&[1, v, 2], &log));
+}
+-- wasm lacks unwinding
+-- prints
+one call 2: Some(4), dropped 12
+one call 3: None, dropped 13
+a loop 3: Some(89406), dropped 13
+no call 3: Some(312), dropped 13
+two calls 5: Some(46), dropped 3215
+two calls 2: None, dropped 12
+two calls 1: None, dropped 2411
+a sum 4: Some(14), dropped 11141230
+a sum 3: None, dropped 111330

@@ -7537,6 +7537,58 @@ void grid(double (*a)[64], double (*b)[64]) {\n\
     m.finish();
 }
 
+/// Helpers that take and return structures of a few words are weighed with
+/// the words in registers, where they end up, so `static inline` ones go into
+/// each of two callers whole.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn helpers_that_pass_small_structures_are_spliced() {
+    const HELPERS: &str = "typedef struct { const unsigned *p; unsigned long n; } Span;\n\
+typedef struct { int some; Span span; } Maybe;\n\
+typedef struct { Span rest; unsigned long size; } Windows;\n\
+static inline Maybe part(Span s, unsigned long from, unsigned long to) {\n\
+    Maybe r = { 0, { 0, 0 } };\n\
+    if (from <= to && to <= s.n) { r.some = 1; r.span.p = s.p + from; r.span.n = to - from; }\n\
+    return r;\n\
+}\n\
+static inline Maybe next(Windows *w) {\n\
+    Maybe first = part(w->rest, 0, w->size);\n\
+    if (!first.some) return first;\n\
+    Maybe rest = part(w->rest, 1, w->rest.n);\n\
+    w->rest = rest.span;\n\
+    return first;\n\
+}\n\
+static inline Maybe nth(Windows *w, unsigned long k) {\n\
+    Maybe rest = part(w->rest, k < w->rest.n ? k : w->rest.n, w->rest.n);\n\
+    w->rest = rest.span;\n\
+    return next(w);\n\
+}\n";
+    let walk = |name: &str, size: u32| {
+        format!(
+            "unsigned long {name}(const unsigned *p, unsigned long n, unsigned long step) {{\n\
+    Windows w = {{ {{ p, n }}, {size} }};\n\
+    unsigned long sum = 0;\n\
+    for (Maybe m = next(&w); m.some; m = nth(&w, step)) sum += m.span.p[0] ^ m.span.p[3];\n\
+    return sum;\n\
+}}\n"
+        )
+    };
+    let src = [HELPERS, &walk("fours", 4), &walk("fives", 5)].concat();
+    let mut m = Misses::default();
+    for name in ["fours", "fives"] {
+        let insns = x64(&src, name);
+        let calls = insns.iter().filter(|i| i.op == 0xE8).count();
+        m.expect(calls == 0, || format!("x86-64 {name}: {calls} calls"));
+        let words = a64(&src, name);
+        let calls = words
+            .iter()
+            .filter(|&&w| w & 0xFC00_0000 == 0x9400_0000)
+            .count();
+        m.expect(calls == 0, || format!("aarch64 {name}: {calls} calls"));
+    }
+    m.finish();
+}
+
 /// A computed-goto dispatch is a cycle entered at every label, no natural
 /// loop. The table address its dispatches read is set once, ahead of the
 /// cycle, where the entry's own dispatch reads it too.

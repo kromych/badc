@@ -147,6 +147,7 @@ impl<'a> Cx<'a> {
             },
             repacked: true,
             marked_past_budget,
+            split: Some(self.split_budget()),
         }
     }
 
@@ -733,6 +734,7 @@ pub(crate) static O0: &[Pass] = &[
                     stack: inline::StackGrowth::DEFAULT,
                     repacked: false,
                     marked_past_budget: true,
+                    split: None,
                 },
                 cx.target.abi(),
                 code_syms,

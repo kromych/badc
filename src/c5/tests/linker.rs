@@ -10247,8 +10247,8 @@ fn asm_template_longer_identifier_keeps_ipa_ranges() {
          extern void run_sign_folded(void);\n\
          extern void run_sign_kept(void);\n\
          extern long work(long, long);\n\
-         static long helper_sz(long p) {{ {} }}\n\
-         static long direct_sz(long p) {{ {} }}\n\
+         __attribute__((noinline)) static long helper_sz(long p) {{ {} }}\n\
+         __attribute__((noinline)) static long direct_sz(long p) {{ {} }}\n\
          long bpf_helper_sz(unsigned v) {{\n\
              __asm__ volatile (\"nop /* bpf_helper_sz */\" ::: \"memory\");\n\
              return helper_sz(v);\n\

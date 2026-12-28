@@ -541,9 +541,85 @@ impl DispMode {
     }
 }
 
+/// `(base, c)` when `v` is `base + c`.
+fn constant_step(func: &FunctionSsa, v: ValueId) -> Option<(ValueId, i64)> {
+    match *func.insts.get(v as usize)? {
+        Inst::BinopI {
+            op: BinOp::Add,
+            lhs,
+            rhs_imm,
+        } => Some((lhs, rhs_imm)),
+        Inst::BinopI {
+            op: BinOp::Sub,
+            lhs,
+            rhs_imm,
+        } => Some((lhs, rhs_imm.checked_neg()?)),
+        _ => None,
+    }
+}
+
+/// What an address is once its constant is a displacement.
+enum Rest {
+    /// The other operand of `base + c`.
+    Base(ValueId),
+    /// The same value, with these operands in the sums that it is made of:
+    /// `(b + c) + x` reads `b + x`.
+    Sums(Vec<(ValueId, [ValueId; 2])>),
+}
+
+impl Rest {
+    /// The operand that takes the place of `addr` in an access.
+    fn of(&self, addr: ValueId) -> ValueId {
+        match *self {
+            Rest::Base(base) => base,
+            Rest::Sums(_) => addr,
+        }
+    }
+}
+
+/// The depth to which the sums of an address are searched for constants.
+const SUM_DEPTH: usize = 4;
+
+/// The constants inside the sum at `v`, and the operands of its additions
+/// without them. An addition below it is a part of it if nothing else reads it.
+fn constants_in_sum(
+    func: &FunctionSsa,
+    counts: &[u32],
+    v: ValueId,
+    depth: usize,
+    sums: &mut Vec<(ValueId, [ValueId; 2])>,
+) -> Option<i64> {
+    let Inst::Binop {
+        op: BinOp::Add,
+        lhs,
+        rhs,
+    } = func.insts[v as usize]
+    else {
+        return Some(0);
+    };
+    let mut operands = [lhs, rhs];
+    let mut total = 0i64;
+    for operand in &mut operands {
+        let c = if let Some((base, c)) = constant_step(func, *operand) {
+            *operand = base;
+            c
+        } else if depth > 0 && counts[*operand as usize] == 1 {
+            constants_in_sum(func, counts, *operand, depth - 1, sums)?
+        } else {
+            0
+        };
+        total = total.checked_add(c)?;
+    }
+    sums.push((v, operands));
+    Some(total)
+}
+
 /// Constant-offset addresses `BinopI(Add, base, c)` whose every use is a
 /// load or store of one consistent width with no existing displacement,
-/// keyed by the address value id and mapping to `(base, c)`. Mirrors
+/// keyed by the address value id and mapping to `base` and `c`. A constant
+/// inside a sum counts as well, as additions wrap: the accesses that differ
+/// by it, as `a(1,j)` and `a(2,j)` do, then share the rest of the address.
+/// WebAssembly adds a displacement without wrapping and keeps the sum. Mirrors
 /// [`foldable_scaled_addresses`]: a shared address -- one `base + c`
 /// feeding both the load and the store of a read-modify-write of the same
 /// field -- folds into every access, so the add drops out, not only the
@@ -563,25 +639,22 @@ fn foldable_displaced_addresses(
     func: &FunctionSsa,
     counts: &[u32],
     mode: DispMode,
-) -> alloc::collections::BTreeMap<ValueId, (ValueId, i64)> {
-    let mut cand: alloc::collections::BTreeMap<ValueId, (ValueId, i64)> =
+    scaled: &alloc::collections::BTreeMap<ValueId, (ValueId, ValueId, u8)>,
+) -> alloc::collections::BTreeMap<ValueId, (Rest, i64)> {
+    let mut cand: alloc::collections::BTreeMap<ValueId, (Rest, i64)> =
         alloc::collections::BTreeMap::new();
-    for (p, inst) in func.insts.iter().enumerate() {
-        let c = match inst {
-            Inst::BinopI {
-                op: BinOp::Add,
-                lhs,
-                rhs_imm,
-            } => Some((*lhs, *rhs_imm)),
-            Inst::BinopI {
-                op: BinOp::Sub,
-                lhs,
-                rhs_imm,
-            } => rhs_imm.checked_neg().map(|c| (*lhs, c)),
-            _ => None,
-        };
-        if let Some((lhs, c)) = c.filter(|&(_, c)| c != 0) {
-            cand.insert(p as ValueId, (lhs, c));
+    for p in 0..func.insts.len() as ValueId {
+        let found = constant_step(func, p).map(|(base, c)| (Rest::Base(base), c));
+        let found = found.or_else(|| {
+            if mode == DispMode::Wasm || scaled.contains_key(&p) {
+                return None;
+            }
+            let mut sums = Vec::new();
+            let c = constants_in_sum(func, counts, p, SUM_DEPTH, &mut sums)?;
+            Some((Rest::Sums(sums), c))
+        });
+        if let Some(found) = found.filter(|&(_, c)| c != 0) {
+            cand.insert(p, found);
         }
     }
     // Per candidate, the width, displacement and alignment bound of each
@@ -946,7 +1019,7 @@ fn fold_round(func: &mut FunctionSsa, mode: DispMode) -> bool {
         } else {
             foldable_scaled_addresses(func, &counts)
         };
-        let displaced = foldable_displaced_addresses(func, &counts, mode);
+        let mut displaced = foldable_displaced_addresses(func, &counts, mode, &scaled);
         let mut rewrites: Vec<(usize, Inst)> = Vec::new();
         for (idx, inst) in func.insts.iter().enumerate() {
             match inst {
@@ -976,11 +1049,11 @@ fn fold_round(func: &mut FunctionSsa, mode: DispMode) -> bool {
                                 abs_base: false,
                             },
                         ));
-                    } else if let Some(&(base, c)) = displaced.get(addr) {
+                    } else if let Some((rest, c)) = displaced.get(addr) {
                         rewrites.push((
                             idx,
                             Inst::Load {
-                                addr: base,
+                                addr: rest.of(*addr),
                                 disp: (i64::from(*disp) + c) as i32,
                                 kind: *kind,
                                 volatile: *volatile,
@@ -1018,11 +1091,11 @@ fn fold_round(func: &mut FunctionSsa, mode: DispMode) -> bool {
                                 abs_base: false,
                             },
                         ));
-                    } else if let Some(&(base, c)) = displaced.get(addr) {
+                    } else if let Some((rest, c)) = displaced.get(addr) {
                         rewrites.push((
                             idx,
                             Inst::Store {
-                                addr: base,
+                                addr: rest.of(*addr),
                                 disp: (i64::from(*disp) + c) as i32,
                                 value: *value,
                                 kind: *kind,
@@ -1039,6 +1112,14 @@ fn fold_round(func: &mut FunctionSsa, mode: DispMode) -> bool {
         let changed = !rewrites.is_empty();
         for (idx, inst) in rewrites {
             func.insts[idx] = inst;
+        }
+        for (rest, _) in displaced.values_mut() {
+            if let Rest::Sums(sums) = rest {
+                for (sum, [lhs, rhs]) in sums.drain(..) {
+                    let op = BinOp::Add;
+                    func.insts[sum as usize] = Inst::Binop { op, lhs, rhs };
+                }
+            }
         }
         changed
     }
@@ -1121,8 +1202,12 @@ mod tests {
 
     /// [`block_of`] after the fold.
     fn folded(insts: alloc::vec::Vec<Inst>) -> alloc::vec::Vec<Inst> {
+        folded_for(DispMode::Aarch64, insts)
+    }
+
+    fn folded_for(mode: DispMode, insts: alloc::vec::Vec<Inst>) -> alloc::vec::Vec<Inst> {
         let mut funcs = vec![block_of(insts)];
-        run(&mut funcs);
+        run_with_mode(&mut funcs, mode);
         funcs.pop().unwrap().insts.to_vec()
     }
 
@@ -1288,6 +1373,44 @@ mod tests {
             "{:?}",
             out[5]
         );
+    }
+
+    /// The constants inside a sum are in the displacements if only accesses
+    /// read it, so two of them that differ by a constant share the sum. One
+    /// that something else reads keeps its constant, as do the sums of
+    /// WebAssembly, which adds a displacement without wrapping.
+    #[test]
+    fn constants_inside_a_sum_are_displacements() {
+        let with = |op, lhs, rhs_imm| Inst::BinopI { op, lhs, rhs_imm };
+        let sum = |lhs, rhs| move |i: &Inst| matches!(*i, Inst::Binop { op: BinOp::Add, lhs: l, rhs: r } if (l, r) == (lhs, rhs));
+        let access = |at, by| move |i: &Inst| matches!(*i, Inst::Load { addr, disp, .. } if (addr, disp) == (at, by));
+        // The doubles at `p + 8 + 24 * i` and at `24 * i + (p + 16) - 24`.
+        let mut insts = pointer_and_index();
+        insts.extend([
+            with(BinOp::Mul, 2, 24),
+            with(BinOp::Add, 0, 8),
+            add(4, 3),
+            load(5, LoadKind::F64),
+            with(BinOp::Add, 0, 16),
+            add(3, 7),
+            with(BinOp::Sub, 8, 24),
+            load(9, LoadKind::F64),
+            Inst::Binop {
+                op: BinOp::Fadd,
+                lhs: 6,
+                rhs: 10,
+            },
+        ]);
+        let out = folded(insts.clone());
+        assert!(sum(0, 3)(&out[5]) && access(5, 8)(&out[6]), "{out:?}");
+        assert!(sum(3, 0)(&out[8]) && access(8, -8)(&out[10]), "{out:?}");
+        let out = folded_for(DispMode::Wasm, insts.clone());
+        assert!(sum(4, 3)(&out[5]) && access(5, 0)(&out[6]), "{out:?}");
+
+        insts.insert(11, store(0, 5, StoreKind::I64));
+        let out = folded(insts);
+        assert!(sum(4, 3)(&out[5]) && access(5, 0)(&out[6]), "{out:?}");
+        assert!(sum(3, 0)(&out[8]) && access(8, -8)(&out[10]), "{out:?}");
     }
 
     /// An offset the access width does not divide folds below 256, where

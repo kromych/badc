@@ -1273,7 +1273,7 @@ fn value_use_mask(func: &FunctionSsa) -> Vec<bool> {
 /// gates measure this, and the splice reproduces this set rather than
 /// copying a superseded tree at every call site. Worklist-iterated so
 /// such a tree drops whole; linear in values plus operand edges.
-fn live_inst_mask(func: &FunctionSsa) -> Vec<bool> {
+pub(super) fn live_inst_mask(func: &FunctionSsa) -> Vec<bool> {
     let in_block = in_block_mask(func);
     let mut uses = vec![0u32; func.insts.len()];
     let bump = |uses: &mut [u32], v: ValueId| {

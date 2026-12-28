@@ -733,6 +733,50 @@ fn main() {}
     }
 }
 
+/// A function that takes a part of a slice has the part in registers, although the library builds
+/// the `Option` on two paths, and a loop over an array has its elements one after the other: no
+/// function here has a frame or a branch back.
+#[test]
+fn small_values_and_loops_of_the_library_leave_no_trace() {
+    const PROGRAM: &str = r#"
+#[unsafe(export_name = "rest")]
+pub fn rest(xs: &[i32], from: usize) -> usize { xs.get(from..).map_or(9, |r| r.len()) }
+#[unsafe(export_name = "value_at")]
+pub fn value_at(c: &[f64; 6], x: f64) -> f64 { c.iter().rev().fold(0.0, |sum, c| sum * x + c) }
+#[unsafe(export_name = "dot")]
+pub fn dot(a: &[f64; 3], b: &[f64; 3]) -> f64 { a.iter().zip(b).map(|(a, b)| a * b).sum() }
+fn main() {}
+"#;
+    let dir = TempDir::new("badc-cli-rust-trace");
+    let src = dir.join("t.rs");
+    std::fs::write(&src, PROGRAM).unwrap();
+    for target in ["linux-x64", "linux-aarch64"] {
+        let target = format!("--target={target}");
+        let args = ["--edition", "2024", "-O", &target, "-S", "-o", "-"];
+        let out = badc().args(args).arg(&src).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        for name in ["rest", "value_at", "dot"] {
+            let label = format!("{name}:");
+            let body = text.lines().skip_while(|l| l.trim() != label).skip(1);
+            let body: Vec<&str> = body
+                .take_while(|l| !l.ends_with(':') || l.starts_with('.'))
+                .collect();
+            let in_frame = |l: &&str| ["%rsp", "%rbp", "[sp"].iter().any(|r| l.contains(r));
+            let jumps = |l: &&str| l.contains(".LBB") && !l.ends_with(':');
+            assert!(!body.is_empty(), "{target} {name}: {text}");
+            assert!(
+                !body.iter().any(in_frame) && (name == "rest" || !body.iter().any(jumps)),
+                "{target} {name}: {body:#?}"
+            );
+        }
+    }
+}
+
 /// Volatile accesses all happen, as often and in the order that the program states, each with
 /// the width of its type, and a loop reads again each time.
 #[test]

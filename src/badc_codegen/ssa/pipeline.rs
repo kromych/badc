@@ -1198,6 +1198,25 @@ pub(crate) static O: &[Pass] = &[
             );
         },
     },
+    // Full unrolling of the loops that inlining made: an iterator's `next`
+    // spliced into the loop that calls it, or a helper called with a constant
+    // count. Their tests are folded to one by now. The subscripts are
+    // constants then, so an array of a few elements splits like any object.
+    Pass {
+        name: "passes::unroll::run inlined",
+        when: |cx, _| cx.walked && cx.native.unroll_loops,
+        run: |cx, funcs| {
+            let budget = cx.split_budget();
+            free_from_each(cx, funcs, |f| {
+                if !passes::unroll::run_one(f) || f.has_seh() {
+                    return Vec::new();
+                }
+                let slots = passes::sroa::run(f, budget, &Default::default());
+                passes::simplify_branches::run_merging(f);
+                slots
+            });
+        },
+    },
     // Devirtualize indirect calls whose targets post-inline SROA and constant
     // folding resolved to `ImmCode`, before IPSCCP and the second inline run
     // can specialize or inline the direct calls.

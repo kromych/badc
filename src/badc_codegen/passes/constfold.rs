@@ -1599,6 +1599,13 @@ fn with_constant(func: &FunctionSsa, v: ValueId, op: BinOp) -> Option<(ValueId, 
     }
 }
 
+/// How far `b` is ahead of `a`, if each is the same value plus a constant.
+fn distance(func: &FunctionSsa, a: ValueId, b: ValueId) -> Option<i64> {
+    let sum = |v| with_constant(func, v, BinOp::Add).unwrap_or((v, 0));
+    let ((x, j), (y, k)) = (sum(a), sum(b));
+    (x == y).then(|| k.wrapping_sub(j))
+}
+
 /// `(n, s)` when `v` is the quotient or the remainder, as `op` says, of a
 /// signed division of `n` by `1 << s`, which truncates (C17 6.5.5p6).
 fn divided_by_power(func: &FunctionSsa, v: ValueId, op: BinOp) -> Option<(ValueId, u32)> {
@@ -1991,6 +1998,15 @@ fn fold_round(func: &mut FunctionSsa) -> bool {
                     rhs_imm: 0,
                 })
             }
+            // Sums that wrap differ as well if what they add to a value does.
+            Inst::Binop {
+                op: op @ (BinOp::Eq | BinOp::Ne),
+                lhs,
+                rhs,
+            } if distance(func, *lhs, *rhs).is_some() => distance(func, *lhs, *rhs).map(|d| {
+                let is_same = d == 0 || func.marks(idx as ValueId).cmp32 && d as i32 == 0;
+                Inst::Imm(i64::from(is_same == (*op == BinOp::Eq)))
+            }),
             // `x + 1` is below `x` where it wraps.
             Inst::Binop { op, lhs, rhs }
                 if wraps_past_end(func, idx, *op, *lhs, *rhs).is_some() =>
@@ -2506,6 +2522,50 @@ mod tests {
             f.insts
         );
         for v in 5..8 {
+            assert!(matches!(f.insts[v], Inst::Binop { .. }), "{:?}", f.insts[v]);
+        }
+    }
+
+    /// Two sums of one value are equal if they add the same, all of it or its
+    /// low word as the comparison reads them. Their order depends on the
+    /// value, and that of two values is not known.
+    #[test]
+    fn sums_of_one_value_are_equal_if_they_add_the_same() {
+        let add = |lhs, rhs_imm| Inst::BinopI {
+            op: BinOp::Add,
+            lhs,
+            rhs_imm,
+        };
+        let param = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I64,
+        };
+        let binop = |op, lhs, rhs| Inst::Binop { op, lhs, rhs };
+        let mut f = fresh(vec![
+            param(0),
+            param(1),
+            add(0, 8),
+            add(0, 24),
+            add(0, 8 + (1 << 32)),
+            add(1, 8),
+            binop(BinOp::Eq, 2, 3),
+            binop(BinOp::Ne, 0, 3),
+            binop(BinOp::Eq, 2, 4),
+            binop(BinOp::Eq, 2, 4),
+            binop(BinOp::Ult, 2, 3),
+            binop(BinOp::Eq, 2, 5),
+        ]);
+        let is_low: Vec<bool> = (0..f.insts.len()).map(|v| v == 9).collect();
+        f.cmp32 = is_low.into();
+        run_one(&mut f);
+        for (v, k) in [(6, 0), (7, 1), (8, 0), (9, 1)] {
+            assert!(
+                matches!(f.insts[v], Inst::Imm(i) if i == k),
+                "{v}: {:?}",
+                f.insts[v]
+            );
+        }
+        for v in 10..12 {
             assert!(matches!(f.insts[v], Inst::Binop { .. }), "{:?}", f.insts[v]);
         }
     }

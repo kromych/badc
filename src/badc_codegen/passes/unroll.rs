@@ -34,7 +34,8 @@
 //! * the trip count evaluates to a constant `<= MAX_TRIP` by abstract
 //!   interpretation of the header condition and latch step over the
 //!   shared VM evaluator (`crate::badc_codegen::ir::eval`), starting from constant phi
-//!   inits;
+//!   inits, or is that of an address which the loop steps to an end at a
+//!   constant distance ([`address_trips`]);
 //! * the expansion is at most `MAX_REGION_INSTS` instructions and
 //!   `MAX_REGION_BLOCKS` blocks.
 //!
@@ -78,7 +79,7 @@ use super::inline::{map_v, remap_inst_operands};
 use super::layout::{natural_loops, rpo_numbers};
 use crate::badc_codegen::ir::eval;
 use crate::badc_codegen::ir::{
-    Block, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId,
+    BinOp, Block, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId,
 };
 
 /// Largest constant trip count that unrolls.
@@ -135,7 +136,8 @@ pub(crate) fn run_partial(
     });
 }
 
-fn run_one(func: &mut FunctionSsa) {
+/// Whether a loop was expanded.
+pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
     // A returns-twice call site must stay unique per source occurrence
     // (C99 7.13.2.1p3).
     if func.has_returns_twice_call
@@ -146,12 +148,13 @@ fn run_one(func: &mut FunctionSsa) {
             .iter()
             .any(|b| matches!(b.terminator, Terminator::AsmGoto { .. }))
     {
-        return;
+        return false;
     }
     let mut implied = false;
+    let mut expanded = false;
     for _ in 0..MAX_LOOPS_PER_FUNC {
-        if emitted_insts(func) > MAX_FUNC_INSTS {
-            return;
+        if emitted_insts(func) > MAX_FUNC_INSTS && live_insts(func) > MAX_FUNC_INSTS {
+            return expanded;
         }
         let plan = match find_unrollable(func) {
             Found::Loop(plan) => plan,
@@ -162,7 +165,7 @@ fn run_one(func: &mut FunctionSsa) {
                 super::simplify_branches::run_implied(func);
                 continue;
             }
-            _ => return,
+            _ => return expanded,
         };
         #[cfg(feature = "codegen_test")]
         if std::env::var("BADC_LOG_UNROLL").is_ok() {
@@ -173,7 +176,7 @@ fn run_one(func: &mut FunctionSsa) {
                 c = plan.shape.chain,
                 e = plan.shape.chain_exits,
                 t = plan.shape.trip,
-                i = shape_inst_count(func, &plan.shape)
+                i = shape_inst_count(func, &plan.shape, plan.only.as_ref())
             );
         }
         expand(func, &plan);
@@ -181,11 +184,14 @@ fn run_one(func: &mut FunctionSsa) {
         // promotion re-runs mem2reg only on functions where unrolling
         // turned an array subscript into a constant offset.
         func.did_unroll = true;
+        expanded = true;
+        fold_chained_adds(func);
         // Fold the copies' index chains before the next round reads a
         // loop bound and before the passes between here and the
         // inliner read a call site's arguments.
         super::constfold::run_one(func);
     }
+    expanded
 }
 
 /// 4x partial unrolling of small single-block counted loops whose constant
@@ -216,17 +222,24 @@ fn partial_unroll_loops(func: &mut FunctionSsa, keep: &dyn Fn(&FunctionSsa) -> B
     }
 }
 
-/// Collapse `(x + c1) + c2` -> `x + (c1 + c2)` after partial unrolling so
-/// chained `i + 1` steps collapse to `i + 1`, `i + 2`, `i + 3`, `i + 4` and
-/// `index_fold::fold_indexed_disp` folds all four into SIB displacements.
+/// Read `(x + a) + b` as `x + (a + b)`, so that what each copy adds to a
+/// counter or an address is one constant away from where the loop started.
 fn fold_chained_adds(func: &mut FunctionSsa) {
-    for v in 0..func.insts.len() {
-        let Inst::BinopI {
-            op: crate::badc_codegen::ir::BinOp::Add,
+    let sum = |func: &FunctionSsa, v: ValueId| match func.insts[v as usize] {
+        Inst::BinopI {
+            op: BinOp::Add,
             lhs,
-            rhs_imm: c2,
-        } = func.insts[v]
-        else {
+            rhs_imm,
+        } => Some((lhs, rhs_imm)),
+        Inst::BinopI {
+            op: BinOp::Sub,
+            lhs,
+            rhs_imm,
+        } => Some((lhs, rhs_imm.checked_neg()?)),
+        _ => None,
+    };
+    for v in 0..func.insts.len() as ValueId {
+        let Some((lhs, c2)) = sum(func, v) else {
             continue;
         };
         let inner = match func.insts[lhs as usize] {
@@ -238,17 +251,13 @@ fn fold_chained_adds(func: &mut FunctionSsa) {
             } => value,
             _ => lhs,
         };
-        if let Inst::BinopI {
-            op: crate::badc_codegen::ir::BinOp::Add,
-            lhs: base,
-            rhs_imm: c1,
-        } = func.insts[inner as usize]
-            && let Some(sum) = c1.checked_add(c2)
+        if let Some((base, c1)) = sum(func, inner)
+            && let Some(rhs_imm) = c1.checked_add(c2)
         {
-            func.insts[v] = Inst::BinopI {
-                op: crate::badc_codegen::ir::BinOp::Add,
+            func.insts[v as usize] = Inst::BinopI {
+                op: BinOp::Add,
                 lhs: base,
-                rhs_imm: sum,
+                rhs_imm,
             };
         }
     }
@@ -267,7 +276,7 @@ fn exact_affine_trip(func: &FunctionSsa, c: &Counter) -> Option<usize> {
         } => value,
         _ => v,
     };
-    let binop_imm = |v: ValueId| -> Option<(crate::badc_codegen::ir::BinOp, ValueId, i64)> {
+    let binop_imm = |v: ValueId| -> Option<(BinOp, ValueId, i64)> {
         match func.insts[v as usize] {
             Inst::BinopI { op, lhs, rhs_imm } => Some((op, lhs, rhs_imm)),
             Inst::Binop { op, lhs, rhs } => {
@@ -281,12 +290,7 @@ fn exact_affine_trip(func: &FunctionSsa, c: &Counter) -> Option<usize> {
         }
     };
     let (cond_op, cond_lhs, bound) = binop_imm(c.cond)?;
-    if !matches!(
-        cond_op,
-        crate::badc_codegen::ir::BinOp::Lt
-            | crate::badc_codegen::ir::BinOp::Ult
-            | crate::badc_codegen::ir::BinOp::Ne
-    ) {
+    if !matches!(cond_op, BinOp::Lt | BinOp::Ult | BinOp::Ne) {
         return None;
     }
     let iv_phi = strip_ext(cond_lhs);
@@ -295,11 +299,7 @@ fn exact_affine_trip(func: &FunctionSsa, c: &Counter) -> Option<usize> {
         return None;
     };
     let (step_op, step_lhs, step) = binop_imm(strip_ext(back))?;
-    if step_op != crate::badc_codegen::ir::BinOp::Add
-        || strip_ext(step_lhs) != iv_phi
-        || step <= 0
-        || bound <= i0
-    {
+    if step_op != BinOp::Add || strip_ext(step_lhs) != iv_phi || step <= 0 || bound <= i0 {
         return None;
     }
     if i0 < 0 || bound > i32::MAX as i64 {
@@ -626,18 +626,28 @@ fn find_unrollable(func: &FunctionSsa) -> Found {
     let preds = graph.preds();
     let rpo = rpo_numbers(func);
     let loops = natural_loops(func, &idom, &preds, &rpo);
+    let mut live: Option<Vec<bool>> = None;
     let plan = loops.iter().find_map(|l| {
-        let shape = try_shape(func, l.header, &l.body, &preds).filter(|s| {
-            let cap = if s.chain_exits.iter().any(Option::is_some) {
-                MAX_EXIT_REGION_INSTS
-            } else {
-                MAX_REGION_INSTS
-            };
-            s.trip <= MAX_TRIP
-                && (s.trip + 1) * shape_inst_count(func, s) <= cap
-                && s.region_blocks() <= MAX_REGION_BLOCKS
-        })?;
-        Expansion::build(func, shape, &preds)
+        let shape = try_shape(func, l.header, &l.body, &preds)
+            .filter(|s| s.trip <= MAX_TRIP && s.region_blocks() <= MAX_REGION_BLOCKS)?;
+        let cap = if shape.chain_exits.iter().any(Option::is_some) {
+            MAX_EXIT_REGION_INSTS
+        } else {
+            MAX_REGION_INSTS
+        };
+        // Inlining leaves many dead values. A loop that is too large with
+        // them is measured, and copied, without.
+        let fits = |n: usize| (shape.trip + 1) * n <= cap;
+        let only = if fits(shape_inst_count(func, &shape, None)) {
+            None
+        } else {
+            let live = live.get_or_insert_with(|| super::inline::live_inst_mask(func));
+            if !fits(shape_inst_count(func, &shape, Some(live))) {
+                return None;
+            }
+            Some(taken(func, &l.body, live.clone()))
+        };
+        Expansion::build(func, shape, &preds, only)
     });
     if let Some(plan) = plan {
         return Found::Loop(Box::new(plan));
@@ -665,16 +675,45 @@ fn find_unrollable(func: &FunctionSsa) -> Found {
     }
 }
 
-fn shape_inst_count(func: &FunctionSsa, s: &LoopShape) -> usize {
+/// The `live` values, and the ones of the loop `body` that an instruction
+/// outside of it names: a dead one has operands, too.
+fn taken(func: &FunctionSsa, body: &[BlockId], mut live: Vec<bool>) -> Vec<bool> {
+    let mut work: Vec<ValueId> = Vec::new();
+    for (b, block) in func.blocks.iter().enumerate() {
+        if body.binary_search(&(b as BlockId)).is_err() {
+            for v in block.inst_range.clone() {
+                func.insts[v as usize].for_each_operand(|v| work.push(v));
+            }
+            block.terminator.for_each_operand(|v| work.push(v));
+        }
+    }
+    let is_inside = |v: ValueId| {
+        let holds = |&b: &BlockId| func.blocks[b as usize].inst_range.contains(&v);
+        body.iter().any(holds)
+    };
+    while let Some(v) = work.pop() {
+        if live.get(v as usize) == Some(&false) && is_inside(v) {
+            live[v as usize] = true;
+            func.insts[v as usize].for_each_operand(|v| work.push(v));
+        }
+    }
+    live
+}
+
+fn shape_inst_count(func: &FunctionSsa, s: &LoopShape, live: Option<&Vec<bool>>) -> usize {
     s.blocks()
-        .map(|b| {
-            let r = func.blocks[b as usize].inst_range.clone();
-            func.insts[r.start as usize..r.end as usize]
-                .iter()
-                .filter(|i| !i.is_lifetime_marker())
-                .count()
-        })
-        .sum()
+        .flat_map(|b| func.blocks[b as usize].inst_range.clone())
+        .filter(|&v| !func.insts[v as usize].is_lifetime_marker())
+        .filter(|&v| live.is_none_or(|live| live[v as usize]))
+        .count()
+}
+
+/// [`emitted_insts`] less the dead values.
+fn live_insts(func: &FunctionSsa) -> usize {
+    let live = super::inline::live_inst_mask(func);
+    (func.insts.iter().zip(live))
+        .filter(|(inst, live)| *live && !inst.is_lifetime_marker())
+        .count()
 }
 
 /// Instructions the emit issues for `func`. The budgets above are in
@@ -783,7 +822,91 @@ impl Counter {
             self.is_bz,
             &self.phis,
         )
+        .or_else(|| address_trips(func, self))
     }
+}
+
+/// The place that an address is a constant distance from. Two values of the
+/// same origin are as far apart as their distances from it, wherever it is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Value(ValueId),
+    Slot(i64),
+    Data(i64),
+}
+
+fn origin(func: &FunctionSsa, mut v: ValueId) -> (Origin, i64) {
+    let mut distance = 0i64;
+    for _ in 0..16 {
+        match func.insts[v as usize] {
+            Inst::Copy {
+                value,
+                is_fp: false,
+            } => v = value,
+            Inst::BinopI {
+                op: BinOp::Add,
+                lhs,
+                rhs_imm,
+            } => (v, distance) = (lhs, distance.wrapping_add(rhs_imm)),
+            Inst::BinopI {
+                op: BinOp::Sub,
+                lhs,
+                rhs_imm,
+            } => (v, distance) = (lhs, distance.wrapping_sub(rhs_imm)),
+            _ => break,
+        }
+    }
+    let is_foreign = || func.extern_imm_data_refs.iter().any(|&(at, _)| at == v);
+    let origin = match func.insts[v as usize] {
+        Inst::LocalAddr(slot) => Origin::Slot(slot),
+        Inst::ImmData(at) if !is_foreign() => Origin::Data(at),
+        _ => Origin::Value(v),
+    };
+    (origin, distance)
+}
+
+/// The trips of a loop that adds a constant to an address until it is equal
+/// to an end, where start and end have the same origin: the distance, if it
+/// is a whole number of steps. All of it is modulo 2^64, as the addition is.
+fn address_trips(func: &FunctionSsa, c: &Counter) -> Option<usize> {
+    let (mut test, mut exits_on_zero) = (c.cond, c.is_bz == (c.target == c.exit));
+    while let Inst::BinopI {
+        op: op @ (BinOp::Eq | BinOp::Ne),
+        lhs,
+        rhs_imm: 0,
+    } = func.insts[test as usize]
+    {
+        exits_on_zero ^= op == BinOp::Eq;
+        test = lhs;
+    }
+    let Inst::Binop { op, lhs, rhs } = func.insts[test as usize] else {
+        return None;
+    };
+    let exits_when_equal = match op {
+        BinOp::Eq => !exits_on_zero,
+        BinOp::Ne => exits_on_zero,
+        _ => return None,
+    };
+    if !exits_when_equal || super::narrow::is_cmp32(&func.cmp32, test) {
+        return None;
+    }
+    [(lhs, rhs), (rhs, lhs)]
+        .into_iter()
+        .find_map(|(stepped, end)| {
+            let (Origin::Value(phi), lead) = origin(func, stepped) else {
+                return None;
+            };
+            let &(_, init, back) = c.phis.iter().find(|&&(p, _, _)| p == phi)?;
+            let (Origin::Value(from), step) = origin(func, back) else {
+                return None;
+            };
+            let ((start, a), (stop, b)) = (origin(func, init), origin(func, end));
+            let distance = b.wrapping_sub(a).wrapping_sub(lead);
+            // The lowest distance by -1 has no result.
+            let is_whole = from == phi && start == stop && distance.checked_rem(step) == Some(0);
+            let trips = is_whole.then(|| distance / step)?;
+            usize::try_from(trips).ok().filter(|&n| n <= COUNT_CAP)
+        })
 }
 
 fn try_shape(
@@ -889,9 +1012,10 @@ fn try_shape(
 
 /// Constant evaluation of `v` under phi bindings `state`, over the
 /// shared VM operator semantics. Values outside the binding set that
-/// are not constant-computable (loads, calls, other phis, address
-/// immediates, f32 patterns) are unknown. A comparison `cmp32` marks reads
-/// the low words of its operands, as the emit issues it.
+/// are not constant-computable (loads, calls, phis of values that are not
+/// all the same constant, address immediates, f32 patterns) are unknown. A
+/// comparison `cmp32` marks reads the low words of its operands, as the
+/// emit issues it.
 pub(crate) fn eval_value(
     func: &FunctionSsa,
     v: ValueId,
@@ -943,6 +1067,7 @@ pub(crate) fn eval_value(
             signed,
         } => eval_value(func, *value, state, cache, depth + 1, cmp32)
             .map(|x| crate::badc_codegen::ir::eval_bit_field(x, *lsb, *width, *signed)),
+        Inst::Phi { .. } => super::constfold::imm_through_phis(&func.insts, &func.f32_values, v),
         _ => None,
     };
     cache.insert(v, r);
@@ -1115,12 +1240,19 @@ struct Expansion {
     /// Dense position of every loop instruction, header phis included.
     loop_pos: Vec<u32>,
     chain_set: BTreeSet<BlockId>,
+    /// The values that the copies take, if not all.
+    only: Option<Vec<bool>>,
 }
 
 impl Expansion {
     /// `None` when a value the loop defines is read where the rebuild
     /// cannot reach or in a register file it cannot name.
-    fn build(func: &FunctionSsa, shape: LoopShape, preds: &Preds) -> Option<Expansion> {
+    fn build(
+        func: &FunctionSsa,
+        shape: LoopShape,
+        preds: &Preds,
+        only: Option<Vec<bool>>,
+    ) -> Option<Expansion> {
         let h = shape.header;
         let n_blocks = func.blocks.len();
         let stride = 1 + shape.chain.len();
@@ -1295,6 +1427,7 @@ impl Expansion {
             need,
             loop_pos,
             chain_set,
+            only,
         })
     }
 
@@ -1531,7 +1664,9 @@ fn emit_region(
             }
         }
         for pc in func.blocks[b as usize].inst_range.clone() {
-            if matches!(func.insts[pc as usize], Inst::Phi { .. }) {
+            if matches!(func.insts[pc as usize], Inst::Phi { .. })
+                || plan.only.as_ref().is_some_and(|only| !only[pc as usize])
+            {
                 continue;
             }
             let mut inst = func.insts[pc as usize].clone();
@@ -1832,6 +1967,134 @@ mod tests {
         assert_eq!(returned_imm(&f), Some(45));
     }
 
+    /// A trip count that a phi merges from equal constants, as is left of a
+    /// folded test for an empty loop, is that constant; one of two is not.
+    #[test]
+    fn a_merged_constant_bounds_the_trips() {
+        for (other, unrolls) in [(3, true), (4, false)] {
+            // The loop of `two_phi_loop` counts down from a value merged at
+            // the end of a diamond.
+            let phi = |incoming| Inst::Phi {
+                incoming,
+                kind: LoadKind::I64,
+            };
+            let param = Inst::ParamRef {
+                idx: 0,
+                kind: LoadKind::I64,
+            };
+            let mut f = func_with(
+                vec![
+                    param,
+                    Inst::Imm(3),
+                    Inst::Imm(other),
+                    phi(vec![(1, 1), (2, 2)]),
+                    phi(vec![(3, 3), (5, 5)]),
+                    Inst::BinopI {
+                        op: BinOp::Sub,
+                        lhs: 4,
+                        rhs_imm: 1,
+                    },
+                ],
+                vec![
+                    block(
+                        0..1,
+                        Terminator::Bnz {
+                            cond: 0,
+                            target: 1,
+                            fall_through: 2,
+                        },
+                    ),
+                    block(1..2, Terminator::Jmp(3)),
+                    block(2..3, Terminator::Jmp(3)),
+                    block(3..4, Terminator::Jmp(4)),
+                    block(
+                        4..5,
+                        Terminator::Bnz {
+                            cond: 4,
+                            target: 5,
+                            fall_through: 6,
+                        },
+                    ),
+                    block(5..6, Terminator::Jmp(4)),
+                    block(6..6, Terminator::Return(Some(4))),
+                ],
+            );
+            run_one(&mut f);
+            assert_well_formed(&f);
+            let loops = (f.blocks.iter().enumerate()).any(
+                |(b, block)| matches!(block.terminator, Terminator::Jmp(t) if t <= b as BlockId),
+            );
+            assert_eq!(loops, !unrolls, "{other}: {f:?}");
+        }
+    }
+
+    /// The trips of a loop that steps an address to an end are the distance
+    /// between its start and the end by the step, in either direction. An
+    /// end that the steps do not meet, or that has another origin, bounds
+    /// nothing.
+    #[test]
+    fn a_stepped_address_counts_its_distance() {
+        let binop_i = |op, lhs, rhs_imm| Inst::BinopI { op, lhs, rhs_imm };
+        let trips = |start: i64, end: Inst, step: i64, op| {
+            let param = |idx| Inst::ParamRef {
+                idx,
+                kind: LoadKind::I64,
+            };
+            let phi = Inst::Phi {
+                incoming: vec![(0, 2), (2, 6)],
+                kind: LoadKind::I64,
+            };
+            let test = Inst::Binop { op, lhs: 4, rhs: 3 };
+            let f = func_with(
+                vec![
+                    param(0),
+                    param(1),
+                    binop_i(BinOp::Add, 0, start),
+                    end,
+                    phi,
+                    test,
+                    binop_i(BinOp::Add, 4, step),
+                ],
+                vec![
+                    block(0..4, Terminator::Jmp(1)),
+                    block(
+                        4..6,
+                        Terminator::Bnz {
+                            cond: 5,
+                            target: 3,
+                            fall_through: 2,
+                        },
+                    ),
+                    block(6..7, Terminator::Jmp(1)),
+                    block(7..7, Terminator::Return(None)),
+                ],
+            );
+            let preds = SuccGraph::current(&f).preds();
+            Counter::of(&f, 1, &[1, 2], &preds).unwrap().trips(&f)
+        };
+        let from = |of, distance| binop_i(BinOp::Add, of, distance);
+        assert_eq!(trips(8, from(0, 40), 8, BinOp::Eq), Some(4));
+        assert_eq!(trips(40, from(0, 8), -8, BinOp::Eq), Some(4));
+        assert_eq!(trips(8, from(2, 24), 12, BinOp::Eq), Some(2));
+        assert_eq!(
+            trips(16, binop_i(BinOp::Sub, 0, 16), -16, BinOp::Eq),
+            Some(2)
+        );
+        assert_eq!(trips(8, from(0, 8), 8, BinOp::Eq), Some(0));
+        for (end, step, op) in [
+            (from(0, 44), 8, BinOp::Eq),
+            (from(0, 0), 8, BinOp::Eq),
+            (from(1, 40), 8, BinOp::Eq),
+            (from(0, 40), 8, BinOp::Ne),
+            (from(0, 40), 8, BinOp::Uge),
+            (from(0, 8 + 8 * 65), 8, BinOp::Eq),
+            (from(0, i64::MIN + 8), -1, BinOp::Eq),
+            (from(0, 40), 0, BinOp::Eq),
+        ] {
+            assert_eq!(trips(8, end.clone(), step, op), None, "{end:?} {op:?}");
+        }
+    }
+
     /// A zero fill in the body is cloned into every copy, as a store is.
     #[test]
     fn a_zero_fill_in_the_body_unrolls() {
@@ -1958,7 +2221,7 @@ mod tests {
         }
     }
 
-    /// `two_phi_loop` with `pad` extra body instructions, so the body
+    /// `two_phi_loop` with `pad` extra stores in its body, so the body
     /// size can be set independently of the loop's shape.
     fn padded_loop(bound: i64, pad: usize) -> FunctionSsa {
         let mut f = two_phi_loop(0, bound);
@@ -1966,10 +2229,13 @@ mod tests {
         for k in 0..pad {
             f.insts.insert(
                 body.end as usize + k,
-                Inst::BinopI {
-                    op: BinOp::Add,
-                    lhs: 2,
-                    rhs_imm: k as i64,
+                Inst::StoreLocal {
+                    off: -1,
+                    disp: 0,
+                    value: 2,
+                    kind: StoreKind::I64,
+                    volatile: false,
+                    nsw: false,
                 },
             );
         }
@@ -2021,6 +2287,14 @@ mod tests {
             rolled,
             "expansion past the cap stays rolled"
         );
+        // Unless nothing reads most of it.
+        for inst in &mut f.insts {
+            if let Inst::StoreLocal { value, .. } = *inst {
+                *inst = Inst::Neg(value);
+            }
+        }
+        run_one(&mut f);
+        assert!(f.blocks.len() < rolled, "dead instructions have no size");
     }
 
     #[test]
@@ -2237,6 +2511,31 @@ mod tests {
             "the header-edge operand folds, got {:?}",
             f.insts[header_side as usize]
         );
+    }
+
+    /// The body is too large with the values that nothing reads, so that the
+    /// copies leave them out, but for one that a dead value past the loop names.
+    #[test]
+    fn a_dead_reader_past_the_loop_keeps_the_value_that_it_names() {
+        use crate::badc_codegen::ssa::tape::{At, Insertion, insert};
+        let add = |at, lhs, rhs_imm| Insertion {
+            at,
+            inst: Inst::BinopI {
+                op: BinOp::Add,
+                lhs,
+                rhs_imm,
+            },
+            is_f32: false,
+            copy_of: None,
+        };
+        let mut f = multi_exit_loop(0, 3);
+        let dead: Vec<Insertion> = (0..120).map(|k| add(At::After(6), 2, k + 9)).collect();
+        let first = insert(&mut f, &dead).ids[0];
+        insert(&mut f, &[add(At::Empty(5), first, 1)]);
+        assert!(run_one(&mut f));
+        assert_well_formed(&f);
+        crate::badc_codegen::ssa::verify::after_pass(core::slice::from_ref(&f), "unroll");
+        assert!(f.insts.len() < 40, "{}", f.insts.len());
     }
 
     #[test]

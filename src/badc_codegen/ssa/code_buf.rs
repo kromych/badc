@@ -242,10 +242,13 @@ impl CodeBuf {
 }
 
 impl BranchWindows {
-    /// Block `b` begins: no group is open, and its own flags decide.
-    pub(crate) fn enter_block(&mut self, b: usize) {
-        self.open = None;
-        self.open_from = None;
+    /// Block `b` begins: no group is open but one that a step ahead of it
+    /// opened for its jump, and its own flags decide.
+    pub(crate) fn enter_block(&mut self, b: usize, step_ahead: bool) {
+        if !step_ahead {
+            self.open = None;
+            self.open_from = None;
+        }
         self.here = self.pad.get(b).copied().unwrap_or(true);
         self.here_calls = self.pad_calls.get(b).copied().unwrap_or(true);
     }

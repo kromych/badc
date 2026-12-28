@@ -406,6 +406,9 @@ fn plan_of(
     let mut high: Option<Vec<bool>> = None;
     let mut clear: Option<Vec<bool>> = None;
     let mut materializes = |v: ValueId, op: BinOp, imm: i64| {
+        if super::emit_common::tests_decrement(func, v) {
+            return false;
+        }
         let imm = if target.is_aarch64() {
             let word = crate::badc_codegen::passes::narrow::is_cmp32(&func.cmp32, v);
             crate::badc_codegen::aarch64::emit::cmp_imm_value(imm, word)

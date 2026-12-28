@@ -11171,6 +11171,78 @@ void f(unsigned char *p, int n, int m) {
     assert!(!x.iter().any(|i| at_rsp(&i)), "x64: {x:x?}");
 }
 
+/// The step of a loop that counts down to zero sets the flags that its test
+/// reads, though the test is at the head of the loop. The entry tests the
+/// count itself, and so does a loop that computes something after the step.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
+#[test]
+fn x64_the_step_of_a_countdown_answers_the_test_of_the_loop() {
+    const SRC: &str = "unsigned last(const unsigned char *p, unsigned long n) {\n\
+    unsigned s = 0;\n\
+    while (n != 0) { s = s * 3 + *p++; n--; }\n\
+    return s;\n\
+}\n\
+unsigned narrow(const unsigned char *p, unsigned n) {\n\
+    unsigned s = 0;\n\
+    while (n != 0) { s = s * 3 + *p++; n--; }\n\
+    return s;\n\
+}\n\
+unsigned first(const unsigned char *p, unsigned long n) {\n\
+    unsigned s = 0;\n\
+    while (n != 0) { n--; s = (s ^ p[n]) * 3 + 1; }\n\
+    return s;\n\
+}\n";
+    let is_test = |i: &&X64Insn| matches!(i.op, 0x84 | 0x85);
+    for (name, in_loop) in [("last", 0), ("narrow", 0), ("first", 1)] {
+        let insns = x64(SRC, name);
+        let back = insns.iter().find(|i| i.is_jcc() && i.target() < i.at);
+        let back = back.unwrap_or_else(|| panic!("{name}: {insns:x?}"));
+        let ahead = insns.iter().filter(|i| i.at < back.target());
+        let body = (insns.iter()).filter(|i| (back.target()..back.at).contains(&i.at));
+        assert_eq!(ahead.filter(is_test).count(), 1, "{name}: {insns:x?}");
+        assert_eq!(body.filter(is_test).count(), in_loop, "{name}: {insns:x?}");
+    }
+}
+
+/// One instruction steps the count and answers the test of the loop: one of
+/// the count before the step, whose register the step takes, and one of the
+/// sign of the count after it.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_step_answers_a_test_of_the_count_before_it_and_of_its_sign() {
+    let mut m = Misses::default();
+    for (ty, test) in [
+        ("int", "n-- > 0"),
+        ("int", "n-- >= 1"),
+        ("long long", "n-- > 0"),
+        ("int", "--n >= 0"),
+        ("long long", "--n > -1"),
+    ] {
+        let src = format!(
+            "unsigned f(const unsigned char *p, {ty} n) {{ unsigned a = 1, b = 0;\n\
+             while ({test}) {{ a += *p++; b += a; }} return a ^ b; }}\n"
+        );
+        // A load that steps the pointer, two additions, the step, and the branch.
+        let ws = a64(&src, "f");
+        let length = (0..ws.len())
+            .filter_map(|i| Some((i as i64 - a64_branch(ws[i], i).filter(|b| !b.1)?.0) + 1))
+            .find(|&n| n > 0);
+        m.expect(length == Some(5), || {
+            format!("aarch64 {ty} {test}: {ws:08x?}")
+        });
+        let insns = x64(&src, "f");
+        let back = insns.iter().find(|i| i.is_jcc() && i.target() < i.at);
+        let length = back.map(|b| {
+            let body = |i: &&X64Insn| (b.target()..=b.at).contains(&i.at);
+            insns.iter().filter(body).count()
+        });
+        m.expect(length == Some(6), || {
+            format!("x86-64 {ty} {test}: {insns:x?}")
+        });
+    }
+    m.finish();
+}
+
 /// The fields of an object become values though there are more of them than
 /// registers: the ones that a loop uses are in registers there.
 #[cfg(all(badc_x86_64, feature = "optimizer"))]

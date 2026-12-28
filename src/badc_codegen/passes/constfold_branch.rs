@@ -532,23 +532,51 @@ pub(crate) fn low_word_xor_to_compare(func: &mut FunctionSsa, is_x86: bool) -> b
 }
 
 /// A branch on a counter `x` whose block computes its decrement `y = x - 1`
-/// tests `y != -1` instead, the same test, when nothing else reads `x` past
-/// `y` and `x` is not live out of the block. `x` then ends at `y`, so the
-/// two share a register, and the decrement can set the flags the branch
-/// reads. Runs after [`strip_zero_test_conds`]: a low-word test compares
-/// the low words.
+/// tests `y` instead when nothing else reads `x` past `y` and `x` is not live
+/// out of the block. `x` then ends at `y`, so the two share a register, and the
+/// decrement can set the flags the branch reads. `x != 0` is `y != -1`. For
+/// signed numbers `x > 0` is `y <u m` with the greatest number `m` of their
+/// width; this takes the place of a comparison only right behind `y`, where the
+/// flags answer it. Runs after [`strip_zero_test_conds`]: a low-word test
+/// compares the low words.
 pub(crate) fn test_decrements(func: &mut FunctionSsa) {
     use crate::badc_codegen::ir::{BinOp, NO_VALUE, ValueId};
+    use crate::badc_codegen::passes::narrow::is_cmp32;
     use crate::badc_codegen::ssa::liveness::{self, AT_END};
     use crate::badc_codegen::ssa::mem2reg::{predecessors, successors};
     use crate::badc_codegen::ssa::operands::compute_use_counts;
     use crate::badc_codegen::ssa::tape::{self, Insertion};
     let live = compute_use_counts(func);
-    let mut cand: alloc::vec::Vec<(BlockId, ValueId, ValueId)> = alloc::vec::Vec::new();
+    struct Test {
+        block: BlockId,
+        x: ValueId,
+        y: ValueId,
+        /// The comparison of `x`, unless the branch reads `x` itself.
+        compare: Option<ValueId>,
+    }
+    let silent = |i: ValueId| {
+        let inst = &func.insts[i as usize];
+        inst.is_lifetime_marker() || live[i as usize] == 0 && func.is_pure(inst)
+    };
+    let mut cand: alloc::vec::Vec<Test> = alloc::vec::Vec::new();
     for (b, block) in func.blocks.iter().enumerate() {
-        let (Terminator::Bz { cond: x, .. } | Terminator::Bnz { cond: x, .. }) = block.terminator
-        else {
+        let (Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. }) = block.terminator else {
             continue;
+        };
+        if cond == NO_VALUE {
+            continue;
+        }
+        let (x, compare) = match func.insts[cond as usize] {
+            Inst::BinopI { op, lhs, rhs_imm }
+                if matches!(
+                    (op, rhs_imm),
+                    (BinOp::Gt | BinOp::Le, 0) | (BinOp::Ge | BinOp::Lt, 1)
+                ) && live[cond as usize] == 1
+                    && block.inst_range.contains(&cond) =>
+            {
+                (lhs, Some(cond))
+            }
+            _ => (cond, None),
         };
         let decrement = |i: &Inst| {
             matches!(*i, Inst::BinopI { op: BinOp::Add, lhs, rhs_imm: -1 }
@@ -557,27 +585,36 @@ pub(crate) fn test_decrements(func: &mut FunctionSsa) {
         let y = (block.inst_range.clone())
             .find(|&i| live[i as usize] > 0 && decrement(&func.insts[i as usize]));
         if let Some(y) = y
-            && x != NO_VALUE
+            && (compare.is_none()
+                || (y + 1..block.inst_range.end).all(|i| Some(i) == compare || silent(i)))
         {
-            cand.push((b as BlockId, x, y));
+            cand.push(Test {
+                block: b as BlockId,
+                x,
+                y,
+                compare,
+            });
         }
     }
     if cand.is_empty() {
         return;
     }
-    let of = cand.iter().map(|c| c.1).collect();
+    let of = cand.iter().map(|c| c.x).collect();
     let (uses, def_block) = liveness::uses_of(func, &of);
     let preds = predecessors(func);
     let mut ins: alloc::vec::Vec<Insertion> = alloc::vec::Vec::new();
-    let mut tests: alloc::vec::Vec<(BlockId, bool)> = alloc::vec::Vec::new();
-    for (b, x, y) in cand {
+    let mut tests: alloc::vec::Vec<(BlockId, bool, Option<ValueId>)> = alloc::vec::Vec::new();
+    for Test {
+        block: b,
+        x,
+        y,
+        compare,
+    } in cand
+    {
         let us = &uses[&x];
-        let past_y = us.iter().filter(|&&(ub, at)| ub == b && at > y).count();
-        let ends = us
-            .iter()
-            .filter(|&&(ub, at)| ub == b && at == AT_END)
-            .count();
-        if past_y != 1 || ends != 1 {
+        let mut past_y = (us.iter()).filter(|&&(ub, at)| ub == b && at > y);
+        let reader = compare.unwrap_or(AT_END);
+        if past_y.next().is_some_and(|&(_, at)| at != reader) || past_y.next().is_some() {
             continue;
         }
         let block = &func.blocks[b as usize];
@@ -590,40 +627,53 @@ pub(crate) fn test_decrements(func: &mut FunctionSsa) {
         if succs.iter().any(|&s| into[s as usize]) {
             continue;
         }
+        let low_word = match compare {
+            Some(c) => is_cmp32(&func.cmp32, c),
+            None => func.low_word_tests.get(b as usize) == Some(&true),
+        };
+        let greatest = crate::badc_codegen::ssa::emit_common::greatest(low_word);
+        let (op, rhs_imm) = match compare.map(|c| &func.insts[c as usize]) {
+            None => (BinOp::Ne, -1),
+            Some(Inst::BinopI {
+                op: BinOp::Gt | BinOp::Ge,
+                ..
+            }) => (BinOp::Ult, greatest),
+            Some(_) => (BinOp::Uge, greatest),
+        };
         ins.push(Insertion {
             at: tape::at_end(func, b),
             inst: Inst::BinopI {
-                op: BinOp::Ne,
+                op,
                 lhs: y,
-                rhs_imm: -1,
+                rhs_imm,
             },
             is_f32: false,
             copy_of: None,
         });
-        let low_word = func
-            .low_word_tests
-            .get(b as usize)
-            .copied()
-            .unwrap_or(false);
-        tests.push((b, low_word));
+        tests.push((b, low_word, compare));
     }
     if ins.is_empty() {
         return;
     }
     let rewrite = tape::insert(func, &ins);
-    for (j, &(b, low_word)) in tests.iter().enumerate() {
+    for (j, &(b, low_word, compare)) in tests.iter().enumerate() {
         let c = rewrite.ids[j];
         if let Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } =
             &mut func.blocks[b as usize].terminator
         {
             *cond = c;
         }
+        if let Some(old) = compare {
+            func.blank(rewrite.remap[old as usize] as usize);
+        }
         if low_word {
             if func.cmp32.len() <= c as usize {
                 func.cmp32.resize(func.insts.len(), false);
             }
             func.cmp32[c as usize] = true;
-            func.low_word_tests[b as usize] = false;
+            if let Some(low_word_test) = func.low_word_tests.get_mut(b as usize) {
+                *low_word_test = false;
+            }
         }
     }
 }

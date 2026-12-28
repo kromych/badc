@@ -1117,21 +1117,22 @@ pub(super) fn emit_post_indexed(
 }
 
 /// The AArch64 side of [`super::ssa::emit_common::flag_steps`]: `adds`
-/// and `subs` set Z, and clear C on a borrow.
+/// and `subs` set N, Z, and V, and clear C on a borrow.
 pub(super) struct A64Steps;
 
 impl super::ssa::emit_common::FlagStepTarget for A64Steps {
     type Cond = Cond;
-    const EQ: Cond = Cond::Eq;
-    const NE: Cond = Cond::Ne;
-    const BORROW: Cond = Cond::Lo;
-    const NO_BORROW: Cond = Cond::Hs;
+    const NEGATIVE: Cond = Cond::Mi;
+    const NOT_NEGATIVE: Cond = Cond::Pl;
     const X86: bool = false;
     fn takes_reg(place: Place) -> bool {
         matches!(place, Place::IntReg(r) if r != 31)
     }
     fn encodes(k: i64) -> bool {
         k.unsigned_abs() < 4096
+    }
+    fn compared(op: BinOp) -> Option<Cond> {
+        compare_cond(op)
     }
 }
 
@@ -1142,7 +1143,7 @@ pub(super) fn flag_steps(
     alloc: &Allocation,
     strict_align: bool,
 ) -> Vec<Option<FlagStep>> {
-    super::ssa::emit_common::flag_steps::<A64Steps>(func, alloc, strict_align)
+    super::ssa::emit_common::flag_steps::<A64Steps>(func, alloc, strict_align, &[])
 }
 
 /// The step or comparison [`flag_steps`] marked; `None` for any other

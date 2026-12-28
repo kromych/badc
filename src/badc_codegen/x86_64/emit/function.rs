@@ -428,7 +428,7 @@ pub(crate) fn emit_function(
             literals: Vec::new(),
         };
         let entry_mark = out.mark();
-        let steps = flag_steps(func, alloc, abi.strict_align);
+        let steps = flag_steps(func, alloc, abi.strict_align, &plan);
         out.cx.code.windows = match padding {
             super::super::BranchPadding::Off => BranchWindows::default(),
             all_jumps => {
@@ -820,7 +820,7 @@ impl FnEmit<'_, '_> {
             );
             // The test and the early return run on every call: they pad
             // where the blocks they stand for do.
-            code.windows.enter_block(exit.test_block as usize);
+            code.windows.enter_block(exit.test_block as usize, false);
             let mut relocs = EarlyRelocs {
                 extern_data_names: self.fcx.extern_data_names,
                 data_fixups: self.out.cx.data_fixups,
@@ -855,7 +855,7 @@ impl FnEmit<'_, '_> {
         }
         // The frame is set up on every entry: it pads where the entry block
         // does.
-        code.windows.enter_block(0);
+        code.windows.enter_block(0, false);
         emit_prologue(
             code,
             func,
@@ -890,7 +890,7 @@ impl FnEmit<'_, '_> {
             exit_at,
             self.out.cx.ssa_line_rows,
         );
-        code.windows.enter_block(exit.exit_block as usize);
+        code.windows.enter_block(exit.exit_block as usize, false);
         let mut relocs = EarlyRelocs {
             extern_data_names: self.fcx.extern_data_names,
             data_fixups: self.out.cx.data_fixups,
@@ -1166,7 +1166,12 @@ impl FnEmit<'_, '_> {
             self.out.cx.code.begin_block();
         }
         self.out.cx.code.label_block(block_idx as u32);
-        self.out.cx.code.windows.enter_block(block_idx);
+        let is_answered = |cond: super::super::ir::ValueId| {
+            matches!(func.insts[cond as usize], Inst::Phi { .. })
+                && self.flag_steps[cond as usize].is_some()
+        };
+        let step_ahead = (block.terminator.operand()).is_some_and(is_answered);
+        (self.out.cx.code.windows).enter_block(block_idx, step_ahead);
         let at = self.out.cx.code.len();
         self.out.cx.code.windows.prefixes.enter_block(at);
         // A `__try` handler is entered with rsp where the exception left it:
@@ -1692,9 +1697,12 @@ impl FnEmit<'_, '_> {
                     negate,
                 } => (taken, other, negate),
             };
-        let owner_block = &func.blocks[owner];
-        let stepped =
-            flag_step_cc(&self.flag_steps, owner_block, cond, negate).map(FusedBranch::Jcc);
+        // A test repeated elsewhere has no step ahead of it for a phi.
+        let is_ahead = matches!(func.insts[cond as usize], Inst::Phi { .. });
+        let stepped = (block_idx == owner || !is_ahead)
+            .then(|| flag_step_cc(&self.flag_steps, &func.blocks[owner], cond, negate))
+            .flatten()
+            .map(FusedBranch::Jcc);
         if let Some(fused) = stepped.or_else(|| fused_branch_cc(func, alloc, cond, negate)) {
             let first = self.open_branch_group(false);
             emit_fused_branch(

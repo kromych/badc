@@ -20,7 +20,7 @@ use crate::badc_codegen::ir::{BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, 
 use crate::badc_codegen::passes::layout::JumpChains;
 use crate::badc_codegen::passes::unroll::{bind_phis, eval_value};
 
-const NO_BLOCK: BlockId = BlockId::MAX;
+pub(crate) const NO_BLOCK: BlockId = BlockId::MAX;
 
 /// Of the 842 rotated loops of the aarch64 fixture corpus 82.8 % test in
 /// one instruction, 94.9 % in two, 99.6 % in four.
@@ -227,6 +227,44 @@ impl BlockPlan {
             _ => return None,
         };
         (!self.falls_into(b, t)).then_some(t)
+    }
+
+    /// Per block, the one ahead of it in the code whose end is the only way
+    /// into it: an edge from elsewhere repeats its test. [`NO_BLOCK`] for a
+    /// block that code jumps to.
+    pub(crate) fn sole_entries(&self, func: &FunctionSsa) -> Vec<BlockId> {
+        let n = func.blocks.len();
+        let mut jumped = pinned_blocks(func);
+        let mut from = alloc::vec![NO_BLOCK; n];
+        for q in (0..n).filter(|&q| !self.skipped[q] && !self.dead[q]) {
+            let targets = |b: usize| {
+                successors(
+                    &func.blocks[b].terminator,
+                    &func.computed_goto_targets,
+                    &func.jump_tables,
+                )
+            };
+            let repeated = self.repeat[q];
+            let own = targets(q).into_iter().map(|s| self.resolve(s));
+            let mut lands: Vec<BlockId> = own.filter(|&h| h != repeated).collect();
+            if repeated != NO_BLOCK {
+                lands.extend(
+                    targets(repeated as usize)
+                        .into_iter()
+                        .map(|s| self.resolve(s)),
+                );
+            }
+            for h in lands {
+                match self.next[q] == h {
+                    true => from[h as usize] = q as BlockId,
+                    false => jumped[h as usize] = true,
+                }
+            }
+        }
+        for (from, _) in from.iter_mut().zip(jumped).filter(|(_, jumped)| *jumped) {
+            *from = NO_BLOCK;
+        }
+        from
     }
 
     fn plan_repeats(&mut self, func: &FunctionSsa, alloc: &Allocation) {

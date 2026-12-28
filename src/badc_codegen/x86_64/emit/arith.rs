@@ -2448,21 +2448,22 @@ pub(super) fn emit_binop_imm(
 }
 
 /// The x86-64 side of [`super::ssa::emit_common::flag_steps`]: `add` and
-/// `sub` set ZF, and CF on a borrow.
+/// `sub` set SF, ZF, and OF, and CF on a borrow.
 pub(super) struct X86Steps;
 
 impl super::ssa::emit_common::FlagStepTarget for X86Steps {
     type Cond = Cc;
-    const EQ: Cc = Cc::E;
-    const NE: Cc = Cc::Ne;
-    const BORROW: Cc = Cc::B;
-    const NO_BORROW: Cc = Cc::Ae;
+    const NEGATIVE: Cc = Cc::S;
+    const NOT_NEGATIVE: Cc = Cc::Ns;
     const X86: bool = true;
     fn takes_reg(place: Place) -> bool {
         matches!(place, Place::IntReg(_))
     }
     fn encodes(k: i64) -> bool {
         i32::try_from(k).is_ok() && k != i64::from(i32::MIN)
+    }
+    fn compared(op: BinOp) -> Option<Cc> {
+        int_cmp_cc(op)
     }
 }
 
@@ -2472,8 +2473,10 @@ pub(super) fn flag_steps(
     func: &FunctionSsa,
     alloc: &Allocation,
     strict_align: bool,
+    plan: &super::ssa::block_plan::BlockPlan,
 ) -> Vec<Option<FlagStep>> {
-    super::ssa::emit_common::flag_steps::<X86Steps>(func, alloc, strict_align)
+    let entries = plan.sole_entries(func);
+    super::ssa::emit_common::flag_steps::<X86Steps>(func, alloc, strict_align, &entries)
 }
 
 /// The step or comparison [`flag_steps`] marked; `None` for any other

@@ -45,6 +45,9 @@ The generators:
   iterators     loops in loops, driven by the result of an inlined function, a
                 flag, or a counter with a constant start, left by `break` and
                 `continue`, with their values read afterwards
+  counts        loops that count up or down in every integer type and test the
+                count before or after the step against any bound, from starts
+                at the ends of the type as well, where the step wraps
   pressure      more values live in a loop than there are registers, of every
                 width and in floating point, with divisors and wide constants
                 that recur, memory operands, selects, and calls
@@ -100,6 +103,7 @@ reference for the Windows hosts.
 
 import argparse
 import itertools
+import operator
 import os
 import platform
 import random
@@ -1505,6 +1509,103 @@ def gen_iterators(rnd):
     return Case({"main.c": src + "        }\n    return 0;\n}\n"}, ["-O1"] + SANITIZE)
 
 
+# --- counts --------------------------------------------------------------------
+
+COUNT_TYPES = [
+    ("signed char", 8, True), ("unsigned char", 8, False), ("short", 16, True), ("int", 32, True), ("int", 32, True),
+    ("unsigned", 32, False), ("long long", 64, True), ("unsigned long long", 64, False),
+]
+COUNT_TESTS = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le,
+               "!=": operator.ne, "==": operator.eq}
+USUAL_COUNTS = [*((-1, op, bound) for op, bound in ((">", 0), (">=", 1), (">=", 0), (">", -1), ("!=", 0), ("!=", -1))),
+                *((1, op, bound) for op, bound in (("<", 0), ("<=", -1), ("!=", 0)))]
+MOST_TRIPS = 100
+
+
+class CountLoop:
+    """A loop of a function, and what it does for a start: the trips, and whether its step leaves the type."""
+
+    def __init__(self, rnd):
+        self.ty, bits, signed = rnd.choice(COUNT_TYPES)
+        self.size = 1 << bits
+        self.low = -self.size // 2 if signed else 0
+        self.step = rnd.choice([-1, 1, -2, 2, -3, 5, -8])
+        self.op = rnd.choice([*COUNT_TESTS])
+        ends = [self.low, self.low + self.size - 1]
+        self.bound = self.fit(rnd.choice([0, 1, -1, 2, self.step, -self.step, rnd.randrange(-9, 10), *ends]))
+        # Most loops are of the forms that one instruction can step and test.
+        if rnd.random() < 0.7:
+            self.step, self.op, bound = rnd.choice(USUAL_COUNTS)
+            self.bound = self.fit(bound)
+        self.form = rnd.randrange(6)
+        near = [0, 1, 2, 3, 7, 40, -1, -2, -40, *(e + d for e in [*ends, self.bound] for d in range(-2, 3))]
+        starts = sorted({self.fit(v) for v in near})
+        ran = [(v, *self.run(v)) for v in rnd.sample(starts, len(starts))]
+        ran = [(v, wraps) for v, ends, wraps in ran if ends][:10]
+        self.starts = [v for v, _ in ran]
+        # C leaves the overflow of a step undefined in `int` and wider signed types only.
+        self.is_defined = not signed or bits < 32 or not any(wraps for _, wraps in ran)
+
+    def fit(self, v):
+        return (v - self.low) % self.size + self.low
+
+    def run(self, n):
+        """Whether the loop ends within `MOST_TRIPS` from `n`, and whether a step left the type."""
+        holds, wraps = COUNT_TESTS[self.op], False
+        if self.form == 2 and not holds(n, self.bound):
+            return True, False
+        for _ in range(MOST_TRIPS):
+            old, n = n, n + self.step
+            wraps |= self.fit(n) != n
+            n = self.fit(n)
+            if not holds(old if self.form in (0, 1, 5) else n, self.bound):
+                return True, wraps
+        return False, wraps
+
+    def constant(self, v):
+        return f"({self.ty}){v}" if abs(v) < 1 << 31 else f"({self.ty}){v % (1 << 64):#x}ull"
+
+    def source(self, rnd):
+        ty, bound = self.ty, self.constant(self.bound)
+        step = f"n = ({ty})((U)n + {self.step % (1 << 64):#x}ull)"
+        if self.is_defined and rnd.random() < 0.7:
+            step = rnd.choice([f"n += {self.step}", f"n -= {-self.step}"])
+        reads = ["7", "*p++", "(U)n", "(U)i", *(["(U)x"] if self.form in (0, 1, 5) else [])]
+        body = f"h = h * 31 + {rnd.choice(reads)}; " + rnd.choice(["", "s += *p++; ", "s += (U)n; ", "i++; "])
+        old, new = f"x {self.op} {bound}", f"n {self.op} {bound}"
+        if self.form == 0 and abs(self.step) == 1 and self.is_defined and "x" not in body:
+            head = f"while (n{'--' if self.step < 0 else '++'} {self.op} {bound}) {{ {body}}}"
+        else:
+            head = [f"while (x = n, {step}, {old}) {{ {body}}}",
+                    f"do {{ {body}x = n; {step}; }} while ({old});",
+                    f"while ({new}) {{ {body}{step}; }}",
+                    f"do {{ {body}{step}; }} while ({new});",
+                    f"while ({step}, {new}) {{ {body}}}",
+                    f"for (;;) {{ x = n; {step}; if (!({old})) break; {body}}}"][self.form]
+        if rnd.random() < 0.3:
+            head = f"for (int r = 0; r < 3; r++) {{ n = start; {head} s ^= (U)n; }}"
+        return (f"({ty} start, const unsigned char *p) {{\n    U h = 1, s = 0;\n    {ty} n = start, x = n;\n"
+                f"    unsigned i = 0;\n    {head}\n"
+                f"    return h ^ s * 5 ^ {rnd.choice(['0', '(U)n', '(U)x', '(U)n * 3'])} ^ i;\n}}\n")
+
+
+def gen_counts(rnd):
+    src = "#include <stdio.h>\ntypedef unsigned long long U;\n"
+    src += f"static const unsigned char data[1024] = {{ {', '.join(str(rnd.randrange(256)) for _ in range(64))} }};\n"
+    calls, starts = "", []
+    for k in range(12):
+        loop = CountLoop(rnd)
+        while len(loop.starts) < 3:
+            loop = CountLoop(rnd)
+        src += f"{rnd.choice(['', 'static '])}__attribute__((noinline)) U f{k}{loop.source(rnd)}"
+        first, starts = len(starts), starts + [f"{v % (1 << 64):#x}ull" for v in loop.starts]
+        calls += (f"    for (int i = {first}; i < {len(starts)}; i++)\n"
+                  f'        printf("f{k}(%llx) = %llu\\n", starts[i], f{k}(({loop.ty})starts[i], data));\n')
+    # The compiler cannot know a start, or it would run the calls itself.
+    src += f"static volatile U starts[] = {{ {', '.join(starts)} }};\n"
+    return Case({"main.c": f"{src}int main(void) {{\n{calls}    return 0;\n}}\n"}, ["-O1"] + SANITIZE)
+
+
 # --- pointers ----------------------------------------------------------------
 
 
@@ -2723,6 +2824,7 @@ GENERATORS = {
     "masks": gen_masks,
     "rotates": gen_rotates,
     "iterators": gen_iterators,
+    "counts": gen_counts,
     "pressure": gen_pressure,
     "pointers": gen_pointers,
     "lanes": gen_lanes,

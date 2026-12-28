@@ -2583,13 +2583,9 @@ pub(crate) enum FlagStep<C> {
 /// The target side of [`flag_steps`].
 pub(crate) trait FlagStepTarget {
     type Cond: Copy;
-    /// The condition of `y == 0`, of `y != 0`, and of the borrow of a
-    /// decrement `y = x - 1` and its absence: a borrow exactly when `x == 0`,
-    /// that is when `y == -1`.
-    const EQ: Self::Cond;
-    const NE: Self::Cond;
-    const BORROW: Self::Cond;
-    const NO_BORROW: Self::Cond;
+    /// The condition of `y < 0` and of `y >= 0`, for a signed `y`.
+    const NEGATIVE: Self::Cond;
+    const NOT_NEGATIVE: Self::Cond;
     /// Whether the flags [`super::selection::flags_survive`] asks after are
     /// x86-64's.
     const X86: bool;
@@ -2597,19 +2593,61 @@ pub(crate) trait FlagStepTarget {
     fn takes_reg(place: Place) -> bool;
     /// Whether the step's add or subtract encodes `k`.
     fn encodes(k: i64) -> bool;
+    /// The condition of the comparison `op` of two integers that a
+    /// subtraction sets the flags for.
+    fn compared(op: super::super::ir::BinOp) -> Option<Self::Cond>;
+}
+
+/// The greatest signed number of the width that a comparison reads.
+pub(crate) fn greatest(w32: bool) -> i64 {
+    if w32 { i32::MAX.into() } else { i64::MAX }
+}
+
+/// Whether `v` tests a decrement `y = x - 1` right ahead of it for `y <u m`,
+/// with [`greatest`] for `m`, or for the opposite: for signed numbers this is
+/// `x > 0`, which the flags of the decrement answer.
+pub(crate) fn tests_decrement(func: &FunctionSsa, v: ValueId) -> bool {
+    use super::super::ir::BinOp;
+    let w32 = crate::badc_codegen::passes::narrow::is_cmp32(&func.cmp32, v);
+    match func.insts[v as usize] {
+        Inst::BinopI {
+            op: BinOp::Ult | BinOp::Uge,
+            lhs,
+            rhs_imm,
+        } if rhs_imm == greatest(w32) => matches!(
+            func.insts[lhs as usize],
+            Inst::BinopI {
+                op: BinOp::Add,
+                rhs_imm: -1,
+                ..
+            } | Inst::BinopI {
+                op: BinOp::Sub,
+                rhs_imm: 1,
+                ..
+            }
+        ),
+        _ => false,
+    }
 }
 
 /// Steps `y = x + k` whose flags answer the branch ending their block: a
-/// zero test of `y` -- the branch condition itself or a fused `==` / `!=`
-/// with 0 -- reads the zero flag, and `y != -1` of `y = x - 1` reads the
-/// borrow, which `x != 0` rules out. Nothing is emitted between the step
-/// and its comparison, and nothing after the step sets the flags. A
-/// low-word test takes the 32-bit form, which only a step whose upper half
-/// nothing reads may.
+/// test of `y` for zero -- the branch condition itself or a fused `==` / `!=`
+/// with 0 -- or for its sign. Those of `y = x - 1` are also those of the
+/// comparison of `x` with 1, so that they answer `y != -1`, which is `x != 0`,
+/// and [`tests_decrement`]. Nothing is emitted between the step and its
+/// comparison, and nothing after the step sets the flags. A low-word test takes
+/// the 32-bit form, which only a step whose upper half nothing reads may.
+///
+/// The step may also end the block ahead of the branch's, as in a loop with
+/// its test at the head, which stands behind the loop's body in the code. The
+/// branch then reads a phi for the step. `sole_entries` has the block ahead
+/// ([`super::block_plan::BlockPlan::sole_entries`]), and none for a target
+/// where the moves between two blocks can set the flags.
 pub(crate) fn flag_steps<T: FlagStepTarget>(
     func: &FunctionSsa,
     alloc: &Allocation,
     strict_align: bool,
+    sole_entries: &[super::super::ir::BlockId],
 ) -> alloc::vec::Vec<Option<FlagStep<T::Cond>>> {
     use super::super::ir::{BinOp, Terminator};
     let mut out = alloc::vec![None; func.insts.len()];
@@ -2629,6 +2667,26 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
     let silent = |u: ValueId| inst_emits_nothing(func, u, alloc);
     let in_reg =
         |v: ValueId| T::takes_reg(alloc.places.get(v as usize).copied().unwrap_or(Place::None));
+    let keeps = |u: ValueId| {
+        silent(u)
+            || alloc.selection.flags(func, u, T::X86, strict_align)
+                == super::selection::FlagEffect::Preserve
+    };
+    // The step at the end of the block ahead of `b` that the phi `cond` is.
+    let step_ahead = |b: usize, cond: ValueId| {
+        let ahead = *sole_entries.get(b)?;
+        let from = func.blocks.get(ahead as usize)?;
+        let Inst::Phi { incoming, .. } = &func.insts[cond as usize] else {
+            return None;
+        };
+        let y = incoming.iter().find(|i| i.0 == ahead)?.1;
+        let is_last = matches!(from.terminator, Terminator::Jmp(t) if t as usize == b)
+            && from.inst_range.contains(&y)
+            && (y + 1..from.inst_range.end).all(keeps)
+            && func.blocks[b].inst_range.clone().all(silent);
+        let moves = is_last.then(|| edge_moves(func, alloc, ahead, b as _))?;
+        (moves.fp_const.is_empty() && moves.pred.is_empty()).then_some(y)
+    };
     for (b, block) in func.blocks.iter().enumerate().skip(1) {
         let (Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. }) = block.terminator else {
             continue;
@@ -2636,9 +2694,10 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
         if !block.inst_range.contains(&cond) {
             continue;
         }
+        let low_word = func.low_word_tests.get(b).copied().unwrap_or(false);
         let (y, answer, w32) = if alloc.selection.branch_fused.get(cond as usize) == Some(&true) {
             let Inst::BinopI {
-                op: op @ (BinOp::Eq | BinOp::Ne),
+                op,
                 lhs: y,
                 rhs_imm,
             } = func.insts[cond as usize]
@@ -2650,27 +2709,29 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
             }
             let decrement = step(y).is_some_and(|(_, k)| k == -1);
             let cc = match (rhs_imm, op) {
-                (0, BinOp::Eq) => T::EQ,
-                (0, _) => T::NE,
-                (-1, BinOp::Eq) if decrement => T::BORROW,
-                (-1, _) if decrement => T::NO_BORROW,
-                _ => continue,
+                (0, BinOp::Eq | BinOp::Ne) => T::compared(op),
+                (0, BinOp::Lt) | (-1, BinOp::Le) => Some(T::NEGATIVE),
+                (0, BinOp::Ge) | (-1, BinOp::Gt) => Some(T::NOT_NEGATIVE),
+                (-1, BinOp::Eq) if decrement => T::compared(BinOp::Ult),
+                (-1, BinOp::Ne) if decrement => T::compared(BinOp::Uge),
+                (_, BinOp::Ult) if tests_decrement(func, cond) => T::compared(BinOp::Ge),
+                (_, BinOp::Uge) if tests_decrement(func, cond) => T::compared(BinOp::Lt),
+                _ => None,
             };
+            if cc.is_none() {
+                continue;
+            }
             (
                 y,
-                Some(cc),
+                cc,
                 crate::badc_codegen::passes::narrow::is_cmp32(&func.cmp32, cond),
             )
+        } else if let Some(y) = step_ahead(b, cond) {
+            (y, T::compared(BinOp::Ne), low_word)
         } else {
-            let keeps = |u: ValueId| {
-                silent(u)
-                    || alloc.selection.flags(func, u, T::X86, strict_align)
-                        == super::selection::FlagEffect::Preserve
-            };
             if !(cond + 1..block.inst_range.end).all(keeps) {
                 continue;
             }
-            let low_word = func.low_word_tests.get(b).copied().unwrap_or(false);
             (cond, None, low_word)
         };
         let Some((x, k)) = step(y) else { continue };

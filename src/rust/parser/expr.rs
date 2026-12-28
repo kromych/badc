@@ -729,8 +729,25 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// Whether what follows is a statement, an element of a list, or a fragment as a whole.
+    fn is_whole_expr(&self) -> bool {
+        self.whole_expr
+            .is_some_and(|(at, _)| at == self.cursor.mark())
+    }
+
+    /// An operand with its prefix operators and what follows it. The attributes before them are
+    /// on all of that (Reference, `expr.attr`).
     fn parse_prefix_expr(&mut self, allow_struct: bool) -> Result<Expr, RustError> {
         let start = self.cur().span;
+        if self.at(&TokenKind::Pound) && self.peek(1).kind == TokenKind::LBracket {
+            let is_whole = self.is_whole_expr();
+            let attrs = self.parse_outer_attrs()?;
+            if !is_whole {
+                self.expect_no_attrs(start)?;
+            }
+            self.check_attrs(&attrs, self.form_of_expr())?;
+            return Ok(self.parse_prefix_expr(allow_struct)?.with_attrs(attrs));
+        }
         // A substituted literal is a unit with its sign.
         if self.at(&TokenKind::Minus) && self.cursor.starts(FragGroup::Literal) {
             self.advance();
@@ -1032,9 +1049,9 @@ impl<'a> Parser<'a> {
         let start = self.cur().span;
 
         // Synthetic invisible fragment wrapper from `macro_rules!` `$x:expr`.
-        let whole = self.whole_expr.filter(|(at, _)| *at == self.cursor.mark());
+        let is_whole = self.is_whole_expr();
         if self.eat(&TokenKind::FragOpen(FragGroup::Expr)) {
-            if whole.is_some() {
+            if is_whole {
                 self.whole_expr = Some((self.cursor.mark(), None));
             }
             let e = self.parse_expr()?;
@@ -1048,16 +1065,6 @@ impl<'a> Parser<'a> {
         if self.at_kw(Kw::Let) {
             let message = "expected expression, found `let` statement";
             return Err(RustError::new(Phase::Parse, start, message));
-        }
-
-        // Optional outer attributes on expressions (e.g. `#[allow(...)] { ... }`).
-        if self.at(&TokenKind::Pound) && self.peek(1).kind == TokenKind::LBracket {
-            let attrs = self.parse_outer_attrs()?;
-            if whole.is_none() {
-                self.expect_no_attrs(start)?;
-            }
-            self.check_attrs(&attrs, self.form_of_expr())?;
-            return Ok(self.parse_primary_expr(allow_struct)?.with_attrs(attrs));
         }
 
         if let Some(q) = self.parse_qualified_expr()? {

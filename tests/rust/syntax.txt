@@ -38,3 +38,35 @@ fn main() {
 -- prints
 u8 4 u8
 7 8
+== attributes on elements that begin with an operator
+macro_rules! list { ($($x:expr),* $(,)?) => { [$($x),*] } }
+macro_rules! call { ($($x:expr),* $(,)?) => { max($($x),*) } }
+fn max(a: &u8, b: &u8) -> u8 { *a.max(b) }
+struct P<'a>(&'a u8, u8);
+fn main() {
+    let a = [&1u8, #[cfg(all())] &2, #[cfg(any())] &3];
+    let b = vec![&1u8, #[cfg(all())] &2, #[cfg(any())] &3];
+    let c = list![&1u8, #[cfg(all())] &2, #[cfg(any())] &3];
+    println!("{a:?} {b:?} {c:?}");
+    println!("{}", max(&1, #[cfg(all())] &2, #[cfg(any())] &3));
+    println!("{}", call!(&1, #[cfg(all())] &2, #[cfg(any())] &3));
+    let p = P(#[cfg(all())] &2, #[cfg(any())] 3, #[cfg(all())] 4);
+    println!("{} {}", p.0, p.1);
+    let d = vec![#[cfg(all())] -1i8, #[cfg(all())] !0, #[allow(unused)] *&5, #[cfg(any())] nowhere(), #[cfg(all())] (6)];
+    println!("{d:?} {:?}", list![#[allow(unused)] a.len(), #[cfg(all())] b[0].count_ones().max(1).swap_bytes().count_ones().to_string().len()]);
+}
+-- prints
+[1, 2] [1, 2] [1, 2]
+2
+2
+2 4
+[-1, -1, 5, 6] [2, 1]
+== attributes before an operand of a cast or of an operator
+fn main() {
+    let a = [#[allow(unused)] 1u8 as usize];
+    let b = vec![#[allow(unused)] 1 + 2];
+    let c = 1 + #[allow(unused)] 2;
+    let d = -#[allow(unused)] 2;
+}
+-- error
+2:14 attributes on expressions are experimental

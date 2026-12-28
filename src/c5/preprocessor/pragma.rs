@@ -296,7 +296,7 @@ impl Preprocessor {
         // `push_options`, `loop`, ...) and the C99 6.10.6 `STDC` pragmas
         // (CX_LIMITED_RANGE) are compiler hints
         // / evaluation modes c5 does not act on, and `region` / `endregion`
-        // mark an editor's outline. Accept them on every target rather than
+        // / `mark` make an editor's outline. Accept them on every target rather than
         // warning on every occurrence; everything else falls through to the
         // unknown-pragma warning.
         let directive = args.split('(').next().unwrap_or(args).trim();
@@ -306,7 +306,7 @@ impl Preprocessor {
         }
         if matches!(
             head,
-            "pack" | "once" | "STDC" | "GCC" | "clang" | "region" | "endregion"
+            "pack" | "once" | "STDC" | "GCC" | "clang" | "region" | "endregion" | "mark"
         ) {
             return Ok(());
         }

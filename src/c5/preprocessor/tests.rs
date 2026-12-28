@@ -2849,6 +2849,7 @@ fn pragma_warning_disable_silences_the_ids_it_names() {
 /// headers rely on, and documents `#pragma region` / `#pragma endregion`
 /// as outline markers, which gcc 16 and clang 22 accept silently on every
 /// target; clang for a windows-msvc triple accepts the unit with `-Wall`.
+/// clang accepts `#pragma mark` silently on every target, too.
 #[test]
 fn pragma_warning_expands_its_ids_and_region_is_silent() {
     let mut pp = Preprocessor::new("windows-x64", Target::WindowsX64, "0.1.0");
@@ -2863,11 +2864,12 @@ fn pragma_warning_expands_its_ids_and_region_is_silent() {
          #pragma warning(pop)\n\
          #pragma region\n\
          #pragma endregion trailing text\n\
+         #pragma mark --- Attribute keys ---\n\
          {UNKNOWN_PRAGMA_LINE}"
     );
     let _ = pp.process(&src).expect("preprocessor failed");
     assert_eq!(codes(&pp), vec![UNKNOWN_PRAGMA]);
-    assert_eq!(pp.sink.diagnostics()[0].loc.as_ref().unwrap().line, 11);
+    assert_eq!(pp.sink.diagnostics()[0].loc.as_ref().unwrap().line, 12);
 }
 
 #[test]

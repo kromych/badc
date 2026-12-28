@@ -354,7 +354,9 @@ pub(in super::super) trait Monitor {
     }
 
     /// The top frame goes to block `to`.
-    fn goto(&mut self, _data: &mut Self::Data, _to: usize) {}
+    fn goto(&mut self, _data: &mut Self::Data, _to: usize) -> Result<(), C5Error> {
+        Ok(())
+    }
 }
 
 /// A run with no observer.
@@ -497,6 +499,11 @@ impl Monitor for Ctfe<'_> {
         v: ValueId,
     ) -> Result<(), C5Error> {
         ctfe_track_addr(mem, frame, v)
+    }
+
+    /// The blocks of a loop can be empty.
+    fn goto(&mut self, _: &mut Self::Data, _: usize) -> Result<(), C5Error> {
+        self.charge()
     }
 }
 
@@ -766,8 +773,10 @@ fn run_frame<'a, H: Host, M: Monitor>(
         }
         match branch(frame, cx.mem, block.terminator) {
             Ok(Flow::Goto(b)) => {
-                if M::OBSERVES {
-                    cx.monitor.goto(data, b);
+                if M::OBSERVES
+                    && let Err(e) = cx.monitor.goto(data, b)
+                {
+                    break 'run Exit::Fault(e);
                 }
                 prev_block = Some(frame.block_idx as u32);
                 frame.block_idx = b;

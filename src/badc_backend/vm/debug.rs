@@ -521,10 +521,11 @@ impl Monitor for Watch<'_> {
         self.stops(data, frame.block_idx, loc)
     }
 
-    fn goto(&mut self, data: &mut FrameDebug, to: usize) {
+    fn goto(&mut self, data: &mut FrameDebug, to: usize) -> Result<(), C5Error> {
         if !data.visited.insert(to) {
             data.revisited = true;
         }
+        Ok(())
     }
 }
 

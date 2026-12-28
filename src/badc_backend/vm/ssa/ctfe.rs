@@ -439,3 +439,37 @@ fn ctfe_run(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::badc_codegen::ir::{Block, Terminator};
+    use crate::badc_codegen::target::Target;
+
+    /// `for (;;) {}` without an instruction in its body.
+    #[test]
+    fn a_loop_of_empty_blocks_uses_up_the_steps() {
+        let empty = Block {
+            start_pc: 0,
+            inst_range: 0..0,
+            terminator: Terminator::Jmp(0),
+            term_src: Default::default(),
+        };
+        let func = FunctionSsa {
+            blocks: alloc::vec![empty].into(),
+            ..FunctionSsa::default()
+        };
+        let cfg = CtfeConfig {
+            step_limit: 100,
+            call_depth_limit: 8,
+            mutable_data_ranges: &[],
+            arg_is_addr: &[],
+            opaque: &Default::default(),
+            static_end: 0,
+            undefined_callees: &Default::default(),
+            index: None,
+        };
+        let result = run_ctfe_call(&[func], &[], 0, &[], Target::LinuxX64, &cfg);
+        assert!(result.unwrap_err().to_string().contains("step limit"));
+    }
+}

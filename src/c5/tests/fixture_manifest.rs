@@ -2540,6 +2540,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("switch_no_jump_tables.c", 0),
     row("syscall_numbers.c", 0).skip(WINDOWS, "the target has no `<sys/syscall.h>`"),
     no_status("syscall_ptr_table.c", NO_ONE_STATUS),
+    row("tests_of_minimums_in_loops.c", 0),
     no_status("trap_seals_unreachable_tail.c", NO_REFERENCE),
     no_status("trigraphs_iso_dialect.c", NO_REFERENCE),
     row("trivial_auto_var_init.c", 0).skip(
@@ -2575,6 +2576,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("unsigned_arith_high_half.c", 0),
     row("unsigned_div_mod.c", 0).skip(WINDOWS, WIN_STATUS),
     row("unsigned_right_shift.c", 0).skip(WINDOWS, WIN_STATUS),
+    row("unsigned_tests_behind_unsigned_tests.c", 0),
     no_status("use_after_free.c", NO_ONE_STATUS),
     row("utf16_utf32_string_literals.c", 0),
     row("va_copy.c", 0),

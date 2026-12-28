@@ -48,7 +48,8 @@ use alloc::vec::Vec;
 use crate::badc_codegen::ssa::mem2reg::SuccGraph;
 
 use crate::badc_codegen::ir::{
-    BinOp, BitCountOp, BlockId, FunctionSsa, Inst, LoadKind, StoreKind, Terminator, ValueId,
+    BinOp, BitCountOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, StoreKind, Terminator,
+    ValueId,
 };
 
 pub(crate) mod iv;
@@ -154,6 +155,114 @@ impl Range {
     /// unsigned reading of the register equals the signed one.
     fn non_negative(self) -> bool {
         self.lo >= 0
+    }
+}
+
+/// Inclusive bounds on a value read as an unsigned integer. One from below
+/// alone leaves the sign bit open, so it has no [`Range`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Unsigned {
+    lo: u64,
+    hi: u64,
+}
+
+/// What [`Facts`] holds of an expression.
+trait Bounds: Copy + PartialEq {
+    const ALL: Self;
+    fn meet(self, other: Self) -> Self;
+}
+
+impl Bounds for Range {
+    const ALL: Range = UNIVERSE;
+    fn meet(self, other: Range) -> Range {
+        Range::meet(self, other)
+    }
+}
+
+impl Bounds for Unsigned {
+    const ALL: Unsigned = Unsigned {
+        lo: 0,
+        hi: u64::MAX,
+    };
+    fn meet(self, other: Unsigned) -> Unsigned {
+        Unsigned {
+            lo: self.lo.max(other.lo),
+            hi: self.hi.min(other.hi),
+        }
+    }
+}
+
+impl Unsigned {
+    fn exact(k: i64) -> Self {
+        Unsigned {
+            lo: k as u64,
+            hi: k as u64,
+        }
+    }
+
+    /// The same values as `r`, if they are all on one side of zero.
+    fn of(r: Range) -> Self {
+        let (Ok(lo), Ok(hi)) = (i64::try_from(r.lo), i64::try_from(r.hi)) else {
+            return Self::ALL;
+        };
+        match (lo < 0) == (hi < 0) {
+            true => Unsigned {
+                lo: lo as u64,
+                hi: hi as u64,
+            },
+            false => Self::ALL,
+        }
+    }
+
+    /// The values plus `k`, if that wraps for none of them.
+    fn moved(self, k: i64) -> Option<Self> {
+        Some(Unsigned {
+            lo: self.lo.checked_add_signed(k)?,
+            hi: self.hi.checked_add_signed(k)?,
+        })
+    }
+
+    /// Both sides of a comparison that holds.
+    fn ordered(self, op: BinOp, other: Self) -> Option<(Self, Self)> {
+        let below = |hi| Unsigned { lo: 0, hi };
+        let above = |lo| Unsigned { lo, hi: u64::MAX };
+        let without = |a: Self, b: Self| match b.lo == b.hi {
+            true if a.lo == b.lo => above(a.lo.saturating_add(1)),
+            true if a.hi == b.lo => below(a.hi.saturating_sub(1)),
+            _ => Self::ALL,
+        };
+        let (l, r) = match op {
+            BinOp::Ult => (
+                below(other.hi.checked_sub(1)?),
+                above(self.lo.checked_add(1)?),
+            ),
+            BinOp::Ule => (below(other.hi), above(self.lo)),
+            BinOp::Ugt | BinOp::Uge => {
+                let (r, l) = other.ordered(swapped(op), self)?;
+                return Some((l, r));
+            }
+            BinOp::Eq => (other, self),
+            BinOp::Ne => (without(self, other), without(other, self)),
+            _ => return None,
+        };
+        Some((self.meet(l), other.meet(r)))
+    }
+
+    /// Whether a comparison holds for all values of both.
+    fn decide(self, op: BinOp, other: Self) -> Option<bool> {
+        let (below, not_above) = (self.hi < other.lo, self.hi <= other.lo);
+        let (above, not_below) = (self.lo > other.hi, self.lo >= other.hi);
+        let is_one = self.lo == self.hi && self == other;
+        let answer = |yes: bool, no: bool| (yes || no).then_some(yes);
+        match op {
+            BinOp::Ult => answer(below, not_below),
+            BinOp::Ule => answer(not_above, above),
+            BinOp::Ugt => answer(above, not_above),
+            BinOp::Uge => answer(not_below, below),
+            BinOp::Eq => answer(is_one, below || above),
+            BinOp::Ne => answer(below || above, is_one),
+            _ => None,
+        }
     }
 }
 
@@ -524,12 +633,11 @@ pub(crate) fn extend_range(kind: LoadKind) -> Option<Range> {
     })
 }
 
-/// Scoped fact map: a range per expression key, with an undo log so the
+/// Scoped fact map: bounds per expression key, with an undo log so the
 /// dominator-tree walk can drop a subtree's facts on the way back up.
-#[derive(Default)]
-struct Facts {
-    live: HashMap<Key, Range>,
-    undo: Vec<(Key, Option<Range>)>,
+struct Facts<B> {
+    live: HashMap<Key, B>,
+    undo: Vec<(Key, Option<B>)>,
     /// Every load key holding a bound, possibly repeated and possibly
     /// stale, so a wipe visits the bounded load facts rather than the map.
     bounded_loads: Vec<Key>,
@@ -537,26 +645,37 @@ struct Facts {
     wipe_visits: usize,
 }
 
-impl Facts {
-    fn get(&self, key: Key) -> Range {
-        self.live.get(&key).copied().unwrap_or(UNIVERSE)
+impl<B> Default for Facts<B> {
+    fn default() -> Self {
+        Facts {
+            live: HashMap::default(),
+            undo: Vec::new(),
+            bounded_loads: Vec::new(),
+            wipe_visits: 0,
+        }
+    }
+}
+
+impl<B: Bounds> Facts<B> {
+    fn get(&self, key: Key) -> B {
+        self.live.get(&key).copied().unwrap_or(B::ALL)
     }
 
-    fn set(&mut self, key: Key, r: Range) {
+    fn set(&mut self, key: Key, r: B) {
         let prev = self.live.insert(key, r);
         self.undo.push((key, prev));
         self.note_bound(key, r);
     }
 
-    fn note_bound(&mut self, key: Key, r: Range) {
-        if is_load_key(key) && !r.is_universe() {
+    fn note_bound(&mut self, key: Key, r: B) {
+        if is_load_key(key) && r != B::ALL {
             self.bounded_loads.push(key);
         }
     }
 
     /// Narrow `key` and report whether the result is empty, which means
     /// the block cannot be entered under this fact.
-    fn narrow(&mut self, key: Key, r: Range) {
+    fn narrow(&mut self, key: Key, r: B) {
         let merged = self.get(key).meet(r);
         self.set(key, merged);
     }
@@ -587,8 +706,8 @@ impl Facts {
         let stale = core::mem::take(&mut self.bounded_loads);
         self.wipe_visits += stale.len();
         for key in stale {
-            if !self.get(key).is_universe() {
-                self.set(key, UNIVERSE);
+            if self.get(key) != B::ALL {
+                self.set(key, B::ALL);
             }
         }
     }
@@ -1196,6 +1315,19 @@ fn read_at(width: Width, r: Range) -> Range {
     if word.contains(r) { r } else { word }
 }
 
+/// The definitions read for the range of a compared value: a sum with a
+/// constant, and the extension under it.
+const SHAPE_DEPTH: usize = 2;
+
+/// The range that the definition of `v` gives it, together with those of its
+/// operands, `depth` definitions deep.
+fn shape_range(func: &FunctionSsa, params: &[Range], v: ValueId, depth: usize) -> Range {
+    match func.insts.get(v as usize) {
+        Some(inst) if depth > 0 => eval(inst, params, |o| shape_range(func, params, o, depth - 1)),
+        _ => UNIVERSE,
+    }
+}
+
 /// What the branch on `cond` says about values on the edge where `cond`
 /// is non-zero (`holds`) or zero: `emit(canonical value, bound)`. The
 /// other operand enters with the range its own shape gives, so a bound
@@ -1216,10 +1348,7 @@ fn edge_bounds(
         width: if low_word { Width::Zext32 } else { Width::Full },
     };
     emit(numbers.of(cond), zero_test);
-    let shape = |v: ValueId| match func.insts.get(v as usize) {
-        Some(inst) => eval(inst, params, |_| UNIVERSE),
-        None => UNIVERSE,
-    };
+    let shape = |v: ValueId| shape_range(func, params, v, SHAPE_DEPTH);
     let (op, lhs, rhs) = match func.insts.get(cond as usize) {
         Some(Inst::BinopI { op, lhs, rhs_imm }) if comparison(*op).is_some() => {
             (*op, *lhs, Err(*rhs_imm))
@@ -2016,7 +2145,7 @@ struct Tables<'a> {
 fn apply_edge(
     func: &FunctionSsa,
     tables: &Tables<'_>,
-    facts: &mut Facts,
+    facts: &mut Facts<Range>,
     epoch: u64,
     pred: BlockId,
     holds: bool,
@@ -2111,9 +2240,72 @@ fn apply_edge(
     }
 }
 
+/// The unsigned order that the edge from `pred` implies: the lesser of two
+/// values is below the greatest that the other can be, and the greater above
+/// the least.
+fn apply_order(
+    func: &FunctionSsa,
+    tables: &Tables<'_>,
+    facts: &Facts<Range>,
+    orders: &mut Facts<Unsigned>,
+    epoch: u64,
+    pred: BlockId,
+    holds: bool,
+) {
+    let canon = tables.numbers.canon.as_slice();
+    let insts = func.insts.as_slice();
+    let (Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. }) =
+        func.blocks[pred as usize].terminator
+    else {
+        return;
+    };
+    let (op, lhs, rhs) = match insts.get(cond as usize) {
+        Some(&Inst::BinopI { op, lhs, rhs_imm }) if comparison(op).is_some() => {
+            (op, lhs, Err(rhs_imm))
+        }
+        Some(&Inst::Binop { op, lhs, rhs }) if comparison(op).is_some() => (op, lhs, Ok(rhs)),
+        // A test of the low word finds a zero there, not in the whole.
+        Some(_) if holds || func.low_word_tests.get(pred as usize) != Some(&true) => {
+            (BinOp::Ne, cond, Err(0))
+        }
+        _ => return,
+    };
+    if lhs != cond && width_of(func, cond, op) != Width::Full {
+        return;
+    }
+    let Some(op) = (if holds { Some(op) } else { negate(op) }) else {
+        return;
+    };
+    let of = |v: ValueId| unsigned_at(facts, orders, tables.def, key_of(func, canon, v), v);
+    let (l, r) = (of(lhs), rhs.map_or_else(Unsigned::exact, of));
+    let Some((l, r)) = l.ordered(op, r) else {
+        return;
+    };
+    for (v, u) in [(Ok(lhs), l), (rhs, r)] {
+        let Ok(v) = v else { continue };
+        orders.narrow(key_of(func, canon, v), u);
+        if tables.load_epoch.get(v as usize) == Some(&epoch)
+            && let Some(ek) = load_expr_key(insts, canon, v)
+        {
+            orders.narrow(ek, u);
+        }
+    }
+}
+
+/// What is known about `v`, read as unsigned, at this walk position.
+fn unsigned_at(
+    facts: &Facts<Range>,
+    orders: &Facts<Unsigned>,
+    def: &[Range],
+    key: Key,
+    v: ValueId,
+) -> Unsigned {
+    Unsigned::of(held(facts, def, key, v)).meet(orders.get(key))
+}
+
 /// What is known about `v` at this walk position: the dominating facts
 /// recorded for its expression, met with what its definition alone says.
-fn held(facts: &Facts, def: &[Range], key: Key, v: ValueId) -> Range {
+fn held(facts: &Facts<Range>, def: &[Range], key: Key, v: ValueId) -> Range {
     facts
         .get(key)
         .meet(*def.get(v as usize).unwrap_or(&UNIVERSE))
@@ -2130,10 +2322,28 @@ pub(crate) fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
     })
 }
 
-fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
+/// What the walk over the dominator tree finds to rewrite.
+#[derive(Default)]
+struct Rewrites {
+    folded: Vec<(u32, i64)>,
+    /// Divisions [`unsigned_form`] applies to.
+    unsigned: Vec<ValueId>,
+    /// Conversions of an unsigned value below 2^63, for which the signed
+    /// conversion, one instruction on every target, gives the same.
+    signed: Vec<ValueId>,
+    /// Zero-test terminators the walk's facts settle: (block, cond is
+    /// non-zero). Applied after the walk so the CFG the tables describe
+    /// stays fixed while facts flow.
+    branch_folds: Vec<(BlockId, bool)>,
+}
+
+/// Visits every instruction with what is known of the values where it runs.
+type Visit<'a> = dyn FnMut(ValueId, &dyn Fn(ValueId) -> Range) + 'a;
+
+fn survey(func: &FunctionSsa, params: &[Range], visit: &mut Visit<'_>) -> Rewrites {
     let n = func.blocks.len();
     if n == 0 {
-        return false;
+        return Rewrites::default();
     }
     let graph = SuccGraph::current(func);
     let idom = crate::badc_codegen::ssa::mem2reg::dominators(func);
@@ -2148,14 +2358,14 @@ fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
             children[d as usize].push(b as BlockId);
         }
     }
-    let mut facts = Facts::default();
-    let mut folded: Vec<(u32, i64)> = Vec::new();
-    // Divisions [`unsigned_form`] applies to.
-    let mut unsigned: Vec<ValueId> = Vec::new();
-    // Zero-test terminators the walk's facts settle: (block, cond is
-    // non-zero). Applied after the walk so the CFG the tables describe
-    // stays fixed while facts flow.
-    let mut branch_folds: Vec<(BlockId, bool)> = Vec::new();
+    let mut facts: Facts<Range> = Facts::default();
+    let mut orders: Facts<Unsigned> = Facts::default();
+    let Rewrites {
+        mut folded,
+        mut unsigned,
+        mut signed,
+        mut branch_folds,
+    } = Rewrites::default();
     // Walk-position memory epoch: bumped at every potential write. A
     // load's recorded epoch says whether its value still equals what a
     // load of the same expression would produce here.
@@ -2169,20 +2379,20 @@ fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
     // reuse after a rewind is unobservable.
     enum Step {
         Enter(BlockId),
-        Leave(usize, u64),
+        Leave([usize; 2], u64),
     }
     let mut stack = alloc::vec![Step::Enter(0)];
     while let Some(step) = stack.pop() {
         let b = match step {
-            Step::Leave(mark, at) => {
+            Step::Leave([mark, order_mark], at) => {
                 facts.rewind(mark);
+                orders.rewind(order_mark);
                 epoch = at;
                 continue;
             }
             Step::Enter(b) => b,
         };
-        let mark = facts.mark();
-        stack.push(Step::Leave(mark, epoch));
+        stack.push(Step::Leave([facts.mark(), orders.mark()], epoch));
         // A block reached from one predecessor carries that edge's
         // condition; with more than one predecessor the paths disagree,
         // and a joined-over path may have written the memory a load
@@ -2208,10 +2418,12 @@ fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
                     load_epoch: &load_epoch,
                     params,
                 };
+                apply_order(func, &tables, &facts, &mut orders, epoch, p, holds);
                 apply_edge(func, &tables, &mut facts, epoch, p, holds);
             }
         } else {
             facts.wipe_loads();
+            orders.wipe_loads();
             epoch += 1;
         }
         let range = func.blocks[b as usize].inst_range.clone();
@@ -2229,6 +2441,7 @@ fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
                     })
                 };
                 facts.wipe_loads();
+                orders.wipe_loads();
                 epoch += 1;
                 for (k, r) in established {
                     facts.set(k, r);
@@ -2236,6 +2449,7 @@ fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
             }
             let insts = func.insts.as_slice();
             let at = |v: ValueId| held(&facts, &def, key_of(func, canon, v), v);
+            visit(pc, &at);
             let key = key_of(func, canon, pc);
             let ekey = load_expr_key(insts, canon, pc);
             let mut r = eval(inst, params, at).meet(held(&facts, &def, key, pc));
@@ -2258,6 +2472,28 @@ fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
                 }
                 _ => None,
             };
+            let order = |v: ValueId| unsigned_at(&facts, &orders, &def, key_of(func, canon, v), v);
+            let decided = decided.or_else(|| match *inst {
+                Inst::BinopI { op, lhs, rhs_imm } if width_of(func, pc, op) == Width::Full => {
+                    order(lhs).decide(op, Unsigned::exact(rhs_imm))
+                }
+                Inst::Binop { op, lhs, rhs } if width_of(func, pc, op) == Width::Full => {
+                    order(lhs).decide(op, order(rhs))
+                }
+                _ => None,
+            });
+            // A constant moves the bounds of what it is added to.
+            let moved = match *inst {
+                Inst::BinopI { op, lhs, rhs_imm } => match op {
+                    BinOp::Add => order(lhs).moved(rhs_imm),
+                    BinOp::Sub => rhs_imm.checked_neg().and_then(|k| order(lhs).moved(k)),
+                    _ => None,
+                },
+                _ => ekey.map(|ek| orders.get(ek)),
+            };
+            if let Some(u) = moved.filter(|&u| u != Unsigned::ALL) {
+                orders.narrow(key, u);
+            }
             if let Inst::BinopI { op, lhs, .. } | Inst::Binop { op, lhs, .. } = inst
                 && let Some(d) = match inst {
                     Inst::BinopI { rhs_imm, .. } => Some(Range::exact(*rhs_imm)),
@@ -2271,6 +2507,14 @@ fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
                 && at(*lhs).non_negative()
             {
                 unsigned.push(pc);
+            }
+            if let Inst::FpCast {
+                kind: FpCastKind::UIntToFp,
+                value,
+            } = inst
+                && at(*value).non_negative()
+            {
+                signed.push(pc);
             }
             // Either the operands' bounds answer the comparison, or the
             // bounds on the expression itself have closed to one value
@@ -2316,6 +2560,21 @@ fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
             stack.push(Step::Enter(c));
         }
     }
+    Rewrites {
+        folded,
+        unsigned,
+        signed,
+        branch_folds,
+    }
+}
+
+fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
+    let Rewrites {
+        folded,
+        unsigned,
+        signed,
+        branch_folds,
+    } = survey(func, params, &mut |_, _| {});
     for &(pc, v) in &folded {
         func.insts[pc as usize] = Inst::Imm(v);
     }
@@ -2324,6 +2583,11 @@ fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
             && let Some(u) = unsigned_form(*op)
         {
             *op = u;
+        }
+    }
+    for &pc in &signed {
+        if let Inst::FpCast { kind, .. } = &mut func.insts[pc as usize] {
+            *kind = FpCastKind::IntToFp;
         }
     }
     // Apply the deferred terminator folds and drop each removed edge's
@@ -2376,6 +2640,180 @@ fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `x <u y` says that `x` is not the greatest value and `y` not zero,
+    /// where it holds and nowhere else.
+    #[test]
+    fn an_unsigned_order_excludes_the_ends() {
+        use crate::badc_codegen::ir::Block;
+        let param = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I64,
+        };
+        let binop_i = |op, lhs, rhs_imm| Inst::BinopI { op, lhs, rhs_imm };
+        let block = |inst_range, terminator| Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range,
+            terminator,
+        };
+        let tests = || {
+            [
+                binop_i(BinOp::Eq, 0, -1),
+                binop_i(BinOp::Ne, 1, 0),
+                binop_i(BinOp::Eq, 1, -1),
+                binop_i(BinOp::Ne, 0, 0),
+            ]
+        };
+        // The first two tests are decided where v0 < v1, the others where
+        // v1 < v0. A signed order decides none.
+        for (op, expected) in [
+            (BinOp::Ult, vec![3, 4]),
+            (BinOp::Uge, vec![7, 8]),
+            (BinOp::Ugt, vec![5, 6]),
+            (BinOp::Ule, vec![9, 10]),
+            (BinOp::Lt, vec![]),
+        ] {
+            let mut insts = vec![param(0), param(1), Inst::Binop { op, lhs: 0, rhs: 1 }];
+            insts.extend(tests());
+            insts.extend(tests());
+            let mut f = FunctionSsa {
+                inst_src: vec![Default::default(); insts.len()],
+                insts: insts.into(),
+                blocks: vec![
+                    block(
+                        0..3,
+                        Terminator::Bnz {
+                            cond: 2,
+                            target: 1,
+                            fall_through: 2,
+                        },
+                    ),
+                    block(3..7, Terminator::Return(Some(3))),
+                    block(7..11, Terminator::Return(Some(7))),
+                ]
+                .into(),
+                ..Default::default()
+            };
+            run_one(&mut f, &[]);
+            let folded: Vec<usize> = (3..11)
+                .filter(|&v| matches!(f.insts[v], Inst::Imm(_)))
+                .collect();
+            assert_eq!(folded, expected, "{op:?}");
+        }
+    }
+
+    /// An unsigned bound from below decides the later tests for less, also
+    /// of the value less a constant, unless that can wrap.
+    #[test]
+    fn an_unsigned_bound_from_below_decides_later_tests() {
+        use crate::badc_codegen::ir::Block;
+        let binop_i = |op, lhs, rhs_imm| Inst::BinopI { op, lhs, rhs_imm };
+        let block = |inst_range, terminator| Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range,
+            terminator,
+        };
+        let insts = vec![
+            Inst::ParamRef {
+                idx: 0,
+                kind: LoadKind::I64,
+            },
+            binop_i(BinOp::Uge, 0, 4),
+            binop_i(BinOp::Ult, 0, 1),
+            binop_i(BinOp::Ne, 0, 3),
+            binop_i(BinOp::Ugt, 0, 4),
+            binop_i(BinOp::Sub, 0, 1),
+            binop_i(BinOp::Uge, 5, 3),
+            binop_i(BinOp::Uge, 5, 4),
+            binop_i(BinOp::Sub, 0, 5),
+            binop_i(BinOp::Uge, 8, 1),
+            binop_i(BinOp::Lt, 0, 1),
+        ];
+        let mut f = FunctionSsa {
+            inst_src: vec![Default::default(); insts.len()],
+            insts: insts.into(),
+            blocks: vec![
+                block(
+                    0..2,
+                    Terminator::Bz {
+                        cond: 1,
+                        target: 2,
+                        fall_through: 1,
+                    },
+                ),
+                block(2..11, Terminator::Return(Some(2))),
+                block(11..11, Terminator::Return(None)),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        run_one(&mut f, &[]);
+        let folded: Vec<(usize, i64)> = (f.insts.iter().enumerate())
+            .filter_map(|(v, i)| match i {
+                Inst::Imm(k) => Some((v, *k)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(folded, [(2, 0), (3, 1), (6, 1)]);
+    }
+
+    /// An unsigned value whose top bit is known to be clear, by its
+    /// definition or by a branch ahead, converts as a signed one.
+    #[test]
+    fn an_unsigned_value_below_the_sign_bit_converts_as_signed() {
+        use crate::badc_codegen::ir::Block;
+        let to_fp = |value| Inst::FpCast {
+            kind: FpCastKind::UIntToFp,
+            value,
+        };
+        let binop_i = |op, lhs, rhs_imm| Inst::BinopI { op, lhs, rhs_imm };
+        let block = |inst_range, terminator| Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range,
+            terminator,
+        };
+        let insts = vec![
+            Inst::ParamRef {
+                idx: 0,
+                kind: LoadKind::I64,
+            },
+            binop_i(BinOp::Shru, 0, 1),
+            to_fp(1),
+            to_fp(0),
+            binop_i(BinOp::Ult, 0, 1000),
+            to_fp(0),
+            to_fp(0),
+        ];
+        let mut f = FunctionSsa {
+            inst_src: vec![Default::default(); insts.len()],
+            insts: insts.into(),
+            blocks: vec![
+                block(
+                    0..5,
+                    Terminator::Bnz {
+                        cond: 4,
+                        target: 1,
+                        fall_through: 2,
+                    },
+                ),
+                block(5..6, Terminator::Return(Some(5))),
+                block(6..7, Terminator::Return(Some(6))),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        run_one(&mut f, &[]);
+        let kinds: Vec<_> = (f.insts.iter())
+            .filter_map(|i| match i {
+                Inst::FpCast { kind, .. } => Some(*kind == FpCastKind::IntToFp),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kinds, [true, false, true, false]);
+    }
 
     /// A narrow read is bounded by its width wherever it reads: a frame
     /// object's field past the slot's base, and an indexed element.
@@ -3821,7 +4259,7 @@ mod tests {
         const N: u32 = 4096;
         let bound = Range { lo: 0, hi: 255 };
         let load = |i: u32| -> Key { (5, i, 0, 0) };
-        let mut facts = Facts::default();
+        let mut facts: Facts<Range> = Facts::default();
         for i in 0..N {
             facts.set(opaque_key(i), bound);
             facts.set(load(i), bound);

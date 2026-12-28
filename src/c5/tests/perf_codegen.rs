@@ -13323,6 +13323,76 @@ fn a_constant_count_is_not_checked_before_the_vector_loop() {
     assert!(is_back, "{insns:x?}");
 }
 
+/// A 64-bit counter below a bound that a 32-bit value and a constant make fits
+/// in 32 bits, so a subscript of its low word is the counter, and the loop
+/// takes vectors. Below any 64-bit bound the low word can wrap.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_counter_below_a_32_bit_bound_is_its_low_word() {
+    const SRC: &str = "typedef long long big;\n\
+void narrow(double *restrict x, const double *restrict y, int n) {\n\
+    big end = (big)(n - 1) + 1;\n\
+    for (big i = 0; i < end; i++) x[(int)i] += y[(int)i];\n\
+}\n\
+void any(double *restrict x, const double *restrict y, big end) {\n\
+    for (big i = 0; i < end; i++) x[(int)i] += y[(int)i];\n\
+}\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        for (name, vector) in [("narrow", true), ("any", false)] {
+            let dump = ssa_dump_for(SRC, name, target, true);
+            assert_eq!(dump.contains("kind=V"), vector, "{target:?}\n{dump}");
+        }
+    }
+}
+
+/// An unsigned 64-bit value known to be below 2^63 converts to floating point
+/// with the signed instruction, as x86-64 has no other; any other value takes
+/// the sequence that halves it first.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_conversion_of_a_small_unsigned_value_has_no_branch() {
+    const SRC: &str = "typedef unsigned long long word;\n\
+double shifted(word x) { return (double)(x >> 3); }\n\
+float product(unsigned x, unsigned y) { return (float)((word)x * (y & 0xffff)); }\n\
+double tested(word x) { return x < 100 ? (double)x : 0.5; }\n\
+double any(word x) { return (double)x; }\n";
+    let conversions = |name| {
+        let insns = x64(SRC, name);
+        let is_conversion = |i: &&X64Insn| i.op == 0x0F2A;
+        insns.iter().filter(is_conversion).count()
+    };
+    assert_eq!(
+        ["shifted", "product", "tested", "any"].map(conversions),
+        [1, 1, 1, 2]
+    );
+}
+
+/// The smaller of two values is not above either of them, so a test for that
+/// goes, and with it the call it guards. One against another value stays.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_minimum_is_not_tested_against_its_operands() {
+    const SRC: &str = "void trap(void);\n\
+int at_most(const int *p, unsigned long n, unsigned long at) {\n\
+    unsigned long from = at < n ? at : n;\n\
+    if (from > n) trap();\n\
+    if (from > at) trap();\n\
+    return p[from];\n\
+}\n\
+int half(const int *p, unsigned long n, unsigned long at) {\n\
+    unsigned long from = at < n ? at : n;\n\
+    if (from > n / 2) trap();\n\
+    return p[from];\n\
+}\n";
+    let calls = |name| {
+        let on_x64 = x64(SRC, name).iter().filter(|i| i.op == 0xE8).count();
+        let is_call = |w: &&u32| **w & 0xFC00_0000 == 0x9400_0000;
+        (on_x64, a64(SRC, name).iter().filter(is_call).count())
+    };
+    assert_eq!(calls("at_most"), (0, 0));
+    assert_eq!(calls("half"), (1, 1));
+}
+
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn loop_vec_vectorizes_counted_array_loops_on_both_targets() {

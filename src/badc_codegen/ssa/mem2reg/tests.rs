@@ -2159,6 +2159,51 @@ fn a_load_no_store_reaches_becomes_undefined_and_zero_where_read() {
     assert!(matches!(f.insts[0], Inst::Imm(0)));
 }
 
+/// A stored vector with one lane written has a value in the other. An insert
+/// that writes the other lane replaces the undefined vector below only where
+/// something reads that insert.
+#[test]
+fn an_undefined_vector_below_an_unread_insert_is_zero() {
+    let below_stored = |stored: ValueId| {
+        let insert = |vec, off| Inst::VecInsert {
+            vec,
+            value: 0,
+            off,
+            kind: StoreKind::I64,
+            bytes: 16,
+        };
+        let insts = alloc::vec![
+            Inst::ParamRef {
+                idx: 0,
+                kind: LoadKind::I64,
+            },
+            Inst::Undef,
+            insert(1, 0),
+            insert(2, 8),
+            Inst::Store {
+                addr: 0,
+                disp: 0,
+                value: stored,
+                kind: StoreKind::V128,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            },
+        ];
+        let blocks = alloc::vec![Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 0..5,
+            terminator: Terminator::Return(None),
+        }];
+        let mut f = func_with(insts, blocks);
+        zero_read_undefs(&mut f);
+        f.insts[1].clone()
+    };
+    assert!(matches!(below_stored(2), Inst::Imm(0)));
+    assert!(matches!(below_stored(3), Inst::Undef));
+}
+
 #[test]
 #[cfg(feature = "std")]
 fn an_undefined_phi_income_stays_undefined() {

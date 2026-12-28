@@ -1358,10 +1358,10 @@ pub(crate) fn zero_read_undefs(func: &mut FunctionSsa) -> bool {
     drop_undefined_stores(func);
     let counts = super::operands::compute_use_counts(func);
     let reads = super::operands::operands_read(func, &counts);
-    let lows: BTreeSet<ValueId> = func
-        .insts
-        .iter()
-        .filter_map(|inst| {
+    // The counts leave out what an unread insert reads.
+    let lows: BTreeSet<ValueId> = (func.insts.iter().zip(counts.iter()))
+        .filter(|&(_, &n)| n > 0)
+        .filter_map(|(inst, _)| {
             super::vector_slots::pair_low(func, &counts, inst)
                 .or_else(|| super::vector_slots::covered_bottom(func, &counts, inst))
         })

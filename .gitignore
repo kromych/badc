@@ -428,6 +428,15 @@ demos/zig/*
 !demos/zig/result_location.json
 !demos/zig/README.md
 !demos/zig/expected/
+# rust -- crates that `demos/rust/setup.py` unpacks into `src/`, and what
+# `smoke.py` builds in `build/`; the program and the scripts are committed.
+demos/rust/*
+!demos/rust/setup.py
+!demos/rust/smoke.py
+!demos/rust/README.md
+!demos/rust/Cargo.lock
+!demos/rust/app/
+!demos/rust/expected/
 # fortran -- upstream Reference BLAS/LAPACK, MINPACK, FFTPACK, and QUADPACK.
 # `setup.py` clones the upstream repos under `src/` and `smoke.py` builds into
 # `build/`; only the runner scripts and README are committed.

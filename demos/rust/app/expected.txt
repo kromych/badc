@@ -1,0 +1,152 @@
+$ stations report
+stations.example (unit=celsius, lang=en)
+2026-02-28 23:30:00 to 2026-03-01 22:43:00, 23.2 hours
+             count   lowest   median     mean  highest
+Nuuk         200   -3.15   -0.69   -0.71    0.85
+  frost [2026-03-01 11:24:00] Nuuk: -0.73 (["FROZEN"])
+  frost [2026-03-01 20:37:00] Nuuk: -0.23 (["FROZEN"])
+Reykjavík    200    3.38    5.03    5.13    7.20
+Zürich       200    5.75   10.00    9.82   11.92
+東京         200   12.05   15.33   15.20   18.42
+left out: 0
+exit 0
+
+$ stations report --form csv --readings 300
+station,day,mean,share
+Nuuk,2026-02-28,-1.55,0.333
+Nuuk,2026-03-01,-0.65,0.333
+Nuuk,2026-03-02,-1.81,0.333
+Reykjavík,2026-02-28,4.9,0.333
+Reykjavík,2026-03-01,5.21,0.333
+Reykjavík,2026-03-02,6.27,0.333
+Zürich,2026-02-28,10.73,0.333
+Zürich,2026-03-01,9.72,0.333
+Zürich,2026-03-02,8.75,0.333
+東京,2026-02-28,16.47,0.333
+東京,2026-03-01,15.27,0.333
+東京,2026-03-02,16.31,0.333
+exit 0
+
+$ stations report --form json --readings 100 --without frozen,estimated
+{
+  "host": "stations.example",
+  "query": {
+    "unit": "celsius",
+    "lang": "en"
+  },
+  "from": "2026-02-28T23:30:00",
+  "to": "2026-03-01T11:03:00",
+  "left_out": 111,
+  "stations": {
+    "Nuuk": {
+      "count": 23,
+      "messages": 2,
+      "lowest": 0.01,
+      "median": 0.33,
+      "mean": 0.38,
+      "highest": 0.83,
+      "days": {
+        "2026-03-01": 0.38
+      }
+    },
+    "Reykjavík": {
+      "count": 86,
+      "messages": 2,
+      "lowest": 3.59,
+      "median": 4.82,
+      "mean": 4.93,
+      "highest": 6.71,
+      "days": {
+        "2026-02-28": 4.9,
+        "2026-03-01": 4.94
+      }
+    },
+    "Zürich": {
+      "count": 92,
+      "messages": 2,
+      "lowest": 5.75,
+      "median": 10.0,
+      "mean": 9.79,
+      "highest": 11.64,
+      "days": {
+        "2026-02-28": 10.73,
+        "2026-03-01": 9.73
+      }
+    },
+    "東京": {
+      "count": 88,
+      "messages": 2,
+      "lowest": 12.05,
+      "median": 15.24,
+      "mean": 15.25,
+      "highest": 18.4,
+      "days": {
+        "2026-02-28": 16.47,
+        "2026-03-01": 15.17
+      }
+    }
+  }
+}
+exit 0
+
+$ stations report -r 5000
+stations.example (unit=celsius, lang=en)
+2026-02-28 23:30:00 to 2026-03-25 06:43:00, 583.2 hours
+             count   lowest   median     mean  highest
+Nuuk        5000   -5.70   -1.48   -1.48    2.93
+  frost [2026-03-16 22:03:00] Nuuk: -0.10 (["FROZEN"])
+  frost [2026-03-18 06:15:00] Nuuk: -0.59 (["FROZEN"])
+Reykjavík   5000    2.33    5.11    5.10    8.22
+Zürich      5000    2.37    9.33    9.36   14.48
+東京        5000   10.04   15.85   15.87   21.88
+left out: 0
+exit 0
+
+$ stations check [2026-02-28 23:30:00] Zürich: 4,5 °C [2026-02-30T10:00:00] 東京: 1 ? [2026-02-28 23:30:00] Kyiv: -300
+1: {"station":"Zürich","at":"2026-02-28T23:30:00","value":450}
+2: the time "2026-02-30T10:00:00" does not exist: input is out of range
+3: the line has another form
+4: -300 is below absolute zero
+stations: 3 of 4 lines are wrong
+exit 1
+
+$ stations report --help
+Sum up what the stations measure
+
+Usage: stations report [OPTIONS]
+
+Options:
+      --config <FILE>
+          Settings in place of those that the program has
+
+  -r, --readings <READINGS>
+          How many measurements each station makes
+          
+          [default: 200]
+
+  -f, --form <FORM>
+          The form of the result
+
+          Possible values:
+          - table: Columns for people
+          - csv:   Comma-separated values
+          - json:  One object with all stations
+          
+          [default: table]
+
+      --without <WITHOUT>
+          Leave out what has one of these marks
+
+  -h, --help
+          Print help (see a summary with '-h')
+exit 0
+
+$ stations report --readings 0
+error: invalid value '0' for '--readings <READINGS>': 0 is not in 1..=100000
+
+For more information, try '--help'.
+exit 2
+
+$ stations --config missing.toml report
+stations: cannot read the settings in missing.toml
+exit 1

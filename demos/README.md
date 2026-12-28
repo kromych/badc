@@ -2,12 +2,12 @@
 
 These programs exercise badc's [C compiler](../doc/std-conformance.md) and
 its opt-in frontends for [Modula-2](modula2/), [Hare](hare/), [C3](c3/),
-[Zig](zig/), and [Fortran](fortran/). The demos cover five native targets
+[Zig](zig/), [Fortran](fortran/), and [Rust](rust/). The demos cover five native targets
 across macOS (aarch64), Linux (x86_64 and aarch64), and Windows (x86_64
 and aarch64). The C demos use the bundled `<sys/socket.h>`, `<sys/select.h>`,
 `<pthread.h>`, and `<windows.h>` headers for platform bindings.
 
-All six languages also compile to [WebAssembly](../doc/native-compilation.md#webassembly-and-wasi).
+All seven languages also compile to [WebAssembly](../doc/native-compilation.md#webassembly-and-wasi).
 The [Zig example](zig/README.md#compiling-zig-to-webassembly) builds a
 WASI command from a single source file in the repository.
 

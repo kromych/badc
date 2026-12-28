@@ -1140,6 +1140,10 @@ jobs:
       - name: C3 frontend over C3's suites
         if: matrix.group == 'others' && runner.os != 'Windows'
         run: python demos/c3/frontend_smoke.py
+      # The tests above have built the badc that this runs.
+      - name: a Rust program over popular crates, and their suites
+        if: matrix.group == 'rust'
+        run: python demos/rust/smoke.py
 
   snapshots-clean:
     name: snapshots clean

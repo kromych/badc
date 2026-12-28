@@ -144,7 +144,7 @@ GATING_DEMOS = (
     ("demos/openssl/smoke.py@asm-untimed", LINUX),
     ("demos/openssl/smoke.py@timed", LINUX),
     ("demos/openssl/smoke.py@asm-timed", LINUX),
-    # badc's own Modula-2, Hare, C3, Zig and Fortran frontends, through the binary
+    # badc's own Modula-2, Hare, C3, Zig, Fortran, and Rust frontends, through the binary
     # the lane builds with them (run_demos.FRONTENDS): gcc's gm2 testsuite
     # and ACK's Modula-2 sources everywhere; `badc --hare` over harec's tests
     # and the Hare standard library's everywhere, and the Hare toolchain built
@@ -154,13 +154,15 @@ GATING_DEMOS = (
     # library, 542 s and 752 s there, everywhere; the unit tests of eight Zig
     # libraries everywhere, 6 to 12 s a lane; Reference BLAS and LAPACK,
     # MINPACK, FFTPACK and QUADPACK built at -O with --verify-ssa, with their
-    # own tests, everywhere, 21 to 50 s a lane.
+    # own tests, everywhere, 21 to 50 s a lane; a Rust program over 24 popular
+    # crates, and the test suites of eleven, everywhere.
     ("demos/modula2/smoke.py", ALL),
     ("demos/hare/smoke.py", ALL),
     ("demos/c3/smoke.py", ALL),
     ("demos/c3/frontend_smoke.py", ALL),
     ("demos/zig/smoke.py", ALL),
     ("demos/fortran/smoke.py", ALL),
+    ("demos/rust/smoke.py", ALL),
     # The only demo that drives ./configure + make and replays the
     # Makefile's own compile lines through badc, and the only one
     # running an upstream suite (tests/all.tcl) against a zero-failure
@@ -1195,7 +1197,7 @@ def self_test() -> int:
         assert openssl not in demo_command(box, DEMO_JOBS, "python3"), box.kind
     # A frontend demo runs the badc the lane builds with the frontends.
     for d in ("demos/modula2/smoke.py", "demos/hare/smoke.py", "demos/c3/frontend_smoke.py",
-              "demos/zig/smoke.py", "demos/fortran/smoke.py"):
+              "demos/zig/smoke.py", "demos/fortran/smoke.py", "demos/rust/smoke.py"):
         assert run_demos.DEMO_ENV[d].items() >= run_demos.FRONTENDS.items(), d
     # Every lane builds the libgm2 helpers the Modula-2 smoke links.
     assert run_demos.DEMO_ENV["demos/modula2/smoke.py"]["BADC_M2_REQUIRE_LIBGM2"] == "1"

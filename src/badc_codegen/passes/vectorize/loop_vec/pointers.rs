@@ -46,10 +46,11 @@ struct Loop {
 
 /// `func` with the stepped values of each innermost loop as functions of one
 /// index, and the headers of those loops, out of `only` if given. A loop that
-/// ends where a pointer is equal to an end takes a count, and ends with it:
-/// `end` has to be `start + n * step`, so that the pointer has its value in
-/// iteration `n`, modulo `2^64 / (step & -step)`, and not in one ahead of it.
-/// One that ends with an index of its own keeps that one.
+/// ends where a pointer is equal to an end takes a count. It ends with it if
+/// `end` is `start + n * step`: the pointer has this value in iteration `n`,
+/// modulo `2^64 / (step & -step)`, and not in one ahead of it. Any other test
+/// of a pointer stays, as the limit of the vector loop. A loop that ends with
+/// an index of its own keeps that one.
 pub(super) fn counted(
     func: &FunctionSsa,
     only: Option<&BTreeSet<BlockId>>,
@@ -149,7 +150,7 @@ fn find(
             unsigned_index = Some((phi, init));
         }
     }
-    let mut tests = Vec::new();
+    let (mut tests, mut keeps_a_test) = (Vec::new(), false);
     for &b in body {
         let Some((test, phi, end)) = test_of(func, b) else {
             continue;
@@ -157,20 +158,30 @@ fn find(
         let Some(s) = stepped.iter().find(|s| s.phi == phi && !s.is_index) else {
             continue;
         };
-        if is_available(end, pre) {
-            tests.push((test, steps(func, s, end)?));
+        match steps(func, s, end).filter(|_| is_available(end, pre)) {
+            Some(n) => tests.push((test, n)),
+            None => keeps_a_test = true,
         }
     }
     let mut index = Index::New;
-    if tests.is_empty() {
-        // The phi that the header tests is the index if it rises by 1. One
-        // that falls to 0 is a countdown beside an index.
+    if tests.is_empty() && !keeps_a_test {
+        // The phi that the header tests is the index if it rises by 1 and is
+        // no address. One that falls to 0 is a countdown beside an index.
         let (tested, op) = goes_on_while(func, &func.blocks[header as usize].terminator, &in_loop)?;
-        if let Some(at) = (stepped.iter()).position(|s| s.phi == tested && s.step == 1) {
-            let own = stepped.swap_remove(at);
-            index = Index::Own(own.phi, own.init);
-        } else if stepped.iter().any(|s| s.phi == tested) {
-            return None;
+        let is_address = |v: ValueId| {
+            let insts = |b: &BlockId| func.blocks[*b as usize].inst_range.clone();
+            (body.iter().flat_map(insts)).any(|pc| match func.insts[pc as usize] {
+                Inst::Load { addr, .. } | Inst::Store { addr, .. } => addr == v,
+                _ => false,
+            })
+        };
+        if let Some(at) = stepped.iter().position(|s| s.phi == tested) {
+            if stepped[at].step == 1 && !is_address(tested) {
+                let own = stepped.swap_remove(at);
+                index = Index::Own(own.phi, own.init);
+            } else if stepped[at].is_index {
+                return None;
+            }
         } else if let Some((phi, init)) = unsigned_index.filter(|u| u.0 == tested) {
             // Below a limit it does not wrap.
             if op != BinOp::Ult {

@@ -101,8 +101,9 @@ fn pointer_loop(step: i64, distance: Inst, end: Inst) -> FunctionSsa {
     }
 }
 
-/// A pointer reaches an end that is a whole number of steps ahead of its
-/// start. It never does, or only after a wrap, if the end is elsewhere.
+/// A loop takes a count if the end of its pointer is a whole number of steps
+/// ahead of the start. The test stays for any other end, which the pointer
+/// reaches only after a wrap, or never.
 #[test]
 fn a_loop_over_a_pointer_counts_the_steps_to_its_end() {
     let binop = |op, lhs, rhs| Inst::Binop { op, lhs, rhs };
@@ -116,21 +117,21 @@ fn a_loop_over_a_pointer_counts_the_steps_to_its_end() {
         amount,
     };
     let count = |step, distance, end| {
-        let (f, headers) = pointers::counted(&pointer_loop(step, distance, end), None)?;
+        let (f, headers) = pointers::counted(&pointer_loop(step, distance, end), None).unwrap();
         assert_eq!(headers, BTreeSet::from([1]));
         crate::badc_codegen::ssa::verify::check(&f).unwrap();
         let Terminator::Bnz { cond, .. } = f.blocks[1].terminator else {
             panic!("{f:?}");
         };
-        let Inst::Binop {
-            op: BinOp::Uge,
-            rhs,
-            ..
-        } = f.insts[cond as usize]
-        else {
-            panic!("{f:?}");
-        };
-        Some(f.insts[rhs as usize].clone())
+        match f.insts[cond as usize] {
+            Inst::Binop {
+                op: BinOp::Uge,
+                rhs,
+                ..
+            } => Some(f.insts[rhs as usize].clone()),
+            Inst::Binop { op: BinOp::Eq, .. } => None,
+            _ => panic!("{f:?}"),
+        }
     };
     let none = || Inst::Imm(0);
     let n = count(8, binop_i(BinOp::Shl, 1, 3), sum());
@@ -203,9 +204,10 @@ fn a_loop_over_a_pointer_counts_the_steps_to_its_end() {
                 is_fp: false,
             },
         ),
-        (-8, binop_i(BinOp::Shl, 1, 3), sum()),
     ] {
         let n = count(step, distance.clone(), end.clone());
         assert!(n.is_none(), "{step} {distance:?} {end:?}: {n:?}");
     }
+    let falls = pointer_loop(-8, binop_i(BinOp::Shl, 1, 3), sum());
+    assert!(pointers::counted(&falls, None).is_none());
 }

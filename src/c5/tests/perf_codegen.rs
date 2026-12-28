@@ -13504,8 +13504,8 @@ void within_table(const double *x) {\n\
 }
 
 /// A 64-bit counter below a bound that a 32-bit value and a constant make fits
-/// in 32 bits, so a subscript of its low word is the counter, and the loop
-/// takes vectors. Below any 64-bit bound the low word can wrap.
+/// in 32 bits, so that a subscript of its low word is the counter. Below any
+/// 64-bit bound the low word can wrap, and the vectors have to end ahead of it.
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_counter_below_a_32_bit_bound_is_its_low_word() {
@@ -13518,9 +13518,11 @@ void any(double *restrict x, const double *restrict y, big end) {\n\
     for (big i = 0; i < end; i++) x[(int)i] += y[(int)i];\n\
 }\n";
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
-        for (name, vector) in [("narrow", true), ("any", false)] {
+        for (name, wraps) in [("narrow", false), ("any", true)] {
             let dump = ssa_dump_for(SRC, name, target, true);
-            assert_eq!(dump.contains("kind=V"), vector, "{target:?}\n{dump}");
+            assert!(dump.contains("kind=V"), "{target:?}\n{dump}");
+            // The iterations up to the wrap, and the fewer of those and all.
+            assert_eq!(dump.contains("Select {"), wraps, "{target:?}\n{dump}");
         }
     }
 }
@@ -13645,8 +13647,9 @@ double generated(unsigned long long word, int n) {\n\
 
 /// Tests of the index against values from ahead of the loop, as the checks of
 /// subscripts are, and a pointer that steps to an end leave a loop to the
-/// vectorizer. A test of what the loop computes does not, nor does an end
-/// that may be no whole number of steps away.
+/// vectorizer, also where the loop computes the end and where the end may be
+/// no whole number of steps away. A test of what the loop computes does not,
+/// nor does an end that moves.
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn loops_with_several_ends_vectorize() {
@@ -13670,13 +13673,27 @@ void until_zero(double *x, const double *y, word n) {\n\
 }\n\
 void to_an_end(double *x, double *end) {\n\
     for (; x != end; x++) *x += 1;\n\
+}\n\
+void below_an_end(double *a, word n) {\n\
+    for (double *x = a; x < a + n; x++) *x += 1;\n\
+}\n\
+word zeros(const char *x, const char *end) {\n\
+    word n = 0;\n\
+    while (x < end) n += *x++ == 0;\n\
+    return n;\n\
+}\n\
+void to_each_other(double *x, double *end) {\n\
+    for (; x < end; x++, end--) *x += 1;\n\
 }\n";
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         for (name, vector) in [
             ("checked", true),
             ("zipped", true),
             ("until_zero", false),
-            ("to_an_end", false),
+            ("to_an_end", true),
+            ("below_an_end", true),
+            ("zeros", true),
+            ("to_each_other", false),
         ] {
             let dump = ssa_dump_for(SRC, name, target, true);
             assert_eq!(dump.contains("kind=V"), vector, "{target:?}\n{dump}");

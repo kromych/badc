@@ -560,39 +560,47 @@ fn is_definite_int(func: &FunctionSsa, v: ValueId, depth: u32) -> bool {
     }
 }
 
-/// A stack allocation and an object in the data image cannot be the
-/// same array. Require a single base and integer subscripts on both
-/// sides. A pointer-sized unknown must not be treated as an index.
-fn frame_or_data(func: &FunctionSsa, form: &Form) -> Option<bool> {
-    let mut frame = None;
+/// The term of an address that the others, integers, are added to: an object,
+/// or what a parameter points to. A pointer-sized unknown must not be treated as
+/// an index.
+fn base_term(func: &FunctionSsa, form: &Form) -> Option<Term> {
+    let is_induction = |v: ValueId| {
+        let Inst::Phi { incoming, .. } = &func.insts[v as usize] else {
+            return false;
+        };
+        let seed =
+            |&(_, x): &(BlockId, ValueId)| matches!(func.insts.get(x as usize), Some(Inst::Imm(_)));
+        let step = |&(_, x): &(BlockId, ValueId)| {
+            matches!(func.insts.get(x as usize),
+                Some(Inst::BinopI { op: BinOp::Add | BinOp::Sub, lhs, .. }) if *lhs == v)
+        };
+        incoming.len() == 2 && incoming.iter().any(seed) && incoming.iter().any(step)
+    };
+    let mut base = None;
     for &(t, k) in &form.terms {
         match t {
-            Term::Slot(_) | Term::Object(_) | Term::DataAt(_) if k == 1 && frame.is_none() => {
-                frame = Some(matches!(t, Term::Slot(_)));
+            Term::Ext(..) => continue,
+            Term::Value(v) if is_induction(v) || is_definite_int(func, v, 4) => continue,
+            Term::Value(v) if !matches!(func.insts[v as usize], Inst::ParamRef { .. }) => {
+                return None;
             }
-            Term::Ext(..) => {}
-            Term::Value(v) => {
-                let induction = || {
-                    let Inst::Phi { incoming, .. } = &func.insts[v as usize] else {
-                        return false;
-                    };
-                    let seed = |&(_, x): &(BlockId, ValueId)| {
-                        matches!(func.insts.get(x as usize), Some(Inst::Imm(_)))
-                    };
-                    let step = |&(_, x): &(BlockId, ValueId)| {
-                        matches!(func.insts.get(x as usize),
-                            Some(Inst::BinopI { op: BinOp::Add | BinOp::Sub, lhs, .. }) if *lhs == v)
-                    };
-                    incoming.len() == 2 && incoming.iter().any(seed) && incoming.iter().any(step)
-                };
-                if !induction() && !is_definite_int(func, v, 4) {
-                    return None;
-                }
-            }
-            _ => return None,
+            _ => {}
+        }
+        if k != 1 || base.replace(t).is_some() {
+            return None;
         }
     }
-    frame
+    base
+}
+
+/// A stack allocation and an object in the data image cannot be the
+/// same array.
+fn frame_or_data(func: &FunctionSsa, form: &Form) -> Option<bool> {
+    match base_term(func, form)? {
+        Term::Slot(_) => Some(true),
+        Term::Object(_) | Term::DataAt(_) => Some(false),
+        Term::Value(_) | Term::Ext(..) => None,
+    }
 }
 
 fn sole_object_root(func: &FunctionSsa, form: &Form) -> (Option<i64>, Option<i64>) {
@@ -630,6 +638,8 @@ pub(crate) enum Storage {
     /// The local object whose first cell this is.
     Local(i64),
     Argument,
+    /// What a parameter points to.
+    Passed,
     Data,
     Unknown,
 }
@@ -639,12 +649,14 @@ impl Storage {
     /// computed from (C17 6.5.6p8), and gcc documents the same for arithmetic
     /// on one that was converted to an integer. Of two objects in the data
     /// image this is not assumed: programs walk from one to the next where
-    /// they share a section.
+    /// they share a section. A local object does not exist yet when the
+    /// parameters get their values, so none of them points to it.
     pub(crate) fn is_apart(self, other: Self) -> bool {
-        use Storage::{Argument, Data, Local};
+        use Storage::{Argument, Data, Local, Passed};
         match (self, other) {
             (Local(a), Local(b)) => a != b,
             (Local(_) | Argument, Data) | (Data, Local(_) | Argument) => true,
+            (Local(_), Passed) | (Passed, Local(_)) => true,
             _ => false,
         }
     }
@@ -1252,15 +1264,11 @@ impl<'o> Alias<'o> {
     }
 
     fn storage_of(&self, func: &FunctionSsa, form: &Form) -> Storage {
-        let slot = |&(t, _): &(Term, i64)| match t {
-            Term::Slot(off) => Some(off),
-            _ => None,
-        };
-        match frame_or_data(func, form) {
-            None => Storage::Unknown,
-            Some(false) => Storage::Data,
-            Some(true) => (form.terms.iter().find_map(slot))
-                .map_or(Storage::Unknown, |off| self.storage_of_slot(off)),
+        match base_term(func, form) {
+            Some(Term::Slot(off)) => self.storage_of_slot(off),
+            Some(Term::Object(_) | Term::DataAt(_)) => Storage::Data,
+            Some(Term::Value(_)) => Storage::Passed,
+            Some(Term::Ext(..)) | None => Storage::Unknown,
         }
     }
 
@@ -2706,9 +2714,31 @@ mod tests {
         assert!(!q.in_object(&f, &a));
     }
 
+    /// A local object is not what a parameter points to. A sum of two
+    /// parameters may have either as its pointer, and one that is read from
+    /// memory may point anywhere.
+    #[test]
+    fn a_parameter_points_to_no_local_object() {
+        let f = func(alloc::vec![
+            param(0),
+            param(1),
+            Inst::LocalAddr(-4),
+            store(2, 8, StoreKind::I64),
+            load(0, 8),
+            add(0, 1),
+            load(5, 0),
+            load(4, 0),
+            Inst::LocalAddr(2),
+            store(8, 0, StoreKind::I64),
+        ]);
+        assert!(apart(&f, 3, 4));
+        assert!(!apart(&f, 3, 6) && !apart(&f, 3, 7) && !apart(&f, 9, 4));
+    }
+
     /// An address with subscripts stays in its local object. Objects that
     /// share cells may meet, as may members of the over-aligned region that
-    /// share bytes of it, and so may a local object and one behind a pointer.
+    /// share bytes of it, and so may a local object and one behind a pointer
+    /// from memory.
     #[test]
     fn two_local_objects_are_apart_unless_they_share_storage() {
         let mut f = func(alloc::vec![
@@ -2724,11 +2754,12 @@ mod tests {
             load(7, 0),
             load(5, 0),
             load(0, 0),
+            load(11, 0),
         ]);
         f.multi_cell_slots = alloc::vec![(-8, 4), (-4, 4)];
         assert!(apart(&f, 8, 9));
         assert!(apart(&f, 8, 10));
-        assert!(!apart(&f, 8, 11));
+        assert!(!apart(&f, 8, 12));
         let q = Alias::new(&f, &[]);
         let of = |v| q.storage(&f, &q.access(&f, v, 0).unwrap());
         assert_eq!([9, 10].map(of), [Storage::Local(-4); 2]);

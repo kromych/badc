@@ -609,8 +609,8 @@ fn a_zero_fill_is_a_store_to_overwrite() {
 
 /// Between two stores to one element of a local array, a read keeps the first
 /// if it may be of that element: one of the array with an unknown subscript,
-/// one through a pointer, or a copy of the element. One of another array, or
-/// of the data image, does not.
+/// one through a pointer from memory, or a copy of the element. One of another
+/// array, of the data image, or of what a parameter points to does not.
 #[test]
 fn a_read_of_another_object_keeps_no_store() {
     let survives = |between: Inst| {
@@ -634,14 +634,22 @@ fn a_read_of_another_object_keeps_no_store() {
             Inst::LocalAddr(-4),
             Inst::LocalAddr(-8),
             Inst::ImmData(64),
+            Inst::Load {
+                addr: 0,
+                disp: 0,
+                kind: LoadKind::I64,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            },
             store(0),
             between,
             store(1),
         ];
-        let mut f = fresh(insts, Terminator::Return(Some(6)));
+        let mut f = fresh(insts, Terminator::Return(Some(7)));
         f.multi_cell_slots = alloc::vec![(-4, 4), (-8, 4)];
         super::drop_overwritten_stores(&mut f, true);
-        matches!(f.insts[5], Inst::StoreLocal { .. })
+        matches!(f.insts[6], Inst::StoreLocal { .. })
     };
     let element = |base| Inst::LoadIndexed {
         base,
@@ -654,8 +662,9 @@ fn a_read_of_another_object_keeps_no_store() {
     };
     assert!(!survives(element(3)));
     assert!(!survives(element(4)));
+    assert!(!survives(element(0)));
     assert!(survives(element(2)));
-    assert!(survives(element(0)));
+    assert!(survives(element(5)));
     let copy = |src, size| Inst::Mcpy {
         dst: 0,
         src,
@@ -665,7 +674,7 @@ fn a_read_of_another_object_keeps_no_store() {
     assert!(!survives(copy(3, 32)));
     assert!(!survives(copy(2, 8)));
     assert!(survives(copy(2, 16)));
-    assert!(survives(copy(0, 8)));
+    assert!(survives(copy(5, 8)));
 }
 
 /// A copy reads its source ahead of the bytes it writes: a store to what it
@@ -738,13 +747,22 @@ fn a_member_of_the_region_keeps_the_stores_to_another() {
         align: 0,
         pc_rel: false,
     };
+    let read = |addr| Inst::Load {
+        addr,
+        disp: 8,
+        kind: LoadKind::I64,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    };
     let kept_beside = |first: Inst, between: Inst, second: Inst| {
         let param = Inst::ParamRef {
             idx: 0,
             kind: LoadKind::I64,
         };
-        let insts = alloc::vec![param, Inst::LocalAddr(-4), first, between, second];
-        let mut f = fresh(insts, Terminator::Return(Some(3)));
+        let address = Inst::LocalAddr(-4);
+        let insts = alloc::vec![param, address, read(0), first, between, second];
+        let mut f = fresh(insts, Terminator::Return(Some(4)));
         f.multi_cell_slots = alloc::vec![(-4, 2), (-3, 2)];
         let member = |slot, off| crate::badc_codegen::ir::RegionMember {
             slot,
@@ -754,17 +772,9 @@ fn a_member_of_the_region_keeps_the_stores_to_another() {
         };
         f.over_aligned = alloc::vec![member(-4, 0), member(-3, 16)];
         super::drop_overwritten_stores(&mut f, true);
-        !matches!(f.insts[2], Inst::Imm(0))
+        !matches!(f.insts[3], Inst::Imm(0))
     };
     let kept = |first, second| kept_beside(first, Inst::Imm(0), second);
-    let read = |addr| Inst::Load {
-        addr,
-        disp: 8,
-        kind: LoadKind::I64,
-        volatile: false,
-        align: 0,
-        pc_rel: false,
-    };
     assert!(kept(store(-3, 0), store(-4, 8)));
     assert!(kept(store(-4, 8), store(-3, 0)));
     assert!(!kept(store(-3, 8), store(-3, 8)));
@@ -772,7 +782,7 @@ fn a_member_of_the_region_keeps_the_stores_to_another() {
     assert!(kept(through(1, 8), store(-3, 0)));
     assert!(!kept(store(-4, 8), through(1, 8)));
     assert!(!kept(through(1, 8), store(-4, 8)));
-    assert!(kept_beside(store(-4, 8), read(0), through(1, 8)));
+    assert!(kept_beside(store(-4, 8), read(2), through(1, 8)));
     assert!(kept_beside(store(-4, 8), read(1), through(1, 8)));
     assert!(!kept_beside(store(-4, 0), read(1), through(1, 0)));
 }

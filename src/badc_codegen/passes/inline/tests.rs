@@ -355,8 +355,8 @@ fn the_budget_of_a_caller_is_for_what_is_left_of_the_splices() {
 /// into both if that leaves a body inside the bound at each of them.
 #[test]
 fn a_function_is_weighed_by_what_the_constants_of_a_site_leave() {
-    let calls_left = |arm: u32, second: Inst| {
-        // `p0 ? p1 * 5 * 5 ... : p1 * 7 * 7 ...`
+    let calls_left = |arm: u32, second: Inst, helper: u32| {
+        // `h(p0 ? p1 * 5 * 5 ... : p1 * 7 * 7 ...)`
         let mut body = alloc::vec![param(0), param(1)];
         for factor in [5, 7] {
             let start = body.len() as u32;
@@ -368,6 +368,7 @@ fn a_function_is_weighed_by_what_the_constants_of_a_site_leave() {
             incoming: alloc::vec![(1, 1 + arm), (2, end - 1)],
             kind: LoadKind::I64,
         });
+        body.push(call_with(200, &[end]));
         let either = Terminator::Bnz {
             cond: 0,
             target: 1,
@@ -377,23 +378,28 @@ fn a_function_is_weighed_by_what_the_constants_of_a_site_leave() {
             (0..2, either),
             (2..2 + arm, Terminator::Jmp(3)),
             (2 + arm..end, Terminator::Jmp(3)),
-            (end..end + 1, Terminator::Return(Some(end))),
+            (end..end + 2, Terminator::Return(Some(end + 1))),
         ];
         let callee = function(100, 2, body, &blocks);
         let sites = [call_with(100, &[1, 0]), call_with(100, &[2, 0])];
         let mut insts = alloc::vec![param(0), Inst::Imm(1), second];
         insts.extend(sites.into_iter().chain([plus(3, 4)]));
         let caller = function(1, 1, insts, &[(0..6, Terminator::Return(Some(5)))]);
-        let mut funcs = alloc::vec![caller, callee];
+        let mut chain = alloc::vec![param(0)];
+        chain.extend((0..helper).map(|lhs| times(lhs, 3)));
+        let blocks = [(0..helper + 1, Terminator::Return(Some(helper)))];
+        let mut funcs = alloc::vec![caller, callee, function(200, 1, chain, &blocks)];
         funcs[0].is_internal = false;
         run(&mut funcs, 32, Target::LinuxX64.abi(), &BTreeMap::new());
         calls_to(&funcs[0], 100)
     };
-    assert_eq!(calls_left(150, Inst::Imm(0)), 0);
-    assert_eq!(calls_left(250, Inst::Imm(0)), 2);
+    assert_eq!(calls_left(150, Inst::Imm(0), 1), 0);
+    assert_eq!(calls_left(250, Inst::Imm(0), 1), 2);
     // Both pass the same, or one of them no constant.
-    assert_eq!(calls_left(150, Inst::Imm(1)), 2);
-    assert_eq!(calls_left(150, plus(0, 0)), 2);
+    assert_eq!(calls_left(150, Inst::Imm(1), 1), 2);
+    assert_eq!(calls_left(150, plus(0, 0), 1), 2);
+    // What it alone calls is not part of it.
+    assert_eq!(calls_left(150, Inst::Imm(0), 100), 0);
 }
 
 /// An argument passed by reference that a leaf reads in every term of a sum

@@ -1706,14 +1706,16 @@ pub(crate) fn run(
         budget
     });
     let indices = Indices::new(funcs);
-    // The size-driven rounds, then the rounds for functions reached by a
-    // single call site (`CALLED_ONCE_CAP`), then internal functions with
-    // 2..=4 call sites passing distinct constant arguments (`SPECIALIZED_CAP`).
+    // The size-driven rounds, then internal functions with 2..=4 call sites
+    // passing distinct constant arguments (`SPECIALIZED_CAP`), then the rounds
+    // for functions reached by a single call site (`CALLED_ONCE_CAP`). A
+    // function that takes in what it alone calls ahead of its own calls has
+    // that copied with it, and may be too large for them.
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Phase {
         Size,
-        CalledOnce,
         Specialized,
+        CalledOnce,
     }
     let size_cap = cap;
     // Kept while the function's body is: a round's splices and
@@ -1725,11 +1727,11 @@ pub(crate) fn run(
         })
         .collect();
     let mut folded: Vec<usize> = sizes.iter().map(|&(_, size)| size).collect();
-    for phase in [Phase::Size, Phase::CalledOnce, Phase::Specialized] {
+    for phase in [Phase::Size, Phase::Specialized, Phase::CalledOnce] {
         let cap = match phase {
             Phase::Size => size_cap,
-            Phase::CalledOnce => size_cap.max(CALLED_ONCE_CAP),
             Phase::Specialized => size_cap.max(SPECIALIZED_CAP),
+            Phase::CalledOnce => size_cap.max(CALLED_ONCE_CAP),
         };
         if phase != Phase::Size && size_cap == 0 {
             break;

@@ -283,40 +283,35 @@ impl FnIrGen<'_, '_> {
             .collect();
         self.decide(&mut m, rows, &mut Otherwise::Never);
 
-        let mut goes_on = false;
         for (arm, end) in arms.iter().zip(&m.arms) {
             let Some(to) = end.to else {
                 continue;
             };
-            self.terminated = false;
             self.landings.live = around;
-            self.b.switch_to(to);
+            self.enter(to);
             self.end_slots(&of_scrutinee);
-            goes_on |= self.eval_arm(&arm.body, ty, result, bb_merge);
+            self.eval_arm(&arm.body, ty, result, bb_merge);
         }
         self.landings.live = around;
-        self.terminated = !goes_on;
-        if goes_on {
-            self.b.switch_to(bb_merge);
-        }
+        self.enter(bb_merge);
         self.close_scope();
         match dst {
-            _ if !goes_on => IrVal::Void,
+            _ if self.terminated => IrVal::Void,
             Some(dst) => IrVal::Addr(self.agg_dst_addr(dst)),
             None if has_value => self.load_irval_from_slot(slot, ty),
             None => IrVal::Void,
         }
     }
 
-    /// Evaluates the body of an arm into the slot or the memory for the value of the match.
-    /// Returns whether the code goes on at `bb_merge`.
+    /// Evaluates the body of an arm into the slot or the memory for the value of the match, and
+    /// goes on at `bb_merge`.
     fn eval_arm(
         &mut self,
         body: &HirExpr,
         ty: TypeId,
         (slot, dst): (i64, Option<AggDst>),
         bb_merge: BlockId,
-    ) -> bool {
+    ) {
         self.open_scope();
         let value = self.eval_expr_into(body, dst);
         if !self.terminated && dst.is_none() {
@@ -326,7 +321,6 @@ impl FnIrGen<'_, '_> {
         if !self.terminated {
             self.b.jmp(bb_merge);
         }
-        !self.terminated
     }
 
     /// Matches the value of `init` with `pat` and gives the names in it their values. If it does
@@ -348,9 +342,9 @@ impl FnIrGen<'_, '_> {
         let mut otherwise = fail.map_or(Otherwise::Never, Otherwise::At);
         self.decide(&mut m, vec![row], &mut otherwise);
         self.landings.live = around;
-        self.terminated = m.arms[0].to.is_none();
-        if let Some(to) = m.arms[0].to {
-            self.b.switch_to(to);
+        match m.arms[0].to {
+            Some(to) => self.enter(to),
+            None => self.terminated = true,
         }
     }
 
@@ -662,9 +656,11 @@ impl FnIrGen<'_, '_> {
             let Otherwise::New(Some(bb)) = next else {
                 return;
             };
-            self.terminated = false;
             self.landings.live = around;
-            self.b.switch_to(bb);
+            self.enter(bb);
+            if self.terminated {
+                return;
+            }
             rows = rest;
         }
     }
@@ -695,8 +691,10 @@ impl FnIrGen<'_, '_> {
         let or_new = next.unwrap_or_else(|| self.b.new_block());
         self.emit_branch_cond(guard, to, or_new);
         if next.is_none() {
-            self.b.switch_to(or_new);
-            self.trap();
+            self.enter(or_new);
+            if !self.terminated {
+                self.trap();
+            }
         }
     }
 
@@ -871,9 +869,10 @@ impl FnIrGen<'_, '_> {
         otherwise: &mut Otherwise,
     ) {
         let (mark, around) = (m.log.len(), self.landings.live);
-        self.terminated = false;
-        self.b.switch_to(bb);
-        self.decide(m, rows, otherwise);
+        self.enter(bb);
+        if !self.terminated {
+            self.decide(m, rows, otherwise);
+        }
         self.landings.live = around;
         m.forget(mark);
     }

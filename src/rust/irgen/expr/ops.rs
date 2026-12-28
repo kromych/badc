@@ -34,16 +34,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.open_scope();
             self.emit_branch_cond(cond, bb_then, bb_merge);
             let of_cond = self.take_scope();
-            self.b.switch_to(bb_then);
-            self.terminated = false;
+            self.enter(bb_then);
             self.end_slots(&of_cond);
             let _ = self.eval_block(then_blk);
             if !self.terminated {
                 self.b.jmp(bb_merge);
             }
-            self.terminated = false;
             self.landings.live = around;
-            self.b.switch_to(bb_merge);
+            self.enter(bb_merge);
             self.end_slots(&of_cond);
             return IrVal::Void;
         }
@@ -66,12 +64,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.emit_branch_cond(cond, bb_then, bb_else);
         let of_cond = self.take_scope();
 
-        self.b.switch_to(bb_then);
-        self.terminated = false;
+        self.enter(bb_then);
         self.end_slots(&of_cond);
         let tv = self.eval_block_into(then_blk, branch_dst);
-        let then_term = self.terminated;
-        if !then_term {
+        if !self.terminated {
             if has_val && branch_dst.is_none() {
                 self.store_irval_to_slot(rslot, tv, ty);
             }
@@ -79,8 +75,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
 
         self.landings.live = around;
-        self.b.switch_to(bb_else);
-        self.terminated = false;
+        self.enter(bb_else);
         self.end_slots(&of_cond);
         if let Some(ee) = else_expr {
             self.open_scope();
@@ -89,28 +84,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.store_irval_to_slot(rslot, ev, ty);
             }
             self.close_scope();
-            if !self.terminated {
-                self.b.jmp(bb_merge);
-            }
-        } else {
+        }
+        if !self.terminated {
             self.b.jmp(bb_merge);
         }
-        let else_term = self.terminated;
         self.landings.live = around;
-
-        if then_term && else_term {
-            self.terminated = true;
-            IrVal::Void
-        } else {
-            self.terminated = false;
-            self.b.switch_to(bb_merge);
-            if let Some(d) = dst {
-                IrVal::Addr(self.agg_dst_addr(d))
-            } else if has_val {
-                self.load_irval_from_slot(rslot, ty)
-            } else {
-                IrVal::Void
-            }
+        self.enter(bb_merge);
+        match dst {
+            _ if self.terminated => IrVal::Void,
+            Some(d) => IrVal::Addr(self.agg_dst_addr(d)),
+            None if has_val => self.load_irval_from_slot(rslot, ty),
+            None => IrVal::Void,
         }
     }
 
@@ -393,8 +377,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             } => {
                 let bb_rhs = self.b.new_block();
                 self.emit_branch_cond(lhs, bb_rhs, bb_false);
-                self.b.switch_to(bb_rhs);
-                self.terminated = false;
+                self.enter(bb_rhs);
                 self.emit_branch_cond(rhs, bb_true, bb_false);
             }
             HirExprKind::Binary {
@@ -404,8 +387,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             } => {
                 let bb_rhs = self.b.new_block();
                 self.emit_branch_cond(lhs, bb_true, bb_rhs);
-                self.b.switch_to(bb_rhs);
-                self.terminated = false;
+                self.enter(bb_rhs);
                 self.emit_branch_cond(rhs, bb_true, bb_false);
             }
             HirExprKind::Let(l) => {
@@ -1421,37 +1403,27 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.b
                 .asm_goto(alloc::boxed::Box::new(block), args, targets);
 
-            let mut any_reaches_merge = false;
-            self.b.switch_to(fall_bb);
-            self.terminated = false;
+            self.enter(fall_bb);
             if noreturn {
                 self.trap();
             } else {
                 self.store_outputs(post_writes);
                 if !self.terminated {
                     self.b.jmp(merge_bb);
-                    any_reaches_merge = true;
                 }
             }
 
             let around = self.landings.live;
             for (lbl_blk, bb) in labels.iter().zip(label_bbs) {
-                self.b.switch_to(bb);
-                self.terminated = false;
+                self.enter(bb);
                 let _ = self.eval_block(lbl_blk);
                 if !self.terminated {
                     self.b.jmp(merge_bb);
-                    any_reaches_merge = true;
                 }
                 self.landings.live = around;
             }
 
-            self.b.switch_to(merge_bb);
-            if any_reaches_merge {
-                self.terminated = false;
-            } else {
-                self.end_code();
-            }
+            self.enter(merge_bb);
             IrVal::Void
         }
     }

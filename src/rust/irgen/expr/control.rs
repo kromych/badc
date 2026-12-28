@@ -29,9 +29,11 @@ impl FnIrGen<'_, '_> {
 
     /// Goes on at `bb`, where every value of the type `ty` has been stored in `slot`.
     fn meet_at(&mut self, bb: BlockId, slot: Option<i64>, ty: TypeId) -> IrVal {
-        self.terminated = false;
-        self.b.switch_to(bb);
-        slot.map_or(IrVal::Void, |slot| self.load_irval_from_slot(slot, ty))
+        self.enter(bb);
+        match slot {
+            Some(slot) if !self.terminated => self.load_irval_from_slot(slot, ty),
+            _ => IrVal::Void,
+        }
     }
 
     /// The value of a block, which `break` can leave if it has a label.
@@ -74,10 +76,6 @@ impl FnIrGen<'_, '_> {
         }
         self.targets.remove(&label);
         self.landings.live = around;
-        if ty == TY_NEVER {
-            self.terminated = true;
-            return IrVal::Void;
-        }
         self.meet_at(bb_end, slot, ty)
     }
 

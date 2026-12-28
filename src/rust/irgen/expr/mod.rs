@@ -546,6 +546,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
+    /// Goes on in `block`. What follows is dead code if nothing jumps there.
+    pub(super) fn enter(&mut self, block: BlockId) {
+        self.terminated = !self.b.is_branch_target(block);
+        if !self.terminated {
+            self.b.switch_to(block);
+        }
+    }
+
     /// Ends code behind which nothing runs.
     pub(super) fn end_code(&mut self) {
         self.leave_function();
@@ -1036,12 +1044,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.record_names(&l.pat);
                 self.open_scope();
                 self.match_pat(&l.init, &l.pat, Some(bb_else));
-                if self.terminated {
-                    return self.close_scope();
+                if !self.terminated {
+                    self.leave_scopes(self.scopes.len() - 1);
+                    self.b.jmp(bb_next);
                 }
-                self.leave_scopes(self.scopes.len() - 1);
-                self.b.jmp(bb_next);
-                self.b.switch_to(bb_else);
+                self.enter(bb_else);
                 self.close_scope();
                 let around = self.landings.live;
                 let _ = self.eval_block(&l.otherwise);
@@ -1049,8 +1056,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if !self.terminated {
                     self.trap();
                 }
-                self.terminated = false;
-                self.b.switch_to(bb_next);
+                self.enter(bb_next);
             }
             HirStmt::Expr { expr, span } => {
                 self.set_src(*span);
@@ -1088,14 +1094,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let bb_done = self.b.new_block();
         self.emit_branch_cond(e, bb_true, bb_false);
         for (bb, value) in [(bb_true, 1), (bb_false, 0)] {
-            self.b.switch_to(bb);
-            let value = self.b.imm(value);
-            self.b.store_local(slot, value, StoreKind::I8);
-            self.b.jmp(bb_done);
+            self.enter(bb);
+            if !self.terminated {
+                let value = self.b.imm(value);
+                self.b.store_local(slot, value, StoreKind::I8);
+                self.b.jmp(bb_done);
+            }
         }
-        self.terminated = false;
-        self.b.switch_to(bb_done);
-        IrVal::Scalar(self.b.load_local(slot, LoadKind::U8))
+        self.enter(bb_done);
+        match self.terminated {
+            true => IrVal::Void,
+            false => IrVal::Scalar(self.b.load_local(slot, LoadKind::U8)),
+        }
     }
 
     pub(super) fn eval_block(&mut self, blk: &HirBlock) -> IrVal {
@@ -1323,10 +1333,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.terminated {
             return IrVal::Void;
         }
-        self.for_access(Access::Value, |ir| {
+        let value = self.for_access(Access::Value, |ir| {
             let method = ir.m.method_place(expr);
             ir.with_src(method, |ir| ir.eval_expr_kind(expr, dst))
-        })
+        });
+        // There is no value of this type.
+        if expr.ty == TY_NEVER && !self.terminated {
+            self.end_code();
+        }
+        value
     }
 
     /// Runs `f` for a place that is there for `access`.

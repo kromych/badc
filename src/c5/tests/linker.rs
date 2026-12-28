@@ -2053,6 +2053,35 @@ fn a_static_function_called_once_is_spliced_past_the_size_cap() {
     }
 }
 
+/// The call in a function that every site has taken whole is no second call
+/// site of its callee. One in a function that stays for its address is.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_static_function_called_from_a_spliced_one_is_called_once() {
+    let body = "{ int s = 0; for (int i = 0; i < n; i++) { s += sink(s + i) * 3; \
+        s ^= sink(s & 7) + sink(s | 1) + sink(s - 2) + sink(s + 5) + sink(s * 7); \
+        s += sink(s ^ 9) + sink(s << 1) + sink(s >> 2) + sink(s + 11) + sink(s - 13); \
+        if (s > 1000) s -= sink(s); } return s; }";
+    let src = alloc::format!(
+        "extern int sink(int);\n\
+         static int once_big(int n) {body}\n\
+         static int twice_big(int n) {body}\n\
+         static int spliced(int n) {{ return once_big(n + 1); }}\n\
+         static int taken(int n) {{ return twice_big(n + 2); }}\n\
+         int (*address)(int) = taken;\n\
+         int api(int n) {{ return spliced(n) + taken(n); }}\n"
+    );
+    for target in [
+        crate::badc_codegen::Target::LinuxX64,
+        crate::badc_codegen::Target::LinuxAarch64,
+    ] {
+        let bytes = reloc_tu(&src, target, true);
+        let has = |name: &str| bytes.windows(name.len()).any(|w| w == name.as_bytes());
+        assert!(!has("once_big"), "{target:?}: spliced behind `spliced`");
+        assert!(has("twice_big"), "{target:?}: called from `taken` too");
+    }
+}
+
 #[test]
 fn dead_static_data_with_extern_relocs_drops_reloc_and_undef() {
     // A static pointer table holding extern-symbol addresses, itself

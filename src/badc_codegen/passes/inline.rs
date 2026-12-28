@@ -1465,7 +1465,7 @@ pub(crate) fn run(
                 }
             }
             let sites = if phase != Phase::Size {
-                call_site_counts(funcs)
+                call_site_counts(funcs, &indices, escaping)
             } else {
                 BTreeMap::new()
             };
@@ -1914,8 +1914,14 @@ pub(crate) fn inline_self(
     originals
 }
 
-/// The number of `Inst::Call` sites in `funcs`' blocks per target entry PC.
-fn call_site_counts(funcs: &mut [FunctionSsa]) -> BTreeMap<usize, usize> {
+/// The number of `Inst::Call` sites per target entry PC in the functions
+/// that something still reaches: one whose every site has taken its body is
+/// dropped after the pass, and its own calls with it.
+fn call_site_counts(
+    funcs: &mut [FunctionSsa],
+    indices: &Indices,
+    escaping: &BTreeSet<usize>,
+) -> BTreeMap<usize, usize> {
     let targets = crate::badc_codegen::ssa::pool::map_mut(funcs, |f| {
         let sites = f.blocks.iter().flat_map(|b| b.inst_range.clone());
         let target = |v| match f.insts[v as usize] {
@@ -1924,9 +1930,19 @@ fn call_site_counts(funcs: &mut [FunctionSsa]) -> BTreeMap<usize, usize> {
         };
         sites.filter_map(target).collect::<Vec<usize>>()
     });
+    let is_root = |f: &FunctionSsa| !f.is_internal || escaping.contains(&f.ent_pc);
+    let mut reached: Vec<bool> = funcs.iter().map(is_root).collect();
+    let mut work: Vec<usize> = (0..funcs.len()).filter(|&i| reached[i]).collect();
     let mut sites: BTreeMap<usize, usize> = BTreeMap::new();
-    for target in targets.into_iter().flatten() {
-        *sites.entry(target).or_default() += 1;
+    while let Some(i) = work.pop() {
+        for &target in &targets[i] {
+            *sites.entry(target).or_default() += 1;
+            if let Some(callee) = indices.get(target)
+                && !core::mem::replace(&mut reached[callee], true)
+            {
+                work.push(callee);
+            }
+        }
     }
     sites
 }

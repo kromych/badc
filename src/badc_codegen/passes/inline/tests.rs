@@ -3276,3 +3276,26 @@ fn a_spliced_block_takes_over_the_cleanup_of_a_call_with_unused_parts() {
     let last = last.next().map(|v| &caller.insts[v as usize]);
     assert!(matches!(last, Some(Inst::Call { target_pc: 30, .. })));
 }
+
+/// The calls in a body that nothing reaches any longer go with it. One
+/// whose address is taken stays, and so do its calls.
+#[test]
+fn a_body_without_callers_holds_no_call_sites() {
+    let internal = |f: FunctionSsa| FunctionSsa {
+        is_internal: true,
+        ..f
+    };
+    let mut funcs = alloc::vec![
+        multi_call_caller(1, 0, 600, 1),
+        internal(multi_call_caller(2, 0, 600, 1)),
+        internal(multi_call_caller(600, 0, 700, 2)),
+        internal(leaf(700)),
+    ];
+    let indices = Indices::new(&funcs);
+    for (escaping, of_600) in [(BTreeSet::new(), 1), (BTreeSet::from([2]), 2)] {
+        assert_eq!(
+            call_site_counts(&mut funcs, &indices, &escaping),
+            BTreeMap::from([(600, of_600), (700, 2)])
+        );
+    }
+}

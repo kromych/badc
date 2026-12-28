@@ -130,9 +130,10 @@ pub struct CallKind {
 }
 
 impl CallKind {
-    /// Whether the traits `Fn`, `FnMut`, and `FnOnce` hold for the functions.
+    /// Whether the traits `Fn`, `FnMut`, and `FnOnce` hold for the functions: for all that are
+    /// safe, whatever their ABI. A list of parameters says nothing about variable arguments.
     pub fn has_fn_traits(self) -> bool {
-        self == Self::default()
+        !self.is_unsafe && !self.is_variadic
     }
 
     /// The type of the functions with these parameters and this result.

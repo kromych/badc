@@ -64,11 +64,25 @@ fn call(f: impl Fn()) { f() }
 fn main() { call(a); }
 -- error
 3:18 expected an `Fn()` closure, found `unsafe fn() {a}`
-== a function of C does not have the function traits
-extern "C" fn a(x: u8) -> u8 { x }
+== an unsafe function of C does not have them either
+unsafe extern "C" fn a(x: u8) -> u8 { x }
 fn main() { let v: Vec<u8> = [1u8].into_iter().map(a).collect(); }
 -- error
-2:52 expected an `FnMut(u8)` closure, found `extern "C" fn(u8) -> u8 {a}`
+2:52 expected an `FnMut(u8)` closure, found `unsafe extern "C" fn(u8) -> u8 {a}`
+== safe functions of all calling conventions have the function traits
+extern "C" fn twice(x: i32) -> i32 { 2 * x }
+extern "system" fn half(x: i32) -> i32 { x / 2 }
+unsafe extern "C" { safe fn abs(x: i32) -> i32; }
+fn apply<F: Fn(i32) -> i32>(f: F, x: i32) -> i32 { f(x) }
+fn main() {
+    let p: extern "C" fn(i32) -> i32 = twice;
+    let d: &dyn Fn(i32) -> i32 = &p;
+    println!("{:?} {:?} {:?}", [-1, 2].map(twice), [-1, 2].map(p), [-1, 2].map(abs));
+    println!("{} {} {}", apply(twice, 5), apply(half, 9), d(6));
+}
+-- prints
+[-2, 4] [-2, 4] [1, 2]
+10 4 12
 == a calling convention that does not exist
 extern "D" fn a() {}
 fn main() {}

@@ -2159,7 +2159,7 @@ fn ent_pc=397 n_params=2 variadic=false locals=5
     v559 Phi { incoming=[b36:v530, b33:v558, b37:v530], kind=I64 } -> x0
     v560 Binop { op=uge, lhs=v85, rhs=v93 }               -> -
     v561 BinopI { op=sub, lhs=v93, rhs_imm=1 }            -> x1
-    v562 Extend { value=v561, kind=I32, nsw }             -> x1
+    v562 Extend { value=v561, kind=I32 }                  -> x1
     v563 Extend { value=v85, kind=I32 }                   -> x2
     v564 Binop { op=uge, lhs=v85, rhs=v93 }               -> x10
     v565 Select { cond=v564, a=v562, b=v563, kind=I64 }   -> x1

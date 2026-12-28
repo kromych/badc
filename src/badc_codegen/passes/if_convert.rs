@@ -310,6 +310,11 @@ fn apply(func: &mut FunctionSsa, plan: &[Conversion]) {
                     *o = k;
                 }
             });
+            // The head computes the value where the program does not, so that
+            // it need not fit.
+            if let Inst::Extend { nsw, .. } = &mut inst {
+                *nsw = false;
+            }
             copies.push((v, n_old + ins.len() as ValueId));
             ins.push(Insertion {
                 at,
@@ -451,6 +456,60 @@ mod tests {
         assert_eq!(crate::badc_codegen::ssa::verify::check(&f), Ok(()));
         let selects = f.insts.iter().filter(|i| matches!(i, Inst::Select { .. }));
         assert_eq!(selects.count(), 1);
+    }
+
+    /// `v0 > 16 ? sext32(v0 + 1) : v0`: the sum need not fit in the head, where
+    /// `v0` can be any value, so its extension loses the mark.
+    #[test]
+    fn a_value_taken_out_of_its_arm_is_not_marked() {
+        let (op, lhs, kind) = (BinOp::Gt, 0, LoadKind::I64);
+        let insts = alloc::vec![
+            Inst::ParamRef { idx: 0, kind },
+            Inst::BinopI {
+                op,
+                lhs,
+                rhs_imm: 16,
+            },
+            Inst::BinopI {
+                op: BinOp::Add,
+                lhs,
+                rhs_imm: 1,
+            },
+            Inst::Extend {
+                value: 2,
+                kind: LoadKind::I32,
+                nsw: true,
+            },
+            Inst::Phi {
+                incoming: alloc::vec![(1, 3), (2, 0)],
+                kind,
+            },
+        ];
+        let n = insts.len();
+        let test = Terminator::Bz {
+            cond: 1,
+            target: 2,
+            fall_through: 1,
+        };
+        let mut f = FunctionSsa {
+            inst_src: alloc::vec![InstSrc::default(); n],
+            f32_values: alloc::vec![false; n].into(),
+            insts: insts.into(),
+            blocks: alloc::vec![
+                block(0..2, test),
+                block(2..4, Terminator::Jmp(3)),
+                block(4..4, Terminator::Jmp(3)),
+                block(4..5, Terminator::Return(Some(4))),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        run(core::slice::from_mut(&mut f), Target::LinuxAarch64);
+        let taken = f.insts.iter().find_map(|i| match i {
+            Inst::Select { a, .. } => Some(&f.insts[*a as usize]),
+            _ => None,
+        });
+        assert!(matches!(taken, Some(Inst::Extend { nsw: false, .. })));
     }
 
     /// An arm that jumps through a block only it reaches is one arm: the

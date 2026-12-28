@@ -235,7 +235,7 @@ fn ent_pc=1343 n_params=4 variadic=false locals=0
     v55  Imm(0)                                           -> -
     v56  Binop { op=uge, lhs=v7, rhs=v12 }                -> -
     v57  BinopI { op=sub, lhs=v12, rhs_imm=1 }            -> x0
-    v58  Extend { value=v57, kind=I32, nsw }              -> x0
+    v58  Extend { value=v57, kind=I32 }                   -> x0
     v59  Extend { value=v7, kind=I32 }                    -> x2
     v60  Binop { op=uge, lhs=v7, rhs=v12 }                -> x1
     v61  Select { cond=v60, a=v58, b=v59, kind=I64 }      -> x0
@@ -408,7 +408,7 @@ fn ent_pc=1344 n_params=6 variadic=false locals=0
   block 19  start_pc=0
     v103 Binop { op=uge, lhs=v9, rhs=v18 }                -> -
     v104 BinopI { op=sub, lhs=v18, rhs_imm=1 }            -> x0
-    v105 Extend { value=v104, kind=I32, nsw }             -> x0
+    v105 Extend { value=v104, kind=I32 }                  -> x0
     v106 Extend { value=v9, kind=I32 }                    -> x1
     v107 Binop { op=uge, lhs=v9, rhs=v18 }                -> x2
     v108 Select { cond=v107, a=v105, b=v106, kind=I64 }   -> x0

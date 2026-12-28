@@ -6887,6 +6887,19 @@ fn interp_runs_the_file_string_signal_and_jump_fixtures() {
     }
 }
 
+/// The interpreter copies a word that the program also reads as a double bit
+/// for bit, also a signaling NaN, as the code with optimizations does.
+#[test]
+fn interp_nans_keep_their_bits_across_joins() {
+    let out = Command::new(env!("CARGO_BIN_EXE_badc"))
+        .arg("--interp")
+        .arg(fixtures_dir().join("nans_across_joins.c"))
+        .output()
+        .expect("run badc --interp");
+    let output = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{output}");
+}
+
 /// `remove` (C99 7.19.4.1) under `--interp` deletes the named file for every
 /// target, and a second call fails with `ENOENT`.
 #[test]

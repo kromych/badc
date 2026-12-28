@@ -711,6 +711,20 @@ fn forwarded_operand(func: &FunctionSsa, idx: usize) -> Option<ValueId> {
     if let Some(v) = merged_value(func, idx) {
         return Some(v);
     }
+    // The bits of a double as an integer and back, or the other way round.
+    if let Inst::FpCast { kind, value } = func.insts[idx]
+        && let Some(&Inst::FpCast {
+            kind: inner,
+            value: v,
+        }) = func.insts.get(value as usize)
+        && matches!(
+            (kind, inner),
+            (FpCastKind::BitsFp, FpCastKind::FpBits) | (FpCastKind::FpBits, FpCastKind::BitsFp)
+        )
+        && !func.is_f32(v)
+    {
+        return Some(v);
+    }
     // What is not zero without a statement of it needs none.
     if let Inst::NonZero(v) = func.insts[idx]
         && matches!(
@@ -2488,6 +2502,27 @@ mod tests {
             assert_eq!(masked(address.clone(), true), is_short, "{address:?}");
             assert!(!masked(address, false));
         }
+    }
+
+    /// The bits of a double as an integer and back are the double, and those
+    /// of an integer as a double and back the integer.
+    #[test]
+    fn a_round_trip_of_bits_is_the_value() {
+        let cast = |kind, value| Inst::FpCast { kind, value };
+        let param = |idx, kind| Inst::ParamRef { idx, kind };
+        let mut f = fresh(vec![
+            param(0, LoadKind::F64),
+            param(1, LoadKind::I64),
+            cast(FpCastKind::FpBits, 0),
+            cast(FpCastKind::BitsFp, 2),
+            cast(FpCastKind::BitsFp, 1),
+            cast(FpCastKind::FpBits, 4),
+            cast(FpCastKind::FpToInt, 3),
+            Inst::Neg(5),
+        ]);
+        run_one(&mut f);
+        assert!(matches!(f.insts[6], Inst::FpCast { value: 0, .. }));
+        assert!(matches!(f.insts[7], Inst::Neg(1)));
     }
 
     /// `x + 1 < x`, unsigned, is the overflow check of the addition: `x` is

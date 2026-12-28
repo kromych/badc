@@ -13393,6 +13393,40 @@ int half(const int *p, unsigned long n, unsigned long at) {\n\
     assert_eq!(calls("half"), (1, 1));
 }
 
+/// A record of doubles that a loop hands from step to step stays in floating
+/// point registers, although it is copied a word at a time. A generator's
+/// state, read as a double once, stays in an integer register.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn doubles_of_a_record_cross_a_loop_without_moves() {
+    const SRC: &str = "struct state { double x, y, vx, vy; };\n\
+static struct state step(struct state s, double h) {\n\
+    double k = 1.0 / (s.x * s.x + s.y * s.y);\n\
+    struct state r = { s.x + h * s.vx, s.y + h * s.vy, s.vx - h * s.x * k, s.vy - h * s.y * k };\n\
+    return r;\n\
+}\n\
+double orbit(int n, const struct state *from, double h) {\n\
+    struct state s = *from;\n\
+    for (int i = 0; i < n; i++) s = step(s, h);\n\
+    return s.x + s.y + s.vx * s.vy;\n\
+}\n\
+double generated(unsigned long long word, int n) {\n\
+    union { unsigned long long w; double d; } b = { word };\n\
+    for (int i = 0; i < n; i++) b.w = b.w * 5 + 7;\n\
+    return b.d;\n\
+}\n";
+    let moves = |name| {
+        let on_x64 = |i: &&X64Insn| matches!(i.op, 0x0F6E | 0x0F7E);
+        let on_a64 = |w: &&u32| matches!(**w & 0xFFFF_FC00, 0x9E66_0000 | 0x9E67_0000);
+        (
+            x64(SRC, name).iter().filter(on_x64).count(),
+            a64(SRC, name).iter().filter(on_a64).count(),
+        )
+    };
+    assert_eq!(moves("orbit"), (0, 0));
+    assert_eq!(moves("generated"), (1, 1));
+}
+
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn loop_vec_vectorizes_counted_array_loops_on_both_targets() {

@@ -1264,6 +1264,14 @@ pub(crate) static O: &[Pass] = &[
         when: always,
         run: |_, funcs| passes::split_crit_edges::run(funcs),
     },
+    // Phis that hold the bits of doubles hold the doubles. After the edges are
+    // split, so that a conversion runs on the one it is for; before the passes
+    // over loops, which match reductions of doubles.
+    Pass {
+        name: "passes::double_words::run",
+        when: always,
+        run: |_, funcs| passes::double_words::run(funcs),
+    },
     Pass {
         name: "passes::drop_redundant_extend::run",
         when: always,

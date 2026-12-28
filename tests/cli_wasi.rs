@@ -742,23 +742,38 @@ int main(void) {
 }
 "#;
 
+/// The fixture `name` returns 0 on the WASI targets, optimized or not.
+fn wasi_runs_fixture(name: &str) {
+    let dir = tempdir(name);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/c")
+        .join(name);
+    let src = fixture.to_str().expect("a UTF-8 path");
+    for target in ["--target=wasm32-wasi", "--target=wasm64-wasi"] {
+        for opt in ["-O0", "-O"] {
+            must_badc(&dir, &["-q", target, opt, src, "-o", "a.wasm"]);
+            if common::engine_runs(&dir.join("a.wasm")) {
+                let res = run_wasi(&dir.join("a.wasm"), &["a"], &[], &[], b"");
+                let output = res.stdout + &res.stderr;
+                assert_eq!(res.exit, 0, "{target} {opt}: {output}");
+            }
+        }
+    }
+}
+
 /// C17 7.12p8 on the WASI targets: ilogb returns <math.h>'s FP_ILOGB0 for a
 /// zero and FP_ILOGBNAN for a NaN.
 #[test]
 fn wasi_ilogb_returns_fp_ilogb0_and_fp_ilogbnan() {
-    let dir = tempdir("ilogb");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/c/libc_math_ilogb_zero_and_nan.c");
-    let src = fixture.to_str().expect("a UTF-8 path");
-    for target in ["--target=wasm32-wasi", "--target=wasm64-wasi"] {
-        for opt in ["-O0", "-O"] {
-            must_badc(&dir, &["-q", target, opt, src, "-o", "ilogb.wasm"]);
-            if common::engine_runs(&dir.join("ilogb.wasm")) {
-                let res = run_wasi(&dir.join("ilogb.wasm"), &["ilogb"], &[], &[], b"");
-                assert_eq!(res.exit, 0, "{target} {opt}: {}", res.stderr);
-            }
-        }
-    }
+    wasi_runs_fixture("libc_math_ilogb_zero_and_nan.c");
+}
+
+/// A word that some paths read as a double keeps every bit where paths join,
+/// also as a signaling NaN: only the arithmetic of the engine may change a
+/// NaN, not a load, a store, or a local.
+#[test]
+fn wasi_nans_keep_their_bits_across_joins() {
+    wasi_runs_fixture("nans_across_joins.c");
 }
 
 /// C17 7.1.4p2: a program may declare a library function itself. Every

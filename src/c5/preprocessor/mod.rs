@@ -3306,4 +3306,5 @@ use expand::{JoinScan, Tail};
 pub use include::{IncludeOrigin, IncludeRecord, IncludeStatus};
 pub use macro_log::MacroDef;
 use pragma::{PragmaDirective, parse_pragma_directive};
+pub use text::source_text;
 use text::{Stripped, replace_trigraphs, unfold_and_strip_placed};

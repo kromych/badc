@@ -7602,3 +7602,32 @@ fn compile_options_supply_files() {
     let out = crate::c5::compiler::Compiler::preprocess(src, Target::LinuxX64, opts).expect("-E");
     assert!(out.contains("int x = 7;"), "{out}");
 }
+
+/// As gcc and clang have it, a source need not be UTF-8: a byte that is not
+/// is passed over in a comment and kept in a literal.
+#[test]
+fn a_source_in_another_encoding_keeps_the_bytes_of_its_literals() {
+    let text = |bytes: &[u8]| super::source_text(bytes.to_vec());
+    for (bytes, want) in [
+        (&b"// caf\xe9 \"\nint a;"[..], "// caf? \"\nint a;"),
+        (
+            b"/* \xa9 ' */ char c = '\xe9';",
+            "/* ? ' */ char c = '\\351';",
+        ),
+        (b"\"/* \xe9\" \"\\\"\xff\"", "\"/* \\351\" \"\\\"\\377\""),
+        (b"\"\\\\\" /* \xe9 */", "\"\\\\\" /* ? */"),
+        (b"1'000 /* \xe9 */ + x\xe9", "1'000 /* ? */ + x\u{fffd}"),
+        (b"#error don't\n/* \xe9 */", "#error don't\n/* ? */"),
+        ("\"\u{e9}\" \u{e9}".as_bytes(), "\"\u{e9}\" \u{e9}"),
+        (b"\"\xc3\xa9\xe9\"", "\"\u{e9}\\351\""),
+    ] {
+        assert_eq!(text(bytes), want);
+    }
+    let mut pp = Preprocessor::new("linux-x64", Target::LinuxX64, "0.1.0");
+    pp.set_files(&supplied(&[(
+        "latin1.h",
+        b"/* \xa9 */\n#define NAME \"caf\xe9\"\n",
+    )]));
+    let out = pp.process("#include \"latin1.h\"\nchar s[] = NAME;\n");
+    assert!(out.expect("-E").contains("char s[] = \"caf\\351\";"));
+}

@@ -193,7 +193,7 @@ pub use c5::{
     AUTO_VAR_INIT_PATTERN_BYTE, AutoVarInit, CStd, CompileOptions, Compiler, FpContract,
     IncludeOrigin, IncludeRecord, IncludeStatus, InlineStringOps, LaxVectors, PredefinedKind,
     PredefinedSymbol, Preprocessed, Sanitize, SanitizerCheck, TargetSet, dep_escape,
-    dep_prerequisites, dep_render, embedded_headers, predefined_symbols,
+    dep_prerequisites, dep_render, embedded_headers, predefined_symbols, source_text,
 };
 #[cfg(feature = "native-emit")]
 pub use emit::{

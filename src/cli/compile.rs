@@ -240,8 +240,8 @@ pub(crate) fn read_tu_source(
             }
         };
     }
-    match std::fs::read_to_string(src_path) {
-        Ok(b) => Ok(b),
+    match std::fs::read(src_path) {
+        Ok(b) => Ok(badc::source_text(b)),
         Err(e) => {
             log.diag(
                 cfg.stderr_is_tty,

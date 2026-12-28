@@ -1,5 +1,6 @@
 use super::Preprocessor;
 use super::directive::IncludeKind;
+use super::text::source_text;
 use crate::badc_codegen::diag::Code;
 use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::target::Target;
@@ -745,8 +746,7 @@ impl Preprocessor {
     fn probe_dir(&self, name: &str, dir: &str, step: SearchStep) -> Option<Resolved> {
         let candidate = join_include_path(dir, name);
         let (bytes, id) = self.read_file(&candidate, |id| self.include_dropped(id))?;
-        let body = String::from_utf8(bytes).ok()?;
-        Some(Resolved::file(body, candidate, id, step, dir))
+        Some(Resolved::file(source_text(bytes), candidate, id, step, dir))
     }
 
     /// The bytes and identity of the file at `path`: a supplied file (see

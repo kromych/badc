@@ -19,8 +19,8 @@ pub(crate) fn dump_dependencies(
         let contents = if src == "-" {
             stdin.read()
         } else {
-            match std::fs::read_to_string(src) {
-                Ok(s) => s,
+            match std::fs::read(src) {
+                Ok(b) => badc::source_text(b),
                 Err(e) => {
                     eprint_diagnostic(format!("badc: error: cannot read `{src}`: {e}"));
                     std::process::exit(1);

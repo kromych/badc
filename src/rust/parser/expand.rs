@@ -450,17 +450,17 @@ impl<'a> Parser<'a> {
             attrs: tests,
             name: start.item_name().map(String::from),
         };
-        let (attr, tokens) = active.remove(at);
+        let (attr, _) = active.remove(at);
         let Some(mac) = self.attribute_macro(&attr) else {
             return Ok(None);
         };
-        let open = tokens[2..]
-            .iter()
-            .position(|t| t.kind.is_open_delim().is_some());
-        let args = open.map_or(&[][..], |open| &tokens[open + 3..tokens.len() - 2]);
+        let args = match &attr.args {
+            AttrArgs::Group(_, args) => &args[..],
+            _ => &[],
+        };
         let site = CallSite {
             span: attr.span,
-            context: tokens[2].context,
+            context: attr.context,
         };
         // `cfg` has been decided.
         let item = without_cfg(&active).chain(body).cloned();

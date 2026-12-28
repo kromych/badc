@@ -1020,3 +1020,35 @@ fn main() {
 struct Block([u8; { const N: usize = { { 2 } }; struct Q { y: u8 } impl Q { fn h(y: u8) -> u8 { let Q { y } = Q { y }; let c = |y: u8| y; match y { _ => c(y) } } } trait R { fn j(); } N }]);
 struct Shown { #[cfg(any())] a: u8, b: u8 }
 ["&[u8]", "&[Vec < u8 >]", "&[& 'static str]", "&[a :: B]"]
+== an attribute macro that a fragment names has its arguments
+-- macros named
+extern crate proc_macro;
+use proc_macro::TokenStream;
+/// Declares a constant, named by the first argument, with the text of all and of the item.
+#[proc_macro_attribute]
+pub fn named(args: TokenStream, item: TokenStream) -> TokenStream {
+    let name = args.clone().into_iter().next().unwrap();
+    let text = [args.to_string(), item.to_string()];
+    let mut out: TokenStream = format!("const {name}: [&str; 2] = {text:?};").parse().unwrap();
+    out.extend(item);
+    out
+}
+-- program
+use named::named;
+macro_rules! functions {
+    ($($(#[$m:meta])* $n:ident -> $t:ty = $e:expr;)*) => { $($(#[$m])* fn $n() -> $t { $e })* };
+}
+functions! {
+    #[inline]
+    #[named(FIRST, (1), "a )")]
+    first -> u8 = 1 + 2;
+    #[named(SECOND)]
+    #[inline(never)]
+    second -> &'static str = "two";
+}
+fn main() {
+    let texts = [FIRST, SECOND].map(|[args, item]| (args, item.replace(" ()", "()")));
+    println!("{texts:?} {} {}", first(), second());
+}
+-- prints
+[("FIRST, (1), \"a )\"", "#[inline] fn first() -> u8 { 1 + 2 }"), ("SECOND", "#[inline(never)] fn second() -> &'static str { \"two\" }")] 3 two

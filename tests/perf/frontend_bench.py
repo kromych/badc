@@ -22,8 +22,10 @@ import run as perf
 
 HERE = perf.PERF_DIR
 BADC = Path(os.environ.get("BADC", perf.REPO_ROOT / "target/release/badc")).resolve()
-SUFFIX = {"c": "c", "fortran": "f90", "modula2": "mod", "c3": "c3", "hare": "ha", "zig": "zig"}
-REF = {"c": "gcc", "fortran": "gfortran", "modula2": "gm2", "c3": "c3c", "hare": "harec", "zig": "zig"}
+SUFFIX = {"c": "c", "fortran": "f90", "modula2": "mod", "c3": "c3", "hare": "ha", "rust": "rs",
+          "zig": "zig"}
+REF = {"c": "gcc", "fortran": "gfortran", "modula2": "gm2", "c3": "c3c", "hare": "harec",
+       "rust": "rustc", "zig": "zig"}
 # Runtime argument, expected result and absolute tolerance. Integer results
 # fit exactly in a double. The C programs also check their original results.
 CASES = {
@@ -131,8 +133,16 @@ def build(lang: str, name: str, reference: bool, dest: Path, vendor: Path | None
         command([*compiler, *extra, "-c", src, "-o", obj], dest)
         if reference:
             libs += ["-lgfortran"]
+    elif lang == "rust" and reference:
+        # A static library, as it holds the standard library too.
+        obj = dest / "kernel.a"
+        objects = [obj]
+        command([tool("rustc"), "--edition", "2024", "--crate-type", "staticlib",
+                 "-C", "opt-level=3", "-C", "target-cpu=native", "-C", "panic=abort",
+                 src, "-o", obj], dest)
     elif not reference:
-        command([BADC, "-O", *([] if lang == "hare" else native), "-c", src, "-o", obj], dest)
+        extra = {"hare": [], "rust": [*native, "--rust-panic=abort"]}.get(lang, native)
+        command([BADC, "-O", *extra, "-c", src, "-o", obj], dest)
     elif lang == "zig":
         command([tool("zig"), "build-obj", src, "-O", "ReleaseFast", "-mcpu=native",
                  "-lc", "-fllvm", "-fno-compiler-rt", f"-femit-bin={obj}"], dest)

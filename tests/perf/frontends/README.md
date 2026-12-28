@@ -2,12 +2,12 @@
 
 Run from the repository root on x86-64 or AArch64 Linux. The default suite
 compares the 21 self-contained C kernels in `tests/perf/` and their ports
-in `fortran/`, `modula2/`, `hare/`, `c3/`, and `zig/`. The library suite
+in `fortran/`, `modula2/`, `hare/`, `c3/`, `rust/`, and `zig/`. The library suite
 covers the six programs that depend on the demo sources. Neither command
 publishes its results.
 
 ```sh
-cargo build --release --locked --features "full modula2 hare c3 zig fortran"
+cargo build --release --locked --features "full modula2 hare c3 zig fortran rust"
 python3 tests/perf/frontend_bench.py --json target/native.json
 python3 tests/perf/frontend_bench.py --languages fortran zig --only stencil dgemm
 ```
@@ -24,10 +24,12 @@ such as `GM2`, `HAREC`, or `QBE`.
 | Modula-2 | gm2 | ISO dialect, checks disabled, C entry point |
 | C3 | c3c | LLVM backend, strict floating point, no standard library |
 | Hare | harec and qbe | C entry point with the bounds failure and array initialization helpers |
+| Rust | rustc | Static library, a panic ends the program, bounds are checked |
 | Zig | zig | ReleaseFast with LLVM |
 
 The GNU drivers use `-O3 -march=native -ffp-contract=off`. C3 uses
-`-O3` and selects the native x86 CPU on x86-64. Zig uses the native CPU.
+`-O3` and selects the native x86 CPU on x86-64. Zig uses the native CPU,
+and so does Rust, with `-C opt-level=3`.
 The badc builds use `-O` and, where accepted, `-march=native -ffp-contract=off`.
 The Fortran files in `fortran/loops/` match the C table, including the
 three-product DGEMM. The separate `fortran_bench.py` still measures

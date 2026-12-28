@@ -5,11 +5,12 @@
 
 All processes that the command starts count together: 20 GiB, or twice the
 memory of a small machine, and one hour unless the options lower them. No
-option goes beyond. Linux uses a systemd scope, Windows a job object, and
-macOS a look at the processes twice a second. There the physical footprint counts, which has compressed memory and
-no pages that a process has freed. The exit status is the command's, 137 after too much memory, and
-124 after too much time. A command inside another one of these keeps the
-outer limits.
+option goes beyond. What the command leaves behind ends with it. Linux uses a
+systemd scope, Windows a job object, and macOS a process group and a look at
+the processes twice a second. There the physical footprint counts, which has
+compressed memory and no pages that a process has freed. The exit status is the
+command's, 137 after too much memory, and 124 after too much time. A command
+inside another one of these keeps the outer limits.
 """
 from __future__ import annotations
 
@@ -195,13 +196,26 @@ def descendants(root: int) -> dict[int, int]:
 
 
 def run_watched(command: list[str], limit: int, seconds: float) -> int:
-    """Runs the command, and looks at its processes twice a second."""
-    start = time.monotonic()
-    child = subprocess.Popen(command)
-    peak = 0
+    """Runs the command in a group of its own, and looks at its processes twice a second."""
+    start, peak = time.monotonic(), 0
+    child = subprocess.Popen(command, start_new_session=True)
+
+    def end_group(number: int = 0, _frame: object = None) -> None:
+        """What the command leaves behind ends with it."""
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        if number:
+            sys.exit(128 + number)
+
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, end_group)
     while True:
         try:
-            return report(plain_status(child.wait(0.5)), time.monotonic() - start, peak)
+            status = plain_status(child.wait(0.5))
+            end_group()
+            return report(status, time.monotonic() - start, peak)
         except subprocess.TimeoutExpired:
             pass
         now = descendants(child.pid)
@@ -213,6 +227,7 @@ def run_watched(command: list[str], limit: int, seconds: float) -> int:
                     os.kill(pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+            end_group()
             child.wait()
             why = "time" if late else "memory"
             return report(
@@ -252,6 +267,12 @@ def self_test() -> None:
     start = time.monotonic()
     assert status(child % "import time; time.sleep(60)", "--seconds", "2") == TOO_LONG
     assert time.monotonic() - start < 30
+    # A process that the command leaves behind ends with it, and so does its end of the pipe.
+    leaves = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])"
+    env = {name: value for name, value in os.environ.items() if name != INSIDE}
+    command = [sys.executable, __file__, "--", sys.executable, "-c", leaves]
+    subprocess.run(command, env=env, capture_output=True)
+    assert time.monotonic() - start < 50
     print("capped.py self-test ok")
 
 

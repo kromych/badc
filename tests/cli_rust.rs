@@ -3070,7 +3070,8 @@ fn rust_library_files_are_read_from_an_installed_tree() {
 }
 
 /// The interpreter gives a program the interfaces of each system: its streams, arguments,
-/// environment, clocks, and the jumps that end a panic. It has no threads.
+/// environment, clocks, and the jumps that end a panic. It has no threads. The processor's
+/// instructions in `asm!` are in either syntax.
 #[test]
 fn interp_runs_a_rust_program_of_every_target() {
     let dir = TempDir::new("badc-cli-rust-interp-targets");
@@ -3087,6 +3088,24 @@ fn deep(n: u32) -> u32 {
         panic!("bottom");
     }
     deep(n - 1) + 1
+}
+
+#[cfg(target_arch = "x86_64")]
+fn difference(mut a: u64, b: u64) -> u64 {
+    let (one, two);
+    unsafe {
+        std::arch::asm!("sub {a}, {b}", "mov {one}, 1", a = inout(reg) a, b = in(reg) b, one = out(reg) one);
+        std::arch::asm!("mov $1, {0}", "add {0}, {0}", out(reg) two, options(att_syntax));
+    }
+    let (one, two): (u64, u64) = (one, two);
+    a * one * two / 2
+}
+
+#[cfg(target_arch = "aarch64")]
+fn difference(a: u64, b: u64) -> u64 {
+    let c;
+    unsafe { std::arch::asm!("sub {c}, {a}, {b}", a = in(reg) a, b = in(reg) b, c = out(reg) c) };
+    c
 }
 
 fn main() -> std::process::ExitCode {
@@ -3109,6 +3128,7 @@ fn main() -> std::process::ExitCode {
     println!("{:?}", std::env::var("BADC_TEST_VARIABLE"));
     let thread = std::thread::Builder::new().spawn(|| ());
     println!("{} {:?}", thread.is_err(), std::thread::available_parallelism());
+    println!("{}", difference(50, 8));
     std::io::stdout().write_all(b"no line end").unwrap();
     std::process::ExitCode::from(3)
 }
@@ -3122,6 +3142,7 @@ fn main() -> std::process::ExitCode {
                 Err(NotPresent)\n\
                 Ok(\"a value\")\n\
                 true Ok(1)\n\
+                42\n\
                 no line end";
     for target in [
         "linux-x64",

@@ -1953,7 +1953,8 @@ fn parse_raw_bytes(piece: &str) -> Option<Vec<u8>> {
 
 pub(crate) use crate::badc_codegen::asm::{NAMED_LABEL_BASE, scan_label_names, split_label_def};
 
-/// Parse an AT&T extended-asm template into its instruction sequence.
+/// Parse an extended-asm template, in AT&T syntax or as `.intel_syntax`
+/// says, into its instruction sequence.
 /// Instructions are separated by `;` or newlines; operands by commas.
 pub fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsn>, String> {
     parse_template_in(tmpl, false)
@@ -1980,6 +1981,12 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         }
         None => text,
     };
+    let mut errors = Vec::new();
+    let restated = crate::badc_codegen::x86_64::intel::restate(text, &mut errors);
+    if let Some(error) = errors.into_iter().next() {
+        return Err(error.text);
+    }
+    let text = restated.as_deref().unwrap_or(text);
     let expanded;
     let text = match crate::badc_codegen::asm::expand_template_uniq(text) {
         Some(t) => {

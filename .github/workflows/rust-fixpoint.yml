@@ -1,0 +1,66 @@
+name: rust-fixpoint
+
+# badc built by its own Rust frontend. scripts/rust_fixpoint.py compiles the
+# sources of badc with a badc that rustc has built, then again with the program
+# that comes out, until two stages are the same bytes; no stage uses rustc. With
+# `--tests` the last stage compiles badc's library and integration tests, which
+# then run against it.
+#
+# Not on the push path, and no schedule: the per-push jobs of ci.yml run the
+# unit tests and the programs of the frontend. It runs when someone asks for it.
+# Measured on the Linux arm64 box (8 CPUs, 7.5 GB, 8 GB of swap), with this
+# workflow's flags, after rustc's build of the first badc:
+#
+#   stage 1, stage 2             139 s, 207 s
+#   building the tests           431 s, of which the library's 312 s
+#   running the tests            675 s, of which the Rust programs 393 s
+#
+# A stage takes 6 to 7 GB with two threads in the backend. The time limit is an
+# estimate: twice that run, scaled to the 4 cores of a hosted runner.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    # Opt-in per pull request: add the `rust-fixpoint` label to run it.
+    types: [labeled]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fixpoint:
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.label.name == 'rust-fixpoint'
+    name: badc through badr (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - windows-latest
+          - windows-11-arm
+          - macos-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-fixpoint-${{ matrix.os }}
+      - name: badc with the Rust frontend, built by rustc
+        run: cargo build --release --locked --features "full rust" --bin badc
+      - name: the fixed point, and badc's tests with it
+        run: >-
+          python scripts/rust_fixpoint.py
+          --badc target/release/badc${{ runner.os == 'Windows' && '.exe' || '' }}
+          --tests -- --backend-threads=2

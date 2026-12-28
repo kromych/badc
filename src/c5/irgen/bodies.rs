@@ -165,23 +165,6 @@ fn emitted_name<'p>(
         .map_or(f.name.as_str(), |&n| n.as_str())
 }
 
-/// Names of function definitions with internal linkage (C99 6.2.2).
-fn internal_function_names(program: &Program) -> alloc::collections::BTreeSet<&str> {
-    use crate::badc_codegen::symbol::Linkage;
-    use crate::c5::token::Token;
-    program
-        .symbols
-        .iter()
-        .filter(|s| {
-            s.linkage == Linkage::Internal
-                && s.class == Token::Fun as i64
-                && s.defined_here
-                && !s.name.is_empty()
-        })
-        .map(|s| s.def_link_name())
-        .collect()
-}
-
 /// The C frontend's bodies: each function's AST, which the walk lowers,
 /// and the helpers the compiler built in SSA (import trampolines, the CRT
 /// entry, destructor lists).
@@ -252,7 +235,6 @@ impl FunctionBodies for CBodies {
         let mut walker_pcs: alloc::collections::BTreeSet<usize> =
             alloc::collections::BTreeSet::new();
         let weak_names = weak_function_names(program);
-        let internal_names = internal_function_names(program);
         let sections = function_sections(program);
         let patchable_entries = function_patchable_entries(program);
         let type_hashes = function_type_hashes(program);
@@ -322,7 +304,6 @@ impl FunctionBodies for CBodies {
             func.fenv_access = f.fenv_access;
             func.conv = f.conv;
             func.is_weak = weak_names.contains(func.name.as_str());
-            func.is_internal = internal_names.contains(func.name.as_str());
             func.section = sections.get(func.name.as_str()).map(|s| (*s).clone());
             func.patchable_entry = patchable_entries.get(func.name.as_str()).copied();
             func.type_hash = type_hashes.get(func.name.as_str()).copied();

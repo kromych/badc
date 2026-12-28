@@ -21,6 +21,33 @@ fn walked_names(src: &str, target: Target) -> alloc::vec::Vec<alloc::string::Str
     lowered(src, target).expect("walk")
 }
 
+/// A function with internal linkage is marked so, unless something other than
+/// the unit's calls keeps it: `used`, an alias, or the list of constructors or
+/// destructors.
+#[test]
+fn a_function_that_another_caller_reaches_is_not_internal() {
+    let src = "static int last;\n\
+static void plain(int n) { last ^= n; }\n\
+static __attribute__((constructor)) void starts(void) { last = 1; }\n\
+static __attribute__((destructor)) void ends(void) { last = 2; }\n\
+static __attribute__((used)) void named(int n) { last += n; }\n\
+static void aliased(int n) { last -= n; }\n\
+void other(int n) __attribute__((alias(\"aliased\")));\n\
+void exported(void) { plain(1); starts(); ends(); named(2); aliased(3); }\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let opts = crate::c5::compiler::CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src.into(), target, opts)
+            .compile()
+            .expect("compile");
+        let funcs = produce_ssa_funcs(&program, target, false, true).expect("walk");
+        let internal: alloc::vec::Vec<&str> = (funcs.iter())
+            .filter(|f| f.is_internal)
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(internal, ["plain"], "{target:?}");
+    }
+}
+
 #[test]
 fn returns_twice_only_guards_indirect_calls_when_the_address_is_taken() {
     let target = Target::LinuxX64;

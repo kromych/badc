@@ -163,9 +163,9 @@ pub(crate) fn produce_ssa_funcs_on(
     Ok(live_funcs(funcs, &live, graph, options.target))
 }
 
-/// The functions of `funcs` in `live`, as every lowering starts from them: the
-/// callers of functions that return twice are marked, and they are in section
-/// order.
+/// The functions of `funcs` in `live`, as every lowering starts from them:
+/// those with internal linkage and the callers of functions that return twice
+/// are marked, and they are in section order.
 fn live_funcs(
     mut funcs: Vec<FunctionSsa>,
     live: &alloc::collections::BTreeSet<usize>,
@@ -173,6 +173,9 @@ fn live_funcs(
     target: Target,
 ) -> Vec<FunctionSsa> {
     funcs.retain(|f| live.contains(&f.ent_pc));
+    for f in &mut funcs {
+        f.is_internal |= graph.internal_funcs.contains(&f.ent_pc);
+    }
     super::bodies::mark_returns_twice(graph.program, target, &mut funcs);
     #[cfg(feature = "codegen_test")]
     measure_dead_data(&funcs, graph);
@@ -396,6 +399,10 @@ pub struct ReachGraph<'p> {
     data_edges: Vec<Vec<usize>>,
     /// What a symbol keeps; an object with its owner if block-scope.
     symbol_funcs: Vec<usize>,
+    /// The functions that only this unit calls: those with internal linkage
+    /// (C99 6.2.2) that no alias, attribute, or list of constructors or
+    /// destructors keeps for another caller.
+    internal_funcs: alloc::collections::BTreeSet<usize>,
     symbol_objects: Vec<(usize, Option<u64>)>,
     /// What a by-name reference binds to: [`unit_names`], as the writer binds.
     ///
@@ -423,6 +430,7 @@ impl<'p> ReachGraph<'p> {
             code_edges: alloc::vec![Vec::new(); n],
             data_edges: alloc::vec![Vec::new(); n],
             symbol_funcs: Vec::new(),
+            internal_funcs: alloc::collections::BTreeSet::new(),
             symbol_objects: Vec::new(),
             binds: alloc::collections::BTreeMap::new(),
             import_binds: alloc::collections::BTreeMap::new(),
@@ -442,9 +450,16 @@ impl<'p> ReachGraph<'p> {
                 }
             }
             // A section attribute selects placement and keeps nothing.
-            if s.class == SymbolClass::Fun as i64 && (keeps || s.is_alias) {
-                graph.symbol_funcs.push(s.val as usize);
+            if s.class == SymbolClass::Fun as i64 {
+                if keeps || s.is_alias {
+                    graph.symbol_funcs.push(s.val as usize);
+                } else if s.defined_here && s.linkage == Linkage::Internal {
+                    graph.internal_funcs.insert(s.val as usize);
+                }
             }
+        }
+        for pc in (graph.symbol_funcs.iter().copied()).chain(program.called_from_outside()) {
+            graph.internal_funcs.remove(&pc);
         }
         let heads = program.bodies.heads(&program.symbols);
         for h in &heads {

@@ -2589,10 +2589,13 @@ pub struct FunctionSsa {
     /// time, so the body this unit sees is not necessarily the one that runs
     /// and every call has to reach it through the symbol.
     pub is_weak: bool,
-    /// True when the definition has internal linkage (C99 6.2.2): a
-    /// file-scope `static` function. Every call reaching it is in this
-    /// translation unit, so the whole-program facts a pass can derive
-    /// from the call sites it sees are complete.
+    /// True when the definition has internal linkage (C99 6.2.2), which a
+    /// lowering reads off its symbol: a file-scope `static` function, or one
+    /// that its language does not export. Every call reaching it by name is in
+    /// this unit, so the facts a pass can derive from the call sites it sees
+    /// are complete, once [`escaping_functions`] rules out the other ways in.
+    ///
+    /// [`escaping_functions`]: crate::badc_codegen::passes::ipa_const_param::escaping_functions
     pub is_internal: bool,
     /// Explicit placement from `__attribute__((section(...)))`, `None`
     /// for the default text section. Placement is a contract consumers

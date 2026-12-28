@@ -114,7 +114,6 @@ fn set_head(ssa: &mut FunctionSsa, head: &FnHead) {
     ssa.is_inline = matches!(head.inline, Inline::Hint | Inline::Always);
     ssa.is_always_inline = head.inline == Inline::Always;
     ssa.is_noinline = head.inline == Inline::Never;
-    ssa.is_internal = !head.link_name.is_exported();
     ssa.section = head.link_section.clone();
 }
 

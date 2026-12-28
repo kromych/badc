@@ -8704,8 +8704,8 @@ const BITS: &str = "unsigned long long bits(double d) { return *(unsigned long l
 
 /// A parameter is a constant when every call passes that constant, but not in
 /// a function that code outside the unit calls: the startup code a constructor
-/// and the exit code a destructor, or a caller for which `used` stands. The
-/// calls such a function makes count as well.
+/// and the exit code a destructor, or a caller for which `used` or an alias
+/// stands. The calls such a function makes count as well.
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_function_called_from_outside_the_unit_keeps_its_parameters() {
@@ -8716,7 +8716,9 @@ APART shared(int n) { last *= n; }\n\
 __attribute__((constructor)) APART starts(int n) { last = n; }\n\
 __attribute__((destructor)) APART ends(int n) { last -= n; shared(3); }\n\
 __attribute__((used)) APART named(int n) { last += n; }\n\
-int main(void) { starts(5); inner(7); shared(4); named(6); ends(8); return last; }\n";
+APART aliased(int n) { last |= n; }\n\
+void other(int n) __attribute__((alias(\"aliased\")));\n\
+int main(void) { starts(5); inner(7); shared(4); named(6); aliased(9); ends(8); return last; }\n";
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         for (name, is_read) in [
             ("inner", false),
@@ -8724,6 +8726,7 @@ int main(void) { starts(5); inner(7); shared(4); named(6); ends(8); return last;
             ("starts", true),
             ("ends", true),
             ("named", true),
+            ("aliased", true),
         ] {
             let dump = ssa_dump_for(SRC, name, target, true);
             assert_eq!(

@@ -11388,7 +11388,8 @@ fn x64_jumps_off_windows(code: &[u8], start: usize) -> Vec<bool> {
 /// 32-byte boundary, and the function starts on one; the same source has such
 /// groups under `-mno-` at some entry shift (`-fpatchable-function-entry`),
 /// and under `-O` with neither the loops' groups alone keep off the
-/// boundaries at every shift.
+/// boundaries at every shift. The step of `down` answers its jump, with no
+/// comparison in between.
 #[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_branch_groups_stay_within_32_byte_windows() {
@@ -11406,6 +11407,11 @@ fn x64_branch_groups_stay_within_32_byte_windows() {
         if (a[s] == 0) s += 2; else if (a[s] < 16) s++;\n\
     }\n\
     return best;\n\
+}\n\
+unsigned down(const unsigned char *p, unsigned long n) {\n\
+    unsigned a = 1;\n\
+    while (n--) a = a * 31 + *p++;\n\
+    return a;\n\
 }\n";
     let program = Compiler::with_options(
         SRC.to_string(),
@@ -11418,7 +11424,7 @@ fn x64_branch_groups_stay_within_32_byte_windows() {
     .expect("compile");
     // Per option and entry shift: the function's start, and the crossing
     // groups and those of them that close a loop (a backward jump).
-    let groups = |on: Option<bool>, shift: u32| {
+    let groups = |name: &str, on: Option<bool>, shift: u32| {
         // The frame form is fixed: the premise is a layout with a crossing.
         let opts = NativeOptions {
             output_kind: OutputKind::Relocatable,
@@ -11437,26 +11443,28 @@ fn x64_branch_groups_stay_within_32_byte_windows() {
             || emit_native_with_options(&program, Target::LinuxX64, opts),
         )
         .expect("emit");
-        let start = elf_func_value(&obj, "match").expect("match") as usize;
-        let crossing = x64_jumps_off_windows(&function_bytes(&obj, "match"), start);
+        let start = elf_func_value(&obj, name).expect(name) as usize;
+        let crossing = x64_jumps_off_windows(&function_bytes(&obj, name), start);
         (
             start,
             crossing.len(),
             crossing.iter().filter(|&&b| b).count(),
         )
     };
-    assert!(
-        (0..32).any(|shift| groups(Some(false), shift).1 > 0),
-        "no group crosses a boundary without the option"
-    );
-    for shift in 0..32 {
-        let (start, with, _) = groups(Some(true), shift);
-        assert_eq!(start % 32, 0, "shift {shift}");
-        assert_eq!(with, 0, "shift {shift}");
-        // Unset under `-O`: the groups inside loops, the back edges among them.
-        let (start, _, back) = groups(None, shift);
-        assert_eq!(start % 32, 0, "shift {shift}");
-        assert_eq!(back, 0, "shift {shift}");
+    for name in ["match", "down"] {
+        assert!(
+            (0..32).any(|shift| groups(name, Some(false), shift).2 > 0),
+            "{name}: no jump of a loop crosses a boundary without the option"
+        );
+        for shift in 0..32 {
+            let (start, with, _) = groups(name, Some(true), shift);
+            assert_eq!(start % 32, 0, "{name}, shift {shift}");
+            assert_eq!(with, 0, "{name}, shift {shift}");
+            // Unset under `-O`: the groups inside loops, the back edges among them.
+            let (start, _, back) = groups(name, None, shift);
+            assert_eq!(start % 32, 0, "{name}, shift {shift}");
+            assert_eq!(back, 0, "{name}, shift {shift}");
+        }
     }
 }
 

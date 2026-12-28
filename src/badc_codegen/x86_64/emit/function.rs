@@ -1321,15 +1321,15 @@ impl FnEmit<'_, '_> {
         }
         // A conditional jump fuses with the instruction setting its flags:
         // the comparison it reads, or the step a counted loop closes on.
+        // A comparison that the flags of the step answer has no code.
         let branch_reads = matches!(block.terminator,
             Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } if cond == v);
-        if self.out.cx.code.windows.on
-            && ((branch_reads && alloc.selection.branch_fused.get(v as usize) == Some(&true))
-                || matches!(
-                    self.flag_steps.get(v as usize),
-                    Some(Some(FlagStep::Sets { .. }))
-                ))
-        {
+        let sets_flags = match self.flag_steps.get(v as usize).copied().flatten() {
+            Some(FlagStep::Sets { .. }) => true,
+            Some(FlagStep::Answered(_)) => false,
+            None => branch_reads && alloc.selection.branch_fused.get(v as usize) == Some(&true),
+        };
+        if self.out.cx.code.windows.on && sets_flags {
             self.open_branch_group(true);
         }
         super::ssa::emit_common::record_inst_src(

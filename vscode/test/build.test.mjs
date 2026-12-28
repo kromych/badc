@@ -154,7 +154,7 @@ export const tests = [
       };
       const ok = await runTask({ binaryKind: "exe", program: "${workspaceFolder}/main.c", flags: "-O0" });
       assert.equal(ok.code, 1);
-      assert.match(ok.text, new RegExp(`${path.join(dir, "bad.c").replace(/[\\.]/g, "\\$&")}:1: error: undefined variable y`));
+      assert.match(ok.text, new RegExp(`${path.join(dir, "bad.c").replace(/[\\.]/g, "\\$&")}:1:22: error: undefined variable y`));
       writeFileSync(path.join(dir, "bad.c"), "int f(void) { return 1; }\n");
       const good = await runTask({ binaryKind: "exe", program: "${workspaceFolder}/main.c", output: "${workspaceFolder}/prog" });
       assert.equal(good.code, 0, good.text);

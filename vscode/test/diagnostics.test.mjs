@@ -31,7 +31,7 @@ export const tests = [
       await mock.openEditor(main);
       await until(() => problems(mock, main)?.length);
       assert.deepEqual(summary(problems(mock, main)), [[2, "B2001", 1]]);
-      assert.deepEqual(problems(mock, main)[0].range.start, { line: 2, character: 4 });
+      assert.deepEqual(problems(mock, main)[0].range.start, { line: 2, character: 8 });
       assert.equal(problems(mock, main)[0].source, "badc");
       assert.deepEqual(summary(problems(mock, util)), [[0, "B2001", 1]]);
       assert.deepEqual(summary(problems(mock, other)), [[0, "B2022", 0]]);

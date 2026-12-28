@@ -273,7 +273,7 @@ export const tests = [
       await e.ok("initialize");
       const r = await e.req("launch", { program: bad });
       assert.equal(r.success, false);
-      assert.match(e.output("stderr"), /bad\.c:1: error: undefined variable y/);
+      assert.match(e.output("stderr"), /bad\.c:1:25: error: undefined variable y/);
       await e.event("terminated");
     },
   ],

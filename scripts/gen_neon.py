@@ -2,19 +2,18 @@
 """Makes `src/rust/sema/core_prelude/arch_neon.rs`: the functions of `core::arch::aarch64`.
 
     scripts/gen_neon.py generate LIBRARY [OUT]
-    scripts/gen_neon.py check-rustc LIBRARY
-    scripts/gen_neon.py check-badc LIBRARY BADC [FLAG...]
+    scripts/gen_neon.py check LIBRARY BADC [FLAG...]
 
 The source is a reference rustc on an aarch64 macOS host, and LIBRARY the directory `library`
 of its sources (the component `rust-src` has it). `generate` takes the stable functions
 from the documentation data of `core`, compiles a wrapper around each function for each value of
-its constants, reads the instructions, and writes the function as `asm!` with them. If the
-instructions differ between the values, the form that an assembler accepts for all of them is
-taken; the functions in `by_hand` have none.
+its constants, and reads the instructions. A function that is one instruction on its parameters
+gets it as an attribute, which the compiler puts in the place of a call; the others are `asm!`
+statements. If the instructions differ between the values, the form that an assembler accepts for
+all of them is taken; the functions in `by_hand` have none.
 
-`check-rustc` compiles the generated functions with rustc and compares them with those of the
-reference, for every value of the constants, on random operands. `check-badc` compares programs
-that call the functions, compiled by badc with its library, with the same programs of rustc.
+`check` compares programs that call the functions, compiled by badc with its library, with the
+same programs of rustc, for every value of the constants, on random operands.
 """
 
 import collections
@@ -30,7 +29,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "src/rust/sema/core_prelude/arch_neon.rs"
-TOOLCHAIN = "+1.100.1"
+TOOLCHAIN = "+1.101.0"
 ROUNDS = 400
 PARTS = 16
 JOBS = 6
@@ -356,12 +355,15 @@ def by_hand():
         lanes, narrow = 64 // bits, {8: "b", 16: "h", 32: "s"}
         wide = f"{lanes}{ {8: 'h', 16: 's', 32: 'd'}[bits] }"
         source = f"{lanes * (1 + high)}{narrow[bits]}"
-        extend = f"{sign}shll{'2' * high} {{r:v}}.{wide}, {{a:v}}.{source}, #0"
-        shift = f"shl {{r:v}}.{wide}, {{r:v}}.{wide}, #{{n}}"
+        operands = f"shll{'2' * high} {{r:v}}.{wide}, {{a:v}}.{source}, #"
+        registers = "r = lateout(vreg) r, a = in(vreg) a"
         out[f"vshll_{'high_' * high}n_{sign}{bits}"] = [
             "let r;",
-            f'unsafe {{ asm!("{extend}", "{shift}", r = lateout(vreg) r, a = in(vreg) a, '
-            f"n = const N, {options}) }};",
+            f"if N == {bits} {{",
+            f'    unsafe {{ asm!("{operands}{bits}", {registers}, {options}) }};',
+            "} else {",
+            f'    unsafe {{ asm!("{sign}{operands}{{n}}", {registers}, n = const N & {bits - 1}, {options}) }};',
+            "}",
             "r",
         ]
     out["vshrd_n_s64"] = ["a >> if N == 64 { 63 } else { N }"]
@@ -374,12 +376,21 @@ def by_hand():
     return out
 
 
+def whole(register):
+    """The name of the register of which a match of `REGISTER` names a part."""
+    return ("v" if register[1] in "vbhsdq" else "x") + register[2]
+
+
 def used_registers(code):
-    out = []
-    for instruction in code:
-        for kind, number in REGISTER.findall(instruction.partition(" ")[2]):
-            out.append(("v" if kind in "vbhsdq" else "x") + number)
-    return out
+    operands = [instruction.partition(" ")[2] for instruction in code]
+    return [whole(register) for text in operands for register in REGISTER.finditer(text)]
+
+
+def class_of(name, is_general, code):
+    """The class of the registers for an operand. An instruction takes a lane of 16 bits from the
+    first sixteen vector registers."""
+    is_low = any(f"{{{name}:v}}.h[" in line for line in code)
+    return "reg" if is_general else "vreg_low16" if is_low else "vreg"
 
 
 def quoted(code):
@@ -391,6 +402,7 @@ class Body:
 
     def __init__(self, function, plain, others):
         self.function, self.plain, self.others = function, plain, others
+        self.is_attribute = False
         pointers = [ty for _, ty in function.args if ty.startswith("*")]
         self.options = ["pure", "nomem", "nostack", "preserves_flags"]
         if any(ty.startswith("*mut") for ty in pointers):
@@ -398,12 +410,23 @@ class Body:
         elif pointers:
             self.options = ["readonly", "nostack", "preserves_flags"]
 
-    def lines(self):
+    def instruction(self):
+        """The function as one instruction on its parameters: an attribute of the compiler, which
+        has the ranges of the constants. `None` for the others, which need statements."""
         f = self.function
+        types = [ty for _, ty in f.args] + [f.ret]
+        if any(ty == "u128" or LIST.match(ty) for ty in types):
+            return None
         if self.plain and not self.plain[0] and len(f.args) == 1:
             name, ty = f.args[0]
-            if is_vector(ty) and is_vector(f.ret):
-                return [f"unsafe {{ *(&raw const {name}).cast::<{f.ret}>() }}"]
+            return f"{{{name}}}" if is_vector(ty) and is_vector(f.ret) else None
+        self.is_attribute = True
+        text = self.one_result() or self.updated() or self.stored()
+        self.is_attribute = False
+        return text
+
+    def lines(self):
+        f = self.function
         converted = [
             f"let {name}: uint8x16_t = unsafe {{ transmute({name}) }};"
             for name, ty in f.args
@@ -421,6 +444,8 @@ class Body:
         used = used_registers(self.others[0])
         result = self.function.results()[0]
         is_plain = all(len(r) == 1 for r in given) and used[:1] == [result]
+        # The attribute has no other name for the result.
+        is_plain &= not self.is_attribute or all(n != "r" for n, _ in self.function.args)
         if not is_plain or result in used[1:] or any(r not in names for r in used[1:]):
             return None
         name = "ret" if any(n == "r" for n, _ in self.function.args) else "r"
@@ -438,7 +463,10 @@ class Body:
             return None
         if any(r not in names for r in used):
             return None
-        if in_register(self.function.args[names[result]][1]) != in_register(self.function.ret):
+        before, after = self.function.args[names[result]][1], self.function.ret
+        # The operand of a statement has one type.
+        has_type = is_vector(before) if self.is_attribute else in_register(before) == in_register(after)
+        if not has_type:
             return None
         name = "ret" if any(n == "r" for n, _ in self.function.args) else "r"
         return self.with_names(self.plain, given, [], name, lambda r, n: True)
@@ -464,7 +492,7 @@ class Body:
         count = itertools.count()
 
         def put(register):
-            r = ("v" if register[1] in "vbhsdq" else "x") + register[2]
+            r = whole(register)
             name = names[r] if is_operand(r, next(count)) else result
             return "{" + f"{name}:{register[1]}" + "}"
 
@@ -476,9 +504,26 @@ class Body:
                 operands.append(f"{name} = inlateout(vreg) {name} => {result}")
             elif given[i][0] in used_registers(code):
                 value = f"{name} as u32" if ty in NARROW else name
-                operands.append(f"{name} = in({self.kind(ty)}) {value}")
+                kind = class_of(name, not is_vector(ty), [text])
+                operands.append(f"{name} = in({kind}) {value}")
+        if self.is_attribute:
+            return self.with_ranges(text, used)
         asm = self.asm([text], operands, used, self.options)
         return asm if not result else self.returned(asm, [result])
+
+    def with_ranges(self, text, used):
+        """`text` with the constants and their ranges instead of the numbers of the expressions."""
+        f = self.function
+        text = quoted([text])[1:-1]
+        for i, u in enumerate(used):
+            text = text.replace(f"{{n{i}}}", f"{{{u}}}")
+        for (name, _), (low, high) in zip(f.consts, f.ranges):
+            checked = f"{name}:{low}..={high}}}"
+            if name not in text:
+                # A comment of the assembler, with the constant for its check.
+                text += f" // {{{name}}}"
+            text = text.replace(f"{name}}}", checked)
+        return text
 
     def asm(self, code, operands, used, options):
         consts = [f"n{i} = const {text}" for i, text in enumerate(used)]
@@ -501,9 +546,10 @@ class Body:
         return declared + asm + [value]
 
     def fixed(self):
-        """Any other code, with the registers that rustc chose."""
+        """Any other code. It has the registers that rustc chose if some are a list, or if one has
+        an argument and a result of different types."""
         f, (code, used) = self.function, self.plain
-        results, operands, taken = f.results(), [], set()
+        results, places, taken = f.results(), [], set()
         mentioned = used_registers(code)
         for (name, ty), registers in zip(f.args, f.registers()):
             for j, r in enumerate(registers):
@@ -511,21 +557,28 @@ class Body:
                 value += " as u32" if ty in NARROW else ""
                 own = re.sub(r"x\d_t$", "_t", ty) if len(registers) > 1 else in_register(ty)
                 made = re.sub(r"x\d_t$", "_t", f.ret) if len(results) > 1 else in_register(f.ret)
+                if r in results and {own, made} in ({"i32", "u32"}, {"i64", "u64"}):
+                    value, own = f"{value} as {made}", made
                 if r in results and (own == made or {own, made} <= NARROW):
-                    operands.append(f'inlateout("{r}") {value} => r{results.index(r)}')
+                    places.append((r, "inlateout", f"{value} => r{results.index(r)}"))
                 elif r in results:
-                    operands.append(f'in("{r}") {value}')
-                    operands.append(f'lateout("{r}") r{results.index(r)}')
+                    places.append((r, "in", value))
+                    places.append((r, "lateout", f"r{results.index(r)}"))
                 elif r in mentioned:
-                    operands.append(f'inlateout("{r}") {value} => _')
+                    places.append((r, "inlateout", f"{value} => _"))
                 else:
                     continue
                 taken.add(r)
-        for i, r in enumerate(results):
-            if r not in taken:
-                operands.append(f'lateout("{r}") r{i}')
+        places += [(r, "lateout", f"r{i}") for i, r in enumerate(results) if r not in taken]
         others = set(mentioned) - taken - set(results)
-        operands += [f'out("{r}") _' for r in sorted(others)]
+        places += [(r, "out", "_") for r in sorted(others)]
+        if len({r for r, *_ in places}) < len(places) or any("{ " in line for line in code):
+            operands = [f'{way}("{r}") {value}' for r, way, value in places]
+        else:
+            code = [REGISTER.sub(lambda r: f"{{{whole(r)}:{r[1]}}}", line) for line in code]
+            operands = [
+                f"{r} = {way}({class_of(r, r[0] == 'x', code)}) {value}" for r, way, value in places
+            ]
         sets_flags = any(i.split(" ")[0] in ("cmp", "fcmp", "tst") for i in code)
         options = [o for o in self.options if not (sets_flags and o == "preserves_flags")]
         asm = self.asm(code, operands, used, options)
@@ -548,7 +601,8 @@ def unnoticed(work, all_functions, best):
 
 
 TYPES = """\
-// Made by `scripts/gen_neon.py` from the instructions that rustc emits for each function.
+// Made by `scripts/gen_neon.py` from the instructions that rustc emits for each function. A blank
+// line ends an item: the compiler leaves out the functions that a program does not name.
 
 use crate::arch::asm;
 use crate::fmt;
@@ -618,11 +672,20 @@ def generate(library, out):
         generics = f"<{', '.join(f'const {c}: {ty}' for c, ty in f.consts)}>" if f.consts else ""
         args = ", ".join(f"{name}: {ty}" for name, ty in f.args)
         ret = "" if f.ret == "()" else f" -> {f.ret}"
+        text += "\n"
         if f.legacy:
             legacy = ", ".join(map(str, f.legacy))
             text += f"#[rustc_legacy_const_generics({legacy})]\n"
         text += f'#[target_feature(enable = "{",".join(f.features)}")]\n'
-        text += f"pub {'unsafe ' * f.is_unsafe}fn {f.name}{generics}({args}){ret} {{\n"
+        body = Body(f, best.get((f.name, 0)), best.get((f.name, 1)))
+        instruction = None if f.name in hand else body.instruction()
+        if instruction:
+            text += f'#[rustc_intrinsic = "{instruction}"]\n'
+        text += f"pub {'unsafe ' * f.is_unsafe}fn {f.name}{generics}({args}){ret}"
+        if instruction:
+            text += ";\n"
+            continue
+        text += " {\n"
         lines = []
         for p, ((const, _), (low, high)) in enumerate(zip(f.consts, f.ranges)):
             if (f.name, p) in silent or f.name.startswith("vshrd_n_"):
@@ -630,7 +693,7 @@ def generate(library, out):
                 test = f"{const} >= {low} && {const} <= {high}"
                 lines.append(f"const {{ assert!({test}, {message}) }};")
         own = hand.get(f.name)
-        lines += own or Body(f, best.get((f.name, 0)), best.get((f.name, 1))).lines()
+        lines += own or body.lines()
         text += "".join(f"    {line}\n" for line in lines) + "}\n"
     out.write_text(text)
     print(f"wrote {out}")
@@ -717,12 +780,8 @@ def element(ty):
     return (min(8, int(bits[1]) // 8) if bits else 1), ty.startswith("f")
 
 
-def test_program(wrappers, prefix):
-    """A program that prints a hash of the results of each call.
-
-    With a prefix, a program that prints the calls whose results differ between the functions
-    of the reference and those with the prefix.
-    """
+def test_program(wrappers):
+    """A program that prints a hash of the results of each call."""
     lines, calls = [], []
     for n, (f, values) in wrappers:
         setup, args, memory = [], [], []
@@ -737,26 +796,16 @@ def test_program(wrappers, prefix):
                 setup.append(f"let a{i}: {ty} = r.make({flags});")
                 args.append(f"a{i}")
 
-        def call(path, into):
-            size, is_float = element(f.ret) if f.ret != "()" else (1, False)
-            value = f"{path}{f.name}{f.generics(values)}({', '.join(args)})"
-            adds = [f"add(&mut {into}, &{m}, 1, false);" for m in memory]
-            adds.append(f"add(&mut {into}, &v, {size}, {str(is_float).lower()});")
-            own = " ".join(f"let mut {m} = {m};" for m in memory)
-            return f"{{ {own} let v = {value}; {' '.join(adds)} }}"
-
-        if prefix:
-            body = f"let (mut x, mut y) = (0u64, 0u64); {call('', 'x')} {call(prefix, 'y')}"
-            body += " if x != y { *h += 1; }"
-        else:
-            body = call("", "*h")
+        size, is_float = element(f.ret) if f.ret != "()" else (1, False)
+        adds = [f"add(h, &{m}, 1, false);" for m in memory]
+        adds.append(f"add(h, &v, {size}, {str(is_float).lower()});")
+        call = f"let v = {f.name}{f.generics(values)}({', '.join(args)});"
         features = ",".join(f.features)
         lines.append(
             f'#[target_feature(enable = "{features}")] unsafe fn c{n}(r: &mut Rng, h: &mut u64) '
-            f"{{ unsafe {{ {' '.join(setup)} {body} }} }}"
+            f"{{ unsafe {{ {' '.join([*setup, call, *adds])} }} }}"
         )
         calls.append(f"(c{n}, {n})")
-    show = 'if h != 0 { println!("{n} {h}"); }' if prefix else 'println!("{n} {h:x}");'
     lines.append(
         "fn main() {\n"
         f"    let all: &[(unsafe fn(&mut Rng, &mut u64), u32)] = &[{', '.join(calls)}];\n"
@@ -764,7 +813,7 @@ def test_program(wrappers, prefix):
         "        let mut r = Rng(0x9e37_79b9_7f4a_7c15 ^ u64::from(*n));\n"
         "        let mut h = 0;\n"
         f"        (0..{ROUNDS}).for_each(|_| unsafe {{ f(&mut r, &mut h) }});\n"
-        f"        {show}\n    }}\n}}"
+        '        println!("{n} {h:x}");\n    }\n}'
     )
     return "\n".join(lines)
 
@@ -788,22 +837,12 @@ def check(library, badc, flags):
 
         def part(k):
             program = work / f"part{k}.rs"
-            if badc:
-                program.write_text(TEST + test_program(wrappers[k::PARTS], None))
-                error, expected = compile_and_run(rustc, program, work / f"rustc{k}")
-                if error:
-                    return error, []
-                error, found = compile_and_run([badc, *flags], program, work / f"badc{k}")
-                return error, [n for n in expected if found.get(n) != expected[n]]
-            features = "#![feature(f16, repr_simd, rustc_attrs, asm_experimental_reg)]\n"
-            features += "#![allow(internal_features, asm_sub_register)]\n"
-            text = OUT.read_text()
-            bodies = text[text.index("\n}\n", text.index("\nlists! {")) + 3 :]
-            ours = "mod ours {\nuse std::arch::aarch64::*;\nuse std::arch::asm;\n"
-            ours += f"use std::mem::transmute;\n{bodies}}}\n"
-            program.write_text(features + TEST + ours + test_program(wrappers[k::PARTS], "ours::"))
-            error, found = compile_and_run(rustc, program, work / f"rustc{k}")
-            return error, list(found)
+            program.write_text(TEST + test_program(wrappers[k::PARTS]))
+            error, expected = compile_and_run(rustc, program, work / f"rustc{k}")
+            if error:
+                return error, []
+            error, found = compile_and_run([badc, *flags], program, work / f"badc{k}")
+            return error, [n for n in expected if found.get(n) != expected[n]]
 
         with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
             for error, numbers in pool.map(part, range(PARTS)):
@@ -822,9 +861,7 @@ def main(args):
     match args:
         case ["generate", library, *out] if len(out) < 2:
             return generate(pathlib.Path(library).resolve(), pathlib.Path(*out) if out else OUT)
-        case ["check-rustc", library]:
-            return check(pathlib.Path(library), None, [])
-        case ["check-badc", library, badc, *flags]:
+        case ["check", library, badc, *flags]:
             return check(pathlib.Path(library), badc, flags)
     sys.exit(__doc__)
 

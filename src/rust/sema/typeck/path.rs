@@ -293,14 +293,23 @@ impl Checker<'_> {
         let preds = self.sema.adt_preds(adt)?;
         self.require_all(&preds, &args);
         self.check_destructor(def)?;
-        // The last field of a struct can be unsized, but no parameter can.
-        if let (AdtKind::Struct, Some(last)) = (info.kind, v.fields.last()) {
-            let ty = self.sema.tys.subst(last.ty, &args);
-            let ty = self.normalize(ty);
-            let span = self.span;
-            self.cx.sized.push((ty, span));
-        }
         Ok(self.fn_value(def, args))
+    }
+
+    /// The last field of a struct can be unsized, but no parameter of its constructor can. A
+    /// pattern names the constructor without a call.
+    pub(super) fn require_sized_params(&mut self, value: &Value) -> Res<()> {
+        if let Value::Fn(def, args) = value
+            && let Def::Ctor(adt, _) = self.sema.def(*def)
+            && let info = self.sema.adt_info(adt)?
+            && info.kind == AdtKind::Struct
+            && let Some(last) = info.variants[0].fields.last()
+        {
+            let ty = self.sema.tys.subst(last.ty, args);
+            let ty = self.normalize(ty);
+            self.cx.require_sized(ty);
+        }
+        Ok(())
     }
 
     /// What an error calls the item that a value names.

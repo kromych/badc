@@ -878,3 +878,24 @@ fn main() {
 }
 -- prints
 1 -1 inf cut off 7
+== a pattern takes a struct apart whose last field is unsized
+struct Bytes([u8]);
+struct Named(u8, str);
+fn sum(bytes: &Bytes) -> u32 {
+    let Bytes(all) = bytes;
+    all.iter().map(|b| u32::from(*b)).sum()
+}
+fn name(named: &Named) -> (u8, &str) {
+    match *named {
+        Named(number, ref name) => (number, name),
+    }
+}
+fn main() {
+    let bytes = unsafe { &*(&[1u8, 2, 39][..] as *const [u8] as *const Bytes) };
+    println!("{}", sum(bytes));
+    let raw = std::ptr::slice_from_raw_parts([7u8, b'h', b'i'].as_ptr(), 2);
+    println!("{:?}", name(unsafe { &*(raw as *const Named) }));
+}
+-- prints
+42
+(7, "hi")

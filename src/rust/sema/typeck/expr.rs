@@ -179,11 +179,13 @@ impl Checker<'_> {
             }
             ExprKind::Path { segs, args } => {
                 let (value, ty) = self.value_path(segs, args, e.span)?;
+                self.require_sized_params(&value)?;
                 self.out.values.insert(key, value);
                 Ok(ty)
             }
             ExprKind::QualifiedPath(q) => {
                 let (value, ty) = self.qualified_path(q, e.span)?;
+                self.require_sized_params(&value)?;
                 self.out.values.insert(key, value);
                 Ok(ty)
             }

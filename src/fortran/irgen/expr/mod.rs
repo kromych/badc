@@ -1126,7 +1126,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let al = self.m.hir.types.get_derived(*id).align.max(1) as usize;
                 let mut buf = alloc::vec![0u8; sz];
                 write_const_to_bytes(cv, ty, &self.m.hir.types, &mut buf);
-                let off = self.m.alloc_data(&buf, al, true);
+                let off = self.m.intern_const(buf, al);
                 RVal::Aggregate {
                     ptr: self.b.imm_data(off),
                     derived_id: *id,
@@ -1140,7 +1140,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let al = self.m.hir.types.storage_align_of(ty, false).max(1) as usize;
                 let mut buf = alloc::vec![0u8; sz];
                 write_const_to_bytes(cv, ty, &self.m.hir.types, &mut buf);
-                let data_off = self.m.alloc_data(&buf, al, true);
+                let data_off = self.m.intern_const(buf, al);
                 let base_ptr = self.b.imm_data(data_off);
                 let esz = self.b.imm(self.elem_size_bytes(*elem_base));
                 let dim_vals: Vec<(ValueId, ValueId)> = dims

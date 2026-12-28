@@ -1340,7 +1340,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 for &bits in &table {
                     bytes.extend_from_slice(&bits.to_le_bytes());
                 }
-                let tbl_off = self.m.alloc_data(&bytes, 8, true);
+                let tbl_off = self.m.intern_const(bytes, 8);
                 let in_b = self.b.binop_imm(BinOp::Ult, cls_v, table.len() as i64);
                 let idx_s = self.b.alloc_synthetic_local();
                 let def_i = self.b.imm(1);

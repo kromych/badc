@@ -258,7 +258,8 @@ pub(crate) struct ModuleIrGen<'a> {
     /// The extern symbols bound to the C library's `stdin`, `stdout`, and `stderr`
     /// objects, once referenced.
     pub std_syms: [Option<u32>; 3],
-    pub string_cache: BTreeMap<Vec<u8>, i64>,
+    /// The places of the constants, by alignment and contents.
+    const_cache: BTreeMap<(usize, Vec<u8>), i64>,
 
     pub ssa_funcs: Vec<FunctionSsa>,
     pub exports: Vec<ExportedFunction>,
@@ -376,7 +377,7 @@ impl<'a> ModuleIrGen<'a> {
             bindings: Vec::new(),
             binding_map: BTreeMap::new(),
             std_syms: [None; 3],
-            string_cache: BTreeMap::new(),
+            const_cache: BTreeMap::new(),
             ssa_funcs: Vec::new(),
             exports: Vec::new(),
             exported_objects: Vec::new(),
@@ -535,11 +536,17 @@ impl<'a> ModuleIrGen<'a> {
         if nul_terminate {
             key.push(0);
         }
-        if let Some(&off) = self.string_cache.get(&key) {
+        self.intern_const(key, 1)
+    }
+
+    /// The place of read-only `bytes`, which every use of the same constant shares.
+    pub(crate) fn intern_const(&mut self, bytes: Vec<u8>, align: usize) -> i64 {
+        let key = (align, bytes);
+        if let Some(&off) = self.const_cache.get(&key) {
             return off;
         }
-        let off = self.alloc_data(&key, 1, true);
-        self.string_cache.insert(key, off);
+        let off = self.alloc_data(&key.1, align, true);
+        self.const_cache.insert(key, off);
         off
     }
 

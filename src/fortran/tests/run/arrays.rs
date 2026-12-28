@@ -111,6 +111,31 @@ end program
     }
 }
 
+/// Every use of a named constant reads one place, so the uses in a loop share
+/// the address of a row.
+#[test]
+#[cfg(feature = "std")]
+fn uses_of_a_constant_array_read_one_place() {
+    let src = r#"
+program p
+  implicit none
+  integer, parameter :: t(4,3) = reshape([11,22,33,44,55,66,77,88,99,110,121,132], [4,3])
+  integer :: i, s
+  s = 0
+  do i = 1, 3
+    s = s + t(1,i) - t(2,i) * t(3,i) + t(4,i)
+  end do
+  if (s /= -18689) stop 1
+  if (sum(t) /= 858) stop 2
+end program
+"#;
+    assert_eq!(run_all(src), 0);
+    let table: Vec<u8> = (1..=12).flat_map(|k| (k * 11i32).to_le_bytes()).collect();
+    let prog = compile_source(src).unwrap();
+    let places = prog.data.windows(table.len()).filter(|w| *w == table);
+    assert_eq!(places.count(), 1);
+}
+
 #[test]
 #[cfg(feature = "std")]
 fn arrays_sections_where_forall_and_allocatable() {

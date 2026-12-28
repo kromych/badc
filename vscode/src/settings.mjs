@@ -25,7 +25,9 @@ export function readSettings(vscode) {
     codeLens: cfg.get("codeLens.enable", true),
     diagnosticsMode: cfg.get("diagnostics.mode", "onSave"),
     semanticHighlighting: cfg.get("semanticHighlighting.enable", true),
-    semanticHighlightingC: cfg.get("semanticHighlighting.includeC", false),
+    semanticHighlightingAlso: Object.entries({ c: "includeC", rust: "includeRust" })
+      .filter(([, key]) => cfg.get(`semanticHighlighting.${key}`, false))
+      .map(([id]) => id),
   };
 }
 

@@ -100,6 +100,7 @@ const LANGUAGE_SESSIONS = [
   ["main.zig", "var g_bias: i32 = 5;\nfn inc(x: i32) i32 {\n    const y: i32 = x + g_bias;\n    return y;\n}\npub fn main() u8 {\n    return @intCast(inc(37));\n}\n", 4, { y: "42", x: "37", g_bias: "5" }, 42],
   ["main.f90", "module m_dbg\n    implicit none\n    integer :: g_bias = 5\ncontains\n    integer function inc(x) result(y)\n        integer, value :: x\n        y = x + g_bias\n        return\n    end function inc\nend module m_dbg\nprogram main\n    use m_dbg, only: inc\n    implicit none\n    print '(I0)', inc(37)\nend program main\n", 8, { y: "42", x: "37", g_bias: "5" }, 0],
   ["main.ha", "let g_scale: int = 3;\nfn mul(n: int) int = {\n\tlet out = n * g_scale;\n\treturn out;\n};\nexport fn main() void = {\n\tlet v = mul(5);\n\tg_scale = v;\n};\n", 4, { out: "15", n: "5", g_scale: "3" }, 0],
+  ["main.rs", "static BIAS: i32 = 5;\nfn inc(x: i32) -> i32 {\n    let y = x + BIAS;\n    y\n}\nfn main() {\n    std::process::exit(inc(37));\n}\n", 4, { y: "42", x: "37", BIAS: "5" }, 42],
 ];
 
 export const tests = [
@@ -232,7 +233,7 @@ export const tests = [
     },
   ],
   [
-    "Modula-2, C3, Zig, Fortran and Hare sessions",
+    "Modula-2, C3, Zig, Fortran, Hare, and Rust sessions",
     async (ctx) => {
       for (const [name, text, line, values, exitCode] of LANGUAGE_SESSIONS) {
         const file = program(ctx, name, text);

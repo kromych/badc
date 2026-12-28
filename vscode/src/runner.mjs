@@ -79,7 +79,7 @@ export class BadcRunner {
     const { vscode } = this;
     const doc = await documentFor(vscode, arg);
     if (!isSupportedDocument(doc)) {
-      vscode.window.showWarningMessage("badc: open a C, Modula-2, Hare, C3, Zig or Fortran file to run it.");
+      vscode.window.showWarningMessage("badc: open a C, C3, Fortran, Hare, Modula-2, Rust, or Zig file to run it.");
       return null;
     }
     if (!supports(doc, "run")) {

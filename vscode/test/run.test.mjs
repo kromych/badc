@@ -1,7 +1,7 @@
 // The module client and the Run command, against the playground's module.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { activate, deactivate } from "../src/main.mjs";
 import { BadcWasmClient } from "../src/wasmClient.mjs";
@@ -21,7 +21,10 @@ const files = (name, content) => ({ files: [{ name, content }], activeFile: name
 // A mock VS Code with the extension active on a workspace of `sources`.
 export async function activated(ctx, sources, settings = {}) {
   const dir = ctx.tempDir();
-  for (const [name, text] of Object.entries(sources)) writeFileSync(path.join(dir, name), text);
+  for (const [name, text] of Object.entries(sources)) {
+    mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    writeFileSync(path.join(dir, name), text);
+  }
   const mock = createMockVscode(dir, settings);
   const api = await activate(mock.context, mock.vscode);
   ctx.onExit(async () => {
@@ -80,6 +83,9 @@ await client.dispose();`
       const f = await c.run({ ...files("p.f90", "program p\n  print '(a)', 'three'\nend program p\n"), onStream: (fd, t) => out.push(t) });
       assert.equal(f.meta.ok, true, f.meta.error);
       assert.equal(out.join(""), "one\nthree\n");
+      const r = await c.run({ ...files("tool.rs", 'fn main() {\n    println!("four");\n}\n'), onStream: (fd, t) => out.push(t) });
+      assert.equal(r.meta.ok, true, r.meta.error);
+      assert.equal(out.join(""), "one\nthree\nfour\n");
     },
   ],
   [
@@ -124,6 +130,23 @@ await client.dispose();`
       await mock.commands.get("badc.toggleOptimize")();
       await mock.commands.get("badc.runWithTrackPointers")();
       assert.match(mock.terminals[0].output, /--track-pointers -O0 -Wall main\.c/);
+    },
+  ],
+  [
+    "Run in a module of Rust runs its crate, and a program beside it runs alone",
+    async (ctx) => {
+      const { dir, mock } = await activated(ctx, {
+        "src/main.rs": 'mod shape;\nfn main() {\n    println!("area {}", shape::square::area(3));\n}\n',
+        "src/shape.rs": "pub mod square;\n",
+        "src/shape/square.rs": "pub fn area(side: u32) -> u32 {\n    side * side\n}\n",
+        "src/other.rs": 'fn main() {\n    println!("other");\n}\n',
+      });
+      await mock.openEditor(path.join(dir, "src/shape/square.rs"));
+      assert.equal((await mock.commands.get("badc.runFile")()).exit_code, 0);
+      assert.match(mock.terminals[0].output, /area 9\r\n/);
+      await mock.openEditor(path.join(dir, "src/other.rs"));
+      assert.equal((await mock.commands.get("badc.runFile")()).exit_code, 0);
+      assert.match(mock.terminals[0].output, /other\r\n/);
     },
   ],
   [

@@ -14,6 +14,7 @@ export const LANGUAGES = Object.freeze({
   "badc-zig": { lang: "zig", filename: "main.zig", modes: NO_PP },
   "badc-fortran": { lang: "fortran", filename: "main.f90", modes: ALL },
   "badc-fortran-fixed": { lang: "fortran", filename: "main.f", modes: ALL },
+  rust: { lang: "rust", filename: "main.rs", modes: NO_PP },
   "badc-asm": { lang: "asm", filename: "main.S", modes: ["check", "asm", "ssa", "pp", "build"] },
 });
 
@@ -27,6 +28,7 @@ const EXT_TO_ID = new Map([
   [".zig", "badc-zig"],
   ...[".f90", ".f95", ".f03", ".f08"].map((e) => [e, "badc-fortran"]),
   ...[".f", ".for", ".f77", ".ftn"].map((e) => [e, "badc-fortran-fixed"]),
+  [".rs", "rust"],
   ...[".s", ".sx", ".asm"].map((e) => [e, "badc-asm"]),
 ]);
 
@@ -70,6 +72,7 @@ const COMMENTS = {
   c3: { line: "//", open: "/*", close: "*/", nest: true },
   zig: { line: "//" },
   fortran: { line: "!" },
+  rust: { line: "//", open: "/*", close: "*/", nest: true },
 };
 
 // Each line of `text` without its comments; a fixed-form comment line is empty.
@@ -109,6 +112,7 @@ const ENTRY = {
   c3: (l) => /\bfn\s+[^;]*\bmain\s*\(/.test(l) && !l.endsWith(";") && "main",
   zig: (l) => /^(?:pub\s+|export\s+)?fn\s+main\s*\(/.test(l) && "main",
   fortran: (l) => /^(?:[0-9]+\s+)?program\s+([A-Za-z]\w*)/i.exec(l)?.[0],
+  rust: (l) => /^(?:pub(?:\([^)]*\))?\s+)?(?:(?:unsafe|extern(?:\s*"[^"]*")?)\s+)*fn\s+main\s*\(/.test(l) && "main",
 };
 
 // The lines (0-based) that start a program in `text`, with a label. A

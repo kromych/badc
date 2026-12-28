@@ -22,14 +22,14 @@ const W_WARN = (f) => `${f}:3: warning: unused variable \`unused\` [B2001] [-Wun
 // error. A shebang script: Windows runs none.
 function stubCli(dir) {
   const stub = path.join(dir, "badc-stub");
-  const forms = { ".c": [W_WARN, C_ERR], ".f90": [F_ERR], ".zig": [Z_ERR] };
+  const forms = { ".c": [W_WARN, C_ERR], ".f90": [F_ERR], ".zig": [Z_ERR], ".rs": [] };
   writeFileSync(
     stub,
     `#!${process.execPath}
 const fs = require("fs"), path = require("path");
 const argv = process.argv.slice(2);
 fs.writeFileSync(${JSON.stringify(path.join(dir, "argv.json"))}, JSON.stringify(argv));
-const forms = { ".c": [${forms[".c"].map((f) => JSON.stringify(f("@"))).join(", ")}], ".f90": [${JSON.stringify(F_ERR("@"))}], ".zig": [${JSON.stringify(Z_ERR("@"))}] };
+const forms = { ".c": [${forms[".c"].map((f) => JSON.stringify(f("@"))).join(", ")}], ".f90": [${JSON.stringify(F_ERR("@"))}], ".zig": [${JSON.stringify(Z_ERR("@"))}], ".rs": [] };
 const inputs = argv.filter((a) => path.isAbsolute(a) && forms[path.extname(a)] && a !== argv[argv.indexOf("-o") + 1]);
 const fail = inputs.some((f) => path.basename(f).startsWith("bad"));
 for (const f of inputs) for (const form of forms[path.extname(f)]) if (fail || /warning/.test(form)) process.stderr.write(form.replace("@", f) + "\\n");
@@ -46,7 +46,7 @@ const CLI_TESTS = [
   [
     "the CLI backend: badc's arguments, and its diagnostics in each form reach the Problems panel",
     async (ctx) => {
-      const sources = { "main.c": "int main(void) {\n  int unused;\n  return 0;\n}\n", "lib.f90": "x\n", "util.zig": "y\n", "inc.h": "\n" };
+      const sources = { "main.c": "int main(void) {\n  int unused;\n  return 0;\n}\n", "lib.f90": "x\n", "util.zig": "y\n", "inc.h": "\n", "main.rs": "mod part;\n", "part.rs": "\n", "loose.rs": "\n" };
       const { dir, mock } = await activated(ctx, sources, { "build.backend": "cli", flags: "-Wall -DNAME='a b'", libraries: ["m", "-lz"], libraryPaths: ["${workspaceFolder}/lib"], includePaths: ["${workspaceFolder}"] });
       mock.values["cli.path"] = stubCli(dir);
       const ed = await mock.openEditor(path.join(dir, "main.c"));
@@ -61,7 +61,8 @@ const CLI_TESTS = [
       assert.equal(readFileSync(path.join(dir, "out.o"), "utf8"), "IMAGE");
       assert.equal(readFileSync(path.join(dir, "main.c"), "utf8"), ed.document.text, "a dirty project file is saved first");
       const argv = JSON.parse(readFileSync(path.join(dir, "argv.json"), "utf8"));
-      const inputs = ["main.c", "lib.f90", "util.zig"].map((f) => path.join(dir, f));
+      // Of the Rust files, the root of the crate is an input.
+      const inputs = ["main.c", "main.rs", "lib.f90", "util.zig"].map((f) => path.join(dir, f));
       assert.deepEqual(argv, ["--target=linux-x64", "-c", "-I", dir, "-L", path.join(dir, "lib"), "-O", "-Wall", "-DNAME=a b", ...inputs, "-lm", "-lz", "-o", path.join(dir, "out.o")]);
       const warn = problems(mock, inputs[0]);
       assert.deepEqual(warn.map((d) => [d.range.start.line, d.code, d.severity]), [[2, "B2001", 1]]);

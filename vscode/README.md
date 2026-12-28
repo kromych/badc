@@ -15,12 +15,13 @@ threads: no compiler needs to be installed.
 | Zig | `badc-zig` | `.zig` |
 | Fortran, free form | `badc-fortran` | `.f90`, `.f95`, `.f03`, `.f08` |
 | Fortran, fixed form | `badc-fortran-fixed` | `.f`, `.for`, `.f77`, `.ftn` |
+| Rust | `rust` (VS Code's) | `.rs` |
 | Assembly | `badc-asm` | `.s`, `.S`, `.sx`, `.asm` |
 | badc SSA | `badc-ssa` | `.ssa` |
 
-Each has a TextMate grammar and a language configuration (comments,
-brackets, auto-closing pairs, and for free-form Fortran the indentation of
-its block constructs). The upper-case Fortran extensions, which badc
+VS Code has the grammars of C and Rust. Each of the others has a TextMate
+grammar and a language configuration here (comments, brackets, auto-closing
+pairs, and for free-form Fortran the indentation of its block constructs). The upper-case Fortran extensions, which badc
 preprocesses, map to the same languages. The fixed-form grammar follows
 badc's reading of a line: `C`, `c`, `*`, `!` or `D` in column 1 make a
 comment line, columns 1-5 hold the label, a character in column 6 continues
@@ -28,16 +29,17 @@ the previous line, and text past column 72 is a comment;
 `-ffixed-line-length-N` does not reach the grammar.
 
 Snippets cover C (`#pragma dylib`, `binding`, `entrypoint` and `subsystem`),
-Modula-2, Hare, C3, Zig and Fortran.
+Modula-2, Hare, C3, Zig, Fortran, and Rust.
 
 Over the grammars, semantic tokens from the playground's highlighter
 (`tokenizeCode` in `site/highlight.js`) color a file as the page does:
 comments, keywords, types, functions, macros, strings and their escape
 sequences, numbers and operators; a C preprocessor line, an assembler
-directive and a Modula-2 pragma as macros, a Hare or C3 attribute as a
+directive and a Modula-2 pragma as macros, a Hare, C3, or Rust attribute as a
 decorator, a Zig builtin as a function. `badc.semanticHighlighting.enable`
-(on) turns them off; C, which C extensions color, gets them with
-`badc.semanticHighlighting.includeC`. Fixed-form Fortran keeps its grammar:
+(on) turns them off; C and Rust, which other extensions color, get them with
+`badc.semanticHighlighting.includeC` and
+`badc.semanticHighlighting.includeRust`. Fixed-form Fortran keeps its grammar:
 the highlighter reads Fortran as free form.
 
 ## Projects
@@ -53,6 +55,16 @@ line, and Zig's `@import` and `@embedFile` of a path. A directory of
 module, such as a Fortran compiler's module file, is not sent. A project
 holds up to 512 files and 16 MiB; a run names the files the caps left out.
 
+A Rust file is part of a crate, and the request compiles the crate from its
+root: the file itself if it is a `main.rs` or `lib.rs`, else the nearest one
+in its directory or above whose modules reach the file, else the file. The
+request has the files that the root reaches and no other `.rs` file: those of
+`mod name;` (`name.rs` or `name/mod.rs`, in the directories of the modules
+around it, or where `#[path]` says), and what `include!`, `include_str!`, and
+`include_bytes!` name. So a program that is one file beside others compiles
+alone, and the file of a module compiles with its crate. There is no Cargo:
+a program has `core`, `alloc`, and `std`, and its own files.
+
 ## Run
 
 **badc: Run** (Ctrl+Alt+R, Cmd+Alt+R on macOS; the editor title's play
@@ -65,8 +77,9 @@ interpreter. Runs have a worker thread of their own, so other requests
 do not wait for a program to end.
 
 Entry points: C's `main`, a Modula-2 program module, Hare's `export fn
-main`, C3's `fn ... main`, Zig's `fn main`, and a Fortran `PROGRAM`. A
-Fortran main program without a `PROGRAM` statement runs but has no lens.
+main`, C3's `fn ... main`, Zig's and Rust's `fn main`, and a Fortran
+`PROGRAM`. A Fortran main program without a `PROGRAM` statement runs but has
+no lens.
 
 The status bar shows the target (`badc.target`, five: Linux x64 and
 AArch64, macOS AArch64, Windows x64 and ARM64) and `-O` or `-O0`
@@ -240,7 +253,7 @@ stands in for the VS Code API.
   view's language and the languages that have one.
 * `debug`: through the stdio framing: C breakpoints, the stack,
   variables, evaluation and stepping; stepping across files; a use after
-  free under `--track-pointers`; Modula-2, C3, Zig, Fortran and Hare
+  free under `--track-pointers`; Modula-2, C3, Zig, Fortran, Hare, and Rust
   sessions; pausing a loop; program arguments; a compile error; the
   server as a process; and F5, the commands, the lens and the inline
   adapter on an unsaved buffer in the mock.

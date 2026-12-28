@@ -216,10 +216,10 @@ export class DebugWorker {
     else this.onEvent?.(event);
   }
 
-  compile({ target, flags, files }) {
+  compile({ target, flags, files, activeFile }) {
     return new Promise((resolve) => {
       this.waiting = resolve;
-      this.thread.postMessage({ type: "debug_start", sessionId: 1, target, flags, files });
+      this.thread.postMessage({ type: "debug_start", sessionId: 1, target, flags, files, activeFile });
     });
   }
 

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { LANGUAGES } from "../src/languages.mjs";
+import { LANGUAGES, languageIdForPath } from "../src/languages.mjs";
 
 const readJson = (ctx, rel) => JSON.parse(readFileSync(path.join(ctx.extRoot, rel), "utf8"));
 const manifest = (ctx) => readJson(ctx, "package.json");
@@ -144,6 +144,12 @@ export const tests = [
         if (!expect[lang.id]) continue;
         for (const ext of lang.extensions) assert.equal(hl.langForFilename(`a${ext}`), expect[lang.id], ext);
       }
+      // VS Code has the languages C and Rust, so the manifest only uses them.
+      for (const [ext, id] of [[".c", "c"], [".rs", "rust"]]) {
+        assert.equal(languageIdForPath(`a${ext}`), id);
+        assert.equal(hl.langForFilename(`a${ext}`), LANGUAGES[id].lang);
+        assert.ok(!manifest(ctx).contributes.languages.some((l) => l.id === id || l.extensions.includes(ext)));
+      }
     },
   ],
   [
@@ -239,6 +245,17 @@ export const tests = [
         assert.ok(named.length > 0 && events.every((e) => commands.has(e)), s.id);
         assert.match(readFileSync(path.join(ctx.extRoot, s.media.markdown), "utf8"), /^[\x09\x0a\x20-\x7e]*$/, s.id);
       }
+    },
+  ],
+  [
+    "each language that runs has snippets, breakpoints, a debugger, and an activation event",
+    (ctx) => {
+      const { contributes: c, activationEvents } = manifest(ctx);
+      const ids = Object.keys(LANGUAGES).filter((id) => LANGUAGES[id].modes.includes("run")).sort();
+      assert.deepEqual(c.snippets.map((s) => s.language).sort(), ids);
+      assert.deepEqual(c.breakpoints.map((b) => b.language).sort(), ids);
+      assert.deepEqual([...c.debuggers[0].languages].sort(), ids);
+      for (const id of Object.keys(LANGUAGES)) assert.ok(activationEvents.includes(`onLanguage:${id}`), id);
     },
   ],
   [

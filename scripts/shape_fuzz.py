@@ -42,6 +42,12 @@ The generators:
                 some of them sign-extended 32-bit immediates
   rotates       32- and 64-bit rotates whose count `w - c` a return, a switch
                 or another operation also reads
+  iterators     loops in loops, driven by the result of an inlined function, a
+                flag, or a counter with a constant start, left by `break` and
+                `continue`, with their values read afterwards
+  pressure      more values live in a loop than there are registers, of every
+                width and in floating point, with divisors and wide constants
+                that recur, memory operands, selects, and calls
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -1206,6 +1212,197 @@ def gen_rotates(rnd):
     src += '        }\n    printf("sink = %llx\\n", sink);\n'
     return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"] + SANITIZE)
 
+# --- iterators -----------------------------------------------------------------
+
+
+ITERATORS = """#include <stdio.h>
+typedef unsigned long long U;
+typedef struct { U at, end; } Range;
+enum { END, GAP, VALUE };
+static inline int next(Range *r, U *x) {
+    if (r->at < r->end) { *x = r->at++; return 1; }
+    return 0;
+}
+static inline int step(Range *r, U *x) {
+    if (r->at >= r->end) return END;
+    *x = r->at++;
+    return *x % 3 == 1 ? GAP : VALUE;
+}
+"""
+
+
+def gen_iterators(rnd):
+    serial = itertools.count()
+
+    def value(names):
+        return rnd.choice([*names, "n", str(rnd.randrange(8))])
+
+    def test(names):
+        return f"({value(names)} + h) % {rnd.randrange(2, 6)} == {rnd.randrange(2)}"
+
+    def block(depth, names, pad, in_loop):
+        return "".join(statement(depth, names, pad, in_loop) for _ in range(rnd.randrange(1, 4)))
+
+    def statement(depth, names, pad, in_loop):
+        k = next(serial)
+        inner = pad + "    "
+        shape = rnd.randrange(9) if depth else rnd.randrange(2)
+        if shape == 0 and in_loop:
+            return f"{pad}if ({test(names)}) {rnd.choice(['break', 'continue'])};\n"
+        if shape <= 1:
+            return f"{pad}h = h * 31 + ({value(names)} ^ {value(names)});\n"
+        ends = f"{{ {rnd.choice(['0', '1', value(names) + ' % 4'])}, {rnd.choice(['n', '5', value(names) + ' % 6'])} }}"
+        new = [*names, f"x{k}", f"r{k}.at"]
+        head = f"{pad}{{\n{inner}Range r{k} = {ends};\n{inner}U x{k} = {rnd.randrange(9)};\n"
+        tail = f"{inner}h += x{k} * 3 + r{k}.at;\n{pad}}}\n"
+        if shape == 2:
+            return f"{head}{inner}while (next(&r{k}, &x{k})) {{\n{block(depth - 1, new, inner + '    ', True)}{inner}}}\n{tail}"
+        if shape == 3:
+            gap = block(0, new, inner + "        ", True)
+            body = block(depth - 1, new, inner + "    ", True)
+            return (f"{head}{inner}int kind{k};\n{inner}while ((kind{k} = step(&r{k}, &x{k})) != END) {{\n"
+                    f"{inner}    if (kind{k} == GAP) {{\n{gap}{inner}        continue;\n{inner}    }}\n{body}{inner}}}\n"
+                    f"{inner}h ^= (U)kind{k};\n{tail}")
+        if shape == 4:
+            return f"{head}{inner}do {{\n{block(depth - 1, new, inner + '    ', True)}{inner}}} while (next(&r{k}, &x{k}));\n{tail}"
+        if shape == 5:
+            return f"{pad}for (int done{k} = 0; !done{k}; done{k} = 1) {{\n{block(depth - 1, names, inner, True)}{pad}}}\n"
+        if shape == 6:
+            start = f"{test(names)} ? {rnd.randrange(3)} : {value(names)} % 8"
+            body = block(depth - 1, [*names, f"i{k}"], inner + "    ", True)
+            return (f"{pad}{{\n{inner}U i{k} = {start};\n{inner}while (i{k} < {rnd.randrange(2, 6)}) {{\n"
+                    f"{inner}    i{k}++;\n{body}{inner}}}\n{inner}h += i{k};\n{pad}}}\n")
+        if shape == 7:
+            body = block(depth - 1, [*names, f"left{k}"], inner + "    ", True)
+            return (f"{pad}{{\n{inner}int go{k} = {rnd.choice(['1', f'(int)({value(names)} & 1)'])};\n"
+                    f"{inner}U left{k} = {rnd.randrange(1, 6)};\n{inner}while (go{k}) {{\n"
+                    f"{inner}    if (left{k}-- == 0) {{ go{k} = 0; continue; }}\n{body}"
+                    f"{inner}    if ({test(names)}) go{k} = 0;\n{inner}}}\n{inner}h += left{k};\n{pad}}}\n")
+        arms = "".join(f"{inner}{word}if (kind{k} == {c}) {{\n{block(depth - 1, names, inner + '    ', in_loop)}{inner}}}\n"
+                       for word, c in (("", 1), ("else ", 2)))
+        return (f"{pad}{{\n{inner}int kind{k} = {test(names)} ? 1 : {test(names)} ? 2 : 0;\n{arms}"
+                f"{inner}h += (U)kind{k};\n{pad}}}\n")
+
+    src = ITERATORS
+    for k in range(6):
+        src += f"__attribute__((noinline)) U f{k}(U n, U h) {{\n{block(3, [], '    ', False)}    return h;\n}}\n"
+    src += "int main(void) {\n    static volatile U ns[] = { 0, 1, 2, 3, 5, 7 };\n"
+    src += "    for (int i = 0; i < 6; i++)\n        for (U h = 1; h < 40; h = h * 3 + 1) {\n"
+    src += "".join(f'            printf("f{k}(%llu, %llu) = %llu\\n", ns[i], h, f{k}(ns[i], h));\n' for k in range(6))
+    return Case({"main.c": src + "        }\n    return 0;\n}\n"}, ["-O1"] + SANITIZE)
+
+
+# --- pressure ----------------------------------------------------------------
+
+
+PRESSURE = """#include <stdio.h>
+typedef unsigned long long U;
+typedef long long S;
+static U q[16];
+static unsigned w[32];
+static unsigned char b[64];
+static double d[8];
+__attribute__((noinline)) U mix(U x, U y) { return (x ^ y >> 7) * 0x9e3779b97f4a7c15u; }
+static inline U turn(U x, U k) { return x << (k & 63) | x >> (-k & 63); }
+"""
+
+
+def gen_pressure(rnd):
+    widths = [("U", 63)] * 5 + [("unsigned", 31)] * 3 + [("unsigned short", 15), ("unsigned char", 7), ("S", 63), ("int", 31)]
+
+    def function(k):
+        kinds = [rnd.choice(widths) for _ in range(rnd.randrange(8, 22))]
+        names = [f"v{i}" for i in range(len(kinds))]
+        reals = [f"r{i}" for i in range(rnd.randrange(0, 7))]
+        # Few of each, so that they recur.
+        divisors = rnd.sample([3, 5, 6, 7, 9, 10, 11, 12, 25, 60, 100, 641, 1000, 65537, 1000000007], 3)
+        wide = [rnd.getrandbits(64) | 1 << 40 for _ in range(2)]
+        constants = [*divisors, *wide, rnd.randrange(256), rnd.randrange(1 << 31)]
+
+        def value(depth=0):  # of type U, which wraps and takes any shift below 64
+            pick = rnd.randrange(10)
+            if pick < 6 or depth > 1:
+                return f"(U){rnd.choice(names)}"
+            if pick == 6:
+                return f"(U){rnd.choice(constants)}u"
+            if pick == 7:
+                return f"(U){rnd.choice(['q', 'w', 'b'])}[{value(2)} % 16]"
+            return f"(U)({number(depth + 1)})"
+
+        def number(depth=0):
+            x, y = value(depth), value(depth)
+            divisor = rnd.choice(divisors)
+            return rnd.choice([
+                f"{x} {rnd.choice('+-*&|^')} {y}",
+                f"{x} {rnd.choice('+-*&|^')} {y}",
+                f"(unsigned)({x}) {rnd.choice('+-*&|^')} (unsigned)({y})",
+                f"{x} {rnd.choice('*+^&')} {rnd.choice(constants)}u",
+                f"{x} / {divisor}",
+                f"{x} % {divisor}",
+                f"(unsigned)({x}) {rnd.choice('/%')} {divisor}u",
+                f"(U)((S)({x}) {rnd.choice('/%')} {divisor})",
+                f"(U)((int)({x}) {rnd.choice('/%')} {rnd.randrange(2, 9)})",
+                f"{x} {rnd.choice('/%')} ({y} | 1)",
+                f"{x} {rnd.choice(['<<', '>>'])} ({y} & 63)",
+                f"{x} {rnd.choice(['<<', '>>'])} {rnd.randrange(1, 64)}",
+                f"(U)((S)({x}) >> ({y} & 63))",
+                f"turn({x}, {rnd.choice([y, str(rnd.randrange(1, 64))])})",
+                f"{x} {rnd.choice(['<', '>=', '==', '!='])} {y} ? {value(2)} : {value(2)}",
+                f"(S)({x}) {rnd.choice(['<', '>'])} {rnd.choice([f'(S)({y})', str(rnd.randrange(-9, 1000))])} ? {value(2)} : {value(2)}",
+                f"mix({x}, {y})",
+            ])
+
+        def statement(depth, pad):
+            pick = rnd.randrange(16)
+            i = rnd.randrange(len(names))
+            if pick < 8:
+                return f"{pad}{names[i]} = ({kinds[i][0]})({number()});\n"
+            if pick == 8:
+                return f"{pad}{names[i]} {rnd.choice(['+=', '^=', '|='])} ({kinds[i][0]})({value()} & {(1 << kinds[i][1] >> 9) + 63});\n" \
+                    if kinds[i][0] in ("U", "unsigned") else f"{pad}{names[i]} = ({kinds[i][0]})({value()} >> 3);\n"
+            if pick == 9:
+                array, kind = rnd.choice([("q", "U"), ("w", "unsigned"), ("b", "unsigned char")])
+                return f"{pad}{array}[{value(2)} % 16] {rnd.choice(['=', '=', '+=', '^='])} ({kind})({number()});\n"
+            if pick == 10 and reals:
+                r = rnd.choice(reals)
+                return f"{pad}{r} = {rnd.choice([r, *reals])} * 0.25 + (double)({value()} & 1023);\n"
+            if pick == 11 and reals:
+                return f"{pad}{names[i]} = ({kinds[i][0]})({value()} + (U)(S)({rnd.choice(reals)} * 8));\n"
+            if pick == 12 and reals:
+                return f"{pad}d[{value(2)} % 8] = {rnd.choice(reals)}; {rnd.choice(reals)} = d[{value(2)} % 8] * 0.5;\n"
+            if depth and pick == 13:
+                return f"{pad}if ({number()} & {1 << rnd.randrange(4)}) {{\n{block(depth - 1, pad + '    ')}{pad}}} else {{\n{block(depth - 1, pad + '    ')}{pad}}}\n"
+            if depth and pick == 14:
+                j = f"j{depth}"
+                return f"{pad}for (U {j} = 0; {j} < {value()} % {rnd.choice([3, 5, rnd.choice(divisors) % 7 + 1])}; {j}++) {{\n{block(depth - 1, pad + '    ')}{pad}}}\n"
+            return f"{pad}{names[i]} = ({kinds[i][0]})({value()} ^ {number()});\n"
+
+        def block(depth, pad):
+            return "".join(statement(depth, pad) for _ in range(rnd.randrange(2, 7)))
+
+        text = f"__attribute__((noinline)) U f{k}(const U *p, U n) {{\n"
+        text += "".join(f"    {t} {name} = ({t})p[{i}];\n" for i, (name, (t, _)) in enumerate(zip(names, kinds)))
+        text += "".join(f"    double {r} = (double)(p[{i}] & 255);\n" for i, r in enumerate(reals))
+        text += f"    for (U i = 0; i < n; i++) {{\n{block(2, ' ' * 8)}{block(1, ' ' * 8)}        {names[0]} += ({kinds[0][0]})(i & 1);\n    }}\n" \
+            if kinds[0][0] in ("U", "unsigned") else f"    for (U i = 0; i < n; i++) {{\n{block(2, ' ' * 8)}{block(1, ' ' * 8)}    }}\n"
+        text += "    U h = 0;\n" + "".join(f"    h = h * 31 + (U){name};\n" for name in names)
+        text += "".join(f"    h = h * 31 + (U)(S)({r} * 16);\n" for r in reals)
+        return text + "    return h;\n}\n"
+
+    count = 5
+    src = PRESSURE + "".join(function(k) for k in range(count))
+    src += """int main(void) {
+    static U p[24];
+    U x = 88172645463325252u;
+    for (int round = 0; round < 6; round++) {
+        for (int i = 0; i < 24; i++) x ^= x << 13, x ^= x >> 7, x ^= x << 17, p[i] = round ? x >> (i * round & 63) : (U)i;
+        for (int i = 0; i < 16; i++) q[i] = p[i] ^ x, w[i] = (unsigned)(p[i] * 3), b[i] = (unsigned char)p[i];
+        for (int i = 0; i < 8; i++) d[i] = i;
+"""
+    src += "".join(f'        printf("f{k} %d = %llu\\n", round, f{k}(p, (U)round * 3));\n' for k in range(count))
+    return Case({"main.c": src + "    }\n    return 0;\n}\n"}, ["-O1"] + SANITIZE)
+
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -1278,6 +1475,8 @@ GENERATORS = {
     "returns": gen_returns,
     "masks": gen_masks,
     "rotates": gen_rotates,
+    "iterators": gen_iterators,
+    "pressure": gen_pressure,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }

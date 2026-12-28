@@ -20,7 +20,7 @@ DOC = ROOT / "doc" / "diagnostics.md"
 HEAD = """# Diagnostics
 
 The first line of a diagnostic gives its position, severity, message,
-code and name. When C, Zig, Fortran or C3 records a token position,
+code and name. When C, Zig, Fortran, C3, or Rust records a token position,
 the column follows the line number. A caret marks the start of the
 token in the source, and tildes underline the rest of the name. In C,
 a macro expansion points back to the invocation. The playground's JSON

@@ -2451,6 +2451,55 @@ pub extern "C" fn _start(n: usize) -> ! {
     }
 }
 
+/// A program with a `#[panic_handler]` has no other one (Reference, `panic.panic_handler`), so
+/// it refers to neither `std` nor the C library.
+#[test]
+fn cli_rust_a_panic_handler_does_not_unwind() {
+    let dir = TempDir::new("badc-cli-rust-handler");
+    let (src, object) = (dir.join("a.rs"), dir.join("a.o"));
+    let text = r#"
+#![no_std]
+#![no_main]
+
+struct Guard<'a>(&'a mut i32);
+impl Drop for Guard<'_> {
+    fn drop(&mut self) {
+        *self.0 = 0;
+    }
+}
+
+#[panic_handler]
+fn stop(_: &core::panic::PanicInfo) -> ! {
+    loop {}
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn start(values: &[i32; 4], i: usize, busy: &mut i32) -> i32 {
+    let _guard = Guard(busy);
+    values[i]
+}
+"#;
+    std::fs::write(&src, text).unwrap();
+    let targets = [
+        "linux-x64",
+        "linux-aarch64",
+        "macos-aarch64",
+        "windows-x64",
+        "windows-arm64",
+    ];
+    for (target, level) in targets.iter().flat_map(|t| [(t, "-O0"), (t, "-O")]) {
+        let mut badc = Command::new(env!("CARGO_BIN_EXE_badc"));
+        badc.args(["-c", level, "-o"]).arg(&object).arg(&src);
+        let made = badc.arg(format!("--target={target}")).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let text = String::from_utf8_lossy(&std::fs::read(&object).unwrap()).into_owned();
+        let found = ["malloc", "abort", "Stderr"]
+            .into_iter()
+            .find(|name| text.contains(name));
+        assert_eq!(found, None, "{target} {level}");
+    }
+}
+
 /// `raw-dylib` is a kind of Windows only (Reference, `items.extern.attributes.link.raw-dylib`).
 #[test]
 fn cli_rust_raw_dylib_is_for_windows_targets() {

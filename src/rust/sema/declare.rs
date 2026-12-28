@@ -302,9 +302,10 @@ impl Sema {
         }
     }
 
-    /// The functions of the library for panics that run cleanups, if the program has them.
+    /// The functions of the library for panics that run cleanups, if the program has them. Only
+    /// the handler of `std` unwinds.
     fn unwind_fns(&mut self) -> Res<Option<HirUnwind>> {
-        if !self.config.unwinds {
+        if !self.config.unwinds || self.panic_handler.is_some() {
             return Ok(None);
         }
         let mut of = |module, name| self.library_fn(module, name);

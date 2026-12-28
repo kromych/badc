@@ -308,13 +308,14 @@ impl<'a> Regions<'a> {
         c.hottest = c.hottest.max(self.depth[x as usize]);
     }
 
+    /// The cost of a register from `leader` in `lb` to `last` in `b`.
     pub(crate) fn region_cost(
         &mut self,
         func: &FunctionSsa,
         lb: BlockId,
         b: BlockId,
         leader: ValueId,
-        dup: ValueId,
+        last: ValueId,
     ) -> Option<Cost> {
         let mut c = Cost {
             peak: [0; 2],
@@ -325,7 +326,7 @@ impl<'a> Regions<'a> {
         self.region.clear();
         self.spans.clear();
         if lb == b {
-            return self.span(&mut c, lb, leader, dup + 1).then_some(c);
+            return self.span(&mut c, lb, leader, last + 1).then_some(c);
         }
         // Blocks from the leader's to the duplicate's, walked backward.
         self.stamp_gen += 1;
@@ -348,7 +349,12 @@ impl<'a> Regions<'a> {
         // An endpoint contributes its covered stretch; a loop that
         // re-entered the duplicate's block already folded all of it in.
         if self.seen[b as usize] != self.stamp_gen
-            && !self.span(&mut c, b, func.blocks[b as usize].inst_range.start, dup + 1)
+            && !self.span(
+                &mut c,
+                b,
+                func.blocks[b as usize].inst_range.start,
+                last + 1,
+            )
         {
             return None;
         }

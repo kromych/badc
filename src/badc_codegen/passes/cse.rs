@@ -23,6 +23,10 @@
 //! last duplicate is taken first, so an expression comes ahead of its
 //! parts.
 //!
+//! Inside a block the region ends sooner if an operand of what the merge
+//! removes was alive to its last use there: from the last use that is left
+//! on, the leader has the operand's place.
+//!
 //! A region holding a call is taken only from inside a loop. The
 //! callee-saved register such a range needs is saved by the prologue and
 //! restored by every return, so the merge bills every call of the
@@ -38,16 +42,17 @@
 //! tape-order rewrite consumes it, so no hash order reaches the output.
 
 use crate::badc_codegen::ir::{
-    BinOp, BitCountOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, Marks, NO_VALUE,
+    BinOp, BitCountOp, Block, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, Marks, NO_VALUE,
     Terminator, ValueId, VecBits, is_comparison_op,
 };
 use crate::badc_codegen::ssa::operands::{
-    compute_use_counts, follow_redirects, for_each_operand, operands_read,
+    compute_use_counts, follow_redirects, for_each_operand, operands_read, reads_operands,
 };
 use crate::badc_codegen::ssa::pressure::{FP, GPR, Regions, pressure};
 use crate::badc_codegen::ssa::reg_alloc::{BankCapacity, produces_fp_result};
 use crate::hash::HashMap;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 const NO_BLOCK: BlockId = BlockId::MAX;
 /// Value-number key over leader-resolved operands: equal keys, equal
@@ -229,20 +234,20 @@ fn remat_cost(inst: &Inst) -> u32 {
 /// Free registers a merge must leave, capped so a small bank still merges;
 /// `saved` is the [`remat_cost`] of all that the merge leaves without a reader.
 fn headroom(inst: &Inst, saved: u32, capacity: u32) -> u32 {
-    let want = match (inst, saved) {
-        (
-            Inst::Imm(_)
-            | Inst::LocalAddr(_)
-            | Inst::ImmData(_)
-            | Inst::ImmCode(_)
-            | Inst::TlsAddr(_),
-            _,
-        ) => 4,
-        (_, 0..=2) => 2,
-        (_, 3..=7) => 1,
+    let want = match saved {
+        _ if is_operand_free(inst) => 4,
+        0..=2 => 2,
+        3..=7 => 1,
         _ => 0,
     };
     want.min(capacity / 3)
+}
+
+fn is_operand_free(inst: &Inst) -> bool {
+    matches!(
+        inst,
+        Inst::Imm(_) | Inst::LocalAddr(_) | Inst::ImmData(_) | Inst::ImmCode(_) | Inst::TlsAddr(_)
+    )
 }
 
 /// Values a `Bz` / `Bnz` consumes alone, through the zero-test chain
@@ -367,18 +372,19 @@ struct Gate<'a> {
 impl Gate<'_> {
     /// Whether the leader reaches the duplicate without overrunning a
     /// bank, pinning a register through hotter code, or billing the
-    /// function's entry and exit for a recomputation that runs once.
+    /// function's entry and exit for a recomputation that runs once. It
+    /// takes a register more up to `until`, where the region ends.
     /// Charges the region on success, so the next merge sees this one.
     fn pays(
         &mut self,
         func: &FunctionSsa,
-        lb: BlockId,
-        b: BlockId,
-        leader: ValueId,
-        dup: ValueId,
+        (lb, leader): (BlockId, ValueId),
+        (b, dup): (BlockId, ValueId),
+        until: ValueId,
         saved: u32,
     ) -> bool {
-        let accepted = self.try_merge(func, lb, b, leader, dup, saved);
+        let accepted =
+            until == leader || self.try_merge(func, (lb, leader), (b, dup), until, saved);
         #[cfg(feature = "codegen_test")]
         if crate::badc_codegen::ssa::pressure::profiling() {
             std::eprintln!("pressure cse {} {leader} {dup} {accepted}", func.name);
@@ -389,10 +395,9 @@ impl Gate<'_> {
     fn try_merge(
         &mut self,
         func: &FunctionSsa,
-        lb: BlockId,
-        b: BlockId,
-        leader: ValueId,
-        dup: ValueId,
+        (lb, leader): (BlockId, ValueId),
+        (b, dup): (BlockId, ValueId),
+        until: ValueId,
         saved: u32,
     ) -> bool {
         if lb == NO_BLOCK {
@@ -404,7 +409,7 @@ impl Gate<'_> {
             GPR
         };
         let need = 1 + headroom(&func.insts[dup as usize], saved, self.caps.total[bank]);
-        let Some(c) = self.regions.region_cost(func, lb, b, leader, dup) else {
+        let Some(c) = self.regions.region_cost(func, lb, b, leader, until) else {
             return false;
         };
         if c.hottest > self.depth[b as usize] || c.peak[bank] + need > self.caps.total[bank] {
@@ -580,6 +585,82 @@ fn drop_reads(func: &FunctionSsa, v: ValueId, uses: &mut [u32]) -> (u32, Vec<Val
     (cost, read)
 }
 
+/// The reads that are left of each value, in the order of the code. Phis and
+/// terminators read at the end of a block, which counts as behind all code.
+struct Readers {
+    /// Per value, where its reads are in `by`; `None` once it serves for
+    /// another value, too.
+    of: Vec<Option<Range<usize>>>,
+    by: Vec<ValueId>,
+}
+
+impl Readers {
+    fn new(func: &FunctionSsa, uses: &[u32]) -> Self {
+        let mut reads: Vec<(ValueId, ValueId)> = Vec::new();
+        for (i, inst) in func.insts.iter().enumerate() {
+            if reads_operands(func, uses, i) {
+                let is_phi = matches!(inst, Inst::Phi { .. });
+                let at = if is_phi { NO_VALUE } else { i as ValueId };
+                for_each_operand(inst, |v| reads.push((v, at)));
+            }
+        }
+        for block in &func.blocks {
+            (block.terminator).for_each_operand(|v| reads.push((v, NO_VALUE)));
+        }
+        reads.sort_unstable();
+        let mut of = alloc::vec![Some(0..0); func.insts.len()];
+        let mut start = 0;
+        for of_one in reads.chunk_by(|a, b| a.0 == b.0) {
+            let end = start + of_one.len();
+            if let Some(range) = of.get_mut(of_one[0].0 as usize) {
+                *range = Some(start..end);
+            }
+            start = end;
+        }
+        let by = reads.into_iter().map(|(_, reader)| reader).collect();
+        Self { of, by }
+    }
+
+    /// Where `leader` ceases to take a register more if it serves for `dup`,
+    /// which `is_gone` then, in one `block`: at the end of an operand that was
+    /// alive up to `dup` for `dup`, or for what only `dup` needed.
+    fn until(
+        &self,
+        func: &FunctionSsa,
+        block: &Block,
+        (leader, dup): (ValueId, ValueId),
+        operands: &[ValueId],
+        is_gone: impl Fn(ValueId) -> bool,
+    ) -> ValueId {
+        let start = block.inst_range.start;
+        let is_fp = |v: ValueId| produces_fp_result(&func.insts[v as usize]);
+        let ends = operands.iter().filter_map(|&x| {
+            let has_its_kind = (start..leader).contains(&x)
+                && is_fp(x) == is_fp(leader)
+                && !is_operand_free(&func.insts[x as usize]);
+            let reads = self.of[x as usize].clone().filter(|_| has_its_kind)?;
+            let left = &self.by[reads];
+            match left.iter().rev().find(|&&r| !is_gone(r)) {
+                Some(&last) => (left[0] >= start && last < dup).then(|| last.max(leader)),
+                None => Some(leader),
+            }
+        });
+        ends.min().unwrap_or(dup)
+    }
+
+    /// `leader` serves for another value; what `is_gone` no longer reads its
+    /// `operands`.
+    fn merge(&mut self, leader: ValueId, operands: &[ValueId], is_gone: impl Fn(ValueId) -> bool) {
+        self.of[leader as usize] = None;
+        for &x in operands {
+            if let Some(reads) = &mut self.of[x as usize] {
+                let gone = |&&r: &&ValueId| is_gone(r);
+                reads.end -= self.by[reads.clone()].iter().rev().take_while(gone).count();
+            }
+        }
+    }
+}
+
 fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
     let n = func.insts.len();
     let nb = func.blocks.len();
@@ -686,6 +767,9 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
     // reads without a reader, and none of them needs a merge of its own.
     let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; n];
     let mut uses = (*use_counts).clone();
+    let block_of = |v: ValueId| inst_block[v as usize];
+    let is_local = |&dup: &ValueId| block_of(ahead[dup as usize]) == block_of(dup);
+    let mut readers = (repeated.iter().any(is_local)).then(|| Readers::new(func, &uses));
     let mut any = false;
     for dup in repeated.into_iter().rev() {
         let read = |v: ValueId| v == NO_VALUE || uses[v as usize] != 0;
@@ -696,13 +780,25 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
         if leader == NO_VALUE || !read(dup) {
             continue;
         }
+        let (from, to) = (block_of(leader), block_of(dup));
         let (saved, unread) = drop_reads(func, dup, &mut uses);
-        let (from, to) = (inst_block[leader as usize], inst_block[dup as usize]);
-        if !gate.pays(func, from, to, leader, dup, saved) {
+        let is_gone =
+            |r: ValueId| r == dup || (r != NO_VALUE && !reads_operands(func, &uses, r as usize));
+        let until = match &readers {
+            Some(readers) if from == to => {
+                let block = &func.blocks[to as usize];
+                readers.until(func, block, (leader, dup), &unread, is_gone)
+            }
+            _ => dup,
+        };
+        if !gate.pays(func, (from, leader), (to, dup), until, saved) {
             for v in unread {
                 uses[v as usize] += 1;
             }
             continue;
+        }
+        if let Some(readers) = &mut readers {
+            readers.merge(leader, &unread, is_gone);
         }
         if let Inst::Extend { nsw: false, .. } = func.insts[dup as usize]
             && let Inst::Extend { nsw, .. } = &mut func.insts[leader as usize]
@@ -978,6 +1074,43 @@ mod tests {
         assert!(matches!(f.insts[9], Inst::Binop { lhs: 2, rhs: 4, .. }));
     }
 
+    /// Two products of a sum, with room for no other value. If only they read
+    /// the sum, the first one has its place once the second one is gone; up to
+    /// a read between the two both are alive.
+    #[test]
+    fn a_merge_takes_the_place_of_an_operand_that_ends() {
+        let merged = |between: ValueId, last: ValueId, total| {
+            let insts = alloc::vec![
+                Inst::Imm(3),
+                Inst::Imm(5),
+                add(0, 1),
+                muli(2, 24),
+                add(3, between),
+                add(4, 0),
+                Inst::Imm(9),
+                add(5, 6),
+                muli(2, 24),
+                add(8, 1),
+                add(9, 7),
+                add(10, 6),
+                add(11, last),
+            ];
+            let returned = Terminator::Return(Some(12));
+            let mut f = fresh(insts, alloc::vec![blk(0..13, returned)]);
+            run_one(&mut f, caps(total, total));
+            matches!(f.insts[9], Inst::Binop { lhs: 3, .. })
+        };
+        assert_eq!([5, 6, 7].map(|total| merged(0, 0, total)), [true; 3]);
+        assert_eq!(
+            [5, 6, 7].map(|total| merged(2, 0, total)),
+            [false, true, true]
+        );
+        assert_eq!(
+            [5, 6, 7].map(|total| merged(0, 2, total)),
+            [false, false, true]
+        );
+    }
+
     /// b1 and b2 are siblings, so b1's computation is not available on
     /// the path through b2 and the scoped map must not leak it.
     #[test]
@@ -1107,10 +1240,10 @@ mod tests {
         };
         // A cheap literal has four registers of headroom. Only the
         // actual extension needs one of the preserved registers.
-        assert!(gate.pays(&f, 0, 2, 0, 2, 1));
-        assert!(!gate.pays(&f, 0, 2, 0, 2, 1));
+        assert!(gate.pays(&f, (0, 0), (2, 2), 2, 1));
+        assert!(!gate.pays(&f, (0, 0), (2, 2), 2, 1));
         gate.caps = caps(16, 2);
-        assert!(gate.pays(&f, 0, 2, 0, 2, 1));
+        assert!(gate.pays(&f, (0, 0), (2, 2), 2, 1));
     }
 
     /// b0 sets up; b1 computes v2, calls, recomputes it as v4 and

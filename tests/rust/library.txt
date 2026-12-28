@@ -1367,3 +1367,82 @@ drop 6
 [(), (), ()] [(), ()]
 [[1], [], [2, 3], [9]]
 Some([1, 2, 3]) None
+== floating-point numbers from text
+fn bits(text: &str) {
+    match (text.parse::<f64>(), text.parse::<f32>()) {
+        (Ok(a), Ok(b)) => println!("{:x} {:x}", a.to_bits(), b.to_bits()),
+        (a, _) => println!("{:?} {}", &text[..text.len().min(20)], a.unwrap_err()),
+    }
+}
+fn main() {
+    // The middle between two numbers goes to the even one, and what is past it goes up.
+    bits("9007199254740993");
+    bits("9007199254740993.00000000000000000000000000000000000001");
+    bits("9007199254740995");
+    bits("16777217");
+    bits("16777217.0000000000000000000000000000000001");
+    bits(&format!("16777216.{}", "9".repeat(900)));
+    // The smallest numbers, and those that round to zero.
+    bits("4.9e-324");
+    bits("2.4703282292062327e-324");
+    bits("2.4703282292062328e-324");
+    bits("2.2250738585072011e-308");
+    bits("7.006492321624085e-46");
+    // The largest ones, and those that round to infinity.
+    bits("1.7976931348623158e308");
+    bits("1.7976931348623159e308");
+    bits("3.4028235677973366e38");
+    // Long numbers and exponents that balance them.
+    bits(&format!("0.{}25e2001", "0".repeat(2000)));
+    bits(&format!("25{}e-2000", "0".repeat(2000)));
+    bits("123456789012345678901234567890e-10");
+    bits("1e99999999999999999999");
+    bits("0e99999999999999999999");
+    bits("1e-99999999999999999999");
+    for text in ["1.", ".5", "-0", "+1E+2", "inf", "-Infinity", "NaN"] {
+        bits(text);
+    }
+    for text in ["", ".", "e5", "1e", "1e+", "-", "--1", "1.2.3", "1_0", " 1", "1 ", "0x1"] {
+        bits(text);
+    }
+}
+-- prints
+4340000000000000 5a000000
+4340000000000001 5a000000
+4340000000000002 5a000000
+4170000010000000 4b800000
+4170000010000000 4b800001
+4170000010000000 4b800000
+1 0
+0 0
+1 0
+fffffffffffff 0
+3690000000000000 0
+7fefffffffffffff 7f800000
+7ff0000000000000 7f800000
+47effffff0000000 7f7fffff
+4004000000000000 40200000
+4039000000000000 41c80000
+43e56a95319d63e1 5f2b54aa
+7ff0000000000000 7f800000
+0 0
+0 0
+3ff0000000000000 3f800000
+3fe0000000000000 3f000000
+8000000000000000 80000000
+4059000000000000 42c80000
+7ff0000000000000 7f800000
+fff0000000000000 ff800000
+7ff8000000000000 7fc00000
+"" cannot parse float from empty string
+"." invalid float literal
+"e5" invalid float literal
+"1e" invalid float literal
+"1e+" invalid float literal
+"-" invalid float literal
+"--1" invalid float literal
+"1.2.3" invalid float literal
+"1_0" invalid float literal
+" 1" invalid float literal
+"1 " invalid float literal
+"0x1" invalid float literal

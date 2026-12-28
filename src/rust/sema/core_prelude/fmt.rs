@@ -1434,85 +1434,8 @@ pub mod fmt {
         }
     }
 
-    /// An unsigned integer of at most 1,280 bits.
-    #[derive(Copy, Clone)]
-    struct Big {
-        limbs: [u32; 40],
-        /// How many of the limbs are in use; the others are zero.
-        len: usize,
-    }
-
-    impl Big {
-        fn new(n: u64) -> Big {
-            let mut limbs = [0; 40];
-            limbs[0] = n as u32;
-            limbs[1] = (n >> 32) as u32;
-            Big { limbs, len: 2 }
-        }
-        fn mul(&mut self, factor: u32) {
-            let mut carry = 0;
-            for limb in &mut self.limbs[..self.len] {
-                carry += *limb as u64 * factor as u64;
-                *limb = carry as u32;
-                carry >>= 32;
-            }
-            if carry > 0 {
-                self.limbs[self.len] = carry as u32;
-                self.len += 1;
-            }
-        }
-        fn shl(&mut self, bits: usize) {
-            let limbs = bits / 32;
-            self.limbs.copy_within(..self.len, limbs);
-            self.limbs[..limbs].fill(0);
-            self.len += limbs;
-            self.mul(1 << (bits % 32));
-        }
-        fn mul_pow10(&mut self, n: usize) {
-            // The largest power of five in 32 bits.
-            const STEP: usize = 13;
-            for _ in 0..n / STEP {
-                self.mul(5u32.pow(STEP as u32));
-            }
-            self.mul(5u32.pow((n % STEP) as u32));
-            self.shl(n);
-        }
-        fn plus(&self, other: &Big) -> Big {
-            let mut out = *self;
-            out.len = self.len.max(other.len);
-            let mut carry = 0;
-            for i in 0..out.len {
-                carry += self.limbs[i] as u64 + other.limbs[i] as u64;
-                out.limbs[i] = carry as u32;
-                carry >>= 32;
-            }
-            if carry > 0 {
-                out.limbs[out.len] = carry as u32;
-                out.len += 1;
-            }
-            out
-        }
-        /// Subtracts a number that is not larger.
-        fn sub(&mut self, other: &Big) {
-            let mut borrow = false;
-            for i in 0..self.len {
-                let (a, under) = self.limbs[i].overflowing_sub(other.limbs[i]);
-                let (b, under_again) = a.overflowing_sub(borrow as u32);
-                self.limbs[i] = b;
-                borrow = under || under_again;
-            }
-            while self.len > 0 && self.limbs[self.len - 1] == 0 {
-                self.len -= 1;
-            }
-        }
-        fn cmp(&self, other: &Big) -> crate::cmp::Ordering {
-            let len = self.len.max(other.len);
-            self.limbs[..len].iter().rev().cmp(other.limbs[..len].iter().rev())
-        }
-        fn is_zero(&self) -> bool {
-            self.limbs[..self.len].iter().all(|limb| *limb == 0)
-        }
-    }
+    /// The numerators and denominators of numbers with at most 17 digits after the exponent.
+    type Big = crate::__big::Big<40>;
 
     /// The numerator and the denominator of what is left of a number after some digits.
     struct Quotient {

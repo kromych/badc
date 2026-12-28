@@ -8,7 +8,7 @@ use super::super::constant::ConstId;
 use super::super::scope::{Space, TypeName, ValueName};
 use super::body::*;
 use super::defs::*;
-use super::lower::Given;
+use super::lower::{Given, Lower};
 use super::method::Assoc;
 use super::ty::*;
 use crate::rust::ast::*;
@@ -376,11 +376,9 @@ impl Checker<'_> {
             && self.sema.trait_item(trait_id, name).is_some()
         {
             let self_ty = self.fresh();
-            let args = self.lower_with(|l| {
-                l.in_expr = true;
-                l.trait_args(trait_id, (self_ty, &[]), Given::new(owner_args, span))
+            let tr = self.lower_trait(self_ty, (Given::new(owner_args, span), true), |_| {
+                Ok(trait_id)
             })?;
-            let tr = TraitRef { trait_id, args };
             let found = self.trait_assoc(&tr, name);
             return self.assoc_value(found, self_ty, name, own);
         }
@@ -395,6 +393,23 @@ impl Checker<'_> {
             }
         }
         self.type_assoc(ty, name, own)
+    }
+
+    /// The trait that `find` gives for the type `ty`, with the arguments that the body writes.
+    /// They can be left out if `is_open` is set.
+    fn lower_trait(
+        &mut self,
+        ty: Ty,
+        (given, is_open): (Given<'_>, bool),
+        find: impl FnOnce(&mut Lower<'_>) -> Res<super::super::TraitId>,
+    ) -> Res<TraitRef> {
+        let (trait_id, args) = self.lower_with(|l| {
+            l.in_expr = is_open;
+            let trait_id = find(l)?;
+            Ok((trait_id, l.trait_args(trait_id, (ty, &[]), given)?))
+        })?;
+        let args = self.normalize_args(&args).into();
+        Ok(TraitRef { trait_id, args })
     }
 
     /// The type that the path names in an expression or a pattern.
@@ -543,12 +558,8 @@ impl Checker<'_> {
         let Some(path) = &q.trait_path else {
             return self.type_assoc(ty, &q.item, &q.ty_args);
         };
-        let tr = self.lower_with(|l| {
-            let trait_id = l.trait_id(path, span)?;
-            let given = Given::new(&q.trait_args, span);
-            let args = l.trait_args(trait_id, (ty, &[]), given)?;
-            Ok(TraitRef { trait_id, args })
-        })?;
+        let given = Given::new(&q.trait_args, span);
+        let tr = self.lower_trait(ty, (given, false), |l| l.trait_id(path, span))?;
         if self.sema.trait_item(tr.trait_id, &q.item).is_none() {
             let (item, name) = (&q.item, path.last().map_or("", |s| s.as_str()));
             if q.ty_args.is_empty() {

@@ -300,3 +300,27 @@ fn main() {
 }
 -- prints
 held 7
+== the types that a path gives to a trait are associated types
+trait Save { type State; }
+struct Clock;
+struct Saved(#[allow(dead_code)] u8);
+impl Save for Clock { type State = Saved; }
+trait Encoded { type Encoding; }
+struct Table;
+impl Encoded for Saved { type Encoding = Table; }
+trait Encode<T, R> { const ENTRY: usize; fn entry() -> usize { Self::ENTRY } }
+trait Fields<R> { const COUNT: usize; }
+impl<R> Fields<R> for Saved { const COUNT: usize = 7; }
+impl<T: Fields<R>, R> Encode<T, R> for Table { const ENTRY: usize = T::COUNT; }
+struct Device;
+impl<A: 'static> Fields<A> for Device {
+    const COUNT: usize =
+        <<<Clock as Save>::State as Encoded>::Encoding as Encode<<Clock as Save>::State, A>>::ENTRY;
+}
+fn main() {
+    let constant = <Table as Encode<<Clock as Save>::State, u8>>::ENTRY;
+    let called = <Table as Encode<<Clock as Save>::State, u8>>::entry();
+    println!("{} {constant} {called}", <Device as Fields<u8>>::COUNT);
+}
+-- prints
+7 7 7

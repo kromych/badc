@@ -80,6 +80,7 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
         let after_one = func.body_key();
         let ranges = normalize_loop_entries(func, &mut assumed);
         drop_fitting(func, &assumed, ranges);
+        narrow_constants(func);
         if func.body_key() == after_one {
             func.settled
                 .note("drop_redundant_extend_late", after_one, &[]);
@@ -102,12 +103,61 @@ pub(crate) fn run_late_one(func: &mut FunctionSsa) {
                 }
         )
     });
-    if !has_cand {
+    if has_cand {
+        super::narrow::mark_compares(func, true);
+        super::narrow::mark_narrow_divs(func);
+        run_one(func);
+    }
+    narrow_constants(func);
+}
+
+/// The low word of the constant of an operation, where that of the result
+/// follows from those of the operands, if the constant has more than 32 bits,
+/// signed or not.
+fn low_word_of_wide_constant(inst: &Inst) -> Option<i64> {
+    let Inst::BinopI {
+        op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor,
+        rhs_imm,
+        ..
+    } = *inst
+    else {
+        return None;
+    };
+    let is_wide = i32::try_from(rhs_imm).is_err() && u32::try_from(rhs_imm).is_err();
+    is_wide.then_some(i64::from(rhs_imm as u32))
+}
+
+/// Reduce a constant to its low word where nothing reads the upper half of
+/// the result, as folding unsigned 32-bit sums at 64 bits leaves them: no
+/// instruction holds the wider one. A mark that a value fits its type is of
+/// the whole value, and so of all that it is computed from.
+fn narrow_constants(func: &mut FunctionSsa) {
+    if !(func.insts.iter()).any(|i| low_word_of_wide_constant(i).is_some()) {
         return;
     }
-    super::narrow::mark_compares(func, true);
-    super::narrow::mark_narrow_divs(func);
-    run_one(func);
+    let mut high = compute_high_observed(func);
+    let marked = |i: &Inst| match *i {
+        Inst::Extend {
+            value, nsw: true, ..
+        }
+        | Inst::StoreLocal {
+            value, nsw: true, ..
+        } => Some(value),
+        _ => None,
+    };
+    let mut whole: Vec<ValueId> = func.insts.iter().filter_map(marked).collect();
+    while let Some(v) = whole.pop() {
+        if !core::mem::replace(&mut high[v as usize], true) {
+            func.insts[v as usize].for_each_operand(|o| whole.push(o));
+        }
+    }
+    for v in (0..high.len()).filter(|&v| !high[v]) {
+        if let Some(low) = low_word_of_wide_constant(&func.insts[v])
+            && let Inst::BinopI { rhs_imm, .. } = &mut func.insts[v]
+        {
+            *rhs_imm = low;
+        }
+    }
 }
 
 /// A store or a lane of a vector takes the low bytes of its value. Where it
@@ -2405,6 +2455,41 @@ mod tests {
             let high = compute_high_observed(&f);
             assert_eq!((high[1], high[2]), (wide, wide), "{op:?}");
         }
+    }
+
+    /// `(p ^ k1) + k2` with constants of 34 bits, stored through `p`.
+    fn wide_constants(kind: StoreKind) -> FunctionSsa {
+        let mut f = extend_over_add_feeding_store(kind);
+        let op = |op, lhs, rhs_imm| Inst::BinopI { op, lhs, rhs_imm };
+        f.insts[1] = op(BinOp::Xor, 0, 0x3_0000_0005);
+        f.insts[2] = op(BinOp::Add, 1, 0x2_f000_0000);
+        f.insts[3] = Inst::Imm(0);
+        if let Inst::Store { value, .. } = &mut f.insts[4] {
+            *value = 2;
+        }
+        f
+    }
+
+    #[test]
+    fn a_constant_is_as_wide_as_what_is_read_of_the_result() {
+        let constants = |mut f: FunctionSsa| {
+            narrow_constants(&mut f);
+            [1, 2].map(|v| match f.insts[v] {
+                Inst::BinopI { rhs_imm, .. } => rhs_imm,
+                _ => 0,
+            })
+        };
+        let (wide, low) = ([0x3_0000_0005, 0x2_f000_0000], [5, 0xf000_0000]);
+        assert_eq!(constants(wide_constants(StoreKind::I32)), low);
+        assert_eq!(constants(wide_constants(StoreKind::I64)), wide);
+        // Something states that the sum fits its type.
+        let mut f = wide_constants(StoreKind::I32);
+        f.insts[3] = Inst::Extend {
+            value: 2,
+            kind: LoadKind::I32,
+            nsw: true,
+        };
+        assert_eq!(constants(f), wide);
     }
 
     #[test]

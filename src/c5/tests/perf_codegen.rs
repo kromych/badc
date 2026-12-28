@@ -14660,7 +14660,8 @@ int main(void) {
 
 /// A select reading the low word of `x & m` fuses the mask into its test
 /// only when `m` lies in the low word: `tst` / `test` read the whole
-/// immediate. A wider `m` keeps its `and` and tests the 32-bit result.
+/// immediate. A wider `m` keeps its `and` and tests the 32-bit result, unless
+/// its low word alone is the shorter constant, as in `two_bits`.
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_select_on_the_low_word_fuses_only_a_low_word_mask() {
@@ -14683,7 +14684,7 @@ fn a_select_on_the_low_word_fuses_only_a_low_word_mask() {
     // The `unsigned` cast narrows `low_bit`'s mask to bit 0 before selection.
     for (name, fused) in [
         ("sign_word", false),
-        ("two_bits", false),
+        ("two_bits", true),
         ("low_bit", true),
         ("low_mask", true),
     ] {

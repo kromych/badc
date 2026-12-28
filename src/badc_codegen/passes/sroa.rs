@@ -463,6 +463,9 @@ pub(crate) fn run(func: &mut FunctionSsa, budget: Budget, footprints: &Footprint
             }
         }
     }
+    if !settled.is_empty() {
+        super::unread_bytes::run_one(func);
+    }
     uncopy_arguments(func, &temps);
     fully
 }

@@ -1354,7 +1354,12 @@ pub mod __arch_x86 {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
-            __w_u32(&mut out, i, (a.0[i] as i32) as u32);
+            // A NaN, and what is out of range, gives the "integer indefinite" value.
+            let n = match a.0[i] {
+                x if x >= -2147483648.0 && x < 2147483648.0 => x as i32,
+                _ => i32::MIN,
+            };
+            __w_u32(&mut out, i, n as u32);
             i += 1;
         }
         __m128i(out)
@@ -1403,21 +1408,17 @@ pub mod __arch_x86 {
     }
     #[target_feature(enable = "fma")]
     pub fn _mm_fmadd_ps(a: __m128, b: __m128, c: __m128) -> __m128 {
-        __m128([
-            a.0[0] * b.0[0] + c.0[0],
-            a.0[1] * b.0[1] + c.0[1],
-            a.0[2] * b.0[2] + c.0[2],
-            a.0[3] * b.0[3] + c.0[3],
-        ])
+        let mut out = [0.0f32; 4];
+        let mut i = 0;
+        while i < 4 { out[i] = (a.0[i]).mul_add(b.0[i], c.0[i]); i += 1; }
+        __m128(out)
     }
     #[target_feature(enable = "fma")]
     pub fn _mm_fnmadd_ps(a: __m128, b: __m128, c: __m128) -> __m128 {
-        __m128([
-            -(a.0[0] * b.0[0]) + c.0[0],
-            -(a.0[1] * b.0[1]) + c.0[1],
-            -(a.0[2] * b.0[2]) + c.0[2],
-            -(a.0[3] * b.0[3]) + c.0[3],
-        ])
+        let mut out = [0.0f32; 4];
+        let mut i = 0;
+        while i < 4 { out[i] = (-a.0[i]).mul_add(b.0[i], c.0[i]); i += 1; }
+        __m128(out)
     }
     #[target_feature(enable = "sse")]
     pub fn _mm_and_ps(a: __m128, b: __m128) -> __m128 {
@@ -2256,44 +2257,32 @@ pub mod __arch_x86 {
         f32::from_bits(bits)
     }
 
-    fn __f32_to_f16(f: f32) -> u16 {
+    /// The bits of `f` in half precision, rounded as the immediate of `vcvtps2ph` says: to the
+    /// nearest, down, up, or to zero. The mode of the program, the one from 4 on, is the first.
+    fn __f32_to_f16(f: f32, rounding: i32) -> u16 {
         let bits = f.to_bits();
         let sign = ((bits >> 16) & 0x8000) as u16;
-        let exp = ((bits >> 23) & 0xFF) as i32;
-        let mant = bits & 0x007F_FFFF;
+        let (exp, mant) = ((bits >> 23 & 0xFF) as i32, bits & 0x007F_FFFF);
         if exp == 255 {
-            if mant == 0 {
-                return sign | 0x7C00;
-            }
-            let payload = ((mant >> 13) as u16) | 0x0200;
+            let payload = if mant == 0 { 0 } else { (mant >> 13) as u16 | 0x0200 };
             return sign | 0x7C00 | payload;
         }
-        let unbiased = exp - 127;
-        if unbiased > 15 {
-            return sign | 0x7C00;
+        let (e, sig) = if exp == 0 { (-126, mant) } else { (exp - 127, mant | 0x0080_0000) };
+        // The number of bits that the result does not have.
+        let shift = 13 + (-14 - e).clamp(0, 12) as u32;
+        let (kept, rest, half) = (sig >> shift, sig & ((1 << shift) - 1), 1 << (shift - 1));
+        let goes_up = match rounding {
+            1 => sign != 0 && rest != 0,
+            2 => sign == 0 && rest != 0,
+            3 => false,
+            _ => rest > half || rest == half && kept & 1 != 0,
+        };
+        if e > 15 {
+            let is_infinite = match rounding { 1 => sign != 0, 2 => sign == 0, 3 => false, _ => true };
+            return sign | if is_infinite { 0x7C00 } else { 0x7BFF };
         }
-        if unbiased < -24 {
-            return sign;
-        }
-        if unbiased < -14 {
-            let sig = mant | 0x0080_0000;
-            let shift = (-14 - unbiased) as u32 + 13;
-            let half = 1u32 << (shift - 1);
-            let rem = sig & ((1u32 << shift) - 1);
-            let mut sub = (sig >> shift) as u16;
-            if rem > half || (rem == half && (sub & 1) != 0) {
-                sub += 1;
-            }
-            return sign | sub;
-        }
-        let hexp = ((unbiased + 15) as u16) << 10;
-        let hmant = (mant >> 13) as u16;
-        let rem = mant & 0x1FFF;
-        let mut res = hexp | hmant;
-        if rem > 0x1000 || (rem == 0x1000 && (res & 1) != 0) {
-            res += 1;
-        }
-        sign | res
+        // `kept` has the leading one of a normal number, and a carry goes to the exponent.
+        sign | ((((e + 14).max(0) as u32) << 10) + kept + goes_up as u32) as u16
     }
 
     #[target_feature(enable = "sse2")]
@@ -2361,7 +2350,7 @@ pub mod __arch_x86 {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
-            __w_u16(&mut out, i, __f32_to_f16(a.0[i]));
+            __w_u16(&mut out, i, __f32_to_f16(a.0[i], IMM_ROUNDING));
             i += 1;
         }
         __m128i(out)
@@ -2385,7 +2374,7 @@ pub mod __arch_x86 {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
-            __w_u16(&mut out, i, __f32_to_f16(a.0[i]));
+            __w_u16(&mut out, i, __f32_to_f16(a.0[i], IMM_ROUNDING));
             i += 1;
         }
         __m128i(out)
@@ -3067,14 +3056,14 @@ pub mod __arch_x86 {
     pub fn _mm256_fmadd_ps(a: __m256, b: __m256, c: __m256) -> __m256 {
         let mut out = [0.0f32; 8];
         let mut i = 0;
-        while i < 8 { out[i] = a.0[i] * b.0[i] + c.0[i]; i += 1; }
+        while i < 8 { out[i] = (a.0[i]).mul_add(b.0[i], c.0[i]); i += 1; }
         __m256(out)
     }
     #[target_feature(enable = "fma")]
     pub fn _mm256_fnmadd_ps(a: __m256, b: __m256, c: __m256) -> __m256 {
         let mut out = [0.0f32; 8];
         let mut i = 0;
-        while i < 8 { out[i] = -(a.0[i] * b.0[i]) + c.0[i]; i += 1; }
+        while i < 8 { out[i] = (-a.0[i]).mul_add(b.0[i], c.0[i]); i += 1; }
         __m256(out)
     }
     #[target_feature(enable = "avx")]

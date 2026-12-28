@@ -128,6 +128,10 @@ jobs:
         env:
           CHROME: /usr/bin/google-chrome
         run: node playground/check_mcp.mjs
+      # The VS Code extension, also as its package, which holds the page's
+      # modules that it imports.
+      - name: check the VS Code extension
+        run: node vscode/test/run_tests.mjs
       # After the checks, which run every example to its end.
       - name: add DOOM
         if: env.AYNID_COMMIT != ''

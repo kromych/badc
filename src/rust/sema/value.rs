@@ -3,7 +3,6 @@
 use core::cell::RefCell;
 
 use super::typeck::defs::Res;
-use super::typeck::ty::TyKind;
 use super::*;
 
 /// The statics on the way to a part of a pattern, each of which refers to the next.
@@ -198,26 +197,14 @@ impl Sema {
         }
     }
 
-    /// Whether the struct or enum compares its values part by part: `PartialEq` is derived for it,
-    /// or the library says so.
+    /// Whether the struct or enum compares its values part by part: the impl of `PartialEq` for it
+    /// is derived, or the library says so.
     fn is_structural(&mut self, ty: TypeId) -> bool {
-        let of = self.ty_of(ty);
-        let TyKind::Adt(id, _) = *self.tys.kind(of) else {
-            return true;
-        };
-        let head = self.head_of(of);
-        [("cmp", "PartialEq"), ("marker", "StructuralPartialEq")]
-            .into_iter()
-            .any(|(module, name)| {
-                let trait_id = self.core_trait_id(module, name);
-                let impls = trait_id.map(|t| self.impls_for(t, head, false));
-                impls.unwrap_or_default().into_iter().any(|i| {
-                    let is_own = self.trait_impl(i).is_ok_and(
-                        |info| matches!(self.tys.kind(info.self_ty), TyKind::Adt(own, _) if *own == id),
-                    );
-                    is_own && (module == "marker" || self.trait_impls[i].block.is_derived)
-                })
-            })
+        let by = self.core_impl(("cmp", "PartialEq"), &[ty, ty]);
+        by.is_some_and(|i| self.trait_impls[i].block.is_derived)
+            || self
+                .core_impl(("marker", "StructuralPartialEq"), &[ty])
+                .is_some()
     }
 
     /// The pattern for the part of the type `ty` that begins at `at`. The structs and enums in it

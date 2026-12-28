@@ -348,6 +348,20 @@ impl Sema {
         }
     }
 
+    /// The impl of the trait of `core` with this module and name for the types.
+    pub(crate) fn core_impl(
+        &mut self,
+        (module, name): (&str, &str),
+        of: &[TypeId],
+    ) -> Option<usize> {
+        let trait_id = self.core_trait_id(module, name)?;
+        let args = of.iter().map(|&ty| Arg::Ty(self.ty_of(ty))).collect();
+        match self.provider(&TraitRef { trait_id, args }).ok()? {
+            Provider::Impl(idx, _) => Some(idx),
+            _ => None,
+        }
+    }
+
     /// The method of a trait of `core`, by the names of the module, the trait, and the method.
     pub(crate) fn core_method(&mut self, path: (&str, &str, &str)) -> Res<DefId> {
         let (module, name, method) = path;

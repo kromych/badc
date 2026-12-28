@@ -721,3 +721,44 @@ fn main() {}
 11:21 constant pattern cannot depend on generic parameters
 15:17 constant pattern cannot depend on generic parameters
 18:17 constant pattern cannot depend on generic parameters
+== constants of types that are compared by a written impl
+#[derive(PartialEq)]
+enum Thing<T> {
+    A(T),
+    B,
+}
+struct Incomparable;
+impl PartialEq for Thing<Incomparable> {
+    fn eq(&self, _: &Self) -> bool {
+        false
+    }
+}
+const WRITTEN: Thing<Incomparable> = Thing::B;
+const DERIVED: Thing<u8> = Thing::A(3);
+#[derive(PartialEq)]
+struct Pair<A, B>(A, B);
+const BOTH: Pair<Thing<u8>, Thing<Incomparable>> = Pair(Thing::B, Thing::B);
+struct Own(u8);
+impl PartialEq for Own {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+const OWN: Own = Own(1);
+fn written(a: Thing<Incomparable>) {
+    if let WRITTEN = a {}
+}
+fn derived(a: Thing<u8>) {
+    if let DERIVED = a {}
+}
+fn both(a: Pair<Thing<u8>, Thing<Incomparable>>) {
+    if let BOTH = a {}
+}
+fn own(a: Own) {
+    if let OWN = a {}
+}
+fn main() {}
+-- errors
+25:12 constant of non-structural type `Thing<Incomparable>` in a pattern
+31:12 constant of non-structural type `Thing<Incomparable>` in a pattern
+34:12 constant of non-structural type `Own` in a pattern

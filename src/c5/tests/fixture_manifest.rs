@@ -466,6 +466,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("call_arg_extend_drop.c", 0),
     row("int_compare_narrow_width.c", 0),
     row("index_from_a_wrapped_int.c", 0),
+    row("loop_from_a_quotient.c", 0),
     row("stacked_sign_extend_collapse.c", 0),
     row("indirect_call_narrow_scalar_args.c", 0),
     row("indirect_call_ten_scalar_args.c", 0),

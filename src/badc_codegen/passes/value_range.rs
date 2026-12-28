@@ -1842,7 +1842,9 @@ impl Rules<'_> {
                     .flatten()
                     .and_then(extend_range)
                 {
-                    Some(w) if w.contains(operands) => {
+                    // The register of a negative 32-bit quotient is
+                    // zero-extended and holds no value of its type.
+                    Some(w) if w.contains(operands) && low_word.is_none() => {
                         let m = r.meet(w);
                         if m.lo <= m.hi { m } else { w }
                     }
@@ -4092,6 +4094,30 @@ mod tests {
         // 11 % 6 and -11 % 6.
         let r = def_ranges(&f, &[])[6];
         assert!(r.contains(Range { lo: -5, hi: 5 }), "{r:?}");
+    }
+
+    /// A marked quotient fits `int` over operands that do. In the 32-bit form
+    /// a negative one is zero-extended, so its register holds no such value.
+    #[test]
+    fn a_narrow_quotient_is_not_assumed_to_be_extended() {
+        let int = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I32,
+        };
+        let quotient = Inst::Binop {
+            op: BinOp::Div,
+            lhs: 0,
+            rhs: 1,
+        };
+        let mut f = fresh(vec![int(0), int(1), quotient], 2);
+        let assumed = [None, None, Some(LoadKind::I32)];
+        let fits = |f: &FunctionSsa| {
+            let ranges = Ranges::compute_assuming(f, &[], &assumed);
+            ranges.def(2).fits(LoadKind::I32)
+        };
+        assert!(fits(&f));
+        f.div32 = vec![false, false, true].into();
+        assert!(!fits(&f));
     }
 
     /// A 32-bit division of operands whose registers lie above 2^32 bounds

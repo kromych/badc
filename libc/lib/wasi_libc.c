@@ -1534,53 +1534,24 @@ char *dirname(char *path) {
 
 // ---- <string.h> & <strings.h> ----
 
+// The calls become the bulk memory instructions.
 void *memcpy(void *restrict dst, const void *restrict src, size_t n) {
-    unsigned char *d = (unsigned char *)dst;
-    const unsigned char *s = (const unsigned char *)src;
-    while (n >= 8U) {
-        unsigned long long v;
-        __builtin_memcpy(&v, s, 8);
-        __builtin_memcpy(d, &v, 8);
-        d += 8;
-        s += 8;
-        n -= 8;
-    }
-    while (n--) {
-        *d++ = *s++;
-    }
-    return dst;
+    return __builtin_memcpy(dst, src, n);
 }
 
-void *memmove(void *dst, const void *src, size_t n) {
-    unsigned char *d = (unsigned char *)dst;
-    const unsigned char *s = (const unsigned char *)src;
-    if (d == s || n == 0) {
-        return dst;
-    }
-    if (d < s) {
-        for (size_t i = 0; i < n; i++) {
-            d[i] = s[i];
-        }
-    } else {
-        for (size_t i = n; i > 0; i--) {
-            d[i - 1U] = s[i - 1U];
-        }
-    }
-    return dst;
-}
+void *memmove(void *dst, const void *src, size_t n) { return __builtin_memmove(dst, src, n); }
 
-void *memset(void *dst, int c, size_t n) {
-    unsigned char *d = (unsigned char *)dst;
-    unsigned char b = (unsigned char)c;
-    while (n--) {
-        *d++ = b;
-    }
-    return dst;
-}
+void *memset(void *dst, int c, size_t n) { return __builtin_memset(dst, c, n); }
 
 int memcmp(const void *s1, const void *s2, size_t n) {
+    typedef unsigned long long __attribute__((may_alias, aligned(1))) word;
     const unsigned char *a = (const unsigned char *)s1;
     const unsigned char *b = (const unsigned char *)s2;
+    while (n >= 8U && *(const word *)a == *(const word *)b) {
+        a += 8;
+        b += 8;
+        n -= 8;
+    }
     for (size_t i = 0; i < n; i++) {
         if (a[i] != b[i]) {
             return (int)a[i] - (int)b[i];

@@ -992,6 +992,20 @@ impl Compiler {
                 self.ast_acc = Some(id);
                 return Ok(());
             }
+            // An instruction of WebAssembly takes any count.
+            (Some(op), _) if self.target.is_wasm() => {
+                use crate::badc_codegen::op::Intrinsic;
+                let kind = match op {
+                    MemTransferOp::Fill => Intrinsic::WasmMemoryFill,
+                    _ => Intrinsic::WasmMemoryCopy,
+                } as i64;
+                self.mark_emit_other();
+                let pos = self.ast_src_pos();
+                let id = (self.ast).push_expr(Expr::Intrinsic { kind, args, ty }, pos);
+                self.ty = ty;
+                self.ast_acc = Some(id);
+                return Ok(());
+            }
             _ => return self.emit_builtin_libcall(string_op.name(), &args, ty),
         };
         self.mark_emit_other();

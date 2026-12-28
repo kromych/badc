@@ -11,6 +11,7 @@ use crate::badc_codegen::ir::{
     BinOp, FunctionSsa, Inst, LoadKind, MAX_MEM_FILL_ACCESSES, StoreKind, ValueId,
 };
 use crate::badc_codegen::library_fns::{LibraryCalls, LibraryFn};
+use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::program::Program;
 use crate::badc_codegen::ssa::tape::{self, At, Insertion};
 
@@ -23,6 +24,44 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], program: &Program) {
     let library = LibraryCalls::of(program);
     if !library.is_empty() {
         crate::badc_codegen::ssa::pool::for_each_mut(funcs, |f| run_one(f, &library));
+    }
+}
+
+/// Puts the bulk memory instructions of WebAssembly in place of the calls that are left.
+pub(crate) fn to_bulk_memory(funcs: &mut [FunctionSsa], program: &Program) {
+    let library = LibraryCalls::of(program);
+    if library.is_empty() {
+        return;
+    }
+    for func in funcs {
+        let mut results: Vec<(ValueId, ValueId)> = Vec::new();
+        for v in func.blocks.iter().flat_map(|b| b.inst_range.clone()) {
+            if let Some((callee, &[to, ..])) = library.get(func, &func.insts[v as usize])
+                && callee != LibraryFn::Strlen
+            {
+                results.push((v, to));
+            }
+        }
+        results.sort_unstable();
+        for &(v, _) in &results {
+            let Some((callee, args)) = library.get(func, &func.insts[v as usize]) else {
+                continue;
+            };
+            let kind = match callee {
+                LibraryFn::Memset => Intrinsic::WasmMemoryFill,
+                _ => Intrinsic::WasmMemoryCopy,
+            };
+            let (kind, args) = (kind as i64, args.to_vec());
+            func.blank(v as usize);
+            func.insts[v as usize] = Inst::Intrinsic { kind, args };
+        }
+        // The functions return their first argument, which can be such a result.
+        func.map_operands(|mut v| {
+            while let Ok(i) = results.binary_search_by_key(&v, |&(call, _)| call) {
+                v = results[i].1;
+            }
+            v
+        });
     }
 }
 

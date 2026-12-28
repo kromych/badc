@@ -1209,6 +1209,8 @@ fn compute_wasm_high_observed(
                                     | Intrinsic::StackPointer
                                     | Intrinsic::WasmMemorySize
                                     | Intrinsic::WasmMemoryGrow
+                                    | Intrinsic::WasmMemoryCopy
+                                    | Intrinsic::WasmMemoryFill
                                     | Intrinsic::CpuRelax
                                     | Intrinsic::AtomicThreadFence
                                     | Intrinsic::AtomicAcquireFence

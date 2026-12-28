@@ -960,6 +960,17 @@ impl<'a> Walker<'a> {
             let t = b.imm(ty);
             return Ok(b.intrinsic(kind, alloc::vec![v, t]));
         }
+        // The value of a copy or a fill is its destination (C17 7.24.2.1p3).
+        if [Intrinsic::WasmMemoryCopy, Intrinsic::WasmMemoryFill]
+            .map(|k| k as i64)
+            .contains(&kind)
+        {
+            let args = args.iter().map(|&a| self.walk_expr_rvalue(b, a));
+            let args = args.collect::<Result<alloc::vec::Vec<_>, _>>()?;
+            let to = args[0];
+            b.intrinsic(kind, args);
+            return Ok(to);
+        }
         if kind == Intrinsic::BuiltinArg as i64 {
             let v = self.walk_expr_rvalue(b, args[0])?;
             return Ok(match self.optimize {

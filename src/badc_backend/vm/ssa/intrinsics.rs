@@ -1,8 +1,8 @@
 //! Intrinsic instructions, vector operations and atomic access.
 
 use super::{
-    BINARY32, BINARY64, BinOp, C5Error, CODE_ADDR_MASK, Format, FpEnv, Frame, LoadKind, Memory,
-    StoreKind, TRAPPED, ToString, ValueId, eval, format, host_index, round_if_f32,
+    AccessKind, BINARY32, BINARY64, BinOp, C5Error, CODE_ADDR_MASK, Format, FpEnv, Frame, LoadKind,
+    Memory, StoreKind, TRAPPED, ToString, ValueId, eval, format, host_index, round_if_f32,
     run_sve_governed,
 };
 
@@ -352,7 +352,32 @@ pub(super) fn run_intrinsic(
             };
             Ok(())
         }
-        Intrinsic::WasmMemorySize | Intrinsic::WasmMemoryGrow => Err(C5Error::Runtime(format!(
+        Intrinsic::WasmMemoryCopy | Intrinsic::WasmMemoryFill if mem.target.is_wasm() => {
+            let &[to, from, size] = args else {
+                return Err(C5Error::Runtime(
+                    "vm_ssa: a transfer has three operands".to_string(),
+                ));
+            };
+            let word = |v: ValueId| match (frame.regs[v as usize], mem.ptr_width()) {
+                (raw, 4) => raw as u32 as usize,
+                (raw, _) => raw as usize,
+            };
+            let (to, size) = (word(to), word(size));
+            if intr == Intrinsic::WasmMemoryCopy {
+                let from = word(from);
+                mem.check_data_access(from, size, AccessKind::Read)?;
+                mem.check_data_access(to, size, AccessKind::Write)?;
+                mem.copy_within(to, from, size)
+            } else {
+                let byte = frame.regs[from as usize] as u8;
+                mem.check_data_access(to, size, AccessKind::Write)?;
+                mem.fill_bytes(to, byte, size)
+            }
+        }
+        Intrinsic::WasmMemorySize
+        | Intrinsic::WasmMemoryGrow
+        | Intrinsic::WasmMemoryCopy
+        | Intrinsic::WasmMemoryFill => Err(C5Error::Runtime(format!(
             "vm_ssa: Intrinsic::{intr:?} is WebAssembly-only and not supported here",
         ))),
         Intrinsic::ReturnAddress => {

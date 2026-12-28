@@ -278,6 +278,11 @@ pub enum Intrinsic {
     BuiltinArgFp = 112,
     /// The optional second hash ahead of an extended function prefix.
     FunctionBounds = 113,
+    /// `memory.copy` of WebAssembly: the destination, the source, and the
+    /// number of bytes, whose ranges may overlap.
+    WasmMemoryCopy = 114,
+    /// `memory.fill`: the destination, the byte, and the number of bytes.
+    WasmMemoryFill = 115,
 }
 
 /// The low half of [`Intrinsic::FunctionPrefix`] for a function that
@@ -477,6 +482,8 @@ impl Intrinsic {
             111 => Some(Intrinsic::WasmMemoryGrow),
             112 => Some(Intrinsic::BuiltinArgFp),
             113 => Some(Intrinsic::FunctionBounds),
+            114 => Some(Intrinsic::WasmMemoryCopy),
+            115 => Some(Intrinsic::WasmMemoryFill),
             _ => None,
         }
     }

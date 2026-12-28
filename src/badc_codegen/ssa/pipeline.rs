@@ -684,8 +684,16 @@ const DROP_UNREACHABLE_STATICS: Pass = Pass {
     },
 };
 
+/// The copies and fills of the C library are instructions of WebAssembly.
+const TO_BULK_MEMORY: Pass = Pass {
+    name: "passes::mem_calls::to_bulk_memory",
+    when: |cx, _| cx.walked && cx.target.is_wasm(),
+    run: |cx, funcs| passes::mem_calls::to_bulk_memory(funcs, cx.program),
+};
+
 /// -O0.
 pub(crate) static O0: &[Pass] = &[
+    TO_BULK_MEMORY,
     // An `always_inline` function inlines at every optimization level; at
     // -O0 the inliner takes those calls alone.
     Pass {
@@ -977,6 +985,7 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |cx, funcs| passes::mem_calls::run(funcs, cx.program),
     },
+    TO_BULK_MEMORY,
     // Re-run mem2reg on callers the inliner spliced into. A relocated
     // callee local can land on an address-free, single-width slot that
     // pre-inline mem2reg never saw (it did not exist then), so its store

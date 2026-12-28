@@ -184,7 +184,7 @@ pub(super) fn emit_intrinsic(
         | I::Bswap16
         | I::Bswap32
         | I::Bswap64 => fail("intrinsic: bit builtin reached codegen"),
-        I::WasmMemorySize | I::WasmMemoryGrow => {
+        I::WasmMemorySize | I::WasmMemoryGrow | I::WasmMemoryCopy | I::WasmMemoryFill => {
             fail("WebAssembly memory intrinsics are wasm32-only")
         }
     }
@@ -282,7 +282,9 @@ pub(super) fn intrinsic_keeps_frame(
         | I::Bswap32
         | I::Bswap64
         | I::WasmMemorySize
-        | I::WasmMemoryGrow => true,
+        | I::WasmMemoryGrow
+        | I::WasmMemoryCopy
+        | I::WasmMemoryFill => true,
     }
 }
 

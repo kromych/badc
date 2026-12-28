@@ -3,13 +3,29 @@
 // general registers only, so that kernels can link them, and they are weak: a
 // program may define some of them.
 
-#if defined(__corgos__) || defined(__UEFI__)
+#if defined(__corgos__) || defined(__UEFI__) || (defined(__wasm__) && !defined(__wasi__))
 
 typedef __SIZE_TYPE__ size_t;
 typedef unsigned char byte;
 typedef unsigned long long __attribute__((may_alias, aligned(1))) word;
 
 #define WEAK __attribute__((weak))
+
+#ifdef __wasm__
+
+// The calls become the bulk memory instructions.
+WEAK void *memcpy(void *restrict to, const void *restrict from, size_t n) {
+    return __builtin_memcpy(to, from, n);
+}
+
+WEAK void *memmove(void *to, const void *from, size_t n) { return __builtin_memmove(to, from, n); }
+
+WEAK void *memset(void *to, int c, size_t n) { return __builtin_memset(to, c, n); }
+
+#define KEEP(p)
+
+#else
+
 // Keeps a loop over `p` one of single words: no vector registers.
 #define KEEP(p) __asm__("" : "+r"(p))
 // From this size on the string instructions of x86-64 are faster.
@@ -95,6 +111,8 @@ WEAK void *memset(void *to, int c, size_t n) {
     }
     return to;
 }
+
+#endif
 
 WEAK int memcmp(const void *a, const void *b, size_t n) {
     const byte *p = a, *q = b;

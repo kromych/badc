@@ -432,6 +432,48 @@ fn wasm32_memory_size_and_grow_builtins() {
     check_wasm_src(&mut runner, src);
 }
 
+/// The functions of <string.h> that have an instruction, and those that a freestanding
+/// program gets from the compiler without a C library.
+#[cfg(feature = "linker")]
+#[test]
+fn wasm32_memory_functions_are_instructions_or_come_with_the_compiler() {
+    let mut runner = NodeWorker::spawn();
+    let src = r#"
+typedef __SIZE_TYPE__ size_t;
+void *memcpy(void *, const void *, size_t);
+void *memmove(void *, const void *, size_t);
+void *memset(void *, int, size_t);
+int memcmp(const void *, const void *, size_t);
+size_t strlen(const char *);
+volatile size_t zero;
+__attribute__((noinline)) void *copy_twice(char *a, char *b, const char *from, size_t n) {
+    return __builtin_memcpy(b, __builtin_memcpy(a, from, n), n);
+}
+int main(void) {
+    char a[40] = "abcdefghijklmnopqrstuvwxyz", b[40] = "", c[40] = "";
+    void *(*volatile copy)(void *, const void *, size_t) = memcpy;
+    if (copy_twice(b, c, a, 20 + zero) != c || memcmp(a, c, 20 + zero) || c[20]) return 1;
+    // The ranges overlap in both directions.
+    if ((char *)__builtin_memmove(a + 2, a, 10 + zero) != a + 2 || memcmp(a, "ababcdefghijm", 13)) return 2;
+    if ((char *)memmove(a, a + 2, 10 + zero) != a || memcmp(a, "abcdefghijijm", 13)) return 3;
+    if (__builtin_memset(b, 'x' + 256, 3 + zero) != b || memcmp(b, "xxxdefgh", 8 + zero)) return 4;
+    if (copy(b, "12345", 6) != b || strlen(b) != 5 || memset(b, 0, zero) != b) return 5;
+    if (memcmp("abcdefghij", "abcdefghik", 10 + zero) >= 0) return 6;
+    if (memcmp("\xff" "bcdefghi", "abcdefghi", 9 + zero) <= 0) return 7;
+    return 0;
+}
+"#;
+    check_wasm_src(&mut runner, src);
+    for optimize in [false, true] {
+        let wat = emit_wasm(src, optimize, true).listing;
+        let body = wat.split("(func $copy_twice").nth(1).expect("copy_twice");
+        let body = body.split("\n  )").next().unwrap();
+        assert_eq!(body.matches("memory.copy").count(), 2, "{optimize}: {body}");
+        assert!(!body.contains("call"), "{optimize}: {body}");
+        assert!(wat.contains("memory.fill"), "{optimize}: {wat}");
+    }
+}
+
 #[cfg(feature = "linker")]
 #[test]
 fn wasm32_int128_and_long_double_runtime() {

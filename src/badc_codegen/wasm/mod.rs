@@ -1023,10 +1023,12 @@ fn pull_compiler_rt(
     if undefined.is_empty() {
         return Ok(Vec::new());
     }
-    // Quick bail-out when no unresolved symbol could belong to freestanding compiler-rt.
+    // Quick bail-out when no unresolved symbol could belong to freestanding compiler-rt:
+    // its own names, and those of the functions that libc/lib/mem.c defines.
+    const MEMORY: [&str; 6] = ["bcmp", "memcmp", "memcpy", "memmove", "memset", "strlen"];
     let maybe_rt = undefined
         .iter()
-        .any(|n| n.starts_with("__") || n.ends_with('q'));
+        .any(|n| n.starts_with("__") || n.ends_with('q') || MEMORY.contains(&n.as_str()));
     if !maybe_rt {
         return Ok(Vec::new());
     }

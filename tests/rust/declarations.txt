@@ -609,3 +609,15 @@ fn main() {
 -- prints
 A B C
 D true false
+== a main function with a parameter
+fn main(count: u8) {}
+-- errors
+1:1 `main` function has wrong type
+== an unsafe main function
+unsafe fn main() {}
+-- errors
+1:1 `main` function has wrong type
+== a main function with another ABI
+extern "C" fn main() {}
+-- errors
+1:1 `main` function has wrong type

@@ -385,8 +385,9 @@ impl Sema {
         found
     }
 
-    /// Makes a function that passes `main` to `lang_start` the entry: `main` may return any type
-    /// that implements `Termination`. An exported `main` is the entry itself.
+    /// Makes a function that passes `main` to `lang_start` the entry: `main` takes nothing and may
+    /// return any type that implements `Termination` (Reference, `crate.main.restriction`). An
+    /// exported `main` is the entry itself.
     fn declare_main(&mut self) -> Res<()> {
         let path = ["crate", "main"].map(String::from);
         let Some(ValueName::Fn(Def::Free(main))) = self.name_if_usable(&path, 0) else {
@@ -415,20 +416,18 @@ impl Sema {
             return Err(RustError::new(Phase::Sema, attr.span, message));
         }
         let (mod_id, name, span) = (f.mod_id, f.decl.name.clone(), f.decl.span);
-        self.entry_fn = if is_exported(&f.attrs) {
-            Some(self.plain_instance(Def::Free(main))?)
-        } else if f.decl.params.is_empty() {
+        self.entry_fn = Some(if is_exported(&f.attrs) {
+            self.plain_instance(Def::Free(main))?
+        } else if !f.decl.params.is_empty() || f.decl.call != CallKind::default() {
+            let message = format!("`{name}` function has wrong type");
+            return Err(RustError::new(Phase::Sema, span, message));
+        } else {
             self.check_termination(main)?;
             let mut path = path_expr(&["self", &name]);
             path.span = span;
-            Some(self.started(
-                mod_id,
-                format!("{}start_{name}", crate::rust::names::MARK),
-                path,
-            )?)
-        } else {
-            None
-        };
+            let name = format!("{}start_{name}", crate::rust::names::MARK);
+            self.started(mod_id, name, path)?
+        });
         Ok(())
     }
 

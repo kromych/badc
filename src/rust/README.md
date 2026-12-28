@@ -99,10 +99,14 @@ Where that differs from rustc, the comments and the tests follow the Reference.
 ## The library
 
 `sema/core_prelude` and `sema/std_prelude` hold the sources that stand for
-`core`, `alloc`, and `std`. They are Rust, checked like any other crate. The
-compiler reaches their items through a root that no source text can name
-(`names::LIBRARY`), so a type of a program is never taken for one of the library
-because of its name.
+`core`, `alloc`, and `std`. They are Rust, checked like any other crate.
+
+The compiler writes paths to their items itself, such as the one of `Clone` for a
+derive and those of the functions behind `format_args!`. A program can have a
+`core` or an `Option` of its own, so these paths do not begin with `core`, but
+with `names::LIBRARY`. That is the text `$.`, which no program can write: the lexer
+accepts `$` in no identifier, and in a procedural macro `Ident::new` panics for it.
+So the path always leads to the library, whatever names the program has.
 
 A stability attribute marks a function that rustc does not have on its stable
 channel; a call of it needs the feature.

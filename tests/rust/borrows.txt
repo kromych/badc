@@ -2605,3 +2605,73 @@ fn main() {}
 -- errors
 6:28 `local` does not live long enough
 19:13 `local` does not live long enough
+== borrows after a way out of scopes with variables
+struct W(u8);
+fn change(w: &mut W) { w.0 += 1; }
+fn more() -> bool { true }
+fn after_a_loop(p: &mut W) {
+    loop {
+        let one = 1;
+        if more() { break; }
+    }
+    let a = &mut *p;
+    let b = &mut *p;
+    change(a);
+}
+fn after_a_block(p: &mut W) {
+    'out: {
+        let one = W(1);
+        if more() { break 'out; }
+        return;
+    }
+    let a = &mut *p;
+    let b = &mut *p;
+    change(a);
+}
+fn after_a_value(p: &mut W, n: Option<u8>) -> u8 {
+    let found = 'found: {
+        let text = String::new();
+        if let Some(n) = n { break 'found n; }
+        return 0;
+    };
+    let a = &mut *p;
+    let b = &mut *p;
+    change(a);
+    found
+}
+fn in_the_result(w: &W) -> &'static u8 {
+    'out: {
+        let one = 1;
+        break 'out;
+    }
+    &w.0
+}
+fn in_a_closure(p: &mut W) {
+    let mut run = || {
+        loop {
+            let one = 1;
+            break;
+        }
+        let a = &mut *p;
+        let b = &mut *p;
+        change(a);
+    };
+    run();
+}
+fn in_dead_code(p: &mut W) {
+    loop {
+        let one = 1;
+        return;
+        break;
+    }
+    let a = &mut *p;
+    let b = &mut *p;
+    change(a);
+}
+fn main() {}
+-- errors
+10:13 cannot borrow `*p` as mutable more than once at a time
+20:13 cannot borrow `*p` as mutable more than once at a time
+30:13 cannot borrow `*p` as mutable more than once at a time
+39:5 lifetime may not live long enough
+48:17 cannot borrow `*p` as mutable more than once at a time

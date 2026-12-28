@@ -150,6 +150,9 @@ impl Builder<'_, '_> {
     /// Leaves the scopes from the number `depth` on and goes on at `to`. All ways out of a scope
     /// to the same place share their points.
     pub(super) fn leave_to(&mut self, depth: usize, to: Point) {
+        if !self.is_reached() {
+            return self.stop();
+        }
         let mut next = to;
         for i in depth..self.scopes.list.len() {
             let scope = &self.scopes.list[i];
@@ -161,7 +164,10 @@ impl Builder<'_, '_> {
             for k in known..count {
                 let slot = self.scopes.list[i].slots[k].clone();
                 let before = self.point();
-                self.flow.nodes[before.0 as usize].event = Event::End(slot);
+                let node = &mut self.flow.nodes[before.0 as usize];
+                // The way is made from its end, and all of it is reached from here.
+                node.is_reached = true;
+                node.event = Event::End(slot);
                 self.drops_at(before);
                 self.edge(before, at);
                 at = before;

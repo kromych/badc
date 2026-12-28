@@ -2563,6 +2563,27 @@ fn rep_and_irpc_assemble() {
     );
 }
 
+/// `\+` is the number of earlier invocations of a macro, which has a counter of
+/// its own, or of the earlier turns of a repetition. The macro takes it first, also
+/// for a repetition in its body. The values are those of GNU as and clang.
+#[test]
+fn a_body_knows_how_often_it_was_expanded() {
+    let long = |text: &str| {
+        let out = rept(text).unwrap();
+        let values = out.lines().map(|l| l.strip_prefix(".long ").unwrap());
+        values.map(String::from).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(long(".rept 3\n.long \\+\n.endr\n"), "0 1 2");
+    assert_eq!(long(".irp r, a, b\n.long 2\\+\n.endr\n"), "20 21");
+    assert_eq!(long(".irpc c, xyz\n.long 3\\+\n.endr\n"), "30 31 32");
+    let macros = ".macro m\n.long 1\\+\n.endm\n.macro k\n.long 4\\+\n.endm\n";
+    assert_eq!(long(&format!("{macros}m\nm\nk\nm\n")), "10 11 40 12");
+    let nested = ".macro n\n.rept 2\n.long 5\\+\n.endr\n.endm\n";
+    assert_eq!(long(&format!("{nested}n\nn\n")), "50 50 51 51");
+    let both = format!("{macros}.rept 2\nm\n.long 6\\+\n.endr\n");
+    assert_eq!(long(&both), "10 60 11 61");
+}
+
 /// A macro invocation's arguments separate by commas or by whitespace,
 /// and `%` is not one of the operators that keeps whitespace
 /// from separating: measured, `m 1 % 2` binds three arguments and

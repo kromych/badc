@@ -540,11 +540,13 @@ fn evex_fits(f: &EForm, ops: &[Concrete], d: Decor, width: Option<u8>) -> bool {
             .zip(ops)
             .all(|(&p, o)| MemRm::of(o).is_none() || mem_width(p) == Some(w))
     });
+    // What a store leaves out keeps its value in memory.
+    let zeroes = d.mask != 0 && f.masking == 2 && MemRm::of(&ops[0]).is_none();
     fits && stated
         && rc_fits
         && (!vsib_form || (d.mask != 0 && !d.zeroing))
         && (d.mask == 0 || f.masking >= 1)
-        && (!d.zeroing || (d.mask != 0 && f.masking == 2))
+        && (!d.zeroing || zeroes)
         && (d.bcast == 0 || (f.bcast != 0 && mem.is_some_and(|m| m / f.bcast == d.bcast)))
 }
 

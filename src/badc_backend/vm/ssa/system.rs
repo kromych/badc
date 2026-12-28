@@ -33,6 +33,8 @@ pub(super) const NAMES: &[&str] = &[
     "isatty",
     "_isatty",
     "sysconf",
+    "getauxval",
+    "sysctlbyname",
     "sched_getaffinity",
     "pthread_attr_init",
     "pthread_attr_setstacksize",
@@ -480,6 +482,12 @@ pub(super) fn call<H: Host>(
                     Ok(-1)
                 }
             }
+        }
+        // The program runs on no processor that a system could describe.
+        "getauxval" | "sysctlbyname" => {
+            const ENOENT: i32 = 2;
+            mem.set_errno(ENOENT);
+            Ok(if name == "getauxval" { 0 } else { -1 })
         }
         "sched_getaffinity" => {
             const ENOSYS: i32 = 38;

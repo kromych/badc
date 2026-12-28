@@ -3,6 +3,7 @@
 mod arithmetic;
 mod core_lang;
 mod debugging;
+mod detection;
 mod drops_alloc_std;
 mod generics_closures;
 mod hygiene;

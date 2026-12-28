@@ -1719,3 +1719,84 @@ fn main() {
 }
 -- prints
 as the instructions
+
+== the answers about the processor are those of the system
+// A feature that all code for the target can use needs no question.
+#[cfg(target_arch = "aarch64")]
+use std::arch::is_aarch64_feature_detected as has;
+#[cfg(target_arch = "x86_64")]
+use std::arch::is_x86_feature_detected as has;
+
+/// Pairs of a feature and the name that the system has for it.
+macro_rules! answers {
+    ($($feature:tt $name:tt)*) => { &[$(($name, has!($feature))),*] };
+}
+
+#[cfg(target_os = "linux")]
+fn is_told(name: &str) -> bool {
+    let text = std::fs::read_to_string("/proc/cpuinfo").unwrap();
+    let mut lines = text.lines().filter_map(|line| line.split_once(':'));
+    let is_list = |key: &str| key.trim() == "flags" || key.trim() == "Features";
+    let (_, names) = lines.find(|(key, _)| is_list(key)).unwrap();
+    names.split_whitespace().any(|n| n == name)
+}
+
+#[cfg(target_os = "macos")]
+fn is_told(name: &str) -> bool {
+    let name = format!("hw.optional.arm.FEAT_{name}");
+    let mut command = std::process::Command::new("/usr/sbin/sysctl");
+    command.args(["-n", &name]).output().unwrap().stdout == b"1\n"
+}
+
+#[cfg(windows)]
+fn is_told(name: &str) -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn IsProcessorFeaturePresent(feature: u32) -> i32;
+    }
+    unsafe { IsProcessorFeaturePresent(name.parse().unwrap()) != 0 }
+}
+
+/// No other system tells a program.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn is_told(_: &str) -> bool {
+    false
+}
+
+fn main() {
+    // Other processors have no such features.
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    let answers: &[(&str, bool)] = &[];
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    let answers: &[(&str, bool)] = answers![
+        "sse2" "sse2" "sse4.2" "sse4_2" "popcnt" "popcnt" "avx" "avx" "avx2" "avx2" "fma" "fma"
+        "f16c" "f16c" "bmi1" "bmi1" "bmi2" "bmi2" "lzcnt" "abm" "aes" "aes" "pclmulqdq" "pclmulqdq"
+        "sha" "sha_ni" "adx" "adx" "movbe" "movbe" "avx512f" "avx512f" "avx512bw" "avx512bw"
+    ];
+    #[cfg(all(target_arch = "x86_64", windows))]
+    let answers: &[(&str, bool)] =
+        answers!["ssse3" "36" "sse4.1" "37" "sse4.2" "38" "avx" "39" "avx2" "40" "avx512f" "41"];
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    let answers: &[(&str, bool)] = answers![
+        "neon" "asimd" "aes" "aes" "pmull" "pmull" "sha2" "sha2" "crc" "crc32" "lse" "atomics"
+        "fp16" "fphp" "rdm" "asimdrdm" "jsconv" "jscvt" "fcma" "fcma" "rcpc" "lrcpc" "dpb" "dcpop"
+        "sha3" "sha3" "dotprod" "asimddp" "sve" "sve" "dit" "dit" "lse2" "uscat" "flagm" "flagm"
+        "paca" "paca" "frintts" "frint" "i8mm" "i8mm" "bf16" "bf16" "bti" "bti" "rand" "rng"
+    ];
+    #[cfg(target_os = "macos")]
+    let answers: &[(&str, bool)] = answers![
+        "aes" "AES" "crc" "CRC32" "lse" "LSE" "dotprod" "DotProd" "sha3" "SHA3" "lse2" "LSE2"
+        "i8mm" "I8MM" "bf16" "BF16" "bti" "BTI" "mte" "MTE2" "sve" "SVE"
+    ];
+    #[cfg(all(target_arch = "aarch64", windows))]
+    let answers: &[(&str, bool)] = answers![
+        "neon" "19" "aes" "30" "crc" "31" "lse" "34" "dotprod" "43" "jsconv" "44" "rcpc" "45"
+        "sve" "46" "lse2" "62" "i8mm" "66" "fp16" "67" "bf16" "68"
+    ];
+    for &(name, has) in answers {
+        assert_eq!(has, is_told(name), "{name}");
+    }
+    println!("the answers agree");
+}
+-- prints
+the answers agree

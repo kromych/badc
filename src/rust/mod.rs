@@ -8,6 +8,7 @@ pub mod attr;
 pub mod builtin_attrs;
 pub mod call_kind;
 mod cursor;
+mod detection;
 pub mod diag;
 pub mod expansions;
 pub mod hir;

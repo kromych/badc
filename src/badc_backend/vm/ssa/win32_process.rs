@@ -23,6 +23,7 @@ pub(super) const NAMES: &[&str] = &[
     "GetConsoleOutputCP",
     "GetCurrentProcess",
     "GetCurrentProcessId",
+    "IsProcessorFeaturePresent",
     "GetCurrentThread",
     "GetEnvironmentVariableW",
     "GetLastError",
@@ -200,6 +201,7 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
         "GetCurrentProcess" => Ok(-1),
         "GetCurrentThread" => Ok(-2),
         "GetCurrentProcessId" => Ok(4),
+        "IsProcessorFeaturePresent" => Ok(0),
         "FlsAlloc" => {
             mem.process.slots.push(0);
             Ok(mem.process.slots.len() as i64 - 1)

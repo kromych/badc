@@ -12,21 +12,11 @@ use alloc::vec::Vec;
 use super::Parser;
 use super::stringify::stringify;
 use crate::rust::ast::*;
+use crate::rust::detection::{self, Answer};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::token::{IntSuffix, Kw, Token, TokenKind};
-
-/// What `is_aarch64_feature_detected!` reports.
-/// TODO: ask the processor at run time.
-const AARCH64_FEATURES: &[&str] = &[
-    "aes", "asimd", "bf16", "bti", "crc", "dit", "dotprod", "dpb", "dpb2", "fcma", "fhm", "flagm",
-    "flagm2", "fp", "fp16", "frintts", "i8mm", "jsconv", "lse", "neon", "paca", "pacg", "pmull",
-    "rcpc", "rcpc2", "rdm", "sb", "sha2", "sha3",
-];
-
-/// What `is_x86_feature_detected!` reports.
-const X86_FEATURES: &[&str] = &["sse", "sse2", "sse3", "ssse3", "sse4.1", "sse4.2"];
 
 impl Parser<'_> {
     /// The tokens of the first arm of `cfg_select!` whose predicate holds.
@@ -145,14 +135,20 @@ impl Parser<'_> {
                 }
             }
             "is_aarch64_feature_detected" | "is_x86_feature_detected" => {
+                if !super::has_std(self.env.cfg.target) {
+                    return error(format!("cannot find macro `{name}` in this scope"));
+                }
                 let feature = self.string_argument(name, args, span)?;
-                let is_aarch64 = name == "is_aarch64_feature_detected";
-                let present = match is_aarch64 {
-                    true => AARCH64_FEATURES,
-                    false => X86_FEATURES,
+                let ask = match name {
+                    "is_x86_feature_detected" => detection::x86,
+                    _ => detection::aarch64,
                 };
-                let is_target = self.env.cfg.target.is_aarch64() == is_aarch64;
-                ExprKind::BoolLit(is_target && present.contains(&feature.as_str()))
+                let cfg = &self.env.cfg;
+                let has_gate = |gate: &str| self.has_feature(gate);
+                match ask(&feature, cfg.target, &cfg.features, &has_gate) {
+                    Ok(answer) => feature_answer(answer),
+                    Err(message) => return error(message),
+                }
             }
             "offset_of" => self.parse_offset_of(args)?,
             "iter" => self.parse_iter_closure(args, span)?,
@@ -237,10 +233,42 @@ pub(super) fn unit(span: Span) -> Expr {
 }
 
 fn u32_literal(value: u32) -> ExprKind {
+    int_literal(value.into(), IntSuffix::U32)
+}
+
+fn int_literal(value: u64, suffix: IntSuffix) -> ExprKind {
     ExprKind::IntLit {
         value: IntLitVal::new(u128::from(value)),
-        suffix: Some(IntSuffix::U32),
+        suffix: Some(suffix),
     }
+}
+
+/// The expression that asks the library what is not known here.
+fn feature_answer(answer: Answer) -> ExprKind {
+    let span = Span::DUMMY;
+    let of = |kind| Expr { kind, span };
+    let ask = |(word, mask): (usize, u64)| {
+        let segs = names::library(&["$cpu_features", "has"]);
+        let args = PathArgs::EMPTY;
+        let word = int_literal(word as u64, IntSuffix::Usize);
+        ExprKind::Call {
+            callee: Box::new(of(ExprKind::Path { segs, args })),
+            args: vec![of(word), of(int_literal(mask, IntSuffix::U64))],
+        }
+    };
+    let masks = match answer {
+        Answer::Known(has) => return ExprKind::BoolLit(has),
+        Answer::Bits(masks) => masks,
+    };
+    let all = masks
+        .into_iter()
+        .map(ask)
+        .reduce(|lhs, rhs| ExprKind::Binary {
+            op: BinOpKind::LogAnd,
+            lhs: Box::new(of(lhs)),
+            rhs: Box::new(of(rhs)),
+        });
+    all.unwrap_or(ExprKind::BoolLit(true))
 }
 
 /// The text of a literal as `concat!` gives it, without a suffix.

@@ -148,6 +148,15 @@ fn find(target: Target, name: &str) -> Option<&'static Feature> {
         .map(|i| &all[i])
 }
 
+/// The gate of the feature of x86, if it is unstable in `#[target_feature]`.
+pub fn x86_gate(name: &str) -> Option<&'static str> {
+    let found = X86.binary_search_by(|f| f.name.cmp(name)).ok()?;
+    match X86[found].access {
+        Access::Unstable(gate) => Some(gate),
+        _ => None,
+    }
+}
+
 /// The features that a function enables, with those that they imply. Code that does not enable
 /// all of them needs `unsafe` to use the function.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

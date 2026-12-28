@@ -3,6 +3,7 @@
 
 /// Name and text of each file, in the order the crate assembles them.
 pub(crate) const FILES: &[(&str, &str)] = &[
+    ("std/cpu_features.rs", include_str!("cpu_features.rs")),
     ("std/os_str.rs", include_str!("os_str.rs")),
     ("std/os.rs", include_str!("os.rs")),
     ("std/clocks.rs", include_str!("clocks.rs")),

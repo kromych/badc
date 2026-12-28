@@ -17,8 +17,11 @@
 //! headroom fits the register bank, the count at any call in the region
 //! fits the callee-saved bank (where a range spanning a call must go),
 //! and no block of the region nests deeper in a loop than the duplicate.
-//! The headroom widens as the duplicate gets cheaper to recompute, and
-//! is widest for the operand-free values, which rematerialize anywhere.
+//! The headroom widens as what the merge removes gets cheaper to
+//! recompute -- the duplicate and the values that only it reads -- and is
+//! widest for the operand-free values, which rematerialize anywhere. The
+//! last duplicate is taken first, so an expression comes ahead of its
+//! parts.
 //!
 //! A region holding a call is taken only from inside a loop. The
 //! callee-saved register such a range needs is saved by the prologue and
@@ -38,7 +41,9 @@ use crate::badc_codegen::ir::{
     BinOp, BitCountOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, Marks, NO_VALUE,
     Terminator, ValueId, VecBits, is_comparison_op,
 };
-use crate::badc_codegen::ssa::operands::{compute_use_counts, operands_read};
+use crate::badc_codegen::ssa::operands::{
+    compute_use_counts, follow_redirects, for_each_operand, operands_read,
+};
 use crate::badc_codegen::ssa::pressure::{FP, GPR, Regions, pressure};
 use crate::badc_codegen::ssa::reg_alloc::{BankCapacity, produces_fp_result};
 use crate::hash::HashMap;
@@ -218,9 +223,10 @@ fn remat_cost(inst: &Inst) -> u32 {
     }
 }
 
-/// Free registers a merge must leave, capped so a small bank still merges.
-fn headroom(inst: &Inst, capacity: u32) -> u32 {
-    let want = match (inst, remat_cost(inst)) {
+/// Free registers a merge must leave, capped so a small bank still merges;
+/// `saved` is the [`remat_cost`] of all that the merge leaves without a reader.
+fn headroom(inst: &Inst, saved: u32, capacity: u32) -> u32 {
+    let want = match (inst, saved) {
         (
             Inst::Imm(_)
             | Inst::LocalAddr(_)
@@ -367,8 +373,9 @@ impl Gate<'_> {
         b: BlockId,
         leader: ValueId,
         dup: ValueId,
+        saved: u32,
     ) -> bool {
-        let accepted = self.try_merge(func, lb, b, leader, dup);
+        let accepted = self.try_merge(func, lb, b, leader, dup, saved);
         #[cfg(feature = "codegen_test")]
         if crate::badc_codegen::ssa::pressure::profiling() {
             std::eprintln!("pressure cse {} {leader} {dup} {accepted}", func.name);
@@ -383,6 +390,7 @@ impl Gate<'_> {
         b: BlockId,
         leader: ValueId,
         dup: ValueId,
+        saved: u32,
     ) -> bool {
         if lb == NO_BLOCK {
             return false;
@@ -392,7 +400,7 @@ impl Gate<'_> {
         } else {
             GPR
         };
-        let need = 1 + headroom(&func.insts[dup as usize], self.caps.total[bank]);
+        let need = 1 + headroom(&func.insts[dup as usize], saved, self.caps.total[bank]);
         let Some(c) = self.regions.region_cost(func, lb, b, leader, dup) else {
             return false;
         };
@@ -538,21 +546,32 @@ fn resolve_vn(vn: &[ValueId], mut v: ValueId) -> ValueId {
     v
 }
 
-fn resolve(redirect: &[Option<ValueId>], mut v: ValueId) -> ValueId {
-    let mut guard = 0u32;
-    while v != NO_VALUE && (v as usize) < redirect.len() {
-        match redirect[v as usize] {
-            Some(t) if t != v => {
-                v = t;
-                guard += 1;
-                if guard > redirect.len() as u32 {
-                    break;
-                }
+/// Whether two equal values also state the same of their operand: an extension
+/// can state that the operand fits its type.
+fn states_the_same(func: &FunctionSsa, a: ValueId, b: ValueId) -> bool {
+    let states = |v: ValueId| matches!(func.insts[v as usize], Inst::Extend { nsw: true, .. });
+    states(a) == states(b)
+}
+
+/// Takes the reads that `v` makes out of `uses`, and those of what has no other
+/// reader. Returns the cost of all of these values, and the operands read.
+fn drop_reads(func: &FunctionSsa, v: ValueId, uses: &mut [u32]) -> (u32, Vec<ValueId>) {
+    let (mut cost, mut read) = (0, Vec::new());
+    let mut gone = alloc::vec![v];
+    while let Some(v) = gone.pop() {
+        cost += remat_cost(&func.insts[v as usize]);
+        for_each_operand(&func.insts[v as usize], |op| {
+            let Some(left) = uses.get_mut(op as usize) else {
+                return;
+            };
+            *left -= 1;
+            read.push(op);
+            if *left == 0 && func.is_pure(&func.insts[op as usize]) {
+                gone.push(op);
             }
-            _ => break,
-        }
+        });
     }
-    v
+    (cost, read)
 }
 
 fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
@@ -570,17 +589,9 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
             children[id as usize].push(b as BlockId);
         }
     }
-    let (tin, tout) = dom_stamps(&children);
-    let depth = loop_depth(&preds, &tin, &tout);
     let use_counts = compute_use_counts(func);
     let pinned = branch_pinned(func, &use_counts);
     let inputs = KeyInputs::new(func);
-    let p = pressure(func, &operands_read(func, &use_counts));
-    let mut gate = Gate {
-        regions: Regions::new(&p, &preds, &depth),
-        depth: &depth,
-        caps,
-    };
 
     let mut inst_block = alloc::vec![NO_BLOCK; n];
     for (bid, block) in func.blocks.iter().enumerate() {
@@ -591,12 +602,14 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
         }
     }
 
-    let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; n];
+    // For each value the nearest one that dominates and equals it, and the
+    // values that have one.
+    let mut ahead: Vec<ValueId> = alloc::vec![NO_VALUE; n];
+    let mut repeated: Vec<ValueId> = Vec::new();
     let mut vn: Vec<ValueId> = (0..n as ValueId).collect();
     let mut map: HashMap<Key, ValueId> = HashMap::default();
     // Per-subtree shadow stack: `(key, previous)` to restore on exit.
     let mut undo: Vec<(Key, Option<ValueId>)> = Vec::new();
-    let mut any = false;
 
     enum Action {
         Enter(BlockId),
@@ -621,22 +634,15 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
                     let Some(key) = inputs.key(func, idx, &vn) else {
                         continue;
                     };
-                    if let Some(&leader) = map.get(&key)
-                        && leader < idx
-                        && gate.pays(func, inst_block[leader as usize], b, leader, idx)
-                    {
-                        if let Inst::Extend { nsw: false, .. } = func.insts[i]
-                            && let Inst::Extend { nsw, .. } = &mut func.insts[leader as usize]
-                        {
-                            *nsw = false;
+                    let held = map.insert(key, idx);
+                    undo.push((key, held));
+                    if let Some(leader) = held.filter(|&l| l < idx) {
+                        ahead[i] = leader;
+                        repeated.push(idx);
+                        if states_the_same(func, leader, idx) {
+                            vn[i] = resolve_vn(&vn, leader);
                         }
-                        redirect[i] = Some(leader);
-                        vn[i] = leader;
-                        any = true;
-                        continue;
                     }
-                    // No affordable leader: lead the subtree from here.
-                    undo.push((key, map.insert(key, idx)));
                 }
                 work.push(Action::Exit(marker));
                 for &c in children[b as usize].iter().rev() {
@@ -659,10 +665,54 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
         }
     }
 
+    if repeated.is_empty() {
+        return;
+    }
+    let (tin, tout) = dom_stamps(&children);
+    let depth = loop_depth(&preds, &tin, &tout);
+    let p = pressure(func, &operands_read(func, &use_counts));
+    let mut gate = Gate {
+        regions: Regions::new(&p, &preds, &depth),
+        depth: &depth,
+        caps,
+    };
+    // From the last one on: a merge leaves the values that only the duplicate
+    // reads without a reader, and none of them needs a merge of its own.
+    let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; n];
+    let mut uses = (*use_counts).clone();
+    let mut any = false;
+    for dup in repeated.into_iter().rev() {
+        let read = |v: ValueId| v == NO_VALUE || uses[v as usize] != 0;
+        let mut leader = ahead[dup as usize];
+        while !read(leader) {
+            leader = ahead[leader as usize];
+        }
+        if leader == NO_VALUE || !read(dup) {
+            continue;
+        }
+        let (saved, unread) = drop_reads(func, dup, &mut uses);
+        let (from, to) = (inst_block[leader as usize], inst_block[dup as usize]);
+        if !gate.pays(func, from, to, leader, dup, saved) {
+            for v in unread {
+                uses[v as usize] += 1;
+            }
+            continue;
+        }
+        if let Inst::Extend { nsw: false, .. } = func.insts[dup as usize]
+            && let Inst::Extend { nsw, .. } = &mut func.insts[leader as usize]
+        {
+            *nsw = false;
+        }
+        redirect[dup as usize] = Some(leader);
+        uses[leader as usize] += core::mem::take(&mut uses[dup as usize]);
+        any = true;
+    }
+
     if !any {
         return;
     }
-    func.map_operands(|v| resolve(&redirect, v));
+    follow_redirects(&mut redirect);
+    func.map_operands(|v| redirect.get(v as usize).copied().flatten().unwrap_or(v));
     for (i, r) in redirect.iter().enumerate() {
         if r.is_some() && matches!(func.insts[i], Inst::InlineAsm { .. }) {
             func.insts[i] = Inst::Undef;
@@ -872,6 +922,56 @@ mod tests {
         assert_eq!(return_val(&f, 1), 2);
     }
 
+    /// The address of a local object, which has to leave more registers free
+    /// than a sum, is formed again, and the sum with it is not.
+    #[test]
+    fn a_sum_is_merged_where_its_operand_is_not() {
+        const HELD: ValueId = 4;
+        let mut insts = alloc::vec![Inst::LocalAddr(-4), Inst::Imm(5), muli(1, 24), add(0, 2)];
+        insts.extend((0..HELD).map(|k| Inst::Imm(100 + i64::from(k))));
+        let again = insts.len() as ValueId;
+        insts.extend([Inst::LocalAddr(-4), add(again, 2)]);
+        for v in 4..4 + HELD {
+            insts.push(add(insts.len() as ValueId - 1, v));
+        }
+        let end = insts.len() as ValueId;
+        let blocks = alloc::vec![
+            blk(0..again, bz(3, 2, 1)),
+            blk(again..end, Terminator::Return(Some(end - 1))),
+            blk(end..end, Terminator::Return(Some(0))),
+        ];
+        let mut f = fresh(insts, blocks);
+        run_one(&mut f, caps(10, 10));
+        let operands = |v: ValueId| match f.insts[v as usize] {
+            Inst::Binop { lhs, rhs, .. } => (lhs, rhs),
+            _ => panic!("a sum"),
+        };
+        assert_eq!(operands(again + 1), (again, 2));
+        assert_eq!(operands(again + 2), (3, 4));
+    }
+
+    /// Room for two values, which the products take: with each goes the sum
+    /// that only it reads.
+    #[test]
+    fn an_expression_is_merged_as_a_whole() {
+        let addi = |k| Inst::BinopI {
+            op: BinOp::Add,
+            lhs: 0,
+            rhs_imm: k,
+        };
+        let mut insts = alloc::vec![Inst::Imm(3), addi(1), muli(1, 24), addi(2), muli(3, 24)];
+        insts.extend([addi(1), muli(5, 24), addi(2), muli(7, 24), add(6, 8)]);
+        insts.push(add(2, 4));
+        let blocks = alloc::vec![
+            blk(0..5, bz(0, 2, 1)),
+            blk(5..10, Terminator::Return(Some(9))),
+            blk(10..11, Terminator::Return(Some(10))),
+        ];
+        let mut f = fresh(insts, blocks);
+        run_one(&mut f, caps(6, 6));
+        assert!(matches!(f.insts[9], Inst::Binop { lhs: 2, rhs: 4, .. }));
+    }
+
     /// b1 and b2 are siblings, so b1's computation is not available on
     /// the path through b2 and the scoped map must not leak it.
     #[test]
@@ -1001,10 +1101,10 @@ mod tests {
         };
         // A cheap literal has four registers of headroom. Only the
         // actual extension needs one of the preserved registers.
-        assert!(gate.pays(&f, 0, 2, 0, 2));
-        assert!(!gate.pays(&f, 0, 2, 0, 2));
+        assert!(gate.pays(&f, 0, 2, 0, 2, 1));
+        assert!(!gate.pays(&f, 0, 2, 0, 2, 1));
         gate.caps = caps(16, 2);
-        assert!(gate.pays(&f, 0, 2, 0, 2));
+        assert!(gate.pays(&f, 0, 2, 0, 2, 1));
     }
 
     /// b0 sets up; b1 computes v2, calls, recomputes it as v4 and
@@ -1126,7 +1226,11 @@ mod tests {
                     add(3, 4),
                     add(0, 1),
                     add(0, 2),
-                    add(6, 7)
+                    Inst::Binop {
+                        op: BinOp::Xor,
+                        lhs: 6,
+                        rhs: 7,
+                    },
                 ],
                 alloc::vec![
                     blk(0..6, bz(5, 2, 1)),
@@ -1140,7 +1244,7 @@ mod tests {
         let Inst::Binop { lhs, rhs, .. } = f.insts[8] else {
             panic!("expected a Binop at v8");
         };
-        assert_eq!((lhs, rhs), (3, 7), "the first merge takes the last slot");
+        assert_eq!((lhs, rhs), (6, 4), "the first merge takes the last slot");
         let mut wide = build();
         run_one(&mut wide, caps(16, 8));
         let Inst::Binop { lhs, rhs, .. } = wide.insts[8] else {

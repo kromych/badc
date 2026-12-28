@@ -1057,6 +1057,43 @@ fn swap_extends_an_index_once() {
     );
 }
 
+/// The stores to a local array, the copy of it, and the loop over it read one
+/// address of it, though the values of the loop take every register.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
+#[test]
+fn the_address_of_a_local_array_is_formed_once() {
+    const CHECK: &str = "typedef short vec __attribute__((vector_size(8)));\n\
+        int check(const unsigned char *a) {\n\
+        short x[4], y[4];\n\
+        for (int i = 0; i < 4; i++) {\n\
+            x[i] = (short)(a[i] * 3 + 1);\n\
+            y[i] = (short)(a[15 - i] * 5 + 2);\n\
+        }\n\
+        vec p, q;\n\
+        __builtin_memcpy(&p, x, sizeof p);\n\
+        __builtin_memcpy(&q, y, sizeof q);\n\
+        vec r[6] = {p, q, p + q, p - q, p ^ q, p & q};\n\
+        for (int i = 0; i < 4; i++) {\n\
+            int h = i / 2, odd = i % 2, k = 2 * i;\n\
+            short want[6] = {odd ? y[h] : x[h], odd ? y[2 + h] : x[2 + h],\n\
+                k < 4 ? x[k] : y[k - 4], k + 1 < 4 ? x[k + 1] : y[k + 1 - 4],\n\
+                odd ? y[i - 1] : x[i], odd ? y[i] : x[i + 1]};\n\
+            for (int j = 0; j < 6; j++)\n\
+                if (r[j][i] != want[j]) return 1;\n\
+        }\n\
+        return 0;\n}\n";
+    // `add xd, sp, #imm12` but for the frame pointer and the end of the frame.
+    let mut at: Vec<u32> = a64(CHECK, "check")
+        .into_iter()
+        .filter(|w| w & 0xFFC0_03E0 == 0x9100_03E0 && w & 31 < 29)
+        .map(|w| w >> 10 & 0xFFF)
+        .collect();
+    let formed = at.len();
+    at.sort_unstable();
+    at.dedup();
+    assert!(formed > 1 && formed == at.len(), "{formed}: {at:x?}");
+}
+
 /// Of the two masks in `s * K + C`, only the second one's result is read
 /// above bit 31; the parameter's entry conversion is one more.
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]

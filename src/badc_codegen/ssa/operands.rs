@@ -237,6 +237,25 @@ pub(crate) fn bundle_callers(func: &FunctionSsa) -> crate::hash::HashMap<ValueId
     out
 }
 
+/// Follow each of `redirect` to its end, so that a reader takes one step. The
+/// values of a cycle all lead to one of them, which leads nowhere.
+pub(crate) fn follow_redirects(redirect: &mut [Option<ValueId>]) {
+    let mut path: Vec<ValueId> = Vec::new();
+    for start in 0..redirect.len() as ValueId {
+        let mut v = start;
+        while let Some(&Some(to)) = redirect.get(v as usize)
+            && to != v
+            && path.len() <= redirect.len()
+        {
+            path.push(v);
+            v = to;
+        }
+        for p in path.drain(..) {
+            redirect[p as usize] = (p != v).then_some(v);
+        }
+    }
+}
+
 /// Apply `f` to the operands of `reader` and, for a call, to those of its
 /// `AggParts` arguments, which its `parts` repeat.
 pub(crate) fn redirect_reads(

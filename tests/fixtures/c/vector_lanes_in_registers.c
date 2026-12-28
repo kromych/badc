@@ -119,6 +119,19 @@ FIRST(double, v4d, 2)
 FIRST(int, v8i, 0)
 FIRST(int, v8i, 4)
 
+// A lane of the upper half, read from an object that was stored whole after
+// lanes of both halves were written.
+__attribute__((noinline)) void see(v8f *p) { p[0][0] += 1.0f; }
+__attribute__((noinline)) float upper_lane(v8f v, float a, float b) {
+    v8f w = v + v;
+    w[4] = a;
+    w[3] = b;
+    v8f u = w;
+    u[4] = u[7];
+    see(&u);
+    return u[4];
+}
+
 int main(void) {
     v16c c;
     for (int i = 0; i < 16; i++) c[i] = (signed char)(50 - i * 7);
@@ -193,5 +206,6 @@ int main(void) {
     if (wrong_v2d_0() || wrong_v2d_1() || wrong_v4i_0()) return 26;
     if (wrong_v8f_0() || wrong_v8f_4() || wrong_v8f_5()) return 27;
     if (wrong_v4d_0() || wrong_v4d_2() || wrong_v8i_0() || wrong_v8i_4()) return 28;
+    if (upper_lane((v8f){1, 2, 3, 4, 5, 6, 7, 8}, 100, 200) != 16.0f) return 30;
     return 0;
 }

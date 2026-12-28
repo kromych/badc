@@ -611,7 +611,7 @@ fn fold_lane_reads(func: &mut FunctionSsa) -> bool {
             changed = true;
         }
     }
-    for i in 0..func.insts.len() {
+    'reads: for i in 0..func.insts.len() {
         let Inst::VecExtract {
             mut vec, off, kind, ..
         } = func.insts[i]
@@ -656,6 +656,7 @@ fn fold_lane_reads(func: &mut FunctionSsa) -> bool {
                             bytes: 16,
                         };
                         changed = true;
+                        continue 'reads;
                     }
                     break;
                 }
@@ -2026,6 +2027,62 @@ mod tests {
             extern_tls_refs: Vec::new(),
             extra_param_widths: alloc::vec::Vec::new(),
         }
+    }
+
+    /// A read of an upper lane, past an insert into the lower half, of a part
+    /// that was written whole reads the part, and past its own inserts the
+    /// vector under it, at the offset within the part.
+    #[test]
+    fn a_lane_read_past_other_lanes_keeps_its_part() {
+        let part = |vec, off| Inst::VecExtract {
+            vec,
+            off,
+            kind: LoadKind::V128,
+            bytes: 32,
+        };
+        let insert = |vec, value, off, kind, bytes| Inst::VecInsert {
+            vec,
+            value,
+            off,
+            kind,
+            bytes,
+        };
+        let mut f = fresh(vec![
+            Inst::ParamRef {
+                idx: 0,
+                kind: LoadKind::V256,
+            },
+            Inst::ParamRef {
+                idx: 1,
+                kind: LoadKind::F32,
+            },
+            part(0, 16),
+            insert(2, 1, 0, StoreKind::F32, 16),
+            insert(0, 3, 16, StoreKind::V128, 32),
+            part(4, 0),
+            insert(5, 1, 12, StoreKind::F32, 16),
+            insert(4, 6, 0, StoreKind::V128, 32),
+            Inst::VecExtract {
+                vec: 7,
+                off: 28,
+                kind: LoadKind::F32,
+                bytes: 32,
+            },
+        ]);
+        while fold_lane_reads(&mut f) {}
+        assert!(
+            matches!(
+                f.insts[8],
+                Inst::VecExtract {
+                    vec: 2,
+                    off: 12,
+                    bytes: 16,
+                    ..
+                }
+            ),
+            "{:?}",
+            f.insts[8]
+        );
     }
 
     #[test]

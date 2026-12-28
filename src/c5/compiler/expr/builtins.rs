@@ -1854,21 +1854,14 @@ impl Compiler {
         // address the intrinsic returns is read through a pointer to the type
         // the caller passed, then converted to `T`.
         if let Some((res_ty, res_fn)) = va_arg_result_ty {
-            let slot_ty = self.va_arg_slot_ty(res_ty);
             if let Some(child) = self.ast_acc {
-                self.ast_emit_cast(child, self.ptr_level(slot_ty));
+                self.ast_emit_cast(child, self.ptr_level(res_ty));
             }
             if !(is_struct_value_ty(res_ty)) {
                 self.mark_emit_scalar_load();
             }
-            self.ty = slot_ty;
+            self.ty = res_ty;
             self.ast_apply_unary(crate::c5::ast::UnOp::Deref);
-            if slot_ty != res_ty
-                && let Some(read) = self.ast_acc
-            {
-                self.ast_emit_cast(read, res_ty);
-                self.ty = res_ty;
-            }
             // The value has the type the call names, its function type
             // included (C99 7.15.1.1p2).
             if let (Some((f, depth)), Some(id)) = (res_fn, self.ast_acc) {
@@ -2157,30 +2150,18 @@ impl Compiler {
         Ok(())
     }
 
-    /// The type a variadic argument of type `ty` travels as: a `long double`
-    /// wider than `double` that the convention does not pass as its image is
-    /// passed as the binary64 badc computes with.
-    fn va_arg_slot_ty(&self, ty: i64) -> i64 {
-        if crate::badc_codegen::types::is_long_double_scalar(ty)
-            && self.target.long_double() != crate::badc_codegen::target::LongDoubleKind::F64
-            && crate::c5::compiler::long_double_agg_desc(self.target, self.current_func_conv)
-                .is_none()
-        {
-            Ty::Double as i64
-        } else {
-            ty
-        }
-    }
-
     /// The `va_arg` class of a `long double` passed as its image, by its
     /// classification: memory on System V, a vector register on AAPCS64.
     fn long_double_va_kind(&self, ty: i64) -> Option<u8> {
         use crate::badc_codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
+        use crate::badc_codegen::aggregate::{LongDoubleAbi, long_double_abi};
         if !crate::badc_codegen::types::is_long_double_scalar(ty) {
             return None;
         }
         let conv = self.current_func_conv;
-        let desc = crate::c5::compiler::long_double_agg_desc(self.target, conv)?;
+        let LongDoubleAbi::Bytes(desc) = long_double_abi(self.target, conv) else {
+            return None;
+        };
         let abi = self.target.abi_for(conv);
         match classify_aggregate(&desc, abi, false) {
             AggClass::ByStack => Some(crate::badc_codegen::op::VaArgDesc::MEMORY),
@@ -2360,18 +2341,19 @@ impl Compiler {
         self.require_complete_value(arg_ty, Code::INVALID_ARGUMENTS, |t| {
             format!("second operand of `{fn_name}` has incomplete type `{t}`")
         })?;
-        let size = self.size_of_type(self.va_arg_slot_ty(arg_ty)) as i64;
+        let size = self.size_of_type(arg_ty) as i64;
         // C99 6.5.2.2p6: a floating argument past the promotions is `double`
         // and rides the fp save area; a pointer or integer the gp save area.
         // A 64- or 128-bit vector rides the fp save area too, one whole
         // register per argument (System V AMD64 psABI 3.2.3, AAPCS64 6.4.2
         // C.1), which the third class selects.
         use crate::badc_codegen::op::VaArgDesc;
+        let conv = self.current_func_conv;
         let by_ref = !is_pointer
             && crate::badc_codegen::aggregate::passes_by_reference(
                 &self.structs,
                 self.target,
-                crate::badc_codegen::target::CallConv::Target,
+                conv,
                 arg_ty,
                 true,
             );
@@ -2396,7 +2378,6 @@ impl Compiler {
         } else {
             self.sysv_va_arg_eightbytes(arg_ty)
         };
-        let conv = self.current_func_conv;
         let in_nothing = !is_pointer
             && crate::c5::compiler::host_abi_agg_desc_conv(
                 &self.structs,

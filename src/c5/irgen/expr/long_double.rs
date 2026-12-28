@@ -230,7 +230,7 @@ impl<'a> Walker<'a> {
         for (i, &(_, ty)) in args.iter().enumerate() {
             widths.set(i, super::super::types::arg_width(ty, self.target, false));
         }
-        let fp_return = self.crosses_in_fp_reg(conv, ret);
+        let fp_return = self.crosses_in_fp_reg(ret);
         let ret_temp = self.call_ret_temp(b, conv, ret);
         let target_pc = live_fun_val(self.symbols, sym, 0);
         let n = vals.len();

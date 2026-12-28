@@ -315,28 +315,33 @@ fn homogeneous_elements(
     (sd.size as u64 == u64::from(count) * u64::from(width)).then_some((base, count))
 }
 
-/// The host-ABI descriptor a `long double` crosses a call as where the
-/// convention moves it as a 16-byte object in the storage format: System
-/// V AMD64 classifies it X87 + X87UP, memory as an argument and `st(0)` as
-/// a return value (3.2.3); AAPCS64 gives it a whole vector register, as a
-/// one-member HFA of binary128 (6.8.2). `None` where the type is `double`.
-pub fn long_double_agg_desc(
+/// How a `long double` crosses a call.
+pub enum LongDoubleAbi {
+    /// As the `double` it is.
+    Double,
+    /// As a 16-byte object in the storage format: System V AMD64 classifies
+    /// it X87 + X87UP, memory as an argument and `st(0)` as a return value
+    /// (3.2.3); AAPCS64 gives it a whole vector register, as a one-member
+    /// HFA of binary128 (6.8.2).
+    Bytes(AggDesc),
+    /// By reference, and returned through the hidden pointer: Microsoft x64,
+    /// for a type of more than 8 bytes.
+    Reference,
+}
+
+/// How `conv` passes a `long double` of `target`.
+pub fn long_double_abi(
     target: Target,
     conv: crate::badc_codegen::target::CallConv,
-) -> Option<AggDesc> {
+) -> LongDoubleAbi {
+    use crate::badc_codegen::target::LongDoubleKind;
     let kind = match (target.abi_row(conv), target.long_double()) {
-        (Target::ElfX64(_), crate::badc_codegen::target::LongDoubleKind::X87) => ScalarKind::F80,
-        (
-            Target::ElfAarch64(_)
-            | Target::Wasm32
-            | Target::Wasm32Wasi
-            | Target::Wasm64
-            | Target::Wasm64Wasi,
-            crate::badc_codegen::target::LongDoubleKind::Binary128,
-        ) => ScalarKind::F128,
-        _ => return None,
+        (_, LongDoubleKind::F64) => return LongDoubleAbi::Double,
+        (Target::PeX64(_), _) => return LongDoubleAbi::Reference,
+        (_, LongDoubleKind::X87) => ScalarKind::F80,
+        (_, LongDoubleKind::Binary128) => ScalarKind::F128,
     };
-    Some(AggDesc {
+    LongDoubleAbi::Bytes(AggDesc {
         size: 16,
         align: 16,
         member_align: 16,
@@ -533,7 +538,10 @@ pub fn host_abi_agg_desc_conv(
 ) -> Option<AggDesc> {
     let row = target.abi_row(conv);
     if is_long_double_scalar(ty) {
-        return long_double_agg_desc(target, conv);
+        return match long_double_abi(target, conv) {
+            LongDoubleAbi::Bytes(desc) => Some(desc),
+            LongDoubleAbi::Double | LongDoubleAbi::Reference => None,
+        };
     }
     if !is_struct_ty(ty) || struct_ptr_depth(ty) != 0 {
         return None;
@@ -676,7 +684,7 @@ pub fn aggregate_arg(
 /// the caller makes and the callee owns: under AAPCS64 a composite over 16
 /// bytes other than a homogeneous aggregate (B.4), and on Windows AArch64 any
 /// variadic one over 16 bytes; under the Microsoft x64 convention an
-/// aggregate of any size but 1, 2, 4 or 8 bytes.
+/// aggregate of any size but 1, 2, 4 or 8 bytes, and a wider `long double`.
 pub fn passes_by_reference(
     structs: &[StructDef],
     target: Target,
@@ -684,6 +692,9 @@ pub fn passes_by_reference(
     ty: i64,
     variadic: bool,
 ) -> bool {
+    if is_long_double_scalar(ty) {
+        return matches!(long_double_abi(target, conv), LongDoubleAbi::Reference);
+    }
     if !is_struct_value_ty(ty) || struct_id_of(ty) >= structs.len() {
         return false;
     }
@@ -746,11 +757,11 @@ pub fn struct_return_abi_conv(
 ) -> StructReturnAbi {
     let row = target.abi_row(conv);
     if is_long_double_scalar(ty) {
-        if target.is_wasm() {
-            return StructReturnAbi::OutPtr;
-        }
-        return long_double_agg_desc(target, conv)
-            .map_or(StructReturnAbi::NotStruct, StructReturnAbi::Regs);
+        return match long_double_abi(target, conv) {
+            LongDoubleAbi::Double => StructReturnAbi::NotStruct,
+            LongDoubleAbi::Bytes(desc) if !target.is_wasm() => StructReturnAbi::Regs(desc),
+            LongDoubleAbi::Bytes(_) | LongDoubleAbi::Reference => StructReturnAbi::OutPtr,
+        };
     }
     if !is_struct_ty(ty) || struct_ptr_depth(ty) != 0 {
         return StructReturnAbi::NotStruct;

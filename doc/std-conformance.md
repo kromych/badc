@@ -105,6 +105,10 @@ by the platform toolchain, `printf("%Lf", x)` and `strtold` included:
 - System V AMD64 passes a `long double`, and an aggregate whose only member is
   one, in memory as its x87 image, 16-byte aligned, fixed or variadic. It
   returns one in `st(0)`.
+- A function with `ms_abi` on an x86-64 target whose `long double` is the x87
+  format takes one by reference, fixed or variadic, and returns it through the
+  hidden pointer, as with gcc. clang agrees for MinGW, and returns it in
+  `st(0)` elsewhere.
 - AAPCS64 passes and returns binary128 in a whole vector register, fixed or
   variadic. An aggregate of up to four is a homogeneous floating-point
   aggregate.

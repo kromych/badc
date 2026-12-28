@@ -976,8 +976,7 @@ impl Compiler {
 
         // A `long double` wider than `double` takes a local of the platform
         // format the body reads. The callee fills it from the image the
-        // convention passes; under `ms_abi`, which has no image descriptor,
-        // it converts the binary64 the caller passes in one 8-byte cell.
+        // convention passes or from the caller's copy.
         if self.target.long_double() != crate::badc_codegen::target::LongDoubleKind::F64 {
             for &idx in params.indices.iter() {
                 let pty = self.symbols[idx].type_;

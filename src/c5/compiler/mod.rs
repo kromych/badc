@@ -62,8 +62,8 @@ mod zig_translate;
 #[cfg(test)]
 pub(crate) use crate::badc_codegen::aggregate::host_abi_agg_desc;
 pub(crate) use crate::badc_codegen::aggregate::{
-    AggArg, StructReturnAbi, aggregate_arg, host_abi_agg_desc_conv, long_double_agg_desc,
-    passes_by_reference, struct_return_abi, struct_return_abi_conv,
+    AggArg, StructReturnAbi, aggregate_arg, host_abi_agg_desc_conv, passes_by_reference,
+    struct_return_abi, struct_return_abi_conv,
 };
 #[cfg(test)]
 pub(crate) use emit::SCOPE_UNWIND;

@@ -147,17 +147,11 @@ impl<'a> Walker<'a> {
         Ok(dst)
     }
 
-    /// Whether a value of type `ty` crosses a call on `conv`, as an argument
-    /// or the result, in the FP register bank rather than as a `long double`
-    /// image.
-    pub(super) fn crosses_in_fp_reg(
-        &self,
-        conv: crate::badc_codegen::target::CallConv,
-        ty: i64,
-    ) -> bool {
-        super::types::is_floating_scalar(ty)
-            && !(is_long_double_scalar(ty)
-                && crate::c5::compiler::long_double_agg_desc(self.target, conv).is_some())
+    /// Whether a value of type `ty` crosses a call, as an argument or the
+    /// result, in the FP register bank rather than as a `long double` image
+    /// or its address.
+    pub(super) fn crosses_in_fp_reg(&self, ty: i64) -> bool {
+        super::types::is_floating_scalar(ty) && !self.wide_ld(ty)
     }
 
     /// Volatility of a read-modify-write access. A slot is the object's

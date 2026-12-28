@@ -146,6 +146,11 @@ path = "tests/cli_zig.rs"
 required-features = ["full", "zig"]
 
 [[test]]
+name = "cli_host_calls"
+path = "tests/cli_host_calls.rs"
+required-features = ["full"]
+
+[[test]]
 name = "cli_variadic_calls"
 path = "tests/cli_variadic_calls.rs"
 required-features = ["full", "c3", "zig", "hare", "modula2"]

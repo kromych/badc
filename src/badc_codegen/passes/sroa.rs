@@ -397,10 +397,17 @@ fn overlaps(a: (i64, i64), b: (i64, i64)) -> bool {
     a.0 < b.0 + b.1 && b.0 < a.0 + a.1
 }
 
+/// How many fields of an object can become values, where there may be fewer
+/// registers. The allocator has the ones that are used the most in registers,
+/// and gives the others a slot each, as they had in the object.
+pub(crate) const MAX_FIELDS: usize = 32;
+
 /// The integer registers a split may occupy, and their caller-saved part.
 #[derive(Clone, Copy)]
 pub(crate) struct Budget {
     pub usable: usize,
+    /// The fields of one object that are read, at most.
+    pub fields: usize,
     pub caller: usize,
     /// Whether an access need not be aligned, so that a block copy can be
     /// taken apart whatever is known of its ends.
@@ -1271,10 +1278,10 @@ fn scan_objects(
 /// Rewrite every splittable object's accesses to per-field slots,
 /// decompose its block initializer, and neutralize the dead
 /// base-address instructions. Returns one [`Split`] per object actually
-/// split. `budget` is the target's usable GPR file: an object whose
-/// fields alone take more registers stays memory-resident -- the mem2reg
-/// re-run would spill its loop-carried phis back to the frame at a net
-/// loss -- and is reconsidered after the next promotion.
+/// split. An object of which more than `regs.fields` fields are read stays
+/// memory-resident -- the mem2reg re-run would spill its loop-carried phis
+/// back to the frame at a net loss -- and is reconsidered after the next
+/// promotion.
 fn split_objects(
     func: &mut FunctionSsa,
     regs: Budget,
@@ -1488,7 +1495,8 @@ fn split_objects(
     // split does not create.
     let mut order: Vec<i64> = (fields_of.iter())
         .filter(|(b, fields)| {
-            !declined.contains(b) && fields.values().filter(|u| u.loads > 0).count() <= budget
+            let read = fields.values().filter(|u| u.loads > 0).count();
+            !declined.contains(b) && read <= regs.fields
         })
         .map(|(&b, _)| b)
         .collect();

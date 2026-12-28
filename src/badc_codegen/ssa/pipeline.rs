@@ -153,8 +153,10 @@ impl<'a> Cx<'a> {
 
     /// The registers that aggregates are split into.
     fn split_budget(&self) -> passes::sroa::Budget {
+        let usable = super::reg_alloc::usable_gpr_count(self.target, self.native.fixed_regs);
         passes::sroa::Budget {
-            usable: super::reg_alloc::usable_gpr_count(self.target, self.native.fixed_regs),
+            usable,
+            fields: usable.max(passes::sroa::MAX_FIELDS),
             caller: super::reg_alloc::caller_gpr_count(self.target, self.native.fixed_regs),
             unaligned: !self.native.strict_align,
         }

@@ -11047,6 +11047,33 @@ void f(unsigned char *p, int n, int m) {
     assert!(!x.iter().any(|i| at_rsp(&i)), "x64: {x:x?}");
 }
 
+/// The fields of an object become values though there are more of them than
+/// registers: the ones that a loop uses are in registers there.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
+#[test]
+fn x64_a_loop_over_two_of_twenty_fields_reads_no_memory() {
+    let fields: Vec<String> = (0..20).map(|k| format!("f{k}")).collect();
+    let values: Vec<String> = (0..20).map(|k| format!("p[{k}]")).collect();
+    let src = format!(
+        "unsigned long mix(const unsigned long *p, long n) {{\n\
+    struct {{ unsigned long {}; }} v = {{ {} }};\n\
+    while (n-- > 0) {{ v.f0 += v.f1 ^ v.f0 << 3; v.f1 += v.f0 >> 5; }}\n\
+    return v.{};\n\
+}}\n",
+        fields.join(", "),
+        values.join(", "),
+        fields.join(" ^ v.")
+    );
+    let insns = x64(&src, "mix");
+    let back = insns.iter().find(|i| i.is_jcc() && i.target() < i.at);
+    let back = back.expect("a loop");
+    let body = (insns.iter()).filter(|i| (back.target()..back.at).contains(&i.at));
+    assert!(body.clone().count() < 16);
+    for i in body {
+        assert!(i.mem_base().is_none() || i.op == 0x8D, "{i:x?}");
+    }
+}
+
 /// Rows of a 56-byte struct indexed by two counters: row `i`'s position and
 /// mass are read once before the inner loop, whose stores reach only the
 /// velocity fields of rows `i` and `j`. Row `j`'s position and mass are one

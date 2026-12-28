@@ -22,6 +22,7 @@ fn run(func: &mut FunctionSsa, budget: usize) -> Vec<i64> {
 fn regs(usable: usize) -> Budget {
     Budget {
         usable,
+        fields: usable,
         caller: usable,
         unaligned: false,
     }
@@ -1621,6 +1622,7 @@ fn copy_out_moving_more_values_than_scratch_registers_keeps_its_block_copy() {
         let mut f = shape();
         let regs = Budget {
             usable: 64,
+            fields: 64,
             caller,
             unaligned: false,
         };

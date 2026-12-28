@@ -332,6 +332,7 @@ fn the_budget_of_a_caller_is_for_what_is_left_of_the_splices() {
     let caller = function(1, 0, sums, &[(0..end, Terminator::Return(Some(end - 1)))]);
     let registers = super::super::sroa::Budget {
         usable: 12,
+        fields: 12,
         caller: 8,
         unaligned: true,
     };
@@ -3881,6 +3882,7 @@ fn a_settled_body_keeps_the_cleanup_of_its_call() {
     b.unreachable();
     let split = super::super::sroa::Budget {
         usable: 12,
+        fields: 12,
         caller: 8,
         unaligned: true,
     };
@@ -3913,6 +3915,7 @@ fn a_settled_body_keeps_the_cleanup_of_its_call() {
 fn a_callee_is_read_with_its_aggregates_in_registers() {
     let split = super::super::sroa::Budget {
         usable: 12,
+        fields: 12,
         caller: 8,
         unaligned: true,
     };

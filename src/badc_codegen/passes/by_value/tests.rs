@@ -24,6 +24,7 @@ fn pass(funcs: &mut [FunctionSsa], program: &Program, target: Target) {
     let objects = crate::badc_codegen::ssa::alias::data_objects(program);
     let budget = sroa::Budget {
         usable: 8,
+        fields: 8,
         caller: 4,
         unaligned: true,
     };

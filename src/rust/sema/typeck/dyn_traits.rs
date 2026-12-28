@@ -77,7 +77,7 @@ impl Sema {
     }
 
     /// The trait and its supertraits, for the parameters that the trait declares.
-    fn own_traits(&mut self, trait_id: TraitId) -> Res<Vec<TraitRef>> {
+    pub(super) fn own_traits(&mut self, trait_id: TraitId) -> Res<Vec<TraitRef>> {
         let args = self.trait_info(trait_id)?.generics.identity(&mut self.tys);
         let args = args.into();
         let mut preds = alloc::vec![Pred::Trait(TraitRef { trait_id, args })];
@@ -336,7 +336,7 @@ impl Sema {
     }
 
     /// Whether there can be objects of the trait.
-    fn is_dyn_compatible(&mut self, trait_id: TraitId) -> Res<bool> {
+    pub(super) fn is_dyn_compatible(&mut self, trait_id: TraitId) -> Res<bool> {
         if let Some(&known) = self.defs.dyn_compatible.get(&trait_id) {
             return Ok(known);
         }

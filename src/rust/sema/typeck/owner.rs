@@ -394,7 +394,9 @@ impl Sema {
         impls.retain(|&i| {
             let of = &self.trait_impls[i];
             errors.extend(self.safety_error(of.trait_id, &of.block));
-            let error = self.orphan_error(i);
+            let error = self
+                .orphan_error(i)
+                .or_else(|| self.automatic_impl_error(i));
             let is_allowed = error.is_none();
             errors.extend(error);
             is_allowed

@@ -501,3 +501,55 @@ fn main() {
 27
 28
 30
+== impls of traits for objects that have them already
+use std::any::Any;
+trait Base {
+    fn name(&self) -> u8;
+}
+trait Middle: Base {}
+trait Derived: Middle + Send {}
+trait Other {}
+trait Generic<T> {}
+trait OfGeneric: Generic<u8> {}
+trait NotForObjects: Base {
+    fn new() -> Self;
+}
+impl Base for dyn Derived {
+    fn name(&self) -> u8 {
+        1
+    }
+}
+impl Middle for dyn Derived {}
+impl Derived for dyn Derived {}
+impl Other for dyn Derived {}
+impl Base for dyn Other {
+    fn name(&self) -> u8 {
+        2
+    }
+}
+impl Base for dyn Middle + Send {
+    fn name(&self) -> u8 {
+        3
+    }
+}
+impl Generic<u16> for dyn OfGeneric {}
+impl Generic<u8> for dyn Generic<u16> {}
+impl Generic<u8> for dyn Any {}
+impl Base for Box<dyn Middle> {
+    fn name(&self) -> u8 {
+        4
+    }
+}
+impl Base for &dyn Middle {
+    fn name(&self) -> u8 {
+        5
+    }
+}
+fn main() {}
+-- errors
+13:1 *
+18:1 *
+19:1 *
+26:1 *
+31:1 *
+32:1 *

@@ -23,6 +23,7 @@ impl Sema {
             errors.extend(self.check_impl_items(i));
             let of = &self.trait_impls[i];
             errors.extend(self.safety_error(of.trait_id, &of.block));
+            errors.extend(self.automatic_impl_error(i));
             if is_other(self, self.trait_impls[i].mod_id) {
                 errors.extend(self.orphan_error(i));
             }

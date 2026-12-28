@@ -244,6 +244,29 @@ impl Sema {
         }
     }
 
+    /// The error if the trait impl `idx` is for objects that implement the trait by themselves
+    /// (Reference, `type.trait-object.impls`).
+    pub(super) fn automatic_impl_error(&mut self, idx: usize) -> Option<RustError> {
+        let tr = self.trait_impl(idx).ok()?.trait_ref.clone()?;
+        let TyKind::Dyn(object) = self.tys.kind(tr.self_ty()) else {
+            return None;
+        };
+        let Principal::Trait(base, _) = object.principal else {
+            return None;
+        };
+        let mut automatic = self.own_traits(base).ok()?.into_iter();
+        if !automatic.any(|t| t.trait_id == tr.trait_id) || !self.is_dyn_compatible(base).ok()? {
+            return None;
+        }
+        let message = alloc::format!(
+            "the object type `{}` automatically implements the trait `{}`",
+            self.show_ty(tr.self_ty()),
+            self.traits[tr.trait_id.0 as usize].decl.name
+        );
+        let span = self.trait_impls[idx].block.place();
+        Some(RustError::new(Phase::Sema, span, message))
+    }
+
     /// The error if the inherent impl `idx` is not one for a type of this crate.
     pub(super) fn foreign_impl_error(&mut self, idx: usize) -> Option<RustError> {
         let info = self.inherent_impl(idx).ok()?;

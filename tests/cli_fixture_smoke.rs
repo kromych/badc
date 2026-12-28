@@ -2169,6 +2169,79 @@ fn an_atexit_handler_a_constructor_installs_runs_in_the_platforms_order() {
     assert_eq!(linked, expected, "--jit object");
 }
 
+/// The end of the main thread by `pthread_exit` is not the end of the program: its cleanup handlers
+/// and the destructors of its keys run, and the last thread to end calls `exit` (POSIX 2.9.5). That
+/// runs the destructors of the program and of a library it has loaded.
+#[cfg(unix)]
+#[test]
+fn a_program_ends_with_its_last_thread() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-last-thread");
+    let library = dir.join(format!("liblast.{}", std::env::consts::DLL_EXTENSION));
+    let (lib_src, main_src, exe) = (dir.join("lib.c"), dir.join("main.c"), dir.join("main"));
+    let lib_text = "#include <stdio.h>\n\
+        __attribute__((destructor)) static void down(void) { puts(\"library\"); }\n\
+        int answer(void) { return 42; }\n";
+    let main_text = "#include <dlfcn.h>\n#include <pthread.h>\n#include <stdio.h>\n\
+        #include <stdlib.h>\n#include <unistd.h>\n\
+        static pthread_t first;\n\
+        static void *last(void *p) {\n\
+            pthread_join(first, 0);\n\
+            puts(\"last thread\");\n\
+            return p;\n\
+        }\n\
+        static void say(void *p) { puts(p); }\n\
+        static void at_exit(void) { puts(\"handler\"); }\n\
+        __attribute__((destructor)) static void down(void) { puts(\"program\"); }\n\
+        int main(int argc, char **argv) {\n\
+            pthread_t thread;\n\
+            pthread_key_t key;\n\
+            int (*answer)(void);\n\
+            void *library = dlopen(argv[1], RTLD_NOW);\n\
+            *(void **)&answer = dlsym(library, \"answer\");\n\
+            if (answer() != 42) return 1;\n\
+            if (argc > 2) return 0;\n\
+            atexit(at_exit);\n\
+            pthread_key_create(&key, say);\n\
+            pthread_setspecific(key, \"key\");\n\
+            first = pthread_self();\n\
+            pthread_create(&thread, 0, last, 0);\n\
+            pthread_cleanup_push(say, \"cleanup\");\n\
+            pthread_exit(0);\n\
+            pthread_cleanup_pop(0);\n\
+        }\n";
+    std::fs::write(&lib_src, lib_text).expect("write source");
+    std::fs::write(&main_src, main_text).expect("write source");
+    let compile = |args: &[&std::path::Path]| {
+        let out = Command::new(badc).args(args).output().expect("run badc");
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {text}");
+    };
+    let flag = |f: &'static str| std::path::Path::new(f);
+    for level in ["-O0", "-O"] {
+        compile(&[
+            flag(level),
+            flag("--shared"),
+            &lib_src,
+            flag("-o"),
+            &library,
+        ]);
+        compile(&[flag(level), &main_src, flag("-o"), &exe]);
+        let run = |more: &[&str]| {
+            let out = Command::new(&exe).arg(&library).args(more).output();
+            let out = out.expect("run the program");
+            assert!(out.status.success(), "{level} {more:?}: {:?}", out.status);
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let mut lines: Vec<String> = text.lines().map(String::from).collect();
+            lines.sort();
+            lines.join(" ")
+        };
+        let all = "cleanup handler key last thread library program";
+        assert_eq!(run(&[]), all, "{level}");
+        assert_eq!(run(&["return"]), "library program", "{level}");
+    }
+}
+
 /// POSIX: `pthread_exit` and a cancellation run the cleanup handlers that are pushed, of all
 /// functions that are left, the last one first; `pthread_cleanup_pop` runs its own one on request.
 #[cfg(unix)]

@@ -473,12 +473,14 @@ fn pad_with_traps(machine: Machine, code: &mut Vec<u8>, len: usize) {
 }
 
 /// Byte length of the entry adapter -- the minimal shim that loads the
-/// initial stack pointer and the image-base offset into the first two
-/// argument registers and calls `__c5_entry`.
+/// initial stack pointer, the image-base offset, and the function that the
+/// loader asks the program to run at exit into the first three argument
+/// registers and calls `__c5_entry`. x86-64 enters with the last one in
+/// `%rdx`, the third argument register (System V AMD64 3.4.1).
 fn entry_adapter_len(machine: Machine) -> u64 {
     match machine {
         Machine::X86_64 => 17,
-        Machine::Aarch64 => 24,
+        Machine::Aarch64 => 28,
     }
 }
 
@@ -508,7 +510,9 @@ fn emit_entry_adapter(
             use aarch64::Reg;
             let arg0 = Reg(abi.int_arg_regs[0]);
             let arg1 = Reg(abi.int_arg_regs[1]);
+            let arg2 = Reg(abi.int_arg_regs[2]);
             aarch64::put(code, aarch64::enc_movz(Reg(29), 0, 0));
+            aarch64::put(code, aarch64::enc_add_imm(arg2, arg0, 0));
             aarch64::put(code, aarch64::enc_add_imm(arg0, Reg::SP, 0));
             aarch64::put(
                 code,

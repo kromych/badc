@@ -80,6 +80,11 @@ its link address (`ET_EXEC`):
 The last of `-pie` / `-no-pie` wins, and `-c` and `--shared` ignore both.
 `-no-pie` is refused for a Mach-O or PE target.
 
+The startup runtime of a Linux executable calls the C library's
+`__libc_start_main`, as the `crt1.o` of a system toolchain does. That runs the
+constructors and `main`, and ends the process through `exit`. The loader then
+runs the destructors of the executable and of its libraries.
+
 `--freestanding` leaves out the embedded startup runtime. The program defines
 the entry: `__c5_entry` by default, or the name `#pragma entrypoint` or
 `--entry=` gives. On Linux the image is linked at its link address

@@ -116,16 +116,11 @@ Disassembly of section .text:
 
 <text_tbl>:
                	sarb	$0xff, %dh
-               	decl	(%rax)
-               	subb	(%rax), %al
-               	addb	%dl, (%rax)
+               	ljmpl	*0x1000002a(%rax)
                	addb	%al, (%rax)
                	addb	%al, (%rax)
                	addb	%al, (%rax)
-               	addb	%bh, %ah
-               	subl	%eax, (%rax)
-               	addb	%al, (%rax)
-               	addb	%al, (%rax)
+               	addb	%bl, (%rdx,%rbp)
                	addb	%al, (%rax)
 
 <text_end>:

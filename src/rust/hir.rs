@@ -165,6 +165,15 @@ impl Check {
         }
     }
 
+    /// Whether the failure is a panic, which can be caught. The others end the process.
+    pub fn is_panic(self) -> bool {
+        use Check as C;
+        !matches!(
+            self,
+            C::Misaligned | C::NullAccess | C::NullReference | C::InvalidEnum
+        )
+    }
+
     /// The function in `core::panicking` for the failure, and the text it prints.
     pub fn function(self) -> (&'static str, &'static str) {
         match self {
@@ -462,12 +471,18 @@ pub struct HirCleanup {
     pub block: HirBlock,
     /// What runs after that.
     pub outer: Option<CleanupId>,
+    /// Whether a panic can leave code where it is in force.
+    pub is_used: bool,
 }
 
 impl HirFn {
-    /// The body, and what a panic runs.
+    /// The body, what a panic runs, and what drops a coroutine that has not started.
     pub fn blocks(&self) -> impl Iterator<Item = &HirBlock> {
-        core::iter::once(&self.body).chain(self.cleanups.iter().map(|c| &c.block))
+        let cleanups = self.cleanups.iter().map(|c| &c.block);
+        let unresumed = self.async_meta.iter().map(|meta| &meta.unresumed);
+        core::iter::once(&self.body)
+            .chain(cleanups)
+            .chain(unresumed)
     }
 
     pub fn symbol(&self) -> String {

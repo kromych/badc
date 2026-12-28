@@ -965,7 +965,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let n = args.len();
         let conv = CallConv::Target;
         self.b.call(pc, args, n, false, FpMask::EMPTY, conv);
-        self.after_call();
+        if check.is_panic() {
+            self.after_call();
+        }
         self.end_code();
     }
 

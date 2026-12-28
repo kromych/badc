@@ -1147,3 +1147,51 @@ drop 11
 drop 11
 drop 12
 drop 13
+== code that nothing reaches has values to drop
+struct D(u32);
+impl Drop for D {
+    fn drop(&mut self) { print!("d{} ", self.0); }
+}
+struct Two { a: D, b: D }
+#[inline(never)]
+fn some(is: bool, d: D) -> Option<D> { is.then_some(d) }
+/// The parts of the box are checked where nothing else is left to drop.
+fn refill(is: bool) {
+    let Some(mut first) = some(true, D(1)) else { return };
+    let Some(_second) = some(is, first) else {
+        match some(is, D(2)) {
+            Some(_third) => {}
+            None => {
+                let both = Box::new(Two { a: D(3), b: D(4) });
+                first = both.b;
+            }
+        }
+        return;
+    };
+}
+/// Nothing leaves the loop, although it has a `break`.
+#[allow(unreachable_code)]
+fn never_left(is: bool) {
+    let _first = D(5);
+    let _both = 'around: {
+        let _both = 'inner: loop {
+            { return; }
+            if is { break 'inner Two { a: D(6), b: D(7) }; }
+        };
+        for i in 0..3u32 { if i == 1 { break 'around _both; } }
+        Two { a: D(8), b: D(9) }
+    };
+}
+fn main() {
+    for is in [true, false] {
+        refill(is);
+        println!("|");
+        never_left(is);
+        println!("|");
+    }
+}
+-- prints
+d1 |
+d5 |
+d1 d2 d3 d4 |
+d5 |

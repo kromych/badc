@@ -122,8 +122,9 @@ impl FnIrGen<'_, '_> {
             let awaited = None;
             return Live { awaited, ..live };
         }
+        // The cleanups that follow one another were made in the opposite order.
         if let Some((held, address)) = live.held.map(|i| self.landings.held[i])
-            && held.until == live.cleanup
+            && live.cleanup <= held.until
         {
             self.emit_drop_at(address, held.drop_fn);
             let held = None;
@@ -133,6 +134,11 @@ impl FnIrGen<'_, '_> {
         let Some(cleanup) = live.cleanup.map(|id| &f.cleanups[id.0 as usize]) else {
             return Live::default();
         };
+        debug_assert!(
+            cleanup.is_used,
+            "a panic runs the cleanup {:?} of `{}`, which it cannot reach",
+            live.cleanup, f.head.name
+        );
         let _ = self.eval_block(&cleanup.block);
         let cleanup = cleanup.outer;
         Live { cleanup, ..live }

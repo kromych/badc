@@ -70,7 +70,12 @@ impl Cleanups {
             stmts,
             ..HirBlock::empty(Span::DUMMY)
         };
-        self.list.push(HirCleanup { block, outer });
+        let is_used = true;
+        self.list.push(HirCleanup {
+            block,
+            outer,
+            is_used,
+        });
         Some(CleanupId(self.list.len() as u32 - 1))
     }
 }

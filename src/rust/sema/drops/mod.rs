@@ -1,6 +1,7 @@
 //! Automatic destructor (`Drop`) glue synthesis and HIR drop elaboration.
 
 mod glue;
+mod known;
 mod moves;
 mod parts;
 mod scopes;

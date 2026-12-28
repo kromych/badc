@@ -592,3 +592,76 @@ Many([7]) 7
 one 3
 One(9) 7
 10
+== the cleanup of a panic after a wait asks what has moved
+use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll, Waker};
+struct D(u32);
+impl Drop for D {
+    fn drop(&mut self) { print!("d{} ", self.0); }
+}
+struct Wait(u32);
+impl Future for Wait {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        if self.0 == 0 { return Poll::Ready(()); }
+        self.0 -= 1;
+        Poll::Pending
+    }
+}
+fn check(n: u32) { if n % 3 == 2 { panic!("check") } }
+/// Only the cleanup of a panic asks whether the second part has moved.
+async fn moved_in_part(x: u32) -> u32 {
+    let both = (D(1), D(2));
+    let kept;
+    if x % 2 == 0 { kept = both.1; } else { kept = D(3); }
+    Wait(1).await;
+    check(x);
+    kept.0
+}
+async fn in_a_loop(x: u32) -> u32 {
+    let mut n = 0;
+    loop {
+        n += 1;
+        let late;
+        if n % 2 == 0 { late = D(10 + n); Wait(0).await; } else { Wait(1).await; late = D(20 + n); }
+        check(late.0 + x);
+        Wait(1).await;
+        if n > 3 { return late.0; }
+    }
+}
+fn run(f: impl Future<Output = u32>, polls: u32) -> Option<u32> {
+    let mut f = pin!(f);
+    for _ in 0..polls {
+        if let Poll::Ready(value) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            return Some(value);
+        }
+    }
+    None
+}
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    for x in 0..6 {
+        for polls in [1, 9] {
+            let result = catch_unwind(AssertUnwindSafe(|| run(moved_in_part(x), polls)));
+            print!("{:?} ", result.ok());
+            let result = catch_unwind(AssertUnwindSafe(|| run(in_a_loop(x), polls)));
+            println!("{:?}", result.ok());
+        }
+    }
+}
+-- wasm lacks unwinding
+-- prints
+d2 d1 Some(None) Some(None)
+d2 d1 Some(Some(2)) d21 d12 d23 None
+d3 d1 d2 Some(None) Some(None)
+d3 d1 d2 Some(Some(3)) d21 d12 d23 d14 Some(Some(14))
+d2 d1 Some(None) Some(None)
+d2 d1 None d21 None
+d3 d1 d2 Some(None) Some(None)
+d3 d1 d2 Some(Some(3)) d21 d12 d23 None
+d2 d1 Some(None) Some(None)
+d2 d1 Some(Some(2)) d21 d12 d23 d14 Some(Some(14))
+d3 d1 d2 Some(None) Some(None)
+d3 d1 d2 None d21 None

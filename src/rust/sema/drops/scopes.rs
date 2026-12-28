@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use crate::hash::HashMap;
 
 use super::Res;
+use super::known;
 use super::moves::{Moved, Moves, Path, Step, boxed, moved_parts, path};
 use super::parts::{Cleanups, Value, assign, is_packed, when};
 use crate::rust::ast::{BinOpKind, UnaryOp};
@@ -68,6 +69,8 @@ pub(super) struct Drops<'a> {
     extended: usize,
     depth: u32,
     pub cleanups: Cleanups,
+    /// The variables that say whether a value is there.
+    flags: Vec<LocalId>,
 }
 
 /// The drops on a way out of some scopes, and what holds the value that leaves them.
@@ -105,10 +108,12 @@ impl Sema {
         f.body = into_block(value, ty);
         f.locals = drops.locals;
         f.cleanups = drops.cleanups.list;
+        let flags = drops.flags;
         if let (Some(meta), Some(awaits)) = (&mut f.async_meta, drops.awaits) {
             meta.await_points = awaits;
             meta.unresumed.stmts = unresumed;
         }
+        known::decide(f, &flags);
         Ok(())
     }
 }
@@ -231,10 +236,11 @@ fn has_patterns(e: &HirExpr) -> bool {
     }
 }
 
-/// Whether the evaluation of `e` only puts values together, so that nothing can leave it.
-fn is_quiet(e: &HirExpr) -> bool {
+/// Whether `e` only puts the values of its parts together, so that nothing can leave it but one of
+/// these.
+pub(super) fn only_computes(e: &HirExpr) -> bool {
     use HirExprKind as K;
-    let is_quiet_itself = match &e.kind {
+    match &e.kind {
         K::Local(_)
         | K::Global(_)
         | K::Move(_)
@@ -259,12 +265,14 @@ fn is_quiet(e: &HirExpr) -> bool {
         | K::Extended(_) => true,
         K::Unary { op, .. } => *op != UnaryOp::Neg,
         _ => is_constant(e),
-    };
-    let mut is_quiet_inside = true;
-    e.each_part(&mut |part| {
-        is_quiet_inside &= matches!(part, HirPart::Expr(e) if is_quiet(e));
-    });
-    is_quiet_itself && is_quiet_inside
+    }
+}
+
+/// The same for the expression with all its parts.
+fn is_quiet(e: &HirExpr) -> bool {
+    let mut is_quiet = only_computes(e);
+    e.each_part(&mut |part| is_quiet &= matches!(part, HirPart::Expr(e) if self::is_quiet(e)));
+    is_quiet
 }
 
 /// Whether the value does not depend on when the expression is evaluated.
@@ -365,6 +373,7 @@ impl<'a> Drops<'a> {
             extended: 0,
             depth: 0,
             cleanups,
+            flags: Vec::new(),
         }
     }
 
@@ -602,6 +611,7 @@ impl<'a> Drops<'a> {
         let flag = moved.whole.then(|| {
             let id = self.temp("live", TY_BOOL, Span::DUMMY);
             self.scopes[scope].flags.push(id);
+            self.flags.push(id);
             id
         });
         let mut parts = Vec::with_capacity(moved.parts.len());

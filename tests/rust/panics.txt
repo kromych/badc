@@ -616,3 +616,71 @@ true
 true
 true
 attempt to exponentiate with overflow
+== a panic in each part of a chain of conditions
+use std::panic::{AssertUnwindSafe, catch_unwind};
+struct D(u32);
+impl Drop for D {
+    fn drop(&mut self) { print!("d{} ", self.0); }
+}
+enum E { Two(D, D), One(D) }
+/// Panics at the call with the number `fail`.
+struct Calls { made: u32, fail: u32 }
+impl Calls {
+    fn call(&mut self) {
+        self.made += 1;
+        if self.made == self.fail { panic!("call") }
+    }
+    fn is(&mut self, value: bool) -> bool { self.call(); value }
+    fn one(&mut self, n: u32) -> E { self.call(); E::One(D(n)) }
+}
+fn choose(c: &mut Calls, a: E, last: bool) -> u32 {
+    match a {
+        E::One(x) if c.is(true) && let E::One(y) = c.one(2) && c.is(last) => { c.call(); x.0 + y.0 }
+        E::Two(..) => 0,
+        _ => { let z = D(3); c.call(); z.0 }
+    }
+}
+fn value(c: &mut Calls, a: E, last: bool) -> u32 {
+    let is = matches!(a, E::One(_)) && matches!(c.one(4), E::One(_)) && c.is(last);
+    c.call();
+    is as u32
+}
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    for f in [choose, value] {
+        for last in [true, false] {
+            for fail in 0..6 {
+                let mut c = Calls { made: 0, fail };
+                let run = AssertUnwindSafe(|| f(&mut c, E::One(D(1)), last));
+                let result = catch_unwind(run).ok();
+                println!("{result:?}");
+            }
+        }
+    }
+}
+-- wasm lacks unwinding
+-- prints
+d2 d1 Some(3)
+d1 None
+d1 None
+d2 d1 None
+d2 d1 None
+d2 d1 Some(3)
+d2 d3 d1 Some(3)
+d1 None
+d1 None
+d2 d1 None
+d2 d3 d1 None
+d2 d3 d1 Some(3)
+d4 d1 Some(1)
+d1 None
+d4 d1 None
+d4 d1 None
+d4 d1 Some(1)
+d4 d1 Some(1)
+d4 d1 Some(0)
+d1 None
+d4 d1 None
+d4 d1 None
+d4 d1 Some(0)
+d4 d1 Some(0)

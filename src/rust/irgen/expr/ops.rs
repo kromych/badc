@@ -1222,29 +1222,41 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.load_irval_from_addr(address, ty, false)
     }
 
-    /// The address of a register's place in memory, which holds the value of `init`, extended by
-    /// zeros. `None` if that never ends.
-    fn asm_slot(&mut self, is_vector: bool, init: Option<&HirExpr>) -> Option<ValueId> {
+    /// A slot for a register of `size` bytes, which holds the value of `init`, extended by zeros.
+    /// `None` if that never ends.
+    fn asm_slot(&mut self, size: i64, init: Option<&HirExpr>) -> Option<i64> {
         let value = init.map(|init| (self.eval_expr(init), init.ty));
         if self.terminated {
             return None;
         }
-        let slot = match is_vector {
-            true => self.b.alloc_synthetic_struct(16, 16),
-            false => self.b.alloc_synthetic_local(),
+        let slot = match size {
+            8 => self.b.alloc_synthetic_local(),
+            _ => self.b.alloc_synthetic_struct(size, 16),
         };
         self.record_scope_slot(slot);
-        let addr = self.b.local_addr(slot);
         if let Some((value, ty)) = value {
-            let zero = self.b.imm(0);
-            self.b.store(addr, zero, StoreKind::I64);
-            if is_vector {
-                let high = self.b.binop_imm(BinOp::Add, addr, 8);
-                self.b.store(high, zero, StoreKind::I64);
+            let addr = self.b.local_addr(slot);
+            if size == 8 {
+                let zero = self.b.imm(0);
+                self.b.store(addr, zero, StoreKind::I64);
+            } else if (self.types().size_of(ty) as i64) < size {
+                self.b.mzero(addr, size, 8);
             }
             self.store_irval_to_addr(addr, value, ty, false);
         }
-        Some(addr)
+        Some(slot)
+    }
+
+    /// Writes the registers in the slots to the places of the outputs.
+    fn store_outputs(&mut self, outputs: Vec<(i64, &HirExpr, TypeId)>) {
+        for (slot, place, ty) in outputs {
+            let (dst, packed) = self.eval_lvalue_addr_impl(place, true);
+            if self.terminated {
+                return;
+            }
+            let value = self.load_irval_from_slot(slot, ty);
+            self.store_irval_to_addr(dst, value, ty, packed);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1261,7 +1273,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     ) -> IrVal {
         let mut c5_ops: Vec<AsmOperand> = Vec::with_capacity(operands.len());
         let mut args: Vec<ValueId> = Vec::with_capacity(operands.len());
-        let mut post_writes: Vec<(ValueId, &HirExpr, TypeId)> = Vec::new();
+        let mut post_writes: Vec<(i64, &HirExpr, TypeId)> = Vec::new();
         // The vector registers that operands name, and the first operand of each.
         let mut named_vectors: Vec<(u8, u8)> = Vec::new();
         let is_a64 = self.m.target.is_aarch64();
@@ -1311,6 +1323,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 reg,
                 HirAsmReg::Fp | HirAsmReg::FpLimit(_) | HirAsmReg::FixedFp(_)
             );
+            let slot_size = match is_vector {
+                true => (self.types().size_of(ty) as i64).max(16),
+                false => 8,
+            };
             let (arg, late) = match op {
                 HirAsmOperand::In { expr, .. } => {
                     let is_scalar = !matches!(self.types().get(ty), TypeKind::Float(_))
@@ -1319,37 +1335,42 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         let value = self.eval_expr(expr);
                         (!self.terminated).then(|| self.as_scalar(value, ty))
                     } else {
-                        let slot = self.asm_slot(is_vector, Some(expr));
+                        let slot = self.asm_slot(slot_size, Some(expr));
                         slot.map(|slot| match is_vector {
-                            true => slot,
-                            false => self.b.load(slot, LoadKind::I64),
+                            true => self.b.local_addr(slot),
+                            false => self.b.load_local(slot, LoadKind::I64),
                         })
                     };
                     (arg, true)
                 }
-                HirAsmOperand::Out { late, .. } => (self.asm_slot(is_vector, None), *late),
-                HirAsmOperand::InOut { late, in_expr, .. } => {
-                    (self.asm_slot(is_vector, Some(in_expr)), *late)
+                HirAsmOperand::Out { late, place, .. }
+                | HirAsmOperand::InOut {
+                    late,
+                    out_place: place,
+                    ..
+                } => {
+                    let init = match op {
+                        HirAsmOperand::InOut { in_expr, .. } => Some(in_expr),
+                        _ => None,
+                    };
+                    let slot = self.asm_slot(slot_size, init);
+                    if let (Some(slot), Some(place)) = (slot, place) {
+                        post_writes.push((slot, place, ty));
+                    }
+                    // Nothing else uses this address, so that the output can be a value.
+                    (slot.map(|slot| self.b.local_addr(slot)), *late)
                 }
             };
             let Some(arg) = arg else {
                 return IrVal::Void;
             };
-            if let HirAsmOperand::Out { place, .. }
-            | HirAsmOperand::InOut {
-                out_place: place, ..
-            } = op
-                && let Some(place) = place
-            {
-                post_writes.push((arg, place, ty));
-            }
             args.push(arg);
             c5_ops.push(AsmOperand {
                 constraint,
                 is_output: !matches!(op, HirAsmOperand::In { .. }),
                 is_rw: matches!(op, HirAsmOperand::InOut { .. }),
                 width: match (is_vector, self.types().size_of(ty)) {
-                    (true, _) => 16,
+                    (true, _) => slot_size as u8,
                     (_, size @ (1 | 2 | 4)) => size as u8,
                     _ => 8,
                 },
@@ -1392,13 +1413,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.trap();
                 return IrVal::Void;
             }
-            for (slot_addr, place, oty) in post_writes {
-                let (dst, packed) = self.eval_lvalue_addr_impl(place, true);
-                if self.terminated {
-                    return IrVal::Void;
-                }
-                self.store_irval_to_addr(dst, IrVal::Addr(slot_addr), oty, packed);
-            }
+            self.store_outputs(post_writes);
             IrVal::Void
         } else {
             let fall_bb = self.b.new_block();
@@ -1420,13 +1435,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             if noreturn {
                 self.trap();
             } else {
-                for (slot_addr, place, oty) in post_writes {
-                    let (dst, packed) = self.eval_lvalue_addr_impl(place, true);
-                    if self.terminated {
-                        break;
-                    }
-                    self.store_irval_to_addr(dst, IrVal::Addr(slot_addr), oty, packed);
-                }
+                self.store_outputs(post_writes);
                 if !self.terminated {
                     self.b.jmp(merge_bb);
                     any_reaches_merge = true;

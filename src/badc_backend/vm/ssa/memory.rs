@@ -88,6 +88,7 @@ impl Memory {
             procs: Vec::new(),
             rand: system::Rand::new(Libc::of(target)),
             at_exit: Vec::new(),
+            thread: 0,
             messages: alloc::collections::BTreeMap::new(),
             signals: alloc::collections::BTreeMap::new(),
             process: win32_process::State::default(),

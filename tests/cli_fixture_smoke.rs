@@ -2169,6 +2169,81 @@ fn an_atexit_handler_a_constructor_installs_runs_in_the_platforms_order() {
     assert_eq!(linked, expected, "--jit object");
 }
 
+/// POSIX: `pthread_exit` and a cancellation run the cleanup handlers that are pushed, of all
+/// functions that are left, the last one first; `pthread_cleanup_pop` runs its own one on request.
+#[cfg(unix)]
+#[test]
+fn the_cleanup_handlers_of_a_thread_run_when_it_ends() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-cleanup-handlers");
+    let (source, exe) = (dir.join("main.c"), dir.join("main"));
+    let text = "#include <pthread.h>\n#include <stdio.h>\n\
+        static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;\n\
+        static pthread_cond_t never = PTHREAD_COND_INITIALIZER;\n\
+        static volatile int waits;\n\
+        static void say(void *p) { puts(p); }\n\
+        static void unlock(void *p) { puts(\"unlock\"); pthread_mutex_unlock(p); }\n\
+        static void *wait(void *p) {\n\
+            pthread_mutex_lock(&lock);\n\
+            pthread_cleanup_push(unlock, &lock);\n\
+            for (waits = 1;;) pthread_cond_wait(&never, &lock);\n\
+            pthread_cleanup_pop(1);\n\
+            return p;\n\
+        }\n\
+        static void leave(void) {\n\
+            pthread_cleanup_push(say, \"inner\");\n\
+            pthread_exit(\"left\");\n\
+            pthread_cleanup_pop(0);\n\
+        }\n\
+        static void *nested(void *p) {\n\
+            int n = 5;\n\
+            pthread_cleanup_push(say, \"first\");\n\
+            pthread_cleanup_push(say, \"popped\");\n\
+            n++;\n\
+            pthread_cleanup_pop(n == 6);\n\
+            pthread_cleanup_push(say, \"never\");\n\
+            if (n == 6) goto end;\n\
+            n = 5;\n\
+        end:\n\
+            pthread_cleanup_pop(n == 5);\n\
+            pthread_cleanup_push(say, \"second\");\n\
+            leave();\n\
+            pthread_cleanup_pop(0);\n\
+            pthread_cleanup_pop(0);\n\
+            return p;\n\
+        }\n\
+        int main(void) {\n\
+            pthread_t thread;\n\
+            void *result;\n\
+            pthread_create(&thread, 0, wait, 0);\n\
+            for (;;) {\n\
+                pthread_mutex_lock(&lock);\n\
+                int is_waiting = waits;\n\
+                pthread_mutex_unlock(&lock);\n\
+                if (is_waiting) break;\n\
+            }\n\
+            pthread_cancel(thread);\n\
+            pthread_join(thread, &result);\n\
+            if (result != PTHREAD_CANCELED || pthread_mutex_trylock(&lock)) return 1;\n\
+            pthread_create(&thread, 0, nested, 0);\n\
+            pthread_join(thread, &result);\n\
+            puts(result);\n\
+            return 0;\n\
+        }\n";
+    std::fs::write(&source, text).expect("write source");
+    for level in ["-O0", "-O"] {
+        let mut command = Command::new(badc);
+        let out = command.arg(level).arg(&source).arg("-o").arg(&exe).output();
+        let out = out.expect("run badc");
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{level}: {text}");
+        let out = Command::new(&exe).output().expect("run the program");
+        assert!(out.status.success(), "{level}: {:?}", out.status);
+        let text = String::from_utf8_lossy(&out.stdout).replace('\n', " ");
+        assert_eq!(text, "unlock popped inner second first left ", "{level}");
+    }
+}
+
 /// Destructors of several priorities and units against the handlers their
 /// constructors register: on macOS each unit's destructors of a priority
 /// are registered after its constructors of that priority, as Apple clang

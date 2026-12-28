@@ -38,6 +38,10 @@ pub(super) const NAMES: &[&str] = &[
     "pthread_attr_setstacksize",
     "pthread_attr_destroy",
     "pthread_create",
+    "pthread_self",
+    "pthread_equal",
+    "__pthread_register_cancel",
+    "__pthread_unregister_cancel",
 ];
 
 /// The generator `rand` draws from, in the target's C library's form.
@@ -483,6 +487,20 @@ pub(super) fn call<H: Host>(
             Ok(-1)
         }
         "pthread_attr_init" | "pthread_attr_setstacksize" | "pthread_attr_destroy" => Ok(0),
+        // The one thread's record; <pthread.h> has its cleanup handlers there on macOS.
+        "pthread_self" => {
+            const BYTES: u64 = 64;
+            if mem.thread == 0 {
+                mem.thread = mem.heap_alloc(BYTES);
+                if mem.thread != 0 {
+                    mem.bytes[mem.thread..][..BYTES as usize].fill(0);
+                }
+            }
+            Ok(mem.thread as i64)
+        }
+        "pthread_equal" => Ok(i64::from(arg(name, args, 0)? == arg(name, args, 1)?)),
+        // glibc's cleanup handlers, which run when a thread is cancelled or leaves.
+        "__pthread_register_cancel" | "__pthread_unregister_cancel" => Ok(0),
         // POSIX: `EAGAIN` if the system has no resources for another thread.
         "pthread_create" => Ok(match Libc::of(mem.target) {
             Libc::Apple => 35,

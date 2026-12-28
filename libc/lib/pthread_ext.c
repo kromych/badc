@@ -32,6 +32,7 @@ struct thread {
     void *arg;
     void *result;
     HANDLE handle;
+    struct __darwin_pthread_handler_rec *handlers;
     long state;
 };
 
@@ -214,8 +215,22 @@ int pthread_detach(pthread_t thread) {
     return 0;
 }
 
+// pthread_cleanup_push cannot fail, so a thread without memory for its record
+// ends the program.
+struct __darwin_pthread_handler_rec **__pthread_handlers(void) {
+    struct thread *t = (struct thread *)pthread_self();
+    if (!t)
+        abort();
+    return &t->handlers;
+}
+
 void pthread_exit(void *result) {
     struct thread *t = current();
+    struct __darwin_pthread_handler_rec *h;
+    while (t && (h = t->handlers)) {
+        t->handlers = h->__next;
+        h->__routine(h->__arg);
+    }
     if (t && t->handle)
         finish(t, result);
     else

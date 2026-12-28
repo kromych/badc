@@ -312,6 +312,8 @@ pub(super) struct Memory {
     /// The functions `atexit` registered, as function pointer values, in
     /// the order of registration.
     pub(super) at_exit: Vec<i64>,
+    /// What `pthread_self` points to, once it was called.
+    thread: usize,
     /// The `strerror` messages installed so far, by error number.
     messages: alloc::collections::BTreeMap<i32, usize>,
     /// What the program has set with `signal`, by signal number.

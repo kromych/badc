@@ -222,6 +222,10 @@
 #pragma binding(libc::pthread_setcancelstate,           "pthread_setcancelstate")
 #pragma binding(libc::pthread_setcanceltype,            "pthread_setcanceltype")
 #pragma binding(libc::pthread_testcancel,               "pthread_testcancel")
+#pragma binding(libc::__sigsetjmp_cancel,               "__sigsetjmp")
+#pragma binding(libc::__pthread_register_cancel,        "__pthread_register_cancel")
+#pragma binding(libc::__pthread_unregister_cancel,      "__pthread_unregister_cancel")
+#pragma binding(libc::__pthread_unwind_next,            "__pthread_unwind_next")
 #pragma binding(libc::pthread_condattr_getclock,        "pthread_condattr_getclock")
 #pragma binding(libc::pthread_mutexattr_getrobust,      "pthread_mutexattr_getrobust")
 #pragma binding(libc::pthread_mutexattr_setrobust,      "pthread_mutexattr_setrobust")
@@ -403,27 +407,83 @@ int pthread_kill(pthread_t thread, int sig);
 int pthread_cancel(pthread_t thread);
 #endif
 
-// Cancellation cleanup handlers (POSIX). pthread_cleanup_push registers a
-// routine that runs when the enclosing scope exits with __do_it set;
-// pthread_cleanup_pop(execute) sets that flag before the scope closes. The
-// frame uses the cleanup attribute, mirroring glibc's non-C++ definition.
+// Cancellation cleanup handlers (POSIX). pthread_cleanup_push and the
+// pthread_cleanup_pop that ends its scope are one statement; the latter
+// removes the handler, and runs it if `execute` is not 0. pthread_exit and a
+// cancellation run the handlers that are still pushed, the last one first. A
+// label can stand before pthread_cleanup_pop, which begins with a statement.
+#if defined(__linux__)
 struct __pthread_cleanup_frame {
     void (*__cancel_routine)(void *);
     void *__cancel_arg;
     int __do_it;
 };
-static inline void __pthread_cleanup_routine(struct __pthread_cleanup_frame *f) {
-    if (f->__do_it)
-        f->__cancel_routine(f->__cancel_arg);
-}
+// glibc's interface for frames that are not unwound: a thread that ends
+// returns to the last registered buffer, whose code passes on to the next.
+struct __cancel_jmp_buf_tag {
+#ifdef __aarch64__
+    unsigned long long __cancel_jmp_buf[22];
+#else
+    long __cancel_jmp_buf[8];
+#endif
+    int __mask_was_saved;
+};
+typedef struct {
+    struct __cancel_jmp_buf_tag __cancel_jmp_buf[1];
+    void *__pad[4];
+} __pthread_unwind_buf_t __attribute__((__aligned__));
+int __sigsetjmp_cancel(struct __cancel_jmp_buf_tag *env, int savemask)
+    __attribute__((returns_twice));
+void __pthread_register_cancel(__pthread_unwind_buf_t *buf);
+void __pthread_unregister_cancel(__pthread_unwind_buf_t *buf);
+void __pthread_unwind_next(__pthread_unwind_buf_t *buf) __attribute__((noreturn));
 #define pthread_cleanup_push(routine, arg) \
     do { \
-        struct __pthread_cleanup_frame __clframe \
-            __attribute__((cleanup(__pthread_cleanup_routine))) = \
-            { (routine), (arg), 1 };
+        __pthread_unwind_buf_t __cancel_buf; \
+        void (*__cancel_routine)(void *) = (routine); \
+        void *__cancel_arg = (arg); \
+        if (__sigsetjmp_cancel(__cancel_buf.__cancel_jmp_buf, 0)) { \
+            __cancel_routine(__cancel_arg); \
+            __pthread_unwind_next(&__cancel_buf); \
+        } \
+        __pthread_register_cancel(&__cancel_buf); \
+        do {
 #define pthread_cleanup_pop(execute) \
-        __clframe.__do_it = (execute); \
+        ; } while (0); \
+        __pthread_unregister_cancel(&__cancel_buf); \
+        if (execute) \
+            __cancel_routine(__cancel_arg); \
     } while (0)
+#elif defined(__APPLE__) || defined(_WIN32)
+// The end of a thread runs the handlers of its list.
+struct __darwin_pthread_handler_rec {
+    void (*__routine)(void *);
+    void *__arg;
+    struct __darwin_pthread_handler_rec *__next;
+};
+#ifdef __APPLE__
+struct _opaque_pthread_t {
+    long __sig;
+    struct __darwin_pthread_handler_rec *__cleanup_stack;
+    char __opaque[8176];
+};
+#define __pthread_handlers() (&pthread_self()->__cleanup_stack)
+#else
+struct __darwin_pthread_handler_rec **__pthread_handlers(void);
+#endif
+#define pthread_cleanup_push(routine, arg) \
+    do { \
+        struct __darwin_pthread_handler_rec **__handlers = __pthread_handlers(); \
+        struct __darwin_pthread_handler_rec __handler = {(routine), (arg), *__handlers}; \
+        *__handlers = &__handler; \
+        do {
+#define pthread_cleanup_pop(execute) \
+        ; } while (0); \
+        *__handlers = __handler.__next; \
+        if (execute) \
+            __handler.__routine(__handler.__arg); \
+    } while (0)
+#endif
 #ifndef _WIN32
 int pthread_setschedparam(pthread_t thread, int policy,
                           const struct sched_param *param);

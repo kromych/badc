@@ -110,6 +110,68 @@ pub mod __arch_x86 {
         (lo, hi)
     }
 
+    // The instructions set the carry flag if they have a number, and else write zero (Intel SDM,
+    // volume 1, 7.3.17).
+    #[target_feature(enable = "rdrand")]
+    pub fn _rdrand16_step(val: &mut u16) -> i32 {
+        let has_number: u8;
+        unsafe {
+            asm!("rdrand {0:x}", "setc {1}", out(reg) *val, out(reg_byte) has_number,
+                options(nomem, nostack));
+        }
+        i32::from(has_number)
+    }
+
+    #[target_feature(enable = "rdrand")]
+    pub fn _rdrand32_step(val: &mut u32) -> i32 {
+        let has_number: u8;
+        unsafe {
+            asm!("rdrand {0:e}", "setc {1}", out(reg) *val, out(reg_byte) has_number,
+                options(nomem, nostack));
+        }
+        i32::from(has_number)
+    }
+
+    #[target_feature(enable = "rdrand")]
+    pub fn _rdrand64_step(val: &mut u64) -> i32 {
+        let has_number: u8;
+        unsafe {
+            asm!("rdrand {0}", "setc {1}", out(reg) *val, out(reg_byte) has_number,
+                options(nomem, nostack));
+        }
+        i32::from(has_number)
+    }
+
+    #[target_feature(enable = "rdseed")]
+    pub fn _rdseed16_step(val: &mut u16) -> i32 {
+        let has_number: u8;
+        unsafe {
+            asm!("rdseed {0:x}", "setc {1}", out(reg) *val, out(reg_byte) has_number,
+                options(nomem, nostack));
+        }
+        i32::from(has_number)
+    }
+
+    #[target_feature(enable = "rdseed")]
+    pub fn _rdseed32_step(val: &mut u32) -> i32 {
+        let has_number: u8;
+        unsafe {
+            asm!("rdseed {0:e}", "setc {1}", out(reg) *val, out(reg_byte) has_number,
+                options(nomem, nostack));
+        }
+        i32::from(has_number)
+    }
+
+    #[target_feature(enable = "rdseed")]
+    pub fn _rdseed64_step(val: &mut u64) -> i32 {
+        let has_number: u8;
+        unsafe {
+            asm!("rdseed {0}", "setc {1}", out(reg) *val, out(reg_byte) has_number,
+                options(nomem, nostack));
+        }
+        i32::from(has_number)
+    }
+
     pub unsafe fn _rdtsc() -> u64 {
         #[cfg(target_arch = "x86_64")]
         {

@@ -1485,3 +1485,58 @@ true
 true Plain { a: 1, b: "x", c: Some(Plain { a: 0, b: "", c: None }) }
 "x" [1, 1, 1]
 Plain { a: 0, b: "", c: None } ()
+== random numbers of the processor
+// Each function gives a number at some time, and they differ. A processor that has none for the
+// moment says so, with zero.
+#[cfg(target_arch = "x86_64")]
+mod random {
+    use std::arch::x86_64::*;
+
+    macro_rules! numbers {
+        ($($name:ident $feature:literal $step:ident $ty:ty;)*) => { $(
+            #[target_feature(enable = $feature)]
+            pub fn $name() -> usize {
+                let mut found: Vec<$ty> = Vec::new();
+                for _ in 0..100_000 {
+                    let mut number: $ty = 7;
+                    match $step(&mut number) {
+                        1 => found.push(number),
+                        flag => assert_eq!((flag, number), (0, 0)),
+                    }
+                    if found.len() == 16 {
+                        break;
+                    }
+                }
+                found.sort();
+                found.dedup();
+                found.len()
+            }
+        )* };
+    }
+
+    numbers! {
+        r16 "rdrand" _rdrand16_step u16;
+        r32 "rdrand" _rdrand32_step u32;
+        r64 "rdrand" _rdrand64_step u64;
+        s16 "rdseed" _rdseed16_step u16;
+        s32 "rdseed" _rdseed32_step u32;
+        s64 "rdseed" _rdseed64_step u64;
+    }
+
+    pub fn check() {
+        if __cpuid(1).ecx >> 30 & 1 != 0 {
+            assert!(unsafe { r16() > 8 && r32() > 14 && r64() > 14 });
+        }
+        if __cpuid(0).eax >= 7 && __cpuid_count(7, 0).ebx >> 18 & 1 != 0 {
+            assert!(unsafe { s16() > 8 && s32() > 14 && s64() > 14 });
+        }
+    }
+}
+
+fn main() {
+    #[cfg(target_arch = "x86_64")]
+    random::check();
+    println!("random numbers");
+}
+-- prints
+random numbers

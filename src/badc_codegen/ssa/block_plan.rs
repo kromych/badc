@@ -86,11 +86,23 @@ impl BlockPlan {
         let pinned = if func.is_naked {
             alloc::vec![true; n]
         } else {
-            let hops: Vec<BlockId> = (0..n as BlockId)
+            let mut hops: Vec<BlockId> = (0..n as BlockId)
                 .map(|b| forwards_to(func, alloc, b).unwrap_or(NO_BLOCK))
                 .collect();
             let mut chains = JumpChains::default();
-            chains.build_with(n, |b| Some(hops[b as usize]).filter(|&t| t != NO_BLOCK));
+            loop {
+                chains.build_with(n, |b| Some(hops[b as usize]).filter(|&t| t != NO_BLOCK));
+                // One such test can be all that another one leads to.
+                let mut is_final = true;
+                for b in (0..n).filter(|&b| hops[b] == NO_BLOCK).collect::<Vec<_>>() {
+                    if let Some(t) = decides_nothing(func, alloc, b as BlockId, &chains) {
+                        (hops[b], is_final) = (t, false);
+                    }
+                }
+                if is_final {
+                    break;
+                }
+            }
             let pinned = pinned_blocks(func);
             for (b, &pinned) in pinned.iter().enumerate() {
                 // A chain into a jump cycle has no end and stays.
@@ -547,7 +559,6 @@ fn back_arm(p: usize, t: BlockId, f: BlockId) -> Option<bool> {
     }
 }
 
-/// `b` emits nothing and its one unconditional edge moves nothing.
 /// Whether value `v`'s instruction lowers to no code:
 /// `emit_common::inst_emits_nothing`, or a lifetime marker, which only bounds
 /// a slot's sharing.
@@ -556,17 +567,45 @@ fn emits_nothing(func: &FunctionSsa, v: ValueId, alloc: &Allocation) -> bool {
         || super::emit_common::inst_emits_nothing(func, v, alloc)
 }
 
+/// Whether `b` has no code of its own, and none on its edges to `targets`.
+fn is_silent(func: &FunctionSsa, alloc: &Allocation, b: BlockId, targets: &[BlockId]) -> bool {
+    let mut insts = func.blocks[b as usize].inst_range.clone();
+    insts.all(|v| emits_nothing(func, v, alloc))
+        && (targets.iter()).all(|&t| t != b && edge_moves(func, alloc, b, t).is_empty())
+        && !alloc.loop_saves.touches(b)
+}
+
+/// Where `b` goes if it is only a jump.
 fn forwards_to(func: &FunctionSsa, alloc: &Allocation, b: BlockId) -> Option<BlockId> {
-    let block = &func.blocks[b as usize];
-    let Terminator::Jmp(t) = block.terminator else {
+    match func.blocks[b as usize].terminator {
+        Terminator::Jmp(t) => is_silent(func, alloc, b, &[t]).then_some(t),
+        _ => None,
+    }
+}
+
+/// An arm of `b` if it is only a test with both arms at one end of `chains`.
+fn decides_nothing(
+    func: &FunctionSsa,
+    alloc: &Allocation,
+    b: BlockId,
+    chains: &JumpChains,
+) -> Option<BlockId> {
+    let (Terminator::Bz {
+        target,
+        fall_through,
+        ..
+    }
+    | Terminator::Bnz {
+        target,
+        fall_through,
+        ..
+    }) = func.blocks[b as usize].terminator
+    else {
         return None;
     };
-    let silent = block
-        .inst_range
-        .clone()
-        .all(|v| emits_nothing(func, v, alloc));
-    (t != b && silent && edge_moves(func, alloc, b, t).is_empty() && !alloc.loop_saves.touches(b))
-        .then_some(t)
+    let (end, other) = (chains.end(target)?, chains.end(fall_through)?);
+    (end == other && end != b && is_silent(func, alloc, b, &[target, fall_through]))
+        .then_some(target)
 }
 
 /// The arms of `h` when a second copy of it may run: a bounded run of
@@ -769,6 +808,34 @@ mod tests {
             (3, 3, 3)
         );
         assert!(plan.falls_into(0, 1), "block 0 runs into block 3");
+    }
+
+    /// `b1: Bz v0 -> b2 / b3`, `b4: Bz v0 -> b1 / b5`, where every way ends in `b6`.
+    #[test]
+    fn a_test_with_one_outcome_is_no_code() {
+        let test = |target, fall_through| Terminator::Bz {
+            cond: 0,
+            target,
+            fall_through,
+        };
+        let f = func_with(
+            alloc::vec![Inst::Imm(5)],
+            alloc::vec![
+                block(0..1, test(4, 7)),
+                block(1..1, test(2, 3)),
+                block(1..1, Terminator::Jmp(6)),
+                block(1..1, Terminator::Jmp(6)),
+                block(1..1, test(1, 5)),
+                block(1..1, Terminator::Jmp(6)),
+                block(1..1, Terminator::Return(Some(0))),
+                block(1..1, Terminator::Return(None)),
+            ],
+        );
+        let a = alloc_with(alloc::vec![Place::IntReg(3)]);
+        let plan = BlockPlan::build(&f, &a, false, None);
+        assert_eq!(skipped(&plan), [1, 2, 3, 4, 5]);
+        assert_eq!((plan.resolve(4), plan.resolve(1)), (6, 6));
+        assert!(plan.falls_into(0, 4));
     }
 
     #[test]

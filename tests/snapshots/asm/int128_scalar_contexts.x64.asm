@@ -229,14 +229,12 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	je	<addr>
                	cmpq	$0x1, %rcx
-               	je	<addr>
                	movl	$0xe, %eax
                	testq	%rax, %rax
                	je	<addr>
                	popq	%r11
                	retq
                	popq	%r11
-               	jmp	<addr>
                	jmp	<addr>
                	movabsq	$0x7fffffffffffffff, %r11 # imm = 0x7FFFFFFFFFFFFFFF
                	movq	%rax, %rcx
@@ -258,7 +256,6 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	je	<addr>
                	cmpq	$0x1, %rcx
-               	jne	<addr>
                	jmp	<addr>
                	movabsq	$0x7fffffffffffffff, %r11 # imm = 0x7FFFFFFFFFFFFFFF
                	movq	%rax, %rcx

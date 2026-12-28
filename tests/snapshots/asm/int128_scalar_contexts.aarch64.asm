@@ -215,13 +215,11 @@ Disassembly of section .text:
                	b.eq	<addr>
                	cbz	x1, <addr>
                	cmp	x1, #0x1
-               	b.eq	<addr>
                	mov	x0, #0xe                // =14
                	cbz	x0, <addr>
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldp	x29, x30, [sp], #0x10
-               	b	<addr>
                	b	<addr>
                	mov	x17, #0x7fffffffffffffff // =9223372036854775807
                	cmp	x0, x17
@@ -242,7 +240,6 @@ Disassembly of section .text:
                	b.eq	<addr>
                	cbz	x1, <addr>
                	cmp	x1, #0x1
-               	b.ne	<addr>
                	b	<addr>
                	mov	x17, #0x7fffffffffffffff // =9223372036854775807
                	cmp	x0, x17

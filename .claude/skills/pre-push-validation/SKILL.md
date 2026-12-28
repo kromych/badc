@@ -25,6 +25,13 @@ There are local boxes available via ssh, plus the macOS host itself, which is a 
 (`--box NAME=macos`) rather than a driver only: macOS is the matrix's only Mach-O and
 only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
 
+  * each step of a lane through `scripts/capped.py`, which stops it at 20 GiB of
+    memory, swap included (twice the memory of a smaller box), or after one hour,
+    with all processes that it started.
+    A test never runs without these limits, by hand neither: the kernel of the
+    host panicked when it ran out of memory. The last line of a step's output has
+    the time and the peak. A container is not in the scope of the command that
+    starts it; give it limits of its own (`docker run --memory 16g --memory-swap 16g`).
   * on both Windows lanes, `RUSTFLAGS=-D warnings` applies to the builds
     and tests, including the frontend CLI tests. This matches CI and catches
     warnings in code compiled only for Windows.

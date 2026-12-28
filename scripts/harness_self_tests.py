@@ -36,6 +36,7 @@ CHECKS = [
     ["scripts/snapshots.py", "--self-test"],
     ["scripts/frontend_checks.py", "--self-test"],
     ["scripts/validate_local_boxes.py", "--self-test"],
+    ["scripts/capped.py", "--self-test"],
     ["scripts/cargo_test.py", "--self-test"],
     ["scripts/badr_cargo.py", "--self-test"],
     ["scripts/rust_fixpoint.py", "--self-test"],

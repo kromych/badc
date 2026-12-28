@@ -22,6 +22,8 @@ Each lane:
      the remote side,
      which builds + fetches its own. The macOS lane is the host itself
      and runs in the working tree, so it has no sync.
+     Each of the steps that follow has 20 GiB of memory, or twice that of
+     a small box, and one hour at most (`scripts/capped.py`).
   2. Build release with `cargo build --release --locked`.
   3. Run `cargo test --release` (all test targets), then `cargo test`, the
      debug build CI's test jobs run on every platform: `debug_assert!`
@@ -579,15 +581,19 @@ def sync_git(box: Box, github_token: str) -> int:
 # kept the error and dropped what it referred to.
 FAIL_TAIL_LINES = 120
 
+# Each step has limits for memory and time (scripts/capped.py).
 STEP_FN = (
     "step() { "
-    'log=$(mktemp); if "$@" > "$log" 2>&1; then '
+    'log=$(mktemp); if python3 scripts/capped.py -- "$@" > "$log" 2>&1; then '
     'grep "^cargo_test.py: " "$log" || true; '
     'grep -v "^cargo_test.py: " "$log" | tail -3; rm -f "$log"; '
     'else rc=$?; echo "--- lane step FAILED (rc=$rc): $*"; '
     f'tail -{FAIL_TAIL_LINES} "$log"; rm -f "$log"; exit $rc; fi; '
     "}"
 )
+
+
+WINDOWS_CAPPED = r"python scripts\capped.py -- "
 
 
 def frontend_commands(python: str, *, debug_lib: bool = False) -> list[str]:
@@ -825,7 +831,8 @@ def windows_inner(box: Box, demos: bool, jobs: int, relay: HostLoad | None = Non
         # The Windows demo set skips the QuickJS smoke before it fetches the
         # corpus, so the step fetches it, as CI's perf job does.
         named.append(("thread parity",
-                      r"python demos\quickjs\setup.py && python scripts\thread_parity.py"))
+                      "python demos\\quickjs\\setup.py && "
+                      f"{WINDOWS_CAPPED}python scripts\\thread_parity.py"))
     # cmd has no `step()` equivalent, so each step announces itself as the
     # chain reaches it, and the last announcement names the step that failed.
     parts = [
@@ -840,7 +847,7 @@ def windows_inner(box: Box, demos: bool, jobs: int, relay: HostLoad | None = Non
         parts.append(f"set {host_load.RELAY}={relay.remote}")
     for label, cmd in named:
         parts.append(f"echo {STEP_MARK} {label}")
-        parts.append(cmd)
+        parts.append(WINDOWS_CAPPED + cmd)
     parts.append(r"python scripts\lane_guard.py release")
     return "set GITHUB_TOKEN= & set /p GITHUB_TOKEN= & " + " && ".join(parts)
 
@@ -1278,6 +1285,10 @@ def self_test() -> int:
         assert f" && echo {STEP_MARK} {label} && " in f" && {inner} && ", label
     assert "run_demos.py" in inner
     assert "run_demos.py" not in windows_inner(win, False, DEMO_JOBS)
+    # Every step has its limits.
+    for part in inner.split(f" && echo {STEP_MARK} ")[1:]:
+        assert part.split(" && ", 1)[1].startswith(WINDOWS_CAPPED), part
+    assert "capped.py -- \"$@\"" in STEP_FN
     node = inner.index(WINDOWS_NODE)
     assert node < inner.index(STEP_MARK) and f"|| echo {NODE_NOTE})" in inner
     assert NODE_NOTE in posix_script(boxes[0], token, True, True, True, DEMO_JOBS)

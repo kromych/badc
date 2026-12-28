@@ -53,6 +53,7 @@ import threading
 import time
 from typing import BinaryIO, Mapping
 
+import capped
 import host_load
 
 BINARY = re.compile(r"^\s+(Running|Doc-tests) (.+)$")
@@ -75,10 +76,18 @@ HUNG_SECONDS = 1800
 # resident and swapped, against 6.9 GiB with one (aarch64 Linux).
 TWO_COMPILES_GIB = 12.0
 
+# Windows counts the memory that a process reserves. 8 jobs that link the test
+# programs with symbols took 12.4 GiB, and 12 jobs did not fit into 20 GiB.
+WINDOWS_JOB_GIB = 2.5
 
-def memory_jobs(total_gib: float, cpus: int) -> int:
-    """The build jobs `total_gib` of memory holds."""
-    return cpus if total_gib >= TWO_COMPILES_GIB else 1
+
+def memory_jobs(total_gib: float, cpus: int, is_windows: bool = os.name == "nt") -> int:
+    """The build jobs that a run with the limits of capped.py holds, on a
+    machine with `total_gib` of memory."""
+    if total_gib < TWO_COMPILES_GIB:
+        return 1
+    limit = min(total_gib, capped.MAX_GIB)
+    return min(cpus, int(limit / WINDOWS_JOB_GIB)) if is_windows else cpus
 
 
 def omit_test_symbols(total_gib: float | None, args: list[str], env: Mapping[str, str]) -> bool:
@@ -92,28 +101,6 @@ def omit_test_symbols(total_gib: float | None, args: list[str], env: Mapping[str
         and "CARGO_PROFILE_TEST_DEBUG" not in env
         and "CARGO_PROFILE_DEV_DEBUG" not in env
     )
-
-
-def total_memory_gib() -> float | None:
-    if os.name == "nt":
-        import ctypes
-
-        class Status(ctypes.Structure):
-            _fields_ = [
-                ("length", ctypes.c_ulong),
-                ("load", ctypes.c_ulong),
-                ("total", ctypes.c_ulonglong),
-                ("rest", ctypes.c_ulonglong * 6),
-            ]
-
-        status = Status(length=ctypes.sizeof(Status))
-        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-            return None
-        return status.total / 2**30
-    try:
-        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
-    except (ValueError, OSError):
-        return None
 
 
 def tests(n: int) -> str:
@@ -317,13 +304,10 @@ def self_test() -> int:
     assert phases(["--lib", "--", "--nocapture", "table"]) == [
         (["cargo", "test", "--lib", "--", "--nocapture", "table"], False)
     ]
-    assert [memory_jobs(g, c) for g, c in ((7.39, 8), (15.99, 8), (31.17, 12), (4.0, 4))] == [
-        1,
-        8,
-        12,
-        1,
-    ]
-    assert (total_memory_gib() or 1.0) > 0
+    hosts = ((7.39, 8), (15.99, 8), (31.17, 12), (4.0, 4))
+    assert [memory_jobs(gib, cpus, False) for gib, cpus in hosts] == [1, 8, 12, 1]
+    assert memory_jobs(15.99, 4, True) == 4 and memory_jobs(15.99, 16, True) < 16
+    assert (capped.total_memory_gib() or 1.0) > 0
     assert omit_test_symbols(7.4, ["--lib", "--", "zig::"], {})
     assert not omit_test_symbols(None, [], {})
     assert not omit_test_symbols(16, [], {})
@@ -402,7 +386,7 @@ def main() -> int:
 
 
 def run_phases() -> int:
-    total, cpus = total_memory_gib(), os.cpu_count() or 1
+    total, cpus = capped.total_memory_gib(), os.cpu_count() or 1
     if omit_test_symbols(total, sys.argv[1:], os.environ):
         os.environ["CARGO_PROFILE_TEST_DEBUG"] = "0"
         print(f"cargo_test.py: omitting Rust test symbols for {total:.1f} GiB of memory", flush=True)

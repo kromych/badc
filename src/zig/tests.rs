@@ -26534,6 +26534,33 @@ fn an_else_if_chain_longer_than_the_parser_depth_takes_its_arm() {
 }
 
 #[test]
+fn a_random_interface_advances_its_generator() {
+    // `random()` gives a pointer to the generator, whose sequence goes on
+    // through each copy of it. The values are those of xoshiro256++.
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    var prng = std.Random.DefaultPrng.init(0);
+    const random = prng.random();
+    if (random.int(u64) != 0x53175d61490b23df) return 1;
+    const again = prng.random();
+    if (again.int(u64) != 0x61da6f3dc380d507) return 2;
+    if (random.int(u64) != 0x5c0fdf91ec9a7bfc) return 3;
+    var parts: [12]u8 = undefined;
+    random.bytes(&parts);
+    if (std.mem.readInt(u64, parts[0..8], .little) != 0x02eebf8c3bbe5e1a) return 4;
+    const f = random.float(f64);
+    const g = random.float(f32);
+    if (f < 0 or f >= 1 or g < 0 or g >= 1) return 5;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
 fn signed_integer_io_and_random_values_preserve_their_bits() {
     run_zig_both(
         r#"
@@ -26543,8 +26570,10 @@ pub fn main() u8 {
     if (std.mem.readInt(i16, &bytes, .big) != -2) return 1;
     std.mem.writeInt(i16, &bytes, -129, .little);
     if (bytes[0] != 127 or bytes[1] != 255) return 2;
-    var a = std.Random{ .state = 17 };
-    var b = std.Random{ .state = 17 };
+    var one = std.Random.DefaultPrng.init(17);
+    var other = std.Random.DefaultPrng.init(17);
+    const a = one.random();
+    const b = other.random();
     if (a.int(i8) != @as(i8, @bitCast(b.int(u8)))) return 3;
     if (a.int(i128) != @as(i128, @bitCast(b.int(u128)))) return 4;
     return 0;

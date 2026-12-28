@@ -243,7 +243,7 @@ pub fn StringHashMap(comptime V: type) type {
             return null;
         }
 
-        pub fn getPtr(self: *Self, key: []const u8) ?*V {
+        pub fn getPtr(self: Self, key: []const u8) ?*V {
             for (self.entries.items) |*e| {
                 if (mem.eql(u8, e.key, key)) return &e.value;
             }

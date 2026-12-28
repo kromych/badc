@@ -66,7 +66,24 @@ impl Checker<'_> {
     pub(super) fn expr(&mut self, e: &Expr, exp: Expect) -> Res<Ty> {
         let outer = core::mem::replace(&mut self.diverges, false);
         let span = core::mem::replace(&mut self.cx.span, e.span);
-        let ty = self.expr_kind(e, exp)?;
+        let open = self.open();
+        let ty = match self.expr_kind(e, exp) {
+            Ok(ty) => ty,
+            Err(error) => {
+                self.close(&open);
+                // The error is the reason if something that it needs itself does not hold.
+                self.cx.pending.retain(|goal| goal.span != e.span);
+                self.note(error)?;
+                self.other_operands(e)?;
+                match e.kind {
+                    // It leaves the code in any case.
+                    ExprKind::Break { .. }
+                    | ExprKind::Continue { .. }
+                    | ExprKind::Return { .. } => self.sema.tys.never,
+                    _ => self.sema.tys.error,
+                }
+            }
+        };
         let ty = self.shallow(ty);
         let is_never = ty == self.sema.tys.never;
         if is_never {
@@ -93,10 +110,32 @@ impl Checker<'_> {
         }
     }
 
+    /// Checks the operands of `e` that its check has not come to because of an error.
+    fn other_operands(&mut self, e: &Expr) -> Res<()> {
+        let operands: Vec<&Expr> = match &e.kind {
+            ExprKind::Binary { lhs, rhs, .. } | ExprKind::CompoundAssign { lhs, rhs, .. } => {
+                alloc::vec![&**lhs, &**rhs]
+            }
+            ExprKind::Index { base, index, .. } => alloc::vec![&**base, &**index],
+            ExprKind::Call { args, .. } => args.iter().collect(),
+            ExprKind::MethodCall(m) => m.args.iter().collect(),
+            ExprKind::Tuple(es) | ExprKind::Array(es) => es.iter().collect(),
+            ExprKind::StructLit(s) => s.fields.iter().map(|(_, e)| e).collect(),
+            _ => return Ok(()),
+        };
+        for operand in operands {
+            if !self.out.exprs.contains_key(&expr_key(operand)) {
+                self.expr(operand, Expect::None)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Checks `e` where a value of type `ty` is expected.
     pub(super) fn expr_to(&mut self, e: &Expr, ty: Ty) -> Res<Ty> {
         let t = self.expr(e, Expect::Has(ty))?;
-        self.coerce_expr(e, t, ty)?;
+        let fits = self.coerce_expr(e, t, ty);
+        self.or_note(fits)?;
         Ok(t)
     }
 
@@ -568,7 +607,8 @@ impl Checker<'_> {
                     if !has_semi {
                         let unit = self.sema.tys.unit;
                         self.span = expr.span;
-                        self.coerce(ty, unit)?;
+                        let fits = self.coerce(ty, unit);
+                        self.or_note(fits)?;
                     }
                 }
                 StmtKind::Let(l) => self.let_stmt(l)?,
@@ -579,18 +619,23 @@ impl Checker<'_> {
     }
 
     fn let_stmt(&mut self, l: &LetStmt) -> Res<()> {
-        let ty = match &l.ty {
-            Some(te) => self.lower_ty(te)?,
+        let ty = match l.ty.as_ref().map(|te| self.lower_ty(te)) {
+            Some(Ok(ty)) => ty,
+            Some(Err(error)) => {
+                self.note(error)?;
+                self.sema.tys.error
+            }
             None => self.fresh(),
         };
         if let Some(init) = &l.init {
             if binds_a_reference(&l.pat) {
                 // The name refers to the value itself, not to what it becomes.
                 let t = self.expr(init, Expect::Has(ty))?;
-                match t == self.sema.tys.never {
-                    true => self.coerce_expr(init, t, ty)?,
-                    false => self.equate(ty, t)?,
-                }
+                let fits = match t == self.sema.tys.never {
+                    true => self.coerce_expr(init, t, ty),
+                    false => self.equate(ty, t),
+                };
+                self.or_note(fits)?;
             } else {
                 self.expr_to(init, ty)?;
             }
@@ -602,7 +647,8 @@ impl Checker<'_> {
             let never = self.sema.tys.never;
             if !self.unify(t, never) {
                 self.span = b.span;
-                return self.err("`else` clause of `let...else` does not diverge");
+                let error = self.err("`else` clause of `let...else` does not diverge");
+                self.or_note(error)?;
             }
             self.diverges = diverges;
         }
@@ -785,6 +831,7 @@ impl Checker<'_> {
     fn for_loop(&mut self, f: &ForExpr) -> Res<Ty> {
         let ty = self.expr(&f.iter, Expect::None)?;
         let ty = self.value_ty(ty);
+        self.span = f.iter.span;
         let into = self.core_trait("iter", "IntoIterator")?;
         let goal = self.trait_goal(into, alloc::vec![ty]);
         self.require(goal, 0);
@@ -842,7 +889,9 @@ impl Checker<'_> {
                     self.args("function", (&c.params, c.ret), &values, is_variadic, exp)?;
                     return Ok(c.ret);
                 }
-                Answer::Maybe => return self.err("type annotations needed for the callee"),
+                Answer::Maybe => {
+                    return Err(self.not_known("type annotations needed for the callee"));
+                }
                 Answer::No => {}
             }
         }
@@ -1007,7 +1056,7 @@ impl Checker<'_> {
                 if !args.iter().any(|a| is_closure(a.borrow())) {
                     break;
                 }
-                self.solve()?;
+                self.meet_goals()?;
             }
             for (i, a) in args.iter().map(Borrow::borrow).enumerate() {
                 if is_closure(a) != closures {
@@ -1110,9 +1159,11 @@ impl Checker<'_> {
             None if s.has_rest => Rest::Defaults,
             None => Rest::None,
         };
-        let given = self.literal_fields(&variant, ty, &names, rest)?;
+        let given = self.literal_fields(&variant, ty, &names, rest);
+        let given = self.or_known_fields(given, &variant, &names)?;
         for ((_, value), i) in s.fields.iter().zip(given) {
-            self.expr_to(value, fields[i].1)?;
+            let ty = i.map_or(self.sema.tys.error, |i| fields[i].1);
+            self.expr_to(value, ty)?;
         }
         if let Some(b) = &s.base {
             self.expr_to(b, ty)?;

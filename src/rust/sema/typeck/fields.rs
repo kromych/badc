@@ -202,6 +202,27 @@ impl Checker<'_> {
         self.err(format!("pattern does not mention field{s} {names}{others}"))
     }
 
+    /// The fields that have been found. After an error, which is noted, they are those of the
+    /// `names` that exist.
+    pub(super) fn or_known_fields(
+        &mut self,
+        found: Res<Vec<usize>>,
+        v: &Variant,
+        names: &[&str],
+    ) -> Res<Vec<Option<usize>>> {
+        match found {
+            Ok(given) => Ok(given.into_iter().map(Some).collect()),
+            Err(error) => {
+                self.note(error)?;
+                let info = self.sema.adt_info(v.adt)?;
+                let fields = &info.variants[v.index as usize].fields;
+                let names = names.iter().map(|name| self.sema.tys.symbol(name));
+                let index = |name| fields.iter().position(|f| f.name == name);
+                Ok(names.map(index).collect())
+            }
+        }
+    }
+
     fn find_fields(
         &mut self,
         v: &Variant,

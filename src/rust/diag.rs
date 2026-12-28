@@ -46,6 +46,8 @@ pub struct RustError {
     /// The place of the error; `Span::DUMMY` if it has none.
     pub span: Span,
     pub message: String,
+    /// Whether it says nothing new, because an error that is reported already is the reason.
+    pub is_consequence: bool,
 }
 
 impl RustError {
@@ -54,7 +56,15 @@ impl RustError {
             phase,
             span,
             message: message.into(),
+            is_consequence: false,
         }
+    }
+
+    /// What stops the check of code at `span` that depends on something erroneous.
+    pub fn consequence(span: Span) -> Self {
+        let mut error = Self::new(Phase::Sema, span, "this follows from another error");
+        error.is_consequence = true;
+        error
     }
 
     /// The error at `span`, unless it has a place already.

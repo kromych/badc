@@ -1227,3 +1227,142 @@ Ok("d")
 Some(1) 3
 [63, 66, 69, 72, 75, 78]
 [3, 3, 1, 3] 3
+== all errors of a function are reported
+use std::collections::HashMap;
+struct P { x: i32, y: String }
+fn take(_: &str) -> usize { 0 }
+fn all(p: &P, m: &mut HashMap<String, Vec<u32>>) -> usize {
+    let a: i32 = "text";
+    let b = p.z;
+    let c = b + 1;
+    take(p.x);
+    let d = undefined(c);
+    d.len();
+    let e = a.missing();
+    for i in 0..e { take(i); }
+    let v = m.get("k").unwrap();
+    v.push(1u8);
+    let P { x, w } = p;
+    let g = x + 1;
+    if g { return "no"; }
+    match g { "a" => {} _ => {} }
+    let h = |q: u8| { let r: u16 = q; r.nothing() };
+    h(1);
+    let mut s = String::new();
+    s.push_str(5);
+    let t = Some(1u8).map(|n| n.foo);
+    let u = [1, 2, "3"];
+    p.y
+}
+fn main() {}
+-- errors
+5:18 mismatched types
+6:15 no field `z` on type `&P`
+8:10 mismatched types
+9:13 cannot find function `undefined` in this scope
+11:15 no method named `missing` found for type `i32` in the current scope
+12:26 mismatched types
+14:12 mismatched types
+15:* *
+17:8 mismatched types
+18:15 mismatched types
+19:36 mismatched types
+22:16 mismatched types
+23:33 *
+24:20 mismatched types
+25:5 mismatched types
+== what follows from an error is not reported
+struct S { a: u8 }
+impl S { fn next(self) -> S { self } }
+fn f(s: S) -> u8 {
+    let x = missing();
+    let y = x.a.b + x[0] - -x;
+    let z = if y { x } else { y };
+    for i in z { i.call(y); }
+    let S { a, b } = s;
+    b.len();
+    let c = |v| v + b;
+    c(1).more();
+    match y { Some(k) => k, None => z.0 }
+}
+fn main() { let v: Vec<Gone> = Vec::new(); v.first().map(|x| x.a); let r = f(S { a: 1 }).next; r(); }
+-- errors
+4:13 cannot find function `missing` in this scope
+8:* *
+14:24 cannot find type `Gone` in this scope
+== every match that leaves out a value is reported
+enum E { A, B(bool) }
+fn main() {
+    let e = E::B(true);
+    match e { E::A => {} }
+    match e { E::A => {} E::B(true) => {} }
+    let E::A = e;
+    match 1u8 { 0..5 => {} }
+    match (true, false) { (true, _) => {} (_, true) => {} }
+    let f = |x: Option<u8>| match x { None => {} };
+}
+-- errors
+4:11 non-exhaustive patterns: `E::B(_)` not covered
+5:11 non-exhaustive patterns: `E::B(false)` not covered
+6:9 refutable pattern in local binding
+7:11 non-exhaustive patterns: `5_u8..=u8::MAX` not covered
+8:11 non-exhaustive patterns: `(false, false)` not covered
+9:35 non-exhaustive patterns: `Some(_)` not covered
+== every bound that does not hold is reported
+use std::fmt::{Debug, Display};
+struct S;
+fn show<T: Display>(t: T) -> T { t }
+fn both<T: Debug + Clone>(t: T) -> T { t }
+fn main() {
+    show(S);
+    both(S);
+    let v = vec![S];
+    v.clone();
+    show(both(show(vec![1u8])));
+    println!("{}", S);
+    let s: Box<dyn Send> = Box::new(std::rc::Rc::new(1));
+    [S, S].contains(&S);
+}
+-- errors
+6:10 *
+7:10 the trait bound `S: Clone` is not satisfied
+9:7 *
+10:20 *
+11:20 *
+12:28 *
+13:12 can't compare `S` with `S`
+== a wrong jump leaves the code all the same
+fn f() -> u8 { break; }
+fn g() -> u8 { loop { return "x"; } }
+fn h() -> u8 { let x: u8 = 'outer: { break 'inner 1; }; x }
+fn main() { let Some(x) = Some(1u8) else { continue }; f() + g() + h() + x; }
+-- errors
+1:16 *
+2:* *
+3:* *
+4:44 *
+== the rest of a pattern or a literal is checked after an error in it
+struct P { x: i32, y: String }
+fn f(p: P, q: (u8, Option<P>), o: Option<u8>) {
+    let P { x, w, y } = p;
+    let a: u8 = x;
+    let b: u8 = y;
+    w.any();
+    let (c, Some(P { x: d, .. }), e) = q;
+    let None(g) | Some(g) = o;
+    let P { x: "a", y: h } = P { x: "b", z: 1u8.no(), y: 2 };
+    h.none();
+    let (Some(i), "j") = (o, 1);
+    let j: String = i;
+}
+fn main() {}
+-- errors
+3:* *
+4:17 mismatched types
+5:17 mismatched types
+7:9 mismatched types
+8:9 expected tuple struct or tuple variant, found unit variant `None`
+9:16 mismatched types
+10:7 no method named `none` found for struct `String` in the current scope
+11:19 mismatched types
+12:21 mismatched types

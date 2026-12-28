@@ -140,7 +140,7 @@ impl Checker<'_> {
             self.assoc_type(trait_id, "Output", alloc::vec![l, r])
         };
         if self.is_var(r) {
-            self.solve()?;
+            self.meet_goals()?;
         }
         Ok(ret)
     }
@@ -322,7 +322,7 @@ impl Checker<'_> {
                     continue;
                 }
                 self.require(goal, 0);
-                self.solve()?;
+                self.meet_goals()?;
                 self.coerce(i, arg)?;
                 self.out.fields.insert(expr_key(e), (1, n));
                 self.call_method(expr_key(e), trait_id, "index", &[t, arg])?;

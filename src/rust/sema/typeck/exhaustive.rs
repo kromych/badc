@@ -209,8 +209,8 @@ pub(super) fn check_constants(
     Ok(())
 }
 
-/// Reports the first `match` or binding of `decl` that leaves out a value.
-pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Res<()> {
+/// The errors for each `match` and each binding of `decl` that leaves out a value.
+pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Vec<RustError> {
     let features = cx.krate.as_ref().map(|k| &k.features);
     let mut c = Check {
         omits_empty: features.is_some_and(|f| f.contains("exhaustive_patterns")),
@@ -218,7 +218,7 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Re
         out,
         mod_id: decl.scope.mod_id,
         steps: 0,
-        found: Ok(()),
+        found: Vec::new(),
     };
     for p in decl.params {
         if let FnParam::Typed { pat, .. } | FnParam::Variadic { pat, .. } = p {
@@ -307,10 +307,15 @@ struct Check<'a, 's> {
     /// `#![feature(exhaustive_patterns)]`: patterns for empty types can always be left out.
     omits_empty: bool,
     steps: usize,
-    found: Res<()>,
+    found: Vec<RustError>,
 }
 
 impl Check<'_, '_> {
+    /// Whether the check has taken as many steps as it can.
+    fn is_over(&self) -> bool {
+        self.steps > MAX_STEPS
+    }
+
     fn part(&mut self, part: ExprPart<'_>) {
         match part {
             ExprPart::Expr(e) => self.expr(e),
@@ -360,7 +365,7 @@ impl Check<'_, '_> {
 
     /// A pattern that can leave out values.
     fn condition(&mut self, p: &Pat) {
-        if self.found.is_err() {
+        if self.is_over() {
             return;
         }
         let read = self.decon(p).map(|_| Missing::default());
@@ -368,7 +373,7 @@ impl Check<'_, '_> {
     }
 
     fn binding(&mut self, p: &Pat, from: Option<&Expr>, what: &str) {
-        if self.found.is_err() || matches!(p.kind, PatKind::Wildcard) {
+        if self.is_over() || matches!(p.kind, PatKind::Wildcard) {
             return;
         }
         let missing = self.decon(p).and_then(|d| {
@@ -444,7 +449,7 @@ impl Check<'_, '_> {
     }
 
     fn arms(&mut self, scrutinee: &Expr, arms: &[MatchArm]) {
-        if self.found.is_err() {
+        if self.is_over() {
             return;
         }
         let is_empty = arms.is_empty();
@@ -474,7 +479,7 @@ impl Check<'_, '_> {
     }
 
     fn report(&mut self, missing: Res<Missing>, at: Span, msg: impl Fn(&str) -> String) {
-        self.found = missing.map_err(|e| e.or_at(at)).and_then(|missing| {
+        let found = missing.map_err(|e| e.or_at(at)).and_then(|missing| {
             let shown = missing.first.iter().map(|p| format!("`{}`", p.join("")));
             let shown: Vec<String> = shown.collect();
             let list = match shown.split_last() {
@@ -488,6 +493,7 @@ impl Check<'_, '_> {
             };
             Err(RustError::new(Phase::Sema, at, msg(&list)))
         });
+        self.found.extend(found.err());
     }
 
     /// Whether reading `e` needs a value of its type to be there: not behind a pointer or in a

@@ -55,6 +55,7 @@ impl PatternOf {
 }
 
 impl Checker<'_> {
+    /// The variables of `pat` for a value of the type `ty`.
     pub(super) fn pattern(&mut self, pat: &Pat, ty: Ty, of: PatternOf) -> Res<Bindings> {
         let mut out = Vec::new();
         self.pattern_of = of;
@@ -255,7 +256,28 @@ impl Checker<'_> {
     }
 
     /// Checks `pat` against `ty`. In a `mode`, an identifier binds by reference.
+    /// Adds the variables of `pat` to `out`. They have erroneous types if it does not fit.
     fn pat(&mut self, pat: &Pat, ty: Ty, mode: Option<bool>, out: &mut Bindings) -> Res<()> {
+        let known = out.len();
+        if let Err(error) = self.pat_kind(pat, ty, mode, out) {
+            self.note(error)?;
+            out.truncate(known);
+            let (mut names, error) = (Vec::new(), self.sema.tys.error);
+            pat.names(&mut |name, span| names.push((String::from(name), span)));
+            for (name, span) in names {
+                let local = self.new_local(&name, error, span);
+                out.push(Binding {
+                    name,
+                    local,
+                    keys: Vec::new(),
+                    written: (false, false),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn pat_kind(&mut self, pat: &Pat, ty: Ty, mode: Option<bool>, out: &mut Bindings) -> Res<()> {
         self.span = pat.span;
         let key = pat_key(pat);
         match &pat.kind {
@@ -325,9 +347,11 @@ impl Checker<'_> {
                 let fields = self.variant_fields(&variant, &args)?;
                 self.out.variants.insert(key, variant);
                 let names: Vec<&str> = p.fields.iter().map(|f| f.name.as_str()).collect();
-                let given = self.pattern_fields(&variant, &names, p.rest)?;
+                let given = self.pattern_fields(&variant, &names, p.rest);
+                let given = self.or_known_fields(given, &variant, &names)?;
                 for (f, i) in p.fields.iter().zip(given) {
-                    self.pat(&f.pat, fields[i].1, mode, out)?;
+                    let ty = i.map_or(self.sema.tys.error, |i| fields[i].1);
+                    self.pat(&f.pat, ty, mode, out)?;
                 }
                 Ok(())
             }

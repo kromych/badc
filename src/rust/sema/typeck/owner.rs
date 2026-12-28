@@ -292,7 +292,8 @@ impl Sema {
         place: impl FnOnce(&Self) -> Span,
     ) {
         let others = core::mem::take(&mut self.more_errors);
-        let mut all = own.into_iter().chain(others).peekable();
+        let all = own.into_iter().chain(others);
+        let mut all = all.filter(|e| !e.is_consequence).peekable();
         if all.peek().is_some() {
             let span = place(self);
             errors.extend(all.map(|e| e.or_at(span)));

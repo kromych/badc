@@ -249,9 +249,17 @@ pub(crate) struct Cx<'a> {
     fitting: HashMap<Exact<TraitRef>, Holds>,
     /// The error for something that nests deeper than the crate allows. No answer counts then.
     overflow: Option<RustError>,
+    /// The errors of the body so far, if its check goes on after them.
+    pub errors: Option<Vec<RustError>>,
+    /// The number of trials around the present work, for which a goal that does not hold is an
+    /// answer and no error.
+    trials: u32,
     /// How deep types are normalized: what a step of a proof normalizes is deeper than the step.
     depth: u32,
 }
+
+/// The number of errors after which the check of a body ends.
+const MAX_ERRORS: usize = 50;
 
 impl Lang {
     fn new(sema: &Sema) -> Self {
@@ -353,6 +361,8 @@ impl<'a> Cx<'a> {
             bounds_cache: HashMap::default(),
             fitting: HashMap::default(),
             overflow: None,
+            errors: None,
+            trials: 0,
             depth: 0,
         };
         let mut env = preds.to_vec();
@@ -534,6 +544,7 @@ impl<'a> Cx<'a> {
 
     /// Starts something that `undo` takes back. It does not see the obligations so far.
     pub(super) fn mark(&mut self) -> Mark {
+        self.trials += 1;
         Mark {
             infer: self.infer.snapshot(),
             pending: core::mem::take(&mut self.pending),
@@ -544,6 +555,7 @@ impl<'a> Cx<'a> {
     }
 
     pub(super) fn undo(&mut self, mark: Mark) {
+        self.trials -= 1;
         self.pending = mark.pending;
         self.waiting.truncate(mark.waiting);
         self.sized.truncate(mark.sized);
@@ -555,7 +567,9 @@ impl<'a> Cx<'a> {
     pub fn attempt<R>(&mut self, f: impl FnOnce(&mut Self) -> Option<R>) -> Option<R> {
         let s = self.infer.snapshot();
         let (pending, sized) = (self.pending.len(), self.sized.len());
+        self.trials += 1;
         let r = f(self);
+        self.trials -= 1;
         if r.is_none() {
             self.pending.truncate(pending);
             self.sized.truncate(sized);
@@ -617,7 +631,7 @@ impl<'a> Cx<'a> {
                 let message = alloc::format!(
                     "the size for values of type `{ty}` cannot be known at compilation time"
                 );
-                return Err(RustError::new(Phase::Sema, span, message));
+                self.note(RustError::new(Phase::Sema, span, message))?;
             }
         }
         Ok(())
@@ -2369,6 +2383,9 @@ impl<'a> Cx<'a> {
             TyKind::Opaque(def, i, args) => return self.trait_opaque(def, i, &args, depth),
             _ => return Projected::Ty(proj),
         };
+        if self.sema.tys.has(proj, HAS_ERROR) {
+            return Projected::Ty(self.sema.tys.error);
+        }
         let Some(self_ty) = args[0].ty() else {
             return Projected::No;
         };
@@ -2749,7 +2766,34 @@ impl<'a> Cx<'a> {
         open.first().map(|o| self.cannot_decide(o))
     }
 
-    /// Works on the obligations until none gets further.
+    /// Works on the obligations until none gets further. In the body that is checked, one that
+    /// does not hold is an error of the code that needs it, and the code that asks goes on.
+    pub fn meet_goals(&mut self) -> Res<()> {
+        while let Err(error) = self.solve() {
+            self.note(error)?;
+        }
+        Ok(())
+    }
+
+    /// Notes an error after which the check of the body goes on. It is the answer for a trial, and
+    /// for a check that ends with its first error. A call and what is written in it can need the
+    /// same.
+    pub fn note(&mut self, error: RustError) -> Res<()> {
+        self.no_overflow()?;
+        match &mut self.errors {
+            Some(errors) if self.trials == 0 && errors.len() < MAX_ERRORS => {
+                let is_same =
+                    |e: &RustError| e.message == error.message && e.span.overlaps(error.span);
+                if !error.is_consequence && !errors.iter().any(is_same) {
+                    errors.push(error);
+                }
+                Ok(())
+            }
+            _ => Err(error),
+        }
+    }
+
+    /// Works on the obligations until none gets further, or until one does not hold.
     pub fn solve(&mut self) -> Res<()> {
         for _ in 0..512 {
             let mut progress = false;
@@ -2806,6 +2850,8 @@ impl<'a> Cx<'a> {
                         }
                     }
                     Answer::No => {
+                        // The other goals can still tell types.
+                        self.pending.extend(open.into_iter().rev());
                         let (pred, is_held) = self.unmet_part(pred);
                         if let Some(e) = self.unmet_kind(&pred, o.span) {
                             return Err(e);
@@ -2820,7 +2866,9 @@ impl<'a> Cx<'a> {
             }
         }
         let msg = "overflow evaluating the bounds of the body";
-        Err(RustError::new(Phase::Sema, self.span, msg))
+        let error = RustError::new(Phase::Sema, self.span, msg);
+        self.overflow = Some(error.clone());
+        Err(error)
     }
 
     /// Takes a step with the goal `p` of `o`. The result has the form of the goal if that has
@@ -2828,6 +2876,20 @@ impl<'a> Cx<'a> {
     fn work_on(&mut self, p: &Pred, o: &Obligation) -> (Answer<Vec<Pred>>, Option<Pred>) {
         if self.is_too_deep(p, o.depth) {
             return (Answer::Maybe, None);
+        }
+        if p.has(&self.sema.tys, HAS_ERROR) {
+            // The types that it would tell are erroneous as well.
+            let error = self.sema.tys.error;
+            match p {
+                Pred::Trait(_) => {}
+                Pred::Proj(_, ty) => {
+                    self.unify(*ty, error);
+                }
+                Pred::Fn(f) => {
+                    self.unify(f.ret, error);
+                }
+            }
+            return (Answer::Yes(Vec::new()), None);
         }
         // The signature of a closure of this body can have variables.
         let is_open = p.has(&self.sema.tys, HAS_VAR | HAS_LOCAL);

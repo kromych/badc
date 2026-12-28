@@ -81,6 +81,11 @@ impl Span {
         }
     }
 
+    /// Whether some text belongs to both.
+    pub fn overlaps(self, other: Span) -> bool {
+        self.start() < other.end() && other.start() < self.end()
+    }
+
     /// The places of both, with the edition of the first.
     pub fn merge(self, other: Span) -> Span {
         if self == Span::DUMMY {

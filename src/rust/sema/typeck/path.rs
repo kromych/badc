@@ -478,7 +478,7 @@ impl Checker<'_> {
     /// The error that the type `ty` has no `name`, which is `what`.
     pub(super) fn not_found<T>(&mut self, what: &str, name: &str, ty: Ty) -> Res<T> {
         // A bound that does not hold can be the reason.
-        self.solve()?;
+        self.meet_goals()?;
         let kind = self.kind_of_ty(ty)?;
         let ty = self.show(ty);
         self.err(alloc::format!(

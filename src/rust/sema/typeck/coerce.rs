@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 
 use super::super::TraitId;
 use super::super::adt::DeclaredVariant;
+use super::body::Cast;
 use super::body::{Checker, Expect, Key, expr_key};
 use super::defs::*;
 use super::infer::VarKind;
@@ -14,6 +15,7 @@ use super::select::{Answer, Cx, Holds, Projected};
 use super::ty::*;
 use crate::rust::ast::Expr;
 use crate::rust::call_kind::{Abi, CallKind};
+use crate::rust::diag::{Phase, RustError};
 use crate::rust::types::{FloatKind, IntKind, Metadata};
 
 /// What a type ends in. That decides whether the type is `Sized`, and the metadata of pointers
@@ -112,27 +114,48 @@ impl Derefs {
 }
 
 impl Cx<'_> {
-    /// `ty` as far as the obligations determine it.
+    /// `ty` as far as the obligations determine it. Nothing can be said about an erroneous one.
     pub fn structural(&mut self, ty: Ty) -> Res<Ty> {
-        let ty = self.resolve(ty);
-        if self.pending.is_empty() || !self.sema.tys.has(ty, HAS_VAR) {
-            return Ok(ty);
+        let mut ty = self.resolve(ty);
+        if !self.pending.is_empty() && self.sema.tys.has(ty, HAS_VAR) {
+            self.meet_goals()?;
+            ty = self.resolve(ty);
         }
-        self.solve()?;
-        Ok(self.resolve(ty))
+        match ty == self.sema.tys.error || self.is_never_a_type(ty) {
+            true => Err(RustError::consequence(self.span)),
+            false => Ok(ty),
+        }
+    }
+
+    /// Whether the check goes on after an error, and `ty` is an associated type of an impl that
+    /// does not exist, which is one.
+    fn is_never_a_type(&mut self, ty: Ty) -> bool {
+        self.has_errors()
+            && matches!(self.kind(ty), TyKind::Proj(..))
+            && matches!(self.project(ty, 0), Projected::No)
+    }
+
+    fn has_errors(&self) -> bool {
+        self.errors
+            .as_ref()
+            .is_some_and(|errors| !errors.is_empty())
     }
 
     pub fn known(&mut self, ty: Ty) -> Res<Ty> {
         let ty = self.structural(ty)?;
         if self.is_var(ty) {
             let msg = "type annotations needed: the type must be known at this point";
-            return Err(crate::rust::diag::RustError::new(
-                crate::rust::diag::Phase::Sema,
-                self.span,
-                msg,
-            ));
+            return Err(self.not_known(msg));
         }
         Ok(ty)
+    }
+
+    /// The error for a type that is not known. Code without the errors before it could tell it.
+    pub fn not_known(&self, message: &str) -> RustError {
+        match self.has_errors() {
+            true => RustError::consequence(self.span),
+            false => RustError::new(Phase::Sema, self.span, message),
+        }
     }
 
     /// The type of `*x` for an `x` of type `ty` that is not a raw pointer.
@@ -544,6 +567,11 @@ impl Checker<'_> {
     }
 
     pub(super) fn coerce(&mut self, from: Ty, to: Ty) -> Res<()> {
+        let error = self.sema.tys.error;
+        if self.resolve(from) == error || self.resolve(to) == error {
+            self.unify(from, to);
+            return Ok(());
+        }
         let from = self.structural(from)?;
         let to = self.structural(to)?;
         match self.try_coerce(from, to) {
@@ -591,9 +619,14 @@ impl Checker<'_> {
 
     /// Adds a value of type `ty` to those that meet at `join`.
     pub(super) fn join(&mut self, join: &mut Join, ty: Ty) -> Res<()> {
+        let error = self.sema.tys.error;
+        if self.resolve(ty) == error {
+            join.merged.get_or_insert(error);
+            return Ok(());
+        }
         let new = self.structural(ty)?;
         let never = self.sema.tys.never;
-        let Some(prev) = join.merged else {
+        let Some(prev) = join.merged.filter(|&t| t != error) else {
             self.coerce(new, join.target)?;
             join.is_exact = new == never || self.same(new, join.target);
             join.merged = Some(join.target);
@@ -706,26 +739,32 @@ impl Checker<'_> {
 
     pub(super) fn check_casts(&mut self) -> Res<()> {
         for cast in core::mem::take(&mut self.casts) {
-            self.span = cast.span;
-            let from = self.known(cast.from)?;
-            let to = self.structural(cast.to)?;
-            if let (TyKind::Int(_) | TyKind::Var(_), TyKind::Ptr(_, t)) =
-                (self.kind(from), self.kind(to))
-                && !self.is_var(t)
-                && !self.is_thin(t)?
-            {
-                let how = match self.tail(t)?.0 {
-                    Tail::Open => "may be",
-                    _ => "is",
-                };
-                self.span = cast.target;
-                let from = self.show(from);
-                return self.err(format!("cannot cast `{from}` to a pointer that {how} wide"));
-            }
-            if !self.try_coerce(from, to) && !self.cast_by_kind(from, to)? {
-                let message = self.invalid_cast(from, to);
-                return self.err(message);
-            }
+            let checked = self.check_cast(&cast);
+            self.or_note(checked)?;
+        }
+        Ok(())
+    }
+
+    fn check_cast(&mut self, cast: &Cast) -> Res<()> {
+        self.span = cast.span;
+        let from = self.known(cast.from)?;
+        let to = self.structural(cast.to)?;
+        if let (TyKind::Int(_) | TyKind::Var(_), TyKind::Ptr(_, t)) =
+            (self.kind(from), self.kind(to))
+            && !self.is_var(t)
+            && !self.is_thin(t)?
+        {
+            let how = match self.tail(t)?.0 {
+                Tail::Open => "may be",
+                _ => "is",
+            };
+            self.span = cast.target;
+            let from = self.show(from);
+            return self.err(format!("cannot cast `{from}` to a pointer that {how} wide"));
+        }
+        if !self.try_coerce(from, to) && !self.cast_by_kind(from, to)? {
+            let message = self.invalid_cast(from, to);
+            return self.err(message);
         }
         Ok(())
     }

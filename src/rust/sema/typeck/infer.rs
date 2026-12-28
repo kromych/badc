@@ -377,6 +377,14 @@ impl Infer {
             return result;
         }
         match (tys.kind(a).clone(), tys.kind(b).clone()) {
+            (TyKind::Var(i), TyKind::Error) | (TyKind::Error, TyKind::Var(i)) => {
+                if let Slot::Free(k @ (VarKind::General | VarKind::Diverging)) =
+                    self.vars[i as usize]
+                {
+                    self.set(i, k, tys.error);
+                }
+                true
+            }
             (TyKind::Error, _) | (_, TyKind::Error) => true,
             (TyKind::Var(i), TyKind::Var(j)) => {
                 let kind = |s: &Self, i: u32| match s.vars[i as usize] {

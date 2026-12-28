@@ -1575,6 +1575,22 @@ impl Pat {
         })
     }
 
+    /// Calls `f` for the names of the variables, with their places.
+    pub fn names(&self, f: &mut dyn FnMut(&str, Span)) {
+        self.any(&mut |p| {
+            match &p.kind {
+                PatKind::Ident { name, .. } => f(name, p.span),
+                PatKind::Slice(s) => {
+                    let rest = s.rest.iter();
+                    rest.filter_map(|r| Some((r.binding.as_ref()?, r.span)))
+                        .for_each(|(b, span)| f(&b.name, span));
+                }
+                _ => {}
+            }
+            false
+        });
+    }
+
     /// Whether `f` holds for the pattern or for one inside of it.
     pub fn any(&self, f: &mut dyn FnMut(&Pat) -> bool) -> bool {
         if f(self) {

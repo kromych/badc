@@ -327,6 +327,15 @@ pub(super) struct Cast {
     pub target: Span,
 }
 
+/// What is open at the beginning of an expression. An error in it can leave more of each.
+pub(super) struct Open {
+    names: usize,
+    frames: usize,
+    exits: usize,
+    tries: usize,
+    pattern_of: PatternOf,
+}
+
 /// `[value; len]`, whose expression is `array`.
 pub(super) struct Repeat {
     pub array: Key,
@@ -589,7 +598,11 @@ impl Checker<'_> {
                 }
                 FnParam::Typed { pat, ty: te, .. } => {
                     self.cx.sized.push((ty, te.span));
+                    let known = self.cx.sized.len();
                     self.param(pat, ty, first)?;
+                    let parts = self.cx.sized.split_off(known);
+                    let parts = parts.into_iter().filter(|(part, _)| *part != ty);
+                    self.cx.sized.extend(parts);
                 }
             }
         }
@@ -608,20 +621,64 @@ impl Checker<'_> {
             },
             first_local: 0,
         });
-        let ty = match decl.body {
-            Body::Block(b) => self.block(b, Expect::Has(ret))?,
+        self.cx.errors = Some(Vec::new());
+        let checked = self.value(decl.body, ret).and_then(|ty| self.returns(ty));
+        let checked = checked.and_then(|()| self.meet_goals());
+        self.end_of_errors(decl, checked)?;
+        self.finish(decl, vars)
+    }
+
+    /// Reports the errors that have been noted, and the one of `checked`.
+    fn end_of_errors(&mut self, decl: &BodyDecl<'_>, checked: Res<()>) -> Res<()> {
+        let mut errors = self.cx.errors.take().unwrap_or_default();
+        errors.extend(checked.err());
+        let is_own = self.is_own(decl);
+        self.report(errors, is_own)
+    }
+
+    /// The type of the value that the body gives, which should be `ret`.
+    fn value(&mut self, body: &Body, ret: Ty) -> Res<Ty> {
+        match body {
+            Body::Block(b) => self.block(b, Expect::Has(ret)),
             Body::Value(e) => {
                 let ty = self.expr(e, Expect::Has(ret))?;
                 self.cx.span = e.span;
-                ty
+                Ok(ty)
             }
             Body::Asm(asm) => {
                 self.asm_operands(&asm.operands)?;
-                self.sema.tys.never
+                Ok(self.sema.tys.never)
             }
-        };
-        self.returns(ty)?;
-        self.finish(decl, vars)
+        }
+    }
+
+    pub(super) fn open(&self) -> Open {
+        let frame = self.frames.last();
+        Open {
+            names: self.names.len(),
+            frames: self.frames.len(),
+            exits: frame.map_or(0, |f| f.exits.len()),
+            tries: frame.map_or(0, |f| f.tries.len()),
+            pattern_of: self.pattern_of,
+        }
+    }
+
+    /// Leaves what has been opened since `open`.
+    pub(super) fn close(&mut self, open: &Open) {
+        self.names.truncate(open.names);
+        self.frames.truncate(open.frames);
+        if let Some(frame) = self.frames.last_mut() {
+            frame.exits.truncate(open.exits);
+            frame.tries.truncate(open.tries);
+        }
+        self.call = None;
+        self.pattern_of = open.pattern_of;
+        self.diverges = false;
+    }
+
+    /// Notes what is wrong, and goes on.
+    pub(super) fn or_note(&mut self, checked: Res<()>) -> Res<()> {
+        checked.or_else(|error| self.cx.note(error))
     }
 
     /// The threads of the program share the static `id`, unless each has its own.
@@ -714,18 +771,19 @@ impl Checker<'_> {
         })
     }
 
-    fn finish(&mut self, decl: &BodyDecl<'_>, opaques: Vec<Ty>) -> Res<BodyTypes> {
-        self.solve()?;
+    /// Checks what depends on the types of the whole body, which gets the rest of them.
+    fn conclude(&mut self, opaques: &[Ty]) -> Res<()> {
+        self.meet_goals()?;
         // Which types can be copied can tell what a number is.
         self.check_repeats(false);
-        self.solve()?;
+        self.meet_goals()?;
         let never = self.sema.tys.never;
         self.cx.infer.apply_defaults(&mut self.cx.sema.tys, never);
-        self.solve()?;
+        self.meet_goals()?;
         self.check_casts()?;
-        self.solve()?;
+        self.meet_goals()?;
         // A function whose result comes only from itself does not return.
-        for &ty in &opaques {
+        for &ty in opaques {
             if self.is_var(ty) {
                 self.equate(ty, never)?;
             }
@@ -734,8 +792,14 @@ impl Checker<'_> {
         self.check_repeats(true);
         self.check_registers()?;
         self.check_variable_args()?;
-        self.solve()?;
-        self.check_sized()?;
+        self.meet_goals()?;
+        self.check_sized()
+    }
+
+    fn finish(&mut self, decl: &BodyDecl<'_>, opaques: Vec<Ty>) -> Res<BodyTypes> {
+        self.cx.errors = Some(Vec::new());
+        let concluded = self.conclude(&opaques);
+        self.end_of_errors(decl, concluded)?;
         if let (Some(i), Some(def)) = (self.endless_opaque(&opaques), decl.def) {
             let span = self.sema.span_of_opaque(def, i as u32);
             let message = String::from("cannot resolve opaque type");
@@ -798,12 +862,13 @@ impl Checker<'_> {
             return self.err("type annotations needed for the arguments of a function");
         }
         super::exhaustive::check_constants(&mut self.cx, &out, &self.constants)?;
-        super::exhaustive::check(&mut self.cx, &out, decl)?;
+        let errors = super::exhaustive::check(&mut self.cx, &out, decl);
+        let is_own = self.is_own(decl);
+        self.report(errors, is_own)?;
         let borrows = super::borrows::Borrows::without_lifetimes(&mut self.cx, &out, decl);
         let (mut flow, _) = super::flow::build(borrows, &out, decl)?;
         // The bodies of other crates have been checked with them.
-        let is_own = self.cx.sema.modules[decl.scope.mod_id].crate_root == 0
-            && !self.cx.sema.defs.has_wrong_items;
+        let is_own = self.is_own(decl);
         self.report(core::mem::take(&mut flow.errors), is_own)?;
         let calls = super::capture::analyze(&mut self.cx, &out, decl.def, &flow);
         if let Some(span) = self.endless_closure(&out) {
@@ -865,9 +930,15 @@ impl Checker<'_> {
         errors
     }
 
+    /// Whether the errors of the body are those of the crate.
+    fn is_own(&self, decl: &BodyDecl<'_>) -> bool {
+        let root = self.cx.sema.modules[decl.scope.mod_id].crate_root;
+        root == 0 && !self.cx.sema.defs.has_wrong_items
+    }
+
     /// The first of the errors is that of the body.
     fn report(&mut self, mut errors: Vec<RustError>, is_own: bool) -> Res<()> {
-        errors.sort_by_key(|e| e.span.start());
+        errors.sort_by_key(|e| (e.is_consequence, e.span.start()));
         let mut errors = errors.into_iter();
         let Some(first) = errors.next() else {
             return Ok(());

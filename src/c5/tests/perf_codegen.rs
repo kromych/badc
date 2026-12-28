@@ -6867,11 +6867,11 @@ mod scaling {
 
 /// A function of thousands of statements, each with a local of its own
 /// that a few of its blocks read and write. A local is live in those
-/// blocks alone, so the frame-slot liveness takes a list of slots a block,
-/// where a bit a slot in every block was 2.2 GB for 16,000 statements; a
-/// debug build checks the lists against those rows.
+/// blocks alone, and the frame-slot liveness finds them by walks from the
+/// loads. Only the locals of the whole function take a sweep over it: they
+/// are in the first and the last of 71 words of slots.
 #[test]
-fn block_scoped_locals_take_live_lists_at_o0() {
+fn block_scoped_locals_take_no_sweep_at_o0() {
     use core::fmt::Write;
     let mut src = String::from("int f(int a, int b) {\n    int s = 0;\n");
     for i in 0..4500 {
@@ -6882,9 +6882,10 @@ fn block_scoped_locals_take_live_lists_at_o0() {
         );
     }
     src.push_str("    return s;\n}\n");
-    let before = thread_state::work().coalesce_listed;
+    let before = thread_state::work().coalesce_swept;
     assert!(!object_at(&src, super::test_elf_target(), false).is_empty());
-    assert_eq!(thread_state::work().coalesce_listed - before, 1);
+    let swept = thread_state::work().coalesce_swept - before;
+    assert!((1..=2).contains(&swept), "{swept} words of slots");
 }
 
 /// 18,000 scalar locals at function scope, more than the slot interference

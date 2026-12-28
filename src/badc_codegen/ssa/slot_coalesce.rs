@@ -733,7 +733,8 @@ struct GroupInterference {
 /// nothing kills: two reachability relations bound the busy range, "a
 /// read is still reachable" (backward) and "some event has happened"
 /// (forward), and two groups interfere when one has an access inside
-/// the other's busy range.
+/// the other's busy range. The busy ranges of 64 groups at a time are
+/// computed, so the tables have a word for each block.
 #[allow(clippy::type_complexity)]
 fn group_interference(
     f: &FunctionSsa,
@@ -775,32 +776,122 @@ fn group_interference(
             }
         }
     }
-    let mut g_read = alloc::vec![0u64; nb * gwords];
-    let mut g_event = alloc::vec![0u64; nb * gwords];
-    let mut g_escape = alloc::vec![0u64; nb * gwords];
-    // Per block: the groups whose last event in it is the end marker.
-    let mut g_end_last = alloc::vec![0u64; nb * gwords];
-    // The scoped groups, as a mask over the shareable index space.
-    let mut scoped_mask = alloc::vec![0u64; gwords];
-    for (i, &g) in sidx.iter().enumerate() {
-        if scoped[g] {
-            scoped_mask[i / 64] |= 1u64 << (i % 64);
+    let mut g_interfere = alloc::vec![0u64; nsg * gwords];
+    let paths = Paths::new(graph);
+    for word in 0..gwords {
+        // The scoped ones among the groups of this word.
+        let scoped_mask = (sidx.iter().skip(word * 64).take(64).enumerate())
+            .fold(0, |mask, (i, &g)| mask | u64::from(scoped[g]) << i);
+        mark_interference(
+            &paths,
+            &block_events,
+            (word, scoped_mask),
+            (gwords, &mut g_interfere),
+        );
+    }
+    symmetrize(&mut g_interfere, nsg, gwords);
+    GroupInterference {
+        sidx,
+        sg_of,
+        gwords,
+        g_interfere,
+    }
+}
+
+/// The orders of a graph's blocks and components that [`mark_interference`]
+/// follows.
+struct Paths<'a> {
+    graph: &'a SuccGraph,
+    rpo: Vec<BlockId>,
+    comp: Vec<u32>,
+    comp_off: Vec<u32>,
+    comp_blocks: Vec<BlockId>,
+}
+
+impl<'a> Paths<'a> {
+    fn new(graph: &'a SuccGraph) -> Self {
+        let mut rpo = graph.postorder();
+        rpo.reverse();
+        let (comp, ncomp) = graph.scc();
+        let (comp_off, comp_blocks) = SuccGraph::blocks_by_comp(&comp, ncomp);
+        Paths {
+            graph,
+            rpo,
+            comp,
+            comp_off,
+            comp_blocks,
         }
     }
+
+    /// The blocks that `b` goes to, or with `forward` those that go to it.
+    fn sources(&self, b: BlockId, forward: bool) -> &[BlockId] {
+        if forward {
+            self.graph.preds_of(b)
+        } else {
+            self.graph.of(b)
+        }
+    }
+
+    /// Per component the bits that its blocks have in `own`, and those of
+    /// every block that it reaches, or with `forward` that reaches it.
+    /// Reachability is constant over a strongly connected component, so the
+    /// condensation settles in one sweep over the components in the id order
+    /// that `scc` guarantees: no fixed point, no dependence on the visit
+    /// order, and no re-visit when a bit arrives late.
+    fn reach(&self, own: &[u64], forward: bool) -> Vec<u64> {
+        let ncomp = self.comp_off.len() - 1;
+        let mut all = alloc::vec![0u64; ncomp];
+        for (bits, &c) in own.iter().zip(&self.comp) {
+            all[c as usize] |= bits;
+        }
+        for i in 0..ncomp {
+            // Ids ascend towards the sources and descend towards the sinks.
+            let c = if forward { ncomp - 1 - i } else { i };
+            let blocks = self.comp_off[c] as usize..self.comp_off[c + 1] as usize;
+            for &b in &self.comp_blocks[blocks] {
+                all[c] |= self.at(&all, b, forward);
+            }
+        }
+        all
+    }
+
+    /// The bits of `all`, from [`Self::reach`], at the edges of `b`.
+    fn at(&self, all: &[u64], b: BlockId, forward: bool) -> u64 {
+        (self.sources(b, forward).iter())
+            .fold(0, |bits, &t| bits | all[self.comp[t as usize] as usize])
+    }
+}
+
+/// Mark which groups interfere with those that the bits of `word` stand for:
+/// in the row of each group that has an access, `gwords` words in all.
+fn mark_interference(
+    paths: &Paths<'_>,
+    block_events: &[Vec<(u32, usize, u8)>],
+    (word, scoped_mask): (usize, u64),
+    (gwords, g_interfere): (usize, &mut [u64]),
+) {
+    // No bit for a group of another word.
+    let bit_of = |sg: usize| u64::from(sg / 64 == word) << (sg % 64);
+    let nb = block_events.len();
+    let mut g_read = alloc::vec![0u64; nb];
+    let mut g_event = alloc::vec![0u64; nb];
+    let mut g_escape = alloc::vec![0u64; nb];
+    // Per block: the groups whose last event in it is the end marker.
+    let mut g_end_last = alloc::vec![0u64; nb];
     for (b, evs) in block_events.iter().enumerate() {
         for &(_, sg, kind) in evs {
-            let bit = 1u64 << (sg % 64);
-            g_event[b * gwords + sg / 64] |= bit;
+            let bit = bit_of(sg);
+            g_event[b] |= bit;
             if kind & READ != 0 {
-                g_read[b * gwords + sg / 64] |= bit;
+                g_read[b] |= bit;
             }
             if kind & ESCAPE != 0 {
-                g_escape[b * gwords + sg / 64] |= bit;
+                g_escape[b] |= bit;
             }
             if kind & END != 0 {
-                g_end_last[b * gwords + sg / 64] |= bit;
+                g_end_last[b] |= bit;
             } else {
-                g_end_last[b * gwords + sg / 64] &= !bit;
+                g_end_last[b] &= !bit;
             }
         }
     }
@@ -813,113 +904,22 @@ fn group_interference(
     // swept in reverse postorder until stable -- a gen/kill problem settles
     // in a pass per loop level plus two, where a worklist re-walks the
     // blocks after each late bit; an unreachable block keeps the top.
-    let dead_out = |dead_in: &[u64], b: usize, w: usize| {
-        (dead_in[b * gwords + w] & !g_event[b * gwords + w]) | g_end_last[b * gwords + w]
-    };
-    let mut dead_in = alloc::vec![u64::MAX; nb * gwords];
-    let mut rpo = graph.postorder();
-    rpo.reverse();
-    let mut changed = true;
+    let dead_out = |dead_in: &[u64], b: usize| (dead_in[b] & !g_event[b]) | g_end_last[b];
+    let mut dead_in = alloc::vec![u64::MAX; nb];
+    let mut changed = scoped_mask != 0;
     while changed {
         changed = false;
-        for &b in &rpo {
-            let b = b as usize;
-            for w in 0..gwords {
-                let mut v = u64::MAX;
-                for &p in graph.preds_of(b as BlockId) {
-                    v &= dead_out(&dead_in, p as usize, w);
-                }
-                if v != dead_in[b * gwords + w] {
-                    dead_in[b * gwords + w] = v;
-                    changed = true;
-                }
-            }
+        for &b in &paths.rpo {
+            let preds = paths.graph.preds_of(b).iter();
+            let dead = preds.fold(u64::MAX, |d, &p| d & dead_out(&dead_in, p as usize));
+            changed |= dead != dead_in[b as usize];
+            dead_in[b as usize] = dead;
         }
     }
-    // Both relations are reachability -- nothing kills, so `r_in[b]`
-    // holds the reads of every block `b` reaches and `s_out[b]` the
-    // events of every block that reaches `b`. Reachability is constant
-    // over a strongly connected component, so the condensation settles
-    // each in one sweep over its components in the id order `scc`
-    // guarantees: no fixed point, no dependence on the visit order, and
-    // no re-visit when a bit arrives late.
-    let (comp, ncomp) = graph.scc();
-    let (comp_off, comp_blocks) = SuccGraph::blocks_by_comp(&comp, ncomp);
-    let cblocks = |c: usize| &comp_blocks[comp_off[c] as usize..comp_off[c + 1] as usize];
-    // Backward: a component's reads plus those of every component it
-    // reaches. Ids ascend towards the sources, so successors are settled.
-    let mut c_read = alloc::vec![0u64; ncomp * gwords];
-    let mut c_escape_ahead = alloc::vec![0u64; ncomp * gwords];
-    for b in 0..nb {
-        let c = comp[b] as usize;
-        for w in 0..gwords {
-            c_read[c * gwords + w] |= g_read[b * gwords + w];
-            c_escape_ahead[c * gwords + w] |= g_escape[b * gwords + w];
-        }
-    }
-    for c in 0..ncomp {
-        for &b in cblocks(c) {
-            for &t in graph.of(b) {
-                let d = comp[t as usize] as usize;
-                if d == c {
-                    continue;
-                }
-                for w in 0..gwords {
-                    c_read[c * gwords + w] |= c_read[d * gwords + w];
-                    c_escape_ahead[c * gwords + w] |= c_escape_ahead[d * gwords + w];
-                }
-            }
-        }
-    }
-    // Forward: a component's events and escapes plus those of every
-    // component that reaches it. Ids descend towards the sinks, so
-    // predecessors are settled.
-    let mut c_event = alloc::vec![0u64; ncomp * gwords];
-    let mut c_escape = alloc::vec![0u64; ncomp * gwords];
-    for b in 0..nb {
-        let c = comp[b] as usize;
-        for w in 0..gwords {
-            c_event[c * gwords + w] |= g_event[b * gwords + w];
-            c_escape[c * gwords + w] |= g_escape[b * gwords + w];
-        }
-    }
-    for c in (0..ncomp).rev() {
-        for &b in cblocks(c) {
-            for &p in graph.preds_of(b as BlockId) {
-                let d = comp[p as usize] as usize;
-                if d == c {
-                    continue;
-                }
-                for w in 0..gwords {
-                    c_event[c * gwords + w] |= c_event[d * gwords + w];
-                    c_escape[c * gwords + w] |= c_escape[d * gwords + w];
-                }
-            }
-        }
-    }
-    // Per-block edges of the two relations, the only form the
-    // interference walk below reads: what a block's successors still
-    // read, and what has already happened on entry to it.
-    let mut r_out = alloc::vec![0u64; nb * gwords];
-    let mut e_out = alloc::vec![0u64; nb * gwords];
-    let mut s_in = alloc::vec![0u64; nb * gwords];
-    let mut x_in = alloc::vec![0u64; nb * gwords];
-    for b in 0..nb {
-        for &t in graph.of(b as BlockId) {
-            let d = comp[t as usize] as usize;
-            for w in 0..gwords {
-                r_out[b * gwords + w] |= c_read[d * gwords + w];
-                e_out[b * gwords + w] |= c_escape_ahead[d * gwords + w];
-            }
-        }
-        for &p in graph.preds_of(b as BlockId) {
-            let d = comp[p as usize] as usize;
-            for w in 0..gwords {
-                s_in[b * gwords + w] |= c_event[d * gwords + w];
-                x_in[b * gwords + w] |= c_escape[d * gwords + w];
-            }
-        }
-    }
+    let c_read = paths.reach(&g_read, false);
+    let c_escape_ahead = paths.reach(&g_escape, false);
+    let c_event = paths.reach(&g_event, true);
+    let c_escape = paths.reach(&g_escape, true);
     // Group interference: walk each block's events backward; `live` holds
     // the groups still busy at the pc -- a later read reaches them, or,
     // for a scoped group, their end marker has not run yet -- and
@@ -927,61 +927,51 @@ fn group_interference(
     // of g at pc interferes with every other live group already started
     // at pc; two groups accessed by the same instruction interfere
     // directly.
-    let mut g_interfere = alloc::vec![0u64; nsg * gwords];
     for (b, evs) in block_events.iter().enumerate() {
         if evs.is_empty() {
             continue;
         }
+        let at = |all: &[u64], forward| paths.at(all, b as BlockId, forward);
+        let x_in = at(&c_escape, true);
+        // A scoped group dead at the exit has no value a later read can
+        // see: past its end marker a read is of a new instance (C17 6.2.4p6).
+        // It is busy at the exit unless dead there, once escaped on a path
+        // here or with an escape ahead.
+        let dead = scoped_mask & dead_out(&dead_in, b);
+        let escaped = x_in | g_escape[b] | at(&c_escape_ahead, false);
+        let mut live = (at(&c_read, false) | (scoped_mask & escaped)) & !dead;
+        if live | g_event[b] == 0 {
+            continue;
+        }
+        let s_in = at(&c_event, true);
         let mut first_ev: BTreeMap<usize, u32> = BTreeMap::new();
         let mut first_escape: BTreeMap<usize, u32> = BTreeMap::new();
-        for &(pc, sg, kind) in evs {
-            first_ev.entry(sg).or_insert(pc);
-            if kind & ESCAPE != 0 {
-                first_escape.entry(sg).or_insert(pc);
-            }
-        }
         // The events that start a scoped group's instance: its first after
         // its end marker, or in a block it enters dead, when that event
         // writes or takes the address. Before one, the group holds nothing
         // a later read can see. A read or escape there is of the instance
         // that ended: a `Return` reads the returned object past its marker.
         let mut fresh: BTreeSet<(u32, usize)> = BTreeSet::new();
-        let mut ended: BTreeMap<usize, bool> = BTreeMap::new();
-        for &(pc, sg, kind) in evs {
-            let bit = 1u64 << (sg % 64);
-            if scoped_mask[sg / 64] & bit == 0 {
-                continue;
+        let mut ended = dead_in[b];
+        for &(pc, sg, kind) in evs.iter().filter(|e| bit_of(e.1) != 0) {
+            let bit = bit_of(sg);
+            first_ev.entry(sg).or_insert(pc);
+            if kind & ESCAPE != 0 {
+                first_escape.entry(sg).or_insert(pc);
             }
-            let after_end = *ended
-                .entry(sg)
-                .or_insert(dead_in[b * gwords + sg / 64] & bit != 0);
-            if after_end && kind & (END | READ | ESCAPE) == 0 {
+            if scoped_mask & ended & bit != 0 && kind & (END | READ | ESCAPE) == 0 {
                 fresh.insert((pc, sg));
             }
-            ended.insert(sg, kind & END != 0);
-        }
-        let escaped_before = |sg: usize, pc: u32| {
-            x_in[b * gwords + sg / 64] & (1u64 << (sg % 64)) != 0
-                || first_escape.get(&sg).is_some_and(|&ep| ep < pc)
-        };
-        // A scoped group dead at the exit has no value a later read can
-        // see: past its end marker a read is of a new instance (C17 6.2.4p6).
-        let mut live: Vec<u64> = (0..gwords)
-            .map(|w| r_out[b * gwords + w] & !(scoped_mask[w] & dead_out(&dead_in, b, w)))
-            .collect();
-        // A scoped group is busy at the block's exit unless dead there, once
-        // escaped on a path here or with an escape ahead.
-        for w in 0..gwords {
-            let escaped = x_in[b * gwords + w] | g_escape[b * gwords + w] | e_out[b * gwords + w];
-            live[w] |= scoped_mask[w] & !dead_out(&dead_in, b, w) & escaped;
+            ended = if kind & END != 0 {
+                ended | bit
+            } else {
+                ended & !bit
+            };
         }
         // The groups whose first event in the block precedes the pc.
-        let mut before: Vec<u64> = alloc::vec![0; gwords];
+        let mut before = g_event[b];
         let mut firsts: Vec<(u32, usize)> = first_ev.iter().map(|(&sg, &pc)| (pc, sg)).collect();
         firsts.sort_unstable();
-        for &(_, sg) in &firsts {
-            before[sg / 64] |= 1u64 << (sg % 64);
-        }
         let mut i = evs.len();
         while i > 0 {
             let hi = i;
@@ -989,57 +979,38 @@ fn group_interference(
             while i > 0 && evs[i - 1].0 == pc {
                 i -= 1;
             }
-            while let Some(&(fp, sg)) = firsts.last()
-                && fp >= pc
-            {
-                before[sg / 64] &= !(1u64 << (sg % 64));
+            while let Some(&(_, sg)) = firsts.last().filter(|&&(fp, _)| fp >= pc) {
+                before &= !bit_of(sg);
                 firsts.pop();
             }
             let at_pc = &evs[i..hi];
-            for &(_, sg, kind) in at_pc {
-                if kind == START {
-                    continue;
-                }
-                let row = &mut g_interfere[sg * gwords..(sg + 1) * gwords];
-                for (w, cell) in row.iter_mut().enumerate() {
-                    let mut m = live[w] & (s_in[b * gwords + w] | before[w]);
-                    if w == sg / 64 {
-                        m &= !(1u64 << (sg % 64));
-                    }
-                    *cell |= m;
-                }
-                for &(_, other, okind) in at_pc {
-                    if other != sg && okind != START {
-                        row[other / 64] |= 1u64 << (other % 64);
-                    }
+            let accesses = || at_pc.iter().filter(|e| e.2 != START).map(|e| e.1);
+            let busy = accesses().fold(live & (s_in | before), |bits, sg| bits | bit_of(sg));
+            if busy != 0 {
+                for sg in accesses() {
+                    g_interfere[sg * gwords + word] |= busy & !bit_of(sg);
                 }
             }
-            for &(_, sg, kind) in at_pc {
+            for &(_, sg, kind) in at_pc.iter().filter(|e| bit_of(e.1) != 0) {
+                let bit = bit_of(sg);
                 if kind & (READ | ESCAPE) != 0 {
-                    live[sg / 64] |= 1u64 << (sg % 64);
+                    live |= bit;
                 }
                 // Before its marker the scoped group is busy, unless dead on
                 // entry to the block with no earlier event in it, or not yet
                 // escaped.
-                let dead = dead_in[b * gwords + sg / 64] & (1u64 << (sg % 64)) != 0;
+                let earlier = |at: &BTreeMap<usize, u32>| at.get(&sg).is_some_and(|&p| p < pc);
                 if kind & END != 0
-                    && (!dead || first_ev.get(&sg).is_some_and(|&fp| fp < pc))
-                    && escaped_before(sg, pc)
+                    && (dead_in[b] & bit == 0 || earlier(&first_ev))
+                    && (x_in & bit != 0 || earlier(&first_escape))
                 {
-                    live[sg / 64] |= 1u64 << (sg % 64);
+                    live |= bit;
                 }
                 if fresh.contains(&(pc, sg)) {
-                    live[sg / 64] &= !(1u64 << (sg % 64));
+                    live &= !bit;
                 }
             }
         }
-    }
-    symmetrize(&mut g_interfere, nsg, gwords);
-    GroupInterference {
-        sidx,
-        sg_of,
-        gwords,
-        g_interfere,
     }
 }
 
@@ -1551,14 +1522,13 @@ fn color_slots(
 ) -> (Vec<usize>, usize) {
     let n = slot_bit.len();
     let words = n.div_ceil(64);
-    let (exposed, stores) = slot_accesses(f, slot_bit);
-    let live_out = slot_live_out((graph, f.blocks.len()), n, (&exposed, &stores));
+    let accesses = Accesses::of(f, slot_bit);
     if n.saturating_mul(words) > MATRIX_MAX || super::thread_state::settings().spans {
         #[cfg(test)]
         super::thread_state::count(|w| w.coalesce_spanned += 1);
-        color_by_spans(f, slot_bit, (&exposed, &stores), &live_out)
+        color_by_spans(f, graph, &accesses)
     } else {
-        let interfere = scalar_interference(f, slot_bit, &live_out);
+        let interfere = scalar_interference(graph, &accesses);
         let mut greedy = Greedy::new(n);
         for i in 0..n {
             greedy.color(i, &interfere[i * words..(i + 1) * words], |_| true);
@@ -1567,84 +1537,125 @@ fn color_slots(
     }
 }
 
-/// The slots live out of each block. A slot read after a merge stays
-/// live back to its store on every path, so in a function of long-lived
-/// locals the relation is dense and a bit row a block is its compact
-/// form, each sweep over words. In one of thousands of block-scoped
-/// locals the rows hold a member or two each and take a bit a slot in
-/// every block; past `ROWS_MAX` words the sets are sought slot by slot
-/// first, and the rows are taken only if those lists would hold more.
-fn slot_live_out(
-    (graph, nb): (&SuccGraph, usize),
-    n: usize,
-    (exposed, stores): (&[Vec<BlockId>], &[Vec<BlockId>]),
-) -> LiveOut {
-    let words = n.div_ceil(64);
-    let rows = nb.saturating_mul(words);
-    let listed = (rows > super::mem2reg::ROWS_MAX)
-        .then(|| super::mem2reg::slot_live_lists(graph, nb, exposed, stores, rows, true, None))
-        .flatten();
-    let dense = || {
-        let mut gen_bits = alloc::vec![0u64; nb * words];
-        let mut kill = alloc::vec![0u64; nb * words];
-        for bit in 0..n {
-            for &b in &exposed[bit] {
-                gen_bits[b as usize * words + bit / 64] |= 1u64 << (bit % 64);
+/// The slots live out of each block, for 64 of them at a time, so that the
+/// tables have a word for each block. Most slots of a large function are live
+/// in a few blocks. A walk from the loads of a slot finds these blocks; one
+/// that finds too many is given up, and the slot is left to a sweep over the
+/// whole graph, which it shares with the others of its word.
+struct LiveOut<'a> {
+    graph: &'a SuccGraph,
+    accesses: &'a Accesses,
+    /// Per block the slots of the word that it stores, those live into it,
+    /// and those live out of it.
+    stored: Vec<u64>,
+    ins: Vec<u64>,
+    out: Vec<u64>,
+    /// The blocks that have a bit in one of the tables.
+    blocks: Vec<BlockId>,
+    /// The order of the sweeps, once there was one.
+    order: Vec<BlockId>,
+}
+
+impl<'a> LiveOut<'a> {
+    fn new(graph: &'a SuccGraph, accesses: &'a Accesses) -> Self {
+        let nb = accesses.of_block.len() - 1;
+        LiveOut {
+            graph,
+            accesses,
+            stored: alloc::vec![0; nb],
+            ins: alloc::vec![0; nb],
+            out: alloc::vec![0; nb],
+            blocks: Vec::new(),
+            order: Vec::new(),
+        }
+    }
+
+    /// To call before a block gets a bit.
+    fn note(&mut self, b: BlockId) {
+        let at = b as usize;
+        if self.stored[at] | self.ins[at] | self.out[at] == 0 {
+            self.blocks.push(b);
+        }
+    }
+
+    /// Fill the tables for the slots `word * 64` and up.
+    fn take(&mut self, word: usize) {
+        for b in self.blocks.drain(..) {
+            let b = b as usize;
+            (self.stored[b], self.ins[b], self.out[b]) = (0, 0, 0);
+        }
+        let slots = word * 64..self.accesses.exposed.len().min((word + 1) * 64);
+        let mut wide = 0;
+        for slot in slots {
+            let bit = 1u64 << (slot % 64);
+            for &b in &self.accesses.stores[slot] {
+                self.note(b);
+                self.stored[b as usize] |= bit;
             }
-            for &b in &stores[bit] {
-                kill[b as usize * words + bit / 64] |= 1u64 << (bit % 64);
+            if !self.walk(slot, bit) {
+                wide |= bit;
             }
         }
-        // Backward liveness to a fixed point off a worklist: a block is
-        // recomputed only when a successor's live-in grew, so the sweep
-        // count tracks loop depth rather than the block count. The
-        // dataflow is monotone from the empty set, so its least fixed
-        // point does not depend on the visit order.
-        let mut live_in = alloc::vec![0u64; nb * words];
-        let mut live_out = alloc::vec![0u64; nb * words];
-        let mut work: Vec<usize> = (0..nb).collect();
-        let mut queued = alloc::vec![true; nb];
+        if wide != 0 {
+            self.sweep(wide);
+        }
+    }
+
+    /// Mark the blocks that `slot` is live in, back from the loads that no
+    /// store of it precedes in their block. `false` if the walk was given up.
+    fn walk(&mut self, slot: usize, bit: u64) -> bool {
+        let mut left = self.out.len() / 64 + 64;
+        let mut work = self.accesses.exposed[slot].clone();
+        for &b in &work {
+            self.note(b);
+            self.ins[b as usize] |= bit;
+        }
+        let graph = self.graph;
         while let Some(b) = work.pop() {
-            queued[b] = false;
-            let mut grew = false;
-            for w in 0..words {
-                let mut out = 0u64;
-                for &s in graph.of(b as BlockId) {
-                    out |= live_in[s as usize * words + w];
+            for &p in graph.preds_of(b) {
+                let at = p as usize;
+                if self.out[at] & bit != 0 {
+                    continue;
                 }
-                live_out[b * words + w] = out;
-                let v = gen_bits[b * words + w] | (out & !kill[b * words + w]);
-                if v != live_in[b * words + w] {
-                    live_in[b * words + w] = v;
-                    grew = true;
+                if left == 0 {
+                    return false;
                 }
-            }
-            if grew {
-                for &p in graph.preds_of(b as BlockId) {
-                    if !queued[p as usize] {
-                        queued[p as usize] = true;
-                        work.push(p as usize);
-                    }
+                left -= 1;
+                self.note(p);
+                self.out[at] |= bit;
+                if (self.stored[at] | self.ins[at]) & bit == 0 {
+                    self.ins[at] |= bit;
+                    work.push(p);
                 }
             }
         }
-        live_out
-    };
-    match listed {
-        Some((_, out)) => {
-            #[cfg(test)]
-            super::thread_state::count(|w| w.coalesce_listed += 1);
-            #[cfg(debug_assertions)]
-            for (b, row) in dense().chunks(words).enumerate() {
-                let mut listed = alloc::vec![0u64; words];
-                for &r in &out[b] {
-                    listed[r as usize / 64] |= 1u64 << (r % 64);
-                }
-                debug_assert_eq!(listed, row, "live out of block {b}");
-            }
-            LiveOut::Lists(out)
+        true
+    }
+
+    /// Mark all blocks that the slots `wide` are live in, from what their
+    /// walks marked: the loads, and blocks that belong to the result. In
+    /// postorder a sweep for each level of loops and two more settle it.
+    fn sweep(&mut self, wide: u64) {
+        #[cfg(test)]
+        super::thread_state::count(|w| w.coalesce_swept += 1);
+        if self.order.is_empty() {
+            self.order = self.graph.backward_worklist();
+            self.order.reverse();
         }
-        None => LiveOut::Rows(dense()),
+        self.blocks.clear();
+        self.blocks.extend(0..self.out.len() as BlockId);
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &b in &self.order {
+                let at = b as usize;
+                let after = (self.graph.of(b).iter()).fold(0, |l, &s| l | self.ins[s as usize]);
+                self.out[at] |= after & wide;
+                let ins = self.ins[at] | (after & wide & !self.stored[at]);
+                changed |= ins != self.ins[at];
+                self.ins[at] = ins;
+            }
+        }
     }
 }
 
@@ -1780,39 +1791,73 @@ fn dwarf_moves(
     }
 }
 
-/// Per slot, the blocks with an upward-exposed use of it (a load before any
-/// store of the slot in the block) and the blocks that store it.
-fn slot_accesses(
-    f: &FunctionSsa,
-    slot_bit: &BTreeMap<i64, usize>,
-) -> (Vec<Vec<BlockId>>, Vec<Vec<BlockId>>) {
-    let n = slot_bit.len();
-    let mut exposed: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
-    let mut stores: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
-    for (b, blk) in f.blocks.iter().enumerate() {
-        let b = b as BlockId;
-        for inst in &f.insts[blk.inst_range.start as usize..blk.inst_range.end as usize] {
-            match inst {
-                Inst::LoadLocal { off, .. } => {
-                    if let Some(&bit) = slot_bit.get(off)
-                        && stores[bit].last() != Some(&b)
-                        && exposed[bit].last() != Some(&b)
-                    {
-                        exposed[bit].push(b);
+/// A load or a store of a scalar slot.
+#[derive(Clone, Copy)]
+struct Access {
+    at: u32,
+    slot: u32,
+    is_store: bool,
+}
+
+/// The accesses to the scalar slots, which are numbered.
+struct Accesses {
+    /// In the order of the blocks, and where those of each block begin.
+    all: Vec<Access>,
+    of_block: Vec<usize>,
+    /// Per slot the blocks with a load of it before any store of it there,
+    /// and the blocks that store it.
+    exposed: Vec<Vec<BlockId>>,
+    stores: Vec<Vec<BlockId>>,
+}
+
+impl Accesses {
+    fn of(f: &FunctionSsa, slot_bit: &BTreeMap<i64, usize>) -> Self {
+        let n = slot_bit.len();
+        let mut exposed: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
+        let mut stores: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
+        let (mut all, mut of_block) = (Vec::new(), alloc::vec![0]);
+        for (b, blk) in f.blocks.iter().enumerate() {
+            let b = b as BlockId;
+            for at in blk.inst_range.clone() {
+                let (off, is_store) = match &f.insts[at as usize] {
+                    Inst::LoadLocal { off, .. } => (off, false),
+                    Inst::StoreLocal { off, .. } => (off, true),
+                    _ => continue,
+                };
+                let Some(&slot) = slot_bit.get(off) else {
+                    continue;
+                };
+                if stores[slot].last() != Some(&b) {
+                    if is_store {
+                        stores[slot].push(b);
+                    } else if exposed[slot].last() != Some(&b) {
+                        exposed[slot].push(b);
                     }
                 }
-                Inst::StoreLocal { off, .. } => {
-                    if let Some(&bit) = slot_bit.get(off)
-                        && stores[bit].last() != Some(&b)
-                    {
-                        stores[bit].push(b);
-                    }
-                }
-                _ => {}
+                all.push(Access {
+                    at,
+                    slot: slot as u32,
+                    is_store,
+                });
             }
+            of_block.push(all.len());
+        }
+        Accesses {
+            all,
+            of_block,
+            exposed,
+            stores,
         }
     }
-    (exposed, stores)
+
+    fn slots(&self) -> usize {
+        self.exposed.len()
+    }
+
+    fn in_block(&self, b: BlockId) -> &[Access] {
+        let b = b as usize;
+        &self.all[self.of_block[b]..self.of_block[b + 1]]
+    }
 }
 
 /// Where the cells of a frame went: a cell that moved alone, or a run of
@@ -1893,28 +1938,13 @@ fn any_in(set: &BTreeSet<i64>, lo: i64, hi: i64) -> bool {
     set.range(lo..=hi).next().is_some()
 }
 
-/// The slots live out of each block: a bit row a block, or the slots' ranks.
-enum LiveOut {
-    Rows(Vec<u64>),
-    Lists(Vec<Vec<u32>>),
-}
-
-impl LiveOut {
-    /// Call `each` with every slot live out of block `b`, of `words` a row.
-    fn for_each(&self, b: usize, words: usize, mut each: impl FnMut(usize)) {
-        match self {
-            LiveOut::Lists(lists) => lists[b].iter().for_each(|&r| each(r as usize)),
-            LiveOut::Rows(rows) => {
-                for (w, &word) in rows[b * words..(b + 1) * words].iter().enumerate() {
-                    let mut bits = word;
-                    while bits != 0 {
-                        each(w * 64 + bits.trailing_zeros() as usize);
-                        bits &= bits - 1;
-                    }
-                }
-            }
-        }
-    }
+/// The numbers of the bits of a word, from the lowest.
+fn bits(mut word: u64) -> impl Iterator<Item = usize> {
+    core::iter::from_fn(move || {
+        let bit = (word != 0).then(|| word.trailing_zeros() as usize)?;
+        word &= word - 1;
+        Some(bit)
+    })
 }
 
 /// Limit the scalar interference matrix in [`coalesce_with_parameters`]
@@ -1929,47 +1959,28 @@ pub(crate) fn with_spans<R>(f: impl FnOnce() -> R) -> R {
     super::thread_state::with_settings(|s| s.spans = true, f)
 }
 
-/// The scalar slots' interference, a symmetric bit row a slot. Each block
-/// is walked backward from its live-out set: a `StoreLocal`'s slot interferes
-/// with every other live slot and leaves the set; a `LoadLocal`'s joins it.
-fn scalar_interference(
-    f: &FunctionSsa,
-    slot_bit: &BTreeMap<i64, usize>,
-    live_out: &LiveOut,
-) -> Vec<u64> {
-    let n = slot_bit.len();
+/// The scalar slots' interference, a symmetric bit row a slot. For each word
+/// of a row, each block is walked backward from the slots of the word that are
+/// live out of it: a store's slot interferes with every other live slot and
+/// leaves the set; a load's joins it.
+fn scalar_interference(graph: &SuccGraph, accesses: &Accesses) -> Vec<u64> {
+    let n = accesses.slots();
     let words = n.div_ceil(64);
     let mut interfere = alloc::vec![0u64; n * words];
-    let mut live = alloc::vec![0u64; words];
-    for (b, blk) in f.blocks.iter().enumerate() {
-        match live_out {
-            LiveOut::Rows(rows) => live.copy_from_slice(&rows[b * words..(b + 1) * words]),
-            LiveOut::Lists(_) => {
-                live.fill(0);
-                live_out.for_each(b, words, |r| live[r / 64] |= 1u64 << (r % 64));
-            }
-        }
-        let r = blk.inst_range.start as usize..blk.inst_range.end as usize;
-        for inst in f.insts[r].iter().rev() {
-            match inst {
-                Inst::StoreLocal { off, .. } => {
-                    if let Some(&bit) = slot_bit.get(off) {
-                        for w in 0..words {
-                            let mut m = live[w];
-                            if w == bit / 64 {
-                                m &= !(1u64 << (bit % 64));
-                            }
-                            interfere[bit * words + w] |= m;
-                        }
-                        live[bit / 64] &= !(1u64 << (bit % 64));
-                    }
+    let mut live_out = LiveOut::new(graph, accesses);
+    for word in 0..words {
+        live_out.take(word);
+        for &b in &live_out.blocks {
+            let mut live = live_out.out[b as usize];
+            for a in accesses.in_block(b).iter().rev() {
+                let slot = a.slot as usize;
+                let own = u64::from(slot / 64 == word) << (slot % 64);
+                live &= !own;
+                if a.is_store {
+                    interfere[slot * words + word] |= live;
+                } else {
+                    live |= own;
                 }
-                Inst::LoadLocal { off, .. } => {
-                    if let Some(&bit) = slot_bit.get(off) {
-                        live[bit / 64] |= 1u64 << (bit % 64);
-                    }
-                }
-                _ => {}
             }
         }
     }
@@ -1983,36 +1994,26 @@ fn scalar_interference(
 /// each it is live out of. A store of a slot lies in the span of each slot
 /// live there, so interfering slots overlap; by span start each takes the
 /// lowest color no overlapping span holds. Returns the colors and their count.
-fn color_by_spans(
-    f: &FunctionSsa,
-    slot_bit: &BTreeMap<i64, usize>,
-    (exposed, stores): (&[Vec<BlockId>], &[Vec<BlockId>]),
-    live_out: &LiveOut,
-) -> (Vec<usize>, usize) {
+fn color_by_spans(f: &FunctionSsa, graph: &SuccGraph, accesses: &Accesses) -> (Vec<usize>, usize) {
     use alloc::collections::BinaryHeap;
     use core::cmp::Reverse;
-    let n = slot_bit.len();
-    let words = n.div_ceil(64);
+    let n = accesses.slots();
     let mut span = alloc::vec![(u32::MAX, 0u32); n];
     let mut touch = |s: usize, at: u32| span[s] = (span[s].0.min(at), span[s].1.max(at));
-    for (b, blk) in f.blocks.iter().enumerate() {
-        for i in blk.inst_range.clone() {
-            if let Inst::LoadLocal { off, .. } | Inst::StoreLocal { off, .. } = &f.insts[i as usize]
-                && let Some(&s) = slot_bit.get(off)
-            {
-                touch(s, i);
-            }
-        }
-        live_out.for_each(b, words, |s| {
-            touch(s, blk.inst_range.end);
-            if stores[s].binary_search(&(b as BlockId)).is_err() {
-                touch(s, blk.inst_range.start);
-            }
-        });
+    for a in &accesses.all {
+        touch(a.slot as usize, a.at);
     }
-    for (s, blocks) in exposed.iter().enumerate() {
-        for &b in blocks {
-            touch(s, f.blocks[b as usize].inst_range.start);
+    let mut live_out = LiveOut::new(graph, accesses);
+    for word in 0..n.div_ceil(64) {
+        live_out.take(word);
+        for &b in &live_out.blocks {
+            let (b, range) = (b as usize, &f.blocks[b as usize].inst_range);
+            for bit in bits(live_out.out[b]) {
+                touch(word * 64 + bit, range.end);
+            }
+            for bit in bits(live_out.ins[b] | live_out.out[b] & !live_out.stored[b]) {
+                touch(word * 64 + bit, range.start);
+            }
         }
     }
     let mut order: Vec<usize> = (0..n).collect();
@@ -3372,6 +3373,50 @@ mod tests {
         );
     }
 
+    /// The relation of objects in different words of a row is that of objects
+    /// in one: those that are written first and read last keep apart from each
+    /// other and from those in between, which share one storage.
+    #[test]
+    fn many_objects_share_or_keep_their_storage() {
+        const OUTER: usize = 150;
+        const INNER: usize = 250;
+        let slot = |i: usize| -2 - 2 * i as i64;
+        // The kinds alternate, so each word has both.
+        let (outer, inner): (Vec<usize>, Vec<usize>) =
+            (0..OUTER + INNER).partition(|&i| i < 2 * OUTER && i % 2 == 0);
+        let mut insts: Vec<Inst> = Vec::new();
+        for &i in &outer {
+            let base = insts.len() as ValueId;
+            insts.extend(touch_group(slot(i), base).drain(..3));
+        }
+        for &i in &inner {
+            let base = insts.len() as ValueId;
+            insts.extend(touch_group(slot(i), base));
+        }
+        for k in 0..outer.len() {
+            insts.push(Inst::Load {
+                addr: 3 * k as ValueId + 1,
+                disp: 0,
+                kind: LoadKind::I64,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            });
+        }
+        let ret = insts.len() as ValueId - 1;
+        let mut f = one_block(insts, ret, 2 * (OUTER + INNER) as i64);
+        f.multi_cell_slots = (0..OUTER + INNER).map(|i| (slot(i), 2)).collect();
+        coalesce(&mut f, true, false);
+        assert_eq!(f.locals, 2 * (OUTER + 1) as i64);
+        let addresses: BTreeSet<i64> = (f.insts.iter())
+            .filter_map(|i| match i {
+                Inst::LocalAddr(slot) => Some(*slot),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(addresses.len(), OUTER + 1);
+    }
+
     fn local(off: i64, store: bool) -> Inst {
         match store {
             true => Inst::StoreLocal {
@@ -3389,6 +3434,92 @@ mod tests {
                 volatile: false,
             },
         }
+    }
+
+    /// Walks and sweeps find what the equations of liveness give, taken over
+    /// all blocks until nothing changes, on graphs with and without slots that
+    /// are live in too many blocks for a walk.
+    #[test]
+    fn slots_live_out_of_blocks_solve_the_equations() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        let swept = || crate::badc_codegen::ssa::thread_state::work().coalesce_swept;
+        let (before, mut words, mut live) = (swept(), 0, 0);
+        for round in 0..300 {
+            let (nb, n) = (1 + next([9, 90, 900][round % 3]), 1 + next(150));
+            // A block with no access of most slots makes long ranges.
+            let accesses = [4, 40, 1][round / 3 % 3] * n / nb.max(8) + 2;
+            let mut insts = alloc::vec![Inst::Imm(0)];
+            let mut blocks = Vec::new();
+            for b in 0..nb {
+                let lo = insts.len() as u32 - u32::from(b == 0);
+                for _ in 0..next(accesses) {
+                    insts.push(local(-1 - next(n) as i64, next(2) == 0));
+                }
+                let near = |k: usize| (b + k).min(nb - 1) as BlockId;
+                let end = match next(9) {
+                    0 => Terminator::Return(None),
+                    1..=4 => Terminator::Jmp(near(1)),
+                    k => Terminator::Bz {
+                        cond: 0,
+                        target: if k == 5 {
+                            next(nb) as BlockId
+                        } else {
+                            near(1 + next(4))
+                        },
+                        fall_through: near(1),
+                    },
+                };
+                blocks.push((lo, insts.len() as u32, end));
+            }
+            let f = multi_block(insts, blocks, n as i64);
+            let slot_bit: BTreeMap<i64, usize> = (0..n).map(|k| (-1 - k as i64, k)).collect();
+            let graph = SuccGraph::new(&f);
+            let accesses = Accesses::of(&f, &slot_bit);
+            let mut found = LiveOut::new(&graph, &accesses);
+            for word in 0..n.div_ceil(64) {
+                let member = |of: &[Vec<BlockId>], slot: usize, b: usize| {
+                    of[slot].binary_search(&(b as BlockId)).is_ok()
+                };
+                let slots = word * 64..n.min(word * 64 + 64);
+                let (mut ins, mut out) = (alloc::vec![0u64; nb], alloc::vec![0u64; nb]);
+                loop {
+                    let was = (ins.clone(), out.clone());
+                    for (b, slot) in (0..nb).flat_map(|b| slots.clone().map(move |s| (b, s))) {
+                        let bit = 1u64 << (slot % 64);
+                        out[b] |= (graph.of(b as BlockId).iter())
+                            .fold(0, |l, &s| l | ins[s as usize] & bit);
+                        let passes = out[b] & bit != 0 && !member(&accesses.stores, slot, b);
+                        if passes || member(&accesses.exposed, slot, b) {
+                            ins[b] |= bit;
+                        }
+                    }
+                    if was == (ins.clone(), out.clone()) {
+                        break;
+                    }
+                }
+                found.take(word);
+                assert!(found.ins == ins && found.out == out, "round {round}");
+                let listed: BTreeSet<BlockId> = found.blocks.iter().copied().collect();
+                assert_eq!(listed.len(), found.blocks.len(), "round {round}");
+                let marked = |b: &usize| ins[*b] | out[*b] | found.stored[*b] != 0;
+                assert!(
+                    (0..nb)
+                        .filter(marked)
+                        .all(|b| listed.contains(&(b as BlockId)))
+                );
+                live += out.iter().map(|w| w.count_ones()).sum::<u32>();
+                words += 1;
+            }
+        }
+        let swept = swept() - before;
+        assert!(swept > 50 && swept < words - 50, "{swept} of {words} words");
+        assert!(live > 100_000, "{live} members");
     }
 
     /// Random flow graphs of loads and stores of up to 12 slots: two slots
@@ -3425,13 +3556,10 @@ mod tests {
             }
             let f = multi_block(insts, blocks, n as i64);
             let slot_bit: BTreeMap<i64, usize> = (0..n).map(|k| (-1 - k as i64, k)).collect();
-            let (exposed, stores) = slot_accesses(&f, &slot_bit);
             let graph = SuccGraph::new(&f);
-            let lists = crate::badc_codegen::ssa::mem2reg::slot_live_lists;
-            let (_, out) = lists(&graph, nb, &exposed, &stores, usize::MAX, true, None).unwrap();
-            let live = LiveOut::Lists(out);
-            let apart = scalar_interference(&f, &slot_bit, &live);
-            let (color, ncolors) = color_by_spans(&f, &slot_bit, (&exposed, &stores), &live);
+            let accesses = Accesses::of(&f, &slot_bit);
+            let apart = scalar_interference(&graph, &accesses);
+            let (color, ncolors) = color_by_spans(&f, &graph, &accesses);
             for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))) {
                 assert!(color[i] < ncolors);
                 if apart[i] >> j & 1 == 1 {

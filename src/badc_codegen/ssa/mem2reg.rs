@@ -1142,9 +1142,7 @@ fn slot_live_in_sets_within(
             comp: &comp,
             reach: &reach,
         };
-        if let Some((lists, _)) =
-            slot_live_lists(&graph, nblocks, &exposed, &stores, rows, false, Some(cut))
-        {
+        if let Some(lists) = slot_live_lists(&graph, nblocks, (&exposed, &stores), rows, cut) {
             let sets = LiveInSets::Lists(lists);
             return SlotLiveIn { rank, sets };
         }
@@ -1196,7 +1194,7 @@ fn slot_live_in_sets_within(
 /// never leads to a larger one, and per slot the first component no
 /// store of it reaches.
 #[derive(Clone, Copy)]
-pub(crate) struct Reach<'a> {
+struct Reach<'a> {
     comp: &'a [u32],
     reach: &'a [u32],
 }
@@ -1208,32 +1206,26 @@ impl Reach<'_> {
 }
 
 /// The ranks of the slots in a set, ascending, for each block.
-pub(crate) type SlotLists = Vec<Vec<u32>>;
+type SlotLists = Vec<Vec<u32>>;
 
-/// The live-in sets as a list of ranks a block and, with `outs`, the
-/// live-out sets as well, or `None` once they hold more than `most`
-/// members. `exposed[r]` are the blocks that load slot `r` ahead of any
-/// store of it and `stores[r]` the blocks that store it. A slot is live
-/// into the blocks its exposed loads are in and, back from each of those,
-/// out of every predecessor and into each that does not store it: the
-/// least fixed point the rows' dataflow reaches, one slot at a time.
-/// With `cut`, the walk stops at a block past every store of the slot.
-pub(crate) fn slot_live_lists(
+/// The live-in sets as a list of ranks a block, or `None` once they hold
+/// more than `most` members. `exposed[r]` are the blocks that load slot `r`
+/// ahead of any store of it and `stores[r]` the blocks that store it. A slot
+/// is live into the blocks its exposed loads are in and, back from each of
+/// those, into every predecessor that does not store it: the least fixed
+/// point the rows' dataflow reaches, one slot at a time. The walk stops at a
+/// block past every store of the slot.
+fn slot_live_lists(
     graph: &SuccGraph,
     nblocks: usize,
-    exposed: &[Vec<BlockId>],
-    stores: &[Vec<BlockId>],
+    (exposed, stores): (&[Vec<BlockId>], &[Vec<BlockId>]),
     most: usize,
-    outs: bool,
-    cut: Option<Reach<'_>>,
-) -> Option<(SlotLists, SlotLists)> {
-    let past = |r: usize, b: usize| cut.is_some_and(|c| c.past(r, b));
-    let mut ins: Vec<Vec<u32>> = alloc::vec![Vec::new(); nblocks];
-    let mut out: Vec<Vec<u32>> = alloc::vec![Vec::new(); if outs { nblocks } else { 0 }];
+    cut: Reach<'_>,
+) -> Option<SlotLists> {
+    let mut ins: SlotLists = alloc::vec![Vec::new(); nblocks];
     // The slot, by rank plus one, each block was last marked for.
     let mut stored: Vec<u32> = alloc::vec![0; nblocks];
     let mut live: Vec<u32> = alloc::vec![0; nblocks];
-    let mut left: Vec<u32> = alloc::vec![0; if outs { nblocks } else { 0 }];
     let mut work: Vec<BlockId> = Vec::new();
     let mut members = 0usize;
     for r in 0..exposed.len() {
@@ -1241,7 +1233,7 @@ pub(crate) fn slot_live_lists(
         for &b in &stores[r] {
             stored[b as usize] = mark;
         }
-        for &b in exposed[r].iter().filter(|&&b| !past(r, b as usize)) {
+        for &b in exposed[r].iter().filter(|&&b| !cut.past(r, b as usize)) {
             live[b as usize] = mark;
             ins[b as usize].push(r as u32);
             work.push(b);
@@ -1250,12 +1242,7 @@ pub(crate) fn slot_live_lists(
         while let Some(b) = work.pop() {
             for &p in graph.preds_of(b) {
                 let p = p as usize;
-                if outs && left[p] != mark {
-                    left[p] = mark;
-                    out[p].push(r as u32);
-                    members += 1;
-                }
-                if stored[p] != mark && live[p] != mark && !past(r, p) {
+                if stored[p] != mark && live[p] != mark && !cut.past(r, p) {
                     live[p] = mark;
                     ins[p].push(r as u32);
                     work.push(p as BlockId);
@@ -1267,7 +1254,7 @@ pub(crate) fn slot_live_lists(
             return None;
         }
     }
-    Some((ins, out))
+    Some(ins)
 }
 
 // TODO: per-arch lowering of `Inst::Phi`: IR position is a no-op;

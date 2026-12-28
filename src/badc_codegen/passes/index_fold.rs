@@ -168,7 +168,7 @@ pub(crate) fn fold_indexed_disp(func: &mut FunctionSsa) {
                 let all_indexed = base_uses.get(&base).copied().unwrap_or(0) == total;
                 if (free_base || all_indexed)
                     && let Some(cand) = new_disp.checked_add(offset)
-                    && cand.abs() <= 0x0FFF_FFFF
+                    && cand.unsigned_abs() <= 0x0FFF_FFFF
                 {
                     new_base = orig_base;
                     new_disp = cand;
@@ -177,7 +177,7 @@ pub(crate) fn fold_indexed_disp(func: &mut FunctionSsa) {
             if let Some((lhs, offset)) = const_off(&func.insts, index)
                 && let Some(delta) = offset.checked_mul(i64::from(scale))
                 && let Some(cand) = new_disp.checked_add(delta)
-                && cand.abs() <= 0x0FFF_FFFF
+                && cand.unsigned_abs() <= 0x0FFF_FFFF
             {
                 new_index = lhs;
                 new_disp = cand;
@@ -609,8 +609,7 @@ fn foldable_displaced_addresses(
             uses.get(p).is_some_and(|u| {
                 u.len() == total as usize
                     && u.iter().all(|&(w, d, bounded)| {
-                        displacement_reaches(c + d, w, bounded, mode)
-                            && i32::try_from(c + d).is_ok()
+                        displacement_reaches(c.checked_add(d), w, bounded, mode)
                     })
             })
         })
@@ -618,12 +617,15 @@ fn foldable_displaced_addresses(
 }
 
 /// Whether a `w`-byte access reaches byte offset `off` through its
-/// displacement. Under `X86_64` (`disp32`), any signed offset up to 1 GiB
-/// (leaving headroom for frame offsets and split widths) fits. Under `Wasm`,
-/// `memarg.offset` adds as unsigned 33-bit (no wrapping), so negative offsets
-/// are forbidden. Otherwise AArch64's unsigned 12-bit scaled / signed 9-bit
-/// unscaled limits apply.
-fn displacement_reaches(off: i64, w: u8, bounded: bool, mode: DispMode) -> bool {
+/// displacement, which has 32 bits. Under `X86_64` (`disp32`), any signed
+/// offset up to 1 GiB (leaving headroom for frame offsets and split widths)
+/// fits. Under `Wasm`, `memarg.offset` adds as unsigned 33-bit (no wrapping),
+/// so negative offsets are forbidden. Otherwise AArch64's unsigned 12-bit
+/// scaled / signed 9-bit unscaled limits apply.
+fn displacement_reaches(off: Option<i64>, w: u8, bounded: bool, mode: DispMode) -> bool {
+    let Some(off) = off.filter(|&off| i32::try_from(off).is_ok()) else {
+        return false;
+    };
     match mode {
         DispMode::X86_64 => off.abs() <= 0x3FFF_FFFF && (off + i64::from(w)).abs() <= 0x3FFF_FFFF,
         DispMode::Wasm => off >= 0 && off + i64::from(w) <= 0x3FFF_FFFF,
@@ -893,10 +895,9 @@ fn rebase_on_steps_with_mode(func: &mut FunctionSsa, mode: DispMode) {
                 _ => None,
             };
             access.is_some_and(|(disp, w, align)| {
-                let off = i64::from(disp) - k;
-                let ok =
-                    displacement_reaches(off, w, align != 0, mode) && i32::try_from(off).is_ok();
-                if ok {
+                let off = i64::from(disp).checked_sub(k);
+                let ok = displacement_reaches(off, w, align != 0, mode);
+                if let Some(off) = off.filter(|_| ok) {
                     moved.push((at as usize, q, off as i32));
                 }
                 ok
@@ -1087,10 +1088,10 @@ mod tests {
 
     use crate::badc_codegen::ir::Block;
 
-    /// One block over `insts` returning its last value, after the fold.
-    fn folded(insts: alloc::vec::Vec<Inst>) -> alloc::vec::Vec<Inst> {
+    /// One block over `insts` returning its last value.
+    fn block_of(insts: alloc::vec::Vec<Inst>) -> FunctionSsa {
         let n = insts.len() as u32;
-        let mut funcs = vec![FunctionSsa {
+        FunctionSsa {
             inst_src: vec![crate::badc_codegen::ir::InstSrc::default(); insts.len()],
             f32_values: vec![false; insts.len()].into(),
             insts: insts.into(),
@@ -1102,7 +1103,12 @@ mod tests {
             }]
             .into(),
             ..Default::default()
-        }];
+        }
+    }
+
+    /// [`block_of`] after the fold.
+    fn folded(insts: alloc::vec::Vec<Inst>) -> alloc::vec::Vec<Inst> {
+        let mut funcs = vec![block_of(insts)];
         run(&mut funcs);
         funcs.pop().unwrap().insts.to_vec()
     }
@@ -1529,5 +1535,38 @@ mod tests {
         assert_eq!(form(&load(0, 1), true), "None");
         assert_eq!(form(&load(0, 1), false), local(0));
         assert_eq!(form(&Inst::Imm(0), false), "None");
+    }
+
+    /// A displacement takes the constant of an index if it reaches that far.
+    /// The most negative constant, which has no opposite, stays as well.
+    #[test]
+    fn a_displacement_takes_what_it_reaches_from_an_index() {
+        let access = |rhs_imm| {
+            let index = Inst::BinopI {
+                op: BinOp::Add,
+                lhs: 1,
+                rhs_imm,
+            };
+            let load = Inst::LoadIndexed {
+                base: 0,
+                index: 2,
+                index_ext: IndexExt::None,
+                scale: 1,
+                disp: 0,
+                kind: LoadKind::U8,
+                abs_base: false,
+            };
+            let pointer = |idx| param(idx, LoadKind::I64);
+            let mut func = block_of(vec![pointer(0), pointer(1), index, load]);
+            fold_indexed_disp(&mut func);
+            match func.insts[3] {
+                Inst::LoadIndexed { index, disp, .. } => (index, disp),
+                ref other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(access(24), (1, 24));
+        for far in [i64::MIN, i64::MIN + 1, i64::MAX, 1 << 40] {
+            assert_eq!(access(far), (2, 0), "{far:#x}");
+        }
     }
 }

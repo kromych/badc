@@ -1513,3 +1513,42 @@ fn main() {
 }
 -- error
 4:22 attempt to compute `i8::MIN / -1_i8`, which would overflow
+== operands in constants that are no values of their types
+use std::mem::transmute;
+const fn read_bool(byte: &u8) -> bool {
+    unsafe { *(byte as *const u8 as *const bool) }
+}
+const CONDITION: u32 = unsafe { if *(&3u8 as *const u8 as *const bool) { 1 } else { 0 } };
+const CAST: u32 = unsafe { *(&3u8 as *const u8 as *const bool) as u32 };
+const EQUAL: bool = unsafe { *(&3u8 as *const u8 as *const bool) == true };
+const NOT: bool = unsafe { !*(&3u8 as *const u8 as *const bool) };
+const CHAR: u32 = unsafe { *(&0xD800u32 as *const u32 as *const char) as u32 };
+const LESS: bool = unsafe { *(&0x110000u32 as *const u32 as *const char) < 'a' };
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Small {
+    One = 1,
+    Two = 2,
+}
+#[derive(Clone, Copy)]
+#[repr(u16)]
+enum Wide {
+    One = 1,
+    Two = 0x102,
+}
+const TAG: u8 = unsafe { *(&3u8 as *const u8 as *const Small) as u8 };
+#[rustfmt::skip]
+const WIDE: u8 = unsafe { match *(&3u16 as *const u16 as *const Wide) { Wide::One => 1, Wide::Two => 2 } };
+const FINE: (bool, u32, u8) = (read_bool(&1), unsafe { transmute::<u32, char>(97) } as u32, Small::Two as u8);
+fn main() {
+    let _ = (FINE, Small::One, Wide::One);
+}
+-- errors
+5:36 interpreting an invalid 8-bit value as a bool: 0x03
+6:28 interpreting an invalid 8-bit value as a bool: 0x03
+7:30 interpreting an invalid 8-bit value as a bool: 0x03
+8:28 interpreting an invalid 8-bit value as a bool: 0x03
+9:28 interpreting an invalid 32-bit value as a char: 0x0000d800
+10:29 interpreting an invalid 32-bit value as a char: 0x00110000
+23:26 enum value has invalid tag: 0x03
+25:* *

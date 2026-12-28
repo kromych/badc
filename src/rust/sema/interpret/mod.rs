@@ -787,6 +787,20 @@ impl Machine<'_> {
         }
     }
 
+    /// The number that a value of the type `ty` is. Not each one is a `bool` or a `char`.
+    fn scalar(&self, value: &Image, ty: TypeId, kind: IntKind, span: Span) -> Eval<i128> {
+        let number = self.integer(value, kind, span)?;
+        match self.sema.types.get(ty) {
+            TypeKind::Bool => self.truth_of(value, span).map(i128::from),
+            TypeKind::Char if char::from_u32(number as u32).is_none() => {
+                let message =
+                    format!("interpreting an invalid 32-bit value as a char: {number:#010x}");
+                self.fail(span, message)
+            }
+            _ => Ok(number),
+        }
+    }
+
     fn truth(&mut self, e: &HirExpr) -> Eval<bool> {
         let value = self.expr(e)?;
         self.truth_of(&value, e.span)
@@ -1288,7 +1302,7 @@ impl Machine<'_> {
         }
         let own = scalar.kind();
         let kind = own.fixed(self.word());
-        let a = self.integer(left, own, span)?;
+        let a = self.scalar(left, lhs, own, span)?;
         if matches!(op, BinOpKind::Shl | BinOpKind::Shr) {
             let by_kind = match Scalar::of(&self.sema.types, rhs) {
                 Some(scalar) => scalar.kind(),
@@ -1308,7 +1322,7 @@ impl Machine<'_> {
             }
             return Ok(Image::number(value as u128, size));
         }
-        let b = self.integer(right, own, span)?;
+        let b = self.scalar(right, rhs, own, span)?;
         if let Some(b) = scalar::holds(op, Some(scalar::compare(kind, a, b))) {
             return Ok(truth(b));
         }
@@ -1541,7 +1555,7 @@ impl Machine<'_> {
                 Self::of_float(f, size)
             }
             _ => {
-                let n = self.integer(&value, source.kind(), span)?;
+                let n = self.scalar(&value, from, source.kind(), span)?;
                 Image::number(n as u128, size)
             }
         })
@@ -1623,9 +1637,13 @@ impl Machine<'_> {
                 }
             }
         };
-        match en.variant_with(bits) {
-            Some(index) => Ok(index),
-            None => self.fail(span, "a constant has an invalid value of an enum"),
+        match (en.variant_with(bits), bits, en.tag_place()) {
+            (Some(index), ..) => Ok(index),
+            (None, Some(tag), Some((_, kind))) => {
+                let width = 2 + 2 * kind.bytes() as usize;
+                self.fail(span, format!("enum value has invalid tag: {tag:#0width$x}"))
+            }
+            _ => self.fail(span, "a constant has an invalid value of an enum"),
         }
     }
 

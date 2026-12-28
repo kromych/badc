@@ -861,16 +861,16 @@ fn debug_line_has_per_statement_rows() {
 #[test]
 #[cfg(feature = "optimizer")]
 fn promoted_local_has_empty_location() {
-    let src = "long f(long n){ long base = n + 100; long keep = n; long *pk = &keep;\
+    let src = "long *seen; long f(long n){ long base = n + 100; long keep = n; seen = &keep;\
                long acc = 0; long i = 0;\
-               while (i < 3) { acc = acc + base + *pk; i = i + 1; } return acc; }\
+               while (i < 3) { acc = acc + base + *seen; i = i + 1; } return acc; }\
                int main(void){ return (int)f(5); }";
     let path = build_signed_mach_o_opt(src, "promoted_local_loc", true);
     let Some(out) = dwarfdump_debug_info(&path) else {
         return;
     };
     // `base` is address-free -> promoted; its location is empty.
-    // `keep` has its address taken (`pk`), so it stays in the frame
+    // `keep` has its address in another object, so it stays in the frame
     // with a real fbreg location. Both checks are scoped to the
     // variable's own DIE so unrelated subprograms can't satisfy them.
     let loc_of = |name: &str| {

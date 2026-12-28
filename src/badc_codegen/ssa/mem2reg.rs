@@ -2395,13 +2395,17 @@ fn split_address_phi_loads(func: &mut FunctionSsa) -> bool {
 
 /// Promote the function's promotable slots; returns them. A store of an
 /// undefined value to a slot left in memory goes, so the passes after do
-/// not take it for a write of the object. A phi of addresses the promotion
-/// forms -- a pointer local choosing an object -- is split as one already
-/// in the tape is, and the objects it frees are promoted.
+/// not take it for a write of the object. An object whose address was held in
+/// a promoted slot is then accessed at that address itself, or at a phi of
+/// addresses, which is split as one already in the tape is; the objects that
+/// this frees are promoted in turn.
 pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
     let mut promoted = promote(func);
-    if !promoted.is_empty() && split_address_phi_loads(func) {
-        promoted.extend(promote(func));
+    let mut any = !promoted.is_empty();
+    while any && (split_address_phi_loads(func) | fold_direct_slot_accesses(func)) {
+        let more = promote(func);
+        any = !more.is_empty();
+        promoted.extend(more);
     }
     drop_undefined_stores(func);
     promoted
@@ -2413,14 +2417,15 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
 /// like one no address names. The forms are kept for a scalar slot whose
 /// every access is then whole and of one width; an aggregate's accesses,
 /// and one bounded below its width, keep the address
-/// ([`crate::badc_codegen::passes::index_fold::local_form`]).
-fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
+/// ([`crate::badc_codegen::passes::index_fold::local_form`]). Gives whether
+/// there is one.
+fn fold_direct_slot_accesses(func: &mut FunctionSsa) -> bool {
     use crate::badc_codegen::passes::index_fold::local_form;
     let mut direct: Vec<bool> = (func.insts.iter())
         .map(|i| matches!(i, Inst::LocalAddr(_)))
         .collect();
     if !direct.contains(&true) {
-        return;
+        return false;
     }
     let mut escape = |op: ValueId| {
         if let Some(d) = direct.get_mut(op as usize) {
@@ -2459,7 +2464,7 @@ fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
         }
     }
     if folded.is_empty() {
-        return;
+        return false;
     }
     // Per slot: the one width its accesses take, whole; 0 for another shape.
     let mut width: alloc::collections::BTreeMap<i64, u8> = alloc::collections::BTreeMap::new();
@@ -2493,6 +2498,7 @@ fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
             func.insts[v] = original;
         }
     }
+    !keep.is_empty()
 }
 
 /// Insert a phi at each iterated-dominance-frontier block of a promoted
@@ -2727,7 +2733,7 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
         return Vec::new();
     }
     let _ = split_address_phi_loads(func);
-    fold_direct_slot_accesses(func);
+    let _ = fold_direct_slot_accesses(func);
     // A non-zero `AllocaInit` moves sp at runtime, but both the fixed
     // locals and the allocator spills are then frame-pointer-relative
     // (`Frame::dynamic_sp`); only the alloca storage rides sp, reached

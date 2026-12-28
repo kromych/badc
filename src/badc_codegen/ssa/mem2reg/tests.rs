@@ -577,6 +577,65 @@ fn a_phi_naming_its_later_predecessor_first_reads_each_object() {
     );
 }
 
+/// `x = param; p = &x; q = &p; return **q`: once `q` is a value, `p` is read
+/// at its address, and then `x` is.
+#[test]
+fn an_object_behind_a_promoted_pointer_is_promoted() {
+    let store = |off, value| Inst::StoreLocal {
+        disp: 0,
+        off,
+        value,
+        kind: StoreKind::I64,
+        volatile: false,
+        nsw: false,
+    };
+    let load = |addr| Inst::Load {
+        addr,
+        disp: 0,
+        kind: LoadKind::I64,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    };
+    let insts = alloc::vec![
+        Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64
+        },
+        store(-1, 0),
+        Inst::LocalAddr(-1),
+        store(-2, 2),
+        Inst::LocalAddr(-2),
+        store(-3, 4),
+        Inst::LoadLocal {
+            disp: 0,
+            off: -3,
+            kind: LoadKind::I64,
+            volatile: false,
+        },
+        load(6),
+        load(7),
+    ];
+    let blocks = alloc::vec![Block {
+        start_pc: 0,
+        term_src: Default::default(),
+        inst_range: 0..9,
+        terminator: Terminator::Return(Some(8)),
+    }];
+    let mut f = func_with(insts, blocks);
+    f.locals = 3;
+    let mut promoted = run(&mut f);
+    promoted.sort_unstable();
+    assert_eq!(promoted, [-3, -2, -1]);
+    let Terminator::Return(Some(mut r)) = f.blocks[0].terminator else {
+        panic!("{:?}", f.blocks[0].terminator)
+    };
+    while let Inst::Copy { value, .. } = f.insts[r as usize] {
+        r = value;
+    }
+    assert_eq!(r, 0, "{:?}", f.insts);
+}
+
 /// Block 0 branches to blocks 1 and 2; block 1 stores 7 in object -1
 /// and passes its address to block 3's phi, block 2 passes the pointer
 /// parameter, and block 3 loads through the phi. `jump` is block 2's

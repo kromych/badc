@@ -676,6 +676,63 @@ fn main() {}
     }
 }
 
+/// The reference that an iterator returns in `Some` is not tested again: the loop, which begins at
+/// the first label, tests its end and what its body tests. A reference that comes from elsewhere is
+/// tested.
+#[test]
+fn a_loop_over_a_slice_tests_no_reference() {
+    const PROGRAM: &str = r#"
+#[unsafe(export_name = "find")]
+pub fn find(xs: &[u32], k: u32) -> usize {
+    let mut n = 0;
+    for x in xs {
+        if *x == k { break; }
+        n += 1;
+    }
+    n
+}
+#[unsafe(export_name = "given")]
+pub fn given(x: Option<&u32>) -> u32 { match x { Some(x) => *x, None => 7 } }
+#[unsafe(export_name = "checked")]
+pub unsafe fn checked(x: *const u32) -> u32 { match unsafe { x.as_ref() } { Some(x) => *x, None => 7 } }
+fn main() {}
+"#;
+    let dir = TempDir::new("badc-cli-rust-some");
+    let src = dir.join("s.rs");
+    std::fs::write(&src, PROGRAM).unwrap();
+    for target in ["linux-x64", "linux-aarch64"] {
+        let target = format!("--target={target}");
+        let args = ["--edition", "2024", "-O", &target, "-S", "-o", "-"];
+        let out = badc().args(args).arg(&src).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        for (name, expected) in [("find", 2), ("given", 1), ("checked", 1)] {
+            let label = format!("{name}:");
+            let body = text.lines().skip_while(|l| l.trim() != label).skip(1);
+            let body: Vec<&str> = body
+                .take_while(|l| !l.ends_with(':') || l.starts_with('.'))
+                .skip_while(|l| name == "find" && !l.starts_with('.'))
+                .collect();
+            let is_test = |l: &&&str| {
+                l.split_whitespace().any(|w| {
+                    let jumps = w.starts_with('j') && w != "jmp" && w.len() < 5;
+                    jumps
+                        || w.starts_with("b.")
+                        || w.starts_with("cb")
+                        || w.starts_with("tb")
+                        || w.starts_with("csel")
+                })
+            };
+            let tests = body.iter().filter(is_test).count();
+            assert_eq!(tests, expected, "{target} {name}: {body:#?}");
+        }
+    }
+}
+
 /// Volatile accesses all happen, as often and in the order that the program states, each with
 /// the width of its type, and a loop reads again each time.
 #[test]

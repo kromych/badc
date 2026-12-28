@@ -1031,6 +1031,7 @@ fn run_one_with(
                 | Inst::Bswap { .. }
                 | Inst::BitCount { .. }
                 | Inst::Copy { .. }
+                | Inst::NonZero(_)
                 | Inst::FpCast { .. }
                 | Inst::ParamRef { .. }
                 | Inst::ParamPart { .. }
@@ -2124,6 +2125,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                 | Inst::Bswap { .. }
                 | Inst::BitCount { .. }
                 | Inst::Copy { .. }
+                | Inst::NonZero(_)
                 | Inst::FpCast { .. }
                 | Inst::ParamRef { .. }
                 | Inst::ParamPart { .. }

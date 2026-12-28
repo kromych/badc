@@ -1516,6 +1516,7 @@ fn inst_effect_class(inst: &Inst, direct_param_ref: bool) -> EffectClass {
         | Inst::BlockAddr(_)
         | Inst::LocalAddr(_)
         | Inst::Copy { .. }
+        | Inst::NonZero(_)
         | Inst::Extend { .. }
         | Inst::Select { .. }
         | Inst::ParamRef { .. }

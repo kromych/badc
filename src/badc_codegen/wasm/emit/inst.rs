@@ -95,7 +95,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.store_dst(v);
             }
 
-            Inst::Copy { value, .. } => {
+            Inst::Copy { value, .. } | Inst::NonZero(value) => {
                 let dst_ty = self.val_type(v);
                 if self.is_self_move(v, *value, dst_ty) {
                     return Ok(());

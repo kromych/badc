@@ -699,8 +699,15 @@ const TO_BULK_MEMORY: Pass = Pass {
     run: |cx, funcs| passes::mem_calls::to_bulk_memory(funcs, cx.program),
 };
 
+const DROP_NONZERO: Pass = Pass {
+    name: "passes::nonzero::drop_facts",
+    when: walked,
+    run: |_, funcs| super::pool::for_each_mut(funcs, passes::nonzero::drop_facts),
+};
+
 /// -O0.
 pub(crate) static O0: &[Pass] = &[
+    DROP_NONZERO,
     TO_BULK_MEMORY,
     // An `always_inline` function inlines at every optimization level; at
     // -O0 the inliner takes those calls alone.
@@ -1205,6 +1212,8 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: ipsccp,
     },
+    // No branch is left for them to decide.
+    DROP_NONZERO,
     DROP_UNREACHABLE_STATICS,
     // Frame compaction after inlining, promotion, and the branch
     // folds: slots with no remaining reference are dropped and the

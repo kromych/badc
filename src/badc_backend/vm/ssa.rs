@@ -1935,7 +1935,7 @@ pub(super) fn run_inst<H: Host>(
             frame.regs[v as usize] = eval::eval_extend(raw, *kind);
             return Ok(());
         }
-        Inst::Copy { value, .. } => {
+        Inst::Copy { value, .. } | Inst::NonZero(value) => {
             frame.regs[v as usize] = frame.regs[*value as usize];
             return Ok(());
         }

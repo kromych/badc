@@ -255,7 +255,7 @@ fn compute_high_observed_through(
                 parts.iter().for_each(|&p| observe(&mut hi, &mut work, p))
             }
             // A split live range observes exactly the bits its readers need.
-            Inst::Copy { .. } => {}
+            Inst::Copy { .. } | Inst::NonZero(_) => {}
             Inst::ParentLocalAddr { establisher, .. } => {
                 observe_addr(&mut hi, &mut work, *establisher)
             }
@@ -529,7 +529,9 @@ fn compute_high_observed_through(
                 observe(&mut hi, &mut work, *lhs);
                 observe(&mut hi, &mut work, *rhs);
             }
-            Inst::Neg(v) | Inst::Copy { value: v, .. } => observe(&mut hi, &mut work, *v),
+            Inst::Neg(v) | Inst::Copy { value: v, .. } | Inst::NonZero(v) => {
+                observe(&mut hi, &mut work, *v)
+            }
             Inst::Binop {
                 op: BinOp::Shl,
                 lhs,

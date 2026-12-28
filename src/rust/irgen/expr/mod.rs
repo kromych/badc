@@ -1723,6 +1723,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return IrVal::Void;
                 }
                 let count = self.as_scalar(count, TY_USIZE);
+                let data = match self.types().get(ty) {
+                    TypeKind::Ref { .. } => self.b.nonzero(data),
+                    _ => data,
+                };
                 self.wide_pointer(data, count, ty)
             }
             HirExprKind::PtrWrite { dst, val, how } => {

@@ -32,6 +32,7 @@ pub(crate) mod merge_blocks;
 pub(crate) mod merge_stores;
 pub(crate) mod mul_add;
 pub(crate) mod narrow;
+pub(crate) mod nonzero;
 pub mod noreturn;
 pub(crate) mod owned_params;
 pub(crate) mod prune_unreachable;

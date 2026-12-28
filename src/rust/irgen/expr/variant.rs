@@ -219,7 +219,17 @@ impl FnIrGen<'_, '_> {
             return match (scalar, bits, result) {
                 (None, ..) => IrVal::Void,
                 (Some(kind), Some(bits), _) => IrVal::Scalar(self.b.imm(extended(bits, kind))),
-                (Some(kind), None, result) => IrVal::Scalar(self.as_scalar(result, int_type(kind))),
+                (Some(kind), None, result) => {
+                    let v = self.as_scalar(result, int_type(kind));
+                    // The field never has the value that tells another variant.
+                    let is_zero_other = |n: TagNiche| n.start == 0 && n.count() == 1;
+                    IrVal::Scalar(match *e.tag {
+                        Tag::Niche(n) if is_zero_other(n) && kind.bits() == n.kind.bits() => {
+                            self.b.nonzero(v)
+                        }
+                        _ => v,
+                    })
+                }
             };
         }
         let addr = match dst {

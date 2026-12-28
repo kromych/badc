@@ -452,3 +452,67 @@ true 748
 abc defg
 Empty
 [19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+== raw pointers that may be null beside references made of them
+use std::num::{NonZeroU8, NonZeroU64};
+use std::ptr::{NonNull, null, null_mut};
+struct Node { v: u32, next: *const Node }
+struct Link<'a> { v: u32, next: Option<&'a Link<'a>> }
+#[inline(never)]
+fn either(p: *const u32, made: bool) -> (u32, bool) {
+    let seen = if made { Some(unsafe { &*p }) } else { None };
+    (seen.copied().unwrap_or(9), p.is_null())
+}
+#[inline(never)]
+fn before(p: *const u32) -> u32 {
+    let nothing = p.is_null();
+    if nothing { return 3; }
+    let r = Some(unsafe { &*p });
+    if r.is_none() { 4 } else { *r.unwrap() }
+}
+#[inline(never)]
+fn sum(mut p: *const Node) -> u32 {
+    let mut n = 0;
+    while let Some(node) = unsafe { p.as_ref() } { n += node.v; p = node.next; }
+    n
+}
+#[inline(never)]
+fn total(mut at: Option<&Link<'_>>) -> u32 {
+    let mut n = 0;
+    while let Some(link) = at { n += link.v; at = link.next; }
+    n
+}
+#[inline(never)]
+fn part<'a>(p: *const u32, n: usize) -> Option<&'a [u32]> {
+    if p.is_null() { None } else { Some(unsafe { std::slice::from_raw_parts(p, n) }) }
+}
+#[inline(never)]
+fn small(n: u32) -> (bool, bool, u8) {
+    let (low, wide) = (NonZeroU8::new(n as u8), NonZeroU64::new(u64::from(n) << 32));
+    (low.is_some(), wide.is_some(), low.map_or(0, |v| v.get()))
+}
+#[inline(never)]
+fn call(f: Option<fn(u32) -> u32>, n: u32) -> u32 { match f { Some(f) => f(n), None => n } }
+fn main() {
+    let x = 5;
+    println!("{:?} {:?} {:?}", either(&x, true), either(&x, false), either(null(), false));
+    println!("{} {}", before(&x), before(null()));
+    let a = Node { v: 1, next: null() };
+    let b = Node { v: 2, next: &a };
+    println!("{} {} {}", sum(&b), sum(&a), sum(null()));
+    let c = Link { v: 3, next: None };
+    let d = Link { v: 4, next: Some(&c) };
+    println!("{} {} {}", total(Some(&d)), total(d.next), total(c.next));
+    println!("{:?} {:?} {:?}", part(&x, 1), part(&x, 0), part(null(), 1));
+    println!("{:?} {:?} {:?}", small(0), small(256), small(511));
+    println!("{} {}", call(Some(|n| n + 1), 6), call(None, 6));
+    println!("{:?} {}", NonNull::new(null_mut::<u8>()), NonNull::new(&x as *const u32 as *mut u32).is_some());
+}
+-- prints
+(5, false) (9, false) (9, true)
+5 3
+3 1 0
+7 3 0
+Some([5]) Some([]) None
+(false, false, 0) (false, true, 0) (true, true, 255)
+7 6
+None true

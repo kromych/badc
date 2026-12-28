@@ -893,7 +893,8 @@ impl<'a> Solver<'a> {
             Inst::Copy {
                 value,
                 is_fp: false,
-            } => self.states[fi].value(*value),
+            }
+            | Inst::NonZero(value) => self.states[fi].value(*value),
             Inst::Neg(x) => match self.states[fi].value(*x) {
                 LatVal::Top => LatVal::Top,
                 LatVal::Int(k) => LatVal::Int(k.wrapping_neg()),

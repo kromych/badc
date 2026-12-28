@@ -426,6 +426,8 @@ pub(super) fn candidacy(
             | Inst::Binop { .. }
             | Inst::BinopI { .. }
             | Inst::Extend { .. }
+            | Inst::Copy { .. }
+            | Inst::NonZero(_)
             | Inst::Bswap { .. }
             | Inst::BitCount { .. }
             | Inst::Neg(_)

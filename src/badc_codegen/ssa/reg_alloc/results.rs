@@ -255,6 +255,7 @@ pub(crate) fn result_kind(inst: &Inst) -> ResultKind {
         | LocalAddr(_)
         | TlsAddr(_)
         | ExceptionCode
+        | NonZero(_)
         | ParentLocalAddr { .. } => ResultKind::Int,
         // A parameter seeded with an FP load kind arrives in an FP
         // argument register; classify it accordingly so the seed and

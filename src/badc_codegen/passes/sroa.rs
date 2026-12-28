@@ -195,7 +195,9 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                 | Inst::Binop {
                     op: BinOp::Add | BinOp::Sub,
                     ..
-                } if resolved[i].is_some() => {}
+                }
+                | Inst::NonZero(_)
+                    if resolved[i].is_some() => {}
                 Inst::ParamRef { .. } => {}
                 Inst::Load {
                     addr, disp, kind, ..
@@ -937,7 +939,9 @@ fn scan_objects(
             | Inst::Binop {
                 op: BinOp::Add | BinOp::Sub,
                 ..
-            } if resolved[i].is_some() => {}
+            }
+            | Inst::NonZero(_)
+                if resolved[i].is_some() => {}
             Inst::Load {
                 addr,
                 disp,
@@ -2173,6 +2177,7 @@ fn resolve_base(
             rhs_imm,
         } => resolve_base(insts, *lhs, state, resolved, param_root)
             .map(|(s, o)| (s, o.wrapping_sub(*rhs_imm))),
+        Inst::NonZero(v) => resolve_base(insts, *v, state, resolved, param_root),
         Inst::Binop {
             op: BinOp::Add,
             lhs,

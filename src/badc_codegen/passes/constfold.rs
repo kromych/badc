@@ -708,6 +708,15 @@ fn forwarded_operand(func: &FunctionSsa, idx: usize) -> Option<ValueId> {
     {
         return Some(value);
     }
+    // What is not zero without a statement of it needs none.
+    if let Inst::NonZero(v) = func.insts[idx]
+        && matches!(
+            func.insts.get(v as usize),
+            Some(Inst::NonZero(_) | Inst::LocalAddr(_) | Inst::Imm(1..))
+        )
+    {
+        return Some(v);
+    }
     if let Inst::Binop {
         op: BinOp::And | BinOp::Or,
         lhs,
@@ -1801,6 +1810,15 @@ fn fold_round(func: &mut FunctionSsa) -> bool {
             continue;
         }
         let new_inst = match &func.insts[idx] {
+            Inst::BinopI {
+                op: op @ (BinOp::Eq | BinOp::Ne),
+                lhs,
+                rhs_imm: 0,
+            } if matches!(func.insts.get(*lhs as usize), Some(Inst::NonZero(_)))
+                && !func.marks(idx as ValueId).cmp32 =>
+            {
+                Some(Inst::Imm(i64::from(*op == BinOp::Ne)))
+            }
             // An extend reads the low bits of its operand, which an `Or`
             // with all of them set fixes.
             Inst::Extend { value, kind, .. } => imm_of(func, *value)
@@ -2484,6 +2502,49 @@ mod tests {
         for v in 5..8 {
             assert!(matches!(f.insts[v], Inst::Binop { .. }), "{:?}", f.insts[v]);
         }
+    }
+
+    /// The value that cannot be zero decides its own tests, not those of
+    /// the operand, which may be zero where the value is never made.
+    #[test]
+    fn a_value_that_is_never_zero_decides_its_own_tests() {
+        let zero = |op, lhs| Inst::BinopI {
+            op,
+            lhs,
+            rhs_imm: 0,
+        };
+        let param = Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64,
+        };
+        let mut f = fresh(vec![
+            param,
+            Inst::NonZero(0),
+            Inst::NonZero(1),
+            zero(BinOp::Eq, 2),
+            zero(BinOp::Ne, 1),
+            zero(BinOp::Eq, 0),
+            zero(BinOp::Lt, 1),
+        ]);
+        run_one(&mut f);
+        assert!(matches!(f.insts[3], Inst::Imm(0)), "{:?}", f.insts[3]);
+        assert!(matches!(f.insts[4], Inst::Imm(1)), "{:?}", f.insts[4]);
+        assert!(matches!(
+            f.insts[5],
+            Inst::BinopI {
+                op: BinOp::Eq,
+                lhs: 0,
+                ..
+            }
+        ));
+        assert!(matches!(
+            f.insts[6],
+            Inst::BinopI {
+                op: BinOp::Lt,
+                lhs: 1,
+                ..
+            }
+        ));
     }
 
     /// A negated constant is the constant with its sign bit flipped: bit

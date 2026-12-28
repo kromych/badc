@@ -656,6 +656,7 @@ pub(super) fn emit_inst(
             frame,
         ),
         Inst::Copy { value, is_fp } => emit_copy(code, dst, *value, *is_fp, alloc, frame),
+        Inst::NonZero(value) => emit_copy(code, dst, *value, false, alloc, frame),
         Inst::FpCast { kind, value } => {
             emit_fp_cast(code, dst, v, *kind, *value, func, alloc, frame)
         }

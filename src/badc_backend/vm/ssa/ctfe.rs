@@ -70,7 +70,7 @@ pub(super) fn ctfe_track_addr(
             );
             frame.is_addr[idx] = mem.ctfe_addr_slots.contains(&a);
         }
-        Inst::Copy { value, .. } | Inst::Extend { value, .. } => {
+        Inst::Copy { value, .. } | Inst::Extend { value, .. } | Inst::NonZero(value) => {
             frame.is_addr[idx] = frame.is_addr[*value as usize];
         }
         Inst::Select { cond, a, b, .. } => {

@@ -1376,7 +1376,10 @@ pub(crate) fn direct_call_participant_shrank(
 fn emitted_over(func: &FunctionSsa, live: &[bool]) -> usize {
     live.iter()
         .enumerate()
-        .filter(|&(i, &live)| live && !func.insts[i].is_lifetime_marker())
+        .filter(|&(i, &live)| {
+            live && !func.insts[i].is_lifetime_marker()
+                && !matches!(func.insts[i], Inst::NonZero(_))
+        })
         .count()
         + func.blocks.len()
 }

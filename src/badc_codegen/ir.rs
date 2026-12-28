@@ -506,6 +506,14 @@ pub enum Inst {
     /// allocator can place independently; the copy is bit-exact, so a
     /// single-precision operand keeps its pattern.
     Copy { value: ValueId, is_fp: bool },
+    /// The operand as a value of a type that has no zero, such as a
+    /// reference made of a raw pointer, where a zero is undefined. The fact
+    /// is about this value: nothing may be decided by it for the operand,
+    /// whose own tests and other readers may see a zero and be on a path
+    /// that never gets here. The passes that decide branches read it;
+    /// [`crate::badc_codegen::passes::nonzero`] then hands each reader the
+    /// operand, ahead of the passes over memory and loops.
+    NonZero(ValueId),
     /// Floating-point <-> integer cast.
     FpCast { kind: FpCastKind, value: ValueId },
     /// Direct call to a c5 user function at ent_pc `target_pc`.
@@ -880,6 +888,7 @@ impl Inst {
                 | Inst::Bswap { .. }
                 | Inst::BitCount { .. }
                 | Inst::Copy { .. }
+                | Inst::NonZero(_)
                 | Inst::ParamPart { .. }
                 | Inst::RetPart { .. }
                 | Inst::AsmOut { .. }
@@ -1012,6 +1021,7 @@ impl Inst {
             Inst::Bswap { .. } => "Bswap",
             Inst::BitCount { .. } => "BitCount",
             Inst::Copy { .. } => "Copy",
+            Inst::NonZero(_) => "NonZero",
             Inst::FpCast { .. } => "FpCast",
             Inst::Call { .. } => "Call",
             Inst::CallIndirect { .. } => "CallIndirect",
@@ -1125,7 +1135,7 @@ impl Inst {
             }
             Inst::Extend { value, .. } => f(*value),
             Inst::Bswap { value, .. } | Inst::BitCount { value, .. } => f(*value),
-            Inst::Copy { value, .. } => f(*value),
+            Inst::Copy { value, .. } | Inst::NonZero(value) => f(*value),
             Inst::FpCast { value, .. } => f(*value),
             Inst::Call { call, .. } => {
                 let CallOperands { args, parts, .. } = &**call;
@@ -1270,7 +1280,7 @@ impl Inst {
             }
             Inst::Extend { value, .. } => f(value),
             Inst::Bswap { value, .. } | Inst::BitCount { value, .. } => f(value),
-            Inst::Copy { value, .. } => f(value),
+            Inst::Copy { value, .. } | Inst::NonZero(value) => f(value),
             Inst::FpCast { value, .. } => f(value),
             Inst::Call { call, .. } => {
                 let CallOperands { args, parts, .. } = &mut **call;
@@ -3344,6 +3354,7 @@ impl crate::badc_codegen::layout::DataOffsets for Inst {
             | Inst::Bswap { .. }
             | Inst::BitCount { .. }
             | Inst::Copy { .. }
+            | Inst::NonZero(_)
             | Inst::FpCast { .. }
             | Inst::Call { .. }
             | Inst::CallIndirect { .. }

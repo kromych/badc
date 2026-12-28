@@ -201,6 +201,7 @@ fn preserves_flags(inst: &Inst, is_x86: bool, strict: bool) -> bool {
         | Inst::SegStore { .. }
         | Inst::Extend { .. }
         | Inst::Copy { .. }
+        | Inst::NonZero(_)
         | Inst::AsmOut { .. }
         | Inst::Fneg(_)
         | Inst::Fma { .. } => true,
@@ -818,6 +819,7 @@ fn plan_sign_narrow(
             | Inst::Bswap { .. }
             | Inst::BitCount { .. }
             | Inst::Copy { .. }
+            | Inst::NonZero(_)
             | Inst::FpCast { .. }
             | Inst::Neg(_)
             | Inst::Fneg(_)

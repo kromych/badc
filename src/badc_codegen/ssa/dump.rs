@@ -319,6 +319,7 @@ fn fmt_inst(inst: &Inst) -> String {
             format!("BitCount {{ op={op:?}, value=v{value}, width={width} }}")
         }
         Copy { value, is_fp } => format!("Copy {{ value=v{value}, fp={is_fp} }}"),
+        NonZero(v) => format!("NonZero(v{v})"),
         FpCast { kind, value } => {
             format!("FpCast {{ kind={}, value=v{value} }}", fmt_fp_cast(*kind),)
         }

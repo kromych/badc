@@ -186,7 +186,7 @@ pub(super) fn needs_param_agg_copy(c: &FunctionSsa) -> bool {
         Inst::Store { addr, .. } | Inst::SegStore { addr, .. } => !own(*addr),
         Inst::Mcpy { dst, .. } | Inst::Mzero { dst, .. } => !own(*dst),
         // A copy re-names an address without writing through it.
-        Inst::Copy { .. } => false,
+        Inst::Copy { .. } | Inst::NonZero(_) => false,
         // A scaled index can leave the base object.
         Inst::StoreIndexed { .. } => true,
         Inst::StoreLocal { off, .. } | Inst::LoadLocal { off, .. } => agg_slots.contains(off),

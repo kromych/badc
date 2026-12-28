@@ -1849,6 +1849,15 @@ impl SsaBuilder {
         })
     }
 
+    /// `v` as a value that the source language guarantees not to be zero
+    /// from here on ([`Inst::NonZero`]).
+    pub fn nonzero(&mut self, v: ValueId) -> ValueId {
+        match self.func.insts[v as usize] {
+            Inst::NonZero(_) | Inst::LocalAddr(_) => v,
+            _ => self.push(Inst::NonZero(v)),
+        }
+    }
+
     /// `Inst::Neg` -- two's-complement negation of the full 64-bit
     /// value, wrapping. A constant operand folds the same way.
     /// CSE-eligible.

@@ -453,6 +453,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if self.types().is_fat_ptr(ty)
                     && let Some((data, metadata)) = self.eval_fat_place_ptr(inner)
                 {
+                    let is_reference = matches!(op, UnaryOp::AddrOf | UnaryOp::AddrOfMut);
+                    let data = if is_reference {
+                        self.b.nonzero(data)
+                    } else {
+                        data
+                    };
                     return self.wide_pointer(data, metadata, ty);
                 }
                 let access = match op {

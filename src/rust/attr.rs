@@ -1,7 +1,6 @@
 //! Attributes: a path and its input. Who knows the attribute takes the input apart (Reference,
 //! `attributes.input` and `attributes.meta`).
 
-use alloc::borrow::Cow;
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -9,7 +8,7 @@ use alloc::vec::Vec;
 
 use super::ast::SpannedName;
 use super::builtin_attrs;
-use super::cursor::Cursor;
+use super::cursor::{Cursor, Tokens};
 use super::hygiene::Context;
 use super::span::Span;
 use super::token::{Delim, FragGroup, Kw, Token, TokenKind};
@@ -89,7 +88,7 @@ impl AttrArgs {
         let Self::Group(Delim::Paren, tokens) = self else {
             return Ok(Vec::new());
         };
-        let mut cursor = Cursor::of_parser(Cow::Borrowed(tokens), Span::DUMMY);
+        let mut cursor = Cursor::of_parser(Tokens::Borrowed(tokens), Span::DUMMY);
         let mut items = Vec::new();
         while !cursor.is_at_end() {
             items.push(MetaItem::parse(&mut cursor)?);

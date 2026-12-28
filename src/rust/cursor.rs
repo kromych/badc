@@ -4,7 +4,9 @@
 //! closes two lists of generic arguments; a place can therefore be inside a token.
 
 use alloc::borrow::Cow;
+use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::ops::Deref;
 
 use super::span::Span;
 use super::token::{Delim, FragGroup, Token, TokenKind};
@@ -40,9 +42,39 @@ impl Mark {
     }
 }
 
-/// A place in a list of tokens. It is not copied, as it can own the list.
+/// The list of tokens of a cursor.
+#[derive(Debug, Clone)]
+pub enum Tokens<'a> {
+    Borrowed(&'a [Token]),
+    Shared(Rc<Vec<Token>>),
+}
+
+impl Deref for Tokens<'_> {
+    type Target = [Token];
+
+    fn deref(&self) -> &[Token] {
+        match self {
+            Self::Borrowed(tokens) => tokens,
+            Self::Shared(tokens) => tokens,
+        }
+    }
+}
+
+impl From<Vec<Token>> for Tokens<'_> {
+    fn from(tokens: Vec<Token>) -> Self {
+        Self::Shared(Rc::new(tokens))
+    }
+}
+
+impl From<Rc<Vec<Token>>> for Tokens<'_> {
+    fn from(tokens: Rc<Vec<Token>>) -> Self {
+        Self::Shared(tokens)
+    }
+}
+
+/// A place in a list of tokens.
 pub struct Cursor<'a> {
-    tokens: Cow<'a, [Token]>,
+    tokens: Tokens<'a>,
     mark: Mark,
     /// What is left of the token at `mark` if a part of it is taken.
     rest: Option<Token>,
@@ -52,7 +84,7 @@ pub struct Cursor<'a> {
 }
 
 impl<'a> Cursor<'a> {
-    fn new(tokens: Cow<'a, [Token]>, hides: bool) -> Self {
+    fn new(tokens: Tokens<'a>, hides: bool) -> Self {
         let end = tokens.last().map_or(Span::DUMMY, |t| t.span);
         let mut cursor = Self {
             tokens,
@@ -67,7 +99,7 @@ impl<'a> Cursor<'a> {
 
     /// The tokens as the parser sees them, without the hidden borders of fragments. If there are
     /// none, they end at `place`.
-    pub fn of_parser(tokens: Cow<'a, [Token]>, place: Span) -> Self {
+    pub fn of_parser(tokens: Tokens<'a>, place: Span) -> Self {
         let mut cursor = Self::new(tokens, true);
         if cursor.tokens.is_empty() {
             cursor.end.span = place;
@@ -77,7 +109,7 @@ impl<'a> Cursor<'a> {
 
     /// All tokens.
     pub fn over(tokens: &'a [Token]) -> Self {
-        Self::new(Cow::Borrowed(tokens), false)
+        Self::new(Tokens::Borrowed(tokens), false)
     }
 
     /// Whether the token is a border that the parser does not see. An expression that is a
@@ -333,9 +365,9 @@ impl<'a> Cursor<'a> {
     }
 
     /// Another cursor over the same tokens, at the place `mark`.
-    pub fn at(&self, mark: Mark) -> Cursor<'_> {
+    pub fn at(&self, mark: Mark) -> Cursor<'a> {
         let mut other = Cursor {
-            tokens: Cow::Borrowed(&self.tokens),
+            tokens: self.tokens.clone(),
             mark,
             rest: None,
             end: self.end.clone(),
@@ -345,8 +377,12 @@ impl<'a> Cursor<'a> {
         other
     }
 
-    pub fn all(&self) -> &[Token] {
-        &self.tokens
+    /// All tokens, for something that can outlive the cursor.
+    pub fn share(&self) -> Rc<Vec<Token>> {
+        match &self.tokens {
+            Tokens::Borrowed(tokens) => Rc::new(tokens.to_vec()),
+            Tokens::Shared(tokens) => Rc::clone(tokens),
+        }
     }
 }
 

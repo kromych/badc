@@ -2,7 +2,6 @@
 //! `static`, `extern`, `impl`, `mod`, `use`, `macro_rules!`, and top-level
 //! macro invocations.
 
-use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
@@ -12,7 +11,7 @@ use alloc::vec::Vec;
 
 use super::expand::{Invoked, MacroCall, misplaced_macro};
 use super::expr::iterator_over;
-use super::scan::scan;
+use super::scan::{Scanned, scan};
 use super::{Parser, Place, is_segment};
 use crate::rust::ast::*;
 use crate::rust::builtin_attrs::Form;
@@ -325,11 +324,13 @@ impl<'a> Parser<'a> {
             self.parse_configured(first, is_there, |p| Ok(p.skim_item()?.then_some(())))?;
             return Ok(Vec::new());
         }
-        if let Some(replaced) = self.expand_attribute_macro(&attrs, first)? {
+        if let Some(replaced) = self.replaced(&attrs, first)? {
             let mut items = self.parse_expanded_items(replaced.made)?;
             replaced.tested.mark(&mut items)?;
             items.append(&mut self.parse_expanded_items(replaced.derived)?);
-            items.extend(replaced.derives);
+            for (derive, item) in replaced.derives {
+                items.push(self.parse_derives(&derive, item)?);
+            }
             return Ok(items);
         }
         let (start, after) = (self.cur().span, self.cursor.mark());
@@ -339,11 +340,12 @@ impl<'a> Parser<'a> {
             self.check_attrs(&attrs, Form::Macro)?;
         }
         if self.at_macro_rules() {
-            let scanned = self.rules.iter().position(|(start, _)| *start == first);
+            let at = (self.stream, first);
+            let scanned = self.env.rules.borrow_mut().remove(&at);
             let def = match scanned {
-                Some(i) => {
+                Some(def) => {
                     self.skip_item()?;
-                    self.rules.swap_remove(i).1
+                    def
                 }
                 None => Rc::new(self.parse_macro_rules(&attrs)?),
             };
@@ -471,9 +473,9 @@ impl<'a> Parser<'a> {
         let at = self.position();
         let call = self.parse_item_macro_call()?;
         let scanned = self.env.expansions.borrow_mut().remove(&at);
-        if let Some(items) = scanned {
+        if let Some(made) = scanned {
             self.check_name(&call.path, MacroKind::Bang, call.site)?;
-            return self.parse_expanded_items(self.parser_of_items(items));
+            return self.parse_expanded_items(made);
         }
         match self.find_macro(&call)? {
             MacroRef::Std(name @ "compile_error", _) => {
@@ -494,12 +496,11 @@ impl<'a> Parser<'a> {
                 }])
             }
             mac => {
-                let Some(items) = self.expand_items(&mac, &call)? else {
+                let Some(made) = self.expand_items(&mac, &call)? else {
                     return Err(misplaced_macro(&call, "an item"));
                 };
-                let sub = self.parser_of_items(items);
-                scan(self.env, sub.stream, sub.cursor.all(), sub.place.clone());
-                self.parse_expanded_items(sub)
+                let made = Scanned::new(self.env, made, &self.place);
+                self.parse_expanded_items(made)
             }
         }
     }
@@ -524,9 +525,10 @@ impl<'a> Parser<'a> {
                     element(p, attrs, &mut parsed)?;
                     Ok(parsed.pop().map(drop))
                 })?;
-            } else if let Some(mut replaced) = self.expand_attribute_macro(&attrs, first)? {
-                replaced.made.parse_body(elements, element)?;
-                replaced.derived.parse_body(elements, element)?;
+            } else if let Some(replaced) = self.expand_attribute_macro(&attrs, first)? {
+                for made in [replaced.made, replaced.derived] {
+                    self.parser_of(made).parse_body(elements, element)?;
+                }
             } else if self.at_macro_call() {
                 let call = self.parse_item_macro_call()?;
                 match self.invoke_macro(&call)? {
@@ -2287,7 +2289,7 @@ impl<'a> Parser<'a> {
         if !is_scanned {
             scan(self.env, file.stream, &file.tokens, place.clone());
         }
-        let mut sub = Parser::new(self.env, Cow::Owned(file.tokens), place);
+        let mut sub = Parser::new(self.env, file.tokens.into(), place);
         sub.stream = file.stream;
         let contents = sub.parse_file()?;
         Ok((contents, sub.place.text))

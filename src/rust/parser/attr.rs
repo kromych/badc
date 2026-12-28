@@ -195,8 +195,8 @@ impl Parser<'_> {
                 context: attr.context,
             };
             let [name] = &attr.path[..] else {
-                let is_tool = TOOLS.contains(&&*attr.path[0]) && self.has_tool(&attr.path[0]);
-                if !is_tool && self.resolve_macro(&attr.path, MacroKind::Attr).is_none() {
+                let is_none = || self.resolve_macro(&attr.path, MacroKind::Attr).is_none();
+                if !self.is_of_tool(&attr.path) && is_none() {
                     let what = names::path(&attr.path);
                     return error(format!("cannot find attribute `{what}` in this scope"));
                 }
@@ -242,10 +242,19 @@ impl Parser<'_> {
         matches!(contexts.crate_of(context), Some(CrateId::Other(name)) if &**name == "core")
     }
 
-    /// Whether the first name of a path means the tool here, and no module.
-    fn has_tool(&self, name: &str) -> bool {
-        let names = self.env.names.borrow();
-        names.has_prelude(self.place.module) && !names.has_module(self.place.module, name)
+    /// Whether the first name of a path means a tool here, and no module.
+    fn is_of_tool(&self, path: &[String]) -> bool {
+        let (names, at) = (self.env.names.borrow(), self.place.module);
+        TOOLS.contains(&&*path[0]) && names.has_prelude(at) && !names.has_module(at, &path[0])
+    }
+
+    /// Whether an attribute that names no macro has a meaning all the same. `helpers` belong to
+    /// the derives of its item.
+    pub(super) fn is_inert(&self, attr: &Attr, helpers: &[String]) -> bool {
+        match &attr.path[..] {
+            [name] => helpers.contains(name) || self.is_internal(name),
+            path => self.is_of_tool(path),
+        }
     }
 
     /// Whether the attribute is one of rustc for its own libraries, which the crate can use.

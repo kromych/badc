@@ -31,7 +31,7 @@ pub(crate) struct Dirs {
 /// A file of a module, ready to be parsed.
 pub(crate) struct ModuleFile {
     pub(crate) stream: u32,
-    pub(crate) tokens: Vec<Token>,
+    pub(crate) tokens: Rc<Vec<Token>>,
     pub(crate) dirs: Rc<Dirs>,
 }
 
@@ -151,7 +151,7 @@ impl ParseEnv<'_> {
         };
         Ok(ModuleFile {
             stream: self.new_stream(),
-            tokens,
+            tokens: Rc::new(tokens),
             dirs: Rc::clone(dirs),
         })
     }
@@ -195,7 +195,7 @@ impl ParseEnv<'_> {
         let source = self.sources.add(file, text, self.part)?;
         Ok(ModuleFile {
             stream: self.new_stream(),
-            tokens: self.lex(&source)?,
+            tokens: Rc::new(self.lex(&source)?),
             dirs: Rc::new(dirs),
         })
     }

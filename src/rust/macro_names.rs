@@ -331,7 +331,7 @@ impl Unexpanded {
     /// Makes `after`, the scope at the end of the expansion, visible from the invocation on.
     pub fn expanded(&self, after: TextScope) {
         if let TextEntry::Expansion(scope) = &self.0.entry {
-            *scope.borrow_mut() = Some(after);
+            *scope.borrow_mut() = Some(after.settled());
         }
     }
 }
@@ -346,6 +346,18 @@ impl TextScope {
 
     pub fn define(&mut self, def: Rc<MacroDef>, module: ModId) {
         self.push(TextEntry::Def(def, module));
+    }
+
+    /// The scope without the invocations at its end that are expanded. A search does not go
+    /// through all of those that define nothing then.
+    fn settled(mut self) -> Self {
+        while let Some(TextEntry::Expansion(after)) = self.0.as_ref().map(|link| &link.entry) {
+            let Some(after) = after.borrow().clone() else {
+                break;
+            };
+            self = after;
+        }
+        self
     }
 
     pub fn reserve(&mut self) -> Unexpanded {

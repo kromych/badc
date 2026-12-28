@@ -47,8 +47,8 @@ memory, which lowers the peak by a third for large programs.
 | Stage | Source | Result |
 | --- | --- | --- |
 | Lexer | `lexer.rs`, `span.rs` | Tokens. All texts of a compilation share one position space |
-| Scan | `parser/scan.rs`, `macro_names.rs` | The macros and the imports of each module, so that the parser can resolve macro names in any order |
-| Parser | `parser/`, `macros/`, `hygiene.rs` | The syntax tree. Macros are expanded while parsing |
+| Scan | `parser/scan.rs`, `macro_names.rs` | The macros and the imports of each module, so that the parser can resolve macro names in any order. Macros that make items, attribute macros and derives among them, are expanded here |
+| Parser | `parser/`, `macros/`, `hygiene.rs` | The syntax tree. The other macros are expanded while parsing |
 | Names | `sema/scope.rs`, `sema/collect.rs` | A table for each namespace of each module |
 | Check | `sema/typeck/` | The types of each body, checked once with its parameters left abstract |
 | Borrows | `sema/typeck/{flow,borrows}/` | Errors in the lifetimes and the borrows of each body of the crate that is compiled |
@@ -139,7 +139,7 @@ attribute is the instruction, which a call becomes (`sema/lower/instruction.rs`)
 
 ## Tests
 
-`tests/rust/<topic>.txt` holds programs with the output or the first error that
+`tests/rust/<topic>.txt` holds programs with the output or the errors that
 they must give, and `tests/rust_programs.rs` describes the format. The unit tests
 are in `src/rust/tests`. The programs also run for `wasm32-wasi` if there is `node`:
 this is the target with 4-byte pointers and without unwinding.
@@ -161,12 +161,12 @@ With the feature `codegen_test` there are aids for work on the checks:
 
 ## What is missing
 
-- **Errors that rustc reports and badc does not.** Among them: all lints, unstable
-  functions of the library without their feature (E0658), and generic parameters in
-  the constants of types. The borrows of a `#[thread_local]` static do not end with the
-  thread. Errors in the declarations of a dependency are not reported either.
-- **Library.** Allocator parameters of collections. With `-O`, backtraces do not list calls
-  that were inlined.
+- **Errors that rustc reports and badc does not.** Among them: most lints, and some
+  unstable functions of the library without their feature (E0658). The borrows of a
+  `#[thread_local]` static do not end with the thread. Errors in the declarations of a
+  dependency are not reported either.
+- **Library.** Allocator parameters of collections. With `-O`, backtraces do not list
+  calls that were inlined.
 - **Identifiers** are not normalized: two spellings of a letter with an accent are two
   names.
 - **WebAssembly.** A panic ends the program; there are no exceptions of WebAssembly

@@ -1052,3 +1052,116 @@ fn main() {
 }
 -- prints
 [("FIRST, (1), \"a )\"", "#[inline] fn first() -> u8 { 1 + 2 }"), ("SECOND", "#[inline(never)] fn second() -> &'static str { \"two\" }")] 3 two
+== attribute macros and derives define macros that are used before them
+-- macros makes
+extern crate proc_macro;
+use proc_macro::TokenStream;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+fn after(word: &str, item: &TokenStream) -> String {
+    let mut words = item.clone().into_iter().map(|t| t.to_string());
+    words.find(|w| w == word).unwrap();
+    words.next().unwrap()
+}
+/// A macro with the name of the static.
+#[proc_macro_attribute]
+pub fn list(_: TokenStream, item: TokenStream) -> TokenStream {
+    let name = after("static", &item);
+    let rules = "{ ($item:item) => { $item }; }";
+    let import = format!("pub use _macro_{name} as {name};");
+    format!("{item} #[macro_export] macro_rules! _macro_{name} {rules} {import}").parse().unwrap()
+}
+/// Gives the item to a macro.
+#[proc_macro_attribute]
+pub fn into(path: TokenStream, item: TokenStream) -> TokenStream {
+    format!("{path} ! {{ {item} }}").parse().unwrap()
+}
+/// A macro in textual scope after the item.
+#[proc_macro_attribute]
+pub fn rules(name: TokenStream, item: TokenStream) -> TokenStream {
+    format!("{item} macro_rules! {name} {{ () => {{ 7 }}; }}").parse().unwrap()
+}
+/// A module in place of the item.
+#[proc_macro_attribute]
+pub fn module(name: TokenStream, _: TokenStream) -> TokenStream {
+    let uses = "pub(crate) use inner as get; pub use makes::into as again;";
+    format!("pub mod {name} {{ macro_rules! inner {{ () => {{ 9 }}; }} {uses} }}").parse().unwrap()
+}
+#[proc_macro_derive(Get)]
+pub fn get(item: TokenStream) -> TokenStream {
+    let name = after("struct", &item);
+    format!("macro_rules! get_{name} {{ () => {{ stringify!({name}) }}; }}").parse().unwrap()
+}
+#[proc_macro]
+pub fn make(name: TokenStream) -> TokenStream {
+    let import = format!("pub(crate) use m_{name} as {name};");
+    format!("macro_rules! m_{name} {{ () => {{ 11 }}; }} {import}").parse().unwrap()
+}
+/// The number of invocations so far.
+#[proc_macro_attribute]
+pub fn count(_: TokenStream, item: TokenStream) -> TokenStream {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let (name, count) = (after("struct", &item), COUNT.fetch_add(1, Relaxed));
+    format!("{item} pub const COUNT_{name}: u32 = {count};").parse().unwrap()
+}
+-- program
+mod first {
+    use crate::lists::ROOTS;
+    #[makes::into(ROOTS)]
+    pub static ELEMENT: u8 = 3;
+    pub fn sum() -> u8 {
+        ROOTS! { static OTHER: u8 = 4; }
+        OTHER + ELEMENT
+    }
+    const _: () = {
+        use crate::lists::ROOTS;
+        #[makes::into(ROOTS)]
+        static OTHER: u8 = 5;
+        assert!(OTHER == 5);
+    };
+}
+pub mod lists {
+    #[makes::list]
+    pub static ROOTS: [u8; 2] = [1, 2];
+}
+fn second() -> i32 {
+    new::get!() + other!()
+}
+use names::other;
+mod names {
+    makes::make!(other);
+}
+#[new::again(crate::same)]
+fn third() -> i32 {
+    1
+}
+#[makes::module(new)]
+mod old {
+    compile_error!("an attribute macro replaces it");
+}
+#[macro_export]
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+#[makes::rules(seven)]
+#[makes::count]
+struct A;
+const SEVEN: u8 = seven!();
+#[derive(Debug, makes::Get)]
+#[makes::rules(eight)]
+struct B;
+const BOTH: (u8, &str) = (eight!(), get_B!());
+mod inner {
+    #[makes::count]
+    #[derive(Clone, makes::Get)]
+    pub struct C;
+    pub const NAME: &str = get_C!();
+}
+#[makes::count]
+struct D;
+fn main() {
+    println!("{} {} {}", first::sum(), lists::ROOTS[1], second() + third());
+    println!("{SEVEN} {BOTH:?} {B:?} {}", inner::NAME);
+    println!("{COUNT_A} {} {COUNT_D}", inner::COUNT_C);
+}
+-- prints
+7 2 21
+7 (7, "B") B C
+0 1 2

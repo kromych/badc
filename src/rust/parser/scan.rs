@@ -1,71 +1,108 @@
 //! The item-level scan of a crate, which runs before its parse. It follows the modules in
-//! textual order, reads their files, and records the macros and the imports of each, so that
-//! the parser resolves macro names in complete tables.
+//! textual order, reads their files, and records the macros and the imports of each. What macros
+//! make items of is expanded then, and scanned as well, so that the parser resolves macro names
+//! in complete tables.
 
-use alloc::borrow::Cow;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::expand::MacroCall;
+use super::expand::{MacroCall, Replaced, is_builtin};
 use super::item::{allowed_by, path_attr};
-use super::{ParseEnv, Parser, Place};
+use super::{Expansion, ParseEnv, Parser, Place};
 use crate::rust::ast::*;
-use crate::rust::cursor::Mark;
+use crate::rust::cursor::{Mark, Tokens};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::macro_names::{MacroKind, MacroRef, ModId, ProcMacro, TextScope, Unexpanded};
-use crate::rust::macros::MacroDef;
 use crate::rust::span::{Edition, Span};
 use crate::rust::token::{Kw, Token, TokenKind};
 
-/// An invocation in item position.
-struct Call {
-    /// The token stream of the invocation, and where in it the invocation starts.
+/// Something in item position of which macros make items.
+struct Waiting {
+    /// The token stream that has it, and where it starts in that.
     at: (u32, Mark),
-    call: MacroCall,
-    /// The place of the invocation, whose textual scope ends before it.
+    source: Source,
+    /// Its place, whose textual scope ends before it.
     place: Place,
     after: Unexpanded,
 }
 
+enum Source {
+    Call(MacroCall),
+    /// An item with attributes that can name macros, in the stream with these tokens.
+    Item(Rc<Vec<Token>>),
+}
+
+/// What is expanded in one pass over all that waits. If nothing is, the next one takes more.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// What has only names that nothing before it can define any more.
+    Settled,
+    /// Also what has a name that something before it could define, which waits for other names.
+    Open,
+    /// Also items with attributes that name nothing.
+    Last,
+}
+
+/// Items that macros have made, and whose macros and imports are declared.
+pub(crate) struct Scanned(Expansion);
+
 struct Scan<'a> {
     env: &'a ParseEnv<'a>,
-    calls: Vec<Call>,
-    /// The `macro_rules!` that the last item defines.
-    defined: Option<Rc<MacroDef>>,
+    waiting: Vec<Waiting>,
 }
 
 /// Scans the items of the token stream `stream`, which stand at `place`.
-pub(super) fn scan(env: &ParseEnv<'_>, stream: u32, tokens: &[Token], place: Place) {
+pub(super) fn scan(env: &ParseEnv<'_>, stream: u32, tokens: &Rc<Vec<Token>>, place: Place) {
     let mut scan = Scan::new(env);
     scan.stream(stream, tokens, place);
-    scan.expand_calls();
+    scan.expand_waiting();
 }
 
-/// Scans the items that start at the tokens `starts` of `p`, those of a block. Returns the
-/// `macro_rules!` among them with their starts.
-pub(super) fn scan_items(p: &Parser<'_>, starts: &[Mark]) -> Vec<(Mark, Rc<MacroDef>)> {
+/// Scans the items that start at the tokens `starts` of `p`, those of a block.
+pub(super) fn scan_items(p: &Parser<'_>, starts: &[Mark]) {
     let mut scan = Scan::new(p.env);
-    let (mut text, mut rules) = (p.place.text.clone(), Vec::new());
+    let mut text = p.place.text.clone();
     for &start in starts {
         let mut item = p.at_mark(start);
         item.place.text = text;
         // The parse reports the error.
         let _ = scan.item(&mut item);
-        rules.extend(scan.defined.take().map(|def| (start, def)));
         text = item.place.text;
     }
-    scan.expand_calls();
-    rules
+    scan.expand_waiting();
+}
+
+impl Scanned {
+    /// Scans what macros make at `place` during the parse.
+    pub(super) fn new(env: &ParseEnv<'_>, made: Expansion, place: &Place) -> Self {
+        let mut scan = Scan::new(env);
+        let (made, _) = scan.expansion(made, place);
+        scan.expand_waiting();
+        made
+    }
+
+    pub(super) fn into_expansion(self) -> Expansion {
+        self.0
+    }
+}
+
+impl Replaced<Expansion> {
+    /// The same for what takes the place of an item.
+    pub(super) fn scan(self, env: &ParseEnv<'_>, place: &Place) -> Replaced<Scanned> {
+        let mut scan = Scan::new(env);
+        let (replaced, _) = scan.replacement(self, place);
+        scan.expand_waiting();
+        replaced
+    }
 }
 
 impl<'a> Scan<'a> {
     fn new(env: &'a ParseEnv<'a>) -> Self {
         Self {
             env,
-            calls: Vec::new(),
-            defined: None,
+            waiting: Vec::new(),
         }
     }
 }
@@ -73,8 +110,8 @@ impl<'a> Scan<'a> {
 impl Scan<'_> {
     /// Scans a stream of items. Returns the textual scope after them, and whether it goes on
     /// behind the module that they are the contents of.
-    fn stream(&mut self, stream: u32, tokens: &[Token], place: Place) -> (TextScope, bool) {
-        let mut p = Parser::new(self.env, Cow::Borrowed(tokens), place);
+    fn stream(&mut self, stream: u32, tokens: &Rc<Vec<Token>>, place: Place) -> (TextScope, bool) {
+        let mut p = Parser::new(self.env, Tokens::Shared(Rc::clone(tokens)), place);
         p.stream = stream;
         let attrs = p.parse_inner_attrs();
         let is_open = self.contents(&mut p, attrs);
@@ -119,14 +156,40 @@ impl Scan<'_> {
     }
 
     fn item(&mut self, p: &mut Parser<'_>) -> Result<(), RustError> {
+        let at = p.position();
         let attrs = p.parse_outer_attrs()?;
         let is_enabled = self.env.cfg.attrs_enabled(&attrs).unwrap_or(false);
+        if !is_enabled || attrs.iter().all(is_builtin) {
+            return self.declare(p, at, &attrs, is_enabled);
+        }
+        // An attribute macro can replace the item.
+        p.skip_item()?;
+        let place = p.place.clone();
+        self.waiting.push(Waiting {
+            at,
+            source: Source::Item(p.cursor.share()),
+            place,
+            after: p.place.text.reserve(),
+        });
+        Ok(())
+    }
+
+    /// Declares the item at `at` as it is. `p` is behind its attributes.
+    fn declare(
+        &mut self,
+        p: &mut Parser<'_>,
+        at: (u32, Mark),
+        attrs: &[Attr],
+        is_enabled: bool,
+    ) -> Result<(), RustError> {
         let vis = p.parse_vis()?;
         if p.at_macro_rules() {
-            let def = Rc::new(p.parse_macro_rules(&attrs)?);
+            let def = Rc::new(p.parse_macro_rules(attrs)?);
             if is_enabled {
                 p.place.define(Rc::clone(&def));
-                self.defined = Some(Rc::clone(&def));
+                let mut rules = self.env.rules.borrow_mut();
+                rules.insert(at, Rc::clone(&def));
+                drop(rules);
                 if def.is_exported {
                     let (name, span) = (def.name.clone(), def.span);
                     let is_repeated = self.env.names.borrow_mut().export(p.place.module, def);
@@ -134,7 +197,7 @@ impl Scan<'_> {
                 }
             }
         } else if p.at_decl_macro() {
-            let def = p.parse_decl_macro(&attrs)?;
+            let def = p.parse_decl_macro(attrs)?;
             if is_enabled {
                 let (name, span) = (def.name.clone(), def.span);
                 let mac = MacroRef::Rules(Rc::new(def));
@@ -156,27 +219,21 @@ impl Scan<'_> {
                 let alias = krate.alias.as_deref();
                 let mut names = self.env.names.borrow_mut();
                 names.extern_crate(p.place.module, &krate.name, alias, p.place.decl(vis));
-                if let Some(listed) = macro_use_names(&attrs) {
+                if let Some(listed) = macro_use_names(attrs) {
                     names.use_macros_of(p.place.module, &krate.name, listed);
                 }
             }
         } else if p.at_kw(Kw::Mod) {
-            self.module(p, &attrs, vis, is_enabled)?;
+            self.module(p, attrs, vis, is_enabled)?;
         } else if p.at_macro_call() {
             let at = p.position();
             let call = p.parse_item_macro_call()?;
             if is_enabled {
-                let call = Call {
-                    at,
-                    call,
-                    place: p.place.clone(),
-                    after: p.place.text.reserve(),
-                };
-                self.call(call);
+                self.call(p, at, call);
             }
         } else {
             if is_enabled {
-                self.declare_proc_macros(p, &attrs);
+                self.declare_proc_macros(p, attrs);
                 if let Some(name) = p.item_name() {
                     let mut names = self.env.names.borrow_mut();
                     names.declare_item(p.place.module, name);
@@ -285,85 +342,156 @@ impl Scan<'_> {
     }
 
     /// Expands an invocation of a macro in textual scope; others wait for all imports.
-    fn call(&mut self, call: Call) {
-        let is_ready = match &call.call.path[..] {
-            [name] => call.place.text.has(name) && !call.place.text.is_open(name),
+    fn call(&mut self, p: &mut Parser<'_>, at: (u32, Mark), call: MacroCall) {
+        let is_ready = match &call.path[..] {
+            [name] => p.place.text.has(name) && !p.place.text.is_open(name),
             _ => false,
         };
-        let waiting = if is_ready {
-            self.expand_call(call, false)
-        } else {
-            Some(call)
+        let waiting = Waiting {
+            at,
+            source: Source::Call(call),
+            place: p.place.clone(),
+            after: p.place.text.reserve(),
         };
-        self.calls.extend(waiting);
-    }
-
-    /// Expands the waiting invocations until the names of the rest do not change. Those of
-    /// procedural macros, which define macros rarely, come last and only if a name is missing.
-    fn expand_calls(&mut self) {
-        let (mut is_final, mut with_proc) = (false, false);
-        while !self.calls.is_empty() {
-            let mut waiting = Vec::new();
-            let mut progress = false;
-            for call in core::mem::take(&mut self.calls) {
-                // An earlier invocation may still define the name.
-                let is_open =
-                    matches!(&call.call.path[..], [name] if call.place.text.is_open(name));
-                if is_open && !is_final {
-                    waiting.push(call);
-                    continue;
-                }
-                match self.expand_call(call, with_proc) {
-                    None => {
-                        progress = true;
-                        with_proc = false;
-                    }
-                    Some(call) => waiting.push(call),
-                }
-            }
-            waiting.append(&mut self.calls);
-            self.calls = waiting;
-            if progress {
-                is_final = false;
-            } else if !is_final {
-                is_final = true;
-            } else if !with_proc && self.calls.iter().any(|c| self.resolve(c).is_none()) {
-                with_proc = true;
-            } else {
-                return;
-            }
-        }
-    }
-
-    fn resolve(&self, call: &Call) -> Option<MacroRef> {
-        self.env.called_macro(&call.call, &call.place)
-    }
-
-    /// Scans the expansion of `call` and keeps it for the parse. Gives the call back if its
-    /// macro is not found, or is procedural while `with_proc` is not set.
-    fn expand_call(&mut self, call: Call, with_proc: bool) -> Option<Call> {
-        let Some(mac) = self.resolve(&call) else {
-            return Some(call);
+        let rest = match is_ready {
+            true => self.expand(waiting, Pass::Settled),
+            false => Some(waiting),
         };
-        if matches!(mac, MacroRef::Proc(_)) && !with_proc {
-            return Some(call);
-        }
-        let mut place = call.place;
-        let p = Parser::new(self.env, Cow::Borrowed(&[]), place.clone());
-        // The parse expands the macro again if there is an error, and reports it.
-        if let Ok(Some(expansion)) = p.expand_items(&mac, &call.call) {
-            place = place.inside(expansion.id, &expansion.allowed);
-            if let Some(dirs) = &expansion.dirs {
-                place.dirs = Rc::clone(dirs);
+        self.waiting.extend(rest);
+    }
+
+    /// Expands what waits until the names of the rest do not change.
+    fn expand_waiting(&mut self) {
+        let mut pass = Pass::Settled;
+        while !self.waiting.is_empty() {
+            let mut rest = Vec::new();
+            let mut has_progress = false;
+            let mut next = core::mem::take(&mut self.waiting);
+            next.reverse();
+            while let Some(waiting) = next.pop() {
+                let waiting = match pass == Pass::Settled && waiting.is_open() {
+                    true => Some(waiting),
+                    false => self.expand(waiting, pass),
+                };
+                has_progress |= waiting.is_none();
+                rest.extend(waiting);
+                // What the macro has made comes before the text after it.
+                next.extend(self.waiting.drain(..).rev());
             }
-            let (text, _) = self.stream(expansion.stream, &expansion.tokens, place);
-            call.after.expanded(text);
-            let mut expansions = self.env.expansions.borrow_mut();
-            expansions.insert(call.at, expansion);
-        } else {
-            call.after.expanded(place.text);
+            self.waiting = rest;
+            pass = match pass {
+                _ if has_progress => Pass::Settled,
+                Pass::Settled => Pass::Open,
+                Pass::Open => Pass::Last,
+                Pass::Last => return,
+            };
         }
+    }
+
+    /// Expands `waiting` and scans the items. Gives it back if nothing declares a macro of it, so
+    /// far.
+    fn expand(&mut self, waiting: Waiting, pass: Pass) -> Option<Waiting> {
+        let after = match &waiting.source {
+            Source::Call(call) => self.expand_call(&waiting, call),
+            Source::Item(tokens) => self.expand_item(&waiting, tokens, pass),
+        };
+        let Some(after) = after else {
+            return Some(waiting);
+        };
+        waiting.after.expanded(after);
         None
+    }
+
+    /// Returns the textual scope after the invocation.
+    fn expand_call(&mut self, waiting: &Waiting, call: &MacroCall) -> Option<TextScope> {
+        let place = &waiting.place;
+        let mac = self.env.called_macro(call, place)?;
+        let p = Parser::new(self.env, Tokens::Borrowed(&[]), place.clone());
+        // The parse expands the macro again if there is an error, and reports it.
+        let Ok(Some(made)) = p.expand_items(&mac, call) else {
+            return Some(place.text.clone());
+        };
+        let (made, after) = self.expansion(made, place);
+        self.env.expansions.borrow_mut().insert(waiting.at, made);
+        Some(after)
+    }
+
+    /// Returns the textual scope after the item.
+    fn expand_item(
+        &mut self,
+        waiting: &Waiting,
+        tokens: &Rc<Vec<Token>>,
+        pass: Pass,
+    ) -> Option<TextScope> {
+        let (at, place) = (waiting.at, &waiting.place);
+        let tokens = Tokens::Shared(Rc::clone(tokens));
+        let mut p = Parser::new(self.env, tokens, place.clone());
+        p.stream = at.0;
+        p.cursor.reset(at.1);
+        // They have been parsed before.
+        let attrs = p.parse_outer_attrs().unwrap_or_default();
+        let named = p.named_in(&attrs);
+        if named.is_unknown && pass != Pass::Last {
+            return None;
+        }
+        let start = p.cursor.mark();
+        // The parse expands the macros again if there is an error, and reports it.
+        if named.has_attribute
+            && let Ok(Some(replaced)) = p.expand_attribute_macro(&attrs, at.1)
+        {
+            let (replaced, after) = self.replacement(replaced, place);
+            self.env.replaced.borrow_mut().insert(at, replaced);
+            return Some(after);
+        }
+        p.cursor.reset(start);
+        let declared = self.declare(&mut p, at, &attrs, true);
+        if named.has_derive
+            && declared.is_ok()
+            && let Ok(made) = p.derived_items((at.1, start))
+        {
+            let (made, after) = self.expansion(made, &p.place);
+            self.env.expansions.borrow_mut().insert(at, made);
+            return Some(after);
+        }
+        Some(p.place.text)
+    }
+
+    /// Scans what macros make at `place`. Returns also the textual scope after it.
+    fn expansion(&mut self, made: Expansion, place: &Place) -> (Scanned, TextScope) {
+        let (after, _) = self.stream(made.stream, &made.tokens, place.of(&made));
+        (Scanned(made), after)
+    }
+
+    fn replacement(
+        &mut self,
+        replaced: Replaced<Expansion>,
+        place: &Place,
+    ) -> (Replaced<Scanned>, TextScope) {
+        let (made, text) = self.expansion(replaced.made, place);
+        let place = Place {
+            text,
+            ..place.clone()
+        };
+        let (derived, after) = self.expansion(replaced.derived, &place);
+        let replaced = Replaced {
+            made,
+            derived,
+            derives: replaced.derives,
+            tested: replaced.tested,
+        };
+        (replaced, after)
+    }
+}
+
+impl Waiting {
+    /// Whether something before it that waits can define a macro which it names.
+    fn is_open(&self) -> bool {
+        match &self.source {
+            Source::Call(call) => {
+                matches!(&call.path[..], [name] if self.place.text.is_open(name))
+            }
+            Source::Item(_) => false,
+        }
     }
 }
 

@@ -24,7 +24,6 @@ mod stringify;
 mod tests;
 mod ty;
 
-use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::format;
 use alloc::rc::Rc;
@@ -34,7 +33,7 @@ use core::cell::{Cell, RefCell};
 
 use super::ast::*;
 use super::builtin_attrs::Form;
-use super::cursor::{Cursor, Mark};
+use super::cursor::{Cursor, Mark, Tokens};
 use super::diag::{Phase, RustError};
 use super::expansions::ExpansionId;
 use super::hygiene::{Context, Contexts, CrateId, Hygiene, MacroId};
@@ -49,9 +48,10 @@ use super::unstable::Unstable;
 
 pub use cfg::{CfgContext, cfg_name};
 pub(crate) use cfg::{has_descriptors, has_std};
-use expand::CallSite;
+use expand::{CallSite, Replaced};
 use files::{Dirs, ModuleFile};
 use forms::Edit;
+use scan::Scanned;
 
 pub(crate) type GenericArgList = (GenericArgs, Vec<AssocConstraint>);
 
@@ -104,8 +104,13 @@ pub struct ParseEnv<'a> {
     pub root: ModId,
     /// The files that the scan has read for a module, in the order of its declarations.
     files: RefCell<BTreeMap<ModId, VecDeque<ModuleFile>>>,
-    /// The expansions that the scan has made, by the stream and the position of the invocation.
-    expansions: RefCell<BTreeMap<(u32, Mark), Expansion>>,
+    /// What the scan has made of invocations and derives, by the stream and the position of the
+    /// invocation or the item.
+    expansions: RefCell<BTreeMap<(u32, Mark), Scanned>>,
+    /// The same for items with attribute macros.
+    replaced: RefCell<BTreeMap<(u32, Mark), Replaced<Scanned>>>,
+    /// The `macro_rules!` items that the scan has read.
+    rules: RefCell<BTreeMap<(u32, Mark), Rc<MacroDef>>>,
     /// The number of token streams so far.
     streams: Cell<u32>,
     limit: Cell<RecursionLimit>,
@@ -140,6 +145,8 @@ impl<'a> ParseEnv<'a> {
             root,
             files: RefCell::default(),
             expansions: RefCell::default(),
+            replaced: RefCell::default(),
+            rules: RefCell::default(),
             streams: Cell::new(0),
             limit: Cell::default(),
             allowed_lints: Cell::default(),
@@ -237,7 +244,7 @@ impl<'a> ParseEnv<'a> {
 
     /// Parses the crate whose root file is `source`.
     pub fn parse(&self, source: &Source) -> Result<Crate, Vec<RustError>> {
-        let tokens = self.lex(source)?;
+        let tokens = Rc::new(self.lex(source)?);
         let place = Place {
             module: self.root,
             text: TextScope::default(),
@@ -249,7 +256,7 @@ impl<'a> ParseEnv<'a> {
             allowed: Rc::default(),
         };
         let stream = self.new_stream();
-        let mut first = Parser::new(self, Cow::Borrowed(&tokens), place.clone());
+        let mut first = Parser::new(self, Tokens::Borrowed(&tokens), place.clone());
         let mut library = None;
         if let Ok(attrs) = first.parse_inner_attrs() {
             let limit = RecursionLimit::of(&attrs);
@@ -258,8 +265,8 @@ impl<'a> ParseEnv<'a> {
             library = self.library_item(&attrs);
         }
         scan::scan(self, stream, &tokens, place.clone());
-        let outside = Parser::new(self, Cow::Borrowed(&[]), place.clone());
-        let mut parser = Parser::new(self, Cow::Owned(tokens), place);
+        let outside = Parser::new(self, Tokens::Borrowed(&[]), place.clone());
+        let mut parser = Parser::new(self, tokens.into(), place);
         parser.stream = stream;
         let parsed = parser.parse_file();
         let mut errors = self.errors.take();
@@ -289,13 +296,15 @@ impl<'a> ParseEnv<'a> {
     }
 }
 
-/// The items that an invocation stands for.
+/// The items that macros make in one place.
 pub(crate) struct Expansion {
     id: ExpansionId,
-    /// The unstable features that the macro can use.
+    /// The unstable features that the macros can use.
     allowed: Rc<[String]>,
+    /// The attributes that belong to derives which are not there any more.
+    helpers: Rc<[String]>,
     stream: u32,
-    tokens: Vec<Token>,
+    tokens: Rc<Vec<Token>>,
     /// The place of the file that `include!` names.
     dirs: Option<Rc<Dirs>>,
 }
@@ -335,6 +344,16 @@ impl Place {
             has_open_attrs: false,
             ..self.clone()
         }
+    }
+
+    /// The place of the items `made`, which an invocation here stands for.
+    fn of(&self, made: &Expansion) -> Self {
+        let mut place = self.inside(made.id, &made.allowed);
+        place.helpers = Rc::clone(&made.helpers);
+        if let Some(dirs) = &made.dirs {
+            place.dirs = Rc::clone(dirs);
+        }
+        place
     }
 
     /// How an item with the visibility `vis` is declared here.
@@ -385,12 +404,10 @@ pub(crate) struct Parser<'a> {
     pub(crate) blocks: Rc<RefCell<Vec<BlockItems>>>,
     /// The variables of the patterns parsed so far that are not in scope yet.
     pub(crate) bound: Vec<Local>,
-    /// The `macro_rules!` ahead that the scan of a block has parsed, with their starts.
-    rules: Vec<(Mark, Rc<MacroDef>)>,
 }
 
 impl<'a> Parser<'a> {
-    pub(crate) fn new(env: &'a ParseEnv<'a>, tokens: Cow<'a, [Token]>, place: Place) -> Self {
+    pub(crate) fn new(env: &'a ParseEnv<'a>, tokens: Tokens<'a>, place: Place) -> Self {
         Self {
             env,
             place,
@@ -404,11 +421,10 @@ impl<'a> Parser<'a> {
             height: 0,
             blocks: Rc::default(),
             bound: Vec::new(),
-            rules: Vec::new(),
         }
     }
 
-    fn child<'b>(&self, tokens: Cow<'b, [Token]>) -> Parser<'b>
+    fn child<'b>(&self, tokens: Tokens<'b>) -> Parser<'b>
     where
         'a: 'b,
     {
@@ -419,7 +435,7 @@ impl<'a> Parser<'a> {
             height: 0,
             blocks: Rc::clone(&self.blocks),
             cursor: Cursor::of_parser(tokens, self.prev_span()),
-            ..Parser::new(self.env, Cow::Borrowed(&[]), self.place.clone())
+            ..Parser::new(self.env, Tokens::Borrowed(&[]), self.place.clone())
         }
     }
 
@@ -475,7 +491,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Another parser over the same tokens, at the place `mark`.
-    fn at_mark(&self, mark: Mark) -> Parser<'_> {
+    fn at_mark(&self, mark: Mark) -> Parser<'a> {
         Parser {
             stream: self.stream,
             cursor: self.cursor.at(mark),
@@ -484,15 +500,15 @@ impl<'a> Parser<'a> {
     }
 
     /// A parser over `tokens` in the place of this one.
-    pub(crate) fn sub_parser(&self, tokens: Vec<Token>) -> Parser<'a> {
-        self.child(Cow::Owned(tokens))
+    pub(crate) fn sub_parser(&self, tokens: impl Into<Tokens<'a>>) -> Parser<'a> {
+        self.child(tokens.into())
     }
 
     pub(crate) fn sub_parser_slice<'b>(&self, tokens: &'b [Token]) -> Parser<'b>
     where
         'a: 'b,
     {
-        self.child(Cow::Borrowed(tokens))
+        self.child(Tokens::Borrowed(tokens))
     }
 
     pub(crate) fn cur(&self) -> &Token {

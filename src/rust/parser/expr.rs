@@ -154,8 +154,7 @@ impl<'a> Parser<'a> {
         if has_names {
             self.place.module = self.env.names.borrow_mut().block(self.place.module);
             self.place.dirs = Rc::new(self.place.dirs.body());
-            let rules = scan_items(self, &items);
-            self.rules.extend(rules);
+            scan_items(self, &items);
         }
     }
 

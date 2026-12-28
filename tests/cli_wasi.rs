@@ -341,6 +341,83 @@ int main(void) {
     }
 }
 
+/// POSIX `chdir`: the directory is where a path without a leading `/` starts.
+#[test]
+fn wasi_relative_paths_start_at_the_working_directory() {
+    let dir = tempdir("chdir");
+    let (named, initial) = (dir.join("named"), dir.join("initial"));
+    std::fs::create_dir_all(named.join("a/b")).expect("create the named directory");
+    std::fs::create_dir_all(initial.join("tmp")).expect("create the initial directory");
+    write_src(
+        &dir,
+        "chdir.c",
+        r#"
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int is_at(const char *want) {
+    char cwd[256];
+    return getcwd(cwd, sizeof cwd) && strcmp(cwd, want) == 0;
+}
+static int makes(const char *path, const char *same) {
+    struct stat a, b;
+    FILE *f = fopen(path, "w");
+    return f && !fclose(f) && !stat(path, &a) && !stat(same, &b) && a.st_ino == b.st_ino;
+}
+int main(void) {
+    struct stat st;
+    // A name of the initial directory, not of the directory `/tmp`.
+    if (!is_at("/") || !makes("tmp/x", "./tmp/x") || !stat("/tmp/x", &st)) return 1;
+    if (chdir("tmp") || !is_at("/tmp") || !makes("y", "../tmp/y") || !stat("/tmp/y", &st)) return 2;
+    if (!chdir("../..") || !is_at("/tmp")) return 3;
+    if (chdir("/tmp/a/./b//") || !is_at("/tmp/a/b") || !makes("f", "/tmp/a/b/f")) return 4;
+    if (chdir("..") || !is_at("/tmp/a") || rename("b/f", "g") || stat("/tmp/a/g", &st)) return 5;
+    if (!chdir("g") || errno != ENOTDIR || !chdir("no") || errno != ENOENT) return 6;
+    if (!is_at("/tmp/a") || chdir("../a/../a") || unlink("g") || !stat("/tmp/a/g", &st)) return 7;
+    return 0;
+}
+"#,
+    );
+    must_badc(
+        &dir,
+        &["--target=wasm32-wasi", "-o", "chdir.wasm", "chdir.c"],
+    );
+    if !common::requires("node", common::node_runs()) {
+        return;
+    }
+    // Without a directory of the first kind the initial one is the root, and so is its parent.
+    write_src(
+        &dir,
+        "root.c",
+        r#"
+#include <string.h>
+#include <unistd.h>
+int main(void) {
+    char cwd[256];
+    if (chdir("..") || !getcwd(cwd, sizeof cwd) || strcmp(cwd, "/")) return 1;
+    return chdir("a/../a/b") || !getcwd(cwd, sizeof cwd) || strcmp(cwd, "/a/b") ? 2 : 0;
+}
+"#,
+    );
+    must_badc(&dir, &["--target=wasm32-wasi", "-o", "root.wasm", "root.c"]);
+    let preopens: &[(&str, &Path)] = &[("/", &named)];
+    let res = run_wasi(&dir.join("root.wasm"), &["root"], &[], preopens, b"");
+    assert_eq!(res.exit, 0, "stderr={}", res.stderr);
+
+    let wasm = dir.join("chdir.wasm");
+    let preopens: &[(&str, &Path)] = &[("/tmp", &named), (".", &initial)];
+    let res = run_wasi(&wasm, &["chdir"], &[], preopens, b"");
+    if res.exit != 0
+        && let Some(calls) = res.host_lacks()
+    {
+        return common::skip(&format!("node's WASI lacks {calls}"));
+    }
+    assert_eq!(res.exit, 0, "stderr={}", res.stderr);
+}
+
 #[test]
 fn wasi_stdio_files_heap_math_time_regex_and_assert() {
     let dir = tempdir("hosted_libc");

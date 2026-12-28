@@ -736,16 +736,34 @@ _Noreturn void abort(void) {
 
 struct wasi_preopen {
     int fd;
+    // The name without its leading `/` and `./`, and whether it had a `/`.
     char *prefix;
     size_t prefix_len;
+    int is_abs;
     unsigned long long rights_inheriting;
+};
+
+// Where a path of the program is: `rel` in the directory `fd`.
+struct wasi_place {
+    int fd;
+    unsigned long long rights;
+    const char *rel;
+    char full[PATH_MAX];
 };
 
 #define MAX_PREOPENS 32
 static struct wasi_preopen g_preopens[MAX_PREOPENS];
 static int g_preopen_count;
 static int g_preopen_inited;
-static char g_cwd[PATH_MAX] = "/";
+// The working directory, absolute or relative to the initial one.
+static char g_cwd[PATH_MAX];
+
+static const char *skip_root(const char *path) {
+    while (path[0] == '/' || (path[0] == '.' && (path[1] == '/' || path[1] == '\0'))) {
+        path++;
+    }
+    return path;
+}
 
 static void preopen_init(void) {
     if (g_preopen_inited) {
@@ -770,8 +788,10 @@ static void preopen_init(void) {
             continue;
         }
         buf[ps.pr_name_len] = '\0';
-        size_t len = strlen(buf);
-        while (len > 1U && buf[len - 1U] == '/') {
+        int is_abs = buf[0] == '/';
+        size_t len = strlen(skip_root(buf));
+        memmove(buf, skip_root(buf), len + 1U);
+        while (len > 0 && buf[len - 1U] == '/') {
             buf[--len] = '\0';
         }
         struct __wasi_fdstat fst;
@@ -782,89 +802,62 @@ static void preopen_init(void) {
         g_preopens[g_preopen_count].fd = fd;
         g_preopens[g_preopen_count].prefix = buf;
         g_preopens[g_preopen_count].prefix_len = len;
+        g_preopens[g_preopen_count].is_abs = is_abs;
         g_preopens[g_preopen_count].rights_inheriting = rights;
         g_preopen_count++;
     }
 }
 
-static int resolve_path(const char *path, int *out_dirfd, const char **out_rel,
-                        unsigned long long *out_rights) {
+// The place of an absolute path, or of one from the initial directory: in the
+// preopened directory with the longest name that is a prefix. The names of the
+// kind of the path come first. The others stand in for them, as the initial
+// directory is the root for a program that got no other name for it.
+static int locate(const char *path, struct wasi_place *place) {
+    preopen_init();
+    int is_abs = path[0] == '/';
+    path = skip_root(path);
+    const struct wasi_preopen *best = 0;
+    for (int i = 0; i < g_preopen_count; i++) {
+        const struct wasi_preopen *p = &g_preopens[i];
+        size_t len = p->prefix_len;
+        char end = len > 0 && strncmp(path, p->prefix, len) == 0 ? path[len] : 'x';
+        if (len > 0 && end != '\0' && end != '/') {
+            continue;
+        }
+        int same = p->is_abs == is_abs;
+        int best_same = best && best->is_abs == is_abs;
+        if (!best || same > best_same || (same == best_same && len > best->prefix_len)) {
+            best = p;
+        }
+    }
+    if (!best) {
+        errno = ENOENT;
+        return -1;
+    }
+    path = skip_root(path + best->prefix_len);
+    place->fd = best->fd;
+    place->rights = best->rights_inheriting;
+    place->rel = *path ? path : ".";
+    return 0;
+}
+
+static int resolve_path(const char *path, struct wasi_place *place) {
     if (!path || !*path) {
         errno = ENOENT;
         return -1;
     }
-    preopen_init();
-    int best = -1;
-    size_t best_len = 0;
-    const char *best_rel = path;
-
-    int is_abs = (path[0] == '/');
-    const char *norm = path;
-    while (norm[0] == '.' && norm[1] == '/') {
-        norm += 2;
-    }
-
-    for (int i = 0; i < g_preopen_count; i++) {
-        const char *pre = g_preopens[i].prefix;
-        size_t plen = g_preopens[i].prefix_len;
-        if (is_abs) {
-            if (pre[0] != '/') {
-                continue;
-            }
-            if (plen == 1 && pre[0] == '/') {
-                if (best < 0 || plen > best_len) {
-                    best = i;
-                    best_len = plen;
-                    const char *r = path + 1;
-                    while (*r == '/') {
-                        r++;
-                    }
-                    best_rel = *r ? r : ".";
-                }
-            } else if (strncmp(path, pre, plen) == 0 && (path[plen] == '\0' || path[plen] == '/')) {
-                if (best < 0 || plen > best_len) {
-                    best = i;
-                    best_len = plen;
-                    const char *r = path + plen;
-                    while (*r == '/') {
-                        r++;
-                    }
-                    best_rel = *r ? r : ".";
-                }
-            }
-        } else {
-            if (strcmp(pre, ".") == 0) {
-                if (best < 0 || 1 > best_len) {
-                    best = i;
-                    best_len = 1;
-                    best_rel = *norm ? norm : ".";
-                }
-            } else if (pre[0] != '/' && strncmp(norm, pre, plen) == 0 &&
-                       (norm[plen] == '\0' || norm[plen] == '/')) {
-                if (best < 0 || plen + 1 > best_len) {
-                    best = i;
-                    best_len = plen + 1;
-                    const char *r = norm + plen;
-                    while (*r == '/') {
-                        r++;
-                    }
-                    best_rel = *r ? r : ".";
-                }
-            } else if (strcmp(pre, "/") == 0 && best < 0) {
-                best = i;
-                best_len = 0;
-                best_rel = *norm ? norm : ".";
-            }
+    if (path[0] != '/' && g_cwd[0] != '\0') {
+        size_t dir = strlen(g_cwd), len = strlen(path);
+        if (dir + len + 2U > sizeof(place->full)) {
+            errno = ENAMETOOLONG;
+            return -1;
         }
+        memcpy(place->full, g_cwd, dir);
+        place->full[dir] = '/';
+        memcpy(place->full + dir + 1U, path, len + 1U);
+        path = place->full;
     }
-    if (best < 0) {
-        errno = ENOENT;
-        return -1;
-    }
-    *out_dirfd = g_preopens[best].fd;
-    *out_rel = best_rel;
-    *out_rights = g_preopens[best].rights_inheriting;
-    return 0;
+    return locate(path, place);
 }
 
 // ---- POSIX low-level I/O, stat, and dirent ----
@@ -885,10 +878,8 @@ static int resolve_path(const char *path, int *out_dirfd, const char **out_rel,
 #define WASI_RIGHT_POLL_FD_READWRITE  (1ULL << 27)
 
 int open(const char *path, int flags, ...) {
-    int dirfd;
-    const char *rel;
-    unsigned long long dir_rights;
-    if (resolve_path(path, &dirfd, &rel, &dir_rights) != 0) {
+    struct wasi_place at;
+    if (resolve_path(path, &at) != 0) {
         return -1;
     }
     unsigned int dirflags = (flags & O_NOFOLLOW) ? 0U : 1U;
@@ -917,10 +908,10 @@ int open(const char *path, int flags, ...) {
                   WASI_RIGHT_FD_ALLOCATE | WASI_RIGHT_FD_FILESTAT_SET_SZ |
                   WASI_RIGHT_FD_FILESTAT_SET_TM;
     }
-    rights &= dir_rights;
+    rights &= at.rights;
 
     int fd = -1;
-    int rc = __wasi_path_open(dirfd, dirflags, rel, strlen(rel), oflags, rights, dir_rights,
+    int rc = __wasi_path_open(at.fd, dirflags, at.rel, strlen(at.rel), oflags, rights, at.rights,
                               fdflags, &fd);
     if (rc != 0) {
         return wasi_fail(rc);
@@ -1129,15 +1120,9 @@ int fstat(int fd, struct stat *buf) {
     return 0;
 }
 
-static int stat_impl(const char *path, struct stat *buf, unsigned int flags) {
-    int dirfd;
-    const char *rel;
-    unsigned long long rights;
-    if (resolve_path(path, &dirfd, &rel, &rights) != 0) {
-        return -1;
-    }
+static int stat_at(const struct wasi_place *at, struct stat *buf, unsigned int flags) {
     struct __wasi_filestat ws;
-    int rc = __wasi_path_filestat_get(dirfd, flags, rel, strlen(rel), &ws);
+    int rc = __wasi_path_filestat_get(at->fd, flags, at->rel, strlen(at->rel), &ws);
     if (rc != 0) {
         return wasi_fail(rc);
     }
@@ -1145,8 +1130,15 @@ static int stat_impl(const char *path, struct stat *buf, unsigned int flags) {
     return 0;
 }
 
-int stat(const char *path, struct stat *buf) { return stat_impl(path, buf, 1U); }
-int lstat(const char *path, struct stat *buf) { return stat_impl(path, buf, 0U); }
+int stat(const char *path, struct stat *buf) {
+    struct wasi_place at;
+    return resolve_path(path, &at) != 0 ? -1 : stat_at(&at, buf, 1U);
+}
+
+int lstat(const char *path, struct stat *buf) {
+    struct wasi_place at;
+    return resolve_path(path, &at) != 0 ? -1 : stat_at(&at, buf, 0U);
+}
 
 int access(const char *path, int mode) {
     (void)mode;
@@ -1155,56 +1147,45 @@ int access(const char *path, int mode) {
 }
 
 int unlink(const char *path) {
-    int dirfd;
-    const char *rel;
-    unsigned long long rights;
-    if (resolve_path(path, &dirfd, &rel, &rights) != 0) {
+    struct wasi_place at;
+    if (resolve_path(path, &at) != 0) {
         return -1;
     }
-    int rc = __wasi_path_unlink_file(dirfd, rel, strlen(rel));
+    int rc = __wasi_path_unlink_file(at.fd, at.rel, strlen(at.rel));
     return rc == 0 ? 0 : wasi_fail(rc);
 }
 
 int rmdir(const char *path) {
-    int dirfd;
-    const char *rel;
-    unsigned long long rights;
-    if (resolve_path(path, &dirfd, &rel, &rights) != 0) {
+    struct wasi_place at;
+    if (resolve_path(path, &at) != 0) {
         return -1;
     }
-    int rc = __wasi_path_remove_directory(dirfd, rel, strlen(rel));
+    int rc = __wasi_path_remove_directory(at.fd, at.rel, strlen(at.rel));
     return rc == 0 ? 0 : wasi_fail(rc);
 }
 
 int mkdir(const char *path, mode_t mode) {
     (void)mode;
-    int dirfd;
-    const char *rel;
-    unsigned long long rights;
-    if (resolve_path(path, &dirfd, &rel, &rights) != 0) {
+    struct wasi_place at;
+    if (resolve_path(path, &at) != 0) {
         return -1;
     }
-    int rc = __wasi_path_create_directory(dirfd, rel, strlen(rel));
+    int rc = __wasi_path_create_directory(at.fd, at.rel, strlen(at.rel));
     return rc == 0 ? 0 : wasi_fail(rc);
 }
 
 int rename(const char *oldpath, const char *newpath) {
-    int old_fd, new_fd;
-    const char *old_rel;
-    const char *new_rel;
-    unsigned long long r1, r2;
-    if (resolve_path(oldpath, &old_fd, &old_rel, &r1) != 0) {
+    struct wasi_place from, to;
+    if (resolve_path(oldpath, &from) != 0 || resolve_path(newpath, &to) != 0) {
         return -1;
     }
-    if (resolve_path(newpath, &new_fd, &new_rel, &r2) != 0) {
-        return -1;
-    }
-    int rc = __wasi_path_rename(old_fd, old_rel, strlen(old_rel), new_fd, new_rel, strlen(new_rel));
+    int rc = __wasi_path_rename(from.fd, from.rel, strlen(from.rel), to.fd, to.rel, strlen(to.rel));
     return rc == 0 ? 0 : wasi_fail(rc);
 }
 
 char *getcwd(char *buf, size_t size) {
-    size_t len = strlen(g_cwd) + 1U;
+    int is_abs = g_cwd[0] == '/';
+    size_t len = strlen(g_cwd) + (is_abs ? 1U : 2U);
     if (!buf) {
         size_t alloc_sz = size > len ? size : len;
         buf = (char *)malloc(alloc_sz);
@@ -1216,25 +1197,63 @@ char *getcwd(char *buf, size_t size) {
         errno = ERANGE;
         return 0;
     }
-    memcpy(buf, g_cwd, len);
+    buf[0] = '/';
+    strcpy(buf + !is_abs, g_cwd);
     return buf;
 }
 
+// Whether no preopened directory has a name from the initial one.
+static int initial_is_root(void) {
+    preopen_init();
+    int i = 0;
+    while (i < g_preopen_count && g_preopens[i].is_abs) {
+        i++;
+    }
+    return i == g_preopen_count;
+}
+
 int chdir(const char *path) {
+    if (!path || !*path) {
+        errno = ENOENT;
+        return -1;
+    }
+    // The name of the directory without `.` and `..`, which `getcwd` must not
+    // return. The root and the initial directory are empty here.
+    char next[PATH_MAX];
+    int is_abs = path[0] == '/' || g_cwd[0] == '/' || initial_is_root();
+    strcpy(next, path[0] == '/' || strcmp(g_cwd, "/") == 0 ? "" : g_cwd);
+    for (path += strspn(path, "/"); *path; path += strspn(path, "/")) {
+        size_t n = strcspn(path, "/"), len = strlen(next);
+        char *slash = strrchr(next, '/');
+        int above = !is_abs && (len == 0 || strcmp(slash ? slash + 1 : next, "..") == 0);
+        if (n == 2U && path[0] == '.' && path[1] == '.' && !above) {
+            *(slash ? slash : next) = '\0';
+        } else if (n != 1U || path[0] != '.') {
+            if (len + n + 2U > sizeof(next)) {
+                errno = ENAMETOOLONG;
+                return -1;
+            }
+            if (len > 0 || is_abs) {
+                next[len++] = '/';
+            }
+            memcpy(next + len, path, n);
+            next[len + n] = '\0';
+        }
+        path += n;
+    }
+    if (next[0] == '\0' && is_abs) {
+        strcpy(next, "/");
+    }
+    struct wasi_place at;
     struct stat st;
-    if (stat(path, &st) != 0) {
+    if (locate(next, &at) != 0 || stat_at(&at, &st, 1U) != 0) {
         return -1;
     }
     if (!S_ISDIR(st.st_mode)) {
         errno = ENOTDIR;
         return -1;
     }
-    size_t len = strlen(path);
-    if (len >= sizeof(g_cwd)) {
-        errno = ENAMETOOLONG;
-        return -1;
-    }
-    memcpy(g_cwd, path, len + 1U);
+    strcpy(g_cwd, next);
     return 0;
 }
 

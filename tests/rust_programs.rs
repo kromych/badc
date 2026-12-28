@@ -155,8 +155,15 @@ fn reference() -> Option<Command> {
     Some(rustc)
 }
 
-/// The compilers to check: badc without and with optimization, or the reference compiler.
-fn compilers() -> Vec<Command> {
+/// Whether the program has nothing to do with panics, so that it does the same if they abort.
+fn knows_no_panics(case: &Case) -> bool {
+    const WORDS: [&str; 6] = ["panic", "unwind", ".join()", "overflow", "exit(", "assert"];
+    matches!(case.expected, Expected::Prints(_)) && !WORDS.iter().any(|w| case.program.contains(w))
+}
+
+/// The compilers for a case: badc without and with optimization, the latter also without
+/// unwinding where that makes no difference, or the reference compiler.
+fn compilers(case: &Case) -> Vec<Command> {
     if let Some(rustc) = reference() {
         return vec![rustc];
     }
@@ -166,7 +173,11 @@ fn compilers() -> Vec<Command> {
         badc.args(flags);
         badc
     };
-    vec![badc(&[]), badc(&["-O", "--verify-ssa"])]
+    let mut all = vec![badc(&[]), badc(&["-O", "--verify-ssa"])];
+    if knows_no_panics(case) {
+        all.push(badc(&["-O", "--verify-ssa", "--rust-panic=abort"]));
+    }
+    all
 }
 
 /// The place and the message of the first error: `path:1:2: error: message` of badc, or
@@ -329,7 +340,7 @@ fn check(case: &Case, dir: &Path, number: usize) -> Result<(), String> {
     let program = dir.join(format!("program{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&source, &case.program).unwrap();
     let crates = other_crates(case, &dir)?;
-    for mut compiler in compilers() {
+    for mut compiler in compilers(case) {
         compiler.args(&crates).args(["--edition", case.edition()]);
         if let Expected::Tests(..) = case.expected {
             compiler.arg(if reference().is_some() {

@@ -447,13 +447,20 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
         return Vec::new();
     }
     let mut freed = Vec::new();
-    for r in returned(func) {
-        if can_move(func, &r) {
-            place(func, &r);
-            freed.extend(r.base..r.base + r.cells());
+    loop {
+        let before = freed.len();
+        for r in returned(func) {
+            if can_move(func, &r) {
+                place(func, &r);
+                freed.extend(r.base..r.base + r.cells());
+            }
+        }
+        // An object that was copied to one of these is now copied to the
+        // caller's memory.
+        if freed.len() == before {
+            return freed;
         }
     }
-    freed
 }
 
 /// Put `r` into the caller's memory.
@@ -521,6 +528,17 @@ mod tests {
                 let named = |i: &Inst| matches!(i, Inst::LocalAddr(s) if freed.contains(s));
                 assert!(!f.insts.iter().any(named), "{target:?} {src}");
             }
+        }
+    }
+
+    /// An object that is copied to the returned one follows it.
+    #[test]
+    fn a_copy_of_a_returned_object_is_there_too() {
+        for target in TARGETS {
+            let src = "struct Big f(long n) { struct Big s, r; fill(&s); s.a[1] = n; r = s; \
+                return r; }";
+            let (f, freed) = run_on(target, src);
+            assert_eq!((freed.len(), copies(&f)), (16, 0), "{target:?}");
         }
     }
 

@@ -257,6 +257,10 @@ impl FnIrGen<'_, '_> {
                 return IrVal::Void;
             }
         }
+        self.end_moved(fields.iter().filter_map(|(_, value)| match value {
+            FieldValue::Of(value) => Some(*value),
+            FieldValue::Is(_) => None,
+        }));
         IrVal::Addr(addr)
     }
 

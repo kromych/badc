@@ -369,6 +369,70 @@ pub extern "C" fn add(a: i32, b: i32) -> i32 {
     assert!(String::from_utf8_lossy(&asm.stdout).contains("add"));
 }
 
+/// A function hands a large argument on where it is, and a large result is built in the memory
+/// that it is for: no function here copies the value or has a frame for it.
+#[test]
+fn large_values_are_passed_and_built_in_place() {
+    const PROGRAM: &str = r#"
+pub struct Big { a: [u64; 500], b: u64 }
+impl Default for Big {
+    #[inline(never)]
+    fn default() -> Big { Big { a: [0; 500], b: 1 } }
+}
+#[inline(never)]
+fn take(b: Big) -> u64 { b.a[3] + b.b }
+#[inline(never)]
+#[unsafe(export_name = "pass")]
+pub fn pass(b: Big) -> u64 { take(b) }
+#[inline(never)]
+#[unsafe(export_name = "make")]
+pub fn make(n: u64) -> Big { let mut x = Big::default(); x.b = n; x }
+#[inline(never)]
+#[unsafe(export_name = "wrap")]
+pub fn wrap(n: u64) -> Option<Big> { if n > 3 { Some(make(n)) } else { None } }
+#[inline(never)]
+#[unsafe(export_name = "boxed")]
+pub fn boxed() -> Box<Big> { Box::default() }
+fn main() {}
+"#;
+    let dir = TempDir::new("badc-cli-rust-large");
+    let src = dir.join("l.rs");
+    std::fs::write(&src, PROGRAM).unwrap();
+    for target in ["linux-x64", "linux-aarch64", "windows-x64"] {
+        let target = format!("--target={target}");
+        let args = ["--edition", "2024", "-O", &target, "-S", "-o", "-"];
+        let out = badc().args(args).arg(&src).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        for name in ["pass", "make", "wrap", "boxed"] {
+            let label = format!("{name}:");
+            let body = text.lines().skip_while(|l| l.trim() != label).skip(1);
+            let body: Vec<&str> = body
+                .take_while(|l| !l.ends_with(':') || l.starts_with('.'))
+                .filter(|l| !l.contains("nop"))
+                .collect();
+            // The copies and the frames of values with 4008 bytes.
+            let is_large = |l: &&str| {
+                ["4008", "0xfa8", "501", "0x1f5"]
+                    .iter()
+                    .any(|n| l.contains(n))
+            };
+            assert!(
+                !body.is_empty() && body.len() < 60,
+                "{target} {name}: {body:#?}"
+            );
+            assert!(
+                !body.iter().any(is_large) || name == "boxed",
+                "{target} {name}: {body:#?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn rust_non_exhaustive_cli_error() {
     let dir = TempDir::new("badc-cli-rust-err");

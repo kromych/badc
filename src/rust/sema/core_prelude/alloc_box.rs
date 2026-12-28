@@ -996,7 +996,13 @@ pub mod boxed {
     }
 
     impl<T: crate::clone::Clone> crate::clone::Clone for Box<T> {
-        fn clone(&self) -> Box<T> { Box::new(T::clone(&**self)) }
+        fn clone(&self) -> Box<T> {
+            let mut room = Box::<T>::new_uninit();
+            unsafe {
+                crate::ptr::__construct(room.__ptr as *mut T, T::clone(&**self));
+                room.assume_init()
+            }
+        }
     }
 
     impl<T: crate::clone::Clone> crate::clone::Clone for Box<[T]> {
@@ -1021,7 +1027,11 @@ pub mod boxed {
 
     impl<T: crate::default::Default> crate::default::Default for Box<T> {
         fn default() -> Box<T> {
-            Box::new(<T as crate::default::Default>::default())
+            let mut room = Box::<T>::new_uninit();
+            unsafe {
+                crate::ptr::__construct(room.__ptr as *mut T, crate::default::Default::default());
+                room.assume_init()
+            }
         }
     }
 

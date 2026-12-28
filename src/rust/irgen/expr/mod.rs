@@ -660,7 +660,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     /// Memory for a value of the type, if such values are in memory.
-    fn memory_for(&mut self, ty: TypeId) -> Option<AggDst> {
+    pub(super) fn memory_for(&mut self, ty: TypeId) -> Option<AggDst> {
         let in_memory = self.types().is_aggregate(ty) && !self.types().is_zero_sized(ty);
         in_memory.then(|| AggDst::FreshSlot(self.alloc_temp_slot(ty)))
     }
@@ -1367,9 +1367,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 _ => {}
             }
-            if let AggDst::FreshSlot(slot) = d
-                && let Some(value) = self.eval_call(expr, Some(slot))
-            {
+            if let Some(value) = self.eval_call(expr, Some(d)) {
                 return value;
             }
             let val = self.eval_expr_default(expr);
@@ -1539,7 +1537,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 let at = self.as_scalar(at, dst.ty);
                 if *how == WriteBy::Parts {
-                    self.eval_part(val, at, val.ty, false);
+                    if self.eval_part(val, at, val.ty, false) {
+                        self.end_moved([&**val]);
+                    }
                     return IrVal::Void;
                 }
                 let value = self.eval_expr(val);

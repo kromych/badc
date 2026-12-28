@@ -69,6 +69,10 @@ pub mod ptr {
     pub const unsafe fn write<T>(dst: *mut T, src: T);
     #[rustc_intrinsic]
     pub const unsafe fn write_unaligned<T>(dst: *mut T, src: T);
+    /// Evaluates `value` in the memory at `dst`, which nothing else has access to. After a
+    /// panic the memory has no value.
+    #[rustc_intrinsic = "__construct"]
+    pub(crate) const unsafe fn __construct<T>(dst: *mut T, value: T);
     #[rustc_intrinsic = "write_via_move"]
     #[badc_checked = "__checked_write_volatile"]
     pub unsafe fn write_volatile<T>(dst: *mut T, src: T);

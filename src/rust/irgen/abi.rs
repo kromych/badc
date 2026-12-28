@@ -9,13 +9,15 @@ use crate::badc_codegen::abi_classify::{
 };
 use crate::badc_codegen::ir::AggDesc;
 
+use crate::rust::call_kind::Abi;
 use crate::rust::types::{FloatKind, TypeId, TypeKind, TypeTable, int_type};
 
 #[derive(Debug, Clone)]
 pub(crate) enum RustReturnAbi {
     /// Void or scalar return (integer <= 64 bits, thin pointer, float, fieldless enum).
     Scalar,
-    /// Returned via hidden caller-supplied pointer as argument 0 (SysV MEMORY / Win64).
+    /// Returned via hidden caller-supplied pointer as argument 0 (SysV MEMORY / Win64, and
+    /// functions of Rust on every target).
     OutPtr,
     /// Returned by value in target ABI result registers (GP, FP/HFA).
     Regs(AggDesc),
@@ -77,9 +79,12 @@ pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> A
     }
 }
 
+/// How a parameter of the type `ty` that is no scalar gets to a function with the ABI `abi`:
+/// `None` for the address of memory that the caller gives away.
 pub(crate) fn rust_param_agg_desc(
     types: &TypeTable,
     target: Target,
+    abi: Abi,
     ty: TypeId,
 ) -> Option<AggDesc> {
     let ty = types.unwrap_transparent_abi(ty);
@@ -93,14 +98,20 @@ pub(crate) fn rust_param_agg_desc(
             if !matches!(desc.size, 1 | 2 | 4 | 8) {
                 return None;
             }
-        } else if desc.size > 16 && !matches!(target, Target::ElfX64(_)) {
+        } else if desc.size > 16 && (abi.is_rust() || !matches!(target, Target::ElfX64(_))) {
+            // The C ABI of System V copies the value to the stack.
             return None;
         }
     }
     Some(desc)
 }
 
-pub(crate) fn rust_return_abi(types: &TypeTable, target: Target, ty: TypeId) -> RustReturnAbi {
+pub(crate) fn rust_return_abi(
+    types: &TypeTable,
+    target: Target,
+    abi: Abi,
+    ty: TypeId,
+) -> RustReturnAbi {
     let ty = types.unwrap_transparent_abi(ty);
     if types.is_zero_sized(ty) || !types.is_aggregate(ty) {
         return RustReturnAbi::Scalar;
@@ -124,6 +135,8 @@ pub(crate) fn rust_return_abi(types: &TypeTable, target: Target, ty: TypeId) -> 
         }
     } else if desc.size <= 16 {
         RustReturnAbi::Regs(desc)
+    } else if abi.is_rust() {
+        RustReturnAbi::OutPtr
     } else {
         RustReturnAbi::Indirect(desc)
     }

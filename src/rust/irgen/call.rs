@@ -43,8 +43,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.eval_expr_into(e, Some(AggDst::FreshSlot(slot)))
     }
 
-    /// The value of `e` if that is a call. A result in memory goes to `slot`, if there is one.
-    pub(super) fn eval_call(&mut self, e: &HirExpr, slot: Option<i64>) -> Option<IrVal> {
+    /// The value of `e` if that is a call. A result in memory goes to `dst`, if there is one.
+    pub(super) fn eval_call(&mut self, e: &HirExpr, dst: Option<AggDst>) -> Option<IrVal> {
         let (callee, args) = match &e.kind {
             HirExprKind::CallDirect { callee, args } => (self.callee(*callee), args),
             HirExprKind::CallExtern { callee, args } => (self.foreign_callee(*callee), args),
@@ -57,10 +57,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return Some(IrVal::Void);
                 }
                 let function = self.as_scalar(function, call.callee.ty);
-                let conv = f.call.abi.conv();
+                let abi = f.call.abi;
                 let callee = Callee {
                     target: CallTarget::Indirect(function),
-                    abi: compute_abi_sig(self.types(), self.m.target, conv, &f.params, f.ret),
+                    abi: compute_abi_sig(self.types(), self.m.target, abi, &f.params, f.ret),
                     params: f.params.to_vec(),
                     first: None,
                     is_variadic: f.call.is_variadic,
@@ -81,7 +81,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             _ => return None,
         };
-        Some(self.emit_call(callee, args, e.ty, slot))
+        Some(self.emit_call(callee, args, e.ty, dst))
     }
 
     /// The function `id` of the program.
@@ -136,7 +136,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let function = self.b.load(at, LoadKind::I64);
         Callee {
             target: CallTarget::Indirect(function),
-            abi: compute_abi_sig(self.types(), self.m.target, abi.conv(), &params, ret),
+            abi: compute_abi_sig(self.types(), self.m.target, abi, &params, ret),
             params,
             first: Some(data),
             is_variadic: false,
@@ -149,7 +149,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         callee: Callee,
         args: &[HirExpr],
         ret_ty: TypeId,
-        ret_dst_slot: Option<i64>,
+        dst: Option<AggDst>,
     ) -> IrVal {
         let Callee {
             target,
@@ -165,13 +165,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let mut fp_mask = FpMask::EMPTY;
         let mut widths = ArgWidths::default();
 
-        let mut ret_slot = None;
-        if abi.ret_abi.is_out_ptr() {
-            let slot = ret_dst_slot.unwrap_or_else(|| self.alloc_temp_slot(ret_ty));
-            call_args.push(self.b.local_addr(slot));
+        // Of the result, which nothing else has access to.
+        let memory = dst.or_else(|| self.memory_for(ret_ty));
+        if abi.ret_abi.is_out_ptr()
+            && let Some(memory) = memory
+        {
+            call_args.push(self.agg_dst_addr(memory));
             arg_aggs.push(None);
             widths.set(0, 8);
-            ret_slot = Some(slot);
         }
 
         let mut abi_idx = usize::from(abi.ret_abi.is_out_ptr());
@@ -280,11 +281,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if arg_aggs.iter().any(Option::is_some) {
             self.b.set_call_arg_aggs(call_v, arg_aggs);
         }
+        // The call puts registers into a slot.
+        let mut in_slot = None;
         if let Some(desc) = abi.ret_abi.agg_desc() {
-            let slot = ret_dst_slot.unwrap_or_else(|| self.alloc_temp_slot(ret_ty));
+            let slot = match memory {
+                Some(AggDst::FreshSlot(slot)) => slot,
+                _ => self.alloc_temp_slot(ret_ty),
+            };
             let idx = self.b.intern_agg_desc(desc.clone());
             self.b.set_call_ret_agg(call_v, idx, slot);
-            ret_slot = Some(slot);
+            in_slot = Some(slot);
         }
         if can_panic {
             self.after_call();
@@ -293,32 +299,44 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         given.into_iter().for_each(|slot| self.end_storage(slot));
         if ret_ty == TY_NEVER {
             self.end_code();
-            IrVal::Void
-        } else if self.types().is_zero_sized(ret_ty) {
-            IrVal::Void
-        } else if let Some(slot) = ret_slot {
-            IrVal::Addr(self.b.local_addr(slot))
-        } else {
-            let abi_ret = self.types().unwrap_transparent_abi(ret_ty);
-            let norm_ty = match self.types().get(abi_ret) {
-                TypeKind::Enum(e) => e.scalar().map_or(abi_ret, int_type),
-                _ => abi_ret,
-            };
-            let v = if abi_ret == TY_F32 {
-                self.b.mark_f32(call_v)
-            } else if self.types().is_int(norm_ty) || norm_ty == TY_BOOL {
-                self.normalize_int(call_v, norm_ty)
-            } else {
-                call_v
-            };
-            if self.types().is_aggregate(ret_ty) {
-                let slot = ret_dst_slot.unwrap_or_else(|| self.alloc_temp_slot(ret_ty));
-                let addr = self.b.local_addr(slot);
-                self.b.store(addr, v, store_kind_for(self.types(), abi_ret));
-                IrVal::Addr(addr)
-            } else {
-                IrVal::Scalar(v)
+            return IrVal::Void;
+        }
+        if self.types().is_zero_sized(ret_ty) {
+            return IrVal::Void;
+        }
+        let value = match in_slot {
+            Some(slot) => IrVal::Addr(self.b.local_addr(slot)),
+            None if abi.ret_abi.is_out_ptr() => IrVal::Void,
+            None => IrVal::Scalar(self.scalar_result(call_v, ret_ty)),
+        };
+        let Some(memory) = memory else {
+            return value;
+        };
+        let at = self.agg_dst_addr(memory);
+        match (value, memory) {
+            (IrVal::Addr(_), AggDst::FreshSlot(_)) | (IrVal::Void, _) => {}
+            (IrVal::Addr(_), _) => self.store_irval_to_addr(at, value, ret_ty, false),
+            (IrVal::Scalar(v), _) => {
+                let abi_ret = self.types().unwrap_transparent_abi(ret_ty);
+                self.b.store(at, v, store_kind_for(self.types(), abi_ret));
             }
+        }
+        IrVal::Addr(at)
+    }
+
+    /// The scalar that the call `v` returns for a value of the type `ty`.
+    fn scalar_result(&mut self, v: ValueId, ty: TypeId) -> ValueId {
+        let abi_ret = self.types().unwrap_transparent_abi(ty);
+        let norm_ty = match self.types().get(abi_ret) {
+            TypeKind::Enum(e) => e.scalar().map_or(abi_ret, int_type),
+            _ => abi_ret,
+        };
+        if abi_ret == TY_F32 {
+            self.b.mark_f32(v)
+        } else if self.types().is_int(norm_ty) || norm_ty == TY_BOOL {
+            self.normalize_int(v, norm_ty)
+        } else {
+            v
         }
     }
 }

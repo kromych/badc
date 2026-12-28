@@ -738,7 +738,7 @@ impl<'a> ModuleIrGen<'a> {
             let abi = compute_abi_sig(
                 &self.hir.types,
                 self.target,
-                f.head.call.abi.conv(),
+                f.head.call.abi,
                 &param_tys,
                 f.ret,
             );
@@ -779,7 +779,7 @@ impl<'a> ModuleIrGen<'a> {
             let abi = compute_abi_sig(
                 &self.hir.types,
                 self.target,
-                ef.call.abi.conv(),
+                ef.call.abi,
                 &ef.params,
                 ef.ret,
             );
@@ -1274,10 +1274,11 @@ impl<'a> ModuleIrGen<'a> {
 pub(crate) fn compute_abi_sig(
     types: &TypeTable,
     target: Target,
-    conv: CallConv,
+    abi: Abi,
     param_tys: &[TypeId],
     ret_ty: TypeId,
 ) -> AbiSig {
+    let conv = abi.conv();
     let target = target.abi_row(conv);
     let mut params = Vec::new();
     let mut param_agg_descs = Vec::new();
@@ -1305,7 +1306,7 @@ pub(crate) fn compute_abi_sig(
     };
 
     let abi_ret = types.unwrap_transparent_abi(ret_ty);
-    let ret_abi = rust_return_abi(types, target, abi_ret);
+    let ret_abi = rust_return_abi(types, target, abi, abi_ret);
     if ret_abi.is_out_ptr() {
         push(false, false, LoadKind::I64, StoreKind::I64, 8, None);
     }
@@ -1315,7 +1316,7 @@ pub(crate) fn compute_abi_sig(
         }
         let abi_pty = types.unwrap_transparent_abi(pty);
         if types.is_aggregate(abi_pty) {
-            let desc = rust_param_agg_desc(types, target, abi_pty);
+            let desc = rust_param_agg_desc(types, target, abi, abi_pty);
             push(false, false, LoadKind::I64, StoreKind::I64, 8, desc);
         } else if let Some(fk) = types.float_kind(abi_pty) {
             let is_f32 = fk == FloatKind::F32;

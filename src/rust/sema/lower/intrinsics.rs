@@ -159,11 +159,12 @@ impl Lowerer<'_> {
                 let ty = self.reference(true, ret);
                 return self.hir_step(cast(ptr, ty), Step::Deref);
             }
-            "write_via_move" | "write_unaligned" => {
+            "write_via_move" | "write_unaligned" | "__construct" => {
                 let val = Box::new(values.remove(1));
                 let dst = Box::new(values.remove(0));
                 let how = match name {
                     "write_unaligned" => WriteBy::Unaligned,
+                    "__construct" => WriteBy::Parts,
                     _ => WriteBy::Copy,
                 };
                 HirExprKind::PtrWrite { dst, val, how }

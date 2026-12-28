@@ -1446,3 +1446,42 @@ fff0000000000000 ff800000
 " 1" invalid float literal
 "1 " invalid float literal
 "0x1" invalid float literal
+== boxed and shared values are made in their allocation
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+thread_local!(static LEFT: Cell<u32> = const { Cell::new(0) });
+struct Fails([u64; 200]);
+impl Default for Fails {
+    fn default() -> Self {
+        LEFT.set(LEFT.get() - 1);
+        if LEFT.get() == 0 { panic!("no default") }
+        Fails([LEFT.get().into(); 200])
+    }
+}
+#[derive(Default, Clone, PartialEq, Debug)]
+struct Plain { a: u8, b: String, c: Option<Box<Plain>> }
+fn main() {
+    LEFT.set(4);
+    let values = (Box::<Fails>::default(), Rc::<Fails>::default(), Arc::<Fails>::default());
+    println!("{} {} {}", values.0.0[199], values.1.0[0], values.2.0[7]);
+    println!("{} {}", Rc::strong_count(&values.1), Arc::weak_count(&values.2));
+    for make in [|| drop(Box::<Fails>::default()), || drop(Rc::<Fails>::default()), || drop(Arc::<Fails>::default())] {
+        LEFT.set(1);
+        println!("{}", std::panic::catch_unwind(make).is_err());
+    }
+    let one = Box::new(Plain { a: 1, b: "x".into(), c: Some(Box::default()) });
+    let two = one.clone();
+    println!("{} {:?}", one == two, two);
+    println!("{:?} {:?}", Rc::new(two.b.clone()), Arc::new([two.a; 3]));
+    println!("{:?} {:?}", Rc::<Plain>::default(), Arc::<()>::default());
+}
+-- prints
+3 2 1
+1 0
+true
+true
+true
+true Plain { a: 1, b: "x", c: Some(Plain { a: 0, b: "", c: None }) }
+"x" [1, 1, 1]
+Plain { a: 0, b: "", c: None } ()

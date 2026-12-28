@@ -1082,3 +1082,117 @@ Ok([2, 2]) Err("none")
 Some(("item 3", [3, 3, 3])) None
 Some("item 4")
 item 5
+== large arguments and results
+use std::hint::black_box as bb;
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Big([u64; 20]);
+struct Loud(&'static str, [u64; 20]);
+impl Drop for Loud {
+    fn drop(&mut self) { println!("drop {} {}", self.0, self.1[0]); }
+}
+struct Two { a: Big, b: Big }
+trait Go { fn go(&self, b: Big) -> Big; }
+impl Go for u64 {
+    fn go(&self, mut b: Big) -> Big { b.0[19] = *self; b }
+}
+#[inline(never)]
+fn change(mut b: Big) -> u64 { b.0[0] += 1; bb(&mut b).0[1] = 7; b.0[0] + b.0[1] }
+#[inline(never)]
+fn next(b: &Big) -> Big {
+    let mut r = Big([0; 20]);
+    r.0[0] = b.0[0] + 1;
+    bb(&mut r);
+    r.0[1] = b.0[0];
+    r
+}
+#[inline(never)]
+fn swap(a: Big, b: Big) -> (Big, Big) { (b, a) }
+#[inline(never)]
+fn either(c: bool, a: Loud, b: Loud) -> Loud { if c { a } else { b } }
+#[inline(never)]
+fn fails(l: Loud, deep: bool) -> Result<Loud, String> {
+    if deep { panic!("deep") }
+    if l.1[0] > 5 { return Err(format!("no {}", l.0)); }
+    Ok(l)
+}
+#[inline(never)]
+fn both(n: u64) -> Two { Two { a: next(&Big([n; 20])), b: next(&Big([n + 10; 20])) } }
+#[inline(never)]
+fn pair(a: Big, b: Big) -> u64 { a.0[0] * 1000 + b.0[0] }
+#[inline(never)]
+fn deep(b: Big, n: u64) -> Big {
+    if n == 0 { return b; }
+    let mut c = b;
+    c.0[n as usize % 20] += n;
+    deep(c, n - 1)
+}
+extern "C" fn of_c(mut b: Big) -> Big { b.0[2] = 1; b }
+fn main() {
+    let b = Big([3; 20]);
+    println!("{} {}", change(b), b.0[0]);
+    let c = b;
+    println!("{} {}", change(c) + change(c), c == b);
+    let mut x = b;
+    x = next(&x);
+    x = next(&x);
+    println!("{:?}", &x.0[..3]);
+    let (p, q) = swap(b, x);
+    println!("{} {}", p == x, q == b);
+    x = swap(x, b).0;
+    println!("{}", x == b);
+    let l = either(bb(false), Loud("a", [1; 20]), Loud("b", [2; 20]));
+    println!("kept {}", l.0);
+    drop(l);
+    println!("{:?}", fails(Loud("c", [9; 20]), false).map(|l| l.0));
+    println!("{:?}", fails(Loud("d", [1; 20]), false).map(|l| l.0));
+    println!("{}", std::panic::catch_unwind(|| fails(Loud("e", [1; 20]), true).is_ok()).is_err());
+    let s = both(5);
+    println!("{:?} {:?}", &s.a.0[..2], &s.b.0[..2]);
+    let g: &dyn Go = bb(&77u64);
+    println!("{} {}", g.go(b).0[19], b.0[19]);
+    let f: fn(Big) -> u64 = change;
+    println!("{}", bb(f)(b));
+    let own = move |k: Big| k.0[0] + b.0[0];
+    println!("{}", own(p));
+    let mut y = b;
+    println!("{}", pair(y, { y.0[0] = 100; y }));
+    println!("{}", pair({ y.0[0] = 5; y }, { y.0[0] = 6; y }));
+    let mut v = vec![b; 3];
+    v[1] = next(&v[0]);
+    v.push(next(&v[1]));
+    v[0] = v[3];
+    println!("{:?}", v.iter().map(|b| b.0[0]).collect::<Vec<_>>());
+    let boxed = Box::new(next(&b));
+    let moved = *boxed;
+    println!("{:?}", &moved.0[..2]);
+    let some = Some(b).map(|mut b| { b.0[0] = 1; b });
+    println!("{:?} {}", some.map(|b| b.0[0]), b.0[0]);
+    println!("{:?}", &deep(b, 45).0[..6]);
+    println!("{:?} {}", &of_c(b).0[..4], b.0[2]);
+}
+-- prints
+11 3
+22 true
+[5, 4, 0]
+true true
+true
+drop a 1
+kept b
+drop b 2
+drop c 9
+Err("no c")
+drop d 1
+Ok("d")
+drop e 1
+true
+[6, 5] [16, 15]
+77 3
+11
+8
+3100
+5006
+[5, 4, 3, 5]
+[4, 3]
+Some(1) 3
+[63, 66, 69, 72, 75, 78]
+[3, 3, 1, 3] 3

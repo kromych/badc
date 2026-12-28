@@ -115,7 +115,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     /// Evaluates `value` into the part with the type `ty` at `at`. Returns false if the code
-    /// ends there.
+    /// ends there. The storage of a variable that the value is moved out of goes on, see
+    /// [`Self::end_moved`].
     pub(super) fn eval_part(
         &mut self,
         value: &HirExpr,
@@ -124,7 +125,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         is_packed: bool,
     ) -> bool {
         let in_memory = self.types().is_aggregate(ty) && !self.types().is_zero_sized(ty);
-        if in_memory && !is_packed {
+        if in_memory && !is_packed && self.moved_slot(value).is_none() {
             let _ = self.eval_expr_into(value, Some(AggDst::FreshAddr(at)));
         } else {
             let v = self.eval_expr(value);
@@ -133,6 +134,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
         }
         !self.terminated
+    }
+
+    /// Ends the storage of the variables that all these parts of a value were moved out of. The
+    /// code of a later part can leave the expression, and drops them where they were.
+    pub(super) fn end_moved<'h>(&mut self, parts: impl IntoIterator<Item = &'h HirExpr>) {
+        for part in parts {
+            if self.types().is_aggregate(part.ty)
+                && let Some(slot) = self.moved_slot(part)
+            {
+                self.end_storage(slot);
+            }
+        }
     }
 
     /// A value of the type `ty` whose parts have these values, offsets, and types. The bytes
@@ -154,12 +167,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             None => self.alloc_temp_addr(ty),
         };
         let is_packed = self.types().packed_align(ty).is_some();
+        let mut values = Vec::new();
         for (value, offset, part) in parts {
             let at = self.after(addr, offset);
             if !self.eval_part(value, at, part, is_packed) {
                 return IrVal::Void;
             }
+            values.push(value);
         }
+        self.end_moved(values);
         IrVal::Addr(addr)
     }
 

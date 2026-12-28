@@ -75,8 +75,10 @@ macro_rules! __shared_pointer {
 
         impl<T> $Rc<T> {
             pub fn new(value: T) -> $Rc<T> {
-                let inner = $Inner { strong: $Count::new(1), weak: $Count::new(1), value };
-                $Rc { $ptr: Box::into_raw(Box::new(inner)), owns: PhantomData }
+                let room = Box::into_raw(Box::<$Inner<T>>::new_uninit()) as *mut $Inner<T>;
+                let (strong, weak) = ($Count::new(1), $Count::new(1));
+                unsafe { crate::ptr::__construct(room, $Inner { strong, weak, value }) };
+                $Rc { $ptr: room, owns: PhantomData }
             }
             pub fn new_cyclic<F: FnOnce(&Weak<T>) -> T>(data_fn: F) -> $Rc<T> {
                 unsafe {
@@ -324,7 +326,16 @@ macro_rules! __shared_pointer {
         }
 
         impl<T: Default> Default for $Rc<T> {
-            fn default() -> $Rc<T> { $Rc::new(T::default()) }
+            fn default() -> $Rc<T> {
+                let mut room = Box::<$Inner<T>>::new_uninit();
+                let ptr = room.as_mut_ptr();
+                let (strong, weak) = ($Count::new(1), $Count::new(1));
+                let inner = unsafe {
+                    crate::ptr::__construct(ptr, $Inner { strong, weak, value: T::default() });
+                    room.assume_init()
+                };
+                $Rc { $ptr: Box::into_raw(inner), owns: PhantomData }
+            }
         }
         impl Default for $Rc<str> {
             fn default() -> $Rc<str> { $Rc::clone_from_ref("") }

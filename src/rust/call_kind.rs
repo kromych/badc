@@ -79,15 +79,19 @@ impl Abi {
         NAMES[usize::from(self.0)].1
     }
 
+    /// Whether this is an ABI of Rust functions. The language leaves to the compiler how they
+    /// get their arguments.
+    pub fn is_rust(self) -> bool {
+        matches!(
+            self.name(),
+            "Rust" | "rust-call" | "rust-cold" | "rust-preserve-none"
+        )
+    }
+
     /// Whether a panic goes on in the caller of a function with this ABI. At the others it ends
     /// the program.
     pub fn unwinds(self) -> bool {
-        let name = self.name();
-        name.ends_with("-unwind")
-            || matches!(
-                name,
-                "Rust" | "rust-call" | "rust-cold" | "rust-preserve-none"
-            )
+        self.is_rust() || self.name().ends_with("-unwind")
     }
 
     pub(crate) fn is_supported(self, target: Target) -> bool {

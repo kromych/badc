@@ -343,16 +343,17 @@ fn classify_win64(size: u32, is_return: bool) -> AggClass {
     }
 }
 
-/// System V AMD64 (3.2.3): aggregates larger than 16 bytes, or with a field
+/// System V AMD64 (3.2.3): aggregates larger than 32 bytes, or with a field
 /// off the alignment its `align` names, are MEMORY class, and so is one
 /// holding a leaf of no class: a floating-point vector of one element, which
 /// the psABI does not classify and gcc-compiled code passes in memory, or
-/// data gcc's array rule leaves unclassified. Otherwise each of the one
-/// or two eightbytes starts NO_CLASS and merges the classes of the fields
-/// overlapping it, the high half of a 16-byte vector being SSEUP and of an
-/// x87 value X87UP. SSE followed by SSEUP is one vector register, X87
+/// data gcc's array rule leaves unclassified. Otherwise each eightbyte
+/// starts NO_CLASS and merges the classes of the fields overlapping it,
+/// those of a vector past its first being SSEUP and the second of an x87
+/// value X87UP. SSE followed by SSEUP is one vector register, X87
 /// followed by X87UP the x87 register stack's top, which only a return
-/// value takes, and an eightbyte left NO_CLASS takes no register.
+/// value takes, and an eightbyte left NO_CLASS takes no register. More than
+/// two eightbytes are in memory unless SSEUP follows SSE in all of them.
 fn classify_sysv(desc: &AggDesc, is_return: bool) -> AggClass {
     let (size, fields) = (desc.size, desc.fields.as_slice());
     let memory = if is_return {
@@ -376,19 +377,18 @@ fn classify_sysv(desc: &AggDesc, is_return: bool) -> AggClass {
     {
         return AggClass::Regs(alloc::vec![RegClass::X87, RegClass::X87]);
     }
-    // A 32-byte vector, bare or the only member of a structure or union.
-    if (desc.vector && size == 32) || sole_vector_width(size, fields) == Some(32) {
+    if desc.vector && size == 32 {
         return AggClass::Regs(alloc::vec![RegClass::Vector256]);
     }
-    if size > 16
+    if size > 32
         || fields
             .iter()
             .any(|f| f.no_class || f.offset % f.align.max(1) != 0)
     {
         return memory;
     }
-    let n = size.div_ceil(8) as usize; // 1 or 2 eightbytes
-    let mut eightbytes = [Eightbyte::NoClass; 2];
+    let n = size.div_ceil(8) as usize;
+    let mut eightbytes = [Eightbyte::NoClass; 4];
     for f in fields {
         for (k, eb) in eightbytes.iter_mut().enumerate().take(n) {
             let lo = 8 * k as u32;
@@ -406,6 +406,13 @@ fn classify_sysv(desc: &AggDesc, is_return: bool) -> AggClass {
             };
             *eb = eb.merge(class);
         }
+    }
+    if n > 2 {
+        use Eightbyte::{Sse, SseUp};
+        return match eightbytes {
+            [Sse, SseUp, SseUp, SseUp] => AggClass::Regs(alloc::vec![RegClass::Vector256]),
+            _ => memory,
+        };
     }
     let eightbytes = &eightbytes[..n];
     // Rule 5: MEMORY anywhere, an X87UP not after X87 or an X87 not before
@@ -1236,6 +1243,35 @@ mod tests {
                 AggClass::ReturnIndirect
             );
         }
+    }
+
+    #[test]
+    fn a_union_with_a_32_byte_vector_is_one_ymm_register_on_system_v() {
+        // 3.2.3 rule 5: SSE and three SSEUP eightbytes, which other members
+        // keep where their eightbytes have the classes of the vector's.
+        let vector = ff(0, 32, ScalarKind::Vector);
+        let class = |fields: &[FlatField], is_return| {
+            classify_aggregate(&desc(32, fields), sysv(), is_return)
+        };
+        let (double, float) = (ff(0, 8, ScalarKind::F64), ff(0, 4, ScalarKind::F32));
+        for other in [vector, ff(0, 16, ScalarKind::Vector), double, float] {
+            for is_return in [false, true] {
+                let found = class(&[vector, other], is_return);
+                let whole = AggClass::Regs(alloc::vec![RegClass::Vector256]);
+                assert_eq!(found, whole, "{other:?}");
+            }
+        }
+        // SSEUP beside SSE is SSE, and beside INTEGER it is INTEGER.
+        let upper = ff(8, 8, ScalarKind::F64);
+        for other in [upper, ff(0, 4, ScalarKind::Int), ff(24, 8, ScalarKind::Int)] {
+            assert_eq!(class(&[vector, other], false), AggClass::ByStack);
+            assert_eq!(class(&[vector, other], true), AggClass::ReturnIndirect);
+        }
+        let halves = [
+            ff(0, 16, ScalarKind::Vector),
+            ff(16, 16, ScalarKind::Vector),
+        ];
+        assert_eq!(class(&halves, true), AggClass::ReturnIndirect);
     }
 
     #[test]

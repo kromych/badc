@@ -1,33 +1,33 @@
 pub mod __arch_x86 {
     use crate::arch::asm;
 
-    #[repr(C, align(16))]
+    #[repr(simd)]
     #[derive(Copy, Clone, Debug)]
     pub struct __m128(pub [f32; 4]);
-    #[repr(C, align(16))]
+    #[repr(simd)]
     #[derive(Copy, Clone, Debug)]
     pub struct __m128d(pub [f64; 2]);
-    #[repr(C, align(16))]
+    #[repr(simd)]
     #[derive(Copy, Clone, Debug)]
     pub struct __m128i(pub [u8; 16]);
 
-    #[repr(C, align(32))]
+    #[repr(simd)]
     #[derive(Copy, Clone, Debug)]
     pub struct __m256(pub [f32; 8]);
-    #[repr(C, align(32))]
+    #[repr(simd)]
     #[derive(Copy, Clone, Debug)]
     pub struct __m256d(pub [f64; 4]);
-    #[repr(C, align(32))]
+    #[repr(simd)]
     #[derive(Copy, Clone, Debug)]
     pub struct __m256i(pub [u8; 32]);
 
-    #[repr(C, align(64))]
+    #[repr(simd)]
     #[derive(Copy, Clone, Debug)]
     pub struct __m512(pub [f32; 16]);
-    #[repr(C, align(64))]
+    #[repr(simd)]
     #[derive(Copy, Clone, Debug)]
     pub struct __m512d(pub [f64; 8]);
-    #[repr(C, align(64))]
+    #[repr(simd)]
     #[derive(Copy, Clone, Debug)]
     pub struct __m512i(pub [u8; 64]);
 

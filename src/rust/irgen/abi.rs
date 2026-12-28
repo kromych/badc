@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use crate::Target;
 use crate::badc_codegen::abi_classify::{
-    AggClass, FlatField, HomogeneousAggregate, ScalarKind, classify_aggregate,
+    AggClass, FlatField, HomogeneousAggregate, ScalarKind, classify_aggregate, is_abi_vector_width,
 };
 use crate::badc_codegen::ir::AggDesc;
 
@@ -49,7 +49,7 @@ pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> A
     let member_align = member_align_of(types, ty);
     let mut fields = Vec::new();
     if size <= 64 {
-        flatten(types, ty, 0, &mut fields);
+        flatten(types, target, ty, 0, &mut fields);
     } else {
         let mut off = 0u32;
         while off < size {
@@ -102,8 +102,9 @@ pub(crate) fn rust_param_agg_desc(
                 return None;
             }
         } else if desc.size > 16 && (abi.is_rust() || !matches!(target, Target::ElfX64(_))) {
-            // The C ABI of System V copies the value to the stack.
-            return None;
+            // The C ABI of System V copies the value to the stack, but for a vector.
+            let class = classify_aggregate(&desc, target.abi(), false);
+            return matches!(class, AggClass::Regs(_)).then_some(desc);
         }
     }
     Some(desc)
@@ -242,15 +243,22 @@ fn groups(types: &TypeTable, ty: TypeId) -> Vec<Vec<(u64, TypeId)>> {
     }
 }
 
-/// Adds the scalars at `offset` that a value of the type `ty` can consist of.
-fn flatten(types: &TypeTable, ty: TypeId, offset: u64, out: &mut Vec<FlatField>) {
+/// Whether the type is a vector that the calling conventions of the target pass as a whole.
+fn is_whole_vector(types: &TypeTable, target: Target, ty: TypeId) -> bool {
+    let size = types.size_of(ty) as u32;
+    let is_vector = matches!(types.get(ty), TypeKind::Struct(s) if s.repr.is_simd);
+    is_vector && (is_abi_vector_width(size) || size == 32 && matches!(target, Target::ElfX64(_)))
+}
+
+/// Adds the scalars and the vectors at `offset` that a value of the type `ty` can consist of.
+fn flatten(types: &TypeTable, target: Target, ty: TypeId, offset: u64, out: &mut Vec<FlatField>) {
     let mut push = |at: u64, size: u64, kind| {
         let (offset, size) = ((offset + at) as u32, size as u32);
         let field = FlatField {
             offset,
             size,
             kind,
-            align: size,
+            align: size.min(16),
             no_class: false,
         };
         if !out.contains(&field) {
@@ -272,42 +280,51 @@ fn flatten(types: &TypeTable, ty: TypeId, offset: u64, out: &mut Vec<FlatField>)
         | TypeKind::Ref { .. }
         | TypeKind::FnPtr(_) => words(),
         _ if types.frame(ty).is_some() => words(),
+        _ if is_whole_vector(types, target, ty) => push(0, size, ScalarKind::Vector),
         TypeKind::Array { elem, len } => {
             let size = types.size_of(*elem);
             let elems = if size == 0 { 0 } else { *len };
-            (0..elems).for_each(|i| flatten(types, *elem, offset + i * size, out));
+            (0..elems).for_each(|i| flatten(types, target, *elem, offset + i * size, out));
         }
         _ => {
             for (at, ty) in groups(types, ty).into_iter().flatten() {
-                flatten(types, ty, offset + at, out);
+                flatten(types, target, ty, offset + at, out);
             }
         }
     }
 }
 
-/// How many values of the floating-point type `base` a value of the type `ty` consists of, if
-/// there is nothing else in it (AAPCS64 5.9.5.1).
-fn floats(types: &TypeTable, ty: TypeId, base: &mut Option<FloatKind>) -> Option<u64> {
+/// How many values of the type `base`, with its size, a value of the type `ty` consists of, if
+/// there is nothing else in it (AAPCS64 5.9.5).
+fn elements(
+    types: &TypeTable,
+    target: Target,
+    ty: TypeId,
+    base: &mut Option<(ScalarKind, u64)>,
+) -> Option<u64> {
     let size = types.size_of(ty);
     if size == 0 {
         return Some(0);
     }
+    let mut one = |found| u64::from(*base.get_or_insert(found) == found);
     let count = match types.get(ty) {
-        TypeKind::Float(kind) => u64::from(*base.get_or_insert(*kind) == *kind),
-        TypeKind::Array { elem, len } => floats(types, *elem, base)? * len,
+        TypeKind::Float(FloatKind::F32) => one((ScalarKind::F32, size)),
+        TypeKind::Float(FloatKind::F64) => one((ScalarKind::F64, size)),
+        _ if is_whole_vector(types, target, ty) => one((ScalarKind::Vector, size)),
+        TypeKind::Array { elem, len } => elements(types, target, *elem, base)? * len,
         _ => {
             let mut most = 0;
             for group in groups(types, ty) {
                 let mut count = 0;
                 for (_, ty) in group {
-                    count += floats(types, ty, base)?;
+                    count += elements(types, target, ty, base)?;
                 }
                 most = count.max(most);
             }
             most
         }
     };
-    let width = base.map_or(0, |kind| kind.bytes());
+    let width = base.map_or(0, |(_, width)| width);
     (count * width == size).then_some(count)
 }
 
@@ -319,11 +336,8 @@ fn homogeneous_aggregate(
     let mut base = None;
     let count = target
         .is_aarch64()
-        .then(|| floats(types, ty, &mut base))??;
-    let kind = match base? {
-        FloatKind::F32 => ScalarKind::F32,
-        FloatKind::F64 => ScalarKind::F64,
-    };
+        .then(|| elements(types, target, ty, &mut base))??;
+    let (kind, width) = base?;
     let is_short = (1..=4).contains(&count);
-    is_short.then(|| HomogeneousAggregate::new(kind, base?.bytes() as u32, count as u32))?
+    is_short.then(|| HomogeneousAggregate::new(kind, width as u32, count as u32))?
 }

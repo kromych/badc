@@ -1443,8 +1443,9 @@ pub(crate) static O_LAST: &[Pass] = &[
 fn carries_vector_parts(f: &FunctionSsa) -> bool {
     use crate::badc_codegen::ir::{Inst, LoadKind};
     let whole = |k: &LoadKind| matches!(k, LoadKind::V128 | LoadKind::V256);
-    let vector =
-        |d: Option<u32>| d.is_some_and(|d| f.agg_descs.get(d as usize).is_some_and(|d| d.vector));
+    let vector = |d: Option<u32>| {
+        d.is_some_and(|d| f.agg_descs.get(d as usize).is_some_and(|d| d.is_vector()))
+    };
     f.insts.iter().any(|i| {
         match i {
         Inst::ParamPart { idx, kind, .. } => {

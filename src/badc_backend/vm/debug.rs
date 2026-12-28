@@ -1679,7 +1679,7 @@ impl<H: Host, Runtime> VmDebugger<H, Runtime> {
                         budget,
                     );
                 }
-                if sd.name == "__int128" {
+                if sd.is_int128() {
                     return self.decode_int128(name, unit_idx, addr, ty, mem);
                 }
                 if sd.is_vector {

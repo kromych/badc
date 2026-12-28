@@ -85,7 +85,7 @@ fn passed_object(extra: Vec<Inst>) -> FunctionSsa {
         member_align: 8,
         fields: Vec::new(),
         homogeneous: None,
-        vector: false,
+        kind: crate::badc_codegen::ir::AggKind::Composite,
     }];
     f
 }

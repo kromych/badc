@@ -11,7 +11,7 @@ use crate::Target;
 use crate::badc_codegen::abi_classify::{
     AggClass, FlatField, HomogeneousAggregate, ScalarKind, classify_aggregate, is_abi_vector_width,
 };
-use crate::badc_codegen::ir::AggDesc;
+use crate::badc_codegen::ir::{AggDesc, AggKind};
 
 use crate::c3::types::{TypeId, TypeKind, TypeTable};
 
@@ -66,14 +66,20 @@ pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> A
     } else {
         None
     };
-    let vector = types.is_vector(ut);
+    let kind = if types.is_vector(ut) {
+        AggKind::Vector
+    } else if types.is_int128(ut) {
+        AggKind::Int128
+    } else {
+        AggKind::Composite
+    };
     AggDesc {
         size,
         align,
         member_align,
         fields,
         homogeneous,
-        vector,
+        kind,
     }
 }
 
@@ -158,7 +164,7 @@ pub(crate) fn c3_return_abi(types: &TypeTable, target: Target, ty: TypeId) -> C3
     if desc.homogeneous.is_some() {
         return C3ReturnAbi::Regs(desc);
     }
-    if win64 && !types.is_simd_vector(ty) {
+    if win64 && desc.is_vector() && !types.is_simd_vector(ty) {
         if matches!(desc.size, 1 | 2 | 4 | 8) {
             C3ReturnAbi::Regs(desc)
         } else {

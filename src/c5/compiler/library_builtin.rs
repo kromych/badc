@@ -89,7 +89,7 @@ impl Compiler {
             return;
         }
         let x87 = kind == crate::badc_codegen::target::LongDoubleKind::X87;
-        let int128 = self.structs.iter().any(|s| s.name == "__int128");
+        let int128 = self.structs.iter().any(|s| s.is_int128());
         for &(tf, xf, proto) in LONG_DOUBLE_LIBCALLS {
             let slot = self.resolve_symbol_named(&alloc::format!("{tf}.libcall"));
             if self.symbols[slot].class != 0 || (!int128 && proto.contains("__int128")) {

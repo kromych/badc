@@ -670,7 +670,7 @@ fn argument_values(
             for (k, agg) in arg_aggs.iter().enumerate().take(fixed_args) {
                 let Some(d) = agg else { continue };
                 let desc = &func.agg_descs[*d as usize];
-                if desc.vector {
+                if desc.is_vector() {
                     continue;
                 }
                 if (desc.size, desc.align) != (8, 8) {

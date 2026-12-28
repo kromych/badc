@@ -448,7 +448,7 @@ fn piece_align(agg_align: u32, off: u32, size: u32) -> u8 {
 }
 
 fn agg_pieces(d: &crate::badc_codegen::ir::AggDesc, whole_vector: u32) -> Vec<(u32, u32)> {
-    if d.vector && d.size > 16 && d.size <= whole_vector {
+    if d.is_vector() && d.size > 16 && d.size <= whole_vector {
         return alloc::vec![(0, d.size)];
     }
     let mut fields: Vec<(u32, u32)> = d.fields.iter().map(|f| (f.offset, f.size)).collect();

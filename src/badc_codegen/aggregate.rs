@@ -1,7 +1,7 @@
 //! Aggregate argument and result layouts for the target calling convention.
 
 use super::abi_classify::{FlatField, HomogeneousAggregate, ScalarKind, sysv_array_eightbytes};
-use super::ir::AggDesc;
+use super::ir::{AggDesc, AggKind};
 use super::target::Target;
 use super::types::{
     StructDef, Ty, is_long_double_scalar, is_pointer_ty, is_struct_ty, is_struct_value_ty,
@@ -352,7 +352,7 @@ pub fn long_double_agg_desc(
             no_class: false,
         }],
         homogeneous: HomogeneousAggregate::new(kind, 16, 1),
-        vector: false,
+        kind: AggKind::Composite,
     })
 }
 
@@ -405,6 +405,16 @@ fn abi_size(structs: &[StructDef], target: Target, id: usize) -> u32 {
     }
 }
 
+fn agg_kind(def: &StructDef) -> AggKind {
+    if def.is_vector {
+        AggKind::Vector
+    } else if def.is_int128() {
+        AggKind::Int128
+    } else {
+        AggKind::Composite
+    }
+}
+
 /// The single leaf value of aggregate `id` under WebAssembly Tool Conventions
 /// Basic C ABI, or `None` when `id` is empty, has more than one leaf, or carries
 /// trailing padding.
@@ -413,7 +423,7 @@ fn wasm_single_leaf(structs: &[StructDef], target: Target, id: usize) -> Option<
     if sd.sve.is_some() {
         return None;
     }
-    if sd.name == "__int128" && sd.size == 16 {
+    if sd.is_int128() {
         return Some(FlatField {
             offset: 0,
             size: 16,
@@ -500,7 +510,7 @@ fn wasm_agg_desc(structs: &[StructDef], target: Target, id: usize) -> Option<Agg
             member_align,
             fields: Vec::new(),
             homogeneous: None,
-            vector: false,
+            kind: AggKind::Composite,
         });
     }
     let leaf = wasm_single_leaf(structs, target, id)?;
@@ -510,7 +520,7 @@ fn wasm_agg_desc(structs: &[StructDef], target: Target, id: usize) -> Option<Agg
         member_align,
         fields: alloc::vec![leaf],
         homogeneous: None,
-        vector: sd.is_vector,
+        kind: agg_kind(sd),
     })
 }
 
@@ -584,7 +594,7 @@ pub fn host_abi_agg_desc_conv(
         member_align,
         fields,
         homogeneous,
-        vector: structs[id].is_vector,
+        kind: agg_kind(&structs[id]),
     })
 }
 
@@ -795,7 +805,7 @@ pub fn struct_return_abi_conv(
         member_align,
         fields,
         homogeneous,
-        vector: structs[id].is_vector,
+        kind: agg_kind(&structs[id]),
     };
     if homogeneous.is_some() {
         return StructReturnAbi::Regs(desc);
@@ -803,7 +813,7 @@ pub fn struct_return_abi_conv(
     if !aarch64 {
         // System V AMD64 3.2.3: the eightbyte classes place the value in
         // rax/rdx, xmm0/xmm1 or st(0). Win64 returns 1, 2, 4, or 8 bytes in
-        // rax and a 16-byte vector in xmm0. Any other value returns through
+        // rax and a vector or `__int128` in xmm0. Any other value returns through
         // the hidden pointer the caller passes as the first integer
         // argument, which the c5 out-pointer convention matches.
         match crate::badc_codegen::abi_classify::classify_aggregate(&desc, row.abi(), true) {

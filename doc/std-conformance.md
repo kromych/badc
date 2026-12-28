@@ -599,7 +599,8 @@ stream accepts writes past its size and keeps only `size` bytes of them.
   gcc runs none of them, and clang rejects the jump.
 - Array range designators (`[a ... b] = value`).
 - Zero-length arrays (`T x[0]`) as flexible array members.
-- `__int128` and `unsigned __int128`; `__SIZEOF_INT128__` is 16.
+- `__int128` and `unsigned __int128`; `__SIZEOF_INT128__` is 16. Windows x64
+  passes one by implicit reference and returns it in `xmm0`, as gcc and clang do.
 - The x86-64 named address spaces `__seg_gs` and `__seg_fs`, which become a
   segment override on each access. AArch64 refuses them.
 - The vector extension: `vector_size(N)` types with element-wise arithmetic,

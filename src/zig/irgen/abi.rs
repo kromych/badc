@@ -6,7 +6,7 @@ use crate::Target;
 use crate::badc_codegen::abi_classify::{
     AggClass, FlatField, HomogeneousAggregate, ScalarKind, classify_aggregate, is_abi_vector_width,
 };
-use crate::badc_codegen::ir::AggDesc;
+use crate::badc_codegen::ir::{AggDesc, AggKind};
 
 use crate::zig::ast::{ContainerLayout, PtrSize};
 use crate::zig::types::{TypeId, TypeKind, TypeTable};
@@ -70,14 +70,20 @@ pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> A
     } else {
         None
     };
-    let vector = types.is_vector(ty);
+    let kind = match types.get(ty) {
+        TypeKind::Vector(_) => AggKind::Vector,
+        TypeKind::Int { .. } if size == 16 => AggKind::Int128,
+        // A packed structure or union is its backing integer.
+        _ if size == 16 && types.is_packed(ty) => AggKind::Int128,
+        _ => AggKind::Composite,
+    };
     AggDesc {
         size,
         align,
         member_align,
         fields,
         homogeneous,
-        vector,
+        kind,
     }
 }
 

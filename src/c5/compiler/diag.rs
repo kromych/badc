@@ -176,7 +176,7 @@ fn sign_only_difference(structs: &[crate::badc_codegen::types::StructDef], a: i6
     let int128 = is_struct_ty(pointee)
         && structs
             .get(struct_id_of(pointee))
-            .is_some_and(|s| s.name == "__int128");
+            .is_some_and(|s| s.is_int128());
     int128
         || [Ty::Char, Ty::Short, Ty::Int, Ty::Long, Ty::LongLong]
             .iter()
@@ -1198,7 +1198,7 @@ impl Compiler {
         let def = self
             .structs
             .get(crate::badc_codegen::types::struct_id_of(ty))?;
-        if def.is_array || def.is_vector || def.name == "__int128" {
+        if def.is_array || def.is_vector || def.is_int128() {
             return None;
         }
         def.fields.iter().find_map(|f| {
@@ -1336,7 +1336,7 @@ impl Compiler {
             is_struct_value_ty(ty)
                 && structs
                     .get(crate::badc_codegen::types::struct_id_of(ty))
-                    .is_some_and(|s| s.name == "__int128")
+                    .is_some_and(|s| s.is_int128())
         };
         // Both sides 128-bit: the tags differ only in signedness, which is
         // an integer conversion, so this is not a mismatch at all.

@@ -323,7 +323,7 @@ impl Compiler {
     /// fields make it exactly 16 bytes on every target (LLP64 `long`
     /// would be 8). Registered once, on first use.
     pub(super) fn builtin_int128_tag(&mut self) -> i64 {
-        if let Some(id) = self.structs.iter().position(|s| s.name == "__int128") {
+        if let Some(id) = self.structs.iter().position(|s| s.is_int128()) {
             return struct_ty_for(id);
         }
         let half = |name: &str, offset: usize| StructField {
@@ -528,7 +528,7 @@ impl Compiler {
             return false;
         }
         let id = struct_id_of(t);
-        self.structs.get(id).is_some_and(|s| s.name == "__int128")
+        self.structs.get(id).is_some_and(|s| s.is_int128())
     }
 
     /// True when a member of type `t` is an aggregate the initializer

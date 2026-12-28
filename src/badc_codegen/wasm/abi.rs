@@ -110,7 +110,7 @@ fn agg_val_lowering(desc: &AggDesc, is_param: bool) -> (Option<ValType>, Option<
     if desc.size == 0 {
         return (None, None, false);
     }
-    if desc.vector && desc.size == 16 {
+    if desc.is_vector() && desc.size == 16 {
         return (Some(ValType::V128), Some(16), false);
     }
     if desc.size == 16

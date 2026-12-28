@@ -144,7 +144,7 @@ impl AbiTypes {
                     no_class: false
                 }],
                 homogeneous: None,
-                vector: false,
+                kind: crate::badc_codegen::ir::AggKind::Composite,
             });
         }
         match self.c_type(types, tid) {

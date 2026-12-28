@@ -1469,7 +1469,7 @@ pub(crate) fn complex_agg_desc(kind: u8) -> AggDesc {
                 },
             ],
             homogeneous: HomogeneousAggregate::new(ScalarKind::F32, 4, 2),
-            vector: false,
+            kind: crate::badc_codegen::ir::AggKind::Composite,
         }
     } else {
         AggDesc {
@@ -1493,7 +1493,7 @@ pub(crate) fn complex_agg_desc(kind: u8) -> AggDesc {
                 },
             ],
             homogeneous: HomogeneousAggregate::new(ScalarKind::F64, 8, 2),
-            vector: false,
+            kind: crate::badc_codegen::ir::AggKind::Composite,
         }
     }
 }

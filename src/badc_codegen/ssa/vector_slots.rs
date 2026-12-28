@@ -1055,7 +1055,7 @@ fn eligible(func: &FunctionSsa, spliced: bool, w: Whole) -> BTreeSet<i64> {
     }
     let is_vector = |i: u32| {
         let d = &func.agg_descs[i as usize];
-        d.vector && d.size as i64 == bytes
+        d.is_vector() && d.size as i64 == bytes
     };
     let vector_return = spliced && func.ret_agg.is_some_and(is_vector);
     // Spliced, a vector parameter's object is filled whole from the argument.

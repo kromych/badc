@@ -659,18 +659,24 @@ fn main() {
 /// Windows x64 returns `__m128` in xmm0, and a structure of one through the
 /// hidden pointer.
 #[test]
-fn a_vector_result_is_in_a_register_on_windows_x64() {
+fn results_of_16_bytes_in_a_register_on_windows_x64() {
     use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
     let src = r#"
 use std::arch::x86_64::*;
 #[repr(C)]
-pub struct Held { v: __m128 }
+pub struct Held<T> { v: T }
 #[unsafe(no_mangle)]
-pub extern "C" fn bare(v: __m128) -> __m128 { v }
+pub extern "C" fn vector(v: __m128) -> __m128 { v }
 #[unsafe(no_mangle)]
-pub extern "C" fn held(v: __m128) -> Held { Held { v } }
+pub extern "C" fn held_vector(v: __m128) -> Held<__m128> { Held { v } }
 #[unsafe(no_mangle)]
-pub extern "win64" fn named(v: __m128i) -> __m128i { v }
+pub extern "win64" fn win64_vector(v: __m128i) -> __m128i { v }
+#[unsafe(no_mangle)]
+pub extern "C" fn integer(v: u128) -> u128 { v }
+#[unsafe(no_mangle)]
+pub extern "C" fn held_integer(v: i128) -> Held<i128> { Held { v } }
+#[unsafe(no_mangle)]
+pub extern "win64" fn win64_integer(v: i128) -> i128 { v }
 fn main() {}
 "#;
     if reference::requested() {
@@ -681,9 +687,12 @@ fn main() {}
             let opts = CompileOptions::default().with_target(target);
             let prog = compile_source_with_options(src, &opts).expect("compiles");
             let funcs = produce_ssa_funcs(&prog, target, false, true).expect("ssa");
-            for (name, in_register) in [("bare", true), ("held", structure), ("named", true)] {
-                let f = funcs.iter().find(|f| f.name == name).expect(name);
-                assert_eq!(f.ret_agg.is_some(), in_register, "{target:?} {name}");
+            for value in ["vector", "integer"] {
+                for (prefix, in_register) in [("", true), ("held_", structure), ("win64_", true)] {
+                    let name = format!("{prefix}{value}");
+                    let f = funcs.iter().find(|f| f.name == name).expect(value);
+                    assert_eq!(f.ret_agg.is_some(), in_register, "{target:?} {name}");
+                }
             }
         }
     });

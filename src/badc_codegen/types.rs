@@ -1094,7 +1094,7 @@ impl QualifierTable {
                 .unwrap_or_else(|| format!("@{id}"));
             let kw = match structs.get(id) {
                 // The 128-bit integer, laid out by the struct machinery.
-                Some(s) if s.name == "__int128" || s.sve.is_some() || s.spelled_name => "",
+                Some(s) if s.is_int128() || s.sve.is_some() || s.spelled_name => "",
                 Some(s) => s.keyword(),
                 None => "struct",
             };
@@ -2060,6 +2060,11 @@ impl SveType {
 }
 
 impl StructDef {
+    /// Whether this is `__int128`, whose name no declaration can take.
+    pub fn is_int128(&self) -> bool {
+        self.name == "__int128"
+    }
+
     /// The class lists promoted fields by name, but an `_Alignas` on
     /// their declaration belongs to the group. Identify that group by
     /// its names so reordering union members keeps the same class.

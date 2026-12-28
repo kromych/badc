@@ -2351,6 +2351,17 @@ impl core::fmt::LowerHex for FpMask {
     }
 }
 
+/// What the value of an [`AggDesc`] is, where a calling convention tells a
+/// scalar or a vector of that size from a composite holding one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AggKind {
+    Composite,
+    /// A GNU vector.
+    Vector,
+    /// A 128-bit integer.
+    Int128,
+}
+
 /// Layout of an aggregate (struct / union) value for host-ABI
 /// argument / return classification. Interned per function in
 /// [`FunctionSsa::agg_descs`] and referenced by index from the call
@@ -2368,11 +2379,15 @@ pub struct AggDesc {
     /// The AAPCS64 homogeneous aggregate the members form; `None` on the
     /// other ABIs.
     pub homogeneous: Option<crate::badc_codegen::abi_classify::HomogeneousAggregate>,
-    /// The value is a GNU vector itself, not a composite holding one.
-    pub vector: bool,
+    pub kind: AggKind,
 }
 
 impl AggDesc {
+    /// Whether the value is a GNU vector itself, not a composite holding one.
+    pub fn is_vector(&self) -> bool {
+        self.kind == AggKind::Vector
+    }
+
     /// The index of this layout in `table`, which holds each one once.
     pub(crate) fn intern(&self, table: &mut Vec<AggDesc>) -> u32 {
         let known = table.iter().position(|d| d == self);

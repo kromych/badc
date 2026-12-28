@@ -442,7 +442,7 @@ pub(crate) fn build_agg_desc(ts: &TypeStore, target: Target, ty: TypeId) -> AggD
         member_align: align,
         fields,
         homogeneous,
-        vector: false,
+        kind: crate::badc_codegen::ir::AggKind::Composite,
     }
 }
 

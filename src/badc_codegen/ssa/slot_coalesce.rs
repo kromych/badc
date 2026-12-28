@@ -2932,7 +2932,7 @@ mod tests {
                 member_align: 8,
                 fields: alloc::vec![],
                 homogeneous: None,
-                vector: false,
+                kind: crate::badc_codegen::ir::AggKind::Composite,
             }];
             f
         };

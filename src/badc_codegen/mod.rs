@@ -2069,7 +2069,7 @@ mod abi_plan_tests {
             member_align: 8,
             fields: alloc::vec![half(0), half(8)],
             homogeneous: None,
-            vector: false,
+            kind: crate::badc_codegen::ir::AggKind::Composite,
         };
         for (target, pair, slot) in [
             (Target::LinuxAarch64, [1, 2], 8),

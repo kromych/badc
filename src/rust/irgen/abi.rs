@@ -7,7 +7,7 @@ use crate::Target;
 use crate::badc_codegen::abi_classify::{
     AggClass, FlatField, HomogeneousAggregate, ScalarKind, classify_aggregate, is_abi_vector_width,
 };
-use crate::badc_codegen::ir::AggDesc;
+use crate::badc_codegen::ir::{AggDesc, AggKind};
 
 use crate::rust::call_kind::Abi;
 use crate::rust::types::{FloatKind, TypeId, TypeKind, TypeTable, int_type};
@@ -69,14 +69,18 @@ pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> A
     } else {
         None
     };
-    let vector = matches!(types.get(ty), TypeKind::Struct(s) if s.repr.is_simd);
+    let kind = match types.get(ty) {
+        TypeKind::Struct(s) if s.repr.is_simd => AggKind::Vector,
+        _ if types.is_int128(ty) => AggKind::Int128,
+        _ => AggKind::Composite,
+    };
     AggDesc {
         size,
         align,
         member_align,
         fields,
         homogeneous,
-        vector,
+        kind,
     }
 }
 
@@ -168,7 +172,7 @@ fn scalar_desc(types: &TypeTable, ty: TypeId) -> Option<AggDesc> {
             no_class: false,
         }],
         homogeneous: None,
-        vector: false,
+        kind: AggKind::Composite,
     })
 }
 

@@ -852,7 +852,7 @@ impl SsaBuilder {
             .func
             .agg_descs
             .get(ret_agg as usize)
-            .is_some_and(|d| d.vector);
+            .is_some_and(|d| d.is_vector());
         if vector && !self.func.vector_objects.contains(&ret_slot_local) {
             self.func.vector_objects.push(ret_slot_local);
         }
@@ -2751,7 +2751,7 @@ mod tests {
             member_align: 8,
             fields: alloc::vec::Vec::new(),
             homogeneous: None,
-            vector: false,
+            kind: crate::badc_codegen::ir::AggKind::Composite,
         };
         let mut b = SsaBuilder::hand_built(0, 0, false);
         let indices = [16, 24, 16, 24, 32].map(|size| b.intern_agg_desc(desc(size)));

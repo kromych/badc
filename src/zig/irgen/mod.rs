@@ -1639,20 +1639,31 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
 /// Windows x64 returns a 16-byte vector in xmm0, and a structure of one
 /// through the hidden pointer.
 #[test]
-fn a_vector_result_is_in_a_register_on_windows_x64() {
+fn results_of_16_bytes_in_a_register_on_windows_x64() {
     use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
     use crate::zig::{CompileOptions, compile_source_with_options};
     let src = r#"
         const Held = extern struct { v: @Vector(4, f32) };
-        export fn bare(v: @Vector(4, f32)) @Vector(4, f32) { return v; }
+        const HeldInteger = extern struct { v: i128 };
+        const Packed = packed struct(u128) { low: u64, high: u64 };
+        export fn vector(v: @Vector(4, f32)) @Vector(4, f32) { return v; }
         export fn held(v: @Vector(4, f32)) Held { return .{ .v = v }; }
+        export fn integer(v: i128) i128 { return v; }
+        export fn held_integer(v: i128) HeldInteger { return .{ .v = v }; }
+        export fn fields(v: Packed) Packed { return v; }
         pub fn main() void {}
     "#;
     for (target, structure) in [(Target::WindowsX64, false), (Target::LinuxX64, true)] {
         let opts = CompileOptions::default().with_target(target);
-        let prog = compile_source_with_options(src, &opts).expect("compile the vectors");
-        let funcs = produce_ssa_funcs(&prog, target, false, true).expect("lower the vectors");
-        for (name, in_register) in [("bare", true), ("held", structure)] {
+        let prog = compile_source_with_options(src, &opts).expect("compile the results");
+        let funcs = produce_ssa_funcs(&prog, target, false, true).expect("lower the results");
+        for (name, in_register) in [
+            ("vector", true),
+            ("held", structure),
+            ("integer", true),
+            ("held_integer", structure),
+            ("fields", true),
+        ] {
             let f = funcs.iter().find(|f| f.name == name).expect(name);
             assert_eq!(f.ret_agg.is_some(), in_register, "{target:?} {name}");
         }

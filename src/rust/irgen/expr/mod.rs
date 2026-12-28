@@ -1356,6 +1356,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return self.eval_union_init(value, ty, Some(d));
                 }
                 HirExprKind::Then(t) => return self.eval_then(t, Some(d)),
+                HirExprKind::VolatileRead(ptr) => return self.read_volatile(ptr, ty, Some(d)),
                 HirExprKind::EnumInit(ei) => {
                     return self.eval_enum_init(ei, ty, Some(d));
                 }
@@ -1546,10 +1547,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if self.terminated {
                     return IrVal::Void;
                 }
+                if *how == WriteBy::Volatile {
+                    self.write_volatile(at, value, val.ty);
+                    return IrVal::Void;
+                }
                 let is_unaligned = *how == WriteBy::Unaligned;
                 self.store_irval_to_addr(at, value, val.ty, is_unaligned);
                 IrVal::Void
             }
+            HirExprKind::VolatileRead(ptr) => self.read_volatile(ptr, ty, None),
             HirExprKind::Atomic { kind, order } => self.atomic(kind, *order),
             HirExprKind::CompilerFence => {
                 let fence = Intrinsic::AtomicSignalFence;

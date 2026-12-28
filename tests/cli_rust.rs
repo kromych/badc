@@ -433,6 +433,75 @@ fn main() {}
     }
 }
 
+/// Volatile accesses all happen, as often and in the order that the program states, each with
+/// the width of its type, and a loop reads again each time.
+#[test]
+fn volatile_accesses_are_in_the_code_as_written() {
+    const PROGRAM: &str = r#"
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Pair { a: u16, b: u16 }
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reads(p: *const u32) -> u32 {
+    unsafe {
+        p.read_volatile();
+        let _ = std::ptr::read_volatile(p);
+        while p.read_volatile() == 0 {}
+        p.read_volatile()
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn writes(p: *mut u32) {
+    unsafe {
+        p.write_volatile(1);
+        p.write_volatile(1);
+        std::ptr::write_volatile(p, 2)
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn swap(p: *mut Pair) {
+    unsafe {
+        let v = p.read_volatile();
+        p.write_volatile(Pair { a: v.b, b: v.a })
+    }
+}
+fn main() {}
+"#;
+    let dir = TempDir::new("badc-cli-rust-volatile");
+    let src = dir.join("v.rs");
+    std::fs::write(&src, PROGRAM).unwrap();
+    let args = [
+        "--edition",
+        "2024",
+        "-O",
+        "--target=linux-x64",
+        "-S",
+        "-o",
+        "-",
+    ];
+    let out = badc().args(args).arg(&src).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    // The instructions of the function that name its argument's memory.
+    let accesses = |name: &str| -> Vec<&str> {
+        let label = format!("{name}:");
+        let body = text.lines().skip_while(|l| l.trim() != label).skip(1);
+        let body = body.take_while(|l| !l.contains("ret"));
+        body.filter(|l| l.contains("(%rdi)"))
+            .filter_map(|l| l.split_whitespace().find(|w| w.starts_with("mov")))
+            .collect()
+    };
+    assert_eq!(accesses("reads"), ["movl"; 4], "{text}");
+    assert_eq!(accesses("writes"), ["movl"; 3], "{text}");
+    let swap = accesses("swap");
+    assert_eq!(swap.len(), 4, "{text}");
+    assert_eq!(swap[2..], ["movw"; 2], "{text}");
+}
+
 #[test]
 fn rust_non_exhaustive_cli_error() {
     let dir = TempDir::new("badc-cli-rust-err");

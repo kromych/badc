@@ -226,6 +226,8 @@ pub enum WriteBy {
     Unaligned,
     /// Part by part: nothing else has access to the place.
     Parts,
+    /// After it is complete, by accesses that all happen as written.
+    Volatile,
 }
 
 /// The name of a local, for debug information and messages.
@@ -1567,6 +1569,8 @@ pub enum HirExprKind {
         val: Box<HirExpr>,
         how: WriteBy,
     },
+    /// The value that the pointer points to, read by accesses that all happen as written.
+    VolatileRead(Box<HirExpr>),
     /// Hardware atomic access, RMW, CAS, fence, or spin-loop hint.
     Atomic {
         kind: Box<HirAtomic>,
@@ -1722,6 +1726,7 @@ macro_rules! each_part {
                     | K::UnionField { base: e, .. }
                     | K::ArrayToSlice { array_ptr: e, .. }
                     | K::DropDyn(e)
+                    | K::VolatileRead(e)
                     | K::SliceLen(e)
                     | K::SlicePtr(e)
                     | K::Discriminant(e)

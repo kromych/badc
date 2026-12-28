@@ -278,28 +278,98 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         } else {
             let val_slot = self.alloc_temp_slot(elem_ty);
             self.store_irval_to_slot(val_slot, vv, elem_ty);
-            let idx_slot = self.b.alloc_synthetic_local();
-            let z = self.b.imm(0);
-            self.b.store_local(idx_slot, z, StoreKind::I64);
-            let bb_h = self.b.new_block();
-            let bb_b = self.b.new_block();
-            let bb_d = self.b.new_block();
-            self.b.jmp(bb_h);
-            self.b.switch_to(bb_h);
-            let i = self.b.load_local(idx_slot, LoadKind::I64);
-            let c = self.b.binop_imm(BinOp::Ult, i, len as i64);
-            self.b.branch_nonzero(c, bb_b, bb_d);
-            self.b.switch_to(bb_b);
-            let off = self.b.binop_imm(BinOp::Mul, i, esz);
-            let edst = self.b.binop(BinOp::Add, addr, off);
-            let elem_v = self.load_irval_from_slot(val_slot, elem_ty);
-            self.store_irval_to_addr(edst, elem_v, elem_ty, false);
-            let next = self.b.binop_imm(BinOp::Add, i, 1);
-            self.b.store_local(idx_slot, next, StoreKind::I64);
-            self.b.jmp(bb_h);
-            self.b.switch_to(bb_d);
+            self.for_each_offset(len, esz, |ir, off| {
+                let edst = ir.b.binop(BinOp::Add, addr, off);
+                let elem_v = ir.load_irval_from_slot(val_slot, elem_ty);
+                ir.store_irval_to_addr(edst, elem_v, elem_ty, false);
+            });
         }
         IrVal::Addr(addr)
+    }
+
+    /// Runs the code of `body` for the offset of each of `len` elements with this size.
+    fn for_each_offset(&mut self, len: u64, size: i64, body: impl FnOnce(&mut Self, ValueId)) {
+        let index = self.b.alloc_synthetic_local();
+        let zero = self.b.imm(0);
+        self.b.store_local(index, zero, StoreKind::I64);
+        let (bb_test, bb_body) = (self.b.new_block(), self.b.new_block());
+        let bb_done = self.b.new_block();
+        self.b.jmp(bb_test);
+        self.b.switch_to(bb_test);
+        let i = self.b.load_local(index, LoadKind::I64);
+        let more = self.b.binop_imm(BinOp::Ult, i, len as i64);
+        self.b.branch_nonzero(more, bb_body, bb_done);
+        self.b.switch_to(bb_body);
+        let offset = self.b.binop_imm(BinOp::Mul, i, size);
+        body(self, offset);
+        let next = self.b.binop_imm(BinOp::Add, i, 1);
+        self.b.store_local(index, next, StoreKind::I64);
+        self.b.jmp(bb_test);
+        self.b.switch_to(bb_done);
+    }
+
+    /// The value of the type `ty` that `ptr` points to, read by volatile accesses.
+    pub(super) fn read_volatile(
+        &mut self,
+        ptr: &HirExpr,
+        ty: TypeId,
+        dst: Option<AggDst>,
+    ) -> IrVal {
+        let at = self.eval_expr(ptr);
+        if self.terminated || self.types().is_zero_sized(ty) {
+            return IrVal::Void;
+        }
+        let at = self.as_scalar(at, ptr.ty);
+        let Some(memory) = dst.or_else(|| self.memory_for(ty)) else {
+            let kind = load_kind_for(self.types(), ty);
+            return IrVal::Scalar(self.b.load_at(at, kind, true, 0));
+        };
+        let to = self.agg_dst_addr(memory);
+        self.copy_volatile(to, at, ty, true);
+        IrVal::Addr(self.agg_dst_addr(memory))
+    }
+
+    /// Writes the value of the type `ty` to the memory at `at` by volatile accesses.
+    pub(super) fn write_volatile(&mut self, at: ValueId, value: IrVal, ty: TypeId) {
+        if self.types().is_zero_sized(ty) {
+        } else if self.types().is_aggregate(ty) {
+            let from = self.materialize_addr(value, ty);
+            self.copy_volatile(at, from, ty, false);
+        } else {
+            let value = self.as_scalar(value, ty);
+            let kind = store_kind_for(self.types(), ty);
+            self.b.store_at(at, value, kind, true, 0);
+        }
+    }
+
+    /// Copies a value of the type `ty` by accesses with the width of its alignment, at most
+    /// that of a register. The reads are volatile if `is_read`, or else the writes.
+    fn copy_volatile(&mut self, to: ValueId, from: ValueId, ty: TypeId, is_read: bool) {
+        /// More accesses are in a loop.
+        const IN_LINE: u64 = 16;
+        let width = self.types().align_of(ty).clamp(1, 8);
+        let (load, store) = match width {
+            1 => (LoadKind::U8, StoreKind::I8),
+            2 => (LoadKind::U16, StoreKind::I16),
+            4 => (LoadKind::U32, StoreKind::I32),
+            _ => (LoadKind::I64, StoreKind::I64),
+        };
+        let count = self.types().size_of(ty) / width;
+        let copy = |ir: &mut Self, to, from| {
+            let part = ir.b.load_at(from, load, is_read, 0);
+            ir.b.store_at(to, part, store, !is_read, 0);
+        };
+        if count > IN_LINE {
+            return self.for_each_offset(count, width as i64, |ir, offset| {
+                let to = ir.b.binop(BinOp::Add, to, offset);
+                let from = ir.b.binop(BinOp::Add, from, offset);
+                copy(ir, to, from);
+            });
+        }
+        for i in 0..count {
+            let (to, from) = (self.after(to, i * width), self.after(from, i * width));
+            copy(self, to, from);
+        }
     }
 
     pub(crate) fn emit_branch_cond(&mut self, cond: &HirExpr, bb_true: BlockId, bb_false: BlockId) {

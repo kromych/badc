@@ -496,9 +496,9 @@ mod __primitive {
                 pub const unsafe fn read(self) -> T
                 where
                     T: Sized;
-                #[rustc_intrinsic = "read_via_copy"]
+                #[rustc_intrinsic = "volatile_load"]
                 #[badc_checked = "__checked_read_volatile"]
-                pub const unsafe fn read_volatile(self) -> T
+                pub unsafe fn read_volatile(self) -> T
                 where
                     T: Sized;
                 #[rustc_intrinsic = "read_via_copy"]
@@ -689,7 +689,7 @@ mod __primitive {
         pub const unsafe fn write(self, val: T)
         where
             T: Sized;
-        #[rustc_intrinsic = "write_via_move"]
+        #[rustc_intrinsic = "volatile_store"]
         #[badc_checked = "__checked_write_volatile"]
         pub unsafe fn write_volatile(self, val: T)
         where

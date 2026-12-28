@@ -388,3 +388,61 @@ fn main() {
 3c!
 1a 2b
 3c
+== volatile reads and writes of values of all kinds
+use std::hint::black_box as bb;
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Mixed { a: u8, b: u32, c: u16 }
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[repr(C, align(16))]
+struct Wide([u64; 40]);
+#[derive(Debug)]
+struct Empty;
+fn main() {
+    unsafe {
+        let mut n = 5u64;
+        let p = bb(&raw mut n);
+        p.write_volatile(p.read_volatile() + 1);
+        println!("{n}");
+        let mut f = (1.5f32, 2.5f64, 'x', true, -3i8, u128::MAX - 1);
+        let p = bb(&raw mut f);
+        (&raw mut (*p).0).write_volatile((&raw const (*p).0).read_volatile() * 2.0);
+        (&raw mut (*p).1).write_volatile((&raw const (*p).1).read_volatile() * 2.0);
+        (&raw mut (*p).2).write_volatile('y');
+        (&raw mut (*p).3).write_volatile(!(&raw const (*p).3).read_volatile());
+        (&raw mut (*p).4).write_volatile((&raw const (*p).4).read_volatile() - 1);
+        (&raw mut (*p).5).write_volatile((&raw const (*p).5).read_volatile() + 1);
+        println!("{f:?}");
+        let mut m = Mixed { a: 1, b: 2, c: 3 };
+        let p = bb(&raw mut m);
+        let v = p.read_volatile();
+        p.write_volatile(Mixed { a: v.a + 1, b: v.b + 1, c: v.c + 1 });
+        println!("{v:?} {m:?}");
+        let mut w = Wide(std::array::from_fn(|i| i as u64));
+        let p = bb(&raw mut w);
+        let mut v = p.read_volatile();
+        v.0[39] = 7;
+        p.write_volatile(v);
+        println!("{} {}", w == v, w.0.iter().sum::<u64>());
+        let mut text = "abc";
+        let p = bb(&raw mut text);
+        let old = p.read_volatile();
+        p.write_volatile("defg");
+        println!("{old} {text}");
+        let empty = Empty;
+        println!("{:?}", bb(&raw const empty).read_volatile());
+        let mut bytes = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+        let p = bb(&raw mut bytes);
+        let mut b = std::ptr::read_volatile(p);
+        b.reverse();
+        std::ptr::write_volatile(p, b);
+        println!("{bytes:?}");
+    }
+}
+-- prints
+6
+(3.0, 5.0, 'y', false, -4, 340282366920938463463374607431768211455)
+Mixed { a: 1, b: 2, c: 3 } Mixed { a: 2, b: 3, c: 4 }
+true 748
+abc defg
+Empty
+[19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]

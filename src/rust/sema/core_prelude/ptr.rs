@@ -60,8 +60,7 @@ pub mod ptr {
     pub const unsafe fn read<T>(src: *const T) -> T;
     #[rustc_intrinsic = "read_via_copy"]
     pub const unsafe fn read_unaligned<T>(src: *const T) -> T;
-    // TODO: volatile accesses are ordinary ones.
-    #[rustc_intrinsic = "read_via_copy"]
+    #[rustc_intrinsic = "volatile_load"]
     #[badc_checked = "__checked_read_volatile"]
     pub unsafe fn read_volatile<T>(src: *const T) -> T;
     #[rustc_intrinsic = "write_via_move"]
@@ -73,7 +72,7 @@ pub mod ptr {
     /// panic the memory has no value.
     #[rustc_intrinsic = "__construct"]
     pub(crate) const unsafe fn __construct<T>(dst: *mut T, value: T);
-    #[rustc_intrinsic = "write_via_move"]
+    #[rustc_intrinsic = "volatile_store"]
     #[badc_checked = "__checked_write_volatile"]
     pub unsafe fn write_volatile<T>(dst: *mut T, src: T);
 

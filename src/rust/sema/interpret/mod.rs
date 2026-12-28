@@ -1056,6 +1056,7 @@ impl Machine<'_> {
             HirExprKind::Atomic { .. } | HirExprKind::CompilerFence | HirExprKind::SpinLoop => {
                 return self.unsupported("atomic operations", e.span);
             }
+            HirExprKind::VolatileRead(_) => return self.unsupported("volatile reads", e.span),
             HirExprKind::Await(_) => return self.unsupported("`.await`", e.span),
             HirExprKind::Catch(_) => return self.unsupported("`catch_unwind`", e.span),
             HirExprKind::NakedAsm(_) | HirExprKind::InlineAsm(_) => {

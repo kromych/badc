@@ -28,7 +28,9 @@ pub mod token;
 pub mod types;
 mod unstable;
 
+use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
@@ -282,23 +284,45 @@ pub fn compile_source_with_options(source: &str, opts: &CompileOptions) -> Resul
 /// the modules of `core::arch`, and `std`.
 #[derive(Clone)]
 pub struct LibrarySources {
-    pub macros: Rc<str>,
-    pub core: Rc<str>,
-    pub arch: Rc<str>,
-    pub aarch64: Rc<str>,
-    pub x86_64: Rc<str>,
-    pub std: Rc<str>,
+    pub macros: LibraryText,
+    pub core: LibraryText,
+    pub arch: LibraryText,
+    pub aarch64: LibraryText,
+    pub x86_64: LibraryText,
+    pub std: LibraryText,
+}
+
+/// The texts of files, one behind the other.
+#[derive(Clone, Default)]
+pub struct LibraryText {
+    pub text: Rc<str>,
+    /// The names of the files, and the offsets at which their texts start.
+    pub files: Rc<[(String, u32)]>,
+}
+
+/// A file that takes the place of one of the bundled library.
+pub struct LibraryFile {
+    pub path: String,
+    pub text: String,
 }
 
 impl LibrarySources {
-    /// Assembles the texts from [`library_files`]; `replace` may give another text for a
-    /// file by its name.
+    /// The folder in which the names of the bundled files are, as in an installed tree.
+    const FOLDER: &str = "/badc/lib/rust/";
+
+    /// Assembles the texts from [`library_files`]; `replace` may give another file for one
+    /// by its name.
     pub fn assemble<E>(
-        mut replace: impl FnMut(&str) -> Result<Option<String>, E>,
+        mut replace: impl FnMut(&str) -> Result<Option<LibraryFile>, E>,
     ) -> Result<LibrarySources, E> {
-        let mut parts = ["", "\n", "\n", "\n", "\n", "\n"].map(String::from);
+        let mut parts = [const { (String::new(), Vec::new()) }; 6];
         for (name, body) in library_files() {
-            let text = replace(name)?;
+            let file = replace(name)?;
+            let (path, text) = match &file {
+                Some(file) => (file.path.clone(), &*file.text),
+                None => (format!("{}{name}", Self::FOLDER), body),
+            };
+            let text = lexer::normalized(text).map_or(Cow::Borrowed(text), Cow::Owned);
             let used: &[usize] = match name {
                 "core/macros.rs" => &[0],
                 "core/arch_aarch64.rs" => &[2],
@@ -308,10 +332,15 @@ impl LibrarySources {
                 _ => &[1],
             };
             for &part in used {
-                parts[part].push_str(text.as_deref().unwrap_or(body));
+                let (all, files) = &mut parts[part];
+                files.push((path.clone(), all.len() as u32));
+                all.push_str(&text);
             }
         }
-        let [macros, core, arch, aarch64, x86_64, std] = parts.map(Rc::from);
+        let [macros, core, arch, aarch64, x86_64, std] = parts.map(|(text, files)| LibraryText {
+            text: text.into(),
+            files: files.into(),
+        });
         Ok(LibrarySources {
             macros,
             core,

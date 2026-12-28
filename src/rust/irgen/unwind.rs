@@ -185,7 +185,8 @@ impl FnIrGen<'_, '_> {
 impl ModuleIrGen<'_> {
     /// Declares the functions that have the tables in place of their code.
     pub(super) fn predeclare_frame_tables(&mut self) {
-        if self.hir.unwind.is_none() {
+        let is_asked = |frames: &HirFrames| self.reachable_fns[frames.table.0 as usize];
+        if !self.hir.frames.as_ref().is_some_and(is_asked) {
             return;
         }
         let is_reachable = |f: &&HirFn| self.reachable_fns[f.id.0 as usize];

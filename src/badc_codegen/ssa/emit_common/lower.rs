@@ -3,7 +3,7 @@
 use super::*;
 #[cfg(feature = "std")]
 use crate::badc_codegen::ssa::dump;
-use crate::badc_codegen::ssa::frame_table::{Described, frame_table};
+use crate::badc_codegen::ssa::frame_table::{Described, Traced, frame_table};
 use crate::badc_codegen::ssa::{
     alias, cfi, licm, mem2reg, pipeline, pool, pressure, pressure_order, reg_alloc, remat,
     selection, shadow, tape, vector_slots,
@@ -683,6 +683,7 @@ fn entry_offset<B: LowerTarget>(
 fn write_frame_table<B: LowerTarget>(
     b: &B,
     st: &mut LowerState,
+    program: &Program,
     tables: &[(Option<alloc::string::String>, usize)],
     (section, first): (&Option<alloc::string::String>, usize),
 ) {
@@ -692,7 +693,18 @@ fn write_frame_table<B: LowerTarget>(
     let starts = st.func_ent_pcs.iter().map(|&pc| st.pc_to_native[pc]);
     let ends = starts.zip(st.func_ends.iter().copied()).skip(first);
     let ends: alloc::vec::Vec<_> = ends.collect();
-    place_frame_table(b, st, *table, &ends);
+    let known = &program.frames.names;
+    let named = |pc: &usize| known.get(pc).map(alloc::string::String::as_str);
+    let names = match known.is_empty() {
+        true => alloc::vec::Vec::new(),
+        false => st.func_ent_pcs[first..].iter().map(named).collect(),
+    };
+    let all_rows = core::mem::take(&mut st.ssa_line_rows);
+    let rows = if known.is_empty() { &[][..] } else { &all_rows };
+    let files = &program.source_files;
+    let traced = Traced { names, rows, files };
+    place_frame_table(b, st, *table, &ends, &traced);
+    st.ssa_line_rows = all_rows;
 }
 
 /// Writes the table for the functions between `ends` as the code of the function `table`.
@@ -701,12 +713,13 @@ fn place_frame_table<B: LowerTarget>(
     st: &mut LowerState,
     table: usize,
     ends: &[(usize, usize)],
+    traced: &Traced<'_>,
 ) {
     while !st.code.len().is_multiple_of(4) {
         st.code.push(0);
     }
     let at = st.code.len();
-    let bytes = frame_table(at, B::FRAME_AT_ENTRY, ends, &b.described(st));
+    let bytes = frame_table(at, B::FRAME_AT_ENTRY, ends, &b.described(st), traced);
     st.code.extend_from_slice(&bytes);
     st.text_data_ranges.push((at, bytes.len()));
     st.pc_to_native[table] = at;
@@ -1095,8 +1108,8 @@ pub fn lower_unit<B: LowerTarget>(
     st.pc_to_native = alloc::vec![usize::MAX; pc_extent + 1];
     // The tables of the frames take the place of their code.
     let mut frame_tables = alloc::vec::Vec::new();
-    if let Some(unwind) = &program.unwind {
-        for f in ssa_funcs.extract_if(.., |f| unwind.tables.contains(&f.ent_pc)) {
+    if !program.frames.tables.is_empty() {
+        for f in ssa_funcs.extract_if(.., |f| program.frames.tables.contains(&f.ent_pc)) {
             frame_tables.push((f.section, f.ent_pc));
         }
     }
@@ -1193,7 +1206,7 @@ pub fn lower_unit<B: LowerTarget>(
         for (func_ssa, alloc_for) in run.drain(..).zip(allocs) {
             // The functions of a section follow one another.
             if func_ssa.section != section {
-                write_frame_table(b, &mut st, &frame_tables, (&section, described));
+                write_frame_table(b, &mut st, program, &frame_tables, (&section, described));
                 described = st.func_ent_pcs.len();
                 section.clone_from(&func_ssa.section);
             }
@@ -1247,11 +1260,12 @@ pub fn lower_unit<B: LowerTarget>(
     }
     #[cfg(feature = "std")]
     let start = timed.then(std::time::Instant::now);
-    write_frame_table(b, &mut st, &frame_tables, (&section, described));
+    write_frame_table(b, &mut st, program, &frame_tables, (&section, described));
     // Those of sections whose functions are all gone are empty.
     for (_, table) in frame_tables {
         if st.pc_to_native[table] == usize::MAX {
-            place_frame_table(b, &mut st, table, &[]);
+            let (names, rows, files) = (alloc::vec::Vec::new(), &[][..], &[][..]);
+            place_frame_table(b, &mut st, table, &[], &Traced { names, rows, files });
         }
     }
     b.after_functions(&mut st, &native);

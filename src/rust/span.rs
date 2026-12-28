@@ -188,6 +188,15 @@ pub struct Source {
     pub start: u32,
     /// The offsets at which lines start.
     lines: Vec<u32>,
+    /// The names of the files that the text consists of, and the offsets at which they start.
+    files: Rc<[(String, u32)]>,
+}
+
+/// A place in a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub file: String,
+    pub at: LineCol,
 }
 
 impl Source {
@@ -200,6 +209,30 @@ impl Source {
 
     fn end(&self) -> u32 {
         self.start + self.text.len() as u32
+    }
+
+    /// The number of the file with `pos` among those of the text, and that of the lines before
+    /// it.
+    fn file_of(&self, pos: u32) -> (usize, u32) {
+        let offset = pos.saturating_sub(self.start);
+        let behind = self.files.partition_point(|file| file.1 <= offset);
+        let number = behind.saturating_sub(1);
+        let start = self.files[number].1;
+        (
+            number,
+            self.lines.partition_point(|&line| line < start) as u32,
+        )
+    }
+
+    /// The place of `pos` in its file.
+    pub fn place(&self, pos: u32) -> Place {
+        let ((number, before), at) = (self.file_of(pos), self.line_col(pos));
+        let at = LineCol {
+            line: at.line - before,
+            ..at
+        };
+        let file = self.files[number].0.clone();
+        Place { file, at }
     }
 
     /// The number of the line that contains `pos`.
@@ -313,8 +346,9 @@ impl SourceMap {
             (Self::STD, &library.std),
         ];
         let has_std = has_std(target);
-        for (name, text) in texts.into_iter().filter(|t| has_std || t.0 != Self::STD) {
-            self.add(name, Rc::clone(text), Origin::Library)?;
+        for (name, library) in texts.into_iter().filter(|t| has_std || t.0 != Self::STD) {
+            let (text, files) = (Rc::clone(&library.text), Rc::clone(&library.files));
+            self.add_files(name.into(), text, files, Origin::Library.into())?;
         }
         Ok(())
     }
@@ -329,7 +363,18 @@ impl SourceMap {
         if let Some(normalized) = normalized(&text) {
             text = normalized.into();
         }
-        let CrateText { origin, edition } = of.into();
+        let files = Rc::from([(name.clone(), 0)]);
+        self.add_files(name, text, files, of.into())
+    }
+
+    /// Adds a text that consists of `files`.
+    fn add_files(
+        &self,
+        name: String,
+        text: Rc<str>,
+        files: Rc<[(String, u32)]>,
+        CrateText { origin, edition }: CrateText,
+    ) -> Result<Rc<Source>, RustError> {
         let mut sources = self.sources.borrow_mut();
         let start = sources.last().map_or(1, |s| s.end() as usize + 1);
         if u32::try_from(start + text.len() + 1).is_err() {
@@ -346,6 +391,7 @@ impl SourceMap {
             origin,
             edition,
             start: start as u32,
+            files,
         });
         sources.push(Rc::clone(&source));
         Ok(source)
@@ -385,6 +431,23 @@ impl SourceMap {
 
     pub fn all(&self) -> Vec<Rc<Source>> {
         self.sources.borrow().clone()
+    }
+
+    /// The names of all files.
+    pub fn files(&self) -> Vec<String> {
+        let sources = self.sources.borrow();
+        let files = sources.iter().flat_map(|s| s.files.iter());
+        files.map(|file| file.0.clone()).collect()
+    }
+
+    /// The number of the file with `pos` among all files, and the place in it.
+    pub fn file(&self, pos: u32) -> Option<(usize, LineCol)> {
+        let (index, source) = self.find(pos)?;
+        let sources = self.sources.borrow();
+        let before: usize = sources[..index].iter().map(|s| s.files.len()).sum();
+        let ((number, lines), at) = (source.file_of(pos), source.line_col(pos));
+        let line = at.line - lines;
+        Some((before + number, LineCol { line, ..at }))
     }
 
     /// The part of the compilation that has `span`; what the compiler makes counts as the
@@ -489,12 +552,12 @@ impl SourceMap {
         span.part(start, start + len)
     }
 
-    /// The text of `span`, and the line and column that `core::panic::Location` reports.
-    pub fn location(&self, span: Span) -> Option<(Rc<Source>, u32, u32)> {
+    /// The place that `core::panic::Location` reports for `span`.
+    pub fn location(&self, span: Span) -> Option<Place> {
         let (_, source) = self.find(span.start())?;
-        let start = span.start();
-        let (line, column) = (source.line_of(start), source.display_col(start));
-        Some((source, line, column))
+        let mut place = source.place(span.start());
+        place.at.col = source.display_col(span.start());
+        Some(place)
     }
 
     /// The line in which `span` starts.
@@ -508,8 +571,8 @@ impl SourceMap {
     /// `name:line:column` of the start of `span`.
     pub fn place(&self, span: Span) -> Option<String> {
         let (_, source) = self.find(span.start())?;
-        let at = source.line_col(span.start());
-        Some(alloc::format!("{}:{}:{}", source.name, at.line, at.col))
+        let Place { file, at } = source.place(span.start());
+        Some(alloc::format!("{file}:{}:{}", at.line, at.col))
     }
 }
 
@@ -542,6 +605,24 @@ mod tests {
         assert_eq!(map.place(Span::new(14, 15)).as_deref(), Some("b:2:1"));
         assert_eq!(map.origin(Span::DUMMY), Origin::Own);
         assert_eq!(map.origin(a_span(a.start)), Origin::Extern);
+    }
+
+    #[test]
+    fn a_text_of_files_has_their_names_and_lines() {
+        let map = SourceMap::default();
+        map.add("a", "x", Origin::Extern).unwrap();
+        let files = [("b", 0), ("c", 3), ("d", 7)].map(|(name, at)| (name.into(), at));
+        let (name, text) = ("both".into(), "1\n2\n1\n2\n1");
+        let text = map.add_files(name, text.into(), files.into(), Origin::Library.into());
+        let start = text.unwrap().start;
+        map.add("e", "one\ntwo", Origin::Own).unwrap();
+        assert_eq!(map.files(), ["a", "b", "c", "d", "e"]);
+        let place = |pos| map.place(a_span(pos)).unwrap();
+        assert_eq!([place(start), place(start + 2)], ["b:1:1", "b:2:1"]);
+        assert_eq!([place(start + 4), place(start + 6)], ["c:1:1", "c:2:1"]);
+        assert_eq!(place(start + 8), "d:1:1");
+        assert_eq!(map.file(start + 6), Some((2, LineCol { line: 2, col: 1 })));
+        assert_eq!(map.file(start + 14), Some((4, LineCol { line: 2, col: 1 })));
     }
 
     fn a_span(start: u32) -> Span {

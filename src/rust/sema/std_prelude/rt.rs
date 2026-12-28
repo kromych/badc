@@ -13,6 +13,7 @@ pub mod rt {
         }
         return crate::thread::__run_main(|| {
             // A panic that nothing else catches ends the program.
+            let main = || crate::backtrace::__rust_begin_short_backtrace(main);
             let result = crate::panic::catch_unwind(|| main().report().__number());
             result.unwrap_or_else(|payload| {
                 let guard = crate::thread::__NoPanic(
@@ -25,12 +26,9 @@ pub mod rt {
         });
     }
 
-    /// `panic!(msg)` before the edition 2021.
     #[cfg(any(unix, windows))]
-    #[track_caller]
-    pub const fn begin_panic<M: crate::any::Any + Send>(msg: M) -> ! {
-        crate::__std_panicking::panic_any(msg)
-    }
+    pub use crate::__std_panicking::begin_panic;
+    /// `panic!(msg)` before the edition 2021.
     #[cfg(not(any(unix, windows)))]
     #[track_caller]
     pub const fn begin_panic(msg: &'static str) -> ! {

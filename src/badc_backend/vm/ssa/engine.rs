@@ -21,7 +21,9 @@ use super::{
 use crate::badc_backend::host::{Host, HostCall};
 use crate::badc_backend::vm::{Launch, RunOptions, host_index, host_index_u64};
 use crate::badc_codegen::error::C5Error;
-use crate::badc_codegen::ir::{CallOperands, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
+use crate::badc_codegen::ir::{
+    CallOperands, FunctionSsa, Inst, NO_VALUE, OnFrames, Terminator, ValueId,
+};
 use crate::badc_codegen::op::Intrinsic;
 
 /// A frame of a run: the function's [`Frame`], where it resumes, the call
@@ -831,7 +833,7 @@ fn set_jump<H: Host, M: Monitor>(
     completed(cx, active, v)
 }
 
-/// The call `v` of a function that leaves frames ([`FunctionSsa::leaves_frames`]), beginning with
+/// The call `v` of a function that leaves frames ([`OnFrames::Leaves`]), beginning with
 /// the top one: they end up to one whose block has a cleanup for the call in it. The two frame
 /// addresses are at `frames`.
 fn leave_frames<H: Host, M: Monitor>(
@@ -1063,10 +1065,20 @@ fn enter<'a, H: Host, M: Monitor>(
     if call.must_tail {
         return tail_enter(cx, active, v, callee, call);
     }
-    if cx.prog.funcs[callee].leaves_frames {
-        let top = active.frames.last().expect("the calling frame");
-        let frames = host_index(top.frame.regs[call.args[0] as usize]);
-        return leave_frames(cx, active, v, frames);
+    match cx.prog.funcs[callee].on_frames {
+        OnFrames::Nothing => {}
+        OnFrames::Leaves => {
+            let top = active.frames.last().expect("the calling frame");
+            let frames = host_index(top.frame.regs[call.args[0] as usize]);
+            return leave_frames(cx, active, v, frames);
+        }
+        // The value of a constant cannot depend on the frames of the interpreter.
+        OnFrames::Finds if cx.prog.ctfe => return Err(ctfe_external()),
+        OnFrames::Finds => {
+            let top = active.frames.last_mut().expect("the calling frame");
+            top.cursor.pos += 1;
+            return completed(cx, active, v);
+        }
     }
     let CallOperands {
         arg_aggs,

@@ -1978,7 +1978,7 @@ fn param_footprint_absent_when_the_pointer_escapes() {
     };
     let naked = FunctionSsa {
         is_naked: true,
-        leaves_frames: false,
+        on_frames: Default::default(),
         ..callee(300, alloc::vec![Inst::Imm(0)], Terminator::Return(Some(0)))
     };
     let fps = param_footprints(&[escaping, variadic, naked]);

@@ -253,6 +253,7 @@ impl Sema {
             }
         }
         self.unwind = self.unwind_fns()?;
+        self.frames = self.frame_fns()?;
         let of_env = |name: &str| match self.library_name("env", name) {
             Some(ValueName::Static(id)) => Some(id),
             _ => None,
@@ -309,16 +310,23 @@ impl Sema {
         let mut of = |module, name| self.library_fn(module, name);
         let (enter, resume) = (of("$unwind", "enter")?, of("$unwind", "resume")?);
         let cannot_unwind = of("panicking", "panic_cannot_unwind")?;
-        let table = of("$unwind", "table")?;
-        let of_frames = enter.zip(resume).zip(cannot_unwind).zip(table);
-        Ok(
-            of_frames.map(|(((enter, resume), cannot_unwind), table)| HirUnwind {
-                enter,
-                resume,
-                cannot_unwind,
-                table,
-            }),
-        )
+        let all = enter.zip(resume).zip(cannot_unwind);
+        Ok(all.map(|((enter, resume), cannot_unwind)| HirUnwind {
+            enter,
+            resume,
+            cannot_unwind,
+        }))
+    }
+
+    /// The functions of the library that find the frames of the program, if it has them.
+    fn frame_fns(&mut self) -> Res<Option<HirFrames>> {
+        let table = self.library_fn("$frames", "table")?;
+        let save = self.library_fn("$frames", "save")?;
+        Ok(table.zip(save).map(|(table, save)| HirFrames {
+            table,
+            save,
+            names: BTreeMap::new(),
+        }))
     }
 
     /// The functions that the program has although nothing in it refers to them: the exported
@@ -394,7 +402,11 @@ impl Sema {
             self.check_termination(main)?;
             let mut path = path_expr(&["self", &name]);
             path.span = span;
-            Some(self.started(mod_id, format!("start_{name}"), path)?)
+            Some(self.started(
+                mod_id,
+                format!("{}start_{name}", crate::rust::names::MARK),
+                path,
+            )?)
         } else {
             None
         };

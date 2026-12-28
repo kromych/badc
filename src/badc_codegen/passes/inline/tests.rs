@@ -1938,7 +1938,7 @@ fn naked_function_is_never_inlined() {
     };
     let f = FunctionSsa {
         is_naked: true,
-        leaves_frames: false,
+        on_frames: Default::default(),
         insts: alloc::vec![
             Inst::InlineAsm {
                 asm: alloc::boxed::Box::new(asm),

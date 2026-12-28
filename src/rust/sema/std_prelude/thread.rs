@@ -318,6 +318,7 @@ pub mod thread {
                 if let Some(share_capture) = share_capture {
                     share_capture();
                 }
+                let f = || crate::backtrace::__rust_begin_short_backtrace(f);
                 let value = panic::catch_unwind(AssertUnwindSafe(f));
                 unsafe { *theirs.value.get() = Some(value) };
                 drop(theirs);

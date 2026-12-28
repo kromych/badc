@@ -19,11 +19,13 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-use crate::badc_codegen::ir::{AggDesc, ArgWidths, FpMask, FunctionSsa, LoadKind, StoreKind};
+use crate::badc_codegen::ir::{
+    AggDesc, ArgWidths, FpMask, FunctionSsa, LoadKind, OnFrames, StoreKind,
+};
 use crate::badc_codegen::library_fns::LibraryFn;
 use crate::badc_codegen::program::{
-    Binding, CodeReloc, DataReloc, DylibSpec, ExportedFunction, ExternDataReloc, Program,
-    UnwindFns, VariableInfo,
+    Binding, CodeReloc, DataReloc, DylibSpec, ExportedFunction, ExternDataReloc, FrameTables,
+    Program, VariableInfo,
 };
 use crate::badc_codegen::ssa::build::SsaBuilder;
 use crate::badc_codegen::symbol::{Linkage, Symbol, SymbolClass};
@@ -34,7 +36,7 @@ use crate::badc_codegen::{CExport, CODE_BASE};
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::call_kind::Abi;
 use crate::rust::hir::*;
-use crate::rust::span::{LineCol, Origin, Span};
+use crate::rust::span::{LineCol, Origin, Place, SourceMap, Span};
 use crate::rust::types::*;
 
 use self::abi::{RustReturnAbi, rust_param_agg_desc, rust_return_abi};
@@ -298,6 +300,14 @@ pub(crate) struct ModuleIrGen<'a> {
     frame_tables: Vec<(Option<String>, usize)>,
 }
 
+/// The number of the root file of the program among all files.
+fn root_file(sources: &SourceMap) -> u32 {
+    let all = sources.all();
+    let own = all.iter().find(|s| s.origin == Origin::Own);
+    let root = own.and_then(|s| sources.file(s.start));
+    root.map_or(0, |(number, _)| number as u32)
+}
+
 impl<'a> ModuleIrGen<'a> {
     fn new(hir: &'a HirProgram, target: Target, opts: LowerOptions) -> Self {
         let reach = compute_reachability(hir, opts.freestanding);
@@ -346,12 +356,7 @@ impl<'a> ModuleIrGen<'a> {
             objects: crate::hash::HashMap::default(),
             object_places: crate::hash::HashMap::default(),
             locations: BTreeMap::new(),
-            root_file: hir
-                .sources
-                .all()
-                .iter()
-                .position(|s| s.origin == Origin::Own)
-                .unwrap_or(0) as u32,
+            root_file: root_file(&hir.sources),
             symbols: Vec::new(),
             fn_ent_pcs: BTreeMap::new(),
             fn_abis: BTreeMap::new(),
@@ -524,9 +529,20 @@ impl<'a> ModuleIrGen<'a> {
         self.bindings.push(((export.dylib, export.path), binding));
     }
 
+    /// The place of `expr` for the debug information: that of the method's name in a call.
+    pub(crate) fn method_place(&self, expr: &HirExpr) -> Span {
+        use HirExprKind::{CallDirect, CallExtern, DynMethodCall};
+        let is_call = matches!(
+            expr.kind,
+            CallDirect { .. } | CallExtern { .. } | DynMethodCall(_)
+        );
+        let method = is_call.then(|| self.hir.method_places.get(&expr.span));
+        method.flatten().copied().unwrap_or(expr.span)
+    }
+
     /// The number of the file of `span` in the debug information, and the line there.
     pub(crate) fn place(&self, span: Span) -> Option<(u32, LineCol)> {
-        let (index, source) = self.hir.sources.find(span.start())?;
+        let (index, at) = self.hir.sources.file(span.start())?;
         let index = index as u32;
         // The root file of the program is the first one.
         let file = match index.cmp(&self.root_file) {
@@ -534,7 +550,7 @@ impl<'a> ModuleIrGen<'a> {
             Ordering::Equal => 0,
             Ordering::Greater => index,
         };
-        Some((file, source.line_col(span.start())))
+        Some((file, at))
     }
 
     /// The constant `Location` for the start of `span`.
@@ -547,9 +563,7 @@ impl<'a> ModuleIrGen<'a> {
             return 0;
         };
         let c = match hir.sources.location(span) {
-            Some((source, line, column)) => {
-                HirObject::location(&hir.types, ty, &source.name, line, column)
-            }
+            Some(Place { file, at }) => HirObject::location(&hir.types, ty, &file, at.line, at.col),
             None => HirObject::location(&hir.types, ty, "", 0, 0),
         };
         let off = self.place_of_object(&c);
@@ -985,12 +999,17 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn lower_fn(&mut self, f: &HirFn) {
-        let mut ssa = match self.hir.unwind {
-            Some(u) if u.table == f.id => self.frame_table_fn(f),
+        let frames = self.hir.frames.as_ref();
+        let mut ssa = match frames {
+            Some(frames) if frames.table == f.id => self.frame_table_fn(f),
             _ => expr::lower_fn(self, f),
         };
         set_head(&mut ssa, &f.head);
-        ssa.leaves_frames = self.hir.unwind.is_some_and(|u| u.enter == f.id);
+        ssa.on_frames = match self.hir.unwind {
+            Some(u) if u.enter == f.id => OnFrames::Leaves,
+            _ if frames.is_some_and(|frames| frames.save == f.id) => OnFrames::Finds,
+            _ => OnFrames::Nothing,
+        };
         self.ssa_funcs.push(ssa);
     }
 
@@ -1087,11 +1106,14 @@ impl<'a> ModuleIrGen<'a> {
             let name = self.hir.types.type_name(ty);
             panic!("the size of `{name}` was used before it was known");
         }
-        let unwind = self.hir.unwind.map(|u| UnwindFns {
-            enter: self.entry_of(u.enter),
-            resume: self.entry_of(u.resume),
+        let names = self.hir.frames.iter().flat_map(|frames| &frames.names);
+        let names = names.filter(|(id, _)| self.reachable_fns[id.0 as usize]);
+        let frames = FrameTables {
             tables: self.frame_tables.iter().map(|t| t.1).collect(),
-        });
+            names: names
+                .map(|(&id, name)| (self.entry_of(id), name.clone()))
+                .collect(),
+        };
         type DylibGroup = (String, String, Vec<(usize, Binding)>);
         let mut dylib_groups: Vec<DylibGroup> = Vec::new();
         for (old_idx, ((name, path), binding)) in self.bindings.into_iter().enumerate() {
@@ -1167,9 +1189,9 @@ impl<'a> ModuleIrGen<'a> {
         }
 
         let source_files: Vec<String> = if self.debug_info {
-            let mut sources = self.hir.sources.all();
-            sources[..=self.root_file as usize].rotate_right(1);
-            sources.iter().map(|s| s.name.clone()).collect()
+            let mut files = self.hir.sources.files();
+            files[..=self.root_file as usize].rotate_right(1);
+            files
         } else {
             vec![String::from("<rust>")]
         };
@@ -1214,7 +1236,7 @@ impl<'a> ModuleIrGen<'a> {
             data_pad_ranges: self.data_pad_ranges,
             data_align_marks: self.data_align_marks,
             entry_pc: self.entry_pc,
-            unwind,
+            frames,
             warnings: Vec::new(),
             diag_control: Default::default(),
             notes: Vec::new(),
@@ -1674,7 +1696,7 @@ fn compute_reachability(hir: &HirProgram, freestanding: bool) -> Reachability {
         st.mark_fn(ph);
     }
     if let Some(u) = hir.unwind {
-        let fns = [u.enter, u.resume, u.cannot_unwind, u.table];
+        let fns = [u.enter, u.resume, u.cannot_unwind];
         fns.into_iter().for_each(|f| st.mark_fn(f));
     }
     for ga in &hir.file_asm {

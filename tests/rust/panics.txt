@@ -503,3 +503,78 @@ library there is no such thing as a relaxed fence
 185:52 called `Option::unwrap()` on a `None` value
 library attempt to divide by zero
 library attempt to divide by zero
+== the frames of a backtrace
+use std::backtrace::{Backtrace, BacktraceStatus};
+use std::hint::black_box;
+
+struct Wrap<T>(T);
+trait Speak {
+    fn speak(&self) -> Backtrace;
+}
+impl<T> Speak for Wrap<T> {
+    #[inline(never)]
+    fn speak(&self) -> Backtrace {
+        let trace = Backtrace::force_capture();
+        black_box(&self.0);
+        trace
+    }
+}
+impl<T: Speak> Wrap<T> {
+    #[inline(never)]
+    fn both(&self) -> [Backtrace; 2] {
+        let traces = [self.0.speak(), self.speak()];
+        black_box(&self.0);
+        traces
+    }
+}
+#[inline(never)]
+fn deep(n: u32) -> Backtrace {
+    let trace = if n == 0 { Wrap(1u8).speak() } else { deep(n - 1) };
+    black_box(n);
+    trace
+}
+/// The names of the functions of this program, without their paths.
+fn own_frames(trace: &Backtrace) -> Vec<String> {
+    let text = trace.to_string();
+    let frames = text.lines().filter_map(|line| line.split_once(": "));
+    let frames = frames.filter(|(number, _)| number.trim().parse::<u32>().is_ok());
+    let names = frames.map(|(_, name)| name.split(" as ").last().unwrap());
+    let own = names.filter(|name| name.contains("Speak") || name.contains("Wrap") || name.contains("deep"));
+    own.map(|name| name.rsplit("::").next().unwrap().to_string()).collect()
+}
+struct Checked;
+impl Drop for Checked {
+    fn drop(&mut self) {
+        let trace = Backtrace::force_capture();
+        assert!(trace.to_string().contains("drop"));
+        println!("in a destructor: {:?}", std::thread::panicking());
+    }
+}
+fn main() {
+    println!("{:?} {:?}", Backtrace::disabled().status(), Backtrace::capture().status());
+    println!("{} {:?}", Backtrace::disabled(), Backtrace::disabled());
+    let traces = Wrap(Wrap(0u64)).both();
+    for trace in traces.iter().chain([&deep(0), &deep(3)]) {
+        assert_eq!(trace.status(), BacktraceStatus::Captured);
+        println!("{:?}", own_frames(trace));
+    }
+    let of_thread = std::thread::spawn(|| own_frames(&deep(1))).join().unwrap();
+    println!("{of_thread:?}");
+    let caught = std::panic::catch_unwind(|| {
+        let _checked = Checked;
+        black_box(());
+        std::panic::resume_unwind(Box::new(1));
+    });
+    println!("{}", caught.is_err());
+}
+-- wasm lacks the frames of its calls
+-- prints
+Disabled Disabled
+disabled backtrace <disabled>
+["speak", "both"]
+["speak", "both"]
+["speak", "deep"]
+["speak", "deep", "deep", "deep", "deep"]
+["speak", "deep", "deep"]
+in a destructor: true
+true

@@ -150,6 +150,7 @@ impl Lowerer<'_> {
         values.extend(self.arguments(&m.args, &params[1..])?);
         // The location of the caller is that of the method's name.
         let call = self.call_fn(c.def, &given, values, m.span)?;
+        self.sema.method_places.insert(e.span, m.span);
         Ok(HirExpr {
             span: e.span,
             ..call

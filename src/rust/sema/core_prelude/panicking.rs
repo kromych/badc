@@ -46,7 +46,7 @@ pub mod panicking {
     #[inline(never)]
     pub(crate) fn panic_in_cleanup() -> ! {
         let message = fmt::Arguments::from_str("panic in a destructor during cleanup");
-        last_panic(message, __End::Abort)
+        last_panic(message, __End::AbortInCleanup)
     }
 
     /// Ends a program that calls an unsafe function without what this demands.

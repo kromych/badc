@@ -44,7 +44,7 @@ fn keyed(func: &mut FunctionSsa) -> Keyed<'_> {
         is_always_inline: _,
         is_noinline: _,
         is_naked: _,
-        leaves_frames: _,
+        on_frames: _,
         is_noreturn: _,
         conv: _,
         general_regs_only: _,

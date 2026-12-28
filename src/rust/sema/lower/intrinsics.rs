@@ -262,9 +262,9 @@ impl Lowerer<'_> {
     /// program stops if there is neither.
     fn panic_impl(&mut self, args: Vec<HirExpr>, span: Span) -> Res<HirExpr> {
         let handler = match self.sema.panic_handler {
-            None if !self.sema.config.freestanding => {
-                self.sema.library_fn("$std_panicking", "panic_handler")?
-            }
+            None if !self.sema.config.freestanding => self
+                .sema
+                .library_fn("$std_panicking", "rust_begin_unwind")?,
             own => own,
         };
         let kind = match handler {

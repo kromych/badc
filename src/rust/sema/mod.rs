@@ -337,6 +337,9 @@ pub(crate) struct Sema {
     pub(crate) checks: BTreeMap<Check, FnId>,
     args: Option<[GlobalId; 2]>,
     pub(crate) unwind: Option<HirUnwind>,
+    pub(crate) frames: Option<HirFrames>,
+    /// See [`HirProgram::method_places`].
+    pub(crate) method_places: HashMap<Span, Span>,
     /// The static with `#[global_allocator]`.
     pub(crate) allocator: Option<GlobalId>,
     pub(crate) file_asm: Vec<HirNakedAsm>,
@@ -433,6 +436,8 @@ impl Sema {
             checks: BTreeMap::new(),
             args: None,
             unwind: None,
+            frames: None,
+            method_places: HashMap::default(),
             allocator: None,
             file_asm: Vec::new(),
             next_label_id: 1,
@@ -531,6 +536,7 @@ impl Sema {
         self.log_phase("futures");
         self.lay_out_named_types();
         self.log_phase("named types");
+        self.name_functions().map_err(|e| vec![e])?;
         let hir_fns = self.all_functions();
         let location_ty = self.location_ty();
         let asked_early = self.types.take_asked_early();
@@ -562,6 +568,8 @@ impl Sema {
             checks: self.checks,
             args: self.args,
             unwind: self.unwind,
+            frames: self.frames,
+            method_places: self.method_places,
             location_ty,
             tracked: self.track_caller_fns,
             native_links: self.native_links,

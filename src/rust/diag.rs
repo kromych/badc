@@ -7,7 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
-use super::span::{SourceMap, Span};
+use super::span::{Place, SourceMap, Span};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Phase {
@@ -60,12 +60,9 @@ impl RustError {
         let Some((_, source)) = sources.find(self.span.start()) else {
             return format!("error: {}\n", self.message);
         };
-        let at = source.line_col(self.span.start());
-        let line = source.line(at.line);
-        let mut out = format!(
-            "{}:{}:{}: error: {}\n",
-            source.name, at.line, at.col, self.message
-        );
+        let line = source.line(source.line_of(self.span.start()));
+        let Place { file, at } = source.place(self.span.start());
+        let mut out = format!("{file}:{}:{}: error: {}\n", at.line, at.col, self.message);
         if line.is_empty() {
             return out;
         }

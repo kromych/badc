@@ -18,6 +18,7 @@ use super::names;
 use super::span::{SourceMap, Span};
 use super::types::{TY_UNIT, TypeId, TypeKind, TypeTable};
 use crate::badc_codegen::ir::{AtomicRmwOp, MemOrder};
+use crate::hash::HashMap;
 use crate::rust::call_kind::{Abi, CallKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -45,6 +46,17 @@ pub struct HirVtable {
     pub super_vtables: Vec<Option<VtableId>>,
 }
 
+/// The functions of the library that find the frames of the program.
+#[derive(Debug, Clone)]
+pub struct HirFrames {
+    /// Returns the table of the frames with a number. The compiler writes its body.
+    pub table: FnId,
+    /// Stores the registers that its caller finds unchanged, for a backtrace.
+    pub save: FnId,
+    /// The names of functions in a backtrace. There are none in a program that shows none.
+    pub names: BTreeMap<FnId, String>,
+}
+
 /// The functions of the library that take a panic from one frame to the next.
 #[derive(Debug, Clone, Copy)]
 pub struct HirUnwind {
@@ -54,8 +66,6 @@ pub struct HirUnwind {
     pub resume: FnId,
     /// Ends the program, for a panic that leaves a function whose ABI does not allow that.
     pub cannot_unwind: FnId,
-    /// Returns the table of the frames with a number. The compiler writes its body.
-    pub table: FnId,
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +87,9 @@ pub struct HirProgram {
     pub args: Option<[GlobalId; 2]>,
     /// Without it a panic ends the program.
     pub unwind: Option<HirUnwind>,
+    pub frames: Option<HirFrames>,
+    /// Where the method's name is in calls that begin with something else, by their places.
+    pub method_places: HashMap<Span, Span>,
     /// `core::panic::Location`
     pub location_ty: Option<TypeId>,
     /// The functions whose last parameter is the `Location` of their caller.

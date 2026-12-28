@@ -27,6 +27,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("std/channel.rs", include_str!("channel.rs")),
     ("std/thread.rs", include_str!("thread.rs")),
     ("std/panicking.rs", include_str!("panicking.rs")),
+    ("std/frames.rs", include_str!("frames.rs")),
     ("std/unwind.rs", include_str!("unwind.rs")),
     ("std/random.rs", include_str!("random.rs")),
     ("std/proc_macro.rs", include_str!("proc_macro.rs")),

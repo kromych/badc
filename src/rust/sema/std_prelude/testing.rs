@@ -681,7 +681,8 @@ This can be overridden with the --no-capture flag.";
             if captures {
                 io::set_output_capture(Some(Arc::clone(&written)));
             }
-            let result = panic::catch_unwind(AssertUnwindSafe(test.run));
+            let run = || crate::backtrace::__rust_begin_short_backtrace(test.run);
+            let result = panic::catch_unwind(AssertUnwindSafe(run));
             io::set_output_capture(None);
             let outcome = judge(&test, result);
             let output = mem::take(&mut *written.lock().unwrap_or_else(PoisonError::into_inner));

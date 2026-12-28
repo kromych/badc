@@ -1277,7 +1277,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Void;
         }
         self.for_access(Access::Value, |ir| {
-            ir.with_src(expr.span, |ir| ir.eval_expr_kind(expr, dst))
+            let method = ir.m.method_place(expr);
+            ir.with_src(method, |ir| ir.eval_expr_kind(expr, dst))
         })
     }
 

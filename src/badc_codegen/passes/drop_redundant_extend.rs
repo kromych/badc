@@ -1433,7 +1433,7 @@ mod tests {
             is_always_inline: false,
             is_noinline: false,
             is_naked: false,
-            leaves_frames: false,
+            on_frames: Default::default(),
             is_noreturn: false,
             conv: crate::badc_codegen::target::CallConv::Target,
             general_regs_only: false,

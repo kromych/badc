@@ -3255,3 +3255,145 @@ fn main() {
         }
     }
 }
+
+/// A panic shows its frames as `RUST_BACKTRACE` asks for it: each with the name of the function,
+/// and with `-g` the file, the line, and the column of the call, which for a method are those of
+/// its name. rustc gives the same places.
+#[test]
+fn panics_show_the_frames_of_the_program() {
+    const PROGRAM: &str = r#"use std::hint::black_box;
+struct Chain(u32);
+impl Chain {
+    #[inline(never)]
+    fn next(self) -> Self { black_box(Chain(self.0 + 1)) }
+    #[inline(never)]
+    fn end(self) -> u32 {
+        let n: Option<u32> = black_box(None);
+        n.expect("no number") + self.0
+    }
+}
+#[inline(never)]
+fn run(n: u32) -> u32 {
+    let sum = Chain(n)
+        .next()
+        .next()
+        .end();
+    black_box(sum)
+}
+struct Late;
+impl Drop for Late {
+    fn drop(&mut self) { panic!("in a destructor") }
+}
+fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("thread") => {
+            let inner = std::thread::spawn(|| black_box(run(1)));
+            println!("{}", inner.join().is_err());
+        }
+        Some("twice") => {
+            let _late = Late;
+            run(1);
+        }
+        _ => { black_box(run(1)); }
+    }
+}
+"#;
+    let dir = TempDir::new("badc-rust-backtrace");
+    std::fs::write(dir.join("main.rs"), PROGRAM).unwrap();
+    let program = exe_path(&dir, "main");
+    let run = |which: &str, style: Option<&str>| {
+        let mut run = Command::new(&program);
+        run.arg(which)
+            .current_dir(&dir)
+            .env_remove("RUST_BACKTRACE");
+        let out = run.envs(style.map(|s| ("RUST_BACKTRACE", s))).output();
+        String::from_utf8_lossy(&out.unwrap().stderr).into_owned()
+    };
+    // The frames of the program in the order of the text, with their places if there are any.
+    let frames = |text: &str| {
+        let mut found: Vec<String> = Vec::new();
+        for line in text.lines().map(str::trim_start) {
+            let number = |n: &str| n.parse::<u32>().is_ok();
+            if let Some((_, name)) = line.split_once(": ").filter(|(n, _)| number(n)) {
+                let name = name.split_once(" - ").map_or(name, |(_, name)| name);
+                found.push(name.into());
+            } else if let (Some(place), Some(last)) = (line.strip_prefix("at "), found.last_mut()) {
+                let at = place.find("main.rs").map_or(place, |at| &place[at..]);
+                last.push_str(&format!(" {at}"));
+            }
+        }
+        found.retain(|name| name.contains("main"));
+        found
+    };
+    let advice = "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n";
+    let details = "run with `RUST_BACKTRACE=full` for a verbose backtrace.\n";
+    for flags in [&["-g"][..], &["-g", "-O"], &["-O"], &["--rust-panic=abort"]] {
+        let mut command = badc();
+        let out = command.args(flags).arg(dir.join("main.rs")).arg("-o");
+        let out = out.arg(&program).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{flags:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let places = [
+            "<main::Chain>::end main.rs:9:11",
+            "main::run main.rs:17:10",
+            "main::main main.rs:34:26",
+        ];
+        let has_places = flags.contains(&"-g");
+        let known = |all: &[&str]| -> Vec<String> {
+            let name = |place: &&str| match has_places {
+                true => place.to_string(),
+                false => place.split(' ').next().unwrap().into(),
+            };
+            all.iter().map(name).collect()
+        };
+        let text = run("", None);
+        assert!(
+            text.ends_with(advice) && frames(&text).is_empty(),
+            "{flags:?}: {text}"
+        );
+        assert!(run("", Some("0")).ends_with(advice), "{flags:?}");
+        let text = run("", Some("1"));
+        assert_eq!(frames(&text), known(&places), "{flags:?}: {text}");
+        assert!(
+            text.contains("stack backtrace:\n   0: ") && text.ends_with(details),
+            "{text}"
+        );
+        let text = run("", Some("full"));
+        assert_eq!(frames(&text)[..3], known(&places), "{flags:?}: {text}");
+        assert!(
+            text.contains(" - std::panicking::default_hook"),
+            "{flags:?}: {text}"
+        );
+        let text = run("thread", Some("1"));
+        let of_thread = ["main::main::{closure#0} main.rs:27:57"];
+        let of_thread: Vec<&str> = places[..2].iter().chain(&of_thread).copied().collect();
+        // With `-O` the closure can be a part of its caller, and has no frame then.
+        let n = if flags.contains(&"-O") { 2 } else { 3 };
+        assert_eq!(
+            frames(&text)[..n],
+            known(&of_thread)[..n],
+            "{flags:?}: {text}"
+        );
+        if !flags.contains(&"--rust-panic=abort") {
+            // The second panic shows all frames, and the end of the program none.
+            let text = run("twice", None);
+            let messages = ["in a destructor", "panic in a destructor during cleanup"];
+            assert!(
+                messages.iter().all(|m| text.contains(m)),
+                "{flags:?}: {text}"
+            );
+            assert_eq!(
+                text.matches("stack backtrace:").count(),
+                1,
+                "{flags:?}: {text}"
+            );
+            assert!(
+                text.contains("<main::Late as core::ops::drop::Drop>::drop"),
+                "{text}"
+            );
+        }
+    }
+}

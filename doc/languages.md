@@ -100,6 +100,8 @@ Each frontend adds options of its own:
   `--rust-panic=<unwind|abort>` says what a panic does, and
   `--rust-debug-assertions` and `--rust-no-debug-assertions` set
   `debug_assertions` with the overflow checks, which `-O` turns off.
+  `RUST_BACKTRACE=1` in the environment of a program has a panic show the calls that led to
+  it, with their files and lines if the program was compiled with `-g`.
 
 ## Mixing with C
 

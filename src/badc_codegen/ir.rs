@@ -30,6 +30,21 @@ pub const NO_VALUE: ValueId = u32::MAX;
 /// Index into a function's block list.
 pub type BlockId = u32;
 
+/// What a naked function does with the frames of the program. The interpreter, whose frames are
+/// its own, does this itself in place of the body.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OnFrames {
+    #[default]
+    Nothing,
+    /// It leaves the frame of its caller, and those behind it up to one with a cleanup for the
+    /// call in it. Its argument is the address of two frame addresses: that in which the cleanup
+    /// runs, which it stores, and that which it must not leave.
+    Leaves,
+    /// It stores the registers that its caller finds unchanged, from which the frames can be
+    /// found. The interpreter stores nothing.
+    Finds,
+}
+
 /// What a panic does at a call.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum OnPanic {
@@ -2478,11 +2493,7 @@ pub struct FunctionSsa {
     /// prologue/epilogue and no implicit return; the body (inline asm) is the
     /// function's entire machine code. Used for interrupt service routines.
     pub is_naked: bool,
-    /// Whether the function leaves the frame of its caller, and those behind it up to one with a
-    /// cleanup for the call in it. Its argument is the address of two frame addresses: that in
-    /// which the cleanup runs, which it stores, and that which it must not leave. The
-    /// interpreter does this itself in place of the naked body.
-    pub leaves_frames: bool,
+    pub on_frames: OnFrames,
     /// True if any declaration of the function carried `_Noreturn` /
     /// `noreturn` (C11 6.7.4): a call to it ends the path it is on. The
     /// inliner keeps such a call out of line unless the request is
@@ -3282,7 +3293,7 @@ impl crate::badc_codegen::layout::DataOffsets for FunctionSsa {
             is_always_inline: _,
             is_noinline: _,
             is_naked: _,
-            leaves_frames: _,
+            on_frames: _,
             is_noreturn: _,
             conv: _,
             general_regs_only: _,

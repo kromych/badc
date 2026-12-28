@@ -7,11 +7,13 @@ use alloc::vec::Vec;
 
 use super::generics::GenericTypeKind;
 use super::typeck::defs::{Def, DefId, Res, Scope, UnnamedKind};
+use super::typeck::instance::FnSource;
 use super::typeck::lower::Lower;
 use super::typeck::ty::{Arg, Args, Const, DynTy, Principal, Ty, TyKind};
-use super::{BlockOwner, Sema, TraitId};
+use super::{BlockOwner, FnId, HashMap, Sema, TraitId};
 use crate::rust::ast::{AdtBody, GenericParam, GenericParams};
 use crate::rust::names;
+use crate::rust::types::TypeKind;
 
 /// Where the standard library declares its types and traits, for those that are in another place
 /// here. A line has a module of the bundled library, the names in it unless all others are
@@ -143,8 +145,9 @@ impl Sema {
             };
             let Some(default) = default else { break };
             let default = Lower::new(self, scope).ty(default)?;
-            let default = self.instance_ty(default, args)?;
-            if args[parents + last].ty() != Some(default) {
+            // One that depends on parameters can have no value yet.
+            let default = self.instance_ty(default, args).ok();
+            if default.is_none() || args[parents + last].ty() != default {
                 break;
             }
             shown = last;
@@ -172,6 +175,103 @@ impl Sema {
     fn trait_path(&self, id: TraitId) -> String {
         let of = &self.traits[id.0 as usize];
         self.item_path(of.mod_id, &of.decl.name)
+    }
+
+    /// Finds the names of the functions if the program can show a backtrace.
+    pub(super) fn name_functions(&mut self) -> Res<()> {
+        let ids: Vec<FnId> = self.completed_hir_fns.iter().map(|f| f.id).collect();
+        if !(self.frames.as_ref()).is_some_and(|frames| ids.contains(&frames.save)) {
+            return Ok(());
+        }
+        let mut known: HashMap<DefId, String> = HashMap::default();
+        // The numbers of closures and `async` blocks among those with the same code around them.
+        let mut counts: HashMap<(Option<DefId>, Option<u32>), u32> = HashMap::default();
+        let closures = self.defs.unnamed.iter().map(|closure| {
+            let count = counts.entry((closure.owner, closure.within)).or_default();
+            *count += 1;
+            *count - 1
+        });
+        let numbers: Vec<u32> = closures.collect();
+        for id in ids {
+            let name = match self.defs.instances.sources.get(&id).cloned() {
+                Some(FnSource::Item(def, _)) => match known.get(&def) {
+                    Some(name) => name.clone(),
+                    None => {
+                        let name = self.declared_path(def)?;
+                        known.insert(def, name.clone());
+                        name
+                    }
+                },
+                Some(FnSource::Nested(ty)) => self.closure_path(ty, &numbers)?,
+                None => match self.made_path(id) {
+                    Some(name) => name,
+                    None => continue,
+                },
+            };
+            if let Some(frames) = &mut self.frames {
+                frames.names.insert(id, name);
+            }
+        }
+        Ok(())
+    }
+
+    /// The path of the function `def` with the parameters of its impl as they are declared.
+    fn declared_path(&mut self, def: DefId) -> Res<String> {
+        let kind = self.def(def);
+        let name = self.item_name(kind).0;
+        let name = names::spelled(&name);
+        Ok(match kind {
+            Def::Inherent(i, _) => {
+                let ty = self.inherent_impl(i)?.self_ty;
+                format!("<{}>::{name}", self.complete_name(ty)?)
+            }
+            Def::ImplItem(i, _) => {
+                let info = self.trait_impl(i)?;
+                let of = match &info.trait_ref {
+                    Some(tr) => {
+                        let list = self.trait_arg_names(tr.trait_id, &tr.args, &[])?;
+                        self.trait_path(tr.trait_id) + &list
+                    }
+                    None => String::from("_"),
+                };
+                format!("<{} as {of}>::{name}", self.complete_name(info.self_ty)?)
+            }
+            Def::Trait(t, _) => format!("{}::{name}", self.trait_path(t)),
+            _ => {
+                let mod_id = self.def_info(def)?.scope.mod_id;
+                self.item_path(mod_id, &name)
+            }
+        })
+    }
+
+    /// The path of a function that the compiler has made. An adapter for a call has none: it is
+    /// no call of the source.
+    fn made_path(&self, id: FnId) -> Option<String> {
+        let sig = &self.fn_sigs[id.0 as usize];
+        if sig.head.name != "drop_in_place" {
+            return None;
+        }
+        let TypeKind::Ptr { inner, .. } = self.types.get(sig.params[0]) else {
+            return None;
+        };
+        let of = self.types.type_name(*inner);
+        Some(format!("core::ptr::drop_in_place::<{of}>"))
+    }
+
+    /// The path of the closure or the `async` block of the type `ty`, as it is declared.
+    fn closure_path(&mut self, ty: Ty, numbers: &[u32]) -> Res<String> {
+        let (TyKind::Closure(mut id, _) | TyKind::Coroutine(mut id, _)) = *self.tys.kind(ty) else {
+            return self.complete_name(ty);
+        };
+        let segment = |id: u32| format!("::{{closure#{}}}", numbers[id as usize]);
+        let mut path = segment(id);
+        while let Some(outer) = self.defs.unnamed[id as usize].within {
+            path.insert_str(0, &segment(outer));
+            id = outer;
+        }
+        let owner = self.defs.unnamed[id as usize].owner;
+        let owner = owner.map(|def| self.declared_path(def)).transpose()?;
+        Ok(owner.unwrap_or_default() + &path)
     }
 
     /// The path of the function `def` with its arguments, or of what else has a body.
@@ -234,9 +334,22 @@ impl Sema {
     }
 
     fn item_path(&self, mod_id: usize, name: &str) -> String {
-        let name = names::written(name);
+        let name = &*names::spelled(names::written(name));
         if self.is_library(self.crate_of(mod_id)) {
-            let module = &self.modules[mod_id].path_prefix;
+            let module = &self.modules[mod_id];
+            match (&module.owner, module.parent) {
+                (BlockOwner::Item(f), Some(parent)) => {
+                    return format!("{}::{name}", self.item_path(parent, f));
+                }
+                (BlockOwner::Method { ty, name: f, .. }, Some(parent)) => {
+                    return format!("{}::{f}::{name}", self.item_path(parent, ty));
+                }
+                (BlockOwner::Nothing, Some(parent)) if module.is_transparent_scope => {
+                    return self.item_path(parent, name);
+                }
+                _ => {}
+            }
+            let module = &module.path_prefix;
             let module = module.strip_prefix("core").unwrap_or(module);
             let module = module.strip_prefix("::").unwrap_or(module);
             let module: Vec<_> = module.split("::").map(names::spelled).collect();

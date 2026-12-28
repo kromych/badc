@@ -121,6 +121,8 @@ pub mod panic {
     pub(crate) enum __End {
         Unwind,
         Abort,
+        /// The program ends, and the frames are not shown again.
+        AbortInCleanup,
         /// The program ends without the hook, for which there can be no memory.
         OutOfMemory,
     }

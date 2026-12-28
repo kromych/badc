@@ -1360,7 +1360,7 @@ impl<'a> ModuleIrGen<'a> {
             data_pad_ranges: self.data_pad_ranges,
             data_align_marks: self.data_align_marks,
             entry_pc,
-            unwind: None,
+            frames: Default::default(),
             warnings: Vec::new(),
             diag_control: Default::default(),
             notes: Vec::new(),

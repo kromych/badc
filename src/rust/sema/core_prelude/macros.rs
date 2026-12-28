@@ -12,7 +12,7 @@ macro_rules! panic {
 // The compiler takes `$name_2015` for `name` in the editions before 2021. There, a single
 // argument is no format string.
 macro_rules! __panic_2015 {
-    () => {{ $crate::panicking::panic("explicit panic") }};
+    () => {{ $crate::rt::begin_panic("explicit panic") }};
     ($payload:expr $(,)?) => {{ $crate::rt::begin_panic($payload); }};
     ("{}", $arg:expr $(,)?) => {{ $crate::panicking::panic_display(&$arg); }};
     ($($arg:tt)+) => {{

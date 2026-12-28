@@ -612,7 +612,7 @@ fn synth_program(
         data_pad_ranges: Vec::new(),
         data_align_marks: Vec::new(),
         entry_pc: 0,
-        unwind: None,
+        frames: Default::default(),
         warnings: Vec::new(),
         diag_control: Default::default(),
         notes: Vec::new(),

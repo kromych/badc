@@ -1,8 +1,8 @@
 /// Leaves the frames between a panic and what catches it. In each of them it goes on in the
-/// cleanup for the call that the panic leaves, which ends with [`resume`]. The compiler writes
-/// the table of the frames; its form is described in `badc_codegen/ssa/frame_table.rs`.
+/// cleanup for the call that the panic leaves, which ends with [`resume`].
 #[cfg(any(unix, windows))]
 mod __unwind {
+    use crate::__frames::{Registers, find, layout::PC};
     use crate::any::Any;
     use crate::arch::naked_asm;
     use crate::boxed::Box;
@@ -60,58 +60,6 @@ mod __unwind {
         INNERMOST.set(panic.outer);
         Some(panic.payload)
     }
-
-    /// The table of the frames with this number, or null after the last one. Each section of
-    /// code has one. The compiler writes the body.
-    #[inline(never)]
-    fn table(_number: usize) -> *const u32 {
-        ptr::null()
-    }
-
-    /// What the caller of a function finds unchanged after the call: values by the numbers of
-    /// their registers, and the address at which the caller goes on.
-    #[repr(C)]
-    struct Registers {
-        values: [usize; COUNT],
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    mod layout {
-        /// `x0` to `x30`, `sp`, and the low halves of `v0` to `v31`.
-        pub const COUNT: usize = 64;
-        pub const SP: usize = 31;
-        /// The link register has the address at which the caller goes on.
-        pub const PC: usize = 30;
-        pub fn index(register: u32) -> usize {
-            match register {
-                64.. => register as usize - 32,
-                _ => register as usize,
-            }
-        }
-        pub const fn words(_index: usize) -> usize {
-            1
-        }
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    mod layout {
-        /// `rax`, `rdx`, `rcx`, `rbx`, `rsi`, `rdi`, `rbp`, `rsp`, `r8` to `r15`, the return
-        /// address, and from 18 on `xmm0` to `xmm15`.
-        pub const COUNT: usize = 50;
-        pub const SP: usize = 7;
-        pub const PC: usize = 16;
-        pub fn index(register: u32) -> usize {
-            match register {
-                17.. => 18 + 2 * (register as usize - 17),
-                _ => register as usize,
-            }
-        }
-        pub const fn words(index: usize) -> usize {
-            if index >= 18 { 2 } else { 1 }
-        }
-    }
-
-    use layout::{COUNT, PC, SP};
 
     /// Starts to leave frames with that of the caller.
     #[cfg(target_arch = "aarch64")]
@@ -247,98 +195,6 @@ mod __unwind {
             "movups xmm15, [r10 + 384]",
         ]
     );
-
-    /// The table of the frames.
-    #[derive(Clone, Copy)]
-    struct Table(*const u32);
-
-    /// A function as the table describes it.
-    struct Function {
-        start: usize,
-        /// Its landings, from the first one to the first one of the next function.
-        landings: (usize, usize),
-        rule: *const u32,
-    }
-
-    impl Table {
-        fn word(self, at: usize) -> usize {
-            unsafe { *self.0.add(at) as usize }
-        }
-
-        /// The function with the call before `address`.
-        fn function(self, address: usize) -> Option<Function> {
-            const NO_RULE: usize = u32::MAX as usize;
-            let (count, base) = (self.word(0), self.0 as usize);
-            let start = |i: usize| base - self.word(2 + 3 * i);
-            // The first function that starts behind the call.
-            let (mut low, mut high) = (0, count + 1);
-            while low < high {
-                let middle = low + (high - low) / 2;
-                match start(middle) < address {
-                    true => low = middle + 1,
-                    false => high = middle,
-                }
-            }
-            let i = low.checked_sub(1).filter(|&i| i < count)?;
-            let at = 2 + 3 * i;
-            let rule = Some(self.word(at + 1)).filter(|&rule| rule != NO_RULE)?;
-            let rules = 2 + 3 * (count + 1) + 2 * self.word(1);
-            Some(Function {
-                start: start(i),
-                landings: (self.word(at + 2), self.word(at + 5)),
-                rule: unsafe { self.0.add(rules + rule) },
-            })
-        }
-
-        /// Where a panic goes on in `f` that leaves the call before `address`.
-        fn landing(self, f: &Function, address: usize) -> Option<usize> {
-            let landings = 2 + 3 * (self.word(0) + 1);
-            let offset = address - f.start;
-            let (mut low, mut high) = f.landings;
-            while low < high {
-                let middle = low + (high - low) / 2;
-                let at = landings + 2 * middle;
-                match self.word(at) {
-                    end if end == offset => return Some(f.start + self.word(at + 1)),
-                    end if end < offset => low = middle + 1,
-                    _ => high = middle,
-                }
-            }
-            None
-        }
-    }
-
-    impl Function {
-        fn frame(&self, registers: &Registers) -> usize {
-            let (register, distance) = unsafe { (*self.rule & 0xff, *self.rule.add(1)) };
-            registers.values[layout::index(register)].wrapping_add(distance as i32 as usize)
-        }
-
-        /// Gives the registers the values that they have in the caller.
-        fn leave(&self, registers: &mut Registers, frame: usize) {
-            let count = unsafe { *self.rule >> 8 } as usize;
-            for i in 0..count {
-                let save = unsafe { *self.rule.add(2 + i) };
-                let from = (frame - 8 * (save & 0xff_ffff) as usize) as *const usize;
-                let to = layout::index(save >> 24);
-                for word in 0..layout::words(to) {
-                    registers.values[to + word] = unsafe { *from.add(word) };
-                }
-            }
-            #[cfg(target_arch = "x86_64")]
-            {
-                registers.values[PC] = unsafe { *((frame - 8) as *const usize) };
-            }
-            registers.values[SP] = frame;
-        }
-    }
-
-    /// The function with the call before `address`, and the table that describes it.
-    fn find(address: usize) -> Option<(Table, Function)> {
-        let tables = (0..).map(|number| Table(self::table(number)));
-        let mut tables = tables.take_while(|table| !table.0.is_null());
-        tables.find_map(|table| Some((table, table.function(address)?)))
-    }
 
     unsafe extern "C" fn walk(registers: &mut Registers, frames: &mut Frames) -> ! {
         loop {

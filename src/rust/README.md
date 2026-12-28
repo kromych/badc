@@ -107,6 +107,12 @@ because of its name.
 A stability attribute marks a function that rustc does not have on its stable
 channel; a call of it needs the feature.
 
+Panics and backtraces do not use the unwinder of the platform. The code generator writes a
+table of the frames behind the code (`badc_codegen/ssa/frame_table.rs`), in which
+`std_prelude/frames.rs` finds the caller of each function, the cleanup of a call, and the
+names, files, and lines for a backtrace. A backtrace names functions as they are declared,
+with their type parameters, and ends at the first frame that is not of a Rust function.
+
 ## Rules for changes
 
 - No decision depends on the name of a crate, or on the name of a type or a
@@ -146,8 +152,8 @@ With the feature `codegen_test` there are aids for work on the checks:
   functions of the library without their feature (E0658), and generic parameters in
   the constants of types. The borrows of a `#[thread_local]` static do not end with the
   thread. Errors in the declarations of a dependency are not reported either.
-- **Library.** Allocator parameters of collections, backtraces, and most of the vector
-  functions of x86-64.
+- **Library.** Allocator parameters of collections, and most of the vector functions of
+  x86-64. With `-O`, backtraces do not list calls that were inlined.
 - **Identifiers** are not normalized: two spellings of a letter with an accent are two
   names.
 - **Targets.** There is no code for WebAssembly.

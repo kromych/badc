@@ -1136,13 +1136,12 @@ impl Machine<'_> {
         if let Some(object) = self.sema.constants.objects.locations.get(&span) {
             return Ok(Image::address(Address::of(Base::Object(*object))));
         }
-        let (Some(ty), Some((source, line, column))) =
-            (self.sema.location_ty(), self.sema.sources.location(span))
+        let (Some(ty), Some(place)) = (self.sema.location_ty(), self.sema.sources.location(span))
         else {
             return self.fail(span, "the place of the call is not known");
         };
         let types = &self.sema.types;
-        let object = HirObject::location(types, ty, &source.name, line, column);
+        let object = HirObject::location(types, ty, &place.file, place.at.line, place.at.col);
         let objects = &mut self.sema.constants.objects;
         let object = objects.add(&object);
         objects.locations.insert(span, object);

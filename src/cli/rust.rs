@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use badc::rust::hir::HirGlobalDef;
 use badc::rust::links::{LinkKind, NativeLink};
-use badc::rust::{CompileOptions, HirProgram, LibrarySources, analyze_graph};
+use badc::rust::{CompileOptions, HirProgram, LibraryFile, LibrarySources, analyze_graph};
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
 use super::args::Cli;
@@ -137,9 +137,14 @@ fn library_sources(cli: &Cli) -> LibrarySources {
         let Some(path) = dir.as_ref().map(|d| d.join(name)).filter(|p| p.is_file()) else {
             return Ok(None);
         };
-        std::fs::read_to_string(&path)
-            .map(Some)
-            .map_err(|e| format!("{}: {e}", path.display()))
+        let path_text = path.display().to_string();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(Some(LibraryFile {
+                path: path_text,
+                text,
+            })),
+            Err(e) => Err(format!("{path_text}: {e}")),
+        }
     });
     sources.unwrap_or_else(|e| {
         eprint_diagnostic(format!(

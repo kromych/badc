@@ -274,6 +274,30 @@ pub(crate) fn src_at(
     })
 }
 
+/// What every call of `proc` promises for the parameters that hold the address
+/// of a dummy argument's object. In the mask are those whose object only the
+/// dummy reaches while the procedure runs: it is no pointer, target, or volatile
+/// variable. The sizes, by parameter, are of the scalars that have to be present.
+fn dummy_objects(proc: &HirProc, abi: &ProcAbi, types: &TypeTable) -> (u64, Vec<u64>) {
+    let mut unaliased = 0;
+    let mut sizes = alloc::vec![0; abi.slots.len()];
+    let dummies = proc.params.iter().filter(|p| !p.is_alt_return);
+    for (p, &slot) in dummies.zip(&abi.user_param_slots) {
+        let by_address = !p.is_value
+            && !p.is_allocatable
+            && !p.is_pointer
+            && !p.ty.uses_descriptor()
+            && p.ty.base != BaseType::Procedure;
+        if by_address && !p.is_shared && slot < 64 {
+            unaliased |= 1 << slot;
+        }
+        if by_address && !p.is_optional && p.ty.is_scalar() {
+            sizes[slot] = types.base_size_of(p.ty.base);
+        }
+    }
+    (unaliased, sizes)
+}
+
 /// Lower one defined [`HirProc`] into a [`FunctionSsa`](crate::badc_codegen::ir::FunctionSsa) and push it to `m.ssa_funcs`.
 pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
     let proc: &'a HirProc = &m.hir.procs[pid.0 as usize];
@@ -295,6 +319,9 @@ pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
         }
     }
     let _ = configure_builder_ret_abi(&mut b, &abi.ret, m.target, m.hir.main_proc == Some(pid));
+    let (unaliased, sizes) = dummy_objects(proc, &abi, &m.hir.types);
+    b.set_restrict_params(unaliased);
+    b.set_param_objects(sizes);
 
     // Reserve an alloca frame slot for automatic arrays, VLAs, and dynamic strings.
     let alloca_slot = b.alloc_synthetic_local();

@@ -51,6 +51,7 @@ struct UnitSpec<'u> {
     attr_alloc: BTreeSet<String>,
     attr_ptr: BTreeSet<String>,
     attr_target: BTreeSet<String>,
+    attr_volatile: BTreeSet<String>,
     attr_intent_in: BTreeSet<String>,
     attr_intent_out: BTreeSet<String>,
     attr_intent_out_or_inout: BTreeSet<String>,
@@ -84,6 +85,7 @@ struct TypeDeclAttrs<'d> {
     is_val: bool,
     is_save: bool,
     is_target: bool,
+    is_volatile: bool,
     is_intent_in: bool,
     is_intent_out: bool,
     is_intent_out_or_inout: bool,
@@ -310,6 +312,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             attr_alloc: BTreeSet::new(),
             attr_ptr: BTreeSet::new(),
             attr_target: BTreeSet::new(),
+            attr_volatile: BTreeSet::new(),
             attr_intent_in: BTreeSet::new(),
             attr_intent_out: BTreeSet::new(),
             attr_intent_out_or_inout: BTreeSet::new(),
@@ -1219,6 +1222,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         let is_val = attrs.iter().any(|a| matches!(a, AttrSpec::Value));
         let is_save = attrs.iter().any(|a| matches!(a, AttrSpec::Save));
         let is_target = attrs.iter().any(|a| matches!(a, AttrSpec::Target));
+        let is_volatile = attrs.iter().any(|a| matches!(a, AttrSpec::Volatile));
         let is_intent_in = attrs
             .iter()
             .any(|a| matches!(a, AttrSpec::Intent(IntentKind::In)));
@@ -1261,6 +1265,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             is_val,
             is_save,
             is_target,
+            is_volatile,
             is_intent_in,
             is_intent_out,
             is_intent_out_or_inout,
@@ -1332,6 +1337,9 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         }
         if a.is_target && !a.is_ext && !a.is_intr && !a.is_param {
             st.attr_target.insert(ent.name.clone());
+        }
+        if a.is_volatile {
+            st.attr_volatile.insert(ent.name.clone());
         }
         if a.is_intent_in {
             st.attr_intent_in.insert(ent.name.clone());
@@ -2571,6 +2579,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         is_value: false,
                         is_allocatable: false,
                         is_pointer: false,
+                        is_shared: false,
                         is_intent_out: false,
                         is_alt_return: true,
                     });
@@ -2686,6 +2695,8 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         is_value: is_val,
                         is_allocatable: is_alloc,
                         is_pointer: is_ptr,
+                        is_shared: st.attr_target.contains(pname)
+                            || st.attr_volatile.contains(pname),
                         is_intent_out,
                         is_alt_return: false,
                     });

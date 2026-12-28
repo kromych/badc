@@ -139,6 +139,7 @@ macro_rules! code {
             no_stack_protector,
             const_params,
             restrict_params,
+            param_objects,
             extern_call_refs,
             extern_imm_code_refs,
             extern_imm_data_refs,
@@ -215,6 +216,7 @@ macro_rules! code {
                 no_stack_protector,
                 const_params,
                 restrict_params,
+                param_objects,
                 extern_call_refs,
             ),
             (

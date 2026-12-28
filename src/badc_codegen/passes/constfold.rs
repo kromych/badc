@@ -2145,6 +2145,7 @@ mod tests {
             is_internal: false,
             const_params: 0,
             restrict_params: 0,
+            param_objects: alloc::vec::Vec::new(),
             inst_src: vec![crate::badc_codegen::ir::InstSrc::default(); n],
             f32_values: vec![false; n].into(),
             cmp32: Vec::new().into(),

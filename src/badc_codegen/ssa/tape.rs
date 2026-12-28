@@ -58,6 +58,7 @@ fn keyed(func: &mut FunctionSsa) -> Keyed<'_> {
         no_stack_protector: _,
         const_params: _,
         restrict_params: _,
+        param_objects: _,
         insts,
         inst_src,
         blocks,

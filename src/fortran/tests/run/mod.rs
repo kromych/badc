@@ -12,6 +12,7 @@ mod characters;
 mod control;
 #[cfg(feature = "linker")]
 mod derived_types;
+mod dummies;
 mod entry;
 #[cfg(feature = "linker")]
 mod fold;

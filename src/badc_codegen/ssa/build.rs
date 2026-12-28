@@ -325,6 +325,7 @@ impl SsaBuilder {
             no_stack_protector: false,
             const_params: 0,
             restrict_params: 0,
+            param_objects: alloc::vec::Vec::new(),
             insts: Default::default(),
             inst_src: Vec::new(),
             blocks: Default::default(),
@@ -569,6 +570,10 @@ impl SsaBuilder {
 
     pub fn set_restrict_params(&mut self, mask: u64) {
         self.func.restrict_params = mask;
+    }
+
+    pub fn set_param_objects(&mut self, sizes: Vec<u64>) {
+        self.func.param_objects = sizes;
     }
 
     /// Enable the register-divisor modulo split. See [`Self::binop`].

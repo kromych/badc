@@ -2631,6 +2631,9 @@ pub struct FunctionSsa {
     /// Bit `i` set when SSA parameter `i` (`Inst::ParamRef { idx: i }`, 0..64)
     /// was declared `restrict` (C99 6.7.3.1).
     pub restrict_params: u64,
+    /// By parameter, the size of the object whose address each call passes for
+    /// it, where the source language has one there; 0 or no entry elsewhere.
+    pub param_objects: Vec<u64>,
     /// Flat list of all SSA instructions in the function, indexed
     /// by [`ValueId`]. Each [`Block::inst_range`] is a contiguous
     /// slice of this list.
@@ -3421,6 +3424,7 @@ impl crate::badc_codegen::layout::DataOffsets for FunctionSsa {
             no_stack_protector: _,
             const_params: _,
             restrict_params: _,
+            param_objects: _,
             insts,
             inst_src: _,
             blocks: _,

@@ -1540,3 +1540,41 @@ fn main() {
 }
 -- prints
 random numbers
+== replacing and removing files that are open or must not be written
+use std::fs::{self, File};
+use std::io::{Read, Write};
+fn main() {
+    let dir = std::env::temp_dir().join(format!("replace-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let (a, b) = (dir.join("a"), dir.join("b"));
+    fs::write(&a, "new").unwrap();
+    fs::write(&b, "old").unwrap();
+    // The handle keeps the file that had the name.
+    let mut held = File::open(&b).unwrap();
+    fs::rename(&a, &b).unwrap();
+    let mut text = String::new();
+    held.read_to_string(&mut text).unwrap();
+    println!("{text} {} {}", fs::read_to_string(&b).unwrap(), a.exists());
+    drop(held);
+    // The attribute of a file does not keep its directory from changing.
+    let mut read_only = fs::metadata(&b).unwrap().permissions();
+    read_only.set_readonly(true);
+    fs::set_permissions(&b, read_only).unwrap();
+    let writes = fs::OpenOptions::new().write(true).open(&b).map(|mut f| f.write_all(b"x"));
+    println!("{:?}", writes.map_err(|e| e.kind()));
+    fs::rename(&b, &a).unwrap();
+    fs::remove_file(&a).unwrap();
+    println!("{:?} {:?}", fs::rename(&a, &b).unwrap_err().kind(), fs::remove_file(&a).unwrap_err().kind());
+    // A directory with something in it is not replaced.
+    let (c, d) = (dir.join("c"), dir.join("d"));
+    fs::create_dir_all(c.join("x")).unwrap();
+    fs::create_dir_all(d.join("x")).unwrap();
+    println!("{} {}", fs::rename(&c, &d).is_err(), c.join("x").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+-- wasm lacks processes
+-- prints
+old new false
+Err(PermissionDenied)
+NotFound NotFound
+true true

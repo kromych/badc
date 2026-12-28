@@ -2859,9 +2859,36 @@ pub mod fs {
         pub fn symlink_metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
             open_entry(path.as_ref(), 0, false)?.metadata()
         }
+        /// Also a file that must not be written, which the system refuses in the first way.
         pub fn remove_file<P: AsRef<Path>>(path: P) -> io::Result<()> {
-            let path = w_path(&path)?;
-            __win_cvt(unsafe { DeleteFileW(path.as_ptr()) })
+            // FILE_DISPOSITION_FLAG_DELETE, _POSIX_SEMANTICS, and _IGNORE_READONLY_ATTRIBUTE.
+            const FLAGS: u32 = 1 | 2 | 0x10;
+            const FILE_DISPOSITION_INFO_EX: i32 = 21;
+            let name = w_path(&path)?;
+            let first = __win_cvt(unsafe { DeleteFileW(name.as_ptr()) });
+            or_by_handle(first, path.as_ref(), |file| {
+                file.set_info(FILE_DISPOSITION_INFO_EX, &FLAGS)
+            })
+        }
+        /// Where the system denies the access to `path`, tries `f` with a handle that allows the
+        /// deletion. The first error counts if that fails, too.
+        fn or_by_handle(
+            first: io::Result<()>,
+            path: &Path,
+            f: impl FnOnce(&File) -> io::Result<()>,
+        ) -> io::Result<()> {
+            const DELETE: u32 = 0x1_0000;
+            const ERROR_ACCESS_DENIED: i32 = 5;
+            const ERROR_DIR_NOT_EMPTY: i32 = 145;
+            let is = |e: &Error, code| e.raw_os_error() == Some(code);
+            let Err(denied) = first else { return Ok(()) };
+            if !is(&denied, ERROR_ACCESS_DENIED) {
+                return Err(denied);
+            }
+            match open_entry(path, DELETE, false).and_then(|file| f(&file)) {
+                Err(e) if !is(&e, ERROR_DIR_NOT_EMPTY) => Err(denied),
+                second => second,
+            }
         }
         pub fn remove_dir<P: AsRef<Path>>(path: P) -> io::Result<()> {
             let path = w_path(&path)?;
@@ -2892,10 +2919,30 @@ pub mod fs {
                 Err(Error::from_raw_os_error(ERROR_DIRECTORY))
             }
         }
+        /// A file at `to` can be open. Its handles have to allow the deletion, as those of this
+        /// library do, and keep the old file.
         pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> {
             const MOVEFILE_REPLACE_EXISTING: u32 = 1;
-            let (from, to) = (w_path(&from)?, w_path(&to)?);
-            __win_cvt(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING) })
+            // FILE_RENAME_FLAG_REPLACE_IF_EXISTS and FILE_RENAME_FLAG_POSIX_SEMANTICS.
+            const FLAGS: u64 = 1 | 2;
+            const FILE_RENAME_INFO_EX: i32 = 22;
+            let (old, to) = (w_path(&from)?, w_path(&to)?);
+            let flags = MOVEFILE_REPLACE_EXISTING;
+            let first = __win_cvt(unsafe { MoveFileExW(old.as_ptr(), to.as_ptr(), flags) });
+            or_by_handle(first, from.as_ref(), |file| {
+                // FILE_RENAME_INFO: the flags, the directory of a relative name, the size of the
+                // name without its zero, and the name.
+                const NAME: usize = 20;
+                let size = size_of_val(&to[..]);
+                let mut info = crate::vec![0u64; (NAME + size).div_ceil(8)];
+                (info[0], info[2]) = (FLAGS, (size - 2) as u64);
+                let info: *mut u8 = info.as_mut_ptr().cast();
+                unsafe { ptr::copy_nonoverlapping(to.as_ptr().cast(), info.add(NAME), size) };
+                __win_cvt(unsafe {
+                    let size = (NAME + size) as u32;
+                    SetFileInformationByHandle(file.handle(), FILE_RENAME_INFO_EX, info.cast(), size)
+                })
+            })
         }
         pub fn hard_link<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> io::Result<()> {
             let (original, link) = (w_path(&original)?, w_path(&link)?);

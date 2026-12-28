@@ -13081,6 +13081,18 @@ fn loop_vec_uses_the_low_word_for_an_unsigned_trip_bound() {
     assert_eq!(status, 0);
 }
 
+/// The checks of a constant number of iterations are decided: the first jump
+/// is the one back to the head of the vector loop.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_constant_count_is_not_checked_before_the_vector_loop() {
+    const SRC: &str = "void add(int *p, int n) { for (int k = 0; k < 43; k++) p[k] += n; }\n";
+    let insns = x64(SRC, "add");
+    let first = insns.iter().find(|i| i.is_jmp() || i.is_jcc());
+    let is_back = first.is_some_and(|i| i.is_jcc() && i.target() <= i.at);
+    assert!(is_back, "{insns:x?}");
+}
+
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn loop_vec_vectorizes_counted_array_loops_on_both_targets() {

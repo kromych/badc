@@ -40,6 +40,10 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], opts: Options, objects: &[(i64, i64
         } else {
             0
         };
+        // The checks of a constant trip count are constant as well.
+        if looped > 0 {
+            super::simplify_branches::run_late(core::slice::from_mut(func));
+        }
         let packed = if opts.slp {
             slp::run_one(func, &opts, objects)
         } else {

@@ -656,23 +656,37 @@ pub(crate) fn enc_sub_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
     )
 }
 
-/// `SUBS <Xd>, <Xn|SP>, #imm12` -- like `SUB` but sets NZCV.
-/// Used by the stack-probe loop's counter decrement so the
-/// trailing `b.ne` can read the flags. Top 8 bits flip from
-/// `1101_0001` (SUB) to `1111_0001` (SUBS).
-pub(crate) fn enc_subs_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
-    debug_assert!(imm12 < 4096, "subs imm: {imm12} > 12-bit max");
-    insn!(
-        addsub_imm(
-            const { tb::form("subs", &[X, X, Imm, OptLsl]) },
-            rd,
-            rn,
-            imm12,
-            false
+/// Whether the immediate of an add or a subtraction holds `imm`: 12 bits,
+/// shifted left by 12 or not.
+pub(crate) fn is_addsub_imm(imm: u64) -> bool {
+    imm < 1 << 12 || (imm < 1 << 24 && imm.is_multiple_of(1 << 12))
+}
+
+/// `f`, an `adds` or `subs` of the immediate `imm`, which [`is_addsub_imm`]
+/// admits.
+fn flags_imm(f: &'static Form, rd: Reg, rn: Reg, imm: u32) -> Insn {
+    debug_assert!(is_addsub_imm(imm.into()), "{} imm: {imm}", f.mnemonic);
+    let shifted = imm >= 1 << 12;
+    let imm12 = if shifted { imm >> 12 } else { imm };
+    let word = addsub_imm(f, rd, rn, imm12, shifted);
+    let is64 = f.ops[0] == X;
+    let d = move || if is64 { t::x(rd) } else { t::w(rd) };
+    let n = move || if is64 { t::xsp(rn) } else { t::wsp(rn) };
+    match shifted {
+        true => insn!(
+            word,
+            f.mnemonic,
+            [d(), n(), t::imm(imm12.into()), t::lsl(12)]
         ),
-        "subs",
-        [t::x(rd), t::xsp(rn), t::imm(imm12.into())]
-    )
+        false => insn!(word, f.mnemonic, [d(), n(), t::imm(imm12.into())]),
+    }
+}
+
+/// `SUBS <Xd>, <Xn|SP>, #imm` -- like `SUB` but sets NZCV; `cmp <Xn>, #imm`
+/// with Xd = XZR.
+pub(crate) fn enc_subs_imm(rd: Reg, rn: Reg, imm: u32) -> Insn {
+    let f = const { tb::form("subs", &[X, X, Imm, OptLsl]) };
+    flags_imm(f, rd, rn, imm)
 }
 
 /// `SUB <Xd>, <Xn|SP>, #imm12, LSL #12`. The shifted-12 form
@@ -2541,52 +2555,22 @@ pub(crate) fn enc_cmp_reg_w(rn: Reg, rm: Reg) -> Insn {
     )
 }
 
-/// `SUBS <Wd>, <Wn|WSP>, #imm12` -- the 32-bit form of [`enc_subs_imm`].
-pub(crate) fn enc_subs_imm_w(rd: Reg, rn: Reg, imm12: u32) -> Insn {
-    debug_assert!(imm12 < 4096, "subs imm: {imm12} > 12-bit max");
-    insn!(
-        addsub_imm(
-            const { tb::form("subs", &[W, W, Imm, OptLsl]) },
-            rd,
-            rn,
-            imm12,
-            false
-        ),
-        "subs",
-        [t::w(rd), t::wsp(rn), t::imm(imm12.into())]
-    )
+/// `SUBS <Wd>, <Wn|WSP>, #imm` -- the 32-bit form of [`enc_subs_imm`].
+pub(crate) fn enc_subs_imm_w(rd: Reg, rn: Reg, imm: u32) -> Insn {
+    let f = const { tb::form("subs", &[W, W, Imm, OptLsl]) };
+    flags_imm(f, rd, rn, imm)
 }
 
-/// `ADDS Xd, Xn, #imm12`; `cmn Xn, #imm12` with Xd = XZR.
-pub(crate) fn enc_adds_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
-    debug_assert!(imm12 < 4096, "adds imm: {imm12} > 12-bit max");
-    insn!(
-        addsub_imm(
-            const { tb::form("adds", &[X, X, Imm, OptLsl]) },
-            rd,
-            rn,
-            imm12,
-            false
-        ),
-        "adds",
-        [t::x(rd), t::xsp(rn), t::imm(imm12.into())]
-    )
+/// `ADDS Xd, Xn, #imm`; `cmn Xn, #imm` with Xd = XZR.
+pub(crate) fn enc_adds_imm(rd: Reg, rn: Reg, imm: u32) -> Insn {
+    let f = const { tb::form("adds", &[X, X, Imm, OptLsl]) };
+    flags_imm(f, rd, rn, imm)
 }
 
-/// `ADDS Wd, Wn, #imm12`; `cmn Wn, #imm12` with Wd = WZR.
-pub(crate) fn enc_adds_imm_w(rd: Reg, rn: Reg, imm12: u32) -> Insn {
-    debug_assert!(imm12 < 4096, "adds imm: {imm12} > 12-bit max");
-    insn!(
-        addsub_imm(
-            const { tb::form("adds", &[W, W, Imm, OptLsl]) },
-            rd,
-            rn,
-            imm12,
-            false
-        ),
-        "adds",
-        [t::w(rd), t::wsp(rn), t::imm(imm12.into())]
-    )
+/// `ADDS Wd, Wn, #imm`; `cmn Wn, #imm` with Wd = WZR.
+pub(crate) fn enc_adds_imm_w(rd: Reg, rn: Reg, imm: u32) -> Insn {
+    let f = const { tb::form("adds", &[W, W, Imm, OptLsl]) };
+    flags_imm(f, rd, rn, imm)
 }
 
 /// AArch64 condition codes -- the 4-bit field that follows comparisons

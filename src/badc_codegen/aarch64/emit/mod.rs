@@ -86,7 +86,7 @@ use mem::*;
 use simd::*;
 
 pub(crate) use arith::{
-    binop_imm_materializes, branch_fuses, cmp_imm_value, cmp_imm12, compare_fuses,
+    binop_imm_materializes, branch_fuses, cmp_imm, cmp_imm_value, compare_fuses,
     supports_word_output,
 };
 pub(crate) use frame::{

@@ -500,7 +500,7 @@ pub(crate) fn low_word_xor_to_compare(func: &mut FunctionSsa, is_x86: bool) -> b
                 ..
             } => {
                 is_x86
-                    || crate::badc_codegen::aarch64::emit::cmp_imm12(rhs_imm).is_some()
+                    || crate::badc_codegen::aarch64::emit::cmp_imm(rhs_imm).is_some()
                     || crate::badc_codegen::aarch64::encode::encode_logical_imm(
                         rhs_imm as u64,
                         true,

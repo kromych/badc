@@ -11452,6 +11452,30 @@ fn a64_a_compare_with_a_small_negative_is_cmn() {
     );
 }
 
+/// The immediate of a comparison is 12 bits, shifted left by 12 or not.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
+#[test]
+fn a64_a_compare_with_a_multiple_of_4096_takes_an_immediate() {
+    const SRC: &str = "
+        int wide(unsigned long x) { return x < 0x10000 ? 3 : 5; }
+        int word(int x) { return x < -0x2000 ? 3 : 5; }
+        int most(long x) { return x == 0xfff000 ? 3 : 5; }
+        int beyond(long x) { return x == 0x1000000 ? 3 : 5; }
+        int between(long x) { return x == 0x1001 ? 3 : 5; }";
+    let obj = object_at(SRC, Target::LinuxAarch64, true);
+    let compares = |name: &str, form: u32| {
+        (function_words(&obj, name).iter()).any(|&w| w & 0xFFFF_FC1F == form)
+    };
+    assert!(compares("wide", 0xF140_001F | 0x10 << 10));
+    assert!(compares("word", 0x3140_001F | 2 << 10));
+    assert!(compares("most", 0xF140_001F | 0xFFF << 10));
+    for name in ["beyond", "between"] {
+        let ws = function_words(&obj, name);
+        let from_registers = |&w: &u32| w & 0xFFE0_FC1F == 0xEB00_001F;
+        assert!(ws.iter().any(from_registers), "{name}: {ws:08x?}");
+    }
+}
+
 /// A group opened at a loop step whose jump does not follow it -- the step
 /// sets flags another block's branch reads -- pads nothing: only an open
 /// the first pass closed pads, so the loop's padding stays what the branch

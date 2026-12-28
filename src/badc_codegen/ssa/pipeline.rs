@@ -1481,12 +1481,7 @@ pub(crate) static O: &[Pass] = &[
         when: always,
         run: |_, funcs| {
             super::pool::for_each_mut(funcs, |f| {
-                super::settled::unless_settled(
-                    f,
-                    "drop_redundant_extend_late",
-                    &[],
-                    passes::drop_redundant_extend::run_late_one,
-                );
+                passes::drop_redundant_extend::run_late_one(f);
                 passes::drop_redundant_extend::bypass_in_narrow_writes(f);
             });
         },

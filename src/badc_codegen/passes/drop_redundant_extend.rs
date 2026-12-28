@@ -46,6 +46,9 @@
 //! normalizations read its upper half and the back edges carry
 //! normalized values; the phi then fits and the fifth case applies.
 //!
+//! `unsigned_loads` makes a signed load an unsigned one where each reader
+//! masks off its sign.
+//!
 //! Finally, `drop_call_arg_reextends` removes the caller-side
 //! re-extension of an argument to a direct internal call whose callee
 //! re-derives the parameter from the low bits of the incoming register
@@ -77,14 +80,10 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
         super::narrow::mark_narrow_divs(func);
         let mut assumed = super::value_range::iv::assumptions(func);
         run_one(func);
-        let after_one = func.body_key();
+        unsigned_loads(func, false);
         let ranges = normalize_loop_entries(func, &mut assumed);
         drop_fitting(func, &assumed, ranges);
         narrow_constants(func);
-        if func.body_key() == after_one {
-            func.settled
-                .note("drop_redundant_extend_late", after_one, &[]);
-        }
     });
     drop_call_arg_reextends(funcs);
 }
@@ -108,6 +107,7 @@ pub(crate) fn run_late_one(func: &mut FunctionSsa) {
         super::narrow::mark_narrow_divs(func);
         run_one(func);
     }
+    unsigned_loads(func, true);
     narrow_constants(func);
 }
 
@@ -1115,8 +1115,6 @@ fn run_one(func: &mut FunctionSsa) {
             .is_some_and(|(ibits, ebits)| ibits <= ebits);
     }
     let high = compute_high_observed_through(func, &collapsing, false);
-    let mut reads = None;
-    let mut unsigned = Vec::new();
     let mut unread = alloc::vec![false; n];
     let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; n];
     for (idx, inst) in func.insts.iter().enumerate() {
@@ -1127,36 +1125,6 @@ fn run_one(func: &mut FunctionSsa) {
         {
             redirect[idx] = Some(operand);
             unread[idx] = true;
-            continue;
-        }
-        // A signed word load whose only reader masks it to 32 bits becomes
-        // an unsigned load of the same access, volatility included.
-        if let Inst::BinopI {
-            op: BinOp::And,
-            lhs,
-            rhs_imm: 0xffff_ffff,
-        } = *inst
-            && matches!(
-                func.insts.get(lhs as usize),
-                Some(
-                    Inst::Load {
-                        kind: LoadKind::I32,
-                        ..
-                    } | Inst::LoadLocal {
-                        kind: LoadKind::I32,
-                        ..
-                    } | Inst::LoadIndexed {
-                        kind: LoadKind::I32,
-                        ..
-                    }
-                )
-            )
-            && reads.get_or_insert_with(|| crate::badc_codegen::ssa::operands::operand_reads(func))
-                [lhs as usize]
-                == 1
-        {
-            unsigned.push(lhs);
-            redirect[idx] = Some(lhs);
             continue;
         }
         let Inst::Extend { value, kind, nsw } = inst else {
@@ -1188,16 +1156,69 @@ fn run_one(func: &mut FunctionSsa) {
             unread[idx] = !same;
         }
     }
-    for v in unsigned {
-        match &mut func.insts[v as usize] {
-            Inst::Load { kind, .. }
-            | Inst::LoadLocal { kind, .. }
-            | Inst::LoadIndexed { kind, .. } => *kind = LoadKind::U32,
-            _ => unreachable!(),
-        }
-    }
     dedup_dominated_extends(func, &mut redirect);
     settle_marks(func, &mut redirect, &unread, &high);
+    apply_redirects(func, &redirect);
+}
+
+/// Make a signed load an unsigned one of the same access, volatile or not, if
+/// each reader masks off what lies above its width, and one of them only that:
+/// it then reads what is loaded. Before equal loads are merged only words are
+/// taken: a narrower load can have an equal one whose sign is read.
+fn unsigned_loads(func: &mut FunctionSsa, are_merged: bool) {
+    // The kind for a signed load, and the mask of its width.
+    let unsigned = |v: ValueId| match func.insts.get(v as usize)? {
+        Inst::Load { kind, .. } | Inst::LoadLocal { kind, .. } | Inst::LoadIndexed { kind, .. } => {
+            match kind {
+                LoadKind::I8 if are_merged => Some((LoadKind::U8, 0xff)),
+                LoadKind::I16 if are_merged => Some((LoadKind::U16, 0xffff)),
+                LoadKind::I32 => Some((LoadKind::U32, 0xffff_ffff)),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let mut masks: Vec<(ValueId, ValueId, i64)> = Vec::new();
+    for (v, inst) in func.insts.iter().enumerate() {
+        if let Inst::BinopI {
+            op: BinOp::And,
+            lhs,
+            rhs_imm,
+        } = *inst
+            && unsigned(lhs).is_some_and(|(_, width)| rhs_imm & !width == 0)
+        {
+            masks.push((lhs, v as ValueId, rhs_imm));
+        }
+    }
+    if masks.is_empty() {
+        return;
+    }
+    let uses = crate::badc_codegen::ssa::operands::compute_use_counts(func);
+    masks.retain(|&(_, mask, _)| uses[mask as usize] > 0);
+    masks.sort_unstable();
+    let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; func.insts.len()];
+    let mut kinds = Vec::new();
+    for readers in masks.chunk_by(|a, b| a.0 == b.0) {
+        let load = readers[0].0;
+        let Some((kind, width)) = unsigned(load) else {
+            continue;
+        };
+        let is_whole = |r: &(ValueId, ValueId, i64)| r.2 == width;
+        if uses[load as usize] as usize == readers.len() && readers.iter().any(is_whole) {
+            kinds.push((load, kind));
+            for &(_, mask, _) in readers.iter().filter(|r| is_whole(r)) {
+                redirect[mask as usize] = Some(load);
+            }
+        }
+    }
+    for (load, to) in kinds {
+        if let Inst::Load { kind, .. }
+        | Inst::LoadLocal { kind, .. }
+        | Inst::LoadIndexed { kind, .. } = &mut func.insts[load as usize]
+        {
+            *kind = to;
+        }
+    }
     apply_redirects(func, &redirect);
 }
 
@@ -2605,6 +2626,61 @@ mod tests {
             }
         });
         first
+    }
+
+    /// A signed load whose readers all mask off its sign is an unsigned load,
+    /// and a mask of its width goes. It stays signed for any other reader, and
+    /// where no mask goes.
+    #[test]
+    fn a_signed_load_that_only_masks_read_is_unsigned() {
+        let load = |kind| Inst::Load {
+            addr: 0,
+            disp: 0,
+            kind,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        };
+        let and = |rhs_imm| Inst::BinopI {
+            op: BinOp::And,
+            lhs: 1,
+            rhs_imm,
+        };
+        let sum = Inst::Binop {
+            op: BinOp::Add,
+            lhs: 2,
+            rhs: 3,
+        };
+        for (kind, masks, unsigned, result) in [
+            (LoadKind::I8, [0xff, 0x0f], Some(LoadKind::U8), 1),
+            (LoadKind::I16, [0xffff, 0xffff], Some(LoadKind::U16), 1),
+            (LoadKind::I32, [0xffff_ffff, 1], Some(LoadKind::U32), 1),
+            (LoadKind::I32, [1, 2], None, 2),
+            (LoadKind::I8, [0xff, 0x1ff], None, 2),
+            (LoadKind::I8, [0xff, -1], None, 2),
+        ] {
+            let mut f = fresh(
+                vec![
+                    Inst::Imm(0),
+                    load(kind),
+                    and(masks[0]),
+                    and(masks[1]),
+                    sum.clone(),
+                ],
+                vec![Block {
+                    start_pc: 0,
+                    term_src: Default::default(),
+                    inst_range: 0..5,
+                    terminator: Terminator::Return(Some(4)),
+                }],
+            );
+            unsigned_loads(&mut f, true);
+            let Inst::Load { kind: is, .. } = f.insts[1] else {
+                panic!("{:?}", f.insts[1]);
+            };
+            assert_eq!(is, unsigned.unwrap_or(kind), "{kind:?} {masks:x?}");
+            assert_eq!(first_operand(&f.insts[4]), result, "{kind:?} {masks:x?}");
+        }
     }
 
     /// `(x & 0xffff_ffff) + k` masked again reads only the low word of the

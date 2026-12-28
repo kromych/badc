@@ -19222,6 +19222,27 @@ fn a_void_function_returns_no_value() {
     assert!(returns_zero(main), "a void `main` returns 0 at its end");
 }
 
+/// A signed load whose only reader masks off its sign is an unsigned load
+/// without a mask, also where no pass has changed the function since the
+/// first run of the one that does this, which leaves narrow loads alone.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_narrow_load_under_a_mask_is_unsigned() {
+    use crate::Target;
+    let src = "unsigned f(const short *p) { return *p & 0xffff; }
+        unsigned g(const signed char *p, unsigned x) { return (*p & 0xff) + x; }";
+    for target in [Target::LinuxAarch64, Target::LinuxX64] {
+        for (name, kind) in [("f", "kind=U16"), ("g", "kind=U8")] {
+            let (body, _) = optimized_function(src, name, target);
+            let emitted = |what: &str| {
+                let mut lines = body.lines().filter(|l| !l.trim_end().ends_with("-> -"));
+                lines.any(|l| l.contains(what))
+            };
+            assert!(emitted(kind) && !emitted("op=and"), "{target:?}: {body}");
+        }
+    }
+}
+
 /// The narrowing read of a join -- a phi, or the select a short branch
 /// becomes -- whose incoming values already fit it is dropped: a byte
 /// merged with zero across a branch, and a byte and a signed byte carried

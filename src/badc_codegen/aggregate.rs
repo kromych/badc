@@ -81,7 +81,7 @@ fn flatten_leaves(
     // lanes are the members, but for System V's 32-byte vector: SSE and
     // three SSEUP eightbytes, a ymm register.
     let whole = crate::badc_codegen::abi_classify::is_abi_vector_width(sd.size as u32)
-        || (sd.size == 32 && target == Target::LinuxX64);
+        || (sd.size == 32 && matches!(target, Target::ElfX64(_)));
     if sd.is_vector && whole {
         out.push(FlatField {
             offset: base_off,
@@ -146,7 +146,7 @@ fn flatten_leaves(
                 rest = out.len();
             }
         }
-        if count > 1 && target == Target::LinuxX64 {
+        if count > 1 && matches!(target, Target::ElfX64(_)) {
             let (start, len) = (base_off + elem_off, count * elem_size);
             sysv_array_eightbytes(out, (first, rest), start, len, elem_size);
         }
@@ -329,9 +329,9 @@ pub fn long_double_agg_desc(
     conv: crate::badc_codegen::target::CallConv,
 ) -> Option<AggDesc> {
     let kind = match (target.abi_row(conv), target.long_double()) {
-        (Target::LinuxX64, crate::badc_codegen::target::LongDoubleKind::X87) => ScalarKind::F80,
+        (Target::ElfX64(_), crate::badc_codegen::target::LongDoubleKind::X87) => ScalarKind::F80,
         (
-            Target::LinuxAarch64
+            Target::ElfAarch64(_)
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
@@ -542,9 +542,9 @@ pub fn host_abi_agg_desc_conv(
     if !matches!(
         target,
         Target::MacOSAarch64
-            | Target::LinuxAarch64
+            | Target::ElfAarch64(_)
             | Target::WindowsAarch64
-            | Target::LinuxX64
+            | Target::ElfX64(_)
             | Target::WindowsX64
     ) {
         return None;
@@ -567,7 +567,7 @@ pub fn host_abi_agg_desc_conv(
             if !matches!(size, 1 | 2 | 4 | 8) {
                 return None;
             }
-        } else if size > 16 && !matches!(row, Target::LinuxX64) {
+        } else if size > 16 && !matches!(row, Target::ElfX64(_)) {
             // AArch64 passes a larger non-HFA aggregate by reference, as its
             // copy's address. System V x86_64 passes it inline on the stack
             // (MEMORY class), handled by the marshal.
@@ -688,7 +688,7 @@ pub fn passes_by_reference(
     let size = structs[id].size;
     let homogeneous = || homogeneous_aggregate(structs, target, ty).is_some();
     match target.abi_row(conv) {
-        Target::LinuxAarch64 | Target::MacOSAarch64 => size > 16 && !homogeneous(),
+        Target::ElfAarch64(_) | Target::MacOSAarch64 => size > 16 && !homogeneous(),
         Target::WindowsAarch64 => size > 16 && (variadic || !homogeneous()),
         Target::WindowsX64 => !matches!(size, 1 | 2 | 4 | 8),
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
@@ -771,10 +771,10 @@ pub fn struct_return_abi_conv(
     }
     let aarch64 = matches!(
         target,
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64
     );
     let win64 = matches!(row, Target::WindowsX64);
-    if !aarch64 && !matches!(row, Target::LinuxX64 | Target::WindowsX64) {
+    if !aarch64 && !matches!(row, Target::ElfX64(_) | Target::WindowsX64) {
         return StructReturnAbi::OutPtr;
     }
     let id = struct_id_of(ty);

@@ -107,7 +107,9 @@ mod tests {
             Target::WindowsAarch64,
         ] {
             let sources = SourceMap::default();
-            sources.add_library(&LibrarySources::default()).unwrap();
+            sources
+                .add_library(&LibrarySources::default(), target)
+                .unwrap();
             let cfg = CfgContext::for_target(target);
             for text in parse_library(&sources, &cfg).unwrap().0 {
                 let mut errors = Vec::new();

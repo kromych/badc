@@ -804,7 +804,7 @@ fn install_stdint_model(macros: &mut HashMap<String, String>, target: Target, i3
     // int`, Apple's `int`, the Windows C runtime's `unsigned short`.
     let (wint, wint_size, wint_min, wint_max) = match target {
         Target::WindowsX64 | Target::WindowsAarch64 => ("unsigned short", "2", "0", "0xffff"),
-        Target::LinuxX64 | Target::LinuxAarch64 => ("unsigned int", "4", "0U", "0xffffffffU"),
+        Target::ElfX64(_) | Target::ElfAarch64(_) => ("unsigned int", "4", "0U", "0xffffffffU"),
         Target::MacOSAarch64
         | Target::Wasm32
         | Target::Wasm32Wasi
@@ -854,6 +854,7 @@ enum PredefOn {
     Wasi,
     MacOS,
     Linux,
+    Corgos,
     Windows,
     /// Targets whose objects are ELF, whichever the OS.
     Elf,
@@ -871,7 +872,7 @@ impl PredefOn {
             PredefOn::Every => true,
             PredefOn::Aarch64 => matches!(
                 target,
-                Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64
+                Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64
             ),
             PredefOn::X86_64 => target.is_x86_64(),
             PredefOn::Wasm => target.is_wasm(),
@@ -879,7 +880,8 @@ impl PredefOn {
             PredefOn::Wasm64 => matches!(target, Target::Wasm64 | Target::Wasm64Wasi),
             PredefOn::Wasi => target.is_wasi(),
             PredefOn::MacOS => matches!(target, Target::MacOSAarch64),
-            PredefOn::Linux => matches!(target, Target::LinuxAarch64 | Target::LinuxX64),
+            PredefOn::Linux => target.is_linux(),
+            PredefOn::Corgos => target.is_corgos(),
             PredefOn::Windows => matches!(target, Target::WindowsX64 | Target::WindowsAarch64),
             PredefOn::Elf => target.binary_format() == BinaryFormat::Elf,
             PredefOn::AlwaysPic => matches!(
@@ -1033,6 +1035,7 @@ static PREDEFINES: &[(PredefOn, &[(&str, &str)])] = &[
             ("__GLIBC_MINOR__", "17"),
         ],
     ),
+    (PredefOn::Corgos, &[("__corgos__", "1")]),
     (
         PredefOn::Windows,
         // `_WIN64` holds because both Windows targets are 64-bit.

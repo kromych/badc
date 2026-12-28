@@ -2290,8 +2290,8 @@ impl Libc {
     fn of(target: crate::badc_codegen::target::Target) -> Self {
         use crate::badc_codegen::target::Target;
         match target {
-            Target::LinuxX64
-            | Target::LinuxAarch64
+            Target::ElfX64(_)
+            | Target::ElfAarch64(_)
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
@@ -2507,7 +2507,7 @@ mod tests {
     /// default and a signaling NaN.
     #[test]
     fn printf_nan_follows_the_target_library() {
-        use crate::badc_codegen::target::Target::{LinuxX64, MacOSAarch64, WindowsX64};
+        use crate::badc_codegen::target::Target;
         let (pos, neg, ind) = (
             0x7FF8_0000_0000_0001_u64,
             0xFFF8_0000_0000_0001_u64,
@@ -2515,34 +2515,37 @@ mod tests {
         );
         let snan = 0x7FF0_0000_0000_0001_u64;
         let on = |t, f: &[u8], bits: u64| fmt_on(t, &[], f, &[bits as i64]);
-        assert_eq!(on(LinuxX64, b"%f|", neg), "-nan|");
-        assert_eq!(on(LinuxX64, b"%+F|", pos), "+NAN|");
-        assert_eq!(on(LinuxX64, b"% e|", pos), " nan|");
-        assert_eq!(on(MacOSAarch64, b"%f|", neg), "nan|");
-        assert_eq!(on(MacOSAarch64, b"%+f|", pos), "nan|");
-        assert_eq!(on(WindowsX64, b"%f|", ind), "-nan(ind)|");
-        assert_eq!(on(WindowsX64, b"%E|", ind), "-NAN(IND)|");
-        assert_eq!(on(WindowsX64, b"%g|", neg), "-nan|");
-        assert_eq!(on(WindowsX64, b"%+f|", snan), "+nan(snan)|");
+        assert_eq!(on(Target::LinuxX64, b"%f|", neg), "-nan|");
+        assert_eq!(on(Target::LinuxX64, b"%+F|", pos), "+NAN|");
+        assert_eq!(on(Target::LinuxX64, b"% e|", pos), " nan|");
+        assert_eq!(on(Target::MacOSAarch64, b"%f|", neg), "nan|");
+        assert_eq!(on(Target::MacOSAarch64, b"%+f|", pos), "nan|");
+        assert_eq!(on(Target::WindowsX64, b"%f|", ind), "-nan(ind)|");
+        assert_eq!(on(Target::WindowsX64, b"%E|", ind), "-NAN(IND)|");
+        assert_eq!(on(Target::WindowsX64, b"%g|", neg), "-nan|");
+        assert_eq!(on(Target::WindowsX64, b"%+f|", snan), "+nan(snan)|");
     }
 
     #[test]
     fn printf_hex_float_follows_the_target_library() {
         // C99 7.19.6.1p8 `%a`: glibc and the UCRT write a subnormal as `0x0.`
         // and round a halfway tail to even; Apple's libc normalizes it.
-        use crate::badc_codegen::target::Target::{LinuxX64, MacOSAarch64, WindowsX64};
+        use crate::badc_codegen::target::Target;
         let on = |t, f: &[u8], v: f64| fmt_on(t, &[], f, &[v.to_bits() as i64]);
-        assert_eq!(on(LinuxX64, b"%a", 4.5), "0x1.2p+2");
-        assert_eq!(on(WindowsX64, b"%a", 4.5), "0x1.2000000000000p+2");
-        assert_eq!(on(LinuxX64, b"%a", 5e-324), "0x0.0000000000001p-1022");
-        assert_eq!(on(MacOSAarch64, b"%a", 5e-324), "0x1p-1074");
-        assert_eq!(on(LinuxX64, b"%.0a", 1.5), "0x2p+0");
-        assert_eq!(on(MacOSAarch64, b"%.0a", 1.5), "0x1p+0");
-        assert_eq!(on(MacOSAarch64, b"%.0a", 1.50390625), "0x2p+0");
-        assert_eq!(on(LinuxX64, b"%#.0A", 1.0), "0X1.P+0");
-        assert_eq!(on(LinuxX64, b"%010a", -1.0), "-0x0001p+0");
-        assert_eq!(on(LinuxX64, b"%010a", f64::INFINITY), "       inf");
-        assert_eq!(on(LinuxX64, b"%.3a", 0.0), "0x0.000p+0");
+        assert_eq!(on(Target::LinuxX64, b"%a", 4.5), "0x1.2p+2");
+        assert_eq!(on(Target::WindowsX64, b"%a", 4.5), "0x1.2000000000000p+2");
+        assert_eq!(
+            on(Target::LinuxX64, b"%a", 5e-324),
+            "0x0.0000000000001p-1022"
+        );
+        assert_eq!(on(Target::MacOSAarch64, b"%a", 5e-324), "0x1p-1074");
+        assert_eq!(on(Target::LinuxX64, b"%.0a", 1.5), "0x2p+0");
+        assert_eq!(on(Target::MacOSAarch64, b"%.0a", 1.5), "0x1p+0");
+        assert_eq!(on(Target::MacOSAarch64, b"%.0a", 1.50390625), "0x2p+0");
+        assert_eq!(on(Target::LinuxX64, b"%#.0A", 1.0), "0X1.P+0");
+        assert_eq!(on(Target::LinuxX64, b"%010a", -1.0), "-0x0001p+0");
+        assert_eq!(on(Target::LinuxX64, b"%010a", f64::INFINITY), "       inf");
+        assert_eq!(on(Target::LinuxX64, b"%.3a", 0.0), "0x0.000p+0");
     }
 
     #[test]
@@ -2550,7 +2553,7 @@ mod tests {
         // An `L` argument on the Linux targets is the address of the 16-byte
         // image, here past the null pointer's guard; `%La` writes every digit
         // the format holds.
-        use crate::badc_codegen::target::Target::{LinuxAarch64, LinuxX64};
+        use crate::badc_codegen::target::Target;
         let x87 = |frac: u64, se: u16| {
             let mut img = alloc::vec![0u8; 16];
             img.extend(frac.to_le_bytes());
@@ -2561,12 +2564,12 @@ mod tests {
         let (frac, se) = crate::badc_codegen::softfp::f64_to_f80(4.5f64.to_bits());
         let f = b"%Lf %La %d";
         assert_eq!(
-            fmt_on(LinuxX64, &x87(frac, se), f, &[16, 16, 7]),
+            fmt_on(Target::LinuxX64, &x87(frac, se), f, &[16, 16, 7]),
             "4.500000 0x9p-1 7"
         );
         let near_two = x87(u64::MAX, 0x3fff);
         assert_eq!(
-            fmt_on(LinuxX64, &near_two, b"%La %.0La", &[16, 16]),
+            fmt_on(Target::LinuxX64, &near_two, b"%La %.0La", &[16, 16]),
             "0xf.fffffffffffffffp-3 0x1p+1"
         );
         let (lo, hi) = crate::badc_codegen::softfp::f64_to_f128((-0.25f64).to_bits());
@@ -2574,7 +2577,7 @@ mod tests {
         img.extend(lo.to_le_bytes());
         img.extend(hi.to_le_bytes());
         assert_eq!(
-            fmt_on(LinuxAarch64, &img, f, &[16, 16, 7]),
+            fmt_on(Target::LinuxAarch64, &img, f, &[16, 16, 7]),
             "-0.250000 -0x1p-2 7"
         );
     }

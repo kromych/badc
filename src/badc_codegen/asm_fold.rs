@@ -151,7 +151,7 @@ pub fn fold_asm_sections(
         .collect();
     let is_a64 = matches!(
         target,
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64
     );
     let mut folded: Vec<usize> = Vec::new();
     let mut bases: Vec<Option<AsmLabelPlacement>> = alloc::vec![None; build.asm_sections.len()];

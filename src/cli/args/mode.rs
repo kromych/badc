@@ -30,14 +30,11 @@ impl Parser {
         let not_applied = |code, why: &str| Some((code, format!("`{arg}` is not applied: {why}")));
         let report = match name {
             // badc emits no common symbol and no `-fstack-check` probe,
-            // invents no store, keeps every null check, and writes one text
-            // and one data section per object.
+            // invents no store, and keeps every null check.
             "-fno-common"
             | "-fno-stack-check"
             | "-fno-allow-store-data-races"
-            | "-fno-delete-null-pointer-checks"
-            | "-fno-function-sections"
-            | "-fno-data-sections" => None,
+            | "-fno-delete-null-pointer-checks" => None,
             // Passes badc does not run: global CSE, loop-invariant motion,
             // code hoisting, IPA cloning, partial inlining and instruction
             // scheduling; its inliner weighs no call count.

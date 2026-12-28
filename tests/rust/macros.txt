@@ -595,3 +595,18 @@ Some("c 1") None
 None Some("d")
 Some("e {") None
 None Some("f")
+== a function with the name of a crate does not hide the crate's macros
+extern crate alloc;
+mod memory {
+    use alloc::alloc::{Layout, alloc, dealloc};
+    pub fn bytes() -> alloc::vec::Vec<u8> {
+        let layout = Layout::new::<u32>();
+        unsafe { dealloc(alloc(layout), layout) };
+        alloc::vec![1, 2]
+    }
+}
+fn main() {
+    println!("{:?}", memory::bytes());
+}
+-- prints
+[1, 2]

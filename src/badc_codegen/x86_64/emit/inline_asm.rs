@@ -1391,7 +1391,7 @@ impl AsmPass<'_> {
         layout: &mut AsmLayout,
         long_sites: &mut alloc::collections::BTreeSet<usize>,
     ) -> Emit {
-        let pending_at = if matches!(insn.mnemonic, super::asm::Mnemonic::Prefix(_)) {
+        let pending_at = if insn.mnemonic.is_prefix() {
             layout.prefix_run.get_or_insert(out.cx.code.len());
             None
         } else {
@@ -2116,7 +2116,7 @@ impl AsmPass<'_> {
         use super::super::ir::AsmConstraint;
         match b {
             super::asm::AsmMemBase::Reg { num, .. } => Some(num),
-            super::asm::AsmMemBase::Ref(idx) => self
+            super::asm::AsmMemBase::Ref { operand: idx, .. } => self
                 .tpl
                 .op_reg
                 .get(idx as usize)
@@ -2270,7 +2270,7 @@ impl AsmPass<'_> {
         let stmt = self.stmt;
         let size = self.mem_size(None, insn);
         let sym = match base {
-            AsmMemBase::Ref(bi) if index.is_none() => stmt.riprel_target(bi),
+            AsmMemBase::Ref { operand: bi, .. } if index.is_none() => stmt.riprel_target(bi),
             _ => None,
         };
         let base = match (self.address_reg(base), sym) {
@@ -2283,7 +2283,7 @@ impl AsmPass<'_> {
                 });
             }
             (None, None) => {
-                let AsmMemBase::Ref(bi) = base else {
+                let AsmMemBase::Ref { operand: bi, .. } = base else {
                     return fail("inline asm: memory base must be a register");
                 };
                 let abs = stmt
@@ -2362,7 +2362,9 @@ impl AsmPass<'_> {
         let reg_of = |b: AsmMemBase| -> Option<u8> {
             match b {
                 AsmMemBase::Reg { num, .. } => Some(num),
-                AsmMemBase::Ref(i) => self.tpl.op_reg.get(i as usize).copied().flatten(),
+                AsmMemBase::Ref { operand: i, .. } => {
+                    self.tpl.op_reg.get(i as usize).copied().flatten()
+                }
             }
         };
         let (Some(base), index) = (reg_of(base), index.map(reg_of)) else {

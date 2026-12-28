@@ -1,5 +1,48 @@
 // Random bytes from the operating system.
 mod __random {
+    use crate::cell::Cell;
+    use crate::fmt;
+    use crate::hash::{BuildHasher, DefaultHasher};
+
+    #[derive(Clone)]
+    pub struct RandomState {
+        keys: (u64, u64),
+    }
+
+    impl RandomState {
+        /// The first state of a thread has random keys, each further one those of the last plus 1.
+        pub fn new() -> RandomState {
+            #[thread_local]
+            static KEYS: Cell<Option<(u64, u64)>> = Cell::new(None);
+            let keys = match KEYS.get() {
+                Some((key0, key1)) => (key0.wrapping_add(1), key1),
+                None => keys(),
+            };
+            KEYS.set(Some(keys));
+            RandomState { keys }
+        }
+    }
+
+    impl Default for RandomState {
+        fn default() -> RandomState {
+            RandomState::new()
+        }
+    }
+
+    impl BuildHasher for RandomState {
+        type Hasher = DefaultHasher;
+        #[inline]
+        fn build_hasher(&self) -> DefaultHasher {
+            DefaultHasher::__with_keys(self.keys.0, self.keys.1)
+        }
+    }
+
+    impl fmt::Debug for RandomState {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("RandomState").finish_non_exhaustive()
+        }
+    }
+
     /// The keys of the first `RandomState` of a thread.
     pub fn keys() -> (u64, u64) {
         let mut keys = [0u64; 2];

@@ -293,7 +293,7 @@ pub(super) fn emit_tls_addr(
         }
     };
     let emitted = match target {
-        Target::LinuxAarch64 if dynamic => {
+        Target::ElfAarch64(_) if dynamic => {
             // The TLS descriptor form (AAELF64): x0 comes back as the offset
             // from the thread pointer of the named variable or of the
             // module's block, which `:dtprel:` then advances to the variable.
@@ -318,7 +318,7 @@ pub(super) fn emit_tls_addr(
             });
             Ok(())
         }
-        Target::LinuxAarch64 => {
+        Target::ElfAarch64(_) => {
             // Variant 1: the static TLS block sits above the thread pointer past
             // the 16-byte TCB rounded up to the block's alignment, so the
             // local-exec form is `tp + tprel_hi12 + tprel_lo12` (24-bit TPOFF,

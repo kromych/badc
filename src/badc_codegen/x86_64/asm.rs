@@ -101,6 +101,10 @@ pub enum Mnemonic {
     /// statement (`rep stosw`); the parser emits it as its own entry either
     /// way, so it precedes the operand-size prefix the instruction adds.
     Prefix(u8),
+    /// The operand-size (0x66) or address-size (0x67) prefix by the width in
+    /// bytes that it selects: `data16`, `addr32`. An entry of its own, as
+    /// [`Mnemonic::Prefix`] is.
+    WidthPrefix(u8, u8),
     /// An x87 instruction ([`super::x87`]), with the memory width its
     /// suffix names.
     X87 {
@@ -190,6 +194,36 @@ pub enum Mnemonic {
     },
     /// An SSE / AVX / opmask instruction of the SIMD catalog ([`super::simd`]).
     Simd(super::simd::SMnem),
+}
+
+impl Mnemonic {
+    /// Whether this is an instruction prefix, an entry of its own that the
+    /// next instruction follows.
+    pub(crate) fn is_prefix(self) -> bool {
+        matches!(self, Mnemonic::Prefix(_) | Mnemonic::WidthPrefix(..))
+    }
+
+    /// The byte of an instruction prefix, `None` for an instruction.
+    pub(crate) fn prefix_byte(self, mode: super::table::Mode) -> Result<Option<u8>, String> {
+        let (byte, width) = match self {
+            Mnemonic::Prefix(b) => return Ok(Some(b)),
+            Mnemonic::WidthPrefix(b, width) => (b, width),
+            _ => return Ok(None),
+        };
+        let (dflt, what) = match byte {
+            0x66 => (mode.opsize(), "data"),
+            _ => (mode.addrsize(), "addr"),
+        };
+        // The prefix selects the width that is not the mode's own, and long
+        // mode has no 16-bit addresses.
+        if width == dflt || (what, width, mode) == ("addr", 2, super::table::Mode::Bits64) {
+            return Err(format!(
+                "inline asm: `{what}{}` is no prefix in this mode",
+                width * 8
+            ));
+        }
+        Ok(Some(byte))
+    }
 }
 
 /// One symbolic operand of a template instruction.
@@ -313,9 +347,9 @@ pub enum AsmMemBase {
     /// An explicit `%%reg` (architectural GP number) at the width it was
     /// written, which selects the instruction's address size.
     Reg { num: u8, size: AsmRegSize },
-    /// An operand reference `%N`; the emitter substitutes its assigned
-    /// register.
-    Ref(u8),
+    /// An operand reference; the emitter substitutes its assigned register.
+    /// `%kN` names its 32-bit register, `%N` and `%qN` the 64-bit one.
+    Ref { operand: u8, is_long: bool },
 }
 
 /// One instruction of a parsed template, in AT&T operand order.
@@ -553,6 +587,7 @@ pub(crate) fn numbered_clobber(n: u32, clang: bool) -> Option<(u32, u32)> {
 pub(crate) fn prefix_kind(name: &str) -> Option<bool> {
     match mnemonic_by_name(name)? {
         Mnemonic::Prefix(b) => Some(matches!(b, 0xF2 | 0xF3)),
+        Mnemonic::WidthPrefix(..) => Some(false),
         _ => None,
     }
 }
@@ -958,10 +993,15 @@ fn sized_nullary(name: &str) -> Option<Mnemonic> {
         "pusha" => (0x60, true),
         "popa" => (0x61, true),
         "iret" => (0xCF, false),
-        "lret" => (0xCB, false),
+        "lret" | "retf" => (0xCB, false),
         _ => return None,
     };
     Some(Mnemonic::SizedNullary { opcode, opw, stack })
+}
+
+/// Whether `name` is a string operation without its size letter.
+pub(super) fn is_string_op(name: &str) -> bool {
+    STRING_OPS.iter().any(|&(n, ..)| n == name)
 }
 
 /// The unsuffixed name of the string operation whose byte form is `opcode`.
@@ -1048,6 +1088,10 @@ pub(crate) fn mnemonic_by_name(name: &str) -> Option<Mnemonic> {
         },
         "hlt" => Mnemonic::Hlt,
         "lock" => Mnemonic::Prefix(0xF0),
+        "data16" => Mnemonic::WidthPrefix(0x66, 2),
+        "data32" => Mnemonic::WidthPrefix(0x66, 4),
+        "addr16" => Mnemonic::WidthPrefix(0x67, 2),
+        "addr32" => Mnemonic::WidthPrefix(0x67, 4),
         "rep" | "repe" | "repz" | "xrelease" => Mnemonic::Prefix(0xF3),
         "repne" | "repnz" | "xacquire" => Mnemonic::Prefix(0xF2),
         // Segment overrides lead the instruction they apply to, the same
@@ -1312,7 +1356,7 @@ fn split_mnemonic_exact(tok: &str) -> Option<(Mnemonic, Option<AsmRegSize>)> {
         // suffix does not apply: `movsbl` is a sign-extending move, not
         // `movsb` widened to long. A prefix has no operand to size, so a
         // suffixed spelling of one (`rex.BW`, `lockw`) is no mnemonic.
-        if matches!(m, Mnemonic::StringOp { .. } | Mnemonic::Prefix(_)) {
+        if matches!(m, Mnemonic::StringOp { .. }) || m.is_prefix() {
             return None;
         }
         return Some((m, suffix));
@@ -1450,7 +1494,10 @@ fn parse_operand(tok: &str, labels: &[&str], file_scope: bool) -> Result<AsmOpnd
                 .parse()
                 .map_err(|_| format!("inline asm: bad operand reference `{tok}`"))?;
             return Ok(AsmOpnd::Mem {
-                base: AsmMemBase::Ref(idx),
+                base: AsmMemBase::Ref {
+                    operand: idx,
+                    is_long: false,
+                },
                 index: None,
                 scale: 1,
                 disp: 0,
@@ -1572,14 +1619,16 @@ fn strip_reg_sigil(tok: &str) -> Option<&str> {
 }
 
 /// Parse a base / index register of a memory operand: `%%reg` (a word, long or
-/// quad GP name -- the width selects the address size) or an operand reference
-/// `%N` (an optional `q` size letter is the 64-bit name the address requires
-/// anyway).
+/// quad GP name) or an operand reference `%N`, `%qN`, or `%kN`. The width
+/// selects the address size.
 fn parse_mem_base(tok: &str) -> Option<AsmMemBase> {
     let body = strip_reg_sigil(tok)?;
-    let digits = body.strip_prefix('q').unwrap_or(body);
+    let digits = body.strip_prefix(['q', 'k']).unwrap_or(body);
     if !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
-        return Some(AsmMemBase::Ref(digits.parse().ok()?));
+        return Some(AsmMemBase::Ref {
+            operand: digits.parse().ok()?,
+            is_long: body.starts_with('k'),
+        });
     }
     let (num, size) = reg_by_name(&fold_reg_case(body))?;
     if num >= 16 || size == AsmRegSize::Byte {
@@ -2124,14 +2173,15 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         }
         let mut rex = None;
         while !rest.is_empty()
-            && let Some((Mnemonic::Prefix(b), None)) = split_mnemonic(mnem_tok)
+            && let Some((prefix, None)) = split_mnemonic(mnem_tok)
+            && prefix.is_prefix()
         {
-            if (0x40..=0x4F).contains(&b) {
+            if let Mnemonic::Prefix(b @ 0x40..=0x4F) = prefix {
                 rex = Some(rex.unwrap_or(0x40u8) | b);
             } else {
                 insns.push(AsmInsn {
                     name: String::from(mnem_tok),
-                    mnemonic: Mnemonic::Prefix(b),
+                    mnemonic: prefix,
                     suffix: None,
                     seg: None,
                     rex: None,

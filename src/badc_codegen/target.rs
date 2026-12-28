@@ -13,13 +13,12 @@ pub enum Target {
     /// against `libSystem.B.dylib` for libc, signed ad hoc by the
     /// writer so the kernel and dyld accept it.
     MacOSAarch64,
-    /// Linux on AArch64. ELF / EM_AARCH64, links against `libc.so.6`
-    /// via `/lib/ld-linux-aarch64.so.1`. No code-signing step.
-    LinuxAarch64,
-    /// Linux on x86_64. ELF / EM_X86_64, same scheme as
-    /// `LinuxAarch64` but with a different encoder and a different
-    /// dynamic-linker path (`/lib64/ld-linux-x86-64.so.2`).
-    LinuxX64,
+    /// AArch64 in ELF, with the calls of AAPCS64. See
+    /// [`Target::LinuxAarch64`] and [`Target::CorgosAarch64`].
+    ElfAarch64(ElfSystem),
+    /// x86-64 in ELF, with the calls of the System V psABI. See
+    /// [`Target::LinuxX64`] and [`Target::CorgosX64`].
+    ElfX64(ElfSystem),
     /// Windows on x86_64. PE32+ with a console subsystem; binds
     /// against `msvcrt.dll` for the libc shapes and `kernel32.dll`
     /// for `VirtualProtect` / `LoadLibraryA` / friends. Tested via
@@ -43,6 +42,29 @@ pub enum Target {
     /// Hosted WebAssembly targeting WASI Preview 1 (`memory64`, 64-bit linear
     /// memory, LP64 data model, `wasi_snapshot_preview1` imports).
     Wasm64Wasi,
+}
+
+/// The system that runs an ELF image. The code generator does not ask for it:
+/// what a system decides is the C library and its headers, the names a
+/// program tests for, and the start and the layout of an image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElfSystem {
+    Linux,
+    /// A microkernel without a C library. An image is a static PIE that
+    /// starts at `_start`, and its loader applies the relocations.
+    Corgos,
+}
+
+/// The ELF targets by their system.
+#[allow(non_upper_case_globals)]
+impl Target {
+    /// Linux on AArch64. Links against `libc.so.6` via
+    /// `/lib/ld-linux-aarch64.so.1`.
+    pub const LinuxAarch64: Target = Target::ElfAarch64(ElfSystem::Linux);
+    /// Linux on x86-64, by `/lib64/ld-linux-x86-64.so.2`.
+    pub const LinuxX64: Target = Target::ElfX64(ElfSystem::Linux);
+    pub const CorgosAarch64: Target = Target::ElfAarch64(ElfSystem::Corgos);
+    pub const CorgosX64: Target = Target::ElfX64(ElfSystem::Corgos);
 }
 
 /// Object / image container format. A toolchain uses one throughout --
@@ -261,6 +283,8 @@ impl Target {
             Target::MacOSAarch64 => "macos-aarch64",
             Target::LinuxAarch64 => "linux-aarch64",
             Target::LinuxX64 => "linux-x64",
+            Target::CorgosAarch64 => "corgos-aarch64",
+            Target::CorgosX64 => "corgos-x64",
             Target::WindowsX64 => "windows-x64",
             Target::WindowsAarch64 => "windows-arm64",
             Target::Wasm32 => "wasm32",
@@ -284,8 +308,30 @@ impl Target {
     pub fn has_atomic_libcalls(self) -> bool {
         matches!(
             self,
-            Target::LinuxX64 | Target::LinuxAarch64 | Target::MacOSAarch64
+            Target::ElfX64(_) | Target::ElfAarch64(_) | Target::MacOSAarch64
         )
+    }
+
+    /// The system that runs an image of the target, of those in ELF.
+    pub fn elf_system(self) -> Option<ElfSystem> {
+        match self {
+            Target::ElfAarch64(system) | Target::ElfX64(system) => Some(system),
+            _ => None,
+        }
+    }
+
+    pub fn is_linux(self) -> bool {
+        self.elf_system() == Some(ElfSystem::Linux)
+    }
+
+    pub fn is_corgos(self) -> bool {
+        self.elf_system() == Some(ElfSystem::Corgos)
+    }
+
+    /// Whether the target has no C library and no runtime that starts a
+    /// program, as with `--freestanding`.
+    pub fn is_freestanding(self) -> bool {
+        self.is_corgos() || matches!(self, Target::Wasm32 | Target::Wasm64)
     }
 
     /// Whether the target is WebAssembly (32-bit or 64-bit, freestanding or WASI).
@@ -317,8 +363,8 @@ impl Target {
         match self {
             Target::Wasm32 | Target::Wasm32Wasi => 4,
             Target::MacOSAarch64
-            | Target::LinuxAarch64
-            | Target::LinuxX64
+            | Target::ElfAarch64(_)
+            | Target::ElfX64(_)
             | Target::WindowsX64
             | Target::WindowsAarch64
             | Target::Wasm64
@@ -331,7 +377,7 @@ impl Target {
     pub fn is_aarch64(self) -> bool {
         matches!(
             self,
-            Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64
+            Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64
         )
     }
 
@@ -341,8 +387,8 @@ impl Target {
     pub fn is_little_endian(self) -> bool {
         match self {
             Target::MacOSAarch64
-            | Target::LinuxAarch64
-            | Target::LinuxX64
+            | Target::ElfAarch64(_)
+            | Target::ElfX64(_)
             | Target::WindowsX64
             | Target::WindowsAarch64
             | Target::Wasm32
@@ -356,7 +402,7 @@ impl Target {
     /// address spaces (`__seg_gs` / `__seg_fs`), whose accesses ride a
     /// segment-override prefix that only the x86 encoder emits.
     pub fn is_x86_64(self) -> bool {
-        matches!(self, Target::LinuxX64 | Target::WindowsX64)
+        matches!(self, Target::ElfX64(_) | Target::WindowsX64)
     }
 
     /// The ceiling on a vector type's alignment, `None` where the ABI gives
@@ -375,14 +421,14 @@ impl Target {
     /// the x86_64 psABI and Apple's arm64 ABI leave an unnamed one out. A
     /// named bit-field always counts.
     pub fn align_anon_bitfield(self) -> bool {
-        matches!(self, Target::LinuxAarch64)
+        matches!(self, Target::ElfAarch64(_))
     }
 
     /// Whether bit-fields follow GCC where it and clang part: a request above
     /// `#pragma pack(N)` is capped at N, not dropped, and a type aligned beyond
     /// its size moves the field to that boundary. Linux follows GCC, macOS clang.
     pub fn gcc_bitfields(self) -> bool {
-        matches!(self, Target::LinuxX64 | Target::LinuxAarch64)
+        matches!(self, Target::ElfX64(_) | Target::ElfAarch64(_))
     }
 
     /// Whether aggregates take the MS record layout, the PE targets' C ABI
@@ -410,7 +456,7 @@ impl Target {
     pub fn binary_format(self) -> BinaryFormat {
         match self {
             Target::MacOSAarch64 => BinaryFormat::MachO,
-            Target::LinuxAarch64 | Target::LinuxX64 => BinaryFormat::Elf,
+            Target::ElfAarch64(_) | Target::ElfX64(_) => BinaryFormat::Elf,
             Target::WindowsX64 | Target::WindowsAarch64 => BinaryFormat::Pe,
             Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
                 BinaryFormat::Wasm
@@ -427,7 +473,7 @@ impl Target {
     /// drives the extension of an 8-bit `char` lvalue widened to a
     /// larger integer.
     pub fn plain_char_signed(self) -> bool {
-        !matches!(self, Target::LinuxAarch64)
+        !matches!(self, Target::ElfAarch64(_))
     }
 
     /// The `wchar_t` the target's platform ABI defines. 2 bytes and
@@ -448,7 +494,7 @@ impl Target {
         } else {
             WcharType {
                 bytes: 4,
-                signed: !matches!(self, Target::LinuxAarch64),
+                signed: !matches!(self, Target::ElfAarch64(_)),
             }
         }
     }
@@ -458,8 +504,8 @@ impl Target {
     /// binary64 on macOS/arm64 and both Windows targets.
     pub fn long_double(self) -> LongDoubleKind {
         match self {
-            Target::LinuxX64 => LongDoubleKind::X87,
-            Target::LinuxAarch64
+            Target::ElfX64(_) => LongDoubleKind::X87,
+            Target::ElfAarch64(_)
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
@@ -532,8 +578,8 @@ impl Target {
         let n = n.min(2);
         match self {
             Target::MacOSAarch64 => StdStream::Data(["__stdinp", "__stdoutp", "__stderrp"][n]),
-            Target::LinuxX64
-            | Target::LinuxAarch64
+            Target::ElfX64(_)
+            | Target::ElfAarch64(_)
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
@@ -612,12 +658,14 @@ impl Target {
     ];
 
     /// Every target, in the order the driver lists them.
-    pub const ALL: [Target; 9] = [
+    pub const ALL: [Target; 11] = [
         Target::MacOSAarch64,
         Target::LinuxAarch64,
         Target::LinuxX64,
         Target::WindowsX64,
         Target::WindowsAarch64,
+        Target::CorgosAarch64,
+        Target::CorgosX64,
         Target::Wasm32,
         Target::Wasm32Wasi,
         Target::Wasm64,
@@ -644,6 +692,8 @@ impl Target {
             | "windows-aarch64"
             | "aarch64-pc-windows-gnullvm"
             | "aarch64-pc-windows-msvc" => Some(Target::WindowsAarch64),
+            "corgos-aarch64" | "aarch64-unknown-corgos" => Some(Target::CorgosAarch64),
+            "corgos-x64" | "x86_64-unknown-corgos" => Some(Target::CorgosX64),
             "wasm32" | "wasm32-unknown-unknown" => Some(Target::Wasm32),
             "wasm32-wasi" | "wasm32-wasip1" => Some(Target::Wasm32Wasi),
             "wasm64" | "wasm64-unknown-unknown" => Some(Target::Wasm64),

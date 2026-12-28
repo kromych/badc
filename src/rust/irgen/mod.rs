@@ -696,11 +696,19 @@ impl<'a> ModuleIrGen<'a> {
             let types = &self.hir.types;
             bytes[8..16].copy_from_slice(&types.size_of(vt.ty).to_le_bytes());
             bytes[16..24].copy_from_slice(&types.align_of(vt.ty).to_le_bytes());
-            let has_relocs = vt.drop_fn.is_some()
-                || vt.methods.iter().any(Option::is_some)
-                || vt.super_vtables.iter().any(Option::is_some);
-            let off = self.alloc_data(&bytes, 8, !has_relocs);
+            // The symbol makes it a constant object, of which a section can hold just one.
+            let off = self.alloc_data(&bytes, 8, false);
             self.vtable_offsets[vt.id.0 as usize] = off;
+            let mut sym = Symbol::named(format!("vtable.{}", vt.id.0));
+            sym.class = SymbolClass::Glo as i64;
+            sym.val = off;
+            sym.data_byte_size = bytes.len() as i64;
+            sym.data_align = 8;
+            sym.defined_here = true;
+            sym.has_initializer = true;
+            sym.storage_is_const = true;
+            sym.linkage = Linkage::Internal;
+            self.symbols.push(sym);
         }
         for vt in &vtables {
             if !self.reachable_vtables[vt.id.0 as usize] {

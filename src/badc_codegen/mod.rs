@@ -626,6 +626,10 @@ pub struct Build {
     /// apart lets `.rodata` stay pure, so the pure `const` objects of
     /// the same unit hold the read-only prefix.
     pub pic_link: bool,
+    /// [`NativeOptions::function_sections`].
+    pub function_sections: bool,
+    /// [`NativeOptions::data_sections`].
+    pub data_sections: bool,
     /// The executable's form. The ELF writer places an image of a
     /// placed form at its link address and adds the loader tables when
     /// it binds a shared-library symbol.
@@ -1051,11 +1055,11 @@ pub fn lower_arch(
     }
     match target {
         #[cfg(badc_aarch64)]
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => {
             aarch64::lower(evaluate, program, target, options, imports, prebuilt, mode)
         }
         #[cfg(badc_x86_64)]
-        Target::LinuxX64 | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::WindowsX64 => {
             x86_64::lower(evaluate, program, target, options, imports, prebuilt, mode)
         }
         #[allow(unreachable_patterns)]
@@ -1134,7 +1138,7 @@ pub fn lower_for_with_prebuilt(
         None => ResolvedImports::resolve(program)?,
     };
     if options.hardening.zero_call_used_gprs
-        && !matches!(target, Target::LinuxAarch64 | Target::LinuxX64)
+        && !matches!(target, Target::ElfAarch64(_) | Target::ElfX64(_))
     {
         return Err(C5Error::hard(
             Code::UNSUPPORTED,
@@ -1142,7 +1146,8 @@ pub fn lower_for_with_prebuilt(
         ));
     }
     if options.hardening.shadow_call_stack
-        && (target != Target::LinuxAarch64 || options.output_kind != OutputKind::Relocatable)
+        && (!matches!(target, Target::ElfAarch64(_))
+            || options.output_kind != OutputKind::Relocatable)
     {
         return Err(C5Error::hard(
             Code::UNSUPPORTED,
@@ -1215,7 +1220,7 @@ pub fn lower_for_with_prebuilt(
         .iter()
         .flat_map(|d| d.bindings.iter())
         .any(|b| b.local_name == "exit");
-    if !is_shared && matches!(target, Target::LinuxAarch64 | Target::LinuxX64) {
+    if !is_shared && matches!(target, Target::ElfAarch64(_) | Target::ElfX64(_)) {
         if exit_binding_in_scope {
             imports.force_include_by_name("exit", program)?;
         } else if options.output_kind == OutputKind::Executable {
@@ -1284,10 +1289,10 @@ pub(crate) fn encode_file_asm_section_code(
     class: ElfClass,
 ) -> Result<Vec<crate::badc_codegen::asm::AsmError>, crate::badc_codegen::asm::AsmErrors> {
     match target {
-        Target::LinuxX64 | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::WindowsX64 => {
             x86_64::emit::encode_x86_file_asm_section_code(blocks, class)
         }
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => {
             aarch64::emit::encode_a64_file_asm_section_code(blocks, target.binary_format())
                 .map(|()| Vec::new())
         }

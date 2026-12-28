@@ -2521,7 +2521,8 @@ fn an_unknown_target_is_a_command_line_error() {
         (
             "badc: error: unknown target `linux-x86` (--target=); badc targets \
                  `macos-aarch64`, `linux-aarch64`, `linux-x64`, `windows-x64`, \
-                 `windows-arm64`, `wasm32`, `wasm32-wasi`, `wasm64`, `wasm64-wasi`"
+                 `windows-arm64`, `corgos-aarch64`, `corgos-x64`, `wasm32`, `wasm32-wasi`, \
+                 `wasm64`, `wasm64-wasi`"
                 .to_string(),
             1
         )

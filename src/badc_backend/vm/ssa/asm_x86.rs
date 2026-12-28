@@ -452,7 +452,8 @@ pub(super) fn run_inline_asm(
             | Mnemonic::Mwait
             | Mnemonic::AddrReg { .. }
             | Mnemonic::Hlt
-            | Mnemonic::Prefix(_) => {
+            | Mnemonic::Prefix(_)
+            | Mnemonic::WidthPrefix(..) => {
                 // Interrupt-flag / cache / MSR-write / monitor-wait / halt
                 // control and the legacy prefixes: no observable effect on
                 // the VM's register model.

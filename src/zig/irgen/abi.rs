@@ -98,7 +98,7 @@ pub(crate) fn zig_param_agg_desc(types: &TypeTable, target: Target, ty: TypeId) 
             if !matches!(desc.size, 1 | 2 | 4 | 8) {
                 return None;
             }
-        } else if desc.size > 16 && target != Target::LinuxX64 {
+        } else if desc.size > 16 && !matches!(target, Target::ElfX64(_)) {
             return None;
         }
     }
@@ -166,7 +166,7 @@ fn scalar_kind_of(types: &TypeTable, target: Target, ty: TypeId) -> ScalarKind {
     match types.get(ty) {
         TypeKind::Float { bits: 32 } => ScalarKind::F32,
         TypeKind::Float { bits: 64 } => ScalarKind::F64,
-        TypeKind::Float { bits: 80 } if target == Target::LinuxX64 => ScalarKind::F80,
+        TypeKind::Float { bits: 80 } if matches!(target, Target::ElfX64(_)) => ScalarKind::F80,
         TypeKind::Float { bits: 128 } => ScalarKind::F128,
         _ => ScalarKind::Int,
     }
@@ -192,7 +192,8 @@ fn flatten_type_fields(
         TypeKind::Vector(v) => {
             let sz = types.size_of(ty) as u32;
             let ek = scalar_kind_of(types, target, v.child);
-            let whole = is_abi_vector_width(sz) || (sz == 32 && target == Target::LinuxX64);
+            let whole =
+                is_abi_vector_width(sz) || (sz == 32 && matches!(target, Target::ElfX64(_)));
             if whole {
                 out.push(FlatField {
                     offset: base_off,

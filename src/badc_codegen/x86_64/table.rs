@@ -1281,7 +1281,7 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         map: Map::Legacy,
         opcode: &[0xCA],
         plus_r: false,
-        rexw: RexW::Default64,
+        rexw: RexW::W0,
         reg: RegField::NoReg,
         rm: 255,
         imm: Some(ImmC::Iw),

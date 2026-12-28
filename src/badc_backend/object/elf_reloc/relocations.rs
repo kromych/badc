@@ -1,5 +1,6 @@
 //! Generate text, data, TLS and debug relocation records.
 
+use super::TablePlacement;
 use super::{
     AbsAddrTarget, AddrPart, BTreeSet, C5Error, DataHome, DwarfRelocTarget, DwarfSectionSyms,
     ELF64_RELA_SIZE, Elf64Rela, ExternAddrForm, Machine, R_386_8, R_386_16, R_386_32, R_386_GOT32,
@@ -301,7 +302,7 @@ impl<'a> RelocWriter<'a> {
             )?;
         }
         self.relocs.text = table;
-        if let Some((e, base)) = self.layout.jt_placement {
+        if !self.layout.jt_placements.is_empty() {
             let (rtype_pcrel32, rtype_jt_abs64) = match machine {
                 Machine::X86_64 => (R_X86_64_PC32, R_X86_64_64),
                 Machine::Aarch64 => (R_AARCH64_PREL32, R_AARCH64_ABS64),
@@ -325,11 +326,16 @@ impl<'a> RelocWriter<'a> {
                     (sym, r.slot_offset as i64, target)
                 })
                 .collect();
-            let ent = &mut self.layout.carve.table.entries[e];
+            let layout = &mut self.layout;
             for (rtype, rows) in [(rtype_pcrel32, rel32), (rtype_jt_abs64, abs64)] {
                 for (sym, slot, addend) in rows {
+                    let placed = TablePlacement::of(&layout.jt_placements, slot as u64);
+                    let (e, offset) = placed.ok_or_else(|| {
+                        Self::internal(String::from("elf_reloc: a switch table was not placed"))
+                    })?;
+                    let ent = &mut layout.carve.table.entries[e];
                     ent.relas.push(super::super::section_table::SectionRela {
-                        offset: base + slot as u64,
+                        offset,
                         sym,
                         rtype,
                         addend,
@@ -474,19 +480,17 @@ impl<'a> RelocWriter<'a> {
     fn rodata_ref(&self, rodata_offset: u64) -> Result<(u64, i64), C5Error> {
         let spans = self.build.rodata.literals.spans;
         let within = |k: usize| (spans[k].0..spans[k].0 + spans[k].1).contains(&rodata_offset);
-        let (placed, from) = match (0..spans.len()).find(|&k| within(k)) {
-            Some(k) => (self.layout.literal_placements[k], spans[k].0),
-            None => (self.layout.jt_placement, 0),
+        let placed = match (0..spans.len()).find(|&k| within(k)) {
+            Some(k) => self.layout.literal_placements[k]
+                .map(|(e, base)| (e, base + rodata_offset - spans[k].0)),
+            None => TablePlacement::of(&self.layout.jt_placements, rodata_offset),
         };
-        let (e, base) = placed.ok_or_else(|| {
+        let (e, offset) = placed.ok_or_else(|| {
             Self::internal(String::from(
                 "elf_reloc: read-only fixup recorded without its bytes",
             ))
         })?;
-        Ok((
-            self.layout.carve.sym_idx[e],
-            (base + rodata_offset - from) as i64,
-        ))
+        Ok((self.layout.carve.sym_idx[e], offset as i64))
     }
 
     /// Where a name an inline-asm operand or section field references

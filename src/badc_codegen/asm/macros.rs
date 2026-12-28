@@ -796,7 +796,10 @@ fn expand_statements(
                     // the body (which may define, invoke, or purge st.macros).
                     // Each invocation takes a fresh `\@` instance number.
                     let def = &st.macros[tok];
-                    let map = bind_macro_args(&def.params, rest, st.altmacro);
+                    let equ = |t: &str| st.equ.get(t).map(|v| alloc::format!("{v}"));
+                    let evaluate = |e: &str| eval_const_expr(&subst_asm_idents_text(e, &equ));
+                    let evaluate = st.altmacro.then_some(&evaluate as Evaluate<'_>);
+                    let map = bind_macro_args(&def.params, rest, evaluate);
                     let inst = next_asm_instance();
                     let (lines, expanded) = subst_body(&def.body, &def.lines, &map, Some(inst));
                     expand_body(&expanded, &lines, true, st, out, inst_width, depth + 1)?;
@@ -1002,6 +1005,9 @@ fn unquote_arg(a: &str) -> &str {
         .unwrap_or(a)
 }
 
+/// Gives an absolute expression its value.
+type Evaluate<'a> = &'a dyn Fn(&str) -> Option<i64>;
+
 /// Bind a macro invocation's arguments to its parameters. A `key=value`
 /// argument whose key names a parameter binds by keyword; the rest fill the
 /// still-unbound parameters positionally, in order. An enclosing quote pair
@@ -1011,14 +1017,15 @@ fn unquote_arg(a: &str) -> &str {
 fn bind_macro_args(
     params: &MacroParams,
     rest: &str,
-    altmacro: bool,
+    evaluate: Option<Evaluate<'_>>,
 ) -> alloc::collections::BTreeMap<alloc::string::String, alloc::string::String> {
     let args = split_macro_args(rest);
-    // Under `.altmacro` a `%`-led argument is an expression evaluated at the
-    // invocation and bound as its decimal value. A `:vararg` parameter takes
-    // the raw text, so this applies only where a single argument binds.
-    let value = |a: &str| match altmacro.then(|| a.strip_prefix('%')).flatten() {
-        Some(e) => match eval_const_expr(e) {
+    // Under `.altmacro` a `%`-led argument is an expression that `evaluate`
+    // gives the value of at the invocation, bound as its decimal value. A
+    // `:vararg` parameter takes the raw text, so this applies only where a
+    // single argument binds.
+    let value = |a: &str| match evaluate.zip(a.strip_prefix('%')) {
+        Some((evaluate, e)) => match evaluate(e) {
             Some(v) => alloc::format!("{v}"),
             None => alloc::string::String::from(unquote_arg(a)),
         },

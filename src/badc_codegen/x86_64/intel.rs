@@ -130,12 +130,49 @@ fn instruction(stmt: &str, consts: &BTreeSet<&str>) -> Result<String, String> {
     }
     let mut mnem = tok.to_ascii_lowercase();
     let branch = is_branch(&mnem);
+    // The size letter of a far branch; `far ptr` leaves it to the mode.
+    let mut far = None;
+    if matches!(mnem.as_str(), "jmp" | "call") && starts_with_ci(rest, "far ") {
+        rest = rest[4..].trim_start();
+        if starts_with_ci(rest, "ptr ") {
+            rest = rest[4..].trim_start();
+        }
+        far = Some("");
+    }
     let mut ops = Vec::new();
     let mut decors = Vec::new();
     for text in split_operands(rest) {
         let (text, decor) = split_decorations(text);
         ops.push(operand(text, branch, consts)?);
         decors.push(decor);
+    }
+    if matches!(mnem.as_str(), "jmp" | "call") {
+        // A selector and an offset of 32 or 64 bits.
+        match ops.as_slice() {
+            [Op::Mem { size: Some(6), .. }] => far = Some("l"),
+            [Op::Mem { size: Some(10), .. }] => far = Some("q"),
+            _ => {}
+        }
+        mnem = match (far, ops.as_slice()) {
+            (Some(letter), _) => format!("l{mnem}{letter}"),
+            // The encoder refuses a width that the mode has no branch of.
+            (None, [Op::Mem { size: Some(2), .. }]) => format!("{mnem}w"),
+            (None, [Op::Mem { size: Some(4), .. }]) => format!("{mnem}l"),
+            _ => mnem,
+        };
+    }
+    if mnem == "retn" {
+        mnem = String::from("ret");
+    }
+    // AT&T syntax spells the double word `l`. `movsd` and `cmpsd` are also
+    // vector instructions, which have a vector register among the operands.
+    if let Some(base) = mnem.strip_suffix('d')
+        && super::asm::is_string_op(base)
+        && !ops
+            .iter()
+            .any(|o| is_vector(o) || matches!(o, Op::AsmRef(_)))
+    {
+        mnem = format!("{base}l");
     }
     // AT&T names the x87 subtractions and divisions into `st(i)` by the
     // reversed operation (the AT&T convention): Intel's `fsub st(i), st`

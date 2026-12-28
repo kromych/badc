@@ -1018,6 +1018,22 @@ struct AsmTextLabelSym<'a> {
     st_size: u64,
 }
 
+/// Where a range of the switch tables in the read-only blob lands.
+struct TablePlacement {
+    range: core::ops::Range<u64>,
+    entry: usize,
+    base: u64,
+}
+
+impl TablePlacement {
+    /// The entry of a byte of the blob, and its offset there.
+    fn of(all: &[Self], at: u64) -> Option<(usize, u64)> {
+        let i = all.partition_point(|p| p.range.end <= at);
+        let p = all.get(i).filter(|p| p.range.contains(&at))?;
+        Some((p.entry, p.base + (at - p.range.start)))
+    }
+}
+
 /// Where the object's content lands: the named-section carve, the data
 /// plan, and the placement of every payload the writer appends to a table
 /// entry.
@@ -1030,7 +1046,7 @@ struct Layout {
     asm_placements: Vec<(usize, u64)>,
     /// Bodies the writer builds: `.note.gnu.property`, `.deplibs`.
     writer_bodies: Vec<(usize, u64, Vec<u8>)>,
-    jt_placement: Option<(usize, u64)>,
+    jt_placements: Vec<TablePlacement>,
     /// The entry and base of the 8-byte, then the 4-byte literal run.
     literal_placements: [Option<(usize, u64)>; 3],
     /// A default section the unit leaves empty while a named entry claims
@@ -1305,8 +1321,8 @@ fn own_eh_frame(
     use crate::badc_codegen::ssa::cfi::{self, CfiArch, CfiTarget};
     let arch = match target {
         _ if !build.unwind_tables => return Ok(Vec::new()),
-        super::Target::LinuxX64 if build.elf_class == ElfClass::Elf64 => CfiArch::X86_64,
-        super::Target::LinuxAarch64 => CfiArch::Aarch64,
+        super::Target::ElfX64(_) if build.elf_class == ElfClass::Elf64 => CfiArch::X86_64,
+        super::Target::ElfAarch64(_) => CfiArch::Aarch64,
         _ => return Ok(Vec::new()),
     };
     let funcs: Vec<_> = match arch {
@@ -1462,7 +1478,7 @@ impl<'a> RelocWriter<'a> {
             has_tls,
             elf_tls_interop: matches!(
                 target,
-                super::Target::LinuxX64 | super::Target::LinuxAarch64
+                super::Target::ElfX64(_) | super::Target::ElfAarch64(_)
             ),
             base_sections: FIXED_SECTION_COUNT
                 + if has_tls { 2 } else { 0 }

@@ -224,7 +224,7 @@ fn output_marker_is_version_only_and_present_in_every_target() {
         // `.comment`, `__TEXT,__const`, `.rdata`): decoders walking
         // the code section must never reach it.
         match target {
-            Target::LinuxAarch64 | Target::LinuxX64 => {
+            Target::ElfAarch64(_) | Target::ElfX64(_) => {
                 for &(flags, off, len) in &elf_load_file_ranges(&bytes) {
                     assert!(
                         !contains(&bytes[off..off + len], needle),
@@ -505,7 +505,7 @@ fn string_literals_land_read_only_in_every_target() {
         )
         .unwrap_or_else(|e| panic!("emit_native({target:?}): {e}"));
         match target {
-            Target::LinuxAarch64 | Target::LinuxX64 => {
+            Target::ElfAarch64(_) | Target::ElfX64(_) => {
                 let loads = elf_load_file_ranges(&bytes);
                 use crate::badc_backend::object::elf_abi::PF_R;
                 let ro = loads
@@ -641,7 +641,7 @@ fn relocated_const_lands_in_relro_region_in_every_target() {
         let holds =
             |off: usize, len: usize, needle: &[u8]| contains(&image[off..off + len], needle);
         match target {
-            Target::LinuxAarch64 | Target::LinuxX64 => {
+            Target::ElfAarch64(_) | Target::ElfX64(_) => {
                 let (_, off, len) =
                     elf_phdr_file_range(&image, PT_GNU_RELRO).expect("PT_GNU_RELRO");
                 assert!(
@@ -782,7 +782,7 @@ fn relro_const_leaves_the_rodata_prefix_intact_in_every_target() {
         let holds =
             |off: usize, len: usize, needle: &[u8]| contains(&image[off..off + len], needle);
         match target {
-            Target::LinuxAarch64 | Target::LinuxX64 => {
+            Target::ElfAarch64(_) | Target::ElfX64(_) => {
                 let loads = elf_load_file_ranges(&image);
                 assert!(
                     loads
@@ -1057,7 +1057,7 @@ fn single_tu_const_storage_splits_into_regions_in_every_target() {
         let holds =
             |off: usize, len: usize, needle: &[u8]| contains(&image[off..off + len], needle);
         match target {
-            Target::LinuxAarch64 | Target::LinuxX64 => {
+            Target::ElfAarch64(_) | Target::ElfX64(_) => {
                 use crate::badc_backend::object::elf_abi::PF_W;
                 let loads = elf_load_file_ranges(&image);
                 assert!(
@@ -3963,7 +3963,7 @@ fn import_slot_layout(
             let slot = pe_iat_slot_rva(image, pe_import)? as u64;
             Some((text_rva as u64, text.to_vec(), slot..slot + 8))
         }
-        Target::LinuxX64 | Target::LinuxAarch64 => {
+        Target::ElfX64(_) | Target::ElfAarch64(_) => {
             let (text_addr, text) = elf_section_addr_bytes(image, b".text")?;
             let (got_addr, got) = elf_section_addr_bytes(image, b".got")?;
             Some((text_addr, text, got_addr..got_addr + got.len() as u64))
@@ -3991,7 +3991,7 @@ fn count_slot_references(
     use crate::Target;
     let (mut through, mut addressed) = (0usize, 0usize);
     match target {
-        Target::LinuxX64 | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::WindowsX64 => {
             // `REX.W 8B /r` loads and `REX.W 8D /r` takes the address;
             // both are 7 bytes with a RIP-relative modrm (mod 00, rm 101).
             for i in 0..code.len().saturating_sub(7) {
@@ -4007,7 +4007,7 @@ fn count_slot_references(
                 }
             }
         }
-        Target::LinuxAarch64 | Target::WindowsAarch64 | Target::MacOSAarch64 => {
+        Target::ElfAarch64(_) | Target::WindowsAarch64 | Target::MacOSAarch64 => {
             let word = |i: usize| u32::from_le_bytes(code[i..i + 4].try_into().unwrap());
             for i in (0..code.len().saturating_sub(7)).step_by(4) {
                 let adrp = word(i);
@@ -19829,6 +19829,32 @@ pub(super) fn function_bytes(obj: &[u8], name: &str) -> alloc::vec::Vec<u8> {
         .find(|(n, _)| n == name)
         .unwrap_or_else(|| panic!("no size for `{name}`"));
     text[start..start + size as usize].to_vec()
+}
+
+/// `%kN` in an address names the operand's 32-bit register, so the address has
+/// 32 bits, which takes the 67 prefix; `%N` and `%qN` name the 64-bit one.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
+#[test]
+fn an_x86_address_takes_the_width_of_its_operand_registers() {
+    const SRC: &str = "int near(long c) { int r; __asm__(\"leal 1(%k1), %0\" : \"=a\"(r) : \"c\"(c)); return r; }\n\
+        int far(long c) { int r; __asm__(\"leal 1(%q1), %0\" : \"=a\"(r) : \"c\"(c)); return r; }\n\
+        int sum(long c, long d) { int r;\n\
+          __asm__(\"leal 5(%k1,%k2,2), %0\" : \"=a\"(r) : \"c\"(c), \"d\"(d)); return r; }\n";
+    let obj = relocatable_object(SRC, crate::Target::LinuxX64);
+    for (name, code) in [
+        ("near", &[0x67, 0x8d, 0x41, 0x01][..]),
+        ("far", &[0x8d, 0x41, 0x01]),
+        ("sum", &[0x67, 0x8d, 0x44, 0x51, 0x05]),
+    ] {
+        let bytes = function_bytes(&obj, name);
+        let at = bytes.windows(code.len()).position(|w| w == code);
+        let at = at.unwrap_or_else(|| panic!("{name}: {bytes:02x?}"));
+        let is_near = code[0] == 0x67;
+        assert!(
+            is_near || at == 0 || bytes[at - 1] != 0x67,
+            "{name}: {bytes:02x?}"
+        );
+    }
 }
 
 /// With no modifier an AArch64 general-register operand prints as its `x`

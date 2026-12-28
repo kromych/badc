@@ -202,7 +202,7 @@ pub(crate) fn frame_pointer_free(
         a.mcount_frame = entry.profile.is_some_and(|call| call.after_prologue);
         a
     };
-    if !matches!(target, Target::LinuxX64 | Target::WindowsX64)
+    if !matches!(target, Target::ElfX64(_) | Target::WindowsX64)
         || !native.omits_frame_pointer()
         || target.abi_row(func.conv) != target
         || abi.mcount_frame

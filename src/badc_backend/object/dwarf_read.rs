@@ -60,7 +60,7 @@ pub(crate) fn elf_debug_info(
         line_str: section(".debug_line_str"),
     };
     let machine = match target {
-        crate::badc_codegen::target::Target::LinuxX64 => Machine::X86_64,
+        crate::badc_codegen::target::Target::ElfX64(_) => Machine::X86_64,
         _ => Machine::Aarch64,
     };
     read(&sections, machine)

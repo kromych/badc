@@ -348,9 +348,9 @@ fn main() {
         let second = bb(&raw const list[1]);
         println!("{} {}", { (*second).rest }, (&raw const (*second).rest).read_unaligned());
         // A reference needs the alignment of its own type only.
-        let two = [Aligned { a: 5, b: 6 }, Aligned { a: 7, b: 8 }];
-        let inside = bb(&raw const two).cast::<Aligned>().byte_add(4);
-        println!("{}", *(&(*inside).a) == *inside.cast::<u8>());
+        let bytes = [u64::from_ne_bytes([7; 8]); 3];
+        let inside = bb(&raw const bytes).cast::<Aligned>().byte_add(4);
+        println!("{}", *(&(*inside).a));
         println!("{:?}", mem::transmute::<u8, Option<bool>>(bb(1)));
         println!("{:?}", mem::transmute::<i8, std::cmp::Ordering>(bb(-1)));
     }
@@ -358,7 +358,7 @@ fn main() {
 -- prints
 0x1 0x0
 4 4
-true
+7
 Some(true)
 Less
 == methods of function pointers as values

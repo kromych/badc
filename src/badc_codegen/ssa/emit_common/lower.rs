@@ -882,8 +882,8 @@ fn prepare_for_allocation(
         && !native.pie
         && matches!(
             target,
-            crate::badc_codegen::target::Target::LinuxX64
-                | crate::badc_codegen::target::Target::LinuxAarch64
+            crate::badc_codegen::target::Target::ElfX64(_)
+                | crate::badc_codegen::target::Target::ElfAarch64(_)
         );
     Ok(())
 }
@@ -970,7 +970,7 @@ impl<'a> UnitAllocation<'a> {
         if target.is_x86_64() {
             vector_slots::fp_lane_loads(f);
             f.frees_rbp = crate::badc_codegen::x86_64::emit::frame_pointer_free(f, target, native);
-        } else if target == crate::badc_codegen::target::Target::LinuxAarch64 {
+        } else if matches!(target, crate::badc_codegen::target::Target::ElfAarch64(_)) {
             f.frees_rbp = crate::badc_codegen::aarch64::emit::frame_pointer_free(f, target, native);
         }
         mem2reg::zero_read_undefs(f);
@@ -1432,6 +1432,8 @@ pub fn lower_unit<B: LowerTarget>(
         label_relocs: st.label_relocs,
         output_kind: OutputKind::Executable,
         pic_link: native.pic || native.pic_link,
+        function_sections: native.function_sections,
+        data_sections: native.data_sections,
         code_model: native.code_model,
         elf_class: native.elf_class,
         keep_local_labels: native.keep_local_labels,

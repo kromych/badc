@@ -1277,8 +1277,8 @@ impl<'a> RelocWriter<'a> {
             let attr = layout.attr_sizes.get(k).copied().unwrap_or(0);
             data_start(carve.shndx[k], text_end, attr.saturating_sub(text_end));
         }
-        if let Some((e, base)) = layout.jt_placement {
-            data_start(carve.shndx[e], base, build.rodata.tables_len());
+        for p in &layout.jt_placements {
+            data_start(carve.shndx[p.entry], p.base, p.range.end - p.range.start);
         }
         for (k, placed) in layout.literal_placements.iter().enumerate() {
             if let Some((e, base)) = *placed {

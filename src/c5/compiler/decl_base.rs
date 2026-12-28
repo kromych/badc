@@ -1014,7 +1014,7 @@ impl Compiler {
         let aarch64 = matches!(
             self.target,
             crate::Target::MacOSAarch64
-                | crate::Target::LinuxAarch64
+                | crate::Target::ElfAarch64(_)
                 | crate::Target::WindowsAarch64
         );
         let resolved =

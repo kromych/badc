@@ -89,7 +89,7 @@ fn parse_bytes(files: BTreeMap<&str, &[u8]>) -> Result<Crate, Vec<String>> {
             .collect()
     };
     sources
-        .add_library(&LibrarySources::default())
+        .add_library(&LibrarySources::default(), Target::host())
         .map_err(|e| show(e.into()))?;
     let names = RefCell::new(MacroNames::new(&sources).map_err(|e| show(e.into()))?);
     let cfg = CfgContext::for_target(Target::LinuxAarch64);

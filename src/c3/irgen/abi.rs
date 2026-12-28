@@ -94,9 +94,9 @@ pub(crate) fn c3_param_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -
     if !matches!(
         target,
         Target::MacOSAarch64
-            | Target::LinuxAarch64
+            | Target::ElfAarch64(_)
             | Target::WindowsAarch64
-            | Target::LinuxX64
+            | Target::ElfX64(_)
             | Target::WindowsX64
     ) {
         return None;
@@ -107,7 +107,7 @@ pub(crate) fn c3_param_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -
             if !matches!(desc.size, 1 | 2 | 4 | 8) {
                 return None;
             }
-        } else if desc.size > 16 && target != Target::LinuxX64 {
+        } else if desc.size > 16 && !matches!(target, Target::ElfX64(_)) {
             return None;
         }
     }
@@ -127,7 +127,7 @@ pub(crate) fn c3_passes_by_reference(
     let size = types.size_of(ty);
     let homogeneous = || homogeneous_aggregate(types, target, ty).is_some();
     match target {
-        Target::LinuxAarch64 | Target::MacOSAarch64 => size > 16 && !homogeneous(),
+        Target::ElfAarch64(_) | Target::MacOSAarch64 => size > 16 && !homogeneous(),
         Target::WindowsAarch64 => size > 16 && (variadic || !homogeneous()),
         Target::WindowsX64 => !matches!(size, 1 | 2 | 4 | 8),
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
@@ -151,7 +151,7 @@ pub(crate) fn c3_return_abi(types: &TypeTable, target: Target, ty: TypeId) -> C3
     }
     let aarch64 = target.is_aarch64();
     let win64 = target == Target::WindowsX64;
-    if !aarch64 && !matches!(target, Target::LinuxX64 | Target::WindowsX64) {
+    if !aarch64 && !matches!(target, Target::ElfX64(_) | Target::WindowsX64) {
         return C3ReturnAbi::OutPtr;
     }
     let desc = build_agg_desc(types, target, ty);
@@ -245,7 +245,8 @@ fn flatten_type_fields(
             let sz = types.size_of(ut) as u32;
             let ek = scalar_kind_of(types, elem);
             let single_fp_vector = len == 1 && ek.is_fp_scalar();
-            let whole = is_abi_vector_width(sz) || (sz == 32 && target == Target::LinuxX64);
+            let whole =
+                is_abi_vector_width(sz) || (sz == 32 && matches!(target, Target::ElfX64(_)));
             if whole {
                 out.push(FlatField {
                     offset: base_off,

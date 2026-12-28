@@ -244,7 +244,8 @@ Multi-TU knobs:
                            -Bsymbolic, -Bsymbolic-functions and
                            --fatal-warnings; one without
                            -T also -z relro and, for --shared, -z
-                           undefs; one with -T --orphan-handling=, -z
+                           undefs; one with -T --no-dynamic-linker,
+                           --orphan-handling=, -z
                            norelro, -z muldefs, -z common-page-size=,
                            -z noseparate-code, the DT_FLAGS_1 keywords
                            (-z nodelete, -z origin, ...) and, for
@@ -647,6 +648,12 @@ Compile knobs:
   -mno-outline-atomics     AArch64: accepted; every atomic operation is
                            emitted inline, never as a call to the
                            __aarch64_* helpers.
+  -ffunction-sections, -fdata-sections
+                           Put each function of an ELF object into a
+                           section .text.<name>, and each object into
+                           .data.<name>, .rodata.<name>, or .bss.<name>. A
+                           link with --gc-sections drops those that
+                           nothing refers to.
   -mstrict-align, -mno-strict-align
                            Keep every compiler-generated memory access
                            naturally aligned for its width, as memory

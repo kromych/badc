@@ -147,6 +147,8 @@ fn target_symbols(target: Target) -> [(&'static str, PragmaVal); 5] {
         Target::MacOSAarch64 => ("AARCH64", "MACOS", "UNIX"),
         Target::WindowsX64 => ("X86_64", "WINNT", "WIN32"),
         Target::WindowsAarch64 => ("AARCH64", "WINNT", "WIN32"),
+        Target::CorgosX64 => ("X86_64", "CORGOS", "CORGOS"),
+        Target::CorgosAarch64 => ("AARCH64", "CORGOS", "CORGOS"),
         Target::Wasm32 => ("WASM32", "FREESTANDING", "WASM"),
         Target::Wasm32Wasi => ("WASM32", "WASI", "WASM"),
         Target::Wasm64 => ("WASM64", "FREESTANDING", "WASM"),

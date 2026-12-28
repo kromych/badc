@@ -27,7 +27,7 @@ fn enc_in(text: &str, mode: Mode) -> Result<Vec<u8>, String> {
     for insn in parse_file_template(text.as_bytes())? {
         let reg_of = |b: AsmMemBase| match b {
             AsmMemBase::Reg { num, .. } => num,
-            AsmMemBase::Ref(_) => unreachable!("explicit-register template expected"),
+            AsmMemBase::Ref { .. } => unreachable!("explicit-register template expected"),
         };
         let ops: Vec<Concrete> = insn
             .operands

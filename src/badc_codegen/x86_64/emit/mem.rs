@@ -20,7 +20,7 @@ pub(super) fn emit_tls_addr(
         return fail("TlsAddr: dst not int reg / spill");
     };
     match target {
-        Target::LinuxX64 if dynamic => {
+        Target::ElfX64(_) if dynamic => {
             // The TLS descriptor (gnu2) form: `rax` comes back as the offset
             // from the thread pointer of the named variable or of the module's
             // block, which `x@dtpoff` then advances to the variable.
@@ -78,7 +78,7 @@ pub(super) fn emit_tls_addr(
             spill_dst_to_slot(code, dst, rd, frame);
             Ok(())
         }
-        Target::LinuxX64 => {
+        Target::ElfX64(_) => {
             // mov rd, qword ptr fs:[0]
             //   FS prefix 64; REX.W=1, REX.R = (rd >= 8);
             //   opcode 8B; ModR/M mod=00 reg=rd.lo rm=100 (SIB);

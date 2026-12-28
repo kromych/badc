@@ -1023,6 +1023,33 @@ fn gc_sections_drops_what_the_entry_does_not_reach() {
     assert_eq!(v("__stop_tab") - v("__start_tab"), 8);
 }
 
+/// A position-independent executable exports its definitions with
+/// `--export-dynamic` only, as GNU ld and lld have it, and only exported names
+/// are roots. A shared object exports them all.
+#[test]
+fn an_executable_exports_names_on_request() {
+    let script = parse_linker_script(DYN_SCRIPT).expect("script parses");
+    let exports = |shared, export_dynamic| {
+        let opts = LdsOptions {
+            emit: LdsEmit::Dyn,
+            gc_sections: true,
+            shared,
+            symbolic: true,
+            export_dynamic,
+            ..LdsOptions::default()
+        };
+        let res = link_with_script(&script, gc_objects(), &opts).expect("links");
+        let is_kept = image_symbols(&res.image).iter().any(|s| s.0 == "dead");
+        let names = image_dynsyms(&res.image).into_iter().map(|s| s.0);
+        let names: BTreeSet<String> = names.filter(|n| !n.is_empty()).collect();
+        assert_eq!(names.contains("dead"), names.contains("live"), "{names:?}");
+        (names.is_empty(), names.contains("dead"), is_kept)
+    };
+    assert_eq!(exports(false, false), (true, false, false));
+    assert_eq!(exports(false, true), (false, true, true));
+    assert_eq!(exports(true, false), (false, true, true));
+}
+
 /// Without the option nothing is collected.
 #[test]
 fn without_gc_sections_every_input_is_placed() {
@@ -2342,6 +2369,7 @@ VERSION { LINUX_2.6 { global: __vdso_time; time; local: *; }; }
         .build(EM_X86_64);
     let opts = LdsOptions {
         emit: LdsEmit::Dyn,
+        shared: true,
         soname: Some("linux-vdso.so.1".to_string()),
         hash_style: HashStyle::Both,
         symbolic: true,
@@ -2505,6 +2533,7 @@ fn scriptless_shared_link_uses_the_default_script() {
         .build(EM_X86_64);
     let opts = LdsOptions {
         emit: LdsEmit::Dyn,
+        shared: true,
         symbolic: true,
         pack_relative_relocs: true,
         max_page_size: 0x200000,

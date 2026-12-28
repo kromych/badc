@@ -308,7 +308,12 @@ fn platform(target: Target, libc: bool) -> Option<Platform> {
         Target::MacOSAarch64 | Target::WindowsX64 | Target::WindowsAarch64 => {
             Some(Platform { need_libc: true })
         }
-        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => None,
+        Target::CorgosX64
+        | Target::CorgosAarch64
+        | Target::Wasm32
+        | Target::Wasm32Wasi
+        | Target::Wasm64
+        | Target::Wasm64Wasi => None,
     }
 }
 
@@ -325,6 +330,14 @@ fn default_tags(cli: &BuildCli, is_test: bool, libc: bool) -> BTreeSet<String> {
         }
         Target::LinuxAarch64 => {
             tags.insert(String::from("linux"));
+            tags.insert(String::from("aarch64"));
+        }
+        Target::CorgosX64 => {
+            tags.insert(String::from("corgos"));
+            tags.insert(String::from("x86_64"));
+        }
+        Target::CorgosAarch64 => {
+            tags.insert(String::from("corgos"));
             tags.insert(String::from("aarch64"));
         }
         Target::MacOSAarch64 => {

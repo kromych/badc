@@ -48,7 +48,7 @@ pub(super) fn mode_asm_bytes(
             );
         let reg_of = |b: AsmMemBase| match b {
             AsmMemBase::Reg { num, .. } => num,
-            AsmMemBase::Ref(_) => panic!("explicit-register template expected"),
+            AsmMemBase::Ref { .. } => panic!("explicit-register template expected"),
         };
         let ops: Vec<Concrete> = insn
             .operands
@@ -165,6 +165,16 @@ fn mode_dependent_nullary_forms_assemble() {
         (Bits32, b"pushl %%fs",  &[0x0F, 0xA0]),
         (Bits32, b"pushw %%ds",  &[0x66, 0x1E]),
         (Bits32, b"pushl %%ds",  &[0x1E]),
+        (Bits16, b"retf",        &[0xCB]),
+        (Bits16, b"retfl",       &[0x66, 0xCB]),
+        (Bits64, b"retf",        &[0xCB]),
+        (Bits64, b"retfq",       &[0x48, 0xCB]),
+        (Bits16, b"data32",      &[0x66]),
+        (Bits16, b"addr32",      &[0x67]),
+        (Bits32, b"data16",      &[0x66]),
+        (Bits32, b"addr16",      &[0x67]),
+        (Bits64, b"data16",      &[0x66]),
+        (Bits64, b"addr32",      &[0x67]),
     ];
     for (mode, tmpl, want) in cases {
         let got = nullary_bytes(*mode, tmpl);
@@ -727,7 +737,10 @@ fn no_base_scaled_index() {
     assert_eq!(
         insns[0].operands[0],
         AsmOpnd::IndexMem {
-            index: AsmMemBase::Ref(1),
+            index: AsmMemBase::Ref {
+                operand: 1,
+                is_long: false,
+            },
             scale: 8,
             disp: 8,
             sym: None

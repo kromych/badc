@@ -511,7 +511,7 @@ impl Preprocessor {
     /// C library's headers do by including it first; `#line` keeps the
     /// header's own line numbers.
     fn after_features(&self, name: &str, body: String) -> String {
-        let linux = matches!(self.target, Target::LinuxX64 | Target::LinuxAarch64);
+        let linux = matches!(self.target, Target::ElfX64(_) | Target::ElfAarch64(_));
         if linux && crate::c5::headers::follows_features(name) {
             alloc::format!("#include <features.h>\n#line 1\n{body}")
         } else {

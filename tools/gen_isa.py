@@ -90,7 +90,7 @@ ACCESS = re.compile(r'^[a-zA-Z]:')
 # Rows whose operand size is 64-bit by opcode in long mode, so REX.W is not
 # part of the encoding: the stack / near-branch group, whose operand size
 # outside long mode is the mode's own.
-DEFAULT64 = {'push', 'pop', 'call', 'jmp', 'leave', 'ret', 'retf', 'enter',
+DEFAULT64 = {'push', 'pop', 'call', 'jmp', 'leave', 'ret', 'enter',
              'pushf', 'popf', 'pushfq', 'popfq', 'int3'}
 # Rows whose register is 64-bit in long mode and 32-bit outside it whatever
 # the operand-size attribute (SDM), so neither REX.W nor `66` selects it.

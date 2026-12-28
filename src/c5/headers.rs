@@ -41,6 +41,8 @@ impl TargetSet {
             Target::Wasm32Wasi => 64,
             Target::Wasm64 => 128,
             Target::Wasm64Wasi => 256,
+            Target::CorgosAarch64 => 512,
+            Target::CorgosX64 => 1024,
         })
     }
 
@@ -66,15 +68,19 @@ const POSIX: TargetSet = MACOS.or(LINUX);
 const ALL: TargetSet = POSIX.or(WINDOWS);
 const ALL_WASI: TargetSet = ALL.or(WASI);
 const POSIX_WASI: TargetSet = POSIX.or(WASI);
-/// Every target including WebAssembly, for freestanding compiler headers.
-const COMPILER_ALL: TargetSet = ALL.or(WASM);
+const CORGOS: TargetSet = TargetSet::of(Target::CorgosAarch64).or(TargetSet::of(Target::CorgosX64));
+/// Every target, also those without a C library, for the headers of the compiler.
+const COMPILER_ALL: TargetSet = ALL.or(WASM).or(CORGOS);
 /// A header only other bundled headers include: no reference toolchain ships
 /// the name, so a program's `#include` does not find it.
 const INTERNAL: TargetSet = TargetSet(0);
-const X86_64: TargetSet = TargetSet::of(Target::LinuxX64).or(TargetSet::of(Target::WindowsX64));
+const X86_64: TargetSet = TargetSet::of(Target::LinuxX64)
+    .or(TargetSet::of(Target::WindowsX64))
+    .or(TargetSet::of(Target::CorgosX64));
 const AARCH64: TargetSet = MACOS
     .or(TargetSet::of(Target::LinuxAarch64))
-    .or(TargetSet::of(Target::WindowsAarch64));
+    .or(TargetSet::of(Target::WindowsAarch64))
+    .or(TargetSet::of(Target::CorgosAarch64));
 
 /// The registry entry spelled `name` between the `#include` delimiters
 /// (`"sys/syscall.h"`), whichever targets it is served on.

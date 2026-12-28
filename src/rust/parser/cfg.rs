@@ -50,7 +50,7 @@ impl Default for CfgContext {
 struct TargetNames {
     os: &'static str,
     arch: &'static str,
-    family: &'static str,
+    family: Option<&'static str>,
     env: &'static str,
     vendor: &'static str,
 }
@@ -63,11 +63,12 @@ fn target_names(target: Target) -> TargetNames {
         _ => "x86_64",
     };
     let (os, family, env, vendor) = match target {
-        Target::MacOSAarch64 => ("macos", "unix", "", "apple"),
-        Target::LinuxX64 | Target::LinuxAarch64 => ("linux", "unix", "gnu", "unknown"),
-        Target::WindowsX64 | Target::WindowsAarch64 => ("windows", "windows", "msvc", "pc"),
-        Target::Wasm32 | Target::Wasm64 => ("unknown", "wasm", "", "unknown"),
-        Target::Wasm32Wasi | Target::Wasm64Wasi => ("wasi", "wasm", "p1", "unknown"),
+        Target::MacOSAarch64 => ("macos", Some("unix"), "", "apple"),
+        Target::LinuxX64 | Target::LinuxAarch64 => ("linux", Some("unix"), "gnu", "unknown"),
+        Target::CorgosX64 | Target::CorgosAarch64 => ("corgos", None, "", "unknown"),
+        Target::WindowsX64 | Target::WindowsAarch64 => ("windows", Some("windows"), "msvc", "pc"),
+        Target::Wasm32 | Target::Wasm64 => ("unknown", Some("wasm"), "", "unknown"),
+        Target::Wasm32Wasi | Target::Wasm64Wasi => ("wasi", Some("wasm"), "p1", "unknown"),
     };
     TargetNames {
         os,
@@ -76,6 +77,11 @@ fn target_names(target: Target) -> TargetNames {
         env,
         vendor,
     }
+}
+
+/// Whether the target has a system that `std` knows.
+pub(crate) fn has_std(target: Target) -> bool {
+    matches!(target_names(target).family, Some("unix" | "windows"))
 }
 
 impl CfgContext {
@@ -122,8 +128,7 @@ impl CfgContext {
     /// Whether the option without a value is set.
     fn is_set(&self, name: &str) -> bool {
         match name {
-            "unix" => !self.target.is_windows(),
-            "windows" => self.target.is_windows(),
+            "unix" | "windows" => target_names(self.target).family == Some(name),
             "debug_assertions" | "overflow_checks" | "ub_checks" => self.debug_assertions,
             "test" => self.test_mode,
             "badc" => true,
@@ -136,7 +141,7 @@ impl CfgContext {
         match key {
             "target_os" => val == target_names(self.target).os,
             "target_arch" => val == target_names(self.target).arch,
-            "target_family" => val == target_names(self.target).family,
+            "target_family" => Some(val) == target_names(self.target).family,
             "target_env" => val == target_names(self.target).env,
             "target_vendor" => val == target_names(self.target).vendor,
             "target_endian" => val == "little",

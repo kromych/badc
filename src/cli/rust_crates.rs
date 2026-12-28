@@ -92,7 +92,7 @@ impl<'a> Loader<'a> {
     pub(super) fn new(cli: &'a Cli, opts: &CompileOptions) -> Result<Self, Errors> {
         let sources = Rc::new(SourceMap::default());
         let names = sources
-            .add_library(&opts.library)
+            .add_library(&opts.library, opts.target)
             .and_then(|()| MacroNames::new(&sources));
         let names = names.map_err(|e| Errors {
             list: vec![e],
@@ -252,6 +252,8 @@ impl<'a> Loader<'a> {
             let is_run = front.rust.runs_macros_of.as_deref() == Some(name);
             if let (Ok(krate), false) = (&mut krate, macros.is_empty() || is_run) {
                 krate.items = Vec::new();
+                krate.path_roots.clear();
+                krate.is_for_host = true;
             }
             self.macros
                 .add_crate(name, host.digest.get(), &parse.path_roots(), &macros);

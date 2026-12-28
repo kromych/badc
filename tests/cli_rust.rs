@@ -2216,6 +2216,82 @@ pub extern "C" fn _start() -> ! {
     }
 }
 
+/// A system that `std` does not know has `core` and `alloc` only (Reference,
+/// `names.preludes.extern.no_std`).
+#[test]
+fn cli_rust_a_system_without_std() {
+    let dir = TempDir::new("badc-cli-rust-no-std");
+    let compile = |target: &str, text: &str| {
+        let src = dir.join("a.rs");
+        std::fs::write(&src, text).unwrap();
+        let mut badc = Command::new(env!("CARGO_BIN_EXE_badc"));
+        badc.arg("-c").arg(format!("--target={target}"));
+        badc.arg("-o").arg(dir.join("a.o")).arg(&src);
+        badc.output().unwrap()
+    };
+    let program = r#"
+#![no_std]
+#![no_main]
+extern crate alloc;
+use alloc::{collections::BTreeMap, format, vec::Vec};
+use core::alloc::{GlobalAlloc, Layout};
+
+const _: () = assert!(cfg!(target_os = "corgos") && !cfg!(unix) && !cfg!(windows));
+
+struct None;
+unsafe impl GlobalAlloc for None {
+    unsafe fn alloc(&self, _: Layout) -> *mut u8 {
+        core::ptr::null_mut()
+    }
+    unsafe fn dealloc(&self, _: *mut u8, _: Layout) {}
+}
+#[global_allocator]
+static ALLOCATOR: None = None;
+
+#[panic_handler]
+fn stop(info: &core::panic::PanicInfo) -> ! {
+    loop {
+        core::hint::black_box(info.location());
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _start(n: usize) -> ! {
+    let map: BTreeMap<usize, Vec<u8>> = (0..n).map(|i| (i, format!("{i}").into())).collect();
+    panic!("{:?} {}", map, "1.5".parse::<f64>().unwrap());
+}
+"#;
+    for target in ["corgos-x64", "corgos-aarch64"] {
+        let made = compile(target, program);
+        assert!(made.status.success(), "{made:?}");
+        let refused = compile(target, "fn main() {}\n");
+        let message = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success());
+        assert!(message.contains("can't find crate for `std`"), "{message}");
+    }
+}
+
+/// `raw-dylib` is a kind of Windows only (Reference, `items.extern.attributes.link.raw-dylib`).
+#[test]
+fn cli_rust_raw_dylib_is_for_windows_targets() {
+    let dir = TempDir::new("badc-cli-rust-raw-dylib");
+    let src = dir.join("a.rs");
+    let text =
+        "#[link(name = \"a\", kind = \"raw-dylib\")]\nunsafe extern \"C\" {}\nfn main() {}\n";
+    std::fs::write(&src, text).unwrap();
+    let check = |target: &str| {
+        let mut badc = Command::new(env!("CARGO_BIN_EXE_badc"));
+        badc.arg("-fsyntax-only").arg(format!("--target={target}"));
+        badc.arg(&src).output().unwrap()
+    };
+    assert!(check("windows-x64").status.success());
+    let refused = check("linux-x64");
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success());
+    let wanted = "link kind `raw-dylib` is only supported on Windows targets";
+    assert!(message.contains(wanted), "{message}");
+}
+
 #[test]
 fn cli_rust_windows_pe_linkme_trycopy_raw_dylib_and_should_panic() {
     let dir = TempDir::new("badc-cli-rust-win-pe");

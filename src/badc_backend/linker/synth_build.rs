@@ -448,6 +448,8 @@ fn synth_program_and_build(
         data_ro_len: merged.data_ro_len,
         data_relro_len: merged.data_relro_len,
         pic_link: false,
+        function_sections: false,
+        data_sections: false,
         exec_form: opts.exec_form,
         elf: opts.elf,
         code_model: Default::default(),
@@ -784,7 +786,7 @@ fn x86_64_unwind(
     functions: &FunctionTable,
 ) -> Result<Vec<crate::badc_codegen::FnUnwind>, C5Error> {
     use crate::badc_codegen::{FnUnwind, UnwindSteps};
-    if !matches!(target, Target::WindowsX64 | Target::LinuxX64) {
+    if !matches!(target, Target::WindowsX64 | Target::ElfX64(_)) {
         return Ok(Vec::new());
     }
     let functions = recorded_unwind(merged, functions, target == Target::WindowsX64)?;
@@ -861,7 +863,7 @@ fn aarch64_unwind(
 /// through a loader-filled slot, so there the definition would leave the
 /// binding naming a slot nothing fills, and is refused.
 fn synth_copy_relocs(merged: &MergedNative, target: Target) -> Result<Vec<CopyRelocReq>, C5Error> {
-    let elf_target = matches!(target, Target::LinuxX64 | Target::LinuxAarch64);
+    let elf_target = matches!(target, Target::ElfX64(_) | Target::ElfAarch64(_));
     let mut copy_relocs: Vec<CopyRelocReq> = Vec::new();
     for (local, host) in &merged.copy_relocs {
         let Some(sym) = merged.defined.get(local) else {
@@ -915,7 +917,7 @@ fn synth_dynamic_exports(
     let macos_exec = target == Target::MacOSAarch64 && is_exec;
     let flagged_exec = matches!(
         target,
-        Target::LinuxX64 | Target::LinuxAarch64 | Target::WindowsX64 | Target::WindowsAarch64
+        Target::ElfX64(_) | Target::ElfAarch64(_) | Target::WindowsX64 | Target::WindowsAarch64
     ) && is_exec;
     let library = output_kind == OutputKind::SharedLibrary
         && target.binary_format() != crate::badc_codegen::target::BinaryFormat::Pe;
@@ -1158,10 +1160,10 @@ fn synth_merged_dwarf(
 
 fn check_target_machine(target: Target, machine: NativeMachine) -> Result<(), C5Error> {
     let expect = match target {
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => {
             NativeMachine::Aarch64
         }
-        Target::LinuxX64 | Target::WindowsX64 => NativeMachine::X86_64,
+        Target::ElfX64(_) | Target::WindowsX64 => NativeMachine::X86_64,
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
             return Err(C5Error::hard(
                 crate::badc_codegen::diag::Code::UNSUPPORTED,
@@ -1613,7 +1615,7 @@ impl TextAbsolute {
         let shared = output_kind == OutputKind::SharedLibrary;
         let placed_elf = exec_form.placed()
             && !shared
-            && matches!(target, Target::LinuxAarch64 | Target::LinuxX64);
+            && matches!(target, Target::ElfAarch64(_) | Target::ElfX64(_));
         if target.is_windows() {
             TextAbsolute::Representable
         } else if placed_elf {

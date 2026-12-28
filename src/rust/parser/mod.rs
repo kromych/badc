@@ -45,6 +45,7 @@ use super::span::{CrateText, Edition, Origin, Source, SourceMap, Span};
 use super::token::{Delim, FragGroup, Kw, Token, TokenKind, is_reserved};
 use super::unstable::Unstable;
 
+pub(crate) use cfg::has_std;
 pub use cfg::{CfgContext, cfg_name};
 use expand::CallSite;
 use files::{Dirs, ModuleFile};
@@ -272,6 +273,7 @@ impl<'a> ParseEnv<'a> {
                     attrs,
                     items,
                     path_roots: self.path_roots(),
+                    is_for_host: false,
                 });
             }
             Ok(_) => {}

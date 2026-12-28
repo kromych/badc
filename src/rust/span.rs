@@ -12,7 +12,9 @@ use super::LibrarySources;
 use super::diag::{Phase, RustError};
 use super::expansions::Expansions;
 use super::lexer::normalized;
+use super::parser::has_std;
 use super::token::{Token, TokenKind};
+use crate::badc_codegen::target::Target;
 
 /// The place of some code, and the edition of that code. What a macro makes is at the place of
 /// the invocation and has the edition of the macro.
@@ -299,7 +301,9 @@ impl SourceMap {
     pub const X86_64: &'static str = "<x86_64>";
     pub const STD: &'static str = "<std>";
 
-    pub fn add_library(&self, library: &LibrarySources) -> Result<(), RustError> {
+    /// Adds the texts of the library that `target` has. There is no `std` without a system
+    /// that it knows.
+    pub fn add_library(&self, library: &LibrarySources, target: Target) -> Result<(), RustError> {
         let texts = [
             (Self::MACROS, &library.macros),
             (Self::CORE, &library.core),
@@ -308,7 +312,8 @@ impl SourceMap {
             (Self::X86_64, &library.x86_64),
             (Self::STD, &library.std),
         ];
-        for (name, text) in texts {
+        let has_std = has_std(target);
+        for (name, text) in texts.into_iter().filter(|t| has_std || t.0 != Self::STD) {
             self.add(name, Rc::clone(text), Origin::Library)?;
         }
         Ok(())

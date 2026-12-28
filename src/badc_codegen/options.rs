@@ -263,7 +263,7 @@ impl StackProtect {
             return self;
         }
         let guard = match target {
-            Target::LinuxX64 => StackGuard::Tls {
+            Target::ElfX64(_) => StackGuard::Tls {
                 seg: GuardSeg::for_code_model(code_model),
                 offset: SYSV_TLS_GUARD_OFFSET,
             },
@@ -580,6 +580,12 @@ pub struct NativeOptions {
     /// from accesses of that width. See `access_chunk` and
     /// `access_pieces`.
     pub strict_align: bool,
+    /// `-ffunction-sections`: an ELF object has each function in a section
+    /// `.text.<name>` of its own, which a link with `--gc-sections` drops
+    /// if nothing refers to it.
+    pub function_sections: bool,
+    /// `-fdata-sections`: the same for objects, in `.data.<name>` and so on.
+    pub data_sections: bool,
     /// Whether a switch may dispatch through a jump table
     /// (`-fno-jump-tables` clears it). Cleared, a dense switch lowers
     /// to the compare tree a sparse one gets, so no indirect branch is
@@ -1058,7 +1064,7 @@ impl NativeOptions {
     /// top 2 GiB and the small one in the bottom 2 GiB. A position-
     /// independent link resolves no such field.
     pub(crate) fn abs32_addrs(&self, target: Target) -> bool {
-        target == Target::LinuxX64
+        matches!(target, Target::ElfX64(_))
             && self.output_kind == OutputKind::Relocatable
             && !self.pic
             && !self.pic_link
@@ -1097,6 +1103,8 @@ impl NativeOptions {
             wasm_exceptions: false,
             wasm_atomics: false,
             strict_align: false,
+            function_sections: false,
+            data_sections: false,
             jump_tables: true,
             conserve_stack: false,
             sibling_calls: true,

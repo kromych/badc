@@ -338,6 +338,8 @@ pub struct Crate {
     /// The names with which its paths begin, also those that macros make. Those of other crates
     /// are among them, and so are those of modules and types.
     pub path_roots: BTreeSet<String>,
+    /// A crate of procedural macros, which run on this machine. A program has nothing of it.
+    pub is_for_host: bool,
 }
 
 /// From where an item can be used (Reference, `vis`).

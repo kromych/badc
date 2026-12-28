@@ -57,7 +57,10 @@ fn line_of(text: &str, part: &str) -> usize {
 fn check(text: &str) -> Vec<String> {
     let (prelude, cases) = cases(text);
     let mut failures = Vec::new();
-    for target in Target::ALL.into_iter().filter(|t| !t.is_wasm()) {
+    for target in Target::ALL
+        .into_iter()
+        .filter(|t| !t.is_wasm() && !t.is_freestanding())
+    {
         for case in &cases {
             if !cfg!(feature = "inline-asm") && case.body.contains("__asm__") {
                 continue;

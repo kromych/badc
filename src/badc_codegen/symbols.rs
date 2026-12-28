@@ -183,7 +183,10 @@ impl ResolvedDylib {
             Target::LinuxAarch64 => ("libc", "/lib/ld-linux-aarch64.so.1"),
             Target::LinuxX64 => ("libc", "/lib64/ld-linux-x86-64.so.2"),
             Target::WindowsX64 | Target::WindowsAarch64 => ("msvcrt", "msvcrt.dll"),
-            Target::Wasm32 | Target::Wasm64 => ("env", "env"),
+            // Neither has one; the link refuses what it leaves undefined.
+            Target::Wasm32 | Target::Wasm64 | Target::CorgosAarch64 | Target::CorgosX64 => {
+                ("env", "env")
+            }
             Target::Wasm32Wasi | Target::Wasm64Wasi => {
                 ("wasi_snapshot_preview1", "wasi_snapshot_preview1")
             }

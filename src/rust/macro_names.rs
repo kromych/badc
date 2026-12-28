@@ -1397,8 +1397,15 @@ impl MacroNames {
         let imports = &self.module(m).imports;
         let usable = |i: &&Import| self.is_visible(i.decl.vis, m, from);
         for import in imports.iter().filter(usable) {
+            // TODO: an import of a library module without macros hides others of the name; one of
+            // a function does not. The two are not told apart here.
+            let has_macros = |to: &Scope| match to {
+                Scope::Std(path) => path.len() == 1 || is_std_module(path),
+                Scope::Module(_) => true,
+            };
             if import.is_named(name)
                 && let Some(to) = self.scope(m, import.path.names(), search)
+                && has_macros(&to)
                 && let found @ Some(_) = give(to, Via::Name, import.decl)
             {
                 return found;

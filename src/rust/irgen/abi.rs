@@ -93,7 +93,7 @@ pub(crate) fn rust_param_agg_desc(
             if !matches!(desc.size, 1 | 2 | 4 | 8) {
                 return None;
             }
-        } else if desc.size > 16 && target != Target::LinuxX64 {
+        } else if desc.size > 16 && !matches!(target, Target::ElfX64(_)) {
             return None;
         }
     }

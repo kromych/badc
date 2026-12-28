@@ -179,7 +179,7 @@ pub(crate) fn gnu_attribute(name: &str) -> Option<Attr> {
 fn supported(attr: Attr, target: Target) -> bool {
     match attr {
         Dllimport | Dllexport => target.binary_format() == BinaryFormat::Pe,
-        NoSanitize => target == Target::LinuxAarch64,
+        NoSanitize => matches!(target, Target::ElfAarch64(_)),
         Availability => target.binary_format() == BinaryFormat::MachO,
         _ => true,
     }

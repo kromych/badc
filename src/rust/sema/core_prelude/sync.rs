@@ -921,7 +921,7 @@ pub mod sync {
         #[inline]
         fn increment(&self) {
             if self.0.fetch_add(1, atomic::Ordering::Relaxed) > isize::MAX as usize {
-                crate::process::abort();
+                crate::intrinsics::abort();
             }
         }
         /// Adds 1 unless the count is `excluded`; returns whether it did.
@@ -968,7 +968,9 @@ pub mod sync {
         fn cause(&self) -> crate::option::Option<&dyn crate::error::Error> { (**self).cause() }
     }
 
+    #[cfg(any(unix, windows))]
     pub use crate::__mpsc as mpsc;
+    #[cfg(any(unix, windows))]
     pub use crate::__sync::{
         Barrier, BarrierWaitResult, Condvar, LazyLock, LockResult, Mutex, MutexGuard, ONCE_INIT, Once,
         OnceLock, OnceState, PoisonError, ReentrantLock, ReentrantLockGuard, RwLock, RwLockReadGuard,

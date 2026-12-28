@@ -2445,7 +2445,7 @@ impl<'p> X64Lower<'p> {
             .map(|s| (s.val as usize, s.link_name()))
             .collect();
         let x87_routines = match program.target {
-            Target::LinuxX64 => (fn_name_by_pc.iter())
+            Target::ElfX64(_) => (fn_name_by_pc.iter())
                 .filter_map(|(&pc, name)| Some((pc, super::x87_routines::body(name)?)))
                 .collect(),
             _ => alloc::collections::BTreeMap::new(),

@@ -174,7 +174,7 @@ impl<'a> Walker<'a> {
     fn hidden_result_ptr_is_host(&self, conv: crate::badc_codegen::target::CallConv) -> bool {
         matches!(
             self.target.abi_row(conv),
-            crate::Target::LinuxX64
+            crate::Target::ElfX64(_)
                 | crate::Target::WindowsX64
                 | crate::Target::Wasm32
                 | crate::Target::Wasm32Wasi

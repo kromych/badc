@@ -26,6 +26,7 @@ mod typeck;
 mod value;
 
 use crate::hash::{HashMap, HashSet};
+use crate::rust::parser::has_std;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -600,7 +601,12 @@ impl Sema {
                 limit: krate.limit,
                 allows_long_constants: krate.allows_long_constants,
             };
-            self.has_std |= !info.is_no_std;
+            if !krate.is_for_host && !info.is_no_std {
+                self.has_std = true;
+                if !has_std(self.config.target) {
+                    self.errors.push(self.missing_std(Span::DUMMY, &info.name));
+                }
+            }
             self.crates.insert(*root, Rc::new(info));
             self.modules[*root].has_no_prelude = has_attr(&krate.attrs, "no_implicit_prelude");
         }
@@ -618,6 +624,15 @@ impl Sema {
             };
             self.crates.insert(root, Rc::new(info));
         }
+    }
+
+    fn missing_std(&self, span: Span, name: &str) -> RustError {
+        let target = self.config.target.id_str();
+        let message = alloc::format!(
+            "can't find crate for `std`: the target {target} has none, and the crate `{name}` \
+             needs it without `#![no_std]`"
+        );
+        RustError::new(Phase::Sema, span, message)
     }
 
     pub(crate) fn is_library(&self, krate: &Rc<CrateInfo>) -> bool {

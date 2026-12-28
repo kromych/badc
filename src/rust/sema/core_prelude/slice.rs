@@ -309,19 +309,6 @@ pub mod slice {
             all
         }
     }
-    impl<S: Borrow<crate::ffi::OsStr>> Join<&crate::ffi::OsStr> for [S] {
-        type Output = crate::ffi::OsString;
-        fn join(slice: &Self, sep: &crate::ffi::OsStr) -> crate::ffi::OsString {
-            let mut all = crate::ffi::OsString::new();
-            for (i, part) in slice.iter().enumerate() {
-                if i > 0 {
-                    all.push(sep);
-                }
-                all.push::<&crate::ffi::OsStr>(part.borrow());
-            }
-            all
-        }
-    }
 
     impl<T> [MaybeUninit<T>] {
         // Slices of values that may be uninitialized.

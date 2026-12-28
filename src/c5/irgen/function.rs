@@ -237,7 +237,7 @@ impl<'a> ParamEntry<'a> {
         let hidden = ret_outptr
             && matches!(
                 abi_target,
-                Target::LinuxX64
+                Target::ElfX64(_)
                     | Target::WindowsX64
                     | Target::Wasm32
                     | Target::Wasm32Wasi

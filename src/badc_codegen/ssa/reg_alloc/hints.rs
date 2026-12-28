@@ -172,9 +172,9 @@ pub(super) fn populate_call_result_hints(
 ) {
     let (ret_int, ret_fp) = match target {
         Target::MacOSAarch64
-        | Target::LinuxAarch64
+        | Target::ElfAarch64(_)
         | Target::WindowsAarch64
-        | Target::LinuxX64
+        | Target::ElfX64(_)
         | Target::WindowsX64 => (0u8, 0u8),
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => return,
     };
@@ -225,9 +225,9 @@ pub(super) fn populate_return_hints(
     let has_call = func.insts.iter().any(call);
     let (ret_int, ret_fp) = match target {
         Target::MacOSAarch64
-        | Target::LinuxAarch64
+        | Target::ElfAarch64(_)
         | Target::WindowsAarch64
-        | Target::LinuxX64
+        | Target::ElfX64(_)
         | Target::WindowsX64 => (0u8, 0u8),
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => return,
     };

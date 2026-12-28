@@ -54,7 +54,7 @@ fn posix_layout(target: Target, st: &FileStat) -> Vec<u8> {
             put(&mut b, 104, 8, st.blocks as u64);
             put(&mut b, 112, 4, st.blksize as u64);
         }
-        Target::LinuxX64 => {
+        Target::ElfX64(_) => {
             b = vec![0; 144];
             put(&mut b, 0, 8, st.dev);
             put(&mut b, 8, 8, st.ino);

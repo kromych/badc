@@ -269,7 +269,8 @@ impl<'a> LdsLinker<'a> {
             }
         }
         relas.extend(sym_relas);
-        relas.sort_by_key(|d| d.offset);
+        // The relative ones come first, as `DT_RELACOUNT` tells.
+        relas.sort_by_key(|d| (d.rtype != relative, d.offset));
         let relr_words = encode_relr(&relr, self.class.addr_size());
         self.dyn_relas = relas;
         self.relr_addrs = relr;
@@ -434,6 +435,15 @@ impl<'a> LdsLinker<'a> {
         wildcard.unwrap_or(Some(VER_NDX_GLOBAL))
     }
 
+    /// Whether the dynamic symbol table has the definition of `name`, if its
+    /// visibility and the version script allow it. An executable exports a
+    /// name on request, or if a shared object of the link refers to it.
+    pub(super) fn is_exported(&self, name: &str) -> bool {
+        self.opts.shared
+            || self.opts.export_dynamic
+            || (self.opts.shared_libs.iter()).any(|l| l.lib.references.contains(name))
+    }
+
     /// Defined symbols a loader may resolve against: global or weak,
     /// neither hidden nor internal by any input's
     /// entry, and kept by the version script. A protected one carries
@@ -489,7 +499,7 @@ impl<'a> LdsLinker<'a> {
         let mut names: Vec<&String> = self.globals.keys().collect();
         names.sort();
         for name in names {
-            if self.script_now.contains_key(name) {
+            if self.script_now.contains_key(name) || !self.is_exported(name) {
                 continue;
             }
             let (obj_i, sym_i) = self.globals[name];
@@ -516,7 +526,7 @@ impl<'a> LdsLinker<'a> {
         script_syms.sort_by(|a, b| a.0.cmp(b.0));
         for (name, s) in script_syms {
             let vis = most_constraining(self.visibility_of(name), s.vis.unwrap_or(STV_DEFAULT));
-            if s.hidden || matches!(vis, STV_INTERNAL | STV_HIDDEN) {
+            if s.hidden || matches!(vis, STV_INTERNAL | STV_HIDDEN) || !self.is_exported(name) {
                 continue;
             }
             let Some(v) = self.version_of(name) else {
@@ -640,6 +650,12 @@ impl<'a> LdsLinker<'a> {
             rela: sized(self.dyn_reloc_name()),
             plt: sized(self.plt_reloc_name()).and_then(|j| Some((addr(SYNTH_GOTPLT)?, j))),
             use_rela: machine_uses_rela(self.machine),
+            relative_count: {
+                let (_, relative, _) = self.dyn_reloc_types();
+                (self.dyn_relas.iter())
+                    .take_while(|d| d.rtype == relative)
+                    .count() as u64
+            },
             relr: sized(SYNTH_RELR),
             verdef: addr(SYNTH_VERDEF).map(|a| (a, t.map(|t| t.verdef_count).unwrap_or(0))),
             versym: addr(SYNTH_VERSYM),

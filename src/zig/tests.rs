@@ -22922,9 +22922,9 @@ fn a_c_calling_convention_takes_only_extern_types() {
     ] {
         let cc = match Target::host() {
             Target::MacOSAarch64 => "aarch64_aapcs_darwin",
-            Target::LinuxAarch64 => "aarch64_aapcs",
+            Target::ElfAarch64(_) => "aarch64_aapcs",
             Target::WindowsAarch64 => "aarch64_aapcs_win",
-            Target::LinuxX64 => "x86_64_sysv",
+            Target::ElfX64(_) => "x86_64_sysv",
             Target::WindowsX64 => "x86_64_win",
             Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => "wasm_mvp",
         };

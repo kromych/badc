@@ -95,8 +95,12 @@ fn pool_units(target: Target) -> Vec<(String, String, &'static str)> {
             })
             .collect();
     }
-    let rt = embedded_compiler_rt().iter().map(|u| ("compiler-rt", u));
-    let libc = embedded_libc().iter().map(|u| ("libc", u));
+    let is_hosted = !target.is_freestanding();
+    let rt = embedded_compiler_rt().iter();
+    let rt = rt.filter(move |(name, _)| is_hosted || super::FREESTANDING_RT.contains(name));
+    let rt = rt.map(|u| ("compiler-rt", u));
+    let libc = embedded_libc().iter().filter(move |_| is_hosted);
+    let libc = libc.map(|u| ("libc", u));
     (rt.chain(libc))
         .map(|(dir, (name, body))| {
             let label = embedded_source_label(dir, name, target);
@@ -131,7 +135,9 @@ pub fn generate_runtime_set(target: Target, optimize: bool) -> Result<Vec<u8>, C
                     .with_no_entry_point(true)
                     .with_own_source(true)
             } else {
-                front(label, Vec::new()).with_default_visibility(hidden)
+                front(label, Vec::new())
+                    .with_default_visibility(hidden)
+                    .with_freestanding(target.is_freestanding())
             };
             let names = crate::source_definitions(body, target, &front)?;
             Ok::<_, C5Error>((label.clone(), member.clone(), *body, front, names))
@@ -160,7 +166,8 @@ pub fn generate_runtime_set(target: Target, optimize: bool) -> Result<Vec<u8>, C
             });
         }
     }
-    for (name, body) in embedded_runtime() {
+    let startup = embedded_runtime().iter();
+    for (name, body) in startup.filter(|_| !target.is_freestanding()) {
         let label = embedded_source_label("runtime", name, target);
         for v in runtime_variants(target) {
             stamp.push_str(&alloc::format!("variant {}\n", v.member_name(name)));

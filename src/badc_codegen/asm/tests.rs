@@ -2416,6 +2416,31 @@ fn asm_ifdef_sees_definitions() {
     }
 }
 
+/// The expression of a `%`-led argument can name symbols, which have their
+/// value at the invocation.
+#[test]
+fn altmacro_percent_arguments_read_symbols() {
+    let text = ".altmacro\n\
+                .macro stub num\n\
+                stub_\\num:\n\
+                .quad \\num\n\
+                .endm\n\
+                .set i, 6\n\
+                .rept 3\n\
+                stub %i * 2\n\
+                .set i, i + 1\n\
+                .endr\n";
+    let out = expanded_text(text, 4, &|_: &str| None).unwrap().unwrap();
+    let lines = out.lines().map(str::trim);
+    let body: alloc::vec::Vec<&str> = lines
+        .filter(|l| !l.is_empty() && !l.starts_with(".set"))
+        .collect();
+    let want = [
+        "stub_12:", ".quad 12", "stub_14:", ".quad 14", "stub_16:", ".quad 16",
+    ];
+    assert_eq!(body, want);
+}
+
 #[test]
 fn altmacro_percent_arguments_evaluate() {
     // Under `.altmacro` a `%`-led argument is evaluated at the invocation

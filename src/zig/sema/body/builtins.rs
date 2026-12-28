@@ -713,8 +713,8 @@ impl<'a> FnAnalyzer<'a> {
         let target = self.sema.config.target;
         let types = &mut self.sema.types;
         match target {
-            crate::Target::LinuxX64 => types.intern_array(3, TypeId::USIZE, None),
-            crate::Target::LinuxAarch64 => types.intern_array(4, TypeId::USIZE, None),
+            crate::Target::ElfX64(_) => types.intern_array(3, TypeId::USIZE, None),
+            crate::Target::ElfAarch64(_) => types.intern_array(4, TypeId::USIZE, None),
             t if t.is_wasm() => types.intern_one_ptr(TypeId::ANYOPAQUE, false),
             _ => types.intern_one_ptr(TypeId::U8, false),
         }

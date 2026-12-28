@@ -1,6 +1,5 @@
 // Hashing: the traits, SipHash, and the impls for the types of the language and of `alloc`.
 pub mod hash {
-    use crate::__random;
     use crate::boxed::Box;
     use crate::cell::Cell;
     use crate::fmt;
@@ -268,6 +267,10 @@ pub mod hash {
         pub const fn new() -> DefaultHasher {
             DefaultHasher(Sip::new(0, 0))
         }
+        #[inline]
+        pub(crate) fn __with_keys(key0: u64, key1: u64) -> DefaultHasher {
+            DefaultHasher(Sip::new(key0, key1))
+        }
     }
 
     macro_rules! __sip_hashers {
@@ -291,44 +294,8 @@ pub mod hash {
     }
     __sip_hashers! { SipHasher DefaultHasher }
 
-    #[derive(Clone)]
-    pub struct RandomState {
-        keys: (u64, u64),
-    }
-
-    impl RandomState {
-        /// The first state of a thread has random keys, each further one those of the last plus 1.
-        pub fn new() -> RandomState {
-            #[thread_local]
-            static KEYS: Cell<Option<(u64, u64)>> = Cell::new(None);
-            let keys = match KEYS.get() {
-                Some((key0, key1)) => (key0.wrapping_add(1), key1),
-                None => __random::keys(),
-            };
-            KEYS.set(Some(keys));
-            RandomState { keys }
-        }
-    }
-
-    impl Default for RandomState {
-        fn default() -> RandomState {
-            RandomState::new()
-        }
-    }
-
-    impl BuildHasher for RandomState {
-        type Hasher = DefaultHasher;
-        #[inline]
-        fn build_hasher(&self) -> DefaultHasher {
-            DefaultHasher(Sip::new(self.keys.0, self.keys.1))
-        }
-    }
-
-    impl fmt::Debug for RandomState {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.debug_struct("RandomState").finish_non_exhaustive()
-        }
-    }
+    #[cfg(any(unix, windows))]
+    pub use crate::__random::RandomState;
 
     macro_rules! __hashed_integers {
         ($($method:ident($int:ident))*) => { $(

@@ -14,14 +14,15 @@ use super::diag::eprint_diagnostic;
 /// The C library a hosted executable of `cli`'s target links implicitly, as a
 /// compiler driver's `-lc` does; none for wasm or a freestanding link.
 pub(crate) fn executable_c_library(cli: &Cli) -> Option<badc::TargetCLibrary> {
-    (!cli.target.is_wasm() && !cli.freestanding).then(|| badc::TargetCLibrary::new(cli.target))
+    (!cli.target.is_wasm() && !cli.target.is_freestanding() && !cli.freestanding)
+        .then(|| badc::TargetCLibrary::new(cli.target))
 }
 
 /// The relocation machine `target`'s objects use, for selecting a
 /// universal (fat) Mach-O container's slice.
 pub(crate) fn target_machine(target: Target) -> badc::NativeMachine {
     match target {
-        badc::Target::LinuxX64 | badc::Target::WindowsX64 => badc::NativeMachine::X86_64,
+        badc::Target::ElfX64(_) | badc::Target::WindowsX64 => badc::NativeMachine::X86_64,
         _ => badc::NativeMachine::Aarch64,
     }
 }
@@ -38,6 +39,7 @@ pub(crate) fn target_platform(target: Target) -> &'static str {
     match target {
         badc::Target::MacOSAarch64 => "macos",
         badc::Target::LinuxAarch64 | badc::Target::LinuxX64 => "linux",
+        badc::Target::CorgosAarch64 | badc::Target::CorgosX64 => "corgos",
         badc::Target::WindowsAarch64 | badc::Target::WindowsX64 => "windows",
         badc::Target::Wasm32 => "wasm32",
         badc::Target::Wasm64 => "wasm64",

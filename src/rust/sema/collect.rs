@@ -15,6 +15,7 @@ use crate::rust::diag::{Phase, RustError};
 use crate::rust::expansions::ExpansionId;
 use crate::rust::hir::*;
 use crate::rust::links::Import;
+use crate::rust::parser::has_std;
 use crate::rust::span::{Edition, Origin, Span};
 use crate::rust::types::*;
 
@@ -154,6 +155,11 @@ impl Sema {
                                        passed with `--extern`";
                         self.errors
                             .push(RustError::new(Phase::Sema, item.span, message));
+                    }
+                    if name == "std" && !has_std(self.config.target) {
+                        let of = Rc::clone(self.crate_of(mod_id));
+                        self.errors.push(self.missing_std(item.span, &of.name));
+                        continue;
                     }
                     self.has_std |= name == "std";
                     let std = ["core", "alloc", "std"].contains(&name.as_str());

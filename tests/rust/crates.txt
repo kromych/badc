@@ -829,3 +829,33 @@ fn main() {
 #[show(B)]#[helper(x)]#[derive(PartialEq)]structSecond{#[helper]a:u8,}
 First(1) Second { a: 2 }
 Third { a: 3 } false
+== what a program has once can be in a crate that it does not use
+-- crate other
+use std::alloc::{GlobalAlloc, Layout, System};
+struct Own;
+unsafe impl GlobalAlloc for Own {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 { unsafe { System.alloc(layout) } }
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) { unsafe { System.dealloc(at, layout) } }
+}
+#[global_allocator]
+static OTHER: Own = Own;
+-- program
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicBool, Ordering};
+static IS_USED: AtomicBool = AtomicBool::new(false);
+struct Mine;
+unsafe impl GlobalAlloc for Mine {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        IS_USED.store(true, Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) { unsafe { System.dealloc(at, layout) } }
+}
+#[global_allocator]
+static ALLOCATOR: Mine = Mine;
+fn main() {
+    let all = vec![1, 2, 3];
+    println!("{} {}", all.len(), IS_USED.load(Ordering::Relaxed));
+}
+-- prints
+3 true

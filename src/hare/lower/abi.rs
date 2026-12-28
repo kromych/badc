@@ -416,7 +416,7 @@ fn homogeneous_elements(ts: &TypeStore, ty: TypeId) -> Option<(Option<(ScalarKin
 fn detect_hfa(ts: &TypeStore, target: Target, ty: TypeId) -> Option<HomogeneousAggregate> {
     if !matches!(
         target,
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64
     ) {
         return None;
     }
@@ -486,8 +486,8 @@ pub(crate) fn classify_param_abi_variadic(
                 ParamAbi::AggByRef { size, align }
             }
         }
-        Target::LinuxX64 => ParamAbi::AggInRegs(desc),
-        Target::LinuxAarch64 | Target::MacOSAarch64 | Target::WindowsAarch64 => {
+        Target::ElfX64(_) => ParamAbi::AggInRegs(desc),
+        Target::ElfAarch64(_) | Target::MacOSAarch64 | Target::WindowsAarch64 => {
             if desc.size <= 16 {
                 ParamAbi::AggInRegs(desc)
             } else {
@@ -560,11 +560,11 @@ pub(crate) fn classify_return_abi(ts: &TypeStore, target: Target, ty: TypeId) ->
                 ReturnAbi::AggOutPtr { size, align }
             }
         }
-        Target::LinuxX64 => match classify_aggregate(&desc, row.abi(), true) {
+        Target::ElfX64(_) => match classify_aggregate(&desc, row.abi(), true) {
             AggClass::ReturnIndirect => ReturnAbi::AggOutPtr { size, align },
             _ => ReturnAbi::AggRegs(desc),
         },
-        Target::LinuxAarch64 | Target::MacOSAarch64 | Target::WindowsAarch64 => {
+        Target::ElfAarch64(_) | Target::MacOSAarch64 | Target::WindowsAarch64 => {
             if desc.size <= 16 {
                 ReturnAbi::AggRegs(desc)
             } else {

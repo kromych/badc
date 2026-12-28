@@ -960,7 +960,7 @@ impl RelocInfoUnit<'_> {
         let program = self.program;
         let addr_width = self.addr_width;
         let tls_relocatable =
-            self.target == super::Target::LinuxX64 && !self.build.elf_class.is32();
+            matches!(self.target, super::Target::ElfX64(_)) && !self.build.elf_class.is32();
         for k in 0..self.statics.len() {
             let sym = &program.symbols[self.statics[k]];
             let type_id = self.static_types[k];

@@ -277,13 +277,12 @@ impl Sema {
         if is_generic {
             return error("`#[panic_handler]` function should have no type parameters");
         }
-        let Some(ValueName::Fn(of_std)) = self.library_name("$std_panicking", "panic_handler")
-        else {
-            return error("the library has no panic handler");
+        let Some(ValueName::Fn(of_core)) = self.library_name("panicking", "$handler") else {
+            return error("missing the type of a panic handler");
         };
-        let of_std = self.def_id(of_std);
+        let of_core = self.def_id(of_core);
         // The runtime vouches for the calls of an `unsafe` one.
-        let [own, wanted] = [id, of_std].map(|def| {
+        let [own, wanted] = [id, of_core].map(|def| {
             let item = self.tys.mk(TyKind::FnDef(def, Args::default()));
             let pointer = self.in_instance(|cx| Ok(cx.fn_ptr_of(item))).ok()??;
             let TyKind::FnPtr(pointer) = self.tys.kind(pointer) else {

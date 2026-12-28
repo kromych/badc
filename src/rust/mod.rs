@@ -158,6 +158,48 @@ pub struct CrateGraph {
     pub macro_imports: MacroImports,
 }
 
+impl CrateGraph {
+    /// Leaves out the crates to which no path leads from the first one. They are not a part
+    /// of the program, so that what a program has once can be in one of them, such as a
+    /// panic handler.
+    fn drop_unused(&mut self) {
+        let mut is_used = vec![false; self.crates.len()];
+        is_used[0] = true;
+        let mut open = vec![0];
+        while let Some(next) = open.pop() {
+            let own = self.extern_crates.iter().filter(|c| *c.1 == next);
+            let own = own.map(|c| Some(c.0.clone()));
+            let own: Vec<_> = own.chain((next == 0).then_some(None)).collect();
+            for first in &self.crates[next].path_roots {
+                let known = own.iter().filter_map(|name| self.crate_names.get(name));
+                let known = known.filter_map(|names| names.known.get(first));
+                // A macro of another crate can name one that this crate does not know.
+                for name in known.chain([first]) {
+                    if let Some(&crate_) = self.extern_crates.get(name)
+                        && !core::mem::replace(&mut is_used[crate_], true)
+                    {
+                        open.push(crate_);
+                    }
+                }
+            }
+        }
+        let mut places = Vec::with_capacity(is_used.len());
+        let mut count = 0;
+        for is_used in &is_used {
+            places.push(is_used.then_some(count));
+            count += usize::from(*is_used);
+        }
+        let mut place = places.iter();
+        self.crates
+            .retain(|_| place.next().is_some_and(Option::is_some));
+        self.extern_crates.retain(|_, index| {
+            let place = places[*index];
+            *index = place.unwrap_or_default();
+            place.is_some()
+        });
+    }
+}
+
 /// The names of other crates that the paths of one crate can begin with.
 #[derive(Debug, Clone, Default)]
 pub struct CrateNames {
@@ -171,7 +213,7 @@ pub struct CrateNames {
 pub fn parse_source(source: &str, opts: &CompileOptions) -> Result<CrateGraph, Errors> {
     let sources = Rc::new(SourceMap::default());
     let parse = || -> Result<(ast::Crate, MacroImports), Vec<RustError>> {
-        sources.add_library(&opts.library)?;
+        sources.add_library(&opts.library, opts.target)?;
         let source = sources.add("<rust>", source, Origin::Own)?;
         let names = RefCell::new(MacroNames::new(&sources)?);
         let krate = ParseEnv::new(&sources, &names, &opts.cfg_context()).parse(&source)?;
@@ -191,7 +233,7 @@ pub fn parse_source(source: &str, opts: &CompileOptions) -> Result<CrateGraph, E
 }
 
 /// Checks the crates of `graph` and lowers them to typed HIR.
-pub fn analyze_graph(graph: CrateGraph, opts: &CompileOptions) -> Result<HirProgram, Errors> {
+pub fn analyze_graph(mut graph: CrateGraph, opts: &CompileOptions) -> Result<HirProgram, Errors> {
     let config = SemaConfig {
         target: opts.target,
         test_mode: opts.test_mode,
@@ -206,6 +248,7 @@ pub fn analyze_graph(graph: CrateGraph, opts: &CompileOptions) -> Result<HirProg
         let list = alloc::vec![RustError::new(Phase::Sema, Span::DUMMY, message)];
         return Err(Errors { list, sources });
     }
+    graph.drop_unused();
     analyze(graph, config).map_err(|list| Errors { list, sources })
 }
 

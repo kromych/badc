@@ -23,12 +23,12 @@ impl VaArgDesc {
         let abi_obj = target.abi();
         let row = target.abi_row(CallConv::Target);
         let by_ref = match row {
-            Target::LinuxAarch64 | Target::MacOSAarch64 => {
+            Target::ElfAarch64(_) | Target::MacOSAarch64 => {
                 agg.size > 16 && agg.homogeneous.is_none()
             }
             Target::WindowsAarch64 => agg.size > 16,
             Target::WindowsX64 => !matches!(agg.size, 1 | 2 | 4 | 8),
-            Target::LinuxX64 => false,
+            Target::ElfX64(_) => false,
             Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
                 wasm_by_ref
             }

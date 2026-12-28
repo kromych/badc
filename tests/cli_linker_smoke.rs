@@ -12352,6 +12352,102 @@ fn linker_arguments_pass_through_wl_and_xlinker() {
     );
 }
 
+/// `-ffunction-sections` and `-fdata-sections` name a section after each
+/// function and object, a function's jump table included, and a link with
+/// `--gc-sections` drops what the entry does not reach.
+#[test]
+fn functions_and_objects_take_sections_of_their_own() {
+    let dir = TempDir::new("badc-own-sections");
+    let src = dir.join("a.c");
+    let cases: String = (0..12)
+        .map(|i| format!("case {i}: return missing({});\n", i * i % 7))
+        .collect();
+    let text = format!(
+        "extern int missing(int);\n\
+         static int pick(int n) {{ switch (n) {{ {cases} }} return n; }}\n\
+         int (*table[])(int) = {{ pick }};\n\
+         const int fixed = 5;\n\
+         int counter = 7;\n\
+         int unused(int n) {{ return table[0](n); }}\n\
+         int _start(void) {{ return counter + fixed; }}\n"
+    );
+    std::fs::write(&src, text).unwrap();
+    for target in ["linux-x64", "linux-aarch64"] {
+        let obj = dir.join("a.o");
+        let mut cc = Command::new(badc());
+        cc.arg(format!("--target={target}")).arg("-c");
+        cc.args(["-O", "-ffreestanding"]);
+        cc.args(["-ffunction-sections", "-fdata-sections"]);
+        let made = cc.arg("-o").arg(&obj).arg(&src).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let names = elf_section_names(&std::fs::read(&obj).unwrap());
+        for name in [
+            ".text.pick",
+            ".text._start",
+            ".rodata.jump_tables.pick",
+            ".rodata.fixed",
+            ".data.counter",
+        ] {
+            assert!(
+                names.iter().any(|n| n == name),
+                "{target}: {name}: {names:?}"
+            );
+        }
+        assert!(names.iter().any(|n| n.ends_with(".table")), "{names:?}");
+        let script = dir.join("a.ld");
+        let layout = "ENTRY(_start) SECTIONS { . = 0x10000; .text : { *(.text .text.*) } \
+                      .rodata : { *(.rodata .rodata.*) } .data : { *(.data .data.*) } }";
+        std::fs::write(&script, layout).unwrap();
+        let image = dir.join("a.elf");
+        let mut ld = Command::new(badc());
+        ld.arg(format!("--target={target}")).arg("-T").arg(&script);
+        let made = ld.arg("-Wl,--gc-sections").arg("-o").arg(&image).arg(&obj);
+        let made = made.output().unwrap();
+        // Nothing that is left refers to `missing`.
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+/// The targets for CorgOS: freestanding, with a name of their own, and a
+/// position-independent image that `-T` lays out. `memcpy` comes with the
+/// compiler, and a definition in the program takes its place.
+#[test]
+fn corgos_images_are_position_independent_and_need_no_c_library() {
+    let dir = TempDir::new("badc-corgos");
+    let src = dir.join("a.c");
+    let text = "#if !defined(__corgos__) || defined(__linux__) || __STDC_HOSTED__\n\
+        #error \"the names of the target\"\n\
+        #endif\n\
+        #include <stddef.h>\n\
+        struct big { long words[99]; } from, to;\n\
+        struct big *where = &to;\n\
+        size_t strlen(const char *s) { return s[0]; }\n\
+        int _start(void) { *where = from; return (int)strlen(\"a\"); }\n";
+    std::fs::write(&src, text).unwrap();
+    let script = dir.join("a.ld");
+    let layout = "ENTRY(_start) SECTIONS { . = SIZEOF_HEADERS; .text : { *(.text .text.*) } \
+                  .rela.dyn : { *(.rela.dyn) } .dynamic : { *(.dynamic) } \
+                  .data : { *(.data .data.*) } .bss : { *(.bss .bss.*) } }";
+    std::fs::write(&script, layout).unwrap();
+    for target in ["corgos-x64", "corgos-aarch64"] {
+        let (obj, image) = (dir.join("a.o"), dir.join("a.elf"));
+        let run = |args: &[&str], out: &Path, input: &Path| {
+            let mut cc = Command::new(badc());
+            cc.arg(format!("--target={target}")).args(args);
+            let made = cc.arg("-o").arg(out).arg(input).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        };
+        run(&["-c"], &obj, &src);
+        let script = script.to_str().unwrap();
+        run(&["-T", script, "-Wl,--no-dynamic-linker"], &image, &obj);
+        let bytes = std::fs::read(&image).unwrap();
+        const ET_DYN: u8 = 3;
+        assert_eq!((&bytes[..4], bytes[16]), (&b"\x7fELF"[..], ET_DYN));
+        let names = elf_section_names(&bytes);
+        assert!(!names.iter().any(|n| n == ".interp"), "{names:?}");
+    }
+}
+
 // A script link writes `ET_EXEC`; `-pie` makes it the
 // position-independent `ET_DYN` form.
 #[test]

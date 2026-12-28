@@ -888,7 +888,7 @@ pub mod rc {
         fn increment(&self) {
             let count = self.0.get();
             if count == usize::MAX {
-                crate::process::abort();
+                crate::intrinsics::abort();
             }
             self.0.set(count + 1);
         }

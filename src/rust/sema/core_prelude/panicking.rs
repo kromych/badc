@@ -7,6 +7,11 @@ pub mod panicking {
     #[rustc_intrinsic]
     const fn panic_impl(info: &PanicInfo<'_>) -> !;
 
+    /// The type of a `#[panic_handler]` is that of this function.
+    fn __handler(info: &PanicInfo<'_>) -> ! {
+        panic_impl(info)
+    }
+
     #[cold]
     #[inline(never)]
     #[track_caller]

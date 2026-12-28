@@ -2313,12 +2313,6 @@ mod p1 {  #[link(name = "c", other = "x")] unsafe extern "C" {} }
 fn main() {}
 -- errors
 2:* malformed `link` attribute input
-== native libraries, handlers of panics, and layouts, part 11
-#![allow(warnings)]
-mod p1 {  #[link(name = "c", kind = "raw-dylib")] unsafe extern "C" {} }
-fn main() {}
--- errors
-2:* link kind `raw-dylib` is only supported on Windows targets
 == native libraries, handlers of panics, and layouts, part 12
 #![allow(warnings)]
 mod p1 {  #[link(name = "c", kind = "link-arg")] unsafe extern "C" {} }

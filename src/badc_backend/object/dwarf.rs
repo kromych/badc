@@ -528,10 +528,10 @@ enum CfiArch {
 impl CfiArch {
     fn of(target: Target) -> Self {
         match target {
-            Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
+            Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => {
                 CfiArch::Aarch64
             }
-            Target::LinuxX64
+            Target::ElfX64(_)
             | Target::WindowsX64
             | Target::Wasm32
             | Target::Wasm32Wasi

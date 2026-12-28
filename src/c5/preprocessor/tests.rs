@@ -6114,12 +6114,14 @@ fn a_redefinition_replaces_the_cached_body() {
     assert!(out.contains("(9 + 1)") && out.contains("(9 - 1)"), "{out}");
 }
 
-const PREDEFINE_TARGETS: [(&str, Target); 9] = [
+const PREDEFINE_TARGETS: [(&str, Target); 11] = [
     ("linux-x64", Target::LinuxX64),
     ("linux-aarch64", Target::LinuxAarch64),
     ("macos-aarch64", Target::MacOSAarch64),
     ("windows-x64", Target::WindowsX64),
     ("windows-aarch64", Target::WindowsAarch64),
+    ("corgos-x64", Target::CorgosX64),
+    ("corgos-aarch64", Target::CorgosAarch64),
     ("wasm32", Target::Wasm32),
     ("wasm32-wasi", Target::Wasm32Wasi),
     ("wasm64", Target::Wasm64),
@@ -6163,6 +6165,7 @@ fn target_predefines_are_locked() {
         ("__AARCH64EL__", "1"),
     ];
     const X86_64: &[(&str, &str)] = &[("__SEG_FS", "1"), ("__SEG_GS", "1")];
+    const CORGOS: &[(&str, &str)] = &[("__corgos__", "1")];
     const MACOS: &[(&str, &str)] = &[
         ("__APPLE__", "1"),
         ("__APPLE_CC__", "1"),
@@ -6207,6 +6210,7 @@ fn target_predefines_are_locked() {
         .chain(X86_64)
         .chain(MACOS)
         .chain(LINUX)
+        .chain(CORGOS)
         .chain(ELF)
         .chain(ALWAYS_PIC)
         .chain(WINDOWS)
@@ -6220,6 +6224,8 @@ fn target_predefines_are_locked() {
         let want: Vec<(&str, &str)> = match target {
             Target::LinuxX64 => X86_64.iter().chain(LINUX).chain(ELF).copied().collect(),
             Target::LinuxAarch64 => AARCH64.iter().chain(LINUX).chain(ELF).copied().collect(),
+            Target::CorgosX64 => X86_64.iter().chain(CORGOS).chain(ELF).copied().collect(),
+            Target::CorgosAarch64 => AARCH64.iter().chain(CORGOS).chain(ELF).copied().collect(),
             Target::MacOSAarch64 => AARCH64
                 .iter()
                 .chain(MACOS)

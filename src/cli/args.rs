@@ -303,6 +303,10 @@ pub(crate) struct Codegen {
     pub(crate) wasm_exceptions: bool,
     pub(crate) wasm_atomics: bool,
     pub(crate) strict_align: bool,
+    /// `-ffunction-sections`.
+    pub(crate) function_sections: bool,
+    /// `-fdata-sections`.
+    pub(crate) data_sections: bool,
     pub(crate) jump_tables: bool,
     pub(crate) conserve_stack: bool,
     pub(crate) zero_init_in_bss: bool,
@@ -360,6 +364,8 @@ impl Default for Codegen {
             wasm_exceptions: false,
             wasm_atomics: false,
             strict_align: false,
+            function_sections: false,
+            data_sections: false,
             jump_tables: true,
             conserve_stack: false,
             zero_init_in_bss: true,
@@ -447,6 +453,9 @@ pub(crate) struct Link {
     pub(crate) symbolic_functions: bool,
     /// `--emit-relocs`: keep the resolved relocations in the image.
     pub(crate) emit_relocs: bool,
+    /// `--no-dynamic-linker`: a position-independent executable names no
+    /// program interpreter.
+    pub(crate) no_interp: bool,
     /// The last of GNU ld's `--gc-sections` / `--no-gc-sections` and
     /// ld64's `-dead_strip`, if any; [`Cli::gc_sections`] applies it.
     pub(crate) gc_sections: Option<bool>,
@@ -578,6 +587,7 @@ impl Default for Link {
             symbolic: false,
             symbolic_functions: false,
             emit_relocs: false,
+            no_interp: false,
             gc_sections: None,
             export_all: false,
             export_data: false,
@@ -826,7 +836,7 @@ impl Cli {
                 )
             } else if link.lib_names().next().is_some() {
                 (String::from("-l"), "a -T link takes its archives by path")
-            } else if link.fix_cortex_a53_843419 && !matches!(self.target, Target::LinuxAarch64) {
+            } else if link.fix_cortex_a53_843419 && !matches!(self.target, Target::ElfAarch64(_)) {
                 (
                     String::from("--fix-cortex-a53-843419"),
                     "it applies to AArch64 code",
@@ -834,6 +844,12 @@ impl Cli {
             } else {
                 return None;
             }
+        } else if link.no_interp {
+            // TODO: a PIE with a startup that applies its own relocations.
+            (
+                String::from("--no-dynamic-linker"),
+                "without -T only --freestanding makes a static image",
+            )
         } else if link.orphan_handling != badc::OrphanHandling::Place {
             (
                 String::from("--orphan-handling"),
@@ -1668,6 +1684,8 @@ impl Codegen {
         opts.wasm_atomics = self.wasm_atomics;
         opts.frame_larger_than = self.frame_larger_than;
         opts.strict_align = self.strict_align;
+        opts.function_sections = self.function_sections;
+        opts.data_sections = self.data_sections;
         opts.jump_tables = self.jump_tables;
         opts.conserve_stack = self.conserve_stack;
         opts.zero_init_in_bss = self.zero_init_in_bss;

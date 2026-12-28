@@ -1983,7 +1983,7 @@ pub(crate) mod tests {
         // bss size + relocations against .data section symbols are
         // also valid; pin the machine field.
         match target {
-            Target::LinuxX64 | Target::WindowsX64 => {
+            Target::ElfX64(_) | Target::WindowsX64 => {
                 assert_eq!(obj.machine, NativeMachine::X86_64);
             }
             _ => {

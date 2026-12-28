@@ -84,6 +84,10 @@ impl Parser {
             // an alignment fault instead of being fixed up.
             "-mstrict-align" => code.strict_align = true,
             "-mno-strict-align" => code.strict_align = false,
+            "-ffunction-sections" => code.function_sections = true,
+            "-fno-function-sections" => code.function_sections = false,
+            "-fdata-sections" => code.data_sections = true,
+            "-fno-data-sections" => code.data_sections = false,
             // No jump or fused compare-and-jump crosses or ends on a
             // 32-byte boundary.
             "-mbranches-within-32B-boundaries" => code.branches_within_32b = Some(true),

@@ -1,8 +1,9 @@
 pub mod net {
     pub use crate::__net_addr::{
         AddrParseError, IpAddr, Ipv4Addr, Ipv6Addr, Ipv6MulticastScope, SocketAddr, SocketAddrV4,
-        SocketAddrV6, ToSocketAddrs,
+        SocketAddrV6,
     };
+    pub use crate::__net_resolve::ToSocketAddrs;
     use crate::ffi::{CStr, CString, c_char, c_int, c_void};
     use crate::fmt;
     use crate::io::{self, Error, ErrorKind, IoSlice, IoSliceMut, Read, Write};

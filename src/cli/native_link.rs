@@ -1803,7 +1803,7 @@ fn warn_freestanding_imports(cli: &Cli, merged: &badc::MergedNative) {
         || merged.imports.is_empty()
         || !matches!(
             cli.target,
-            badc::Target::LinuxAarch64 | badc::Target::LinuxX64
+            badc::Target::ElfAarch64(_) | badc::Target::ElfX64(_)
         )
     {
         return;

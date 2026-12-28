@@ -76,15 +76,17 @@ impl Analyzer {
                     Target::MacOSAarch64 => 11,
                     Target::LinuxAarch64 | Target::LinuxX64 => 9,
                     Target::WindowsX64 | Target::WindowsAarch64 => 15,
-                    Target::Wasm32 | Target::Wasm64 => 1,
+                    Target::Wasm32 | Target::Wasm64 | Target::CorgosAarch64 | Target::CorgosX64 => {
+                        1
+                    }
                     Target::Wasm32Wasi | Target::Wasm64Wasi => 34,
                 };
                 return Some(ConstVal::Int(ord));
             }
             "ARCH_TYPE" => {
                 let ord = match self.target {
-                    Target::LinuxX64 | Target::WindowsX64 => 32,
-                    Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => 3,
+                    Target::ElfX64(_) | Target::WindowsX64 => 32,
+                    Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => 3,
                     Target::Wasm32 | Target::Wasm32Wasi => 47,
                     Target::Wasm64 | Target::Wasm64Wasi => 48,
                 };

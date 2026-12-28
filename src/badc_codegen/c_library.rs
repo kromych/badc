@@ -59,6 +59,8 @@ impl Target {
             Target::MacOSAarch64 => &tables::MACOS_AARCH64,
             Target::LinuxAarch64 => &tables::LINUX_AARCH64,
             Target::LinuxX64 => &tables::LINUX_X64,
+            Target::CorgosAarch64 => &tables::CORGOS_AARCH64,
+            Target::CorgosX64 => &tables::CORGOS_X64,
             Target::WindowsX64 => &tables::WINDOWS_X64,
             Target::WindowsAarch64 => &tables::WINDOWS_ARM64,
             Target::Wasm32 => &tables::WASM32,

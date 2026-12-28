@@ -3436,6 +3436,47 @@ mod code_mode_tests {
         }
     }
 
+    /// The Intel names of the far transfers and the string operations, with
+    /// the bytes GNU as gives them. `far ptr`, `fword ptr`, and `tbyte ptr`
+    /// make a branch far; `movsd` is the vector move only with a vector
+    /// register.
+    #[test]
+    fn intel_far_transfers_and_double_word_strings_assemble() {
+        #[rustfmt::skip]
+        let cases: &[(&str, &[u8])] = &[
+            ("retf", &[0xcb]),
+            ("retfq", &[0x48, 0xcb]),
+            ("retfd", &[0xcb]),
+            ("retfw", &[0x66, 0xcb]),
+            ("retf 8", &[0xca, 0x08, 0x00]),
+            ("retfq 8", &[0x48, 0xca, 0x08, 0x00]),
+            ("retn", &[0xc3]),
+            ("retn 8", &[0xc2, 0x08, 0x00]),
+            ("jmp fword ptr [rax]", &[0xff, 0x28]),
+            ("jmp far ptr [rax]", &[0xff, 0x28]),
+            ("jmp tbyte ptr [rax]", &[0x48, 0xff, 0x28]),
+            ("call fword ptr [r8 + 8]", &[0x41, 0xff, 0x58, 0x08]),
+            ("jmp qword ptr [rax]", &[0xff, 0x20]),
+            ("call qword ptr [rax]", &[0xff, 0x10]),
+            ("movsd", &[0xa5]),
+            ("rep movsd", &[0xf3, 0xa5]),
+            ("cmpsd", &[0xa7]),
+            ("repe cmpsd", &[0xf3, 0xa7]),
+            ("rep stosd", &[0xf3, 0xab]),
+            ("lodsd", &[0xad]),
+            ("repne scasd", &[0xf2, 0xaf]),
+            ("insd", &[0x6d]),
+            ("outsd", &[0x6f]),
+            ("movsd xmm0, qword ptr [rax]", &[0xf2, 0x0f, 0x10, 0x00]),
+            ("cmpsd xmm0, xmm1, 2", &[0xf2, 0x0f, 0xc2, 0xc1, 0x02]),
+            ("data16 lgdt [rax]", &[0x66, 0x0f, 0x01, 0x10]),
+        ];
+        for &(src, bytes) in cases {
+            let text = alloc::format!(".intel_syntax noprefix\n{src}\n");
+            assert_eq!(assemble(&text), bytes, "{src}");
+        }
+    }
+
     /// GNU as refuses these: a rounding control on a form without it, on a
     /// packed form under 512 bits, or with a memory operand; a gather with no
     /// mask or a zeroing one; a vector index outside a gather or scatter.

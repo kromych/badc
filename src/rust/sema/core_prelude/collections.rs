@@ -11,9 +11,11 @@ pub mod collections {
     pub mod btree_set {
         pub use crate::__btree_set::*;
     }
+    #[cfg(any(unix, windows))]
     pub mod hash_map {
         pub use crate::__hash_map::*;
     }
+    #[cfg(any(unix, windows))]
     pub mod hash_set {
         pub use crate::__hash_set::*;
     }
@@ -27,7 +29,9 @@ pub mod collections {
     pub use self::binary_heap::BinaryHeap;
     pub use self::btree_map::BTreeMap;
     pub use self::btree_set::BTreeSet;
+    #[cfg(any(unix, windows))]
     pub use self::hash_map::HashMap;
+    #[cfg(any(unix, windows))]
     pub use self::hash_set::HashSet;
     pub use self::linked_list::LinkedList;
     pub use self::vec_deque::VecDeque;

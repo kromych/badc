@@ -367,9 +367,9 @@ impl<'a> RelocWriter<'a> {
         }
         // The table slots stay zero; the entry's relocations carry the
         // values.
-        if let Some((e, base)) = layout.jt_placement {
-            let tables = &build.rodata.bytes[..build.rodata.tables_len() as usize];
-            append_at(&mut carve.table.entries[e], base, tables);
+        for p in &layout.jt_placements {
+            let tables = &build.rodata.bytes[p.range.start as usize..p.range.end as usize];
+            append_at(&mut carve.table.entries[p.entry], p.base, tables);
         }
         for (k, placed) in layout.literal_placements.iter().enumerate() {
             if let Some((e, base)) = *placed {

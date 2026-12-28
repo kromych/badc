@@ -233,7 +233,7 @@ pub(crate) fn frame_pointer_free(
     native: &super::NativeOptions,
 ) -> bool {
     use crate::badc_codegen::op::Intrinsic as I;
-    if target != Target::LinuxAarch64 || native.omit_frame_pointer != Some(true) {
+    if !matches!(target, Target::ElfAarch64(_)) || native.omit_frame_pointer != Some(true) {
         return false;
     }
     let abi = target.abi_for(func.conv);
@@ -341,7 +341,7 @@ pub(crate) fn compute_frame_with_tail_calls(
     };
     // The allocator gave x29 out on `frame_pointer_free`'s decision, which
     // rules out everything below; the frame follows that decision.
-    let omit_fp = func.frees_rbp && target == Target::LinuxAarch64;
+    let omit_fp = func.frees_rbp && matches!(target, Target::ElfAarch64(_));
     debug_assert!(
         !omit_fp
             || !(dynamic_sp

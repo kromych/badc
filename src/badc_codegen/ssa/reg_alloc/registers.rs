@@ -97,7 +97,7 @@ impl RegBanks {
                     .unwrap_or(self.callee_gprs.len());
                 self.callee_gprs.insert(pos, 5);
             }
-        } else if target == Target::LinuxAarch64 && !fixed.has_gpr(29) {
+        } else if matches!(target, Target::ElfAarch64(_)) && !fixed.has_gpr(29) {
             self.callee_gprs.push(29);
         }
         self
@@ -166,11 +166,11 @@ impl RegBanks {
 /// System V.
 pub(crate) fn fp_callee_saved(target: Target, r: u8) -> bool {
     match target {
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => {
             (8..=15).contains(&r)
         }
         Target::WindowsX64 => (6..=15).contains(&r),
-        Target::LinuxX64
+        Target::ElfX64(_)
         | Target::Wasm32
         | Target::Wasm32Wasi
         | Target::Wasm64
@@ -211,7 +211,7 @@ pub(crate) fn naked_kept_regs(func: &FunctionSsa, target: Target) -> (u32, u32) 
     let (mut gpr, mut fpr) = preserved_regs(row, FixedRegs::NONE);
     let int_mask = |regs: &[u8]| regs.iter().fold(0u32, |m, &r| m | 1 << r);
     if func.is_variadic {
-        gpr |= int_mask(abi.int_arg_regs) | u32::from(row == Target::LinuxX64);
+        gpr |= int_mask(abi.int_arg_regs) | u32::from(matches!(row, Target::ElfX64(_)));
         fpr |= (1u32 << if abi.position_indexed_args { 4 } else { 8 }) - 1;
     }
     if func.indirect_result_slot != 0 {
@@ -262,7 +262,7 @@ pub(crate) fn used_volatile_gprs(
     let mut used = 0;
     let abi = row.abi();
     if func.is_variadic {
-        used |= mask(abi.int_arg_regs) | u32::from(row == Target::LinuxX64);
+        used |= mask(abi.int_arg_regs) | u32::from(matches!(row, Target::ElfX64(_)));
     }
     if func.indirect_result_slot != 0 {
         used |= if arm {
@@ -736,7 +736,7 @@ impl Rows {
     /// decisions.
     fn for_target(target: Target) -> Self {
         match target {
-            Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => Self {
+            Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::WindowsAarch64 => Self {
                 // AAPCS64 caller-saved (volatile) registers: x0..x7
                 // are the arg / return regs, x8 is the indirect-return
                 // slot, x9..x15 are general scratch. A single flat
@@ -767,7 +767,7 @@ impl Rows {
                 caller_fprs: &[],
                 fp_scratch: &[],
             },
-            Target::LinuxX64 => Self {
+            Target::ElfX64(_) => Self {
                 // System V x86_64. Callee-saved: rbx, r12, r13, r14,
                 // r15. Caller-saved: rax, the argument registers rdi,
                 // rsi, rdx, rcx, r8, r9, and r10 and r11 last, which a

@@ -30,6 +30,8 @@ pub const DT_RUNPATH: u64 = 29;
 pub const DT_REL: u64 = 17;
 pub const DT_RELSZ: u64 = 18;
 pub const DT_RELENT: u64 = 19;
+pub const DT_RELACOUNT: u64 = 0x6fff_fff9;
+pub const DT_RELCOUNT: u64 = 0x6fff_fffa;
 pub const DT_INIT: u64 = 12;
 pub const DT_FINI: u64 = 13;
 pub const DT_PREINIT_ARRAY: u64 = 32;
@@ -486,6 +488,9 @@ pub struct DynAddrs {
     /// The dynamic relocation table carries explicit addends
     /// (`DT_RELA`); i386 uses `DT_REL`.
     pub use_rela: bool,
+    /// How many relative relocations the table begins with, which a loader
+    /// applies without a look at their types and symbols.
+    pub relative_count: u64,
     pub relr: Option<(u64, u64)>,
     pub verdef: Option<(u64, u16)>,
     pub versym: Option<u64>,
@@ -625,6 +630,14 @@ pub fn build_dynamic(a: &DynAddrs, class: ElfClass) -> Vec<u8> {
     }
     if let Some(v) = a.versym {
         tags.push((DT_VERSYM, v));
+    }
+    if a.relative_count > 0 {
+        let tag = if a.use_rela {
+            DT_RELACOUNT
+        } else {
+            DT_RELCOUNT
+        };
+        tags.push((tag, a.relative_count));
     }
     if let Some((addr, size)) = a.relr {
         tags.push((DT_RELR, addr));

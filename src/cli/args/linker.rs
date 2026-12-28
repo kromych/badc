@@ -212,6 +212,7 @@ impl Parser {
                 );
             }
             "--emit-relocs" => link.emit_relocs = true,
+            "--no-dynamic-linker" => link.no_interp = true,
             "--gc-sections" | "-dead_strip" => link.gc_sections = Some(true),
             "--no-gc-sections" => link.gc_sections = Some(false),
             // GNU ld's `--out-implib`: a PE DLL's import library, as link.exe

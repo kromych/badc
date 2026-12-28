@@ -123,6 +123,8 @@ struct LdArgs {
     interp: Option<String>,
     /// `--no-dynamic-linker`: a dynamic executable names no interpreter.
     no_interp: bool,
+    /// `--export-dynamic` / `-E`.
+    export_dynamic: bool,
     /// `-rpath` / `-R` directories, in command order.
     rpath: Vec<String>,
     /// `DT_RUNPATH` rather than `DT_RPATH`, which is what the
@@ -368,6 +370,7 @@ impl LdArgs {
             eh_frame_hdr: false,
             interp: None,
             no_interp: false,
+            export_dynamic: false,
             rpath: Vec::new(),
             new_dtags: true,
             search_shared: true,
@@ -443,6 +446,8 @@ impl LdArgs {
                 "--apply-dynamic-relocs" => a.apply_dynamic_relocs = true,
                 "--no-apply-dynamic-relocs" => a.apply_dynamic_relocs = false,
                 "--no-dynamic-linker" => (a.interp, a.no_interp) = (None, true),
+                "--export-dynamic" | "-E" => a.export_dynamic = true,
+                "--no-export-dynamic" => a.export_dynamic = false,
                 // The image has these by construction: no unwind table of
                 // the linker's own, and the only veneers, the AArch64
                 // erratum ones, address their targets PC-relative.
@@ -1212,6 +1217,7 @@ fn run_final_link(a: &LdArgs, target: Option<(u16, ElfClass)>) -> i32 {
         map: a.map_path.is_some() || a.print_map,
         shared: a.shared_object,
         entry_override: a.entry.clone(),
+        export_dynamic: a.export_dynamic,
         gc_sections: a.gc_sections,
         undefined: a.undefined.clone(),
         // GNU ld defaults: 2 MiB on x86-64, 64 KiB on aarch64, 4 KiB

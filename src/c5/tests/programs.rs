@@ -8433,6 +8433,8 @@ fn syscall_numbers_on_every_target() {
             crate::Target::MacOSAarch64 => &[None],
             crate::Target::WindowsX64
             | crate::Target::WindowsAarch64
+            | crate::Target::CorgosX64
+            | crate::Target::CorgosAarch64
             | crate::Target::Wasm32
             | crate::Target::Wasm32Wasi
             | crate::Target::Wasm64
@@ -9178,8 +9180,8 @@ fn an_asm_label_replaces_a_header_binding() {
             .expect("compiles");
         crate::Vm::new(program).run().expect("runs")
     };
-    use crate::Target::{LinuxX64, MacOSAarch64, WindowsX64};
-    for target in [LinuxX64, WindowsX64, MacOSAarch64] {
+    use crate::Target;
+    for target in [Target::LinuxX64, Target::WindowsX64, Target::MacOSAarch64] {
         assert_eq!(
             run(format!("{header}{label}{rest}"), target),
             42,
@@ -9197,7 +9199,7 @@ fn an_asm_label_replaces_a_header_binding() {
     let kept = "size_t strlen(const char *) __asm__(\"strlen\");\n\
                 static const char *volatile text = \"abc\";\n\
                 int main(void) { return (int)strlen(text); }\n";
-    assert_eq!(run(format!("{header}{kept}"), LinuxX64), 3);
+    assert_eq!(run(format!("{header}{kept}"), Target::LinuxX64), 3);
 }
 
 /// The tests that time a pass against a larger input; the test runner

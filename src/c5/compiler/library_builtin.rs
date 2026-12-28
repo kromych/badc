@@ -191,7 +191,7 @@ impl Compiler {
                 use crate::badc_codegen::target::Target;
                 match self.target {
                     Target::WindowsX64 | Target::WindowsAarch64 => unsigned_ty(Ty::Short as i64),
-                    Target::LinuxX64 | Target::LinuxAarch64 => unsigned_ty(Ty::Int as i64),
+                    Target::ElfX64(_) | Target::ElfAarch64(_) => unsigned_ty(Ty::Int as i64),
                     Target::MacOSAarch64
                     | Target::Wasm32
                     | Target::Wasm32Wasi

@@ -65,6 +65,9 @@ pub(crate) fn check(src: &str, target: Option<Target>, flags: &[&str]) -> Result
         Target::LinuxAarch64 => "aarch64-unknown-linux-gnu",
         Target::WindowsX64 => "x86_64-pc-windows-msvc",
         Target::WindowsAarch64 => "aarch64-pc-windows-msvc",
+        // The nearest that rustc has.
+        Target::CorgosX64 => "x86_64-unknown-none",
+        Target::CorgosAarch64 => "aarch64-unknown-none",
         Target::Wasm32 => "wasm32-unknown-unknown",
         Target::Wasm32Wasi => "wasm32-wasip1",
         Target::Wasm64 => "wasm64-unknown-unknown",

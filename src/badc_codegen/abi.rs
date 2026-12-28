@@ -1030,8 +1030,8 @@ impl Target {
     /// relocation shapes or type widths changes.
     pub fn abi_row(self, conv: CallConv) -> Target {
         match (self, conv) {
-            (Target::LinuxX64 | Target::WindowsX64, CallConv::Ms) => Target::WindowsX64,
-            (Target::LinuxX64 | Target::WindowsX64, CallConv::SysV) => Target::LinuxX64,
+            (Target::ElfX64(_) | Target::WindowsX64, CallConv::Ms) => Target::WindowsX64,
+            (Target::ElfX64(_) | Target::WindowsX64, CallConv::SysV) => Target::LinuxX64,
             _ => self,
         }
     }
@@ -1084,7 +1084,7 @@ impl Target {
                 sibling_calls: true,
                 fixed_regs: FixedRegs::NONE,
             },
-            Target::LinuxAarch64 => Abi {
+            Target::ElfAarch64(_) => Abi {
                 arch: Arch::Aarch64,
                 int_arg_regs: AARCH64_INT_ARGS,
                 shadow_space: 0,
@@ -1104,7 +1104,7 @@ impl Target {
                 sibling_calls: true,
                 fixed_regs: FixedRegs::NONE,
             },
-            Target::LinuxX64 => Abi {
+            Target::ElfX64(_) => Abi {
                 arch: Arch::X86_64,
                 int_arg_regs: SYSV_INT_ARGS,
                 shadow_space: 0,
@@ -1197,8 +1197,8 @@ impl Target {
         match self {
             Target::WindowsX64 | Target::WindowsAarch64 | Target::Wasm32 | Target::Wasm32Wasi => 4,
             Target::MacOSAarch64
-            | Target::LinuxAarch64
-            | Target::LinuxX64
+            | Target::ElfAarch64(_)
+            | Target::ElfX64(_)
             | Target::Wasm64
             | Target::Wasm64Wasi => 8,
         }

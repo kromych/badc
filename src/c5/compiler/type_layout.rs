@@ -254,7 +254,7 @@ impl Compiler {
     /// or returns an SVE value, or names `aarch64_sve_pcs`.
     pub(super) fn variant_pcs_names(&mut self) -> Vec<alloc::string::String> {
         let mut names = core::mem::take(&mut self.assembly.asm_variant_pcs);
-        if self.target != Target::LinuxAarch64 {
+        if !matches!(self.target, Target::ElfAarch64(_)) {
             return names;
         }
         let sve = |t: i64| self.sve_type_of(t).is_some();
@@ -393,7 +393,7 @@ impl Compiler {
     /// System V AMD64 3.5.7 defines `va_list` as an array of one record.
     /// AAPCS64 Appendix B defines it as the record itself.
     pub(super) fn va_list_is_array(&self) -> bool {
-        self.target == Target::LinuxX64
+        matches!(self.target, Target::ElfX64(_))
     }
 
     pub(super) fn builtin_va_list_tag(&mut self) -> i64 {
@@ -419,7 +419,7 @@ impl Compiler {
         let ptr = self.ptr_level(crate::badc_codegen::types::void_ty());
         let uint = unsigned_ty(Ty::Int as i64);
         let (tag, fields, size): (&str, &[(&str, usize, i64)], usize) = match self.target {
-            Target::LinuxX64 => (
+            Target::ElfX64(_) => (
                 "__va_list_tag",
                 &[
                     ("gp_offset", 0, uint),
@@ -429,7 +429,7 @@ impl Compiler {
                 ],
                 24,
             ),
-            Target::LinuxAarch64 => (
+            Target::ElfAarch64(_) => (
                 "__va_list",
                 &[
                     ("__stack", 0, ptr),

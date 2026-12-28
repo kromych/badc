@@ -293,10 +293,52 @@ pub(crate) struct CallSummaries {
     ext_sized_arg0: BTreeSet<i64>,
 }
 
+/// How far an address is from a value that it is formed from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Distance {
+    Bytes(i64),
+    /// Not one number of bytes.
+    Any,
+}
+
+impl Distance {
+    fn plus(self, k: Option<i64>) -> Self {
+        match (self, k) {
+            (Distance::Bytes(d), Some(k)) => {
+                d.checked_add(k).map_or(Distance::Any, Distance::Bytes)
+            }
+            _ => Distance::Any,
+        }
+    }
+
+    fn or(self, other: Self) -> Self {
+        if self == other { self } else { Distance::Any }
+    }
+}
+
+/// The phis that lead to an address, each with its distance on all the ways met
+/// so far: where a loop steps the address, on that of the next iteration as
+/// well. A distance only goes from one number of bytes to any, so that a phi is
+/// followed at most twice. Each cycle of values goes through a phi, and other
+/// values are followed on each way to them.
+#[derive(Default)]
+struct FollowedPhis(BTreeMap<ValueId, Distance>);
+
+impl FollowedPhis {
+    /// The distance at which `phi`, met at `d`, is to be followed; `None` if that
+    /// has been done.
+    fn meet(&mut self, phi: ValueId, d: Distance) -> Option<Distance> {
+        let old = self.0.get(&phi).copied();
+        let all = old.map_or(d, |old| old.or(d));
+        self.0.insert(phi, all);
+        (old != Some(all)).then_some(all)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AddrRoot {
     OwnFrame,
-    Param(usize, Option<i64>),
+    Param(usize, Distance),
     Object(i64),
     ExternGlobal,
     Unknown,
@@ -320,9 +362,13 @@ fn trace_addr_roots(
     variable_off: bool,
 ) -> Vec<AddrRoot> {
     let mut roots: Vec<AddrRoot> = Vec::new();
-    let mut work: Vec<(ValueId, Option<i64>, u8)> =
-        alloc::vec![(v, if variable_off { None } else { Some(0) }, 0)];
-    let mut visited: Vec<(ValueId, bool)> = Vec::new();
+    let start = match variable_off {
+        true => Distance::Any,
+        false => Distance::Bytes(0),
+    };
+    let mut work: Vec<(ValueId, Distance, u8)> = alloc::vec![(v, start, 0)];
+    let mut phis = FollowedPhis::default();
+    let mut steps = 0;
     let push_root = |roots: &mut Vec<AddrRoot>, r: AddrRoot| -> bool {
         if r == AddrRoot::Unknown || roots.len() >= MAX_ROOTS {
             roots.clear();
@@ -335,14 +381,10 @@ fn trace_addr_roots(
         true
     };
     while let Some((cur, off, depth)) = work.pop() {
-        if depth > 12 || visited.len() > 32 {
+        steps += 1;
+        if depth > 12 || steps > 64 {
             return alloc::vec![AddrRoot::Unknown];
         }
-        let key = (cur, off.is_some());
-        if visited.contains(&key) {
-            continue;
-        }
-        visited.push(key);
         match func.insts.get(cur as usize) {
             Some(&Inst::LocalAddr(_)) => {
                 if !push_root(&mut roots, AddrRoot::OwnFrame) {
@@ -380,14 +422,14 @@ fn trace_addr_roots(
                 lhs,
                 rhs_imm,
             }) => {
-                work.push((lhs, off.and_then(|o| o.checked_add(rhs_imm)), depth + 1));
+                work.push((lhs, off.plus(Some(rhs_imm)), depth + 1));
             }
             Some(&Inst::BinopI {
                 op: BinOp::Sub,
                 lhs,
                 rhs_imm,
             }) => {
-                work.push((lhs, off.and_then(|o| o.checked_sub(rhs_imm)), depth + 1));
+                work.push((lhs, off.plus(rhs_imm.checked_neg()), depth + 1));
             }
             Some(&Inst::Binop {
                 op: BinOp::Add,
@@ -395,9 +437,9 @@ fn trace_addr_roots(
                 rhs,
             }) => {
                 if looks_like_ptr_base(func, lhs) && is_definite_int(func, rhs, 4) {
-                    work.push((lhs, None, depth + 1));
+                    work.push((lhs, Distance::Any, depth + 1));
                 } else if looks_like_ptr_base(func, rhs) && is_definite_int(func, lhs, 4) {
-                    work.push((rhs, None, depth + 1));
+                    work.push((rhs, Distance::Any, depth + 1));
                 } else {
                     return alloc::vec![AddrRoot::Unknown];
                 }
@@ -408,7 +450,7 @@ fn trace_addr_roots(
                 rhs,
             }) => {
                 if looks_like_ptr_base(func, lhs) && is_definite_int(func, rhs, 4) {
-                    work.push((lhs, None, depth + 1));
+                    work.push((lhs, Distance::Any, depth + 1));
                 } else {
                     return alloc::vec![AddrRoot::Unknown];
                 }
@@ -420,7 +462,7 @@ fn trace_addr_roots(
                 amount,
                 ..
             }) if amount > 0 && amount < 64 => {
-                work.push((lhs, None, depth + 1));
+                work.push((lhs, Distance::Any, depth + 1));
             }
             Some(&Inst::Select { a, b, .. }) => {
                 work.push((a, off, depth + 1));
@@ -430,6 +472,9 @@ fn trace_addr_roots(
                 if incoming.is_empty() || incoming.len() > 8 {
                     return alloc::vec![AddrRoot::Unknown];
                 }
+                let Some(off) = phis.meet(cur, off) else {
+                    continue;
+                };
                 for &(_, inc) in incoming {
                     if inc == NO_VALUE {
                         return alloc::vec![AddrRoot::Unknown];
@@ -751,7 +796,7 @@ impl CallSummaries {
                     for &r in roots {
                         match r {
                             AddrRoot::OwnFrame => {}
-                            AddrRoot::Param(idx, Some(off)) => {
+                            AddrRoot::Param(idx, Distance::Bytes(off)) => {
                                 if let Some(w) = width
                                     && w > 0
                                     && let Some(lo) = off.checked_add(disp)
@@ -762,7 +807,7 @@ impl CallSummaries {
                                     sum.set_param_any(idx);
                                 }
                             }
-                            AddrRoot::Param(idx, None) => {
+                            AddrRoot::Param(idx, Distance::Any) => {
                                 sum.set_param_any(idx);
                             }
                             AddrRoot::Object(start) => {
@@ -973,7 +1018,7 @@ impl CallSummaries {
                         for &r in roots {
                             match r {
                                 AddrRoot::OwnFrame => {}
-                                AddrRoot::Param(q, Some(delta)) => match pw {
+                                AddrRoot::Param(q, Distance::Bytes(delta)) => match pw {
                                     ParamWrite::None => {}
                                     ParamWrite::Any => {
                                         edge_changed |= caller.set_param_any(q);
@@ -990,7 +1035,7 @@ impl CallSummaries {
                                         }
                                     }
                                 },
-                                AddrRoot::Param(q, None) => {
+                                AddrRoot::Param(q, Distance::Any) => {
                                     edge_changed |= caller.set_param_any(q);
                                 }
                                 AddrRoot::Object(start) => {
@@ -2883,6 +2928,98 @@ mod tests {
         let ai = alias.slice(&f, 7, 24, 8, 2, true);
         let aj = alias.slice(&f, 9, 24, 8, 2, true);
         assert!(alias.disjoint(&f, &ai, &aj));
+    }
+
+    /// A store through a phi writes at the distance of each way to the phi, and
+    /// at any where a loop steps the address.
+    #[test]
+    fn a_summary_covers_each_iteration_that_steps_a_pointer() {
+        let phi = |of: &[ValueId]| Inst::Phi {
+            incoming: (0..).zip(of.iter().copied()).collect(),
+            kind: LoadKind::I64,
+        };
+        let by = |lhs, k: i64| binop_i(BinOp::Add, lhs, k);
+        let ranges = |of: &[(i64, i64)]| ParamWrite::Ranges(of.to_vec());
+        for (what, insts, at, written) in [
+            // Phi 1 starts at the parameter, and its next value is 2.
+            ("up", vec![phi(&[0, 2]), by(1, 4)], 1, ParamWrite::Any),
+            ("down", vec![phi(&[0, 2]), by(1, -4)], 1, ParamWrite::Any),
+            (
+                "by a subtraction",
+                vec![phi(&[0, 2]), binop_i(BinOp::Sub, 1, 4)],
+                2,
+                ParamWrite::Any,
+            ),
+            // Phi 1 is the outer loop's and phi 2 the inner one's.
+            (
+                "in the inner loop",
+                vec![phi(&[0, 2]), phi(&[1, 3]), by(2, 4)],
+                2,
+                ParamWrite::Any,
+            ),
+            (
+                "around the inner loop",
+                vec![phi(&[0, 4]), phi(&[1, 2]), by(2, 8), by(1, 4)],
+                3,
+                ParamWrite::Any,
+            ),
+            // The loop swaps two pointers, and steps one of them or none.
+            (
+                "from one phi to the other",
+                vec![by(0, 16), phi(&[0, 3]), phi(&[1, 4]), by(2, 4)],
+                3,
+                ParamWrite::Any,
+            ),
+            (
+                "none, swapped",
+                vec![by(0, 16), phi(&[0, 3]), phi(&[1, 2])],
+                2,
+                ranges(&[(0, 4), (16, 20)]),
+            ),
+            (
+                "none, one of two",
+                vec![by(0, 8), phi(&[0, 1])],
+                2,
+                ranges(&[(0, 4), (8, 12)]),
+            ),
+            (
+                "none, the same",
+                vec![phi(&[0, 2]), by(1, 0)],
+                2,
+                ranges(&[(0, 4)]),
+            ),
+        ] {
+            let mut insts = [vec![param(0)], insts].concat();
+            insts.push(store(at, 0, StoreKind::I32));
+            let mut callee = func(insts);
+            (callee.ent_pc, callee.n_params) = (10, 1);
+            // The same through a call, 32 bytes on.
+            let mut through = func(vec![
+                param(0),
+                by(0, 32),
+                Inst::Call {
+                    target_pc: 10,
+                    call: alloc::boxed::Box::new(crate::badc_codegen::ir::CallOperands {
+                        args: vec![1],
+                        fixed_args: 1,
+                        ..Default::default()
+                    }),
+                },
+            ]);
+            (through.ent_pc, through.n_params) = (20, 1);
+            let sums = CallSummaries::compute_unit(&[callee, through], &[]);
+            let moved = match &written {
+                ParamWrite::Ranges(of) => {
+                    ranges(&of.iter().map(|r| (r.0 + 32, r.1 + 32)).collect::<Vec<_>>())
+                }
+                any => any.clone(),
+            };
+            for (entry, written) in [(10, written), (20, moved)] {
+                let sum = sums.for_call(entry, None).unwrap();
+                assert!(!sum.any_mem, "{what}");
+                assert_eq!(sum.param_writes, [written], "{what}, {entry}");
+            }
+        }
     }
 
     #[test]

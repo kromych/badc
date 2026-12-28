@@ -15007,6 +15007,50 @@ long forward_const_across_ro(struct State *s) {
     );
 }
 
+/// A callee writes the elements after the first through a pointer that it
+/// steps. Its caller reads one of them again after the call: a constant that it
+/// stored there before does not stand for it, nor does a read ahead of a loop.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
+#[test]
+fn x64_an_element_that_a_callee_reaches_by_steps_is_read_after_the_call() {
+    for body in [
+        "while (n--) *p++ = n;",
+        "p += 4; while (n--) *--p = n;",
+        "for (; n > 0; n--) for (int k = 0; k < 2; k++) *p++ = n;",
+        "for (long *q = p; n > 0; n--, p += 2, q = p) for (; q < p + 2; q++) *q = n;",
+        "for (long *q = p + 1, *t; n--; t = p, p = q, q = t + 2) *p = n;",
+        "steps(p, n);",
+    ] {
+        let src = format!(
+            "__attribute__((noinline)) static void steps(long *p, long n) {{ while (n--) *p++ = n; }}
+             __attribute__((noinline)) static void callee(long *p, long n) {{ {body} }}
+             long after_a_store(long n) {{
+                 long s[4];
+                 s[0] = 1; s[1] = 2; s[2] = 3; s[3] = 4;
+                 callee(s, n);
+                 return s[2];
+             }}
+             long in_a_loop(long *s, long n) {{
+                 long sum = 0;
+                 for (long i = 0; i < n; i++) {{ callee(s, 4); sum += s[2]; }}
+                 return sum;
+             }}"
+        );
+        for name in ["after_a_store", "in_a_loop"] {
+            let code = x64(&src, name);
+            let call = code.iter().position(|i| i.op == 0xE8).expect("a call");
+            // `mov` and `add` from `16(base)`, or from `s` in the frame.
+            let reads = |i: &X64Insn| {
+                matches!(i.op, 0x8B | 0x03) && i.modrm.is_some_and(|m| m >> 6 != 3) && i.disp >= 16
+            };
+            assert!(
+                code[call..].iter().any(reads),
+                "{name} with {body}: {code:x?}"
+            );
+        }
+    }
+}
+
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn indirect_tail_calls_lower_as_sibling_jumps_on_x64_and_a64() {

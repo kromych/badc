@@ -413,6 +413,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("always_inline_returns_an_aggregate_from_any_address.c", 0),
     row("noreturn_calls_end_their_block.c", 0),
     row("read_before_store_promotes.c", 0),
+    row("reads_after_a_callee_steps_a_pointer.c", 0),
     row("queens.c", 0),
     row("inline_keyword_uncaps.c", 0),
     row("inline_transitive_body_cap.c", 0),

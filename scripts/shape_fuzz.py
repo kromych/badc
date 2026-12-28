@@ -48,6 +48,10 @@ The generators:
   pressure      more values live in a loop than there are registers, of every
                 width and in floating point, with divisors and wide constants
                 that recur, memory operands, selects, and calls
+  pointers      functions that write and read through pointers that their loops
+                step, up, down, in inner loops, by turns, and in the functions
+                that they call, into an object that the caller reads and
+                writes on both sides of the call
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -1292,6 +1296,117 @@ def gen_iterators(rnd):
     return Case({"main.c": src + "        }\n    return 0;\n}\n"}, ["-O1"] + SANITIZE)
 
 
+# --- pointers ----------------------------------------------------------------
+
+
+def gen_pointers(rnd):
+    serial = itertools.count()
+    ty = rnd.choice(["unsigned char", "unsigned short", "unsigned", "unsigned long long", "double"])
+    fields = rnd.random() < 0.3
+    # How far from its parameter each function reaches, in elements.
+    reach = {}
+
+    def of(element):
+        return f"({element}){rnd.choice(['.a', '.b'])}" if fields else element
+
+    def value(names):
+        return rnd.choice([*names, "n", str(rnd.randrange(1, 200))])
+
+    def access(at):
+        return of(rnd.choice([f"*{at}", f"{at}[{rnd.randrange(-2, 3)}]"]))
+
+    # A statement of a loop's body, how far it moves a pointer, and how far from
+    # one it reaches.
+    def store(depth, ptrs, names, pad):
+        at, other = rnd.choice(ptrs), rnd.choice(ptrs)
+        shape = rnd.randrange(6)
+        if shape == 0:
+            return f"{pad}{of(f'*{at}' + rnd.choice(['++', '--']))} = (T)({value(names)});\n", 1, 0
+        if shape == 1:
+            return f"{pad}{access(at)} = (T)((U){access(other)} + {value(names)});\n", 0, 2
+        if shape == 2 and depth:
+            count = rnd.randrange(1, 4)
+            k = f"k{next(serial)}"
+            head = rnd.choice([f"for (long {k} = 0; {k} < {count}; {k}++)", f"for (long {k} = {count}; {k}--;)"])
+            body, move, out = block(depth - 1, ptrs, [*names, k], pad + "    ")
+            return f"{pad}{head} {{\n{body}{pad}}}\n", move * count, out
+        if shape == 3 and rnd.random() < 0.5:
+            count = rnd.randrange(1, 3)
+            return f"{pad}memset({at}, 0, {count} * sizeof *{at});\n", 0, count
+        return f"{pad}{access(at)} = (T)({value(names)} + {value(names)});\n", 0, 2
+
+    def step(depth, ptrs, names, pad):
+        at, other = rnd.choice(ptrs), rnd.choice(ptrs)
+        by, sign = rnd.randrange(1, 4), rnd.choice("+-")
+        text = rnd.choice([
+            f"{at} {sign}= {by};", f"{at} {sign}= {by};", f"if ({rnd.choice([*names, 'n'])} & 1) {at} {sign}= {by};",
+            f"{at} = {rnd.choice([*names, 'n'])} & 1 ? {at} {sign} {by} : {other};",
+            f"{{ E *t = {at}; {at} = {other}; {other} = t {sign} {by}; }}",
+        ])
+        return f"{pad}{text}\n", by, 0
+
+    def read(depth, ptrs, names, pad):
+        at = rnd.choice(ptrs)
+        if reach and rnd.random() < 0.5:
+            name = rnd.choice([*reach])
+            return f"{pad}sum += {name}({at} + 1, n - 1);\n", 0, reach[name] + 1
+        return f"{pad}sum = sum * 7 + (U){access(at)};\n", 0, 2
+
+    def block(depth, ptrs, names, pad):
+        parts = [make(depth, ptrs, names, pad) for make in (store, step, rnd.choice([store, step, read]))]
+        rnd.shuffle(parts)
+        return "".join(p[0] for p in parts), sum(p[1] for p in parts), max(p[2] for p in parts)
+
+    def callee(name):
+        """A function whose loop runs at most three times."""
+        starts = [rnd.randrange(-2, 3) for _ in range(rnd.randrange(1, 3))]
+        body, move, out = block(1, ["p", "q"][:len(starts)], ["i"], "        ")
+        head = rnd.choice(["for (long i = 0; i < n; i++)", "for (long i = n; i-- > 0;)"])
+        text = f"static __attribute__((noinline)) U {name}(E *p, long n) {{\n    U sum = 1;\n"
+        text += "".join(f"    E *q = p + {c};\n" for c in starts[1:]) + (f"    p += {starts[0]};\n" if starts[0] else "")
+        if rnd.random() < 0.2:
+            text += f"    if (n > 1) sum += {name}(p + 1, n - 1);\n"
+            out += 3 * (abs(starts[0]) + 1)
+        reach[name] = 2 + 3 * move + out
+        return f"{text}    {head} {{\n{body}    }}\n    return sum;\n}}\n"
+
+    def caller(name, at):
+        callees = [rnd.choice([*reach]) for _ in range(2)]
+        z = [of(f"z[{at + rnd.randrange(-4, 5)}]") for _ in range(6)]
+        first = "".join(f"    {e} = {rnd.randrange(1, 250)};\n" for e in z[:4])
+        again = "".join(f"    {e} = {rnd.randrange(1, 250)};\n" for e in z[:4])
+        call = f"sum += {callees[0]}(z + {at + rnd.randrange(-1, 2)}, n);"
+        reads = "".join(f"    sum = sum * 31 + (U){e};\n" for e in z)
+        body = first + rnd.choice([
+            f"    {call}\n{reads}",
+            f"    for (int i = 0; i < 3; i++) {{\n        {call}\n        sum = sum * 31 + (U){z[0]};\n    }}\n",
+            f"    {call}\n{again}    sum += {callees[1]}(z + {at}, n);\n{reads}",
+            f"    U old = (U){z[0]} + (U){z[5]};\n    {call}\n    sum += old * 3;\n{reads}",
+            f"    for (int i = 0; i < 4; i++) {{\n        {z[1]} += 1;\n        if (i & 1) {call}\n"
+            f"        sum += (U){z[1]} * i;\n    }}\n{reads}",
+        ])
+        all_of = "    for (int i = 0; i < SIZE; i++) sum = sum * 31 + (U)" + of("z[i]") + ";\n"
+        where = rnd.randrange(3)
+        if where == 0:
+            return f"__attribute__((noinline)) U {name}(long n) {{\n    E z[SIZE];\n    U sum = 0;\n    fill(z);\n{body}    return sum;\n}}\n"
+        if where == 1:
+            text = f"    U sum = 0;\n    fill(z);\n{body}{all_of}    return sum;\n"
+            return f"static E z_{name}[SIZE];\n__attribute__((noinline)) U {name}(long n) {{\n" + re.sub(r"\bz\b", f"z_{name}", text) + "}\n"
+        return (f"static __attribute__((noinline)) U {name}_of(E *z, long n) {{\n    U sum = 0;\n{body}    return sum;\n}}\n"
+                f"U {name}(long n) {{\n    E z[SIZE];\n    fill(z);\n    U sum = {name}_of(z, n);\n{all_of}    return sum;\n}}\n")
+
+    callees = "".join(callee(f"f{k}") for k in range(4))
+    middle = max(reach.values()) + 8
+    callers = "".join(caller(f"g{k}", middle) for k in range(6))
+    src = f"#include <stdio.h>\n#include <string.h>\ntypedef unsigned long long U;\ntypedef {ty} T;\n"
+    src += f"typedef {'struct { T a, b; }' if fields else 'T'} E;\nenum {{ SIZE = {2 * middle} }};\n"
+    each = ("z[i].a = (T)(i * 3 + 1); z[i].b = (T)(i * 5 + 2);" if fields else "z[i] = (T)(i * 3 + 1);")
+    src += f"static void fill(E *z) {{\n    for (int i = 0; i < SIZE; i++) {{ {each} }}\n}}\n"
+    src += callees + callers + "int main(void) {\n    static volatile long ns[] = { 0, 1, 2, 3 };\n    for (int i = 0; i < 4; i++) {\n"
+    src += "".join(f'        printf("g{k}(%ld) = %llu\\n", ns[i], g{k}(ns[i]));\n' for k in range(6))
+    return Case({"main.c": src + "    }\n    return 0;\n}\n"}, ["-O1"] + SANITIZE)
+
+
 # --- pressure ----------------------------------------------------------------
 
 
@@ -1477,6 +1592,7 @@ GENERATORS = {
     "rotates": gen_rotates,
     "iterators": gen_iterators,
     "pressure": gen_pressure,
+    "pointers": gen_pointers,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }

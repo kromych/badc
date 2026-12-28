@@ -8015,6 +8015,24 @@ fn the_code_after_a_vector_loop_runs_with_the_upper_halves_clean() {
     }
 }
 
+/// x86-64: the register of a returned zero vector of 256 bits is cleared
+/// whole. A legacy SSE instruction leaves its upper half as the caller had it.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_returned_zero_vector_clears_the_upper_half() {
+    const SRC: &str = "typedef int v8si __attribute__((vector_size(32)));\n\
+typedef struct { v8si v; } holder;\n\
+v8si zero(void) { v8si z = {0}; return z; }\n\
+holder held(void) { holder z = {{0}}; return z; }\n\
+v8si chosen(int c, const v8si *p) { v8si z = {0}; if (c) z = *p; return z; }\n";
+    let is_sse = |i: &&X64Insn| !i.vex && matches!(i.op, 0x0F10..=0x0F17 | 0x0F51..=0x0F7F);
+    for name in ["zero", "held", "chosen"] {
+        let insns = x64(SRC, name);
+        let sse = insns.iter().find(is_sse);
+        assert!(sse.is_none(), "{name}: {sse:x?}");
+    }
+}
+
 /// x86-64: a vector loop's accumulator is a phi of 256 bits, which its
 /// predecessors' edge moves have set when the loop header is entered: no
 /// `vzeroupper` stands inside a loop running 256-bit code, where it would

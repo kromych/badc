@@ -107,7 +107,8 @@ impl VecWidth {
 
 /// `Inst::Imm(0)` stands for the zero of every width, a vector's included.
 /// A zero read as a vector operand -- a SIMD row's, a vector operation's, a
-/// vector store's or phi's -- takes the widest such width, so a spill keeps
+/// vector store's or phi's, an assembly statement's, or a vector passed or
+/// returned in a register -- takes the widest such width, so a spill keeps
 /// the whole vector: its slot is that wide, and the lowering zeroes every
 /// cell of it. Readers of the scalar find zero in the slot's first cell as
 /// before; in a register the vector forms extend it (`vmovq`, `fmov`).
@@ -147,6 +148,18 @@ pub(super) fn widen_vector_zeros(func: &FunctionSsa, wide: &mut [VecWidth]) {
             Inst::Phi { incoming, kind } => {
                 for &(_, v) in incoming {
                     demand(v, VecWidth::of_load(*kind), wide);
+                }
+            }
+            Inst::InlineAsm { asm, args } => {
+                for (op, &a) in asm.operands.iter().zip(args).filter(|(op, _)| op.value) {
+                    demand(a, VecWidth::of_bytes(op.width), wide);
+                }
+            }
+            // A part of 16 bytes or more is a vector: the others are eightbytes.
+            Inst::AggParts { desc, parts, .. } => {
+                let bytes = func.agg_descs[*desc as usize].size / parts.len().max(1) as u32;
+                for &p in parts {
+                    demand(p, VecWidth::of_bytes(bytes.min(64) as u8), wide);
                 }
             }
             _ => {}

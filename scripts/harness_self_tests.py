@@ -49,6 +49,7 @@ CHECKS = [
     ["scripts/perf_backfill.py", "--self-test"],
     ["scripts/csmith_fuzz.py", "--self-test"],
     ["scripts/shape_fuzz.py", "--self-test"],
+    ["scripts/rust_fuzz.py", "--self-test"],
     ["scripts/c_reduce.py", "--self-test"],
     ["scripts/fortran_format_diff.py", "--self-test"],
     ["scripts/fortran_input_diff.py", "--self-test"],

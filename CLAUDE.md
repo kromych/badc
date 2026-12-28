@@ -43,6 +43,22 @@ box is the `local-boxes` skill.
 * Capture live core/memory dumps to contrast
 * Reproducing and reducing a miscompile: the `miscompile-triage` skill.
 
+## Generators of random programs
+
+The generators are part of the code base and grow with the frontends. They are in
+`scripts/<language>_fuzz.py`, as `rust_fuzz.py`; those for C are `shape_fuzz.py` and
+`csmith_fuzz.py`.
+
+* Write a generator there and not in a scratch folder. One file has all topics of a language
+  over one runner.
+* A new construct, and a defect that random programs could have found, extend a generator in
+  the same change. The generator has to find the defect in the version before the fix.
+* Programs are compared with the reference compiler. Without one, compare `-O0` with `-O`,
+  and native code with WebAssembly. The tool lists each accepted difference with its issue.
+* Reduce a program that fails, and add it to the regression tests.
+* Run the topics that a change concerns before you commit it. Every run has limits for
+  memory and time.
+
 ## Implementation choices
 
 Solutions must be generic and motivated by C17 or by the existing practice where

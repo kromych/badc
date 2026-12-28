@@ -745,6 +745,8 @@ def posix_steps(
         # Generated programs of the constructs csmith does not emit, against
         # the lane's own compiler: 200 programs, under two minutes.
         "step python3 scripts/shape_fuzz.py --count 20",
+        # Random Rust programs of each topic, against the lane's rustc.
+        "step python3 scripts/rust_fuzz.py --badc target/frontends/release/badc --count 5",
     ]
     if box.kind == "macos":
         steps.append(f"step {frontend_debug_cli('python3')}")

@@ -203,6 +203,11 @@ from `rustup component add llvm-tools`.
 
 ## Fuzzing
 
+Random programs are compared with the reference compiler of their language while
+a change is written, and by daily jobs in CI. These compare csmith's programs at
+`-O` with `-O0` and with the reference compilers, and the assembler's encodings
+with clang's.
+
 ### csmith
 
 ```sh
@@ -297,6 +302,32 @@ runs on ELF hosts.
 
 The local gate runs 20 seeds of each on the Linux and macOS lanes, and the
 daily fuzz workflow 200 from a seed that follows the run number.
+
+### Rust programs
+
+```sh
+python3 scripts/rust_fuzz.py --badc target/release/badc --count 50 moves futures
+```
+
+`scripts/rust_fuzz.py` has the generators of Rust programs, by topics; `--help`
+lists them. rustc builds each program, `badc -O0` and `badc -O` do the same, and
+what the programs print is compared. For topics about rules, such as borrowing,
+the tool compares which functions the two compilers reject. What rustc rejects is
+left out of a program that is to run.
+
+| option | effect |
+|---|---|
+| `<topic>...` | the topics to run; without one, all |
+| `--start N`, `--count N` | the first seed and the seeds per topic |
+| `--rustc <command>` | the reference; by default `BADC_RUST_REFERENCE`, else `rustc` |
+| `--reduce` | leave out statements while the programs still differ |
+| `--keep <dir>` | where the programs that differ are saved |
+
+The differences that badc has on purpose are in the tool, each with its reason. badc's
+borrow checker accepts some correct functions that rustc rejects; `--precise "rustc
++nightly -Zpolonius=next"` reports those that this one rejects, too. The local gate runs
+five programs of each topic on the Linux and macOS lanes, and the daily fuzz workflow 20
+from a seed that follows the run number.
 
 ### Reducing a case
 
@@ -539,6 +570,7 @@ the committed `HEAD` and refuses a tree with uncommitted changes;
 | frontend unit tests in debug | yes | | |
 | frontend CLI tests in debug | | | yes |
 | `scripts/shape_fuzz.py --count 20` | yes | | yes |
+| `scripts/rust_fuzz.py --count 5` with the release build of the frontends | yes | | yes |
 | the library tests in release with `--features "codegen_test full"` under `BADC_MAX_GPR=2 BADC_MAX_FPR=2`, and under N = 4 with the x86-64 scratch pair first and every allocation checked, as CI's `pressure` jobs | yes | | |
 | the gating demos, run concurrently by `scripts/run_demos.py` | yes | yes | yes |
 | `scripts/compile_throughput.py --check` | yes | | yes |

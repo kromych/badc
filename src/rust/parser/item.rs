@@ -282,6 +282,7 @@ impl<'a> Parser<'a> {
         }
         if let Some(replaced) = self.expand_attribute_macro(&attrs, first)? {
             let mut items = self.parse_expanded_items(replaced.made)?;
+            replaced.tested.mark(&mut items)?;
             items.append(&mut self.parse_expanded_items(replaced.derived)?);
             items.extend(replaced.derives);
             return Ok(items);

@@ -520,31 +520,41 @@ fn build_debug_body(name: &str, body: &AdtBody, is_packed: bool) -> Block {
     block_of(Vec::new(), Some(shown))
 }
 
-fn build_clone_body(body: &AdtBody, is_packed: bool) -> Block {
+/// The value of the struct `name` with these values of its fields. An attribute macro after the
+/// derive can make an enum of the struct, one of whose variants has the name then. So the code
+/// does not say `Self`.
+fn struct_value(name: &str, kind: &StructKind, values: Vec<Expr>) -> Expr {
+    match kind {
+        StructKind::Unit => path_expr(&[name]),
+        StructKind::Tuple(_) => call_expr(path_expr(&[name]), values),
+        StructKind::Named(fields) => {
+            let names = fields.iter().map(|f| f.name.clone());
+            struct_literal(name, names.zip(values).collect())
+        }
+    }
+}
+
+fn struct_literal(name: &str, fields: Vec<(String, Expr)>) -> Expr {
+    Expr {
+        kind: ExprKind::StructLit(Box::new(StructLitExpr {
+            path: vec![String::from(name)],
+            ty_args: GenericArgs::EMPTY,
+            fields,
+            base: None,
+            has_rest: false,
+        })),
+        span: D,
+    }
+}
+
+fn build_clone_body(name: &str, body: &AdtBody, is_packed: bool) -> Block {
     let clone_fn = || path_expr(&["core", "clone", "Clone", "clone"]);
     match body {
         AdtBody::Struct(kind) => {
             let fields = field_refs("self", kind, is_packed).into_iter();
             let clones = fields.map(|field| call_expr(clone_fn(), vec![field]));
-            let expr = match kind {
-                StructKind::Unit => path_expr(&["Self"]),
-                StructKind::Tuple(_) => call_expr(path_expr(&["Self"]), clones.collect()),
-                StructKind::Named(nfs) => {
-                    let names = nfs.iter().map(|f| f.name.clone());
-                    let fields = names.zip(clones).collect();
-                    Expr {
-                        kind: ExprKind::StructLit(Box::new(StructLitExpr {
-                            path: vec![String::from("Self")],
-                            ty_args: GenericArgs::EMPTY,
-                            fields,
-                            base: None,
-                            has_rest: false,
-                        })),
-                        span: D,
-                    }
-                }
-            };
-            block_of(Vec::new(), Some(expr))
+            let value = struct_value(name, kind, clones.collect());
+            block_of(Vec::new(), Some(value))
         }
         AdtBody::Enum(variants) => {
             let mut arms = Vec::with_capacity(variants.len());
@@ -621,7 +631,7 @@ fn build_clone_body(body: &AdtBody, is_packed: bool) -> Block {
     }
 }
 
-fn build_default_body(body: &AdtBody) -> Option<Block> {
+fn build_default_body(name: &str, body: &AdtBody) -> Option<Block> {
     let def_call = || {
         call_expr(
             path_expr(&["core", "default", "Default", "default"]),
@@ -630,30 +640,20 @@ fn build_default_body(body: &AdtBody) -> Option<Block> {
     };
     match body {
         AdtBody::Struct(kind) => {
-            let expr = match kind {
-                StructKind::Unit => path_expr(&["Self"]),
-                StructKind::Tuple(tfs) => {
-                    let args = (0..tfs.len()).map(|_| def_call()).collect();
-                    call_expr(path_expr(&["Self"]), args)
-                }
-                StructKind::Named(nfs) => {
-                    let fields = nfs
-                        .iter()
-                        .map(|f| (f.name.clone(), f.default.clone().unwrap_or_else(def_call)))
-                        .collect();
-                    Expr {
-                        kind: ExprKind::StructLit(Box::new(StructLitExpr {
-                            path: vec![String::from("Self")],
-                            ty_args: GenericArgs::EMPTY,
-                            fields,
-                            base: None,
-                            has_rest: false,
-                        })),
-                        span: D,
-                    }
+            let values: Vec<Expr> = match kind {
+                StructKind::Unit => Vec::new(),
+                StructKind::Tuple(fields) => fields.iter().map(|_| def_call()).collect(),
+                StructKind::Named(fields) => {
+                    let of = |f: &FieldDecl| f.default.clone().unwrap_or_else(def_call);
+                    fields.iter().map(of).collect()
                 }
             };
-            Some(block_of(Vec::new(), Some(expr)))
+            let value = match values.is_empty() {
+                // This fits each form of a struct without fields.
+                true => struct_literal(name, Vec::new()),
+                false => struct_value(name, kind, values),
+            };
+            Some(block_of(Vec::new(), Some(value)))
         }
         AdtBody::Enum(variants) => {
             let v = variants.iter().find(|v| v.is_default)?;
@@ -1023,7 +1023,7 @@ impl Sema {
             _ if is_union => {
                 return reject(format!("`{name}` cannot be derived for unions"));
             }
-            "Default" => match build_default_body(body) {
+            "Default" => match build_default_body(&pd.decl.name, body) {
                 Some(block) => Some(block),
                 None => return reject(String::from("no variant is the `#[default]`")),
             },
@@ -1031,7 +1031,7 @@ impl Sema {
                 let kind = match_on(this(), Vec::new());
                 Some(value(Expr { kind, span: D }))
             }
-            "Clone" => Some(build_clone_body(body, is_packed)),
+            "Clone" => Some(build_clone_body(&pd.decl.name, body, is_packed)),
             "Debug" => Some(build_debug_body(&pd.decl.name, body, is_packed)),
             "PartialEq" => Some(build_partial_eq_body(body, is_packed)),
             "PartialOrd" => Some(build_ord_body(body, true, is_packed)),

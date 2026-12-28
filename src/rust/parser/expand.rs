@@ -65,6 +65,32 @@ pub(super) struct Replaced<'a> {
     pub derived: Parser<'a>,
     /// Those of the library.
     pub derives: Vec<Item>,
+    pub tested: Tested,
+}
+
+/// The attributes `test` and `bench` before an attribute macro. It does not see them, and they
+/// belong to the function that has the name of the item after it.
+pub(super) struct Tested {
+    attrs: Vec<Attr>,
+    name: Option<String>,
+}
+
+impl Tested {
+    pub fn mark(self, items: &mut [Item]) -> Result<(), RustError> {
+        let Some(first) = self.attrs.first() else {
+            return Ok(());
+        };
+        let name = self.name.unwrap_or_default();
+        let is_it = |item: &&mut Item| matches!(&item.kind, ItemKind::Fn(f) if f.name == name);
+        let Some(item) = items.iter_mut().find(is_it) else {
+            let message = format!("cannot find function `{name}` in this scope");
+            return Err(RustError::new(Phase::Macro, first.span, message));
+        };
+        for attr in self.attrs {
+            item.attrs.push(attr);
+        }
+        Ok(())
+    }
 }
 
 impl ParseEnv<'_> {
@@ -311,6 +337,11 @@ impl<'a> Parser<'a> {
             )
     }
 
+    fn is_test(&self, attr: &Attr) -> bool {
+        let found = self.resolve_macro(&attr.path, MacroKind::Attr);
+        !is_builtin(attr) && matches!(found, Some(MacroRef::Std("test" | "bench", _)))
+    }
+
     /// The number of the first attribute that invokes a macro, and the attributes that
     /// belong to a derive before it, which are no macros.
     fn first_attribute_macro(&self, attrs: &[(Attr, Vec<Token>)]) -> Option<(usize, Vec<String>)> {
@@ -406,6 +437,17 @@ impl<'a> Parser<'a> {
                 derives.push(self.parse_derives(tokens, &derive)?);
             }
         }
+        let mut tests = Vec::new();
+        while let Some(i) = active[..at].iter().position(|(a, _)| self.is_test(a)) {
+            tests.push(active.remove(i).0);
+            at -= 1;
+        }
+        let mut start = self.sub_parser_slice(body);
+        start.parse_vis()?;
+        let tested = Tested {
+            attrs: tests,
+            name: start.item_name().map(String::from),
+        };
         let (attr, tokens) = active.remove(at);
         let Some(mac) = self.attribute_macro(&attr) else {
             return Ok(None);
@@ -426,6 +468,7 @@ impl<'a> Parser<'a> {
             made,
             derived,
             derives,
+            tested,
         }))
     }
 

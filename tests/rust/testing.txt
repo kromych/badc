@@ -233,3 +233,45 @@ failures:
     c
 
 test result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out
+== attribute macros after `#[test]` do not see it
+-- macros count
+extern crate proc_macro;
+use proc_macro::TokenStream;
+/// Fails unless the item has that many attributes.
+#[proc_macro_attribute]
+pub fn attributes(n: TokenStream, item: TokenStream) -> TokenStream {
+    let found = item.to_string().matches('#').count();
+    assert_eq!(n.to_string(), found.to_string());
+    item
+}
+-- program
+#[test]
+#[count::attributes(0)]
+fn first() {}
+#[count::attributes(1)]
+#[test]
+pub(crate) fn second() {}
+#[test]
+#[should_panic]
+#[count::attributes(1)]
+fn third() { panic!() }
+#[test]
+#[count::attributes(1)]
+#[should_panic]
+fn fourth() { panic!() }
+#[count::attributes(2)]
+#[test]
+#[should_panic]
+fn fifth() { panic!() }
+fn main() {}
+-- wasm lacks unwinding
+-- tests
+
+running 5 tests
+test fifth - should panic ... ok
+test first ... ok
+test fourth - should panic ... ok
+test second ... ok
+test third - should panic ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out

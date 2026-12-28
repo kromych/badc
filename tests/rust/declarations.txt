@@ -575,3 +575,37 @@ static B: System = System;
 fn main() {}
 -- errors
 5:1 cannot define multiple global allocators
+== an attribute macro after a derive can change the form of a struct
+-- macros forms
+extern crate proc_macro;
+use proc_macro::TokenStream;
+/// The arguments take the place of the item.
+#[proc_macro_attribute]
+pub fn instead(args: TokenStream, _: TokenStream) -> TokenStream {
+    args
+}
+-- program
+#[derive(Default, Debug)]
+#[forms::instead(struct A();)]
+struct A;
+#[derive(Default, Debug)]
+#[forms::instead(struct B;)]
+struct B {}
+#[derive(Default, Debug)]
+#[forms::instead(struct C {})]
+struct C();
+mod values {
+    pub(super) use super::D::D;
+}
+use values::*;
+#[derive(Clone, PartialEq, Debug)]
+#[forms::instead(enum D<T> { D, Other(T) })]
+struct D<T>;
+fn main() {
+    println!("{:?} {:?} {:?}", A::default(), B::default(), C::default());
+    let d: D<u8> = D;
+    println!("{:?} {} {}", d.clone(), d == d.clone(), matches!(d, D::Other(_)));
+}
+-- prints
+A B C
+D true false

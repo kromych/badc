@@ -61,6 +61,8 @@ pub(super) enum SearchStep {
     System(usize),
     /// The in-binary set matched without regard to case, on Windows.
     OwnFolded,
+    /// A framework inside the one that holds a header of the include stack.
+    Subframework,
 }
 
 impl SearchStep {
@@ -70,7 +72,8 @@ impl SearchStep {
             | SearchStep::SourceDir
             | SearchStep::Quote(_)
             | SearchStep::Path(_)
-            | SearchStep::Framework(_) => IncludeOrigin::User,
+            | SearchStep::Framework(_)
+            | SearchStep::Subframework => IncludeOrigin::User,
             SearchStep::Own | SearchStep::OwnFolded => IncludeOrigin::Own,
             SearchStep::Isystem(_) | SearchStep::System(_) => IncludeOrigin::System,
         }
@@ -106,6 +109,8 @@ pub(super) struct IncludeFrame {
     /// The directory `step` joined with the name; `None` for an
     /// in-binary body.
     dir: Option<String>,
+    /// The file's path; `None` for an in-binary body.
+    path: Option<String>,
     pub(super) id: FileId,
 }
 
@@ -412,6 +417,7 @@ impl Preprocessor {
             name: name.to_string(),
             step: found.step,
             dir: found.dir,
+            path: found.path,
             id: found.id,
         });
         let result = self.process_named(&found.body, &found.key, out);
@@ -523,8 +529,9 @@ impl Preprocessor {
     /// the including file's directory and the `-iquote` paths for the
     /// quoted form, the `-I`, `-F` and `-isystem` paths, then, unless `-nostdinc`,
     /// the own set (its compiler headers alone under `-nostdlibinc`) and the
-    /// sysroot's system directories. `#include_next` visits only the steps
-    /// past the one that supplied the current file.
+    /// sysroot's system directories, and at last the frameworks inside that
+    /// of a file being included. `#include_next` visits only the steps past
+    /// the one that supplied the current file.
     fn find_include(&self, name: &str, start: SearchStart<'_>) -> Option<Resolved> {
         let after = match start {
             SearchStart::After(frame) => Some(frame.step),
@@ -555,14 +562,8 @@ impl Preprocessor {
                 return None;
             }
             if let SearchStep::Framework(_) = step {
-                let (framework, header) = name.split_once('/')?;
-                if framework.is_empty() || header.is_empty() {
-                    return None;
-                }
-                return ["Headers", "PrivateHeaders"].into_iter().find_map(|kind| {
-                    let path = format!("{framework}.framework/{kind}/{header}");
-                    self.probe_dir(&path, dir, step)
-                });
+                let header = framework_header(name)?;
+                return (header.iter()).find_map(|h| self.probe_dir(h, dir, step));
             }
             self.probe_dir(name, dir, step)
         };
@@ -649,8 +650,10 @@ impl Preprocessor {
         // `-nostdlibinc` keeps the compiler's own headers. A name none of
         // the remaining steps carries is then a "not found" error, not a
         // silent bind to badc's own libc.
+        let last =
+            || (runs(SearchStep::Subframework).then(|| self.subframework_header(name))).flatten();
         if self.nostdinc {
-            return None;
+            return last();
         }
         let ours = |n: &str| !self.nostdlibinc || crate::c5::headers::compiler_header(n);
         if runs(SearchStep::Own)
@@ -676,7 +679,7 @@ impl Preprocessor {
             && runs(SearchStep::OwnFolded)
         {
             let lower = name.to_ascii_lowercase();
-            return crate::c5::headers::embedded_headers()
+            let folded = crate::c5::headers::embedded_headers()
                 .iter()
                 .find(|(n, ts, _)| {
                     n.eq_ignore_ascii_case(&lower)
@@ -686,9 +689,35 @@ impl Preprocessor {
                 .map(|(n, _, body)| {
                     Resolved::own(body.to_string(), n, None, SearchStep::OwnFolded)
                 });
+            if folded.is_some() {
+                return folded;
+            }
         }
-        None
+        last()
     }
+
+    /// As clang's last step, `Name/Header.h` in the frameworks inside the
+    /// outermost framework of a header being included, the innermost
+    /// header's first: `Outer.framework/Frameworks/Name.framework`.
+    fn subframework_header(&self, name: &str) -> Option<Resolved> {
+        let header = framework_header(name)?;
+        (self.include_stack.iter().rev()).find_map(|frame| {
+            let path = frame.path.as_deref()?;
+            let end = path.find(".framework/")? + ".framework".len();
+            let dir = format!("{}/Frameworks", &path[..end]);
+            (header.iter()).find_map(|h| self.probe_dir(h, &dir, SearchStep::Subframework))
+        })
+    }
+}
+
+/// Where a framework directory holds the header `name` spells
+/// `Name/Header.h`: among its public headers, then its private ones.
+fn framework_header(name: &str) -> Option<[String; 2]> {
+    let (framework, header) = name.split_once('/')?;
+    if framework.is_empty() || header.is_empty() {
+        return None;
+    }
+    Some(["Headers", "PrivateHeaders"].map(|kind| format!("{framework}.framework/{kind}/{header}")))
 }
 
 fn absolute_path(name: &str) -> bool {

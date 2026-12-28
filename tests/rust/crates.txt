@@ -909,3 +909,28 @@ fn main() {
 }
 -- prints
 3 true
+== only std is at the root of a crate, edition 2015
+use std::mem;
+use core::cell;
+use alloc::vec;
+extern crate core as heart;
+use heart::fmt;
+mod inner { pub fn g() { ::std::mem::drop(1); std::mem::drop(1); use std::fmt; } }
+fn main() { inner::g(); mem::drop(1); }
+-- errors
+2:5 unresolved import `core`
+3:5 unresolved import `alloc`
+== paths that start at the root of a crate, edition 2015
+fn main() { ::core::mem::drop(1); ::std::mem::drop(1); std::mem::drop(1); core::mem::drop(1); let x: ::core::cell::Cell<u8>; }
+-- errors
+1:* *
+== only core is at the root of a crate without std, edition 2015
+#![no_std]
+#![crate_type = "lib"]
+use core::mem;
+use std::cell;
+extern crate alloc;
+use alloc::vec;
+pub fn f() { ::alloc::vec::Vec::<u8>::new(); mem::drop(1); }
+-- errors
+4:5 unresolved import `std`

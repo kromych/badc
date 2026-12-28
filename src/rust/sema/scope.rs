@@ -11,6 +11,7 @@ use super::typeck::ty::{AdtId, Symbol};
 use super::*;
 use crate::rust::expansions::ExpansionId;
 use crate::rust::names;
+use crate::rust::span::Edition;
 
 /// What a name means in the type namespace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,6 +328,15 @@ impl Sema {
             }
             _ => found,
         }
+    }
+
+    /// Whether a path that starts at the root of its crate can go on with the crate `name`. In the
+    /// edition 2015 the root has only what is declared there, and the crate that `std` or `core`
+    /// comes from (Reference, `names.preludes.extern.edition2018`).
+    fn has_at_root(&self, name: &str, from: usize) -> bool {
+        let krate = self.crate_of(from);
+        let own = if krate.is_no_std { "core" } else { "std" };
+        krate.edition != Edition::E2015 || name == own
     }
 
     /// The scope in a block whose items are in `block`. They hide the parameters around it.
@@ -1031,7 +1041,8 @@ impl Sema {
             [root] if root == names::ROOT => {
                 let root = self.modules[from].crate_root;
                 let found = self.in_module(root, name, from, seen);
-                return found.or_else(|| everywhere(T::external(self, name, from)?));
+                let external = || everywhere(T::external(self, name, from)?);
+                return found.or_else(|| external().filter(|_| self.has_at_root(name, from)));
             }
             owner => match self.lookup::<TypeName>(owner, from, seen)? {
                 Ok((t, _)) => t,

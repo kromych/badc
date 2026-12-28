@@ -84,6 +84,7 @@ impl Parser<'_> {
             }
             "stringify" => ExprKind::StrLit(stringify(&args)),
             "concat" => ExprKind::StrLit(self.concat(args)?),
+            "concat_bytes" => ExprKind::ByteStrLit(self.concat_bytes(args)?),
             "file" => ExprKind::StrLit(source.map_or_else(String::new, |s| s.name.clone())),
             "line" => u32_literal(source.map_or(0, |s| s.line_col(span.start()).line)),
             "column" => u32_literal(source.map_or(0, |s| s.line_col(span.start()).col)),
@@ -179,6 +180,47 @@ impl Parser<'_> {
             }
         }
         Ok(text)
+    }
+
+    /// The bytes of the literals and the arrays of literals in `concat_bytes!`.
+    fn concat_bytes(&self, args: Vec<Token>) -> Result<Vec<u8>, RustError> {
+        let mut sub = self.sub_parser(args);
+        let mut bytes = Vec::new();
+        while !sub.at_eof() {
+            let part = sub.parse_expr()?;
+            match &part.kind {
+                ExprKind::ByteStrLit(text) => bytes.extend_from_slice(text),
+                ExprKind::ByteLit(byte) => bytes.push(*byte),
+                ExprKind::Array(elements) => {
+                    for element in elements {
+                        bytes.push(byte_in_array(element)?);
+                    }
+                }
+                ExprKind::ArrayRepeat { value, count } => {
+                    let ExprKind::IntLit { value: count, .. } = count.kind else {
+                        let message = "repeat count is not a positive number";
+                        return Err(RustError::new(Phase::Macro, count.span, message));
+                    };
+                    let count = usize::try_from(count.get()).unwrap_or(usize::MAX);
+                    let is_small = count <= MAX_REPEATED;
+                    let count = is_small.then_some(count).ok_or_else(|| {
+                        RustError::new(Phase::Macro, part.span, "the array is too large")
+                    })?;
+                    bytes.extend(core::iter::repeat_n(byte_in_array(value)?, count));
+                }
+                other => {
+                    let message = match other {
+                        ExprKind::IntLit { .. } => "cannot concatenate numeric literals".into(),
+                        other => not_a_byte(other),
+                    };
+                    return Err(RustError::new(Phase::Macro, part.span, message));
+                }
+            }
+            if !sub.at_eof() {
+                sub.expect(&TokenKind::Comma)?;
+            }
+        }
+        Ok(bytes)
     }
 
     /// `offset_of!(Type, a.0.b)`
@@ -288,6 +330,38 @@ fn literal_text(literal: &ExprKind) -> Option<String> {
         }
         _ => return None,
     })
+}
+
+/// The most elements that an array in `concat_bytes!` can repeat.
+const MAX_REPEATED: usize = 1 << 30;
+
+/// The byte that an element of an array in `concat_bytes!` stands for.
+fn byte_in_array(element: &Expr) -> Result<u8, RustError> {
+    let message = match &element.kind {
+        ExprKind::ByteLit(byte) => return Ok(*byte),
+        ExprKind::IntLit { value, suffix, .. } => match u8::try_from(value.get()) {
+            Ok(byte) if suffix.is_none_or(|s| s == IntSuffix::U8) => return Ok(byte),
+            Ok(_) => "numeric literal is not a `u8`".into(),
+            Err(_) => "numeric literal is out of bounds".into(),
+        },
+        ExprKind::Array(_) | ExprKind::ArrayRepeat { .. } | ExprKind::ByteStrLit(_) => {
+            "cannot concatenate doubly nested array".into()
+        }
+        other => not_a_byte(other),
+    };
+    Err(RustError::new(Phase::Macro, element.span, message))
+}
+
+fn not_a_byte(kind: &ExprKind) -> String {
+    let what = match kind {
+        ExprKind::CharLit(_) => "character",
+        ExprKind::StrLit(_) => "string",
+        ExprKind::CStrLit(_) => "C string",
+        ExprKind::BoolLit(_) => "boolean",
+        ExprKind::FloatLit(_) => "float",
+        _ => return "expected a byte literal".into(),
+    };
+    format!("cannot concatenate {what} literals")
 }
 
 /// `::core::option::Option::<&str>::Some(value)`, or `None` of that type.

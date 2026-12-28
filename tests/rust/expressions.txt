@@ -1418,3 +1418,11 @@ fn main() {
 -- errors
 4:28 the size for values of type `[i32]` cannot be known at compilation time
 5:5 the size for values of type `str` cannot be known at compilation time
+== concat_bytes joins literals and arrays of bytes
+#![feature(concat_bytes)]
+fn main() {
+    let a: &[u8; 9] = concat_bytes!(b"ab", b'c', [1, b'd', 0xffu8], [b'x'; 3],);
+    println!("{a:?} {:?} {:?}", concat_bytes!(), concat_bytes!([b'a'; 0], [], b"z"));
+}
+-- prints
+[97, 98, 99, 1, 100, 255, 120, 120, 120] [] [122]

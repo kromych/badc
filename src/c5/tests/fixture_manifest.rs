@@ -2346,6 +2346,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("deferred_struct_array_string_field.c", 0),
     row("designated_initializers.c", 0),
     row("designator_array_field_compound.c", 0),
+    row("divisions_that_round_down.c", 0),
     row("divq_udiv_qrnnd.c", 0).skip(A64 | CLI_A64, X64_ASM),
     no_status("double_free.c", NO_ONE_STATUS),
     row("elf_header_types.c", 0).skip(WINDOWS | NATIVE, "the target has no `<elf.h>`"),

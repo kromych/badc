@@ -717,6 +717,15 @@ fn forwarded_operand(func: &FunctionSsa, idx: usize) -> Option<ValueId> {
     {
         return Some(lhs);
     }
+    if let Inst::Binop {
+        op: BinOp::And,
+        lhs,
+        rhs,
+    } = func.insts[idx]
+        && let Some(v) = implying_test(func, lhs, rhs)
+    {
+        return Some(v);
+    }
     let (op, lhs, imm) = match &func.insts[idx] {
         Inst::BinopI { op, lhs, rhs_imm } => (*op, *lhs, *rhs_imm),
         Inst::Binop { op, lhs, rhs } => (*op, *lhs, imm_of(func, *rhs)?),
@@ -761,6 +770,29 @@ fn is_short_address(func: &FunctionSsa, v: ValueId) -> bool {
             },
             _ => false,
         }
+}
+
+/// The operand of `a & b` that implies the other: `x < 0` or `x > 0` beside
+/// `x != 0`, both of the same width.
+fn implying_test(func: &FunctionSsa, a: ValueId, b: ValueId) -> Option<ValueId> {
+    let test = |v: ValueId| match func.insts.get(v as usize) {
+        Some(&Inst::BinopI {
+            op,
+            lhs,
+            rhs_imm: 0,
+        }) => Some((op, (lhs, func.marks(v).cmp32))),
+        _ => None,
+    };
+    let ((op_a, x), (op_b, y)) = (test(a)?, test(b)?);
+    let implies = |op, other| matches!(op, BinOp::Lt | BinOp::Gt) && other == BinOp::Ne;
+    if x != y {
+        return None;
+    }
+    match (implies(op_a, op_b), implies(op_b, op_a)) {
+        (true, _) => Some(a),
+        (_, true) => Some(b),
+        _ => None,
+    }
 }
 
 /// The operand of `v`'s definition when that definition is a negate.
@@ -1531,6 +1563,122 @@ fn masked_before_shl(func: &FunctionSsa, v: ValueId, k: i64) -> Option<ValueId> 
     ((1..64).contains(&k) && rhs_imm as u64 & kept == kept).then_some(lhs)
 }
 
+/// `(x, k)` when `v` is `x op k` or `k op x`; a constant with other readers
+/// is not in the instruction.
+fn with_constant(func: &FunctionSsa, v: ValueId, op: BinOp) -> Option<(ValueId, i64)> {
+    match *func.insts.get(v as usize)? {
+        Inst::BinopI {
+            op: found,
+            lhs,
+            rhs_imm,
+        } => (found == op).then_some((lhs, rhs_imm)),
+        Inst::Binop {
+            op: found,
+            lhs,
+            rhs,
+        } if found == op => match imm_of(func, rhs) {
+            Some(k) => Some((lhs, k)),
+            None => Some((rhs, imm_of(func, lhs)?)),
+        },
+        _ => None,
+    }
+}
+
+/// `(n, s)` when `v` is the quotient or the remainder, as `op` says, of a
+/// signed division of `n` by `1 << s`, which truncates (C17 6.5.5p6).
+fn divided_by_power(func: &FunctionSsa, v: ValueId, op: BinOp) -> Option<(ValueId, u32)> {
+    let Some(&Inst::Binop {
+        op: found,
+        lhs,
+        rhs,
+    }) = func.insts.get(v as usize)
+    else {
+        return None;
+    };
+    let d = imm_of(func, rhs)?;
+    let whole = found == op && !super::narrow::is_narrow_div(func, v);
+    (whole && d > 0 && d & (d - 1) == 0).then(|| (lhs, d.trailing_zeros()))
+}
+
+/// `(n, s)` when `v` is `n % (1 << s) < 0`.
+fn negative_remainder(func: &FunctionSsa, v: ValueId) -> Option<(ValueId, u32)> {
+    match func.insts.get(v as usize) {
+        Some(&Inst::BinopI {
+            op: BinOp::Lt,
+            lhs,
+            rhs_imm: 0,
+        }) if !super::narrow::is_cmp32(&func.cmp32, v) => divided_by_power(func, lhs, BinOp::Mod),
+        _ => None,
+    }
+}
+
+/// The shift or the mask that a division by a power of two is if it rounds
+/// down, where the source corrects one that truncates. With `r` the
+/// remainder of `n` by `d = 1 << s`, `n / d - (r < 0)` is `n >> s`, and
+/// `r + (-(r < 0) & d)` is `n & (d - 1)`, for every `n`.
+fn floored_by_power(func: &FunctionSsa, op: BinOp, lhs: ValueId, rhs: ValueId) -> Option<Inst> {
+    let correction = |v: ValueId| {
+        let (all, d) = with_constant(func, v, BinOp::And)?;
+        let (n, s) = negative_remainder(func, negated_value(func, all)?)?;
+        (d == 1i64 << s).then_some((n, s))
+    };
+    let (op, (lhs, s)) = match op {
+        BinOp::Sub => (
+            BinOp::Shr,
+            divided_by_power(func, lhs, BinOp::Div)
+                .filter(|d| negative_remainder(func, rhs) == Some(*d))?,
+        ),
+        BinOp::Add => {
+            let sum =
+                |r, c| divided_by_power(func, r, BinOp::Mod).filter(|d| correction(c) == Some(*d));
+            (BinOp::And, sum(lhs, rhs).or_else(|| sum(rhs, lhs))?)
+        }
+        _ => return None,
+    };
+    let rhs_imm = if op == BinOp::Shr {
+        i64::from(s)
+    } else {
+        (1i64 << s) - 1
+    };
+    Some(Inst::BinopI { op, lhs, rhs_imm })
+}
+
+/// The test for the greatest value that an unsigned comparison of `x + 1`
+/// with `x` is.
+fn wraps_past_end(
+    func: &FunctionSsa,
+    idx: usize,
+    op: BinOp,
+    lhs: ValueId,
+    rhs: ValueId,
+) -> Option<Inst> {
+    let is_next = |next: ValueId, x: ValueId| {
+        matches!(func.insts.get(next as usize),
+            Some(&Inst::BinopI { op: BinOp::Add, lhs, rhs_imm: 1 }) if lhs == x)
+    };
+    let (op, x) = match op {
+        BinOp::Ult if is_next(lhs, rhs) => (BinOp::Eq, rhs),
+        BinOp::Uge if is_next(lhs, rhs) => (BinOp::Ne, rhs),
+        BinOp::Ugt if is_next(rhs, lhs) => (BinOp::Eq, lhs),
+        BinOp::Ule if is_next(rhs, lhs) => (BinOp::Ne, lhs),
+        _ => return None,
+    };
+    let is_whole = !func.marks(idx as ValueId).cmp32;
+    is_whole.then_some(Inst::BinopI {
+        op,
+        lhs: x,
+        rhs_imm: -1,
+    })
+}
+
+/// `x` when `v` is `x ^ k` with the sign bit of `k` clear, that of its low
+/// word for a comparison of `low` words: `v` has the sign of `x`.
+fn same_sign(func: &FunctionSsa, v: ValueId, low: bool) -> Option<ValueId> {
+    let (x, k) = with_constant(func, v, BinOp::Xor)?;
+    let sign = if low { k as i32 >= 0 } else { k >= 0 };
+    sign.then_some(x)
+}
+
 /// The bits a conversion of the constant `k` gives (C99 6.3.1.4, 6.3.1.5),
 /// rounded once to nearest as the default floating environment does.
 /// `src_f32` / `dst_f32` say the operand / result is a `float`, held in the
@@ -1801,6 +1949,30 @@ fn fold_round(func: &mut FunctionSsa) -> bool {
                 lhs,
                 rhs,
             } if lhs == rhs => Some(Inst::Imm(0)),
+            Inst::Binop {
+                op: op @ (BinOp::Add | BinOp::Sub),
+                lhs,
+                rhs,
+            } if floored_by_power(func, *op, *lhs, *rhs).is_some() => {
+                floored_by_power(func, *op, *lhs, *rhs)
+            }
+            Inst::BinopI {
+                op: op @ (BinOp::Lt | BinOp::Ge),
+                lhs,
+                rhs_imm: 0,
+            } if same_sign(func, *lhs, func.marks(idx as ValueId).cmp32).is_some() => {
+                same_sign(func, *lhs, func.marks(idx as ValueId).cmp32).map(|x| Inst::BinopI {
+                    op: *op,
+                    lhs: x,
+                    rhs_imm: 0,
+                })
+            }
+            // `x + 1` is below `x` where it wraps.
+            Inst::Binop { op, lhs, rhs }
+                if wraps_past_end(func, idx, *op, *lhs, *rhs).is_some() =>
+            {
+                wraps_past_end(func, idx, *op, *lhs, *rhs)
+            }
             // No value is below zero unsigned.
             Inst::BinopI {
                 op: op @ (BinOp::Ult | BinOp::Uge),
@@ -2278,6 +2450,42 @@ mod tests {
         }
     }
 
+    /// `x + 1 < x`, unsigned, is the overflow check of the addition: `x` is
+    /// the greatest value. Of `x + 2`, and signed, it is left as it is.
+    #[test]
+    fn an_overflow_check_of_the_next_value_is_one_comparison() {
+        let binop = |op, lhs, rhs| Inst::Binop { op, lhs, rhs };
+        let add = |rhs_imm| Inst::BinopI {
+            op: BinOp::Add,
+            lhs: 0,
+            rhs_imm,
+        };
+        let param = Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64,
+        };
+        let mut f = fresh(vec![
+            param,
+            add(1),
+            add(2),
+            binop(BinOp::Ult, 1, 0),
+            binop(BinOp::Ule, 0, 1),
+            binop(BinOp::Ult, 2, 0),
+            binop(BinOp::Lt, 1, 0),
+            binop(BinOp::Ugt, 1, 0),
+        ]);
+        run_one(&mut f);
+        let is_end = |v: usize, op: BinOp| matches!(f.insts[v], Inst::BinopI { op: o, lhs: 0, rhs_imm: -1 } if o == op);
+        assert!(
+            is_end(3, BinOp::Eq) && is_end(4, BinOp::Ne),
+            "{:?}",
+            f.insts
+        );
+        for v in 5..8 {
+            assert!(matches!(f.insts[v], Inst::Binop { .. }), "{:?}", f.insts[v]);
+        }
+    }
+
     /// A negated constant is the constant with its sign bit flipped: bit
     /// 63 of a double, bit 31 of a float's low-word pattern, zero
     /// included. A negation whose width differs from its operand's stays.
@@ -2299,6 +2507,88 @@ mod tests {
             matches!(run(f32_bits, true, true), Inst::Imm(k) if k == (-2.5f32).to_bits() as i64)
         );
         assert!(matches!(run(f32_bits, true, false), Inst::Fneg(0)));
+    }
+
+    /// A quotient and a remainder corrected to round down are a shift and a
+    /// mask if the divisor is a power of two. By another divisor only the
+    /// test for the correction gets shorter, and a divisor below zero, whose
+    /// remainders round up, stays as written.
+    #[test]
+    fn a_division_corrected_to_round_down_is_a_shift_or_a_mask() {
+        let binop = |op, lhs, rhs| Inst::Binop { op, lhs, rhs };
+        let zero = |op, lhs| Inst::BinopI {
+            op,
+            lhs,
+            rhs_imm: 0,
+        };
+        let folded = |d: i64| {
+            let param = Inst::ParamRef {
+                idx: 0,
+                kind: LoadKind::I64,
+            };
+            let mut f = fresh(vec![
+                param,
+                Inst::Imm(d),
+                binop(BinOp::Div, 0, 1),
+                binop(BinOp::Mod, 0, 1),
+                zero(BinOp::Ne, 3),
+                binop(BinOp::Xor, 3, 1),
+                zero(BinOp::Lt, 5),
+                binop(BinOp::And, 4, 6),
+                binop(BinOp::Sub, 2, 7),
+                Inst::Neg(7),
+                binop(BinOp::And, 1, 9),
+                binop(BinOp::Add, 3, 10),
+                binop(BinOp::Xor, 8, 11),
+            ]);
+            run_one(&mut f);
+            f
+        };
+        for s in [1, 3, 62] {
+            let f = folded(1 << s);
+            let expect = [(8, BinOp::Shr, s), (11, BinOp::And, (1 << s) - 1)];
+            for (v, op, imm) in expect {
+                assert!(
+                    matches!(f.insts[v], Inst::BinopI { op: o, lhs: 0, rhs_imm } if o == op && rhs_imm == imm),
+                    "{s}: {:?}",
+                    f.insts[v]
+                );
+            }
+        }
+        let f = folded(10);
+        assert!(matches!(
+            f.insts[6],
+            Inst::BinopI {
+                op: BinOp::Lt,
+                lhs: 3,
+                rhs_imm: 0
+            }
+        ));
+        assert!(matches!(
+            f.insts[8],
+            Inst::Binop {
+                op: BinOp::Sub,
+                lhs: 2,
+                rhs: 6
+            }
+        ));
+        let f = folded(-8);
+        assert!(matches!(
+            f.insts[6],
+            Inst::BinopI {
+                op: BinOp::Lt,
+                lhs: 5,
+                rhs_imm: 0
+            }
+        ));
+        assert!(matches!(
+            f.insts[8],
+            Inst::Binop {
+                op: BinOp::Sub,
+                lhs: 2,
+                rhs: 7
+            }
+        ));
     }
 
     #[test]

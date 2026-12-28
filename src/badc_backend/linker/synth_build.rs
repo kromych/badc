@@ -275,7 +275,7 @@ fn synth_program_and_build(
     let entry_offset = if output_kind == OutputKind::SharedLibrary {
         0
     } else {
-        resolve_entry_offset(merged, entry_name)?
+        resolve_entry_offset(merged, entry_name, subsystem)?
     };
     let imports = synth_imports(merged, target)?;
     let import_hints = (imports.imports.iter())
@@ -1185,15 +1185,64 @@ fn dll_entry(merged: &MergedNative, output_kind: OutputKind, target: Target) -> 
     matches!(sym.section, NativeSymSection::Text).then_some(sym.value as usize)
 }
 
-fn resolve_entry_offset(merged: &MergedNative, entry_name: &str) -> Result<usize, C5Error> {
+fn resolve_entry_offset(
+    merged: &MergedNative,
+    entry_name: &str,
+    subsystem: Option<crate::badc_codegen::target::Subsystem>,
+) -> Result<usize, C5Error> {
+    use crate::badc_codegen::target::Subsystem;
     let sym = merged.defined.get(entry_name).ok_or_else(|| {
-        internal_err(
-            MODULE,
-            &alloc::format!("entry symbol `{entry_name}` not defined in any input object"),
-        )
+        // A missing entry is the user's error, as link.exe's
+        // unresolved `/ENTRY` is, not an invariant of badc's.
+        let conventional: &[&str] = match subsystem {
+            Some(Subsystem::Console) => &["main", "wmain"],
+            Some(Subsystem::Windows) => &["WinMain", "wWinMain"],
+            Some(Subsystem::Native) => &["NtProcessStartup"],
+            Some(Subsystem::Driver) => &["DriverEntry", "GsDriverEntry"],
+            Some(
+                Subsystem::EfiApplication
+                | Subsystem::EfiBootServiceDriver
+                | Subsystem::EfiRuntimeDriver
+                | Subsystem::EfiRom,
+            ) => &["efi_main"],
+            None => &[],
+        };
+        let defined: Vec<&str> = conventional
+            .iter()
+            .copied()
+            .filter(|name| {
+                *name != entry_name
+                    && merged
+                        .defined
+                        .get(*name)
+                        .is_some_and(|s| matches!(s.section, NativeSymSection::Text))
+            })
+            .collect();
+        let mut msg = alloc::format!(
+            "entry symbol `{entry_name}` not defined in any input object; \
+             name the entry with `--entry=<symbol>`, `-e <symbol>`, or \
+             `#pragma entrypoint(<symbol>)`"
+        );
+        if !defined.is_empty() {
+            let names = defined
+                .iter()
+                .map(|name| alloc::format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let noun = if defined.len() == 1 {
+                "the conventional entry"
+            } else {
+                "conventional entries"
+            };
+            msg.push_str(&alloc::format!(
+                "; the inputs define {names}, {noun} for this subsystem"
+            ));
+        }
+        link_err(Code::UNDEFINED_SYMBOL, MODULE, &msg)
     })?;
     if !matches!(sym.section, NativeSymSection::Text) {
-        return Err(internal_err(
+        return Err(link_err(
+            Code::LINK,
             MODULE,
             &alloc::format!(
                 "entry symbol `{entry_name}` is not in .text (found {:?})",
@@ -2199,16 +2248,45 @@ mod tests {
     #[test]
     fn synth_resolves_entry_offset() {
         let merged = tiny_aarch64_main();
-        let off = resolve_entry_offset(&merged, "main").expect("entry resolves");
+        let off = resolve_entry_offset(&merged, "main", None).expect("entry resolves");
         assert_eq!(off, 0);
     }
 
     #[test]
     fn synth_rejects_missing_entry() {
         let merged = tiny_aarch64_main();
-        let err = resolve_entry_offset(&merged, "no_such").expect_err("rejects");
+        let err = resolve_entry_offset(&merged, "no_such", None).expect_err("rejects");
         let msg = alloc::format!("{}", err);
         assert!(msg.contains("not defined"), "unexpected error: {msg}");
+        assert!(msg.contains("--entry=<symbol>"), "unexpected error: {msg}");
+        assert!(msg.contains("-e <symbol>"), "unexpected error: {msg}");
+        assert!(
+            msg.contains("#pragma entrypoint(<symbol>)"),
+            "unexpected error: {msg}"
+        );
+        assert!(
+            !msg.contains("internal"),
+            "a missing entry is not an internal error: {msg}"
+        );
+    }
+
+    #[test]
+    fn synth_missing_entry_names_the_subsystems_conventional_entry() {
+        let mut merged = tiny_aarch64_main();
+        let sym = merged.defined["main"];
+        merged.defined.insert("efi_main".to_string(), sym);
+        merged.defined.remove("main");
+        let err = resolve_entry_offset(
+            &merged,
+            "main",
+            Some(crate::badc_codegen::target::Subsystem::EfiApplication),
+        )
+        .expect_err("rejects");
+        let msg = alloc::format!("{err}");
+        assert!(
+            msg.contains("the inputs define `efi_main`, the conventional entry"),
+            "unexpected error: {msg}"
+        );
     }
 
     #[test]

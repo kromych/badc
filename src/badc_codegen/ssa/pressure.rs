@@ -2,7 +2,8 @@
 use super::liveness::BlockLiveness;
 use super::operands::for_each_operand;
 use super::reg_alloc::{produces_fp_result, produces_pred_result, produces_value};
-use crate::badc_codegen::ir::{BlockId, FunctionSsa, Inst, ValueId};
+use crate::badc_codegen::ir::{BlockId, FunctionSsa, Inst, NO_VALUE, ValueId};
+use crate::badc_codegen::passes::layout::{LoopForest, natural_loops, rpo_numbers};
 use alloc::vec::Vec;
 
 pub(crate) const GPR: usize = 0;
@@ -78,8 +79,75 @@ impl LiveCount<'_> {
     }
 }
 
+/// Per block, by bank, the values that live through its innermost loop and that
+/// the loop does not read. `loop_saves` frees their registers for the loop, so
+/// they take none from its own values.
+fn idle_in_loops(
+    func: &FunctionSsa,
+    reads: &[bool],
+    live: &BlockLiveness,
+    bank: &[u8],
+) -> Vec<[u32; 2]> {
+    let idom = super::mem2reg::dominators(func);
+    let preds = super::mem2reg::predecessors(func);
+    let loops = natural_loops(func, &idom, &preds, &rpo_numbers(func));
+    if loops.is_empty() {
+        return alloc::vec![[0; 2]; func.blocks.len()];
+    }
+    let forest = LoopForest::build(func.blocks.len(), &loops);
+    // Each value with the innermost loop of each block that reads it.
+    let mut read_in: Vec<(ValueId, usize)> = Vec::new();
+    for (blk, at) in func.blocks.iter().zip(&forest.innermost) {
+        for i in blk.inst_range.clone() {
+            match &func.insts[i as usize] {
+                Inst::Phi { incoming, .. } => {
+                    for &(from, v) in incoming {
+                        read_in.extend(forest.innermost[from as usize].map(|l| (v, l)));
+                    }
+                }
+                inst if reads[i as usize] => {
+                    for_each_operand(inst, |v| read_in.extend(at.map(|l| (v, l))));
+                }
+                _ => {}
+            }
+        }
+        blk.terminator
+            .for_each_operand(|v| read_in.extend(at.map(|l| (v, l))));
+    }
+    read_in.sort_unstable();
+    read_in.dedup();
+
+    let bank_of = |v: ValueId| bank.get(v as usize).filter(|&&k| k != u8::MAX);
+    let mut idle: Vec<[u32; 2]> = alloc::vec![[0; 2]; loops.len()];
+    for (l, count) in loops.iter().zip(&mut idle) {
+        live.for_each_live_in(l.header, |v| {
+            if let Some(&k) = bank_of(v) {
+                count[k as usize] += 1;
+            }
+        });
+    }
+    let mut last_read: Vec<ValueId> = alloc::vec![NO_VALUE; loops.len()];
+    for (v, innermost) in read_in {
+        let Some(&k) = bank_of(v) else { continue };
+        let mut at = Some(innermost);
+        while let Some(l) = at.filter(|&l| last_read[l] != v) {
+            last_read[l] = v;
+            if live.live_in(loops[l].header, v) {
+                idle[l][k as usize] -= 1;
+            }
+            at = forest.parent[l];
+        }
+    }
+    forest
+        .innermost
+        .iter()
+        .map(|l| l.map_or([0; 2], |l| idle[l]))
+        .collect()
+}
+
 /// The allocator's liveness view: `reads` from `operands_read`, so an
-/// instruction the emitters skip keeps no operand live here either.
+/// instruction the emitters skip keeps no operand live here either, and a
+/// value idle in a loop holds no register there.
 pub(crate) fn pressure(func: &FunctionSsa, reads: &[bool]) -> Pressure {
     let n = func.insts.len();
     let live_sets = BlockLiveness::compute_reading(func, reads);
@@ -107,6 +175,7 @@ pub(crate) fn pressure(func: &FunctionSsa, reads: &[bool]) -> Pressure {
         cnt: [0, 0],
         bank: &bank,
     };
+    let idle = idle_in_loops(func, reads, &live_sets, &bank);
     for (b, blk) in func.blocks.iter().enumerate() {
         lc.reset();
         live_sets.for_each_live_out(b as BlockId, |v| lc.add(v));
@@ -116,15 +185,16 @@ pub(crate) fn pressure(func: &FunctionSsa, reads: &[bool]) -> Pressure {
             if i >= n {
                 continue;
             }
-            p.at[i] = lc.cnt;
+            let cnt = core::array::from_fn(|k| lc.cnt[k] - idle[b][k]);
+            p.at[i] = cnt;
             for k in 0..2 {
-                p.block_peak[b][k] = p.block_peak[b][k].max(lc.cnt[k]);
+                p.block_peak[b][k] = p.block_peak[b][k].max(cnt[k]);
             }
             if is_call(&func.insts[i]) {
                 p.call_at[i] = true;
                 p.block_has_call[b] = true;
                 for k in 0..2 {
-                    p.block_call_peak[b][k] = p.block_call_peak[b][k].max(lc.cnt[k]);
+                    p.block_call_peak[b][k] = p.block_call_peak[b][k].max(cnt[k]);
                 }
             }
             lc.remove(idx);
@@ -459,6 +529,50 @@ mod tests {
                 assert_eq!(naked.callee, [0, 0]);
             }
         });
+    }
+
+    /// A loop in a loop. The inner one reads `v3` alone, so the parameters
+    /// hold no register in it; the outer one reads all of them but `v2`.
+    #[test]
+    fn a_value_idle_in_a_loop_holds_no_register_there() {
+        let param = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I64,
+        };
+        let add = |lhs, rhs| Inst::Binop {
+            op: crate::badc_codegen::ir::BinOp::Add,
+            lhs,
+            rhs,
+        };
+        let back_to = |target, cond, fall_through| Terminator::Bnz {
+            cond,
+            target,
+            fall_through,
+        };
+        let f = FunctionSsa {
+            insts: vec![
+                param(0),
+                param(1),
+                param(2),
+                add(1, 1),
+                add(3, 3),
+                add(0, 4),
+                add(2, 5),
+            ]
+            .into(),
+            blocks: vec![
+                block(0..3, Terminator::Jmp(1)),
+                block(3..4, Terminator::Jmp(2)),
+                block(4..5, back_to(2, 4, 3)),
+                block(5..6, back_to(1, 5, 4)),
+                block(6..7, Terminator::Return(Some(6))),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let p = pressure(&f, &[true; 7]);
+        let words: Vec<u32> = p.at.iter().map(|at| at[GPR]).collect();
+        assert_eq!(words, [1, 2, 3, 3, 2, 3, 1]);
     }
 
     #[test]

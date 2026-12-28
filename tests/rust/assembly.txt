@@ -529,6 +529,57 @@ fn rust() {
 fn main() {}
 -- errors
 3:1 `#[naked]` is currently unstable on `extern "Rust"` functions
+== a panic in a block for a label after one that returns
+use std::arch::asm;
+struct Loud(&'static str);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+#[inline(never)]
+fn see(value: &Loud) {
+    println!("see {}", value.0);
+}
+fn goes_to(n: u32) -> u32 {
+    let _outer = Loud("outer");
+    let first = || {
+        let value = Loud("first");
+        see(&value);
+        10
+    };
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("cmp {0:w}, #1", "b.eq {1}", "cmp {0:w}, #2", "b.eq {2}", in(reg) n,
+            label { let value = Loud("own"); see(&value); return first(); },
+            label { if n == 2 { panic!("second"); } });
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("cmp {0:e}, 1", "je {1}", "cmp {0:e}, 2", "je {2}", in(reg) n,
+            label { let value = Loud("own"); see(&value); return first(); },
+            label { if n == 2 { panic!("second"); } });
+    }
+    1
+}
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    for n in 0..3 {
+        println!("{n}: {:?}", std::panic::catch_unwind(|| goes_to(n)).ok());
+    }
+}
+-- prints
+drop outer
+0: Some(1)
+see own
+see first
+drop first
+drop own
+drop outer
+1: Some(10)
+drop outer
+2: None
+-- wasm lacks aarch64 and x86-64
 == a register for a naked function
 use std::arch::naked_asm;
 #[unsafe(naked)]

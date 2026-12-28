@@ -1434,6 +1434,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
             }
 
+            let around = self.landings.live;
             for (lbl_blk, bb) in labels.iter().zip(label_bbs) {
                 self.b.switch_to(bb);
                 self.terminated = false;
@@ -1442,6 +1443,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.jmp(merge_bb);
                     any_reaches_merge = true;
                 }
+                self.landings.live = around;
             }
 
             self.b.switch_to(merge_bb);

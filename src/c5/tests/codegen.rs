@@ -22084,3 +22084,23 @@ fn ssa_dump_lines_name_their_source_lines() {
     assert_eq!(line_of("terminator Return(v4)"), Some(6));
     assert_eq!(line_of("fn ent_pc="), None);
 }
+
+/// A call that copies a large structure takes as long to compile as any other: neither the
+/// description of the argument nor the cells of the temporary grow with its elements.
+#[test]
+fn a_large_aggregate_does_not_list_its_fields() {
+    use crate::badc_codegen::aggregate::host_abi_agg_desc;
+    let target = crate::Target::LinuxX64;
+    let src = "struct small { char a[200]; } few;\n\
+               struct large { char a[1 << 30]; } many;\n\
+               struct large made(void);\n\
+               int take(struct large);\n\
+               int main(void) { return take(made()); }\n";
+    let program = super::compile_str_bare_for(src, target);
+    let fields = |name: &str| {
+        let symbol = program.symbols.iter().find(|s| s.name == name).unwrap();
+        let desc = host_abi_agg_desc(&program.structs, target, symbol.type_).unwrap();
+        desc.fields.len()
+    };
+    assert_eq!((fields("few"), fields("many")), (200, 0));
+}

@@ -2365,14 +2365,9 @@ impl SsaBuilder {
     /// reserved bytes. Used for an aggregate temporary; an `align` above
     /// the slot's 8 bytes places it in the over-aligned region.
     pub fn alloc_synthetic_struct(&mut self, size: i64, align: i64) -> i64 {
-        let nslots = ((size + 7) / 8).max(1);
-        let mut base = 0;
-        for k in 0..nslots {
-            let s = self.alloc_synthetic_local();
-            if k == nslots - 1 {
-                base = s;
-            }
-        }
+        let nslots = (size / 8 + i64::from(size % 8 != 0)).max(1);
+        self.func.locals += nslots - 1;
+        let base = self.alloc_synthetic_local();
         // Record the multi-cell range so slot coalescing reserves the
         // interior cells, which carry no instruction reference.
         self.add_multi_cell(base, nslots);

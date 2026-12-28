@@ -44,27 +44,14 @@ impl RustReturnAbi {
 
 pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> AggDesc {
     let ty = types.unwrap_transparent_abi(ty);
-    let size = types.size_of(ty) as u32;
+    let size = u32::try_from(types.size_of(ty)).unwrap_or(u32::MAX);
     let align = types.align_of(ty).max(1) as u32;
     let member_align = member_align_of(types, ty);
     let mut fields = Vec::new();
-    if size <= 64 {
+    if size <= AggDesc::MAX_CLASSIFIED {
         flatten(types, target, ty, 0, &mut fields);
-    } else {
-        let mut off = 0u32;
-        while off < size {
-            let chunk = (size - off).min(8);
-            fields.push(FlatField {
-                offset: off,
-                size: chunk,
-                kind: ScalarKind::Int,
-                align: chunk.min(align).max(1),
-                no_class: false,
-            });
-            off += chunk;
-        }
     }
-    let homogeneous = if size <= 64 {
+    let homogeneous = if size <= AggDesc::MAX_CLASSIFIED {
         homogeneous_aggregate(types, target, ty)
     } else {
         None

@@ -2389,6 +2389,7 @@ pub struct AggDesc {
     pub align: u32,
     /// `StructDef::member_align`: `align` without the aggregate's own attribute.
     pub member_align: u32,
+    /// The scalars and vectors in it, or none for more than [`Self::MAX_CLASSIFIED`] bytes.
     pub fields: Vec<crate::badc_codegen::abi_classify::FlatField>,
     /// The AAPCS64 homogeneous aggregate the members form; `None` on the
     /// other ABIs.
@@ -2397,6 +2398,14 @@ pub struct AggDesc {
 }
 
 impl AggDesc {
+    /// The size of the largest aggregate that a calling convention passes or returns in
+    /// registers: four vectors of 16 bytes.
+    pub const MAX_CLASSIFIED: u32 = 64;
+
+    /// The size up to which it is of use to list the fields: the inliner copies a larger result
+    /// as a whole.
+    pub const MAX_LISTED: u32 = 256;
+
     /// Whether the value is a GNU vector itself, not a composite holding one.
     pub fn is_vector(&self) -> bool {
         self.kind == AggKind::Vector

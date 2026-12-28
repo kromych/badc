@@ -567,7 +567,9 @@ pub fn host_abi_agg_desc_conv(
     let align = (structs[id].align.max(1)) as u32;
     let member_align = (structs[id].member_align.max(1)) as u32;
     let mut fields = Vec::new();
-    flatten_struct_fields(structs, target, id, 0, &mut fields);
+    if size <= AggDesc::MAX_LISTED {
+        flatten_struct_fields(structs, target, id, 0, &mut fields);
+    }
     // AAPCS64 6.8.2: a homogeneous floating-point aggregate passes in the
     // FP argument bank, up to four registers -- a four-`double` HFA is 32
     // bytes, past the by-reference threshold. Admit it on AArch64 ahead of
@@ -810,7 +812,9 @@ pub fn struct_return_abi_conv(
     let align = (structs[id].align.max(1)) as u32;
     let member_align = (structs[id].member_align.max(1)) as u32;
     let mut fields = Vec::new();
-    flatten_struct_fields(structs, target, id, 0, &mut fields);
+    if size <= AggDesc::MAX_LISTED {
+        flatten_struct_fields(structs, target, id, 0, &mut fields);
+    }
     // AAPCS64 6.9: a homogeneous floating-point aggregate returns in up to
     // four consecutive FP registers (v0..v3), independent of the 16-byte
     // integer-register threshold -- a four-`double` HFA is 32 bytes.

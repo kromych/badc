@@ -41,31 +41,16 @@ impl ZigReturnAbi {
 }
 
 pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> AggDesc {
-    let size = types.size_of(ty) as u32;
+    let size = u32::try_from(types.size_of(ty)).unwrap_or(u32::MAX);
     let align = types.align_of(ty).max(1) as u32;
     let member_align = member_align_of(types, ty);
     let mut fields = Vec::new();
-    if size <= 64 {
+    if size <= AggDesc::MAX_CLASSIFIED {
         flatten_type_fields(types, target, ty, 0, true, 0, &mut fields);
         // An auto-layout struct's fields are not in memory order.
         fields.sort_by_key(|f| f.offset);
-    } else {
-        // Aggregates > 64 bytes always pass/return indirectly; populate covering
-        // 8-byte chunks so SSA inlining copies the full object byte range.
-        let mut off = 0u32;
-        while off < size {
-            let chunk = (size - off).min(8);
-            fields.push(FlatField {
-                offset: off,
-                size: chunk,
-                kind: ScalarKind::Int,
-                align: chunk.min(align).max(1),
-                no_class: false,
-            });
-            off += chunk;
-        }
     }
-    let homogeneous = if size <= 64 {
+    let homogeneous = if size <= AggDesc::MAX_CLASSIFIED {
         homogeneous_aggregate(types, target, ty)
     } else {
         None

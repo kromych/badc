@@ -53,15 +53,15 @@ pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> A
     {
         0
     } else {
-        types.size_of(ut) as u32
+        u32::try_from(types.size_of(ut)).unwrap_or(u32::MAX)
     };
     let align = types.align_of(ut).max(1) as u32;
     let member_align = member_align_of(types, ut);
     let mut fields = Vec::new();
-    if size <= 64 {
+    if size <= AggDesc::MAX_CLASSIFIED {
         flatten_type_fields(types, target, ut, 0, true, 0, &mut fields);
     }
-    let homogeneous = if size <= 64 {
+    let homogeneous = if size <= AggDesc::MAX_CLASSIFIED {
         homogeneous_aggregate(types, target, ut)
     } else {
         None

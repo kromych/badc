@@ -536,14 +536,17 @@ fn a_32_or_64_byte_vector_is_an_assembly_operand() {
 #[cfg(all(feature = "linker", badc_x86_64))]
 #[test]
 fn rdseed_and_rdrand_are_two_instructions() {
-    for (builtin, bytes) in [
-        ("rdrand", [0x0f, 0xc7, 0xf2]),
-        ("rdseed", [0x0f, 0xc7, 0xfa]),
-    ] {
-        // rdrand %r10d, rdseed %r10d
-        let src = format!("int f(unsigned *p) {{ return __builtin_ia32_{builtin}32_step(p); }}");
-        assert_emits(&src, &bytes, builtin);
-    }
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
+        for (builtin, bytes) in [
+            ("rdrand", [0x0f, 0xc7, 0xf2]),
+            ("rdseed", [0x0f, 0xc7, 0xfa]),
+        ] {
+            // rdrand %r10d, rdseed %r10d
+            let src =
+                format!("int f(unsigned *p) {{ return __builtin_ia32_{builtin}32_step(p); }}");
+            assert_emits(&src, &bytes, builtin);
+        }
+    });
 }
 
 /// The bundled headers reach the same instructions through the `_mm_*`

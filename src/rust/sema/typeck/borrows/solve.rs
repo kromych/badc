@@ -1161,6 +1161,7 @@ impl Borrows<'_, '_> {
 
     /// What a lifetime for which that holds is outside of the body of a closure.
     pub(super) fn end_of(&self, life: Life) -> End {
+        debug_assert!(self.is_universal(life), "{life:?} is only in the body");
         // Those from before the body belong to what is around it, which can be a closure, too.
         let first = self.inside.as_ref().map_or(0, |inside| inside.first_life);
         match self.lives.origins[life.index()] {

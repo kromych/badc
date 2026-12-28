@@ -258,24 +258,33 @@ impl Borrows<'_, '_> {
             }
             // What follows already costs nothing.
             let known = ways.reached(Side::Shorter, number, &is_end);
-            for &b in shorter.iter().filter(|b| !ways.marks.has(**b)) {
-                let b = solver.life(b);
+            for &below in shorter.iter().filter(|b| !ways.marks.has(**b)) {
+                let b = solver.life(below);
                 let is_demand = match (origin(a), origin(b)) {
                     (Origin::Any(level), Origin::Open(of)) => of < level,
                     // It would have to outlive all.
                     (_, Origin::Any(_)) => true,
                     _ => self.is_universal(b),
                 };
-                // It can outlive what is known to outlive the other one.
-                if is_demand && !known.iter().any(|&l| self.is_known(solver.life(l), b)) {
+                // It can outlive what is known to outlive the other one, or have to by the reason.
+                let is_met = || {
+                    let tells = |l: Life| self.is_known(l, b) && !self.is_known(b, l);
+                    known.iter().any(|&l| self.is_known(solver.life(l), b))
+                        || shorter.iter().any(|&l| tells(solver.life(l)))
+                };
+                if is_demand && !is_met() {
                     let is_slot = |l: Life| matches!(origin(l), Origin::Slot(_) | Origin::Outer(_));
-                    let is_of_signature = is_slot(a) || is_slot(b);
+                    let is_any = |l: Life| matches!(origin(l), Origin::Any(_));
+                    // Nothing outside of a binder is as short as each of its lifetimes.
+                    let is_of_signature = !is_any(a) && (is_slot(a) || is_slot(b));
                     price.cost = price.cost.max(match is_of_signature {
                         true => Cost::Demand,
                         false => Cost::Error,
                     });
                     if is_of_signature {
-                        price.of_signature.push((a, b));
+                        // Only `'static` outlives all of them.
+                        let least = if is_any(b) { Life::STATIC } else { b };
+                        price.of_signature.push((a, least));
                     }
                 }
             }

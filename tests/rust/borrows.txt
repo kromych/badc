@@ -2554,3 +2554,25 @@ fn main() {}
 91:5 cannot assign to data in an index of `Table`
 92:5 cannot assign to data in an index of `HashMap<u8, u8
 95:13 cannot borrow data in an index of `X` as mutable
+== what a thread scope in a closure lends has to live as long as the scope
+fn local() {
+    let run = || {
+        std::thread::scope(|s| {
+            let x = 1u8;
+            s.spawn(|| drop(&x));
+        });
+    };
+    let other = || run();
+    other();
+}
+fn moved() {
+    let pages = String::new();
+    let run = || std::thread::scope(|s| { s.spawn(|| drop(&pages)); });
+    drop(pages);
+    let other = || run();
+    other();
+}
+fn main() {}
+-- errors
+5:21 closure may outlive the current function, but it borrows `x`, which is owned by the current function
+14:10 cannot move out of `pages` because it is borrowed

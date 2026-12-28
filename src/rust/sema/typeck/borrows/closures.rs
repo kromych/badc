@@ -155,6 +155,8 @@ pub(super) struct Inside {
     /// The first of the lifetimes, and of the edges of the graph, that belong to the body.
     pub first_life: u32,
     pub first_edge: usize,
+    /// Those that stand for lifetimes of the bodies around this one.
+    pub outer: HashMap<Life, Life>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -187,6 +189,16 @@ pub(super) struct Around {
     aliases: Vec<(Live, Life)>,
     hidden: Vec<Vec<Life>>,
     outlived: HashMap<Life, Vec<Life>>,
+}
+
+/// What the body of a closure has of what is around it.
+struct Known {
+    /// The lifetimes in the types that the `impl Trait` types stand for.
+    hidden: Vec<Vec<Life>>,
+    /// The types that outlive something.
+    aliases: Vec<(Live, Life)>,
+    /// The lifetimes that it has for those of the body around it.
+    outer: HashMap<Life, Life>,
 }
 
 /// A variable that the closure captures: its type outside, and where it ends there.
@@ -296,7 +308,11 @@ impl Borrows<'_, '_> {
             captured: self.lives.add(Origin::Slot(Slot::Call)),
             own: self.lives.add(Origin::Slot(Slot::Own)),
         });
-        let (hidden, aliases) = self.known_inside();
+        let Known {
+            hidden,
+            aliases,
+            outer,
+        } = self.known_inside();
         let mut around = Around {
             loans: core::mem::take(&mut self.loans),
             held: core::mem::take(&mut self.held),
@@ -342,6 +358,7 @@ impl Borrows<'_, '_> {
             expected,
             first_life,
             first_edge,
+            outer,
         });
         let mut next = 0;
         let mut params = Vec::with_capacity(info.params.len());
@@ -460,16 +477,16 @@ impl Borrows<'_, '_> {
         told.unwrap_or(otherwise)
     }
 
-    /// What the body of a closure knows of the types that the `impl Trait` types stand for, and
-    /// of those that outlive something.
-    fn known_inside(&mut self) -> (Vec<Vec<Life>>, Vec<(Live, Life)>) {
-        let mut made: HashMap<Life, Life> = HashMap::default();
+    fn known_inside(&mut self) -> Known {
+        let mut outer: HashMap<Life, Life> = HashMap::default();
         let (lives, universal) = (&mut self.lives, self.universal);
         let mut inside = |l: &Life| {
             let l = *l;
             match l.is_bound() || (l.index() as u32) < universal {
                 true => l,
-                false => *made.entry(l).or_insert_with(|| lives.add(Origin::Outer(l))),
+                false => *outer
+                    .entry(l)
+                    .or_insert_with(|| lives.add(Origin::Outer(l))),
             }
         };
         let hidden = self.hidden.iter();
@@ -480,7 +497,44 @@ impl Borrows<'_, '_> {
             let lives = of.lives.iter().map(&mut inside).collect();
             (Live { ty: of.ty, lives }, inside(bound))
         });
-        (hidden, aliases.collect())
+        let aliases = aliases.collect();
+        Known {
+            hidden,
+            aliases,
+            outer,
+        }
+    }
+
+    /// The lifetime of this body for the end of a demand that is outside of the closure. Its body
+    /// can be in one around this one.
+    fn here(&mut self, end: End) -> End {
+        let End::Outer(life) = end else {
+            return end;
+        };
+        let at = life.index() as u32;
+        End::Outer(match &mut self.inside {
+            Some(inside) if (self.universal..inside.first_life).contains(&at) => {
+                let new = || self.lives.add(Origin::Outer(life));
+                *inside.outer.entry(life).or_insert_with(new)
+            }
+            _ => life,
+        })
+    }
+
+    /// The demands and choices of a closure as this body has them, which uses it.
+    fn asked_here(&mut self, scheme: &Scheme) -> (Vec<Demand>, Vec<Deferred>) {
+        let mut demands = scheme.demands.clone();
+        for d in &mut demands {
+            (d.longer, d.shorter) = (self.here(d.longer), self.here(d.shorter));
+        }
+        let mut choices = scheme.choices.clone();
+        for (a, b) in choices
+            .iter_mut()
+            .flat_map(|c| c.reasons.iter_mut().flatten())
+        {
+            (*a, *b) = (self.here(*a), self.here(*b));
+        }
+        (demands, choices)
     }
 
     /// Whether it is the future of an `async` block or of an async function or closure.
@@ -637,13 +691,14 @@ impl Borrows<'_, '_> {
         for field in self.captured_by(id, &value) {
             self.demand_well_formed(&field);
         }
-        for d in &scheme.demands {
+        let (demands, choices) = self.asked_here(&scheme);
+        for d in &demands {
             if let (Some(longer), Some(shorter)) = (end(&d.longer), end(&d.shorter)) {
                 self.lives.cause.span = d.span;
                 self.lives.outlives(longer, shorter);
             }
         }
-        for c in &scheme.choices {
+        for c in &choices {
             let pair = |(a, b): &(End, End)| Some((end(a)?, end(b)?));
             let reasons = c.reasons.iter().map(|r| r.iter().map(pair).collect());
             if let Some(reasons) = reasons.collect() {
@@ -717,7 +772,8 @@ impl Borrows<'_, '_> {
             End::Outer(life) => *life,
         };
         let outer = self.lives.cause;
-        for d in &scheme.demands {
+        let (demands, choices) = self.asked_here(&scheme);
+        for d in &demands {
             if is_bound {
                 self.lives.cause.span = d.span;
                 self.lives.cause.why = match d.is_returned {
@@ -728,7 +784,7 @@ impl Borrows<'_, '_> {
             let (longer, shorter) = (of(&d.longer), of(&d.shorter));
             self.lives.outlives(longer, shorter);
         }
-        for c in &scheme.choices {
+        for c in &choices {
             if is_bound {
                 self.lives.cause.span = c.span;
                 self.lives.cause.why = outer.why;

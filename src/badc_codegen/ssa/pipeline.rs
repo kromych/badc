@@ -150,6 +150,15 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// The registers that aggregates are split into.
+    fn split_budget(&self) -> passes::sroa::Budget {
+        passes::sroa::Budget {
+            usable: super::reg_alloc::usable_gpr_count(self.target, self.native.fixed_regs),
+            caller: super::reg_alloc::caller_gpr_count(self.target, self.native.fixed_regs),
+            unaligned: !self.native.strict_align,
+        }
+    }
+
     fn inline(&mut self, funcs: &mut Funcs, marked_past_budget: bool) {
         let escaping =
             passes::ipa_const_param::escaping_functions(funcs, self.program, self.target);
@@ -1083,10 +1092,7 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::sroa::run",
         when: walked,
         run: |cx, funcs| {
-            let budget = passes::sroa::Budget {
-                usable: super::reg_alloc::usable_gpr_count(cx.target, cx.native.fixed_regs),
-                caller: super::reg_alloc::caller_gpr_count(cx.target, cx.native.fixed_regs),
-            };
+            let budget = cx.split_budget();
             // What each function does with its pointer parameters, so a
             // call taking an object's address gives up only the fields
             // it can reach. Derived once over the whole unit, and only

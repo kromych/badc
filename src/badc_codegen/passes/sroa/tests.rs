@@ -23,6 +23,7 @@ fn regs(usable: usize) -> Budget {
     Budget {
         usable,
         caller: usable,
+        unaligned: false,
     }
 }
 
@@ -173,6 +174,85 @@ fn const_index_array_splits_and_promotes() {
         )),
         "promoted stores are neutralized"
     );
+}
+
+/// An array of four words and a count behind it, `a[p & mask] = p` and then
+/// the count and the first element read back; `extra` follows.
+fn array_and_count(mask: i64, extra: Vec<Inst>) -> FunctionSsa {
+    let binop_i = |op, lhs, rhs_imm| Inst::BinopI { op, lhs, rhs_imm };
+    let binop = |op, lhs, rhs| Inst::Binop { op, lhs, rhs };
+    let mut insts = alloc::vec![
+        Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64,
+        }, // v0
+        Inst::LocalAddr(-5),          // v1
+        add_imm(1, 32),               // v2  &count
+        store(2, 0),                  // v3  count = p
+        binop_i(BinOp::And, 0, mask), // v4
+        binop_i(BinOp::Shl, 4, 3),    // v5
+        binop(BinOp::Add, 1, 5),      // v6  &a[p & mask]
+        store(6, 0),                  // v7
+        load(2),                      // v8
+        load(1),                      // v9
+        binop(BinOp::Add, 8, 9),      // v10
+    ];
+    insts.extend(extra);
+    let mut f = func(insts, Terminator::Return(Some(10)), alloc::vec![(-5, 5)]);
+    f.n_params = 1;
+    f.locals = 5;
+    f
+}
+
+/// A store at a variable offset keeps the bytes that it can reach in memory,
+/// not a member beside them. It keeps the object whole if the member is in
+/// its reach, if the reach goes past the object, and if the address goes on.
+#[test]
+fn an_index_with_a_bound_keeps_only_its_array() {
+    let mut f = array_and_count(3, Vec::new());
+    let split = split_objects(&mut f, 64);
+    assert_eq!(split.len(), 1);
+    assert_eq!(
+        (split[0].keys.clone(), split[0].address_live),
+        (alloc::vec![(32, 8)], true)
+    );
+    assert!(matches!(f.insts[8], Inst::LoadLocal { .. }));
+    assert!(matches!(f.insts[9], Inst::Load { addr: 1, .. }));
+    assert!(matches!(f.insts[7], Inst::Store { addr: 6, .. }));
+
+    for (mask, extra) in [
+        (7, Vec::new()),
+        (i64::MAX, Vec::new()),
+        (3, alloc::vec![store(0, 6)]),
+        (3, alloc::vec![add_imm(6, 8), store(11, 0)]),
+    ] {
+        let mut f = array_and_count(mask, extra.clone());
+        assert!(split_objects(&mut f, 64).is_empty(), "{mask} {extra:?}");
+    }
+}
+
+/// A merge or a comparison of the object's address that nothing reads, as a
+/// fold leaves behind, is no use of the address. One that is read is.
+#[test]
+fn an_unread_value_does_not_keep_an_object() {
+    let phi = Inst::Phi {
+        incoming: alloc::vec![(0, 1), (0, 4)],
+        kind: LoadKind::I64,
+    };
+    let test = Inst::BinopI {
+        op: BinOp::Eq,
+        lhs: 1,
+        rhs_imm: 0,
+    };
+    for user in [phi, test] {
+        for (returned, splits) in [(12, 1), (13, 0)] {
+            let mut insts = two_elem_array().insts.to_vec();
+            insts.push(user.clone());
+            let end = Terminator::Return(Some(returned));
+            let mut f = func(insts, end, alloc::vec![(-2, 2)]);
+            assert_eq!(split_objects(&mut f, 64).len(), splits, "{user:?}");
+        }
+    }
 }
 
 #[test]
@@ -1069,6 +1149,98 @@ fn block_copy_out_of_object_stores_its_fields() {
     assert!(!f.insts.iter().any(|i| matches!(i, Inst::Mcpy { .. })));
 }
 
+/// A copy that starts inside an object fills the members from there on. Two
+/// objects that both split move the members slot to slot.
+#[test]
+fn a_copy_into_the_middle_of_an_object_fills_its_members() {
+    let copy = |dst, src| Inst::Mcpy {
+        dst,
+        src,
+        size: 16,
+        align: 8,
+    };
+    let insts = alloc::vec![
+        Inst::ImmData(64),   // v0
+        Inst::LocalAddr(-2), // v1  a, two cells
+        copy(1, 0),          // v2
+        load(1),             // v3
+        Inst::LocalAddr(-5), // v4  b, three cells
+        store(4, 3),         // v5
+        add_imm(4, 8),       // v6
+        copy(6, 1),          // v7  b[1..] = a
+        add_imm(4, 16),      // v8
+        load(8),             // v9
+        load(6),             // v10
+        Inst::Binop {
+            op: BinOp::Add,
+            lhs: 9,
+            rhs: 10,
+        }, // v11
+        load(4),             // v12
+        Inst::Binop {
+            op: BinOp::Add,
+            lhs: 11,
+            rhs: 12,
+        }, // v13
+    ];
+    let objects = alloc::vec![(-2, 2), (-5, 3)];
+    let mut f = func(insts, Terminator::Return(Some(13)), objects);
+    f.locals = 5;
+    let mut promoted = run(&mut f, 64);
+    promoted.sort_unstable();
+    assert_eq!(promoted, [-5, -2]);
+    assert!(!f.insts.iter().any(|i| matches!(i, Inst::Mcpy { .. })));
+    // One past the end of the object is no part of it.
+    let past = alloc::vec![
+        Inst::ImmData(64),
+        Inst::LocalAddr(-2),
+        add_imm(1, 8),
+        copy(2, 0),
+        load(2)
+    ];
+    let mut f = func(past, Terminator::Return(Some(4)), alloc::vec![(-2, 2)]);
+    assert!(split_objects(&mut f, 64).is_empty());
+}
+
+/// A copy of bytes that may lie anywhere is taken apart where the target
+/// reads a word at any address, and the reads say what they know.
+#[test]
+fn an_unaligned_copy_splits_where_the_target_allows_it() {
+    let insts = alloc::vec![
+        Inst::ImmData(65),   // v0
+        Inst::LocalAddr(-2), // v1
+        Inst::Mcpy {
+            dst: 1,
+            src: 0,
+            size: 16,
+            align: 1
+        }, // v2
+        load(1),             // v3
+    ];
+    for unaligned in [false, true] {
+        let object = alloc::vec![(-2, 2)];
+        let mut f = func(insts.clone(), Terminator::Return(Some(3)), object);
+        let regs = Budget {
+            unaligned,
+            ..regs(64)
+        };
+        let none = (&FootprintMap::new(), &BTreeSet::new(), &BTreeMap::new());
+        let round = super::split_objects(&mut f, regs, none.0, none.1, none.2);
+        assert_eq!(round.splits.len(), usize::from(unaligned));
+        let marked = (f.insts.iter()).filter(|i| {
+            matches!(
+                i,
+                Inst::Load {
+                    addr: 0,
+                    align: 1,
+                    ..
+                }
+            )
+        });
+        assert_eq!(marked.count(), usize::from(unaligned));
+    }
+}
+
 /// Bytes a block initializer defines and no access names take fields
 /// of their own when a copy reads them out.
 #[test]
@@ -1447,7 +1619,11 @@ fn copy_out_moving_more_values_than_scratch_registers_keeps_its_block_copy() {
     };
     let split = |caller: usize| {
         let mut f = shape();
-        let regs = Budget { usable: 64, caller };
+        let regs = Budget {
+            usable: 64,
+            caller,
+            unaligned: false,
+        };
         let n = super::split_objects(
             &mut f,
             regs,

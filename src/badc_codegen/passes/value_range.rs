@@ -2322,6 +2322,24 @@ pub(crate) fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
     })
 }
 
+/// The ranges of both operands of each integer operation `wanted` names,
+/// where it runs: under the conditions that dominate it, and with what is
+/// known of the memory that an operand was loaded from.
+pub(crate) fn operands_where_read(
+    func: &FunctionSsa,
+    wanted: &dyn Fn(ValueId) -> bool,
+) -> HashMap<ValueId, [Range; 2]> {
+    let mut found = HashMap::default();
+    survey(func, &[], &mut |v, at| {
+        if let Inst::Binop { lhs, rhs, .. } = func.insts[v as usize]
+            && wanted(v)
+        {
+            found.insert(v, [at(lhs), at(rhs)]);
+        }
+    });
+    found
+}
+
 /// What the walk over the dominator tree finds to rewrite.
 #[derive(Default)]
 struct Rewrites {

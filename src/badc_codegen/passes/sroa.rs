@@ -17,8 +17,9 @@
 //!     most a machine word wide, whose byte range lies inside the object, or
 //!   * the address of a non-volatile `Load` whose value nothing reads,
 //!     which goes with the object, or
-//!   * the destination of an `Mcpy` starting at the object's first byte
-//!     (a template initializer or a whole-object assignment), or
+//!   * the destination of an `Mcpy` or an `Mzero` whose span lies inside
+//!     the object (a template initializer, or the assignment of the object
+//!     or of a member that is an aggregate), or
 //!   * the source of an `Mcpy` whose span lies inside the object and
 //!     whose destination is no candidate that splits or one naming the
 //!     same fields in the span, or both ends of one onto the same bytes,
@@ -26,9 +27,14 @@
 //! and the accessed ranges partition the object: two accesses are the
 //! same `(offset, width)` field or disjoint, so no field's storage is
 //! observed at a second width. Every other use -- a stored pointer, a
-//! comparison, a runtime index, a terminator operand, an atomic or
-//! segment-relative access -- can reach the object through a pointer
-//! this pass does not track, and declines it.
+//! comparison, a terminator operand, an atomic or segment-relative
+//! access -- can reach the object through a pointer this pass does not
+//! track, and declines it.
+//!
+//! An access at an offset that varies reaches the bytes that the range
+//! analysis bounds it to, and declines the object where that is not inside
+//! of it. The object keeps its storage, and those bytes stay there: an
+//! array member stays in memory, and the count beside it need not.
 //!
 //! A copy out of a split object stores each field in its span, bytes a block
 //! write defined included, through its destination, or into the field's slot
@@ -78,6 +84,7 @@ use crate::badc_codegen::ir::{
 };
 use crate::badc_codegen::ssa::operands::{accessed, for_each_operand};
 use crate::badc_codegen::ssa::tape::{self, At, Insertion};
+use crate::hash::HashMap;
 
 /// Byte ranges, relative to the object a pointer parameter points at,
 /// that a body reads and writes through it. A parameter absent from
@@ -97,6 +104,9 @@ pub(crate) type FootprintMap = BTreeMap<(usize, usize), ParamFootprint>;
 /// opaque. Bounds both the analysis's memory and the intersection tests
 /// the split admission runs per field.
 const MAX_FOOTPRINT_RANGES: usize = 32;
+
+/// Additions between an object's address and an access that may vary.
+const MAX_VARYING_DEPTH: usize = 4;
 
 /// Rounds the forwarding fixpoint may take. The lattice only grows
 /// (ranges are added, then the footprint goes opaque), so this bounds a
@@ -266,6 +276,7 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                         }
                     }
                 }
+                other if !used[i] && is_unread_value(func, other) => {}
                 other => for_each_operand(other, |v| {
                     if let Some((p, _)) = at(v) {
                         fps[p as usize] = None;
@@ -356,6 +367,12 @@ fn inherit(
     dst.as_ref().map(|f| f.reads.len() + f.writes.len()) != before
 }
 
+/// Whether an instruction that nothing reads does nothing: a merge or a
+/// computation that a fold left behind.
+fn is_unread_value(func: &FunctionSsa, inst: &Inst) -> bool {
+    matches!(inst, Inst::Phi { .. }) || func.is_pure(inst)
+}
+
 /// Whether two byte ranges overlap.
 fn overlaps(a: (i64, i64), b: (i64, i64)) -> bool {
     a.0 < b.0 + b.1 && b.0 < a.0 + a.1
@@ -366,6 +383,9 @@ fn overlaps(a: (i64, i64), b: (i64, i64)) -> bool {
 pub(crate) struct Budget {
     pub usable: usize,
     pub caller: usize,
+    /// Whether an access need not be aligned, so that a block copy can be
+    /// taken apart whatever is known of its ends.
+    pub unaligned: bool,
 }
 
 /// Split local aggregates into per-field scalar slots and re-run mem2reg
@@ -886,22 +906,29 @@ struct Scan {
     accesses: Vec<Access>,
     inits: Vec<BlockInit>,
     copies: Vec<CopyOut>,
-    waiting: Vec<(i64, i64, usize)>,
+    waiting: Vec<(i64, (i64, i64), usize)>,
     dead_reads: Vec<(u32, i64)>,
     address_live: BTreeSet<i64>,
     call_reads: BTreeMap<i64, Vec<(i64, i64)>>,
     call_writes: BTreeMap<i64, Vec<(i64, i64)>>,
 }
 
+/// The object and the offset in it that each value is the address of, and the
+/// values that are one at an offset that varies.
+type Addresses<'a> = (&'a [Option<(i64, i64)>], &'a HashMap<ValueId, Varying>);
+
 /// The [`Scan`] of `func` over the objects of `cells_of`, given each
 /// value's resolved address and whether anything reads it.
 fn scan_objects(
     func: &FunctionSsa,
     cells_of: &BTreeMap<i64, i64>,
-    resolved: &[Option<(i64, i64)>],
+    (resolved, varying): Addresses<'_>,
     consumed: &[bool],
-    (budget, footprints): (usize, &FootprintMap),
+    (regs, footprints): (Budget, &FootprintMap),
 ) -> Scan {
+    let budget = regs.usable;
+    // The widest access that a block copy allows at a multiple of its width.
+    let reach = |align: u32| i64::from(if regs.unaligned { align.max(8) } else { align });
     let base_of = |v: ValueId| -> Option<i64> {
         resolved
             .get(v as usize)
@@ -910,16 +937,18 @@ fn scan_objects(
             .map(|(b, _)| b)
             .filter(|b| cells_of.contains_key(b))
     };
+    let owner_of = |v: ValueId| base_of(v).or_else(|| varying.get(&v).map(|a| a.base));
     // A base drops out the moment any access or use fails a condition.
     let mut declined: BTreeSet<i64> = BTreeSet::new();
     let mut accesses: Vec<Access> = Vec::new();
     let mut inits: Vec<BlockInit> = Vec::new();
     let mut copies: Vec<CopyOut> = Vec::new();
-    let mut waiting: Vec<(i64, i64, usize)> = Vec::new();
+    let mut waiting: Vec<(i64, (i64, i64), usize)> = Vec::new();
     // Loads nothing reads, by object: no field is observed through them.
     let mut dead_reads: Vec<(u32, i64)> = Vec::new();
     // Objects a same-unit call reaches through an argument that is their
-    // address, with the byte ranges its callee reads and writes there.
+    // address, with the byte ranges its callee reads and writes there, and
+    // those accessed at an offset that varies, with the ranges of that.
     // Such an object keeps its storage and its base address; only the
     // fields no callee writes leave it, and one a callee reads keeps its
     // stored bytes up to date (`Expansion::mirror`).
@@ -927,6 +956,15 @@ fn scan_objects(
     let mut call_reads: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
     let mut call_writes: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
 
+    let is_inside = |base: i64, off: i64, size: i64| {
+        let end = cells_of[&base] * 8;
+        size > 0 && (0..end).contains(&off) && size <= end - off
+    };
+    // The bytes that `size` ones at a varying address can be, if it is one.
+    let span_at = |addr: ValueId, disp: i64, size: i64| {
+        let a = varying.get(&addr)?;
+        Some((a.base, (a.lo + disp, a.hi - a.lo + size)))
+    };
     for (i, inst) in func.insts.iter().enumerate() {
         match inst {
             // An address expression built by a constant Add / Sub is a
@@ -941,7 +979,7 @@ fn scan_objects(
                 ..
             }
             | Inst::NonZero(_)
-                if resolved[i].is_some() => {}
+                if resolved[i].is_some() || varying.contains_key(&(i as ValueId)) => {}
             Inst::Load {
                 addr,
                 disp,
@@ -949,6 +987,14 @@ fn scan_objects(
                 volatile,
                 ..
             } => {
+                let size = i64::from(kind.bytes());
+                if let Some((base, span)) = span_at(*addr, i64::from(*disp), size) {
+                    if *volatile || !is_inside(base, span.0, span.1) {
+                        declined.insert(base);
+                    }
+                    address_live.insert(base);
+                    call_reads.entry(base).or_default().push(span);
+                }
                 if let Some((base, off)) = resolved.get(*addr as usize).copied().flatten()
                     && let Some(&cells) = cells_of.get(&base)
                 {
@@ -1005,8 +1051,16 @@ fn scan_objects(
                         });
                     }
                 }
+                let size = i64::from(kind.object_bytes());
+                if let Some((base, span)) = span_at(*addr, i64::from(*disp), size) {
+                    if *volatile || !is_inside(base, span.0, span.1) {
+                        declined.insert(base);
+                    }
+                    address_live.insert(base);
+                    call_writes.entry(base).or_default().push(span);
+                }
                 // The stored value being an address escapes that base.
-                if let Some(base) = base_of(*value) {
+                if let Some(base) = owner_of(*value) {
                     declined.insert(base);
                 }
             }
@@ -1024,6 +1078,15 @@ fn scan_objects(
                         .filter(|(b, _)| cells_of.contains_key(b))
                 };
                 let (from, into) = (object(*src), object(*dst));
+                for (end, reached) in [(*src, &mut call_reads), (*dst, &mut call_writes)] {
+                    if let Some((base, span)) = span_at(end, 0, *size) {
+                        if !is_inside(base, span.0, span.1) {
+                            declined.insert(base);
+                        }
+                        address_live.insert(base);
+                        reached.entry(base).or_default().push(span);
+                    }
+                }
                 // A copy out reads the fields in place, one onto the same bytes
                 // is a no-op, and an array-bearing or large object keeps its copy.
                 if let Some((base, off)) = from {
@@ -1035,7 +1098,7 @@ fn scan_objects(
                     {
                         declined.insert(base);
                     } else {
-                        if let Some((to, _)) = into.filter(|&(to, _)| to != base) {
+                        if let Some(to) = into.filter(|&(to, _)| to != base) {
                             waiting.push((base, to, copies.len()));
                         }
                         copies.push(CopyOut {
@@ -1043,22 +1106,22 @@ fn scan_objects(
                             base,
                             off,
                             size: *size,
-                            align: *align as i64,
+                            align: reach(*align),
                             nop: into == Some((base, off)),
                         });
                     }
                 }
-                // A copy filling the object from its first byte initializes it.
+                // A copy into the object initializes the fields in its span.
                 if let Some((base, off)) = into
                     && from.map(|(b, _)| b) != Some(base)
                 {
-                    if off == 0 && *size > 0 {
+                    if is_inside(base, off, *size) {
                         inits.push(BlockInit {
                             id: i as u32,
                             base,
-                            off: 0,
+                            off,
                             size: *size,
-                            align: *align as i64,
+                            align: reach(*align),
                             source: InitSource::Copy,
                         });
                     } else {
@@ -1066,19 +1129,25 @@ fn scan_objects(
                     }
                 }
             }
-            // A zero fill from the object's first byte is a fill init; any
-            // other span declines the object.
+            // So does a zero fill.
             Inst::Mzero { dst, size, align } => {
+                if let Some((base, span)) = span_at(*dst, 0, *size) {
+                    if !is_inside(base, span.0, span.1) {
+                        declined.insert(base);
+                    }
+                    address_live.insert(base);
+                    call_writes.entry(base).or_default().push(span);
+                }
                 if let Some((base, off)) = resolved.get(*dst as usize).copied().flatten()
                     && cells_of.contains_key(&base)
                 {
-                    if off == 0 && *size > 0 {
+                    if is_inside(base, off, *size) {
                         inits.push(BlockInit {
                             id: i as u32,
                             base,
-                            off: 0,
+                            off,
                             size: *size,
-                            align: *align as i64,
+                            align: reach(*align),
                             source: InitSource::Fill(0),
                         });
                     } else {
@@ -1099,6 +1168,9 @@ fn scan_objects(
                     ..
                 } = &**call;
                 for (j, &a) in args.iter().enumerate() {
+                    if let Some(a) = varying.get(&a) {
+                        declined.insert(a.base);
+                    }
                     let Some((base, off)) = resolved.get(a as usize).copied().flatten() else {
                         continue;
                     };
@@ -1132,15 +1204,35 @@ fn scan_objects(
                     }
                 }
             }
+            // What nothing reads observes no field.
+            other if !consumed[i] && is_unread_value(func, other) => {}
             other => {
                 for_each_operand(other, |v| {
-                    if let Some(base) = base_of(v) {
+                    if let Some(base) = owner_of(v) {
                         declined.insert(base);
                     }
                 });
             }
         }
     }
+    // A copy out of bytes that all stay in the object reads them there.
+    let stays = |c: &CopyOut| {
+        let mut reached = call_writes.get(&c.base).cloned().unwrap_or_default();
+        reached.sort_unstable();
+        let end = reached
+            .iter()
+            .fold(c.off, |at, &(off, size)| match off <= at {
+                true => at.max(off + size),
+                false => at,
+            });
+        address_live.contains(&c.base) && end >= c.off + c.size
+    };
+    let is_moved: Vec<bool> = copies.iter().map(|c| c.nop || !stays(c)).collect();
+    waiting.retain(|&(_, _, k)| is_moved[k]);
+    let new_index = |k: usize| is_moved[..k].iter().filter(|&&m| m).count();
+    waiting.iter_mut().for_each(|w| w.2 = new_index(w.2));
+    let mut moved = is_moved.iter();
+    copies.retain(|_| *moved.next().expect("one per copy"));
     Scan {
         declined,
         accesses,
@@ -1195,6 +1287,8 @@ fn split_objects(
             .map(|(b, _)| b)
             .filter(|b| cells_of.contains_key(b))
     };
+    let varying = varying_addresses(func, &cells_of, &resolved);
+    let owner_of = |v: ValueId| base_of(v).or_else(|| varying.get(&v).map(|a| a.base));
     // Values an operand or a terminator reads.
     let mut consumed: Vec<bool> = alloc::vec![false; n];
     for inst in &func.insts {
@@ -1223,10 +1317,16 @@ fn split_objects(
         mut address_live,
         call_reads,
         call_writes,
-    } = scan_objects(func, &cells_of, &resolved, &consumed, (budget, footprints));
+    } = scan_objects(
+        func,
+        &cells_of,
+        (&resolved, &varying),
+        &consumed,
+        (regs, footprints),
+    );
     // A base address reaching a terminator escapes.
     for block in &func.blocks {
-        if let Some(base) = block.terminator.operand().and_then(base_of) {
+        if let Some(base) = block.terminator.operand().and_then(owner_of) {
             declined.insert(base);
         }
     }
@@ -1355,9 +1455,9 @@ fn split_objects(
     // split together; one into a declined candidate stores into its memory.
     let waits: Vec<(i64, i64)> = waiting
         .iter()
-        .filter(|&&(_, to, _)| !declined.contains(&to))
+        .filter(|&&(_, (to, _), _)| !declined.contains(&to))
         .filter(|&&(_, to, k)| !same_fields(&fields_of, &address_live, &copies[k], to))
-        .map(|&(from, to, _)| (from, to))
+        .map(|&(from, (to, _), _)| (from, to))
         .collect();
     declined.extend(waits.iter().map(|&(from, _)| from));
     // Only a field some load reads occupies a register: one that is
@@ -1950,9 +2050,16 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                     }
                 }
                 Some(e) => {
-                    let (src, dst) = match func.insts[old as usize] {
-                        Inst::Mcpy { src, dst, .. } => (remap(src), remap(dst)),
-                        _ => (NO_VALUE, NO_VALUE),
+                    let (src, dst, known) = match func.insts[old as usize] {
+                        Inst::Mcpy {
+                            src, dst, align, ..
+                        } => (remap(src), remap(dst), align),
+                        _ => (NO_VALUE, NO_VALUE, 0),
+                    };
+                    // Zero for what the copy's alignment covers.
+                    let align = |width: u32| match width <= known {
+                        true => 0,
+                        false => known as u8,
                     };
                     let mut kept_value = NO_VALUE;
                     if e.keep {
@@ -1994,7 +2101,7 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                                 disp,
                                 kind: c.load,
                                 volatile: false,
-                                align: 0,
+                                align: align(u32::from(c.load.bytes())),
                                 pc_rel: false,
                             },
                         };
@@ -2024,7 +2131,7 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                             value: loaded,
                             kind: c.store,
                             volatile: false,
-                            align: 0,
+                            align: align(u32::from(c.store.object_bytes())),
                             pc_rel: false,
                         };
                         tape.add(write, loc, false);
@@ -2102,14 +2209,110 @@ fn field_is_fp(
         .is_some_and(|u| u.fp && !u.int)
 }
 
-/// Whether copy `c` into `to` can move field slot to field slot: neither end
-/// keeps its storage for a call, and the fields of both inside the copied span
-/// match in relative offset, width and register class.
+/// An address in the object at `base`, from `lo` to `hi` bytes after its start.
+#[derive(Clone, Copy)]
+struct Varying {
+    base: i64,
+    lo: i64,
+    hi: i64,
+}
+
+/// The addresses made of an object's address and an offset that varies,
+/// where the range analysis bounds the offset. Only for an object with a
+/// member that is loaded from a constant offset, which could leave it.
+fn varying_addresses(
+    func: &FunctionSsa,
+    cells_of: &BTreeMap<i64, i64>,
+    resolved: &[Option<(i64, i64)>],
+) -> HashMap<ValueId, Varying> {
+    let mut out: HashMap<ValueId, Varying> = HashMap::default();
+    let known = |v: ValueId| {
+        let (base, off) = resolved.get(v as usize).copied().flatten()?;
+        let (lo, hi) = (off, off);
+        cells_of
+            .contains_key(&base)
+            .then_some(Varying { base, lo, hi })
+    };
+    let has_member = (func.insts.iter())
+        .filter_map(|i| match i {
+            Inst::Load { addr, .. } => known(*addr).map(|a| a.base),
+            _ => None,
+        })
+        .collect::<BTreeSet<i64>>();
+    let is_sum = |v: ValueId| {
+        let sum = matches!(func.insts[v as usize], Inst::Binop { op: BinOp::Add, .. });
+        sum && resolved[v as usize].is_none()
+    };
+    let starts = |v: ValueId| known(v).is_some_and(|a| has_member.contains(&a.base));
+    let is_wanted = (0..func.insts.len() as ValueId).any(|v| match func.insts[v as usize] {
+        Inst::Binop { lhs, rhs, .. } => is_sum(v) && (starts(lhs) || starts(rhs)),
+        _ => false,
+    });
+    if !is_wanted {
+        return out;
+    }
+    let ranges = super::value_range::operands_where_read(func, &is_sum);
+    let moved = |a: Varying, lo: i128, hi: i128| {
+        // An offset past any object is as good as an unknown one.
+        let add = |at: i64, by: i128| {
+            let sum = i128::from(at) + by;
+            i32::try_from(sum).ok().map(i64::from)
+        };
+        Some(Varying {
+            lo: add(a.lo, lo)?,
+            hi: add(a.hi, hi)?,
+            ..a
+        })
+    };
+    // The tape need not hold an operand ahead of its reader, so each round
+    // extends the addresses by the additions to those found before.
+    for _ in 0..MAX_VARYING_DEPTH {
+        let mut grew = false;
+        for v in 0..func.insts.len() as ValueId {
+            if resolved[v as usize].is_some() || out.contains_key(&v) {
+                continue;
+            }
+            let at = |v: ValueId| known(v).or_else(|| out.get(&v).copied());
+            let found = match func.insts[v as usize] {
+                Inst::Binop { lhs, rhs, .. } if is_sum(v) => ranges.get(&v).and_then(|r| {
+                    let [l, r] = r.map(|r| r.bounds());
+                    match (at(lhs), at(rhs)) {
+                        (Some(a), None) => moved(a, r.0, r.1),
+                        (None, Some(a)) => moved(a, l.0, l.1),
+                        _ => None,
+                    }
+                }),
+                Inst::BinopI { op, lhs, rhs_imm } if out.contains_key(&lhs) => {
+                    let by = i128::from(rhs_imm);
+                    match op {
+                        BinOp::Add => at(lhs).and_then(|a| moved(a, by, by)),
+                        BinOp::Sub => at(lhs).and_then(|a| moved(a, -by, -by)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(a) = found {
+                out.insert(v, a);
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    out
+}
+
+/// Whether copy `c` into the object `to`, at offset `at`, can move field slot
+/// to field slot: neither end keeps its storage for a call, and the fields of
+/// both inside the copied span match in relative offset, width and register
+/// class.
 fn same_fields(
     fields_of: &BTreeMap<i64, BTreeMap<(i64, i64), FieldUse>>,
     address_live: &BTreeSet<i64>,
     c: &CopyOut,
-    to: i64,
+    (to, at): (i64, i64),
 ) -> bool {
     let inside = |base: i64, from: i64| {
         (fields_of.get(&base).into_iter().flatten())
@@ -2118,7 +2321,7 @@ fn same_fields(
     };
     !address_live.contains(&c.base)
         && !address_live.contains(&to)
-        && inside(c.base, c.off).eq(inside(to, 0))
+        && inside(c.base, c.off).eq(inside(to, at))
 }
 
 /// Resolve `v` to `(base_slot, byte_offset)` when it is a `LocalAddr`

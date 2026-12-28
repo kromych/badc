@@ -2258,6 +2258,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("array_field_designator_local.c", 0),
     row("array_init_constant_expression.c", 0),
     row("array_typedef_dimensions_propagate.c", 0),
+    row("arrays_beside_other_members.c", 0),
     no_status("asm_call_function_operand.c", NO_REFERENCE),
     row("asm_goto_immediate_operand_no_frame.c", 0).skip(X64 | CLI_X64, "its `.align 3` is 8 bytes on AArch64 and a byte count that is not a power of two on x86-64"),
     row("asm_matching_constraint_is_its_whole_number.c", 0),

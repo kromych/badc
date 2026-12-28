@@ -239,7 +239,9 @@ int main(void) {
 /// Arguments on the stack, named and unnamed, that need more than eight bytes
 /// of alignment or more than 16 bits for their size. System V AMD64 3.2.3
 /// places one at a multiple of its own alignment, AAPCS64 6.8.2 at one of 16 at
-/// most.
+/// most, and the Apple platforms a homogeneous aggregate at its element's.
+/// clang for AArch64 places and reads an unnamed one by two rules where
+/// `_Alignas` raises its alignment.
 #[test]
 fn stack_arguments_agree_with_the_host() {
     let shared = r#"
@@ -250,7 +252,14 @@ typedef struct { _Alignas(32) long long x[4]; } a32;
 typedef struct { _Alignas(64) int x[16]; } a64;
 typedef struct { v8f v; long long x[4]; } holds;
 typedef struct { char x[65536 + 24]; } large;
-#define EACH(X) X(a16, 1) X(a32, 2) X(a64, 3) X(v8f, 4) X(holds, 5) X(large, 6)
+typedef struct { _Alignas(16) float x[4]; } h16;
+typedef struct { _Alignas(32) double x[4]; } h32;
+#define EACH(X) X(a16, 1) X(a32, 2) X(a64, 3) X(v8f, 4) X(holds, 5) X(large, 6) X(h16, 7) X(h32, 8)
+#ifdef __aarch64__
+#define UNNAMED 6
+#else
+#define UNNAMED 8
+#endif
 #define FILL int a, int b, int c, int d, int e, int f, int g, int h, double i, double j, \
     double k, double l, double m, double n, double o, double p
 #define DECLARE(T, N) \
@@ -288,7 +297,7 @@ EACH(DEFINE)
 #define FILLED 1, 2, 3, 4, 5, 6, 7, 8, 1., 2., 3., 4., 5., 6., 7., 8.
 #define CHECK(T, N) \
     if (!named_##T(FILLED, 3, make_##T(N), 4, make_##T(N + 9))) return N; \
-    if (!unnamed_##T(FILLED, 3, make_##T(N), 4, make_##T(N + 9))) return N + 10;
+    if (N <= UNNAMED && !unnamed_##T(FILLED, 3, make_##T(N), 4, make_##T(N + 9))) return N + 10;
 int main(void) {
     EACH(CHECK)
     return 0;

@@ -1694,7 +1694,7 @@ mod abi_plan_tests {
             size: 16,
             align: 8,
             arg_align: 8,
-            int32: false,
+            named_slot: None,
         };
         // five int scalars, a 2-eightbyte GP aggregate that can't fit the
         // one remaining int reg, then one int scalar.
@@ -1726,7 +1726,7 @@ mod abi_plan_tests {
             size: 16,
             align: 4,
             arg_align: 4,
-            int32: false,
+            named_slot: None,
         };
         // five FP scalars, a 4-float HFA that can't fit the remaining FP
         // regs, then one int scalar that the integer file must still hold.
@@ -1823,7 +1823,7 @@ mod abi_plan_tests {
             size: 16,
             align: 16,
             arg_align: 16,
-            int32: false,
+            named_slot: None,
         }
     }
 
@@ -1983,7 +1983,7 @@ mod abi_plan_tests {
             size: 8,
             align: 4,
             arg_align: 4,
-            int32: false,
+            named_slot: Some((4, 8)),
         };
         let mut fp = FpMask::EMPTY;
         for i in 0..11 {
@@ -2017,7 +2017,7 @@ mod abi_plan_tests {
             size: 16,
             align: 8,
             arg_align: 8,
-            int32: false,
+            named_slot: None,
         });
         let plan = plan_call_args_aggs(
             9,
@@ -2132,7 +2132,7 @@ mod abi_plan_tests {
                 size: 2 * align,
                 align,
                 arg_align: align,
-                int32: false,
+                named_slot: None,
             };
             let mut aggs = alloc::vec![None; 9];
             aggs[7] = Some(arg.clone());
@@ -2148,7 +2148,7 @@ mod abi_plan_tests {
             size: 32,
             align: 32,
             arg_align: 32,
-            int32: false,
+            named_slot: None,
         };
         let aggs = [Some(ymm.clone()), Some(ymm)];
         let one_named = plan(1, &aggs);
@@ -2158,6 +2158,48 @@ mod abi_plan_tests {
         ));
         assert_eq!((slot(&one_named, 1), one_named.sp_align), (0, 32));
         assert_eq!(plan(2, &aggs).sp_align, 16);
+    }
+
+    /// A named homogeneous aggregate no vector register takes: AAPCS64 6.8.2
+    /// C.4 places it by its natural alignment, clang for Apple targets by its
+    /// element's, and cl for Windows at a multiple of 8.
+    #[test]
+    fn a_homogeneous_aggregate_on_the_stack_is_placed_per_platform() {
+        use crate::badc_codegen::abi_classify::{HomogeneousAggregate, ScalarKind};
+        use crate::badc_codegen::ir::{AggDesc, AggKind};
+        for (kind, width, count, align, want) in [
+            (ScalarKind::F32, 4, 3, 4, [8, 4, 8]),
+            (ScalarKind::F32, 4, 4, 16, [16, 4, 8]),
+            (ScalarKind::F64, 8, 2, 16, [16, 8, 8]),
+            (ScalarKind::F64, 8, 4, 32, [16, 8, 8]),
+            (ScalarKind::Vector, 16, 2, 16, [16, 16, 8]),
+        ] {
+            let desc = AggDesc {
+                size: width * count,
+                align,
+                member_align: align,
+                fields: alloc::vec![],
+                homogeneous: HomogeneousAggregate::new(kind, width, count),
+                kind: AggKind::Composite,
+            };
+            let targets = [
+                Target::LinuxAarch64,
+                Target::MacOSAarch64,
+                Target::WindowsAarch64,
+            ];
+            let got = targets.map(|target| {
+                let abi = target.abi();
+                let mut aggs = alloc::vec![None; 10];
+                aggs[9] = Some(ArgAgg::new(&desc, abi));
+                let mut widths = ArgWidths::default();
+                widths.set(8, 4);
+                let fp = FpMask::from_bits(0x1FF);
+                let plan = plan_call_args_aggs(10, 10, &fp, abi, &aggs, false, widths);
+                assert_eq!((slot(&plan, 8), plan.sp_align), (0, 16));
+                slot(&plan, 9)
+            });
+            assert_eq!(got, want, "{kind:?} {width} * {count}, aligned to {align}");
+        }
     }
 
     #[test]

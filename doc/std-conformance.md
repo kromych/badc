@@ -388,6 +388,16 @@ b; }`, and an `_Atomic` struct of such members, homogeneous, in `s0` and `s1`;
 clang takes no `_Atomic` type as a base and passes them in general-purpose
 registers. badc follows clang on macOS arm64 and gcc on Linux.
 
+**AArch64: a named homogeneous aggregate on the stack.** AAPCS64 places one at
+a multiple of its natural alignment, 8 or 16 (6.8.2, stage C.4), for which an
+`_Alignas` of a member counts, and so do gcc, clang, and badc on Linux. The
+platforms with a convention of their own have other rules. On macOS arm64 it is
+at a multiple of its element's alignment, 4 for `struct { _Alignas(16) float
+f[4]; }`, as clang places it. On Windows arm64 it is at a multiple of 8, one of
+16-byte vectors too, as MSVC places it. clang for Windows aligns those vectors
+to 16, so the two disagree on `struct { float32x4_t v[2]; }` past an odd number
+of 8-byte slots.
+
 ## Command-line compatibility
 
 badc accepts these gcc options with a narrower meaning than gcc's:

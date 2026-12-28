@@ -104,9 +104,13 @@ impl HomogeneousAggregate {
         usize::from(self.count)
     }
 
+    pub(crate) fn width(self) -> u32 {
+        u32::from(self.width)
+    }
+
     /// `(byte_offset, byte_size)` of each element, in register order.
     pub(crate) fn members(self) -> alloc::vec::Vec<(u32, u32)> {
-        let width = u32::from(self.width);
+        let width = self.width();
         (0..u32::from(self.count))
             .map(|k| (k * width, width))
             .collect()

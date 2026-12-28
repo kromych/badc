@@ -289,9 +289,25 @@ pub struct ArgAgg {
     pub align: u32,
     /// `abi_classify::arg_align`; `align` still bounds the transfer width.
     pub arg_align: u32,
-    /// A narrow vector on AArch64, passed as a 32-bit integer
-    /// ([`abi_classify::is_narrow_vector`]).
-    pub int32: bool,
+    /// Alignment and bytes of its stack slot as a named argument, where the
+    /// platform's compilers depart from AAPCS64 6.8.2 ([`named_slot`]).
+    pub named_slot: Option<(u32, u32)>,
+}
+
+/// The slot of a named argument of type `desc` that no vector register
+/// takes. clang for Apple targets packs a homogeneous aggregate as its
+/// elements and a narrow vector as the 32-bit integer it crosses as; cl for
+/// Windows starts a homogeneous aggregate at any multiple of 8.
+fn named_slot(desc: &crate::badc_codegen::ir::AggDesc, abi: Abi) -> Option<(u32, u32)> {
+    if abi.packed_stack_args {
+        if abi_classify::is_narrow_vector(desc) {
+            return Some((4, 4));
+        }
+        return desc.homogeneous.map(|h| (h.width(), desc.size));
+    }
+    let composite = desc.kind == crate::badc_codegen::ir::AggKind::Composite;
+    (abi.win_arm64_variadic() && composite && desc.homogeneous.is_some())
+        .then(|| (8, desc.size.next_multiple_of(8)))
 }
 
 impl ArgAgg {
@@ -303,7 +319,7 @@ impl ArgAgg {
             size: 8,
             align: 8,
             arg_align: 8,
-            int32: false,
+            named_slot: None,
         }
     }
 
@@ -314,7 +330,7 @@ impl ArgAgg {
             size: desc.size,
             align: desc.align,
             arg_align: abi_classify::arg_align(desc.align, desc.member_align, abi),
-            int32: abi.arch == Arch::Aarch64 && abi_classify::is_narrow_vector(desc),
+            named_slot: named_slot(desc, abi),
         }
     }
 }
@@ -591,16 +607,7 @@ pub(crate) fn plan_call_args_aggs(
                                 int_idx = int_max;
                             }
                         }
-                        // Apple packs a named argument at its own size and
-                        // alignment, a narrow vector as the 32-bit integer
-                        // it crosses as.
-                        let packed = match (need_int, agg.int32) {
-                            (_, true) => Some((4, 4)),
-                            (0, false) => Some((agg.arg_align.max(1), agg.size)),
-                            _ => None,
-                        };
-                        if let Some((align, bytes)) = packed
-                            && abi.packed_stack_args
+                        if let Some((align, bytes)) = agg.named_slot
                             && i < fixed_args
                         {
                             let off = stack_used.next_multiple_of(align);

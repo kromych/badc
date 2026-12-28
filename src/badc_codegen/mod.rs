@@ -2108,6 +2108,58 @@ mod abi_plan_tests {
         assert_eq!(ArgAgg::new(&desc, Target::LinuxX64.abi()).arg_align, 16);
     }
 
+    /// The offset of argument `i`, which goes on the stack.
+    fn slot(plan: &CallPlan, i: usize) -> u32 {
+        match plan.placements[i] {
+            ArgPlacement::Stack(off) | ArgPlacement::StructStack { off, .. } => off,
+            ref p => panic!("argument {i} is placed at {p:?}"),
+        }
+    }
+
+    /// System V AMD64 3.2.3 places an argument in memory at a multiple of its
+    /// own alignment, which rsp then has at the call. 3.5.7 sends an unnamed
+    /// 32-byte vector there.
+    #[test]
+    fn a_system_v_stack_argument_takes_its_own_alignment() {
+        let abi = Target::LinuxX64.abi();
+        let plan = |fixed: usize, aggs: &[Option<ArgAgg>]| {
+            let (n, widths) = (aggs.len(), ArgWidths::default());
+            plan_call_args_aggs(n, fixed, &FpMask::EMPTY, abi, aggs, false, widths)
+        };
+        for align in [8, 16, 32, 64, 128] {
+            let arg = ArgAgg {
+                class: AggClass::ByStack,
+                size: 2 * align,
+                align,
+                arg_align: align,
+                int32: false,
+            };
+            let mut aggs = alloc::vec![None; 9];
+            aggs[7] = Some(arg.clone());
+            let named = plan(9, &aggs);
+            let at = align.max(8);
+            assert_eq!([6, 7, 8].map(|i| slot(&named, i)), [0, at, 3 * at]);
+            assert_eq!(named.sp_align, align.max(16));
+            let bytes = (3 * at + 8).next_multiple_of(named.sp_align);
+            assert_eq!(named.scratch_bytes, bytes);
+        }
+        let ymm = ArgAgg {
+            class: AggClass::Regs(alloc::vec![RegClass::Vector256]),
+            size: 32,
+            align: 32,
+            arg_align: 32,
+            int32: false,
+        };
+        let aggs = [Some(ymm.clone()), Some(ymm)];
+        let one_named = plan(1, &aggs);
+        assert!(matches!(
+            one_named.placements[0],
+            ArgPlacement::StructRegs { .. }
+        ));
+        assert_eq!((slot(&one_named, 1), one_named.sp_align), (0, 32));
+        assert_eq!(plan(2, &aggs).sp_align, 16);
+    }
+
     #[test]
     fn fp_argument_past_position_32_takes_an_fp_register() {
         let abi = Target::LinuxAarch64.abi();
@@ -2189,6 +2241,7 @@ mod abi_plan_tests {
                 ArgPlacement::Stack(0),
             ],
             scratch_bytes: 0,
+            sp_align: 16,
             next_gpr: 0,
             next_fpr: 0,
             stack_bytes: 0,

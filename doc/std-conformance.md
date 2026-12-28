@@ -842,6 +842,13 @@ floating-point vector of one element also goes to memory on System V
 two to four vectors of one width, an AAPCS64 homogeneous vector aggregate,
 takes one of `v0`-`v7` per vector.
 
+**Stack arguments aligned above 16 bytes.** On x86-64 System V an argument in
+memory is at a multiple of its type's alignment (psABI 3.2.3): 32 for a 32-byte
+vector, 64 for an `_Alignas(64)` structure. `rsp` has the largest of these at
+the call, and `va_arg` rounds the overflow area up to it (3.5.7). AAPCS64 places
+a stack argument at a multiple of 8 or 16 (6.8.2), and Microsoft x64 passes such
+a type by reference.
+
 ### Intrinsic headers
 
 On the x86-64 targets the compiler's own headers provide a subset of the

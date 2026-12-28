@@ -54,7 +54,7 @@ fn ent_pc=1 n_params=1 variadic=true locals=3
   block 1  start_pc=0
     v12  Imm(0)                                           -> -
     v13  LocalAddr(-3)                                    -> x1
-    v14  Imm(65544)                                       -> -
+    v14  Imm(4294967304)                                  -> -
     v15  Intrinsic { kind=VaArg, args=[v13, v14] }        -> x1
     v16  Load { addr=v15, disp=0, kind=F64 }              -> d1
     v17  Binop { op=fadd, lhs=v8, rhs=v16 }               -> d0
@@ -95,7 +95,7 @@ fn ent_pc=2 n_params=1 variadic=true locals=6
     v10  Load { addr=v6, disp=4, kind=U32 }               -> x0
     v11  Imm(0)                                           -> -
     v12  LocalAddr(-6)                                    -> x2
-    v13  Imm(196632)                                      -> -
+    v13  Imm(12884901912)                                 -> -
     v14  Intrinsic { kind=VaArg, args=[v12, v13] }        -> x2
     v15  LocalAddr(-3)                                    -> x6
     v16  Mcpy { dst=v15, src=v14, size=24, align=8 }      -> -

@@ -13,7 +13,7 @@ fn ent_pc=14 n_params=1 variadic=true locals=3
     terminator Jmp(b2)
   block 1  start_pc=0
     v12  LocalAddr(-3)                                    -> x1
-    v13  Imm(16908304)                                    -> -
+    v13  Imm(1108101562384)                               -> -
     v14  Intrinsic { kind=VaArg, args=[v12, v13] }        -> x1
     v15  LocalAddr(-8)                                    -> x2
     v16  Mcpy { dst=v15, src=v14, size=16, align=16 }     -> -
@@ -69,7 +69,7 @@ fn ent_pc=15 n_params=1 variadic=true locals=3
     terminator Jmp(b2)
   block 1  start_pc=0
     v12  LocalAddr(-3)                                    -> x1
-    v13  Imm(16973856)                                    -> -
+    v13  Imm(1112396529696)                               -> -
     v14  Intrinsic { kind=VaArg, args=[v12, v13] }        -> x1
     v15  LocalAddr(-10)                                   -> x2
     v16  Mcpy { dst=v15, src=v14, size=32, align=16 }     -> -
@@ -134,7 +134,7 @@ fn ent_pc=16 n_params=1 variadic=true locals=6
     terminator Jmp(b2)
   block 1  start_pc=0
     v12  LocalAddr(-6)                                    -> x1
-    v13  Imm(196632)                                      -> -
+    v13  Imm(12884901912)                                 -> -
     v14  Intrinsic { kind=VaArg, args=[v12, v13] }        -> x1
     v15  LocalAddr(-3)                                    -> x2
     v16  Mcpy { dst=v15, src=v14, size=24, align=8 }      -> -

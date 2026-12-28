@@ -17,7 +17,7 @@ fn ent_pc=0 n_params=1 variadic=true locals=3
   block 1  start_pc=0
     v15  Extend { value=v11, kind=I32 }                   -> -
     v16  LocalAddr(-3)                                    -> x6
-    v17  Imm(65544)                                       -> -
+    v17  Imm(4294967304)                                  -> -
     v18  Intrinsic { kind=VaArg, args=[v16, v17] }        -> x6
     v19  Load { addr=v18, disp=0, kind=F64 }              -> d0
     v20  ImmData(8)                                       -> -

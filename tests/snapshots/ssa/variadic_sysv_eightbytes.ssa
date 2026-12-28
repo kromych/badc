@@ -13,7 +13,7 @@ fn ent_pc=0 n_params=1 variadic=true locals=7
     terminator Jmp(b2)
   block 1  start_pc=0
     v12  LocalAddr(-5)                                    -> x1
-    v13  Imm(4832165904)                                  -> -
+    v13  Imm(5066571055628304)                            -> -
     v14  LocalAddr(-2)                                    -> x2
     v15  Intrinsic { kind=VaArg, args=[v12, v13, v14] }   -> x1
     v16  LocalAddr(-7)                                    -> x2
@@ -60,7 +60,7 @@ fn ent_pc=1 n_params=1 variadic=true locals=11
     v2   LocalAddr(2)                                     -> x1
     v3   Intrinsic { kind=VaStart, args=[v1, v2] }        -> x0
     v4   LocalAddr(-7)                                    -> x0
-    v5   Imm(3221553168)                                  -> -
+    v5   Imm(3377721195364368)                            -> -
     v6   LocalAddr(-4)                                    -> x1
     v7   Intrinsic { kind=VaArg, args=[v4, v5, v6] }      -> x0
     v8   LocalAddr(-11)                                   -> x1
@@ -71,24 +71,24 @@ fn ent_pc=1 n_params=1 variadic=true locals=11
     v13  LocalAddr(-9)                                    -> x1
     v14  Mcpy { dst=v13, src=v12, size=16, align=8 }      -> -
     v15  LocalAddr(-7)                                    -> x0
-    v16  Imm(16842768)                                    -> -
+    v16  Imm(1103806595088)                               -> -
     v17  Intrinsic { kind=VaArg, args=[v15, v16] }        -> x0
     v18  LocalAddr(-27)                                   -> x1
     v19  Mcpy { dst=v18, src=v17, size=16, align=16 }     -> -
     v20  LocalAddr(-7)                                    -> x0
-    v21  Imm(553975824)                                   -> -
+    v21  Imm(564070939885584)                             -> -
     v22  LocalAddr(-28)                                   -> x1
     v23  Intrinsic { kind=VaArg, args=[v20, v21, v22] }   -> x0
     v24  Imm(0)                                           -> -
     v25  Load { addr=v23, disp=0, kind=U32 }              -> x0
     v26  Imm(0)                                           -> -
     v27  LocalAddr(-7)                                    -> x1
-    v28  Imm(16908304)                                    -> -
+    v28  Imm(1108101562384)                               -> -
     v29  Intrinsic { kind=VaArg, args=[v27, v28] }        -> x1
     v30  LocalAddr(-29)                                   -> x2
     v31  Mcpy { dst=v30, src=v29, size=16, align=16 }     -> -
     v32  LocalAddr(-7)                                    -> x1
-    v33  Imm(16973840)                                    -> -
+    v33  Imm(1112396529680)                               -> -
     v34  Intrinsic { kind=VaArg, args=[v32, v33] }        -> x1
     v35  LocalAddr(-30)                                   -> x2
     v36  Mcpy { dst=v35, src=v34, size=16, align=16 }     -> -
@@ -183,7 +183,7 @@ fn ent_pc=2 n_params=1 variadic=true locals=7
   block 1  start_pc=0
     v12  Imm(0)                                           -> -
     v13  LocalAddr(-5)                                    -> x1
-    v14  Imm(65544)                                       -> -
+    v14  Imm(4294967304)                                  -> -
     v15  Intrinsic { kind=VaArg, args=[v13, v14] }        -> x1
     v16  Load { addr=v15, disp=0, kind=F64 }              -> d1
     v17  Binop { op=fadd, lhs=v8, rhs=v16 }               -> d0
@@ -202,7 +202,7 @@ fn ent_pc=2 n_params=1 variadic=true locals=7
     terminator Bz { cond=v11, target=b3, fall=b1 }
   block 3  start_pc=0
     v23  LocalAddr(-5)                                    -> x0
-    v24  Imm(4832165904)                                  -> -
+    v24  Imm(5066571055628304)                            -> -
     v25  LocalAddr(-2)                                    -> x1
     v26  Intrinsic { kind=VaArg, args=[v23, v24, v25] }   -> x0
     v27  LocalAddr(-7)                                    -> x1

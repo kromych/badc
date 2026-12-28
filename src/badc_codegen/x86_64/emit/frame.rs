@@ -1,5 +1,4 @@
 use super::*;
-use crate::badc_codegen::ir::CallOperands;
 
 /// Per-function stack-frame layout. Every region is an explicit byte
 /// count, 16-aligned at each boundary, so the prologue and the epilogue
@@ -55,6 +54,9 @@ pub(crate) struct Frame {
     pub region_base: Option<u8>,
     /// Byte size of the realigned region, a multiple of 16.
     pub realign_region_bytes: u32,
+    /// What rsp is a multiple of ahead of each call's window: 16, or the
+    /// alignment that a stack argument needs ([`super::CallPlan::sp_align`]).
+    pub sp_align: u32,
     /// Bytes reserved directly below the frame base for the stack-protector
     /// canary, 0 when the function is unprotected. Counted in `frame_bytes`
     /// and in `alloc_spill_base`; every local slot sits below the region, so
@@ -218,12 +220,9 @@ pub(crate) fn frame_pointer_free(
     {
         return false;
     }
-    let out = func
-        .insts
-        .iter()
-        .filter_map(|i| call_stack_bytes(func, i, abi, target))
-        .max();
-    out.unwrap_or(0) <= super::ssa::emit_common::MAX_UNPROBED_STACK_STEP
+    let mut plans = (func.insts.iter()).filter_map(|i| call_plan(func, i, abi, target));
+    let most = super::ssa::emit_common::MAX_UNPROBED_STACK_STEP;
+    plans.all(|p| p.scratch_bytes <= most && p.sp_align <= 16)
         && func.insts.iter().all(|inst| match inst {
             Inst::InlineAsm { asm, .. } => {
                 use super::super::ir::AsmConstraint;
@@ -247,46 +246,30 @@ pub(crate) fn frame_pointer_free(
         })
 }
 
-/// The bytes of stack arguments `inst` passes, a call's; `None` for any
-/// other instruction. System V places a variadic call's arguments as a
-/// named one's.
-fn call_stack_bytes(
+/// The placement of the arguments of `inst`, a call; `None` for any other
+/// instruction.
+fn call_plan(
     func: &FunctionSsa,
     inst: &Inst,
     abi: super::Abi,
     target: Target,
-) -> Option<u32> {
-    let widths = crate::badc_codegen::ir::ArgWidths::default();
-    let (args, arg_aggs, fp_arg_mask, abi) = match inst {
-        Inst::Call { call, .. } | Inst::CallIndirect { call, .. } => {
-            let CallOperands {
-                arg_aggs,
-                args,
-                callee_conv,
-                fp_arg_mask,
-                ..
-            } = &**call;
-            (
-                args,
-                arg_aggs,
-                fp_arg_mask,
-                super::call::callee_abi(abi, target, *callee_conv),
-            )
-        }
-        Inst::CallExt { call, .. } => {
-            let CallOperands {
-                arg_aggs,
-                args,
-                fp_arg_mask,
-                ..
-            } = &**call;
-            (args, arg_aggs, fp_arg_mask, abi)
-        }
-        _ => return None,
+) -> Option<super::CallPlan> {
+    let call = inst.call_operands()?;
+    let abi = match inst {
+        Inst::CallExt { .. } => abi,
+        _ => super::call::callee_abi(abi, target, call.callee_conv),
     };
-    let aggs = super::ssa::emit_common::build_call_aggs(func, args, arg_aggs, abi);
-    let n = args.len();
-    Some(super::plan_call_args_aggs(n, n, fp_arg_mask, abi, &aggs, false, widths).scratch_bytes)
+    let aggs = super::ssa::emit_common::build_call_aggs(func, &call.args, &call.arg_aggs, abi);
+    Some(call.plan(&aggs, abi))
+}
+
+/// The widest alignment that a call of `func` needs rsp to have.
+fn call_sp_align(func: &FunctionSsa, abi: super::Abi, target: Target) -> u32 {
+    if func.agg_descs.iter().all(|d| d.align <= 16) {
+        return 16;
+    }
+    let plans = (func.insts.iter()).filter_map(|i| call_plan(func, i, abi, target));
+    plans.map(|p| p.sp_align).max().unwrap_or(16)
 }
 
 #[cfg(test)]
@@ -387,11 +370,11 @@ pub(crate) fn compute_frame_with_tail_calls(
         + static_region_bytes;
     // An automatic object aligned above 16 lives in a realigned region below
     // the static frame, addressed through rsp; the frame is then dynamic-sp
-    // (C11 6.7.5).
-    let realign_align = if func.frame_align > 16 {
-        func.frame_align as u32
-    } else {
-        0
+    // (C11 6.7.5). A stack argument aligned above 16 realigns rsp as well.
+    let sp_align = call_sp_align(func, abi, target);
+    let realign_align = match sp_align.max(func.frame_align.max(0) as u32) {
+        a if a > 16 => a,
+        _ => 0,
     };
     let (volatile_gprs, zero_gprs) = if abi.hardening.zero_call_used_gprs && !func.is_naked {
         super::ssa::reg_alloc::used_volatile_gprs(
@@ -454,7 +437,12 @@ pub(crate) fn compute_frame_with_tail_calls(
         dynamic_sp: super::ssa::emit_common::uses_dynamic_alloca(func) || realign_align > 0,
         realign_align,
         region_base,
-        realign_region_bytes: if realign_align > 0 { region_bytes } else { 0 },
+        realign_region_bytes: if func.frame_align > 16 {
+            region_bytes
+        } else {
+            0
+        },
+        sp_align,
         omit_fp: false,
         red_zone: abi.red_zone,
         pushes_alone: false,
@@ -483,8 +471,8 @@ pub(crate) fn compute_frame_with_tail_calls(
         let windows = func
             .insts
             .iter()
-            .filter_map(|i| call_stack_bytes(func, i, abi, target));
-        frame.out = windows.max().unwrap_or(0);
+            .filter_map(|i| call_plan(func, i, abi, target));
+        frame.out = windows.map(|p| p.scratch_bytes).max().unwrap_or(0);
         frame.frame_bytes += frame.out;
         frame.parts.outgoing += frame.out;
         if !frame.red_zone {
@@ -506,8 +494,8 @@ pub(crate) fn compute_frame_with_tail_calls(
     if win64 && !frame.omit_fp && !frame.dynamic_sp && !func.is_naked {
         let windows = (func.insts.iter().enumerate())
             .filter(|(pc, _)| !tail_calls.contains(pc))
-            .filter_map(|(_, i)| call_stack_bytes(func, i, abi, target));
-        frame.out = windows.max().unwrap_or(0);
+            .filter_map(|(_, i)| call_plan(func, i, abi, target));
+        frame.out = windows.map(|p| p.scratch_bytes).max().unwrap_or(0);
         frame.frame_bytes += frame.out;
         frame.parts.outgoing += frame.out;
     }

@@ -123,7 +123,7 @@ fn ent_pc=2 n_params=1 variadic=true locals=3
     v7   Load { addr=v6, disp=0, kind=I64 }               -> x6
     v8   Imm(0)                                           -> -
     v9   LocalAddr(-3)                                    -> x0
-    v10  Imm(65544)                                       -> -
+    v10  Imm(4294967304)                                  -> -
     v11  Intrinsic { kind=VaArg, args=[v9, v10] }         -> x0
     v12  Load { addr=v11, disp=0, kind=F64 }              -> d0
     v13  Imm(0)                                           -> -

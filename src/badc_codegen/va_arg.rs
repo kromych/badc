@@ -34,7 +34,7 @@ impl VaArgDesc {
                 wasm_by_ref
             }
         };
-        let slot_align = arg_align(agg.align, agg.member_align, abi_obj).clamp(8, 16);
+        let slot_align = abi_obj.stack_arg_align(arg_align(agg.align, agg.member_align, abi_obj));
         if by_ref {
             let mut d = VaArgDesc::new(agg.size, VaArgDesc::INT, 8);
             d.by_ref = true;

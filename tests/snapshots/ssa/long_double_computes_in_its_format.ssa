@@ -23,7 +23,7 @@ fn ent_pc=0 n_params=1 variadic=true locals=3
   block 1  start_pc=0
     v20  LocalAddr(-11)                                   -> x9
     v21  LocalAddr(-3)                                    -> x0
-    v22  Imm(16973840)                                    -> -
+    v22  Imm(1112396529680)                               -> -
     v23  Intrinsic { kind=VaArg, args=[v21, v22] }        -> x0
     v24  Call { target_pc=4, args=[v20, v23], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v25  LocalAddr(-12)                                   -> -

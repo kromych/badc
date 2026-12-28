@@ -266,7 +266,8 @@ fn indirect_result_agrees(func: &FunctionSsa, v: ValueId, fp_return: bool, own: 
 
 /// A call's arguments in memory, which only a required call places: they
 /// take the slots this function's caller reserved for its own, which hold
-/// them when the call needs no more bytes there than this function takes.
+/// them when the call needs no more bytes and no more alignment there than
+/// this function does.
 pub(crate) fn incoming_area_holds(
     func: &FunctionSsa,
     abi: crate::badc_codegen::Abi,
@@ -277,7 +278,8 @@ pub(crate) fn incoming_area_holds(
         return Ok(());
     }
     let own = super::emit_common::param_plan(func, abi, func.n_params);
-    match required && plan.stack_bytes <= own.stack_bytes {
+    let holds = plan.stack_bytes <= own.stack_bytes && plan.sp_align <= own.sp_align;
+    match required && holds {
         true => Ok(()),
         false => Err(Decline::StackArgument),
     }

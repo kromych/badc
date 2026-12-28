@@ -464,7 +464,7 @@ fn ent_pc=11 n_params=1 variadic=true locals=3
     terminator Bz { cond=v11, target=b3, fall=b1 }
   block 3  start_pc=0
     v26  LocalAddr(-3)                                    -> x0
-    v27  Imm(16777232)                                    -> -
+    v27  Imm(1099511627792)                               -> -
     v28  Intrinsic { kind=VaArg, args=[v26, v27] }        -> x0
     v29  Imm(0)                                           -> -
     v30  Load { addr=v28, disp=0, kind=I64 }              -> x2

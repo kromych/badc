@@ -443,6 +443,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("ms_abi_calling_convention.c", 0),
     row("ms_abi_long_double.c", 0),
     row("variadic_other_convention.c", 0),
+    row("over_aligned_stack_arguments.c", 0),
     row("variadic_fnptr_proto_erased.c", 0),
     row("union_bitfield_layout.c", 0),
     row("init_float_to_int.c", 0),

@@ -2091,8 +2091,8 @@ pub(super) fn emit_stack_probe(code: &mut CodeBuf) {
     super::encode::emit_mi(code, Mnem::Mov, 8, Reg::RSP, 0, 0);
 }
 
-/// Reserve the realigned region and align rsp down to `realign_align` (C11
-/// 6.7.5). The AND descends up to `realign_align - 1` bytes the probe
+/// Reserve the realigned region, if there is one, and align rsp down to
+/// `realign_align` (C11 6.7.5). The AND descends up to `realign_align - 1` bytes the probe
 /// schedule cannot see; when that can outrun the unprobed margin, a probe
 /// on each side keeps every step within a page of a touched address.
 fn emit_realign_rsp(code: &mut CodeBuf, frame: Frame) {
@@ -2109,7 +2109,9 @@ fn emit_realign_rsp(code: &mut CodeBuf, frame: Frame) {
     }
     let slack = frame.realign_align - 1;
     let probe = frame.realign_region_bytes.saturating_add(slack) > MAX_UNPROBED_STACK_STEP;
-    emit_stack_alloc(code, frame.realign_region_bytes, Some(Reg::R11));
+    if frame.realign_region_bytes > 0 {
+        emit_stack_alloc(code, frame.realign_region_bytes, Some(Reg::R11));
+    }
     if probe {
         emit_stack_probe(code);
     }

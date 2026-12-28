@@ -1051,7 +1051,7 @@ pub(super) fn emit_call_indirect(
     dst: Place,
     target: u32,
     args: &[u32],
-    callee_variadic: bool,
+    (callee_variadic, fixed_args): (bool, usize),
     abi: super::Abi,
     fp_return: bool,
     fp_arg_mask: &crate::badc_codegen::ir::FpMask,
@@ -1068,16 +1068,16 @@ pub(super) fn emit_call_indirect(
     let target_folded = alloc.int_mem_operand(target);
     let target_place = place_of(alloc, target);
     // A Win64 indirect call to a variadic or unprototyped callee places every
-    // argument by position, a floating-point one in both banks; every other
-    // dialect treats all arguments as fixed. A tagged by-value aggregate
-    // rides `plan_call_args_aggs`; with none the plan is the scalar placement.
+    // argument by position, a floating-point one in both banks. A tagged
+    // by-value aggregate rides `plan_call_args_aggs`; with none the plan is
+    // the scalar placement.
     let aggs = build_arg_aggs(arg_aggs, agg_descs, abi);
     let plan = if callee_variadic && abi.position_indexed_args {
         super::plan_mirrored_call(args.len(), fp_arg_mask, abi, &aggs)
     } else {
         super::plan_call_args_aggs(
             args.len(),
-            args.len(),
+            super::named_args(abi, callee_variadic, fixed_args, args.len()),
             fp_arg_mask,
             abi,
             &aggs,
@@ -1280,7 +1280,7 @@ pub(super) fn emit_call_indirect(
         }
     } else {
         // No register survives the marshal: the target spills to a keep or
-        // 16-byte stack slot above the scratch window and reloads into S0.
+        // stack slot above the scratch window and reloads into S0.
         let target_r = if target_folded {
             let Some((mem, _)) = super::inst::folded_int_operand(out.cx.code, target, fcx, S0, S1)
             else {
@@ -1326,7 +1326,7 @@ pub(super) fn emit_call_indirect(
                 return Ok(());
             }
         } else {
-            let slot_bytes = 16u32;
+            let slot_bytes = frame.sp_align;
             emit_sub_rsp(code, slot_bytes);
             emit_mov_mem_r(code, Reg::RSP, 0, target_r);
             if plan.scratch_bytes > 0 {
@@ -1464,7 +1464,7 @@ pub(super) fn emit_va_arg_sysv(
     // The overflow slot, advanced by the argument's eightbyte span (System V
     // AMD64 3.5.7 rounds each overflow argument up to an eightbyte).
     emit_mov_r_mem(code, s0, ap, 8);
-    // 3.5.7: a type aligned above 8 reads the overflow area 16-aligned.
+    // 3.5.7, step 7: the overflow area goes up to the type's alignment.
     if desc.align > 8 {
         let align = desc.align as i32;
         super::encode::emit_ri(code, Mnem::Add, 8, s0, align - 1);

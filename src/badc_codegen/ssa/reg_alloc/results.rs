@@ -468,39 +468,8 @@ pub(super) fn call_plan<'f>(
     &'f crate::badc_codegen::ir::FpMask,
     crate::badc_codegen::CallPlan,
 )> {
-    let (args, callee_variadic, fixed_args, fp_arg_mask, arg_aggs, widths) = match inst {
-        Inst::Call { call, .. } | Inst::CallExt { call, .. } | Inst::CallIndirect { call, .. } => {
-            let CallOperands {
-                arg_aggs,
-                arg_widths,
-                args,
-                callee_variadic,
-                fixed_args,
-                fp_arg_mask,
-                ..
-            } = &**call;
-            (
-                args,
-                *callee_variadic,
-                *fixed_args,
-                fp_arg_mask,
-                arg_aggs,
-                *arg_widths,
-            )
-        }
-        _ => return None,
-    };
+    let call = inst.call_operands()?;
     let abi = target.abi_for(inst.call_conv()?);
-    let fixed = crate::badc_codegen::named_args(abi, callee_variadic, fixed_args, args.len());
-    let aggs = emit_common::build_call_aggs(func, args, arg_aggs, abi);
-    let plan = crate::badc_codegen::plan_call_args_aggs(
-        args.len(),
-        fixed,
-        fp_arg_mask,
-        abi,
-        &aggs,
-        false,
-        widths,
-    );
-    Some((args, fp_arg_mask, plan))
+    let aggs = emit_common::build_call_aggs(func, &call.args, &call.arg_aggs, abi);
+    Some((&call.args, &call.fp_arg_mask, call.plan(&aggs, abi)))
 }

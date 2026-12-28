@@ -19,7 +19,7 @@ fn ent_pc=1 n_params=1 variadic=true locals=3
     v13  Load { addr=v12, disp=0, kind=I32 }              -> x1
     v14  Store { addr=v10, disp=0, value=v13, kind=I32 pc_rel } -> -
     v15  ImmData(32)                                      -> -
-    v16  Imm(65544)                                       -> -
+    v16  Imm(4294967304)                                  -> -
     v17  Intrinsic { kind=VaArg, args=[v4, v16] }         -> x0
     v18  Load { addr=v17, disp=0, kind=F64 }              -> d0
     v19  Store { addr=v15, disp=0, value=v18, kind=F64 pc_rel } -> -

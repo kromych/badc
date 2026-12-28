@@ -16,7 +16,7 @@ fn ent_pc=1 n_params=3 variadic=true locals=7
     v2   LocalAddr(4)                                     -> x1
     v3   Intrinsic { kind=VaStart, args=[v1, v2] }        -> x0
     v4   LocalAddr(-7)                                    -> x0
-    v5   Imm(196640)                                      -> -
+    v5   Imm(12884901920)                                 -> -
     v6   Intrinsic { kind=VaArg, args=[v4, v5] }          -> x0
     v7   Imm(0)                                           -> -
     v8   Load { addr=v6, disp=0, kind=I64 }               -> x1

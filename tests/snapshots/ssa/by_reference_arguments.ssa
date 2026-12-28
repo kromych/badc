@@ -45,7 +45,7 @@ fn ent_pc=5 n_params=1 variadic=true locals=3
     v24  Load { addr=v22, disp=8, kind=U32 }              -> x7
     v25  Imm(0)                                           -> -
     v26  LocalAddr(-3)                                    -> x8
-    v27  Imm(196632)                                      -> -
+    v27  Imm(12884901912)                                 -> -
     v28  Intrinsic { kind=VaArg, args=[v26, v27] }        -> x8
     v29  Imm(0)                                           -> -
     v30  Load { addr=v28, disp=8, kind=I64 }              -> x8

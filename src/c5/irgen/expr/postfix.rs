@@ -739,10 +739,6 @@ impl<'a> Walker<'a> {
         if callee_variadic {
             self.widen_variadic_fp(b, &mut args, callee_fixed);
         }
-        // Non-macOS targets keep the c5 cdecl stack-push shape for the
-        // indirect call regardless of `callee_variadic` (`fixed_args` is
-        // unused there); the prototype is passed through so only the macOS
-        // path consults it.
         let call = b.call_indirect(
             target,
             args.vals,

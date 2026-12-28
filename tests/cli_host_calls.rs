@@ -235,3 +235,64 @@ int main(void) {
     let shared = format!("{MS_ABI}{shared}");
     every_pair_agrees(&shared, callee, caller, |f| f != Family::Gcc);
 }
+
+/// Arguments on the stack, named and unnamed, that need more than eight bytes
+/// of alignment or more than 16 bits for their size. System V AMD64 3.2.3
+/// places one at a multiple of its own alignment, AAPCS64 6.8.2 at one of 16 at
+/// most.
+#[test]
+fn stack_arguments_agree_with_the_host() {
+    let shared = r#"
+#include <stdarg.h>
+typedef float v8f __attribute__((vector_size(32)));
+typedef struct { _Alignas(16) int x[4]; } a16;
+typedef struct { _Alignas(32) long long x[4]; } a32;
+typedef struct { _Alignas(64) int x[16]; } a64;
+typedef struct { v8f v; long long x[4]; } holds;
+typedef struct { char x[65536 + 24]; } large;
+#define EACH(X) X(a16, 1) X(a32, 2) X(a64, 3) X(v8f, 4) X(holds, 5) X(large, 6)
+#define FILL int a, int b, int c, int d, int e, int f, int g, int h, double i, double j, \
+    double k, double l, double m, double n, double o, double p
+#define DECLARE(T, N) \
+    static T make_##T(int k) { \
+        T t; \
+        for (unsigned i = 0; i < sizeof t; i++) ((unsigned char *)&t)[i] = (k * 7 + i * 5) & 63; \
+        return t; \
+    } \
+    static int is_##T(const T *t, int k) { \
+        for (unsigned i = 0; i < sizeof *t; i++) \
+            if (((const unsigned char *)t)[i] != ((k * 7 + i * 5) & 63)) return 0; \
+        return 1; \
+    } \
+    int named_##T(FILL, char odd, T x, short next, T y); \
+    int unnamed_##T(FILL, int odd, ...);
+EACH(DECLARE)
+"#;
+    let callee = r#"
+#define DEFINE(T, N) \
+    int named_##T(FILL, char odd, T x, short next, T y) { \
+        return odd == 3 && is_##T(&x, N) && next == 4 && is_##T(&y, N + 9); \
+    } \
+    int unnamed_##T(FILL, int odd, ...) { \
+        va_list ap; \
+        va_start(ap, odd); \
+        T x = va_arg(ap, T); \
+        int next = va_arg(ap, int); \
+        T y = va_arg(ap, T); \
+        va_end(ap); \
+        return odd == 3 && is_##T(&x, N) && next == 4 && is_##T(&y, N + 9); \
+    }
+EACH(DEFINE)
+"#;
+    let caller = r#"
+#define FILLED 1, 2, 3, 4, 5, 6, 7, 8, 1., 2., 3., 4., 5., 6., 7., 8.
+#define CHECK(T, N) \
+    if (!named_##T(FILLED, 3, make_##T(N), 4, make_##T(N + 9))) return N; \
+    if (!unnamed_##T(FILLED, 3, make_##T(N), 4, make_##T(N + 9))) return N + 10;
+int main(void) {
+    EACH(CHECK)
+    return 0;
+}
+"#;
+    every_pair_agrees(shared, callee, caller, |_| true);
+}

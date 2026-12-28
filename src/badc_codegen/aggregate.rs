@@ -602,8 +602,8 @@ pub fn host_abi_agg_desc_conv(
     })
 }
 
-/// The alignment a variadic `ty` is placed and read at: 8 on 64-bit targets,
-/// natural alignment clamped to [4, 16] on wasm32.
+/// The alignment a variadic `ty` is placed and read at: its stack slot's on
+/// 64-bit targets, natural alignment clamped to [4, 16] on wasm32.
 pub fn va_arg_align(
     structs: &[StructDef],
     target: Target,
@@ -621,8 +621,12 @@ pub fn va_arg_align(
         };
     }
     host_abi_agg_desc_conv(structs, target, conv, ty).map_or(8, |d| {
-        crate::badc_codegen::abi_classify::arg_align(d.align, d.member_align, target.abi_for(conv))
-            .clamp(8, 16)
+        let abi = target.abi_for(conv);
+        abi.stack_arg_align(crate::badc_codegen::abi_classify::arg_align(
+            d.align,
+            d.member_align,
+            abi,
+        ))
     })
 }
 

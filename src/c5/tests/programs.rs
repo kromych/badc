@@ -10551,6 +10551,39 @@ fn clock_gettime_runs_under_the_interpreter_for_every_target() {
     }
 }
 
+/// `va_arg` steps over a structure by the whole of its size, which 16 bits do
+/// not hold here.
+#[cfg(feature = "headers")]
+#[test]
+fn va_arg_steps_over_a_large_structure() {
+    let src = r#"
+        #include <stdarg.h>
+        typedef struct { char c[65536 + 24]; } large;
+        typedef struct { long long n[3]; } small;
+        static large first = { { 1 } };
+        static int read(int n, ...) {
+            va_list ap;
+            va_start(ap, n);
+            int a = va_arg(ap, large).c[0];
+            int next = va_arg(ap, int);
+            small b = va_arg(ap, small);
+            va_end(ap);
+            return a * 100 + next * 10 + (int)(b.n[0] + b.n[1] * b.n[2]);
+        }
+        int main(void) {
+            small second = { { 1, 2, 3 } };
+            return read(3, first, 5, second) == 157 ? 0 : 1;
+        }
+    "#;
+    for target in crate::Target::NATIVE {
+        let options = crate::CompileOptions::default();
+        let program = crate::Compiler::with_options(src.to_string(), target, options)
+            .compile()
+            .expect("compile");
+        assert_eq!(crate::Vm::new(program).run().expect("run"), 0, "{target:?}");
+    }
+}
+
 /// C17 7.12p8 under the interpreter: ilogb, ilogbf, and ilogbl return
 /// the target library's FP_ILOGB0 for a zero and FP_ILOGBNAN for a NaN, as
 /// <math.h> defines them.

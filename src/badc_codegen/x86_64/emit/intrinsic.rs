@@ -1271,8 +1271,9 @@ fn emit_alloca(
     if n.0 != size_reg.0 {
         emit_mov_rr(code, size_reg, n);
     }
-    super::encode::emit_ri(code, Mnem::Add, 8, size_reg, 15);
-    super::encode::emit_ri(code, Mnem::And, 8, size_reg, -16);
+    let align = frame.sp_align as i32;
+    super::encode::emit_ri(code, Mnem::Add, 8, size_reg, align - 1);
+    super::encode::emit_ri(code, Mnem::And, 8, size_reg, -align);
     emit_mov_rr(code, rd_phys, Reg::RSP);
     super::encode::emit_rr(code, Mnem::Sub, 8, rd_phys, size_reg);
     // The size is 16-aligned, so the amount the settling `mov` covers past

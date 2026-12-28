@@ -45,7 +45,7 @@ fn ent_pc=0 n_params=1 variadic=true locals=3
   block 5  start_pc=0
     v34  Imm(0)                                           -> -
     v35  LocalAddr(-3)                                    -> x1
-    v36  Imm(65544)                                       -> -
+    v36  Imm(4294967304)                                  -> -
     v37  Intrinsic { kind=VaArg, args=[v35, v36] }        -> x1
     v38  Load { addr=v37, disp=0, kind=F64 }              -> d1
     v39  Binop { op=fadd, lhs=v8, rhs=v38 }               -> d0

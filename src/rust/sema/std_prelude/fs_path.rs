@@ -3252,15 +3252,17 @@ pub mod fs {
             const FILE_DISPOSITION_INFO_EX: i32 = 21;
             let name = w_path(&path)?;
             let first = __win_cvt(unsafe { DeleteFileW(name.as_ptr()) });
-            or_by_handle(first, path.as_ref(), |file| {
+            or_by_handle(first, path.as_ref(), 0, |file| {
                 file.set_info(FILE_DISPOSITION_INFO_EX, &FLAGS)
             })
         }
         /// Where the system denies the access to `path`, tries `f` with a handle that allows the
-        /// deletion. The first error counts if that fails, too.
+        /// deletion. The first error counts if that fails, too. Without the flag
+        /// `FILE_FLAG_BACKUP_SEMANTICS`, there is none of a directory.
         fn or_by_handle(
             first: io::Result<()>,
             path: &Path,
+            flags: u32,
             f: impl FnOnce(&File) -> io::Result<()>,
         ) -> io::Result<()> {
             const DELETE: u32 = 0x1_0000;
@@ -3271,7 +3273,9 @@ pub mod fs {
             if !is(&denied, ERROR_ACCESS_DENIED) {
                 return Err(denied);
             }
-            match open_entry(path, DELETE, false).and_then(|file| f(&file)) {
+            let mut options = super::OpenOptions::new();
+            options.access_mode(DELETE).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | flags);
+            match options.open(path).and_then(|file| f(&file)) {
                 Err(e) if !is(&e, ERROR_DIR_NOT_EMPTY) => Err(denied),
                 second => second,
             }
@@ -3315,7 +3319,7 @@ pub mod fs {
             let (old, to) = (w_path(&from)?, w_path(&to)?);
             let flags = MOVEFILE_REPLACE_EXISTING;
             let first = __win_cvt(unsafe { MoveFileExW(old.as_ptr(), to.as_ptr(), flags) });
-            or_by_handle(first, from.as_ref(), |file| {
+            or_by_handle(first, from.as_ref(), FILE_FLAG_BACKUP_SEMANTICS, |file| {
                 // FILE_RENAME_INFO: the flags, the directory of a relative name, the size of the
                 // name without its zero, and the name.
                 const NAME: usize = 20;

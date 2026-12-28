@@ -1800,7 +1800,6 @@ fn main() {
 }
 -- prints
 the answers agree
-
 == vector functions of x86-64
 const EXPECTED: &str = "\
 __m128i(8589934593, -12884901891) __m128(1.5, -2.0, inf, 0.0) __m256d(0.0, 1.0, 2.0, 3.0)
@@ -1879,3 +1878,15 @@ __m128i(8589934593, -12884901891) __m128(1.5, -2.0, inf, 0.0) __m256d(0.0, 1.0, 
 4 of 70 bytes, the last at 69
 [0, 255, 255, 128, 127, 1, 254, 0]
 2.5 3 true (1, 254) 0x8001
+== a directory is no file that `remove_file` removes
+use std::fs;
+fn main() {
+    let dir = std::env::temp_dir().join(format!("remove-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    println!("{} {}", fs::remove_file(&dir).is_err(), dir.is_dir());
+    fs::remove_dir(&dir).unwrap();
+    println!("{:?} {}", fs::remove_dir(&dir).unwrap_err().kind(), dir.exists());
+}
+-- prints
+true true
+NotFound false

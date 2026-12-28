@@ -7947,6 +7947,51 @@ fn an_image_without_a_c_library_refuses_a_c_library_name() {
     }
 }
 
+/// An EFI image whose inputs define only the conventional `efi_main`
+/// still enters at `main` unless the entry is named, as link.exe needs
+/// `/ENTRY` for an EFI subsystem; that refusal is a link diagnostic
+/// naming the remedy and the defined conventional entry, not an
+/// internal compiler error. Naming it with `-e` links.
+#[test]
+fn an_undefined_pe_entry_is_a_link_error_with_a_remedy() {
+    for target in ["windows-x64", "windows-arm64"] {
+        let dir = tempdir(&format!("undefined-pe-entry-{target}"));
+        write_source(
+            &dir,
+            "ce.c",
+            "unsigned long long efi_main(void *image, void *table) { return 77; }\n",
+        );
+        let link = |args: &[&str]| {
+            Command::new(badc())
+                .arg(format!("--target={target}"))
+                .arg("--subsystem=efi_application")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .expect("run badc")
+        };
+        let out = link(&["ce.c", "-o", "ce.efi"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{target}: {out:?}");
+        for want in [
+            "entry symbol `main` not defined in any input object",
+            "[B6010]",
+            "--entry=<symbol>",
+            "-e <symbol>",
+            "#pragma entrypoint(<symbol>)",
+            "the inputs define `efi_main`, the conventional entry for this subsystem",
+        ] {
+            assert!(err.contains(want), "{target}: missing {want:?} in {err}");
+        }
+        assert!(
+            !err.contains("internal compiler error") && !err.contains("[B9001]"),
+            "{target}: {err}"
+        );
+        let out = link(&["-e", "efi_main", "ce.c", "-o", "ce.efi"]);
+        assert!(out.status.success(), "{target}: {out:?}");
+    }
+}
+
 /// An import library on the command line that supplies a name the bundled
 /// headers bind to the C runtime outranks the binding: the image imports
 /// the name from the library's DLL.

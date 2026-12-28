@@ -577,11 +577,61 @@ fn fp_accumulator_is_rejected() {
     assert!(unchanged(&f));
 }
 
+/// `long f(long n, float x) { if (!n) { g = x; return n; } return n + f(n - 1, x); }`
 #[test]
-fn fp_param_is_rejected() {
+fn a_floating_parameter_is_carried_around_the_loop() {
+    let param = |idx, kind| Inst::ParamRef { idx, kind };
     let mut f = accum_add_long();
-    f.param_fp_mask = crate::badc_codegen::ir::FpMask::from_bits(1);
-    assert!(unchanged(&f));
+    let mut call = f.insts[3].clone();
+    call.call_operands_mut().unwrap().args = vec![4, 1];
+    let (n, g, x) = (0, 2, 1);
+    f.insts = vec![
+        param(0, LoadKind::I64),
+        param(1, LoadKind::F32),
+        Inst::ImmData(0),
+        Inst::Store {
+            addr: g,
+            disp: 0,
+            value: x,
+            kind: StoreKind::F32,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        },
+        Inst::BinopI {
+            op: BinOp::Sub,
+            lhs: n,
+            rhs_imm: 1,
+        },
+        call,
+        Inst::Binop {
+            op: BinOp::Add,
+            lhs: n,
+            rhs: 5,
+        },
+    ]
+    .into();
+    let test = Terminator::Bz {
+        cond: n,
+        target: 1,
+        fall_through: 2,
+    };
+    f.blocks = vec![
+        block(0..2, test),
+        block(2..4, Terminator::Return(Some(n))),
+        block(4..7, Terminator::Return(Some(6))),
+    ]
+    .into();
+    f.inst_src = vec![crate::badc_codegen::ir::InstSrc::default(); 7];
+    f.f32_values = vec![false, true, false, false, false, false, false].into();
+    f.n_params = 2;
+    f.param_fp_mask = crate::badc_codegen::ir::FpMask::from_bits(0b10);
+    run(core::slice::from_mut(&mut f));
+    assert_well_formed(&f);
+    let is_phi = |i: &Inst| matches!(i, Inst::Phi { kind, .. } if *kind == LoadKind::F32);
+    let phi = f.insts.iter().position(is_phi).expect("a phi of the float");
+    assert!(f.f32_values[phi]);
+    assert!(!f.insts.iter().any(|i| matches!(i, Inst::Call { .. })));
 }
 
 #[test]

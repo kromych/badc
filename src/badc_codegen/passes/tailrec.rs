@@ -490,7 +490,6 @@ fn analyze(func: &FunctionSsa) -> Option<Plan> {
         || func.sve_pcs.is_some()
         || func.ret_agg.is_some()
         || func.has_returns_twice_call
-        || !func.param_fp_mask.is_empty()
         || func.blocks.len() < 2
         || func.param_aggs.iter().any(Option::is_some)
     {
@@ -834,7 +833,8 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
                 let t = tail_of[tb.block as usize].unwrap();
                 incoming.push((tb.block, back_extend[t][pi]));
             }
-            phi_id[pi] = emit_new!(Inst::Phi { incoming, kind });
+            let src = crate::badc_codegen::ir::InstSrc::default();
+            phi_id[pi] = tape.add(Inst::Phi { incoming, kind }, src, kind == LoadKind::F32);
         }
         if acc_op.is_some() {
             let mut incoming = vec![(0 as BlockId, acc_init_id)];

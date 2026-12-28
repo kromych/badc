@@ -196,7 +196,7 @@ impl Checker<'_> {
             ExprKind::ConstBlock(b) => {
                 let ret = self.target_of(exp);
                 self.names.push(InScope::Barrier);
-                let ty = self.nested_body(BodyOf::Constant, ret, |s| s.block(b, exp));
+                let ty = self.nested_body(BodyOf::Constant, ret, |s| s.block(b, exp), None);
                 self.names.pop();
                 ty?;
                 Ok(ret)
@@ -211,7 +211,7 @@ impl Checker<'_> {
                 self.if_arms(
                     names,
                     exp,
-                    |s, x| s.block(then_blk, x),
+                    (|s, x| s.block(then_blk, x), then_blk.tail.as_deref()),
                     else_expr.as_deref(),
                 )
             }
@@ -219,6 +219,7 @@ impl Checker<'_> {
                 let names = self.names.len();
                 self.let_condition(&i.pat, &i.scrutinee)?;
                 let then = |s: &mut Self, x| s.block(&i.then_blk, x);
+                let then = (then, i.then_blk.tail.as_deref());
                 self.if_arms(names, exp, then, i.else_expr.as_deref())
             }
             ExprKind::Let { pat, scrutinee } => {
@@ -277,7 +278,7 @@ impl Checker<'_> {
                     }
                     None => self.sema.tys.unit,
                 };
-                self.returns(ty)?;
+                self.returns(ty, value.as_deref())?;
                 Ok(self.sema.tys.never)
             }
             ExprKind::Unary { op, expr } => self.unary(key, *op, expr, exp),
@@ -308,6 +309,7 @@ impl Checker<'_> {
                 let from = self.expr(expr, Expect::Cast(to))?;
                 self.reborrow(expr, from, to);
                 self.casts.push(Cast {
+                    of: expr_key(expr),
                     from,
                     to,
                     span: e.span,
@@ -426,8 +428,7 @@ impl Checker<'_> {
                 self.frames[last].tries.push(TryBlock { target, has_type });
                 let trait_id = self.core_trait("ops", "Try")?;
                 let output = self.assoc_type(trait_id, "Output", alloc::vec![target]);
-                let ty = self.block(&t.body, Expect::Has(output))?;
-                self.coerce(ty, output)?;
+                self.block(&t.body, Expect::Has(output))?;
                 self.frames[last].tries.pop();
                 let goal = self.trait_goal(trait_id, alloc::vec![target]);
                 self.require(goal, 0);
@@ -554,12 +555,11 @@ impl Checker<'_> {
                 }
                 None if s.diverges => Ok(s.sema.tys.never),
                 None => {
-                    let unit = s.sema.tys.unit;
                     if let Some(target) = exp.only_has() {
                         s.span = b.span;
-                        s.coerce(unit, target)?;
+                        s.coerce_unit(target)?;
                     }
-                    Ok(unit)
+                    Ok(s.sema.tys.unit)
                 }
             }
         })
@@ -609,7 +609,7 @@ impl Checker<'_> {
                     if !has_semi {
                         let unit = self.sema.tys.unit;
                         self.span = expr.span;
-                        let fits = self.coerce(ty, unit);
+                        let fits = self.coerce(expr, ty, unit);
                         self.or_note(fits)?;
                     }
                 }
@@ -678,7 +678,7 @@ impl Checker<'_> {
         &mut self,
         names: usize,
         exp: Expect,
-        then: impl FnOnce(&mut Self, Expect) -> Res<Ty>,
+        (then, tail): (impl FnOnce(&mut Self, Expect) -> Res<Ty>, Option<&Expr>),
         otherwise: Option<&Expr>,
     ) -> Res<Ty> {
         let cond_diverges = core::mem::replace(&mut self.diverges, false);
@@ -689,11 +689,11 @@ impl Checker<'_> {
         let mut join = Join::new(self.target_of(hint));
         let Some(otherwise) = otherwise else {
             self.join_unit(&mut join)?;
-            self.join(&mut join, ty)?;
+            self.join(&mut join, ty, None)?;
             self.diverges = cond_diverges;
             return Ok(self.sema.tys.unit);
         };
-        self.join(&mut join, ty)?;
+        self.join(&mut join, ty, tail)?;
         let ty = self.expr(otherwise, hint)?;
         self.join_expr(&mut join, otherwise, ty)?;
         self.diverges = cond_diverges || then_diverges && self.diverges;
@@ -811,7 +811,7 @@ impl Checker<'_> {
         if let Some(mut join) = self.frames[last].exits[at].join.take() {
             match e {
                 Some(e) => self.join_expr(&mut join, e, ty)?,
-                None => self.join(&mut join, ty)?,
+                None => self.join(&mut join, ty, None)?,
             }
             self.frames[last].exits[at].join = Some(join);
         }
@@ -1260,8 +1260,8 @@ impl Checker<'_> {
             return Ok(output);
         }
         let mut join = Join::new(self.arm_target(exp)?.1);
-        self.join(&mut join, output)?;
-        self.join(&mut join, never)?;
+        self.join(&mut join, output, Some(x))?;
+        self.join(&mut join, never, None)?;
         self.joined(join, false)
     }
 
@@ -1284,12 +1284,14 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Checks a body inside the current one, with the result type `ret`.
+    /// Checks a body inside the current one, with the result type `ret`. `e` is the body if it is
+    /// no block.
     pub(super) fn nested_body(
         &mut self,
         of: BodyOf,
         ret: Ty,
         f: impl FnOnce(&mut Self) -> Res<Ty>,
+        e: Option<&Expr>,
     ) -> Res<()> {
         let first_local = self.out.locals.len() as u32;
         self.frames.push(Frame {
@@ -1301,7 +1303,7 @@ impl Checker<'_> {
         });
         let diverges = core::mem::replace(&mut self.diverges, false);
         let ty = f(self)?;
-        self.returns(ty)?;
+        self.returns(ty, e)?;
         let never = self.sema.tys.never;
         if let Some(f) = self.frames.pop() {
             let joined = f.ret.ty(never);
@@ -1427,21 +1429,26 @@ impl Checker<'_> {
             }
             None => ret,
         };
-        self.nested_body(BodyOf::Closure(id), given, |s| {
-            let first = s.names.len();
-            for (p, t) in params.iter().zip(types) {
-                s.param(&p.pat, t, first)?;
-            }
-            match (future, futures) {
-                (Some(a), Some(f)) => s.future(body, a, f.lent, ret),
-                _ => {
-                    // The result is a coercion site as that of a function is.
-                    let ty = s.expr(body, Expect::Has(ret))?;
-                    s.reborrow(body, ty, ret);
-                    Ok(ty)
+        self.nested_body(
+            BodyOf::Closure(id),
+            given,
+            |s| {
+                let first = s.names.len();
+                for (p, t) in params.iter().zip(types) {
+                    s.param(&p.pat, t, first)?;
                 }
-            }
-        })?;
+                match (future, futures) {
+                    (Some(a), Some(f)) => s.future(body, a, f.lent, ret),
+                    _ => {
+                        // The result is a coercion site as that of a function is.
+                        let ty = s.expr(body, Expect::Has(ret))?;
+                        s.reborrow(body, ty, ret);
+                        Ok(ty)
+                    }
+                }
+            },
+            Some(body),
+        )?;
         self.names.truncate(names);
         Ok(ty)
     }
@@ -1568,7 +1575,7 @@ impl Checker<'_> {
             },
         );
         let of = BodyOf::Coroutine(id);
-        self.nested_body(of, output, |s| s.block(&a.body, Expect::Has(output)))?;
+        self.nested_body(of, output, |s| s.block(&a.body, Expect::Has(output)), None)?;
         let args = self.own_args();
         let ty = self.sema.tys.mk(TyKind::Coroutine(id, args));
         self.out.exprs.insert(expr_key(e), ty);
@@ -1620,7 +1627,7 @@ impl Checker<'_> {
             _ if !takes_apart(lhs) => {
                 let to = self.expr(lhs, Expect::None)?;
                 self.check_target(lhs, true)?;
-                self.coerce(ty, to)
+                self.coerce(lhs, ty, to)
             }
             ExprKind::Tuple(es) => {
                 let rest = self.rest_among(es, "tuple")?;

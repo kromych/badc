@@ -172,7 +172,10 @@ impl Lowerer<'_> {
                     Some(v) => v,
                     None => self.expr(expr)?,
                 };
-                return self.cast_to(v, ty);
+                return match self.types.through.contains_key(&expr_key(expr)) {
+                    true => self.value_to(expr, v, ty),
+                    false => self.cast_to(v, ty),
+                };
             }
             ExprKind::Call { callee, args } => return self.call(e, callee, args),
             ExprKind::MethodCall(m) => return self.method_call(e, m),
@@ -702,9 +705,9 @@ impl Lowerer<'_> {
         let pat = Box::new(self.targets(lhs, init.ty, &mut targets)?);
         let init = Some(Box::new(init));
         let mut stmts = alloc::vec![HirStmt::Let { pat, init, span }];
-        for (lhs, value) in targets {
-            let lhs = Box::new(self.hir_place(lhs, true)?);
-            let rhs = Box::new(self.coerce(value, lhs.ty)?);
+        for (target, value) in targets {
+            let lhs = Box::new(self.hir_place(target, true)?);
+            let rhs = Box::new(self.value_to(target, value, lhs.ty)?);
             stmts.push(stmt(hir(HirExprKind::Assign { lhs, rhs }, TY_UNIT, span)));
         }
         Ok(block(stmts, unit(span)))
@@ -918,7 +921,7 @@ impl Lowerer<'_> {
             body,
             span,
         };
-        let found = self.coerce(local(id, ty, span), whole)?;
+        let found = self.value_to(x, local(id, ty, span), whole)?;
         let kind = HirExprKind::Match(Box::new(HirMatch {
             scrutinee: Box::new(v),
             arms: alloc::vec![of(good, found), of(bad, fail(exit, value))],

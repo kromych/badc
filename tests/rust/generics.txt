@@ -324,3 +324,140 @@ fn main() {
 }
 -- prints
 7 7 7
+== a coercion of a generic function is the same in all instances
+use std::ops::{Deref, DerefMut, Index};
+trait Name {
+    fn name(&self) -> String;
+}
+impl Name for u8 {
+    fn name(&self) -> String {
+        format!("{self}")
+    }
+}
+impl<T: Name + ?Sized> Name for &T {
+    fn name(&self) -> String {
+        format!("&{}", (**self).name())
+    }
+}
+struct Own<T: ?Sized>(Box<T>);
+impl<T: ?Sized> Deref for Own<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+impl<T: ?Sized> DerefMut for Own<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+impl<T: ?Sized> Name for Own<T> {
+    fn name(&self) -> String {
+        "owner".into()
+    }
+}
+impl<T: ?Sized> Name for Box<T> {
+    fn name(&self) -> String {
+        "box".into()
+    }
+}
+fn result<T: ?Sized>(own: &Own<T>) -> &T {
+    own
+}
+fn returned<T: ?Sized>(own: &Own<T>) -> &T {
+    return own;
+}
+fn twice<T: ?Sized>(own: &&T) -> usize {
+    let one: &T = own;
+    size_of_val::<T>(own) + size_of_val(one)
+}
+fn both<T: ?Sized>(own: &Own<Own<T>>) -> &T {
+    own
+}
+fn boxed<T: ?Sized>(own: &Box<T>) -> &T {
+    own
+}
+fn mutable<T: ?Sized>(own: &mut Own<T>) -> &mut T {
+    own
+}
+fn shared<T: ?Sized>(own: &mut Own<T>) -> &T {
+    own
+}
+fn question<'a, T: ?Sized>(own: Option<&'a Own<T>>) -> Option<&'a T> {
+    let t: &T = own?;
+    Some(t)
+}
+fn cast<T: ?Sized>(own: &Own<T>) -> &T {
+    own as &T
+}
+fn branches<'a, T: ?Sized>(first: bool, own: &'a Own<T>, t: &'a T) -> [&'a T; 4] {
+    let a = if first { own } else { t };
+    let b = if first { t } else { own };
+    let c = match first {
+        true => own,
+        false => t,
+    };
+    let d: &T = loop {
+        if first {
+            break own;
+        }
+        break t;
+    };
+    [a, b, c, d]
+}
+fn closures<T: ?Sized>(own: &Own<T>) -> [usize; 3] {
+    let plain = |o: &Own<T>| -> usize { size_of_val::<T>(o) };
+    fn call<'a, T: ?Sized>(f: impl Fn(&'a Own<T>) -> &'a T, own: &'a Own<T>) -> &'a T {
+        f(own)
+    }
+    [plain(own), size_of_val(call(|o| o, own)), size_of_val(call(|o| return o, own))]
+}
+fn assigned<'a, T: ?Sized>(own: &'a Own<T>, t: &'a T) -> (&'a T, &'a T, &'a T) {
+    let (mut a, mut b) = (t, t);
+    (a, b) = (own, own);
+    let c: &T;
+    c = own;
+    let list: [&T; 2] = [own, t];
+    [_, b] = [b, list[0]];
+    (a, b, c)
+}
+struct Keyed(u8);
+impl<T: ?Sized> Index<&T> for Keyed {
+    type Output = u8;
+    fn index(&self, t: &T) -> &u8 {
+        if size_of_val(t) == 1 { &self.0 } else { &255 }
+    }
+}
+fn indexed<T: ?Sized>(own: &Own<T>) -> u8 {
+    let t: &T = own;
+    Keyed(3)[t]
+}
+struct Held<'a, T: ?Sized>(&'a T);
+fn field<T: ?Sized>(own: &Own<T>) -> Held<'_, T> {
+    Held::<T>(own)
+}
+fn main() {
+    let mut own: Own<dyn Name> = Own(Box::new(7u8));
+    let six = 6u8;
+    println!("{} {} {}", result(&own).name(), returned(&own).name(), cast(&own).name());
+    println!("{} {}", mutable(&mut own).name(), shared(&mut own).name());
+    println!("{:?}", question(Some(&own)).map(|t| t.name()));
+    println!("{} {}", twice::<dyn Name>(&(&six as &dyn Name)), boxed(&own.0).name());
+    println!("{}", both(&Own(Box::new(Own(Box::new(8u8) as Box<dyn Name>)))).name());
+    for first in [true, false] {
+        println!("{:?}", branches(first, &own, &six as &dyn Name).map(|t| t.name()));
+    }
+    println!("{:?} {}", closures(&own), indexed(&own));
+    let (a, b, c) = assigned(&own, &six as &dyn Name);
+    println!("{} {} {} {}", a.name(), b.name(), c.name(), field(&own).0.name());
+}
+-- prints
+7 7 7
+7 7
+Some("7")
+2 7
+8
+["7", "6", "7", "7"]
+["6", "7", "6", "6"]
+[1, 1, 1] 3
+7 7 7 7

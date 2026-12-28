@@ -20,9 +20,33 @@ impl Lowerer<'_> {
     /// `e` where a value of type `to` is expected.
     pub(super) fn expr_to(&mut self, e: &Expr, to: TypeId) -> Res<HirExpr> {
         let v = self.expr(e)?;
-        self.coerce(v, to)
+        self.value_to(e, v, to)
     }
 
+    /// The value `v` that belongs to `e` where one of type `to` is expected.
+    pub(super) fn value_to(&mut self, e: &Expr, v: HirExpr, to: TypeId) -> Res<HirExpr> {
+        let Some(derefs) = self.types.through.get(&expr_key(e)) else {
+            return self.coerce(v, to);
+        };
+        let derefs = derefs.get();
+        if v.ty == TY_NEVER {
+            return Ok(v);
+        }
+        let TypeKind::Ref { mutable, inner } = self.kind(to) else {
+            return self.mismatch(v.ty, to, v.span);
+        };
+        let mut p = self.deref(Place::Hir(v), mutable)?;
+        for _ in 0..derefs {
+            p = self.deref(p, mutable)?;
+        }
+        let e = self.reached(p)?;
+        if !self.sema.is_subtype(e.ty, inner) {
+            return self.mismatch(e.ty, inner, e.span);
+        }
+        Ok(self.addr_of(HirExpr { ty: inner, ..e }, mutable))
+    }
+
+    /// `v` as a value of type `to`, as the two types tell.
     pub(super) fn coerce(&mut self, v: HirExpr, to: TypeId) -> Res<HirExpr> {
         let from = v.ty;
         if from == to || from == TY_NEVER {
@@ -32,25 +56,8 @@ impl Lowerer<'_> {
             return Ok(HirExpr { ty: to, ..v });
         }
         match (self.kind(from), self.kind(to)) {
-            (TypeKind::Ref { inner: a, .. }, TypeKind::Ref { mutable, inner: b }) => {
-                if let Some(u) = self.unsizing(a, b)? {
-                    return self.unsize(v, u, to);
-                }
-                if self.sema.is_subtype(a, b) {
-                    return Ok(cast(v, to));
-                }
-                let mut p = Place::Hir(v);
-                loop {
-                    p = self.deref(p, mutable)?;
-                    let e = self.reached(p)?;
-                    if self.sema.is_subtype(e.ty, b) {
-                        let e = HirExpr { ty: b, ..e };
-                        return Ok(self.addr_of(e, mutable));
-                    }
-                    p = Place::Hir(e);
-                }
-            }
-            (
+            (TypeKind::Ref { inner: a, .. }, TypeKind::Ref { inner: b, .. })
+            | (
                 TypeKind::Ref { inner: a, .. } | TypeKind::Ptr { inner: a, .. },
                 TypeKind::Ptr { inner: b, .. },
             ) => match self.unsizing(a, b)? {

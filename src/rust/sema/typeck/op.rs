@@ -323,7 +323,7 @@ impl Checker<'_> {
                 }
                 self.require(goal, 0);
                 self.meet_goals()?;
-                self.coerce(i, arg)?;
+                self.coerce(index, i, arg)?;
                 self.out.fields.insert(expr_key(e), (1, n));
                 self.call_method(expr_key(e), trait_id, "index", &[t, arg])?;
                 let out = self.assoc_type(trait_id, "Output", alloc::vec![t, arg]);

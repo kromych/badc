@@ -4,6 +4,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::num::NonZeroU32;
 
 use super::super::TraitId;
 use super::super::adt::DeclaredVariant;
@@ -58,6 +59,17 @@ impl Join {
     pub fn ty(&self, never: Ty) -> Ty {
         self.merged.unwrap_or(never)
     }
+}
+
+/// How a value fits the type that its context expects. The check of a generic body decides it for
+/// all instances: `&Smart<T>` is a `&T` through `Deref` for `T = dyn Trait`, too, where the types
+/// of the instance would also allow an object of the pointer itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fit {
+    /// As the two types tell.
+    Direct,
+    /// A reference to what this many dereferences of the target give.
+    Through(NonZeroU32),
 }
 
 /// A type and what repeated dereferences of it give, one after the other. What a dereference
@@ -450,10 +462,35 @@ impl Cx<'_> {
         true
     }
 
-    /// The type of the coercion site if a value of type `from` can be used where `to` is
-    /// expected.
-    pub fn try_coerce(&mut self, from: Ty, to: Ty) -> bool {
+    /// How a value of type `from` can be used where `to` is expected, if it can.
+    pub fn try_coerce(&mut self, from: Ty, to: Ty) -> Option<Fit> {
         let (from, to) = (self.shallow(from), self.shallow(to));
+        let (TyKind::Ref(m, a), TyKind::Ref(n, b)) = (self.kind(from), self.kind(to)) else {
+            return self.coerces_directly(from, to).then_some(Fit::Direct);
+        };
+        let unsizes =
+            |s: &mut Self| s.attempt(|s| s.coerce_unsized(from, to).then_some(Fit::Direct));
+        if from == to || m >= n && (unsizes(self).is_some() || self.unify(a, b)) {
+            return Some(Fit::Direct);
+        }
+        self.attempt(|s| {
+            let mut steps = Derefs::behind(a);
+            while m >= n
+                && let Some((taken, t)) = steps.next(s)
+            {
+                if let Some(taken) = NonZeroU32::new(taken)
+                    && s.unify(t, b)
+                {
+                    return Some(Fit::Through(taken));
+                }
+            }
+            None
+        })
+    }
+
+    /// Whether the types alone tell how a value of type `from` can be used where `to`, which is
+    /// not a reference if `from` is one, is expected.
+    fn coerces_directly(&mut self, from: Ty, to: Ty) -> bool {
         if from == to {
             return true;
         }
@@ -476,24 +513,6 @@ impl Cx<'_> {
         match (self.kind(from), self.kind(to)) {
             (TyKind::Ref(m, a) | TyKind::Ptr(m, a), TyKind::Ptr(n, b)) => {
                 m >= n && self.unify(a, b)
-            }
-            (TyKind::Ref(m, a), TyKind::Ref(n, b)) => {
-                if n && !m {
-                    return false;
-                }
-                if self.unify(a, b) {
-                    return true;
-                }
-                self.attempt(|s| {
-                    let mut steps = Derefs::behind(a);
-                    while let Some((n, t)) = steps.next(s) {
-                        if n > 0 && s.unify(t, b) {
-                            return Some(());
-                        }
-                    }
-                    None
-                })
-                .is_some()
             }
             (TyKind::FnDef(..), TyKind::FnPtr(f)) => {
                 let Some(ptr) = self.fn_ptr_of(from) else {
@@ -566,17 +585,37 @@ impl Checker<'_> {
         ))
     }
 
-    pub(super) fn coerce(&mut self, from: Ty, to: Ty) -> Res<()> {
+    fn fit(&mut self, from: Ty, to: Ty) -> Res<Fit> {
         let error = self.sema.tys.error;
         if self.resolve(from) == error || self.resolve(to) == error {
             self.unify(from, to);
-            return Ok(());
+            return Ok(Fit::Direct);
         }
         let from = self.structural(from)?;
         let to = self.structural(to)?;
         match self.try_coerce(from, to) {
-            true => Ok(()),
-            false => self.mismatch(to, from),
+            Some(fit) => Ok(fit),
+            None => self.mismatch(to, from),
+        }
+    }
+
+    /// Coerces the value of type `from` that belongs to `e`.
+    pub(super) fn coerce(&mut self, e: &Expr, from: Ty, to: Ty) -> Res<()> {
+        let fit = self.fit(from, to)?;
+        self.note_fit(expr_key(e), fit);
+        Ok(())
+    }
+
+    /// Coerces `()`.
+    pub(super) fn coerce_unit(&mut self, to: Ty) -> Res<()> {
+        let unit = self.sema.tys.unit;
+        self.fit(unit, to)?;
+        Ok(())
+    }
+
+    fn note_fit(&mut self, e: Key, fit: Fit) {
+        if let Fit::Through(derefs) = fit {
+            self.out.through.insert(e, derefs);
         }
     }
 
@@ -584,7 +623,7 @@ impl Checker<'_> {
     pub(super) fn coerce_expr(&mut self, e: &Expr, from: Ty, to: Ty) -> Res<()> {
         self.span = e.span;
         self.reborrow(e, from, to);
-        self.coerce(from, to)
+        self.coerce(e, from, to)
     }
 
     /// Notes that `e` is reborrowed if it is a reference and the expected type is known to be a
@@ -613,33 +652,42 @@ impl Checker<'_> {
     pub(super) fn join_expr(&mut self, join: &mut Join, e: &Expr, ty: Ty) -> Res<()> {
         let to = join.merged.unwrap_or(join.target);
         self.reborrow(e, ty, to);
-        join.values.push(expr_key(e));
-        self.join(join, ty)
+        self.join(join, ty, Some(e))
     }
 
-    /// Adds a value of type `ty` to those that meet at `join`.
-    pub(super) fn join(&mut self, join: &mut Join, ty: Ty) -> Res<()> {
+    /// Adds a value of type `ty`, that of `e` if it has an expression, to those that meet at
+    /// `join`.
+    pub(super) fn join(&mut self, join: &mut Join, ty: Ty, e: Option<&Expr>) -> Res<()> {
+        let fit = self.fit_join(join, ty)?;
+        if let Some(e) = e {
+            self.note_fit(expr_key(e), fit);
+            join.values.push(expr_key(e));
+        }
+        Ok(())
+    }
+
+    fn fit_join(&mut self, join: &mut Join, ty: Ty) -> Res<Fit> {
         let error = self.sema.tys.error;
         if self.resolve(ty) == error {
             join.merged.get_or_insert(error);
-            return Ok(());
+            return Ok(Fit::Direct);
         }
         let new = self.structural(ty)?;
         let never = self.sema.tys.never;
         let Some(prev) = join.merged.filter(|&t| t != error) else {
-            self.coerce(new, join.target)?;
+            let fit = self.fit(new, join.target)?;
             join.is_exact = new == never || self.same(new, join.target);
             join.merged = Some(join.target);
-            return Ok(());
+            return Ok(fit);
         };
         let prev = self.structural(prev)?;
         if prev.is(new) {
-            return Ok(());
+            return Ok(Fit::Direct);
         }
         if let (Some(a), Some(b)) = (self.fn_item_sig(prev), self.fn_item_sig(new)) {
             // Items for types that bind other lifetimes are different ones.
             if self.unify(prev, new) && self.resolve(prev).is(self.resolve(new)) {
-                return Ok(());
+                return Ok(Fit::Direct);
             }
             // If one is unsafe, so is the pointer that can be either.
             let call = |s: &Self, ty| match s.kind(ty) {
@@ -656,30 +704,32 @@ impl Checker<'_> {
                 }
             }
             join.merged = Some(a);
-            return Ok(());
+            return Ok(Fit::Direct);
         }
         if prev == new {
-            return Ok(());
+            return Ok(Fit::Direct);
         }
-        if self.try_coerce(new, prev) {
+        if let Some(fit) = self.try_coerce(new, prev) {
             join.is_exact &= new == never || self.same(new, prev);
-            return Ok(());
+            return Ok(fit);
         }
-        if join.is_exact && self.try_coerce(prev, new) {
-            let earlier = join.values.split_last().map_or(&[][..], |(_, l)| l);
-            for &e in earlier {
+        if join.is_exact
+            && let Some(fit) = self.try_coerce(prev, new)
+        {
+            for &e in &join.values {
                 self.reborrow_at(e, prev, new);
+                self.note_fit(e, fit);
             }
             join.merged = Some(new);
             join.is_exact = false;
-            return Ok(());
+            return Ok(Fit::Direct);
         }
         self.mismatch(prev, new)
     }
 
     pub(super) fn join_unit(&mut self, join: &mut Join) -> Res<()> {
         let unit = self.sema.tys.unit;
-        self.join(join, unit)
+        self.join(join, unit, None)
     }
 
     fn same(&mut self, a: Ty, b: Ty) -> bool {
@@ -762,7 +812,9 @@ impl Checker<'_> {
             let from = self.show(from);
             return self.err(format!("cannot cast `{from}` to a pointer that {how} wide"));
         }
-        if !self.try_coerce(from, to) && !self.cast_by_kind(from, to)? {
+        if let Some(fit) = self.try_coerce(from, to) {
+            self.note_fit(cast.of, fit);
+        } else if !self.cast_by_kind(from, to)? {
             let message = self.invalid_cast(from, to);
             return self.err(message);
         }

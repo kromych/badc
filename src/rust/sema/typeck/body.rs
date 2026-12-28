@@ -3,6 +3,7 @@
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::num::NonZeroU32;
 use core::ops::Range;
 use core::ops::{Deref, DerefMut};
 
@@ -168,6 +169,9 @@ pub(crate) struct BodyTypes {
     pub nested: HashMap<Key, u32>,
     /// The references that a coercion reborrows, by `&mut` or `&`.
     pub reborrows: HashMap<Key, bool>,
+    /// The references that become references to what so many dereferences of their targets give:
+    /// the operand of `?` for its result, the target of an assignment that takes a value apart.
+    pub through: HashMap<Key, NonZeroU32>,
     /// The types that `offset_of!` expressions name.
     /// The type of `offset_of!` and the indices of the fields.
     pub offsets: HashMap<Key, (Ty, Vec<u32>)>,
@@ -320,6 +324,7 @@ pub(super) enum InScope {
 }
 
 pub(super) struct Cast {
+    pub of: Key,
     pub from: Ty,
     pub to: Ty,
     pub span: Span,
@@ -622,7 +627,13 @@ impl Checker<'_> {
             first_local: 0,
         });
         self.cx.errors = Some(Vec::new());
-        let checked = self.value(decl.body, ret).and_then(|ty| self.returns(ty));
+        let e = match decl.body {
+            Body::Value(e) => Some(&**e),
+            Body::Block(_) | Body::Asm(_) => None,
+        };
+        let checked = self
+            .value(decl.body, ret)
+            .and_then(|ty| self.returns(ty, e));
         let checked = checked.and_then(|()| self.meet_goals());
         self.end_of_errors(decl, checked)?;
         self.finish(decl, vars)
@@ -696,10 +707,10 @@ impl Checker<'_> {
     }
 
     /// Joins the type of the value of a body or of `return` with the result type.
-    pub(super) fn returns(&mut self, ty: Ty) -> Res<()> {
+    pub(super) fn returns(&mut self, ty: Ty, e: Option<&Expr>) -> Res<()> {
         let last = self.frames.len() - 1;
         let mut join = self.frames[last].ret.clone();
-        self.join(&mut join, ty)?;
+        self.join(&mut join, ty, e)?;
         self.frames[last].ret = join;
         Ok(())
     }

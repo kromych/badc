@@ -1611,16 +1611,12 @@ impl Parser {
                     };
                     base = self.alloc_expr(call, span);
                 }
+                // The grammar's `CurlySuffixExpr` ends at the `}`.
                 TokenKind::LBrace if allow_init && self.can_start_init_on(base) => {
                     let fields = self.parse_init_list();
                     let span = self.ast.expr(base).span.merge(self.prev_span());
-                    base = self.alloc_expr(
-                        ExprKind::Init {
-                            ty: Some(base),
-                            fields,
-                        },
-                        span,
-                    );
+                    let ty = Some(base);
+                    return self.alloc_expr(ExprKind::Init { ty, fields }, span);
                 }
                 _ => break,
             }

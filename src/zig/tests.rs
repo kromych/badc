@@ -16253,6 +16253,32 @@ fn a_library_may_declare_a_main_that_is_no_function() {
     }
 }
 
+/// The grammar's `CurlySuffixExpr`: nothing follows the `}` of `T{...}`, and a
+/// member of it needs parentheses. `.{...}` is a primary expression.
+#[test]
+fn an_initializer_with_a_type_takes_no_suffix() {
+    for (expr, ok) in [
+        ("S{ .n = 3 }.n", false),
+        ("S{ .n = 3 }.get()", false),
+        ("[2]u8{ 1, 3 }[1]", false),
+        ("(S{ .n = 3 }).n", true),
+        ("(S{ .n = 3 }).get()", true),
+        ("([2]u8{ 1, 3 })[1]", true),
+        (".{ 1, 3 }[1]", true),
+        (".{ .n = 3 }.n", true),
+    ] {
+        let src = format!(
+            "const S = struct {{ n: u8, fn get(s: S) u8 {{ return s.n; }} }};\n\
+             pub fn main() u8 {{ return {expr}; }}\n"
+        );
+        if ok {
+            run_zig_both(&src, 3);
+        } else {
+            assert!(!compile_errors(&src).is_empty(), "{expr} is accepted");
+        }
+    }
+}
+
 /// A packed struct has the size and alignment of its integer, also past 128
 /// bits. An `f80` or `f128` without a C type (`compilerRtFloatAbi`) has the
 /// alignment of its 64-bit halves.

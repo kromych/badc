@@ -1,10 +1,10 @@
 //! Guest allocation, frame storage and checked memory access.
 
 use super::{
-    AccessKind, Allocation, C5Error, CODE_ADDR_TAG_32, ENOMEM, FpEnv, Libc, LoadKind, Memory,
-    STDIO_ERRNO, STDIO_FILE_BYTES, STDIO_SLOTS, SVE_DEFAULT_VL_BYTES, ToString, Vec,
-    decode_import_addr, format, host_index_u64, load_from_memory, past_code_window, stream, system,
-    tag_import_addr, win32_process,
+    AccessKind, Allocation, C5Error, CODE_ADDR_TAG_32, ENOMEM, FpEnv, LEAST_STACK_BYTES, Libc,
+    LoadKind, Memory, STDIO_ERRNO, STDIO_FILE_BYTES, STDIO_SLOTS, SVE_DEFAULT_VL_BYTES, ToString,
+    Vec, decode_import_addr, format, host_index_u64, load_from_memory, past_code_window, stream,
+    system, tag_import_addr, win32_process,
 };
 #[cfg(test)]
 use super::{MEMORY_LIMIT, reserve_stdio};
@@ -13,18 +13,19 @@ impl Memory {
     const WASM_PAGE: usize = 65536;
 
     /// The memory of a run over a data image of `image_len` bytes: `data`,
-    /// then zeros, holding the stdio block's [`super::STDIO_BYTES`] at `stdio`. A
-    /// 256 KiB stack follows the image, then the heap, which grows on
-    /// demand. The image and the stack must fit in `limit`, which bounds the
-    /// whole memory; the heap reserves up to 256 KiB of it up front.
+    /// then zeros, holding the stdio block's [`super::STDIO_BYTES`] at `stdio`. The
+    /// stack follows the image, then the heap, which grows on demand. `limit` bounds
+    /// the whole memory. The stack has `most_stack` bytes, or half of what the image
+    /// leaves of a low limit, but at least [`LEAST_STACK_BYTES`], which must fit. The
+    /// heap reserves up to 256 KiB up front.
     pub(in super::super) fn try_new(
         data: &[u8],
         image_len: usize,
         stdio: usize,
         target: crate::badc_codegen::target::Target,
         limit: u64,
+        most_stack: usize,
     ) -> Result<Self, C5Error> {
-        const STACK_BYTES: usize = 256 * 1024;
         const HEAP_BYTES: u64 = 256 * 1024;
         let limit = if target.ptr_width_bytes() == 4 {
             limit.min(CODE_ADDR_TAG_32 as u64)
@@ -37,13 +38,15 @@ impl Memory {
             limit
         };
         let data_end = image_len.max(data.len());
-        let heap_base = (data_end.checked_add(STACK_BYTES))
+        let half = host_index_u64(limit.saturating_sub(data_end as u64) / 2);
+        let stack_bytes = half.clamp(LEAST_STACK_BYTES, most_stack);
+        let heap_base = (data_end.checked_add(stack_bytes))
             .and_then(|n| n.checked_next_multiple_of(Self::MAX_ALIGN))
             .filter(|&n| n as u64 <= limit)
             .ok_or_else(|| {
                 C5Error::Runtime(format!(
                     "vm_ssa: the program's {data_end} bytes of static storage and its \
-                     {STACK_BYTES}-byte stack exceed the memory limit of {limit} bytes"
+                     {stack_bytes}-byte stack exceed the memory limit of {limit} bytes"
                 ))
             })?;
         let total = heap_base + host_index_u64(HEAP_BYTES.min(limit - heap_base as u64));
@@ -142,7 +145,8 @@ impl Memory {
     pub(super) fn with_stdio(data: &[u8], target: crate::badc_codegen::target::Target) -> Self {
         let mut data = data.to_vec();
         let stdio = reserve_stdio(&mut data);
-        Self::try_new(&data, data.len(), stdio, target, MEMORY_LIMIT).expect("test memory")
+        let stack = LEAST_STACK_BYTES;
+        Self::try_new(&data, data.len(), stdio, target, MEMORY_LIMIT, stack).expect("test memory")
     }
 
     /// The stdio block.

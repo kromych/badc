@@ -1,8 +1,8 @@
 //! Compile-time evaluation and pointer provenance.
 
 use super::{
-    BinOp, C5Error, Frame, FunctionSsa, Host, Inst, MEMORY_LIMIT, Memory, Program, STDIO_BYTES,
-    ToString, Vec, engine, entry_index, format, host_index,
+    BinOp, C5Error, Frame, FunctionSsa, Host, Inst, LEAST_STACK_BYTES, MEMORY_LIMIT, Memory,
+    Program, STDIO_BYTES, ToString, Vec, engine, entry_index, format, host_index,
 };
 
 /// Track address provenance for SSA value `v` during CTFE so VM-internal
@@ -404,8 +404,15 @@ fn ctfe_memory(
             "CTFE: the static image passes the end of the address space".to_string(),
         ));
     };
-    let mut mem =
-        Memory::try_new(data, image_len, stdio, target, MEMORY_LIMIT)?.with_track_pointers(true);
+    let mut mem = Memory::try_new(
+        data,
+        image_len,
+        stdio,
+        target,
+        MEMORY_LIMIT,
+        LEAST_STACK_BYTES,
+    )?
+    .with_track_pointers(true);
     mem.ctfe_readonly_data = true;
     mem.ctfe_mutable_ranges = cfg.mutable_data_ranges.to_vec();
     Ok(mem)

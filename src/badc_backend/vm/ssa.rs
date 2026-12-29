@@ -232,6 +232,11 @@ pub(crate) const SVE_DEFAULT_VL_BYTES: usize = 16;
 /// allocation functions return a null pointer (C99 7.20.3).
 pub(crate) const MEMORY_LIMIT: u64 = 4 << 30;
 
+/// The stack of a run: what a program has on Linux and macOS.
+pub(super) const STACK_BYTES: usize = 8 << 20;
+/// The stack of an evaluation at compile time, and the least one of a run.
+pub(super) const LEAST_STACK_BYTES: usize = 256 << 10;
+
 pub(super) struct Memory {
     bytes: Vec<u8>,
     /// A linked program has a null page. Raw SSA and compile-time
@@ -251,7 +256,7 @@ pub(super) struct Memory {
     /// return. Each frame's locals + params occupy
     /// `(locals + n_params) * 8` bytes starting at this offset.
     pub(super) stack_top: usize,
-    /// First byte of the heap region, `data_end + STACK_BYTES` rounded up
+    /// First byte of the heap region, the end of the stack region rounded up
     /// to [`Memory::MAX_ALIGN`].
     /// Fixed at construction; `malloc` allocations start here
     /// and grow upward. Retained so a future `free`/`realloc`
@@ -2724,7 +2729,8 @@ mod tests {
             let mut data = alloc::vec![0; 32];
             let stdio = reserve_stdio(&mut data);
             let limit = 12 * PAGE + 1;
-            let mut mem = Memory::try_new(&data, data.len(), stdio, target, limit as u64)
+            let stack = LEAST_STACK_BYTES;
+            let mut mem = Memory::try_new(&data, data.len(), stdio, target, limit as u64, stack)
                 .expect("initial memory")
                 .with_track_pointers(true);
             let old = mem.wasm_pages();
@@ -2820,13 +2826,12 @@ mod tests {
 
     #[test]
     fn deep_recursion_errors_instead_of_corrupting_the_heap() {
-        // 40 frames x ~8 KiB exceeds the 256 KiB stack region but
-        // stays inside the old `bytes.len()` bound, which silently
-        // wiped heap allocations.
+        // 1100 frames of 8 KiB and more are past the end of the stack
+        // region, where the heap is.
         let program = Compiler::new(
             "int f(int n) { char buf[8192]; buf[0] = (char)n; \
              if (n == 0) return buf[0]; return f(n - 1); } \
-             int main(void) { return f(40); }"
+             int main(void) { return f(1100); }"
                 .to_string(),
         )
         .compile()

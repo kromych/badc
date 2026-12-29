@@ -1551,6 +1551,7 @@ pub(in super::super) fn load(
         launch.stdio,
         target,
         options.memory_limit,
+        super::STACK_BYTES,
     )?
     .with_track_pointers(options.track_pointers);
     mem.check_align = options.check_align;

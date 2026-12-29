@@ -498,8 +498,9 @@ impl<H: Host, Runtime> Vm<H, Runtime> {
 
     /// Bound the guest memory -- static storage, stack and heap -- at
     /// `bytes`: an allocation past it returns a null pointer, as one the
-    /// host cannot back does (C17 7.22.3). A program whose static storage
-    /// and 256 KiB stack do not fit does not start. The default is 4 GiB.
+    /// host cannot back does (C17 7.22.3). The stack has 8 MiB, or half of
+    /// what the static storage leaves of a low limit. A program that has not
+    /// 256 KiB for it does not start. The default is 4 GiB.
     pub fn with_memory_limit(mut self, bytes: u64) -> Self {
         self.options.memory_limit = bytes;
         self

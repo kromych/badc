@@ -42,7 +42,7 @@ type sizes, predefined macros, and headers. Any host can interpret a C program
 for any target, and one in another language for any but `wasm32` and
 `wasm32-wasi`.
 
-The interpreter keeps the program's data, a 256 KiB stack, and the heap in one
+The interpreter keeps the program's data, an 8 MiB stack, and the heap in one
 byte-addressed memory. Code is outside that memory. A function pointer
 contains a tag and the function's entry index, which respects the alignment
 requested by a C function attribute or Zig's `align(N)`. Loading or storing

@@ -234,7 +234,6 @@ impl Sema {
                         fields,
                         tag_offset: 0,
                         payload_offset: 0,
-                        payload_size: 0,
                         size: 0,
                         align: 1,
                         container_id: None,

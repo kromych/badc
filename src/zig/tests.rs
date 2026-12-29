@@ -15717,6 +15717,72 @@ pub fn main() u8 {
     assert_eq!(texts, ["capture group with incompatible types"]);
 }
 
+/// Zig's `resolveUnionLayout` puts the tag or the payload first, whichever has
+/// the larger alignment, and pads only the whole.
+#[test]
+fn a_union_orders_its_tag_and_payload_by_alignment() {
+    let src = r#"
+const A = union(enum) { a: [39]u8, b: u64 };
+const B = union(enum) { a: [38]u8, b: u64 };
+const C = union(enum) { a: [3]u8, b: u16 };
+const D = union(enum) { a: struct { x: [5]u8 }, b: u32, c };
+const E = union(enum(u16)) { a: [5]u8, b: u32 };
+const F = union(enum(u64)) { a: [5]u8, b: u32 };
+const G = union(enum) { a: u8, b: void };
+const H = union(enum) { a: u128, b: [17]u8 };
+const J = union(enum) { a: [0]u64, b: u8 };
+const K = union(enum(u32)) { a: [3]u8, b: u16 };
+const L = union(enum) { a: u8 align(4), b: [6]u8 };
+const Bare = union { a: [39]u8, b: u64 };
+const sizes = [_][2]u8{
+    .{ 40, 8 }, .{ 40, 8 }, .{ 4, 2 }, .{ 8, 4 }, .{ 8, 4 },  .{ 16, 8 },
+    .{ 2, 1 },  .{ 32, 16 }, .{ 8, 8 }, .{ 8, 4 }, .{ 8, 4 }, .{ 40, 8 },
+};
+const known = [3]A{ .{ .b = 5 }, .{ .a = @splat(3) }, .{ .b = 7 } };
+var moved: E = .{ .a = .{ 1, 2, 3, 4, 5 } };
+fn sum(u: A) u64 {
+    return switch (u) {
+        .a => |x| @as(u64, x[0]) + x[38],
+        .b => |x| x,
+    };
+}
+fn next(u: A) A {
+    return switch (u) {
+        .a => .{ .b = sum(u) },
+        .b => |x| .{ .a = @splat(@intCast(x)) },
+    };
+}
+pub fn main() u8 {
+    inline for (.{ A, B, C, D, E, F, G, H, J, K, L, Bare }, sizes, 1..) |T, want, i| {
+        if (@sizeOf(T) != want[0] or @alignOf(T) != want[1]) return i;
+    }
+    var us = known;
+    for (&us, 0..) |*u, i| switch (u.*) {
+        .a => |*x| x[38] = @intCast(i),
+        .b => |*x| x.* += i,
+    };
+    if (us[0] != .b or us[1] != .a or us[2] != .b) return 20;
+    if (sum(us[0]) != 5 or sum(us[1]) != 4 or sum(us[2]) != 9) return 21;
+    const round = next(next(us[2]));
+    if (round != .b or round.b != 18) return 22;
+    if (moved != .a or moved.a[4] != 5) return 23;
+    const p = &moved.a[4];
+    p.* = 9;
+    if (moved != .a or moved.a[4] != 9) return 24;
+    moved = .{ .b = 0x01020304 };
+    if (moved != .b or moved.b != 0x01020304) return 25;
+    var bare: Bare = .{ .a = @splat(6) };
+    bare.a[38] = 2;
+    if (bare.a[37] + bare.a[38] != 8) return 26;
+    bare = .{ .b = 8 };
+    if (bare.b != 8) return 27;
+    if (comptime sum(known[1]) + sum(next(known[0])) != 6 + 10) return 28;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// The operand of `@TypeOf` is analyzed as any other expression: its branches
 /// are coerced to their type, which only a comptime branch has comptime-only.
 #[test]

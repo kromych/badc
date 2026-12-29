@@ -322,7 +322,6 @@ pub struct UnionInfo {
     pub fields: Vec<UnionFieldInfo>,
     pub tag_offset: u64,
     pub payload_offset: u64,
-    pub payload_size: u64,
     pub size: u64,
     pub align: u64,
     pub container_id: Option<ContainerId>,
@@ -1976,48 +1975,32 @@ impl TypeTable {
         s.size = align_up(offset, max_align);
     }
 
-    /// Compute layout for a union (bare, extern, packed, or tagged).
+    /// The layout of a union, by Zig's `resolveUnionLayout`: the tag or the
+    /// payload comes first, whichever has the larger alignment, the tag when
+    /// they are equal. Only the whole is padded.
     pub fn layout_union(&self, u: &mut UnionInfo) {
-        let mut max_payload_size = 0u64;
-        let mut max_payload_align = 1u64;
-        for f in &mut u.fields {
-            let fsz = self.size_of(f.ty);
-            let fal = if f.align > 0 {
-                f.align
-            } else {
-                self.align_of(f.ty)
-            }
-            .max(1);
-            max_payload_size = max_payload_size.max(fsz);
-            if fsz > 0 {
-                max_payload_align = max_payload_align.max(fal);
-            }
+        let (mut payload_size, mut payload_align) = (0u64, 1u64);
+        for f in &u.fields {
+            let align = match f.align {
+                0 => self.align_of(f.ty),
+                a => a,
+            };
+            payload_size = payload_size.max(self.size_of(f.ty));
+            payload_align = payload_align.max(align);
         }
         if let Some(bt) = u.backing_ty {
-            (max_payload_size, max_payload_align) = (self.size_of(bt), self.align_of(bt).max(1));
+            (payload_size, payload_align) = (self.size_of(bt), self.align_of(bt).max(1));
         }
-        u.payload_size = max_payload_size;
-        if let Some(tag_ty) = u.runtime_tag() {
-            let tsz = self.size_of(tag_ty);
-            let tal = self.align_of(tag_ty).max(1);
-            u.tag_offset = 0;
-            if max_payload_size == 0 {
-                u.payload_offset = 0;
-                u.align = tal;
-                u.size = tsz;
-            } else {
-                let poff = align_up(tsz, max_payload_align);
-                let total_align = tal.max(max_payload_align);
-                u.payload_offset = poff;
-                u.align = total_align;
-                u.size = align_up(poff + max_payload_size, total_align);
-            }
-        } else {
-            u.tag_offset = 0;
-            u.payload_offset = 0;
-            u.align = max_payload_align;
-            u.size = align_up(max_payload_size, max_payload_align);
-        }
+        let (tag_size, tag_align) = match u.runtime_tag() {
+            Some(t) => (self.size_of(t), self.align_of(t).max(1)),
+            None => (0, 1),
+        };
+        (u.tag_offset, u.payload_offset) = match tag_align >= payload_align {
+            true => (0, tag_size),
+            false => (align_up(payload_size, tag_align), 0),
+        };
+        u.align = tag_align.max(payload_align);
+        u.size = align_up(tag_size + payload_size, u.align);
     }
 
     /// Minimal unsigned integer type capable of holding `count` enum variants (`0..count`).

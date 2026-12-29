@@ -30,7 +30,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x80
                	b.lt	<addr>
-               	mov	x2, sp
+               	mov	x4, sp
                	ldrb	w0, [sp]
                	orr	x0, x0, #0x1
                	orr	x0, x0, #0x80
@@ -38,22 +38,21 @@ Disassembly of section .text:
                	ldrb	w1, [sp, #0x1]
                	orr	x1, x1, #0x1
                	strb	w1, [sp, #0x1]
-               	ldrb	w1, [sp, #0xc]
-               	orr	x1, x1, #0x10
-               	strb	w1, [sp, #0xc]
+               	ldrb	w2, [sp, #0xc]
+               	orr	x2, x2, #0x10
+               	strb	w2, [sp, #0xc]
                	tbnz	w0, #0x0, <addr>
                	mov	x0, #0x2                // =2
                	add	sp, sp, #0x80
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldrb	w0, [sp]
                	tbz	w0, #0x1, <addr>
                	mov	x0, #0x6                // =6
                	add	sp, sp, #0x80
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldrb	w1, [sp, #0x6]
-               	tbz	w1, #0x2, <addr>
+               	ldrb	w3, [sp, #0x6]
+               	tbz	w3, #0x2, <addr>
                	mov	x0, #0x7                // =7
                	add	sp, sp, #0x80
                	ldp	x29, x30, [sp], #0x10
@@ -64,15 +63,13 @@ Disassembly of section .text:
                	add	sp, sp, #0x80
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldrb	w1, [sp, #0x1]
                	cmp	w1, #0x1
                	b.eq	<addr>
                	mov	x0, #0xc                // =12
                	add	sp, sp, #0x80
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldrb	w3, [sp, #0xc]
-               	cmp	w3, #0x10
+               	cmp	w2, #0x10
                	b.eq	<addr>
                	mov	x0, #0xd                // =13
                	add	sp, sp, #0x80
@@ -90,16 +87,11 @@ Disassembly of section .text:
                	add	sp, sp, #0x80
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	tbnz	w1, #0x0, <addr>
-               	mov	x0, #0x17               // =23
-               	add	sp, sp, #0x80
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	orr	x0, x0, #0x1
                	strb	w0, [sp]
                	mov	x0, #0x0                // =0
                	movi	v0.2d, #0000000000000000
-               	str	q0, [x2, x0]
+               	str	q0, [x4, x0]
                	add	x0, x0, #0x10
                	cmp	x0, #0x80
                	b.ne	<addr>

@@ -142,9 +142,6 @@ Disassembly of section .text:
                	cmp	x0, x17
                	b.eq	<addr>
                	mov	x0, #0x1e               // =30
-               	cbz	w0, <addr>
-               	ret
-               	mov	x0, #0x0                // =0
                	ret
                	adrp	x0, <page>
                	ldr	x0, [x0, <lo12>]
@@ -159,4 +156,4 @@ Disassembly of section .text:
                	mov	x0, #0x20               // =32
                	b	<addr>
                	mov	x0, #0x0                // =0
-               	b	<addr>
+               	ret

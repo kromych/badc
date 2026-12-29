@@ -27,34 +27,34 @@ Disassembly of section .text:
 
 <pick>:
                	subq	$0x48, %rsp
-               	movq	(%rdi), %rax
-               	leaq	(%rax,%rax,2), %rax
-               	incq	%rax
-               	movq	%rax, (%rsp)
-               	movq	0x8(%rdi), %rax
-               	leaq	(%rax,%rax,2), %rax
-               	incq	%rax
-               	movq	%rax, 0x8(%rsp)
-               	movq	0x10(%rdi), %rax
-               	leaq	(%rax,%rax,2), %rax
-               	incq	%rax
-               	movq	%rax, 0x10(%rsp)
-               	movq	0x18(%rdi), %rax
-               	leaq	(%rax,%rax,2), %rax
-               	incq	%rax
-               	movq	%rax, 0x18(%rsp)
-               	movq	0x20(%rdi), %rax
-               	leaq	(%rax,%rax,2), %rax
-               	incq	%rax
-               	movq	%rax, 0x20(%rsp)
-               	movq	0x28(%rdi), %rax
-               	leaq	(%rax,%rax,2), %rax
-               	incq	%rax
-               	movq	%rax, 0x28(%rsp)
-               	movq	0x30(%rdi), %rax
-               	leaq	(%rax,%rax,2), %rax
-               	incq	%rax
-               	movq	%rax, 0x30(%rsp)
+               	movq	(%rdi), %rcx
+               	leaq	(%rcx,%rcx,2), %rcx
+               	incq	%rcx
+               	movq	%rcx, (%rsp)
+               	movq	0x8(%rdi), %rcx
+               	leaq	(%rcx,%rcx,2), %rcx
+               	incq	%rcx
+               	movq	%rcx, 0x8(%rsp)
+               	movq	0x10(%rdi), %rcx
+               	leaq	(%rcx,%rcx,2), %rcx
+               	incq	%rcx
+               	movq	%rcx, 0x10(%rsp)
+               	movq	0x18(%rdi), %rcx
+               	leaq	(%rcx,%rcx,2), %rcx
+               	incq	%rcx
+               	movq	%rcx, 0x18(%rsp)
+               	movq	0x20(%rdi), %rcx
+               	leaq	(%rcx,%rcx,2), %rcx
+               	incq	%rcx
+               	movq	%rcx, 0x20(%rsp)
+               	movq	0x28(%rdi), %rcx
+               	leaq	(%rcx,%rcx,2), %rcx
+               	incq	%rcx
+               	movq	%rcx, 0x28(%rsp)
+               	movq	0x30(%rdi), %rcx
+               	leaq	(%rcx,%rcx,2), %rcx
+               	incq	%rcx
+               	movq	%rcx, 0x30(%rsp)
                	movq	0x38(%rdi), %rcx
                	leaq	(%rcx,%rcx,2), %rcx
                	incq	%rcx

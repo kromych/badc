@@ -33,208 +33,88 @@ Disassembly of section .text:
                	pushq	%r12
                	pushq	%rbp
                	pushq	%rbx
-               	movq	<rip>, %rbx # <addr>
                	movq	<rip>, %rbp # <addr>
                	movq	<rip>, %r14 # <addr>
                	movq	<rip>, %r15 # <addr>
                	movq	<rip>, %r13 # <addr>
                	movq	<rip>, %r12 # <addr>
                	movq	<rip>, %r10 # <addr>
-               	movq	%r10, 0x78(%rsp)
+               	movq	%r10, 0x68(%rsp)
                	movq	<rip>, %r10 # <addr>
-               	movq	%r10, 0x70(%rsp)
-               	movsd	<rip>, %xmm14 # <addr>
-               	movsd	%xmm14, 0x68(%rsp)
-               	movsd	<rip>, %xmm14 # <addr>
-               	movsd	%xmm14, 0x60(%rsp)
-               	movsd	<rip>, %xmm14 # <addr>
-               	movsd	%xmm14, 0x58(%rsp)
+               	movq	%r10, 0x60(%rsp)
+               	movq	<rip>, %r10 # <addr>
+               	movq	%r10, 0x58(%rsp)
                	movsd	<rip>, %xmm14 # <addr>
                	movsd	%xmm14, 0x50(%rsp)
-               	movq	<rip>, %rax # <addr>
-               	movsd	%xmm0, 0x48(%rsp)
-               	movsd	%xmm1, 0x40(%rsp)
-               	movq	%rax, 0x38(%rsp)
-               	callq	*%rax
-               	movq	%rbp, %rax
-               	shlq	%rax
-               	addq	%rbx, %rax
-               	leaq	(%r14,%r14,2), %rcx
+               	movsd	<rip>, %xmm14 # <addr>
+               	movsd	%xmm14, 0x48(%rsp)
+               	movsd	<rip>, %xmm14 # <addr>
+               	movsd	%xmm14, 0x40(%rsp)
+               	movsd	<rip>, %xmm14 # <addr>
+               	movsd	%xmm14, 0x38(%rsp)
+               	movq	<rip>, %rbx # <addr>
+               	movsd	%xmm0, 0x78(%rsp)
+               	movsd	%xmm1, 0x70(%rsp)
+               	callq	*%rbx
+               	shlq	%r14
+               	leaq	(%rbp,%r14), %rax
+               	leaq	(%r15,%r15,2), %rcx
                	addq	%rcx, %rax
-               	movq	%r15, %rcx
-               	shlq	$0x2, %rcx
+               	shlq	$0x2, %r13
+               	addq	%r13, %rax
+               	leaq	(%r12,%r12,4), %rcx
                	addq	%rcx, %rax
-               	leaq	(%r13,%r13,4), %rcx
+               	movq	0x68(%rsp), %rcx
+               	imulq	$0x6, %rcx, %rcx
                	addq	%rcx, %rax
-               	imulq	$0x6, %r12, %rcx
-               	addq	%rcx, %rax
-               	movq	0x78(%rsp), %rcx
+               	movq	0x60(%rsp), %rcx
                	imulq	$0x7, %rcx, %rcx
                	addq	%rcx, %rax
-               	movq	0x70(%rsp), %rcx
+               	movq	0x58(%rsp), %rcx
                	shlq	$0x3, %rcx
                	addq	%rcx, %rax
-               	movsd	0x60(%rsp), %xmm14
+               	movsd	0x48(%rsp), %xmm14
                	vmulsd	<rip>, %xmm14, %xmm1
-               	movsd	0x68(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm1 # xmm1 = (xmm14 * mem) + xmm1
-               	movsd	0x58(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm1 # xmm1 = (xmm14 * mem) + xmm1
                	movsd	0x50(%rsp), %xmm14
+               	vfmadd231sd	<rip>, %xmm14, %xmm1 # xmm1 = (xmm14 * mem) + xmm1
+               	movsd	0x40(%rsp), %xmm14
+               	vfmadd231sd	<rip>, %xmm14, %xmm1 # xmm1 = (xmm14 * mem) + xmm1
+               	movsd	0x38(%rsp), %xmm14
                	vfmadd231sd	<rip>, %xmm14, %xmm1 # xmm1 = (xmm14 * mem) + xmm1
                	cvttsd2si	%xmm1, %rcx
                	addq	%rcx, %rax
                	xorps	%xmm1, %xmm1
                	cvtsi2sd	%rax, %xmm1
                	vaddsd	%xmm1, %xmm0, %xmm14
-               	movsd	%xmm14, 0x30(%rsp)
-               	movq	0x38(%rsp), %r11
-               	movsd	0x48(%rsp), %xmm0
-               	movsd	0x40(%rsp), %xmm1
-               	callq	*%r11
-               	movq	%rbp, %rax
-               	shlq	%rax
-               	addq	%rbx, %rax
-               	leaq	(%r14,%r14,2), %rcx
-               	addq	%rcx, %rax
-               	movq	%r15, %rcx
-               	shlq	$0x2, %rcx
-               	addq	%rcx, %rax
-               	leaq	(%r13,%r13,4), %rcx
-               	addq	%rcx, %rax
-               	imulq	$0x6, %r12, %rcx
-               	addq	%rcx, %rax
-               	movq	0x78(%rsp), %rcx
-               	imulq	$0x7, %rcx, %rcx
-               	addq	%rcx, %rax
-               	movq	0x70(%rsp), %rcx
-               	shlq	$0x3, %rcx
-               	addq	%rcx, %rax
+               	movsd	%xmm14, 0x60(%rsp)
+               	movsd	%xmm1, 0x68(%rsp)
+               	movsd	0x78(%rsp), %xmm0
+               	movsd	0x70(%rsp), %xmm1
+               	callq	*%rbx
+               	vaddsd	0x68(%rsp), %xmm0, %xmm0
                	movsd	0x60(%rsp), %xmm14
-               	vmulsd	<rip>, %xmm14, %xmm1
-               	movsd	0x68(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm1 # xmm1 = (xmm14 * mem) + xmm1
-               	movsd	0x58(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm1 # xmm1 = (xmm14 * mem) + xmm1
-               	movsd	0x50(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm1 # xmm1 = (xmm14 * mem) + xmm1
-               	cvttsd2si	%xmm1, %rcx
-               	addq	%rcx, %rax
-               	xorps	%xmm1, %xmm1
-               	cvtsi2sd	%rax, %xmm1
-               	addsd	%xmm1, %xmm0
-               	movsd	0x30(%rsp), %xmm14
                	vaddsd	%xmm0, %xmm14, %xmm14
-               	movsd	%xmm14, 0x30(%rsp)
-               	movsd	0x48(%rsp), %xmm0
-               	movsd	0x40(%rsp), %xmm1
+               	movsd	%xmm14, 0x60(%rsp)
+               	movsd	0x78(%rsp), %xmm0
+               	movsd	0x70(%rsp), %xmm1
                	callq	<addr>
-               	movq	%rbp, %rax
-               	shlq	%rax
-               	addq	%rbx, %rax
-               	leaq	(%r14,%r14,2), %rcx
-               	addq	%rcx, %rax
-               	movq	%r15, %rcx
-               	shlq	$0x2, %rcx
-               	addq	%rcx, %rax
-               	leaq	(%r13,%r13,4), %rcx
-               	addq	%rcx, %rax
-               	imulq	$0x6, %r12, %rcx
-               	addq	%rcx, %rax
-               	movq	0x78(%rsp), %rcx
-               	imulq	$0x7, %rcx, %rcx
-               	addq	%rcx, %rax
-               	movq	0x70(%rsp), %rcx
-               	shlq	$0x3, %rcx
-               	addq	%rcx, %rax
+               	vaddsd	0x68(%rsp), %xmm0, %xmm0
                	movsd	0x60(%rsp), %xmm14
-               	vmulsd	<rip>, %xmm14, %xmm1
-               	movsd	0x68(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm1 # xmm1 = (xmm14 * mem) + xmm1
-               	movsd	0x58(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm1 # xmm1 = (xmm14 * mem) + xmm1
-               	movsd	0x50(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm1 # xmm1 = (xmm14 * mem) + xmm1
-               	cvttsd2si	%xmm1, %rcx
-               	addq	%rcx, %rax
-               	xorps	%xmm1, %xmm1
-               	cvtsi2sd	%rax, %xmm1
-               	addsd	%xmm1, %xmm0
-               	movsd	0x30(%rsp), %xmm14
                	vaddsd	%xmm0, %xmm14, %xmm14
-               	movsd	%xmm14, 0x30(%rsp)
-               	movsd	0x48(%rsp), %xmm0
-               	movsd	0x40(%rsp), %xmm1
+               	movsd	%xmm14, 0x60(%rsp)
+               	movsd	0x78(%rsp), %xmm0
+               	movsd	0x70(%rsp), %xmm1
                	callq	<addr>
-               	movq	%rbp, %rax
-               	shlq	%rax
-               	addq	%rbx, %rax
-               	leaq	(%r14,%r14,2), %rcx
-               	addq	%rcx, %rax
-               	movq	%r15, %rcx
-               	shlq	$0x2, %rcx
-               	addq	%rcx, %rax
-               	leaq	(%r13,%r13,4), %rcx
-               	addq	%rcx, %rax
-               	imulq	$0x6, %r12, %rcx
-               	addq	%rcx, %rax
-               	movq	0x78(%rsp), %rcx
-               	imulq	$0x7, %rcx, %rcx
-               	addq	%rcx, %rax
-               	movq	0x70(%rsp), %rcx
-               	shlq	$0x3, %rcx
-               	addq	%rcx, %rax
+               	vaddsd	0x68(%rsp), %xmm0, %xmm0
                	movsd	0x60(%rsp), %xmm14
-               	vmulsd	<rip>, %xmm14, %xmm1
-               	movsd	0x68(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm1 # xmm1 = (xmm14 * mem) + xmm1
-               	movsd	0x58(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm1 # xmm1 = (xmm14 * mem) + xmm1
-               	movsd	0x50(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm1 # xmm1 = (xmm14 * mem) + xmm1
-               	cvttsd2si	%xmm1, %rcx
-               	addq	%rcx, %rax
-               	xorps	%xmm1, %xmm1
-               	cvtsi2sd	%rax, %xmm1
-               	addsd	%xmm1, %xmm0
-               	movsd	0x30(%rsp), %xmm14
                	vaddsd	%xmm0, %xmm14, %xmm14
-               	movsd	%xmm14, 0x30(%rsp)
-               	movq	0x38(%rsp), %r11
-               	movsd	0x48(%rsp), %xmm0
-               	movsd	0x40(%rsp), %xmm1
-               	callq	*%r11
-               	movsd	0x30(%rsp), %xmm14
-               	vaddsd	%xmm0, %xmm14, %xmm1
-               	shlq	%rbp
-               	leaq	(%rbx,%rbp), %rax
-               	leaq	(%r14,%r14,2), %rcx
-               	addq	%rcx, %rax
-               	shlq	$0x2, %r15
-               	addq	%r15, %rax
-               	leaq	(%r13,%r13,4), %rcx
-               	addq	%rcx, %rax
-               	imulq	$0x6, %r12, %rcx
-               	addq	%rcx, %rax
-               	movq	0x78(%rsp), %rcx
-               	imulq	$0x7, %rcx, %rcx
-               	addq	%rcx, %rax
-               	movq	0x70(%rsp), %rcx
-               	shlq	$0x3, %rcx
-               	addq	%rcx, %rax
+               	movsd	%xmm14, 0x60(%rsp)
+               	movsd	0x78(%rsp), %xmm0
+               	movsd	0x70(%rsp), %xmm1
+               	callq	*%rbx
                	movsd	0x60(%rsp), %xmm14
-               	vmulsd	<rip>, %xmm14, %xmm0
-               	movsd	0x68(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm0 # xmm0 = (xmm14 * mem) + xmm0
-               	movsd	0x58(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm0 # xmm0 = (xmm14 * mem) + xmm0
-               	movsd	0x50(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm0 # xmm0 = (xmm14 * mem) + xmm0
-               	cvttsd2si	%xmm0, %rcx
-               	addq	%rcx, %rax
-               	xorps	%xmm0, %xmm0
-               	cvtsi2sd	%rax, %xmm0
-               	vaddsd	%xmm0, %xmm1, %xmm0
+               	vaddsd	%xmm0, %xmm14, %xmm0
+               	vaddsd	0x68(%rsp), %xmm0, %xmm0
                	popq	%rbx
                	popq	%rbp
                	popq	%r12
@@ -423,7 +303,6 @@ Disassembly of section .text:
                	pushq	%r12
                	pushq	%rbp
                	pushq	%rbx
-               	movq	<rip>, %rbx # <addr>
                	movq	<rip>, %rbp # <addr>
                	movq	<rip>, %r14 # <addr>
                	movq	<rip>, %r15 # <addr>
@@ -433,79 +312,49 @@ Disassembly of section .text:
                	movq	%r10, 0x68(%rsp)
                	movq	<rip>, %r10 # <addr>
                	movq	%r10, 0x60(%rsp)
-               	movsd	<rip>, %xmm14 # <addr>
-               	movsd	%xmm14, 0x58(%rsp)
+               	movq	<rip>, %r10 # <addr>
+               	movq	%r10, 0x58(%rsp)
                	movsd	<rip>, %xmm14 # <addr>
                	movsd	%xmm14, 0x50(%rsp)
                	movsd	<rip>, %xmm14 # <addr>
                	movsd	%xmm14, 0x48(%rsp)
                	movsd	<rip>, %xmm14 # <addr>
                	movsd	%xmm14, 0x40(%rsp)
-               	movq	<rip>, %rcx # <addr>
-               	movq	%rcx, 0x30(%rsp)
-               	callq	*%rcx
-               	movq	0x30(%rsp), %rcx
-               	movq	%rbp, %rdx
-               	shlq	%rdx
-               	addq	%rbx, %rdx
-               	leaq	(%r14,%r14,2), %rsi
-               	addq	%rsi, %rdx
-               	movq	%r15, %rsi
-               	shlq	$0x2, %rsi
-               	addq	%rsi, %rdx
-               	leaq	(%r13,%r13,4), %rsi
-               	addq	%rsi, %rdx
-               	imulq	$0x6, %r12, %rsi
-               	addq	%rsi, %rdx
-               	movq	0x68(%rsp), %rsi
-               	imulq	$0x7, %rsi, %rsi
-               	addq	%rsi, %rdx
-               	movq	0x60(%rsp), %rsi
-               	shlq	$0x3, %rsi
-               	addq	%rsi, %rdx
-               	movsd	0x50(%rsp), %xmm14
-               	vmulsd	<rip>, %xmm14, %xmm0
-               	movsd	0x58(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm0 # xmm0 = (xmm14 * mem) + xmm0
-               	movsd	0x48(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm0 # xmm0 = (xmm14 * mem) + xmm0
-               	movsd	0x40(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm0 # xmm0 = (xmm14 * mem) + xmm0
-               	cvttsd2si	%xmm0, %rsi
-               	addq	%rsi, %rdx
-               	leaq	(%rax,%rdx), %r10
-               	movq	%r10, 0x38(%rsp)
-               	callq	*%rcx
-               	movq	%rax, %r10
-               	movq	0x38(%rsp), %rax
-               	addq	%r10, %rax
-               	shlq	%rbp
-               	leaq	(%rbx,%rbp), %rcx
-               	leaq	(%r14,%r14,2), %rdx
+               	movsd	<rip>, %xmm14 # <addr>
+               	movsd	%xmm14, 0x38(%rsp)
+               	movq	<rip>, %rbx # <addr>
+               	callq	*%rbx
+               	shlq	%r14
+               	leaq	(%rbp,%r14), %rcx
+               	leaq	(%r15,%r15,2), %rdx
                	addq	%rdx, %rcx
-               	shlq	$0x2, %r15
-               	addq	%r15, %rcx
-               	leaq	(%r13,%r13,4), %rdx
-               	addq	%rdx, %rcx
-               	imulq	$0x6, %r12, %rdx
+               	shlq	$0x2, %r13
+               	addq	%r13, %rcx
+               	leaq	(%r12,%r12,4), %rdx
                	addq	%rdx, %rcx
                	movq	0x68(%rsp), %rdx
-               	imulq	$0x7, %rdx, %rdx
+               	imulq	$0x6, %rdx, %rdx
                	addq	%rdx, %rcx
                	movq	0x60(%rsp), %rdx
+               	imulq	$0x7, %rdx, %rdx
+               	addq	%rdx, %rcx
+               	movq	0x58(%rsp), %rdx
                	shlq	$0x3, %rdx
                	addq	%rdx, %rcx
-               	movsd	0x50(%rsp), %xmm14
-               	vmulsd	<rip>, %xmm14, %xmm0
-               	movsd	0x58(%rsp), %xmm14
-               	vfmadd231sd	<rip>, %xmm14, %xmm0 # xmm0 = (xmm14 * mem) + xmm0
                	movsd	0x48(%rsp), %xmm14
+               	vmulsd	<rip>, %xmm14, %xmm0
+               	movsd	0x50(%rsp), %xmm14
                	vfmadd231sd	<rip>, %xmm14, %xmm0 # xmm0 = (xmm14 * mem) + xmm0
                	movsd	0x40(%rsp), %xmm14
                	vfmadd231sd	<rip>, %xmm14, %xmm0 # xmm0 = (xmm14 * mem) + xmm0
+               	movsd	0x38(%rsp), %xmm14
+               	vfmadd231sd	<rip>, %xmm14, %xmm0 # xmm0 = (xmm14 * mem) + xmm0
                	cvttsd2si	%xmm0, %rdx
-               	addq	%rdx, %rcx
-               	addq	%rcx, %rax
+               	leaq	(%rcx,%rdx), %rbp
+               	leaq	(%rax,%rbp), %r14
+               	callq	*%rbx
+               	addq	%r14, %rax
+               	addq	%rbp, %rax
                	popq	%rbx
                	popq	%rbp
                	popq	%r12

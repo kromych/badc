@@ -203,14 +203,14 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v197 Imm(0)                                           -> -
     v198 Imm(0)                                           -> -
     v199 Imm(0)                                           -> x0
-    v200 LifetimeEnd(0)                                   -> -
-    v201 LifetimeEnd(0)                                   -> -
-    v202 LifetimeEnd(0)                                   -> -
-    v203 LifetimeEnd(0)                                   -> -
-    v204 LifetimeEnd(-1)                                  -> -
-    v205 LifetimeEnd(-1)                                  -> -
-    v206 LifetimeEnd(-1)                                  -> -
-    v207 LifetimeEnd(-1)                                  -> -
+    v200 Imm(0)                                           -> -
+    v201 Imm(0)                                           -> -
+    v202 Imm(0)                                           -> -
+    v203 Imm(0)                                           -> -
+    v204 Imm(0)                                           -> -
+    v205 Imm(0)                                           -> -
+    v206 Imm(0)                                           -> -
+    v207 Imm(0)                                           -> -
     terminator Return(v199)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

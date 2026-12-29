@@ -39,21 +39,11 @@ Disassembly of section .text:
                	ret
 
 <floating>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x10
                	cbz	w0, <addr>
-               	mov	x0, sp
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x0]
-               	ldp	d0, d1, [sp]
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
+               	adrp	x0, <page>
+               	add	x0, x0, <lo12>
+               	ldp	d0, d1, [x0]
                	ret
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
                	ret
 
 <main>:

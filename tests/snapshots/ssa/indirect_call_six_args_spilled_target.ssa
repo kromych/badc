@@ -66,7 +66,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=10
     v26  Call { target_pc=0, args=[v1, v23, v24, v18, v25, v19], fixed_args=6, fp_return=false, fp_arg_mask=0x0 } -> x0
     v27  LoadLocal { off=-9, kind=I32 }                   -> x1
     v28  Binop { op=add, lhs=v26, rhs=v27 }               -> x0
-    v29  LifetimeEnd(-9)                                  -> -
+    v29  Imm(0)                                           -> -
     v30  Imm(0)                                           -> -
     v31  Imm(0)                                           -> -
     v32  BinopI { op=eq, lhs=v28, rhs_imm=3085 }          -> -
@@ -79,9 +79,9 @@ fn ent_pc=2 n_params=0 variadic=false locals=10
     v41  Copy { value=v36, fp=false }                     -> -
     v42  Imm(0)                                           -> -
     v43  Extend { value=v36, kind=I32 }                   -> -
-    v44  LifetimeEnd(-4)                                  -> -
-    v45  LifetimeEnd(-8)                                  -> -
-    v46  LifetimeEnd(-10)                                 -> -
+    v44  Imm(0)                                           -> -
+    v45  Imm(0)                                           -> -
+    v46  Imm(0)                                           -> -
     terminator Return(v36)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

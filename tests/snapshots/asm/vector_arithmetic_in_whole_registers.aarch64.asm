@@ -178,8 +178,7 @@ Disassembly of section .text:
                	adrp	x16, <page>
                	ldr	q16, [x16, #0xc0]
                	str	q16, [sp, #0x50]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x10]
+               	ldp	q0, q1, [sp]
                	bl	<addr>
                	add	x3, sp, #0x40
                	str	q0, [sp, #0x40]
@@ -202,8 +201,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lt	<addr>
-               	ldr	q0, [sp, #0x20]
-               	ldr	q1, [sp, #0x30]
+               	ldp	q0, q1, [sp, #0x20]
                	bl	<addr>
                	add	x3, sp, #0x40
                	str	q0, [sp, #0x40]

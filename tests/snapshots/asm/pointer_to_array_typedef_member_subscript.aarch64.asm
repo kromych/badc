@@ -17,12 +17,12 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldr	w1, [x0, #0x808]
-               	and	x1, x1, #0xffffffff0000003f
+               	and	x1, x1, #0x3f
                	mov	x17, #0x240             // =576
                	orr	x1, x1, x17
                	str	w1, [x0, #0x808]
                	ldr	w2, [x0, #0x80c]
-               	and	x2, x2, #0xffffffff0000003f
+               	and	x2, x2, #0x3f
                	mov	x17, #0x140             // =320
                	orr	x2, x2, x17
                	str	w2, [x0, #0x80c]

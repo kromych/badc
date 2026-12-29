@@ -82,8 +82,8 @@ fn ent_pc=0 n_params=2 variadic=false locals=0
     v37  Imm(0)                                           -> -
     v38  Imm(0)                                           -> -
     v39  Imm(0)                                           -> -
-    v40  LifetimeEnd(0)                                   -> -
-    v41  LifetimeEnd(0)                                   -> -
+    v40  Imm(0)                                           -> -
+    v41  Imm(0)                                           -> -
     v42  Imm(0)                                           -> -
     v43  Imm(0)                                           -> -
     v44  AggParts { desc=0, parts=[v31, v30], fp_mask=0x0 } -> -
@@ -209,8 +209,8 @@ fn ent_pc=1 n_params=2 variadic=false locals=0
     v37  Imm(0)                                           -> -
     v38  Imm(0)                                           -> -
     v39  Imm(0)                                           -> -
-    v40  LifetimeEnd(0)                                   -> -
-    v41  LifetimeEnd(0)                                   -> -
+    v40  Imm(0)                                           -> -
+    v41  Imm(0)                                           -> -
     v42  Imm(0)                                           -> -
     v43  Imm(0)                                           -> -
     v44  AggParts { desc=0, parts=[v29, v28], fp_mask=0x0 } -> -
@@ -363,8 +363,8 @@ fn ent_pc=2 n_params=2 variadic=false locals=0
     v64  Imm(0)                                           -> -
     v65  Imm(0)                                           -> -
     v66  Imm(0)                                           -> -
-    v67  LifetimeEnd(0)                                   -> -
-    v68  LifetimeEnd(0)                                   -> -
+    v67  Imm(0)                                           -> -
+    v68  Imm(0)                                           -> -
     v69  Imm(0)                                           -> -
     v70  Imm(0)                                           -> -
     v71  AggParts { desc=0, parts=[v54, v56], fp_mask=0x0 } -> -
@@ -517,8 +517,8 @@ fn ent_pc=3 n_params=2 variadic=false locals=0
     v64  Imm(0)                                           -> -
     v65  Imm(0)                                           -> -
     v66  Imm(0)                                           -> -
-    v67  LifetimeEnd(0)                                   -> -
-    v68  LifetimeEnd(0)                                   -> -
+    v67  Imm(0)                                           -> -
+    v68  Imm(0)                                           -> -
     v69  Imm(0)                                           -> -
     v70  Imm(0)                                           -> -
     v71  AggParts { desc=0, parts=[v60, v62], fp_mask=0x0 } -> -
@@ -788,10 +788,10 @@ fn ent_pc=4 n_params=3 variadic=false locals=0
     v127 Imm(0)                                           -> -
     v128 Store { addr=v125, disp=8, value=v37, kind=I64 } -> -
     v129 Imm(0)                                           -> -
-    v130 LifetimeEnd(0)                                   -> -
-    v131 LifetimeEnd(0)                                   -> -
-    v132 LifetimeEnd(0)                                   -> -
-    v133 LifetimeEnd(0)                                   -> -
+    v130 Imm(0)                                           -> -
+    v131 Imm(0)                                           -> -
+    v132 Imm(0)                                           -> -
+    v133 Imm(0)                                           -> -
     v134 Imm(0)                                           -> -
     v135 Imm(0)                                           -> -
     v136 AggParts { desc=0, parts=[v38, v39], fp_mask=0x0 } -> -
@@ -829,7 +829,7 @@ fn ent_pc=6 n_params=2 variadic=false locals=6
     v23  BinopI { op=add, lhs=v5, rhs_imm=8 }             -> -
     v24  LoadLocal { off=-41, disp=8, kind=I64 }          -> -
     v25  Imm(0)                                           -> -
-    v26  BinopI { op=ugt, lhs=v12, rhs_imm=0 }            -> x0
+    v26  BinopI { op=ne, lhs=v12, rhs_imm=0 }             -> x0
     v27  Neg(v12)                                         -> x2
     v28  Neg(v1)                                          -> x1
     v29  Binop { op=sub, lhs=v28, rhs=v26 }               -> x1
@@ -859,7 +859,7 @@ fn ent_pc=6 n_params=2 variadic=false locals=6
     v51  BinopI { op=add, lhs=v8, rhs_imm=8 }             -> -
     v52  LoadLocal { off=-42, disp=8, kind=I64 }          -> -
     v53  Imm(0)                                           -> -
-    v54  BinopI { op=ugt, lhs=v40, rhs_imm=0 }            -> x6
+    v54  BinopI { op=ne, lhs=v40, rhs_imm=0 }             -> x6
     v55  Neg(v40)                                         -> x2
     v56  Neg(v42)                                         -> x1
     v57  Binop { op=sub, lhs=v56, rhs=v54 }               -> x1
@@ -896,7 +896,7 @@ fn ent_pc=6 n_params=2 variadic=false locals=6
     v92  StoreLocal { off=-44, value=v84, kind=I64 }      -> -
     v93  Imm(0)                                           -> -
     v94  StoreLocal { off=-44, disp=8, value=v85, kind=I64 } -> -
-    v95  LifetimeEnd(0)                                   -> -
+    v95  Imm(0)                                           -> -
     v96  LocalAddr(-41)                                   -> -
     v97  LoadLocal { off=-41, kind=I64 }                  -> x0
     v98  BinopI { op=add, lhs=v96, rhs_imm=8 }            -> -
@@ -939,10 +939,10 @@ fn ent_pc=6 n_params=2 variadic=false locals=6
     terminator Bnz { cond=v128, target=b7, fall=b6 }
   block 6  start_pc=0
     v133 Imm(1)                                           -> x0
-    v134 LifetimeEnd(-44)                                 -> -
-    v135 LifetimeEnd(-43)                                 -> -
-    v136 LifetimeEnd(-42)                                 -> -
-    v137 LifetimeEnd(-41)                                 -> -
+    v134 Imm(0)                                           -> -
+    v135 Imm(0)                                           -> -
+    v136 Imm(0)                                           -> -
+    v137 Imm(0)                                           -> -
     terminator Return(v133)
   block 7  start_pc=0
     v138 LocalAddr(-41)                                   -> -
@@ -990,7 +990,7 @@ fn ent_pc=6 n_params=2 variadic=false locals=6
     v178 BinopI { op=add, lhs=v176, rhs_imm=8 }           -> -
     v179 LoadLocal { off=-44, disp=8, kind=I64 }          -> x6
     v180 Imm(0)                                           -> -
-    v181 BinopI { op=ugt, lhs=v177, rhs_imm=0 }           -> x7
+    v181 BinopI { op=ne, lhs=v177, rhs_imm=0 }            -> x7
     v182 Neg(v177)                                        -> x8
     v183 Neg(v179)                                        -> x6
     v184 Binop { op=sub, lhs=v183, rhs=v181 }             -> x6
@@ -1049,7 +1049,7 @@ fn ent_pc=6 n_params=2 variadic=false locals=6
     v240 BinopI { op=add, lhs=v238, rhs_imm=8 }           -> -
     v241 LoadLocal { off=-43, disp=8, kind=I64 }          -> x6
     v242 Imm(0)                                           -> -
-    v243 BinopI { op=ugt, lhs=v239, rhs_imm=0 }           -> x7
+    v243 BinopI { op=ne, lhs=v239, rhs_imm=0 }            -> x7
     v244 Neg(v239)                                        -> x8
     v245 Neg(v241)                                        -> x6
     v246 Binop { op=sub, lhs=v245, rhs=v243 }             -> x6
@@ -1076,10 +1076,10 @@ fn ent_pc=6 n_params=2 variadic=false locals=6
     v231 Phi { incoming=[b15:v201, b12:v262], kind=I64 }  -> x1
     v232 Imm(0)                                           -> -
     v233 Extend { value=v231, kind=I32 }                  -> -
-    v234 LifetimeEnd(-44)                                 -> -
-    v235 LifetimeEnd(-43)                                 -> -
-    v236 LifetimeEnd(-42)                                 -> -
-    v237 LifetimeEnd(-41)                                 -> -
+    v234 Imm(0)                                           -> -
+    v235 Imm(0)                                           -> -
+    v236 Imm(0)                                           -> -
+    v237 Imm(0)                                           -> -
     terminator Return(v231)
   block 14  start_pc=0
     v252 LocalAddr(-43)                                   -> x1
@@ -1842,7 +1842,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v706 Imm(0)                                           -> -
     v707 Imm(0)                                           -> -
     v708 Imm(0)                                           -> -
-    v709 LifetimeEnd(0)                                   -> -
+    v709 Imm(0)                                           -> -
     v710 Imm(0)                                           -> -
     v711 Imm(0)                                           -> -
     v712 Imm(0)                                           -> -
@@ -1900,12 +1900,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4240 BinopI { op=eq, lhs=v4239, rhs_imm=0 }           -> -
     v4241 Imm(0)                                           -> -
     v4242 Extend { value=v4240, kind=I32 }                 -> -
-    v4243 LifetimeEnd(0)                                   -> -
-    v4244 LifetimeEnd(-1045)                               -> -
-    v4245 LifetimeEnd(0)                                   -> -
-    v4246 LifetimeEnd(0)                                   -> -
-    v4247 LifetimeEnd(0)                                   -> -
-    v4248 LifetimeEnd(0)                                   -> -
+    v4243 Imm(0)                                           -> -
+    v4244 Imm(0)                                           -> -
+    v4245 Imm(0)                                           -> -
+    v4246 Imm(0)                                           -> -
+    v4247 Imm(0)                                           -> -
+    v4248 Imm(0)                                           -> -
     v4249 Extend { value=v4240, kind=I32 }                 -> -
     v4250 BinopI { op=eq, lhs=v4240, rhs_imm=0 }           -> - [cmp32]
     v4251 Imm(0)                                           -> -
@@ -1969,7 +1969,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v794 Imm(0)                                           -> -
     v795 Imm(0)                                           -> -
     v796 Imm(0)                                           -> -
-    v797 LifetimeEnd(0)                                   -> -
+    v797 Imm(0)                                           -> -
     v798 Imm(0)                                           -> -
     v799 Imm(0)                                           -> -
     v800 Imm(0)                                           -> -
@@ -2027,12 +2027,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4277 BinopI { op=eq, lhs=v4276, rhs_imm=0 }           -> -
     v4278 Imm(0)                                           -> -
     v4279 Extend { value=v4277, kind=I32 }                 -> -
-    v4280 LifetimeEnd(0)                                   -> -
-    v4281 LifetimeEnd(-1046)                               -> -
-    v4282 LifetimeEnd(0)                                   -> -
-    v4283 LifetimeEnd(0)                                   -> -
-    v4284 LifetimeEnd(0)                                   -> -
-    v4285 LifetimeEnd(0)                                   -> -
+    v4280 Imm(0)                                           -> -
+    v4281 Imm(0)                                           -> -
+    v4282 Imm(0)                                           -> -
+    v4283 Imm(0)                                           -> -
+    v4284 Imm(0)                                           -> -
+    v4285 Imm(0)                                           -> -
     v4286 Extend { value=v4277, kind=I32 }                 -> -
     v4287 BinopI { op=eq, lhs=v4277, rhs_imm=0 }           -> - [cmp32]
     v4288 Imm(0)                                           -> -
@@ -2100,7 +2100,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v883 Imm(0)                                           -> -
     v884 Imm(0)                                           -> -
     v885 Imm(0)                                           -> -
-    v886 LifetimeEnd(0)                                   -> -
+    v886 Imm(0)                                           -> -
     v887 Imm(0)                                           -> -
     v888 Imm(0)                                           -> -
     v889 Imm(0)                                           -> -
@@ -2158,12 +2158,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4316 BinopI { op=eq, lhs=v4315, rhs_imm=0 }           -> -
     v4317 Imm(0)                                           -> -
     v4318 Extend { value=v4316, kind=I32 }                 -> -
-    v4319 LifetimeEnd(0)                                   -> -
-    v4320 LifetimeEnd(-1047)                               -> -
-    v4321 LifetimeEnd(0)                                   -> -
-    v4322 LifetimeEnd(0)                                   -> -
-    v4323 LifetimeEnd(0)                                   -> -
-    v4324 LifetimeEnd(0)                                   -> -
+    v4319 Imm(0)                                           -> -
+    v4320 Imm(0)                                           -> -
+    v4321 Imm(0)                                           -> -
+    v4322 Imm(0)                                           -> -
+    v4323 Imm(0)                                           -> -
+    v4324 Imm(0)                                           -> -
     v4325 Extend { value=v4316, kind=I32 }                 -> -
     v4326 BinopI { op=eq, lhs=v4316, rhs_imm=0 }           -> - [cmp32]
     v4327 Imm(0)                                           -> -
@@ -2227,7 +2227,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v969 Imm(0)                                           -> -
     v970 Imm(0)                                           -> -
     v971 Imm(0)                                           -> -
-    v972 LifetimeEnd(0)                                   -> -
+    v972 Imm(0)                                           -> -
     v973 Imm(0)                                           -> -
     v974 Imm(0)                                           -> -
     v975 Imm(0)                                           -> -
@@ -2285,12 +2285,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4353 BinopI { op=eq, lhs=v4352, rhs_imm=0 }           -> -
     v4354 Imm(0)                                           -> -
     v4355 Extend { value=v4353, kind=I32 }                 -> -
-    v4356 LifetimeEnd(0)                                   -> -
-    v4357 LifetimeEnd(-1048)                               -> -
-    v4358 LifetimeEnd(0)                                   -> -
-    v4359 LifetimeEnd(0)                                   -> -
-    v4360 LifetimeEnd(0)                                   -> -
-    v4361 LifetimeEnd(0)                                   -> -
+    v4356 Imm(0)                                           -> -
+    v4357 Imm(0)                                           -> -
+    v4358 Imm(0)                                           -> -
+    v4359 Imm(0)                                           -> -
+    v4360 Imm(0)                                           -> -
+    v4361 Imm(0)                                           -> -
     v4362 Extend { value=v4353, kind=I32 }                 -> -
     v4363 BinopI { op=eq, lhs=v4353, rhs_imm=0 }           -> - [cmp32]
     v4364 Imm(0)                                           -> -
@@ -2355,7 +2355,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1055 Imm(0)                                           -> -
     v1056 Imm(0)                                           -> -
     v1057 Imm(0)                                           -> -
-    v1058 LifetimeEnd(0)                                   -> -
+    v1058 Imm(0)                                           -> -
     v1059 Imm(0)                                           -> -
     v1060 Imm(0)                                           -> -
     v1061 Imm(0)                                           -> -
@@ -2413,12 +2413,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4392 BinopI { op=eq, lhs=v4391, rhs_imm=0 }           -> -
     v4393 Imm(0)                                           -> -
     v4394 Extend { value=v4392, kind=I32 }                 -> -
-    v4395 LifetimeEnd(0)                                   -> -
-    v4396 LifetimeEnd(-1049)                               -> -
-    v4397 LifetimeEnd(0)                                   -> -
-    v4398 LifetimeEnd(0)                                   -> -
-    v4399 LifetimeEnd(0)                                   -> -
-    v4400 LifetimeEnd(0)                                   -> -
+    v4395 Imm(0)                                           -> -
+    v4396 Imm(0)                                           -> -
+    v4397 Imm(0)                                           -> -
+    v4398 Imm(0)                                           -> -
+    v4399 Imm(0)                                           -> -
+    v4400 Imm(0)                                           -> -
     v4401 Extend { value=v4392, kind=I32 }                 -> -
     v4402 BinopI { op=eq, lhs=v4392, rhs_imm=0 }           -> - [cmp32]
     v4403 Imm(0)                                           -> -
@@ -2466,7 +2466,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1125 Imm(0)                                           -> -
     v1126 Imm(0)                                           -> -
     v1127 Imm(0)                                           -> -
-    v1128 LifetimeEnd(0)                                   -> -
+    v1128 Imm(0)                                           -> -
     v1129 Imm(0)                                           -> -
     v1130 Imm(0)                                           -> -
     v1131 Imm(0)                                           -> -
@@ -2524,12 +2524,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4429 BinopI { op=eq, lhs=v4428, rhs_imm=0 }           -> -
     v4430 Imm(0)                                           -> -
     v4431 Extend { value=v4429, kind=I32 }                 -> -
-    v4432 LifetimeEnd(0)                                   -> -
-    v4433 LifetimeEnd(-1050)                               -> -
-    v4434 LifetimeEnd(0)                                   -> -
-    v4435 LifetimeEnd(0)                                   -> -
-    v4436 LifetimeEnd(0)                                   -> -
-    v4437 LifetimeEnd(0)                                   -> -
+    v4432 Imm(0)                                           -> -
+    v4433 Imm(0)                                           -> -
+    v4434 Imm(0)                                           -> -
+    v4435 Imm(0)                                           -> -
+    v4436 Imm(0)                                           -> -
+    v4437 Imm(0)                                           -> -
     v4438 Extend { value=v4429, kind=I32 }                 -> -
     v4439 BinopI { op=eq, lhs=v4429, rhs_imm=0 }           -> - [cmp32]
     v4440 Imm(0)                                           -> -
@@ -2557,7 +2557,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1160 Imm(1)                                           -> x0
     v1161 Imm(0)                                           -> -
     v1162 Imm(0)                                           -> -
-    v1163 Imm(0)                                           -> x6
+    v1163 Imm(0)                                           -> x9
     v1164 Imm(0)                                           -> -
     v1165 Imm(0)                                           -> -
     v1166 Imm(0)                                           -> -
@@ -2568,22 +2568,22 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1171 Extend { value=v1170, kind=I32, nsw }            -> -
     v1172 BinopI { op=and, lhs=v1170, rhs_imm=127 }        -> -
     v1173 BinopI { op=and, lhs=v1170, rhs_imm=63 }         -> x1
-    v1174 Imm(63)                                          -> x8
-    v1175 Binop { op=sub, lhs=v1174, rhs=v1173 }           -> x9
-    v1176 BinopI { op=shru, lhs=v1170, rhs_imm=6 }         -> x7
-    v1177 Neg(v1176)                                       -> x10
-    v1178 BinopI { op=xor, lhs=v1177, rhs_imm=-1 }         -> x11
-    v1179 Binop { op=shl, lhs=v1160, rhs=v1173 }           -> x7
-    v1180 Binop { op=shru, lhs=v1160, rhs=v1175 }          -> x3
-    v1181 BinopI { op=shru, lhs=v1180, rhs_imm=1 }         -> x3
-    v1182 Binop { op=shl, lhs=v1163, rhs=v1173 }           -> x5
-    v1183 Binop { op=or, lhs=v1182, rhs=v1181 }            -> x5
-    v1184 Binop { op=and, lhs=v1179, rhs=v1178 }           -> x3
+    v1174 Imm(63)                                          -> x7
+    v1175 Binop { op=sub, lhs=v1174, rhs=v1173 }           -> x7
+    v1176 BinopI { op=shru, lhs=v1170, rhs_imm=6 }         -> x2
+    v1177 Neg(v1176)                                       -> x8
+    v1178 BinopI { op=xor, lhs=v1177, rhs_imm=-1 }         -> x2
+    v1179 Binop { op=shl, lhs=v1160, rhs=v1173 }           -> x6
+    v1180 Binop { op=shru, lhs=v1160, rhs=v1175 }          -> x7
+    v1181 BinopI { op=shru, lhs=v1180, rhs_imm=1 }         -> x7
+    v1182 Binop { op=shl, lhs=v1163, rhs=v1173 }           -> x3
+    v1183 Binop { op=or, lhs=v1182, rhs=v1181 }            -> x3
+    v1184 Binop { op=and, lhs=v1179, rhs=v1178 }           -> x7
     v1185 Imm(0)                                           -> -
     v1186 BinopI { op=or, lhs=v1184, rhs_imm=0 }           -> -
-    v1187 Binop { op=and, lhs=v1183, rhs=v1178 }           -> x5
-    v1188 Binop { op=and, lhs=v1179, rhs=v1177 }           -> x7
-    v1189 Binop { op=or, lhs=v1187, rhs=v1188 }            -> x5
+    v1187 Binop { op=and, lhs=v1183, rhs=v1178 }           -> x3
+    v1188 Binop { op=and, lhs=v1179, rhs=v1177 }           -> x6
+    v1189 Binop { op=or, lhs=v1187, rhs=v1188 }            -> x3
     v1190 Imm(0)                                           -> -
     v1191 Imm(0)                                           -> -
     v1192 Imm(0)                                           -> -
@@ -2611,7 +2611,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1214 Imm(0)                                           -> -
     v1215 Imm(0)                                           -> -
     v1216 Imm(0)                                           -> -
-    v1217 BinopI { op=or, lhs=v1184, rhs_imm=-7296712173568108936 } -> x3
+    v1217 BinopI { op=or, lhs=v1184, rhs_imm=-7296712173568108936 } -> x5
     v1218 Binop { op=or, lhs=v1189, rhs=v1163 }            -> -
     v1219 Imm(0)                                           -> -
     v1220 Imm(0)                                           -> -
@@ -2630,24 +2630,24 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1233 Imm(0)                                           -> -
     v1234 Extend { value=v1157, kind=I32 }                 -> -
     v1235 BinopI { op=add, lhs=v1157, rhs_imm=64 }         -> -
-    v1236 Extend { value=v1170, kind=I32, nsw }            -> -
-    v1237 BinopI { op=and, lhs=v1170, rhs_imm=127 }        -> -
-    v1238 BinopI { op=and, lhs=v1170, rhs_imm=63 }         -> -
+    v1236 Extend { value=v1235, kind=I32, nsw }            -> -
+    v1237 BinopI { op=and, lhs=v1235, rhs_imm=127 }        -> -
+    v1238 BinopI { op=and, lhs=v1235, rhs_imm=63 }         -> -
     v1239 Binop { op=sub, lhs=v1174, rhs=v1173 }           -> -
-    v1240 BinopI { op=shru, lhs=v1170, rhs_imm=6 }         -> x2
-    v1241 Neg(v1240)                                       -> x7
-    v1242 BinopI { op=xor, lhs=v1241, rhs_imm=-1 }         -> x10
-    v1243 Binop { op=shl, lhs=v1160, rhs=v1173 }           -> x2
-    v1244 Binop { op=shru, lhs=v1160, rhs=v1175 }          -> x9
-    v1245 BinopI { op=shru, lhs=v1244, rhs_imm=1 }         -> x9
-    v1246 Binop { op=shl, lhs=v1163, rhs=v1173 }           -> x1
-    v1247 Binop { op=or, lhs=v1246, rhs=v1245 }            -> x1
-    v1248 Binop { op=and, lhs=v1243, rhs=v1242 }           -> x14
+    v1240 BinopI { op=shru, lhs=v1235, rhs_imm=6 }         -> -
+    v1241 Neg(v1240)                                       -> -
+    v1242 BinopI { op=xor, lhs=v1241, rhs_imm=-1 }         -> -
+    v1243 Binop { op=shl, lhs=v1160, rhs=v1173 }           -> x14
+    v1244 Binop { op=shru, lhs=v1160, rhs=v1239 }          -> -
+    v1245 BinopI { op=shru, lhs=v1244, rhs_imm=1 }         -> -
+    v1246 Binop { op=shl, lhs=v1163, rhs=v1173 }           -> -
+    v1247 Binop { op=or, lhs=v1246, rhs=v1245 }            -> -
+    v1248 Binop { op=and, lhs=v1243, rhs=v1178 }           -> x14
     v1249 Imm(0)                                           -> -
     v1250 BinopI { op=or, lhs=v1248, rhs_imm=0 }           -> -
-    v1251 Binop { op=and, lhs=v1247, rhs=v1242 }           -> x1
-    v1252 Binop { op=and, lhs=v1243, rhs=v1241 }           -> x2
-    v1253 Binop { op=or, lhs=v1251, rhs=v1252 }            -> x1
+    v1251 Binop { op=and, lhs=v1247, rhs=v1178 }           -> -
+    v1252 Binop { op=and, lhs=v1243, rhs=v1241 }           -> -
+    v1253 Binop { op=or, lhs=v1251, rhs=v1252 }            -> -
     v1254 Imm(0)                                           -> -
     v1255 Imm(0)                                           -> -
     v1256 Imm(0)                                           -> -
@@ -2661,35 +2661,35 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1264 Imm(0)                                           -> -
     v1265 Imm(0)                                           -> -
     v1266 Extend { value=v1157, kind=I32 }                 -> -
-    v1267 BinopI { op=add, lhs=v1157, rhs_imm=64 }         -> x7
+    v1267 BinopI { op=add, lhs=v1157, rhs_imm=64 }         -> x1
     v1268 Extend { value=v1267, kind=I32, nsw }            -> -
     v1269 BinopI { op=and, lhs=v1267, rhs_imm=127 }        -> -
-    v1270 BinopI { op=and, lhs=v1267, rhs_imm=63 }         -> x2
-    v1271 Binop { op=sub, lhs=v1174, rhs=v1270 }           -> x8
-    v1272 BinopI { op=shru, lhs=v1267, rhs_imm=6 }         -> x7
-    v1273 Neg(v1272)                                       -> x9
-    v1274 BinopI { op=xor, lhs=v1273, rhs_imm=-1 }         -> x10
-    v1275 Binop { op=shl, lhs=v1160, rhs=v1270 }           -> x7
-    v1276 Binop { op=shru, lhs=v1160, rhs=v1271 }          -> x0
-    v1277 BinopI { op=shru, lhs=v1276, rhs_imm=1 }         -> x0
-    v1278 Binop { op=shl, lhs=v1163, rhs=v1270 }           -> x15
-    v1279 Binop { op=or, lhs=v1278, rhs=v1277 }            -> x15
-    v1280 Binop { op=and, lhs=v1275, rhs=v1274 }           -> x0
+    v1270 BinopI { op=and, lhs=v1267, rhs_imm=63 }         -> x1
+    v1271 Binop { op=sub, lhs=v1174, rhs=v1270 }           -> -
+    v1272 BinopI { op=shru, lhs=v1267, rhs_imm=6 }         -> -
+    v1273 Neg(v1272)                                       -> -
+    v1274 BinopI { op=xor, lhs=v1273, rhs_imm=-1 }         -> -
+    v1275 Binop { op=shl, lhs=v1160, rhs=v1270 }           -> x0
+    v1276 Binop { op=shru, lhs=v1160, rhs=v1271 }          -> -
+    v1277 BinopI { op=shru, lhs=v1276, rhs_imm=1 }         -> -
+    v1278 Binop { op=shl, lhs=v1163, rhs=v1270 }           -> -
+    v1279 Binop { op=or, lhs=v1278, rhs=v1277 }            -> -
+    v1280 Binop { op=and, lhs=v1275, rhs=v1178 }           -> x0
     v1281 Imm(0)                                           -> -
     v1282 BinopI { op=or, lhs=v1280, rhs_imm=0 }           -> -
-    v1283 Binop { op=and, lhs=v1279, rhs=v1274 }           -> x15
-    v1284 Binop { op=and, lhs=v1275, rhs=v1273 }           -> x7
-    v1285 Binop { op=or, lhs=v1283, rhs=v1284 }            -> x15
+    v1283 Binop { op=and, lhs=v1279, rhs=v1178 }           -> -
+    v1284 Binop { op=and, lhs=v1275, rhs=v1273 }           -> -
+    v1285 Binop { op=or, lhs=v1283, rhs=v1284 }            -> -
     v1286 Imm(0)                                           -> -
     v1287 Imm(0)                                           -> -
     v1288 Imm(0)                                           -> -
     v1289 Imm(0)                                           -> -
     v1290 Imm(0)                                           -> -
     v1291 Imm(0)                                           -> -
-    v1292 BinopI { op=ult, lhs=v1280, rhs_imm=1 }          -> x2
+    v1292 BinopI { op=eq, lhs=v1280, rhs_imm=0 }           -> x1
     v1293 BinopI { op=sub, lhs=v1280, rhs_imm=1 }          -> x0
-    v1294 BinopI { op=sub, lhs=v1285, rhs_imm=0 }          -> -
-    v1295 Binop { op=sub, lhs=v1285, rhs=v1292 }           -> x15
+    v1294 BinopI { op=sub, lhs=v1189, rhs_imm=0 }          -> -
+    v1295 Binop { op=sub, lhs=v1189, rhs=v1292 }           -> x15
     v1296 Imm(0)                                           -> -
     v1297 Imm(0)                                           -> -
     v1298 Imm(0)                                           -> -
@@ -2697,7 +2697,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1300 Imm(0)                                           -> -
     v1301 Imm(0)                                           -> -
     v1302 Binop { op=or, lhs=v1248, rhs=v1293 }            -> x14
-    v1303 Binop { op=or, lhs=v1253, rhs=v1295 }            -> x15
+    v1303 Binop { op=or, lhs=v1189, rhs=v1295 }            -> x15
     v1304 Imm(0)                                           -> -
     v1305 Imm(0)                                           -> -
     v1306 Imm(0)                                           -> -
@@ -2711,10 +2711,10 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1314 Imm(0)                                           -> -
     v1315 Imm(0)                                           -> -
     v1316 Imm(0)                                           -> -
-    v1317 BinopI { op=ult, lhs=v1217, rhs_imm=1 }          -> x0
+    v1317 Imm(0)                                           -> -
     v1318 BinopI { op=sub, lhs=v1217, rhs_imm=1 }          -> x1
     v1319 BinopI { op=sub, lhs=v1189, rhs_imm=0 }          -> -
-    v1320 Binop { op=sub, lhs=v1189, rhs=v1317 }           -> x6
+    v1320 BinopI { op=sub, lhs=v1189, rhs_imm=0 }          -> -
     v1321 Imm(0)                                           -> -
     v1322 Imm(0)                                           -> -
     v1323 Imm(0)                                           -> -
@@ -2737,7 +2737,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1340 Imm(0)                                           -> -
     v1341 Imm(0)                                           -> -
     v1342 Imm(0)                                           -> -
-    v1343 AggParts { desc=0, parts=[v1318, v1320], fp_mask=0x0 } -> -
+    v1343 AggParts { desc=0, parts=[v1318, v1189], fp_mask=0x0 } -> -
     v1344 AggParts { desc=0, parts=[v1217, v1189], fp_mask=0x0 } -> -
     v1345 Call { target_pc=4, args=[v1343, v1344, v1338], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1346 RetPart(0, kind=I64)                             -> x12
@@ -2751,14 +2751,14 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1354 Imm(0)                                           -> -
     v1355 Imm(0)                                           -> -
     v1356 Imm(0)                                           -> -
-    v1357 LifetimeEnd(0)                                   -> -
+    v1357 Imm(0)                                           -> -
     v1358 Imm(0)                                           -> -
     v1359 Imm(0)                                           -> -
     v1360 Imm(0)                                           -> -
     v1361 Imm(0)                                           -> -
     v1362 Imm(0)                                           -> -
     v1363 Imm(0)                                           -> -
-    v1364 AggParts { desc=0, parts=[v1318, v1320], fp_mask=0x0 } -> -
+    v1364 AggParts { desc=0, parts=[v1318, v1189], fp_mask=0x0 } -> -
     v1365 AggParts { desc=0, parts=[v1217, v1189], fp_mask=0x0 } -> -
     v1366 Call { target_pc=0, args=[v1364, v1365], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1367 RetPart(0, kind=I64)                             -> x0
@@ -2787,7 +2787,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4446 Imm(0)                                           -> -
     v4447 Imm(0)                                           -> -
     v4448 Imm(0)                                           -> -
-    v4449 AggParts { desc=0, parts=[v1318, v1320], fp_mask=0x0 } -> -
+    v4449 AggParts { desc=0, parts=[v1318, v1189], fp_mask=0x0 } -> -
     v4450 AggParts { desc=0, parts=[v1217, v1189], fp_mask=0x0 } -> -
     v4451 Call { target_pc=1, args=[v4449, v4450], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4452 RetPart(0, kind=I64)                             -> x0
@@ -2809,12 +2809,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4468 BinopI { op=eq, lhs=v4467, rhs_imm=0 }           -> -
     v4469 Imm(0)                                           -> -
     v4470 Extend { value=v4468, kind=I32 }                 -> -
-    v4471 LifetimeEnd(0)                                   -> -
-    v4472 LifetimeEnd(-1051)                               -> -
-    v4473 LifetimeEnd(0)                                   -> -
-    v4474 LifetimeEnd(0)                                   -> -
-    v4475 LifetimeEnd(0)                                   -> -
-    v4476 LifetimeEnd(0)                                   -> -
+    v4471 Imm(0)                                           -> -
+    v4472 Imm(0)                                           -> -
+    v4473 Imm(0)                                           -> -
+    v4474 Imm(0)                                           -> -
+    v4475 Imm(0)                                           -> -
+    v4476 Imm(0)                                           -> -
     v4477 Extend { value=v4468, kind=I32 }                 -> -
     v4478 BinopI { op=eq, lhs=v4468, rhs_imm=0 }           -> - [cmp32]
     v4479 Imm(1)                                           -> -
@@ -2854,7 +2854,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1504 Imm(0)                                           -> -
     v1505 Imm(0)                                           -> -
     v1506 Imm(0)                                           -> -
-    v1507 LifetimeEnd(0)                                   -> -
+    v1507 Imm(0)                                           -> -
     v1508 Imm(0)                                           -> -
     v1509 Imm(0)                                           -> -
     v1510 Imm(0)                                           -> -
@@ -2912,12 +2912,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4546 BinopI { op=eq, lhs=v4545, rhs_imm=0 }           -> -
     v4547 Imm(0)                                           -> -
     v4548 Extend { value=v4546, kind=I32 }                 -> -
-    v4549 LifetimeEnd(0)                                   -> -
-    v4550 LifetimeEnd(-1053)                               -> -
-    v4551 LifetimeEnd(0)                                   -> -
-    v4552 LifetimeEnd(0)                                   -> -
-    v4553 LifetimeEnd(0)                                   -> -
-    v4554 LifetimeEnd(0)                                   -> -
+    v4549 Imm(0)                                           -> -
+    v4550 Imm(0)                                           -> -
+    v4551 Imm(0)                                           -> -
+    v4552 Imm(0)                                           -> -
+    v4553 Imm(0)                                           -> -
+    v4554 Imm(0)                                           -> -
     v4555 Extend { value=v4546, kind=I32 }                 -> -
     v4556 BinopI { op=eq, lhs=v4546, rhs_imm=0 }           -> - [cmp32]
     v4557 BinopI { op=ne, lhs=v4556, rhs_imm=0 }           -> - [cmp32]
@@ -2973,7 +2973,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1578 Imm(0)                                           -> -
     v1579 Imm(0)                                           -> -
     v1580 Imm(0)                                           -> -
-    v1581 LifetimeEnd(0)                                   -> -
+    v1581 Imm(0)                                           -> -
     v1582 Imm(0)                                           -> -
     v1583 Imm(0)                                           -> -
     v1584 Imm(0)                                           -> -
@@ -3031,12 +3031,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4587 BinopI { op=eq, lhs=v4586, rhs_imm=0 }           -> -
     v4588 Imm(0)                                           -> -
     v4589 Extend { value=v4587, kind=I32 }                 -> -
-    v4590 LifetimeEnd(0)                                   -> -
-    v4591 LifetimeEnd(-1054)                               -> -
-    v4592 LifetimeEnd(0)                                   -> -
-    v4593 LifetimeEnd(0)                                   -> -
-    v4594 LifetimeEnd(0)                                   -> -
-    v4595 LifetimeEnd(0)                                   -> -
+    v4590 Imm(0)                                           -> -
+    v4591 Imm(0)                                           -> -
+    v4592 Imm(0)                                           -> -
+    v4593 Imm(0)                                           -> -
+    v4594 Imm(0)                                           -> -
+    v4595 Imm(0)                                           -> -
     v4596 Extend { value=v4587, kind=I32 }                 -> -
     v4597 BinopI { op=eq, lhs=v4587, rhs_imm=0 }           -> - [cmp32]
     v4598 Imm(0)                                           -> -
@@ -3090,7 +3090,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1655 Imm(0)                                           -> -
     v1656 Imm(0)                                           -> -
     v1657 Imm(0)                                           -> -
-    v1658 LifetimeEnd(0)                                   -> -
+    v1658 Imm(0)                                           -> -
     v1659 Imm(0)                                           -> -
     v1660 Imm(0)                                           -> -
     v1661 Imm(0)                                           -> -
@@ -3148,12 +3148,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4626 BinopI { op=eq, lhs=v4625, rhs_imm=0 }           -> -
     v4627 Imm(0)                                           -> -
     v4628 Extend { value=v4626, kind=I32 }                 -> -
-    v4629 LifetimeEnd(0)                                   -> -
-    v4630 LifetimeEnd(-1055)                               -> -
-    v4631 LifetimeEnd(0)                                   -> -
-    v4632 LifetimeEnd(0)                                   -> -
-    v4633 LifetimeEnd(0)                                   -> -
-    v4634 LifetimeEnd(0)                                   -> -
+    v4629 Imm(0)                                           -> -
+    v4630 Imm(0)                                           -> -
+    v4631 Imm(0)                                           -> -
+    v4632 Imm(0)                                           -> -
+    v4633 Imm(0)                                           -> -
+    v4634 Imm(0)                                           -> -
     v4635 Extend { value=v4626, kind=I32 }                 -> -
     v4636 BinopI { op=eq, lhs=v4626, rhs_imm=0 }           -> - [cmp32]
     v4637 Imm(1)                                           -> -
@@ -3180,10 +3180,10 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1703 Imm(0)                                           -> -
     v1704 Imm(0)                                           -> -
     v1705 Imm(0)                                           -> -
-    v1706 Binop { op=ult, lhs=v1694, rhs=v1302 }           -> x0
+    v1706 Imm(0)                                           -> -
     v1707 Binop { op=sub, lhs=v1694, rhs=v1302 }           -> x3
     v1708 Binop { op=sub, lhs=v1694, rhs=v1303 }           -> x5
-    v1709 Binop { op=sub, lhs=v1708, rhs=v1706 }           -> x5
+    v1709 BinopI { op=sub, lhs=v1708, rhs_imm=0 }          -> -
     v1710 Imm(0)                                           -> -
     v1711 Imm(0)                                           -> -
     v1712 Imm(0)                                           -> -
@@ -3206,7 +3206,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1729 Imm(0)                                           -> -
     v1730 Imm(0)                                           -> -
     v1731 Imm(0)                                           -> -
-    v1732 AggParts { desc=0, parts=[v1707, v1709], fp_mask=0x0 } -> -
+    v1732 AggParts { desc=0, parts=[v1707, v1708], fp_mask=0x0 } -> -
     v1733 AggParts { desc=0, parts=[v1302, v1303], fp_mask=0x0 } -> -
     v1734 Call { target_pc=4, args=[v1732, v1733, v1727], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1735 RetPart(0, kind=I64)                             -> x12
@@ -3220,14 +3220,14 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1743 Imm(0)                                           -> -
     v1744 Imm(0)                                           -> -
     v1745 Imm(0)                                           -> -
-    v1746 LifetimeEnd(0)                                   -> -
+    v1746 Imm(0)                                           -> -
     v1747 Imm(0)                                           -> -
     v1748 Imm(0)                                           -> -
     v1749 Imm(0)                                           -> -
     v1750 Imm(0)                                           -> -
     v1751 Imm(0)                                           -> -
     v1752 Imm(0)                                           -> -
-    v1753 AggParts { desc=0, parts=[v1707, v1709], fp_mask=0x0 } -> -
+    v1753 AggParts { desc=0, parts=[v1707, v1708], fp_mask=0x0 } -> -
     v1754 AggParts { desc=0, parts=[v1302, v1303], fp_mask=0x0 } -> -
     v1755 Call { target_pc=0, args=[v1753, v1754], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1756 RetPart(0, kind=I64)                             -> x0
@@ -3256,7 +3256,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4642 Imm(0)                                           -> -
     v4643 Imm(0)                                           -> -
     v4644 Imm(0)                                           -> -
-    v4645 AggParts { desc=0, parts=[v1707, v1709], fp_mask=0x0 } -> -
+    v4645 AggParts { desc=0, parts=[v1707, v1708], fp_mask=0x0 } -> -
     v4646 AggParts { desc=0, parts=[v1302, v1303], fp_mask=0x0 } -> -
     v4647 Call { target_pc=1, args=[v4645, v4646], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v4648 RetPart(0, kind=I64)                             -> x0
@@ -3278,12 +3278,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4664 BinopI { op=eq, lhs=v4663, rhs_imm=0 }           -> -
     v4665 Imm(0)                                           -> -
     v4666 Extend { value=v4664, kind=I32 }                 -> -
-    v4667 LifetimeEnd(0)                                   -> -
-    v4668 LifetimeEnd(-1056)                               -> -
-    v4669 LifetimeEnd(0)                                   -> -
-    v4670 LifetimeEnd(0)                                   -> -
-    v4671 LifetimeEnd(0)                                   -> -
-    v4672 LifetimeEnd(0)                                   -> -
+    v4667 Imm(0)                                           -> -
+    v4668 Imm(0)                                           -> -
+    v4669 Imm(0)                                           -> -
+    v4670 Imm(0)                                           -> -
+    v4671 Imm(0)                                           -> -
+    v4672 Imm(0)                                           -> -
     v4673 Extend { value=v4664, kind=I32 }                 -> -
     v4674 BinopI { op=eq, lhs=v4664, rhs_imm=0 }           -> - [cmp32]
     v4675 BinopI { op=ne, lhs=v4674, rhs_imm=0 }           -> - [cmp32]
@@ -3300,7 +3300,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1778 Imm(1)                                           -> -
     v1779 Imm(0)                                           -> -
     v1780 BinopI { op=add, lhs=v1302, rhs_imm=1 }          -> x3
-    v1781 Binop { op=ult, lhs=v1780, rhs=v1302 }           -> x0
+    v1781 BinopI { op=eq, lhs=v1302, rhs_imm=-1 }          -> x0
     v1782 BinopI { op=add, lhs=v1303, rhs_imm=0 }          -> -
     v1783 Binop { op=add, lhs=v1303, rhs=v1781 }           -> x5
     v1784 Imm(0)                                           -> -
@@ -3339,7 +3339,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1817 Imm(0)                                           -> -
     v1818 Imm(0)                                           -> -
     v1819 Imm(0)                                           -> -
-    v1820 LifetimeEnd(0)                                   -> -
+    v1820 Imm(0)                                           -> -
     v1821 Imm(0)                                           -> -
     v1822 Imm(0)                                           -> -
     v1823 Imm(0)                                           -> -
@@ -3397,12 +3397,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4705 BinopI { op=eq, lhs=v4704, rhs_imm=0 }           -> -
     v4706 Imm(0)                                           -> -
     v4707 Extend { value=v4705, kind=I32 }                 -> -
-    v4708 LifetimeEnd(0)                                   -> -
-    v4709 LifetimeEnd(-1057)                               -> -
-    v4710 LifetimeEnd(0)                                   -> -
-    v4711 LifetimeEnd(0)                                   -> -
-    v4712 LifetimeEnd(0)                                   -> -
-    v4713 LifetimeEnd(0)                                   -> -
+    v4708 Imm(0)                                           -> -
+    v4709 Imm(0)                                           -> -
+    v4710 Imm(0)                                           -> -
+    v4711 Imm(0)                                           -> -
+    v4712 Imm(0)                                           -> -
+    v4713 Imm(0)                                           -> -
     v4714 Extend { value=v4705, kind=I32 }                 -> -
     v4715 BinopI { op=eq, lhs=v4705, rhs_imm=0 }           -> - [cmp32]
     v4716 Imm(0)                                           -> -
@@ -3410,8 +3410,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4718 Imm(0)                                           -> -
     terminator Bz { cond=v4704, target=b44, fall=b143 }
   block 44  start_pc=0
-    v1851 LifetimeEnd(0)                                   -> -
-    v1852 LifetimeEnd(0)                                   -> -
+    v1851 Imm(0)                                           -> -
+    v1852 Imm(0)                                           -> -
     v1853 Extend { value=v1157, kind=I32 }                 -> -
     v1854 BinopI { op=add, lhs=v1157, rhs_imm=1 }          -> x13
     v1855 Extend { value=v1854, kind=I32, nsw }            -> -
@@ -3480,7 +3480,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1440 Imm(0)                                           -> -
     v1441 Imm(0)                                           -> -
     v1442 Imm(0)                                           -> -
-    v1443 LifetimeEnd(0)                                   -> -
+    v1443 Imm(0)                                           -> -
     v1444 Imm(0)                                           -> -
     v1445 Imm(0)                                           -> -
     v1446 Imm(0)                                           -> -
@@ -3544,12 +3544,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4509 BinopI { op=eq, lhs=v4508, rhs_imm=0 }           -> -
     v4510 Imm(0)                                           -> -
     v4511 Extend { value=v4509, kind=I32 }                 -> -
-    v4512 LifetimeEnd(0)                                   -> -
-    v4513 LifetimeEnd(-1052)                               -> -
-    v4514 LifetimeEnd(0)                                   -> -
-    v4515 LifetimeEnd(0)                                   -> -
-    v4516 LifetimeEnd(0)                                   -> -
-    v4517 LifetimeEnd(0)                                   -> -
+    v4512 Imm(0)                                           -> -
+    v4513 Imm(0)                                           -> -
+    v4514 Imm(0)                                           -> -
+    v4515 Imm(0)                                           -> -
+    v4516 Imm(0)                                           -> -
+    v4517 Imm(0)                                           -> -
     v4518 Extend { value=v4509, kind=I32 }                 -> -
     v4519 BinopI { op=eq, lhs=v4509, rhs_imm=0 }           -> - [cmp32]
     v4520 Imm(0)                                           -> -
@@ -3621,7 +3621,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1919 Imm(0)                                           -> -
     v1920 Imm(0)                                           -> -
     v1921 Imm(0)                                           -> -
-    v1922 LifetimeEnd(0)                                   -> -
+    v1922 Imm(0)                                           -> -
     v1923 Imm(0)                                           -> -
     v1924 Imm(0)                                           -> -
     v1925 Imm(0)                                           -> -
@@ -3685,12 +3685,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4747 BinopI { op=eq, lhs=v4746, rhs_imm=0 }           -> -
     v4748 Imm(0)                                           -> -
     v4749 Extend { value=v4747, kind=I32 }                 -> -
-    v4750 LifetimeEnd(0)                                   -> -
-    v4751 LifetimeEnd(-1058)                               -> -
-    v4752 LifetimeEnd(0)                                   -> -
-    v4753 LifetimeEnd(0)                                   -> -
-    v4754 LifetimeEnd(0)                                   -> -
-    v4755 LifetimeEnd(0)                                   -> -
+    v4750 Imm(0)                                           -> -
+    v4751 Imm(0)                                           -> -
+    v4752 Imm(0)                                           -> -
+    v4753 Imm(0)                                           -> -
+    v4754 Imm(0)                                           -> -
+    v4755 Imm(0)                                           -> -
     v4756 Extend { value=v4747, kind=I32 }                 -> -
     v4757 BinopI { op=eq, lhs=v4747, rhs_imm=0 }           -> - [cmp32]
     v4758 Imm(0)                                           -> -
@@ -5040,7 +5040,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3251 Imm(0)                                           -> -
     v3252 Imm(0)                                           -> -
     v3253 Imm(0)                                           -> -
-    v3254 Imm(3)                                           -> x1
+    v3254 Imm(3)                                           -> x7
     v3255 Imm(0)                                           -> -
     v3256 Imm(0)                                           -> -
     v3257 Imm(0)                                           -> -
@@ -5056,7 +5056,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3267 Imm(0)                                           -> -
     v3268 Imm(0)                                           -> -
     v3269 Imm(5)                                           -> -
-    v3270 Imm(5)                                           -> x7
+    v3270 Imm(5)                                           -> x6
     v3271 Imm(3)                                           -> -
     v3272 Imm(0)                                           -> -
     v3273 Imm(0)                                           -> -
@@ -5070,30 +5070,30 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3281 Imm(-4611686018427387904)                        -> -
     v3282 Imm(2)                                           -> -
     v3283 Imm(1)                                           -> -
-    v3284 Imm(-4611686018427387903)                        -> x6
+    v3284 Imm(-4611686018427387903)                        -> x1
     v3285 BinopI { op=shru, lhs=v2915, rhs_imm=1 }         -> x2
     v3286 BinopI { op=shru, lhs=v2938, rhs_imm=1 }         -> x0
     v3287 BinopI { op=shl, lhs=v2915, rhs_imm=63 }         -> x8
     v3288 Binop { op=or, lhs=v3286, rhs=v3287 }            -> x0
-    v3289 Udiv128 { hi=v3285, lo=v3288, divisor=v3284 }    -> x6
-    v3290 BinopI { op=shru, lhs=v3289, rhs_imm=1 }         -> x6
+    v3289 Udiv128 { hi=v3285, lo=v3288, divisor=v3284 }    -> x1
+    v3290 BinopI { op=shru, lhs=v3289, rhs_imm=1 }         -> x1
     v3291 BinopI { op=ne, lhs=v3290, rhs_imm=0 }           -> x0
-    v3292 Binop { op=sub, lhs=v3290, rhs=v3291 }           -> x6
+    v3292 Binop { op=sub, lhs=v3290, rhs=v3291 }           -> x1
     v3293 Binop { op=mulhu, lhs=v3292, rhs=v3270 }         -> x2
-    v3294 Binop { op=mul, lhs=v3292, rhs=v3254 }           -> x0
-    v3295 Binop { op=mul, lhs=v3292, rhs=v3270 }           -> x7
+    v3294 Binop { op=mul, lhs=v3292, rhs=v3254 }           -> x7
+    v3295 Binop { op=mul, lhs=v3292, rhs=v3270 }           -> x0
     v3296 Binop { op=add, lhs=v3293, rhs=v3294 }           -> x2
-    v3297 Binop { op=ult, lhs=v2938, rhs=v3295 }           -> x8
-    v3298 Binop { op=sub, lhs=v2938, rhs=v3295 }           -> x9
-    v3299 Binop { op=sub, lhs=v2915, rhs=v3296 }           -> x0
-    v3300 Binop { op=sub, lhs=v3299, rhs=v3297 }           -> x0
-    v3301 BinopI { op=ult, lhs=v3300, rhs_imm=3 }          -> x2
-    v3302 BinopI { op=eq, lhs=v3300, rhs_imm=3 }           -> x0
+    v3297 Binop { op=ult, lhs=v2938, rhs=v3295 }           -> x7
+    v3298 Binop { op=sub, lhs=v2938, rhs=v3295 }           -> x8
+    v3299 Binop { op=sub, lhs=v2915, rhs=v3296 }           -> x14
+    v3300 Binop { op=sub, lhs=v3299, rhs=v3297 }           -> x14
+    v3301 BinopI { op=ult, lhs=v3300, rhs_imm=3 }          -> x0
+    v3302 BinopI { op=eq, lhs=v3300, rhs_imm=3 }           -> x2
     v3303 BinopI { op=ult, lhs=v3298, rhs_imm=5 }          -> x7
-    v3304 Binop { op=and, lhs=v3302, rhs=v3303 }           -> x0
-    v3305 Binop { op=or, lhs=v3301, rhs=v3304 }            -> x2
-    v3306 BinopI { op=xor, lhs=v3305, rhs_imm=1 }          -> x2
-    v3307 Binop { op=add, lhs=v3292, rhs=v3306 }           -> x14
+    v3304 Binop { op=and, lhs=v3302, rhs=v3303 }           -> x2
+    v3305 Binop { op=or, lhs=v3301, rhs=v3304 }            -> x0
+    v3306 BinopI { op=xor, lhs=v3305, rhs_imm=1 }          -> x0
+    v3307 Binop { op=add, lhs=v3292, rhs=v3306 }           -> x12
     v3308 Imm(0)                                           -> -
     v3309 Neg(v3306)                                       -> -
     v3310 Binop { op=and, lhs=v3270, rhs=v3309 }           -> -
@@ -5111,7 +5111,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3328 Phi { incoming=[b97:v3315], kind=I64 }           -> -
     v3329 Phi { incoming=[b97:v3313], kind=I64 }           -> -
     v3330 Phi { incoming=[b97:v3308], kind=I64 }           -> -
-    v3331 Phi { incoming=[b97:v3307], kind=I64 }           -> x14
+    v3331 Phi { incoming=[b97:v3307], kind=I64 }           -> x12
     v3332 Imm(0)                                           -> -
     v3333 Imm(0)                                           -> -
     v3334 Imm(0)                                           -> -
@@ -5123,7 +5123,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3340 Imm(0)                                           -> -
     v3341 Imm(0)                                           -> -
     v3342 Imm(0)                                           -> -
-    v3343 Imm(3)                                           -> -
+    v3343 Imm(3)                                           -> x1
     v3344 Imm(0)                                           -> -
     v3345 Imm(0)                                           -> -
     v3346 Imm(0)                                           -> -
@@ -5139,7 +5139,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3356 Imm(0)                                           -> -
     v3357 Imm(0)                                           -> -
     v3358 Imm(5)                                           -> -
-    v3359 Imm(5)                                           -> x2
+    v3359 Imm(5)                                           -> -
     v3360 Imm(3)                                           -> -
     v3361 Imm(0)                                           -> -
     v3362 Imm(0)                                           -> -
@@ -5151,7 +5151,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3368 Imm(0)                                           -> -
     v3369 Imm(0)                                           -> -
     v3370 AggParts { desc=0, parts=[v2938, v2915], fp_mask=0x0 } -> -
-    v3371 AggParts { desc=0, parts=[v3359, v3254], fp_mask=0x0 } -> -
+    v3371 AggParts { desc=0, parts=[v3270, v3343], fp_mask=0x0 } -> -
     v3372 Call { target_pc=4, args=[v3370, v3371, v3365], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
     v3373 RetPart(0, kind=I64)                             -> x0
     v3374 RetPart(1, kind=I64)                             -> x2
@@ -5173,7 +5173,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3407 Imm(0)                                           -> -
     v3408 Imm(0)                                           -> -
     v3409 Imm(0)                                           -> -
-    v3410 Imm(3)                                           -> x7
+    v3410 Imm(3)                                           -> x8
     v3411 Imm(0)                                           -> -
     v3412 Imm(0)                                           -> -
     v3413 Imm(0)                                           -> -
@@ -5189,7 +5189,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3423 Imm(0)                                           -> -
     v3424 Imm(0)                                           -> -
     v3425 Imm(5)                                           -> -
-    v3426 Imm(5)                                           -> x6
+    v3426 Imm(5)                                           -> x7
     v3427 Imm(3)                                           -> -
     v3428 Imm(0)                                           -> -
     v3429 Imm(0)                                           -> -
@@ -5206,43 +5206,43 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3440 Imm(-4611686018427387903)                        -> x1
     v3441 BinopI { op=shru, lhs=v2915, rhs_imm=1 }         -> x2
     v3442 BinopI { op=shru, lhs=v2938, rhs_imm=1 }         -> x0
-    v3443 BinopI { op=shl, lhs=v2915, rhs_imm=63 }         -> x8
+    v3443 BinopI { op=shl, lhs=v2915, rhs_imm=63 }         -> x6
     v3444 Binop { op=or, lhs=v3442, rhs=v3443 }            -> x0
-    v3445 Udiv128 { hi=v3441, lo=v3444, divisor=v3440 }    -> x1
-    v3446 BinopI { op=shru, lhs=v3445, rhs_imm=1 }         -> x1
+    v3445 Udiv128 { hi=v3441, lo=v3444, divisor=v3440 }    -> x6
+    v3446 BinopI { op=shru, lhs=v3445, rhs_imm=1 }         -> x6
     v3447 BinopI { op=ne, lhs=v3446, rhs_imm=0 }           -> x0
-    v3448 Binop { op=sub, lhs=v3446, rhs=v3447 }           -> x1
-    v3449 Binop { op=mulhu, lhs=v3448, rhs=v3426 }         -> x2
-    v3450 Binop { op=mul, lhs=v3448, rhs=v3410 }           -> x0
-    v3451 Binop { op=mul, lhs=v3448, rhs=v3426 }           -> x1
-    v3452 Binop { op=add, lhs=v3449, rhs=v3450 }           -> x8
-    v3453 Binop { op=ult, lhs=v2938, rhs=v3451 }           -> x9
-    v3454 Binop { op=sub, lhs=v2938, rhs=v3451 }           -> x2
-    v3455 Binop { op=sub, lhs=v2915, rhs=v3452 }           -> x0
-    v3456 Binop { op=sub, lhs=v3455, rhs=v3453 }           -> x0
-    v3457 BinopI { op=ult, lhs=v3456, rhs_imm=3 }          -> x1
-    v3458 BinopI { op=eq, lhs=v3456, rhs_imm=3 }           -> x8
-    v3459 BinopI { op=ult, lhs=v3454, rhs_imm=5 }          -> x9
-    v3460 Binop { op=and, lhs=v3458, rhs=v3459 }           -> x8
-    v3461 Binop { op=or, lhs=v3457, rhs=v3460 }            -> x1
-    v3462 BinopI { op=xor, lhs=v3461, rhs_imm=1 }          -> x1
+    v3448 Binop { op=sub, lhs=v3446, rhs=v3447 }           -> x6
+    v3449 Binop { op=mulhu, lhs=v3448, rhs=v3426 }         -> -
+    v3450 Binop { op=mul, lhs=v3448, rhs=v3410 }           -> -
+    v3451 Binop { op=mul, lhs=v3448, rhs=v3426 }           -> x6
+    v3452 Binop { op=add, lhs=v3449, rhs=v3450 }           -> -
+    v3453 Binop { op=ult, lhs=v2938, rhs=v3451 }           -> -
+    v3454 Binop { op=sub, lhs=v2938, rhs=v3451 }           -> x1
+    v3455 Binop { op=sub, lhs=v2915, rhs=v3452 }           -> -
+    v3456 Binop { op=sub, lhs=v3455, rhs=v3453 }           -> -
+    v3457 BinopI { op=ult, lhs=v3300, rhs_imm=3 }          -> x0
+    v3458 BinopI { op=eq, lhs=v3300, rhs_imm=3 }           -> x2
+    v3459 BinopI { op=ult, lhs=v3454, rhs_imm=5 }          -> x6
+    v3460 Binop { op=and, lhs=v3458, rhs=v3459 }           -> x2
+    v3461 Binop { op=or, lhs=v3457, rhs=v3460 }            -> x0
+    v3462 BinopI { op=xor, lhs=v3461, rhs_imm=1 }          -> x0
     v3463 Binop { op=add, lhs=v3448, rhs=v3462 }           -> -
     v3464 Imm(0)                                           -> -
-    v3465 Neg(v3462)                                       -> x1
-    v3466 Binop { op=and, lhs=v3426, rhs=v3465 }           -> x6
-    v3467 Binop { op=and, lhs=v3410, rhs=v3465 }           -> x7
-    v3468 Binop { op=ult, lhs=v3454, rhs=v3466 }           -> x1
-    v3469 Binop { op=sub, lhs=v3454, rhs=v3466 }           -> x2
-    v3470 Binop { op=sub, lhs=v3456, rhs=v3467 }           -> x0
-    v3471 Binop { op=sub, lhs=v3470, rhs=v3468 }           -> x0
+    v3465 Neg(v3462)                                       -> x0
+    v3466 Binop { op=and, lhs=v3426, rhs=v3465 }           -> x7
+    v3467 Binop { op=and, lhs=v3410, rhs=v3465 }           -> x8
+    v3468 Binop { op=ult, lhs=v3454, rhs=v3466 }           -> x0
+    v3469 Binop { op=sub, lhs=v3454, rhs=v3466 }           -> x1
+    v3470 Binop { op=sub, lhs=v3300, rhs=v3467 }           -> x14
+    v3471 Binop { op=sub, lhs=v3470, rhs=v3468 }           -> x14
     v3472 Imm(0)                                           -> -
     v3473 Imm(0)                                           -> -
     v3474 Imm(0)                                           -> -
     v3475 Imm(0)                                           -> -
     terminator Jmp(b100)
   block 100  start_pc=0
-    v3484 Phi { incoming=[b99:v3471], kind=I64 }           -> x0
-    v3485 Phi { incoming=[b99:v3469], kind=I64 }           -> x2
+    v3484 Phi { incoming=[b99:v3471], kind=I64 }           -> x14
+    v3485 Phi { incoming=[b99:v3469], kind=I64 }           -> x1
     v3486 Phi { incoming=[b99:v3464], kind=I64 }           -> -
     v3487 Phi { incoming=[b99:v3463], kind=I64 }           -> -
     v3488 Imm(0)                                           -> -
@@ -5256,12 +5256,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3496 Imm(0)                                           -> -
     v3497 Imm(0)                                           -> -
     v3498 LocalAddr(-1044)                                 -> -
-    v3499 LoadLocal { off=-1044, kind=I64 }                -> x1
+    v3499 LoadLocal { off=-1044, kind=I64 }                -> x0
     v3500 BinopI { op=add, lhs=v3498, rhs_imm=8 }          -> -
-    v3501 LoadLocal { off=-1044, disp=8, kind=I64 }        -> x6
-    v3502 Binop { op=xor, lhs=v3485, rhs=v3499 }           -> x2
-    v3503 Binop { op=xor, lhs=v3484, rhs=v3501 }           -> x0
-    v3504 Binop { op=or, lhs=v3502, rhs=v3503 }            -> x2
+    v3501 LoadLocal { off=-1044, disp=8, kind=I64 }        -> x2
+    v3502 Binop { op=xor, lhs=v3485, rhs=v3499 }           -> x1
+    v3503 Binop { op=xor, lhs=v3484, rhs=v3501 }           -> x14
+    v3504 Binop { op=or, lhs=v3502, rhs=v3503 }            -> x1
     v3505 BinopI { op=ne, lhs=v3504, rhs_imm=0 }           -> -
     v3506 Imm(0)                                           -> -
     v3507 Imm(0)                                           -> -
@@ -5481,8 +5481,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v2969 Imm(0)                                           -> -
     terminator Jmp(b81)
   block 119  start_pc=0
-    v3679 LifetimeEnd(0)                                   -> -
-    v3680 LifetimeEnd(-1044)                               -> -
+    v3679 Imm(0)                                           -> -
+    v3680 Imm(0)                                           -> -
     v3681 Extend { value=v2904, kind=I32 }                 -> -
     v3682 BinopI { op=add, lhs=v2904, rhs_imm=1 }          -> x13
     v3683 Extend { value=v3682, kind=I32, nsw }            -> -
@@ -5670,7 +5670,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3867 Imm(0)                                           -> -
     v3868 Imm(0)                                           -> -
     v3869 Imm(0)                                           -> -
-    v3870 LifetimeEnd(0)                                   -> -
+    v3870 Imm(0)                                           -> -
     v3871 Imm(0)                                           -> -
     v3872 Imm(0)                                           -> -
     v3873 Imm(0)                                           -> -
@@ -5728,12 +5728,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4786 BinopI { op=eq, lhs=v4785, rhs_imm=0 }           -> -
     v4787 Imm(0)                                           -> -
     v4788 Extend { value=v4786, kind=I32 }                 -> -
-    v4789 LifetimeEnd(0)                                   -> -
-    v4790 LifetimeEnd(-1059)                               -> -
-    v4791 LifetimeEnd(0)                                   -> -
-    v4792 LifetimeEnd(0)                                   -> -
-    v4793 LifetimeEnd(0)                                   -> -
-    v4794 LifetimeEnd(0)                                   -> -
+    v4789 Imm(0)                                           -> -
+    v4790 Imm(0)                                           -> -
+    v4791 Imm(0)                                           -> -
+    v4792 Imm(0)                                           -> -
+    v4793 Imm(0)                                           -> -
+    v4794 Imm(0)                                           -> -
     v4795 Extend { value=v4786, kind=I32 }                 -> -
     v4796 BinopI { op=eq, lhs=v4786, rhs_imm=0 }           -> - [cmp32]
     v4797 Imm(0)                                           -> -
@@ -5808,7 +5808,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v3964 Imm(0)                                           -> -
     v3965 Imm(0)                                           -> -
     v3966 Imm(0)                                           -> -
-    v3967 LifetimeEnd(0)                                   -> -
+    v3967 Imm(0)                                           -> -
     v3968 Imm(0)                                           -> -
     v3969 Imm(0)                                           -> -
     v3970 Imm(0)                                           -> -
@@ -5866,12 +5866,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4823 BinopI { op=eq, lhs=v4822, rhs_imm=0 }           -> -
     v4824 Imm(0)                                           -> -
     v4825 Extend { value=v4823, kind=I32 }                 -> -
-    v4826 LifetimeEnd(0)                                   -> -
-    v4827 LifetimeEnd(-1060)                               -> -
-    v4828 LifetimeEnd(0)                                   -> -
-    v4829 LifetimeEnd(0)                                   -> -
-    v4830 LifetimeEnd(0)                                   -> -
-    v4831 LifetimeEnd(0)                                   -> -
+    v4826 Imm(0)                                           -> -
+    v4827 Imm(0)                                           -> -
+    v4828 Imm(0)                                           -> -
+    v4829 Imm(0)                                           -> -
+    v4830 Imm(0)                                           -> -
+    v4831 Imm(0)                                           -> -
     v4832 Extend { value=v4823, kind=I32 }                 -> -
     v4833 BinopI { op=eq, lhs=v4823, rhs_imm=0 }           -> - [cmp32]
     v4834 Imm(0)                                           -> -
@@ -5950,7 +5950,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4066 Imm(0)                                           -> -
     v4067 Imm(0)                                           -> -
     v4068 Imm(0)                                           -> -
-    v4069 LifetimeEnd(0)                                   -> -
+    v4069 Imm(0)                                           -> -
     v4070 Imm(0)                                           -> -
     v4071 Imm(0)                                           -> -
     v4072 Imm(0)                                           -> -
@@ -6008,12 +6008,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4862 BinopI { op=eq, lhs=v4861, rhs_imm=0 }           -> -
     v4863 Imm(0)                                           -> -
     v4864 Extend { value=v4862, kind=I32 }                 -> -
-    v4865 LifetimeEnd(0)                                   -> -
-    v4866 LifetimeEnd(-1061)                               -> -
-    v4867 LifetimeEnd(0)                                   -> -
-    v4868 LifetimeEnd(0)                                   -> -
-    v4869 LifetimeEnd(0)                                   -> -
-    v4870 LifetimeEnd(0)                                   -> -
+    v4865 Imm(0)                                           -> -
+    v4866 Imm(0)                                           -> -
+    v4867 Imm(0)                                           -> -
+    v4868 Imm(0)                                           -> -
+    v4869 Imm(0)                                           -> -
+    v4870 Imm(0)                                           -> -
     v4871 Extend { value=v4862, kind=I32 }                 -> -
     v4872 BinopI { op=eq, lhs=v4862, rhs_imm=0 }           -> - [cmp32]
     terminator Bz { cond=v4861, target=b129, fall=b137 }
@@ -6048,7 +6048,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4125 Imm(0)                                           -> -
     v4126 Imm(0)                                           -> -
     v4127 Imm(0)                                           -> -
-    v4128 BinopI { op=ugt, lhs=v4120, rhs_imm=0 }          -> x2
+    v4128 BinopI { op=ne, lhs=v4120, rhs_imm=0 }           -> x2
     v4129 Neg(v4120)                                       -> x7
     v4130 Neg(v4117)                                       -> x6
     v4131 Binop { op=sub, lhs=v4130, rhs=v4128 }           -> x6
@@ -6099,7 +6099,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4177 Imm(0)                                           -> -
     v4178 Imm(0)                                           -> -
     v4179 Imm(0)                                           -> -
-    v4180 BinopI { op=ugt, lhs=v4172, rhs_imm=0 }          -> x8
+    v4180 BinopI { op=ne, lhs=v4172, rhs_imm=0 }           -> x8
     v4181 Neg(v4172)                                       -> x9
     v4182 Neg(v4169)                                       -> x1
     v4183 Binop { op=sub, lhs=v4182, rhs=v4180 }           -> x1
@@ -6109,7 +6109,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4187 Imm(0)                                           -> -
     v4188 Imm(0)                                           -> -
     v4189 Imm(0)                                           -> -
-    v4190 BinopI { op=ult, lhs=v4181, rhs_imm=1 }          -> x0
+    v4190 BinopI { op=eq, lhs=v4181, rhs_imm=0 }           -> x0
     v4191 BinopI { op=xor, lhs=v4172, rhs_imm=-1 }         -> x2
     v4192 BinopI { op=sub, lhs=v4183, rhs_imm=0 }          -> -
     v4193 Binop { op=sub, lhs=v4183, rhs=v4190 }           -> x1
@@ -6128,8 +6128,8 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v4206 BinopI { op=eq, lhs=v4204, rhs_imm=0 }           -> - [cmp32]
     terminator Bnz { cond=v4204, target=b132, fall=b135 }   (low word)
   block 132  start_pc=0
-    v4210 LifetimeEnd(0)                                   -> -
-    v4211 LifetimeEnd(0)                                   -> -
+    v4210 Imm(0)                                           -> -
+    v4211 Imm(0)                                           -> -
     v4212 Extend { value=v3684, kind=I32 }                 -> -
     v4213 BinopI { op=add, lhs=v3684, rhs_imm=1 }          -> x12
     v4214 Extend { value=v4213, kind=I32, nsw }            -> -
@@ -6144,53 +6144,53 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     terminator Return(v3823)
   block 135  start_pc=0
     v4207 Imm(25)                                          -> x0
-    v4208 LifetimeEnd(0)                                   -> -
-    v4209 LifetimeEnd(0)                                   -> -
+    v4208 Imm(0)                                           -> -
+    v4209 Imm(0)                                           -> -
     terminator Return(v4207)
   block 136  start_pc=0
     v4149 Imm(24)                                          -> x0
-    v4150 LifetimeEnd(0)                                   -> -
-    v4151 LifetimeEnd(0)                                   -> -
+    v4150 Imm(0)                                           -> -
+    v4151 Imm(0)                                           -> -
     terminator Return(v4149)
   block 137  start_pc=0
     v4097 Imm(23)                                          -> x0
-    v4098 LifetimeEnd(0)                                   -> -
-    v4099 LifetimeEnd(0)                                   -> -
+    v4098 Imm(0)                                           -> -
+    v4099 Imm(0)                                           -> -
     terminator Return(v4097)
   block 138  start_pc=0
     v3995 Imm(22)                                          -> x0
-    v3996 LifetimeEnd(0)                                   -> -
-    v3997 LifetimeEnd(0)                                   -> -
+    v3996 Imm(0)                                           -> -
+    v3997 Imm(0)                                           -> -
     terminator Return(v3995)
   block 139  start_pc=0
     v3676 Imm(21)                                          -> x0
-    v3677 LifetimeEnd(0)                                   -> -
-    v3678 LifetimeEnd(-1044)                               -> -
+    v3677 Imm(0)                                           -> -
+    v3678 Imm(0)                                           -> -
     terminator Return(v3676)
   block 140  start_pc=0
     v3528 Imm(20)                                          -> x0
-    v3529 LifetimeEnd(0)                                   -> -
-    v3530 LifetimeEnd(-1044)                               -> -
+    v3529 Imm(0)                                           -> -
+    v3530 Imm(0)                                           -> -
     terminator Return(v3528)
   block 141  start_pc=0
     v3247 Imm(19)                                          -> x0
-    v3248 LifetimeEnd(0)                                   -> -
-    v3249 LifetimeEnd(-1044)                               -> -
+    v3248 Imm(0)                                           -> -
+    v3249 Imm(0)                                           -> -
     terminator Return(v3247)
   block 142  start_pc=0
     v3100 Imm(18)                                          -> x0
-    v3101 LifetimeEnd(0)                                   -> -
-    v3102 LifetimeEnd(-1044)                               -> -
+    v3101 Imm(0)                                           -> -
+    v3102 Imm(0)                                           -> -
     terminator Return(v3100)
   block 143  start_pc=0
     v1848 Imm(10)                                          -> x0
-    v1849 LifetimeEnd(0)                                   -> -
-    v1850 LifetimeEnd(0)                                   -> -
+    v1849 Imm(0)                                           -> -
+    v1850 Imm(0)                                           -> -
     terminator Return(v1848)
   block 144  start_pc=0
     v1609 Imm(9)                                           -> x0
-    v1610 LifetimeEnd(0)                                   -> -
-    v1611 LifetimeEnd(0)                                   -> -
+    v1610 Imm(0)                                           -> -
+    v1611 Imm(0)                                           -> -
     terminator Return(v1609)
   block 145  start_pc=0
     v1156 Imm(8)                                           -> x0

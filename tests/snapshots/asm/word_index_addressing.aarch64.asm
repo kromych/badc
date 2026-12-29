@@ -179,8 +179,7 @@ Disassembly of section .text:
                	ldrsw	x1, [x1, #0xd0]
                	sub	x1, x1, #0x7
                	bl	<addr>
-               	mov	x17, #-0x8000           // =-32768
-               	cmp	x0, x17
+               	cmn	x0, #0x8, lsl #12       // =0x8000
                	b.ne	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
@@ -211,8 +210,7 @@ Disassembly of section .text:
                	ldrsw	x1, [x1, #0xd0]
                	sub	x1, x1, #0x5
                	bl	<addr>
-               	mov	x17, #0x8000            // =32768
-               	cmp	x0, x17
+               	cmp	x0, #0x8, lsl #12       // =0x8000
                	b.eq	<addr>
                	mov	x0, #0x4                // =4
                	ldp	x29, x30, [sp], #0x10

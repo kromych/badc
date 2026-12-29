@@ -27,16 +27,4 @@ Disassembly of section .text:
 
 <main>:
                	xorl	%eax, %eax
-               	movq	%rax, %rcx
-               	movl	%eax, %edx
-               	shll	%edx
-               	addl	%edx, %ecx
-               	incl	%eax
-               	cmpl	$0x3, %eax
-               	jl	<addr>
-               	cmpl	$0x6, %ecx
-               	jne	<addr>
-               	xorl	%eax, %eax
-               	retq
-               	movl	$0x4, %eax
                	retq

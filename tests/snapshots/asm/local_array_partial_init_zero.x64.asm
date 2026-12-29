@@ -36,28 +36,43 @@ Disassembly of section .text:
                	cmpq	$0xa0, %rax
                	jne	<addr>
                	vzeroupper
-               	leaq	(%rsp), %rsi
+               	leaq	%cs:(%rsp), %rdi
                	movl	(%rsp), %eax
                	addl	0x9c(%rsp), %eax
                	movl	%eax, 0xa0(%rsp)
                	movl	0xa0(%rsp), %eax
-               	leaq	0x38(%rsp), %rdx
+               	leaq	0x38(%rsp), %rsi
                	vxorps	%xmm14, %xmm14, %xmm14
-               	vmovups	%ymm14, (%rdx)
-               	vmovups	%ymm14, 0x20(%rdx)
-               	vmovups	%ymm14, 0x40(%rdx)
-               	movl	$0x0, 0x60(%rdx)
-               	xorl	%eax, %eax
-               	movq	%rax, %rcx
+               	vmovups	%ymm14, (%rsi)
+               	vmovups	%ymm14, 0x20(%rsi)
+               	vmovups	%ymm14, 0x40(%rsi)
+               	movl	$0x0, 0x60(%rsi)
                	vzeroupper
-               	addl	0x38(%rsp,%rax,4), %ecx
+               	movl	$0x18, %eax
+               	xorl	%ecx, %ecx
+               	vpxor	%xmm0, %xmm0, %xmm0
+               	vpaddd	(%rsi,%rcx), %ymm0, %ymm0
+               	addq	$0x20, %rcx
+               	cmpq	$0x60, %rcx
+               	jne	<addr>
+               	vmovdqa	%xmm0, %xmm1
+               	vextracti128	$0x1, %ymm0, %xmm0
+               	vpaddd	%xmm0, %xmm1, %xmm0
+               	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
+               	vpaddd	%xmm1, %xmm0, %xmm0
+               	vpsrldq	$0x4, %xmm0, %xmm1      # xmm1 = xmm0[4,5,6,7,8,9,10,11,12,13,14,15],zero,zero,zero,zero
+               	vpaddd	%xmm1, %xmm0, %xmm0
+               	vmovd	%xmm0, %edx
+               	movslq	%edx, %rdx
+               	vzeroupper
+               	addl	0x38(%rsp,%rax,4), %edx
                	incq	%rax
                	cmpl	$0x19, %eax
                	jl	<addr>
                	xorl	%eax, %eax
                	vpbroadcastd	<rip>, %ymm0
-               	leaq	(%rsi,%rax), %rdx
-               	vmovups	%ymm0, (%rdx)
+               	leaq	(%rdi,%rax), %rcx
+               	vmovups	%ymm0, (%rcx)
                	addq	$0x20, %rax
                	cmpq	$0xa0, %rax
                	jne	<addr>
@@ -72,19 +87,34 @@ Disassembly of section .text:
                	vmovups	%ymm14, 0x20(%rsi)
                	vmovups	%ymm14, 0x40(%rsi)
                	movl	$0x0, 0x60(%rsi)
-               	xorl	%eax, %eax
-               	movq	%rax, %rdx
                	vzeroupper
-               	addl	0x38(%rsp,%rax,4), %edx
+               	movl	$0x18, %eax
+               	xorl	%ecx, %ecx
+               	vpxor	%xmm0, %xmm0, %xmm0
+               	vpaddd	(%rsi,%rcx), %ymm0, %ymm0
+               	addq	$0x20, %rcx
+               	cmpq	$0x60, %rcx
+               	jne	<addr>
+               	vmovdqa	%xmm0, %xmm1
+               	vextracti128	$0x1, %ymm0, %xmm0
+               	vpaddd	%xmm0, %xmm1, %xmm0
+               	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
+               	vpaddd	%xmm1, %xmm0, %xmm0
+               	vpsrldq	$0x4, %xmm0, %xmm1      # xmm1 = xmm0[4,5,6,7,8,9,10,11,12,13,14,15],zero,zero,zero,zero
+               	vpaddd	%xmm1, %xmm0, %xmm0
+               	vmovd	%xmm0, %ecx
+               	movslq	%ecx, %rcx
+               	vzeroupper
+               	addl	0x38(%rsp,%rax,4), %ecx
                	incq	%rax
                	cmpl	$0x19, %eax
                	jl	<addr>
-               	testl	%ecx, %ecx
+               	testl	%edx, %edx
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0xb8, %rsp
                	retq
-               	testl	%edx, %edx
+               	testl	%ecx, %ecx
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0xb8, %rsp

@@ -48,58 +48,133 @@ Disassembly of section .text:
                	ret
 
 <syndrome>:
-               	stp	x20, x21, [sp, #-0x70]!
+               	stp	x20, x21, [sp, #-0x60]!
                	stp	x22, x23, [sp, #0x10]
-               	str	x24, [sp, #0x20]
-               	stp	x29, x30, [sp, #0x60]
-               	add	x29, sp, #0x60
-               	mov	x21, x2
-               	mov	x24, x4
-               	mov	x23, x3
-               	movi	v3.16b, #0x1d
-               	mov	x20, #0x0               // =0
-               	str	q3, [sp, #0x50]
-               	mov	x22, x20
-               	ldr	x0, [x21, #0x18]
-               	add	x0, x0, x20
-               	ldr	q0, [x0]
-               	mov	x0, #0x2                // =2
-               	mov	v1.16b, v0.16b
-               	ldr	x1, [x21, x0, lsl #3]
-               	add	x1, x1, x20
+               	stp	x29, x30, [sp, #0x50]
+               	add	x29, sp, #0x50
+               	mov	x20, x2
+               	mov	x22, x4
+               	mov	x21, x3
+               	movi	v0.16b, #0x1d
+               	ldr	x0, [x20, #0x18]
+               	ldr	q1, [x0]
+               	ldr	x1, [x20, #0x10]
                	ldr	q2, [x1]
+               	eor	v3.16b, v1.16b, v2.16b
+               	sshr	v4.16b, v1.16b, #0x7
+               	shl	v1.16b, v1.16b, #0x1
+               	and	v4.16b, v4.16b, v0.16b
+               	eor	v1.16b, v1.16b, v4.16b
                	eor	v1.16b, v1.16b, v2.16b
-               	sshr	v4.16b, v0.16b, #0x7
-               	shl	v0.16b, v0.16b, #0x1
-               	and	v4.16b, v4.16b, v3.16b
-               	eor	v0.16b, v0.16b, v4.16b
-               	eor	v0.16b, v0.16b, v2.16b
-               	sub	x0, x0, #0x1
-               	tbz	w0, #0x1f, <addr>
-               	ldr	x0, [x21, #0x18]
-               	add	x0, x0, x20
-               	str	q0, [sp, #0x40]
-               	str	q1, [sp, #0x30]
+               	ldr	x1, [x20, #0x8]
+               	ldr	q2, [x1]
+               	eor	v3.16b, v3.16b, v2.16b
+               	sshr	v4.16b, v1.16b, #0x7
+               	shl	v1.16b, v1.16b, #0x1
+               	and	v4.16b, v4.16b, v0.16b
+               	eor	v1.16b, v1.16b, v4.16b
+               	eor	v1.16b, v1.16b, v2.16b
+               	ldr	x1, [x20]
+               	ldr	q2, [x1]
+               	eor	v16.16b, v3.16b, v2.16b
+               	str	q16, [sp, #0x40]
+               	sshr	v3.16b, v1.16b, #0x7
+               	shl	v1.16b, v1.16b, #0x1
+               	and	v3.16b, v3.16b, v0.16b
+               	eor	v1.16b, v1.16b, v3.16b
+               	eor	v1.16b, v1.16b, v2.16b
+               	str	q0, [sp, #0x30]
+               	str	q1, [sp, #0x20]
                	bl	<addr>
-               	ldr	q3, [sp, #0x50]
-               	ldr	q0, [sp, #0x40]
-               	ldr	q1, [sp, #0x30]
-               	add	x0, x22, x0
-               	add	x1, x23, x20
-               	str	q1, [x1]
-               	add	x1, x24, x20
-               	str	q0, [x1]
+               	ldr	q0, [sp, #0x30]
+               	ldr	q1, [sp, #0x20]
+               	ldr	q16, [sp, #0x40]
+               	str	q16, [x21]
+               	str	q1, [x22]
+               	mov	x1, v1.d[0]
+               	and	x1, x1, #0xff
+               	add	x23, x0, x1
+               	ldr	x0, [x20, #0x18]
+               	ldr	q1, [x0, #0x10]
+               	ldr	x1, [x20, #0x10]
+               	ldr	q2, [x1, #0x10]
+               	eor	v3.16b, v1.16b, v2.16b
+               	sshr	v4.16b, v1.16b, #0x7
+               	shl	v1.16b, v1.16b, #0x1
+               	and	v4.16b, v4.16b, v0.16b
+               	eor	v1.16b, v1.16b, v4.16b
+               	eor	v1.16b, v1.16b, v2.16b
+               	ldr	x1, [x20, #0x8]
+               	ldr	q2, [x1, #0x10]
+               	eor	v3.16b, v3.16b, v2.16b
+               	sshr	v4.16b, v1.16b, #0x7
+               	shl	v1.16b, v1.16b, #0x1
+               	and	v4.16b, v4.16b, v0.16b
+               	eor	v1.16b, v1.16b, v4.16b
+               	eor	v1.16b, v1.16b, v2.16b
+               	ldr	x1, [x20]
+               	ldr	q2, [x1, #0x10]
+               	eor	v16.16b, v3.16b, v2.16b
+               	str	q16, [sp, #0x40]
+               	sshr	v3.16b, v1.16b, #0x7
+               	shl	v1.16b, v1.16b, #0x1
+               	and	v3.16b, v3.16b, v0.16b
+               	eor	v1.16b, v1.16b, v3.16b
+               	eor	v1.16b, v1.16b, v2.16b
+               	add	x0, x0, #0x10
+               	str	q0, [sp, #0x30]
+               	str	q1, [sp, #0x20]
+               	bl	<addr>
+               	ldr	q0, [sp, #0x30]
+               	ldr	q1, [sp, #0x20]
+               	add	x0, x23, x0
+               	ldr	q16, [sp, #0x40]
+               	str	q16, [x21, #0x10]
+               	str	q1, [x22, #0x10]
+               	mov	x1, v1.d[0]
+               	and	x1, x1, #0xff
+               	add	x23, x0, x1
+               	ldr	x0, [x20, #0x18]
+               	ldr	q1, [x0, #0x20]
+               	ldr	x1, [x20, #0x10]
+               	ldr	q2, [x1, #0x20]
+               	eor	v3.16b, v1.16b, v2.16b
+               	sshr	v4.16b, v1.16b, #0x7
+               	shl	v1.16b, v1.16b, #0x1
+               	and	v4.16b, v4.16b, v0.16b
+               	eor	v1.16b, v1.16b, v4.16b
+               	eor	v1.16b, v1.16b, v2.16b
+               	ldr	x1, [x20, #0x8]
+               	ldr	q2, [x1, #0x20]
+               	eor	v3.16b, v3.16b, v2.16b
+               	sshr	v4.16b, v1.16b, #0x7
+               	shl	v1.16b, v1.16b, #0x1
+               	and	v4.16b, v4.16b, v0.16b
+               	eor	v1.16b, v1.16b, v4.16b
+               	eor	v1.16b, v1.16b, v2.16b
+               	ldr	x1, [x20]
+               	ldr	q2, [x1, #0x20]
+               	eor	v16.16b, v3.16b, v2.16b
+               	str	q16, [sp, #0x40]
+               	sshr	v3.16b, v1.16b, #0x7
+               	shl	v1.16b, v1.16b, #0x1
+               	and	v0.16b, v3.16b, v0.16b
+               	eor	v0.16b, v1.16b, v0.16b
+               	eor	v0.16b, v0.16b, v2.16b
+               	add	x0, x0, #0x20
+               	str	q0, [sp, #0x30]
+               	bl	<addr>
+               	ldr	q0, [sp, #0x30]
+               	add	x0, x23, x0
+               	ldr	q16, [sp, #0x40]
+               	str	q16, [x21, #0x20]
+               	str	q0, [x22, #0x20]
                	mov	x1, v0.d[0]
                	and	x1, x1, #0xff
-               	add	x22, x0, x1
-               	add	x20, x20, #0x10
-               	cmp	w20, #0x30
-               	b.lt	<addr>
-               	mov	x0, x22
-               	ldp	x29, x30, [sp, #0x60]
-               	ldr	x24, [sp, #0x20]
+               	add	x0, x0, x1
+               	ldp	x29, x30, [sp, #0x50]
                	ldp	x22, x23, [sp, #0x10]
-               	ldp	x20, x21, [sp], #0x70
+               	ldp	x20, x21, [sp], #0x60
                	ret
 
 <main>:

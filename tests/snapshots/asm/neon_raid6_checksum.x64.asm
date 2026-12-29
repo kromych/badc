@@ -84,8 +84,9 @@ Disassembly of section .text:
                	movl	%ecx, %edx
                	shll	%edx
                	movl	$0x1d, %esi
+               	xorl	%r10d, %r10d
                	testb	$-0x80, %cl
-               	cmoveq	%r8, %rsi
+               	cmoveq	%r10, %rsi
                	xorl	%esi, %edx
                	andl	$0xff, %edx
                	movzbq	0x600(%rdi,%rax), %rsi
@@ -114,9 +115,8 @@ Disassembly of section .text:
                	movl	%edx, %esi
                	shll	%esi
                	movl	$0x1d, %r10d
-               	xorl	%r11d, %r11d
                	testb	$-0x80, %dl
-               	cmoveq	%r11, %r10
+               	cmoveq	%r8, %r10
                	xorl	%r10d, %esi
                	andl	$0xff, %esi
                	movzbq	(%rdi,%rax), %rdx

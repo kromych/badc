@@ -299,9 +299,27 @@ Disassembly of section .text:
                	ret
 
 <clear>:
+               	mov	x2, #0x0                // =0
+               	sub	x3, x1, #0x10
+               	mov	x17, #0xffef            // =65519
+               	movk	x17, #0x7fff, lsl #16
+               	cmp	x3, x17
+               	b.hi	<addr>
+               	and	x2, x1, #0xfffffffffffffff8
+               	lsl	x4, x2, #1
+               	mov	x3, #0x0                // =0
+               	movi	v0.2d, #0000000000000000
+               	str	q0, [x0, x3]
+               	add	x3, x3, #0x10
+               	cmp	x3, x4
+               	b.ne	<addr>
+               	and	x1, x1, #0x7
+               	add	x3, x0, x2, lsl #1
                	subs	x1, x1, #0x1
                	b.lo	<addr>
-               	strh	wzr, [x0], #0x2
+               	strh	wzr, [x3]
+               	add	x2, x2, #0x1
+               	add	x3, x0, x2, lsl #1
                	subs	x1, x1, #0x1
                	b.hs	<addr>
                	ret
@@ -592,8 +610,8 @@ Disassembly of section .text:
                	ldrh	w1, [sp, #0x34]
                	cbnz	w1, <addr>
                	ldrh	w1, [sp, #0x20]
-               	eor	x1, x1, #0x8000
-               	cbnz	w1, <addr>
+               	cmp	w1, #0x8, lsl #12       // =0x8000
+               	b.ne	<addr>
                	ldrh	w1, [sp, #0x36]
                	mov	x17, #0x800b            // =32779
                	cmp	w1, w17

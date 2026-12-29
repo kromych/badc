@@ -69,8 +69,7 @@ Disassembly of section .text:
                	cset	x3, ne
                	orr	x2, x2, x3, lsl #1
                	sub	x3, x0, x1
-               	mov	x17, #0x1000            // =4096
-               	cmp	x3, x17
+               	cmp	x3, #0x1, lsl #12       // =0x1000
                	cset	x3, hi
                	cmp	x0, x1
                	mov	x16, #0x1               // =1
@@ -133,8 +132,7 @@ Disassembly of section .text:
                	cset	x2, ne
                	orr	x1, x1, x2, lsl #1
                	sub	x2, x0, x20
-               	mov	x17, #0x1000            // =4096
-               	cmp	x2, x17
+               	cmp	x2, #0x1, lsl #12       // =0x1000
                	cset	x2, hi
                	cmp	x0, x20
                	mov	x16, #0x1               // =1

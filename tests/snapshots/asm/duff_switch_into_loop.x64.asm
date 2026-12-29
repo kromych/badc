@@ -104,9 +104,9 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x27, %eax
                	jl	<addr>
-               	leaq	0x38(%rsp), %rbx
-               	movq	%rbx, %rdi
-               	leaq	0x10(%rsp), %rsi
+               	leaq	0x10(%rsp), %rbx
+               	movq	%rbx, %rsi
+               	leaq	0x38(%rsp), %rdi
                	movl	$0x27, %edx
                	callq	<addr>
                	xorl	%eax, %eax

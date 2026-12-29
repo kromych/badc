@@ -109,8 +109,24 @@ fn ent_pc=9 n_params=0 variadic=false locals=0
     v103 Imm(0)                                           -> -
     v104 Imm(0)                                           -> -
     v105 Imm(0)                                           -> -
-    v106 Imm(0)                                           -> x0
-    terminator Return(v106)
+    v106 Imm(0)                                           -> -
+    v107 Imm(0)                                           -> -
+    v108 Imm(0)                                           -> -
+    v109 Imm(0)                                           -> -
+    v110 Imm(0)                                           -> -
+    v111 Imm(0)                                           -> -
+    v112 Imm(0)                                           -> -
+    v113 Imm(0)                                           -> -
+    v114 Imm(0)                                           -> -
+    v115 Imm(0)                                           -> -
+    v116 Imm(0)                                           -> -
+    v117 Imm(0)                                           -> -
+    v118 Imm(0)                                           -> -
+    v119 Imm(0)                                           -> -
+    v120 Imm(0)                                           -> -
+    v121 Imm(0)                                           -> -
+    v122 Imm(0)                                           -> x0
+    terminator Return(v122)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

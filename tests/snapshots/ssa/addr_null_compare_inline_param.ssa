@@ -35,7 +35,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=1
     v32  Copy { value=v26, fp=false }                     -> -
     v33  Imm(0)                                           -> -
     v34  Extend { value=v26, kind=I32 }                   -> -
-    v35  LifetimeEnd(-1)                                  -> -
+    v35  Imm(0)                                           -> -
     terminator Return(v26)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

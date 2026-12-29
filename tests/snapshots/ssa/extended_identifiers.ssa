@@ -60,7 +60,7 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     v37  Imm(0)                                           -> -
     v38  Imm(0)                                           -> -
     v39  Imm(0)                                           -> -
-    v40  LifetimeEnd(0)                                   -> -
+    v40  Imm(0)                                           -> -
     v41  ImmData(16)                                      -> -
     v42  Load { addr=v1, disp=0, kind=I32 pc_rel }        -> -
     v43  BinopI { op=ne, lhs=v2, rhs_imm=3 }              -> x1 [cmp32]

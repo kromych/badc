@@ -61,10 +61,9 @@ Disassembly of section .text:
                	cmp	w0, w1
                	b.ge	<addr>
                	ldr	d1, [x2, x0, lsl #3]
-               	fabs	d1, d1
-               	ldr	d2, [x2, x0, lsl #3]
-               	fneg	d2, d2
-               	fsub	d1, d1, d2
+               	fabs	d2, d1
+               	fneg	d1, d1
+               	fsub	d1, d2, d1
                	fadd	d0, d0, d1
                	add	x0, x0, #0x1
                	cmp	w0, w1
@@ -81,23 +80,21 @@ Disassembly of section .text:
                	mov	x20, #0x0               // =0
                	adrp	x21, <addr>
                	add	x21, x21, <lo12>
-               	ldr	x0, [x21, x20, lsl #3]
-               	fmov	d0, x0
+               	ldr	d0, [x21, x20, lsl #3]
                	bl	<addr>
-               	fmov	x1, d0
-               	ldr	x0, [x21, x20, lsl #3]
-               	and	x2, x0, #0x7fffffffffffffff
-               	cmp	x1, x2
+               	fmov	x0, d0
+               	ldr	x1, [x21, x20, lsl #3]
+               	and	x1, x1, #0x7fffffffffffffff
+               	cmp	x0, x1
                	b.ne	<addr>
-               	fmov	d0, x0
+               	ldr	d0, [x21, x20, lsl #3]
                	bl	<addr>
                	fmov	x0, d0
                	ldr	x1, [x21, x20, lsl #3]
                	eor	x1, x1, x22
                	cmp	x0, x1
                	b.ne	<addr>
-               	ldr	x0, [x21, x20, lsl #3]
-               	fmov	d0, x0
+               	ldr	d0, [x21, x20, lsl #3]
                	bl	<addr>
                	fmov	x0, d0
                	ldr	x1, [x21, x20, lsl #3]

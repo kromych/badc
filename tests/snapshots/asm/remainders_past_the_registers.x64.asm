@@ -26,7 +26,6 @@ Disassembly of section .text:
                	int3
 
 <f>:
-               	subq	$0x18, %rsp
                	pushq	%r15
                	pushq	%r14
                	pushq	%r13
@@ -35,35 +34,29 @@ Disassembly of section .text:
                	pushq	%rbx
                	xorl	%esi, %esi
                	movl	$0x5, %ecx
-               	movl	$0x4, %r8d
-               	movabsq	$-0x3333333333333333, %r14 # imm = 0xCCCCCCCCCCCCCCCD
+               	movl	$0x4, %r9d
+               	movabsq	$0x5555555555555556, %r8 # imm = 0x5555555555555556
                	movq	%rdi, %r13
                	andq	$0x7, %r13
-               	movq	%rdi, %r9
-               	shrq	%r9
-               	movabsq	$0x5555555555555556, %r10 # imm = 0x5555555555555556
-               	movq	%r9, %rax
-               	mulq	%r10
+               	movq	%rdi, %rax
+               	shrq	%rax
+               	mulq	%r8
                	imull	$0x6, %edx, %eax
-               	movl	%edi, %r12d
-               	subl	%eax, %r12d
-               	movabsq	$0x5555555555555556, %r10 # imm = 0x5555555555555556
-               	movq	%r9, %rax
-               	mulq	%r10
-               	imull	$0x6, %edx, %r10d
-               	movq	%r10, 0x38(%rsp)
+               	movl	%edi, %r15d
+               	subl	%eax, %r15d
                	jmp	<addr>
-               	movq	%r8, %rcx
-               	movq	%r15, %r8
-               	cmpq	%rdi, %r8
+               	movq	%r9, %rcx
+               	movq	%r14, %r9
+               	cmpq	%rdi, %r9
                	jae	<addr>
-               	leaq	0x1(%r8), %r15
+               	leaq	0x1(%r9), %r14
                	movl	$0x1, %edx
-               	xorl	%eax, %eax
+               	xorl	%r8d, %r8d
+               	movq	%r8, %rax
                	cmpq	%rdi, %rax
                	jae	<addr>
                	movl	$0x1, %ecx
-               	testq	%r8, %r8
+               	testq	%r9, %r9
                	cmovneq	%rcx, %rsi
                	incq	%rax
                	cmpq	%rdi, %rax
@@ -76,24 +69,23 @@ Disassembly of section .text:
                	movq	%rax, %rdx
                	jmp	<addr>
                	movl	$0x1, %ecx
-               	movslq	%r15d, %r10
-               	movq	%rdi, 0x30(%rsp)
-               	cmpl	%r12d, %ecx
-               	jae	<addr>
-               	leaq	%cs:0x1(%rcx), %rdi
-               	movq	%rcx, <rip> # <addr>
+               	movabsq	$-0x3333333333333333, %r10 # imm = 0xCCCCCCCCCCCCCCCD
                	movq	%rsi, %rax
-               	mulq	%r14
+               	mulq	%r10
                	shrq	$0x2, %rdx
                	leal	(%rdx,%rdx,4), %eax
                	movl	%esi, %r11d
                	subl	%eax, %r11d
                	leaq	0x1(%rsi), %rbx
                	movq	%rbx, %rax
-               	mulq	%r14
+               	mulq	%r10
                	movq	%rdx, %rbp
                	shrq	$0x2, %rbp
-               	movq	%r10, %rcx
+               	cmpl	%r15d, %ecx
+               	jae	<addr>
+               	leaq	0x1(%rcx), %r12
+               	movq	%rcx, <rip> # <addr>
+               	movslq	%r14d, %rcx
                	testq	%rcx, %rcx
                	je	<addr>
                	cmpl	$0x1, %r11d
@@ -103,23 +95,20 @@ Disassembly of section .text:
                	subq	%rax, %rdx
                	testq	%rdx, %rdx
                	je	<addr>
-               	xorl	%ecx, %ecx
-               	movq	%rdi, %rcx
-               	cmpl	%r12d, %ecx
+               	movq	%r8, %rcx
+               	movq	%r12, %rcx
+               	cmpl	%r15d, %ecx
                	jb	<addr>
-               	movq	0x30(%rsp), %rdi
                	xorl	%ecx, %ecx
-               	movl	%edi, %edx
-               	subl	0x38(%rsp), %edx
-               	cmpl	%edx, %ecx
+               	cmpl	%r15d, %ecx
                	jae	<addr>
                	leaq	0x1(%rcx), %rax
                	movq	%rcx, <rip> # <addr>
-               	cmpq	$0x1, %r15
+               	cmpq	$0x1, %r14
                	je	<addr>
                	imulq	$0x1f, %rsi, %rsi
                	movq	%rax, %rcx
-               	cmpl	%edx, %ecx
+               	cmpl	%r15d, %ecx
                	jb	<addr>
                	jmp	<addr>
                	leaq	(%rsi,%rcx), %rax
@@ -129,7 +118,6 @@ Disassembly of section .text:
                	popq	%r13
                	popq	%r14
                	popq	%r15
-               	addq	$0x18, %rsp
                	retq
 
 <main>:

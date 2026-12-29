@@ -6,20 +6,22 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(0)                                           -> -
     v2   Imm(0)                                           -> -
-    v3   Imm(1)                                           -> -
+    v3   Imm(0)                                           -> -
     v4   Imm(1)                                           -> -
-    v5   Imm(0)                                           -> -
+    v5   Imm(1)                                           -> -
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
-    v8   Imm(8)                                           -> -
-    v9   Imm(0)                                           -> -
+    v8   Imm(0)                                           -> -
+    v9   Imm(8)                                           -> -
     v10  Imm(0)                                           -> -
-    v11  Imm(2)                                           -> -
-    v12  Imm(2)                                           -> -
-    v13  Imm(0)                                           -> -
-    v14  Imm(0)                                           -> x0
-    v15  LifetimeEnd(0)                                   -> -
-    terminator Return(v14)
+    v11  Imm(0)                                           -> -
+    v12  Imm(0)                                           -> -
+    v13  Imm(2)                                           -> -
+    v14  Imm(2)                                           -> -
+    v15  Imm(0)                                           -> -
+    v16  Imm(0)                                           -> x0
+    v17  Imm(0)                                           -> -
+    terminator Return(v16)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

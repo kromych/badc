@@ -14,7 +14,7 @@ fn ent_pc=0 n_params=3 variadic=false locals=1
     v8   ImmData(20)                                      -> -
     v9   Imm(0)                                           -> -
     v10  Store { addr=v8, disp=0, value=v3, kind=I32 pc_rel } -> -
-    v11  LifetimeEnd(-1)                                  -> -
+    v11  Imm(0)                                           -> -
     terminator Return
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=pass
@@ -63,7 +63,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=1
     v22  Phi { incoming=[b2:v18, b4:v20], kind=I64 }      -> x0
     v23  Imm(0)                                           -> -
     v24  Extend { value=v22, kind=I32 }                   -> -
-    v25  LifetimeEnd(-1)                                  -> -
+    v25  Imm(0)                                           -> -
     terminator Return(v22)
   block 4  start_pc=0
     v20  Imm(1)                                           -> x0

@@ -281,7 +281,7 @@ fn ent_pc=4 n_params=2 variadic=false locals=0
     v87  Imm(4)                                           -> -
     v88  Imm(4)                                           -> -
     v89  Imm(0)                                           -> -
-    v90  LifetimeEnd(0)                                   -> -
+    v90  Imm(0)                                           -> -
     terminator Return
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=main
@@ -443,7 +443,7 @@ fn ent_pc=5 n_params=0 variadic=false locals=2
     v134 Phi { incoming=[b14:v86, b12:v131], kind=I64 }   -> x3
     v135 Extend { value=v134, kind=I32 }                  -> -
     v136 Extend { value=v134, kind=I32 }                  -> -
-    v137 LifetimeEnd(-2)                                  -> -
+    v137 Imm(0)                                           -> -
     terminator Return(v134)
   block 14  start_pc=0
     terminator Jmp(b13)

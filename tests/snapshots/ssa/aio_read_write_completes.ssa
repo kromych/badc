@@ -16,14 +16,14 @@ fn ent_pc=6 n_params=0 variadic=false locals=94
     terminator Bz { cond=v9, target=b2, fall=b1 }
   block 1  start_pc=0
     v10  Imm(2)                                           -> x0
-    v11  LifetimeEnd(-91)                                 -> -
-    v12  LifetimeEnd(-84)                                 -> -
-    v13  LifetimeEnd(-21)                                 -> -
-    v14  LifetimeEnd(-42)                                 -> -
-    v15  LifetimeEnd(-63)                                 -> -
-    v16  LifetimeEnd(-93)                                 -> -
-    v17  LifetimeEnd(-94)                                 -> -
-    v18  LifetimeEnd(-87)                                 -> -
+    v11  Imm(0)                                           -> -
+    v12  Imm(0)                                           -> -
+    v13  Imm(0)                                           -> -
+    v14  Imm(0)                                           -> -
+    v15  Imm(0)                                           -> -
+    v16  Imm(0)                                           -> -
+    v17  Imm(0)                                           -> -
+    v18  Imm(0)                                           -> -
     terminator Return(v10)
   block 2  start_pc=0
     v19  LocalAddr(-87)                                   -> -
@@ -71,18 +71,18 @@ fn ent_pc=6 n_params=0 variadic=false locals=94
     v61  Imm(1)                                           -> -
     v62  StoreLocal { off=-63, disp=44, value=v61, kind=I32 } -> -
     v63  LocalAddr(-63)                                   -> -
-    v64  CallExt { binding_idx=65, args=[v63], fp_arg_mask=0x0 } -> x0
+    v64  CallExt { binding_idx=65, args=[v21], fp_arg_mask=0x0 } -> x0
     terminator Bz { cond=v64, target=b4, fall=b3 }
   block 3  start_pc=0
     v65  Imm(3)                                           -> x0
-    v66  LifetimeEnd(-91)                                 -> -
-    v67  LifetimeEnd(-84)                                 -> -
-    v68  LifetimeEnd(-21)                                 -> -
-    v69  LifetimeEnd(-42)                                 -> -
-    v70  LifetimeEnd(-63)                                 -> -
-    v71  LifetimeEnd(-93)                                 -> -
-    v72  LifetimeEnd(-94)                                 -> -
-    v73  LifetimeEnd(-87)                                 -> -
+    v66  Imm(0)                                           -> -
+    v67  Imm(0)                                           -> -
+    v68  Imm(0)                                           -> -
+    v69  Imm(0)                                           -> -
+    v70  Imm(0)                                           -> -
+    v71  Imm(0)                                           -> -
+    v72  Imm(0)                                           -> -
+    v73  Imm(0)                                           -> -
     terminator Return(v65)
   block 4  start_pc=0
     v74  LocalAddr(-63)                                   -> x3
@@ -120,21 +120,21 @@ fn ent_pc=6 n_params=0 variadic=false locals=94
     v355 BinopI { op=ne, lhs=v354, rhs_imm=12 }           -> x0
     v356 Imm(0)                                           -> -
     v357 Extend { value=v355, kind=I32 }                  -> -
-    v358 LifetimeEnd(-89)                                 -> -
-    v359 LifetimeEnd(-92)                                 -> -
+    v358 Imm(0)                                           -> -
+    v359 Imm(0)                                           -> -
     v360 Imm(0)                                           -> -
     v361 Extend { value=v355, kind=I32 }                  -> -
     terminator Bz { cond=v355, target=b11, fall=b10 }
   block 10  start_pc=0
     v81  Imm(4)                                           -> x0
-    v82  LifetimeEnd(-91)                                 -> -
-    v83  LifetimeEnd(-84)                                 -> -
-    v84  LifetimeEnd(-21)                                 -> -
-    v85  LifetimeEnd(-42)                                 -> -
-    v86  LifetimeEnd(-63)                                 -> -
-    v87  LifetimeEnd(-93)                                 -> -
-    v88  LifetimeEnd(-94)                                 -> -
-    v89  LifetimeEnd(-87)                                 -> -
+    v82  Imm(0)                                           -> -
+    v83  Imm(0)                                           -> -
+    v84  Imm(0)                                           -> -
+    v85  Imm(0)                                           -> -
+    v86  Imm(0)                                           -> -
+    v87  Imm(0)                                           -> -
+    v88  Imm(0)                                           -> -
+    v89  Imm(0)                                           -> -
     terminator Return(v81)
   block 11  start_pc=0
     v90  LocalAddr(-42)                                   -> -
@@ -181,14 +181,14 @@ fn ent_pc=6 n_params=0 variadic=false locals=94
     terminator Bz { cond=v130, target=b13, fall=b12 }
   block 12  start_pc=0
     v131 Imm(5)                                           -> x0
-    v132 LifetimeEnd(-91)                                 -> -
-    v133 LifetimeEnd(-84)                                 -> -
-    v134 LifetimeEnd(-21)                                 -> -
-    v135 LifetimeEnd(-42)                                 -> -
-    v136 LifetimeEnd(-63)                                 -> -
-    v137 LifetimeEnd(-93)                                 -> -
-    v138 LifetimeEnd(-94)                                 -> -
-    v139 LifetimeEnd(-87)                                 -> -
+    v132 Imm(0)                                           -> -
+    v133 Imm(0)                                           -> -
+    v134 Imm(0)                                           -> -
+    v135 Imm(0)                                           -> -
+    v136 Imm(0)                                           -> -
+    v137 Imm(0)                                           -> -
+    v138 Imm(0)                                           -> -
+    v139 Imm(0)                                           -> -
     terminator Return(v131)
   block 13  start_pc=0
     v140 LocalAddr(-42)                                   -> x3
@@ -226,8 +226,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=94
     v380 BinopI { op=ne, lhs=v379, rhs_imm=8 }            -> x0
     v381 Imm(0)                                           -> -
     v382 Extend { value=v380, kind=I32 }                  -> -
-    v383 LifetimeEnd(-89)                                 -> -
-    v384 LifetimeEnd(-92)                                 -> -
+    v383 Imm(0)                                           -> -
+    v384 Imm(0)                                           -> -
     v385 Imm(0)                                           -> -
     v386 Extend { value=v380, kind=I32 }                  -> -
     v387 Imm(0)                                           -> -
@@ -244,17 +244,17 @@ fn ent_pc=6 n_params=0 variadic=false locals=94
     terminator Bz { cond=v150, target=b21, fall=b20 }
   block 20  start_pc=0
     v155 Imm(6)                                           -> x0
-    v156 LifetimeEnd(-91)                                 -> -
-    v157 LifetimeEnd(-84)                                 -> -
-    v158 LifetimeEnd(-21)                                 -> -
-    v159 LifetimeEnd(-42)                                 -> -
-    v160 LifetimeEnd(-63)                                 -> -
-    v161 LifetimeEnd(-93)                                 -> -
-    v162 LifetimeEnd(-94)                                 -> -
-    v163 LifetimeEnd(-87)                                 -> -
+    v156 Imm(0)                                           -> -
+    v157 Imm(0)                                           -> -
+    v158 Imm(0)                                           -> -
+    v159 Imm(0)                                           -> -
+    v160 Imm(0)                                           -> -
+    v161 Imm(0)                                           -> -
+    v162 Imm(0)                                           -> -
+    v163 Imm(0)                                           -> -
     terminator Return(v155)
   block 21  start_pc=0
-    v164 LocalAddr(-21)                                   -> -
+    v164 LocalAddr(-21)                                   -> x1
     v165 Imm(0)                                           -> x7
     v166 Imm(0)                                           -> -
     v167 Imm(0)                                           -> -
@@ -287,7 +287,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=94
     v194 Copy { value=v8, fp=false }                      -> x0
     v195 StoreLocal { off=-21, value=v194, kind=I32 }     -> -
     v196 LocalAddr(-21)                                   -> -
-    v197 LocalAddr(-93)                                   -> x1
+    v197 LocalAddr(-93)                                   -> x2
     v198 StoreLocal { off=-21, disp=16, value=v197, kind=I64, volatile } -> -
     v199 LocalAddr(-21)                                   -> -
     v200 Imm(4)                                           -> -
@@ -297,7 +297,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=94
     v204 StoreLocal { off=-21, disp=128, value=v203, kind=I64 } -> -
     v205 LocalAddr(-21)                                   -> -
     v206 StoreLocal { off=-21, disp=4, value=v165, kind=I32 } -> -
-    v207 LocalAddr(-84)                                   -> x1
+    v207 LocalAddr(-84)                                   -> x6
     v208 StoreLocal { off=-84, value=v165, kind=I64 }     -> -
     v209 StoreLocal { off=-84, disp=8, value=v165, kind=I64 } -> -
     v210 StoreLocal { off=-84, disp=16, value=v165, kind=I64 } -> -
@@ -326,8 +326,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=94
     v233 Imm(2)                                           -> x2
     v234 StoreLocal { off=-84, disp=4, value=v233, kind=I32 } -> -
     v235 LocalAddr(-91)                                   -> -
-    v236 LocalAddr(-21)                                   -> x0
-    v237 StoreLocal { off=-91, value=v236, kind=I64 }     -> -
+    v236 LocalAddr(-21)                                   -> -
+    v237 StoreLocal { off=-91, value=v164, kind=I64 }     -> -
     v238 LocalAddr(-91)                                   -> -
     v239 LocalAddr(-84)                                   -> -
     v240 StoreLocal { off=-91, disp=8, value=v207, kind=I64 } -> -
@@ -336,14 +336,14 @@ fn ent_pc=6 n_params=0 variadic=false locals=94
     terminator Bz { cond=v242, target=b23, fall=b22 }
   block 22  start_pc=0
     v243 Imm(7)                                           -> x0
-    v244 LifetimeEnd(-91)                                 -> -
-    v245 LifetimeEnd(-84)                                 -> -
-    v246 LifetimeEnd(-21)                                 -> -
-    v247 LifetimeEnd(-42)                                 -> -
-    v248 LifetimeEnd(-63)                                 -> -
-    v249 LifetimeEnd(-93)                                 -> -
-    v250 LifetimeEnd(-94)                                 -> -
-    v251 LifetimeEnd(-87)                                 -> -
+    v244 Imm(0)                                           -> -
+    v245 Imm(0)                                           -> -
+    v246 Imm(0)                                           -> -
+    v247 Imm(0)                                           -> -
+    v248 Imm(0)                                           -> -
+    v249 Imm(0)                                           -> -
+    v250 Imm(0)                                           -> -
+    v251 Imm(0)                                           -> -
     terminator Return(v243)
   block 23  start_pc=0
     v252 LocalAddr(-21)                                   -> -
@@ -374,14 +374,14 @@ fn ent_pc=6 n_params=0 variadic=false locals=94
     terminator Bz { cond=v268, target=b27, fall=b26 }
   block 26  start_pc=0
     v273 Imm(8)                                           -> x0
-    v274 LifetimeEnd(-91)                                 -> -
-    v275 LifetimeEnd(-84)                                 -> -
-    v276 LifetimeEnd(-21)                                 -> -
-    v277 LifetimeEnd(-42)                                 -> -
-    v278 LifetimeEnd(-63)                                 -> -
-    v279 LifetimeEnd(-93)                                 -> -
-    v280 LifetimeEnd(-94)                                 -> -
-    v281 LifetimeEnd(-87)                                 -> -
+    v274 Imm(0)                                           -> -
+    v275 Imm(0)                                           -> -
+    v276 Imm(0)                                           -> -
+    v277 Imm(0)                                           -> -
+    v278 Imm(0)                                           -> -
+    v279 Imm(0)                                           -> -
+    v280 Imm(0)                                           -> -
+    v281 Imm(0)                                           -> -
     terminator Return(v273)
   block 27  start_pc=0
     v282 Imm(1052672)                                     -> -
@@ -391,14 +391,14 @@ fn ent_pc=6 n_params=0 variadic=false locals=94
     terminator Bz { cond=v284, target=b29, fall=b28 }
   block 28  start_pc=0
     v286 Imm(9)                                           -> x0
-    v287 LifetimeEnd(-91)                                 -> -
-    v288 LifetimeEnd(-84)                                 -> -
-    v289 LifetimeEnd(-21)                                 -> -
-    v290 LifetimeEnd(-42)                                 -> -
-    v291 LifetimeEnd(-63)                                 -> -
-    v292 LifetimeEnd(-93)                                 -> -
-    v293 LifetimeEnd(-94)                                 -> -
-    v294 LifetimeEnd(-87)                                 -> -
+    v287 Imm(0)                                           -> -
+    v288 Imm(0)                                           -> -
+    v289 Imm(0)                                           -> -
+    v290 Imm(0)                                           -> -
+    v291 Imm(0)                                           -> -
+    v292 Imm(0)                                           -> -
+    v293 Imm(0)                                           -> -
+    v294 Imm(0)                                           -> -
     terminator Return(v286)
   block 29  start_pc=0
     v295 LocalAddr(-63)                                   -> x3
@@ -436,21 +436,21 @@ fn ent_pc=6 n_params=0 variadic=false locals=94
     v406 BinopI { op=ne, lhs=v405, rhs_imm=0 }            -> -
     v407 Imm(0)                                           -> -
     v408 Extend { value=v406, kind=I32 }                  -> -
-    v409 LifetimeEnd(-89)                                 -> -
-    v410 LifetimeEnd(-92)                                 -> -
+    v409 Imm(0)                                           -> -
+    v410 Imm(0)                                           -> -
     v411 Imm(0)                                           -> -
     v412 Extend { value=v406, kind=I32 }                  -> -
     terminator Bz { cond=v405, target=b36, fall=b35 }
   block 35  start_pc=0
     v302 Imm(10)                                          -> x0
-    v303 LifetimeEnd(-91)                                 -> -
-    v304 LifetimeEnd(-84)                                 -> -
-    v305 LifetimeEnd(-21)                                 -> -
-    v306 LifetimeEnd(-42)                                 -> -
-    v307 LifetimeEnd(-63)                                 -> -
-    v308 LifetimeEnd(-93)                                 -> -
-    v309 LifetimeEnd(-94)                                 -> -
-    v310 LifetimeEnd(-87)                                 -> -
+    v303 Imm(0)                                           -> -
+    v304 Imm(0)                                           -> -
+    v305 Imm(0)                                           -> -
+    v306 Imm(0)                                           -> -
+    v307 Imm(0)                                           -> -
+    v308 Imm(0)                                           -> -
+    v309 Imm(0)                                           -> -
+    v310 Imm(0)                                           -> -
     terminator Return(v302)
   block 36  start_pc=0
     v311 Extend { value=v8, kind=I32 }                    -> -
@@ -460,14 +460,14 @@ fn ent_pc=6 n_params=0 variadic=false locals=94
     terminator Bz { cond=v314, target=b38, fall=b37 }
   block 37  start_pc=0
     v315 Imm(11)                                          -> x0
-    v316 LifetimeEnd(-91)                                 -> -
-    v317 LifetimeEnd(-84)                                 -> -
-    v318 LifetimeEnd(-21)                                 -> -
-    v319 LifetimeEnd(-42)                                 -> -
-    v320 LifetimeEnd(-63)                                 -> -
-    v321 LifetimeEnd(-93)                                 -> -
-    v322 LifetimeEnd(-94)                                 -> -
-    v323 LifetimeEnd(-87)                                 -> -
+    v316 Imm(0)                                           -> -
+    v317 Imm(0)                                           -> -
+    v318 Imm(0)                                           -> -
+    v319 Imm(0)                                           -> -
+    v320 Imm(0)                                           -> -
+    v321 Imm(0)                                           -> -
+    v322 Imm(0)                                           -> -
+    v323 Imm(0)                                           -> -
     terminator Return(v315)
   block 38  start_pc=0
     v324 LocalAddr(-84)                                   -> -
@@ -475,29 +475,29 @@ fn ent_pc=6 n_params=0 variadic=false locals=94
     v326 Extend { value=v8, kind=I32 }                    -> -
     v327 CallExt { binding_idx=266, args=[v8], fp_arg_mask=0x0 } -> x0
     v328 Imm(0)                                           -> x0
-    v329 LifetimeEnd(-91)                                 -> -
-    v330 LifetimeEnd(-84)                                 -> -
-    v331 LifetimeEnd(-21)                                 -> -
-    v332 LifetimeEnd(-42)                                 -> -
-    v333 LifetimeEnd(-63)                                 -> -
-    v334 LifetimeEnd(-93)                                 -> -
-    v335 LifetimeEnd(-94)                                 -> -
-    v336 LifetimeEnd(-87)                                 -> -
+    v329 Imm(0)                                           -> -
+    v330 Imm(0)                                           -> -
+    v331 Imm(0)                                           -> -
+    v332 Imm(0)                                           -> -
+    v333 Imm(0)                                           -> -
+    v334 Imm(0)                                           -> -
+    v335 Imm(0)                                           -> -
+    v336 Imm(0)                                           -> -
     terminator Return(v328)
   block 39  start_pc=0
     v402 Imm(1)                                           -> -
-    v403 LifetimeEnd(-89)                                 -> -
-    v404 LifetimeEnd(-92)                                 -> -
+    v403 Imm(0)                                           -> -
+    v404 Imm(0)                                           -> -
     terminator Jmp(b35)
   block 40  start_pc=0
     v376 Imm(1)                                           -> -
-    v377 LifetimeEnd(-89)                                 -> -
-    v378 LifetimeEnd(-92)                                 -> -
+    v377 Imm(0)                                           -> -
+    v378 Imm(0)                                           -> -
     terminator Jmp(b20)
   block 41  start_pc=0
     v351 Imm(1)                                           -> -
-    v352 LifetimeEnd(-89)                                 -> -
-    v353 LifetimeEnd(-92)                                 -> -
+    v352 Imm(0)                                           -> -
+    v353 Imm(0)                                           -> -
     terminator Jmp(b10)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

@@ -150,7 +150,7 @@ fn ent_pc=3 n_params=2 variadic=false locals=0
     v12  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> -
     v13  LoadLocal { off=-3, disp=8, kind=I64 }           -> x0
     v14  Store { addr=v1, disp=8, value=v13, kind=I64 }   -> -
-    v15  LifetimeEnd(-3)                                  -> -
+    v15  Imm(0)                                           -> -
     terminator Return
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=main
@@ -181,7 +181,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     terminator Bz { cond=v20, target=b2, fall=b1 }
   block 1  start_pc=0
     v21  Imm(1)                                           -> x0
-    v22  LifetimeEnd(-9)                                  -> -
+    v22  Imm(0)                                           -> -
     terminator Return(v21)
   block 2  start_pc=0
     v23  ImmData(16)                                      -> -
@@ -203,7 +203,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     terminator Bz { cond=v38, target=b4, fall=b3 }
   block 3  start_pc=0
     v39  Imm(2)                                           -> x0
-    v40  LifetimeEnd(-9)                                  -> -
+    v40  Imm(0)                                           -> -
     terminator Return(v39)
   block 4  start_pc=0
     v41  Imm(0)                                           -> -
@@ -233,11 +233,11 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     terminator Bz { cond=v64, target=b6, fall=b5 }
   block 5  start_pc=0
     v65  Imm(3)                                           -> x0
-    v66  LifetimeEnd(-9)                                  -> -
+    v66  Imm(0)                                           -> -
     terminator Return(v65)
   block 6  start_pc=0
     v67  Imm(0)                                           -> x0
-    v68  LifetimeEnd(-9)                                  -> -
+    v68  Imm(0)                                           -> -
     terminator Return(v67)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

@@ -27,48 +27,44 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x38, %rsp
-               	leaq	%cs:(%rsp), %rax
+               	leaq	(%rsp), %rax
                	xorps	%xmm14, %xmm14
                	movups	%xmm14, (%rax)
                	movups	%xmm14, 0x10(%rax)
                	movups	%xmm14, 0x20(%rax)
-               	leaq	<rip>, %r8 # <addr>
-               	xorl	%edi, %edi
-               	movq	%rdi, %rax
-               	shlq	$0x4, %rax
-               	leaq	(%r8,%rax), %rdx
+               	leaq	<rip>, %rdx # <addr>
                	xorl	%eax, %eax
                	movq	%rax, %rcx
-               	shlq	$0x3, %rcx
+               	shlq	$0x4, %rcx
                	addq	%rdx, %rcx
                	cmpl	$0x0, (%rcx)
                	jne	<addr>
+               	nopw	%cs:(%rax,%rax)
                	cmpl	$0x0, 0x4(%rcx)
                	jne	<addr>
+               	cmpl	$0x0, 0x8(%rcx)
+               	jne	<addr>
+               	cmpl	$0x0, 0xc(%rcx)
+               	jne	<addr>
                	incq	%rax
-               	cmpl	$0x2, %eax
+               	cmpl	$0x3, %eax
                	jl	<addr>
-               	incq	%rdi
-               	cmpl	$0x3, %edi
-               	jl	<addr>
-               	leaq	(%rsp), %r8
-               	xorl	%edi, %edi
-               	movq	%rdi, %rax
-               	shlq	$0x4, %rax
-               	leaq	(%r8,%rax), %rdx
+               	leaq	(%rsp), %rdx
                	xorl	%eax, %eax
                	movq	%rax, %rcx
-               	shlq	$0x3, %rcx
+               	shlq	$0x4, %rcx
                	addq	%rdx, %rcx
                	cmpl	$0x0, (%rcx)
                	jne	<addr>
+               	nop
                	cmpl	$0x0, 0x4(%rcx)
                	jne	<addr>
+               	cmpl	$0x0, 0x8(%rcx)
+               	jne	<addr>
+               	cmpl	$0x0, 0xc(%rcx)
+               	jne	<addr>
                	incq	%rax
-               	cmpl	$0x2, %eax
-               	jl	<addr>
-               	incq	%rdi
-               	cmpl	$0x3, %edi
+               	cmpl	$0x3, %eax
                	jl	<addr>
                	cmpl	$0x1, <rip> # <addr>
                	jne	<addr>

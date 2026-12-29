@@ -47,65 +47,38 @@ Disassembly of section .text:
                	addq	$-0x50, %rax
                	callq	*(%rax)
                	cmpq	$0x64, %rax
-               	sete	%cl
-               	movzbq	%cl, %rcx
-               	xorl	%eax, %eax
-               	testq	%rcx, %rcx
-               	je	<addr>
+               	jne	<addr>
                	movq	%fs:0x0, %rax
                	addq	$-0x48, %rax
                	callq	*(%rax)
                	cmpq	$0xc8, %rax
-               	sete	%al
-               	movzbq	%al, %rax
-               	xorl	%ecx, %ecx
-               	testq	%rax, %rax
-               	je	<addr>
+               	jne	<addr>
                	movq	%fs:0x0, %rax
                	addq	$-0x40, %rax
                	callq	*(%rax)
                	cmpq	$0x12c, %rax            # imm = 0x12C
-               	sete	%cl
-               	movzbq	%cl, %rcx
-               	xorl	%eax, %eax
-               	testq	%rcx, %rcx
-               	je	<addr>
+               	jne	<addr>
                	movq	%fs:0x0, %rax
                	addq	$-0x40, %rax
                	callq	*0x8(%rax)
                	cmpq	$0x64, %rax
-               	sete	%al
-               	movzbq	%al, %rax
-               	xorl	%ecx, %ecx
-               	testq	%rax, %rax
-               	je	<addr>
+               	jne	<addr>
                	movq	%fs:0x0, %rax
                	addq	$-0x30, %rax
                	cmpl	$0x7, (%rax)
-               	sete	%al
-               	movzbq	%al, %rax
-               	testq	%rax, %rax
-               	je	<addr>
-               	movq	%fs:0x0, %rax
-               	addq	$-0x30, %rax
+               	jne	<addr>
                	callq	*0x8(%rax)
                	cmpq	$0x12c, %rax            # imm = 0x12C
+               	jne	<addr>
+               	movq	%fs:0x0, %rax
+               	addq	$-0x20, %rax
+               	movq	(%rax), %rax
+               	leaq	-<rip>, %rcx # <addr>
+               	subq	%rcx, %rax
+               	cmpq	$0x4, %rax
                	sete	%cl
                	movzbq	%cl, %rcx
                	xorl	%eax, %eax
-               	movl	$0x1, %edx
-               	testq	%rcx, %rcx
-               	cmoveq	%rax, %rdx
-               	testq	%rdx, %rdx
-               	je	<addr>
-               	movq	%fs:0x0, %rcx
-               	addq	$-0x20, %rcx
-               	movq	(%rcx), %rcx
-               	leaq	-<rip>, %rdx # <addr>
-               	subq	%rdx, %rcx
-               	cmpq	$0x4, %rcx
-               	sete	%cl
-               	movzbq	%cl, %rcx
                	testq	%rcx, %rcx
                	je	<addr>
                	movq	%fs:0x0, %rcx
@@ -133,7 +106,5 @@ Disassembly of section .text:
                	retq
                	movq	%rax, %rcx
                	jmp	<addr>
-               	movq	%rax, %rcx
-               	jmp	<addr>
-               	movq	%rcx, %rax
+               	xorl	%ecx, %ecx
                	jmp	<addr>

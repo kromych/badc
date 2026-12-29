@@ -23,7 +23,7 @@ fn ent_pc=0 n_params=1 variadic=false locals=8
     v17  BinopI { op=add, lhs=v3, rhs_imm=56 }            -> -
     v18  LoadLocal { off=-8, disp=56, kind=I64 }          -> x1
     v19  Binop { op=add, lhs=v14, rhs=v18 }               -> x0
-    v20  LifetimeEnd(-8)                                  -> -
+    v20  Imm(0)                                           -> -
     terminator Return(v19)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=local_256
@@ -50,7 +50,7 @@ fn ent_pc=1 n_params=1 variadic=false locals=32
     v17  BinopI { op=add, lhs=v3, rhs_imm=248 }           -> -
     v18  LoadLocal { off=-32, disp=248, kind=I64 }        -> x1
     v19  Binop { op=add, lhs=v14, rhs=v18 }               -> x0
-    v20  LifetimeEnd(-32)                                 -> -
+    v20  Imm(0)                                           -> -
     terminator Return(v19)
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=local_264
@@ -81,7 +81,7 @@ fn ent_pc=2 n_params=1 variadic=false locals=33
     v21  BinopI { op=add, lhs=v3, rhs_imm=256 }           -> -
     v22  LoadLocal { off=-33, disp=256, kind=I64 }        -> x1
     v23  Binop { op=add, lhs=v18, rhs=v22 }               -> x0
-    v24  LifetimeEnd(-33)                                 -> -
+    v24  Imm(0)                                           -> -
     terminator Return(v23)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=local_4k
@@ -108,7 +108,7 @@ fn ent_pc=3 n_params=1 variadic=false locals=512
     v17  BinopI { op=add, lhs=v3, rhs_imm=4088 }          -> -
     v18  LoadLocal { off=-512, disp=4088, kind=I64 }      -> x1
     v19  Binop { op=add, lhs=v14, rhs=v18 }               -> x0
-    v20  LifetimeEnd(-512)                                -> -
+    v20  Imm(0)                                           -> -
     terminator Return(v19)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=local_64k
@@ -135,7 +135,7 @@ fn ent_pc=4 n_params=1 variadic=false locals=8192
     v17  BinopI { op=add, lhs=v3, rhs_imm=65528 }         -> -
     v18  LoadLocal { off=-8192, disp=65528, kind=I64 }    -> x1
     v19  Binop { op=add, lhs=v14, rhs=v18 }               -> x0
-    v20  LifetimeEnd(-8192)                               -> -
+    v20  Imm(0)                                           -> -
     terminator Return(v19)
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=local_odd
@@ -172,7 +172,7 @@ fn ent_pc=5 n_params=1 variadic=false locals=511
     v27  Binop { op=add, lhs=v22, rhs=v26 }               -> x0
     v28  Extend { value=v27, kind=I32, nsw }              -> -
     v29  Extend { value=v27, kind=I32 }                   -> -
-    v30  LifetimeEnd(-511)                                -> -
+    v30  Imm(0)                                           -> -
     terminator Return(v27)
 ; --- SSA dump (ok=true) ent_pc=6 ---
 ; name=zero_264
@@ -250,7 +250,7 @@ fn ent_pc=9 n_params=0 variadic=false locals=0
     v35  Imm(0)                                           -> -
     v36  Imm(0)                                           -> -
     v37  Imm(0)                                           -> -
-    v38  LifetimeEnd(0)                                   -> -
+    v38  Imm(0)                                           -> -
     v39  Imm(3)                                           -> -
     v40  Imm(0)                                           -> -
     v41  Imm(0)                                           -> -
@@ -270,7 +270,7 @@ fn ent_pc=9 n_params=0 variadic=false locals=0
     v55  Imm(0)                                           -> -
     v56  Imm(0)                                           -> -
     v57  Imm(0)                                           -> -
-    v58  LifetimeEnd(0)                                   -> -
+    v58  Imm(0)                                           -> -
     v59  Imm(0)                                           -> -
     v60  Imm(3)                                           -> -
     v61  Imm(0)                                           -> -

@@ -178,8 +178,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v172 Imm(144)                                         -> -
     v173 Imm(51357)                                       -> -
     v174 Imm(157)                                         -> -
-    v175 Imm(36864)                                       -> -
-    v176 Imm(37021)                                       -> -
+    v175 Imm(102400)                                      -> -
+    v176 Imm(102557)                                      -> -
     v177 Imm(0)                                           -> -
     v178 Imm(0)                                           -> -
     v179 Imm(37021)                                       -> -
@@ -198,9 +198,9 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v192 Imm(2)                                           -> -
     v193 Imm(2)                                           -> -
     v194 Imm(37021)                                       -> -
-    v195 Imm(36877)                                       -> -
+    v195 Imm(102413)                                      -> -
     v196 Imm(32)                                          -> -
-    v197 Imm(36909)                                       -> -
+    v197 Imm(102445)                                      -> -
     v198 Imm(0)                                           -> -
     v199 Imm(0)                                           -> -
     v200 Imm(36909)                                       -> -
@@ -208,7 +208,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v202 Imm(2)                                           -> -
     v203 Imm(0)                                           -> -
     v204 Imm(0)                                           -> x0
-    v205 LifetimeEnd(0)                                   -> -
+    v205 Imm(0)                                           -> -
     terminator Return(v204)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

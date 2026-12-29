@@ -18,10 +18,10 @@ Disassembly of section .text:
                	ret
 
 <make_s>:
-               	and	x1, x0, #0xff
                	lsl	x17, x0, #3
-               	sub	x0, x17, x0
-               	orr	x0, x1, x0, lsl #32
+               	sub	x1, x17, x0
+               	and	x0, x0, #0xff
+               	orr	x0, x0, x1, lsl #32
                	ret
 
 <make_p>:

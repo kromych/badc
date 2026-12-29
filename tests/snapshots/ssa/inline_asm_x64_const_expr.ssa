@@ -14,7 +14,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=4
     terminator Bz { cond=v7, target=b2, fall=b1 }
   block 1  start_pc=0
     v8   Imm(1)                                           -> x0
-    v9   LifetimeEnd(-4)                                  -> -
+    v9   Imm(0)                                           -> -
     terminator Return(v8)
   block 2  start_pc=0
     v10  LocalAddr(-4)                                    -> -
@@ -29,7 +29,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=4
     terminator Bz { cond=v18, target=b4, fall=b3 }
   block 3  start_pc=0
     v19  Imm(2)                                           -> x0
-    v20  LifetimeEnd(-4)                                  -> -
+    v20  Imm(0)                                           -> -
     terminator Return(v19)
   block 4  start_pc=0
     v21  Imm(0)                                           -> x0
@@ -43,12 +43,12 @@ fn ent_pc=2 n_params=0 variadic=false locals=4
     terminator Bz { cond=v28, target=b6, fall=b5 }
   block 5  start_pc=0
     v29  Imm(3)                                           -> x0
-    v30  LifetimeEnd(-4)                                  -> -
+    v30  Imm(0)                                           -> -
     terminator Return(v29)
   block 6  start_pc=0
     v31  InlineAsm { template=".pushsection .badc_const_expr,\"a\"\n\t.long (16*32+22)\n\t.long (1<<3)|2\n\t.long 7*2\n\t.long 0xF0|0x0F\n\t.popsection", ops=0, args=[] } -> -
     v32  Imm(0)                                           -> x0
-    v33  LifetimeEnd(-4)                                  -> -
+    v33  Imm(0)                                           -> -
     terminator Return(v32)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

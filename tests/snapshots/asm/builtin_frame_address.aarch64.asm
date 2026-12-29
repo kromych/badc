@@ -35,8 +35,7 @@ Disassembly of section .text:
                	neg	x1, x0
                	cmp	x0, #0x0
                	csel	x0, x1, x0, lt
-               	mov	x17, #0x100000          // =1048576
-               	cmp	x0, x17
+               	cmp	x0, #0x100, lsl #12     // =0x100000
                	b.le	<addr>
                	mov	x0, #0x3                // =3
                	add	sp, sp, #0x10

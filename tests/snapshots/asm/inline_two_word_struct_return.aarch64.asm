@@ -14,59 +14,5 @@ Disassembly of section .text:
                	brk	#0x1
 
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x80
                	mov	x0, #0x0                // =0
-               	mov	x2, #0xa                // =10
-               	mov	x3, sp
-               	add	x1, x3, x0, lsl #4
-               	mul	x4, x0, x2
-               	mov	x5, #0x1                // =1
-               	str	w4, [x1]
-               	str	x5, [x1, #0x8]
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x8
-               	b.lt	<addr>
-               	ldrsw	x0, [sp]
-               	ldr	x1, [sp, #0x8]
-               	add	x0, x0, x1
-               	ldrsw	x1, [sp, #0x10]
-               	ldr	x2, [sp, #0x18]
-               	add	x1, x1, x2
-               	add	x0, x0, x1
-               	ldrsw	x1, [sp, #0x20]
-               	ldr	x2, [sp, #0x28]
-               	add	x1, x1, x2
-               	add	x0, x0, x1
-               	ldrsw	x1, [sp, #0x30]
-               	ldr	x2, [sp, #0x38]
-               	add	x1, x1, x2
-               	add	x0, x0, x1
-               	ldrsw	x1, [sp, #0x40]
-               	ldr	x2, [sp, #0x48]
-               	add	x1, x1, x2
-               	add	x0, x0, x1
-               	ldrsw	x1, [sp, #0x50]
-               	ldr	x2, [sp, #0x58]
-               	add	x1, x1, x2
-               	add	x0, x0, x1
-               	ldrsw	x1, [sp, #0x60]
-               	ldr	x2, [sp, #0x68]
-               	add	x1, x1, x2
-               	add	x0, x0, x1
-               	ldrsw	x1, [sp, #0x70]
-               	ldr	x2, [sp, #0x78]
-               	add	x1, x1, x2
-               	add	x0, x0, x1
-               	mov	x17, #0x6665            // =26213
-               	movk	x17, #0x1, lsl #16
-               	add	x0, x0, x17
-               	mov	x17, #0x6785            // =26501
-               	movk	x17, #0x1, lsl #16
-               	cmp	x0, x17
-               	mov	x17, #0x1               // =1
-               	csel	x0, xzr, x17, eq
-               	add	sp, sp, #0x80
-               	ldp	x29, x30, [sp], #0x10
                	ret

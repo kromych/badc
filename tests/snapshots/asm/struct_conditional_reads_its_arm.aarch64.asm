@@ -14,21 +14,14 @@ Disassembly of section .text:
                	brk	#0x1
 
 <sum>:
-               	mov	x3, x0
-               	mov	x0, #0x0                // =0
-               	mov	x2, x0
-               	b	<addr>
-               	add	x2, x2, x1
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x4
-               	b.ge	<addr>
-               	tbz	w0, #0x0, <addr>
-               	ldr	x1, [x3, x0, lsl #3]
-               	orr	x1, x1, #0x1
-               	b	<addr>
-               	ldr	x1, [x3, x0, lsl #3]
-               	b	<addr>
-               	mov	x0, x2
+               	ldp	x1, x2, [x0]
+               	orr	x2, x2, #0x1
+               	add	x1, x1, x2
+               	ldr	x2, [x0, #0x10]
+               	add	x1, x1, x2
+               	ldr	x0, [x0, #0x18]
+               	orr	x0, x0, #0x1
+               	add	x0, x1, x0
                	ret
 
 <main>:

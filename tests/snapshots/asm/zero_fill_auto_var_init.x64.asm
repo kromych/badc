@@ -157,8 +157,8 @@ Disassembly of section .text:
                	movq	%rax, %r11
                	addq	$0xf, %r11
                	andq	$-0x10, %r11
-               	movq	%rsp, %rcx
-               	subq	%r11, %rcx
+               	movq	%rsp, %r8
+               	subq	%r11, %r8
                	shrq	$0xc, %r11
                	testq	%r11, %r11
                	je	<addr>
@@ -166,23 +166,49 @@ Disassembly of section .text:
                	movq	$0x0, (%rsp)
                	subq	$0x1, %r11
                	jne	<addr>
-               	movq	%rcx, %rsp
+               	movq	%r8, %rsp
                	addq	$0x7, %rax
                	andq	$-0x8, %rax
-               	leaq	(%rcx,%rax), %rdx
+               	leaq	(%r8,%rax), %rdx
+               	xorl	%eax, %eax
+               	movq	%rdx, %rcx
+               	subq	%r8, %rcx
+               	xorl	%r9d, %r9d
+               	cmpq	%rdx, %r8
+               	cmovaq	%r9, %rcx
+               	shrq	$0x3, %rcx
+               	cmpq	$0x8, %rcx
+               	jb	<addr>
                	movq	%rcx, %rax
-               	cmpq	%rdx, %rax
+               	andq	$-0x4, %rax
+               	movq	%rax, %r9
+               	shlq	$0x3, %r9
+               	xorl	%ecx, %ecx
+               	vpxor	%xmm0, %xmm0, %xmm0
+               	leaq	(%r8,%rcx), %r10
+               	vmovups	%ymm0, (%r10)
+               	addq	$0x20, %rcx
+               	cmpq	%r9, %rcx
+               	jne	<addr>
+               	vzeroupper
+               	movq	%rax, %rcx
+               	shlq	$0x3, %rcx
+               	addq	%r8, %rcx
+               	cmpq	%rdx, %rcx
                	jae	<addr>
-               	movq	$0x0, (%rax)
-               	addq	$0x8, %rax
-               	cmpq	%rdx, %rax
+               	movq	$0x0, %cs:(%rcx)
+               	incq	%rax
+               	movq	%rax, %rcx
+               	shlq	$0x3, %rcx
+               	addq	%r8, %rcx
+               	cmpq	%rdx, %rcx
                	jb	<addr>
                	movq	%rsi, %rax
                	xorl	%edx, %edx
                	divq	%rdi
-               	movq	%rsi, (%rcx,%rdx,8)
-               	movq	(%rcx), %rax
-               	addq	-0x8(%rcx,%rdi,8), %rax
+               	movq	%rsi, (%r8,%rdx,8)
+               	movq	(%r8), %rax
+               	addq	-0x8(%r8,%rdi,8), %rax
                	leave
                	retq
 

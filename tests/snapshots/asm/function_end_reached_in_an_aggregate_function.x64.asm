@@ -44,18 +44,11 @@ Disassembly of section .text:
                	retq
 
 <floating>:
-               	subq	$0x18, %rsp
                	testl	%edi, %edi
                	je	<addr>
-               	leaq	(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	movsd	(%rsp), %xmm0
-               	movsd	0x8(%rsp), %xmm1
-               	addq	$0x18, %rsp
+               	movsd	<rip>, %xmm0
+               	movsd	<rip>, %xmm1
                	retq
-               	addq	$0x18, %rsp
                	retq
 
 <main>:

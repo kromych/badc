@@ -81,7 +81,7 @@ fn ent_pc=2 n_params=1 variadic=false locals=1
     v53  Extend { value=v52, kind=I32 }                   -> -
     v54  Extend { value=v52, kind=I32 }                   -> -
     v55  Extend { value=v52, kind=I32 }                   -> -
-    v56  LifetimeEnd(-14)                                 -> -
+    v56  Imm(0)                                           -> -
     terminator Return(v52)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=reads_sp_inlined
@@ -115,7 +115,7 @@ fn ent_pc=4 n_params=1 variadic=false locals=1
     v24  LocalAddr(-1)                                    -> -
     v25  InlineAsm { template="mov %%rsp, %0", ops=1, args=[v24] } -> -
     v26  LoadLocal { off=-1, kind=I64 }                   -> x3
-    v27  LifetimeEnd(-1)                                  -> -
+    v27  Imm(0)                                           -> -
     v28  Imm(0)                                           -> -
     v29  LocalAddr(-15)                                   -> -
     v30  Imm(0)                                           -> -
@@ -145,7 +145,7 @@ fn ent_pc=4 n_params=1 variadic=false locals=1
     v54  Extend { value=v53, kind=I32 }                   -> -
     v55  Extend { value=v53, kind=I32 }                   -> -
     v56  Extend { value=v53, kind=I32 }                   -> -
-    v57  LifetimeEnd(-15)                                 -> -
+    v57  Imm(0)                                           -> -
     terminator Return(v53)
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=main

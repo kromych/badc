@@ -61,7 +61,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
   block 1  start_pc=0
     v15  Copy { value=v10, fp=false }                     -> -
     v16  Imm(0)                                           -> -
-    v17  LifetimeEnd(-12)                                 -> -
+    v17  Imm(0)                                           -> -
     terminator Return(v10)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=vla_saves
@@ -140,7 +140,7 @@ fn ent_pc=4 n_params=1 variadic=false locals=0
     v29  Copy { value=v24, fp=false }                     -> -
     v30  Imm(0)                                           -> -
     v31  Binop { op=add, lhs=v17, rhs=v24 }               -> x0
-    v32  LifetimeEnd(-14)                                 -> -
+    v32  Imm(0)                                           -> -
     terminator Return(v31)
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=far_alloca
@@ -201,7 +201,7 @@ fn ent_pc=5 n_params=1 variadic=false locals=513
     v49  Imm(0)                                           -> -
     v50  Load { addr=v4, disp=0, kind=I8 }                -> x1
     v51  Binop { op=add, lhs=v48, rhs=v50 }               -> x0
-    v52  LifetimeEnd(-512)                                -> -
+    v52  Imm(0)                                           -> -
     terminator Return(v51)
   block 2  start_pc=0
     v53  LocalAddr(-512)                                  -> -
@@ -233,7 +233,7 @@ fn ent_pc=5 n_params=1 variadic=false locals=513
     v79  Imm(0)                                           -> -
     v80  Load { addr=v4, disp=0, kind=I8 }                -> x1
     v81  Binop { op=add, lhs=v78, rhs=v80 }               -> x0
-    v82  LifetimeEnd(-512)                                -> -
+    v82  Imm(0)                                           -> -
     terminator Return(v81)
 ; --- SSA dump (ok=true) ent_pc=6 ---
 ; name=folded_far
@@ -282,7 +282,7 @@ fn ent_pc=6 n_params=1 variadic=false locals=39
     v37  Imm(0)                                           -> -
     v38  Load { addr=v4, disp=0, kind=I8 }                -> x1
     v39  Binop { op=add, lhs=v36, rhs=v38 }               -> x0
-    v40  LifetimeEnd(-38)                                 -> -
+    v40  Imm(0)                                           -> -
     terminator Return(v39)
   block 2  start_pc=0
     v41  LocalAddr(-38)                                   -> x0
@@ -304,7 +304,7 @@ fn ent_pc=6 n_params=1 variadic=false locals=39
     v57  Imm(0)                                           -> -
     v58  Load { addr=v4, disp=0, kind=I8 }                -> x1
     v59  Binop { op=add, lhs=v56, rhs=v58 }               -> x0
-    v60  LifetimeEnd(-38)                                 -> -
+    v60  Imm(0)                                           -> -
     terminator Return(v59)
 ; --- SSA dump (ok=true) ent_pc=7 ---
 ; name=main
@@ -469,8 +469,8 @@ fn ent_pc=7 n_params=0 variadic=false locals=0
     v145 Imm(0)                                           -> -
     v146 ImmData(16)                                      -> -
     v147 Imm(32)                                          -> -
-    v148 BinopI { op=add, lhs=v146, rhs_imm=32 }          -> -
-    v149 Load { addr=v146, disp=32, kind=I64, volatile pc_rel } -> x0
+    v148 BinopI { op=add, lhs=v121, rhs_imm=32 }          -> -
+    v149 Load { addr=v121, disp=32, kind=I64, volatile pc_rel } -> x0
     v150 Binop { op=mul, lhs=v2, rhs=v149 }               -> x0
     v151 Binop { op=ne, lhs=v28, rhs=v150 }               -> x0
     v152 Imm(1)                                           -> -
@@ -481,8 +481,8 @@ fn ent_pc=7 n_params=0 variadic=false locals=0
     v155 Imm(0)                                           -> -
     v156 ImmData(16)                                      -> -
     v157 Imm(40)                                          -> -
-    v158 BinopI { op=add, lhs=v146, rhs_imm=40 }          -> -
-    v159 Load { addr=v146, disp=40, kind=I64, volatile pc_rel } -> x0
+    v158 BinopI { op=add, lhs=v121, rhs_imm=40 }          -> -
+    v159 Load { addr=v121, disp=40, kind=I64, volatile pc_rel } -> x0
     v160 Binop { op=mul, lhs=v2, rhs=v159 }               -> x0
     v161 Binop { op=ne, lhs=v33, rhs=v160 }               -> x0
     v162 BinopI { op=ne, lhs=v161, rhs_imm=0 }            -> - [cmp32]
@@ -497,8 +497,8 @@ fn ent_pc=7 n_params=0 variadic=false locals=0
     v169 Imm(0)                                           -> -
     v170 ImmData(16)                                      -> -
     v171 Imm(48)                                          -> -
-    v172 BinopI { op=add, lhs=v146, rhs_imm=48 }          -> -
-    v173 Load { addr=v146, disp=48, kind=I64, volatile pc_rel } -> x0
+    v172 BinopI { op=add, lhs=v121, rhs_imm=48 }          -> -
+    v173 Load { addr=v121, disp=48, kind=I64, volatile pc_rel } -> x0
     v174 Binop { op=mul, lhs=v2, rhs=v173 }               -> x0
     v175 Binop { op=ne, lhs=v38, rhs=v174 }               -> x0
     v176 BinopI { op=ne, lhs=v175, rhs_imm=0 }            -> - [cmp32]
@@ -512,8 +512,8 @@ fn ent_pc=7 n_params=0 variadic=false locals=0
     v182 Imm(0)                                           -> -
     v183 ImmData(16)                                      -> -
     v184 Imm(56)                                          -> -
-    v185 BinopI { op=add, lhs=v146, rhs_imm=56 }          -> -
-    v186 Load { addr=v146, disp=56, kind=I64, volatile pc_rel } -> x0
+    v185 BinopI { op=add, lhs=v121, rhs_imm=56 }          -> -
+    v186 Load { addr=v121, disp=56, kind=I64, volatile pc_rel } -> x0
     v187 Binop { op=mul, lhs=v2, rhs=v186 }               -> x0
     v188 Binop { op=ne, lhs=v43, rhs=v187 }               -> x0
     v189 Imm(0)                                           -> -

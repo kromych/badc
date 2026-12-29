@@ -64,8 +64,8 @@ fn ent_pc=4 n_params=0 variadic=false locals=16
     terminator Bz { cond=v51, target=b5, fall=b4 }
   block 4  start_pc=0
     v52  Imm(1)                                           -> x0
-    v53  LifetimeEnd(-8)                                  -> -
-    v54  LifetimeEnd(-16)                                 -> -
+    v53  Imm(0)                                           -> -
+    v54  Imm(0)                                           -> -
     terminator Return(v52)
   block 5  start_pc=0
     v55  LocalAddr(-8)                                    -> -
@@ -76,11 +76,11 @@ fn ent_pc=4 n_params=0 variadic=false locals=16
     terminator Bz { cond=v59, target=b7, fall=b6 }
   block 6  start_pc=0
     v60  Imm(2)                                           -> x0
-    v61  LifetimeEnd(-8)                                  -> -
-    v62  LifetimeEnd(-16)                                 -> -
+    v61  Imm(0)                                           -> -
+    v62  Imm(0)                                           -> -
     terminator Return(v60)
   block 7  start_pc=0
-    v63  LocalAddr(-16)                                   -> -
+    v63  LocalAddr(-16)                                   -> x7
     v64  Imm(72623859790382856)                           -> -
     v65  Imm(578437695752307201)                          -> x2
     v66  StoreLocal { off=-16, value=v65, kind=I64 }      -> -
@@ -110,8 +110,8 @@ fn ent_pc=4 n_params=0 variadic=false locals=16
     terminator Bz { cond=v82, target=b10, fall=b9 }
   block 9  start_pc=0
     v88  Imm(4)                                           -> x0
-    v89  LifetimeEnd(-8)                                  -> -
-    v90  LifetimeEnd(-16)                                 -> -
+    v89  Imm(0)                                           -> -
+    v90  Imm(0)                                           -> -
     terminator Return(v88)
   block 10  start_pc=0
     v91  LocalAddr(-16)                                   -> -
@@ -125,72 +125,72 @@ fn ent_pc=4 n_params=0 variadic=false locals=16
     v99  BinopI { op=xor, lhs=v98, rhs_imm=72623859790382856 } -> x0
     v100 Bswap { value=v99, width=8 }                     -> x0
     v101 StoreLocal { off=-16, value=v100, kind=I64 }     -> -
-    v102 LoadLocal { off=-16, disp=8, kind=I64 }          -> x0
-    v103 Bswap { value=v102, width=8 }                    -> x0
-    v104 LoadLocal { off=-8, disp=8, kind=I64 }           -> x1
-    v105 Bswap { value=v104, width=8 }                    -> x1
-    v106 LoadLocal { off=-8, disp=4, kind=U32 }           -> x2
-    v107 Binop { op=add, lhs=v105, rhs=v106 }             -> x1
-    v108 Binop { op=xor, lhs=v103, rhs=v107 }             -> x0
-    v109 Bswap { value=v108, width=8 }                    -> x0
+    v102 LoadLocal { off=-16, disp=8, kind=I64 }          -> x1
+    v103 Bswap { value=v102, width=8 }                    -> x1
+    v104 LoadLocal { off=-8, disp=8, kind=I64 }           -> x2
+    v105 Bswap { value=v104, width=8 }                    -> x2
+    v106 LoadLocal { off=-8, disp=4, kind=U32 }           -> x6
+    v107 Binop { op=add, lhs=v105, rhs=v106 }             -> x2
+    v108 Binop { op=xor, lhs=v103, rhs=v107 }             -> x1
+    v109 Bswap { value=v108, width=8 }                    -> x1
     v110 StoreLocal { off=-16, disp=8, value=v109, kind=I64 } -> -
-    v111 LoadLocal { off=-16, disp=16, kind=I64 }         -> x0
-    v112 Bswap { value=v111, width=8 }                    -> x0
-    v113 LoadLocal { off=-8, disp=16, kind=I64 }          -> x1
-    v114 Bswap { value=v113, width=8 }                    -> x1
-    v115 LoadLocal { off=-8, disp=8, kind=U32 }           -> x2
-    v116 Binop { op=add, lhs=v114, rhs=v115 }             -> x1
-    v117 Binop { op=xor, lhs=v112, rhs=v116 }             -> x0
-    v118 Bswap { value=v117, width=8 }                    -> x0
+    v111 LoadLocal { off=-16, disp=16, kind=I64 }         -> x1
+    v112 Bswap { value=v111, width=8 }                    -> x1
+    v113 LoadLocal { off=-8, disp=16, kind=I64 }          -> x2
+    v114 Bswap { value=v113, width=8 }                    -> x2
+    v115 LoadLocal { off=-8, disp=8, kind=U32 }           -> x6
+    v116 Binop { op=add, lhs=v114, rhs=v115 }             -> x2
+    v117 Binop { op=xor, lhs=v112, rhs=v116 }             -> x1
+    v118 Bswap { value=v117, width=8 }                    -> x1
     v119 StoreLocal { off=-16, disp=16, value=v118, kind=I64 } -> -
-    v120 LoadLocal { off=-16, disp=24, kind=I64 }         -> x0
-    v121 Bswap { value=v120, width=8 }                    -> x0
-    v122 LoadLocal { off=-8, disp=24, kind=I64 }          -> x1
-    v123 Bswap { value=v122, width=8 }                    -> x1
-    v124 LoadLocal { off=-8, disp=12, kind=U32 }          -> x2
-    v125 Binop { op=add, lhs=v123, rhs=v124 }             -> x1
-    v126 Binop { op=xor, lhs=v121, rhs=v125 }             -> x0
-    v127 Bswap { value=v126, width=8 }                    -> x0
+    v120 LoadLocal { off=-16, disp=24, kind=I64 }         -> x1
+    v121 Bswap { value=v120, width=8 }                    -> x1
+    v122 LoadLocal { off=-8, disp=24, kind=I64 }          -> x2
+    v123 Bswap { value=v122, width=8 }                    -> x2
+    v124 LoadLocal { off=-8, disp=12, kind=U32 }          -> x6
+    v125 Binop { op=add, lhs=v123, rhs=v124 }             -> x2
+    v126 Binop { op=xor, lhs=v121, rhs=v125 }             -> x1
+    v127 Bswap { value=v126, width=8 }                    -> x1
     v128 StoreLocal { off=-16, disp=24, value=v127, kind=I64 } -> -
-    v129 LoadLocal { off=-16, disp=32, kind=I64 }         -> x0
-    v130 Bswap { value=v129, width=8 }                    -> x0
-    v131 LoadLocal { off=-8, disp=32, kind=I64 }          -> x1
-    v132 Bswap { value=v131, width=8 }                    -> x1
-    v133 LoadLocal { off=-8, disp=16, kind=U32 }          -> x2
-    v134 Binop { op=add, lhs=v132, rhs=v133 }             -> x1
-    v135 Binop { op=xor, lhs=v130, rhs=v134 }             -> x0
-    v136 Bswap { value=v135, width=8 }                    -> x0
+    v129 LoadLocal { off=-16, disp=32, kind=I64 }         -> x1
+    v130 Bswap { value=v129, width=8 }                    -> x1
+    v131 LoadLocal { off=-8, disp=32, kind=I64 }          -> x2
+    v132 Bswap { value=v131, width=8 }                    -> x2
+    v133 LoadLocal { off=-8, disp=16, kind=U32 }          -> x6
+    v134 Binop { op=add, lhs=v132, rhs=v133 }             -> x2
+    v135 Binop { op=xor, lhs=v130, rhs=v134 }             -> x1
+    v136 Bswap { value=v135, width=8 }                    -> x1
     v137 StoreLocal { off=-16, disp=32, value=v136, kind=I64 } -> -
-    v138 LoadLocal { off=-16, disp=40, kind=I64 }         -> x0
-    v139 Bswap { value=v138, width=8 }                    -> x0
-    v140 LoadLocal { off=-8, disp=40, kind=I64 }          -> x1
-    v141 Bswap { value=v140, width=8 }                    -> x1
-    v142 LoadLocal { off=-8, disp=20, kind=U32 }          -> x2
-    v143 Binop { op=add, lhs=v141, rhs=v142 }             -> x1
-    v144 Binop { op=xor, lhs=v139, rhs=v143 }             -> x0
-    v145 Bswap { value=v144, width=8 }                    -> x0
+    v138 LoadLocal { off=-16, disp=40, kind=I64 }         -> x1
+    v139 Bswap { value=v138, width=8 }                    -> x1
+    v140 LoadLocal { off=-8, disp=40, kind=I64 }          -> x2
+    v141 Bswap { value=v140, width=8 }                    -> x2
+    v142 LoadLocal { off=-8, disp=20, kind=U32 }          -> x6
+    v143 Binop { op=add, lhs=v141, rhs=v142 }             -> x2
+    v144 Binop { op=xor, lhs=v139, rhs=v143 }             -> x1
+    v145 Bswap { value=v144, width=8 }                    -> x1
     v146 StoreLocal { off=-16, disp=40, value=v145, kind=I64 } -> -
-    v147 LoadLocal { off=-16, disp=48, kind=I64 }         -> x0
-    v148 Bswap { value=v147, width=8 }                    -> x0
-    v149 LoadLocal { off=-8, disp=48, kind=I64 }          -> x1
-    v150 Bswap { value=v149, width=8 }                    -> x1
-    v151 LoadLocal { off=-8, disp=24, kind=U32 }          -> x2
-    v152 Binop { op=add, lhs=v150, rhs=v151 }             -> x1
-    v153 Binop { op=xor, lhs=v148, rhs=v152 }             -> x0
-    v154 Bswap { value=v153, width=8 }                    -> x0
+    v147 LoadLocal { off=-16, disp=48, kind=I64 }         -> x1
+    v148 Bswap { value=v147, width=8 }                    -> x1
+    v149 LoadLocal { off=-8, disp=48, kind=I64 }          -> x2
+    v150 Bswap { value=v149, width=8 }                    -> x2
+    v151 LoadLocal { off=-8, disp=24, kind=U32 }          -> x6
+    v152 Binop { op=add, lhs=v150, rhs=v151 }             -> x2
+    v153 Binop { op=xor, lhs=v148, rhs=v152 }             -> x1
+    v154 Bswap { value=v153, width=8 }                    -> x1
     v155 StoreLocal { off=-16, disp=48, value=v154, kind=I64 } -> -
-    v156 LoadLocal { off=-16, disp=56, kind=I64 }         -> x0
-    v157 Bswap { value=v156, width=8 }                    -> x0
-    v158 LoadLocal { off=-8, disp=56, kind=I64 }          -> x1
-    v159 Bswap { value=v158, width=8 }                    -> x1
-    v160 LoadLocal { off=-8, disp=28, kind=U32 }          -> x2
-    v161 Binop { op=add, lhs=v159, rhs=v160 }             -> x1
-    v162 Binop { op=xor, lhs=v157, rhs=v161 }             -> x0
-    v163 Bswap { value=v162, width=8 }                    -> x0
+    v156 LoadLocal { off=-16, disp=56, kind=I64 }         -> x1
+    v157 Bswap { value=v156, width=8 }                    -> x1
+    v158 LoadLocal { off=-8, disp=56, kind=I64 }          -> x2
+    v159 Bswap { value=v158, width=8 }                    -> x2
+    v160 LoadLocal { off=-8, disp=28, kind=U32 }          -> x6
+    v161 Binop { op=add, lhs=v159, rhs=v160 }             -> x2
+    v162 Binop { op=xor, lhs=v157, rhs=v161 }             -> x1
+    v163 Bswap { value=v162, width=8 }                    -> x1
     v164 StoreLocal { off=-16, disp=56, value=v163, kind=I64 } -> -
     v165 LocalAddr(-16)                                   -> -
-    v166 LoadLocal { off=-16, kind=I64 }                  -> x0
-    v167 Bswap { value=v166, width=8 }                    -> x0
+    v166 LoadLocal { off=-16, kind=I64 }                  -> -
+    v167 Bswap { value=v100, width=8 }                    -> x0
     v168 Imm(72623859790382856)                           -> -
     v169 Imm(365388795310597477)                          -> -
     v170 Imm(292764935520477805)                          -> -
@@ -198,8 +198,8 @@ fn ent_pc=4 n_params=0 variadic=false locals=16
     terminator Bz { cond=v171, target=b12, fall=b11 }
   block 11  start_pc=0
     v172 Imm(5)                                           -> x0
-    v173 LifetimeEnd(-8)                                  -> -
-    v174 LifetimeEnd(-16)                                 -> -
+    v173 Imm(0)                                           -> -
+    v174 Imm(0)                                           -> -
     terminator Return(v172)
   block 12  start_pc=0
     v175 Imm(1)                                           -> x2
@@ -332,19 +332,19 @@ fn ent_pc=4 n_params=0 variadic=false locals=16
     v303 Imm(0)                                           -> -
     v304 LocalAddr(-8)                                    -> x6
     v305 Imm(8)                                           -> -
-    v306 Binop { op=add, lhs=v304, rhs=v181 }             -> x7
-    v307 Load { addr=v306, disp=0, kind=I64, align=1 }    -> x7
-    v308 Bswap { value=v307, width=8 }                    -> x7
+    v306 Binop { op=add, lhs=v304, rhs=v181 }             -> x8
+    v307 Load { addr=v306, disp=0, kind=I64, align=1 }    -> x8
+    v308 Bswap { value=v307, width=8 }                    -> x8
     v309 Imm(0)                                           -> -
     v310 LocalAddr(-8)                                    -> -
     v311 Imm(4)                                           -> -
-    v312 BinopI { op=shl, lhs=v177, rhs_imm=2 }           -> x8
+    v312 BinopI { op=shl, lhs=v177, rhs_imm=2 }           -> x9
     v313 Binop { op=add, lhs=v304, rhs=v312 }             -> x6
     v314 Load { addr=v313, disp=0, kind=U32, align=1 }    -> x6
     v315 Imm(0)                                           -> -
-    v316 LocalAddr(-16)                                   -> x8
+    v316 LocalAddr(-16)                                   -> -
     v317 Imm(8)                                           -> -
-    v318 Binop { op=add, lhs=v316, rhs=v181 }             -> x1
+    v318 Binop { op=add, lhs=v63, rhs=v181 }              -> x1
     v319 Load { addr=v318, disp=0, kind=I64, align=1 }    -> x1
     v320 Bswap { value=v319, width=8 }                    -> x1
     v321 Imm(0)                                           -> -
@@ -366,13 +366,13 @@ fn ent_pc=4 n_params=0 variadic=false locals=16
     terminator Bz { cond=v179, target=b16, fall=b13 }
   block 16  start_pc=0
     v326 Imm(0)                                           -> x0
-    v327 LifetimeEnd(-8)                                  -> -
-    v328 LifetimeEnd(-16)                                 -> -
+    v327 Imm(0)                                           -> -
+    v328 Imm(0)                                           -> -
     terminator Return(v326)
   block 17  start_pc=0
     v329 Imm(6)                                           -> x0
-    v330 LifetimeEnd(-8)                                  -> -
-    v331 LifetimeEnd(-16)                                 -> -
+    v330 Imm(0)                                           -> -
+    v331 Imm(0)                                           -> -
     terminator Return(v329)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

@@ -177,7 +177,6 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x2328, %eax           # imm = 0x2328
                	jl	<addr>
-               	movl	$0x4d2, -0x8(%rbp)      # imm = 0x4D2
                	movzbq	-0x2330(%rbp), %rax
                	movzbq	-0x330(%rbp), %rcx
                	movsbq	%al, %rax

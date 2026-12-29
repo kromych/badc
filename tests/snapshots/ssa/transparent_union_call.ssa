@@ -25,7 +25,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v19  Imm(0)                                           -> -
     v20  Imm(40)                                          -> -
     v21  Imm(40)                                          -> -
-    v22  LifetimeEnd(0)                                   -> -
+    v22  Imm(0)                                           -> -
     v23  Imm(0)                                           -> -
     v24  Imm(40)                                          -> -
     v25  Imm(40)                                          -> -
@@ -43,7 +43,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v37  Imm(0)                                           -> -
     v38  Imm(40)                                          -> -
     v39  Imm(40)                                          -> -
-    v40  LifetimeEnd(0)                                   -> -
+    v40  Imm(0)                                           -> -
     v41  Imm(0)                                           -> -
     v42  Imm(40)                                          -> -
     v43  Imm(80)                                          -> -
@@ -56,7 +56,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v50  Imm(0)                                           -> -
     v51  Imm(1)                                           -> -
     v52  Imm(7)                                           -> -
-    v53  LifetimeEnd(0)                                   -> -
+    v53  Imm(0)                                           -> -
     v54  Imm(0)                                           -> -
     v55  Imm(7)                                           -> -
     v56  Imm(87)                                          -> -
@@ -75,9 +75,9 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v69  Imm(0)                                           -> -
     v70  Imm(0)                                           -> -
     v71  Imm(0)                                           -> x0
-    v72  LifetimeEnd(0)                                   -> -
-    v73  LifetimeEnd(0)                                   -> -
-    v74  LifetimeEnd(0)                                   -> -
+    v72  Imm(0)                                           -> -
+    v73  Imm(0)                                           -> -
+    v74  Imm(0)                                           -> -
     terminator Return(v71)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

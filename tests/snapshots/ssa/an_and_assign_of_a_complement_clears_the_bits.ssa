@@ -70,8 +70,8 @@ fn ent_pc=3 n_params=0 variadic=false locals=3
     terminator Bz { cond=v5, target=b2, fall=b1 }
   block 1  start_pc=0
     v6   Imm(1)                                           -> x0
-    v7   LifetimeEnd(-2)                                  -> -
-    v8   LifetimeEnd(-3)                                  -> -
+    v7   Imm(0)                                           -> -
+    v8   Imm(0)                                           -> -
     terminator Return(v6)
   block 2  start_pc=0
     v9   Imm(240)                                         -> -
@@ -84,8 +84,8 @@ fn ent_pc=3 n_params=0 variadic=false locals=3
     terminator Bz { cond=v15, target=b4, fall=b3 }
   block 3  start_pc=0
     v16  Imm(2)                                           -> x0
-    v17  LifetimeEnd(-2)                                  -> -
-    v18  LifetimeEnd(-3)                                  -> -
+    v17  Imm(0)                                           -> -
+    v18  Imm(0)                                           -> -
     terminator Return(v16)
   block 4  start_pc=0
     v19  LocalAddr(-2)                                    -> x7
@@ -132,13 +132,13 @@ fn ent_pc=3 n_params=0 variadic=false locals=3
     v58  Imm(0)                                           -> -
     v59  Imm(0)                                           -> -
     v60  Imm(0)                                           -> x0
-    v61  LifetimeEnd(-2)                                  -> -
-    v62  LifetimeEnd(-3)                                  -> -
+    v61  Imm(0)                                           -> -
+    v62  Imm(0)                                           -> -
     terminator Return(v60)
   block 6  start_pc=0
     v63  Imm(3)                                           -> x0
-    v64  LifetimeEnd(-2)                                  -> -
-    v65  LifetimeEnd(-3)                                  -> -
+    v64  Imm(0)                                           -> -
+    v65  Imm(0)                                           -> -
     terminator Return(v63)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

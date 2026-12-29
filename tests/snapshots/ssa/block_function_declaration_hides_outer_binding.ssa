@@ -232,7 +232,7 @@ fn ent_pc=24 n_params=1 variadic=true locals=3
     v23  LocalAddr(-3)                                    -> x0
     v24  Intrinsic { kind=VaEnd, args=[v23] }             -> x0
     v25  Imm(0)                                           -> -
-    v26  LifetimeEnd(-3)                                  -> -
+    v26  Imm(0)                                           -> -
     terminator Return(v8)
 ; --- SSA dump (ok=true) ent_pc=25 ---
 ; name=main

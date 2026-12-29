@@ -75,7 +75,7 @@ fn ent_pc=3 n_params=0 variadic=false locals=2
     v67  Imm(4)                                           -> -
     v68  BinopI { op=add, lhs=v1, rhs_imm=4 }             -> -
     v69  LocalAddr(-2)                                    -> -
-    v70  BinopI { op=add, lhs=v1, rhs_imm=4 }             -> -
+    v70  BinopI { op=add, lhs=v69, rhs_imm=4 }            -> -
     v71  Imm(0)                                           -> -
     v72  Imm(0)                                           -> -
     v73  Imm(0)                                           -> -
@@ -243,13 +243,13 @@ fn ent_pc=3 n_params=0 variadic=false locals=2
     v236 Imm(0)                                           -> -
     v237 Imm(0)                                           -> -
     v238 Imm(0)                                           -> x0
-    v239 LifetimeEnd(0)                                   -> -
-    v240 LifetimeEnd(-2)                                  -> -
+    v239 Imm(0)                                           -> -
+    v240 Imm(0)                                           -> -
     terminator Return(v238)
   block 3  start_pc=0
     v75  Imm(3)                                           -> x0
-    v76  LifetimeEnd(0)                                   -> -
-    v77  LifetimeEnd(-2)                                  -> -
+    v76  Imm(0)                                           -> -
+    v77  Imm(0)                                           -> -
     terminator Return(v75)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

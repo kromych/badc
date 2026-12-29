@@ -13,38 +13,39 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v7   LocalAddr(-1)                                    -> -
     v8   Imm(4)                                           -> -
     v9   Imm(5)                                           -> -
-    v10  Imm(1)                                           -> -
-    v11  Imm(2)                                           -> -
-    v12  Imm(3)                                           -> -
-    v13  Imm(4)                                           -> -
-    v14  Imm(5)                                           -> -
-    v15  Imm(100000)                                      -> -
-    v16  Imm(100000)                                      -> -
-    v17  Imm(20000)                                       -> -
-    v18  Imm(20000)                                       -> -
-    v19  Imm(120000)                                      -> -
-    v20  Imm(120000)                                      -> -
-    v21  Imm(3000)                                        -> -
-    v22  Imm(3000)                                        -> -
-    v23  Imm(123000)                                      -> -
-    v24  Imm(123000)                                      -> -
-    v25  Imm(0)                                           -> -
-    v26  Imm(700)                                         -> -
+    v10  Imm(0)                                           -> -
+    v11  Imm(1)                                           -> -
+    v12  Imm(2)                                           -> -
+    v13  Imm(3)                                           -> -
+    v14  Imm(7)                                           -> -
+    v15  Imm(4)                                           -> -
+    v16  Imm(5)                                           -> -
+    v17  Imm(100000)                                      -> -
+    v18  Imm(100000)                                      -> -
+    v19  Imm(20000)                                       -> -
+    v20  Imm(20000)                                       -> -
+    v21  Imm(120000)                                      -> -
+    v22  Imm(120000)                                      -> -
+    v23  Imm(3000)                                        -> -
+    v24  Imm(3000)                                        -> -
+    v25  Imm(123000)                                      -> -
+    v26  Imm(123000)                                      -> -
     v27  Imm(700)                                         -> -
-    v28  Imm(123700)                                      -> -
+    v28  Imm(700)                                         -> -
     v29  Imm(123700)                                      -> -
-    v30  Imm(40)                                          -> -
+    v30  Imm(123700)                                      -> -
     v31  Imm(40)                                          -> -
-    v32  Imm(123740)                                      -> -
+    v32  Imm(40)                                          -> -
     v33  Imm(123740)                                      -> -
-    v34  Imm(123745)                                      -> -
+    v34  Imm(123740)                                      -> -
     v35  Imm(123745)                                      -> -
     v36  Imm(123745)                                      -> -
     v37  Imm(123745)                                      -> -
-    v38  Imm(0)                                           -> -
-    v39  Imm(0)                                           -> x0
-    v40  LifetimeEnd(-1)                                  -> -
-    terminator Return(v39)
+    v38  Imm(123745)                                      -> -
+    v39  Imm(0)                                           -> -
+    v40  Imm(0)                                           -> x0
+    v41  Imm(0)                                           -> -
+    terminator Return(v40)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

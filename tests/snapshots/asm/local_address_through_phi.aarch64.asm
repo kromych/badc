@@ -39,14 +39,11 @@ Disassembly of section .text:
                	bl	<addr>
                	mov	x0, sp
                	strb	wzr, [sp, #0xd]
-               	cbz	x0, <addr>
                	bl	<addr>
                	bl	<addr>
                	add	sp, sp, #0x40
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, #-0x1               // =-1
-               	b	<addr>
 
 <main>:
                	stp	x29, x30, [sp, #-0x10]!

@@ -176,7 +176,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     terminator Return(v114)
   block 24  start_pc=0
     v115 ImmData(128)                                     -> -
-    v116 Load { addr=v115, disp=0, kind=I32 pc_rel }      -> x0
+    v116 Load { addr=v49, disp=0, kind=I32 pc_rel }       -> x0
     v117 BinopI { op=ne, lhs=v116, rhs_imm=3 }            -> x0 [cmp32]
     terminator Bz { cond=v117, target=b26, fall=b25 }
   block 25  start_pc=0
@@ -192,9 +192,9 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     terminator Return(v122)
   block 28  start_pc=0
     v123 ImmData(4096)                                    -> -
-    v124 BinopI { op=add, lhs=v123, rhs_imm=8192 }        -> -
+    v124 BinopI { op=add, lhs=v1, rhs_imm=8192 }          -> -
     v125 ImmData(4096)                                    -> -
-    v126 BinopI { op=add, lhs=v123, rhs_imm=8192 }        -> -
+    v126 BinopI { op=add, lhs=v125, rhs_imm=8192 }        -> -
     v127 Imm(0)                                           -> -
     terminator Jmp(b29)
   block 29  start_pc=0

@@ -293,28 +293,26 @@ Disassembly of section .text:
                	retq
 
 <ramp>:
-               	movl	%edi, %eax
-               	andl	$0xff, %eax
-               	vpinsrb	$0x0, %eax, %xmm0, %xmm0
-               	leal	0x1(%rax), %ecx
-               	vpinsrb	$0x1, %ecx, %xmm0, %xmm0
-               	leal	0x2(%rax), %ecx
-               	vpinsrb	$0x2, %ecx, %xmm0, %xmm0
-               	leal	0x3(%rax), %ecx
-               	vpinsrb	$0x3, %ecx, %xmm0, %xmm0
-               	leal	0x4(%rax), %ecx
-               	vpinsrb	$0x4, %ecx, %xmm0, %xmm0
-               	leal	0x5(%rax), %ecx
-               	vpinsrb	$0x5, %ecx, %xmm0, %xmm0
-               	leal	0x6(%rax), %ecx
-               	vpinsrb	$0x6, %ecx, %xmm0, %xmm0
-               	leal	0x7(%rax), %ecx
-               	vpinsrb	$0x7, %ecx, %xmm0, %xmm0
-               	leal	0x8(%rax), %ecx
-               	vpinsrb	$0x8, %ecx, %xmm0, %xmm0
-               	addl	$0x9, %eax
-               	vpinsrb	$0x9, %eax, %xmm0, %xmm0
                	andl	$0xff, %edi
+               	vpinsrb	$0x0, %edi, %xmm0, %xmm0
+               	leal	0x1(%rdi), %eax
+               	vpinsrb	$0x1, %eax, %xmm0, %xmm0
+               	leal	0x2(%rdi), %eax
+               	vpinsrb	$0x2, %eax, %xmm0, %xmm0
+               	leal	0x3(%rdi), %eax
+               	vpinsrb	$0x3, %eax, %xmm0, %xmm0
+               	leal	0x4(%rdi), %eax
+               	vpinsrb	$0x4, %eax, %xmm0, %xmm0
+               	leal	0x5(%rdi), %eax
+               	vpinsrb	$0x5, %eax, %xmm0, %xmm0
+               	leal	0x6(%rdi), %eax
+               	vpinsrb	$0x6, %eax, %xmm0, %xmm0
+               	leal	0x7(%rdi), %eax
+               	vpinsrb	$0x7, %eax, %xmm0, %xmm0
+               	leal	0x8(%rdi), %eax
+               	vpinsrb	$0x8, %eax, %xmm0, %xmm0
+               	leal	0x9(%rdi), %eax
+               	vpinsrb	$0x9, %eax, %xmm0, %xmm0
                	leal	0xa(%rdi), %eax
                	vpinsrb	$0xa, %eax, %xmm0, %xmm0
                	leal	0xb(%rdi), %eax

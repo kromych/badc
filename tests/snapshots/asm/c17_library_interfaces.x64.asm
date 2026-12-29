@@ -68,23 +68,49 @@ Disassembly of section .text:
                	cmpw	$0x41, 0x10(%rsp)
                	je	<addr>
                	movl	$0x1e, %eax
-               	testq	%rax, %rax
-               	jne	<addr>
-               	xorl	%edi, %edi
-               	leaq	<rip>, %rsi
-               	callq	<addr>
-               	testq	%rax, %rax
-               	jne	<addr>
-               	xorl	%edi, %edi
-               	leaq	<rip>, %rsi
-               	callq	<addr>
-               	testq	%rax, %rax
-               	jne	<addr>
-               	xorl	%eax, %eax
-               	testq	%rax, %rax
-               	je	<addr>
                	addq	$0x48, %rsp
                	retq
+               	leaq	0x18(%rsp), %rdi
+               	leaq	<rip>, %rsi
+               	movl	$0x1, %edx
+               	leaq	0x8(%rsp), %rcx
+               	callq	<addr>
+               	cmpq	$0x1, %rax
+               	jne	<addr>
+               	cmpl	$0x7a, 0x18(%rsp)
+               	je	<addr>
+               	movl	$0x1f, %eax
+               	jmp	<addr>
+               	leaq	0x30(%rsp), %rdi
+               	movl	$0x71, %esi
+               	leaq	0x8(%rsp), %rdx
+               	callq	<addr>
+               	cmpq	$0x1, %rax
+               	jne	<addr>
+               	cmpb	$0x71, 0x30(%rsp)
+               	je	<addr>
+               	movl	$0x20, %eax
+               	jmp	<addr>
+               	leaq	0x30(%rsp), %rdi
+               	movl	$0x72, %esi
+               	leaq	0x8(%rsp), %rdx
+               	callq	<addr>
+               	cmpq	$0x1, %rax
+               	jne	<addr>
+               	cmpb	$0x72, 0x30(%rsp)
+               	je	<addr>
+               	movl	$0x21, %eax
+               	jmp	<addr>
+               	xorl	%edi, %edi
+               	leaq	<rip>, %rsi
+               	callq	<addr>
+               	testq	%rax, %rax
+               	jne	<addr>
+               	xorl	%edi, %edi
+               	leaq	<rip>, %rsi
+               	callq	<addr>
+               	testq	%rax, %rax
+               	jne	<addr>
                	leaq	0x30(%rsp), %rdi
                	movl	$0x1, %esi
                	callq	<addr>
@@ -288,41 +314,6 @@ Disassembly of section .text:
                	cmpl	$0x0, 0x10(%rsp)
                	je	<addr>
                	movl	$0xc, %eax
-               	jmp	<addr>
-               	xorl	%eax, %eax
-               	jmp	<addr>
-               	leaq	0x18(%rsp), %rdi
-               	leaq	<rip>, %rsi
-               	movl	$0x1, %edx
-               	leaq	0x8(%rsp), %rcx
-               	callq	<addr>
-               	cmpq	$0x1, %rax
-               	jne	<addr>
-               	cmpl	$0x7a, 0x18(%rsp)
-               	je	<addr>
-               	movl	$0x1f, %eax
-               	jmp	<addr>
-               	leaq	0x30(%rsp), %rdi
-               	movl	$0x71, %esi
-               	leaq	0x8(%rsp), %rdx
-               	callq	<addr>
-               	cmpq	$0x1, %rax
-               	jne	<addr>
-               	cmpb	$0x71, 0x30(%rsp)
-               	je	<addr>
-               	movl	$0x20, %eax
-               	jmp	<addr>
-               	leaq	0x30(%rsp), %rdi
-               	movl	$0x72, %esi
-               	leaq	0x8(%rsp), %rdx
-               	callq	<addr>
-               	cmpq	$0x1, %rax
-               	jne	<addr>
-               	cmpb	$0x72, 0x30(%rsp)
-               	je	<addr>
-               	movl	$0x21, %eax
-               	jmp	<addr>
-               	xorl	%eax, %eax
                	jmp	<addr>
                	movl	$0x1e, %edi
                	callq	<addr>

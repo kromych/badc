@@ -176,11 +176,11 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     terminator Bz { cond=v188, target=b3, fall=b2 }
   block 2  start_pc=0
     v192 Imm(9)                                           -> x0
-    v193 LifetimeEnd(0)                                   -> -
-    v194 LifetimeEnd(0)                                   -> -
-    v195 LifetimeEnd(0)                                   -> -
-    v196 LifetimeEnd(0)                                   -> -
-    v197 LifetimeEnd(0)                                   -> -
+    v193 Imm(0)                                           -> -
+    v194 Imm(0)                                           -> -
+    v195 Imm(0)                                           -> -
+    v196 Imm(0)                                           -> -
+    v197 Imm(0)                                           -> -
     terminator Return(v192)
   block 3  start_pc=0
     v198 Imm(0)                                           -> -
@@ -213,11 +213,11 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v225 Imm(0)                                           -> -
     v226 Imm(0)                                           -> -
     v227 Imm(0)                                           -> x0
-    v228 LifetimeEnd(0)                                   -> -
-    v229 LifetimeEnd(0)                                   -> -
-    v230 LifetimeEnd(0)                                   -> -
-    v231 LifetimeEnd(0)                                   -> -
-    v232 LifetimeEnd(0)                                   -> -
+    v228 Imm(0)                                           -> -
+    v229 Imm(0)                                           -> -
+    v230 Imm(0)                                           -> -
+    v231 Imm(0)                                           -> -
+    v232 Imm(0)                                           -> -
     terminator Return(v227)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

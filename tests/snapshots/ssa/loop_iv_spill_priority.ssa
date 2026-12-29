@@ -49,78 +49,74 @@ fn ent_pc=0 n_params=2 variadic=false locals=0
   block 1  start_pc=0
     v47  Imm(0)                                           -> -
     v48  BinopI { op=and, lhs=v42, rhs_imm=7 }            -> x2
-    v49  LoadIndexed { base=v1, index=v48, scale=4, kind=U32 } -> x2
-    v50  BinopI { op=add, lhs=v42, rhs_imm=1 }            -> x6
-    v51  Binop { op=mul, lhs=v49, rhs=v50 }               -> x2
+    v49  LoadIndexed { base=v1, index=v48, scale=4, kind=U32 } -> x6
+    v50  BinopI { op=add, lhs=v42, rhs_imm=1 }            -> x2
+    v51  Binop { op=mul, lhs=v49, rhs=v50 }               -> x6
     v52  Binop { op=add, lhs=v43, rhs=v51 }               -> x0
     v53  Imm(0)                                           -> -
-    v54  BinopI { op=shl, lhs=v52, rhs_imm=1 }            -> x2
+    v54  BinopI { op=shl, lhs=v52, rhs_imm=1 }            -> x6
     v55  Binop { op=xor, lhs=v52, rhs=v54 }               -> x0
     v56  Imm(0)                                           -> -
-    v57  Binop { op=add, lhs=v55, rhs=v42 }               -> x6
+    v57  Binop { op=add, lhs=v55, rhs=v42 }               -> x8
     v58  Imm(0)                                           -> -
-    v59  BinopI { op=add, lhs=v42, rhs_imm=1 }            -> x2
+    v59  Imm(0)                                           -> -
     v60  Imm(0)                                           -> -
-    v61  Imm(0)                                           -> -
-    v62  BinopI { op=and, lhs=v59, rhs_imm=7 }            -> x0
-    v63  LoadIndexed { base=v1, index=v62, scale=4, kind=U32 } -> x0
-    v64  BinopI { op=add, lhs=v42, rhs_imm=2 }            -> x8
-    v65  Binop { op=mul, lhs=v63, rhs=v64 }               -> x0
-    v66  Binop { op=add, lhs=v57, rhs=v65 }               -> x0
-    v67  Imm(0)                                           -> -
-    v68  BinopI { op=shl, lhs=v66, rhs_imm=1 }            -> x6
-    v69  Binop { op=xor, lhs=v66, rhs=v68 }               -> x0
-    v70  Imm(0)                                           -> -
-    v71  Binop { op=add, lhs=v69, rhs=v59 }               -> x6
+    v61  BinopI { op=and, lhs=v50, rhs_imm=7 }            -> x0
+    v62  LoadIndexed { base=v1, index=v61, scale=4, kind=U32 } -> x6
+    v63  BinopI { op=add, lhs=v42, rhs_imm=2 }            -> x0
+    v64  Binop { op=mul, lhs=v62, rhs=v63 }               -> x6
+    v65  Binop { op=add, lhs=v57, rhs=v64 }               -> x6
+    v66  Imm(0)                                           -> -
+    v67  BinopI { op=shl, lhs=v65, rhs_imm=1 }            -> x8
+    v68  Binop { op=xor, lhs=v65, rhs=v67 }               -> x6
+    v69  Imm(0)                                           -> -
+    v70  Binop { op=add, lhs=v68, rhs=v50 }               -> x8
+    v71  Imm(0)                                           -> -
     v72  Imm(0)                                           -> -
-    v73  BinopI { op=add, lhs=v42, rhs_imm=2 }            -> x2
-    v74  Imm(0)                                           -> -
-    v75  Imm(0)                                           -> -
-    v76  BinopI { op=and, lhs=v73, rhs_imm=7 }            -> x0
-    v77  LoadIndexed { base=v1, index=v76, scale=4, kind=U32 } -> x0
-    v78  BinopI { op=add, lhs=v42, rhs_imm=3 }            -> x8
-    v79  Binop { op=mul, lhs=v77, rhs=v78 }               -> x0
-    v80  Binop { op=add, lhs=v71, rhs=v79 }               -> x0
-    v81  Imm(0)                                           -> -
-    v82  BinopI { op=shl, lhs=v80, rhs_imm=1 }            -> x6
-    v83  Binop { op=xor, lhs=v80, rhs=v82 }               -> x0
+    v73  Imm(0)                                           -> -
+    v74  BinopI { op=and, lhs=v63, rhs_imm=7 }            -> x2
+    v75  LoadIndexed { base=v1, index=v74, scale=4, kind=U32 } -> x6
+    v76  BinopI { op=add, lhs=v42, rhs_imm=3 }            -> x2
+    v77  Binop { op=mul, lhs=v75, rhs=v76 }               -> x6
+    v78  Binop { op=add, lhs=v70, rhs=v77 }               -> x6
+    v79  Imm(0)                                           -> -
+    v80  BinopI { op=shl, lhs=v78, rhs_imm=1 }            -> x8
+    v81  Binop { op=xor, lhs=v78, rhs=v80 }               -> x6
+    v82  Imm(0)                                           -> -
+    v83  Binop { op=add, lhs=v81, rhs=v63 }               -> x6
     v84  Imm(0)                                           -> -
-    v85  Binop { op=add, lhs=v83, rhs=v73 }               -> x6
+    v85  Imm(0)                                           -> -
     v86  Imm(0)                                           -> -
-    v87  BinopI { op=add, lhs=v42, rhs_imm=3 }            -> x2
-    v88  Imm(0)                                           -> -
-    v89  Imm(0)                                           -> -
-    v90  BinopI { op=and, lhs=v87, rhs_imm=7 }            -> x0
-    v91  LoadIndexed { base=v1, index=v90, scale=4, kind=U32 } -> x0
-    v92  BinopI { op=add, lhs=v42, rhs_imm=4 }            -> x8
-    v93  Binop { op=mul, lhs=v91, rhs=v92 }               -> x0
-    v94  Binop { op=add, lhs=v85, rhs=v93 }               -> x0
+    v87  BinopI { op=and, lhs=v76, rhs_imm=7 }            -> x0
+    v88  LoadIndexed { base=v1, index=v87, scale=4, kind=U32 } -> x0
+    v89  BinopI { op=add, lhs=v42, rhs_imm=4 }            -> x1
+    v90  Binop { op=mul, lhs=v88, rhs=v89 }               -> x0
+    v91  Binop { op=add, lhs=v83, rhs=v90 }               -> x0
+    v92  Imm(0)                                           -> -
+    v93  BinopI { op=shl, lhs=v91, rhs_imm=1 }            -> x6
+    v94  Binop { op=xor, lhs=v91, rhs=v93 }               -> x0
     v95  Imm(0)                                           -> -
-    v96  BinopI { op=shl, lhs=v94, rhs_imm=1 }            -> x6
-    v97  Binop { op=xor, lhs=v94, rhs=v96 }               -> x0
+    v96  Binop { op=add, lhs=v94, rhs=v76 }               -> x0
+    v97  Imm(0)                                           -> -
     v98  Imm(0)                                           -> -
-    v99  Binop { op=add, lhs=v97, rhs=v87 }               -> x0
-    v100 Imm(0)                                           -> -
-    v101 BinopI { op=add, lhs=v42, rhs_imm=4 }            -> x1
-    v102 Imm(0)                                           -> -
     terminator Jmp(b2)
   block 2  start_pc=0
-    v42  Phi { incoming=[b0:v6, b1:v101], kind=I64 }      -> x1
-    v43  Phi { incoming=[b0:v6, b1:v99], kind=I64 }       -> x0
+    v42  Phi { incoming=[b0:v6, b1:v89], kind=I64 }       -> x1
+    v43  Phi { incoming=[b0:v6, b1:v96], kind=I64 }       -> x0
     v44  BinopI { op=and, lhs=v42, rhs_imm=4294967295 }   -> -
     v45  Imm(1000)                                        -> -
     v46  BinopI { op=ult, lhs=v42, rhs_imm=1000 }         -> x2 [cmp32]
     terminator Bz { cond=v46, target=b3, fall=b1 }
   block 3  start_pc=0
-    v103 Binop { op=xor, lhs=v43, rhs=v8 }                -> x0
-    v104 Binop { op=xor, lhs=v103, rhs=v12 }              -> x0
-    v105 Binop { op=xor, lhs=v104, rhs=v16 }              -> x0
-    v106 Binop { op=xor, lhs=v105, rhs=v20 }              -> x0
-    v107 Binop { op=xor, lhs=v106, rhs=v24 }              -> x0
-    v108 Binop { op=xor, lhs=v107, rhs=v28 }              -> x0
-    v109 Binop { op=xor, lhs=v108, rhs=v32 }              -> x0
-    v110 Binop { op=xor, lhs=v109, rhs=v36 }              -> x0
-    terminator Return(v110)
+    v99  Binop { op=xor, lhs=v43, rhs=v8 }                -> x0
+    v100 Binop { op=xor, lhs=v99, rhs=v12 }               -> x0
+    v101 Binop { op=xor, lhs=v100, rhs=v16 }              -> x0
+    v102 Binop { op=xor, lhs=v101, rhs=v20 }              -> x0
+    v103 Binop { op=xor, lhs=v102, rhs=v24 }              -> x0
+    v104 Binop { op=xor, lhs=v103, rhs=v28 }              -> x0
+    v105 Binop { op=xor, lhs=v104, rhs=v32 }              -> x0
+    v106 Binop { op=xor, lhs=v105, rhs=v36 }              -> x0
+    terminator Return(v106)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=main
 fn ent_pc=1 n_params=0 variadic=false locals=4
@@ -139,7 +135,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=4
     v10  BinopI { op=and, lhs=v6, rhs_imm=255 }           -> x0
     v11  Extend { value=v10, kind=I32 }                   -> -
     v12  Extend { value=v10, kind=I32 }                   -> -
-    v13  LifetimeEnd(-4)                                  -> -
+    v13  Imm(0)                                           -> -
     terminator Return(v10)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

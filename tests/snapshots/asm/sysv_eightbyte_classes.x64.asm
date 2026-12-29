@@ -33,10 +33,9 @@ Disassembly of section .text:
                	retq
 
 <take_b2>:
-               	imulq	$0x64, %rsi, %rax
-               	xorps	%xmm1, %xmm1
-               	cvtsi2sd	%rax, %xmm1
-               	vfmadd132sd	<rip>, %xmm1, %xmm0 # xmm0 = (xmm0 * mem) + xmm1
+               	movsd	<rip>, %xmm1
+               	movsd	<rip>, %xmm2
+               	vfmadd213sd	%xmm1, %xmm2, %xmm0 # xmm0 = (xmm2 * xmm0) + xmm1
                	cvttsd2si	%xmm0, %rax
                	addq	$0x2, %rax
                	retq
@@ -195,11 +194,11 @@ Disassembly of section .text:
                	leaq	0x20(%rsp), %rcx
                	movups	(%rax), %xmm14
                	movups	%xmm14, (%rcx)
-               	movss	0x20(%rsp), %xmm0
+               	movss	0x10(%rsp), %xmm0
                	ucomiss	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movss	0x2c(%rsp), %xmm0
+               	movss	0x1c(%rsp), %xmm0
                	ucomiss	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>

@@ -1235,8 +1235,8 @@ Disassembly of section .text:
                	ret
 
 <w_vdup_n_s64>:
-               	ldr	x1, [x1]
-               	str	x1, [x0]
+               	ldr	d0, [x1]
+               	str	d0, [x0]
                	ret
 
 <w_vmovq_n_s64>:
@@ -1268,8 +1268,8 @@ Disassembly of section .text:
                	ret
 
 <w_vdup_n_u64>:
-               	ldr	x1, [x1]
-               	str	x1, [x0]
+               	ldr	d0, [x1]
+               	str	d0, [x0]
                	ret
 
 <w_vmovq_n_u64>:
@@ -1301,8 +1301,8 @@ Disassembly of section .text:
                	ret
 
 <w_vdup_n_p64>:
-               	ldr	x1, [x1]
-               	str	x1, [x0]
+               	ldr	d0, [x1]
+               	str	d0, [x0]
                	ret
 
 <w_vmovq_n_p64>:
@@ -3682,8 +3682,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	zip1	v2.16b, v0.16b, v1.16b
                	zip2	v0.16b, v0.16b, v1.16b
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vuzp_s8>:
@@ -3699,8 +3698,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	uzp1	v2.16b, v0.16b, v1.16b
                	uzp2	v0.16b, v0.16b, v1.16b
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vtrn_s8>:
@@ -3716,8 +3714,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	trn1	v2.16b, v0.16b, v1.16b
                	trn2	v0.16b, v0.16b, v1.16b
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vzip1q_u8>:
@@ -3817,8 +3814,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	zip1	v2.16b, v0.16b, v1.16b
                	zip2	v0.16b, v0.16b, v1.16b
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vuzp_u8>:
@@ -3834,8 +3830,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	uzp1	v2.16b, v0.16b, v1.16b
                	uzp2	v0.16b, v0.16b, v1.16b
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vtrn_u8>:
@@ -3851,8 +3846,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	trn1	v2.16b, v0.16b, v1.16b
                	trn2	v0.16b, v0.16b, v1.16b
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vzip1q_p8>:
@@ -3952,8 +3946,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	zip1	v2.16b, v0.16b, v1.16b
                	zip2	v0.16b, v0.16b, v1.16b
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vuzp_p8>:
@@ -3969,8 +3962,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	uzp1	v2.16b, v0.16b, v1.16b
                	uzp2	v0.16b, v0.16b, v1.16b
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vtrn_p8>:
@@ -3986,8 +3978,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	trn1	v2.16b, v0.16b, v1.16b
                	trn2	v0.16b, v0.16b, v1.16b
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vzip1q_s16>:
@@ -4087,8 +4078,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	zip1	v2.8h, v0.8h, v1.8h
                	zip2	v0.8h, v0.8h, v1.8h
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vuzp_s16>:
@@ -4104,8 +4094,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	uzp1	v2.8h, v0.8h, v1.8h
                	uzp2	v0.8h, v0.8h, v1.8h
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vtrn_s16>:
@@ -4121,8 +4110,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	trn1	v2.8h, v0.8h, v1.8h
                	trn2	v0.8h, v0.8h, v1.8h
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vzip1q_u16>:
@@ -4222,8 +4210,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	zip1	v2.8h, v0.8h, v1.8h
                	zip2	v0.8h, v0.8h, v1.8h
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vuzp_u16>:
@@ -4239,8 +4226,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	uzp1	v2.8h, v0.8h, v1.8h
                	uzp2	v0.8h, v0.8h, v1.8h
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vtrn_u16>:
@@ -4256,8 +4242,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	trn1	v2.8h, v0.8h, v1.8h
                	trn2	v0.8h, v0.8h, v1.8h
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vzip1q_p16>:
@@ -4357,8 +4342,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	zip1	v2.8h, v0.8h, v1.8h
                	zip2	v0.8h, v0.8h, v1.8h
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vuzp_p16>:
@@ -4374,8 +4358,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	uzp1	v2.8h, v0.8h, v1.8h
                	uzp2	v0.8h, v0.8h, v1.8h
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vtrn_p16>:
@@ -4391,8 +4374,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	trn1	v2.8h, v0.8h, v1.8h
                	trn2	v0.8h, v0.8h, v1.8h
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vzip1q_s32>:
@@ -4492,8 +4474,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	zip1	v2.4s, v0.4s, v1.4s
                	zip2	v0.4s, v0.4s, v1.4s
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vuzp_s32>:
@@ -4509,8 +4490,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	uzp1	v2.4s, v0.4s, v1.4s
                	uzp2	v0.4s, v0.4s, v1.4s
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vtrn_s32>:
@@ -4526,8 +4506,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	trn1	v2.4s, v0.4s, v1.4s
                	trn2	v0.4s, v0.4s, v1.4s
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vzip1q_u32>:
@@ -4627,8 +4606,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	zip1	v2.4s, v0.4s, v1.4s
                	zip2	v0.4s, v0.4s, v1.4s
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vuzp_u32>:
@@ -4644,8 +4622,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	uzp1	v2.4s, v0.4s, v1.4s
                	uzp2	v0.4s, v0.4s, v1.4s
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vtrn_u32>:
@@ -4661,8 +4638,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	trn1	v2.4s, v0.4s, v1.4s
                	trn2	v0.4s, v0.4s, v1.4s
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vzip1q_f32>:
@@ -4762,8 +4738,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	zip1	v2.4s, v0.4s, v1.4s
                	zip2	v0.4s, v0.4s, v1.4s
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vuzp_f32>:
@@ -4779,8 +4754,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	uzp1	v2.4s, v0.4s, v1.4s
                	uzp2	v0.4s, v0.4s, v1.4s
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vtrn_f32>:
@@ -4796,8 +4770,7 @@ Disassembly of section .text:
                	ldr	q1, [x2]
                	trn1	v2.4s, v0.4s, v1.4s
                	trn2	v0.4s, v0.4s, v1.4s
-               	str	q2, [x0]
-               	str	q0, [x0, #0x10]
+               	stp	q2, q0, [x0]
                	ret
 
 <w_vzip1q_s64>:

@@ -194,10 +194,10 @@ Disassembly of section .text:
                	str	w17, [x16, #0x18]
                	mov	x17, #-0x80             // =-128
                	str	w17, [x16, #0x1c]
-               	mov	x2, sp
+               	mov	x1, sp
                	movi	d0, #0000000000000000
-               	ldrsw	x3, [x29, #0x10]
-               	cmp	w0, w3
+               	ldrsw	x2, [x29, #0x10]
+               	cmp	w0, w2
                	b.ge	<addr>
                	mov	x17, x1
                	str	x9, [sp, #-0x10]!
@@ -216,8 +216,8 @@ Disassembly of section .text:
                	add	x9, x16, #0x8
                	str	x9, [x17]
                	ldr	x9, [sp], #0x10
-               	mov	x3, x16
-               	ldrsw	x3, [x3]
+               	mov	x2, x16
+               	ldrsw	x2, [x2]
                	mov	x17, x1
                	str	x9, [sp, #-0x10]!
                	ldrsw	x16, [x17, #0x1c]
@@ -235,9 +235,9 @@ Disassembly of section .text:
                	add	x9, x16, #0x8
                	str	x9, [x17]
                	ldr	x9, [sp], #0x10
-               	mov	x4, x16
-               	ldr	d1, [x4]
-               	mov	x17, x2
+               	mov	x3, x16
+               	ldr	d1, [x3]
+               	mov	x17, x1
                	str	x9, [sp, #-0x10]!
                	ldrsw	x16, [x17, #0x1c]
                	cmp	x16, #0x0
@@ -256,16 +256,16 @@ Disassembly of section .text:
                	add	x9, x16, #0x10
                	str	x9, [x17]
                	ldr	x9, [sp], #0x10
-               	mov	x4, x16
-               	ldrb	w4, [x4, #0x3]
-               	scvtf	d2, x3
+               	mov	x3, x16
+               	ldrb	w3, [x3, #0x3]
+               	scvtf	d2, x2
                	fadd	d1, d2, d1
-               	scvtf	d2, x4
+               	scvtf	d2, x3
                	fadd	d1, d1, d2
                	fadd	d0, d0, d1
                	add	x0, x0, #0x1
-               	ldrsw	x3, [x29, #0x10]
-               	cmp	w0, w3
+               	ldrsw	x2, [x29, #0x10]
+               	cmp	w0, w2
                	b.lt	<addr>
                	mov	x0, sp
                	add	sp, sp, #0x20

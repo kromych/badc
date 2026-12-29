@@ -83,11 +83,11 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v77  Imm(5)                                           -> -
     v78  Imm(0)                                           -> -
     v79  Imm(0)                                           -> x0
-    v80  LifetimeEnd(0)                                   -> -
-    v81  LifetimeEnd(0)                                   -> -
-    v82  LifetimeEnd(0)                                   -> -
-    v83  LifetimeEnd(0)                                   -> -
-    v84  LifetimeEnd(0)                                   -> -
+    v80  Imm(0)                                           -> -
+    v81  Imm(0)                                           -> -
+    v82  Imm(0)                                           -> -
+    v83  Imm(0)                                           -> -
+    v84  Imm(0)                                           -> -
     terminator Return(v79)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

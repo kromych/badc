@@ -38,7 +38,7 @@ fn ent_pc=0 n_params=1 variadic=true locals=3
     v26  Intrinsic { kind=VaEnd, args=[v25] }             -> x0
     v27  Extend { value=v10, kind=I32 }                   -> -
     v28  Extend { value=v10, kind=I32 }                   -> -
-    v29  LifetimeEnd(-3)                                  -> -
+    v29  Imm(0)                                           -> -
     terminator Return(v10)
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=main

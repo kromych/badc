@@ -79,12 +79,7 @@ Disassembly of section .text:
                	mov	x2, #0x2                // =2
                	strb	w2, [sp, #0xfff]
                	tst	x0, #0xfff
-               	mov	x0, #0x0                // =0
-               	csel	x1, x0, x1, ne
-               	cbz	x1, <addr>
-               	ldrb	w0, [sp, #0xfff]
-               	cmp	w0, #0x2
-               	cset	x0, eq
+               	csel	x0, xzr, x1, ne
                	mov	sp, x29
                	ldp	x29, x30, [sp], #0x10
                	ret
@@ -110,25 +105,14 @@ Disassembly of section .text:
                	mov	x3, #0x2                // =2
                	strb	w3, [x2]
                	mov	x17, #0x2327            // =8999
-               	add	x3, x0, x17
-               	mov	x4, #0x3                // =3
-               	strb	w4, [x3]
+               	add	x2, x0, x17
+               	mov	x3, #0x3                // =3
+               	strb	w3, [x2]
                	tst	x0, #0x3f
-               	mov	x0, #0x0                // =0
-               	csel	x1, x0, x1, ne
-               	cbz	x1, <addr>
-               	ldrb	w1, [x2]
-               	cmp	w1, #0x2
-               	cset	x1, eq
-               	cbz	x1, <addr>
-               	ldrb	w0, [x3]
-               	cmp	w0, #0x3
-               	cset	x0, eq
+               	csel	x0, xzr, x1, ne
                	mov	sp, x29
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x1, x0
-               	b	<addr>
 
 <nested>:
                	stp	x29, x30, [sp, #-0x10]!
@@ -151,7 +135,7 @@ Disassembly of section .text:
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0xa0
+               	sub	sp, sp, #0x80
                	mov	x16, sp
                	and	sp, x16, #0xffffffffffffffe0
                	mov	x0, sp
@@ -163,12 +147,12 @@ Disassembly of section .text:
                	strh	w3, [sp, #0x7e]
                	and	x0, x0, #0xf
                	cbnz	w0, <addr>
-               	add	x0, sp, #0x80
+               	mov	x0, sp
                	str	x0, [x1, #0x20]
                	mov	x2, #0x7                // =7
-               	str	x2, [sp, #0x80]
+               	str	x2, [sp]
                	mov	x2, #0x8                // =8
-               	str	x2, [sp, #0x98]
+               	str	x2, [sp, #0x18]
                	and	x0, x0, #0xf
                	cbnz	w0, <addr>
                	mov	x0, sp

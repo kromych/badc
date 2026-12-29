@@ -14,44 +14,43 @@ Disassembly of section .text:
                	brk	#0x1
 
 <main>:
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	ldr	x1, [x0]
-               	ldr	w2, [x1]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	ldr	x0, [x1]
+               	ldr	w2, [x0]
                	cmp	w2, #0x4c
                	b.ne	<addr>
-               	ldr	w1, [x1, #0x1c]
-               	cmp	w1, #0x42
+               	ldr	w2, [x0, #0x1c]
+               	cmp	w2, #0x42
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
                	ret
-               	ldr	x1, [x0, #0x8]
-               	ldr	w2, [x1, #0x1c]
-               	cmp	w2, #0x46
+               	ldr	x2, [x1, #0x8]
+               	ldr	w3, [x2, #0x1c]
+               	cmp	w3, #0x46
                	b.ne	<addr>
-               	ldr	w2, [x1, #0x20]
-               	cmp	w2, #0x6c
+               	ldr	w3, [x2, #0x20]
+               	cmp	w3, #0x6c
                	b.ne	<addr>
-               	ldr	w1, [x1, #0x30]
-               	cmp	w1, #0x79
+               	ldr	w3, [x2, #0x30]
+               	cmp	w3, #0x79
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
                	ret
-               	ldr	x1, [x0, #0x10]
-               	ldr	w2, [x1]
-               	cmp	w2, #0x43
+               	ldr	x1, [x1, #0x10]
+               	ldr	w3, [x1]
+               	cmp	w3, #0x43
                	b.ne	<addr>
-               	ldr	w2, [x1, #0x4]
-               	cmp	w2, #0x44
+               	ldr	w3, [x1, #0x4]
+               	cmp	w3, #0x44
                	b.ne	<addr>
-               	ldr	w2, [x1, #0x8]
-               	cbz	w2, <addr>
+               	ldr	w3, [x1, #0x8]
+               	cbz	w3, <addr>
                	mov	x0, #0x3                // =3
                	ret
-               	ldp	x2, x0, [x0]
-               	cmp	x2, x0
+               	cmp	x0, x2
                	b.eq	<addr>
-               	cmp	x0, x1
+               	cmp	x2, x1
                	b.ne	<addr>
                	mov	x0, #0x4                // =4
                	ret

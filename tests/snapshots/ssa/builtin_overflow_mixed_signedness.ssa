@@ -31,7 +31,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v25  Imm(0)                                           -> -
     v26  Imm(0)                                           -> -
     v27  Imm(0)                                           -> -
-    v28  LifetimeEnd(-1)                                  -> -
+    v28  Imm(0)                                           -> -
     v29  Imm(0)                                           -> -
     v30  Undef                                            -> -
     v31  Imm(0)                                           -> -
@@ -60,7 +60,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v54  Imm(0)                                           -> -
     v55  Imm(0)                                           -> -
     v56  Imm(0)                                           -> -
-    v57  LifetimeEnd(-1)                                  -> -
+    v57  Imm(0)                                           -> -
     v58  Imm(0)                                           -> -
     v59  Undef                                            -> -
     v60  Imm(0)                                           -> -
@@ -77,7 +77,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v71  Imm(0)                                           -> -
     v72  Imm(0)                                           -> -
     v73  Imm(0)                                           -> -
-    v74  LifetimeEnd(-1)                                  -> -
+    v74  Imm(0)                                           -> -
     v75  Imm(0)                                           -> -
     v76  Undef                                            -> -
     v77  Imm(0)                                           -> -
@@ -93,7 +93,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v87  Imm(0)                                           -> -
     v88  Imm(0)                                           -> -
     v89  Imm(0)                                           -> -
-    v90  LifetimeEnd(-1)                                  -> -
+    v90  Imm(0)                                           -> -
     v91  Imm(0)                                           -> -
     v92  Undef                                            -> -
     v93  Imm(0)                                           -> -
@@ -157,7 +157,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v151 Imm(0)                                           -> -
     v152 Imm(0)                                           -> -
     v153 Imm(0)                                           -> -
-    v154 LifetimeEnd(-1)                                  -> -
+    v154 Imm(0)                                           -> -
     v155 Imm(0)                                           -> -
     v156 Undef                                            -> -
     v157 Imm(0)                                           -> -
@@ -221,7 +221,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v215 Imm(0)                                           -> -
     v216 Imm(0)                                           -> -
     v217 Imm(0)                                           -> -
-    v218 LifetimeEnd(-1)                                  -> -
+    v218 Imm(0)                                           -> -
     v219 Imm(0)                                           -> -
     v220 Undef                                            -> -
     v221 Imm(0)                                           -> -
@@ -253,7 +253,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v247 Imm(0)                                           -> -
     v248 Imm(0)                                           -> -
     v249 Imm(0)                                           -> -
-    v250 LifetimeEnd(-1)                                  -> -
+    v250 Imm(0)                                           -> -
     v251 Imm(0)                                           -> -
     v252 Undef                                            -> -
     v253 Imm(0)                                           -> -
@@ -274,7 +274,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v268 Imm(0)                                           -> -
     v269 Imm(0)                                           -> -
     v270 Imm(0)                                           -> -
-    v271 LifetimeEnd(-1)                                  -> -
+    v271 Imm(0)                                           -> -
     v272 Imm(0)                                           -> -
     v273 Undef                                            -> -
     v274 Imm(0)                                           -> -
@@ -294,7 +294,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v288 Imm(0)                                           -> -
     v289 Imm(0)                                           -> -
     v290 Imm(0)                                           -> -
-    v291 LifetimeEnd(-1)                                  -> -
+    v291 Imm(0)                                           -> -
     v292 Imm(0)                                           -> -
     v293 Undef                                            -> -
     v294 Imm(0)                                           -> -
@@ -326,7 +326,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v320 Imm(0)                                           -> -
     v321 Imm(0)                                           -> -
     v322 Imm(0)                                           -> -
-    v323 LifetimeEnd(-1)                                  -> -
+    v323 Imm(0)                                           -> -
     v324 Imm(0)                                           -> -
     v325 Undef                                            -> -
     v326 Imm(0)                                           -> -
@@ -358,7 +358,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v352 Imm(0)                                           -> -
     v353 Imm(0)                                           -> -
     v354 Imm(0)                                           -> -
-    v355 LifetimeEnd(-1)                                  -> -
+    v355 Imm(0)                                           -> -
     v356 Imm(0)                                           -> -
     v357 Undef                                            -> -
     v358 Imm(0)                                           -> -
@@ -390,7 +390,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v384 Imm(0)                                           -> -
     v385 Imm(0)                                           -> -
     v386 Imm(0)                                           -> -
-    v387 LifetimeEnd(-1)                                  -> -
+    v387 Imm(0)                                           -> -
     v388 Imm(0)                                           -> -
     v389 Undef                                            -> -
     v390 Imm(0)                                           -> -
@@ -420,7 +420,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v414 Imm(0)                                           -> -
     v415 Imm(0)                                           -> -
     v416 Imm(0)                                           -> -
-    v417 LifetimeEnd(-1)                                  -> -
+    v417 Imm(0)                                           -> -
     v418 Imm(0)                                           -> -
     v419 Undef                                            -> -
     v420 Imm(0)                                           -> -
@@ -452,7 +452,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v446 Imm(0)                                           -> -
     v447 Imm(0)                                           -> -
     v448 Imm(0)                                           -> -
-    v449 LifetimeEnd(-1)                                  -> -
+    v449 Imm(0)                                           -> -
     v450 Imm(0)                                           -> -
     v451 Undef                                            -> -
     v452 Imm(0)                                           -> -
@@ -484,7 +484,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v478 Imm(0)                                           -> -
     v479 Imm(0)                                           -> -
     v480 Imm(0)                                           -> -
-    v481 LifetimeEnd(-1)                                  -> -
+    v481 Imm(0)                                           -> -
     v482 Imm(0)                                           -> -
     v483 Undef                                            -> -
     v484 Imm(0)                                           -> -
@@ -505,7 +505,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v499 Imm(0)                                           -> -
     v500 Imm(0)                                           -> -
     v501 Imm(0)                                           -> -
-    v502 LifetimeEnd(-1)                                  -> -
+    v502 Imm(0)                                           -> -
     v503 Imm(0)                                           -> -
     v504 Undef                                            -> -
     v505 Imm(0)                                           -> -
@@ -537,7 +537,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v531 Imm(0)                                           -> -
     v532 Imm(0)                                           -> -
     v533 Imm(0)                                           -> -
-    v534 LifetimeEnd(-1)                                  -> -
+    v534 Imm(0)                                           -> -
     v535 Imm(0)                                           -> -
     v536 Undef                                            -> -
     v537 Imm(0)                                           -> -
@@ -569,7 +569,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v563 Imm(0)                                           -> -
     v564 Imm(0)                                           -> -
     v565 Imm(0)                                           -> -
-    v566 LifetimeEnd(-1)                                  -> -
+    v566 Imm(0)                                           -> -
     v567 Imm(0)                                           -> -
     v568 Undef                                            -> -
     v569 Imm(0)                                           -> -
@@ -633,7 +633,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v627 Imm(0)                                           -> -
     v628 Imm(0)                                           -> -
     v629 Imm(0)                                           -> -
-    v630 LifetimeEnd(-1)                                  -> -
+    v630 Imm(0)                                           -> -
     v631 Imm(0)                                           -> -
     v632 Undef                                            -> -
     v633 Imm(0)                                           -> -
@@ -650,7 +650,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v644 Imm(0)                                           -> -
     v645 Imm(0)                                           -> -
     v646 Imm(0)                                           -> -
-    v647 LifetimeEnd(-1)                                  -> -
+    v647 Imm(0)                                           -> -
     v648 Imm(0)                                           -> -
     v649 Undef                                            -> -
     v650 Imm(0)                                           -> -
@@ -671,7 +671,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v665 Imm(0)                                           -> -
     v666 Imm(0)                                           -> -
     v667 Imm(0)                                           -> -
-    v668 LifetimeEnd(-1)                                  -> -
+    v668 Imm(0)                                           -> -
     v669 Imm(0)                                           -> -
     v670 Undef                                            -> -
     v671 Imm(0)                                           -> -
@@ -692,7 +692,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v686 Imm(0)                                           -> -
     v687 Imm(0)                                           -> -
     v688 Imm(0)                                           -> -
-    v689 LifetimeEnd(-1)                                  -> -
+    v689 Imm(0)                                           -> -
     v690 Imm(0)                                           -> -
     v691 Undef                                            -> -
     v692 Imm(0)                                           -> -
@@ -714,7 +714,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v708 Imm(0)                                           -> -
     v709 Imm(0)                                           -> -
     v710 Imm(0)                                           -> -
-    v711 LifetimeEnd(-1)                                  -> -
+    v711 Imm(0)                                           -> -
     v712 Imm(0)                                           -> -
     v713 Undef                                            -> -
     v714 Imm(0)                                           -> -
@@ -746,7 +746,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v740 Imm(0)                                           -> -
     v741 Imm(0)                                           -> -
     v742 Imm(0)                                           -> -
-    v743 LifetimeEnd(-1)                                  -> -
+    v743 Imm(0)                                           -> -
     v744 Imm(0)                                           -> -
     v745 Undef                                            -> -
     v746 Imm(0)                                           -> -
@@ -804,7 +804,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v798 Imm(0)                                           -> -
     v799 Imm(0)                                           -> -
     v800 Imm(0)                                           -> -
-    v801 LifetimeEnd(-1)                                  -> -
+    v801 Imm(0)                                           -> -
     v802 Imm(0)                                           -> -
     v803 Undef                                            -> -
     v804 Imm(0)                                           -> -
@@ -834,7 +834,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v828 Imm(0)                                           -> -
     v829 Imm(0)                                           -> -
     v830 Imm(0)                                           -> -
-    v831 LifetimeEnd(-1)                                  -> -
+    v831 Imm(0)                                           -> -
     v832 Imm(0)                                           -> -
     v833 Undef                                            -> -
     v834 Imm(0)                                           -> -
@@ -865,7 +865,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v859 Imm(0)                                           -> -
     v860 Imm(0)                                           -> -
     v861 Imm(0)                                           -> -
-    v862 LifetimeEnd(-1)                                  -> -
+    v862 Imm(0)                                           -> -
     v863 Imm(0)                                           -> -
     v864 Undef                                            -> -
     v865 Imm(0)                                           -> -
@@ -900,7 +900,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v894 Imm(0)                                           -> -
     v895 Imm(0)                                           -> -
     v896 Imm(0)                                           -> -
-    v897 LifetimeEnd(-1)                                  -> -
+    v897 Imm(0)                                           -> -
     v898 Imm(0)                                           -> -
     v899 Undef                                            -> -
     v900 Imm(0)                                           -> -
@@ -934,7 +934,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v928 Imm(0)                                           -> -
     v929 Imm(0)                                           -> -
     v930 Imm(0)                                           -> -
-    v931 LifetimeEnd(-1)                                  -> -
+    v931 Imm(0)                                           -> -
     v932 Imm(0)                                           -> -
     v933 Imm(0)                                           -> x0
     terminator Return(v933)

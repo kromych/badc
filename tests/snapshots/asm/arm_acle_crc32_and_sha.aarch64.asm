@@ -34,8 +34,7 @@ Disassembly of section .text:
                	mov	x2, #0x1800000000       // =103079215104
                	str	x1, [sp, #0x160]
                	str	x2, [sp, #0x198]
-               	ldr	q1, [sp, #0x120]
-               	ldr	q0, [sp, #0x130]
+               	ldp	q1, q0, [sp, #0x120]
                	adrp	x4, <addr>
                	add	x4, x4, <lo12>
                	add	x5, sp, #0x110

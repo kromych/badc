@@ -585,17 +585,17 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v579 Imm(0)                                           -> -
     v580 Imm(0)                                           -> -
     v581 Imm(0)                                           -> -
-    v582 LifetimeEnd(-1)                                  -> -
-    v583 LifetimeEnd(-1)                                  -> -
-    v584 LifetimeEnd(-1)                                  -> -
-    v585 LifetimeEnd(-1)                                  -> -
-    v586 LifetimeEnd(-1)                                  -> -
-    v587 LifetimeEnd(-1)                                  -> -
+    v582 Imm(0)                                           -> -
+    v583 Imm(0)                                           -> -
+    v584 Imm(0)                                           -> -
+    v585 Imm(0)                                           -> -
+    v586 Imm(0)                                           -> -
+    v587 Imm(0)                                           -> -
     v588 Imm(0)                                           -> x0
-    v589 LifetimeEnd(-1)                                  -> -
-    v590 LifetimeEnd(-1)                                  -> -
-    v591 LifetimeEnd(-1)                                  -> -
-    v592 LifetimeEnd(-1)                                  -> -
+    v589 Imm(0)                                           -> -
+    v590 Imm(0)                                           -> -
+    v591 Imm(0)                                           -> -
+    v592 Imm(0)                                           -> -
     terminator Return(v588)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

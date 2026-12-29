@@ -227,8 +227,7 @@ Disassembly of section .text:
                	sarq	$0x10, %rcx
                	xorl	%esi, %ecx
                	andq	$0xffff, %rcx           # imm = 0xFFFF
-               	movabsq	$-0xffff0001, %r11      # imm = 0xFFFFFFFF0000FFFF
-               	andq	%r11, %rax
+               	andq	$0xffff, %rax           # imm = 0xFFFF
                	shlq	$0x10, %rcx
                	orq	%rcx, %rax
                	movl	%eax, (%rdi)
@@ -510,12 +509,12 @@ Disassembly of section .text:
                	popq	%r14
                	addq	$0x60, %rsp
                	retq
-               	movl	%ecx, %edx
-               	andl	$0x7, %edx
-               	sarq	$0x3, %rcx
-               	andl	$0x1f, %ecx
-               	leal	(%rdx,%rcx), %esi
-               	movl	0x28(%rsp), %ecx
+               	movl	%ecx, %esi
+               	andl	$0x7, %esi
+               	movq	%rcx, %rdx
+               	sarq	$0x3, %rdx
+               	andl	$0x1f, %edx
+               	addl	%edx, %esi
                	movq	%rcx, %rdx
                	sarq	$0x8, %rdx
                	andl	$0xff, %edx

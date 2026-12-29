@@ -122,8 +122,8 @@ fn ent_pc=0 n_params=2 variadic=false locals=0
     v116 Imm(0)                                           -> -
     v117 VecInsert { vec=v110, value=v114, off=15, kind=I8, bytes=16 } -> d0
     v118 Imm(0)                                           -> -
-    v119 LifetimeEnd(0)                                   -> -
-    v120 LifetimeEnd(0)                                   -> -
+    v119 Imm(0)                                           -> -
+    v120 Imm(0)                                           -> -
     v121 Imm(0)                                           -> -
     v122 AggParts { desc=0, parts=[v117], fp_mask=0x1 }   -> -
     terminator Return(v122)
@@ -165,7 +165,7 @@ fn ent_pc=1 n_params=1 variadic=false locals=0
     v30  Imm(0)                                           -> -
     v31  VecInsert { vec=v25, value=v28, off=12, kind=I32, bytes=16 } -> d0
     v32  Imm(0)                                           -> -
-    v33  LifetimeEnd(0)                                   -> -
+    v33  Imm(0)                                           -> -
     v34  Imm(0)                                           -> -
     v35  AggParts { desc=0, parts=[v31], fp_mask=0x1 }    -> -
     terminator Return(v35)
@@ -253,8 +253,8 @@ fn ent_pc=2 n_params=2 variadic=false locals=0
     v76  VecInsert { vec=v75, value=v72, off=12, kind=I32, bytes=16 } -> d1
     v77  VecInsert { vec=v42, value=v76, off=16, kind=V128, bytes=32 } -> d0
     v78  Imm(0)                                           -> -
-    v79  LifetimeEnd(0)                                   -> -
-    v80  LifetimeEnd(0)                                   -> -
+    v79  Imm(0)                                           -> -
+    v80  Imm(0)                                           -> -
     v81  Imm(0)                                           -> -
     v82  AggParts { desc=0, parts=[v77], fp_mask=0x1 }    -> -
     terminator Return(v82)
@@ -285,8 +285,8 @@ fn ent_pc=3 n_params=2 variadic=false locals=0
     v19  Imm(0)                                           -> -
     v20  VecInsert { vec=v14, value=v17, off=4, kind=I32, bytes=8 } -> d0
     v21  Imm(0)                                           -> -
-    v22  LifetimeEnd(0)                                   -> -
-    v23  LifetimeEnd(0)                                   -> -
+    v22  Imm(0)                                           -> -
+    v23  Imm(0)                                           -> -
     v24  Imm(0)                                           -> -
     v25  AggParts { desc=0, parts=[v20], fp_mask=0x1 }    -> -
     terminator Return(v25)
@@ -324,8 +324,8 @@ fn ent_pc=4 n_params=2 variadic=false locals=0
     v26  Imm(0)                                           -> -
     v27  VecInsert { vec=v20, value=v24, off=12, kind=I32, bytes=16 } -> d0
     v28  Imm(0)                                           -> -
-    v29  LifetimeEnd(0)                                   -> -
-    v30  LifetimeEnd(0)                                   -> -
+    v29  Imm(0)                                           -> -
+    v30  Imm(0)                                           -> -
     v31  Imm(0)                                           -> -
     v32  AggParts { desc=0, parts=[v27], fp_mask=0x1 }    -> -
     terminator Return(v32)
@@ -705,7 +705,7 @@ fn ent_pc=5 n_params=0 variadic=false locals=1
     v368 Imm(0)                                           -> -
     v369 Imm(0)                                           -> -
     v370 Imm(0)                                           -> -
-    v371 LifetimeEnd(0)                                   -> -
+    v371 Imm(0)                                           -> -
     v372 Imm(0)                                           -> -
     v373 Imm(0)                                           -> -
     v374 Imm(0)                                           -> -
@@ -986,7 +986,7 @@ fn ent_pc=5 n_params=0 variadic=false locals=1
     v649 Imm(0)                                           -> -
     v650 Imm(0)                                           -> -
     v651 Imm(0)                                           -> -
-    v652 LifetimeEnd(0)                                   -> -
+    v652 Imm(0)                                           -> -
     v653 Imm(0)                                           -> -
     v654 Imm(0)                                           -> -
     v655 Imm(0)                                           -> -
@@ -1001,7 +1001,7 @@ fn ent_pc=5 n_params=0 variadic=false locals=1
     v664 Imm(0)                                           -> -
     v665 Imm(0)                                           -> -
     v666 Imm(0)                                           -> -
-    v667 LifetimeEnd(0)                                   -> -
+    v667 Imm(0)                                           -> -
     v668 Imm(0)                                           -> -
     v669 Imm(0)                                           -> -
     v670 Imm(0)                                           -> -
@@ -1016,7 +1016,7 @@ fn ent_pc=5 n_params=0 variadic=false locals=1
     v679 Imm(0)                                           -> -
     v680 Imm(0)                                           -> -
     v681 Imm(0)                                           -> -
-    v682 LifetimeEnd(0)                                   -> -
+    v682 Imm(0)                                           -> -
     v683 Imm(0)                                           -> -
     v684 Imm(0)                                           -> -
     v685 Imm(0)                                           -> -
@@ -1334,7 +1334,7 @@ fn ent_pc=5 n_params=0 variadic=false locals=1
     v997 Imm(0)                                           -> -
     v998 Imm(0)                                           -> -
     v999 Imm(0)                                           -> -
-    v1000 LifetimeEnd(0)                                   -> -
+    v1000 Imm(0)                                           -> -
     v1001 Imm(0)                                           -> -
     v1002 Imm(0)                                           -> -
     v1003 Imm(0)                                           -> -
@@ -1382,19 +1382,19 @@ fn ent_pc=5 n_params=0 variadic=false locals=1
     v1047 Copy { value=v1042, fp=false }                   -> -
     v1048 Imm(0)                                           -> -
     v1049 Extend { value=v1042, kind=I32 }                 -> -
-    v1050 LifetimeEnd(0)                                   -> -
-    v1051 LifetimeEnd(0)                                   -> -
-    v1052 LifetimeEnd(0)                                   -> -
-    v1053 LifetimeEnd(0)                                   -> -
-    v1054 LifetimeEnd(-1)                                  -> -
-    v1055 LifetimeEnd(0)                                   -> -
-    v1056 LifetimeEnd(0)                                   -> -
-    v1057 LifetimeEnd(0)                                   -> -
-    v1058 LifetimeEnd(0)                                   -> -
-    v1059 LifetimeEnd(0)                                   -> -
-    v1060 LifetimeEnd(0)                                   -> -
-    v1061 LifetimeEnd(0)                                   -> -
-    v1062 LifetimeEnd(0)                                   -> -
+    v1050 Imm(0)                                           -> -
+    v1051 Imm(0)                                           -> -
+    v1052 Imm(0)                                           -> -
+    v1053 Imm(0)                                           -> -
+    v1054 Imm(0)                                           -> -
+    v1055 Imm(0)                                           -> -
+    v1056 Imm(0)                                           -> -
+    v1057 Imm(0)                                           -> -
+    v1058 Imm(0)                                           -> -
+    v1059 Imm(0)                                           -> -
+    v1060 Imm(0)                                           -> -
+    v1061 Imm(0)                                           -> -
+    v1062 Imm(0)                                           -> -
     terminator Return(v1042)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

@@ -14,23 +14,9 @@ Disassembly of section .text:
                	brk	#0x1
 
 <driver>:
-               	mov	x0, #0x0                // =0
-               	mov	x1, x0
-               	add	x1, x1, #0x1
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x7
-               	b.lt	<addr>
-               	add	x0, x1, x1, lsl #1
-               	lsl	x0, x0, #1
+               	mov	x0, #0x2a               // =42
                	ret
 
 <main>:
-               	mov	x0, #0x0                // =0
-               	mov	x1, x0
-               	add	x1, x1, #0x1
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x7
-               	b.lt	<addr>
-               	add	x0, x1, x1, lsl #1
-               	lsl	x0, x0, #1
+               	mov	x0, #0x2a               // =42
                	ret

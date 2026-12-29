@@ -55,69 +55,38 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
     v49  Imm(1)                                           -> -
     v50  Imm(1)                                           -> -
     v51  Imm(8)                                           -> -
-    v52  Imm(0)                                           -> -
+    v52  Imm(9)                                           -> -
     v53  Imm(0)                                           -> -
-    v54  Imm(9)                                           -> -
-    v55  Imm(0)                                           -> -
-    v56  Imm(0)                                           -> -
-    v57  Imm(0)                                           -> -
-    v58  Imm(5)                                           -> -
+    v54  Imm(7)                                           -> -
+    v55  ImmData(16)                                      -> -
+    v56  Store { addr=v55, disp=0, value=v52, kind=I32 pc_rel } -> -
+    v57  Imm(7)                                           -> -
+    v58  Imm(1)                                           -> -
     v59  Imm(0)                                           -> -
-    v60  Imm(0)                                           -> -
-    v61  Imm(0)                                           -> -
-    v62  Imm(0)                                           -> -
+    v60  ImmData(4)                                       -> -
+    v61  Load { addr=v60, disp=0, kind=I32 pc_rel }       -> x0
+    v62  BinopI { op=eq, lhs=v61, rhs_imm=1000 }          -> x0 [cmp32]
     v63  Imm(0)                                           -> -
-    v64  Imm(7)                                           -> -
-    v65  Imm(0)                                           -> -
-    v66  ImmData(16)                                      -> -
-    v67  Imm(0)                                           -> -
-    v68  Imm(0)                                           -> -
-    v69  Imm(9)                                           -> -
-    v70  Store { addr=v66, disp=0, value=v69, kind=I32 pc_rel } -> -
-    v71  Imm(0)                                           -> -
-    v72  Imm(0)                                           -> -
-    v73  Imm(9)                                           -> -
-    v74  Imm(1)                                           -> -
-    v75  Imm(0)                                           -> -
-    v76  Imm(0)                                           -> -
-    v77  Imm(0)                                           -> -
-    v78  Imm(5)                                           -> -
-    v79  Imm(1)                                           -> -
-    v80  Imm(0)                                           -> -
-    v81  Imm(0)                                           -> -
-    v82  Imm(0)                                           -> -
-    v83  Imm(0)                                           -> -
-    v84  Imm(1)                                           -> -
-    v85  Imm(0)                                           -> -
-    v86  Imm(0)                                           -> -
-    v87  Imm(7)                                           -> -
-    v88  Imm(1)                                           -> -
-    v89  ImmData(4)                                       -> -
-    v90  Load { addr=v89, disp=0, kind=I32 pc_rel }       -> x0
-    v91  BinopI { op=eq, lhs=v90, rhs_imm=1000 }          -> x0 [cmp32]
-    v92  Imm(0)                                           -> -
-    v93  Imm(0)                                           -> -
-    terminator Bz { cond=v91, target=b3, fall=b1 }
+    v64  Imm(0)                                           -> -
+    terminator Bz { cond=v62, target=b3, fall=b1 }
   block 1  start_pc=0
-    v206 ImmData(16)                                      -> -
-    v207 Load { addr=v66, disp=0, kind=I32 pc_rel }       -> -
-    v208 Imm(1)                                           -> -
-    v209 Imm(0)                                           -> -
-    v210 Imm(1)                                           -> -
-    v211 LifetimeEnd(0)                                   -> -
-    v212 LifetimeEnd(0)                                   -> -
-    v213 Imm(1)                                           -> -
-    v214 Imm(0)                                           -> -
+    v173 ImmData(16)                                      -> -
+    v174 Load { addr=v55, disp=0, kind=I32 pc_rel }       -> -
+    v175 Imm(1)                                           -> -
+    v176 Imm(0)                                           -> -
+    v177 Imm(1)                                           -> -
+    v178 Imm(1)                                           -> -
+    v179 Imm(0)                                           -> -
     terminator Jmp(b2)
   block 2  start_pc=0
-    v104 Imm(1)                                           -> -
-    v105 Imm(1)                                           -> -
-    v106 Imm(0)                                           -> -
-    v107 Imm(0)                                           -> x0
-    terminator Return(v107)
+    v75  Imm(1)                                           -> -
+    v76  Imm(1)                                           -> -
+    v77  Imm(0)                                           -> -
+    v78  Imm(0)                                           -> x0
+    terminator Return(v78)
   block 3  start_pc=0
-    v103 Imm(10)                                          -> x0
-    terminator Return(v103)
+    v74  Imm(10)                                          -> x0
+    terminator Return(v74)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

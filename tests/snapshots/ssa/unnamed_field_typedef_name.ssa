@@ -105,10 +105,10 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     terminator Bz { cond=v104, target=b5, fall=b4 }
   block 4  start_pc=0
     v108 Imm(40)                                          -> x0
-    v109 LifetimeEnd(0)                                   -> -
-    v110 LifetimeEnd(0)                                   -> -
-    v111 LifetimeEnd(0)                                   -> -
-    v112 LifetimeEnd(0)                                   -> -
+    v109 Imm(0)                                           -> -
+    v110 Imm(0)                                           -> -
+    v111 Imm(0)                                           -> -
+    v112 Imm(0)                                           -> -
     terminator Return(v108)
   block 5  start_pc=0
     v113 ImmData(40)                                      -> -
@@ -139,17 +139,17 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     terminator Bz { cond=v129, target=b9, fall=b8 }
   block 8  start_pc=0
     v134 Imm(41)                                          -> x0
-    v135 LifetimeEnd(0)                                   -> -
-    v136 LifetimeEnd(0)                                   -> -
-    v137 LifetimeEnd(0)                                   -> -
-    v138 LifetimeEnd(0)                                   -> -
+    v135 Imm(0)                                           -> -
+    v136 Imm(0)                                           -> -
+    v137 Imm(0)                                           -> -
+    v138 Imm(0)                                           -> -
     terminator Return(v134)
   block 9  start_pc=0
     v139 Imm(0)                                           -> x0
-    v140 LifetimeEnd(0)                                   -> -
-    v141 LifetimeEnd(0)                                   -> -
-    v142 LifetimeEnd(0)                                   -> -
-    v143 LifetimeEnd(0)                                   -> -
+    v140 Imm(0)                                           -> -
+    v141 Imm(0)                                           -> -
+    v142 Imm(0)                                           -> -
+    v143 Imm(0)                                           -> -
     terminator Return(v139)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

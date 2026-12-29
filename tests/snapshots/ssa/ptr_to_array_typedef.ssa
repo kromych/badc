@@ -274,13 +274,13 @@ fn ent_pc=4 n_params=0 variadic=false locals=1
     v268 Imm(0)                                           -> -
     v269 Imm(0)                                           -> -
     v270 Imm(0)                                           -> -
-    v271 Imm(0)                                           -> -
+    v271 Imm(15)                                          -> -
     v272 Imm(15)                                          -> -
     v273 Imm(15)                                          -> -
     v274 Imm(15)                                          -> -
     v275 Imm(0)                                           -> -
     v276 Imm(0)                                           -> -
-    v277 Imm(0)                                           -> -
+    v277 Imm(15)                                          -> -
     v278 Imm(15)                                          -> -
     v279 Imm(15)                                          -> -
     v280 Imm(15)                                          -> -
@@ -305,9 +305,9 @@ fn ent_pc=4 n_params=0 variadic=false locals=1
     v299 Imm(42)                                          -> -
     v300 Imm(42)                                          -> -
     v301 Imm(42)                                          -> x0
-    v302 LifetimeEnd(0)                                   -> -
-    v303 LifetimeEnd(-1)                                  -> -
-    v304 LifetimeEnd(0)                                   -> -
+    v302 Imm(0)                                           -> -
+    v303 Imm(0)                                           -> -
+    v304 Imm(0)                                           -> -
     terminator Return(v301)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

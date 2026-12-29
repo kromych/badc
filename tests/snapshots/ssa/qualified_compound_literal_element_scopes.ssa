@@ -394,17 +394,17 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     v388 Imm(0)                                           -> -
     v389 Imm(0)                                           -> -
     v390 Imm(0)                                           -> -
-    v391 LifetimeEnd(0)                                   -> -
-    v392 LifetimeEnd(0)                                   -> -
-    v393 LifetimeEnd(0)                                   -> -
-    v394 LifetimeEnd(0)                                   -> -
-    v395 LifetimeEnd(0)                                   -> -
-    v396 LifetimeEnd(0)                                   -> -
-    v397 LifetimeEnd(0)                                   -> -
-    v398 LifetimeEnd(0)                                   -> -
-    v399 LifetimeEnd(0)                                   -> -
-    v400 LifetimeEnd(0)                                   -> -
-    v401 LifetimeEnd(0)                                   -> -
+    v391 Imm(0)                                           -> -
+    v392 Imm(0)                                           -> -
+    v393 Imm(0)                                           -> -
+    v394 Imm(0)                                           -> -
+    v395 Imm(0)                                           -> -
+    v396 Imm(0)                                           -> -
+    v397 Imm(0)                                           -> -
+    v398 Imm(0)                                           -> -
+    v399 Imm(0)                                           -> -
+    v400 Imm(0)                                           -> -
+    v401 Imm(0)                                           -> -
     v402 Imm(0)                                           -> -
     v403 Imm(0)                                           -> -
     v404 Imm(0)                                           -> x0

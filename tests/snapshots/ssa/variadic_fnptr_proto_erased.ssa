@@ -36,7 +36,7 @@ fn ent_pc=0 n_params=1 variadic=true locals=3
     v24  Imm(0)                                           -> -
     v25  Extend { value=v8, kind=I32 }                    -> -
     v26  Extend { value=v8, kind=I32 }                    -> -
-    v27  LifetimeEnd(-3)                                  -> -
+    v27  Imm(0)                                           -> -
     terminator Return(v8)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=main
@@ -69,9 +69,9 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     terminator Bz { cond=v22, target=b2, fall=b1 }
   block 1  start_pc=0
     v23  Imm(1)                                           -> x0
-    v24  LifetimeEnd(0)                                   -> -
-    v25  LifetimeEnd(0)                                   -> -
-    v26  LifetimeEnd(0)                                   -> -
+    v24  Imm(0)                                           -> -
+    v25  Imm(0)                                           -> -
+    v26  Imm(0)                                           -> -
     terminator Return(v23)
   block 2  start_pc=0
     v27  Imm(0)                                           -> -
@@ -88,9 +88,9 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     terminator Bz { cond=v37, target=b4, fall=b3 }
   block 3  start_pc=0
     v38  Imm(2)                                           -> x0
-    v39  LifetimeEnd(0)                                   -> -
-    v40  LifetimeEnd(0)                                   -> -
-    v41  LifetimeEnd(0)                                   -> -
+    v39  Imm(0)                                           -> -
+    v40  Imm(0)                                           -> -
+    v41  Imm(0)                                           -> -
     terminator Return(v38)
   block 4  start_pc=0
     v42  Imm(0)                                           -> -
@@ -106,15 +106,15 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     terminator Bz { cond=v51, target=b6, fall=b5 }
   block 5  start_pc=0
     v52  Imm(3)                                           -> x0
-    v53  LifetimeEnd(0)                                   -> -
-    v54  LifetimeEnd(0)                                   -> -
-    v55  LifetimeEnd(0)                                   -> -
+    v53  Imm(0)                                           -> -
+    v54  Imm(0)                                           -> -
+    v55  Imm(0)                                           -> -
     terminator Return(v52)
   block 6  start_pc=0
     v56  Imm(0)                                           -> x0
-    v57  LifetimeEnd(0)                                   -> -
-    v58  LifetimeEnd(0)                                   -> -
-    v59  LifetimeEnd(0)                                   -> -
+    v57  Imm(0)                                           -> -
+    v58  Imm(0)                                           -> -
+    v59  Imm(0)                                           -> -
     terminator Return(v56)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

@@ -88,7 +88,7 @@ fn ent_pc=1 n_params=2 variadic=false locals=516
     v58  LocalAddr(-512)                                  -> -
     v59  LoadLocal { off=-512, kind=I8, volatile }        -> x1
     v60  Binop { op=add, lhs=v57, rhs=v59 }               -> x0
-    v61  LifetimeEnd(-512)                                -> -
+    v61  Imm(0)                                           -> -
     terminator Return(v60)
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=main

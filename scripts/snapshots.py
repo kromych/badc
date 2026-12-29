@@ -785,8 +785,12 @@ def access_counts(text: str, arch: str) -> tuple[int, int, int, int]:
 # pays: `check_s16x8` of vector_shifts_by_a_vector_of_counts.c saves three for
 # two and has 3,858 instructions for 3,982, each weighed by 10 to the depth of
 # its loop (0.2659 -> 0.2686).
+#
+# aarch64 0.270 -> 0.277: 17 new fixtures, whose drivers keep tables and counts
+# in registers through the calls that they check, with 63 saves in 200
+# functions. The functions that were there before keep theirs (0.2636 -> 0.2641).
 SAVED_PER_FUNCTION: dict[str, float] = {
-    "aarch64": 0.270,
+    "aarch64": 0.277,
     "x64": 0.426,
 }
 

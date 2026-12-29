@@ -84,70 +84,69 @@ Disassembly of section .text:
                	eor	x0, x0, x17
                	rev	x0, x0
                	str	x0, [sp]
-               	ldr	x0, [sp, #0x8]
-               	rev	x0, x0
-               	ldr	x1, [sp, #0x48]
+               	ldr	x1, [sp, #0x8]
                	rev	x1, x1
-               	ldr	w2, [sp, #0x44]
-               	add	x1, x1, x2
-               	eor	x0, x0, x1
-               	rev	x0, x0
-               	str	x0, [sp, #0x8]
-               	ldr	x0, [sp, #0x10]
-               	rev	x0, x0
-               	ldr	x1, [sp, #0x50]
+               	ldr	x2, [sp, #0x48]
+               	rev	x2, x2
+               	ldr	w5, [sp, #0x44]
+               	add	x2, x2, x5
+               	eor	x1, x1, x2
                	rev	x1, x1
-               	ldr	w2, [sp, #0x48]
-               	add	x1, x1, x2
-               	eor	x0, x0, x1
-               	rev	x0, x0
-               	str	x0, [sp, #0x10]
-               	ldr	x0, [sp, #0x18]
-               	rev	x0, x0
-               	ldr	x1, [sp, #0x58]
+               	str	x1, [sp, #0x8]
+               	ldr	x1, [sp, #0x10]
                	rev	x1, x1
-               	ldr	w2, [sp, #0x4c]
-               	add	x1, x1, x2
-               	eor	x0, x0, x1
-               	rev	x0, x0
-               	str	x0, [sp, #0x18]
-               	ldr	x0, [sp, #0x20]
-               	rev	x0, x0
-               	ldr	x1, [sp, #0x60]
+               	ldr	x2, [sp, #0x50]
+               	rev	x2, x2
+               	ldr	w5, [sp, #0x48]
+               	add	x2, x2, x5
+               	eor	x1, x1, x2
                	rev	x1, x1
-               	ldr	w2, [sp, #0x50]
-               	add	x1, x1, x2
-               	eor	x0, x0, x1
-               	rev	x0, x0
-               	str	x0, [sp, #0x20]
-               	ldr	x0, [sp, #0x28]
-               	rev	x0, x0
-               	ldr	x1, [sp, #0x68]
+               	str	x1, [sp, #0x10]
+               	ldr	x1, [sp, #0x18]
                	rev	x1, x1
-               	ldr	w2, [sp, #0x54]
-               	add	x1, x1, x2
-               	eor	x0, x0, x1
-               	rev	x0, x0
-               	str	x0, [sp, #0x28]
-               	ldr	x0, [sp, #0x30]
-               	rev	x0, x0
-               	ldr	x1, [sp, #0x70]
+               	ldr	x2, [sp, #0x58]
+               	rev	x2, x2
+               	ldr	w5, [sp, #0x4c]
+               	add	x2, x2, x5
+               	eor	x1, x1, x2
                	rev	x1, x1
-               	ldr	w2, [sp, #0x58]
-               	add	x1, x1, x2
-               	eor	x0, x0, x1
-               	rev	x0, x0
-               	str	x0, [sp, #0x30]
-               	ldr	x0, [sp, #0x38]
-               	rev	x0, x0
-               	ldr	x1, [sp, #0x78]
+               	str	x1, [sp, #0x18]
+               	ldr	x1, [sp, #0x20]
                	rev	x1, x1
-               	ldr	w2, [sp, #0x5c]
-               	add	x1, x1, x2
-               	eor	x0, x0, x1
-               	rev	x0, x0
-               	str	x0, [sp, #0x38]
-               	ldr	x0, [sp]
+               	ldr	x2, [sp, #0x60]
+               	rev	x2, x2
+               	ldr	w5, [sp, #0x50]
+               	add	x2, x2, x5
+               	eor	x1, x1, x2
+               	rev	x1, x1
+               	str	x1, [sp, #0x20]
+               	ldr	x1, [sp, #0x28]
+               	rev	x1, x1
+               	ldr	x2, [sp, #0x68]
+               	rev	x2, x2
+               	ldr	w5, [sp, #0x54]
+               	add	x2, x2, x5
+               	eor	x1, x1, x2
+               	rev	x1, x1
+               	str	x1, [sp, #0x28]
+               	ldr	x1, [sp, #0x30]
+               	rev	x1, x1
+               	ldr	x2, [sp, #0x70]
+               	rev	x2, x2
+               	ldr	w5, [sp, #0x58]
+               	add	x2, x2, x5
+               	eor	x1, x1, x2
+               	rev	x1, x1
+               	str	x1, [sp, #0x30]
+               	ldr	x1, [sp, #0x38]
+               	rev	x1, x1
+               	ldr	x2, [sp, #0x78]
+               	rev	x2, x2
+               	ldr	w5, [sp, #0x5c]
+               	add	x2, x2, x5
+               	eor	x1, x1, x2
+               	rev	x1, x1
+               	str	x1, [sp, #0x38]
                	rev	x0, x0
                	mov	x17, #0x626d            // =25197
                	movk	x17, #0x6063, lsl #16

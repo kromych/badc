@@ -120,7 +120,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     v29  BinopI { op=add, lhs=v27, rhs_imm=12 }           -> -
     v30  ImmData(16)                                      -> -
     v31  Imm(12)                                          -> -
-    v32  BinopI { op=add, lhs=v27, rhs_imm=12 }           -> -
+    v32  BinopI { op=add, lhs=v30, rhs_imm=12 }           -> -
     v33  Imm(0)                                           -> -
     terminator Jmp(b1)
   block 1  start_pc=0

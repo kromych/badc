@@ -26,17 +26,16 @@ Disassembly of section .text:
                	int3
 
 <load_le32>:
-               	xorl	%eax, %eax
-               	movq	%rax, %rcx
-               	movzbq	(%rdi,%rax), %rdx
-               	movq	%rax, %rsi
-               	shlq	$0x3, %rsi
-               	shlxq	%rsi, %rdx, %rdx
-               	incq	%rax
-               	orl	%edx, %ecx
-               	cmpl	$0x4, %eax
-               	jl	<addr>
-               	movq	%rcx, %rax
+               	movzbq	(%rdi), %rax
+               	movzbq	0x1(%rdi), %rcx
+               	shll	$0x8, %ecx
+               	orl	%ecx, %eax
+               	movzbq	0x2(%rdi), %rcx
+               	shll	$0x10, %ecx
+               	orl	%ecx, %eax
+               	movzbq	0x3(%rdi), %rcx
+               	shll	$0x18, %ecx
+               	orl	%ecx, %eax
                	retq
 
 <main>:

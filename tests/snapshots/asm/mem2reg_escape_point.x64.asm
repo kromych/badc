@@ -32,25 +32,6 @@ Disassembly of section .text:
 <main>:
                	subq	$0x18, %rsp
                	movl	$0xa, 0x8(%rsp)
-               	xorl	%eax, %eax
-               	movq	%rax, %rdx
-               	movq	%rax, %rcx
-               	jmp	<addr>
-               	addl	$0x1, %cs:(%rcx)
-               	incl	%eax
-               	cmpl	$0x3, %eax
-               	jge	<addr>
-               	addl	0x8(%rsp), %edx
-               	testl	%eax, %eax
-               	jne	<addr>
-               	leaq	0x8(%rsp), %rcx
-               	jmp	<addr>
-               	cmpl	$0x21, %edx
-               	je	<addr>
-               	movl	$0x2, %eax
-               	addq	$0x18, %rsp
-               	retq
-               	movl	$0xa, 0x8(%rsp)
                	leaq	0x8(%rsp), %rdi
                	callq	<addr>
                	movl	0x8(%rsp), %eax

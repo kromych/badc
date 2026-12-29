@@ -39,17 +39,13 @@ Disassembly of section .text:
 
 <post32>:
                	xorl	%eax, %eax
-               	movl	%esi, %ecx
-               	movq	%rcx, %rsi
-               	subq	$0x1, %rsi
+               	subl	$0x1, %esi
                	jb	<addr>
                	leal	(%rax,%rax,4), %eax
                	incq	%rdi
                	movzbq	-0x1(%rdi), %rcx
                	addl	%ecx, %eax
-               	movl	%esi, %ecx
-               	movq	%rcx, %rsi
-               	subq	$0x1, %rsi
+               	subl	$0x1, %esi
                	jae	<addr>
                	retq
 
@@ -92,11 +88,37 @@ Disassembly of section .text:
 
 <kept>:
                	xorl	%eax, %eax
+               	xorl	%ecx, %ecx
+               	leaq	-0x40(%rsi), %r8
+               	cmpq	$0x7fffffbf, %r8        # imm = 0x7FFFFFBF
+               	ja	<addr>
+               	movq	%rsi, %rcx
+               	andq	$-0x20, %rcx
+               	xorl	%eax, %eax
+               	vpxor	%xmm1, %xmm1, %xmm1
+               	vmovaps	%ymm1, %ymm0
+               	leaq	(%rdi,%rax), %r8
+               	vmovups	(%r8), %ymm2
+               	vpsadbw	%ymm1, %ymm2, %ymm2
+               	vpaddq	%ymm2, %ymm0, %ymm0
+               	addq	$0x20, %rax
+               	cmpq	%rcx, %rax
+               	jne	<addr>
+               	vmovdqa	%xmm0, %xmm1
+               	vextracti128	$0x1, %ymm0, %xmm0
+               	vpaddq	%xmm0, %xmm1, %xmm0
+               	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
+               	vpaddq	%xmm1, %xmm0, %xmm0
+               	vmovq	%xmm0, %rax
+               	andq	$0x1f, %rsi
+               	vzeroupper
+               	leaq	(%rdi,%rcx), %r8
                	subq	$0x1, %rsi
                	jb	<addr>
-               	incq	%rdi
-               	movzbq	-0x1(%rdi), %rcx
-               	addq	%rcx, %rax
+               	movzbq	(%r8), %r8
+               	addq	%r8, %rax
+               	incq	%rcx
+               	leaq	(%rdi,%rcx), %r8
                	subq	$0x1, %rsi
                	jae	<addr>
                	movq	%rsi, (%rdx)

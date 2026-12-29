@@ -23,61 +23,18 @@ Disassembly of section .text:
                	ret
 
 <fill>:
-               	mov	x2, #0x0                // =0
-               	cmp	x1, #0x4
-               	b.lt	<addr>
-               	and	x2, x1, #0xfffffffffffffffe
-               	lsl	x4, x2, #3
-               	mov	x3, #0x0                // =0
-               	adrp	x16, <page>
-               	ldr	q0, [x16, #0x30]
-               	mov	x16, #0x2               // =2
-               	dup	v1.2d, x16
-               	mov	x16, #0xa               // =10
-               	dup	v2.2d, x16
-               	add	v3.2d, v0.2d, v2.2d
-               	str	q3, [x0, x3]
-               	add	v0.2d, v0.2d, v1.2d
-               	add	x3, x3, #0x10
-               	cmp	x3, x4
-               	b.ne	<addr>
-               	cmp	x2, x1
-               	b.ge	<addr>
-               	add	x3, x2, #0xa
-               	str	x3, [x0, x2, lsl #3]
-               	add	x2, x2, #0x1
-               	cmp	x2, x1
-               	b.lt	<addr>
+               	mov	x1, #0xa                // =10
+               	str	x1, [x0]
+               	mov	x1, #0xb                // =11
+               	str	x1, [x0, #0x8]
+               	mov	x1, #0xc                // =12
+               	str	x1, [x0, #0x10]
                	ret
 
 <sum>:
-               	mov	x3, x0
-               	mov	x0, #0x0                // =0
-               	cmp	x1, #0x4
-               	b.lt	<addr>
-               	and	x0, x1, #0xfffffffffffffffe
-               	lsl	x4, x0, #3
-               	mov	x2, #0x0                // =0
-               	movi	v0.2d, #0000000000000000
-               	ldr	q1, [x3, x2]
-               	add	v0.2d, v0.2d, v1.2d
-               	add	x2, x2, #0x10
-               	cmp	x2, x4
-               	b.ne	<addr>
-               	ext	v1.16b, v0.16b, v0.16b, #0x8
-               	add	v0.2d, v0.2d, v1.2d
-               	mov	x2, v0.d[0]
-               	cmp	x0, x1
-               	b.ge	<addr>
-               	ldr	x4, [x3, x0, lsl #3]
-               	add	x2, x2, x4
-               	add	x0, x0, #0x1
-               	cmp	x0, x1
-               	b.lt	<addr>
-               	mov	x0, x2
+               	ldp	x1, x0, [x0]
+               	add	x0, x1, x0
                	ret
-               	mov	x2, x0
-               	b	<addr>
 
 <main>:
                	stp	x29, x30, [sp, #-0x10]!

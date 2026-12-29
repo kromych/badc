@@ -45,8 +45,8 @@ fn ent_pc=1 n_params=1 variadic=false locals=1
     v17  StoreLocal { off=-14, disp=40, value=v6, kind=I64 } -> -
     v18  Imm(217020518514230019)                          -> -
     v19  StoreLocal { off=-14, disp=48, value=v6, kind=I64 } -> -
-    v20  Imm(217020518514230019)                          -> x0
-    v21  StoreLocal { off=-14, disp=56, value=v20, kind=I64 } -> -
+    v20  Imm(217020518514230019)                          -> -
+    v21  StoreLocal { off=-14, disp=56, value=v6, kind=I64 } -> -
     v22  Imm(0)                                           -> -
     v23  Imm(0)                                           -> -
     v24  Imm(0)                                           -> -
@@ -90,7 +90,7 @@ fn ent_pc=1 n_params=1 variadic=false locals=1
     v62  Extend { value=v61, kind=I32 }                   -> -
     v63  Binop { op=or, lhs=v53, rhs=v61 }                -> x0
     v64  Extend { value=v63, kind=I32 }                   -> -
-    v65  LifetimeEnd(-14)                                 -> -
+    v65  Imm(0)                                           -> -
     terminator Return(v63)
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=output_after_the_writes
@@ -177,8 +177,8 @@ fn ent_pc=2 n_params=1 variadic=false locals=1
     v73  Extend { value=v72, kind=I32 }                   -> -
     v74  Binop { op=or, lhs=v64, rhs=v72 }                -> x0
     v75  Extend { value=v74, kind=I32 }                   -> -
-    v76  LifetimeEnd(-11)                                 -> -
-    v77  LifetimeEnd(-12)                                 -> -
+    v76  Imm(0)                                           -> -
+    v77  Imm(0)                                           -> -
     terminator Return(v74)
   block 3  start_pc=0
     terminator Jmp(b2)
@@ -207,8 +207,8 @@ fn ent_pc=3 n_params=1 variadic=false locals=1
     v17  StoreLocal { off=-13, disp=40, value=v6, kind=I64 } -> -
     v18  Imm(217020518514230019)                          -> -
     v19  StoreLocal { off=-13, disp=48, value=v6, kind=I64 } -> -
-    v20  Imm(217020518514230019)                          -> x0
-    v21  StoreLocal { off=-13, disp=56, value=v20, kind=I64 } -> -
+    v20  Imm(217020518514230019)                          -> -
+    v21  StoreLocal { off=-13, disp=56, value=v6, kind=I64 } -> -
     v22  Imm(0)                                           -> -
     v23  Imm(0)                                           -> -
     v24  Intrinsic { kind=Alloca, args=[v1] }             -> x14
@@ -251,7 +251,7 @@ fn ent_pc=3 n_params=1 variadic=false locals=1
     v61  Extend { value=v60, kind=I32 }                   -> -
     v62  Binop { op=or, lhs=v52, rhs=v60 }                -> x0
     v63  Extend { value=v62, kind=I32 }                   -> -
-    v64  LifetimeEnd(-13)                                 -> -
+    v64  Imm(0)                                           -> -
     terminator Return(v62)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=byte_register_among_all
@@ -278,8 +278,8 @@ fn ent_pc=4 n_params=1 variadic=false locals=1
     v17  StoreLocal { off=-13, disp=40, value=v6, kind=I64 } -> -
     v18  Imm(217020518514230019)                          -> -
     v19  StoreLocal { off=-13, disp=48, value=v6, kind=I64 } -> -
-    v20  Imm(217020518514230019)                          -> x0
-    v21  StoreLocal { off=-13, disp=56, value=v20, kind=I64 } -> -
+    v20  Imm(217020518514230019)                          -> -
+    v21  StoreLocal { off=-13, disp=56, value=v6, kind=I64 } -> -
     v22  Imm(0)                                           -> -
     v23  Imm(0)                                           -> -
     v24  Intrinsic { kind=Alloca, args=[v1] }             -> x1
@@ -322,7 +322,7 @@ fn ent_pc=4 n_params=1 variadic=false locals=1
     v61  Extend { value=v60, kind=I32 }                   -> -
     v62  Binop { op=or, lhs=v52, rhs=v60 }                -> x0
     v63  Extend { value=v62, kind=I32 }                   -> -
-    v64  LifetimeEnd(-13)                                 -> -
+    v64  Imm(0)                                           -> -
     terminator Return(v62)
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=operand_names_a_candidate
@@ -349,8 +349,8 @@ fn ent_pc=5 n_params=1 variadic=false locals=1
     v17  StoreLocal { off=-14, disp=40, value=v6, kind=I64 } -> -
     v18  Imm(217020518514230019)                          -> -
     v19  StoreLocal { off=-14, disp=48, value=v6, kind=I64 } -> -
-    v20  Imm(217020518514230019)                          -> x0
-    v21  StoreLocal { off=-14, disp=56, value=v20, kind=I64 } -> -
+    v20  Imm(217020518514230019)                          -> -
+    v21  StoreLocal { off=-14, disp=56, value=v6, kind=I64 } -> -
     v22  Imm(0)                                           -> -
     v23  Imm(0)                                           -> -
     v24  Intrinsic { kind=Alloca, args=[v1] }             -> x7
@@ -402,7 +402,7 @@ fn ent_pc=5 n_params=1 variadic=false locals=1
     v70  Extend { value=v69, kind=I32 }                   -> -
     v71  Binop { op=or, lhs=v63, rhs=v69 }                -> x0
     v72  Extend { value=v71, kind=I32 }                   -> -
-    v73  LifetimeEnd(-14)                                 -> -
+    v73  Imm(0)                                           -> -
     terminator Return(v71)
 ; --- SSA dump (ok=true) ent_pc=6 ---
 ; name=main

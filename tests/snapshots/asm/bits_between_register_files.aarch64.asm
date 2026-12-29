@@ -48,19 +48,17 @@ Disassembly of section .text:
                	ret
 
 <mix>:
-               	mov	x3, #0x3ff0000000000000 // =4607182418800017408
                	mov	x2, #0x0                // =0
-               	cmp	w2, w1
-               	b.ge	<addr>
+               	fmov	d0, #1.00000000
+               	b	<addr>
                	eor	x3, x3, x2, lsl #40
                	fmov	d0, x3
                	ldr	d1, [x0, x2, lsl #3]
                	fadd	d0, d0, d1
-               	fmov	x3, d0
                	add	x2, x2, #0x1
+               	fmov	x3, d0
                	cmp	w2, w1
                	b.lt	<addr>
-               	fmov	d0, x3
                	ret
 
 <copy_bits>:
@@ -108,18 +106,16 @@ Disassembly of section .text:
                	mov	x1, x20
                	bl	<addr>
                	mov	x0, #0x0                // =0
-               	add	x2, sp, #0x50
                	add	x3, x22, #0x8
                	ldrsb	x4, [x22, x0]
                	ldrsb	x1, [x20, x0]
-               	ldrsb	x5, [x21, x0]
-               	add	x5, x1, x5
+               	ldrsb	x2, [x21, x0]
+               	add	x5, x1, x2
                	sxtb	x5, w5
                	cmp	w4, w5
                	b.ne	<addr>
                	ldrsb	x4, [x3, x0]
-               	ldrsb	x5, [x2, x0]
-               	sub	x1, x1, x5
+               	sub	x1, x1, x2
                	sxtb	x1, w1
                	cmp	w4, w1
                	b.ne	<addr>
@@ -257,134 +253,127 @@ Disassembly of section .text:
                	stp	x16, x17, [x0, #0x10]
                	ldr	x16, [x1, #0x20]
                	str	x16, [x0, #0x20]
-               	mov	x0, #0x3ff0000000000000 // =4607182418800017408
-               	str	x0, [sp, #0xe0]
-               	add	x0, sp, #0x68
-               	add	x1, sp, #0xe0
-               	ldr	x16, [x1]
-               	str	x16, [x0]
+               	mov	x1, #0x3ff0000000000000 // =4607182418800017408
+               	str	x1, [sp, #0xe0]
+               	add	x1, sp, #0x68
+               	add	x2, sp, #0xe0
+               	ldr	x16, [x2]
+               	str	x16, [x1]
                	ldr	d0, [sp, #0x68]
                	str	d0, [sp, #0xe8]
-               	add	x1, sp, #0xe8
-               	ldr	x16, [x1]
-               	str	x16, [x0]
-               	ldr	x1, [sp, #0x68]
-               	fmov	d0, x1
+               	add	x2, sp, #0xe8
+               	ldr	x16, [x2]
+               	str	x16, [x1]
+               	ldr	d0, [sp, #0x68]
                	ldr	d1, [sp, #0x80]
                	fadd	d0, d0, d1
                	str	d0, [sp, #0xf0]
-               	add	x1, sp, #0xf0
-               	ldr	x16, [x1]
-               	str	x16, [x0]
-               	ldr	x1, [sp, #0x68]
-               	str	x1, [sp, #0xf8]
-               	add	x1, sp, #0xf8
-               	ldr	x16, [x1]
-               	str	x16, [x0]
+               	add	x2, sp, #0xf0
+               	ldr	x16, [x2]
+               	str	x16, [x1]
+               	ldr	x2, [sp, #0x68]
+               	str	x2, [sp, #0xf8]
+               	add	x2, sp, #0xf8
+               	ldr	x16, [x2]
+               	str	x16, [x1]
                	ldr	d0, [sp, #0x68]
-               	fmov	x1, d0
-               	eor	x1, x1, #0x10000000000
-               	str	x1, [sp, #0x100]
-               	add	x1, sp, #0x100
-               	ldr	x16, [x1]
-               	str	x16, [x0]
+               	fmov	x2, d0
+               	eor	x2, x2, #0x10000000000
+               	str	x2, [sp, #0x100]
+               	add	x2, sp, #0x100
+               	ldr	x16, [x2]
+               	str	x16, [x1]
                	ldr	d0, [sp, #0x68]
                	str	d0, [sp, #0x108]
-               	add	x1, sp, #0x108
-               	ldr	x16, [x1]
-               	str	x16, [x0]
-               	ldr	x1, [sp, #0x68]
-               	fmov	d0, x1
+               	add	x2, sp, #0x108
+               	ldr	x16, [x2]
+               	str	x16, [x1]
+               	ldr	d0, [sp, #0x68]
                	ldr	d1, [sp, #0x88]
                	fadd	d0, d0, d1
                	str	d0, [sp, #0x110]
-               	add	x1, sp, #0x110
-               	ldr	x16, [x1]
-               	str	x16, [x0]
-               	ldr	x1, [sp, #0x68]
-               	str	x1, [sp, #0x118]
-               	add	x1, sp, #0x118
-               	ldr	x16, [x1]
-               	str	x16, [x0]
+               	add	x2, sp, #0x110
+               	ldr	x16, [x2]
+               	str	x16, [x1]
+               	ldr	x2, [sp, #0x68]
+               	str	x2, [sp, #0x118]
+               	add	x2, sp, #0x118
+               	ldr	x16, [x2]
+               	str	x16, [x1]
                	ldr	d0, [sp, #0x68]
-               	fmov	x1, d0
-               	eor	x1, x1, #0x20000000000
-               	str	x1, [sp, #0x120]
-               	add	x1, sp, #0x120
-               	ldr	x16, [x1]
-               	str	x16, [x0]
+               	fmov	x2, d0
+               	eor	x2, x2, #0x20000000000
+               	str	x2, [sp, #0x120]
+               	add	x2, sp, #0x120
+               	ldr	x16, [x2]
+               	str	x16, [x1]
                	ldr	d0, [sp, #0x68]
                	str	d0, [sp, #0x128]
-               	add	x1, sp, #0x128
-               	ldr	x16, [x1]
-               	str	x16, [x0]
-               	ldr	x1, [sp, #0x68]
-               	fmov	d0, x1
+               	add	x2, sp, #0x128
+               	ldr	x16, [x2]
+               	str	x16, [x1]
+               	ldr	d0, [sp, #0x68]
                	ldr	d1, [sp, #0x90]
                	fadd	d0, d0, d1
                	str	d0, [sp, #0x130]
-               	add	x1, sp, #0x130
-               	ldr	x16, [x1]
-               	str	x16, [x0]
-               	ldr	x1, [sp, #0x68]
-               	str	x1, [sp, #0x138]
-               	add	x1, sp, #0x138
-               	ldr	x16, [x1]
-               	str	x16, [x0]
+               	add	x2, sp, #0x130
+               	ldr	x16, [x2]
+               	str	x16, [x1]
+               	ldr	x2, [sp, #0x68]
+               	str	x2, [sp, #0x138]
+               	add	x2, sp, #0x138
+               	ldr	x16, [x2]
+               	str	x16, [x1]
                	ldr	d0, [sp, #0x68]
-               	fmov	x1, d0
-               	eor	x1, x1, #0x30000000000
-               	str	x1, [sp, #0x140]
-               	add	x1, sp, #0x140
-               	ldr	x16, [x1]
-               	str	x16, [x0]
+               	fmov	x2, d0
+               	eor	x2, x2, #0x30000000000
+               	str	x2, [sp, #0x140]
+               	add	x2, sp, #0x140
+               	ldr	x16, [x2]
+               	str	x16, [x1]
                	ldr	d0, [sp, #0x68]
                	str	d0, [sp, #0x148]
-               	add	x1, sp, #0x148
-               	ldr	x16, [x1]
-               	str	x16, [x0]
-               	ldr	x1, [sp, #0x68]
-               	fmov	d0, x1
+               	add	x2, sp, #0x148
+               	ldr	x16, [x2]
+               	str	x16, [x1]
+               	ldr	d0, [sp, #0x68]
                	ldr	d1, [sp, #0x98]
                	fadd	d0, d0, d1
                	str	d0, [sp, #0x150]
-               	add	x1, sp, #0x150
-               	ldr	x16, [x1]
-               	str	x16, [x0]
-               	ldr	x1, [sp, #0x68]
-               	str	x1, [sp, #0x158]
-               	add	x1, sp, #0x158
-               	ldr	x16, [x1]
-               	str	x16, [x0]
+               	add	x2, sp, #0x150
+               	ldr	x16, [x2]
+               	str	x16, [x1]
+               	ldr	x2, [sp, #0x68]
+               	str	x2, [sp, #0x158]
+               	add	x2, sp, #0x158
+               	ldr	x16, [x2]
+               	str	x16, [x1]
                	ldr	d0, [sp, #0x68]
-               	fmov	x0, d0
-               	eor	x0, x0, #0x40000000000
-               	str	x0, [sp, #0x160]
-               	add	x0, sp, #0x68
-               	add	x1, sp, #0x160
-               	ldr	x16, [x1]
-               	str	x16, [x0]
+               	fmov	x2, d0
+               	eor	x2, x2, #0x40000000000
+               	str	x2, [sp, #0x160]
+               	add	x2, sp, #0x160
+               	ldr	x16, [x2]
+               	str	x16, [x1]
                	ldr	d0, [sp, #0x68]
                	str	d0, [sp, #0x168]
-               	add	x1, sp, #0x168
-               	ldr	x16, [x1]
-               	str	x16, [x0]
-               	ldr	x1, [sp, #0x68]
-               	fmov	d0, x1
+               	add	x2, sp, #0x168
+               	ldr	x16, [x2]
+               	str	x16, [x1]
+               	ldr	d0, [sp, #0x68]
                	ldr	d1, [sp, #0xa0]
                	fadd	d0, d0, d1
                	str	d0, [sp, #0x170]
-               	add	x1, sp, #0x170
-               	ldr	x16, [x1]
-               	str	x16, [x0]
-               	ldr	x1, [sp, #0x68]
-               	str	x1, [sp, #0x178]
-               	add	x1, sp, #0x178
-               	ldr	x16, [x1]
-               	str	x16, [x0]
+               	add	x2, sp, #0x170
+               	ldr	x16, [x2]
+               	str	x16, [x1]
+               	ldr	x2, [sp, #0x68]
+               	str	x2, [sp, #0x178]
+               	add	x2, sp, #0x178
+               	ldr	x16, [x2]
+               	str	x16, [x1]
                	ldr	d16, [sp, #0x68]
                	str	d16, [sp, #0x38]
-               	add	x0, sp, #0x80
                	mov	x1, #0x5                // =5
                	bl	<addr>
                	str	d0, [sp, #0x180]

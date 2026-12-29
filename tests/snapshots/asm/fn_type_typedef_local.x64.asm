@@ -25,22 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<make>:
-               	movslq	%edi, %rax
-               	movl	%eax, %ecx
-               	shll	%ecx
-               	movslq	%ecx, %rdx
-               	retq
-
 <main>:
-               	pushq	%rax
-               	movl	$0x5, %edi
-               	callq	<addr>
-               	cmpq	$0x5, %rax
-               	je	<addr>
-               	movl	$0x4, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

@@ -102,23 +102,6 @@ Disassembly of section .text:
                	mov	x0, #0x8                // =8
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	fmov	s0, #7.00000000
-               	fmov	s1, #-7.00000000
-               	fabs	s1, s1
-               	fcmp	s1, s0
-               	b.eq	<addr>
-               	mov	x0, #0x9                // =9
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x16, #0x42440000        // =1111752704
-               	fmov	s0, w16
-               	fsqrt	s0, s0
-               	fmov	s1, #7.00000000
-               	fcmp	s0, s1
-               	b.eq	<addr>
-               	mov	x0, #0xa                // =10
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	mov	x0, #0x0                // =0
                	ldp	x29, x30, [sp], #0x10
                	ret

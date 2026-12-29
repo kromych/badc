@@ -21,8 +21,8 @@ fn ent_pc=0 n_params=1 variadic=true locals=7
     v15  BinopI { op=add, lhs=v12, rhs_imm=8 }            -> -
     v16  LoadLocal { off=-5, disp=8, kind=F64 }           -> d1
     v17  Binop { op=fadd, lhs=v13, rhs=v16 }              -> d0
-    v18  LifetimeEnd(-5)                                  -> -
-    v19  LifetimeEnd(-3)                                  -> -
+    v18  Imm(0)                                           -> -
+    v19  Imm(0)                                           -> -
     terminator Return(v17)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=main
@@ -51,7 +51,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=2
     v21  Copy { value=v16, fp=false }                     -> -
     v22  Imm(0)                                           -> -
     v23  Extend { value=v16, kind=I32 }                   -> -
-    v24  LifetimeEnd(-2)                                  -> -
+    v24  Imm(0)                                           -> -
     terminator Return(v16)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

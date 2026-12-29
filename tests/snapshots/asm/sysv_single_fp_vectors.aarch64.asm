@@ -41,13 +41,12 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x2, #0x3ff8000000000000 // =4609434218613702656
-               	fmov	d17, x2
-               	fcmp	d2, d17
-               	cset	x3, eq
-               	orr	x3, x3, #0x2
-               	orr	x3, x3, #0x4
-               	cmp	x3, #0x7
+               	fmov	d1, #1.50000000
+               	fcmp	d2, d1
+               	cset	x2, eq
+               	orr	x2, x2, #0x2
+               	orr	x2, x2, #0x4
+               	cmp	x2, #0x7
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
                	add	sp, sp, #0x10
@@ -97,15 +96,6 @@ Disassembly of section .text:
                	cmp	w0, w17
                	b.eq	<addr>
                	mov	x0, #0x9                // =9
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	fmov	d16, x2
-               	mov	x0, v16.d[0]
-               	mov	x17, #0x3ff8000000000000 // =4609434218613702656
-               	cmp	x0, x17
-               	b.eq	<addr>
-               	mov	x0, #0xa                // =10
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret

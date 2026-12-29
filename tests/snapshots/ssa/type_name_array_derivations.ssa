@@ -129,11 +129,11 @@ fn ent_pc=3 n_params=0 variadic=false locals=6
     v123 LocalAddr(-2)                                    -> -
     v124 Imm(0)                                           -> -
     v125 Imm(0)                                           -> -
-    v126 Imm(5)                                           -> -
+    v126 Imm(0)                                           -> -
     v127 Imm(0)                                           -> -
     v128 Imm(0)                                           -> -
     v129 Imm(0)                                           -> -
-    v130 Imm(5)                                           -> -
+    v130 Imm(0)                                           -> -
     v131 Imm(0)                                           -> -
     v132 Imm(0)                                           -> -
     v133 LocalAddr(-1)                                    -> -
@@ -141,7 +141,7 @@ fn ent_pc=3 n_params=0 variadic=false locals=6
     v135 LocalAddr(-1)                                    -> -
     v136 Imm(0)                                           -> -
     v137 Imm(0)                                           -> -
-    v138 Imm(5)                                           -> -
+    v138 Imm(0)                                           -> -
     v139 Imm(0)                                           -> -
     v140 ImmCode(ent_pc=0)                                -> -
     v141 Imm(9)                                           -> -
@@ -168,9 +168,9 @@ fn ent_pc=3 n_params=0 variadic=false locals=6
     v162 Imm(4616189618054758400)                         -> -
     v163 Imm(0)                                           -> -
     v164 Imm(0)                                           -> x0
-    v165 LifetimeEnd(-2)                                  -> -
-    v166 LifetimeEnd(-2)                                  -> -
-    v167 LifetimeEnd(0)                                   -> -
+    v165 Imm(0)                                           -> -
+    v166 Imm(0)                                           -> -
+    v167 Imm(0)                                           -> -
     terminator Return(v164)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

@@ -27,8 +27,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=26
     terminator Bz { cond=v20, target=b2, fall=b1 }
   block 1  start_pc=0
     v21  Imm(1)                                           -> x0
-    v22  LifetimeEnd(-18)                                 -> -
-    v23  LifetimeEnd(-26)                                 -> -
+    v22  Imm(0)                                           -> -
+    v23  Imm(0)                                           -> -
     terminator Return(v21)
   block 2  start_pc=0
     v24  Extend { value=v17, kind=I32 }                   -> -
@@ -48,8 +48,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=26
     v34  CallExt { binding_idx=45, args=[v33], fp_arg_mask=0x0 } -> x0
     v35  Extend { value=v30, kind=I32 }                   -> -
     v36  Extend { value=v30, kind=I32 }                   -> -
-    v37  LifetimeEnd(-18)                                 -> -
-    v38  LifetimeEnd(-26)                                 -> -
+    v37  Imm(0)                                           -> -
+    v38  Imm(0)                                           -> -
     terminator Return(v30)
   block 5  start_pc=0
     v39  LocalAddr(-18)                                   -> -

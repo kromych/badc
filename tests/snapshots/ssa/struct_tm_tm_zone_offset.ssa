@@ -14,8 +14,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=8
     terminator Bnz { cond=v6, target=b2, fall=b1 }
   block 1  start_pc=0
     v8   Imm(4)                                           -> x0
-    v9   LifetimeEnd(-7)                                  -> -
-    v10  LifetimeEnd(-8)                                  -> -
+    v9   Imm(0)                                           -> -
+    v10  Imm(0)                                           -> -
     terminator Return(v8)
   block 2  start_pc=0
     v11  LocalAddr(-7)                                    -> -
@@ -25,8 +25,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=8
     terminator Bnz { cond=v13, target=b4, fall=b3 }
   block 3  start_pc=0
     v15  Imm(5)                                           -> x0
-    v16  LifetimeEnd(-7)                                  -> -
-    v17  LifetimeEnd(-8)                                  -> -
+    v16  Imm(0)                                           -> -
+    v17  Imm(0)                                           -> -
     terminator Return(v15)
   block 4  start_pc=0
     v18  LocalAddr(-7)                                    -> -
@@ -37,13 +37,13 @@ fn ent_pc=0 n_params=0 variadic=false locals=8
     terminator Bz { cond=v22, target=b6, fall=b5 }
   block 5  start_pc=0
     v23  Imm(6)                                           -> x0
-    v24  LifetimeEnd(-7)                                  -> -
-    v25  LifetimeEnd(-8)                                  -> -
+    v24  Imm(0)                                           -> -
+    v25  Imm(0)                                           -> -
     terminator Return(v23)
   block 6  start_pc=0
     v26  Imm(0)                                           -> x0
-    v27  LifetimeEnd(-7)                                  -> -
-    v28  LifetimeEnd(-8)                                  -> -
+    v27  Imm(0)                                           -> -
+    v28  Imm(0)                                           -> -
     terminator Return(v26)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

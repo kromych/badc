@@ -99,22 +99,6 @@ Disassembly of section .text:
                	movl	$0x8, %eax
                	popq	%r11
                	retq
-               	movss	<rip>, %xmm0
-               	vandpd	<rip>, %xmm0, %xmm0
-               	ucomiss	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x9, %eax
-               	popq	%r11
-               	retq
-               	movss	<rip>, %xmm0
-               	sqrtss	%xmm0, %xmm0
-               	ucomiss	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0xa, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
                	popq	%r11
                	retq

@@ -263,32 +263,6 @@ Disassembly of section .text:
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x40
                	ret
-               	mov	x0, #0x0                // =0
-               	mov	x1, x0
-               	mov	x2, x0
-               	add	x3, x0, #0x1
-               	cmp	x3, x0
-               	cset	x0, lo
-               	add	x1, x1, x0
-               	add	x2, x2, #0x1
-               	mov	x0, x3
-               	cmp	x1, #0x0
-               	cset	x3, eq
-               	cmp	x0, #0x5
-               	cset	x4, lo
-               	and	x3, x3, x4
-               	cbnz	x3, <addr>
-               	cmp	w2, #0x5
-               	b.ne	<addr>
-               	mov	x17, #0x5               // =5
-               	eor	x0, x0, x17
-               	orr	x0, x0, x1
-               	cbz	x0, <addr>
-               	mov	x0, #0xe                // =14
-               	ldp	x29, x30, [sp, #0x30]
-               	ldp	x22, x23, [sp, #0x10]
-               	ldp	x20, x21, [sp], #0x40
-               	ret
                	cmp	x20, x21
                	cset	x0, lo
                	cmp	x20, x21

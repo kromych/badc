@@ -319,7 +319,7 @@ fn ent_pc=1 n_params=4 variadic=false locals=0
     v313 Imm(1074943053)                                  -> -
     v314 Imm(77)                                          -> -
     v315 Store { addr=v1, disp=0, value=v314, kind=I8 }   -> -
-    v316 LifetimeEnd(0)                                   -> -
+    v316 Imm(0)                                           -> -
     terminator Return
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=main
@@ -425,7 +425,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=7
     v96  Imm(1)                                           -> -
     v97  LocalAddr(-6)                                    -> -
     v98  Imm(9)                                           -> -
-    v99  BinopI { op=add, lhs=v97, rhs_imm=9 }            -> -
+    v99  BinopI { op=add, lhs=v7, rhs_imm=9 }             -> -
     v100 Imm(9)                                           -> -
     v101 Imm(0)                                           -> -
     v102 Imm(9)                                           -> -
@@ -435,7 +435,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=7
     v106 Imm(1)                                           -> -
     v107 LocalAddr(-6)                                    -> -
     v108 Imm(10)                                          -> -
-    v109 BinopI { op=add, lhs=v97, rhs_imm=10 }           -> -
+    v109 BinopI { op=add, lhs=v7, rhs_imm=10 }            -> -
     v110 Imm(10)                                          -> -
     v111 Imm(185207048)                                   -> -
     v112 Imm(10)                                          -> -
@@ -445,7 +445,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=7
     v116 Imm(1)                                           -> -
     v117 LocalAddr(-6)                                    -> -
     v118 Imm(11)                                          -> -
-    v119 BinopI { op=add, lhs=v97, rhs_imm=11 }           -> -
+    v119 BinopI { op=add, lhs=v7, rhs_imm=11 }            -> -
     v120 Imm(11)                                          -> -
     v121 StoreLocal { off=-6, disp=8, value=v111, kind=I32 } -> -
     v122 Imm(11)                                          -> -
@@ -455,7 +455,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=7
     v126 Imm(1)                                           -> -
     v127 LocalAddr(-6)                                    -> -
     v128 Imm(12)                                          -> -
-    v129 BinopI { op=add, lhs=v97, rhs_imm=12 }           -> -
+    v129 BinopI { op=add, lhs=v7, rhs_imm=12 }            -> -
     v130 Imm(12)                                          -> -
     v131 Imm(0)                                           -> -
     v132 Imm(12)                                          -> -
@@ -465,7 +465,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=7
     v136 Imm(1)                                           -> -
     v137 LocalAddr(-6)                                    -> -
     v138 Imm(13)                                          -> -
-    v139 BinopI { op=add, lhs=v97, rhs_imm=13 }           -> -
+    v139 BinopI { op=add, lhs=v7, rhs_imm=13 }            -> -
     v140 Imm(13)                                          -> -
     v141 Imm(0)                                           -> -
     v142 Imm(13)                                          -> -
@@ -475,7 +475,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=7
     v146 Imm(1)                                           -> -
     v147 LocalAddr(-6)                                    -> -
     v148 Imm(14)                                          -> -
-    v149 BinopI { op=add, lhs=v97, rhs_imm=14 }           -> -
+    v149 BinopI { op=add, lhs=v7, rhs_imm=14 }            -> -
     v150 Imm(14)                                          -> -
     v151 Imm(252579084)                                   -> -
     v152 Imm(14)                                          -> -
@@ -485,7 +485,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=7
     v156 Imm(1)                                           -> -
     v157 LocalAddr(-6)                                    -> -
     v158 Imm(15)                                          -> -
-    v159 BinopI { op=add, lhs=v97, rhs_imm=15 }           -> -
+    v159 BinopI { op=add, lhs=v7, rhs_imm=15 }            -> -
     v160 Imm(15)                                          -> -
     v161 StoreLocal { off=-6, disp=12, value=v151, kind=I32 } -> -
     v162 Imm(15)                                          -> -
@@ -563,9 +563,9 @@ fn ent_pc=2 n_params=0 variadic=false locals=7
     v186 Imm(0)                                           -> -
     v187 LoadLocal { off=-7, kind=U8 }                    -> x0
     v188 Extend { value=v187, kind=I32 }                  -> -
-    v189 LifetimeEnd(-4)                                  -> -
-    v190 LifetimeEnd(-6)                                  -> -
-    v191 LifetimeEnd(-7)                                  -> -
+    v189 Imm(0)                                           -> -
+    v190 Imm(0)                                           -> -
+    v191 Imm(0)                                           -> -
     terminator Return(v187)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

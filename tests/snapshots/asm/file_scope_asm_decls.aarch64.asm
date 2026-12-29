@@ -41,8 +41,7 @@ Disassembly of section .text:
                	sub	x3, x1, x0
                	cmp	x0, x1
                	csel	x0, x2, x3, hi
-               	mov	x17, #0x10000           // =65536
-               	cmp	x0, x17
+               	cmp	x0, #0x10, lsl #12      // =0x10000
                	b.ls	<addr>
                	mov	x0, #0x3                // =3
                	ldp	x29, x30, [sp], #0x10

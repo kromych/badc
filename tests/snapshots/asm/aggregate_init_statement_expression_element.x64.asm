@@ -49,11 +49,22 @@ Disassembly of section .text:
                	cmpl	$0xa1b2c3d4, (%rax)     # imm = 0xA1B2C3D4
                	je	<addr>
                	movl	$0x1, %eax
-               	testl	%eax, %eax
-               	je	<addr>
                	popq	%rbx
                	addq	$0x30, %rsp
                	retq
+               	cmpl	$0x2, 0x4(%rax)
+               	je	<addr>
+               	movl	$0x2, %eax
+               	jmp	<addr>
+               	movl	0x8(%rax), %eax
+               	movl	$0x100, %ecx            # imm = 0x100
+               	cmpl	$0x100, %ebx            # imm = 0x100
+               	cmovgq	%rbx, %rcx
+               	addl	$0x30, %ecx
+               	cmpl	%ecx, %eax
+               	je	<addr>
+               	movl	$0x3, %eax
+               	jmp	<addr>
                	movl	$0x5, 0x28(%rsp)
                	movl	0x28(%rsp), %ebx
                	movl	%ebx, 0x18(%rsp)
@@ -64,11 +75,17 @@ Disassembly of section .text:
                	cmpl	%ebx, (%rax)
                	je	<addr>
                	movl	$0x4, %eax
-               	testl	%eax, %eax
-               	je	<addr>
                	popq	%rbx
                	addq	$0x30, %rsp
                	retq
+               	cmpl	$0x15, 0x4(%rax)
+               	je	<addr>
+               	movl	$0x5, %eax
+               	jmp	<addr>
+               	cmpl	$0x1e, 0x8(%rax)
+               	je	<addr>
+               	movl	$0x6, %eax
+               	jmp	<addr>
                	movl	$0x9, 0x28(%rsp)
                	movl	0x28(%rsp), %ebx
                	movl	%ebx, 0x18(%rsp)
@@ -84,12 +101,6 @@ Disassembly of section .text:
                	cmpl	%ebx, (%rax)
                	je	<addr>
                	movl	$0x7, %eax
-               	testl	%eax, %eax
-               	je	<addr>
-               	popq	%rbx
-               	addq	$0x30, %rsp
-               	retq
-               	xorl	%eax, %eax
                	popq	%rbx
                	addq	$0x30, %rsp
                	retq
@@ -105,29 +116,6 @@ Disassembly of section .text:
                	movl	$0x9, %eax
                	jmp	<addr>
                	xorl	%eax, %eax
-               	jmp	<addr>
-               	cmpl	$0x15, 0x4(%rax)
-               	je	<addr>
-               	movl	$0x5, %eax
-               	jmp	<addr>
-               	cmpl	$0x1e, 0x8(%rax)
-               	je	<addr>
-               	movl	$0x6, %eax
-               	jmp	<addr>
-               	xorl	%eax, %eax
-               	jmp	<addr>
-               	cmpl	$0x2, 0x4(%rax)
-               	je	<addr>
-               	movl	$0x2, %eax
-               	jmp	<addr>
-               	movl	0x8(%rax), %eax
-               	movl	$0x100, %ecx            # imm = 0x100
-               	cmpl	$0x100, %ebx            # imm = 0x100
-               	cmovgq	%rbx, %rcx
-               	addl	$0x30, %ecx
-               	cmpl	%ecx, %eax
-               	je	<addr>
-               	movl	$0x3, %eax
-               	jmp	<addr>
-               	xorl	%eax, %eax
-               	jmp	<addr>
+               	popq	%rbx
+               	addq	$0x30, %rsp
+               	retq

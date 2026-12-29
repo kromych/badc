@@ -242,18 +242,19 @@ Disassembly of section .text:
                	movk	x0, #0x3fc0, lsl #48
                	mov	x1, #0xa                // =10
                	bl	<addr>
+               	lsr	x2, x1, #16
                	str	x0, [sp, #0x60]
-               	strh	w1, [sp, #0x68]
-               	lsr	x0, x1, #16
-               	strh	w0, [sp, #0x6a]
-               	ldrb	w0, [sp, #0x60]
-               	cmp	w0, #0x62
+               	and	x0, x1, #0xffff
+               	strh	w0, [sp, #0x68]
+               	strh	w2, [sp, #0x6a]
+               	ldrb	w1, [sp, #0x60]
+               	cmp	w1, #0x62
                	b.ne	<addr>
                	ldr	s0, [sp, #0x64]
                	fmov	s1, #3.00000000
                	fcmp	s0, s1
                	b.ne	<addr>
-               	sxth	x0, w1
+               	sxth	x0, w0
                	cmp	w0, #0x7
                	b.eq	<addr>
                	mov	x0, #0x6                // =6

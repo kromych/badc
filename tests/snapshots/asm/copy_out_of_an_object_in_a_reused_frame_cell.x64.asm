@@ -27,8 +27,6 @@ Disassembly of section .text:
 
 <copy_second>:
                	subq	$0x18, %rsp
-               	leaq	<rip>, %rax # <addr>
-               	movq	%rax, 0x8(%rsp)
                	leaq	(%rsp), %rax
                	leaq	<rip>, %rcx
                	movups	(%rcx), %xmm14

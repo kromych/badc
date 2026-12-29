@@ -21,36 +21,34 @@ Disassembly of section .text:
                	stp	xzr, xzr, [x0]
                	stp	xzr, xzr, [x0, #0x10]
                	stp	xzr, xzr, [x0, #0x20]
-               	adrp	x5, <page>
-               	add	x5, x5, <lo12>
-               	mov	x4, #0x0                // =0
-               	add	x2, x5, x4, lsl #4
+               	adrp	x2, <page>
+               	add	x2, x2, <lo12>
                	mov	x0, #0x0                // =0
-               	add	x1, x2, x0, lsl #3
+               	add	x1, x2, x0, lsl #4
                	ldrsw	x3, [x1]
                	cbnz	w3, <addr>
-               	ldrsw	x1, [x1, #0x4]
+               	ldrsw	x3, [x1, #0x4]
+               	cbnz	w3, <addr>
+               	ldrsw	x3, [x1, #0x8]
+               	cbnz	w3, <addr>
+               	ldrsw	x1, [x1, #0xc]
                	cbnz	w1, <addr>
                	add	x0, x0, #0x1
-               	cmp	w0, #0x2
+               	cmp	w0, #0x3
                	b.lt	<addr>
-               	add	x4, x4, #0x1
-               	cmp	w4, #0x3
-               	b.lt	<addr>
-               	mov	x5, sp
-               	mov	x4, #0x0                // =0
-               	add	x2, x5, x4, lsl #4
+               	mov	x2, sp
                	mov	x0, #0x0                // =0
-               	add	x1, x2, x0, lsl #3
+               	add	x1, x2, x0, lsl #4
                	ldrsw	x3, [x1]
                	cbnz	w3, <addr>
-               	ldrsw	x1, [x1, #0x4]
+               	ldrsw	x3, [x1, #0x4]
+               	cbnz	w3, <addr>
+               	ldrsw	x3, [x1, #0x8]
+               	cbnz	w3, <addr>
+               	ldrsw	x1, [x1, #0xc]
                	cbnz	w1, <addr>
                	add	x0, x0, #0x1
-               	cmp	w0, #0x2
-               	b.lt	<addr>
-               	add	x4, x4, #0x1
-               	cmp	w4, #0x3
+               	cmp	w0, #0x3
                	b.lt	<addr>
                	adrp	x0, <page>
                	ldrsw	x0, [x0, #0xc]

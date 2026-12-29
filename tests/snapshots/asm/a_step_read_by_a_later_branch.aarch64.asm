@@ -27,19 +27,11 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	subs	x2, x2, #0x1
                	b.lo	<addr>
-               	sub	x3, x1, #0x1
-               	cbnz	x1, <addr>
+               	subs	x1, x1, #0x1
+               	b.hs	<addr>
                	cbz	x2, <addr>
                	add	x0, x0, #0x1
                	mov	x1, #0x2                // =2
-               	subs	x2, x2, #0x1
-               	b.hs	<addr>
-               	b	<addr>
-               	mov	x1, x3
-               	subs	x2, x2, #0x1
-               	b.hs	<addr>
-               	b	<addr>
-               	mov	x1, x3
                	subs	x2, x2, #0x1
                	b.hs	<addr>
                	ret
@@ -69,21 +61,13 @@ Disassembly of section .text:
                	add	x1, x1, #0x1
                	ldrb	w4, [x0], #0x1
                	sturb	w4, [x1, #-0x1]
-               	sub	x4, x3, #0x1
-               	cbnz	x3, <addr>
+               	subs	x3, x3, #0x1
+               	b.hs	<addr>
                	cbz	x2, <addr>
                	add	x1, x1, #0x1
                	mov	x3, #0x2c               // =44
                	sturb	w3, [x1, #-0x1]
                	mov	x3, #0x2                // =2
-               	subs	x2, x2, #0x1
-               	b.hs	<addr>
-               	b	<addr>
-               	mov	x3, x4
-               	subs	x2, x2, #0x1
-               	b.hs	<addr>
-               	b	<addr>
-               	mov	x3, x4
                	subs	x2, x2, #0x1
                	b.hs	<addr>
                	add	x1, x1, #0x1

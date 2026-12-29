@@ -204,10 +204,10 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     terminator Return(v62)
   block 19  start_pc=0
     v63  ImmData(40)                                      -> -
-    v64  Load { addr=v18, disp=0, kind=I64 pc_rel }       -> x1
+    v64  Load { addr=v18, disp=0, kind=I64 pc_rel }       -> x0
     v65  ImmData(48)                                      -> -
-    v66  Load { addr=v24, disp=0, kind=I64 pc_rel }       -> x0
-    v67  Binop { op=eq, lhs=v64, rhs=v66 }                -> x1
+    v66  Load { addr=v24, disp=0, kind=I64 pc_rel }       -> x1
+    v67  Binop { op=eq, lhs=v64, rhs=v66 }                -> x2
     v68  Imm(1)                                           -> -
     v69  Imm(0)                                           -> -
     terminator Bnz { cond=v67, target=b22, fall=b20 }
@@ -215,8 +215,8 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v70  ImmData(48)                                      -> -
     v71  Load { addr=v24, disp=0, kind=I64 pc_rel }       -> -
     v72  ImmData(56)                                      -> -
-    v73  Load { addr=v72, disp=0, kind=I64 pc_rel }       -> x1
-    v74  Binop { op=eq, lhs=v66, rhs=v73 }                -> x0
+    v73  Load { addr=v30, disp=0, kind=I64 pc_rel }       -> x2
+    v74  Binop { op=eq, lhs=v66, rhs=v73 }                -> x1
     v75  BinopI { op=ne, lhs=v74, rhs_imm=0 }             -> - [cmp32]
     v76  Imm(0)                                           -> -
     v77  Imm(0)                                           -> -
@@ -225,10 +225,10 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     terminator Bnz { cond=v74, target=b22, fall=b21 }
   block 21  start_pc=0
     v80  ImmData(40)                                      -> -
-    v81  Load { addr=v80, disp=0, kind=I64 pc_rel }       -> x0
+    v81  Load { addr=v18, disp=0, kind=I64 pc_rel }       -> -
     v82  ImmData(56)                                      -> -
-    v83  Load { addr=v72, disp=0, kind=I64 pc_rel }       -> -
-    v84  Binop { op=eq, lhs=v81, rhs=v73 }                -> x0
+    v83  Load { addr=v30, disp=0, kind=I64 pc_rel }       -> -
+    v84  Binop { op=eq, lhs=v64, rhs=v73 }                -> x0
     v85  Imm(0)                                           -> -
     v86  Imm(0)                                           -> -
     v87  Imm(0)                                           -> -

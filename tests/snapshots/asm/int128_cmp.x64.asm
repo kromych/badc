@@ -38,7 +38,7 @@ Disassembly of section .text:
                	orq	%rsi, %rcx
                	movq	<rip>, %rsi # <addr>
                	testq	%rsi, %rsi
-               	seta	%dil
+               	setne	%dil
                	movzbq	%dil, %rdi
                	movq	%rsi, %r10
                	negq	%r10
@@ -109,7 +109,7 @@ Disassembly of section .text:
                	sete	%cl
                	movzbq	%cl, %rcx
                	testq	%rdx, %rdx
-               	seta	%r8b
+               	setne	%r8b
                	movzbq	%r8b, %r8
                	andl	%r8d, %ecx
                	orl	%ecx, %esi
@@ -121,7 +121,7 @@ Disassembly of section .text:
                	movq	<rip>, %rcx # <addr>
                	movq	<rip>, %rcx # <addr>
                	testq	%rcx, %rcx
-               	ja	<addr>
+               	jne	<addr>
                	movl	$0x6, %eax
                	addq	$0x18, %rsp
                	retq
@@ -153,7 +153,7 @@ Disassembly of section .text:
                	sete	%r8b
                	movzbq	%r8b, %r8
                	testq	%rcx, %rcx
-               	seta	%cl
+               	setne	%cl
                	movzbq	%cl, %rcx
                	andl	%ecx, %r8d
                	orl	%r8d, %r10d
@@ -166,7 +166,7 @@ Disassembly of section .text:
                	sete	%cl
                	movzbq	%cl, %rcx
                	testq	%rsi, %rsi
-               	seta	%sil
+               	setne	%sil
                	movzbq	%sil, %rsi
                	andl	%esi, %ecx
                	orl	%ecx, %r8d
@@ -180,10 +180,10 @@ Disassembly of section .text:
                	movzbq	%cl, %rcx
                	cmpl	$0x1, %ecx
                	je	<addr>
-               	testq	%r9, %r9
-               	jbe	<addr>
+               	testl	%r9d, %r9d
+               	je	<addr>
                	testq	%rdi, %rdi
-               	ja	<addr>
+               	jne	<addr>
                	movl	$0x9, %eax
                	addq	$0x18, %rsp
                	retq
@@ -219,7 +219,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	<rip>, %rsi # <addr>
                	testq	%rax, %rax
-               	seta	%al
+               	setne	%al
                	movzbq	%al, %rax
                	cmpq	%rdx, %rsi
                	setb	%dl

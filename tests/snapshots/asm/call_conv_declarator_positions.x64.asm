@@ -105,7 +105,7 @@ Disassembly of section .text:
                	retq
 
 <positions>:
-               	subq	$0x28, %rsp
+               	subq	$0x18, %rsp
                	pushq	%rbp
                	pushq	%rbx
                	subq	$0x20, %rsp
@@ -120,7 +120,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rcx
                	movq	%rbp, %rdx
@@ -131,7 +131,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rcx
                	movq	%rbp, %rdx
@@ -142,10 +142,8 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
-               	leaq	-<rip>, %rax # <addr>
-               	movq	%rax, 0x48(%rsp)
                	movq	%rbx, %rcx
                	movq	%rbp, %rdx
                	callq	<addr>
@@ -155,7 +153,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rcx
                	movq	%rbp, %rdx
@@ -166,7 +164,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rcx
                	movq	%rbp, %rdx
@@ -177,7 +175,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rdi
                	movq	%rbp, %rsi
@@ -188,7 +186,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rcx
                	movq	%rbp, %rdx
@@ -199,7 +197,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rcx
                	movq	%rbp, %rdx
@@ -210,7 +208,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rdi
                	movq	%rbp, %rsi
@@ -229,7 +227,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rdi
                	movq	%rbp, %rsi
@@ -248,7 +246,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rdi
                	movq	%rbp, %rsi
@@ -267,7 +265,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rdi
                	movq	%rbp, %rsi
@@ -286,7 +284,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rcx
                	movq	%rbp, %rdx
@@ -297,7 +295,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rcx
                	movq	%rbp, %rdx
@@ -316,18 +314,18 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rcx
                	movq	%rbp, %rdx
-               	callq	*0x48(%rsp)
+               	callq	<addr>
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0x10, %eax
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rcx
                	movq	%rbp, %rdx
@@ -338,7 +336,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movsd	<rip>, %xmm1
                	movsd	<rip>, %xmm3
@@ -352,7 +350,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movsd	<rip>, %xmm0
                	movsd	<rip>, %xmm1
@@ -366,7 +364,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rcx
                	movq	%rbp, %rdx
@@ -377,7 +375,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rdi
                	movq	%rbp, %rsi
@@ -388,7 +386,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rcx
                	movq	%rbp, %rdx
@@ -399,13 +397,13 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	xorl	%eax, %eax
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
 
 <casts>:

@@ -452,8 +452,7 @@ Disassembly of section .text:
                	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldr	q0, [sp, #0x60]
-               	ldr	q1, [sp, #0x70]
+               	ldp	q0, q1, [sp, #0x60]
                	bl	<addr>
                	fmov	d3, #0.50000000
                	fcmp	d0, d3
@@ -488,11 +487,11 @@ Disassembly of section .text:
                	add	x1, sp, #0x80
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x1]
-               	ldr	s0, [sp, #0x80]
+               	ldr	s0, [sp, #0x90]
                	fmov	s1, #1.00000000
                	fcmp	s0, s1
                	b.ne	<addr>
-               	ldr	s0, [sp, #0x8c]
+               	ldr	s0, [sp, #0x9c]
                	fmov	s1, #2.00000000
                	fcmp	s0, s1
                	b.eq	<addr>
@@ -501,8 +500,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	bl	<addr>
-               	str	q0, [sp, #0x90]
-               	str	q1, [sp, #0xa0]
+               	stp	q0, q1, [sp, #0x90]
                	fmov	s2, s0
                	fmov	s3, #1.00000000
                	fcmp	s2, s3

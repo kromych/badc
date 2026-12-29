@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <via_param>:
-               	movq	%rdi, %rax
+               	movl	$0x3, %eax
                	retq
 
 <via_global>:
@@ -42,7 +42,7 @@ Disassembly of section .text:
                	retq
 
 <store_through>:
-               	movq	%rsi, (%rdi)
+               	movq	$0x3, (%rdi)
                	retq
 
 <main>:
@@ -61,11 +61,6 @@ Disassembly of section .text:
                	callq	<addr>
                	movl	$0x3, %edi
                	callq	<addr>
-               	cmpq	$0x3, %rax
-               	je	<addr>
-               	movl	$0x1, %eax
-               	addq	$0x28, %rsp
-               	retq
                	callq	<addr>
                	cmpq	$0x7, %rax
                	je	<addr>

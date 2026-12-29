@@ -26,21 +26,9 @@ Disassembly of section .text:
                	int3
 
 <driver>:
-               	xorl	%eax, %eax
-               	movq	%rax, %rcx
-               	incl	%ecx
-               	incl	%eax
-               	cmpl	$0x7, %eax
-               	jl	<addr>
-               	imull	$0x6, %ecx, %eax
+               	movl	$0x2a, %eax
                	retq
 
 <main>:
-               	xorl	%eax, %eax
-               	movq	%rax, %rcx
-               	incl	%ecx
-               	incl	%eax
-               	cmpl	$0x7, %eax
-               	jl	<addr>
-               	imull	$0x6, %ecx, %eax
+               	movl	$0x2a, %eax
                	retq

@@ -668,8 +668,7 @@ Disassembly of section .text:
                	bl	<addr>
                	ldp	x21, x22, [sp, #0x48]
                	ldp	x23, x24, [sp, #0x58]
-               	ldr	x25, [sp, #0x68]
-               	ldr	x0, [sp, #0x70]
+               	ldp	x25, x0, [sp, #0x68]
                	add	x0, x20, x0
                	bl	<addr>
                	lsl	x2, x20, #1

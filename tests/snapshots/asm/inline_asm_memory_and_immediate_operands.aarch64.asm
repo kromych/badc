@@ -206,8 +206,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x20000            // =131072
-               	mov	x17, #0x20000           // =131072
-               	cmp	x0, x17
+               	cmp	x0, #0x20, lsl #12      // =0x20000
                	b.eq	<addr>
                	mov	x0, #0x3b               // =59
                	add	sp, sp, #0x10

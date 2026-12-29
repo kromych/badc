@@ -28,26 +28,5 @@ Disassembly of section .text:
                	ret
 
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x20
-               	add	x2, sp, #0x8
-               	mov	x0, #0xc                // =12
-               	movk	x0, #0x7, lsl #32
-               	str	x0, [sp, #0x8]
-               	mov	x0, #0xf                // =15
-               	movk	x0, #0x5, lsl #32
-               	str	x0, [sp, #0x10]
-               	mov	x0, #0xa                // =10
-               	str	w0, [sp, #0x18]
-               	mov	x0, #0x0                // =0
-               	mov	x1, x0
-               	ldrsw	x3, [x2, x1, lsl #2]
-               	add	x0, x0, x3
-               	add	x1, x1, #0x1
-               	cmp	w1, #0x4
-               	b.le	<addr>
-               	add	x0, x0, #0xa
-               	add	sp, sp, #0x20
-               	ldp	x29, x30, [sp], #0x10
+               	mov	x0, #0x3b               // =59
                	ret

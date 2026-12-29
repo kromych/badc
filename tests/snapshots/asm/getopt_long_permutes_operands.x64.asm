@@ -33,44 +33,44 @@ Disassembly of section .text:
                	movl	%r10d, (%rax)
                	movzbq	0x4(%rcx), %r10
                	movb	%r10b, 0x4(%rax)
-               	leaq	0x8(%rsp), %rcx
+               	leaq	0x8(%rsp), %rax
+               	leaq	<rip>, %rcx
+               	movl	(%rcx), %r10d
+               	movl	%r10d, (%rax)
+               	leaq	0x10(%rsp), %rax
+               	leaq	<rip>, %rcx
+               	movl	(%rcx), %r10d
+               	movl	%r10d, (%rax)
+               	leaq	0x18(%rsp), %rax
+               	leaq	<rip>, %rcx
+               	movl	(%rcx), %r10d
+               	movl	%r10d, (%rax)
+               	movzbq	0x4(%rcx), %r10
+               	movb	%r10b, 0x4(%rax)
+               	leaq	0x20(%rsp), %rcx
                	leaq	<rip>, %rdx
                	movl	(%rdx), %r10d
                	movl	%r10d, (%rcx)
-               	leaq	0x10(%rsp), %rdx
+               	movzbq	0x4(%rdx), %r10
+               	movb	%r10b, 0x4(%rcx)
+               	leaq	0x28(%rsp), %rdx
                	leaq	<rip>, %rsi
                	movl	(%rsi), %r10d
                	movl	%r10d, (%rdx)
-               	leaq	0x18(%rsp), %rsi
+               	leaq	0xb8(%rsp), %rsi
                	leaq	<rip>, %rdi
-               	movl	(%rdi), %r10d
-               	movl	%r10d, (%rsi)
-               	movzbq	0x4(%rdi), %r10
-               	movb	%r10b, 0x4(%rsi)
-               	leaq	0x20(%rsp), %rdi
+               	movq	(%rdi), %r10
+               	movq	%r10, (%rsi)
+               	movzwq	0x8(%rdi), %r10
+               	movw	%r10w, 0x8(%rsi)
+               	leaq	0x30(%rsp), %rdi
                	leaq	<rip>, %r8
                	movl	(%r8), %r10d
                	movl	%r10d, (%rdi)
-               	movzbq	0x4(%r8), %r10
-               	movb	%r10b, 0x4(%rdi)
-               	leaq	0x28(%rsp), %r8
-               	leaq	<rip>, %r9
-               	movl	(%r9), %r10d
-               	movl	%r10d, (%r8)
-               	leaq	0xb8(%rsp), %r8
-               	leaq	<rip>, %r9
-               	movq	(%r9), %r10
-               	movq	%r10, (%r8)
-               	movzwq	0x8(%r9), %r10
-               	movw	%r10w, 0x8(%r8)
-               	leaq	0x30(%rsp), %r8
-               	leaq	<rip>, %r9
-               	movl	(%r9), %r10d
-               	movl	%r10d, (%r8)
-               	movzwq	0x4(%r9), %r10
-               	movw	%r10w, 0x4(%r8)
-               	movzbq	0x6(%r9), %r10
-               	movb	%r10b, 0x6(%r8)
+               	movzwq	0x4(%r8), %r10
+               	movw	%r10w, 0x4(%rdi)
+               	movzbq	0x6(%r8), %r10
+               	movb	%r10b, 0x6(%rdi)
                	leaq	0x38(%rsp), %r8
                	leaq	<rip>, %r9
                	movl	(%r9), %r10d
@@ -79,35 +79,34 @@ Disassembly of section .text:
                	movw	%r10w, 0x4(%r8)
                	movzbq	0x6(%r9), %r10
                	movb	%r10b, 0x6(%r8)
-               	leaq	0x40(%rsp), %r8
-               	leaq	<rip>, %r9
-               	movzwq	(%r9), %r10
-               	movw	%r10w, (%r8)
-               	movzbq	0x2(%r9), %r10
-               	movb	%r10b, 0x2(%r8)
-               	leaq	0x48(%rsp), %r8
-               	leaq	<rip>, %r9
-               	movzwq	(%r9), %r10
-               	movw	%r10w, (%r8)
-               	movzbq	0x2(%r9), %r10
-               	movb	%r10b, 0x2(%r8)
-               	movq	%rax, 0x140(%rsp)
-               	movq	%rcx, 0x148(%rsp)
-               	movq	%rdx, 0x150(%rsp)
-               	movq	%rsi, 0x158(%rsp)
-               	movq	%rdi, 0x160(%rsp)
-               	leaq	0x28(%rsp), %rax
-               	movq	%rax, 0x168(%rsp)
-               	leaq	0xb8(%rsp), %rax
-               	movq	%rax, 0x170(%rsp)
-               	leaq	0x30(%rsp), %rax
-               	movq	%rax, 0x178(%rsp)
-               	leaq	0x38(%rsp), %rax
-               	movq	%rax, 0x180(%rsp)
-               	leaq	0x40(%rsp), %rax
-               	movq	%rax, 0x188(%rsp)
-               	leaq	0x48(%rsp), %rax
-               	movq	%rax, 0x190(%rsp)
+               	leaq	0x40(%rsp), %r9
+               	leaq	<rip>, %r10
+               	movzwq	(%r10), %r11
+               	movw	%r11w, (%r9)
+               	movzbq	0x2(%r10), %r11
+               	movb	%r11b, 0x2(%r9)
+               	leaq	0x48(%rsp), %r10
+               	leaq	<rip>, %r11
+               	movq	%rax, -0x50(%rsp)
+               	movzwq	(%r11), %rax
+               	movw	%ax, (%r10)
+               	movzbq	0x2(%r11), %rax
+               	movb	%al, 0x2(%r10)
+               	movq	-0x50(%rsp), %rax
+               	leaq	(%rsp), %r11
+               	movq	%r11, 0x140(%rsp)
+               	leaq	0x8(%rsp), %r11
+               	movq	%r11, 0x148(%rsp)
+               	leaq	0x10(%rsp), %r11
+               	movq	%r11, 0x150(%rsp)
+               	movq	%rax, 0x158(%rsp)
+               	movq	%rcx, 0x160(%rsp)
+               	movq	%rdx, 0x168(%rsp)
+               	movq	%rsi, 0x170(%rsp)
+               	movq	%rdi, 0x178(%rsp)
+               	movq	%r8, 0x180(%rsp)
+               	movq	%r9, 0x188(%rsp)
+               	movq	%r10, 0x190(%rsp)
                	movq	$0x0, 0x198(%rsp)
                	leaq	0x50(%rsp), %rax
                	leaq	<rip>, %rcx

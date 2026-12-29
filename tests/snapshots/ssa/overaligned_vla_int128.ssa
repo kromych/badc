@@ -72,7 +72,7 @@ fn ent_pc=0 n_params=1 variadic=false locals=2
     v62  StoreLocal { off=-9, disp=8, value=v60, kind=I64 } -> -
     v63  LocalAddr(-9)                                    -> -
     v64  LoadLocal { off=-9, kind=I64 }                   -> -
-    v65  LifetimeEnd(-9)                                  -> -
+    v65  Imm(0)                                           -> -
     terminator Return(v57)
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=main

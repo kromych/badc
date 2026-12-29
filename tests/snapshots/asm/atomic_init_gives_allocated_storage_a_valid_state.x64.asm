@@ -30,7 +30,7 @@ Disassembly of section .text:
                	movl	$0x3, %edi
                	callq	<addr>
                	movq	%rax, %rcx
-               	leaq	0x20(%rsp), %rax
+               	leaq	0x18(%rsp), %rax
                	leaq	<rip>, %rdx
                	movzwq	(%rdx), %r10
                	movw	%r10w, (%rax)
@@ -65,8 +65,8 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	addq	$0x38, %rsp
                	retq
-               	leaq	0x20(%rsp), %rdx
-               	leaq	0x18(%rsp), %rsi
+               	leaq	0x18(%rsp), %rdx
+               	leaq	0x20(%rsp), %rsi
                	movzwq	(%rdx), %r10
                	movw	%r10w, (%rsi)
                	movzbq	0x2(%rdx), %r10
@@ -76,7 +76,7 @@ Disassembly of section .text:
                	movl	$0x5, %ecx
                	callq	<addr>
                	movq	0x8(%rsp), %rcx
-               	movzbq	0x21(%rsp), %rax
+               	movzbq	0x19(%rsp), %rax
                	movsbq	%al, %rax
                	cmpl	$0x2, %eax
                	je	<addr>

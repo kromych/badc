@@ -55,7 +55,6 @@ Disassembly of section .text:
                	movq	-0x18(%rbp), %r10
                	movq	-0x20(%rbp), %r11
                	xorl	%eax, %eax
-               	movq	%r11, -0x20(%rbp)
                	vmovaps	%ymm1, %ymm0
                	vextracti128	$0x0, %ymm0, %xmm15
                	vpinsrq	$0x1, %r8, %xmm15, %xmm15
@@ -63,12 +62,9 @@ Disassembly of section .text:
                	vextracti128	$0x1, %ymm0, %xmm15
                	vpinsrq	$0x0, %r9, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movq	-0x20(%rbp), %r11
-               	movq	%r9, -0x20(%rbp)
                	vextracti128	$0x1, %ymm0, %xmm15
                	vpinsrq	$0x1, %r10, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movq	-0x20(%rbp), %r9
                	leaq	(%rcx,%rax), %rdx
                	vmovups	%ymm0, (%rdx)
                	vpaddd	<rip>, %ymm0, %ymm0

@@ -29,18 +29,10 @@ Disassembly of section .text:
                	b.lt	<addr>
                	mov	x0, #0x2                // =2
                	ret
-               	cmp	w0, w1
-               	b.gt	<addr>
-               	mov	x0, #0x3                // =3
-               	ret
                	mov	x17, #-0x7fffffff       // =-2147483647
                	cmp	w1, w17
                	b.eq	<addr>
                	mov	x0, #0x4                // =4
-               	ret
-               	cmp	w1, w0
-               	b.ne	<addr>
-               	mov	x0, #0x5                // =5
                	ret
                	cmp	w0, #0xc
                	b.gt	<addr>

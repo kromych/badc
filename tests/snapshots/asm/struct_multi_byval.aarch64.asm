@@ -17,34 +17,34 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	ldr	x1, [x29, #0x10]
-               	adrp	x7, <page>
+               	adrp	x2, <page>
                	add	x0, x0, x0, lsr #32
                	add	x0, x0, #0x3e8
-               	add	x0, x0, x2
-               	add	x0, x0, x2, lsr #32
-               	add	x0, x0, x3
+               	add	x0, x0, #0x3
+               	add	x0, x0, #0x4
+               	add	x0, x0, #0x5
                	add	x0, x0, x4
-               	add	x0, x0, x5
-               	add	x0, x0, x5, lsr #32
-               	add	x0, x0, x6
-               	add	x0, x0, x6, lsr #32
+               	add	x0, x0, #0x1
+               	add	x0, x0, #0x2
+               	add	x0, x0, #0x3
+               	add	x0, x0, #0x4
                	add	x0, x0, #0x7d0
-               	ldrsw	x2, [x1]
-               	add	x0, x0, x2
-               	ldrsw	x2, [x1, #0x4]
-               	add	x0, x0, x2
-               	ldrsw	x2, [x1, #0x8]
-               	add	x0, x0, x2
-               	ldrsw	x2, [x1, #0xc]
-               	add	x0, x0, x2
-               	ldrsw	x2, [x1, #0x10]
-               	add	x0, x0, x2
+               	ldrsw	x3, [x1]
+               	add	x0, x0, x3
+               	ldrsw	x3, [x1, #0x4]
+               	add	x0, x0, x3
+               	ldrsw	x3, [x1, #0x8]
+               	add	x0, x0, x3
+               	ldrsw	x3, [x1, #0xc]
+               	add	x0, x0, x3
+               	ldrsw	x3, [x1, #0x10]
+               	add	x0, x0, x3
                	ldrsw	x1, [x1, #0x14]
                	add	x0, x0, x1
                	ldrsw	x1, [x29, #0x18]
                	add	x0, x0, x1
                	sxtw	x0, w0
-               	str	x0, [x7, #0x20]
+               	str	x0, [x2, #0x20]
                	ldp	x29, x30, [sp], #0x10
                	ret
 
@@ -64,13 +64,12 @@ Disassembly of section .text:
                	str	w16, [x4]
                	mov	x1, #0x64               // =100
                	movk	x1, #0x65, lsl #32
-               	str	x1, [sp, #0x28]
-               	mov	x1, #0x66               // =102
-               	movk	x1, #0x67, lsl #32
-               	str	x1, [sp, #0x30]
-               	mov	x1, #0x68               // =104
-               	movk	x1, #0x69, lsl #32
-               	str	x1, [sp, #0x38]
+               	mov	x2, #0x66               // =102
+               	movk	x2, #0x67, lsl #32
+               	mov	x3, #0x68               // =104
+               	movk	x3, #0x69, lsl #32
+               	stp	x1, x2, [sp, #0x28]
+               	str	x3, [sp, #0x38]
                	mov	x2, #0x3                // =3
                	movk	x2, #0x4, lsl #32
                	mov	x3, #0x5                // =5

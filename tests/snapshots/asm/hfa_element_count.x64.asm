@@ -97,11 +97,11 @@ Disassembly of section .text:
                	movq	0x10(%rcx), %r10
                	movq	%r10, 0x10(%rax)
                	movsd	<rip>, %xmm2
-               	vmulsd	<rip>, %xmm1, %xmm1
-               	vfmadd231sd	<rip>, %xmm2, %xmm1 # xmm1 = (xmm2 * mem) + xmm1
-               	vaddsd	<rip>, %xmm1, %xmm1
-               	vaddsd	%xmm0, %xmm1, %xmm0
-               	ucomisd	<rip>, %xmm0
+               	vmulsd	<rip>, %xmm1, %xmm3
+               	vfmadd132sd	<rip>, %xmm3, %xmm2 # xmm2 = (xmm2 * mem) + xmm3
+               	vaddsd	<rip>, %xmm2, %xmm2
+               	addsd	%xmm0, %xmm2
+               	ucomisd	<rip>, %xmm2
                	jp	<addr>
                	je	<addr>
                	movl	$0xf, %eax
@@ -112,12 +112,11 @@ Disassembly of section .text:
                	movups	%xmm14, (%rax)
                	movq	0x10(%rcx), %r10
                	movq	%r10, 0x10(%rax)
-               	movsd	<rip>, %xmm0
-               	movsd	<rip>, %xmm1
+               	movsd	<rip>, %xmm2
                	vmulsd	<rip>, %xmm1, %xmm1
-               	vfmadd132sd	<rip>, %xmm1, %xmm0 # xmm0 = (xmm0 * mem) + xmm1
-               	vaddsd	<rip>, %xmm0, %xmm0
-               	vaddsd	<rip>, %xmm0, %xmm0
+               	vfmadd231sd	<rip>, %xmm2, %xmm1 # xmm1 = (xmm2 * mem) + xmm1
+               	vaddsd	<rip>, %xmm1, %xmm1
+               	vaddsd	%xmm0, %xmm1, %xmm0
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>

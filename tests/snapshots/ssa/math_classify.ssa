@@ -69,7 +69,7 @@ fn ent_pc=14 n_params=0 variadic=false locals=16
     v59  LocalAddr(-10)                                   -> -
     v60  Imm(0)                                           -> -
     v61  FpCast { kind=FpBits, value=v4 }                 -> -
-    v62  BinopI { op=and, lhs=v15, rhs_imm=9223372036854775807 } -> -
+    v62  BinopI { op=and, lhs=v61, rhs_imm=4294967295 }   -> -
     v63  BinopI { op=eq, lhs=v16, rhs_imm=9218868437227405312 } -> x2
     terminator Bz { cond=v63, target=b4, fall=b3 }
   block 3  start_pc=0
@@ -103,7 +103,7 @@ fn ent_pc=14 n_params=0 variadic=false locals=16
     v94  LocalAddr(-6)                                    -> -
     v95  Imm(0)                                           -> -
     v96  FpCast { kind=FpBits, value=v4 }                 -> -
-    v97  BinopI { op=and, lhs=v15, rhs_imm=9223372036854775807 } -> -
+    v97  BinopI { op=and, lhs=v96, rhs_imm=4294967295 }   -> -
     v98  BinopI { op=ult, lhs=v16, rhs_imm=9218868437227405312 } -> x2
     terminator Bz { cond=v98, target=b6, fall=b5 }
   block 5  start_pc=0
@@ -115,7 +115,7 @@ fn ent_pc=14 n_params=0 variadic=false locals=16
     v105 LocalAddr(-5)                                    -> -
     v106 Imm(0)                                           -> -
     v107 FpCast { kind=FpBits, value=v4 }                 -> -
-    v108 BinopI { op=and, lhs=v15, rhs_imm=9223372036854775807 } -> -
+    v108 BinopI { op=and, lhs=v107, rhs_imm=4294967295 }  -> -
     v109 Imm(0)                                           -> -
     v110 Imm(0)                                           -> -
     v111 BinopI { op=ugt, lhs=v16, rhs_imm=9218868437227405312 } -> x1

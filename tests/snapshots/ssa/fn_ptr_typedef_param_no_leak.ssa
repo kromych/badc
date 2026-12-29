@@ -39,7 +39,7 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     terminator Jmp(b1)
   block 1  start_pc=0
     v39  Imm(0)                                           -> x0
-    v40  LifetimeEnd(0)                                   -> -
+    v40  Imm(0)                                           -> -
     terminator Return(v39)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

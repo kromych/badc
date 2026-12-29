@@ -14,9 +14,27 @@ Disassembly of section .text:
                	brk	#0x1
 
 <clear>:
+               	mov	x2, #0x0                // =0
+               	sub	x3, x1, #0x10
+               	mov	x17, #0xffef            // =65519
+               	movk	x17, #0x7fff, lsl #16
+               	cmp	x3, x17
+               	b.hi	<addr>
+               	and	x2, x1, #0xfffffffffffffff8
+               	lsl	x4, x2, #1
+               	mov	x3, #0x0                // =0
+               	movi	v0.2d, #0000000000000000
+               	str	q0, [x0, x3]
+               	add	x3, x3, #0x10
+               	cmp	x3, x4
+               	b.ne	<addr>
+               	and	x1, x1, #0x7
+               	add	x3, x0, x2, lsl #1
                	subs	x1, x1, #0x1
                	b.lo	<addr>
-               	strh	wzr, [x0], #0x2
+               	strh	wzr, [x3]
+               	add	x2, x2, #0x1
+               	add	x3, x0, x2, lsl #1
                	subs	x1, x1, #0x1
                	b.hs	<addr>
                	ret
@@ -120,8 +138,8 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldrh	w0, [sp]
-               	eor	x0, x0, #0x8000
-               	cbnz	w0, <addr>
+               	cmp	w0, #0x8, lsl #12       // =0x8000
+               	b.ne	<addr>
                	ldrh	w0, [sp, #0x8]
                	mov	x17, #0x8004            // =32772
                	cmp	w0, w17
@@ -175,8 +193,8 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldrh	w0, [sp]
-               	eor	x0, x0, #0x8000
-               	cbnz	w0, <addr>
+               	cmp	w0, #0x8, lsl #12       // =0x8000
+               	b.ne	<addr>
                	ldrh	w0, [sp, #0x2]
                	mov	x17, #0x8001            // =32769
                	cmp	w0, w17
@@ -283,8 +301,8 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldrh	w1, [x0]
-               	eor	x1, x1, #0x8000
-               	cbnz	w1, <addr>
+               	cmp	w1, #0x8, lsl #12       // =0x8000
+               	b.ne	<addr>
                	ldrh	w0, [x0, #0x8]
                	mov	x17, #0x8004            // =32772
                	cmp	w0, w17

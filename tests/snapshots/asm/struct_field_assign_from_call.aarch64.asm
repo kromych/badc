@@ -32,7 +32,6 @@ Disassembly of section .text:
                	cmp	x3, x17
                	b.ne	<addr>
                	mov	x1, #0x1                // =1
-               	cbz	w1, <addr>
                	ldr	x2, [x0, #0x8]
                	ldr	x3, [x0, #0x18]
                	ldrsw	x4, [x0, #0x14]
@@ -43,17 +42,15 @@ Disassembly of section .text:
                	mov	x0, #0x1                // =1
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	bl	<addr>
-               	mov	x0, #0x0                // =0
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	mov	x17, #0xabcd            // =43981
                	movk	x17, #0x1234, lsl #16
                	cmp	x4, x17
                	b.ne	<addr>
                	mov	x1, #0x2                // =2
                	b	<addr>
-               	mov	x1, #0x0                // =0
-               	b	<addr>
+               	adrp	x0, <page>
+               	add	x0, x0, <lo12>
+               	bl	<addr>
+               	mov	x0, #0x0                // =0
+               	ldp	x29, x30, [sp], #0x10
+               	ret

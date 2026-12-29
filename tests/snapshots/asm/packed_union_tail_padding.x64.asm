@@ -43,7 +43,6 @@ Disassembly of section .text:
                	movl	$0xd, %eax
                	addq	$0x88, %rsp
                	retq
-               	movb	$0x7, 0x7b(%rsp)
                	xorl	%eax, %eax
                	addq	$0x88, %rsp
                	retq

@@ -26,149 +26,159 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	xorl	%eax, %eax
-               	imull	$0x7, %eax, %ecx
-               	movl	%ecx, %edx
-               	shll	%edx
-               	leal	0x2(%rdx), %edi
-               	imull	$0xe, %eax, %edx
-               	leal	0x2(%rdx), %esi
-               	cmpl	%edi, %esi
-               	jne	<addr>
-               	leal	0x1(%rcx), %edi
-               	shll	%edi
-               	addl	$0x2, %edi
-               	addl	$0x2, %esi
-               	cmpl	%edi, %esi
-               	jne	<addr>
-               	leal	%cs:0x2(%rcx), %esi
-               	shll	%esi
-               	addl	$0x2, %esi
-               	leal	0x4(%rdx), %edi
-               	addl	$0x2, %edi
-               	cmpl	%esi, %edi
-               	jne	<addr>
-               	leal	0x3(%rcx), %esi
-               	shll	%esi
-               	addl	$0x2, %esi
-               	leal	0x6(%rdx), %edi
-               	addl	$0x2, %edi
-               	cmpl	%esi, %edi
-               	jne	<addr>
-               	leal	0x4(%rcx), %esi
-               	shll	%esi
-               	addl	$0x2, %esi
-               	addl	$0x8, %edx
-               	addl	$0x2, %edx
-               	cmpl	%esi, %edx
-               	jne	<addr>
-               	addl	$0x5, %ecx
+               	xorl	%edx, %edx
+               	imull	$0x7, %edx, %eax
+               	movl	%eax, %ecx
                	shll	%ecx
-               	leal	0x2(%rcx), %edx
-               	imull	$0xe, %eax, %ecx
-               	leal	0xa(%rcx), %esi
-               	addl	$0x2, %esi
-               	cmpl	%edx, %esi
+               	leal	0x2(%rcx), %esi
+               	imull	$0xe, %edx, %ecx
+               	leal	0x2(%rcx), %edi
+               	cmpl	%esi, %edi
                	jne	<addr>
-               	imull	$0x7, %eax, %edx
-               	addl	$0x6, %edx
-               	shll	%edx
+               	leal	0x1(%rax), %esi
+               	shll	%esi
+               	addl	$0x2, %esi
+               	leal	0x4(%rcx), %edi
+               	cmpl	%esi, %edi
+               	jne	<addr>
+               	leal	%cs:0x2(%rax), %esi
+               	shll	%esi
+               	addl	$0x2, %esi
+               	leal	0x6(%rcx), %edi
+               	cmpl	%esi, %edi
+               	jne	<addr>
+               	leal	0x3(%rax), %esi
+               	shll	%esi
+               	addl	$0x2, %esi
+               	leal	0x8(%rcx), %edi
+               	cmpl	%esi, %edi
+               	jne	<addr>
+               	leal	0x4(%rax), %esi
+               	shll	%esi
+               	addl	$0x2, %esi
+               	leal	0xa(%rcx), %edi
+               	cmpl	%esi, %edi
+               	jne	<addr>
+               	leal	%cs:0x5(%rax), %esi
+               	shll	%esi
+               	addl	$0x2, %esi
+               	leal	0xc(%rcx), %edi
+               	cmpl	%esi, %edi
+               	jne	<addr>
+               	addl	$0x6, %eax
+               	shll	%eax
+               	addl	$0x2, %eax
+               	addl	$0xe, %ecx
+               	cmpl	%eax, %ecx
+               	jne	<addr>
+               	incl	%edx
+               	cmpl	$0x5, %edx
+               	jl	<addr>
+               	xorl	%eax, %eax
+               	leal	(%rax,%rax,2), %edx
+               	movl	%edx, %esi
+               	shll	%esi
+               	movl	%esi, %ecx
+               	shll	$0x2, %ecx
+               	leal	0x48(%rcx), %edi
+               	imull	$0x18, %eax, %ecx
+               	leal	0x48(%rcx), %r8d
+               	cmpl	%edi, %r8d
+               	jne	<addr>
+               	incl	%esi
+               	shll	$0x2, %esi
+               	addl	$0x48, %esi
+               	leal	0x4c(%rcx), %edi
+               	cmpl	%esi, %edi
+               	jne	<addr>
+               	leal	0x1(%rdx), %esi
+               	shll	%esi
+               	movl	%esi, %edi
+               	shll	$0x2, %edi
+               	addl	$0x48, %edi
+               	leal	0x50(%rcx), %r8d
+               	cmpl	%edi, %r8d
+               	jne	<addr>
+               	incl	%esi
+               	shll	$0x2, %esi
+               	addl	$0x48, %esi
+               	leal	0x54(%rcx), %edi
+               	cmpl	%esi, %edi
+               	jne	<addr>
                	addl	$0x2, %edx
-               	addl	$0xc, %ecx
-               	addl	$0x2, %ecx
+               	shll	%edx
+               	movl	%edx, %esi
+               	shll	$0x2, %esi
+               	addl	$0x48, %esi
+               	leal	0x58(%rcx), %edi
+               	cmpl	%esi, %edi
+               	jne	<addr>
+               	incl	%edx
+               	shll	$0x2, %edx
+               	addl	$0x48, %edx
+               	addl	$0x5c, %ecx
                	cmpl	%edx, %ecx
                	jne	<addr>
                	incl	%eax
-               	cmpl	$0x5, %eax
+               	cmpl	$0x4, %eax
                	jl	<addr>
-               	xorl	%r10d, %r10d
-               	xorl	%eax, %eax
-               	leal	(%r10,%r10,2), %esi
-               	imull	$0x18, %r10d, %edi
-               	leal	(%rsi,%rax), %ecx
-               	shll	%ecx
-               	movl	%ecx, %edx
-               	shll	$0x2, %edx
-               	leal	0x48(%rdx), %r8d
-               	movl	%eax, %edx
-               	shll	$0x3, %edx
-               	addl	%edi, %edx
-               	leal	0x48(%rdx), %r9d
-               	cmpl	%r8d, %r9d
+               	xorl	%edx, %edx
+               	imull	$0x34, %edx, %ecx
+               	leal	0xac(%rcx), %eax
+               	leal	0x4(%rax), %esi
+               	leal	0xb0(%rcx), %edi
+               	cmpl	%esi, %edi
                	jne	<addr>
-               	incl	%ecx
-               	shll	$0x2, %ecx
-               	addl	$0x48, %ecx
-               	addl	$0x4, %edx
-               	addl	$0x48, %edx
-               	cmpl	%ecx, %edx
+               	leal	0x8(%rax), %esi
+               	leal	0xb4(%rcx), %edi
+               	cmpl	%esi, %edi
                	jne	<addr>
-               	incl	%eax
-               	cmpl	$0x3, %eax
-               	jl	<addr>
-               	incl	%r10d
-               	cmpl	$0x4, %r10d
-               	jl	<addr>
-               	xorl	%eax, %eax
-               	imull	$0x18, %eax, %ecx
-               	leal	0x50(%rcx), %esi
-               	imull	$0x6, %eax, %edx
-               	movl	%edx, %edi
-               	shll	$0x2, %edi
-               	addl	$0x50, %edi
+               	leal	0xc(%rax), %edi
+               	leal	0xc(%rcx), %esi
+               	leal	0xac(%rsi), %r8d
+               	cmpl	%edi, %r8d
+               	jne	<addr>
+               	leal	%cs:0x10(%rax), %edi
+               	leal	%cs:0xb0(%rsi), %r8d
+               	cmpl	%edi, %r8d
+               	jne	<addr>
+               	leal	0x14(%rax), %edi
+               	addl	$0xb4, %esi
                	cmpl	%edi, %esi
                	jne	<addr>
-               	addl	$0x4, %ecx
-               	leal	%cs:0x50(%rcx), %esi
-               	leal	0x1(%rdx), %ecx
-               	shll	$0x2, %ecx
-               	addl	$0x50, %ecx
-               	cmpl	%ecx, %esi
+               	leal	0x18(%rax), %edi
+               	leal	0x18(%rcx), %esi
+               	leal	0xac(%rsi), %r8d
+               	cmpl	%edi, %r8d
                	jne	<addr>
-               	incl	%eax
-               	cmpl	$0x4, %eax
-               	jl	<addr>
-               	xorl	%r10d, %r10d
-               	xorl	%eax, %eax
-               	imull	$0x34, %r10d, %esi
-               	leal	0xac(%rsi), %ecx
-               	leal	(%rax,%rax,2), %edx
-               	movl	%edx, %edi
-               	shll	$0x2, %edi
-               	leal	(%rcx,%rdi), %r8d
-               	imull	$0xc, %eax, %edi
-               	addl	%esi, %edi
-               	leal	0xac(%rdi), %r9d
-               	cmpl	%r8d, %r9d
+               	leal	0x1c(%rax), %edi
+               	leal	0xb0(%rsi), %r8d
+               	cmpl	%edi, %r8d
                	jne	<addr>
-               	leal	0x1(%rdx), %r8d
-               	shll	$0x2, %r8d
-               	addl	%ecx, %r8d
-               	addl	$0x4, %edi
-               	addl	$0xac, %edi
-               	cmpl	%r8d, %edi
+               	leal	0x20(%rax), %edi
+               	addl	$0xb4, %esi
+               	cmpl	%edi, %esi
                	jne	<addr>
-               	addl	$0x2, %edx
-               	shll	$0x2, %edx
-               	addl	%ecx, %edx
-               	imull	$0xc, %eax, %edi
-               	addl	%esi, %edi
-               	addl	$0x8, %edi
-               	addl	$0xac, %edi
-               	cmpl	%edx, %edi
+               	leal	0x24(%rax), %esi
+               	addl	$0x24, %ecx
+               	leal	0xac(%rcx), %edi
+               	cmpl	%esi, %edi
                	jne	<addr>
-               	incl	%eax
-               	cmpl	$0x4, %eax
-               	jl	<addr>
-               	incl	%r10d
+               	leal	0x28(%rax), %esi
+               	leal	0xb0(%rcx), %edi
+               	cmpl	%esi, %edi
+               	jne	<addr>
+               	addl	$0x2c, %eax
+               	addl	$0xb4, %ecx
+               	cmpl	%eax, %ecx
+               	jne	<addr>
+               	incl	%edx
                	nopl	(%rax,%rax)
-               	cmpl	$0x3, %r10d
+               	cmpl	$0x3, %edx
                	jl	<addr>
                	xorl	%eax, %eax
                	retq
                	movl	$0x6, %eax
-               	retq
-               	movl	$0x5, %eax
                	retq
                	movl	$0x2, %eax
                	retq

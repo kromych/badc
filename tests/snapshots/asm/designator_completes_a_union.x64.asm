@@ -27,10 +27,10 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x18, %rsp
-               	leaq	(%rsp), %rcx
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm14
-               	movups	%xmm14, (%rcx)
+               	leaq	(%rsp), %rax
+               	leaq	<rip>, %rcx
+               	movups	(%rcx), %xmm14
+               	movups	%xmm14, (%rax)
                	movsd	<rip>, %xmm0 # <addr>
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
@@ -38,28 +38,6 @@ Disassembly of section .text:
                	cmpq	$0x4, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
-               	testq	%rax, %rax
-               	je	<addr>
-               	addq	$0x18, %rsp
-               	retq
-               	movsd	(%rsp), %xmm0
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	jne	<addr>
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm14
-               	movups	%xmm14, (%rcx)
-               	movl	$0x1, %eax
-               	xorl	%ecx, %ecx
-               	movsd	<rip>, %xmm0
-               	ucomisd	<rip>, %xmm0
-               	movq	%rcx, %r10
-               	cmovpq	%rax, %r10
-               	cmoveq	%r10, %rax
-               	imull	$0x14, %eax, %eax
-               	addq	$0x18, %rsp
-               	retq
-               	movl	$0xb, %eax
                	addq	$0x18, %rsp
                	retq
                	cmpl	$0x1, <rip> # <addr>
@@ -82,5 +60,23 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x3, %eax
                	jmp	<addr>
-               	xorl	%eax, %eax
-               	jmp	<addr>
+               	movsd	(%rsp), %xmm0
+               	ucomisd	<rip>, %xmm0
+               	jp	<addr>
+               	jne	<addr>
+               	leaq	<rip>, %rcx
+               	movups	(%rcx), %xmm14
+               	movups	%xmm14, (%rax)
+               	movl	$0x1, %eax
+               	xorl	%ecx, %ecx
+               	movsd	<rip>, %xmm0
+               	ucomisd	<rip>, %xmm0
+               	movq	%rcx, %r10
+               	cmovpq	%rax, %r10
+               	cmoveq	%r10, %rax
+               	imull	$0x14, %eax, %eax
+               	addq	$0x18, %rsp
+               	retq
+               	movl	$0xb, %eax
+               	addq	$0x18, %rsp
+               	retq

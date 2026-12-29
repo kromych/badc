@@ -35,7 +35,7 @@ fn ent_pc=1 n_params=3 variadic=false locals=0
     v5   ParamRef(2, kind=I32)                            -> x2
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
-    v8   BinopI { op=and, lhs=v1, rhs_imm=-9223372034707292160 } -> x0
+    v8   BinopI { op=and, lhs=v1, rhs_imm=2147483648 }    -> x0
     v9   Extend { value=v8, kind=I32 }                    -> -
     v10  BinopI { op=ne, lhs=v8, rhs_imm=0 }              -> - [cmp32]
     v11  BinopI { op=ne, lhs=v8, rhs_imm=0 }              -> - [cmp32]
@@ -59,7 +59,7 @@ fn ent_pc=2 n_params=3 variadic=false locals=0
     v5   ParamRef(2, kind=I32)                            -> x2
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
-    v8   BinopI { op=and, lhs=v1, rhs_imm=-4294967295 }   -> -
+    v8   BinopI { op=and, lhs=v1, rhs_imm=1 }             -> -
     v9   BinopI { op=and, lhs=v1, rhs_imm=1 }             -> -
     v10  BinopI { op=and, lhs=v1, rhs_imm=1 }             -> x7
     v11  Select { cond=v10, a=v3, b=v5, kind=I64 }        -> x0

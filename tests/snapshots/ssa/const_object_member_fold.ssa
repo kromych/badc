@@ -157,7 +157,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v137 Copy { value=v128, fp=false }                    -> -
     v138 Extend { value=v128, kind=I32 }                  -> -
     v139 Extend { value=v128, kind=I32 }                  -> -
-    v140 LifetimeEnd(0)                                   -> -
+    v140 Imm(0)                                           -> -
     terminator Return(v128)
   block 16  start_pc=0
     terminator Jmp(b14)

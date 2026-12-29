@@ -59,94 +59,92 @@ Disassembly of section .text:
                	cmp	w2, w3
                	b.ne	<addr>
                	ldrb	w1, [x1, #0x10]
-               	ldrb	w0, [x0, #0x10]
-               	cmp	w1, w0
+               	ldrb	w2, [x0, #0x10]
+               	cmp	w1, w2
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
                	ret
+               	adrp	x2, <page>
+               	add	x2, x2, <lo12>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	ldrsw	x2, [x1]
-               	ldrsw	x3, [x0]
-               	cmp	w2, w3
+               	ldrsw	x3, [x2]
+               	ldrsw	x4, [x1]
+               	cmp	w3, w4
                	b.ne	<addr>
-               	ldrsw	x2, [x1, #0x4]
-               	ldrsw	x3, [x0, #0x4]
-               	cmp	w2, w3
+               	ldrsw	x3, [x2, #0x4]
+               	ldrsw	x4, [x1, #0x4]
+               	cmp	w3, w4
                	b.ne	<addr>
-               	ldrsw	x2, [x1, #0x8]
-               	ldrsw	x3, [x0, #0x8]
-               	cmp	w2, w3
+               	ldrsw	x3, [x2, #0x8]
+               	ldrsw	x4, [x1, #0x8]
+               	cmp	w3, w4
                	b.ne	<addr>
-               	ldrsw	x2, [x1, #0xc]
-               	ldrsw	x3, [x0, #0xc]
-               	cmp	w2, w3
+               	ldrsw	x3, [x2, #0xc]
+               	ldrsw	x4, [x1, #0xc]
+               	cmp	w3, w4
                	b.ne	<addr>
-               	ldrsw	x2, [x1, #0x10]
-               	ldrsw	x3, [x0, #0x10]
-               	cmp	w2, w3
+               	ldrsw	x3, [x2, #0x10]
+               	ldrsw	x4, [x1, #0x10]
+               	cmp	w3, w4
                	b.ne	<addr>
-               	ldrsw	x1, [x1, #0x14]
-               	ldrsw	x2, [x0, #0x14]
-               	cmp	w1, w2
+               	ldrsw	x2, [x2, #0x14]
+               	ldrsw	x3, [x1, #0x14]
+               	cmp	w2, w3
                	b.eq	<addr>
                	mov	x0, #0x3                // =3
                	ret
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	ldrsw	x2, [x1]
-               	ldrsw	x3, [x0]
-               	cmp	w2, w3
+               	adrp	x2, <page>
+               	add	x2, x2, <lo12>
+               	ldrsw	x3, [x2]
+               	ldrsw	x4, [x1]
+               	cmp	w3, w4
                	b.ne	<addr>
-               	ldrsw	x2, [x1, #0x4]
-               	ldrsw	x3, [x0, #0x4]
-               	cmp	w2, w3
+               	ldrsw	x3, [x2, #0x4]
+               	ldrsw	x4, [x1, #0x4]
+               	cmp	w3, w4
                	b.ne	<addr>
-               	ldrsw	x2, [x1, #0x8]
-               	ldrsw	x3, [x0, #0x8]
-               	cmp	w2, w3
+               	ldrsw	x3, [x2, #0x8]
+               	ldrsw	x4, [x1, #0x8]
+               	cmp	w3, w4
                	b.ne	<addr>
-               	ldrsw	x2, [x1, #0xc]
-               	ldrsw	x3, [x0, #0xc]
-               	cmp	w2, w3
+               	ldrsw	x3, [x2, #0xc]
+               	ldrsw	x4, [x1, #0xc]
+               	cmp	w3, w4
                	b.ne	<addr>
-               	ldrsw	x2, [x1, #0x10]
-               	ldrsw	x3, [x0, #0x10]
-               	cmp	w2, w3
+               	ldrsw	x3, [x2, #0x10]
+               	ldrsw	x4, [x1, #0x10]
+               	cmp	w3, w4
                	b.ne	<addr>
+               	ldrsw	x2, [x2, #0x14]
                	ldrsw	x1, [x1, #0x14]
-               	ldrsw	x0, [x0, #0x14]
-               	cmp	w1, w0
+               	cmp	w2, w1
                	b.eq	<addr>
                	mov	x0, #0x4                // =4
                	ret
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	ldrsw	x1, [x0]
-               	cmp	w1, #0x1
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	ldrsw	x2, [x1]
+               	cmp	w2, #0x1
                	b.ne	<addr>
-               	ldrsw	x1, [x0, #0x4]
-               	cmp	w1, #0x2
+               	ldrsw	x2, [x1, #0x4]
+               	cmp	w2, #0x2
                	b.ne	<addr>
-               	ldrsw	x1, [x0, #0xc]
-               	cmp	w1, #0x3
+               	ldrsw	x2, [x1, #0xc]
+               	cmp	w2, #0x3
                	b.eq	<addr>
                	mov	x0, #0x5                // =5
                	ret
-               	ldrb	w1, [x0, #0x8]
-               	cmp	w1, #0x7
+               	ldrb	w2, [x1, #0x8]
+               	cmp	w2, #0x7
                	b.ne	<addr>
-               	ldrb	w1, [x0, #0x9]
-               	cmp	w1, #0x8
+               	ldrb	w2, [x1, #0x9]
+               	cmp	w2, #0x8
                	b.ne	<addr>
-               	ldrb	w0, [x0, #0xa]
-               	cbz	w0, <addr>
+               	ldrb	w1, [x1, #0xa]
+               	cbz	w1, <addr>
                	mov	x0, #0x6                // =6
                	ret
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
                	ldrb	w1, [x0]
                	cmp	w1, #0x1
                	b.ne	<addr>

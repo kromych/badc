@@ -28,39 +28,38 @@ Disassembly of section .text:
 <main>:
                	pushq	%rax
                	xorl	%ecx, %ecx
-               	leaq	<rip>, %rsi # <addr>
                	leaq	<rip>, %rdi # <addr>
+               	leaq	<rip>, %r8 # <addr>
                	movq	%rcx, %rax
-               	movq	%rax, %rdx
-               	shlq	$0x4, %rdx
-               	leaq	(%rdi,%rdx), %r8
-               	movss	(%r8), %xmm0
-               	leaq	(%rsi,%rdx), %r9
-               	movss	(%r9), %xmm1
+               	movq	%rax, %rsi
+               	shlq	$0x4, %rsi
+               	leaq	(%r8,%rsi), %rdx
+               	movss	(%rdx), %xmm0
+               	addq	%rdi, %rsi
+               	movss	(%rsi), %xmm1
                	ucomiss	%xmm1, %xmm0
                	jp	<addr>
                	jne	<addr>
                	movl	$0x1, %r10d
-               	movss	0x4(%r8), %xmm0
-               	movss	0x4(%r9), %xmm1
+               	movss	0x4(%rdx), %xmm0
+               	movss	0x4(%rsi), %xmm1
                	ucomiss	%xmm1, %xmm0
                	jp	<addr>
                	jne	<addr>
                	movl	$0x2, %r10d
-               	leaq	%cs:(%rdi,%rdx), %r8
-               	movss	0x8(%r8), %xmm0
-               	addq	%rsi, %rdx
-               	movss	0x8(%rdx), %xmm1
+               	movss	0x8(%rdx), %xmm0
+               	movss	0x8(%rsi), %xmm1
                	ucomiss	%xmm1, %xmm0
                	jp	<addr>
                	jne	<addr>
                	movl	$0x3, %r9d
-               	movss	0xc(%r8), %xmm0
-               	movss	0xc(%rdx), %xmm1
+               	movss	0xc(%rdx), %xmm0
+               	movss	0xc(%rsi), %xmm1
                	ucomiss	%xmm1, %xmm0
                	jp	<addr>
                	jne	<addr>
                	incq	%rax
+               	nopl	(%rax)
                	cmpl	$0xc, %eax
                	jl	<addr>
                	xorps	%xmm0, %xmm0

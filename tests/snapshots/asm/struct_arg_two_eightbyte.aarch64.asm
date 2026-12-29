@@ -16,8 +16,8 @@ Disassembly of section .text:
 <main>:
                	mov	x5, #0x1111             // =4369
                	mov	x6, #0x2222             // =8738
-               	adrp	x1, <page>
                	mov	x0, #0x9                // =9
+               	adrp	x1, <page>
                	str	w0, [x1, #0x38]
                	adrp	x2, <page>
                	str	x5, [x2, #0x20]

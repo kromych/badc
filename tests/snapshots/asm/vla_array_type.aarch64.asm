@@ -234,8 +234,7 @@ Disassembly of section .text:
                	ret
                	add	x2, x7, x2
                	ldrsw	x2, [x2, #0x8]
-               	add	x1, x1, #0x64
-               	add	x1, x1, #0x2
+               	add	x1, x1, #0x66
                	cmp	w2, w1
                	b.ne	<addr>
                	lsl	x3, x0, #3
@@ -267,8 +266,7 @@ Disassembly of section .text:
                	ldr	x1, [x2, x0, lsl #3]
                	ldrsw	x1, [x1, #0x8]
                	add	x0, x0, x0, lsl #1
-               	add	x0, x0, #0x64
-               	add	x0, x0, #0x2
+               	add	x0, x0, #0x66
                	cmp	w1, w0
                	b.eq	<addr>
                	mov	x0, #0x12               // =18

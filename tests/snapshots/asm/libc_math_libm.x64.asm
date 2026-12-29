@@ -28,46 +28,6 @@ Disassembly of section .text:
 <main>:
                	pushq	%rax
                	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	vsubsd	<rip>, %xmm0, %xmm0
-               	xorps	%xmm1, %xmm1
-               	comisd	%xmm0, %xmm1
-               	jbe	<addr>
-               	vxorpd	<rip>, %xmm0, %xmm0
-               	movsd	<rip>, %xmm1
-               	comisd	%xmm0, %xmm1
-               	ja	<addr>
-               	movl	$0x1, %eax
-               	popq	%r11
-               	retq
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	vsubsd	<rip>, %xmm0, %xmm0
-               	xorps	%xmm1, %xmm1
-               	comisd	%xmm0, %xmm1
-               	jbe	<addr>
-               	vxorpd	<rip>, %xmm0, %xmm0
-               	movsd	<rip>, %xmm1
-               	comisd	%xmm0, %xmm1
-               	ja	<addr>
-               	movl	$0x2, %eax
-               	popq	%r11
-               	retq
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	callq	<addr>
-               	vsubsd	<rip>, %xmm0, %xmm0
-               	xorps	%xmm1, %xmm1
-               	comisd	%xmm0, %xmm1
-               	jbe	<addr>
-               	vxorpd	<rip>, %xmm0, %xmm0
-               	movsd	<rip>, %xmm1
-               	comisd	%xmm0, %xmm1
-               	ja	<addr>
-               	movl	$0x3, %eax
-               	popq	%r11
-               	retq
-               	movsd	<rip>, %xmm0
                	movsd	<rip>, %xmm1
                	callq	<addr>
                	ucomisd	<rip>, %xmm0
@@ -98,6 +58,7 @@ Disassembly of section .text:
                	popq	%r11
                	retq
                	movss	<rip>, %xmm0
+               	movss	<rip>, %xmm1
                	callq	<addr>
                	cvtss2sd	%xmm0, %xmm0
                	vsubsd	<rip>, %xmm0, %xmm0
@@ -108,24 +69,9 @@ Disassembly of section .text:
                	movsd	<rip>, %xmm1
                	comisd	%xmm0, %xmm1
                	ja	<addr>
-               	movl	$0x8, %eax
-               	popq	%r11
-               	retq
-               	movss	<rip>, %xmm0
-               	movss	<rip>, %xmm1
-               	callq	<addr>
-               	cvtss2sd	%xmm0, %xmm0
-               	vsubsd	<rip>, %xmm0, %xmm0
-               	xorl	%eax, %eax
-               	movq	%rax, %xmm14
-               	comisd	%xmm0, %xmm14
-               	jbe	<addr>
-               	vxorpd	<rip>, %xmm0, %xmm0
-               	movsd	<rip>, %xmm1
-               	comisd	%xmm0, %xmm1
-               	ja	<addr>
                	movl	$0x9, %eax
                	popq	%r11
                	retq
+               	xorl	%eax, %eax
                	popq	%r11
                	retq

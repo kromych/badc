@@ -34,22 +34,28 @@ Disassembly of section .text:
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
                	ret
-               	mov	x0, #0x0                // =0
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	add	x2, x1, #0x4
-               	add	x1, x2, x0, lsl #3
-               	ldrsw	x3, [x1]
-               	cmp	w3, #0x7
-               	b.ne	<addr>
-               	ldrsw	x1, [x1, #0x4]
-               	cmp	w1, #0x8
-               	b.ne	<addr>
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x3
-               	b.lt	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
+               	ldrsw	x1, [x0, #0x4]
+               	cmp	w1, #0x7
+               	b.ne	<addr>
+               	ldrsw	x1, [x0, #0x8]
+               	cmp	w1, #0x8
+               	b.eq	<addr>
+               	mov	x0, #0x3                // =3
+               	ret
+               	ldrsw	x1, [x0, #0xc]
+               	cmp	w1, #0x7
+               	b.ne	<addr>
+               	ldrsw	x1, [x0, #0x10]
+               	cmp	w1, #0x8
+               	b.ne	<addr>
+               	ldrsw	x1, [x0, #0x14]
+               	cmp	w1, #0x7
+               	b.ne	<addr>
+               	ldrsw	x1, [x0, #0x18]
+               	cmp	w1, #0x8
+               	b.ne	<addr>
                	ldrsw	x1, [x0]
                	cmp	w1, #0x1
                	b.ne	<addr>
@@ -59,6 +65,4 @@ Disassembly of section .text:
                	mov	x0, #0x4                // =4
                	ret
                	mov	x0, #0x0                // =0
-               	ret
-               	mov	x0, #0x3                // =3
                	ret

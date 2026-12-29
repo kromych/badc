@@ -98,8 +98,6 @@ Disassembly of section .text:
                	cmp	x1, x2
                	b.ge	<addr>
                	add	x3, x1, x0, lsr #32
-               	and	x4, x0, #0xffffffff00000000
-               	orr	x3, x4, x3
                	mov	w3, w3
                	orr	x0, x3, x0, lsl #32
                	add	x1, x1, #0x1
@@ -111,23 +109,18 @@ Disassembly of section .text:
                	adrp	x1, <page>
                	ldr	x1, [x1, <lo12>]
                	scvtf	d0, x1
-               	fmov	x3, d0
-               	mov	x2, #0x3fe0000000000000 // =4602678819172646912
                	mov	x1, #0x0                // =0
-               	fmov	d0, #1.00000000
+               	fmov	d2, #1.00000000
+               	fmov	d1, #0.50000000
                	cmp	x1, x0
                	b.ge	<addr>
-               	fmov	d1, x3
-               	fadd	d1, d1, d0
-               	fmov	x3, d1
+               	fadd	d0, d0, d2
                	add	x1, x1, #0x1
-               	mov	x16, x3
-               	mov	x3, x2
-               	mov	x2, x16
+               	fmov	d17, d0
+               	fmov	d0, d1
+               	fmov	d1, d17
                	cmp	x1, x0
                	b.lt	<addr>
-               	fmov	d0, x3
-               	fmov	d1, x2
                	fsub	d0, d0, d1
                	ret
 

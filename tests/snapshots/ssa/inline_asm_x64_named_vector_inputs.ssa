@@ -33,16 +33,16 @@ fn ent_pc=3 n_params=3 variadic=false locals=0
     v27  InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v0, v1, v2] } -> d3
     v28  Imm(0)                                           -> -
     v29  Imm(0)                                           -> -
-    v30  LifetimeEnd(0)                                   -> -
-    v31  LifetimeEnd(0)                                   -> -
+    v30  Imm(0)                                           -> -
+    v31  Imm(0)                                           -> -
     v32  Imm(0)                                           -> -
     v33  Imm(0)                                           -> -
     v34  Imm(0)                                           -> -
-    v35  LifetimeEnd(0)                                   -> -
+    v35  Imm(0)                                           -> -
     v36  Imm(0)                                           -> -
-    v37  LifetimeEnd(0)                                   -> -
-    v38  LifetimeEnd(0)                                   -> -
-    v39  LifetimeEnd(0)                                   -> -
+    v37  Imm(0)                                           -> -
+    v38  Imm(0)                                           -> -
+    v39  Imm(0)                                           -> -
     v40  Imm(0)                                           -> -
     v41  AggParts { desc=0, parts=[v27], fp_mask=0x1 }    -> -
     terminator Return(v41)
@@ -51,7 +51,7 @@ fn ent_pc=3 n_params=3 variadic=false locals=0
 fn ent_pc=4 n_params=4 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
-    v0   ParamPart(0, part=0, kind=V128)                  -> d4
+    v0   ParamPart(0, part=0, kind=V128)                  -> d0
     v1   ParamPart(1, part=0, kind=V128)                  -> d1
     v2   ParamPart(2, part=0, kind=V128)                  -> d2
     v3   Imm(0)                                           -> -
@@ -63,11 +63,16 @@ fn ent_pc=4 n_params=4 variadic=false locals=0
     v9   AllocaInit(0)                                    -> -
     v10  Imm(5)                                           -> -
     v11  Imm(0)                                           -> -
-    v12  Imm(0)                                           -> x0
-    v13  VecConst { lane=0xff, width=1, bytes=16 }        -> d5
+    v12  Imm(0)                                           -> -
+    v13  Imm(0)                                           -> -
     v14  Imm(0)                                           -> -
-    terminator Jmp(b2)
-  block 1  start_pc=0
+    v15  Imm(0)                                           -> -
+    v16  Imm(1)                                           -> -
+    v17  Imm(0)                                           -> -
+    v18  Imm(0)                                           -> -
+    v19  Imm(0)                                           -> -
+    v20  Imm(0)                                           -> -
+    v21  Imm(0)                                           -> -
     v22  Imm(0)                                           -> -
     v23  Imm(0)                                           -> -
     v24  Imm(0)                                           -> -
@@ -81,40 +86,40 @@ fn ent_pc=4 n_params=4 variadic=false locals=0
     v32  Imm(0)                                           -> -
     v33  Imm(0)                                           -> -
     v34  Imm(0)                                           -> -
-    v35  Imm(0)                                           -> -
+    v35  InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v0, v1, v2] } -> d5
     v36  Imm(0)                                           -> -
     v37  Imm(0)                                           -> -
     v38  Imm(0)                                           -> -
     v39  Imm(0)                                           -> -
-    v40  InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v17, v16, v15] } -> d4
+    v40  Imm(0)                                           -> -
     v41  Imm(0)                                           -> -
     v42  Imm(0)                                           -> -
-    v43  LifetimeEnd(0)                                   -> -
-    v44  LifetimeEnd(0)                                   -> -
+    v43  Imm(0)                                           -> -
+    v44  Imm(0)                                           -> -
     v45  Imm(0)                                           -> -
     v46  Imm(0)                                           -> -
     v47  Imm(0)                                           -> -
-    v48  LifetimeEnd(0)                                   -> -
+    v48  Imm(0)                                           -> -
     v49  Imm(0)                                           -> -
     v50  Imm(0)                                           -> -
     v51  Imm(0)                                           -> -
-    v52  LifetimeEnd(0)                                   -> -
-    v53  Imm(0)                                           -> -
-    v54  Imm(0)                                           -> -
-    v55  Imm(0)                                           -> -
+    v52  Imm(0)                                           -> -
+    v53  Imm(-1)                                          -> -
+    v54  Undef                                            -> -
+    v55  VecInsert { vec=v54, value=v53, off=0, kind=I64, bytes=16 } -> -
     v56  Imm(0)                                           -> -
-    v57  Imm(0)                                           -> -
-    v58  Imm(-1)                                          -> -
-    v59  Undef                                            -> -
-    v60  VecInsert { vec=v59, value=v58, off=0, kind=I64, bytes=16 } -> -
+    v57  Imm(8)                                           -> -
+    v58  Imm(0)                                           -> -
+    v59  VecConst { lane=0xff, width=1, bytes=16 }        -> d4
+    v60  Imm(0)                                           -> -
     v61  Imm(0)                                           -> -
-    v62  Imm(8)                                           -> -
-    v63  Imm(0)                                           -> -
-    v64  VecConst { lane=0xff, width=1, bytes=16 }        -> -
+    v62  Imm(0)                                           -> -
+    v63  VecBinop { op=Xor, lane=I8, bytes=16, lhs=v2, rhs=v59 } -> d0
+    v64  Imm(0)                                           -> -
     v65  Imm(0)                                           -> -
     v66  Imm(0)                                           -> -
     v67  Imm(0)                                           -> -
-    v68  VecBinop { op=Xor, lane=I8, bytes=16, lhs=v15, rhs=v13 } -> d0
+    v68  Imm(0)                                           -> -
     v69  Imm(0)                                           -> -
     v70  Imm(0)                                           -> -
     v71  Imm(0)                                           -> -
@@ -126,24 +131,24 @@ fn ent_pc=4 n_params=4 variadic=false locals=0
     v77  Imm(0)                                           -> -
     v78  Imm(0)                                           -> -
     v79  Imm(0)                                           -> -
-    v80  Imm(0)                                           -> -
+    v80  InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v1, v35, v63] } -> d1
     v81  Imm(0)                                           -> -
     v82  Imm(0)                                           -> -
     v83  Imm(0)                                           -> -
     v84  Imm(0)                                           -> -
-    v85  InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v16, v40, v68] } -> d1
+    v85  Imm(0)                                           -> -
     v86  Imm(0)                                           -> -
     v87  Imm(0)                                           -> -
-    v88  LifetimeEnd(0)                                   -> -
-    v89  LifetimeEnd(0)                                   -> -
+    v88  Imm(0)                                           -> -
+    v89  Imm(0)                                           -> -
     v90  Imm(0)                                           -> -
     v91  Imm(0)                                           -> -
     v92  Imm(0)                                           -> -
-    v93  LifetimeEnd(0)                                   -> -
+    v93  Imm(0)                                           -> -
     v94  Imm(0)                                           -> -
     v95  Imm(0)                                           -> -
     v96  Imm(0)                                           -> -
-    v97  LifetimeEnd(0)                                   -> -
+    v97  Imm(0)                                           -> -
     v98  Imm(0)                                           -> -
     v99  Imm(0)                                           -> -
     v100 Imm(0)                                           -> -
@@ -151,57 +156,472 @@ fn ent_pc=4 n_params=4 variadic=false locals=0
     v102 Imm(0)                                           -> -
     v103 Imm(0)                                           -> -
     v104 Imm(0)                                           -> -
-    v105 Imm(0)                                           -> -
+    v105 InlineAsm { template="paddb %%xmm3, %0", ops=2, args=[v2, v80] } -> d2
     v106 Imm(0)                                           -> -
     v107 Imm(0)                                           -> -
     v108 Imm(0)                                           -> -
     v109 Imm(0)                                           -> -
-    v110 InlineAsm { template="paddb %%xmm3, %0", ops=2, args=[v15, v85] } -> d2
+    v110 Imm(0)                                           -> -
     v111 Imm(0)                                           -> -
     v112 Imm(0)                                           -> -
-    v113 LifetimeEnd(0)                                   -> -
-    v114 LifetimeEnd(0)                                   -> -
+    v113 Imm(0)                                           -> -
+    v114 Imm(0)                                           -> -
     v115 Imm(0)                                           -> -
     v116 Imm(0)                                           -> -
     v117 Imm(0)                                           -> -
-    v118 LifetimeEnd(0)                                   -> -
-    v119 Imm(0)                                           -> -
-    v120 Imm(0)                                           -> -
-    v121 Imm(0)                                           -> -
-    v122 LifetimeEnd(0)                                   -> -
-    v123 Extend { value=v18, kind=I32 }                   -> -
-    v124 BinopI { op=add, lhs=v18, rhs_imm=1 }            -> x0
-    v125 Extend { value=v124, kind=I32, nsw }             -> -
-    terminator Jmp(b2)
-  block 2  start_pc=0
-    v15  Phi { incoming=[b0:v2, b1:v110], kind=V128 }     -> d2
-    v16  Phi { incoming=[b0:v1, b1:v85], kind=V128 }      -> d1
-    v17  Phi { incoming=[b0:v0, b1:v40], kind=V128 }      -> d4
-    v18  Phi { incoming=[b0:v12, b1:v124], kind=I64 }     -> x0
-    v19  Extend { value=v18, kind=I32 }                   -> -
-    v20  Imm(0)                                           -> -
-    v21  BinopI { op=lt, lhs=v18, rhs_imm=5 }             -> x1 [cmp32]
-    terminator Bz { cond=v21, target=b3, fall=b1 }
-  block 3  start_pc=0
+    v118 Imm(0)                                           -> -
+    v119 Imm(1)                                           -> -
+    v120 Imm(1)                                           -> -
+    v121 Imm(1)                                           -> -
+    v122 Imm(0)                                           -> -
+    v123 Imm(1)                                           -> -
+    v124 Imm(0)                                           -> -
+    v125 Imm(0)                                           -> -
     v126 Imm(0)                                           -> -
     v127 Imm(0)                                           -> -
     v128 Imm(0)                                           -> -
     v129 Imm(0)                                           -> -
-    v130 VecBinop { op=Add, lane=I8, bytes=16, lhs=v17, rhs=v16 } -> d0
+    v130 Imm(0)                                           -> -
     v131 Imm(0)                                           -> -
     v132 Imm(0)                                           -> -
     v133 Imm(0)                                           -> -
     v134 Imm(0)                                           -> -
     v135 Imm(0)                                           -> -
-    v136 VecBinop { op=Add, lane=I8, bytes=16, lhs=v130, rhs=v15 } -> d0
+    v136 Imm(0)                                           -> -
     v137 Imm(0)                                           -> -
     v138 Imm(0)                                           -> -
-    v139 LifetimeEnd(0)                                   -> -
-    v140 LifetimeEnd(0)                                   -> -
-    v141 LifetimeEnd(0)                                   -> -
-    v142 Imm(0)                                           -> -
-    v143 AggParts { desc=0, parts=[v136], fp_mask=0x1 }   -> -
-    terminator Return(v143)
+    v139 Imm(0)                                           -> -
+    v140 Imm(0)                                           -> -
+    v141 Imm(0)                                           -> -
+    v142 InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v35, v80, v105] } -> d5
+    v143 Imm(0)                                           -> -
+    v144 Imm(0)                                           -> -
+    v145 Imm(0)                                           -> -
+    v146 Imm(0)                                           -> -
+    v147 Imm(0)                                           -> -
+    v148 Imm(0)                                           -> -
+    v149 Imm(0)                                           -> -
+    v150 Imm(0)                                           -> -
+    v151 Imm(0)                                           -> -
+    v152 Imm(0)                                           -> -
+    v153 Imm(0)                                           -> -
+    v154 Imm(0)                                           -> -
+    v155 Imm(0)                                           -> -
+    v156 Imm(0)                                           -> -
+    v157 Imm(0)                                           -> -
+    v158 Imm(0)                                           -> -
+    v159 Imm(0)                                           -> -
+    v160 Imm(-1)                                          -> -
+    v161 Undef                                            -> -
+    v162 VecInsert { vec=v161, value=v160, off=0, kind=I64, bytes=16 } -> -
+    v163 Imm(0)                                           -> -
+    v164 Imm(8)                                           -> -
+    v165 Imm(0)                                           -> -
+    v166 VecConst { lane=0xff, width=1, bytes=16 }        -> -
+    v167 Imm(0)                                           -> -
+    v168 Imm(0)                                           -> -
+    v169 Imm(0)                                           -> -
+    v170 VecBinop { op=Xor, lane=I8, bytes=16, lhs=v105, rhs=v59 } -> d0
+    v171 Imm(0)                                           -> -
+    v172 Imm(0)                                           -> -
+    v173 Imm(0)                                           -> -
+    v174 Imm(0)                                           -> -
+    v175 Imm(0)                                           -> -
+    v176 Imm(0)                                           -> -
+    v177 Imm(0)                                           -> -
+    v178 Imm(0)                                           -> -
+    v179 Imm(0)                                           -> -
+    v180 Imm(0)                                           -> -
+    v181 Imm(0)                                           -> -
+    v182 Imm(0)                                           -> -
+    v183 Imm(0)                                           -> -
+    v184 Imm(0)                                           -> -
+    v185 Imm(0)                                           -> -
+    v186 Imm(0)                                           -> -
+    v187 InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v80, v142, v170] } -> d1
+    v188 Imm(0)                                           -> -
+    v189 Imm(0)                                           -> -
+    v190 Imm(0)                                           -> -
+    v191 Imm(0)                                           -> -
+    v192 Imm(0)                                           -> -
+    v193 Imm(0)                                           -> -
+    v194 Imm(0)                                           -> -
+    v195 Imm(0)                                           -> -
+    v196 Imm(0)                                           -> -
+    v197 Imm(0)                                           -> -
+    v198 Imm(0)                                           -> -
+    v199 Imm(0)                                           -> -
+    v200 Imm(0)                                           -> -
+    v201 Imm(0)                                           -> -
+    v202 Imm(0)                                           -> -
+    v203 Imm(0)                                           -> -
+    v204 Imm(0)                                           -> -
+    v205 Imm(0)                                           -> -
+    v206 Imm(0)                                           -> -
+    v207 Imm(0)                                           -> -
+    v208 Imm(0)                                           -> -
+    v209 Imm(0)                                           -> -
+    v210 Imm(0)                                           -> -
+    v211 Imm(0)                                           -> -
+    v212 InlineAsm { template="paddb %%xmm3, %0", ops=2, args=[v105, v187] } -> d2
+    v213 Imm(0)                                           -> -
+    v214 Imm(0)                                           -> -
+    v215 Imm(0)                                           -> -
+    v216 Imm(0)                                           -> -
+    v217 Imm(0)                                           -> -
+    v218 Imm(0)                                           -> -
+    v219 Imm(0)                                           -> -
+    v220 Imm(0)                                           -> -
+    v221 Imm(0)                                           -> -
+    v222 Imm(0)                                           -> -
+    v223 Imm(0)                                           -> -
+    v224 Imm(0)                                           -> -
+    v225 Imm(1)                                           -> -
+    v226 Imm(2)                                           -> -
+    v227 Imm(2)                                           -> -
+    v228 Imm(2)                                           -> -
+    v229 Imm(0)                                           -> -
+    v230 Imm(1)                                           -> -
+    v231 Imm(0)                                           -> -
+    v232 Imm(0)                                           -> -
+    v233 Imm(0)                                           -> -
+    v234 Imm(0)                                           -> -
+    v235 Imm(0)                                           -> -
+    v236 Imm(0)                                           -> -
+    v237 Imm(0)                                           -> -
+    v238 Imm(0)                                           -> -
+    v239 Imm(0)                                           -> -
+    v240 Imm(0)                                           -> -
+    v241 Imm(0)                                           -> -
+    v242 Imm(0)                                           -> -
+    v243 Imm(0)                                           -> -
+    v244 Imm(0)                                           -> -
+    v245 Imm(0)                                           -> -
+    v246 Imm(0)                                           -> -
+    v247 Imm(0)                                           -> -
+    v248 Imm(0)                                           -> -
+    v249 InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v142, v187, v212] } -> d5
+    v250 Imm(0)                                           -> -
+    v251 Imm(0)                                           -> -
+    v252 Imm(0)                                           -> -
+    v253 Imm(0)                                           -> -
+    v254 Imm(0)                                           -> -
+    v255 Imm(0)                                           -> -
+    v256 Imm(0)                                           -> -
+    v257 Imm(0)                                           -> -
+    v258 Imm(0)                                           -> -
+    v259 Imm(0)                                           -> -
+    v260 Imm(0)                                           -> -
+    v261 Imm(0)                                           -> -
+    v262 Imm(0)                                           -> -
+    v263 Imm(0)                                           -> -
+    v264 Imm(0)                                           -> -
+    v265 Imm(0)                                           -> -
+    v266 Imm(0)                                           -> -
+    v267 Imm(-1)                                          -> -
+    v268 Undef                                            -> -
+    v269 VecInsert { vec=v268, value=v267, off=0, kind=I64, bytes=16 } -> -
+    v270 Imm(0)                                           -> -
+    v271 Imm(8)                                           -> -
+    v272 Imm(0)                                           -> -
+    v273 VecConst { lane=0xff, width=1, bytes=16 }        -> -
+    v274 Imm(0)                                           -> -
+    v275 Imm(0)                                           -> -
+    v276 Imm(0)                                           -> -
+    v277 VecBinop { op=Xor, lane=I8, bytes=16, lhs=v212, rhs=v59 } -> d0
+    v278 Imm(0)                                           -> -
+    v279 Imm(0)                                           -> -
+    v280 Imm(0)                                           -> -
+    v281 Imm(0)                                           -> -
+    v282 Imm(0)                                           -> -
+    v283 Imm(0)                                           -> -
+    v284 Imm(0)                                           -> -
+    v285 Imm(0)                                           -> -
+    v286 Imm(0)                                           -> -
+    v287 Imm(0)                                           -> -
+    v288 Imm(0)                                           -> -
+    v289 Imm(0)                                           -> -
+    v290 Imm(0)                                           -> -
+    v291 Imm(0)                                           -> -
+    v292 Imm(0)                                           -> -
+    v293 Imm(0)                                           -> -
+    v294 InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v187, v249, v277] } -> d1
+    v295 Imm(0)                                           -> -
+    v296 Imm(0)                                           -> -
+    v297 Imm(0)                                           -> -
+    v298 Imm(0)                                           -> -
+    v299 Imm(0)                                           -> -
+    v300 Imm(0)                                           -> -
+    v301 Imm(0)                                           -> -
+    v302 Imm(0)                                           -> -
+    v303 Imm(0)                                           -> -
+    v304 Imm(0)                                           -> -
+    v305 Imm(0)                                           -> -
+    v306 Imm(0)                                           -> -
+    v307 Imm(0)                                           -> -
+    v308 Imm(0)                                           -> -
+    v309 Imm(0)                                           -> -
+    v310 Imm(0)                                           -> -
+    v311 Imm(0)                                           -> -
+    v312 Imm(0)                                           -> -
+    v313 Imm(0)                                           -> -
+    v314 Imm(0)                                           -> -
+    v315 Imm(0)                                           -> -
+    v316 Imm(0)                                           -> -
+    v317 Imm(0)                                           -> -
+    v318 Imm(0)                                           -> -
+    v319 InlineAsm { template="paddb %%xmm3, %0", ops=2, args=[v212, v294] } -> d2
+    v320 Imm(0)                                           -> -
+    v321 Imm(0)                                           -> -
+    v322 Imm(0)                                           -> -
+    v323 Imm(0)                                           -> -
+    v324 Imm(0)                                           -> -
+    v325 Imm(0)                                           -> -
+    v326 Imm(0)                                           -> -
+    v327 Imm(0)                                           -> -
+    v328 Imm(0)                                           -> -
+    v329 Imm(0)                                           -> -
+    v330 Imm(0)                                           -> -
+    v331 Imm(0)                                           -> -
+    v332 Imm(2)                                           -> -
+    v333 Imm(3)                                           -> -
+    v334 Imm(3)                                           -> -
+    v335 Imm(3)                                           -> -
+    v336 Imm(0)                                           -> -
+    v337 Imm(1)                                           -> -
+    v338 Imm(0)                                           -> -
+    v339 Imm(0)                                           -> -
+    v340 Imm(0)                                           -> -
+    v341 Imm(0)                                           -> -
+    v342 Imm(0)                                           -> -
+    v343 Imm(0)                                           -> -
+    v344 Imm(0)                                           -> -
+    v345 Imm(0)                                           -> -
+    v346 Imm(0)                                           -> -
+    v347 Imm(0)                                           -> -
+    v348 Imm(0)                                           -> -
+    v349 Imm(0)                                           -> -
+    v350 Imm(0)                                           -> -
+    v351 Imm(0)                                           -> -
+    v352 Imm(0)                                           -> -
+    v353 Imm(0)                                           -> -
+    v354 Imm(0)                                           -> -
+    v355 Imm(0)                                           -> -
+    v356 InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v249, v294, v319] } -> d5
+    v357 Imm(0)                                           -> -
+    v358 Imm(0)                                           -> -
+    v359 Imm(0)                                           -> -
+    v360 Imm(0)                                           -> -
+    v361 Imm(0)                                           -> -
+    v362 Imm(0)                                           -> -
+    v363 Imm(0)                                           -> -
+    v364 Imm(0)                                           -> -
+    v365 Imm(0)                                           -> -
+    v366 Imm(0)                                           -> -
+    v367 Imm(0)                                           -> -
+    v368 Imm(0)                                           -> -
+    v369 Imm(0)                                           -> -
+    v370 Imm(0)                                           -> -
+    v371 Imm(0)                                           -> -
+    v372 Imm(0)                                           -> -
+    v373 Imm(0)                                           -> -
+    v374 Imm(-1)                                          -> -
+    v375 Undef                                            -> -
+    v376 VecInsert { vec=v375, value=v374, off=0, kind=I64, bytes=16 } -> -
+    v377 Imm(0)                                           -> -
+    v378 Imm(8)                                           -> -
+    v379 Imm(0)                                           -> -
+    v380 VecConst { lane=0xff, width=1, bytes=16 }        -> -
+    v381 Imm(0)                                           -> -
+    v382 Imm(0)                                           -> -
+    v383 Imm(0)                                           -> -
+    v384 VecBinop { op=Xor, lane=I8, bytes=16, lhs=v319, rhs=v59 } -> d0
+    v385 Imm(0)                                           -> -
+    v386 Imm(0)                                           -> -
+    v387 Imm(0)                                           -> -
+    v388 Imm(0)                                           -> -
+    v389 Imm(0)                                           -> -
+    v390 Imm(0)                                           -> -
+    v391 Imm(0)                                           -> -
+    v392 Imm(0)                                           -> -
+    v393 Imm(0)                                           -> -
+    v394 Imm(0)                                           -> -
+    v395 Imm(0)                                           -> -
+    v396 Imm(0)                                           -> -
+    v397 Imm(0)                                           -> -
+    v398 Imm(0)                                           -> -
+    v399 Imm(0)                                           -> -
+    v400 Imm(0)                                           -> -
+    v401 InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v294, v356, v384] } -> d1
+    v402 Imm(0)                                           -> -
+    v403 Imm(0)                                           -> -
+    v404 Imm(0)                                           -> -
+    v405 Imm(0)                                           -> -
+    v406 Imm(0)                                           -> -
+    v407 Imm(0)                                           -> -
+    v408 Imm(0)                                           -> -
+    v409 Imm(0)                                           -> -
+    v410 Imm(0)                                           -> -
+    v411 Imm(0)                                           -> -
+    v412 Imm(0)                                           -> -
+    v413 Imm(0)                                           -> -
+    v414 Imm(0)                                           -> -
+    v415 Imm(0)                                           -> -
+    v416 Imm(0)                                           -> -
+    v417 Imm(0)                                           -> -
+    v418 Imm(0)                                           -> -
+    v419 Imm(0)                                           -> -
+    v420 Imm(0)                                           -> -
+    v421 Imm(0)                                           -> -
+    v422 Imm(0)                                           -> -
+    v423 Imm(0)                                           -> -
+    v424 Imm(0)                                           -> -
+    v425 Imm(0)                                           -> -
+    v426 InlineAsm { template="paddb %%xmm3, %0", ops=2, args=[v319, v401] } -> d2
+    v427 Imm(0)                                           -> -
+    v428 Imm(0)                                           -> -
+    v429 Imm(0)                                           -> -
+    v430 Imm(0)                                           -> -
+    v431 Imm(0)                                           -> -
+    v432 Imm(0)                                           -> -
+    v433 Imm(0)                                           -> -
+    v434 Imm(0)                                           -> -
+    v435 Imm(0)                                           -> -
+    v436 Imm(0)                                           -> -
+    v437 Imm(0)                                           -> -
+    v438 Imm(0)                                           -> -
+    v439 Imm(3)                                           -> -
+    v440 Imm(4)                                           -> -
+    v441 Imm(4)                                           -> -
+    v442 Imm(4)                                           -> -
+    v443 Imm(0)                                           -> -
+    v444 Imm(1)                                           -> -
+    v445 Imm(0)                                           -> -
+    v446 Imm(0)                                           -> -
+    v447 Imm(0)                                           -> -
+    v448 Imm(0)                                           -> -
+    v449 Imm(0)                                           -> -
+    v450 Imm(0)                                           -> -
+    v451 Imm(0)                                           -> -
+    v452 Imm(0)                                           -> -
+    v453 Imm(0)                                           -> -
+    v454 Imm(0)                                           -> -
+    v455 Imm(0)                                           -> -
+    v456 Imm(0)                                           -> -
+    v457 Imm(0)                                           -> -
+    v458 Imm(0)                                           -> -
+    v459 Imm(0)                                           -> -
+    v460 Imm(0)                                           -> -
+    v461 Imm(0)                                           -> -
+    v462 Imm(0)                                           -> -
+    v463 InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v356, v401, v426] } -> d5
+    v464 Imm(0)                                           -> -
+    v465 Imm(0)                                           -> -
+    v466 Imm(0)                                           -> -
+    v467 Imm(0)                                           -> -
+    v468 Imm(0)                                           -> -
+    v469 Imm(0)                                           -> -
+    v470 Imm(0)                                           -> -
+    v471 Imm(0)                                           -> -
+    v472 Imm(0)                                           -> -
+    v473 Imm(0)                                           -> -
+    v474 Imm(0)                                           -> -
+    v475 Imm(0)                                           -> -
+    v476 Imm(0)                                           -> -
+    v477 Imm(0)                                           -> -
+    v478 Imm(0)                                           -> -
+    v479 Imm(0)                                           -> -
+    v480 Imm(0)                                           -> -
+    v481 Imm(-1)                                          -> -
+    v482 Undef                                            -> -
+    v483 VecInsert { vec=v482, value=v481, off=0, kind=I64, bytes=16 } -> -
+    v484 Imm(0)                                           -> -
+    v485 Imm(8)                                           -> -
+    v486 Imm(0)                                           -> -
+    v487 VecConst { lane=0xff, width=1, bytes=16 }        -> -
+    v488 Imm(0)                                           -> -
+    v489 Imm(0)                                           -> -
+    v490 Imm(0)                                           -> -
+    v491 VecBinop { op=Xor, lane=I8, bytes=16, lhs=v426, rhs=v59 } -> d0
+    v492 Imm(0)                                           -> -
+    v493 Imm(0)                                           -> -
+    v494 Imm(0)                                           -> -
+    v495 Imm(0)                                           -> -
+    v496 Imm(0)                                           -> -
+    v497 Imm(0)                                           -> -
+    v498 Imm(0)                                           -> -
+    v499 Imm(0)                                           -> -
+    v500 Imm(0)                                           -> -
+    v501 Imm(0)                                           -> -
+    v502 Imm(0)                                           -> -
+    v503 Imm(0)                                           -> -
+    v504 Imm(0)                                           -> -
+    v505 Imm(0)                                           -> -
+    v506 Imm(0)                                           -> -
+    v507 Imm(0)                                           -> -
+    v508 InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v401, v463, v491] } -> d1
+    v509 Imm(0)                                           -> -
+    v510 Imm(0)                                           -> -
+    v511 Imm(0)                                           -> -
+    v512 Imm(0)                                           -> -
+    v513 Imm(0)                                           -> -
+    v514 Imm(0)                                           -> -
+    v515 Imm(0)                                           -> -
+    v516 Imm(0)                                           -> -
+    v517 Imm(0)                                           -> -
+    v518 Imm(0)                                           -> -
+    v519 Imm(0)                                           -> -
+    v520 Imm(0)                                           -> -
+    v521 Imm(0)                                           -> -
+    v522 Imm(0)                                           -> -
+    v523 Imm(0)                                           -> -
+    v524 Imm(0)                                           -> -
+    v525 Imm(0)                                           -> -
+    v526 Imm(0)                                           -> -
+    v527 Imm(0)                                           -> -
+    v528 Imm(0)                                           -> -
+    v529 Imm(0)                                           -> -
+    v530 Imm(0)                                           -> -
+    v531 Imm(0)                                           -> -
+    v532 Imm(0)                                           -> -
+    v533 InlineAsm { template="paddb %%xmm3, %0", ops=2, args=[v426, v508] } -> d0
+    v534 Imm(0)                                           -> -
+    v535 Imm(0)                                           -> -
+    v536 Imm(0)                                           -> -
+    v537 Imm(0)                                           -> -
+    v538 Imm(0)                                           -> -
+    v539 Imm(0)                                           -> -
+    v540 Imm(0)                                           -> -
+    v541 Imm(0)                                           -> -
+    v542 Imm(0)                                           -> -
+    v543 Imm(0)                                           -> -
+    v544 Imm(0)                                           -> -
+    v545 Imm(0)                                           -> -
+    v546 Imm(4)                                           -> -
+    v547 Imm(5)                                           -> -
+    v548 Imm(5)                                           -> -
+    v549 Imm(5)                                           -> -
+    v550 Imm(0)                                           -> -
+    v551 Imm(0)                                           -> -
+    v552 Imm(0)                                           -> -
+    v553 Imm(0)                                           -> -
+    v554 Imm(0)                                           -> -
+    v555 Imm(0)                                           -> -
+    v556 VecBinop { op=Add, lane=I8, bytes=16, lhs=v463, rhs=v508 } -> d1
+    v557 Imm(0)                                           -> -
+    v558 Imm(0)                                           -> -
+    v559 Imm(0)                                           -> -
+    v560 Imm(0)                                           -> -
+    v561 Imm(0)                                           -> -
+    v562 VecBinop { op=Add, lane=I8, bytes=16, lhs=v556, rhs=v533 } -> d0
+    v563 Imm(0)                                           -> -
+    v564 Imm(0)                                           -> -
+    v565 Imm(0)                                           -> -
+    v566 Imm(0)                                           -> -
+    v567 Imm(0)                                           -> -
+    v568 Imm(0)                                           -> -
+    v569 AggParts { desc=0, parts=[v562], fp_mask=0x1 }   -> -
+    terminator Return(v569)
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=of_one_value
 fn ent_pc=5 n_params=2 variadic=false locals=0
@@ -234,12 +654,12 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v24  InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v0, v1, v1] } -> d3
     v25  Imm(0)                                           -> -
     v26  Imm(0)                                           -> -
-    v27  LifetimeEnd(0)                                   -> -
-    v28  LifetimeEnd(0)                                   -> -
+    v27  Imm(0)                                           -> -
+    v28  Imm(0)                                           -> -
     v29  Imm(0)                                           -> -
     v30  Imm(0)                                           -> -
     v31  Imm(0)                                           -> -
-    v32  LifetimeEnd(0)                                   -> -
+    v32  Imm(0)                                           -> -
     v33  Imm(0)                                           -> -
     v34  Imm(0)                                           -> -
     v35  Imm(0)                                           -> -
@@ -261,20 +681,20 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v51  InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v0, v0, v1] } -> d2
     v52  Imm(0)                                           -> -
     v53  Imm(0)                                           -> -
-    v54  LifetimeEnd(0)                                   -> -
-    v55  LifetimeEnd(0)                                   -> -
+    v54  Imm(0)                                           -> -
+    v55  Imm(0)                                           -> -
     v56  Imm(0)                                           -> -
     v57  Imm(0)                                           -> -
     v58  Imm(0)                                           -> -
-    v59  LifetimeEnd(0)                                   -> -
+    v59  Imm(0)                                           -> -
     v60  Imm(0)                                           -> -
     v61  Imm(0)                                           -> -
     v62  Imm(0)                                           -> -
     v63  VecBinop { op=Add, lane=I8, bytes=16, lhs=v24, rhs=v51 } -> d0
     v64  Imm(0)                                           -> -
     v65  Imm(0)                                           -> -
-    v66  LifetimeEnd(0)                                   -> -
-    v67  LifetimeEnd(0)                                   -> -
+    v66  Imm(0)                                           -> -
+    v67  Imm(0)                                           -> -
     v68  Imm(0)                                           -> -
     v69  AggParts { desc=0, parts=[v63], fp_mask=0x1 }    -> -
     terminator Return(v69)
@@ -346,17 +766,17 @@ fn ent_pc=6 n_params=1 variadic=false locals=0
     v54  InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v41, v44, v47] } -> d3
     v55  Imm(0)                                           -> -
     v56  Imm(0)                                           -> -
-    v57  LifetimeEnd(0)                                   -> -
-    v58  LifetimeEnd(0)                                   -> -
+    v57  Imm(0)                                           -> -
+    v58  Imm(0)                                           -> -
     v59  Imm(0)                                           -> -
     v60  Imm(0)                                           -> -
     v61  Imm(0)                                           -> -
-    v62  LifetimeEnd(0)                                   -> -
+    v62  Imm(0)                                           -> -
     v63  Imm(0)                                           -> -
     v64  Imm(0)                                           -> -
     v65  Imm(0)                                           -> -
     v66  Imm(0)                                           -> -
-    v67  LifetimeEnd(0)                                   -> -
+    v67  Imm(0)                                           -> -
     v68  LocalAddr(-73)                                   -> -
     v69  Imm(256)                                         -> -
     v70  BinopI { op=add, lhs=v31, rhs_imm=256 }          -> -
@@ -368,16 +788,16 @@ fn ent_pc=6 n_params=1 variadic=false locals=0
     v76  InlineAsm { template="movaps %1, %0", ops=2, args=[-, v72] } -> d2
     v77  Imm(0)                                           -> -
     v78  Imm(0)                                           -> -
-    v79  LifetimeEnd(0)                                   -> -
+    v79  Imm(0)                                           -> -
     v80  Imm(0)                                           -> -
     v81  Imm(0)                                           -> -
     v82  Imm(0)                                           -> -
-    v83  LifetimeEnd(0)                                   -> -
+    v83  Imm(0)                                           -> -
     v84  Imm(0)                                           -> -
     v85  Imm(0)                                           -> -
     v86  Imm(0)                                           -> -
     v87  Imm(0)                                           -> -
-    v88  LifetimeEnd(0)                                   -> -
+    v88  Imm(0)                                           -> -
     v89  Imm(0)                                           -> x0
     v90  Imm(0)                                           -> -
     terminator Jmp(b5)
@@ -547,10 +967,10 @@ fn ent_pc=6 n_params=1 variadic=false locals=0
     v249 VecBinop { op=Add, lane=I8, bytes=16, lhs=v243, rhs=v76 } -> d0
     v250 Imm(0)                                           -> -
     v251 Imm(0)                                           -> -
-    v252 LifetimeEnd(0)                                   -> -
-    v253 LifetimeEnd(0)                                   -> -
-    v254 LifetimeEnd(0)                                   -> -
-    v255 LifetimeEnd(-73)                                 -> -
+    v252 Imm(0)                                           -> -
+    v253 Imm(0)                                           -> -
+    v254 Imm(0)                                           -> -
+    v255 Imm(0)                                           -> -
     v256 Imm(0)                                           -> -
     v257 AggParts { desc=0, parts=[v249], fp_mask=0x1 }   -> -
     terminator Return(v257)
@@ -560,9 +980,9 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
   spill_count=6 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
-    v1   Imm(1)                                           -> x1
+    v1   Imm(1)                                           -> x2
     v2   Imm(0)                                           -> -
-    v3   Imm(0)                                           -> x0
+    v3   Imm(0)                                           -> x1
     v4   Imm(0)                                           -> -
     terminator Jmp(b2)
   block 1  start_pc=0
@@ -570,19 +990,19 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v10  Imm(0)                                           -> -
     v11  Imm(0)                                           -> -
     v12  Imm(1)                                           -> -
-    v13  LocalAddr(-192)                                  -> x6
+    v13  LocalAddr(-192)                                  -> x0
     v14  Extend { value=v5, kind=I32 }                    -> -
-    v15  BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> x2
+    v15  BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> x6
     v16  Binop { op=add, lhs=v13, rhs=v15 }               -> -
     v17  Imm(0)                                           -> -
     v18  BinopI { op=add, lhs=v16, rhs_imm=0 }            -> -
     v19  BinopI { op=and, lhs=v6, rhs_imm=4294967295 }    -> -
-    v20  BinopI { op=mul, lhs=v6, rhs_imm=1103515245 }    -> x1
+    v20  BinopI { op=mul, lhs=v6, rhs_imm=1103515245 }    -> x2
     v21  BinopI { op=and, lhs=v20, rhs_imm=4294967295 }   -> -
-    v22  BinopI { op=add, lhs=v20, rhs_imm=12345 }        -> x1
-    v23  BinopI { op=and, lhs=v22, rhs_imm=4294967295 }   -> x7
+    v22  BinopI { op=add, lhs=v20, rhs_imm=12345 }        -> x2
+    v23  BinopI { op=and, lhs=v22, rhs_imm=4294967295 }   -> x2
     v24  Imm(0)                                           -> -
-    v25  BinopI { op=shru, lhs=v23, rhs_imm=16 }          -> x1
+    v25  BinopI { op=shru, lhs=v23, rhs_imm=16 }          -> x7
     v26  BinopI { op=and, lhs=v25, rhs_imm=255 }          -> -
     v27  StoreIndexed { base=v13, index=v15, scale=1, value=v25, kind=I8 } -> -
     v28  Imm(0)                                           -> -
@@ -593,16 +1013,16 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v33  LocalAddr(-192)                                  -> -
     v34  Extend { value=v5, kind=I32 }                    -> -
     v35  BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> -
-    v36  Binop { op=add, lhs=v13, rhs=v15 }               -> x1
+    v36  Binop { op=add, lhs=v13, rhs=v15 }               -> x0
     v37  Imm(1)                                           -> -
     v38  BinopI { op=add, lhs=v36, rhs_imm=1 }            -> -
     v39  BinopI { op=and, lhs=v23, rhs_imm=4294967295 }   -> -
-    v40  BinopI { op=mul, lhs=v23, rhs_imm=1103515245 }   -> x6
+    v40  BinopI { op=mul, lhs=v23, rhs_imm=1103515245 }   -> x2
     v41  BinopI { op=and, lhs=v40, rhs_imm=4294967295 }   -> -
-    v42  BinopI { op=add, lhs=v40, rhs_imm=12345 }        -> x6
-    v43  BinopI { op=and, lhs=v42, rhs_imm=4294967295 }   -> x6
+    v42  BinopI { op=add, lhs=v40, rhs_imm=12345 }        -> x2
+    v43  BinopI { op=and, lhs=v42, rhs_imm=4294967295 }   -> x2
     v44  Imm(0)                                           -> -
-    v45  BinopI { op=shru, lhs=v43, rhs_imm=16 }          -> x7
+    v45  BinopI { op=shru, lhs=v43, rhs_imm=16 }          -> x6
     v46  BinopI { op=and, lhs=v45, rhs_imm=255 }          -> -
     v47  Store { addr=v36, disp=1, value=v45, kind=I8 }   -> -
     v48  Imm(1)                                           -> -
@@ -613,16 +1033,16 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v53  LocalAddr(-192)                                  -> -
     v54  Extend { value=v5, kind=I32 }                    -> -
     v55  BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> -
-    v56  Binop { op=add, lhs=v13, rhs=v15 }               -> -
+    v56  Binop { op=add, lhs=v53, rhs=v55 }               -> -
     v57  Imm(2)                                           -> -
     v58  BinopI { op=add, lhs=v36, rhs_imm=2 }            -> -
     v59  BinopI { op=and, lhs=v43, rhs_imm=4294967295 }   -> -
-    v60  BinopI { op=mul, lhs=v43, rhs_imm=1103515245 }   -> x6
+    v60  BinopI { op=mul, lhs=v43, rhs_imm=1103515245 }   -> x2
     v61  BinopI { op=and, lhs=v60, rhs_imm=4294967295 }   -> -
-    v62  BinopI { op=add, lhs=v60, rhs_imm=12345 }        -> x6
-    v63  BinopI { op=and, lhs=v62, rhs_imm=4294967295 }   -> x6
+    v62  BinopI { op=add, lhs=v60, rhs_imm=12345 }        -> x2
+    v63  BinopI { op=and, lhs=v62, rhs_imm=4294967295 }   -> x2
     v64  Imm(0)                                           -> -
-    v65  BinopI { op=shru, lhs=v63, rhs_imm=16 }          -> x7
+    v65  BinopI { op=shru, lhs=v63, rhs_imm=16 }          -> x6
     v66  BinopI { op=and, lhs=v65, rhs_imm=255 }          -> -
     v67  Store { addr=v36, disp=2, value=v65, kind=I8 }   -> -
     v68  Imm(2)                                           -> -
@@ -633,16 +1053,16 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v73  LocalAddr(-192)                                  -> -
     v74  Extend { value=v5, kind=I32 }                    -> -
     v75  BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> -
-    v76  Binop { op=add, lhs=v13, rhs=v15 }               -> -
+    v76  Binop { op=add, lhs=v73, rhs=v75 }               -> -
     v77  Imm(3)                                           -> -
     v78  BinopI { op=add, lhs=v36, rhs_imm=3 }            -> -
     v79  BinopI { op=and, lhs=v63, rhs_imm=4294967295 }   -> -
-    v80  BinopI { op=mul, lhs=v63, rhs_imm=1103515245 }   -> x6
+    v80  BinopI { op=mul, lhs=v63, rhs_imm=1103515245 }   -> x2
     v81  BinopI { op=and, lhs=v80, rhs_imm=4294967295 }   -> -
-    v82  BinopI { op=add, lhs=v80, rhs_imm=12345 }        -> x6
-    v83  BinopI { op=and, lhs=v82, rhs_imm=4294967295 }   -> x6
+    v82  BinopI { op=add, lhs=v80, rhs_imm=12345 }        -> x2
+    v83  BinopI { op=and, lhs=v82, rhs_imm=4294967295 }   -> x2
     v84  Imm(0)                                           -> -
-    v85  BinopI { op=shru, lhs=v83, rhs_imm=16 }          -> x7
+    v85  BinopI { op=shru, lhs=v83, rhs_imm=16 }          -> x6
     v86  BinopI { op=and, lhs=v85, rhs_imm=255 }          -> -
     v87  Store { addr=v36, disp=3, value=v85, kind=I8 }   -> -
     v88  Imm(3)                                           -> -
@@ -650,12 +1070,12 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v90  Imm(4)                                           -> -
     v91  Imm(4)                                           -> -
     v92  Imm(1)                                           -> -
-    v93  LocalAddr(-192)                                  -> x1
+    v93  LocalAddr(-192)                                  -> -
     v94  Extend { value=v5, kind=I32 }                    -> -
     v95  BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> -
-    v96  Binop { op=add, lhs=v93, rhs=v15 }               -> x7
+    v96  Binop { op=add, lhs=v93, rhs=v95 }               -> -
     v97  Imm(4)                                           -> -
-    v98  BinopI { op=add, lhs=v96, rhs_imm=4 }            -> -
+    v98  BinopI { op=add, lhs=v36, rhs_imm=4 }            -> -
     v99  BinopI { op=and, lhs=v83, rhs_imm=4294967295 }   -> -
     v100 BinopI { op=mul, lhs=v83, rhs_imm=1103515245 }   -> x2
     v101 BinopI { op=and, lhs=v100, rhs_imm=4294967295 }  -> -
@@ -664,7 +1084,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v104 Imm(0)                                           -> -
     v105 BinopI { op=shru, lhs=v103, rhs_imm=16 }         -> x6
     v106 BinopI { op=and, lhs=v105, rhs_imm=255 }         -> -
-    v107 Store { addr=v96, disp=4, value=v105, kind=I8 }  -> -
+    v107 Store { addr=v36, disp=4, value=v105, kind=I8 }  -> -
     v108 Imm(4)                                           -> -
     v109 Imm(5)                                           -> -
     v110 Imm(5)                                           -> -
@@ -672,19 +1092,19 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v112 Imm(1)                                           -> -
     v113 LocalAddr(-192)                                  -> -
     v114 Extend { value=v5, kind=I32 }                    -> -
-    v115 BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> x6
-    v116 Binop { op=add, lhs=v93, rhs=v115 }              -> x1
+    v115 BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> -
+    v116 Binop { op=add, lhs=v113, rhs=v115 }             -> -
     v117 Imm(5)                                           -> -
-    v118 BinopI { op=add, lhs=v116, rhs_imm=5 }           -> -
+    v118 BinopI { op=add, lhs=v36, rhs_imm=5 }            -> -
     v119 BinopI { op=and, lhs=v103, rhs_imm=4294967295 }  -> -
     v120 BinopI { op=mul, lhs=v103, rhs_imm=1103515245 }  -> x2
     v121 BinopI { op=and, lhs=v120, rhs_imm=4294967295 }  -> -
     v122 BinopI { op=add, lhs=v120, rhs_imm=12345 }       -> x2
     v123 BinopI { op=and, lhs=v122, rhs_imm=4294967295 }  -> x2
     v124 Imm(0)                                           -> -
-    v125 BinopI { op=shru, lhs=v123, rhs_imm=16 }         -> x7
+    v125 BinopI { op=shru, lhs=v123, rhs_imm=16 }         -> x6
     v126 BinopI { op=and, lhs=v125, rhs_imm=255 }         -> -
-    v127 Store { addr=v116, disp=5, value=v125, kind=I8 } -> -
+    v127 Store { addr=v36, disp=5, value=v125, kind=I8 }  -> -
     v128 Imm(5)                                           -> -
     v129 Imm(6)                                           -> -
     v130 Imm(6)                                           -> -
@@ -693,18 +1113,18 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v133 LocalAddr(-192)                                  -> -
     v134 Extend { value=v5, kind=I32 }                    -> -
     v135 BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> -
-    v136 Binop { op=add, lhs=v93, rhs=v115 }              -> -
+    v136 Binop { op=add, lhs=v133, rhs=v135 }             -> -
     v137 Imm(6)                                           -> -
-    v138 BinopI { op=add, lhs=v116, rhs_imm=6 }           -> -
+    v138 BinopI { op=add, lhs=v36, rhs_imm=6 }            -> -
     v139 BinopI { op=and, lhs=v123, rhs_imm=4294967295 }  -> -
     v140 BinopI { op=mul, lhs=v123, rhs_imm=1103515245 }  -> x2
     v141 BinopI { op=and, lhs=v140, rhs_imm=4294967295 }  -> -
     v142 BinopI { op=add, lhs=v140, rhs_imm=12345 }       -> x2
     v143 BinopI { op=and, lhs=v142, rhs_imm=4294967295 }  -> x2
     v144 Imm(0)                                           -> -
-    v145 BinopI { op=shru, lhs=v143, rhs_imm=16 }         -> x7
+    v145 BinopI { op=shru, lhs=v143, rhs_imm=16 }         -> x6
     v146 BinopI { op=and, lhs=v145, rhs_imm=255 }         -> -
-    v147 Store { addr=v116, disp=6, value=v145, kind=I8 } -> -
+    v147 Store { addr=v36, disp=6, value=v145, kind=I8 }  -> -
     v148 Imm(6)                                           -> -
     v149 Imm(7)                                           -> -
     v150 Imm(7)                                           -> -
@@ -713,38 +1133,38 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v153 LocalAddr(-192)                                  -> -
     v154 Extend { value=v5, kind=I32 }                    -> -
     v155 BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> -
-    v156 Binop { op=add, lhs=v93, rhs=v115 }              -> -
+    v156 Binop { op=add, lhs=v153, rhs=v155 }             -> -
     v157 Imm(7)                                           -> -
-    v158 BinopI { op=add, lhs=v116, rhs_imm=7 }           -> -
+    v158 BinopI { op=add, lhs=v36, rhs_imm=7 }            -> -
     v159 BinopI { op=and, lhs=v143, rhs_imm=4294967295 }  -> -
     v160 BinopI { op=mul, lhs=v143, rhs_imm=1103515245 }  -> x2
     v161 BinopI { op=and, lhs=v160, rhs_imm=4294967295 }  -> -
     v162 BinopI { op=add, lhs=v160, rhs_imm=12345 }       -> x2
     v163 BinopI { op=and, lhs=v162, rhs_imm=4294967295 }  -> x2
     v164 Imm(0)                                           -> -
-    v165 BinopI { op=shru, lhs=v163, rhs_imm=16 }         -> x7
+    v165 BinopI { op=shru, lhs=v163, rhs_imm=16 }         -> x6
     v166 BinopI { op=and, lhs=v165, rhs_imm=255 }         -> -
-    v167 Store { addr=v116, disp=7, value=v165, kind=I8 } -> -
+    v167 Store { addr=v36, disp=7, value=v165, kind=I8 }  -> -
     v168 Imm(7)                                           -> -
     v169 Imm(8)                                           -> -
     v170 Imm(8)                                           -> -
     v171 Imm(8)                                           -> -
     v172 Imm(1)                                           -> -
-    v173 LocalAddr(-192)                                  -> x1
+    v173 LocalAddr(-192)                                  -> -
     v174 Extend { value=v5, kind=I32 }                    -> -
     v175 BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> -
-    v176 Binop { op=add, lhs=v173, rhs=v115 }             -> x6
+    v176 Binop { op=add, lhs=v173, rhs=v175 }             -> -
     v177 Imm(8)                                           -> -
-    v178 BinopI { op=add, lhs=v176, rhs_imm=8 }           -> -
+    v178 BinopI { op=add, lhs=v36, rhs_imm=8 }            -> -
     v179 BinopI { op=and, lhs=v163, rhs_imm=4294967295 }  -> -
     v180 BinopI { op=mul, lhs=v163, rhs_imm=1103515245 }  -> x2
     v181 BinopI { op=and, lhs=v180, rhs_imm=4294967295 }  -> -
     v182 BinopI { op=add, lhs=v180, rhs_imm=12345 }       -> x2
     v183 BinopI { op=and, lhs=v182, rhs_imm=4294967295 }  -> x2
     v184 Imm(0)                                           -> -
-    v185 BinopI { op=shru, lhs=v183, rhs_imm=16 }         -> x7
+    v185 BinopI { op=shru, lhs=v183, rhs_imm=16 }         -> x6
     v186 BinopI { op=and, lhs=v185, rhs_imm=255 }         -> -
-    v187 Store { addr=v176, disp=8, value=v185, kind=I8 } -> -
+    v187 Store { addr=v36, disp=8, value=v185, kind=I8 }  -> -
     v188 Imm(8)                                           -> -
     v189 Imm(9)                                           -> -
     v190 Imm(9)                                           -> -
@@ -753,18 +1173,18 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v193 LocalAddr(-192)                                  -> -
     v194 Extend { value=v5, kind=I32 }                    -> -
     v195 BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> -
-    v196 Binop { op=add, lhs=v173, rhs=v115 }             -> -
+    v196 Binop { op=add, lhs=v193, rhs=v195 }             -> -
     v197 Imm(9)                                           -> -
-    v198 BinopI { op=add, lhs=v176, rhs_imm=9 }           -> -
+    v198 BinopI { op=add, lhs=v36, rhs_imm=9 }            -> -
     v199 BinopI { op=and, lhs=v183, rhs_imm=4294967295 }  -> -
     v200 BinopI { op=mul, lhs=v183, rhs_imm=1103515245 }  -> x2
     v201 BinopI { op=and, lhs=v200, rhs_imm=4294967295 }  -> -
     v202 BinopI { op=add, lhs=v200, rhs_imm=12345 }       -> x2
     v203 BinopI { op=and, lhs=v202, rhs_imm=4294967295 }  -> x2
     v204 Imm(0)                                           -> -
-    v205 BinopI { op=shru, lhs=v203, rhs_imm=16 }         -> x7
+    v205 BinopI { op=shru, lhs=v203, rhs_imm=16 }         -> x6
     v206 BinopI { op=and, lhs=v205, rhs_imm=255 }         -> -
-    v207 Store { addr=v176, disp=9, value=v205, kind=I8 } -> -
+    v207 Store { addr=v36, disp=9, value=v205, kind=I8 }  -> -
     v208 Imm(9)                                           -> -
     v209 Imm(10)                                          -> -
     v210 Imm(10)                                          -> -
@@ -772,19 +1192,19 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v212 Imm(1)                                           -> -
     v213 LocalAddr(-192)                                  -> -
     v214 Extend { value=v5, kind=I32 }                    -> -
-    v215 BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> x6
-    v216 Binop { op=add, lhs=v173, rhs=v215 }             -> x1
+    v215 BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> -
+    v216 Binop { op=add, lhs=v213, rhs=v215 }             -> -
     v217 Imm(10)                                          -> -
-    v218 BinopI { op=add, lhs=v216, rhs_imm=10 }          -> -
+    v218 BinopI { op=add, lhs=v36, rhs_imm=10 }           -> -
     v219 BinopI { op=and, lhs=v203, rhs_imm=4294967295 }  -> -
     v220 BinopI { op=mul, lhs=v203, rhs_imm=1103515245 }  -> x2
     v221 BinopI { op=and, lhs=v220, rhs_imm=4294967295 }  -> -
     v222 BinopI { op=add, lhs=v220, rhs_imm=12345 }       -> x2
     v223 BinopI { op=and, lhs=v222, rhs_imm=4294967295 }  -> x2
     v224 Imm(0)                                           -> -
-    v225 BinopI { op=shru, lhs=v223, rhs_imm=16 }         -> x7
+    v225 BinopI { op=shru, lhs=v223, rhs_imm=16 }         -> x6
     v226 BinopI { op=and, lhs=v225, rhs_imm=255 }         -> -
-    v227 Store { addr=v216, disp=10, value=v225, kind=I8 } -> -
+    v227 Store { addr=v36, disp=10, value=v225, kind=I8 } -> -
     v228 Imm(10)                                          -> -
     v229 Imm(11)                                          -> -
     v230 Imm(11)                                          -> -
@@ -793,18 +1213,18 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v233 LocalAddr(-192)                                  -> -
     v234 Extend { value=v5, kind=I32 }                    -> -
     v235 BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> -
-    v236 Binop { op=add, lhs=v173, rhs=v215 }             -> -
+    v236 Binop { op=add, lhs=v233, rhs=v235 }             -> -
     v237 Imm(11)                                          -> -
-    v238 BinopI { op=add, lhs=v216, rhs_imm=11 }          -> -
+    v238 BinopI { op=add, lhs=v36, rhs_imm=11 }           -> -
     v239 BinopI { op=and, lhs=v223, rhs_imm=4294967295 }  -> -
     v240 BinopI { op=mul, lhs=v223, rhs_imm=1103515245 }  -> x2
     v241 BinopI { op=and, lhs=v240, rhs_imm=4294967295 }  -> -
     v242 BinopI { op=add, lhs=v240, rhs_imm=12345 }       -> x2
     v243 BinopI { op=and, lhs=v242, rhs_imm=4294967295 }  -> x2
     v244 Imm(0)                                           -> -
-    v245 BinopI { op=shru, lhs=v243, rhs_imm=16 }         -> x7
+    v245 BinopI { op=shru, lhs=v243, rhs_imm=16 }         -> x6
     v246 BinopI { op=and, lhs=v245, rhs_imm=255 }         -> -
-    v247 Store { addr=v216, disp=11, value=v245, kind=I8 } -> -
+    v247 Store { addr=v36, disp=11, value=v245, kind=I8 } -> -
     v248 Imm(11)                                          -> -
     v249 Imm(12)                                          -> -
     v250 Imm(12)                                          -> -
@@ -813,38 +1233,38 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v253 LocalAddr(-192)                                  -> -
     v254 Extend { value=v5, kind=I32 }                    -> -
     v255 BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> -
-    v256 Binop { op=add, lhs=v173, rhs=v215 }             -> -
+    v256 Binop { op=add, lhs=v253, rhs=v255 }             -> -
     v257 Imm(12)                                          -> -
-    v258 BinopI { op=add, lhs=v216, rhs_imm=12 }          -> -
+    v258 BinopI { op=add, lhs=v36, rhs_imm=12 }           -> -
     v259 BinopI { op=and, lhs=v243, rhs_imm=4294967295 }  -> -
     v260 BinopI { op=mul, lhs=v243, rhs_imm=1103515245 }  -> x2
     v261 BinopI { op=and, lhs=v260, rhs_imm=4294967295 }  -> -
     v262 BinopI { op=add, lhs=v260, rhs_imm=12345 }       -> x2
     v263 BinopI { op=and, lhs=v262, rhs_imm=4294967295 }  -> x2
     v264 Imm(0)                                           -> -
-    v265 BinopI { op=shru, lhs=v263, rhs_imm=16 }         -> x7
+    v265 BinopI { op=shru, lhs=v263, rhs_imm=16 }         -> x6
     v266 BinopI { op=and, lhs=v265, rhs_imm=255 }         -> -
-    v267 Store { addr=v216, disp=12, value=v265, kind=I8 } -> -
+    v267 Store { addr=v36, disp=12, value=v265, kind=I8 } -> -
     v268 Imm(12)                                          -> -
     v269 Imm(13)                                          -> -
     v270 Imm(13)                                          -> -
     v271 Imm(13)                                          -> -
     v272 Imm(1)                                           -> -
-    v273 LocalAddr(-192)                                  -> x1
+    v273 LocalAddr(-192)                                  -> -
     v274 Extend { value=v5, kind=I32 }                    -> -
     v275 BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> -
-    v276 Binop { op=add, lhs=v273, rhs=v215 }             -> x6
+    v276 Binop { op=add, lhs=v273, rhs=v275 }             -> -
     v277 Imm(13)                                          -> -
-    v278 BinopI { op=add, lhs=v276, rhs_imm=13 }          -> -
+    v278 BinopI { op=add, lhs=v36, rhs_imm=13 }           -> -
     v279 BinopI { op=and, lhs=v263, rhs_imm=4294967295 }  -> -
     v280 BinopI { op=mul, lhs=v263, rhs_imm=1103515245 }  -> x2
     v281 BinopI { op=and, lhs=v280, rhs_imm=4294967295 }  -> -
     v282 BinopI { op=add, lhs=v280, rhs_imm=12345 }       -> x2
     v283 BinopI { op=and, lhs=v282, rhs_imm=4294967295 }  -> x2
     v284 Imm(0)                                           -> -
-    v285 BinopI { op=shru, lhs=v283, rhs_imm=16 }         -> x7
+    v285 BinopI { op=shru, lhs=v283, rhs_imm=16 }         -> x6
     v286 BinopI { op=and, lhs=v285, rhs_imm=255 }         -> -
-    v287 Store { addr=v276, disp=13, value=v285, kind=I8 } -> -
+    v287 Store { addr=v36, disp=13, value=v285, kind=I8 } -> -
     v288 Imm(13)                                          -> -
     v289 Imm(14)                                          -> -
     v290 Imm(14)                                          -> -
@@ -853,18 +1273,18 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v293 LocalAddr(-192)                                  -> -
     v294 Extend { value=v5, kind=I32 }                    -> -
     v295 BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> -
-    v296 Binop { op=add, lhs=v273, rhs=v215 }             -> -
+    v296 Binop { op=add, lhs=v293, rhs=v295 }             -> -
     v297 Imm(14)                                          -> -
-    v298 BinopI { op=add, lhs=v276, rhs_imm=14 }          -> -
+    v298 BinopI { op=add, lhs=v36, rhs_imm=14 }           -> -
     v299 BinopI { op=and, lhs=v283, rhs_imm=4294967295 }  -> -
     v300 BinopI { op=mul, lhs=v283, rhs_imm=1103515245 }  -> x2
     v301 BinopI { op=and, lhs=v300, rhs_imm=4294967295 }  -> -
     v302 BinopI { op=add, lhs=v300, rhs_imm=12345 }       -> x2
     v303 BinopI { op=and, lhs=v302, rhs_imm=4294967295 }  -> x2
     v304 Imm(0)                                           -> -
-    v305 BinopI { op=shru, lhs=v303, rhs_imm=16 }         -> x7
+    v305 BinopI { op=shru, lhs=v303, rhs_imm=16 }         -> x6
     v306 BinopI { op=and, lhs=v305, rhs_imm=255 }         -> -
-    v307 Store { addr=v276, disp=14, value=v305, kind=I8 } -> -
+    v307 Store { addr=v36, disp=14, value=v305, kind=I8 } -> -
     v308 Imm(14)                                          -> -
     v309 Imm(15)                                          -> -
     v310 Imm(15)                                          -> -
@@ -872,33 +1292,33 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v312 Imm(1)                                           -> -
     v313 LocalAddr(-192)                                  -> -
     v314 Extend { value=v5, kind=I32 }                    -> -
-    v315 BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> x6
-    v316 Binop { op=add, lhs=v273, rhs=v315 }             -> x6
+    v315 BinopI { op=shl, lhs=v5, rhs_imm=4 }             -> -
+    v316 Binop { op=add, lhs=v313, rhs=v315 }             -> -
     v317 Imm(15)                                          -> -
-    v318 BinopI { op=add, lhs=v316, rhs_imm=15 }          -> -
+    v318 BinopI { op=add, lhs=v36, rhs_imm=15 }           -> -
     v319 BinopI { op=and, lhs=v303, rhs_imm=4294967295 }  -> -
-    v320 BinopI { op=mul, lhs=v303, rhs_imm=1103515245 }  -> x1
+    v320 BinopI { op=mul, lhs=v303, rhs_imm=1103515245 }  -> x2
     v321 BinopI { op=and, lhs=v320, rhs_imm=4294967295 }  -> -
-    v322 BinopI { op=add, lhs=v320, rhs_imm=12345 }       -> x1
-    v323 BinopI { op=and, lhs=v322, rhs_imm=4294967295 }  -> x1
+    v322 BinopI { op=add, lhs=v320, rhs_imm=12345 }       -> x2
+    v323 BinopI { op=and, lhs=v322, rhs_imm=4294967295 }  -> x2
     v324 Imm(0)                                           -> -
-    v325 BinopI { op=shru, lhs=v323, rhs_imm=16 }         -> x2
+    v325 BinopI { op=shru, lhs=v323, rhs_imm=16 }         -> x6
     v326 BinopI { op=and, lhs=v325, rhs_imm=255 }         -> -
-    v327 Store { addr=v316, disp=15, value=v325, kind=I8 } -> -
+    v327 Store { addr=v36, disp=15, value=v325, kind=I8 } -> -
     v328 Imm(15)                                          -> -
     v329 Imm(16)                                          -> -
     v330 Imm(16)                                          -> -
     v331 Imm(16)                                          -> -
     v332 Imm(0)                                           -> -
     v333 Extend { value=v5, kind=I32 }                    -> -
-    v334 BinopI { op=add, lhs=v5, rhs_imm=1 }             -> x0
+    v334 BinopI { op=add, lhs=v5, rhs_imm=1 }             -> x1
     v335 Extend { value=v334, kind=I32, nsw }             -> -
     terminator Jmp(b2)
   block 2  start_pc=0
-    v5   Phi { incoming=[b0:v3, b1:v334], kind=I64 }      -> x0
-    v6   Phi { incoming=[b0:v1, b1:v323], kind=I64 }      -> x1
+    v5   Phi { incoming=[b0:v3, b1:v334], kind=I64 }      -> x1
+    v6   Phi { incoming=[b0:v1, b1:v323], kind=I64 }      -> x2
     v7   Extend { value=v5, kind=I32 }                    -> -
-    v8   BinopI { op=lt, lhs=v5, rhs_imm=19 }             -> x2 [cmp32]
+    v8   BinopI { op=lt, lhs=v5, rhs_imm=19 }             -> x0 [cmp32]
     terminator Bz { cond=v8, target=b3, fall=b1 }
   block 3  start_pc=0
     v336 Imm(0)                                           -> -
@@ -978,12 +1398,12 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     terminator Jmp(b4)
   block 8  start_pc=0
     v735 LocalAddr(-194)                                  -> -
-    v736 LifetimeEnd(-196)                                -> -
-    v737 LifetimeEnd(-195)                                -> -
+    v736 Imm(0)                                           -> -
+    v737 Imm(0)                                           -> -
     v738 Imm(0)                                           -> -
     v739 LoadLocal { off=-194, kind=V128 }                -> d1
     v740 Imm(0)                                           -> -
-    v741 LifetimeEnd(-194)                                -> -
+    v741 Imm(0)                                           -> -
     v742 Imm(0)                                           -> -
     v743 Imm(0)                                           -> -
     v744 Imm(0)                                           -> -
@@ -997,15 +1417,15 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     terminator Bz { cond=v748, target=b10, fall=b9 }
   block 9  start_pc=0
     v380 Imm(1)                                           -> x0
-    v381 LifetimeEnd(0)                                   -> -
-    v382 LifetimeEnd(-193)                                -> -
-    v383 LifetimeEnd(0)                                   -> -
-    v384 LifetimeEnd(0)                                   -> -
-    v385 LifetimeEnd(0)                                   -> -
-    v386 LifetimeEnd(0)                                   -> -
-    v387 LifetimeEnd(0)                                   -> -
-    v388 LifetimeEnd(0)                                   -> -
-    v389 LifetimeEnd(-192)                                -> -
+    v381 Imm(0)                                           -> -
+    v382 Imm(0)                                           -> -
+    v383 Imm(0)                                           -> -
+    v384 Imm(0)                                           -> -
+    v385 Imm(0)                                           -> -
+    v386 Imm(0)                                           -> -
+    v387 Imm(0)                                           -> -
+    v388 Imm(0)                                           -> -
+    v389 Imm(0)                                           -> -
     terminator Return(v380)
   block 10  start_pc=0
     v390 Imm(0)                                           -> -
@@ -1065,12 +1485,12 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     terminator Jmp(b11)
   block 15  start_pc=0
     v774 LocalAddr(-197)                                  -> -
-    v775 LifetimeEnd(-199)                                -> -
-    v776 LifetimeEnd(-198)                                -> -
+    v775 Imm(0)                                           -> -
+    v776 Imm(0)                                           -> -
     v777 Imm(0)                                           -> -
     v778 LoadLocal { off=-197, kind=V128 }                -> d1
     v779 Imm(0)                                           -> -
-    v780 LifetimeEnd(-197)                                -> -
+    v780 Imm(0)                                           -> -
     v781 Imm(0)                                           -> -
     v782 Imm(0)                                           -> -
     v783 Imm(0)                                           -> -
@@ -1090,15 +1510,15 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     terminator Bz { cond=v793, target=b17, fall=b16 }
   block 16  start_pc=0
     v414 Imm(2)                                           -> x0
-    v415 LifetimeEnd(0)                                   -> -
-    v416 LifetimeEnd(-193)                                -> -
-    v417 LifetimeEnd(0)                                   -> -
-    v418 LifetimeEnd(0)                                   -> -
-    v419 LifetimeEnd(0)                                   -> -
-    v420 LifetimeEnd(0)                                   -> -
-    v421 LifetimeEnd(0)                                   -> -
-    v422 LifetimeEnd(0)                                   -> -
-    v423 LifetimeEnd(-192)                                -> -
+    v415 Imm(0)                                           -> -
+    v416 Imm(0)                                           -> -
+    v417 Imm(0)                                           -> -
+    v418 Imm(0)                                           -> -
+    v419 Imm(0)                                           -> -
+    v420 Imm(0)                                           -> -
+    v421 Imm(0)                                           -> -
+    v422 Imm(0)                                           -> -
+    v423 Imm(0)                                           -> -
     terminator Return(v414)
   block 17  start_pc=0
     v424 Imm(0)                                           -> -
@@ -1165,16 +1585,16 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     terminator Jmp(b19)
   block 23  start_pc=0
     v819 LocalAddr(-200)                                  -> -
-    v820 LifetimeEnd(-202)                                -> -
-    v821 LifetimeEnd(-201)                                -> -
+    v820 Imm(0)                                           -> -
+    v821 Imm(0)                                           -> -
     v822 Imm(0)                                           -> -
     v823 LoadLocal { off=-200, kind=V128 }                -> d5
     v824 Imm(0)                                           -> -
-    v825 LifetimeEnd(-200)                                -> -
+    v825 Imm(0)                                           -> -
     v826 Imm(0)                                           -> -
     v827 Imm(0)                                           -> -
     v828 Imm(0)                                           -> -
-    v829 LifetimeEnd(0)                                   -> -
+    v829 Imm(0)                                           -> -
     v830 Imm(0)                                           -> -
     v831 Imm(0)                                           -> -
     v832 Imm(0)                                           -> -
@@ -1236,16 +1656,16 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     terminator Jmp(b24)
   block 28  start_pc=0
     v880 LocalAddr(-203)                                  -> -
-    v881 LifetimeEnd(-205)                                -> -
-    v882 LifetimeEnd(-204)                                -> -
+    v881 Imm(0)                                           -> -
+    v882 Imm(0)                                           -> -
     v883 Imm(0)                                           -> -
     v884 LoadLocal { off=-203, kind=V128 }                -> d2
     v885 Imm(0)                                           -> -
-    v886 LifetimeEnd(-203)                                -> -
+    v886 Imm(0)                                           -> -
     v887 Imm(0)                                           -> -
     v888 Imm(0)                                           -> -
     v889 Imm(0)                                           -> -
-    v890 LifetimeEnd(0)                                   -> -
+    v890 Imm(0)                                           -> -
     v891 Imm(0)                                           -> -
     v892 Imm(0)                                           -> -
     v893 Imm(0)                                           -> -
@@ -1309,15 +1729,15 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     terminator Bz { cond=v492, target=b32, fall=b31 }
   block 31  start_pc=0
     v496 Imm(3)                                           -> x0
-    v497 LifetimeEnd(0)                                   -> -
-    v498 LifetimeEnd(-193)                                -> -
-    v499 LifetimeEnd(0)                                   -> -
-    v500 LifetimeEnd(0)                                   -> -
-    v501 LifetimeEnd(0)                                   -> -
-    v502 LifetimeEnd(0)                                   -> -
-    v503 LifetimeEnd(0)                                   -> -
-    v504 LifetimeEnd(0)                                   -> -
-    v505 LifetimeEnd(-192)                                -> -
+    v497 Imm(0)                                           -> -
+    v498 Imm(0)                                           -> -
+    v499 Imm(0)                                           -> -
+    v500 Imm(0)                                           -> -
+    v501 Imm(0)                                           -> -
+    v502 Imm(0)                                           -> -
+    v503 Imm(0)                                           -> -
+    v504 Imm(0)                                           -> -
+    v505 Imm(0)                                           -> -
     terminator Return(v496)
   block 32  start_pc=0
     v506 Imm(0)                                           -> -
@@ -1330,8 +1750,8 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v515 LocalAddr(-193)                                  -> x2
     v516 Extend { value=v511, kind=I32 }                  -> -
     v517 BinopI { op=shl, lhs=v511, rhs_imm=4 }           -> x1
-    v518 Binop { op=add, lhs=v515, rhs=v517 }             -> x2
-    v519 LocalAddr(-192)                                  -> x6
+    v518 Binop { op=add, lhs=v515, rhs=v517 }             -> x6
+    v519 LocalAddr(-192)                                  -> x2
     v520 Extend { value=v511, kind=I32 }                  -> -
     v521 BinopI { op=shl, lhs=v511, rhs_imm=4 }           -> -
     v522 Binop { op=add, lhs=v519, rhs=v517 }             -> x1
@@ -1340,7 +1760,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v525 BinopI { op=add, lhs=v511, rhs_imm=1 }           -> x0
     v526 Extend { value=v525, kind=I32, nsw }             -> -
     v527 BinopI { op=shl, lhs=v525, rhs_imm=4 }           -> x7
-    v528 Binop { op=add, lhs=v519, rhs=v527 }             -> x6
+    v528 Binop { op=add, lhs=v519, rhs=v527 }             -> x2
     v529 Load { addr=v522, disp=0, kind=V128 }            -> d0
     v530 Load { addr=v528, disp=0, kind=V128 }            -> d2
     v531 VecBinop { op=Add, lane=I8, bytes=16, lhs=v529, rhs=v530 } -> d0
@@ -1355,8 +1775,8 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v540 Imm(0)                                           -> -
     v541 VecExtract { vec=v512, off=0, kind=U8, bytes=16 } -> x1
     v542 BinopI { op=shl, lhs=v541, rhs_imm=1 }           -> x1
-    v543 Undef                                            -> x6
-    v544 VecInsert { vec=v543, value=v542, off=0, kind=I8, bytes=16 } -> d0
+    v543 Undef                                            -> x2
+    v544 VecInsert { vec=v543, value=v542, off=0, kind=I8, bytes=16 } -> d2
     v545 Imm(0)                                           -> -
     v546 Imm(1)                                           -> -
     v547 Imm(0)                                           -> -
@@ -1364,7 +1784,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v549 BinopI { op=shl, lhs=v548, rhs_imm=1 }           -> x1
     v550 Imm(1)                                           -> -
     v551 Imm(0)                                           -> -
-    v552 VecInsert { vec=v544, value=v549, off=1, kind=I8, bytes=16 } -> d0
+    v552 VecInsert { vec=v544, value=v549, off=1, kind=I8, bytes=16 } -> d2
     v553 Imm(0)                                           -> -
     v554 Imm(2)                                           -> -
     v555 Imm(0)                                           -> -
@@ -1372,7 +1792,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v557 BinopI { op=shl, lhs=v556, rhs_imm=1 }           -> x1
     v558 Imm(2)                                           -> -
     v559 Imm(0)                                           -> -
-    v560 VecInsert { vec=v552, value=v557, off=2, kind=I8, bytes=16 } -> d0
+    v560 VecInsert { vec=v552, value=v557, off=2, kind=I8, bytes=16 } -> d2
     v561 Imm(0)                                           -> -
     v562 Imm(3)                                           -> -
     v563 Imm(0)                                           -> -
@@ -1380,7 +1800,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v565 BinopI { op=shl, lhs=v564, rhs_imm=1 }           -> x1
     v566 Imm(3)                                           -> -
     v567 Imm(0)                                           -> -
-    v568 VecInsert { vec=v560, value=v565, off=3, kind=I8, bytes=16 } -> d0
+    v568 VecInsert { vec=v560, value=v565, off=3, kind=I8, bytes=16 } -> d2
     v569 Imm(0)                                           -> -
     v570 Imm(4)                                           -> -
     v571 Imm(0)                                           -> -
@@ -1388,7 +1808,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v573 BinopI { op=shl, lhs=v572, rhs_imm=1 }           -> x1
     v574 Imm(4)                                           -> -
     v575 Imm(0)                                           -> -
-    v576 VecInsert { vec=v568, value=v573, off=4, kind=I8, bytes=16 } -> d0
+    v576 VecInsert { vec=v568, value=v573, off=4, kind=I8, bytes=16 } -> d2
     v577 Imm(0)                                           -> -
     v578 Imm(5)                                           -> -
     v579 Imm(0)                                           -> -
@@ -1396,7 +1816,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v581 BinopI { op=shl, lhs=v580, rhs_imm=1 }           -> x1
     v582 Imm(5)                                           -> -
     v583 Imm(0)                                           -> -
-    v584 VecInsert { vec=v576, value=v581, off=5, kind=I8, bytes=16 } -> d0
+    v584 VecInsert { vec=v576, value=v581, off=5, kind=I8, bytes=16 } -> d2
     v585 Imm(0)                                           -> -
     v586 Imm(6)                                           -> -
     v587 Imm(0)                                           -> -
@@ -1404,7 +1824,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v589 BinopI { op=shl, lhs=v588, rhs_imm=1 }           -> x1
     v590 Imm(6)                                           -> -
     v591 Imm(0)                                           -> -
-    v592 VecInsert { vec=v584, value=v589, off=6, kind=I8, bytes=16 } -> d0
+    v592 VecInsert { vec=v584, value=v589, off=6, kind=I8, bytes=16 } -> d2
     v593 Imm(0)                                           -> -
     v594 Imm(7)                                           -> -
     v595 Imm(0)                                           -> -
@@ -1412,7 +1832,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v597 BinopI { op=shl, lhs=v596, rhs_imm=1 }           -> x1
     v598 Imm(7)                                           -> -
     v599 Imm(0)                                           -> -
-    v600 VecInsert { vec=v592, value=v597, off=7, kind=I8, bytes=16 } -> d0
+    v600 VecInsert { vec=v592, value=v597, off=7, kind=I8, bytes=16 } -> d2
     v601 Imm(0)                                           -> -
     v602 Imm(8)                                           -> -
     v603 Imm(0)                                           -> -
@@ -1420,7 +1840,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v605 BinopI { op=shl, lhs=v604, rhs_imm=1 }           -> x1
     v606 Imm(8)                                           -> -
     v607 Imm(0)                                           -> -
-    v608 VecInsert { vec=v600, value=v605, off=8, kind=I8, bytes=16 } -> d0
+    v608 VecInsert { vec=v600, value=v605, off=8, kind=I8, bytes=16 } -> d2
     v609 Imm(0)                                           -> -
     v610 Imm(9)                                           -> -
     v611 Imm(0)                                           -> -
@@ -1428,7 +1848,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v613 BinopI { op=shl, lhs=v612, rhs_imm=1 }           -> x1
     v614 Imm(9)                                           -> -
     v615 Imm(0)                                           -> -
-    v616 VecInsert { vec=v608, value=v613, off=9, kind=I8, bytes=16 } -> d0
+    v616 VecInsert { vec=v608, value=v613, off=9, kind=I8, bytes=16 } -> d2
     v617 Imm(0)                                           -> -
     v618 Imm(10)                                          -> -
     v619 Imm(0)                                           -> -
@@ -1436,7 +1856,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v621 BinopI { op=shl, lhs=v620, rhs_imm=1 }           -> x1
     v622 Imm(10)                                          -> -
     v623 Imm(0)                                           -> -
-    v624 VecInsert { vec=v616, value=v621, off=10, kind=I8, bytes=16 } -> d0
+    v624 VecInsert { vec=v616, value=v621, off=10, kind=I8, bytes=16 } -> d2
     v625 Imm(0)                                           -> -
     v626 Imm(11)                                          -> -
     v627 Imm(0)                                           -> -
@@ -1444,7 +1864,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v629 BinopI { op=shl, lhs=v628, rhs_imm=1 }           -> x1
     v630 Imm(11)                                          -> -
     v631 Imm(0)                                           -> -
-    v632 VecInsert { vec=v624, value=v629, off=11, kind=I8, bytes=16 } -> d0
+    v632 VecInsert { vec=v624, value=v629, off=11, kind=I8, bytes=16 } -> d2
     v633 Imm(0)                                           -> -
     v634 Imm(12)                                          -> -
     v635 Imm(0)                                           -> -
@@ -1452,7 +1872,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v637 BinopI { op=shl, lhs=v636, rhs_imm=1 }           -> x1
     v638 Imm(12)                                          -> -
     v639 Imm(0)                                           -> -
-    v640 VecInsert { vec=v632, value=v637, off=12, kind=I8, bytes=16 } -> d0
+    v640 VecInsert { vec=v632, value=v637, off=12, kind=I8, bytes=16 } -> d2
     v641 Imm(0)                                           -> -
     v642 Imm(13)                                          -> -
     v643 Imm(0)                                           -> -
@@ -1460,7 +1880,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v645 BinopI { op=shl, lhs=v644, rhs_imm=1 }           -> x1
     v646 Imm(13)                                          -> -
     v647 Imm(0)                                           -> -
-    v648 VecInsert { vec=v640, value=v645, off=13, kind=I8, bytes=16 } -> d0
+    v648 VecInsert { vec=v640, value=v645, off=13, kind=I8, bytes=16 } -> d2
     v649 Imm(0)                                           -> -
     v650 Imm(14)                                          -> -
     v651 Imm(0)                                           -> -
@@ -1468,7 +1888,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v653 BinopI { op=shl, lhs=v652, rhs_imm=1 }           -> x1
     v654 Imm(14)                                          -> -
     v655 Imm(0)                                           -> -
-    v656 VecInsert { vec=v648, value=v653, off=14, kind=I8, bytes=16 } -> d0
+    v656 VecInsert { vec=v648, value=v653, off=14, kind=I8, bytes=16 } -> d2
     v657 Imm(0)                                           -> -
     v658 Imm(15)                                          -> -
     v659 Imm(0)                                           -> -
@@ -1476,15 +1896,15 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v661 BinopI { op=shl, lhs=v660, rhs_imm=1 }           -> x1
     v662 Imm(15)                                          -> -
     v663 Imm(0)                                           -> -
-    v664 VecInsert { vec=v656, value=v661, off=15, kind=I8, bytes=16 } -> d0
+    v664 VecInsert { vec=v656, value=v661, off=15, kind=I8, bytes=16 } -> d1
     v665 Imm(0)                                           -> -
     v666 LocalAddr(-193)                                  -> -
     v667 Extend { value=v511, kind=I32 }                  -> -
     v668 BinopI { op=shl, lhs=v511, rhs_imm=4 }           -> -
-    v669 Binop { op=add, lhs=v515, rhs=v517 }             -> -
+    v669 Binop { op=add, lhs=v666, rhs=v668 }             -> -
     v670 Imm(0)                                           -> -
-    v671 Load { addr=v518, disp=0, kind=V128 }            -> d1
-    v672 VecBinop { op=Xor, lane=I8, bytes=16, lhs=v664, rhs=v671 } -> d1
+    v671 Load { addr=v518, disp=0, kind=V128 }            -> -
+    v672 VecBinop { op=Xor, lane=I8, bytes=16, lhs=v664, rhs=v531 } -> d1
     v673 Imm(0)                                           -> -
     v674 Imm(0)                                           -> -
     v675 Imm(0)                                           -> -
@@ -1556,12 +1976,12 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     terminator Jmp(b36)
   block 40  start_pc=0
     v926 LocalAddr(-206)                                  -> -
-    v927 LifetimeEnd(-208)                                -> -
-    v928 LifetimeEnd(-207)                                -> -
+    v927 Imm(0)                                           -> -
+    v928 Imm(0)                                           -> -
     v929 Imm(0)                                           -> -
     v930 LoadLocal { off=-206, kind=V128 }                -> d2
     v931 Imm(0)                                           -> -
-    v932 LifetimeEnd(-206)                                -> -
+    v932 Imm(0)                                           -> -
     v933 Imm(0)                                           -> -
     v934 Imm(0)                                           -> -
     v935 Imm(0)                                           -> -
@@ -1588,27 +2008,27 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     terminator Bz { cond=v952, target=b42, fall=b41 }
   block 41  start_pc=0
     v703 Imm(4)                                           -> x0
-    v704 LifetimeEnd(0)                                   -> -
-    v705 LifetimeEnd(-193)                                -> -
-    v706 LifetimeEnd(0)                                   -> -
-    v707 LifetimeEnd(0)                                   -> -
-    v708 LifetimeEnd(0)                                   -> -
-    v709 LifetimeEnd(0)                                   -> -
-    v710 LifetimeEnd(0)                                   -> -
-    v711 LifetimeEnd(0)                                   -> -
-    v712 LifetimeEnd(-192)                                -> -
+    v704 Imm(0)                                           -> -
+    v705 Imm(0)                                           -> -
+    v706 Imm(0)                                           -> -
+    v707 Imm(0)                                           -> -
+    v708 Imm(0)                                           -> -
+    v709 Imm(0)                                           -> -
+    v710 Imm(0)                                           -> -
+    v711 Imm(0)                                           -> -
+    v712 Imm(0)                                           -> -
     terminator Return(v703)
   block 42  start_pc=0
     v713 Imm(42)                                          -> x0
-    v714 LifetimeEnd(0)                                   -> -
-    v715 LifetimeEnd(-193)                                -> -
-    v716 LifetimeEnd(0)                                   -> -
-    v717 LifetimeEnd(0)                                   -> -
-    v718 LifetimeEnd(0)                                   -> -
-    v719 LifetimeEnd(0)                                   -> -
-    v720 LifetimeEnd(0)                                   -> -
-    v721 LifetimeEnd(0)                                   -> -
-    v722 LifetimeEnd(-192)                                -> -
+    v714 Imm(0)                                           -> -
+    v715 Imm(0)                                           -> -
+    v716 Imm(0)                                           -> -
+    v717 Imm(0)                                           -> -
+    v718 Imm(0)                                           -> -
+    v719 Imm(0)                                           -> -
+    v720 Imm(0)                                           -> -
+    v721 Imm(0)                                           -> -
+    v722 Imm(0)                                           -> -
     terminator Return(v713)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

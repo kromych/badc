@@ -258,40 +258,40 @@ fn ent_pc=0 n_params=5 variadic=false locals=0
     v252 Imm(0)                                           -> -
     v253 Imm(0)                                           -> -
     v254 Imm(0)                                           -> -
-    v255 BinopI { op=and, lhs=v1, rhs_imm=255 }           -> x7
+    v255 BinopI { op=and, lhs=v1, rhs_imm=255 }           -> -
     v256 Imm(0)                                           -> -
     v257 Imm(0)                                           -> -
-    v258 BinopI { op=and, lhs=v255, rhs_imm=255 }         -> -
-    v259 BinopI { op=or, lhs=v255, rhs_imm=0 }            -> -
+    v258 BinopI { op=and, lhs=v1, rhs_imm=255 }           -> x7
+    v259 BinopI { op=or, lhs=v258, rhs_imm=0 }            -> -
     v260 Imm(0)                                           -> -
     v261 Imm(0)                                           -> -
     v262 Imm(1)                                           -> -
     v263 Imm(0)                                           -> -
-    v264 BinopI { op=and, lhs=v3, rhs_imm=255 }           -> x6
+    v264 BinopI { op=and, lhs=v3, rhs_imm=255 }           -> -
     v265 Imm(0)                                           -> -
-    v266 BinopI { op=and, lhs=v255, rhs_imm=-65281 }      -> -
-    v267 BinopI { op=and, lhs=v264, rhs_imm=255 }         -> -
-    v268 BinopI { op=shl, lhs=v264, rhs_imm=8 }           -> x6
-    v269 Binop { op=or, lhs=v255, rhs=v268 }              -> x7
+    v266 BinopI { op=and, lhs=v258, rhs_imm=-65281 }      -> -
+    v267 BinopI { op=and, lhs=v3, rhs_imm=255 }           -> x6
+    v268 BinopI { op=shl, lhs=v267, rhs_imm=8 }           -> x6
+    v269 Binop { op=or, lhs=v258, rhs=v268 }              -> x7
     v270 Imm(0)                                           -> -
     v271 Imm(0)                                           -> -
     v272 Imm(10)                                          -> -
     v273 Imm(0)                                           -> -
-    v274 BinopI { op=and, lhs=v5, rhs_imm=255 }           -> x2
+    v274 BinopI { op=and, lhs=v5, rhs_imm=255 }           -> -
     v275 Imm(0)                                           -> -
     v276 Imm(0)                                           -> -
-    v277 BinopI { op=and, lhs=v274, rhs_imm=255 }         -> -
-    v278 BinopI { op=shl, lhs=v274, rhs_imm=16 }          -> x2
+    v277 BinopI { op=and, lhs=v5, rhs_imm=255 }           -> x2
+    v278 BinopI { op=shl, lhs=v277, rhs_imm=16 }          -> x2
     v279 BinopI { op=or, lhs=v278, rhs_imm=0 }            -> -
     v280 Imm(0)                                           -> -
     v281 Imm(0)                                           -> -
     v282 Imm(11)                                          -> -
     v283 Imm(0)                                           -> -
-    v284 BinopI { op=and, lhs=v7, rhs_imm=255 }           -> x1
+    v284 BinopI { op=and, lhs=v7, rhs_imm=255 }           -> -
     v285 Imm(0)                                           -> -
-    v286 BinopI { op=and, lhs=v278, rhs_imm=-4278190081 } -> -
-    v287 BinopI { op=and, lhs=v284, rhs_imm=255 }         -> -
-    v288 BinopI { op=shl, lhs=v284, rhs_imm=24 }          -> x1
+    v286 BinopI { op=and, lhs=v278, rhs_imm=16777215 }    -> -
+    v287 BinopI { op=and, lhs=v7, rhs_imm=255 }           -> x1
+    v288 BinopI { op=shl, lhs=v287, rhs_imm=24 }          -> x1
     v289 Binop { op=or, lhs=v278, rhs=v288 }              -> x2
     v290 Imm(0)                                           -> -
     v291 Imm(0)                                           -> -
@@ -299,13 +299,13 @@ fn ent_pc=0 n_params=5 variadic=false locals=0
     v293 Imm(0)                                           -> -
     v294 BinopI { op=and, lhs=v9, rhs_imm=255 }           -> -
     v295 Imm(0)                                           -> -
-    v296 BinopI { op=and, lhs=v289, rhs_imm=72057594037927935 } -> -
-    v297 BinopI { op=and, lhs=v294, rhs_imm=255 }         -> -
+    v296 BinopI { op=and, lhs=v289, rhs_imm=4294967295 }  -> -
+    v297 BinopI { op=and, lhs=v9, rhs_imm=255 }           -> -
     v298 BinopI { op=shl, lhs=v9, rhs_imm=56 }            -> x8
     v299 Binop { op=or, lhs=v289, rhs=v298 }              -> x2
     v300 Imm(0)                                           -> -
     v301 Imm(0)                                           -> -
-    v302 LifetimeEnd(0)                                   -> -
+    v302 Imm(0)                                           -> -
     v303 Imm(0)                                           -> -
     v304 Imm(0)                                           -> -
     v305 AggParts { desc=0, parts=[v269, v299], fp_mask=0x0 } -> -
@@ -337,7 +337,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v19  Imm(0)                                           -> -
     v20  BinopI { op=shru, lhs=v4, rhs_imm=32 }           -> [spill 1]
     v21  Imm(0)                                           -> -
-    v22  LifetimeEnd(0)                                   -> -
+    v22  Imm(0)                                           -> -
     v23  Imm(0)                                           -> -
     v24  Imm(1)                                           -> -
     v25  Copy { value=v3, fp=false }                      -> [spill 0]
@@ -362,7 +362,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v44  Imm(0)                                           -> -
     v45  BinopI { op=shru, lhs=v29, rhs_imm=32 }          -> [spill 2]
     v46  Imm(0)                                           -> -
-    v47  LifetimeEnd(0)                                   -> -
+    v47  Imm(0)                                           -> -
     v48  Imm(254)                                         -> -
     v49  Imm(128)                                         -> -
     v50  Imm(0)                                           -> -
@@ -389,7 +389,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v71  Imm(0)                                           -> -
     v72  BinopI { op=shru, lhs=v56, rhs_imm=32 }          -> [spill 17]
     v73  Imm(0)                                           -> -
-    v74  LifetimeEnd(0)                                   -> -
+    v74  Imm(0)                                           -> -
     v75  Imm(254)                                         -> -
     v76  Imm(192)                                         -> -
     v77  Imm(0)                                           -> -
@@ -416,7 +416,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v98  Imm(0)                                           -> -
     v99  BinopI { op=shru, lhs=v83, rhs_imm=32 }          -> [spill 20]
     v100 Imm(0)                                           -> -
-    v101 LifetimeEnd(0)                                   -> -
+    v101 Imm(0)                                           -> -
     v102 Imm(0)                                           -> -
     v103 Imm(255)                                         -> -
     v104 Imm(1)                                           -> -
@@ -451,7 +451,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v133 BinopI { op=shru, lhs=v109, rhs_imm=24 }         -> x2
     v134 BinopI { op=and, lhs=v133, rhs_imm=255 }         -> [spill 26]
     v135 Imm(0)                                           -> -
-    v136 LifetimeEnd(0)                                   -> -
+    v136 Imm(0)                                           -> -
     v137 Imm(0)                                           -> -
     v138 Imm(2)                                           -> -
     v139 Copy { value=v108, fp=false }                    -> [spill 27]
@@ -475,7 +475,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v157 Imm(0)                                           -> -
     v158 BinopI { op=shru, lhs=v142, rhs_imm=32 }         -> [spill 29]
     v159 Imm(0)                                           -> -
-    v160 LifetimeEnd(0)                                   -> -
+    v160 Imm(0)                                           -> -
     v161 Imm(255)                                         -> -
     v162 Imm(1)                                           -> -
     v163 Imm(0)                                           -> -
@@ -496,7 +496,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v178 BinopI { op=shru, lhs=v167, rhs_imm=8 }          -> x0
     v179 BinopI { op=and, lhs=v178, rhs_imm=255 }         -> [spill 9]
     v180 Imm(0)                                           -> -
-    v181 LifetimeEnd(0)                                   -> -
+    v181 Imm(0)                                           -> -
     v182 Imm(255)                                         -> -
     v183 Imm(2)                                           -> -
     v184 Imm(0)                                           -> -
@@ -516,7 +516,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v198 BinopI { op=shru, lhs=v187, rhs_imm=8 }          -> x0
     v199 BinopI { op=and, lhs=v198, rhs_imm=255 }         -> [spill 10]
     v200 Imm(0)                                           -> -
-    v201 LifetimeEnd(0)                                   -> -
+    v201 Imm(0)                                           -> -
     v202 Imm(255)                                         -> -
     v203 Imm(5)                                           -> -
     v204 Imm(0)                                           -> -
@@ -536,7 +536,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v218 BinopI { op=shru, lhs=v207, rhs_imm=8 }          -> x0
     v219 BinopI { op=and, lhs=v218, rhs_imm=255 }         -> [spill 12]
     v220 Imm(0)                                           -> -
-    v221 LifetimeEnd(0)                                   -> -
+    v221 Imm(0)                                           -> -
     v222 Imm(255)                                         -> -
     v223 Imm(8)                                           -> -
     v224 Imm(0)                                           -> -
@@ -556,7 +556,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v238 BinopI { op=shru, lhs=v227, rhs_imm=8 }          -> x0
     v239 BinopI { op=and, lhs=v238, rhs_imm=255 }         -> [spill 14]
     v240 Imm(0)                                           -> -
-    v241 LifetimeEnd(0)                                   -> -
+    v241 Imm(0)                                           -> -
     v242 Imm(255)                                         -> -
     v243 Imm(14)                                          -> -
     v244 Imm(0)                                           -> -
@@ -576,7 +576,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v258 BinopI { op=shru, lhs=v247, rhs_imm=8 }          -> x0
     v259 BinopI { op=and, lhs=v258, rhs_imm=255 }         -> x2
     v260 Imm(0)                                           -> -
-    v261 LifetimeEnd(0)                                   -> -
+    v261 Imm(0)                                           -> -
     v262 Imm(0)                                           -> -
     v263 Imm(0)                                           -> -
     v264 BinopI { op=and, lhs=v25, rhs_imm=4294967295 }   -> -
@@ -671,17 +671,17 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Bnz { cond=v45, target=b9, fall=b8 }   (low word)
   block 8  start_pc=0
     v339 Imm(1)                                           -> x0
-    v340 LifetimeEnd(0)                                   -> -
-    v341 LifetimeEnd(0)                                   -> -
-    v342 LifetimeEnd(0)                                   -> -
-    v343 LifetimeEnd(0)                                   -> -
-    v344 LifetimeEnd(0)                                   -> -
-    v345 LifetimeEnd(0)                                   -> -
-    v346 LifetimeEnd(0)                                   -> -
-    v347 LifetimeEnd(0)                                   -> -
-    v348 LifetimeEnd(0)                                   -> -
-    v349 LifetimeEnd(0)                                   -> -
-    v350 LifetimeEnd(0)                                   -> -
+    v340 Imm(0)                                           -> -
+    v341 Imm(0)                                           -> -
+    v342 Imm(0)                                           -> -
+    v343 Imm(0)                                           -> -
+    v344 Imm(0)                                           -> -
+    v345 Imm(0)                                           -> -
+    v346 Imm(0)                                           -> -
+    v347 Imm(0)                                           -> -
+    v348 Imm(0)                                           -> -
+    v349 Imm(0)                                           -> -
+    v350 Imm(0)                                           -> -
     terminator Return(v339)
   block 9  start_pc=0
     v351 Imm(0)                                           -> -
@@ -864,17 +864,17 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Bnz { cond=v502, target=b21, fall=b20 }
   block 20  start_pc=0
     v512 Imm(2)                                           -> x0
-    v513 LifetimeEnd(0)                                   -> -
-    v514 LifetimeEnd(0)                                   -> -
-    v515 LifetimeEnd(0)                                   -> -
-    v516 LifetimeEnd(0)                                   -> -
-    v517 LifetimeEnd(0)                                   -> -
-    v518 LifetimeEnd(0)                                   -> -
-    v519 LifetimeEnd(0)                                   -> -
-    v520 LifetimeEnd(0)                                   -> -
-    v521 LifetimeEnd(0)                                   -> -
-    v522 LifetimeEnd(0)                                   -> -
-    v523 LifetimeEnd(0)                                   -> -
+    v513 Imm(0)                                           -> -
+    v514 Imm(0)                                           -> -
+    v515 Imm(0)                                           -> -
+    v516 Imm(0)                                           -> -
+    v517 Imm(0)                                           -> -
+    v518 Imm(0)                                           -> -
+    v519 Imm(0)                                           -> -
+    v520 Imm(0)                                           -> -
+    v521 Imm(0)                                           -> -
+    v522 Imm(0)                                           -> -
+    v523 Imm(0)                                           -> -
     terminator Return(v512)
   block 21  start_pc=0
     v524 Imm(0)                                           -> -
@@ -933,17 +933,17 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Bz { cond=v563, target=b26, fall=b25 }
   block 25  start_pc=0
     v571 Imm(3)                                           -> x0
-    v572 LifetimeEnd(0)                                   -> -
-    v573 LifetimeEnd(0)                                   -> -
-    v574 LifetimeEnd(0)                                   -> -
-    v575 LifetimeEnd(0)                                   -> -
-    v576 LifetimeEnd(0)                                   -> -
-    v577 LifetimeEnd(0)                                   -> -
-    v578 LifetimeEnd(0)                                   -> -
-    v579 LifetimeEnd(0)                                   -> -
-    v580 LifetimeEnd(0)                                   -> -
-    v581 LifetimeEnd(0)                                   -> -
-    v582 LifetimeEnd(0)                                   -> -
+    v572 Imm(0)                                           -> -
+    v573 Imm(0)                                           -> -
+    v574 Imm(0)                                           -> -
+    v575 Imm(0)                                           -> -
+    v576 Imm(0)                                           -> -
+    v577 Imm(0)                                           -> -
+    v578 Imm(0)                                           -> -
+    v579 Imm(0)                                           -> -
+    v580 Imm(0)                                           -> -
+    v581 Imm(0)                                           -> -
+    v582 Imm(0)                                           -> -
     terminator Return(v571)
   block 26  start_pc=0
     v583 Imm(0)                                           -> -
@@ -999,17 +999,17 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Bz { cond=v621, target=b30, fall=b29 }
   block 29  start_pc=0
     v629 Imm(4)                                           -> x0
-    v630 LifetimeEnd(0)                                   -> -
-    v631 LifetimeEnd(0)                                   -> -
-    v632 LifetimeEnd(0)                                   -> -
-    v633 LifetimeEnd(0)                                   -> -
-    v634 LifetimeEnd(0)                                   -> -
-    v635 LifetimeEnd(0)                                   -> -
-    v636 LifetimeEnd(0)                                   -> -
-    v637 LifetimeEnd(0)                                   -> -
-    v638 LifetimeEnd(0)                                   -> -
-    v639 LifetimeEnd(0)                                   -> -
-    v640 LifetimeEnd(0)                                   -> -
+    v630 Imm(0)                                           -> -
+    v631 Imm(0)                                           -> -
+    v632 Imm(0)                                           -> -
+    v633 Imm(0)                                           -> -
+    v634 Imm(0)                                           -> -
+    v635 Imm(0)                                           -> -
+    v636 Imm(0)                                           -> -
+    v637 Imm(0)                                           -> -
+    v638 Imm(0)                                           -> -
+    v639 Imm(0)                                           -> -
+    v640 Imm(0)                                           -> -
     terminator Return(v629)
   block 30  start_pc=0
     v641 Imm(0)                                           -> -
@@ -1222,17 +1222,17 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Bz { cond=v855, target=b42, fall=b41 }
   block 41  start_pc=0
     v867 Imm(6)                                           -> x0
-    v868 LifetimeEnd(0)                                   -> -
-    v869 LifetimeEnd(0)                                   -> -
-    v870 LifetimeEnd(0)                                   -> -
-    v871 LifetimeEnd(0)                                   -> -
-    v872 LifetimeEnd(0)                                   -> -
-    v873 LifetimeEnd(0)                                   -> -
-    v874 LifetimeEnd(0)                                   -> -
-    v875 LifetimeEnd(0)                                   -> -
-    v876 LifetimeEnd(0)                                   -> -
-    v877 LifetimeEnd(0)                                   -> -
-    v878 LifetimeEnd(0)                                   -> -
+    v868 Imm(0)                                           -> -
+    v869 Imm(0)                                           -> -
+    v870 Imm(0)                                           -> -
+    v871 Imm(0)                                           -> -
+    v872 Imm(0)                                           -> -
+    v873 Imm(0)                                           -> -
+    v874 Imm(0)                                           -> -
+    v875 Imm(0)                                           -> -
+    v876 Imm(0)                                           -> -
+    v877 Imm(0)                                           -> -
+    v878 Imm(0)                                           -> -
     terminator Return(v867)
   block 42  start_pc=0
     v879 Imm(0)                                           -> -
@@ -1301,17 +1301,17 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Bz { cond=v940, target=b47, fall=b46 }
   block 46  start_pc=0
     v948 Imm(8)                                           -> x0
-    v949 LifetimeEnd(0)                                   -> -
-    v950 LifetimeEnd(0)                                   -> -
-    v951 LifetimeEnd(0)                                   -> -
-    v952 LifetimeEnd(0)                                   -> -
-    v953 LifetimeEnd(0)                                   -> -
-    v954 LifetimeEnd(0)                                   -> -
-    v955 LifetimeEnd(0)                                   -> -
-    v956 LifetimeEnd(0)                                   -> -
-    v957 LifetimeEnd(0)                                   -> -
-    v958 LifetimeEnd(0)                                   -> -
-    v959 LifetimeEnd(0)                                   -> -
+    v949 Imm(0)                                           -> -
+    v950 Imm(0)                                           -> -
+    v951 Imm(0)                                           -> -
+    v952 Imm(0)                                           -> -
+    v953 Imm(0)                                           -> -
+    v954 Imm(0)                                           -> -
+    v955 Imm(0)                                           -> -
+    v956 Imm(0)                                           -> -
+    v957 Imm(0)                                           -> -
+    v958 Imm(0)                                           -> -
+    v959 Imm(0)                                           -> -
     terminator Return(v948)
   block 47  start_pc=0
     v960 Imm(0)                                           -> -
@@ -1360,17 +1360,17 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Bz { cond=v991, target=b51, fall=b50 }
   block 50  start_pc=0
     v999 Imm(9)                                           -> x0
-    v1000 LifetimeEnd(0)                                   -> -
-    v1001 LifetimeEnd(0)                                   -> -
-    v1002 LifetimeEnd(0)                                   -> -
-    v1003 LifetimeEnd(0)                                   -> -
-    v1004 LifetimeEnd(0)                                   -> -
-    v1005 LifetimeEnd(0)                                   -> -
-    v1006 LifetimeEnd(0)                                   -> -
-    v1007 LifetimeEnd(0)                                   -> -
-    v1008 LifetimeEnd(0)                                   -> -
-    v1009 LifetimeEnd(0)                                   -> -
-    v1010 LifetimeEnd(0)                                   -> -
+    v1000 Imm(0)                                           -> -
+    v1001 Imm(0)                                           -> -
+    v1002 Imm(0)                                           -> -
+    v1003 Imm(0)                                           -> -
+    v1004 Imm(0)                                           -> -
+    v1005 Imm(0)                                           -> -
+    v1006 Imm(0)                                           -> -
+    v1007 Imm(0)                                           -> -
+    v1008 Imm(0)                                           -> -
+    v1009 Imm(0)                                           -> -
+    v1010 Imm(0)                                           -> -
     terminator Return(v999)
   block 51  start_pc=0
     v1011 Imm(0)                                           -> -
@@ -1421,17 +1421,17 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Bz { cond=v1042, target=b56, fall=b55 }
   block 55  start_pc=0
     v1050 Imm(10)                                          -> x0
-    v1051 LifetimeEnd(0)                                   -> -
-    v1052 LifetimeEnd(0)                                   -> -
-    v1053 LifetimeEnd(0)                                   -> -
-    v1054 LifetimeEnd(0)                                   -> -
-    v1055 LifetimeEnd(0)                                   -> -
-    v1056 LifetimeEnd(0)                                   -> -
-    v1057 LifetimeEnd(0)                                   -> -
-    v1058 LifetimeEnd(0)                                   -> -
-    v1059 LifetimeEnd(0)                                   -> -
-    v1060 LifetimeEnd(0)                                   -> -
-    v1061 LifetimeEnd(0)                                   -> -
+    v1051 Imm(0)                                           -> -
+    v1052 Imm(0)                                           -> -
+    v1053 Imm(0)                                           -> -
+    v1054 Imm(0)                                           -> -
+    v1055 Imm(0)                                           -> -
+    v1056 Imm(0)                                           -> -
+    v1057 Imm(0)                                           -> -
+    v1058 Imm(0)                                           -> -
+    v1059 Imm(0)                                           -> -
+    v1060 Imm(0)                                           -> -
+    v1061 Imm(0)                                           -> -
     terminator Return(v1050)
   block 56  start_pc=0
     v1062 Imm(0)                                           -> -
@@ -1482,17 +1482,17 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Bz { cond=v1093, target=b61, fall=b60 }
   block 60  start_pc=0
     v1101 Imm(11)                                          -> x0
-    v1102 LifetimeEnd(0)                                   -> -
-    v1103 LifetimeEnd(0)                                   -> -
-    v1104 LifetimeEnd(0)                                   -> -
-    v1105 LifetimeEnd(0)                                   -> -
-    v1106 LifetimeEnd(0)                                   -> -
-    v1107 LifetimeEnd(0)                                   -> -
-    v1108 LifetimeEnd(0)                                   -> -
-    v1109 LifetimeEnd(0)                                   -> -
-    v1110 LifetimeEnd(0)                                   -> -
-    v1111 LifetimeEnd(0)                                   -> -
-    v1112 LifetimeEnd(0)                                   -> -
+    v1102 Imm(0)                                           -> -
+    v1103 Imm(0)                                           -> -
+    v1104 Imm(0)                                           -> -
+    v1105 Imm(0)                                           -> -
+    v1106 Imm(0)                                           -> -
+    v1107 Imm(0)                                           -> -
+    v1108 Imm(0)                                           -> -
+    v1109 Imm(0)                                           -> -
+    v1110 Imm(0)                                           -> -
+    v1111 Imm(0)                                           -> -
+    v1112 Imm(0)                                           -> -
     terminator Return(v1101)
   block 61  start_pc=0
     v1113 Imm(0)                                           -> -
@@ -1541,17 +1541,17 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Bz { cond=v1144, target=b65, fall=b64 }
   block 64  start_pc=0
     v1152 Imm(12)                                          -> x0
-    v1153 LifetimeEnd(0)                                   -> -
-    v1154 LifetimeEnd(0)                                   -> -
-    v1155 LifetimeEnd(0)                                   -> -
-    v1156 LifetimeEnd(0)                                   -> -
-    v1157 LifetimeEnd(0)                                   -> -
-    v1158 LifetimeEnd(0)                                   -> -
-    v1159 LifetimeEnd(0)                                   -> -
-    v1160 LifetimeEnd(0)                                   -> -
-    v1161 LifetimeEnd(0)                                   -> -
-    v1162 LifetimeEnd(0)                                   -> -
-    v1163 LifetimeEnd(0)                                   -> -
+    v1153 Imm(0)                                           -> -
+    v1154 Imm(0)                                           -> -
+    v1155 Imm(0)                                           -> -
+    v1156 Imm(0)                                           -> -
+    v1157 Imm(0)                                           -> -
+    v1158 Imm(0)                                           -> -
+    v1159 Imm(0)                                           -> -
+    v1160 Imm(0)                                           -> -
+    v1161 Imm(0)                                           -> -
+    v1162 Imm(0)                                           -> -
+    v1163 Imm(0)                                           -> -
     terminator Return(v1152)
   block 65  start_pc=0
     v1164 Imm(0)                                           -> -
@@ -1670,59 +1670,59 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Bz { cond=v1255, target=b74, fall=b73 }
   block 73  start_pc=0
     v1263 Imm(13)                                          -> x0
-    v1264 LifetimeEnd(0)                                   -> -
-    v1265 LifetimeEnd(0)                                   -> -
-    v1266 LifetimeEnd(0)                                   -> -
-    v1267 LifetimeEnd(0)                                   -> -
-    v1268 LifetimeEnd(0)                                   -> -
-    v1269 LifetimeEnd(0)                                   -> -
-    v1270 LifetimeEnd(0)                                   -> -
-    v1271 LifetimeEnd(0)                                   -> -
-    v1272 LifetimeEnd(0)                                   -> -
-    v1273 LifetimeEnd(0)                                   -> -
-    v1274 LifetimeEnd(0)                                   -> -
+    v1264 Imm(0)                                           -> -
+    v1265 Imm(0)                                           -> -
+    v1266 Imm(0)                                           -> -
+    v1267 Imm(0)                                           -> -
+    v1268 Imm(0)                                           -> -
+    v1269 Imm(0)                                           -> -
+    v1270 Imm(0)                                           -> -
+    v1271 Imm(0)                                           -> -
+    v1272 Imm(0)                                           -> -
+    v1273 Imm(0)                                           -> -
+    v1274 Imm(0)                                           -> -
     terminator Return(v1263)
   block 74  start_pc=0
     v1275 Imm(0)                                           -> x0
-    v1276 LifetimeEnd(0)                                   -> -
-    v1277 LifetimeEnd(0)                                   -> -
-    v1278 LifetimeEnd(0)                                   -> -
-    v1279 LifetimeEnd(0)                                   -> -
-    v1280 LifetimeEnd(0)                                   -> -
-    v1281 LifetimeEnd(0)                                   -> -
-    v1282 LifetimeEnd(0)                                   -> -
-    v1283 LifetimeEnd(0)                                   -> -
-    v1284 LifetimeEnd(0)                                   -> -
-    v1285 LifetimeEnd(0)                                   -> -
-    v1286 LifetimeEnd(0)                                   -> -
+    v1276 Imm(0)                                           -> -
+    v1277 Imm(0)                                           -> -
+    v1278 Imm(0)                                           -> -
+    v1279 Imm(0)                                           -> -
+    v1280 Imm(0)                                           -> -
+    v1281 Imm(0)                                           -> -
+    v1282 Imm(0)                                           -> -
+    v1283 Imm(0)                                           -> -
+    v1284 Imm(0)                                           -> -
+    v1285 Imm(0)                                           -> -
+    v1286 Imm(0)                                           -> -
     terminator Return(v1275)
   block 75  start_pc=0
     v904 Imm(7)                                           -> x0
-    v905 LifetimeEnd(0)                                   -> -
-    v906 LifetimeEnd(0)                                   -> -
-    v907 LifetimeEnd(0)                                   -> -
-    v908 LifetimeEnd(0)                                   -> -
-    v909 LifetimeEnd(0)                                   -> -
-    v910 LifetimeEnd(0)                                   -> -
-    v911 LifetimeEnd(0)                                   -> -
-    v912 LifetimeEnd(0)                                   -> -
-    v913 LifetimeEnd(0)                                   -> -
-    v914 LifetimeEnd(0)                                   -> -
-    v915 LifetimeEnd(0)                                   -> -
+    v905 Imm(0)                                           -> -
+    v906 Imm(0)                                           -> -
+    v907 Imm(0)                                           -> -
+    v908 Imm(0)                                           -> -
+    v909 Imm(0)                                           -> -
+    v910 Imm(0)                                           -> -
+    v911 Imm(0)                                           -> -
+    v912 Imm(0)                                           -> -
+    v913 Imm(0)                                           -> -
+    v914 Imm(0)                                           -> -
+    v915 Imm(0)                                           -> -
     terminator Return(v904)
   block 76  start_pc=0
     v781 Imm(5)                                           -> x0
-    v782 LifetimeEnd(0)                                   -> -
-    v783 LifetimeEnd(0)                                   -> -
-    v784 LifetimeEnd(0)                                   -> -
-    v785 LifetimeEnd(0)                                   -> -
-    v786 LifetimeEnd(0)                                   -> -
-    v787 LifetimeEnd(0)                                   -> -
-    v788 LifetimeEnd(0)                                   -> -
-    v789 LifetimeEnd(0)                                   -> -
-    v790 LifetimeEnd(0)                                   -> -
-    v791 LifetimeEnd(0)                                   -> -
-    v792 LifetimeEnd(0)                                   -> -
+    v782 Imm(0)                                           -> -
+    v783 Imm(0)                                           -> -
+    v784 Imm(0)                                           -> -
+    v785 Imm(0)                                           -> -
+    v786 Imm(0)                                           -> -
+    v787 Imm(0)                                           -> -
+    v788 Imm(0)                                           -> -
+    v789 Imm(0)                                           -> -
+    v790 Imm(0)                                           -> -
+    v791 Imm(0)                                           -> -
+    v792 Imm(0)                                           -> -
     terminator Return(v781)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

@@ -35,7 +35,7 @@ fn ent_pc=7 n_params=0 variadic=false locals=0
     v23  Imm(0)                                           -> -
     v24  Imm(0)                                           -> -
     v25  Binop { op=fmul, lhs=v2, rhs=v2 }                -> -
-    v26  Binop { op=fsub, lhs=v18, rhs=v5 }               -> -
+    v26  Binop { op=fsub, lhs=v25, rhs=v5 }               -> -
     v27  Imm(0)                                           -> -
     v28  Binop { op=fne, lhs=v19, rhs=v20 }               -> x1
     v29  Imm(0)                                           -> -
@@ -49,7 +49,7 @@ fn ent_pc=7 n_params=0 variadic=false locals=0
     v33  Imm(0)                                           -> -
     v34  Imm(0)                                           -> -
     v35  Binop { op=fmul, lhs=v2, rhs=v2 }                -> -
-    v36  Binop { op=fsub, lhs=v18, rhs=v5 }               -> -
+    v36  Binop { op=fsub, lhs=v35, rhs=v5 }               -> -
     v37  Imm(0)                                           -> -
     v38  Binop { op=fne, lhs=v19, rhs=v20 }               -> x1
     terminator Bz { cond=v38, target=b7, fall=b6 }

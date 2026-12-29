@@ -39,14 +39,14 @@ fn ent_pc=1337 n_params=3 variadic=false locals=0
     v33  Imm(0)                                           -> -
     v34  Extend { value=v32, kind=I32 }                   -> -
     v35  Extend { value=v32, kind=I32 }                   -> -
-    v36  LifetimeEnd(0)                                   -> -
-    v37  LifetimeEnd(0)                                   -> -
+    v36  Imm(0)                                           -> -
+    v37  Imm(0)                                           -> -
     v38  Extend { value=v32, kind=I32 }                   -> -
     v39  BinopI { op=eq, lhs=v32, rhs_imm=65535 }         -> x1 [cmp32]
     v40  Extend { value=v39, kind=I32 }                   -> -
-    v41  LifetimeEnd(0)                                   -> -
-    v42  LifetimeEnd(0)                                   -> -
-    v43  LifetimeEnd(0)                                   -> -
+    v41  Imm(0)                                           -> -
+    v42  Imm(0)                                           -> -
+    v43  Imm(0)                                           -> -
     v44  Extend { value=v39, kind=I32 }                   -> -
     v45  Imm(0)                                           -> x0
     v46  Imm(0)                                           -> -
@@ -78,14 +78,14 @@ fn ent_pc=1337 n_params=3 variadic=false locals=0
     v70  Imm(0)                                           -> -
     v71  Extend { value=v69, kind=I32 }                   -> -
     v72  Extend { value=v69, kind=I32 }                   -> -
-    v73  LifetimeEnd(0)                                   -> -
-    v74  LifetimeEnd(0)                                   -> -
+    v73  Imm(0)                                           -> -
+    v74  Imm(0)                                           -> -
     v75  Extend { value=v69, kind=I32 }                   -> -
     v76  BinopI { op=eq, lhs=v69, rhs_imm=65535 }         -> x0 [cmp32]
     v77  Extend { value=v76, kind=I32 }                   -> -
-    v78  LifetimeEnd(0)                                   -> -
-    v79  LifetimeEnd(0)                                   -> -
-    v80  LifetimeEnd(0)                                   -> -
+    v78  Imm(0)                                           -> -
+    v79  Imm(0)                                           -> -
+    v80  Imm(0)                                           -> -
     v81  Extend { value=v76, kind=I32 }                   -> -
     v82  BinopI { op=ne, lhs=v76, rhs_imm=0 }             -> - [cmp32]
     v83  Imm(0)                                           -> -
@@ -94,9 +94,9 @@ fn ent_pc=1337 n_params=3 variadic=false locals=0
     v84  Phi { incoming=[b3:v45, b1:v76], kind=I64 }      -> x0
     v85  Imm(0)                                           -> -
     v86  Extend { value=v84, kind=I32 }                   -> -
-    v87  LifetimeEnd(0)                                   -> -
-    v88  LifetimeEnd(0)                                   -> -
-    v89  LifetimeEnd(0)                                   -> -
+    v87  Imm(0)                                           -> -
+    v88  Imm(0)                                           -> -
+    v89  Imm(0)                                           -> -
     terminator Return(v84)
   block 3  start_pc=0
     terminator Jmp(b2)
@@ -158,18 +158,18 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v50  Imm(0)                                           -> -
     v51  SimdVal { op=__builtin_ia32_insert128i256, imm=Some(1), args=[v44, v11] } -> d3
     v52  Imm(0)                                           -> -
-    v53  LifetimeEnd(0)                                   -> -
-    v54  LifetimeEnd(0)                                   -> -
+    v53  Imm(0)                                           -> -
+    v54  Imm(0)                                           -> -
     v55  Imm(0)                                           -> -
     v56  Imm(0)                                           -> -
     v57  Imm(0)                                           -> -
-    v58  LifetimeEnd(0)                                   -> -
-    v59  LifetimeEnd(0)                                   -> -
+    v58  Imm(0)                                           -> -
+    v59  Imm(0)                                           -> -
     v60  Imm(0)                                           -> -
     v61  Imm(0)                                           -> -
     v62  Imm(0)                                           -> -
     v63  Imm(0)                                           -> -
-    v64  LifetimeEnd(0)                                   -> -
+    v64  Imm(0)                                           -> -
     v65  Imm(0)                                           -> -
     v66  Imm(0)                                           -> -
     v67  Imm(0)                                           -> -
@@ -190,18 +190,18 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v82  Imm(0)                                           -> -
     v83  SimdVal { op=__builtin_ia32_insert128i256, imm=Some(1), args=[v76, v27] } -> d4
     v84  Imm(0)                                           -> -
-    v85  LifetimeEnd(0)                                   -> -
-    v86  LifetimeEnd(0)                                   -> -
+    v85  Imm(0)                                           -> -
+    v86  Imm(0)                                           -> -
     v87  Imm(0)                                           -> -
     v88  Imm(0)                                           -> -
     v89  Imm(0)                                           -> -
-    v90  LifetimeEnd(0)                                   -> -
-    v91  LifetimeEnd(0)                                   -> -
+    v90  Imm(0)                                           -> -
+    v91  Imm(0)                                           -> -
     v92  Imm(0)                                           -> -
     v93  Imm(0)                                           -> -
     v94  Imm(0)                                           -> -
     v95  Imm(0)                                           -> -
-    v96  LifetimeEnd(0)                                   -> -
+    v96  Imm(0)                                           -> -
     v97  Imm(0)                                           -> -
     v98  Imm(0)                                           -> -
     v99  Imm(0)                                           -> -
@@ -231,11 +231,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v123 VecExtract { vec=v51, off=0, kind=V128, bytes=32 } -> d0
     v124 Imm(0)                                           -> -
     v125 Imm(0)                                           -> -
-    v126 LifetimeEnd(0)                                   -> -
+    v126 Imm(0)                                           -> -
     v127 Imm(0)                                           -> -
     v128 Imm(0)                                           -> -
     v129 Imm(0)                                           -> -
-    v130 LifetimeEnd(0)                                   -> -
+    v130 Imm(0)                                           -> -
     v131 Imm(0)                                           -> -
     v132 Imm(0)                                           -> -
     v133 Imm(0)                                           -> -
@@ -258,11 +258,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v150 VecExtract { vec=v83, off=0, kind=V128, bytes=32 } -> d1
     v151 Imm(0)                                           -> -
     v152 Imm(0)                                           -> -
-    v153 LifetimeEnd(0)                                   -> -
+    v153 Imm(0)                                           -> -
     v154 Imm(0)                                           -> -
     v155 Imm(0)                                           -> -
     v156 Imm(0)                                           -> -
-    v157 LifetimeEnd(0)                                   -> -
+    v157 Imm(0)                                           -> -
     v158 Imm(0)                                           -> -
     v159 Imm(0)                                           -> -
     v160 Imm(0)                                           -> -
@@ -294,11 +294,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v186 VecExtract { vec=v51, off=16, kind=V128, bytes=32 } -> d1
     v187 Imm(0)                                           -> -
     v188 Imm(0)                                           -> -
-    v189 LifetimeEnd(0)                                   -> -
+    v189 Imm(0)                                           -> -
     v190 Imm(0)                                           -> -
     v191 Imm(0)                                           -> -
     v192 Imm(0)                                           -> -
-    v193 LifetimeEnd(0)                                   -> -
+    v193 Imm(0)                                           -> -
     v194 Imm(0)                                           -> -
     v195 Imm(0)                                           -> -
     v196 Imm(0)                                           -> -
@@ -324,11 +324,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v216 VecExtract { vec=v83, off=16, kind=V128, bytes=32 } -> d2
     v217 Imm(0)                                           -> -
     v218 Imm(0)                                           -> -
-    v219 LifetimeEnd(0)                                   -> -
+    v219 Imm(0)                                           -> -
     v220 Imm(0)                                           -> -
     v221 Imm(0)                                           -> -
     v222 Imm(0)                                           -> -
-    v223 LifetimeEnd(0)                                   -> -
+    v223 Imm(0)                                           -> -
     v224 Imm(0)                                           -> -
     v225 Imm(0)                                           -> -
     v226 Imm(0)                                           -> -
@@ -384,25 +384,25 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v276 VecInsert { vec=v255, value=v275, off=16, kind=V128, bytes=32 } -> d0
     v277 Imm(0)                                           -> -
     v278 Imm(0)                                           -> -
-    v279 LifetimeEnd(0)                                   -> -
-    v280 LifetimeEnd(0)                                   -> -
+    v279 Imm(0)                                           -> -
+    v280 Imm(0)                                           -> -
     v281 Imm(0)                                           -> -
     v282 Imm(0)                                           -> -
     v283 Imm(0)                                           -> -
-    v284 LifetimeEnd(0)                                   -> -
+    v284 Imm(0)                                           -> -
     v285 Imm(0)                                           -> -
-    v286 LifetimeEnd(0)                                   -> -
-    v287 LifetimeEnd(0)                                   -> -
+    v286 Imm(0)                                           -> -
+    v287 Imm(0)                                           -> -
     v288 Imm(0)                                           -> -
     v289 Imm(0)                                           -> -
     v290 Imm(0)                                           -> -
-    v291 LifetimeEnd(0)                                   -> -
-    v292 LifetimeEnd(0)                                   -> -
-    v293 LifetimeEnd(0)                                   -> -
-    v294 LifetimeEnd(0)                                   -> -
-    v295 LifetimeEnd(0)                                   -> -
-    v296 LifetimeEnd(0)                                   -> -
-    v297 LifetimeEnd(0)                                   -> -
+    v291 Imm(0)                                           -> -
+    v292 Imm(0)                                           -> -
+    v293 Imm(0)                                           -> -
+    v294 Imm(0)                                           -> -
+    v295 Imm(0)                                           -> -
+    v296 Imm(0)                                           -> -
+    v297 Imm(0)                                           -> -
     v298 Imm(0)                                           -> -
     v299 Imm(0)                                           -> -
     v300 Imm(0)                                           -> -
@@ -432,13 +432,13 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     terminator Bnz { cond=v321, target=b2, fall=b1 }   (low word)
   block 1  start_pc=0
     v324 Imm(1)                                           -> x0
-    v325 LifetimeEnd(0)                                   -> -
-    v326 LifetimeEnd(0)                                   -> -
-    v327 LifetimeEnd(0)                                   -> -
-    v328 LifetimeEnd(0)                                   -> -
-    v329 LifetimeEnd(0)                                   -> -
-    v330 LifetimeEnd(0)                                   -> -
-    v331 LifetimeEnd(0)                                   -> -
+    v325 Imm(0)                                           -> -
+    v326 Imm(0)                                           -> -
+    v327 Imm(0)                                           -> -
+    v328 Imm(0)                                           -> -
+    v329 Imm(0)                                           -> -
+    v330 Imm(0)                                           -> -
+    v331 Imm(0)                                           -> -
     terminator Return(v324)
   block 2  start_pc=0
     v332 Imm(0)                                           -> -
@@ -470,11 +470,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v358 VecExtract { vec=v51, off=0, kind=V128, bytes=32 } -> d0
     v359 Imm(0)                                           -> -
     v360 Imm(0)                                           -> -
-    v361 LifetimeEnd(0)                                   -> -
+    v361 Imm(0)                                           -> -
     v362 Imm(0)                                           -> -
     v363 Imm(0)                                           -> -
     v364 Imm(0)                                           -> -
-    v365 LifetimeEnd(0)                                   -> -
+    v365 Imm(0)                                           -> -
     v366 Imm(0)                                           -> -
     v367 Imm(0)                                           -> -
     v368 Imm(0)                                           -> -
@@ -497,11 +497,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v385 VecExtract { vec=v83, off=0, kind=V128, bytes=32 } -> d1
     v386 Imm(0)                                           -> -
     v387 Imm(0)                                           -> -
-    v388 LifetimeEnd(0)                                   -> -
+    v388 Imm(0)                                           -> -
     v389 Imm(0)                                           -> -
     v390 Imm(0)                                           -> -
     v391 Imm(0)                                           -> -
-    v392 LifetimeEnd(0)                                   -> -
+    v392 Imm(0)                                           -> -
     v393 Imm(0)                                           -> -
     v394 Imm(0)                                           -> -
     v395 Imm(0)                                           -> -
@@ -533,11 +533,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v421 VecExtract { vec=v51, off=16, kind=V128, bytes=32 } -> d1
     v422 Imm(0)                                           -> -
     v423 Imm(0)                                           -> -
-    v424 LifetimeEnd(0)                                   -> -
+    v424 Imm(0)                                           -> -
     v425 Imm(0)                                           -> -
     v426 Imm(0)                                           -> -
     v427 Imm(0)                                           -> -
-    v428 LifetimeEnd(0)                                   -> -
+    v428 Imm(0)                                           -> -
     v429 Imm(0)                                           -> -
     v430 Imm(0)                                           -> -
     v431 Imm(0)                                           -> -
@@ -563,11 +563,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v451 VecExtract { vec=v83, off=16, kind=V128, bytes=32 } -> d2
     v452 Imm(0)                                           -> -
     v453 Imm(0)                                           -> -
-    v454 LifetimeEnd(0)                                   -> -
+    v454 Imm(0)                                           -> -
     v455 Imm(0)                                           -> -
     v456 Imm(0)                                           -> -
     v457 Imm(0)                                           -> -
-    v458 LifetimeEnd(0)                                   -> -
+    v458 Imm(0)                                           -> -
     v459 Imm(0)                                           -> -
     v460 Imm(0)                                           -> -
     v461 Imm(0)                                           -> -
@@ -623,25 +623,25 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v511 VecInsert { vec=v490, value=v510, off=16, kind=V128, bytes=32 } -> d0
     v512 Imm(0)                                           -> -
     v513 Imm(0)                                           -> -
-    v514 LifetimeEnd(0)                                   -> -
-    v515 LifetimeEnd(0)                                   -> -
+    v514 Imm(0)                                           -> -
+    v515 Imm(0)                                           -> -
     v516 Imm(0)                                           -> -
     v517 Imm(0)                                           -> -
     v518 Imm(0)                                           -> -
-    v519 LifetimeEnd(0)                                   -> -
+    v519 Imm(0)                                           -> -
     v520 Imm(0)                                           -> -
-    v521 LifetimeEnd(0)                                   -> -
-    v522 LifetimeEnd(0)                                   -> -
+    v521 Imm(0)                                           -> -
+    v522 Imm(0)                                           -> -
     v523 Imm(0)                                           -> -
     v524 Imm(0)                                           -> -
     v525 Imm(0)                                           -> -
-    v526 LifetimeEnd(0)                                   -> -
-    v527 LifetimeEnd(0)                                   -> -
-    v528 LifetimeEnd(0)                                   -> -
-    v529 LifetimeEnd(0)                                   -> -
-    v530 LifetimeEnd(0)                                   -> -
-    v531 LifetimeEnd(0)                                   -> -
-    v532 LifetimeEnd(0)                                   -> -
+    v526 Imm(0)                                           -> -
+    v527 Imm(0)                                           -> -
+    v528 Imm(0)                                           -> -
+    v529 Imm(0)                                           -> -
+    v530 Imm(0)                                           -> -
+    v531 Imm(0)                                           -> -
+    v532 Imm(0)                                           -> -
     v533 Imm(0)                                           -> -
     v534 Imm(0)                                           -> -
     v535 Imm(0)                                           -> -
@@ -671,13 +671,13 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     terminator Bnz { cond=v556, target=b4, fall=b3 }   (low word)
   block 3  start_pc=0
     v559 Imm(2)                                           -> x0
-    v560 LifetimeEnd(0)                                   -> -
-    v561 LifetimeEnd(0)                                   -> -
-    v562 LifetimeEnd(0)                                   -> -
-    v563 LifetimeEnd(0)                                   -> -
-    v564 LifetimeEnd(0)                                   -> -
-    v565 LifetimeEnd(0)                                   -> -
-    v566 LifetimeEnd(0)                                   -> -
+    v560 Imm(0)                                           -> -
+    v561 Imm(0)                                           -> -
+    v562 Imm(0)                                           -> -
+    v563 Imm(0)                                           -> -
+    v564 Imm(0)                                           -> -
+    v565 Imm(0)                                           -> -
+    v566 Imm(0)                                           -> -
     terminator Return(v559)
   block 4  start_pc=0
     v567 Imm(0)                                           -> -
@@ -709,11 +709,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v593 VecExtract { vec=v51, off=0, kind=V128, bytes=32 } -> d0
     v594 Imm(0)                                           -> -
     v595 Imm(0)                                           -> -
-    v596 LifetimeEnd(0)                                   -> -
+    v596 Imm(0)                                           -> -
     v597 Imm(0)                                           -> -
     v598 Imm(0)                                           -> -
     v599 Imm(0)                                           -> -
-    v600 LifetimeEnd(0)                                   -> -
+    v600 Imm(0)                                           -> -
     v601 Imm(0)                                           -> -
     v602 Imm(0)                                           -> -
     v603 Imm(0)                                           -> -
@@ -736,11 +736,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v620 VecExtract { vec=v83, off=0, kind=V128, bytes=32 } -> d1
     v621 Imm(0)                                           -> -
     v622 Imm(0)                                           -> -
-    v623 LifetimeEnd(0)                                   -> -
+    v623 Imm(0)                                           -> -
     v624 Imm(0)                                           -> -
     v625 Imm(0)                                           -> -
     v626 Imm(0)                                           -> -
-    v627 LifetimeEnd(0)                                   -> -
+    v627 Imm(0)                                           -> -
     v628 Imm(0)                                           -> -
     v629 Imm(0)                                           -> -
     v630 Imm(0)                                           -> -
@@ -772,11 +772,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v656 VecExtract { vec=v51, off=16, kind=V128, bytes=32 } -> d1
     v657 Imm(0)                                           -> -
     v658 Imm(0)                                           -> -
-    v659 LifetimeEnd(0)                                   -> -
+    v659 Imm(0)                                           -> -
     v660 Imm(0)                                           -> -
     v661 Imm(0)                                           -> -
     v662 Imm(0)                                           -> -
-    v663 LifetimeEnd(0)                                   -> -
+    v663 Imm(0)                                           -> -
     v664 Imm(0)                                           -> -
     v665 Imm(0)                                           -> -
     v666 Imm(0)                                           -> -
@@ -802,11 +802,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v686 VecExtract { vec=v83, off=16, kind=V128, bytes=32 } -> d2
     v687 Imm(0)                                           -> -
     v688 Imm(0)                                           -> -
-    v689 LifetimeEnd(0)                                   -> -
+    v689 Imm(0)                                           -> -
     v690 Imm(0)                                           -> -
     v691 Imm(0)                                           -> -
     v692 Imm(0)                                           -> -
-    v693 LifetimeEnd(0)                                   -> -
+    v693 Imm(0)                                           -> -
     v694 Imm(0)                                           -> -
     v695 Imm(0)                                           -> -
     v696 Imm(0)                                           -> -
@@ -862,25 +862,25 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v746 VecInsert { vec=v725, value=v745, off=16, kind=V128, bytes=32 } -> d0
     v747 Imm(0)                                           -> -
     v748 Imm(0)                                           -> -
-    v749 LifetimeEnd(0)                                   -> -
-    v750 LifetimeEnd(0)                                   -> -
+    v749 Imm(0)                                           -> -
+    v750 Imm(0)                                           -> -
     v751 Imm(0)                                           -> -
     v752 Imm(0)                                           -> -
     v753 Imm(0)                                           -> -
-    v754 LifetimeEnd(0)                                   -> -
+    v754 Imm(0)                                           -> -
     v755 Imm(0)                                           -> -
-    v756 LifetimeEnd(0)                                   -> -
-    v757 LifetimeEnd(0)                                   -> -
+    v756 Imm(0)                                           -> -
+    v757 Imm(0)                                           -> -
     v758 Imm(0)                                           -> -
     v759 Imm(0)                                           -> -
     v760 Imm(0)                                           -> -
-    v761 LifetimeEnd(0)                                   -> -
-    v762 LifetimeEnd(0)                                   -> -
-    v763 LifetimeEnd(0)                                   -> -
-    v764 LifetimeEnd(0)                                   -> -
-    v765 LifetimeEnd(0)                                   -> -
-    v766 LifetimeEnd(0)                                   -> -
-    v767 LifetimeEnd(0)                                   -> -
+    v761 Imm(0)                                           -> -
+    v762 Imm(0)                                           -> -
+    v763 Imm(0)                                           -> -
+    v764 Imm(0)                                           -> -
+    v765 Imm(0)                                           -> -
+    v766 Imm(0)                                           -> -
+    v767 Imm(0)                                           -> -
     v768 Imm(0)                                           -> -
     v769 Imm(0)                                           -> -
     v770 Imm(0)                                           -> -
@@ -910,13 +910,13 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     terminator Bnz { cond=v791, target=b6, fall=b5 }   (low word)
   block 5  start_pc=0
     v794 Imm(3)                                           -> x0
-    v795 LifetimeEnd(0)                                   -> -
-    v796 LifetimeEnd(0)                                   -> -
-    v797 LifetimeEnd(0)                                   -> -
-    v798 LifetimeEnd(0)                                   -> -
-    v799 LifetimeEnd(0)                                   -> -
-    v800 LifetimeEnd(0)                                   -> -
-    v801 LifetimeEnd(0)                                   -> -
+    v795 Imm(0)                                           -> -
+    v796 Imm(0)                                           -> -
+    v797 Imm(0)                                           -> -
+    v798 Imm(0)                                           -> -
+    v799 Imm(0)                                           -> -
+    v800 Imm(0)                                           -> -
+    v801 Imm(0)                                           -> -
     terminator Return(v794)
   block 6  start_pc=0
     v802 Imm(0)                                           -> -
@@ -948,11 +948,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v828 VecExtract { vec=v51, off=0, kind=V128, bytes=32 } -> d0
     v829 Imm(0)                                           -> -
     v830 Imm(0)                                           -> -
-    v831 LifetimeEnd(0)                                   -> -
+    v831 Imm(0)                                           -> -
     v832 Imm(0)                                           -> -
     v833 Imm(0)                                           -> -
     v834 Imm(0)                                           -> -
-    v835 LifetimeEnd(0)                                   -> -
+    v835 Imm(0)                                           -> -
     v836 Imm(0)                                           -> -
     v837 Imm(0)                                           -> -
     v838 Imm(0)                                           -> -
@@ -975,11 +975,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v855 VecExtract { vec=v83, off=0, kind=V128, bytes=32 } -> d1
     v856 Imm(0)                                           -> -
     v857 Imm(0)                                           -> -
-    v858 LifetimeEnd(0)                                   -> -
+    v858 Imm(0)                                           -> -
     v859 Imm(0)                                           -> -
     v860 Imm(0)                                           -> -
     v861 Imm(0)                                           -> -
-    v862 LifetimeEnd(0)                                   -> -
+    v862 Imm(0)                                           -> -
     v863 Imm(0)                                           -> -
     v864 Imm(0)                                           -> -
     v865 Imm(0)                                           -> -
@@ -1011,11 +1011,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v891 VecExtract { vec=v51, off=16, kind=V128, bytes=32 } -> d1
     v892 Imm(0)                                           -> -
     v893 Imm(0)                                           -> -
-    v894 LifetimeEnd(0)                                   -> -
+    v894 Imm(0)                                           -> -
     v895 Imm(0)                                           -> -
     v896 Imm(0)                                           -> -
     v897 Imm(0)                                           -> -
-    v898 LifetimeEnd(0)                                   -> -
+    v898 Imm(0)                                           -> -
     v899 Imm(0)                                           -> -
     v900 Imm(0)                                           -> -
     v901 Imm(0)                                           -> -
@@ -1041,11 +1041,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v921 VecExtract { vec=v83, off=16, kind=V128, bytes=32 } -> d2
     v922 Imm(0)                                           -> -
     v923 Imm(0)                                           -> -
-    v924 LifetimeEnd(0)                                   -> -
+    v924 Imm(0)                                           -> -
     v925 Imm(0)                                           -> -
     v926 Imm(0)                                           -> -
     v927 Imm(0)                                           -> -
-    v928 LifetimeEnd(0)                                   -> -
+    v928 Imm(0)                                           -> -
     v929 Imm(0)                                           -> -
     v930 Imm(0)                                           -> -
     v931 Imm(0)                                           -> -
@@ -1101,25 +1101,25 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v981 VecInsert { vec=v960, value=v980, off=16, kind=V128, bytes=32 } -> d0
     v982 Imm(0)                                           -> -
     v983 Imm(0)                                           -> -
-    v984 LifetimeEnd(0)                                   -> -
-    v985 LifetimeEnd(0)                                   -> -
+    v984 Imm(0)                                           -> -
+    v985 Imm(0)                                           -> -
     v986 Imm(0)                                           -> -
     v987 Imm(0)                                           -> -
     v988 Imm(0)                                           -> -
-    v989 LifetimeEnd(0)                                   -> -
+    v989 Imm(0)                                           -> -
     v990 Imm(0)                                           -> -
-    v991 LifetimeEnd(0)                                   -> -
-    v992 LifetimeEnd(0)                                   -> -
+    v991 Imm(0)                                           -> -
+    v992 Imm(0)                                           -> -
     v993 Imm(0)                                           -> -
     v994 Imm(0)                                           -> -
     v995 Imm(0)                                           -> -
-    v996 LifetimeEnd(0)                                   -> -
-    v997 LifetimeEnd(0)                                   -> -
-    v998 LifetimeEnd(0)                                   -> -
-    v999 LifetimeEnd(0)                                   -> -
-    v1000 LifetimeEnd(0)                                   -> -
-    v1001 LifetimeEnd(0)                                   -> -
-    v1002 LifetimeEnd(0)                                   -> -
+    v996 Imm(0)                                           -> -
+    v997 Imm(0)                                           -> -
+    v998 Imm(0)                                           -> -
+    v999 Imm(0)                                           -> -
+    v1000 Imm(0)                                           -> -
+    v1001 Imm(0)                                           -> -
+    v1002 Imm(0)                                           -> -
     v1003 Imm(0)                                           -> -
     v1004 Imm(0)                                           -> -
     v1005 Imm(0)                                           -> -
@@ -1149,13 +1149,13 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     terminator Bnz { cond=v1026, target=b8, fall=b7 }   (low word)
   block 7  start_pc=0
     v1029 Imm(4)                                           -> x0
-    v1030 LifetimeEnd(0)                                   -> -
-    v1031 LifetimeEnd(0)                                   -> -
-    v1032 LifetimeEnd(0)                                   -> -
-    v1033 LifetimeEnd(0)                                   -> -
-    v1034 LifetimeEnd(0)                                   -> -
-    v1035 LifetimeEnd(0)                                   -> -
-    v1036 LifetimeEnd(0)                                   -> -
+    v1030 Imm(0)                                           -> -
+    v1031 Imm(0)                                           -> -
+    v1032 Imm(0)                                           -> -
+    v1033 Imm(0)                                           -> -
+    v1034 Imm(0)                                           -> -
+    v1035 Imm(0)                                           -> -
+    v1036 Imm(0)                                           -> -
     terminator Return(v1029)
   block 8  start_pc=0
     v1037 Imm(0)                                           -> -
@@ -1187,11 +1187,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1063 VecExtract { vec=v51, off=0, kind=V128, bytes=32 } -> d0
     v1064 Imm(0)                                           -> -
     v1065 Imm(0)                                           -> -
-    v1066 LifetimeEnd(0)                                   -> -
+    v1066 Imm(0)                                           -> -
     v1067 Imm(0)                                           -> -
     v1068 Imm(0)                                           -> -
     v1069 Imm(0)                                           -> -
-    v1070 LifetimeEnd(0)                                   -> -
+    v1070 Imm(0)                                           -> -
     v1071 Imm(0)                                           -> -
     v1072 Imm(0)                                           -> -
     v1073 Imm(0)                                           -> -
@@ -1214,11 +1214,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1090 VecExtract { vec=v83, off=0, kind=V128, bytes=32 } -> d1
     v1091 Imm(0)                                           -> -
     v1092 Imm(0)                                           -> -
-    v1093 LifetimeEnd(0)                                   -> -
+    v1093 Imm(0)                                           -> -
     v1094 Imm(0)                                           -> -
     v1095 Imm(0)                                           -> -
     v1096 Imm(0)                                           -> -
-    v1097 LifetimeEnd(0)                                   -> -
+    v1097 Imm(0)                                           -> -
     v1098 Imm(0)                                           -> -
     v1099 Imm(0)                                           -> -
     v1100 Imm(0)                                           -> -
@@ -1249,11 +1249,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1125 VecExtract { vec=v51, off=16, kind=V128, bytes=32 } -> d1
     v1126 Imm(0)                                           -> -
     v1127 Imm(0)                                           -> -
-    v1128 LifetimeEnd(0)                                   -> -
+    v1128 Imm(0)                                           -> -
     v1129 Imm(0)                                           -> -
     v1130 Imm(0)                                           -> -
     v1131 Imm(0)                                           -> -
-    v1132 LifetimeEnd(0)                                   -> -
+    v1132 Imm(0)                                           -> -
     v1133 Imm(0)                                           -> -
     v1134 Imm(0)                                           -> -
     v1135 Imm(0)                                           -> -
@@ -1279,11 +1279,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1155 VecExtract { vec=v83, off=16, kind=V128, bytes=32 } -> d2
     v1156 Imm(0)                                           -> -
     v1157 Imm(0)                                           -> -
-    v1158 LifetimeEnd(0)                                   -> -
+    v1158 Imm(0)                                           -> -
     v1159 Imm(0)                                           -> -
     v1160 Imm(0)                                           -> -
     v1161 Imm(0)                                           -> -
-    v1162 LifetimeEnd(0)                                   -> -
+    v1162 Imm(0)                                           -> -
     v1163 Imm(0)                                           -> -
     v1164 Imm(0)                                           -> -
     v1165 Imm(0)                                           -> -
@@ -1338,12 +1338,12 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1214 VecInsert { vec=v1193, value=v1213, off=16, kind=V128, bytes=32 } -> d0
     v1215 Imm(0)                                           -> -
     v1216 Imm(0)                                           -> -
-    v1217 LifetimeEnd(0)                                   -> -
-    v1218 LifetimeEnd(0)                                   -> -
+    v1217 Imm(0)                                           -> -
+    v1218 Imm(0)                                           -> -
     v1219 Imm(0)                                           -> -
     v1220 Imm(0)                                           -> -
     v1221 Imm(0)                                           -> -
-    v1222 LifetimeEnd(0)                                   -> -
+    v1222 Imm(0)                                           -> -
     v1223 Imm(0)                                           -> -
     v1224 Imm(0)                                           -> -
     v1225 Imm(0)                                           -> -
@@ -1371,13 +1371,13 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     terminator Bnz { cond=v1244, target=b10, fall=b9 }   (low word)
   block 9  start_pc=0
     v1247 Imm(5)                                           -> x0
-    v1248 LifetimeEnd(0)                                   -> -
-    v1249 LifetimeEnd(0)                                   -> -
-    v1250 LifetimeEnd(0)                                   -> -
-    v1251 LifetimeEnd(0)                                   -> -
-    v1252 LifetimeEnd(0)                                   -> -
-    v1253 LifetimeEnd(0)                                   -> -
-    v1254 LifetimeEnd(0)                                   -> -
+    v1248 Imm(0)                                           -> -
+    v1249 Imm(0)                                           -> -
+    v1250 Imm(0)                                           -> -
+    v1251 Imm(0)                                           -> -
+    v1252 Imm(0)                                           -> -
+    v1253 Imm(0)                                           -> -
+    v1254 Imm(0)                                           -> -
     terminator Return(v1247)
   block 10  start_pc=0
     v1255 Imm(0)                                           -> -
@@ -1409,11 +1409,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1281 VecExtract { vec=v51, off=0, kind=V128, bytes=32 } -> d0
     v1282 Imm(0)                                           -> -
     v1283 Imm(0)                                           -> -
-    v1284 LifetimeEnd(0)                                   -> -
+    v1284 Imm(0)                                           -> -
     v1285 Imm(0)                                           -> -
     v1286 Imm(0)                                           -> -
     v1287 Imm(0)                                           -> -
-    v1288 LifetimeEnd(0)                                   -> -
+    v1288 Imm(0)                                           -> -
     v1289 Imm(0)                                           -> -
     v1290 Imm(0)                                           -> -
     v1291 Imm(0)                                           -> -
@@ -1436,11 +1436,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1308 VecExtract { vec=v83, off=0, kind=V128, bytes=32 } -> d1
     v1309 Imm(0)                                           -> -
     v1310 Imm(0)                                           -> -
-    v1311 LifetimeEnd(0)                                   -> -
+    v1311 Imm(0)                                           -> -
     v1312 Imm(0)                                           -> -
     v1313 Imm(0)                                           -> -
     v1314 Imm(0)                                           -> -
-    v1315 LifetimeEnd(0)                                   -> -
+    v1315 Imm(0)                                           -> -
     v1316 Imm(0)                                           -> -
     v1317 Imm(0)                                           -> -
     v1318 Imm(0)                                           -> -
@@ -1471,11 +1471,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1343 VecExtract { vec=v51, off=16, kind=V128, bytes=32 } -> d1
     v1344 Imm(0)                                           -> -
     v1345 Imm(0)                                           -> -
-    v1346 LifetimeEnd(0)                                   -> -
+    v1346 Imm(0)                                           -> -
     v1347 Imm(0)                                           -> -
     v1348 Imm(0)                                           -> -
     v1349 Imm(0)                                           -> -
-    v1350 LifetimeEnd(0)                                   -> -
+    v1350 Imm(0)                                           -> -
     v1351 Imm(0)                                           -> -
     v1352 Imm(0)                                           -> -
     v1353 Imm(0)                                           -> -
@@ -1501,11 +1501,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1373 VecExtract { vec=v83, off=16, kind=V128, bytes=32 } -> d2
     v1374 Imm(0)                                           -> -
     v1375 Imm(0)                                           -> -
-    v1376 LifetimeEnd(0)                                   -> -
+    v1376 Imm(0)                                           -> -
     v1377 Imm(0)                                           -> -
     v1378 Imm(0)                                           -> -
     v1379 Imm(0)                                           -> -
-    v1380 LifetimeEnd(0)                                   -> -
+    v1380 Imm(0)                                           -> -
     v1381 Imm(0)                                           -> -
     v1382 Imm(0)                                           -> -
     v1383 Imm(0)                                           -> -
@@ -1560,12 +1560,12 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1432 VecInsert { vec=v1411, value=v1431, off=16, kind=V128, bytes=32 } -> d0
     v1433 Imm(0)                                           -> -
     v1434 Imm(0)                                           -> -
-    v1435 LifetimeEnd(0)                                   -> -
-    v1436 LifetimeEnd(0)                                   -> -
+    v1435 Imm(0)                                           -> -
+    v1436 Imm(0)                                           -> -
     v1437 Imm(0)                                           -> -
     v1438 Imm(0)                                           -> -
     v1439 Imm(0)                                           -> -
-    v1440 LifetimeEnd(0)                                   -> -
+    v1440 Imm(0)                                           -> -
     v1441 Imm(0)                                           -> -
     v1442 Imm(0)                                           -> -
     v1443 Imm(0)                                           -> -
@@ -1593,13 +1593,13 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     terminator Bnz { cond=v1462, target=b12, fall=b11 }   (low word)
   block 11  start_pc=0
     v1465 Imm(6)                                           -> x0
-    v1466 LifetimeEnd(0)                                   -> -
-    v1467 LifetimeEnd(0)                                   -> -
-    v1468 LifetimeEnd(0)                                   -> -
-    v1469 LifetimeEnd(0)                                   -> -
-    v1470 LifetimeEnd(0)                                   -> -
-    v1471 LifetimeEnd(0)                                   -> -
-    v1472 LifetimeEnd(0)                                   -> -
+    v1466 Imm(0)                                           -> -
+    v1467 Imm(0)                                           -> -
+    v1468 Imm(0)                                           -> -
+    v1469 Imm(0)                                           -> -
+    v1470 Imm(0)                                           -> -
+    v1471 Imm(0)                                           -> -
+    v1472 Imm(0)                                           -> -
     terminator Return(v1465)
   block 12  start_pc=0
     v1473 Imm(0)                                           -> -
@@ -1639,11 +1639,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1507 VecExtract { vec=v51, off=0, kind=V128, bytes=32 } -> d0
     v1508 Imm(0)                                           -> -
     v1509 Imm(0)                                           -> -
-    v1510 LifetimeEnd(0)                                   -> -
+    v1510 Imm(0)                                           -> -
     v1511 Imm(0)                                           -> -
     v1512 Imm(0)                                           -> -
     v1513 Imm(0)                                           -> -
-    v1514 LifetimeEnd(0)                                   -> -
+    v1514 Imm(0)                                           -> -
     v1515 Imm(0)                                           -> -
     v1516 Imm(0)                                           -> -
     v1517 Imm(0)                                           -> -
@@ -1666,11 +1666,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1534 VecExtract { vec=v83, off=0, kind=V128, bytes=32 } -> d1
     v1535 Imm(0)                                           -> -
     v1536 Imm(0)                                           -> -
-    v1537 LifetimeEnd(0)                                   -> -
+    v1537 Imm(0)                                           -> -
     v1538 Imm(0)                                           -> -
     v1539 Imm(0)                                           -> -
     v1540 Imm(0)                                           -> -
-    v1541 LifetimeEnd(0)                                   -> -
+    v1541 Imm(0)                                           -> -
     v1542 Imm(0)                                           -> -
     v1543 Imm(0)                                           -> -
     v1544 Imm(0)                                           -> -
@@ -1702,11 +1702,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1570 VecExtract { vec=v51, off=16, kind=V128, bytes=32 } -> d1
     v1571 Imm(0)                                           -> -
     v1572 Imm(0)                                           -> -
-    v1573 LifetimeEnd(0)                                   -> -
+    v1573 Imm(0)                                           -> -
     v1574 Imm(0)                                           -> -
     v1575 Imm(0)                                           -> -
     v1576 Imm(0)                                           -> -
-    v1577 LifetimeEnd(0)                                   -> -
+    v1577 Imm(0)                                           -> -
     v1578 Imm(0)                                           -> -
     v1579 Imm(0)                                           -> -
     v1580 Imm(0)                                           -> -
@@ -1732,11 +1732,11 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1600 VecExtract { vec=v83, off=16, kind=V128, bytes=32 } -> d2
     v1601 Imm(0)                                           -> -
     v1602 Imm(0)                                           -> -
-    v1603 LifetimeEnd(0)                                   -> -
+    v1603 Imm(0)                                           -> -
     v1604 Imm(0)                                           -> -
     v1605 Imm(0)                                           -> -
     v1606 Imm(0)                                           -> -
-    v1607 LifetimeEnd(0)                                   -> -
+    v1607 Imm(0)                                           -> -
     v1608 Imm(0)                                           -> -
     v1609 Imm(0)                                           -> -
     v1610 Imm(0)                                           -> -
@@ -1792,25 +1792,25 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1660 VecInsert { vec=v1639, value=v1659, off=16, kind=V128, bytes=32 } -> d0
     v1661 Imm(0)                                           -> -
     v1662 Imm(0)                                           -> -
-    v1663 LifetimeEnd(0)                                   -> -
-    v1664 LifetimeEnd(0)                                   -> -
+    v1663 Imm(0)                                           -> -
+    v1664 Imm(0)                                           -> -
     v1665 Imm(0)                                           -> -
     v1666 Imm(0)                                           -> -
     v1667 Imm(0)                                           -> -
-    v1668 LifetimeEnd(0)                                   -> -
+    v1668 Imm(0)                                           -> -
     v1669 Imm(0)                                           -> -
-    v1670 LifetimeEnd(0)                                   -> -
-    v1671 LifetimeEnd(0)                                   -> -
+    v1670 Imm(0)                                           -> -
+    v1671 Imm(0)                                           -> -
     v1672 Imm(0)                                           -> -
     v1673 Imm(0)                                           -> -
     v1674 Imm(0)                                           -> -
-    v1675 LifetimeEnd(0)                                   -> -
-    v1676 LifetimeEnd(0)                                   -> -
-    v1677 LifetimeEnd(0)                                   -> -
-    v1678 LifetimeEnd(0)                                   -> -
-    v1679 LifetimeEnd(0)                                   -> -
-    v1680 LifetimeEnd(0)                                   -> -
-    v1681 LifetimeEnd(0)                                   -> -
+    v1675 Imm(0)                                           -> -
+    v1676 Imm(0)                                           -> -
+    v1677 Imm(0)                                           -> -
+    v1678 Imm(0)                                           -> -
+    v1679 Imm(0)                                           -> -
+    v1680 Imm(0)                                           -> -
+    v1681 Imm(0)                                           -> -
     v1682 Imm(0)                                           -> -
     v1683 Imm(0)                                           -> -
     v1684 Imm(0)                                           -> -
@@ -1837,14 +1837,14 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1705 Imm(0)                                           -> -
     v1706 Extend { value=v1704, kind=I32 }                 -> -
     v1707 Extend { value=v1704, kind=I32 }                 -> -
-    v1708 LifetimeEnd(0)                                   -> -
-    v1709 LifetimeEnd(0)                                   -> -
+    v1708 Imm(0)                                           -> -
+    v1709 Imm(0)                                           -> -
     v1710 Extend { value=v1704, kind=I32 }                 -> -
     v1711 BinopI { op=eq, lhs=v1704, rhs_imm=65535 }       -> - [cmp32]
     v1712 Extend { value=v1711, kind=I32 }                 -> -
-    v1713 LifetimeEnd(0)                                   -> -
-    v1714 LifetimeEnd(0)                                   -> -
-    v1715 LifetimeEnd(0)                                   -> -
+    v1713 Imm(0)                                           -> -
+    v1714 Imm(0)                                           -> -
+    v1715 Imm(0)                                           -> -
     v1716 Extend { value=v1711, kind=I32 }                 -> -
     v1717 Imm(0)                                           -> x1
     v1718 Imm(7)                                           -> x2
@@ -1855,13 +1855,13 @@ fn ent_pc=1338 n_params=0 variadic=false locals=0
     v1725 Copy { value=v1720, fp=false }                   -> -
     v1726 Imm(0)                                           -> -
     v1727 Extend { value=v1720, kind=I32 }                 -> -
-    v1728 LifetimeEnd(0)                                   -> -
-    v1729 LifetimeEnd(0)                                   -> -
-    v1730 LifetimeEnd(0)                                   -> -
-    v1731 LifetimeEnd(0)                                   -> -
-    v1732 LifetimeEnd(0)                                   -> -
-    v1733 LifetimeEnd(0)                                   -> -
-    v1734 LifetimeEnd(0)                                   -> -
+    v1728 Imm(0)                                           -> -
+    v1729 Imm(0)                                           -> -
+    v1730 Imm(0)                                           -> -
+    v1731 Imm(0)                                           -> -
+    v1732 Imm(0)                                           -> -
+    v1733 Imm(0)                                           -> -
+    v1734 Imm(0)                                           -> -
     terminator Return(v1720)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

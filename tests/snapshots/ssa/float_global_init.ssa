@@ -89,17 +89,17 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Return(v36)
   block 12  start_pc=0
     v37  ImmData(20)                                      -> -
-    v38  Load { addr=v37, disp=0, kind=F32 pc_rel }       -> d0 [f32]
-    v39  FpCast { kind=F32ToF64, value=v38 }              -> d0
+    v38  Load { addr=v37, disp=0, kind=F32 pc_rel }       -> d1 [f32]
+    v39  FpCast { kind=F32ToF64, value=v38 }              -> d1
     v40  Imm(4607182418800017408)                         -> -
     v41  Binop { op=fsub, lhs=v39, rhs=v4 }               -> d1
-    v42  Imm(4562254508917369340)                         -> d0
-    v43  Binop { op=flt, lhs=v41, rhs=v42 }               -> x0
+    v42  Imm(4562254508917369340)                         -> -
+    v43  Binop { op=flt, lhs=v41, rhs=v6 }                -> x0
     v44  Imm(0)                                           -> -
     terminator Bz { cond=v43, target=b14, fall=b13 }
   block 13  start_pc=0
     v95  Imm(-4661117527937406468)                        -> -
-    v96  Binop { op=fgt, lhs=v41, rhs=v95 }               -> x0
+    v96  Binop { op=fgt, lhs=v41, rhs=v71 }               -> x0
     v97  Imm(0)                                           -> -
     v98  Extend { value=v96, kind=I32 }                   -> -
     v99  Extend { value=v96, kind=I32 }                   -> -
@@ -112,14 +112,14 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v46  ImmData(24)                                      -> -
     v47  Load { addr=v46, disp=0, kind=F64 pc_rel }       -> d1
     v48  Imm(4607182418800017408)                         -> -
-    v49  Binop { op=fsub, lhs=v47, rhs=v48 }              -> d1
+    v49  Binop { op=fsub, lhs=v47, rhs=v4 }               -> d1
     v50  Imm(4562254508917369340)                         -> -
-    v51  Binop { op=flt, lhs=v49, rhs=v42 }               -> x0
+    v51  Binop { op=flt, lhs=v49, rhs=v6 }                -> x0
     v52  Imm(0)                                           -> -
     terminator Bz { cond=v51, target=b17, fall=b16 }
   block 16  start_pc=0
     v101 Imm(-4661117527937406468)                        -> -
-    v102 Binop { op=fgt, lhs=v49, rhs=v95 }               -> x0
+    v102 Binop { op=fgt, lhs=v49, rhs=v71 }               -> x0
     v103 Imm(0)                                           -> -
     v104 Extend { value=v102, kind=I32 }                  -> -
     v105 Extend { value=v102, kind=I32 }                  -> -
@@ -134,12 +134,12 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v56  Imm(4612811918334230528)                         -> -
     v57  Binop { op=fsub, lhs=v55, rhs=v22 }              -> d1
     v58  Imm(4562254508917369340)                         -> -
-    v59  Binop { op=flt, lhs=v57, rhs=v42 }               -> x0
+    v59  Binop { op=flt, lhs=v57, rhs=v6 }                -> x0
     v60  Imm(0)                                           -> -
     terminator Bz { cond=v59, target=b20, fall=b19 }
   block 19  start_pc=0
     v107 Imm(-4661117527937406468)                        -> -
-    v108 Binop { op=fgt, lhs=v57, rhs=v95 }               -> x0
+    v108 Binop { op=fgt, lhs=v57, rhs=v71 }               -> x0
     v109 Imm(0)                                           -> -
     v110 Extend { value=v108, kind=I32 }                  -> -
     v111 Extend { value=v108, kind=I32 }                  -> -
@@ -154,12 +154,12 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v64  Imm(4613937818241073152)                         -> -
     v65  Binop { op=fsub, lhs=v63, rhs=v64 }              -> d1
     v66  Imm(4562254508917369340)                         -> -
-    v67  Binop { op=flt, lhs=v65, rhs=v42 }               -> x0
+    v67  Binop { op=flt, lhs=v65, rhs=v6 }                -> x0
     v68  Imm(0)                                           -> -
     terminator Bz { cond=v67, target=b23, fall=b22 }
   block 22  start_pc=0
     v113 Imm(-4661117527937406468)                        -> -
-    v114 Binop { op=fgt, lhs=v65, rhs=v95 }               -> x0
+    v114 Binop { op=fgt, lhs=v65, rhs=v71 }               -> x0
     v115 Imm(0)                                           -> -
     v116 Extend { value=v114, kind=I32 }                  -> -
     v117 Extend { value=v114, kind=I32 }                  -> -

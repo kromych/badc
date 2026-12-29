@@ -228,11 +228,6 @@ Disassembly of section .text:
                	cmpq	$0x0, 0x10(%rsp)
                	jne	<addr>
                	movl	$0x30, %eax
-               	testq	%rax, %rax
-               	je	<addr>
-               	addq	$0x38, %rsp
-               	retq
-               	xorl	%eax, %eax
                	addq	$0x38, %rsp
                	retq
                	leaq	0x8(%rsp), %rdi
@@ -314,4 +309,5 @@ Disassembly of section .text:
                	movl	$0x37, %eax
                	jmp	<addr>
                	xorl	%eax, %eax
-               	jmp	<addr>
+               	addq	$0x38, %rsp
+               	retq

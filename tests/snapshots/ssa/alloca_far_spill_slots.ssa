@@ -134,7 +134,7 @@ fn ent_pc=1 n_params=1 variadic=false locals=513
     v110 Imm(0)                                           -> -
     v111 Load { addr=v4, disp=0, kind=I8 }                -> x1
     v112 Binop { op=add, lhs=v109, rhs=v111 }             -> x0
-    v113 LifetimeEnd(-513)                                -> -
+    v113 Imm(0)                                           -> -
     terminator Return(v112)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=main

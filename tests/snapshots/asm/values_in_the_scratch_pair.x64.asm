@@ -355,7 +355,8 @@ Disassembly of section .text:
                	subq	$0x138, %rsp            # imm = 0x138
                	pushq	%rbp
                	pushq	%rbx
-               	movq	$0x0, 0xc0(%rsp)
+               	xorl	%ebx, %ebx
+               	movq	%rbx, 0xc0(%rsp)
                	movabsq	$0x6e5c2dfe1ba32c86, %rax # imm = 0x6E5C2DFE1BA32C86
                	movq	%rax, 0xc8(%rsp)
                	movabsq	$-0x48a136d74ada32b5, %rax # imm = 0xB75EC928B525CD4B
@@ -406,7 +407,6 @@ Disassembly of section .text:
                	movups	%xmm14, 0x10(%rax)
                	movups	0x20(%rcx), %xmm14
                	movups	%xmm14, 0x20(%rax)
-               	xorl	%ebx, %ebx
                	movq	0x10(%rsp,%rbx,8), %rdx
                	leaq	0x40(%rsp), %rdi
                	leaq	0xc0(%rsp), %rsi
@@ -416,7 +416,7 @@ Disassembly of section .text:
                	leaq	0x80(%rsp), %rdi
                	leaq	0xc0(%rsp), %rsi
                	callq	<addr>
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpq	%rax, %rbp
                	jne	<addr>
                	movq	0x40(%rsp), %rax

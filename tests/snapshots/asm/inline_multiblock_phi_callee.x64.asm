@@ -206,7 +206,7 @@ Disassembly of section .text:
                	xorq	$0x1, %rcx
                	movq	%rcx, %rsi
                	negq	%rsi
-               	testl	%ecx, %ecx
+               	testl	%eax, %eax
                	cmovlq	%rsi, %rcx
                	movq	%rcx, %rsi
                	shlq	%rsi
@@ -248,7 +248,7 @@ Disassembly of section .text:
                	xorq	$0x2, %rcx
                	movq	%rcx, %rsi
                	negq	%rsi
-               	testl	%ecx, %ecx
+               	testl	%eax, %eax
                	cmovlq	%rsi, %rcx
                	movq	%rcx, %rsi
                	shlq	%rsi
@@ -289,7 +289,7 @@ Disassembly of section .text:
                	xorq	$0x3, %rcx
                	movq	%rcx, %rsi
                	negq	%rsi
-               	testl	%ecx, %ecx
+               	testl	%eax, %eax
                	cmovlq	%rsi, %rcx
                	movq	%rcx, %rsi
                	shlq	%rsi

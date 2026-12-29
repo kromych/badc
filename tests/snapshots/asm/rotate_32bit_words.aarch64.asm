@@ -58,20 +58,19 @@ Disassembly of section .text:
                	ret
 
 <quarter>:
-               	ldp	w1, w2, [x0]
-               	add	x1, x1, x2
-               	str	w1, [x0]
-               	mov	w1, w1
-               	ldr	w2, [x0, #0xc]
-               	eor	x1, x2, x1
-               	ror	w1, w1, #0x10
-               	str	w1, [x0, #0xc]
-               	ldr	w2, [x0, #0x8]
-               	add	x1, x2, x1
-               	str	w1, [x0, #0x8]
-               	mov	w1, w1
-               	ldr	w2, [x0, #0x4]
-               	eor	x1, x2, x1
+               	ldp	w2, w1, [x0]
+               	add	x2, x2, x1
+               	str	w2, [x0]
+               	mov	w2, w2
+               	ldr	w3, [x0, #0xc]
+               	eor	x2, x3, x2
+               	ror	w2, w2, #0x10
+               	str	w2, [x0, #0xc]
+               	ldr	w3, [x0, #0x8]
+               	add	x2, x3, x2
+               	str	w2, [x0, #0x8]
+               	mov	w2, w2
+               	eor	x1, x1, x2
                	ror	w1, w1, #0x14
                	str	w1, [x0, #0x4]
                	ret

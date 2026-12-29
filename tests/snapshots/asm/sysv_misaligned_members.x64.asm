@@ -261,7 +261,7 @@ Disassembly of section .text:
                	movl	%r10d, (%rcx)
                	movzbq	0x4(%rax), %r10
                	movb	%r10b, 0x4(%rcx)
-               	cmpb	$0x5, 0x30(%rsp)
+               	cmpb	$0x5, 0x38(%rsp)
                	jne	<addr>
                	cmpl	$0x2a, 0x31(%rsp)
                	je	<addr>
@@ -331,7 +331,7 @@ Disassembly of section .text:
                	movl	%r10d, (%rax)
                	movzbq	0x4(%rdi), %r10
                	movb	%r10b, 0x4(%rax)
-               	cmpb	$0x6, 0x30(%rsp)
+               	cmpb	$0x6, 0x38(%rsp)
                	jne	<addr>
                	cmpl	$0x4d, 0x31(%rsp)
                	je	<addr>

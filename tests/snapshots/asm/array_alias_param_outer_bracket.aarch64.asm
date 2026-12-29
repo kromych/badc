@@ -17,73 +17,29 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x60
-               	mov	x3, sp
+               	mov	x1, sp
                	mov	x0, #0x1                // =1
                	str	x0, [sp]
                	mov	x0, #0x2                // =2
                	str	x0, [sp, #0x18]
-               	mov	x0, #0xb                // =11
-               	str	x0, [sp, #0x20]
-               	mov	x0, #0xc                // =12
-               	str	x0, [sp, #0x38]
-               	mov	x0, #0x15               // =21
-               	str	x0, [sp, #0x40]
-               	mov	x0, #0x16               // =22
-               	str	x0, [sp, #0x58]
-               	mov	x0, #0x0                // =0
-               	mov	x1, x0
-               	add	x2, x3, x0, lsl #5
-               	ldr	x4, [x2]
-               	ldr	x2, [x2, #0x18]
-               	add	x2, x4, x2
-               	add	x1, x1, x2
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x3
-               	b.lo	<addr>
-               	cmp	x1, #0x45
+               	mov	x2, #0xb                // =11
+               	str	x2, [sp, #0x20]
+               	mov	x2, #0xc                // =12
+               	str	x2, [sp, #0x38]
+               	mov	x2, #0x15               // =21
+               	str	x2, [sp, #0x40]
+               	mov	x2, #0x16               // =22
+               	str	x2, [sp, #0x58]
+               	add	x2, x1, #0x20
+               	sub	x1, x2, x1
+               	cmp	x1, #0x20
                	b.eq	<addr>
-               	mov	x0, #0x1                // =1
-               	add	sp, sp, #0x60
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x1, sp
-               	add	x0, x1, #0x20
-               	sub	x0, x0, x1
-               	cmp	x0, #0x20
-               	b.eq	<addr>
-               	mov	x0, #0x2                // =2
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x0                // =0
                	str	x0, [sp, #0x20]
                	str	x0, [sp, #0x38]
-               	ldr	x2, [sp]
-               	cmp	x2, #0x1
-               	b.ne	<addr>
-               	ldr	x2, [sp, #0x58]
-               	cmp	x2, #0x16
-               	b.eq	<addr>
-               	mov	x0, #0x4                // =4
-               	add	sp, sp, #0x60
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x2, x0
-               	add	x3, x1, x0, lsl #5
-               	ldr	x4, [x3]
-               	ldr	x3, [x3, #0x18]
-               	add	x3, x4, x3
-               	add	x2, x2, x3
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x3
-               	b.lo	<addr>
-               	cmp	x2, #0x2e
-               	b.eq	<addr>
-               	mov	x0, #0x5                // =5
-               	add	sp, sp, #0x60
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x0                // =0
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret

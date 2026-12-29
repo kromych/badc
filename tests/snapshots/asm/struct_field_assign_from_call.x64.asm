@@ -37,29 +37,24 @@ Disassembly of section .text:
                                                 # <addr>
                	cmpq	$0x1234abcd, %rax       # imm = 0x1234ABCD
                	jne	<addr>
-               	movl	$0x1, %eax
-               	testl	%eax, %eax
-               	je	<addr>
+               	movl	$0x1, %esi
                	movq	<rip>, %rdx # <addr>
                	movq	<rip>, %rcx # <addr>
                	movl	<rip>, %r8d # <addr>
                	movl	<rip>, %r9d # <addr>
-               	movq	%rax, %rsi
                	leaq	<rip>, %rdi
                	movb	$0x0, %al
                	callq	<addr>
                	movl	$0x1, %eax
                	popq	%r11
                	retq
+               	cmpq	$0x1234abcd, %rcx       # imm = 0x1234ABCD
+               	jne	<addr>
+               	movl	$0x2, %esi
+               	jmp	<addr>
                	leaq	<rip>, %rdi
                	movb	$0x0, %al
                	callq	<addr>
                	xorl	%eax, %eax
                	popq	%r11
                	retq
-               	cmpq	$0x1234abcd, %rcx       # imm = 0x1234ABCD
-               	jne	<addr>
-               	movl	$0x2, %eax
-               	jmp	<addr>
-               	xorl	%eax, %eax
-               	jmp	<addr>

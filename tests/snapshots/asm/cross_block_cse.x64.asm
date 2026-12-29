@@ -27,50 +27,6 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x38, %rsp
-               	movabsq	$0x100000000, %rax      # imm = 0x100000000
-               	movq	%rax, 0x8(%rsp)
-               	movabsq	$0x900000004, %rax      # imm = 0x900000004
-               	movq	%rax, 0x10(%rsp)
-               	movabsq	$0x1900000010, %rax     # imm = 0x1900000010
-               	movq	%rax, 0x18(%rsp)
-               	movabsq	$0x3100000024, %rax     # imm = 0x3100000024
-               	movq	%rax, 0x20(%rsp)
-               	movabsq	$0x5100000040, %rax     # imm = 0x5100000040
-               	movq	%rax, 0x28(%rsp)
-               	movl	$0x99, %eax
-               	xorl	%ecx, %ecx
-               	imulq	$0x1999999a, %rax, %rdx # imm = 0x1999999A
-               	shrq	$0x20, %rdx
-               	imulq	$0xa, %rdx, %rdi
-               	subq	%rdi, %rax
-               	addl	0x8(%rsp,%rax,4), %ecx
-               	cmpl	$0xc8, %ecx
-               	jg	<addr>
-               	movq	%rdx, %rax
-               	testl	%eax, %eax
-               	jg	<addr>
-               	cmpl	$0x23, %ecx
-               	je	<addr>
-               	movl	$0x3, %eax
-               	addq	$0x38, %rsp
-               	retq
-               	movl	$0xf423f, %eax          # imm = 0xF423F
-               	xorl	%ecx, %ecx
-               	imulq	$0x1999999a, %rax, %rdx # imm = 0x1999999A
-               	shrq	$0x20, %rdx
-               	imulq	$0xa, %rdx, %rdi
-               	subq	%rdi, %rax
-               	addl	0x8(%rsp,%rax,4), %ecx
-               	cmpl	$0xc8, %ecx
-               	jg	<addr>
-               	movq	%rdx, %rax
-               	testl	%eax, %eax
-               	jg	<addr>
-               	cmpl	$-0x1, %ecx
-               	je	<addr>
-               	movl	$0x4, %eax
-               	addq	$0x38, %rsp
-               	retq
                	movl	<rip>, %eax # <addr>
                	incl	%eax
                	movl	%eax, <rip> # <addr>

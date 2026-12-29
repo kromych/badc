@@ -100,7 +100,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v99  Imm(1)                                           -> -
     v100 Imm(0)                                           -> -
     v101 BinopI { op=add, lhs=v96, rhs_imm=1 }            -> x0
-    v102 Binop { op=ult, lhs=v101, rhs=v96 }              -> x1
+    v102 BinopI { op=eq, lhs=v96, rhs_imm=-1 }            -> x1
     v103 BinopI { op=add, lhs=v98, rhs_imm=0 }            -> -
     v104 Binop { op=add, lhs=v98, rhs=v102 }              -> x1
     v105 Store { addr=v83, disp=0, value=v101, kind=I64 pc_rel } -> -
@@ -142,7 +142,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v137 Imm(1)                                           -> -
     v138 Imm(0)                                           -> -
     v139 BinopI { op=add, lhs=v101, rhs_imm=1 }           -> x2
-    v140 Binop { op=ult, lhs=v139, rhs=v101 }             -> x0
+    v140 BinopI { op=eq, lhs=v101, rhs_imm=-1 }           -> x0
     v141 BinopI { op=add, lhs=v104, rhs_imm=0 }           -> -
     v142 Binop { op=add, lhs=v104, rhs=v140 }             -> x0
     v143 Store { addr=v83, disp=0, value=v139, kind=I64 pc_rel } -> -

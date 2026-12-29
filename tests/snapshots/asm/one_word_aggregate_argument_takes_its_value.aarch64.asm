@@ -81,8 +81,8 @@ Disassembly of section .text:
                	str	d8, [sp, #0x20]
                	stp	x20, x21, [sp, #0x30]
                	str	x22, [sp, #0x40]
+               	fmov	d8, d0
                	ldp	x21, x20, [x0]
-               	ldr	d8, [x1]
                	fmov	d0, d8
                	mov	x0, x21
                	mov	x1, x20
@@ -140,11 +140,12 @@ Disassembly of section .text:
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x0]
-               	add	x1, sp, #0x8
-               	adrp	x2, <page>
-               	add	x2, x2, <lo12>
-               	ldr	x16, [x2]
-               	str	x16, [x1]
+               	add	x2, sp, #0x8
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	ldr	x16, [x1]
+               	str	x16, [x2]
+               	ldr	d0, [x1]
                	bl	<addr>
                	cmp	x0, #0x314
                	mov	x17, #0x1               // =1

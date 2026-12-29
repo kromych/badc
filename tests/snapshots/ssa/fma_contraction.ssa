@@ -208,7 +208,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     v90  Imm(4613937818241073152)                         -> -
     v91  Imm(4)                                           -> -
     v92  Imm(4616189618054758400)                         -> -
-    v93  Fma { a=v59, b=v60, c=v61, neg_product=false, neg_addend=false } -> -
+    v93  Fma { a=v88, b=v90, c=v92, neg_product=false, neg_addend=false } -> -
     v94  Imm(4621819117588971520)                         -> -
     v95  Binop { op=fne, lhs=v62, rhs=v63 }               -> x0
     terminator Bz { cond=v95, target=b8, fall=b7 }

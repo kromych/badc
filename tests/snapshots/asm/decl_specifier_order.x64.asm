@@ -41,7 +41,7 @@ Disassembly of section .text:
                	addq	$0x38, %rsp
                	retq
                	cmpl	$0x0, <rip> # <addr>
-               	ja	<addr>
+               	jne	<addr>
                	movl	$0x6, %eax
                	addq	$0x38, %rsp
                	retq

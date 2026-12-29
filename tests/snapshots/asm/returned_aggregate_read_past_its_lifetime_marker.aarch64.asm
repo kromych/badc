@@ -23,12 +23,12 @@ Disassembly of section .text:
 
 <main>:
                	adrp	x0, <page>
-               	ldr	x2, [x0, #0x10]
-               	mov	x1, #0x3                // =3
+               	ldr	x1, [x0, #0x10]
+               	mov	x2, #0x3                // =3
                	adrp	x3, <page>
                	mov	x0, #0x0                // =0
                	strb	w0, [x3, #0x48]
-               	str	x1, [x2]
+               	str	x2, [x1]
                	adrp	x1, <page>
                	ldr	x1, [x1, <lo12>]
                	cmp	x1, #0x3

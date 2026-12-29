@@ -421,41 +421,40 @@ Disassembly of section .text:
                	cmp	w20, #0xa
                	b.hs	<addr>
                	add	x0, sp, #0x48
-               	add	x21, x20, x20, lsl #1
-               	lsl	x21, x21, #3
-               	add	x1, x0, x21
-               	ldrsw	x0, [x1, #0x10]
+               	mov	x1, #0x18               // =24
+               	madd	x21, x20, x1, x0
+               	ldrsw	x0, [x21, #0x10]
                	cbz	x0, <addr>
                	ldr	d8, [sp, #0x138]
-               	ldpsw	x2, x0, [x1, #0x8]
-               	ldrsw	x1, [x1, #0x10]
+               	ldpsw	x1, x0, [x21, #0x8]
+               	ldrsw	x2, [x21, #0x10]
                	cmp	w0, #0x0
                	cset	x3, eq
-               	cmp	w2, #0x0
-               	csel	x3, xzr, x3, ne
                	cmp	w1, #0x0
-               	cset	x1, eq
+               	csel	x3, xzr, x3, ne
+               	cmp	w2, #0x0
+               	cset	x2, eq
                	cmp	x3, #0x0
-               	csel	x1, x1, xzr, ne
+               	csel	x2, x2, xzr, ne
                	mov	x3, #0x1                // =1
                	cmp	w0, #0x0
                	cset	x4, ne
-               	cmp	x2, #0x0
+               	cmp	x1, #0x0
                	csel	x4, x3, x4, ne
                	cmp	w0, #0x0
                	cset	x5, ne
-               	cmp	x1, #0x0
+               	cmp	x2, #0x0
                	csel	x3, x3, x5, ne
-               	orr	x5, x2, x4, lsl #1
-               	orr	x5, x5, x1, lsl #2
+               	orr	x5, x1, x4, lsl #1
+               	orr	x5, x5, x2, lsl #2
                	orr	x5, x5, x3, lsl #3
                	orr	x5, x5, x0, lsl #4
                	cmp	w0, #0x0
                	cset	x0, eq
                	orr	x0, x5, x0, lsl #5
-               	orr	x0, x0, x2, lsl #6
+               	orr	x0, x0, x1, lsl #6
                	orr	x0, x0, x4, lsl #7
-               	orr	x0, x0, x1, lsl #8
+               	orr	x0, x0, x2, lsl #8
                	orr	x23, x0, x3, lsl #9
                	fmov	d0, d8
                	bl	<addr>
@@ -522,9 +521,7 @@ Disassembly of section .text:
                	csel	x0, x22, x17, eq
                	cmp	w0, w23
                	b.ne	<addr>
-               	add	x0, sp, #0x48
-               	add	x0, x0, x21
-               	ldr	d0, [x0]
+               	ldr	d0, [x21]
                	adrp	x16, <page>
                	ldr	d1, [x16, #0x10]
                	fcmp	d0, d1
@@ -596,7 +593,7 @@ Disassembly of section .text:
                	cmp	w0, w23
                	b.eq	<addr>
                	b	<addr>
-               	ldr	d8, [x1]
+               	ldr	d8, [x21]
                	b	<addr>
                	add	x0, x20, #0x14
                	ldr	x24, [sp, #0x30]

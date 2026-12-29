@@ -195,7 +195,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=25
     v281 BinopI { op=lt, lhs=v278, rhs_imm=24 }           -> x6 [cmp32]
     terminator Bz { cond=v281, target=b6, fall=b4 }
   block 6  start_pc=0
-    v291 LifetimeEnd(-24)                                 -> -
+    v291 Imm(0)                                           -> -
     v292 Imm(0)                                           -> -
     v293 Imm(0)                                           -> -
     v294 BinopI { op=eq, lhs=v279, rhs_imm=0 }            -> -

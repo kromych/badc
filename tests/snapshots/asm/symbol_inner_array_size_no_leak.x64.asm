@@ -26,25 +26,5 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	subq	$0x18, %rsp
                	xorl	%eax, %eax
-               	leal	(%rax,%rax,2), %edx
-               	movw	%dx, (%rsp,%rax,2)
-               	incq	%rax
-               	cmpl	$0x8, %eax
-               	jl	<addr>
-               	cmpw	$0x15, 0xe(%rsp)
-               	je	<addr>
-               	movl	$0x1, %eax
-               	addq	$0x18, %rsp
-               	retq
-               	cmpw	$0x0, (%rsp)
-               	jne	<addr>
-               	cmpw	$0x15, 0xe(%rsp)
-               	je	<addr>
-               	movl	$0x2, %eax
-               	addq	$0x18, %rsp
-               	retq
-               	xorl	%eax, %eax
-               	addq	$0x18, %rsp
                	retq

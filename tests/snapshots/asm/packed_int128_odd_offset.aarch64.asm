@@ -20,8 +20,8 @@ Disassembly of section .text:
                	cbz	x1, <addr>
                	ldp	x2, x3, [x0]
                	add	x1, x2, #0x1
-               	cmp	x1, x2
-               	cset	x2, lo
+               	cmn	x2, #0x1
+               	cset	x2, eq
                	add	x2, x3, x2
                	stp	x1, x2, [x0]
                	cmp	w1, #0xc
@@ -31,8 +31,8 @@ Disassembly of section .text:
                	mov	x0, #0x7                // =7
                	ret
                	add	x3, x1, #0x1
-               	cmp	x3, x1
-               	cset	x1, lo
+               	cmn	x1, #0x1
+               	cset	x1, eq
                	add	x1, x2, x1
                	stp	x3, x1, [x0]
                	cmp	w3, #0xd

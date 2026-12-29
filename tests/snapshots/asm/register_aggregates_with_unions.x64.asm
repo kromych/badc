@@ -232,11 +232,12 @@ Disassembly of section .text:
                	movabsq	$0x3fc0000000000061, %rdi # imm = 0x3FC0000000000061
                	movl	$0xa, %esi
                	callq	<addr>
+               	movq	%rdx, %rcx
+               	shrq	$0x10, %rcx
                	movq	%rax, 0x60(%rsp)
+               	andl	$0xffff, %edx           # imm = 0xFFFF
                	movw	%dx, 0x68(%rsp)
-               	movq	%rdx, %rax
-               	shrq	$0x10, %rax
-               	movw	%ax, 0x6a(%rsp)
+               	movw	%cx, 0x6a(%rsp)
                	cmpb	$0x62, 0x60(%rsp)
                	jne	<addr>
                	movss	0x64(%rsp), %xmm0

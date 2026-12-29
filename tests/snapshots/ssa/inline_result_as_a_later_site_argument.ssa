@@ -206,9 +206,9 @@ fn ent_pc=8 n_params=0 variadic=false locals=5
     terminator Bz { cond=v32, target=b7, fall=b6 }
   block 6  start_pc=0
     v36  Imm(2)                                           -> x0
-    v37  LifetimeEnd(-2)                                  -> -
-    v38  LifetimeEnd(-4)                                  -> -
-    v39  LifetimeEnd(-5)                                  -> -
+    v37  Imm(0)                                           -> -
+    v38  Imm(0)                                           -> -
+    v39  Imm(0)                                           -> -
     terminator Return(v36)
   block 7  start_pc=0
     v40  LocalAddr(-5)                                    -> -
@@ -232,9 +232,9 @@ fn ent_pc=8 n_params=0 variadic=false locals=5
     v54  Phi { incoming=[b9:v50, b11:v52], kind=I64 }     -> x0
     v55  Imm(0)                                           -> -
     v56  Extend { value=v54, kind=I32 }                   -> -
-    v57  LifetimeEnd(-2)                                  -> -
-    v58  LifetimeEnd(-4)                                  -> -
-    v59  LifetimeEnd(-5)                                  -> -
+    v57  Imm(0)                                           -> -
+    v58  Imm(0)                                           -> -
+    v59  Imm(0)                                           -> -
     terminator Return(v54)
   block 11  start_pc=0
     v52  Imm(3)                                           -> x0

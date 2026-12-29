@@ -81,7 +81,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
   block 7  start_pc=0
     v178 Copy { value=v174, fp=false }                    -> -
     v179 ImmData(16)                                      -> -
-    v180 Load { addr=v179, disp=0, kind=I64, volatile pc_rel } -> x1
+    v180 Load { addr=v4, disp=0, kind=I64, volatile pc_rel } -> x1
     v181 BinopI { op=ne, lhs=v180, rhs_imm=9 }            -> -
     v182 BinopI { op=add, lhs=v174, rhs_imm=100 }         -> x2
     v183 BinopI { op=ne, lhs=v180, rhs_imm=9 }            -> x1

@@ -313,38 +313,33 @@ Disassembly of section .text:
                	movl	$0x5, %esi
                	movl	$0x5, %edx
                	callq	<addr>
-               	xorl	%esi, %esi
-               	movq	%rsi, %rax
-               	jmp	<addr>
-               	movq	%rdx, 0x8(%rcx)
-               	incq	%rax
-               	cmpl	$0x7, %eax
-               	jge	<addr>
-               	leaq	0x38(%rsp), %rdx
-               	imulq	$0x18, %rax, %rcx
-               	addq	%rdx, %rcx
+               	xorl	%ecx, %ecx
+               	movq	%rcx, %rax
+               	leaq	0x38(%rsp), %rsi
+               	imulq	$0x18, %rax, %rdx
+               	addq	%rsi, %rdx
                	leaq	0x1(%rax), %rdi
-               	movq	%rdi, 0x10(%rcx)
-               	movq	%rax, %rdi
-               	shlq	%rdi
-               	leaq	0x1(%rdi), %r8
-               	imulq	$0x18, %r8, %r9
-               	addq	%r9, %rdx
+               	movq	%rdi, 0x10(%rdx)
+               	shlq	%rax
+               	leaq	0x1(%rax), %r8
                	cmpl	$0x7, %r8d
-               	cmovgeq	%rsi, %rdx
-               	movq	%rdx, (%rcx)
-               	leal	0x2(%rdi), %edx
-               	cmpl	$0x7, %edx
                	jge	<addr>
-               	leaq	0x38(%rsp), %rdx
-               	movq	%rax, %rdi
-               	shlq	%rdi
-               	addq	$0x2, %rdi
-               	imulq	$0x18, %rdi, %rdi
-               	addq	%rdi, %rdx
+               	leaq	0x38(%rsp), %r9
+               	imulq	$0x18, %r8, %r8
+               	addq	%r9, %r8
+               	movq	%r8, (%rdx)
+               	addq	$0x2, %rax
+               	imulq	$0x18, %rax, %r8
+               	addq	%r8, %rsi
+               	cmpl	$0x7, %eax
+               	cmovgeq	%rcx, %rsi
                	jmp	<addr>
-               	xorl	%edx, %edx
+               	movq	%rcx, %r8
                	jmp	<addr>
+               	movq	%rsi, 0x8(%rdx)
+               	movq	%rdi, %rax
+               	cmpl	$0x7, %eax
+               	jl	<addr>
                	leaq	0x38(%rsp), %rdi
                	callq	<addr>
                	cmpq	$0x1c, %rax

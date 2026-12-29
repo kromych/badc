@@ -48,7 +48,6 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	pushq	%rax
                	movw	$0x209, <rip> # imm = 0x209
                                                 # <addr>
                	movb	$0x3, <rip> # <addr>
@@ -61,35 +60,5 @@ Disassembly of section .text:
                                                 # <addr>
                	movabsq	$0x123456789a, %rax     # imm = 0x123456789A
                	movq	%rax, <rip> # <addr>
-               	leaq	<rip>, %rdi # <addr>
-               	callq	<addr>
-               	cmpl	$0x2a, %eax
-               	je	<addr>
-               	movl	$0x1, %eax
-               	popq	%r11
-               	retq
-               	leaq	<rip>, %rdi # <addr>
-               	callq	<addr>
-               	cmpl	$0x1237, %eax           # imm = 0x1237
-               	je	<addr>
-               	movl	$0x2, %eax
-               	popq	%r11
-               	retq
-               	leaq	<rip>, %rdi # <addr>
-               	callq	<addr>
-               	cmpq	$0x1234567d, %rax       # imm = 0x1234567D
-               	je	<addr>
-               	movl	$0x3, %eax
-               	popq	%r11
-               	retq
-               	leaq	<rip>, %rdi # <addr>
-               	callq	<addr>
-               	movabsq	$0x12345678a1, %r11     # imm = 0x12345678A1
-               	cmpq	%r11, %rax
-               	je	<addr>
-               	movl	$0x4, %eax
-               	popq	%r11
-               	retq
                	movl	$0x2a, %eax
-               	popq	%r11
                	retq

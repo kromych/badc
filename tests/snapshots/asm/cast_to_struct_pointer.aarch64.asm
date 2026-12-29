@@ -14,13 +14,5 @@ Disassembly of section .text:
                	brk	#0x1
 
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	mov	x0, #0x10               // =16
-               	bl	<addr>
-               	mov	x1, #0x2a               // =42
-               	str	w1, [x0]
-               	str	xzr, [x0, #0x8]
-               	mov	x0, x1
-               	ldp	x29, x30, [sp], #0x10
+               	mov	x0, #0x2a               // =42
                	ret

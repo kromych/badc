@@ -58,12 +58,6 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	cmn	x0, #0x1
-               	b.ls	<addr>
-               	mov	x0, #0x28               // =40
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	ror	x1, x0, #0x7
                	mov	x17, #0x579b            // =22427
                	movk	x17, #0xcf13, lsl #16

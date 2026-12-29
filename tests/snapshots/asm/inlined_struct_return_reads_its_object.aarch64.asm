@@ -30,26 +30,45 @@ Disassembly of section .text:
                	b	<addr>
 
 <walk>:
-               	mov	x4, x0
-               	mov	x0, #0x0                // =0
-               	mov	x2, x0
-               	b	<addr>
-               	sub	x1, x3, x1
-               	add	x2, x2, x1
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x4
-               	b.ge	<addr>
-               	add	x1, x4, x0, lsl #3
-               	ldr	x3, [x1]
-               	tbz	w3, #0x0, <addr>
-               	orr	x3, x1, #0x1
-               	b	<addr>
-               	add	x3, x3, #0x1
-               	str	x3, [x1]
-               	mov	x3, x1
-               	b	<addr>
-               	mov	x0, x2
+               	ldr	x1, [x0]
+               	tbz	w1, #0x0, <addr>
+               	orr	x1, x0, #0x1
+               	sub	x3, x1, x0
+               	add	x1, x0, #0x8
+               	ldr	x2, [x1]
+               	tbz	w2, #0x0, <addr>
+               	orr	x2, x1, #0x1
+               	sub	x1, x2, x1
+               	add	x3, x3, x1
+               	add	x1, x0, #0x10
+               	ldr	x2, [x1]
+               	tbz	w2, #0x0, <addr>
+               	orr	x2, x1, #0x1
+               	sub	x1, x2, x1
+               	add	x2, x3, x1
+               	add	x0, x0, #0x18
+               	ldr	x1, [x0]
+               	tbz	w1, #0x0, <addr>
+               	orr	x1, x0, #0x1
+               	sub	x0, x1, x0
+               	add	x0, x2, x0
                	ret
+               	add	x1, x1, #0x1
+               	str	x1, [x0]
+               	mov	x1, x0
+               	b	<addr>
+               	add	x2, x2, #0x1
+               	str	x2, [x1]
+               	mov	x2, x1
+               	b	<addr>
+               	add	x2, x2, #0x1
+               	str	x2, [x1]
+               	mov	x2, x1
+               	b	<addr>
+               	add	x1, x1, #0x1
+               	str	x1, [x0]
+               	mov	x1, x0
+               	b	<addr>
 
 <main>:
                	stp	x29, x30, [sp, #-0x10]!

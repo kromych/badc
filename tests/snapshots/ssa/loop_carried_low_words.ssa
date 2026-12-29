@@ -110,7 +110,7 @@ fn ent_pc=2 n_params=3 variadic=false locals=0
     v5   ParamRef(2, kind=I64)                            -> x2
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
-    v8   BinopI { op=mul, lhs=v1, rhs_imm=-7046029254386353131 } -> x0
+    v8   BinopI { op=mul, lhs=v1, rhs_imm=2135587861 }    -> x0
     v9   Extend { value=v8, kind=I32 }                    -> -
     v10  Imm(0)                                           -> -
     v11  Imm(0)                                           -> x1
@@ -173,7 +173,7 @@ fn ent_pc=3 n_params=3 variadic=false locals=2
     v5   ParamRef(2, kind=I64)                            -> x2
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
-    v8   BinopI { op=mul, lhs=v1, rhs_imm=-7046029254386353131 } -> x0
+    v8   BinopI { op=mul, lhs=v1, rhs_imm=2135587861 }    -> x0
     v9   Extend { value=v8, kind=I32 }                    -> -
     v10  StoreLocal { off=-1, value=v8, kind=I32, volatile } -> -
     v11  Imm(0)                                           -> -
@@ -530,8 +530,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     terminator Bz { cond=v99, target=b18, fall=b11 }
   block 18  start_pc=0
     v113 Imm(0)                                           -> x0
-    v114 LifetimeEnd(-41)                                 -> -
-    v115 LifetimeEnd(-38)                                 -> -
+    v114 Imm(0)                                           -> -
+    v115 Imm(0)                                           -> -
     terminator Return(v113)
   block 19  start_pc=0
     v200 Imm(13)                                          -> -
@@ -539,8 +539,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     v202 BinopI { op=add, lhs=v97, rhs_imm=13 }           -> x0
     v203 Extend { value=v202, kind=I32, nsw }             -> -
     v204 Extend { value=v202, kind=I32 }                  -> -
-    v205 LifetimeEnd(-41)                                 -> -
-    v206 LifetimeEnd(-38)                                 -> -
+    v205 Imm(0)                                           -> -
+    v206 Imm(0)                                           -> -
     terminator Return(v202)
   block 20  start_pc=0
     v180 Imm(10)                                          -> -
@@ -548,8 +548,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     v182 BinopI { op=add, lhs=v97, rhs_imm=10 }           -> x0
     v183 Extend { value=v182, kind=I32, nsw }             -> -
     v184 Extend { value=v182, kind=I32 }                  -> -
-    v185 LifetimeEnd(-41)                                 -> -
-    v186 LifetimeEnd(-38)                                 -> -
+    v185 Imm(0)                                           -> -
+    v186 Imm(0)                                           -> -
     terminator Return(v182)
   block 21  start_pc=0
     v158 Imm(7)                                           -> -
@@ -557,8 +557,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     v160 BinopI { op=add, lhs=v97, rhs_imm=7 }            -> x0
     v161 Extend { value=v160, kind=I32, nsw }             -> -
     v162 Extend { value=v160, kind=I32 }                  -> -
-    v163 LifetimeEnd(-41)                                 -> -
-    v164 LifetimeEnd(-38)                                 -> -
+    v163 Imm(0)                                           -> -
+    v164 Imm(0)                                           -> -
     terminator Return(v160)
   block 22  start_pc=0
     v136 Imm(4)                                           -> -
@@ -566,8 +566,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     v138 BinopI { op=add, lhs=v97, rhs_imm=4 }            -> x0
     v139 Extend { value=v138, kind=I32, nsw }             -> -
     v140 Extend { value=v138, kind=I32 }                  -> -
-    v141 LifetimeEnd(-41)                                 -> -
-    v142 LifetimeEnd(-38)                                 -> -
+    v141 Imm(0)                                           -> -
+    v142 Imm(0)                                           -> -
     terminator Return(v138)
   block 23  start_pc=0
     v116 Imm(1)                                           -> -
@@ -575,8 +575,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     v118 BinopI { op=add, lhs=v97, rhs_imm=1 }            -> x0
     v119 Extend { value=v118, kind=I32, nsw }             -> -
     v120 Extend { value=v118, kind=I32 }                  -> -
-    v121 LifetimeEnd(-41)                                 -> -
-    v122 LifetimeEnd(-38)                                 -> -
+    v121 Imm(0)                                           -> -
+    v122 Imm(0)                                           -> -
     terminator Return(v118)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

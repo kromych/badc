@@ -54,7 +54,7 @@ fn ent_pc=0 n_params=1 variadic=false locals=4
     v36  Phi { incoming=[b7:v3, b5:v33], kind=I64 }       -> x0
     v37  Imm(0)                                           -> -
     v38  Extend { value=v36, kind=I32 }                   -> -
-    v39  LifetimeEnd(-4)                                  -> -
+    v39  Imm(0)                                           -> -
     terminator Return(v36)
   block 7  start_pc=0
     terminator Jmp(b6)
@@ -208,11 +208,11 @@ fn ent_pc=1 n_params=0 variadic=false locals=4
     terminator Bnz { cond=v135, target=b2, fall=b1 }   (low word)
   block 1  start_pc=0
     v168 Imm(6)                                           -> x0
-    v169 LifetimeEnd(0)                                   -> -
-    v170 LifetimeEnd(0)                                   -> -
-    v171 LifetimeEnd(0)                                   -> -
-    v172 LifetimeEnd(0)                                   -> -
-    v173 LifetimeEnd(0)                                   -> -
+    v169 Imm(0)                                           -> -
+    v170 Imm(0)                                           -> -
+    v171 Imm(0)                                           -> -
+    v172 Imm(0)                                           -> -
+    v173 Imm(0)                                           -> -
     terminator Return(v168)
   block 2  start_pc=0
     v174 Imm(0)                                           -> -
@@ -238,19 +238,19 @@ fn ent_pc=1 n_params=0 variadic=false locals=4
     terminator Bnz { cond=v191, target=b4, fall=b3 }   (low word)
   block 3  start_pc=0
     v194 Imm(7)                                           -> x0
-    v195 LifetimeEnd(0)                                   -> -
-    v196 LifetimeEnd(0)                                   -> -
-    v197 LifetimeEnd(0)                                   -> -
-    v198 LifetimeEnd(0)                                   -> -
-    v199 LifetimeEnd(0)                                   -> -
+    v195 Imm(0)                                           -> -
+    v196 Imm(0)                                           -> -
+    v197 Imm(0)                                           -> -
+    v198 Imm(0)                                           -> -
+    v199 Imm(0)                                           -> -
     terminator Return(v194)
   block 4  start_pc=0
     v200 Imm(0)                                           -> x0
-    v201 LifetimeEnd(0)                                   -> -
-    v202 LifetimeEnd(0)                                   -> -
-    v203 LifetimeEnd(0)                                   -> -
-    v204 LifetimeEnd(0)                                   -> -
-    v205 LifetimeEnd(0)                                   -> -
+    v201 Imm(0)                                           -> -
+    v202 Imm(0)                                           -> -
+    v203 Imm(0)                                           -> -
+    v204 Imm(0)                                           -> -
+    v205 Imm(0)                                           -> -
     terminator Return(v200)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

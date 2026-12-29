@@ -83,20 +83,19 @@ Disassembly of section .text:
 
 <quarter>:
                	movl	(%rdi), %eax
-               	addl	0x4(%rdi), %eax
+               	movl	0x4(%rdi), %ecx
+               	addl	%ecx, %eax
                	movl	%eax, (%rdi)
-               	movl	%eax, %ecx
+               	movl	%eax, %edx
                	movl	0xc(%rdi), %eax
-               	xorq	%rcx, %rax
+               	xorq	%rdx, %rax
                	rorl	$0x10, %eax
                	movl	%eax, 0xc(%rdi)
                	addl	0x8(%rdi), %eax
                	movl	%eax, 0x8(%rdi)
-               	movl	%eax, %ecx
-               	movl	0x4(%rdi), %eax
-               	xorq	%rcx, %rax
-               	rorl	$0x14, %eax
-               	movl	%eax, 0x4(%rdi)
+               	xorq	%rax, %rcx
+               	rorl	$0x14, %ecx
+               	movl	%ecx, 0x4(%rdi)
                	retq
 
 <main>:

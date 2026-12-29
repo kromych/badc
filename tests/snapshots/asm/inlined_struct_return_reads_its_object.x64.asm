@@ -45,29 +45,53 @@ Disassembly of section .text:
                	jmp	<addr>
 
 <walk>:
-               	xorl	%eax, %eax
-               	movq	%rax, %rsi
-               	jmp	<addr>
-               	subq	%rcx, %rdx
-               	addq	%rdx, %rsi
-               	incq	%rax
-               	cmpl	$0x4, %eax
-               	jge	<addr>
-               	movq	%rax, %rcx
-               	shlq	$0x3, %rcx
-               	addq	%rdi, %rcx
-               	movq	(%rcx), %rdx
+               	movq	(%rdi), %rax
+               	testb	$0x1, %al
+               	je	<addr>
+               	movq	%rdi, %rcx
+               	orq	$0x1, %rcx
+               	subq	%rdi, %rcx
+               	leaq	0x8(%rdi), %rax
+               	movq	(%rax), %rdx
                	testb	$0x1, %dl
                	je	<addr>
-               	movq	%rcx, %rdx
+               	movq	%rax, %rdx
                	orq	$0x1, %rdx
+               	subq	%rax, %rdx
+               	addq	%rcx, %rdx
+               	leaq	0x10(%rdi), %rax
+               	movq	(%rax), %rcx
+               	testb	$0x1, %cl
+               	je	<addr>
+               	movq	%rax, %rcx
+               	orq	$0x1, %rcx
+               	subq	%rax, %rcx
+               	addq	%rcx, %rdx
+               	leaq	0x18(%rdi), %rax
+               	movq	(%rax), %rcx
+               	testb	$0x1, %cl
+               	je	<addr>
+               	movq	%rax, %rcx
+               	orq	$0x1, %rcx
+               	subq	%rax, %rcx
+               	leaq	(%rdx,%rcx), %rax
+               	retq
+               	incq	%rcx
+               	movq	%rcx, (%rax)
+               	movq	%rax, %rcx
+               	jmp	<addr>
+               	incq	%rcx
+               	movq	%rcx, (%rax)
+               	movq	%rax, %rcx
                	jmp	<addr>
                	incq	%rdx
-               	movq	%rdx, (%rcx)
-               	movq	%rcx, %rdx
+               	movq	%rdx, (%rax)
+               	movq	%rax, %rdx
                	jmp	<addr>
-               	movq	%rsi, %rax
-               	retq
+               	incq	%rax
+               	movq	%rax, (%rdi)
+               	movq	%rdi, %rcx
+               	jmp	<addr>
 
 <main>:
                	subq	$0x28, %rsp

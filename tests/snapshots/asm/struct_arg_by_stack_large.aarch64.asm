@@ -192,9 +192,6 @@ Disassembly of section .text:
                	add	x0, x0, #0x4
                	cmp	w0, #0x100
                	b.lo	<addr>
-               	ldurb	w0, [x29, #-0x100]
-               	eor	x0, x0, #0xff
-               	sturb	w0, [x29, #-0x100]
                	ldurb	w0, [x29, #-0x1]
                	eor	x0, x0, #0xff
                	sturb	w0, [x29, #-0x1]
@@ -278,11 +275,6 @@ Disassembly of section .text:
                	add	x0, x0, #0x4
                	cmp	w0, #0x12c
                	b.lo	<addr>
-               	add	x16, sp, #0x5, lsl #12  // =0x5000
-               	ldrb	w0, [x16, #0xee0]
-               	eor	x0, x0, #0xff
-               	add	x17, sp, #0x5, lsl #12  // =0x5000
-               	strb	w0, [x17, #0xee0]
                	ldurb	w0, [x29, #-0x5]
                	eor	x0, x0, #0xff
                	sturb	w0, [x29, #-0x5]
@@ -318,9 +310,6 @@ Disassembly of section .text:
                	eor	x0, x0, #0xff
                	add	x17, sp, #0x5, lsl #12  // =0x5000
                	strb	w0, [x17, #0xc20]
-               	ldurb	w0, [x29, #-0x8]
-               	eor	x0, x0, #0xff
-               	sturb	w0, [x29, #-0x8]
                	add	x7, x6, x1
                	adrp	x0, <page>
                	add	x0, x0, <lo12>

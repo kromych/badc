@@ -113,43 +113,44 @@ fn ent_pc=6 n_params=5 variadic=false locals=0
     v21  Imm(0)                                           -> -
     terminator Jmp(b3)
   block 3  start_pc=0
-    v22  Phi { incoming=[b2:v21, b7:v29], kind=I64 }      -> -
+    v22  Phi { incoming=[b2:v21, b7:v30], kind=I64 }      -> -
     v23  Extend { value=v22, kind=I32 }                   -> -
     v24  Imm(0)                                           -> -
+    v25  Imm(0)                                           -> -
     terminator Jmp(b4)
   block 4  start_pc=0
     terminator Return(v17)
   block 5  start_pc=0
-    v25  BinopI { op=add, lhs=v17, rhs_imm=16 }           -> -
-    v26  Load { addr=v17, disp=16, kind=I64, volatile }   -> x1
-    v27  BinopI { op=and, lhs=v26, rhs_imm=2 }            -> x1
-    terminator Bz { cond=v27, target=b8, fall=b6 }
+    v26  BinopI { op=add, lhs=v17, rhs_imm=16 }           -> -
+    v27  Load { addr=v17, disp=16, kind=I64, volatile }   -> x1
+    v28  BinopI { op=and, lhs=v27, rhs_imm=2 }            -> x1
+    terminator Bz { cond=v28, target=b8, fall=b6 }
   block 6  start_pc=0
-    v28  Imm(1)                                           -> -
+    v29  Imm(1)                                           -> -
     terminator Jmp(b7)
   block 7  start_pc=0
-    v29  Phi { incoming=[b6:v28, b10:v40], kind=I64 }     -> -
-    v30  Extend { value=v29, kind=I32 }                   -> -
-    v31  Extend { value=v29, kind=I32 }                   -> -
+    v30  Phi { incoming=[b6:v29, b10:v41], kind=I64 }     -> -
+    v31  Extend { value=v30, kind=I32 }                   -> -
+    v32  Extend { value=v30, kind=I32 }                   -> -
     terminator Jmp(b3)
   block 8  start_pc=0
-    v32  BinopI { op=add, lhs=v17, rhs_imm=8 }            -> -
-    v33  Load { addr=v17, disp=8, kind=I64, volatile }    -> x1
-    v34  BinopI { op=and, lhs=v33, rhs_imm=1 }            -> x1
-    terminator Bz { cond=v34, target=b11, fall=b9 }
+    v33  BinopI { op=add, lhs=v17, rhs_imm=8 }            -> -
+    v34  Load { addr=v17, disp=8, kind=I64, volatile }    -> x1
+    v35  BinopI { op=and, lhs=v34, rhs_imm=1 }            -> x1
+    terminator Bz { cond=v35, target=b11, fall=b9 }
   block 9  start_pc=0
-    v35  Imm(0)                                           -> -
+    v36  Imm(0)                                           -> -
     terminator Jmp(b10)
   block 10  start_pc=0
-    v40  Phi { incoming=[b9:v35, b11:v38], kind=I64 }     -> -
-    v41  Extend { value=v40, kind=I32 }                   -> -
-    v42  Extend { value=v40, kind=I32 }                   -> -
+    v41  Phi { incoming=[b9:v36, b11:v39], kind=I64 }     -> -
+    v42  Extend { value=v41, kind=I32 }                   -> -
+    v43  Extend { value=v41, kind=I32 }                   -> -
     terminator Jmp(b7)
   block 11  start_pc=0
-    v36  Load { addr=v17, disp=0, kind=I64, volatile }    -> x1
-    v37  BinopI { op=and, lhs=v36, rhs_imm=64 }           -> -
-    v38  BinopI { op=ne, lhs=v37, rhs_imm=0 }             -> - [cmp32]
-    v39  Extend { value=v38, kind=I32 }                   -> -
+    v37  Load { addr=v17, disp=0, kind=I64, volatile }    -> x1
+    v38  BinopI { op=and, lhs=v37, rhs_imm=64 }           -> -
+    v39  BinopI { op=ne, lhs=v38, rhs_imm=0 }             -> - [cmp32]
+    v40  Extend { value=v39, kind=I32 }                   -> -
     terminator Jmp(b10)
 ; --- SSA dump (ok=true) ent_pc=7 ---
 ; name=main

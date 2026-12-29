@@ -21,7 +21,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=13
     terminator Bz { cond=v17, target=b35, fall=b2 }
   block 2  start_pc=0
     v19  Imm(1)                                           -> x0
-    v20  LifetimeEnd(-2)                                  -> -
+    v20  Imm(0)                                           -> -
     terminator Jmp(b3)
   block 3  start_pc=0
     v44  Phi { incoming=[b2:v19, b38:v41], kind=I64 }     -> x0
@@ -60,13 +60,13 @@ fn ent_pc=4 n_params=0 variadic=false locals=13
     terminator Jmp(b7)
   block 7  start_pc=0
     v152 Phi { incoming=[b6:v70, b32:v106, b33:v67], kind=I64 } -> x0
-    v153 LifetimeEnd(-1)                                  -> -
-    v154 LifetimeEnd(-3)                                  -> -
-    v155 LifetimeEnd(-5)                                  -> -
-    v156 LifetimeEnd(-7)                                  -> -
-    v157 LifetimeEnd(-8)                                  -> -
-    v158 LifetimeEnd(-9)                                  -> -
-    v159 LifetimeEnd(-10)                                 -> -
+    v153 Imm(0)                                           -> -
+    v154 Imm(0)                                           -> -
+    v155 Imm(0)                                           -> -
+    v156 Imm(0)                                           -> -
+    v157 Imm(0)                                           -> -
+    v158 Imm(0)                                           -> -
+    v159 Imm(0)                                           -> -
     v160 Extend { value=v152, kind=I32 }                  -> -
     v161 Imm(0)                                           -> -
     terminator Jmp(b8)
@@ -117,19 +117,19 @@ fn ent_pc=4 n_params=0 variadic=false locals=13
     terminator Bz { cond=v192, target=b16, fall=b13 }
   block 13  start_pc=0
     v194 Imm(5)                                           -> x0
-    v195 LifetimeEnd(-2)                                  -> -
-    v196 LifetimeEnd(-4)                                  -> -
-    v197 LifetimeEnd(-6)                                  -> -
+    v195 Imm(0)                                           -> -
+    v196 Imm(0)                                           -> -
+    v197 Imm(0)                                           -> -
     terminator Jmp(b14)
   block 14  start_pc=0
     v255 Phi { incoming=[b13:v194, b19:v247, b20:v251], kind=I64 } -> x0
-    v256 LifetimeEnd(-7)                                  -> -
-    v257 LifetimeEnd(-8)                                  -> -
-    v258 LifetimeEnd(-9)                                  -> -
-    v259 LifetimeEnd(-10)                                 -> -
-    v260 LifetimeEnd(-11)                                 -> -
-    v261 LifetimeEnd(-12)                                 -> -
-    v262 LifetimeEnd(-13)                                 -> -
+    v256 Imm(0)                                           -> -
+    v257 Imm(0)                                           -> -
+    v258 Imm(0)                                           -> -
+    v259 Imm(0)                                           -> -
+    v260 Imm(0)                                           -> -
+    v261 Imm(0)                                           -> -
+    v262 Imm(0)                                           -> -
     v263 Extend { value=v255, kind=I32 }                  -> -
     v264 Imm(0)                                           -> -
     terminator Jmp(b15)
@@ -195,15 +195,15 @@ fn ent_pc=4 n_params=0 variadic=false locals=13
     terminator Bz { cond=v244, target=b20, fall=b19 }
   block 19  start_pc=0
     v247 Imm(6)                                           -> x0
-    v248 LifetimeEnd(-2)                                  -> -
-    v249 LifetimeEnd(-4)                                  -> -
-    v250 LifetimeEnd(-6)                                  -> -
+    v248 Imm(0)                                           -> -
+    v249 Imm(0)                                           -> -
+    v250 Imm(0)                                           -> -
     terminator Jmp(b14)
   block 20  start_pc=0
     v251 Imm(0)                                           -> x0
-    v252 LifetimeEnd(-2)                                  -> -
-    v253 LifetimeEnd(-4)                                  -> -
-    v254 LifetimeEnd(-6)                                  -> -
+    v252 Imm(0)                                           -> -
+    v253 Imm(0)                                           -> -
+    v254 Imm(0)                                           -> -
     terminator Jmp(b14)
   block 21  start_pc=0
     terminator Jmp(b15)
@@ -342,7 +342,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=13
   block 38  start_pc=0
     v41  Phi { incoming=[b37:v39, b39:v40], kind=I64 }    -> x0
     v42  Extend { value=v41, kind=I32 }                   -> -
-    v43  LifetimeEnd(-2)                                  -> -
+    v43  Imm(0)                                           -> -
     terminator Jmp(b3)
   block 39  start_pc=0
     v40  Imm(2)                                           -> x0

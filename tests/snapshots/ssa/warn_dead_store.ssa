@@ -49,15 +49,15 @@ fn ent_pc=3 n_params=0 variadic=false locals=1
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
-    v1   Imm(1)                                           -> x0
+    v1   Imm(1)                                           -> -
     v2   Imm(0)                                           -> -
     v3   LocalAddr(-1)                                    -> -
     v4   Imm(0)                                           -> -
     v5   Imm(0)                                           -> -
-    v6   Imm(1)                                           -> -
-    v7   Imm(1)                                           -> -
-    v8   LifetimeEnd(-1)                                  -> -
-    terminator Return(v1)
+    v6   Imm(0)                                           -> -
+    v7   Imm(1)                                           -> x0
+    v8   Imm(0)                                           -> -
+    terminator Return(v7)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=block_local_dies
 fn ent_pc=4 n_params=0 variadic=false locals=0
@@ -93,7 +93,7 @@ fn ent_pc=5 n_params=1 variadic=false locals=0
     terminator Return(v13)
 ; --- SSA dump (ok=true) ent_pc=6 ---
 ; name=main
-fn ent_pc=6 n_params=0 variadic=false locals=1
+fn ent_pc=6 n_params=0 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -115,30 +115,26 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v16  Imm(9)                                           -> -
     v17  Imm(1)                                           -> -
     v18  Imm(0)                                           -> -
-    v19  LocalAddr(-1)                                    -> -
-    v20  Imm(0)                                           -> -
-    v21  Imm(1)                                           -> -
-    v22  LifetimeEnd(-1)                                  -> -
+    v19  Imm(1)                                           -> -
+    v20  Imm(10)                                          -> -
+    v21  Imm(10)                                          -> -
+    v22  Imm(1)                                           -> -
     v23  Imm(1)                                           -> -
-    v24  Imm(10)                                          -> -
-    v25  Imm(10)                                          -> -
+    v24  Imm(11)                                          -> -
+    v25  Imm(11)                                          -> -
     v26  Imm(1)                                           -> -
     v27  Imm(1)                                           -> -
-    v28  Imm(11)                                          -> -
-    v29  Imm(11)                                          -> -
-    v30  Imm(1)                                           -> -
-    v31  Imm(1)                                           -> -
-    v32  Imm(1)                                           -> -
-    v33  Imm(2)                                           -> -
-    v34  Imm(2)                                           -> -
-    v35  Imm(3)                                           -> -
-    v36  Imm(3)                                           -> -
-    v37  Imm(3)                                           -> -
-    v38  Imm(3)                                           -> -
-    v39  Imm(14)                                          -> -
-    v40  Imm(14)                                          -> -
-    v41  Imm(14)                                          -> x0
-    terminator Return(v41)
+    v28  Imm(1)                                           -> -
+    v29  Imm(2)                                           -> -
+    v30  Imm(2)                                           -> -
+    v31  Imm(3)                                           -> -
+    v32  Imm(3)                                           -> -
+    v33  Imm(3)                                           -> -
+    v34  Imm(3)                                           -> -
+    v35  Imm(14)                                          -> -
+    v36  Imm(14)                                          -> -
+    v37  Imm(14)                                          -> x0
+    terminator Return(v37)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

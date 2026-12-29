@@ -437,7 +437,7 @@ fn ent_pc=29 n_params=2 variadic=false locals=0
     v18  Binop { op=xor, lhs=v15, rhs=v3 }                -> x1
     v19  BinopI { op=and, lhs=v18, rhs_imm=65535 }        -> x1
     v20  Load { addr=v1, disp=0, kind=U32 }               -> -
-    v21  BinopI { op=and, lhs=v11, rhs_imm=-4294901761 }  -> x0
+    v21  BinopI { op=and, lhs=v11, rhs_imm=65535 }        -> x0
     v22  BinopI { op=shl, lhs=v19, rhs_imm=16 }           -> x1
     v23  Binop { op=or, lhs=v21, rhs=v22 }                -> x0
     v24  Store { addr=v1, disp=0, value=v23, kind=I32 }   -> -
@@ -835,28 +835,28 @@ fn ent_pc=30 n_params=0 variadic=false locals=9
     terminator Bz { cond=v268, target=b37, fall=b36 }
   block 36  start_pc=0
     v272 Imm(26)                                          -> x0
-    v273 LifetimeEnd(-9)                                  -> -
+    v273 Imm(0)                                           -> -
     terminator Return(v272)
   block 37  start_pc=0
     v274 BinopI { op=and, lhs=v227, rhs_imm=4294967295 }  -> -
     v275 LocalAddr(-9)                                    -> -
     v276 LoadLocal { off=-9, kind=U32 }                   -> -
-    v277 BinopI { op=and, lhs=v231, rhs_imm=7 }           -> x2
+    v277 BinopI { op=and, lhs=v231, rhs_imm=7 }           -> x6
     v278 LocalAddr(-9)                                    -> -
     v279 LoadLocal { off=-9, kind=U32 }                   -> -
-    v280 BinopI { op=shr, lhs=v231, rhs_imm=3 }           -> x1
-    v281 BinopI { op=and, lhs=v280, rhs_imm=31 }          -> x1
+    v280 BinopI { op=shr, lhs=v231, rhs_imm=3 }           -> x2
+    v281 BinopI { op=and, lhs=v280, rhs_imm=31 }          -> x2
     v282 Binop { op=add, lhs=v277, rhs=v281 }             -> x6
     v283 Extend { value=v282, kind=I32, nsw }             -> -
     v284 LocalAddr(-9)                                    -> -
-    v285 LoadLocal { off=-9, kind=U32 }                   -> x1
-    v286 BinopI { op=shr, lhs=v285, rhs_imm=8 }           -> x2
+    v285 LoadLocal { off=-9, kind=U32 }                   -> -
+    v286 BinopI { op=shr, lhs=v231, rhs_imm=8 }           -> x2
     v287 BinopI { op=and, lhs=v286, rhs_imm=255 }         -> x2
     v288 Binop { op=add, lhs=v282, rhs=v287 }             -> x2
     v289 Extend { value=v288, kind=I32, nsw }             -> -
     v290 LocalAddr(-9)                                    -> -
     v291 LoadLocal { off=-9, kind=U32 }                   -> -
-    v292 BinopI { op=shr, lhs=v285, rhs_imm=16 }          -> x1
+    v292 BinopI { op=shr, lhs=v231, rhs_imm=16 }          -> x1
     v293 BinopI { op=and, lhs=v292, rhs_imm=65535 }       -> -
     v294 Binop { op=add, lhs=v288, rhs=v292 }             -> x1
     v295 Extend { value=v294, kind=I32, nsw }             -> -
@@ -866,10 +866,10 @@ fn ent_pc=30 n_params=0 variadic=false locals=9
     terminator Bz { cond=v296, target=b39, fall=b38 }
   block 38  start_pc=0
     v299 Imm(27)                                          -> x0
-    v300 LifetimeEnd(-9)                                  -> -
+    v300 Imm(0)                                           -> -
     terminator Return(v299)
   block 39  start_pc=0
-    v301 LifetimeEnd(-9)                                  -> -
+    v301 Imm(0)                                           -> -
     v302 Imm(42)                                          -> x0
     terminator Return(v302)
   block 40  start_pc=0

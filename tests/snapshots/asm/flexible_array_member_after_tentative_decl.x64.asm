@@ -30,10 +30,12 @@ Disassembly of section .text:
                	retq
 
 <main>:
+               	leaq	<rip>, %rcx # <addr>
                	cmpq	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	retq
+               	leaq	<rip>, %rdx # <addr>
                	cmpq	$0x5a5a5a5a, <rip> # imm = 0x5A5A5A5A
                                                 # <addr>
                	je	<addr>
@@ -59,13 +61,11 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpq	$0x12, <rip> # <addr>
                	jne	<addr>
-               	leaq	<rip>, %rax # <addr>
                	cmpq	$0x13, <rip> # <addr>
                	jne	<addr>
                	cmpq	$0x14, <rip> # <addr>
                	jne	<addr>
-               	leaq	<rip>, %rcx # <addr>
-               	cmpq	%rcx, %rax
+               	cmpq	%rdx, %rcx
                	jne	<addr>
                	movl	$0x3, %eax
                	retq

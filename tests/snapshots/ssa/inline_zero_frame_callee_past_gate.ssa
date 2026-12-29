@@ -57,7 +57,7 @@ fn ent_pc=8 n_params=1 variadic=false locals=360
     v25  Binop { op=add, lhs=v22, rhs=v24 }               -> x1
     v26  Binop { op=add, lhs=v21, rhs=v25 }               -> x0
     v27  Store { addr=v20, disp=0, value=v26, kind=I64 pc_rel } -> -
-    v28  LifetimeEnd(-360)                                -> -
+    v28  Imm(0)                                           -> -
     v29  Imm(2)                                           -> -
     v30  Imm(2)                                           -> -
     v31  Imm(0)                                           -> x0
@@ -89,7 +89,7 @@ fn ent_pc=8 n_params=1 variadic=false locals=360
     v51  Binop { op=add, lhs=v48, rhs=v50 }               -> x1
     v52  Binop { op=add, lhs=v47, rhs=v51 }               -> x0
     v53  Store { addr=v46, disp=0, value=v52, kind=I64 pc_rel } -> -
-    v54  LifetimeEnd(-270)                                -> -
+    v54  Imm(0)                                           -> -
     v55  Imm(3)                                           -> -
     v56  Imm(3)                                           -> -
     v57  Imm(0)                                           -> x0
@@ -121,7 +121,7 @@ fn ent_pc=8 n_params=1 variadic=false locals=360
     v77  Binop { op=add, lhs=v74, rhs=v76 }               -> x1
     v78  Binop { op=add, lhs=v73, rhs=v77 }               -> x0
     v79  Store { addr=v72, disp=0, value=v78, kind=I64 pc_rel } -> -
-    v80  LifetimeEnd(-180)                                -> -
+    v80  Imm(0)                                           -> -
     v81  Imm(4)                                           -> -
     v82  Imm(4)                                           -> -
     v83  Imm(0)                                           -> x0
@@ -153,10 +153,11 @@ fn ent_pc=8 n_params=1 variadic=false locals=360
     v103 Binop { op=add, lhs=v100, rhs=v102 }             -> x1
     v104 Binop { op=add, lhs=v99, rhs=v103 }              -> x0
     v105 Store { addr=v98, disp=0, value=v104, kind=I64 pc_rel } -> -
-    v106 LifetimeEnd(-90)                                 -> -
+    v106 Imm(0)                                           -> -
     v107 Imm(0)                                           -> -
     v108 Imm(0)                                           -> -
     v109 Imm(0)                                           -> -
+    v110 Imm(0)                                           -> -
     terminator Return
 ; --- SSA dump (ok=true) ent_pc=9 ---
 ; name=main

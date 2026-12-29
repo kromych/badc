@@ -46,7 +46,7 @@ fn ent_pc=0 n_params=2 variadic=false locals=0
     v40  Imm(20)                                          -> -
     v41  Imm(200000)                                      -> -
     v42  BinopI { op=add, lhs=v37, rhs_imm=200000 }       -> x0
-    v43  LifetimeEnd(0)                                   -> -
+    v43  Imm(0)                                           -> -
     terminator Return(v42)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=sub
@@ -104,55 +104,44 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(5)                                           -> -
     v2   Imm(3)                                           -> -
-    v3   Imm(0)                                           -> -
-    v4   Imm(0)                                           -> -
-    v5   Imm(1)                                           -> -
-    v6   Imm(0)                                           -> -
-    v7   Imm(0)                                           -> -
-    v8   Imm(0)                                           -> -
-    v9   Imm(0)                                           -> -
-    v10  Imm(0)                                           -> -
-    v11  Imm(2)                                           -> -
-    v12  Imm(2000)                                        -> -
-    v13  Imm(0)                                           -> -
-    v14  Imm(0)                                           -> -
-    v15  Imm(0)                                           -> -
-    v16  Imm(2)                                           -> -
-    v17  Imm(200)                                         -> -
-    v18  Imm(2200)                                        -> -
-    v19  ImmData(8)                                       -> -
-    v20  Load { addr=v19, disp=0, kind=I64 pc_rel }       -> x0
-    v21  BinopI { op=mul, lhs=v20, rhs_imm=10 }           -> x0
-    v22  BinopI { op=add, lhs=v21, rhs_imm=2200 }         -> x0
-    v23  Imm(9)                                           -> -
-    v24  Imm(8)                                           -> -
-    v25  Imm(1)                                           -> -
-    v26  BinopI { op=add, lhs=v22, rhs_imm=1 }            -> x0
-    v27  Imm(40)                                          -> -
-    v28  Imm(2)                                           -> -
-    v29  Imm(20)                                          -> -
-    v30  Imm(200000)                                      -> -
-    v31  BinopI { op=add, lhs=v26, rhs_imm=200000 }       -> x0
-    v32  LifetimeEnd(0)                                   -> -
-    v33  Imm(200000)                                      -> -
-    v34  Imm(2000)                                        -> -
-    v35  Imm(202000)                                      -> -
-    v36  Imm(200)                                         -> -
-    v37  Imm(202200)                                      -> -
-    v38  Imm(70)                                          -> -
-    v39  Imm(202270)                                      -> -
-    v40  Imm(202271)                                      -> -
-    v41  BinopI { op=eq, lhs=v31, rhs_imm=202271 }        -> -
-    v42  Imm(0)                                           -> x1
-    v43  Imm(1)                                           -> x2
-    v44  BinopI { op=eq, lhs=v31, rhs_imm=202271 }        -> x0
-    v45  Select { cond=v44, a=v42, b=v43, kind=I64 }      -> x0
+    v3   Imm(1)                                           -> -
+    v4   Imm(2)                                           -> -
+    v5   Imm(2000)                                        -> -
+    v6   Imm(2)                                           -> -
+    v7   Imm(200)                                         -> -
+    v8   Imm(2200)                                        -> -
+    v9   ImmData(8)                                       -> -
+    v10  Load { addr=v9, disp=0, kind=I64 pc_rel }        -> x0
+    v11  BinopI { op=mul, lhs=v10, rhs_imm=10 }           -> x0
+    v12  BinopI { op=add, lhs=v11, rhs_imm=2200 }         -> x0
+    v13  Imm(9)                                           -> -
+    v14  Imm(8)                                           -> -
+    v15  Imm(1)                                           -> -
+    v16  BinopI { op=add, lhs=v12, rhs_imm=1 }            -> x0
+    v17  Imm(40)                                          -> -
+    v18  Imm(2)                                           -> -
+    v19  Imm(20)                                          -> -
+    v20  Imm(200000)                                      -> -
+    v21  BinopI { op=add, lhs=v16, rhs_imm=200000 }       -> x0
+    v22  Imm(200000)                                      -> -
+    v23  Imm(2000)                                        -> -
+    v24  Imm(202000)                                      -> -
+    v25  Imm(200)                                         -> -
+    v26  Imm(202200)                                      -> -
+    v27  Imm(70)                                          -> -
+    v28  Imm(202270)                                      -> -
+    v29  Imm(202271)                                      -> -
+    v30  BinopI { op=eq, lhs=v21, rhs_imm=202271 }        -> -
+    v31  Imm(0)                                           -> x1
+    v32  Imm(1)                                           -> x2
+    v33  BinopI { op=eq, lhs=v21, rhs_imm=202271 }        -> x0
+    v34  Select { cond=v33, a=v31, b=v32, kind=I64 }      -> x0
     terminator Jmp(b1)
   block 1  start_pc=0
-    v50  Copy { value=v45, fp=false }                     -> -
-    v51  Imm(0)                                           -> -
-    v52  Extend { value=v45, kind=I32 }                   -> -
-    terminator Return(v45)
+    v39  Copy { value=v34, fp=false }                     -> -
+    v40  Imm(0)                                           -> -
+    v41  Extend { value=v34, kind=I32 }                   -> -
+    terminator Return(v34)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

@@ -19,21 +19,18 @@ Disassembly of section .text:
                	cmp	w3, #0x8
                	b.lt	<addr>
                	and	x4, x3, #0xfffffffffffffff8
-               	lsl	x9, x4, #2
+               	lsl	x7, x4, #2
                	mov	x5, #0x0                // =0
                	add	x6, x1, x5
-               	ldr	q0, [x6]
-               	add	x7, x2, x5
-               	ldr	q1, [x7]
-               	fadd	v0.4s, v0.4s, v1.4s
-               	add	x8, x0, x5
-               	str	q0, [x8]
-               	ldr	q0, [x6, #0x10]
-               	ldr	q1, [x7, #0x10]
-               	fadd	v0.4s, v0.4s, v1.4s
-               	str	q0, [x8, #0x10]
+               	ldp	q0, q1, [x6]
+               	add	x6, x2, x5
+               	ldp	q2, q3, [x6]
+               	fadd	v0.4s, v0.4s, v2.4s
+               	fadd	v1.4s, v1.4s, v3.4s
+               	add	x6, x0, x5
+               	stp	q0, q1, [x6]
                	add	x5, x5, #0x20
-               	cmp	x5, x9
+               	cmp	x5, x7
                	b.ne	<addr>
                	cmp	w4, w3
                	b.ge	<addr>
@@ -52,29 +49,27 @@ Disassembly of section .text:
                	cmp	w2, #0x4
                	b.lt	<addr>
                	and	x4, x2, #0xfffffffffffffffc
-               	lsl	x7, x4, #3
-               	add	x5, x0, x7
-               	add	x6, x1, x7
+               	lsl	x6, x4, #3
+               	add	x5, x0, x6
+               	add	x7, x1, x6
                	cmp	x5, x1
                	cset	x5, ls
-               	cmp	x6, x0
-               	cset	x6, ls
-               	orr	x5, x5, x6
+               	cmp	x7, x0
+               	cset	x7, ls
+               	orr	x5, x5, x7
                	cbz	x5, <addr>
                	mov	x3, #0x0                // =0
                	dup	v2.2d, v1.d[0]
                	add	x5, x1, x3
-               	ldr	q3, [x5]
-               	mov	v4.16b, v2.16b
-               	fmla	v4.2d, v3.2d, v0.d[0]
-               	add	x6, x0, x3
-               	str	q4, [x6]
-               	ldr	q3, [x5, #0x10]
-               	mov	v4.16b, v2.16b
-               	fmla	v4.2d, v3.2d, v0.d[0]
-               	str	q4, [x6, #0x10]
+               	ldp	q3, q4, [x5]
+               	mov	v5.16b, v2.16b
+               	fmla	v5.2d, v3.2d, v0.d[0]
+               	mov	v3.16b, v2.16b
+               	fmla	v3.2d, v4.2d, v0.d[0]
+               	add	x5, x0, x3
+               	stp	q5, q3, [x5]
                	add	x3, x3, #0x20
-               	cmp	x3, x7
+               	cmp	x3, x6
                	b.ne	<addr>
                	mov	x3, x4
                	cmp	w3, w2
@@ -595,7 +590,9 @@ Disassembly of section .text:
                	ldrsw	x0, [sp, #0x898]
                	cmp	w0, #0x15
                	b.lt	<addr>
+               	add	x20, sp, #0xc0
                	mov	x0, #0x200000000        // =8589934592
+               	add	x21, sp, #0x80
                	str	x0, [sp, #0xc0]
                	str	xzr, [sp, #0x80]
                	mov	x0, #0x4                // =4
@@ -624,16 +621,14 @@ Disassembly of section .text:
                	str	xzr, [sp, #0xb0]
                	mov	x0, #0x1c               // =28
                	movk	x0, #0x1e, lsl #32
-               	add	x20, sp, #0x80
-               	add	x21, sp, #0xc0
                	str	x0, [sp, #0xf8]
                	str	xzr, [sp, #0xb8]
-               	mov	x0, x20
-               	mov	x1, x21
+               	mov	x0, x21
+               	mov	x1, x20
                	bl	<addr>
                	mov	x0, #0x0                // =0
-               	ldrsw	x1, [x20, x0, lsl #2]
-               	ldrsw	x2, [x21, x0, lsl #2]
+               	ldrsw	x1, [x21, x0, lsl #2]
+               	ldrsw	x2, [x20, x0, lsl #2]
                	add	x2, x2, #0x3
                	cmp	w1, w2
                	b.ne	<addr>

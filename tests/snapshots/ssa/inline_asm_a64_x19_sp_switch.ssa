@@ -40,7 +40,7 @@ fn ent_pc=0 n_params=1 variadic=false locals=67
     v34  LocalAddr(-64)                                   -> -
     v35  LoadLocal { off=-64, kind=I8, volatile }         -> x1
     v36  Binop { op=add, lhs=v33, rhs=v35 }               -> x0
-    v37  LifetimeEnd(-64)                                 -> -
+    v37  Imm(0)                                           -> -
     terminator Return(v36)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=main

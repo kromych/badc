@@ -303,20 +303,20 @@ fn ent_pc=2 n_params=0 variadic=false locals=98
     v56  BinopI { op=add, lhs=v55, rhs_imm=5 }            -> x7
     v57  StoreIndexed { base=v23, index=v13, scale=8, disp=16, value=v56, kind=I64 } -> -
     v58  Extend { value=v44, kind=I32 }                   -> -
-    v59  BinopI { op=add, lhs=v13, rhs_imm=3 }            -> x6
+    v59  BinopI { op=add, lhs=v13, rhs_imm=3 }            -> x7
     v60  Extend { value=v59, kind=I32, nsw }              -> -
     v61  LocalAddr(-98)                                   -> -
     v62  Extend { value=v59, kind=I32 }                   -> -
-    v63  BinopI { op=mul, lhs=v59, rhs_imm=37 }           -> x7
+    v63  BinopI { op=mul, lhs=v59, rhs_imm=37 }           -> x8
     v64  Extend { value=v63, kind=I32, nsw }              -> -
-    v65  BinopI { op=sub, lhs=v63, rhs_imm=900 }          -> x7
+    v65  BinopI { op=sub, lhs=v63, rhs_imm=900 }          -> x8
     v66  Extend { value=v65, kind=I32, nsw }              -> -
     v67  StoreIndexed { base=v16, index=v13, scale=4, disp=12, value=v65, kind=I32 } -> -
-    v68  LocalAddr(-66)                                   -> x2
+    v68  LocalAddr(-66)                                   -> -
     v69  Extend { value=v59, kind=I32 }                   -> -
-    v70  Binop { op=mul, lhs=v59, rhs=v11 }               -> x6
-    v71  BinopI { op=add, lhs=v70, rhs_imm=5 }            -> x6
-    v72  StoreIndexed { base=v68, index=v13, scale=8, disp=24, value=v71, kind=I64 } -> -
+    v70  Binop { op=mul, lhs=v59, rhs=v11 }               -> x7
+    v71  BinopI { op=add, lhs=v70, rhs_imm=5 }            -> x2
+    v72  StoreIndexed { base=v23, index=v13, scale=8, disp=24, value=v71, kind=I64 } -> -
     v73  Extend { value=v59, kind=I32 }                   -> -
     v74  BinopI { op=add, lhs=v13, rhs_imm=4 }            -> x0
     v75  Extend { value=v74, kind=I32, nsw }              -> -
@@ -408,8 +408,8 @@ fn ent_pc=2 n_params=0 variadic=false locals=98
     v148 Binop { op=add, lhs=v139, rhs=v146 }             -> x0
     v149 Extend { value=v148, kind=I32, nsw }             -> -
     v150 Extend { value=v148, kind=I32 }                  -> -
-    v151 LifetimeEnd(-66)                                 -> -
-    v152 LifetimeEnd(-98)                                 -> -
+    v151 Imm(0)                                           -> -
+    v152 Imm(0)                                           -> -
     terminator Return(v148)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

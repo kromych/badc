@@ -26,16 +26,17 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	subq	$0x88, %rsp
-               	movl	$0x400000, 0x20(%rsp)   # imm = 0x400000
-               	movl	$0x800000, 0x28(%rsp)   # imm = 0x800000
-               	movl	$0x7fc00000, 0x30(%rsp) # imm = 0x7FC00000
-               	movl	$0x80000000, 0x38(%rsp) # imm = 0x80000000
+               	subq	$0x78, %rsp
+               	movl	$0x400000, 0x10(%rsp)   # imm = 0x400000
+               	movl	$0x800000, 0x18(%rsp)   # imm = 0x800000
+               	movl	$0x7fc00000, 0x20(%rsp) # imm = 0x7FC00000
+               	movl	$0x80000000, 0x28(%rsp) # imm = 0x80000000
                	movsd	<rip>, %xmm0
-               	movsd	%xmm0, 0x40(%rsp)
+               	movsd	%xmm0, 0x30(%rsp)
                	movsd	<rip>, %xmm0
-               	movsd	%xmm0, 0x48(%rsp)
-               	movsd	0x48(%rsp), %xmm0
+               	movsd	%xmm0, 0x38(%rsp)
+               	movabsq	$-0x8000000000000000, %rcx # imm = 0x8000000000000000
+               	movsd	0x38(%rsp), %xmm0
                	movq	%xmm0, %rax
                	movabsq	$0x7fffffffffffffff, %r11 # imm = 0x7FFFFFFFFFFFFFFF
                	andq	%r11, %rax
@@ -44,7 +45,7 @@ Disassembly of section .text:
                	movabsq	$0x7fe0000000000000, %r11 # imm = 0x7FE0000000000000
                	cmpq	%r11, %rax
                	jae	<addr>
-               	movsd	0x40(%rsp), %xmm0
+               	movsd	0x30(%rsp), %xmm0
                	movq	%xmm0, %rax
                	movabsq	$0x7fffffffffffffff, %r11 # imm = 0x7FFFFFFFFFFFFFFF
                	andq	%r11, %rax
@@ -53,52 +54,52 @@ Disassembly of section .text:
                	movabsq	$0x7fe0000000000000, %r11 # imm = 0x7FE0000000000000
                	cmpq	%r11, %rax
                	jb	<addr>
-               	movl	$0x7f800000, 0x18(%rsp) # imm = 0x7F800000
-               	movl	0x18(%rsp), %eax
+               	movl	$0x7f800000, 0x8(%rsp)  # imm = 0x7F800000
+               	movl	0x8(%rsp), %eax
                	andq	$0x7fffffff, %rax       # imm = 0x7FFFFFFF
                	subq	$0x800000, %rax         # imm = 0x800000
                	cmpq	$0x7f000000, %rax       # imm = 0x7F000000
                	jb	<addr>
-               	movl	$0x7fc00000, 0x18(%rsp) # imm = 0x7FC00000
-               	movl	0x18(%rsp), %eax
+               	movl	$0x7fc00000, 0x8(%rsp)  # imm = 0x7FC00000
+               	movl	0x8(%rsp), %eax
                	andq	$0x7fffffff, %rax       # imm = 0x7FFFFFFF
                	subq	$0x800000, %rax         # imm = 0x800000
                	cmpq	$0x7f000000, %rax       # imm = 0x7F000000
                	jae	<addr>
                	movl	$0x1, %eax
-               	addq	$0x88, %rsp
+               	addq	$0x78, %rsp
                	retq
-               	movl	$0x3f800000, 0x18(%rsp) # imm = 0x3F800000
-               	movl	0x18(%rsp), %eax
+               	movl	$0x3f800000, 0x8(%rsp)  # imm = 0x3F800000
+               	movl	0x8(%rsp), %eax
                	andq	$0x7fffffff, %rax       # imm = 0x7FFFFFFF
                	subq	$0x800000, %rax         # imm = 0x800000
                	cmpq	$0x7f000000, %rax       # imm = 0x7F000000
                	jae	<addr>
-               	movss	0x28(%rsp), %xmm0
-               	movss	%xmm0, 0x18(%rsp)
-               	movl	0x18(%rsp), %eax
+               	movss	0x18(%rsp), %xmm0
+               	movss	%xmm0, 0x8(%rsp)
+               	movl	0x8(%rsp), %eax
                	andq	$0x7fffffff, %rax       # imm = 0x7FFFFFFF
                	subq	$0x800000, %rax         # imm = 0x800000
                	cmpq	$0x7f000000, %rax       # imm = 0x7F000000
                	jae	<addr>
-               	movss	0x20(%rsp), %xmm0
-               	movss	%xmm0, 0x18(%rsp)
-               	movl	0x18(%rsp), %eax
+               	movss	0x10(%rsp), %xmm0
+               	movss	%xmm0, 0x8(%rsp)
+               	movl	0x8(%rsp), %eax
                	andq	$0x7fffffff, %rax       # imm = 0x7FFFFFFF
                	subq	$0x800000, %rax         # imm = 0x800000
                	cmpq	$0x7f000000, %rax       # imm = 0x7F000000
                	jae	<addr>
                	movl	$0x2, %eax
-               	addq	$0x88, %rsp
+               	addq	$0x78, %rsp
                	retq
-               	movss	0x20(%rsp), %xmm0
-               	movss	%xmm0, 0x18(%rsp)
-               	movl	0x18(%rsp), %eax
+               	movss	0x10(%rsp), %xmm0
+               	movss	%xmm0, 0x8(%rsp)
+               	movl	0x8(%rsp), %eax
                	andl	$0x7fffffff, %eax       # imm = 0x7FFFFFFF
                	cmpl	$0x7f800000, %eax       # imm = 0x7F800000
                	jbe	<addr>
                	movl	$0x3, %eax
-               	addq	$0x88, %rsp
+               	addq	$0x78, %rsp
                	retq
                	cmpl	$0x7f800000, %eax       # imm = 0x7F800000
                	je	<addr>
@@ -106,46 +107,46 @@ Disassembly of section .text:
                	jae	<addr>
                	testl	%eax, %eax
                	je	<addr>
-               	movss	0x20(%rsp), %xmm0
+               	movss	0x10(%rsp), %xmm0
                	cvtss2sd	%xmm0, %xmm0
                	movq	%xmm0, %rax
                	movabsq	$0x7fffffffffffffff, %r11 # imm = 0x7FFFFFFFFFFFFFFF
                	andq	%r11, %rax
                	movabsq	$0x7ff0000000000000, %r11 # imm = 0x7FF0000000000000
-               	movq	%rax, %rcx
+               	movq	%rax, %rdx
                	cmpq	%r11, %rax
                	ja	<addr>
                	movabsq	$0x7ff0000000000000, %r11 # imm = 0x7FF0000000000000
-               	movq	%rax, %rcx
+               	movq	%rax, %rdx
                	cmpq	%r11, %rax
                	je	<addr>
                	movabsq	$0x10000000000000, %r11 # imm = 0x10000000000000
                	cmpq	%r11, %rax
                	jb	<addr>
-               	movsd	0x40(%rsp), %xmm0
+               	movsd	0x30(%rsp), %xmm0
                	movq	%xmm0, %rax
                	movabsq	$0x7fffffffffffffff, %r11 # imm = 0x7FFFFFFFFFFFFFFF
                	andq	%r11, %rax
                	movabsq	$0x7ff0000000000000, %r11 # imm = 0x7FF0000000000000
-               	movq	%rax, %rcx
+               	movq	%rax, %rdx
                	cmpq	%r11, %rax
                	jbe	<addr>
                	movl	$0x4, %eax
-               	addq	$0x88, %rsp
+               	addq	$0x78, %rsp
                	retq
                	movabsq	$0x7ff0000000000000, %r11 # imm = 0x7FF0000000000000
-               	movq	%rax, %rcx
+               	movq	%rax, %rdx
                	cmpq	%r11, %rax
                	je	<addr>
                	movabsq	$0x10000000000000, %r11 # imm = 0x10000000000000
-               	movq	%rax, %rcx
+               	movq	%rax, %rdx
                	cmpq	%r11, %rax
                	jae	<addr>
                	testq	%rax, %rax
                	je	<addr>
-               	movss	0x38(%rsp), %xmm0
-               	movss	%xmm0, 0x18(%rsp)
-               	movl	0x18(%rsp), %eax
+               	movss	0x28(%rsp), %xmm0
+               	movss	%xmm0, 0x8(%rsp)
+               	movl	0x8(%rsp), %eax
                	andl	$0x7fffffff, %eax       # imm = 0x7FFFFFFF
                	cmpl	$0x7f800000, %eax       # imm = 0x7F800000
                	ja	<addr>
@@ -155,141 +156,123 @@ Disassembly of section .text:
                	jae	<addr>
                	testl	%eax, %eax
                	jne	<addr>
-               	movss	0x30(%rsp), %xmm0
-               	movss	%xmm0, 0x18(%rsp)
-               	movl	0x18(%rsp), %eax
+               	movss	0x20(%rsp), %xmm0
+               	movss	%xmm0, 0x8(%rsp)
+               	movl	0x8(%rsp), %eax
                	andl	$0x7fffffff, %eax       # imm = 0x7FFFFFFF
                	cmpl	$0x7f800000, %eax       # imm = 0x7F800000
                	jbe	<addr>
-               	movss	0x30(%rsp), %xmm0
-               	movss	%xmm0, 0x18(%rsp)
-               	movl	0x18(%rsp), %eax
+               	movss	0x20(%rsp), %xmm0
+               	movss	%xmm0, 0x8(%rsp)
+               	movl	0x8(%rsp), %eax
                	andl	$0x7fffffff, %eax       # imm = 0x7FFFFFFF
                	cmpl	$0x7f800000, %eax       # imm = 0x7F800000
                	je	<addr>
-               	movss	0x30(%rsp), %xmm0
-               	movss	%xmm0, 0x18(%rsp)
-               	movl	0x18(%rsp), %eax
+               	movss	0x20(%rsp), %xmm0
+               	movss	%xmm0, 0x8(%rsp)
+               	movl	0x8(%rsp), %eax
                	andl	$0x7fffffff, %eax       # imm = 0x7FFFFFFF
                	cmpl	$0x7f800000, %eax       # imm = 0x7F800000
                	jb	<addr>
-               	movss	0x20(%rsp), %xmm0
-               	movss	%xmm0, 0x18(%rsp)
-               	movl	0x18(%rsp), %eax
+               	movss	0x10(%rsp), %xmm0
+               	movss	%xmm0, 0x8(%rsp)
+               	movl	0x8(%rsp), %eax
                	andl	$0x7fffffff, %eax       # imm = 0x7FFFFFFF
                	cmpl	$0x7f800000, %eax       # imm = 0x7F800000
                	jb	<addr>
                	movl	$0x5, %eax
-               	addq	$0x88, %rsp
+               	addq	$0x78, %rsp
                	retq
-               	movss	0x38(%rsp), %xmm0
-               	movss	%xmm0, 0x18(%rsp)
-               	movl	0x18(%rsp), %eax
+               	movss	0x28(%rsp), %xmm0
+               	movss	%xmm0, 0x8(%rsp)
+               	movl	0x8(%rsp), %eax
                	shrq	$0x1f, %rax
                	testl	%eax, %eax
                	je	<addr>
-               	movss	0x28(%rsp), %xmm0
-               	movss	%xmm0, 0x18(%rsp)
-               	movl	0x18(%rsp), %eax
+               	movss	0x18(%rsp), %xmm0
+               	movss	%xmm0, 0x8(%rsp)
+               	movl	0x8(%rsp), %eax
                	shrq	$0x1f, %rax
                	testl	%eax, %eax
                	jne	<addr>
-               	movss	0x20(%rsp), %xmm0
+               	movss	0x10(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x18(%rsp)
-               	movl	0x18(%rsp), %eax
+               	movss	%xmm0, 0x8(%rsp)
+               	movl	0x8(%rsp), %eax
                	shrq	$0x1f, %rax
                	testl	%eax, %eax
                	je	<addr>
-               	movq	$0x3fff, 0x18(%rsp)     # imm = 0x3FFF
-               	movzwq	0x18(%rsp), %rax
-               	movl	%eax, %ecx
-               	andl	$0x7fff, %ecx           # imm = 0x7FFF
+               	movq	%rcx, (%rsp)
+               	movq	$0x3fff, 0x8(%rsp)      # imm = 0x3FFF
+               	movzwq	0x8(%rsp), %rax
+               	movl	%eax, %edx
+               	andl	$0x7fff, %edx           # imm = 0x7FFF
                	andl	$0x7fff, %eax           # imm = 0x7FFF
                	testl	%eax, %eax
                	setne	%al
                	movzbq	%al, %rax
-               	cmpl	$0x1, %eax
-               	setb	%al
+               	testl	%eax, %eax
+               	sete	%al
                	movzbq	%al, %rax
-               	orl	%eax, %ecx
-               	shlq	$0x30, %rcx
+               	orl	%eax, %edx
+               	shlq	$0x30, %rdx
                	movabsq	$0x1000000000000, %r11  # imm = 0x1000000000000
-               	movq	%rcx, %rax
+               	movq	%rdx, %rax
                	subq	%r11, %rax
                	movabsq	$0x7ffe000000000000, %r11 # imm = 0x7FFE000000000000
                	cmpq	%r11, %rax
                	jae	<addr>
-               	movq	$0x7fff, 0x18(%rsp)     # imm = 0x7FFF
-               	movzwq	0x18(%rsp), %rax
-               	movl	%eax, %ecx
-               	andl	$0x7fff, %ecx           # imm = 0x7FFF
+               	movq	%rcx, (%rsp)
+               	movq	$0x7fff, 0x8(%rsp)      # imm = 0x7FFF
+               	movzwq	0x8(%rsp), %rax
+               	movl	%eax, %edx
+               	andl	$0x7fff, %edx           # imm = 0x7FFF
                	andl	$0x7fff, %eax           # imm = 0x7FFF
                	testl	%eax, %eax
                	setne	%al
                	movzbq	%al, %rax
-               	cmpl	$0x1, %eax
-               	setb	%al
+               	testl	%eax, %eax
+               	sete	%al
                	movzbq	%al, %rax
-               	orl	%eax, %ecx
-               	shlq	$0x30, %rcx
+               	orl	%eax, %edx
+               	shlq	$0x30, %rdx
                	movabsq	$0x7fff000000000000, %r11 # imm = 0x7FFF000000000000
-               	movq	%rcx, %rax
-               	cmpq	%r11, %rcx
+               	movq	%rdx, %rax
+               	cmpq	%r11, %rdx
                	jne	<addr>
-               	movq	$0x3fff, 0x18(%rsp)     # imm = 0x3FFF
-               	movzwq	0x18(%rsp), %rax
+               	movq	%rcx, (%rsp)
+               	movq	$0x3fff, 0x8(%rsp)      # imm = 0x3FFF
+               	movzwq	0x8(%rsp), %rax
                	shrq	$0xf, %rax
                	testq	%rax, %rax
                	je	<addr>
                	movl	$0x7, %eax
-               	addq	$0x88, %rsp
+               	addq	$0x78, %rsp
                	retq
-               	movss	0x30(%rsp), %xmm0
-               	movss	%xmm0, 0x18(%rsp)
-               	movl	0x18(%rsp), %eax
+               	movss	0x20(%rsp), %xmm0
+               	movss	%xmm0, 0x8(%rsp)
+               	movl	0x8(%rsp), %eax
                	andl	$0x7fffffff, %eax       # imm = 0x7FFFFFFF
                	cmpl	$0x7f800000, %eax       # imm = 0x7F800000
                	jbe	<addr>
-               	movss	0x30(%rsp), %xmm0
+               	movss	0x20(%rsp), %xmm0
                	ucomiss	<rip>, %xmm0
                	jnp	<addr>
-               	movsd	0x48(%rsp), %xmm0
+               	movsd	0x38(%rsp), %xmm0
                	ucomisd	<rip>, %xmm0
                	jnp	<addr>
                	movl	$0x9, %eax
-               	addq	$0x88, %rsp
+               	addq	$0x78, %rsp
                	retq
-               	leaq	(%rsp), %rax
-               	xorps	%xmm14, %xmm14
-               	movups	%xmm14, (%rax)
-               	movb	$-0x80, 0x7(%rsp)
-               	movq	(%rsp), %rdx
+               	movabsq	$-0x8000000000000000, %rcx # imm = 0x8000000000000000
                	xorl	%eax, %eax
-               	movq	%rax, 0x18(%rsp)
-               	movq	%rdx, %rcx
-               	shrq	$0x3f, %rcx
-               	testl	%ecx, %ecx
-               	seta	%cl
-               	movzbq	%cl, %rcx
-               	shlq	$0x30, %rcx
-               	shlq	%rdx
-               	testq	%rdx, %rdx
-               	setne	%dl
-               	movzbq	%dl, %rdx
-               	orq	%rdx, %rcx
-               	movabsq	$0x1000000000000, %r11  # imm = 0x1000000000000
-               	cmpq	%r11, %rcx
-               	jb	<addr>
-               	movq	%rax, 0x18(%rsp)
-               	addq	$0x88, %rsp
-               	retq
-               	movl	$0xa, %eax
-               	addq	$0x88, %rsp
+               	movq	%rcx, (%rsp)
+               	movq	%rax, 0x8(%rsp)
+               	addq	$0x78, %rsp
                	retq
                	movl	$0x8, %eax
-               	addq	$0x88, %rsp
+               	addq	$0x78, %rsp
                	retq
                	movl	$0x6, %eax
-               	addq	$0x88, %rsp
+               	addq	$0x78, %rsp
                	retq

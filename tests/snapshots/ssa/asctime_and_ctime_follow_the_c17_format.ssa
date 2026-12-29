@@ -73,9 +73,9 @@ fn ent_pc=0 n_params=0 variadic=false locals=15
     v84  Imm(0)                                           -> -
     terminator Bz { cond=v80, target=b4, fall=b9 }
   block 4  start_pc=0
-    v91  LifetimeEnd(-7)                                  -> -
-    v92  LifetimeEnd(-15)                                 -> -
-    v93  LifetimeEnd(-11)                                 -> -
+    v91  Imm(0)                                           -> -
+    v92  Imm(0)                                           -> -
+    v93  Imm(0)                                           -> -
     v94  Extend { value=v3, kind=I32 }                    -> -
     v95  BinopI { op=add, lhs=v3, rhs_imm=1 }             -> x3
     v96  Extend { value=v95, kind=I32, nsw }              -> -
@@ -103,30 +103,30 @@ fn ent_pc=0 n_params=0 variadic=false locals=15
     terminator Bz { cond=v63, target=b8, fall=b7 }
   block 7  start_pc=0
     v98  Imm(33)                                          -> x0
-    v99  LifetimeEnd(-4)                                  -> -
-    v100 LifetimeEnd(-8)                                  -> -
+    v99  Imm(0)                                           -> -
+    v100 Imm(0)                                           -> -
     terminator Return(v98)
   block 8  start_pc=0
     v101 Imm(0)                                           -> x0
-    v102 LifetimeEnd(-4)                                  -> -
-    v103 LifetimeEnd(-8)                                  -> -
+    v102 Imm(0)                                           -> -
+    v103 Imm(0)                                           -> -
     terminator Return(v101)
   block 9  start_pc=0
     v85  Imm(32)                                          -> x0
-    v86  LifetimeEnd(-7)                                  -> -
-    v87  LifetimeEnd(-15)                                 -> -
-    v88  LifetimeEnd(-11)                                 -> -
-    v89  LifetimeEnd(-4)                                  -> -
-    v90  LifetimeEnd(-8)                                  -> -
+    v86  Imm(0)                                           -> -
+    v87  Imm(0)                                           -> -
+    v88  Imm(0)                                           -> -
+    v89  Imm(0)                                           -> -
+    v90  Imm(0)                                           -> -
     terminator Return(v85)
   block 10  start_pc=0
     v65  Extend { value=v3, kind=I32 }                    -> -
     v66  Extend { value=v3, kind=I32 }                    -> -
-    v67  LifetimeEnd(-7)                                  -> -
-    v68  LifetimeEnd(-15)                                 -> -
-    v69  LifetimeEnd(-11)                                 -> -
-    v70  LifetimeEnd(-4)                                  -> -
-    v71  LifetimeEnd(-8)                                  -> -
+    v67  Imm(0)                                           -> -
+    v68  Imm(0)                                           -> -
+    v69  Imm(0)                                           -> -
+    v70  Imm(0)                                           -> -
+    v71  Imm(0)                                           -> -
     terminator Return(v3)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

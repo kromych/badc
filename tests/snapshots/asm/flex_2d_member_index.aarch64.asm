@@ -66,12 +66,12 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
+               	mov	x0, #0x0                // =0
                	str	wzr, [sp]
                	str	wzr, [sp, #0x4]
                	str	wzr, [sp, #0x8]
                	str	wzr, [sp, #0xc]
                	str	wzr, [sp, #0x10]
-               	mov	x0, #0x0                // =0
                	str	wzr, [sp, #0x14]
                	mov	x2, #0x4d               // =77
                	str	w2, [sp, #0x18]

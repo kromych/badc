@@ -16,27 +16,30 @@ Disassembly of section .text:
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	mov	x0, #0x0                // =0
-               	add	x2, x1, #0x3
-               	str	xzr, [x1]
-               	str	xzr, [x1, #0x8]
-               	str	xzr, [x1, #0x10]
-               	str	xzr, [x1, #0x18]
-               	adrp	x3, <page>
-               	add	x3, x3, <lo12>
-               	ldrh	w16, [x3]
-               	strh	w16, [x1]
-               	ldrb	w16, [x3, #0x2]
-               	strb	w16, [x1, #0x2]
-               	ldrb	w3, [x1, x0]
-               	strb	w3, [x2, x0]
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x9
-               	b.lt	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
+               	str	xzr, [x0]
+               	str	xzr, [x0, #0x8]
+               	str	xzr, [x0, #0x10]
+               	str	xzr, [x0, #0x18]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	ldrh	w16, [x1]
+               	strh	w16, [x0]
+               	ldrb	w16, [x1, #0x2]
+               	strb	w16, [x0, #0x2]
+               	ldrb	w1, [x0]
+               	strb	w1, [x0, #0x3]
+               	ldrb	w2, [x0, #0x1]
+               	strb	w2, [x0, #0x4]
+               	ldrb	w3, [x0, #0x2]
+               	strb	w3, [x0, #0x5]
+               	strb	w1, [x0, #0x6]
+               	strb	w2, [x0, #0x7]
+               	strb	w3, [x0, #0x8]
+               	strb	w1, [x0, #0x9]
+               	strb	w2, [x0, #0xa]
+               	strb	w3, [x0, #0xb]
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	mov	x2, #0xc                // =12
@@ -73,24 +76,25 @@ Disassembly of section .text:
                	mov	x0, #0x2                // =2
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	mov	x0, #0x0                // =0
-               	strh	wzr, [x1, #0x2]
-               	str	wzr, [x1, #0x4]
-               	str	xzr, [x1, #0x8]
-               	str	xzr, [x1, #0x10]
-               	str	xzr, [x1, #0x18]
-               	mov	x2, #0x7978             // =31096
-               	strh	w2, [x1]
-               	add	x2, x0, #0x2
-               	ldrb	w3, [x1, x0]
-               	strb	w3, [x1, x2]
-               	add	x0, x0, #0x1
-               	cmp	w0, #0xa
-               	b.lt	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
+               	str	wzr, [x0, #0xc]
+               	str	xzr, [x0, #0x10]
+               	str	xzr, [x0, #0x18]
+               	mov	x1, #0x7978             // =31096
+               	strh	w1, [x0]
+               	ldrb	w1, [x0]
+               	strb	w1, [x0, #0x2]
+               	ldrb	w2, [x0, #0x1]
+               	strb	w2, [x0, #0x3]
+               	strb	w1, [x0, #0x4]
+               	strb	w2, [x0, #0x5]
+               	strb	w1, [x0, #0x6]
+               	strb	w2, [x0, #0x7]
+               	strb	w1, [x0, #0x8]
+               	strb	w2, [x0, #0x9]
+               	strb	w1, [x0, #0xa]
+               	strb	w2, [x0, #0xb]
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	mov	x2, #0xc                // =12

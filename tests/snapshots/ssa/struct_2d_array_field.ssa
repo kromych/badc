@@ -485,7 +485,7 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
     v479 Imm(27)                                          -> -
     v480 Imm(27)                                          -> -
     v481 Imm(27)                                          -> x0
-    v482 LifetimeEnd(0)                                   -> -
+    v482 Imm(0)                                           -> -
     terminator Return(v481)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

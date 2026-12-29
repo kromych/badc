@@ -26,7 +26,6 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbp
                	pushq	%rbx
                	movl	$0xc3, %esi
                	movl	$0x3039, %ecx           # imm = 0x3039
@@ -119,26 +118,7 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
-               	movl	$0x2, %ecx
-               	xorl	%edi, %edi
-               	movq	%rdi, %rdx
-               	movq	%rsi, %rax
-               	movq	%rdx, %r8
-               	xorq	%rax, %r8
-               	testb	$0x1, %cl
-               	cmovneq	%r8, %rdx
-               	movl	%eax, %r8d
-               	shll	%r8d
-               	movl	$0x1d, %r9d
-               	testb	$-0x80, %al
-               	cmoveq	%rdi, %r9
-               	xorl	%r9d, %r8d
-               	movq	%r8, %rax
-               	andq	$0xff, %rax
-               	shrq	%rcx
-               	testq	%rcx, %rcx
-               	jne	<addr>
-               	movb	%dl, <rip> # <addr>
+               	movb	$-0x65, <rip> # <addr>
                	movl	$0x20, %ecx
                	xorl	%edi, %edi
                	movq	%rdi, %rdx
@@ -159,26 +139,7 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
-               	movl	$0x3, %ecx
-               	xorl	%edi, %edi
-               	movq	%rdi, %rdx
-               	movq	%rsi, %rax
-               	movq	%rdx, %r8
-               	xorq	%rax, %r8
-               	testb	$0x1, %cl
-               	cmovneq	%r8, %rdx
-               	movl	%eax, %r8d
-               	shll	%r8d
-               	movl	$0x1d, %r9d
-               	testb	$-0x80, %al
-               	cmoveq	%rdi, %r9
-               	xorl	%r9d, %r8d
-               	movq	%r8, %rax
-               	andq	$0xff, %rax
-               	shrq	%rcx
-               	testq	%rcx, %rcx
-               	jne	<addr>
-               	movb	%dl, <rip> # <addr>
+               	movb	$0x58, <rip> # <addr>
                	movl	$0x30, %ecx
                	xorl	%edi, %edi
                	movq	%rdi, %rdx
@@ -199,26 +160,7 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
-               	movl	$0x4, %ecx
-               	xorl	%edi, %edi
-               	movq	%rdi, %rdx
-               	movq	%rsi, %rax
-               	movq	%rdx, %r8
-               	xorq	%rax, %r8
-               	testb	$0x1, %cl
-               	cmovneq	%r8, %rdx
-               	movl	%eax, %r8d
-               	shll	%r8d
-               	movl	$0x1d, %r9d
-               	testb	$-0x80, %al
-               	cmoveq	%rdi, %r9
-               	xorl	%r9d, %r8d
-               	movq	%r8, %rax
-               	andq	$0xff, %rax
-               	shrq	%rcx
-               	testq	%rcx, %rcx
-               	jne	<addr>
-               	movb	%dl, <rip> # <addr>
+               	movb	$0x2b, <rip> # <addr>
                	movl	$0x40, %ecx
                	xorl	%edi, %edi
                	movq	%rdi, %rdx
@@ -239,26 +181,7 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
-               	movl	$0x5, %ecx
-               	xorl	%edi, %edi
-               	movq	%rdi, %rdx
-               	movq	%rsi, %rax
-               	movq	%rdx, %r8
-               	xorq	%rax, %r8
-               	testb	$0x1, %cl
-               	cmovneq	%r8, %rdx
-               	movl	%eax, %r8d
-               	shll	%r8d
-               	movl	$0x1d, %r9d
-               	testb	$-0x80, %al
-               	cmoveq	%rdi, %r9
-               	xorl	%r9d, %r8d
-               	movq	%r8, %rax
-               	andq	$0xff, %rax
-               	shrq	%rcx
-               	testq	%rcx, %rcx
-               	jne	<addr>
-               	movb	%dl, <rip> # <addr>
+               	movb	$-0x18, <rip> # <addr>
                	movl	$0x50, %ecx
                	xorl	%edi, %edi
                	movq	%rdi, %rdx
@@ -279,26 +202,7 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
-               	movl	$0x6, %ecx
-               	xorl	%edi, %edi
-               	movq	%rdi, %rdx
-               	movq	%rsi, %rax
-               	movq	%rdx, %r8
-               	xorq	%rax, %r8
-               	testb	$0x1, %cl
-               	cmovneq	%r8, %rdx
-               	movl	%eax, %r8d
-               	shll	%r8d
-               	movl	$0x1d, %r9d
-               	testb	$-0x80, %al
-               	cmoveq	%rdi, %r9
-               	xorl	%r9d, %r8d
-               	movq	%r8, %rax
-               	andq	$0xff, %rax
-               	shrq	%rcx
-               	testq	%rcx, %rcx
-               	jne	<addr>
-               	movb	%dl, <rip> # <addr>
+               	movb	$-0x50, <rip> # <addr>
                	movl	$0x60, %ecx
                	xorl	%edi, %edi
                	movq	%rdi, %rdx
@@ -319,26 +223,7 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
-               	movl	$0x7, %ecx
-               	xorl	%edi, %edi
-               	movq	%rdi, %rdx
-               	movq	%rsi, %rax
-               	movq	%rdx, %r8
-               	xorq	%rax, %r8
-               	testb	$0x1, %cl
-               	cmovneq	%r8, %rdx
-               	movl	%eax, %r8d
-               	shll	%r8d
-               	movl	$0x1d, %r9d
-               	testb	$-0x80, %al
-               	cmoveq	%rdi, %r9
-               	xorl	%r9d, %r8d
-               	movq	%r8, %rax
-               	andq	$0xff, %rax
-               	shrq	%rcx
-               	testq	%rcx, %rcx
-               	jne	<addr>
-               	movb	%dl, <rip> # <addr>
+               	movb	$0x73, <rip> # <addr>
                	movl	$0x70, %ecx
                	xorl	%edi, %edi
                	movq	%rdi, %rdx
@@ -689,8 +574,9 @@ Disassembly of section .text:
                	movl	%esi, %edx
                	shll	%edx
                	movl	$0x1d, %r11d
+               	xorl	%ebx, %ebx
                	testb	$-0x80, %sil
-               	cmoveq	%r8, %r11
+               	cmoveq	%rbx, %r11
                	xorl	%r11d, %edx
                	andl	$0xff, %edx
                	movzbq	0x200(%rcx,%rax), %rsi
@@ -712,9 +598,8 @@ Disassembly of section .text:
                	movl	%esi, %edx
                	shll	%edx
                	movl	$0x1d, %r11d
-               	xorl	%ebx, %ebx
                	testb	$-0x80, %sil
-               	cmoveq	%rbx, %r11
+               	cmoveq	%r8, %r11
                	xorl	%r11d, %edx
                	andl	$0xff, %edx
                	movzbq	(%rcx,%rax), %rsi
@@ -734,58 +619,233 @@ Disassembly of section .text:
                	jge	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%rbp
                	retq
-               	leaq	<rip>, %rdx # <addr>
-               	leaq	0x400(%rdx), %r8
-               	leaq	0x500(%rdx), %rbx
-               	xorl	%ecx, %ecx
                	vmovdqa	<rip>, %ymm0 # <addr>
-               	leaq	0x300(%rdx), %rsi
-               	leaq	0x200(%rdx), %rbp
-               	leaq	0x100(%rdx), %rdi
                	vpxor	%ymm3, %ymm3, %ymm3
-               	leaq	(%rsi,%rcx), %rax
-               	prefetchnta	(%rax)
-               	leaq	(%rsi,%rcx), %rax
-               	vmovdqa	(%rax), %ymm2
+               	prefetchnta	<rip> # <addr>
+               	vmovdqa	<rip>, %ymm2 # <addr>
                	vmovdqa	%ymm2, %ymm4
-               	leaq	(%rbp,%rcx), %rax
-               	vmovdqa	(%rax), %ymm6
-               	leaq	(%rdi,%rcx), %rax
-               	prefetchnta	(%rax)
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
                	vpcmpgtb	%ymm4, %ymm3, %ymm5
                	vpaddb	%ymm4, %ymm4, %ymm4
                	vpand	%ymm0, %ymm5, %ymm5
                	vpxor	%ymm5, %ymm4, %ymm4
                	vpxor	%ymm6, %ymm2, %ymm2
                	vpxor	%ymm6, %ymm4, %ymm4
-               	leaq	(%rdi,%rcx), %rax
-               	vmovdqa	(%rax), %ymm6
-               	leaq	(%rdx,%rcx), %rax
-               	prefetchnta	(%rax)
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
                	vpcmpgtb	%ymm4, %ymm3, %ymm5
                	vpaddb	%ymm4, %ymm4, %ymm4
                	vpand	%ymm0, %ymm5, %ymm5
                	vpxor	%ymm5, %ymm4, %ymm4
                	vpxor	%ymm6, %ymm2, %ymm2
                	vpxor	%ymm6, %ymm4, %ymm4
-               	leaq	(%rdx,%rcx), %rax
-               	vmovdqa	(%rax), %ymm6
+               	vmovdqa	<rip>, %ymm6 # <addr>
                	vpcmpgtb	%ymm4, %ymm3, %ymm5
                	vpaddb	%ymm4, %ymm4, %ymm4
                	vpand	%ymm0, %ymm5, %ymm5
                	vpxor	%ymm5, %ymm4, %ymm4
                	vpxor	%ymm6, %ymm2, %ymm2
                	vpxor	%ymm6, %ymm4, %ymm4
-               	leaq	(%r8,%rcx), %rax
-               	vmovntdq	%ymm2, (%rax)
-               	leaq	(%rbx,%rcx), %rax
-               	vmovntdq	%ymm4, (%rax)
-               	addq	$0x20, %rcx
-               	nopw	%cs:(%rax,%rax)
-               	cmpl	$0x100, %ecx            # imm = 0x100
-               	jb	<addr>
+               	vmovntdq	%ymm2, <rip> # <addr>
+               	vmovntdq	%ymm4, <rip> # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vmovdqa	<rip>, %ymm2 # <addr>
+               	vmovdqa	%ymm2, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovntdq	%ymm2, <rip> # <addr>
+               	vmovntdq	%ymm4, <rip> # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vmovdqa	<rip>, %ymm2 # <addr>
+               	vmovdqa	%ymm2, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovntdq	%ymm2, <rip> # <addr>
+               	vmovntdq	%ymm4, <rip> # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vmovdqa	<rip>, %ymm2 # <addr>
+               	vmovdqa	%ymm2, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovntdq	%ymm2, <rip> # <addr>
+               	vmovntdq	%ymm4, <rip> # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vmovdqa	<rip>, %ymm2 # <addr>
+               	vmovdqa	%ymm2, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovntdq	%ymm2, <rip> # <addr>
+               	vmovntdq	%ymm4, <rip> # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vmovdqa	<rip>, %ymm2 # <addr>
+               	vmovdqa	%ymm2, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovntdq	%ymm2, <rip> # <addr>
+               	vmovntdq	%ymm4, <rip> # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vmovdqa	<rip>, %ymm2 # <addr>
+               	vmovdqa	%ymm2, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovntdq	%ymm2, <rip> # <addr>
+               	vmovntdq	%ymm4, <rip> # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vmovdqa	<rip>, %ymm2 # <addr>
+               	vmovdqa	%ymm2, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	prefetchnta	<rip> # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovdqa	<rip>, %ymm6 # <addr>
+               	vpcmpgtb	%ymm4, %ymm3, %ymm5
+               	vpaddb	%ymm4, %ymm4, %ymm4
+               	vpand	%ymm0, %ymm5, %ymm5
+               	vpxor	%ymm5, %ymm4, %ymm4
+               	vpxor	%ymm6, %ymm2, %ymm2
+               	vpxor	%ymm6, %ymm4, %ymm4
+               	vmovntdq	%ymm2, <rip> # <addr>
+               	vmovntdq	%ymm4, <rip> # <addr>
                	sfence
                	vzeroupper
                	leaq	<rip>, %rcx # <addr>
@@ -796,7 +856,6 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x100, %eax            # imm = 0x100
                	jb	<addr>
                	leaq	<rip>, %rcx # <addr>
@@ -807,6 +866,7 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
+               	nopl	(%rax,%rax)
                	cmpl	$0x100, %eax            # imm = 0x100
                	jb	<addr>
                	vpbroadcastb	<rip>, %ymm7 # <addr>
@@ -911,20 +971,17 @@ Disassembly of section .text:
                	jge	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%rbp
                	retq
-               	leaq	<rip>, %rcx # <addr>
+               	leaq	<rip>, %rdx # <addr>
                	leaq	<rip>, %rax # <addr>
-               	leaq	0x500(%rax), %rdx
                	leaq	0x400(%rax), %rsi
                	xorl	%eax, %eax
                	vpxor	%xmm0, %xmm0, %xmm0
-               	leaq	(%rcx,%rax), %rdi
-               	vmovups	%ymm0, (%rdi)
-               	leaq	(%rdx,%rax), %rdi
-               	vmovups	%ymm0, (%rdi)
-               	leaq	(%rsi,%rax), %rdi
-               	vmovups	%ymm0, (%rdi)
+               	leaq	(%rdx,%rax), %rcx
+               	vmovups	%ymm0, (%rcx)
+               	leaq	(%rsi,%rax), %rcx
+               	vmovups	%ymm0, 0x100(%rcx)
+               	vmovups	%ymm0, (%rcx)
                	addq	$0x20, %rax
                	cmpq	$0x100, %rax            # imm = 0x100
                	jne	<addr>
@@ -1075,6 +1132,7 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
+               	nopl	(%rax,%rax)
                	cmpl	$0x100, %eax            # imm = 0x100
                	jb	<addr>
                	vpbroadcastb	<rip>, %zmm7 # <addr>
@@ -1141,36 +1199,28 @@ Disassembly of section .text:
                	cmpl	%edx, %ebx
                	jne	<addr>
                	incq	%r8
-               	nopl	(%rax)
                	cmpl	$0x100, %r8d            # imm = 0x100
                	jb	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%rbp
                	retq
                	movl	$0x6, %eax
                	popq	%rbx
-               	popq	%rbp
                	retq
                	movl	$0x5, %eax
                	popq	%rbx
-               	popq	%rbp
                	retq
                	movl	$0x4, %eax
                	popq	%rbx
-               	popq	%rbp
                	retq
                	movl	$0x3, %eax
                	popq	%rbx
-               	popq	%rbp
                	retq
                	movl	$0x2, %eax
                	popq	%rbx
-               	popq	%rbp
                	retq
                	movl	$0x1, %eax
                	popq	%rbx
-               	popq	%rbp
                	retq
                	movl	$0x1, %eax
                	xorl	%ecx, %ecx

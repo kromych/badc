@@ -36,7 +36,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v10  Imm(0)                                           -> -
     v11  Imm(0)                                           -> -
     v12  Imm(0)                                           -> -
-    v13  LifetimeEnd(0)                                   -> -
+    v13  Imm(0)                                           -> -
     v14  Imm(0)                                           -> -
     v15  Imm(0)                                           -> -
     v16  BinopI { op=eq, lhs=v6, rhs_imm=42 }             -> x0
@@ -57,8 +57,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v27  Phi { incoming=[b2:v23, b4:v25], kind=I64 }      -> x0
     v28  Imm(0)                                           -> -
     v29  Extend { value=v27, kind=I32 }                   -> -
-    v30  LifetimeEnd(0)                                   -> -
-    v31  LifetimeEnd(-1)                                  -> -
+    v30  Imm(0)                                           -> -
+    v31  Imm(0)                                           -> -
     terminator Return(v27)
   block 4  start_pc=0
     v25  Imm(1)                                           -> x0

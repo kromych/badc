@@ -755,7 +755,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v749 Imm(0)                                           -> -
     v750 Imm(0)                                           -> -
     v751 Imm(0)                                           -> x0
-    v752 LifetimeEnd(0)                                   -> -
+    v752 Imm(0)                                           -> -
     terminator Return(v751)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

@@ -108,20 +108,17 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x2, %eax
                	jge	<addr>
-               	leaq	0x58(%rsp), %rdx
-               	imulq	$0xc, %rax, %rcx
-               	addq	%rcx, %rdx
-               	cmpl	$0x1, (%rdx)
+               	leaq	0x58(%rsp), %rcx
+               	imulq	$0xc, %rax, %rdx
+               	addq	%rdx, %rcx
+               	cmpl	$0x1, (%rcx)
                	jne	<addr>
-               	movq	0x18(%rsp), %r10
-               	cmpq	%r10, 0x4(%rdx)
+               	movq	0x4(%rcx), %rcx
+               	cmpq	0x18(%rsp), %rcx
                	jne	<addr>
                	orl	$0x1, %ebx
                	jmp	<addr>
-               	leaq	0x58(%rsp), %rdx
-               	addq	%rdx, %rcx
-               	movq	0x20(%rsp), %r10
-               	cmpq	%r10, 0x4(%rcx)
+               	cmpq	0x20(%rsp), %rcx
                	jne	<addr>
                	orl	$0x2, %ebx
                	jmp	<addr>

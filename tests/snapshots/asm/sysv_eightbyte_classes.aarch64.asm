@@ -14,18 +14,12 @@ Disassembly of section .text:
                	brk	#0x1
 
 <take_b1>:
-               	fmov	d0, x2
-               	fmov	d1, #10.00000000
-               	fmul	d0, d0, d1
-               	fcvtzs	x0, d0
-               	add	x0, x0, #0xbb8
-               	add	x0, x0, #0x2
+               	mov	x0, #0xbe7              // =3047
                	ret
 
 <take_b2>:
-               	mov	x17, #0x64              // =100
-               	mul	x0, x1, x17
-               	scvtf	d1, x0
+               	adrp	x16, <page>
+               	ldr	d1, [x16, #0x40]
                	fmov	d2, #10.00000000
                	fmadd	d0, d0, d2, d1
                	fcvtzs	x0, d0
@@ -92,7 +86,7 @@ Disassembly of section .text:
                	fcvt	d0, s0
                	fadd	d0, d0, d2
                	adrp	x16, <page>
-               	ldr	d1, [x16, #0x40]
+               	ldr	d1, [x16, #0x48]
                	fcmp	d0, d1
                	b.eq	<addr>
                	mov	x0, #0x9                // =9

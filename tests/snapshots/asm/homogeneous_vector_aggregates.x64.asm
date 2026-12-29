@@ -215,6 +215,7 @@ Disassembly of section .text:
 <main>:
                	subq	$0x98, %rsp
                	subq	$0x80, %rsp
+               	leaq	0x80(%rsp), %r9
                	vmovdqu	<rip>, %xmm0
                	movups	%xmm0, 0x80(%rsp)
                	movups	%xmm0, 0x90(%rsp)
@@ -294,39 +295,39 @@ Disassembly of section .text:
                	movups	%xmm2, 0xc0(%rsp)
                	vpermilps	$0x3, %xmm1, %xmm1 # xmm1 = xmm1[3,0,0,0]
                	movss	<rip>, %xmm2
-               	vfmadd213ss	%xmm2, %xmm1, %xmm0 # xmm0 = (xmm1 * xmm0) + xmm2
-               	cvtss2sd	%xmm0, %xmm0
-               	vaddsd	<rip>, %xmm0, %xmm0
-               	ucomisd	<rip>, %xmm0
+               	vfmadd213ss	%xmm2, %xmm0, %xmm1 # xmm1 = (xmm0 * xmm1) + xmm2
+               	cvtss2sd	%xmm1, %xmm1
+               	vaddsd	<rip>, %xmm1, %xmm1
+               	ucomisd	<rip>, %xmm1
                	jp	<addr>
                	je	<addr>
                	movl	$0x9, %eax
                	addq	$0x80, %rsp
                	addq	$0x98, %rsp
                	retq
-               	movsd	<rip>, %xmm0
-               	movsd	%xmm0, 0xf8(%rsp)
-               	movsd	<rip>, %xmm0
-               	movsd	%xmm0, 0x100(%rsp)
-               	movsd	<rip>, %xmm0
-               	movsd	%xmm0, 0x108(%rsp)
-               	movss	0xf8(%rsp), %xmm0
-               	movss	0x100(%rsp), %xmm1
-               	vmulss	<rip>, %xmm1, %xmm1
-               	vfmadd132ss	<rip>, %xmm1, %xmm0 # xmm0 = (xmm0 * mem) + xmm1
-               	movss	0x10c(%rsp), %xmm1
-               	addss	%xmm1, %xmm0
-               	cvtss2sd	%xmm0, %xmm0
-               	vaddsd	<rip>, %xmm0, %xmm0
-               	ucomisd	<rip>, %xmm0
+               	movsd	<rip>, %xmm1
+               	movsd	%xmm1, 0xf8(%rsp)
+               	movsd	<rip>, %xmm1
+               	movsd	%xmm1, 0x100(%rsp)
+               	movsd	<rip>, %xmm1
+               	movsd	%xmm1, 0x108(%rsp)
+               	movss	0xf8(%rsp), %xmm1
+               	movss	0x100(%rsp), %xmm2
+               	vmulss	<rip>, %xmm2, %xmm2
+               	vfmadd213ss	%xmm2, %xmm0, %xmm1 # xmm1 = (xmm0 * xmm1) + xmm2
+               	movss	0x10c(%rsp), %xmm2
+               	addss	%xmm2, %xmm1
+               	cvtss2sd	%xmm1, %xmm1
+               	vaddsd	<rip>, %xmm1, %xmm1
+               	ucomisd	<rip>, %xmm1
                	jp	<addr>
                	je	<addr>
                	movl	$0xa, %eax
                	addq	$0x80, %rsp
                	addq	$0x98, %rsp
                	retq
-               	movss	0xd4(%rsp), %xmm0
-               	vmulss	<rip>, %xmm0, %xmm0
+               	movss	0xd4(%rsp), %xmm1
+               	vmulss	%xmm0, %xmm1, %xmm0
                	movsd	0xd8(%rsp), %xmm1
                	cvtss2sd	%xmm0, %xmm0
                	vfmadd231sd	<rip>, %xmm1, %xmm0 # xmm0 = (xmm1 * mem) + xmm0
@@ -338,7 +339,6 @@ Disassembly of section .text:
                	addq	$0x80, %rsp
                	addq	$0x98, %rsp
                	retq
-               	leaq	0x80(%rsp), %r9
                	movq	%r9, %r10
                	movups	(%r10), %xmm0
                	movq	%r9, %r10

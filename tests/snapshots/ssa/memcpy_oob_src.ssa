@@ -1,7 +1,7 @@
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=main
 fn ent_pc=5 n_params=0 variadic=false locals=0
-  spill_count=0 gpr_used=[3] fp_used=[]
+  spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   Undef                                            -> -
@@ -9,14 +9,14 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
     v3   Undef                                            -> -
     v4   Imm(0)                                           -> -
     v5   Imm(8)                                           -> -
-    v6   CallExt { binding_idx=13, args=[v5], fp_arg_mask=0x0 } -> x3
+    v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
     v8   Imm(100)                                         -> -
-    v9   CallExt { binding_idx=13, args=[v8], fp_arg_mask=0x0 } -> x0
+    v9   Imm(0)                                           -> -
     v10  Imm(0)                                           -> -
     v11  Imm(0)                                           -> -
     v12  Imm(0)                                           -> -
-    v13  Mcpy { dst=v9, src=v6, size=100, align=1 }       -> -
+    v13  Imm(0)                                           -> -
     v14  Imm(0)                                           -> x0
     terminator Return(v14)
 ; --- SSA dump (ok=true) ent_pc=0 ---

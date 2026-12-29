@@ -31,8 +31,8 @@ fn ent_pc=0 n_params=2 variadic=false locals=2
     v21  Binop { op=add, lhs=v19, rhs=v20 }               -> x0
     v22  Extend { value=v21, kind=I32, nsw }              -> -
     v23  Extend { value=v21, kind=I32 }                   -> -
-    v24  LifetimeEnd(-1)                                  -> -
-    v25  LifetimeEnd(-2)                                  -> -
+    v24  Imm(0)                                           -> -
+    v25  Imm(0)                                           -> -
     terminator Return(v21)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

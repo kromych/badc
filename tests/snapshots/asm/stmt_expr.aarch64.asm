@@ -21,20 +21,14 @@ Disassembly of section .text:
                	ret
 
 <main>:
-               	adrp	x0, <page>
-               	mov	x1, #0x3                // =3
-               	str	w1, [x0, #0x20]
-               	mov	x1, #0x2                // =2
-               	str	w1, [x0, #0x20]
-               	mov	x1, #0x3                // =3
-               	str	w1, [x0, #0x20]
-               	mov	x1, #0x2                // =2
-               	str	w1, [x0, #0x20]
-               	adrp	x0, <page>
-               	ldrsw	x0, [x0, #0x20]
-               	cmp	w0, #0x2
-               	b.eq	<addr>
-               	mov	x0, #0x6                // =6
-               	ret
+               	adrp	x1, <page>
                	mov	x0, #0x0                // =0
+               	mov	x2, #0x3                // =3
+               	str	w2, [x1, #0x20]
+               	mov	x2, #0x2                // =2
+               	str	w2, [x1, #0x20]
+               	mov	x2, #0x3                // =3
+               	str	w2, [x1, #0x20]
+               	mov	x2, #0x2                // =2
+               	str	w2, [x1, #0x20]
                	ret

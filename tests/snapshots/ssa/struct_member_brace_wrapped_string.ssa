@@ -33,8 +33,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=36
     terminator Bnz { cond=v49, target=b6, fall=b5 }   (low word)
   block 5  start_pc=0
     v4   Imm(1)                                           -> x0
-    v5   LifetimeEnd(-36)                                 -> -
-    v6   LifetimeEnd(-33)                                 -> -
+    v5   Imm(0)                                           -> -
+    v6   Imm(0)                                           -> -
     terminator Return(v4)
   block 6  start_pc=0
     v7   ImmData(272)                                     -> -
@@ -73,8 +73,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=36
     terminator Bnz { cond=v64, target=b12, fall=b11 }   (low word)
   block 11  start_pc=0
     v14  Imm(2)                                           -> x0
-    v15  LifetimeEnd(-36)                                 -> -
-    v16  LifetimeEnd(-33)                                 -> -
+    v15  Imm(0)                                           -> -
+    v16  Imm(0)                                           -> -
     terminator Return(v14)
   block 12  start_pc=0
     v17  LocalAddr(-33)                                   -> x0
@@ -109,8 +109,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=36
     terminator Bnz { cond=v82, target=b18, fall=b17 }   (low word)
   block 17  start_pc=0
     v23  Imm(3)                                           -> x0
-    v24  LifetimeEnd(-36)                                 -> -
-    v25  LifetimeEnd(-33)                                 -> -
+    v24  Imm(0)                                           -> -
+    v25  Imm(0)                                           -> -
     terminator Return(v23)
   block 18  start_pc=0
     v26  LocalAddr(-36)                                   -> x0
@@ -152,13 +152,13 @@ fn ent_pc=1 n_params=0 variadic=false locals=36
     terminator Bnz { cond=v97, target=b24, fall=b23 }   (low word)
   block 23  start_pc=0
     v36  Imm(4)                                           -> x0
-    v37  LifetimeEnd(-36)                                 -> -
-    v38  LifetimeEnd(-33)                                 -> -
+    v37  Imm(0)                                           -> -
+    v38  Imm(0)                                           -> -
     terminator Return(v36)
   block 24  start_pc=0
     v39  Imm(0)                                           -> x0
-    v40  LifetimeEnd(-36)                                 -> -
-    v41  LifetimeEnd(-33)                                 -> -
+    v40  Imm(0)                                           -> -
+    v41  Imm(0)                                           -> -
     terminator Return(v39)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

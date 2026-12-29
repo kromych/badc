@@ -26,9 +26,8 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rax
-               	movl	$0x8, %edi
-               	callq	<addr>
+               	subq	$0x28, %rsp
+               	leaq	0x8(%rsp), %rax
                	xorps	%xmm14, %xmm14
                	movups	%xmm14, (%rax)
                	movups	%xmm14, 0x10(%rax)
@@ -38,5 +37,5 @@ Disassembly of section .text:
                	movups	%xmm14, 0x50(%rax)
                	movl	$0x0, 0x60(%rax)
                	xorl	%eax, %eax
-               	popq	%r11
+               	addq	$0x28, %rsp
                	retq

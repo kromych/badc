@@ -34,8 +34,8 @@ Disassembly of section .text:
                	str	x20, [sp, #-0x30]!
                	stp	x29, x30, [sp, #0x20]
                	add	x29, sp, #0x20
-               	mov	x3, #0x100000           // =1048576
-               	add	x17, x3, #0xf
+               	mov	x0, #0x100000           // =1048576
+               	add	x17, x0, #0xf
                	and	x17, x17, #0xfffffffffffffff0
                	mov	x1, sp
                	sub	x1, x1, x17
@@ -49,14 +49,14 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mov	x2, #0x7                // =7
                	strb	w2, [x1, x0]
-               	add	x4, x0, #0x1, lsl #12   // =0x1000
-               	strb	w2, [x1, x4]
-               	add	x4, x0, #0x2, lsl #12   // =0x2000
-               	strb	w2, [x1, x4]
-               	add	x4, x0, #0x3, lsl #12   // =0x3000
-               	strb	w2, [x1, x4]
+               	add	x3, x0, #0x1, lsl #12   // =0x1000
+               	strb	w2, [x1, x3]
+               	add	x3, x0, #0x2, lsl #12   // =0x2000
+               	strb	w2, [x1, x3]
+               	add	x3, x0, #0x3, lsl #12   // =0x3000
+               	strb	w2, [x1, x3]
                	add	x0, x0, #0x4, lsl #12   // =0x4000
-               	cmp	w0, w3
+               	cmp	w0, #0x100, lsl #12     // =0x100000
                	b.lt	<addr>
                	mov	x17, #0xfffff           // =1048575
                	add	x0, x1, x17

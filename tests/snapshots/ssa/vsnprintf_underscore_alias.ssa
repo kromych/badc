@@ -19,7 +19,7 @@ fn ent_pc=0 n_params=3 variadic=true locals=3
     v13  Intrinsic { kind=VaEnd, args=[v12] }             -> x1
     v14  Extend { value=v10, kind=I32 }                   -> -
     v15  Extend { value=v10, kind=I32 }                   -> -
-    v16  LifetimeEnd(-3)                                  -> -
+    v16  Imm(0)                                           -> -
     terminator Return(v10)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=main
@@ -50,11 +50,11 @@ fn ent_pc=1 n_params=0 variadic=false locals=8
     terminator Bz { cond=v14, target=b3, fall=b2 }
   block 2  start_pc=0
     v19  Imm(1)                                           -> x0
-    v20  LifetimeEnd(-8)                                  -> -
+    v20  Imm(0)                                           -> -
     terminator Return(v19)
   block 3  start_pc=0
     v21  Imm(0)                                           -> x0
-    v22  LifetimeEnd(-8)                                  -> -
+    v22  Imm(0)                                           -> -
     terminator Return(v21)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

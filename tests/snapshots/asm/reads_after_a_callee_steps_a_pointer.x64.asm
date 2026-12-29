@@ -26,10 +26,33 @@ Disassembly of section .text:
                	int3
 
 <clear>:
+               	xorl	%eax, %eax
+               	leaq	-0x20(%rsi), %rcx
+               	cmpq	$0x7fffffdf, %rcx       # imm = 0x7FFFFFDF
+               	ja	<addr>
+               	movq	%rsi, %rax
+               	andq	$-0x10, %rax
+               	movq	%rax, %rdx
+               	shlq	%rdx
+               	xorl	%ecx, %ecx
+               	vpxor	%xmm0, %xmm0, %xmm0
+               	leaq	(%rdi,%rcx), %r8
+               	vmovups	%ymm0, (%r8)
+               	addq	$0x20, %rcx
+               	cmpq	%rdx, %rcx
+               	jne	<addr>
+               	vzeroupper
+               	andq	$0xf, %rsi
+               	movq	%rax, %rcx
+               	shlq	%rcx
+               	addq	%rdi, %rcx
                	subq	$0x1, %rsi
                	jb	<addr>
-               	addq	$0x2, %rdi
-               	movw	$0x0, -0x2(%rdi)
+               	movw	$0x0, %cs:(%rcx)
+               	incq	%rax
+               	movq	%rax, %rcx
+               	shlq	%rcx
+               	addq	%rdi, %rcx
                	subq	$0x1, %rsi
                	jae	<addr>
                	retq

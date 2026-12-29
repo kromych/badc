@@ -172,13 +172,13 @@ Disassembly of section .text:
                	imulq	%rcx, %rdi
                	addq	$0x5, %rdi
                	movq	%rdi, 0x120(%rsp,%rax,8)
-               	leaq	0x3(%rax), %rsi
-               	imull	$0x25, %esi, %edi
-               	subl	$0x384, %edi            # imm = 0x384
-               	movl	%edi, 0x1c(%rsp,%rax,4)
-               	imulq	%rcx, %rsi
-               	addq	$0x5, %rsi
-               	movq	%rsi, 0x128(%rsp,%rax,8)
+               	leaq	0x3(%rax), %rdi
+               	imull	$0x25, %edi, %r8d
+               	subl	$0x384, %r8d            # imm = 0x384
+               	movl	%r8d, 0x1c(%rsp,%rax,4)
+               	imulq	%rcx, %rdi
+               	leaq	0x5(%rdi), %rdx
+               	movq	%rdx, 0x128(%rsp,%rax,8)
                	addq	$0x4, %rax
                	cmpl	$0x40, %eax
                	jl	<addr>

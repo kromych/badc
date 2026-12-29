@@ -59,7 +59,7 @@ fn ent_pc=0 n_params=2 variadic=true locals=3
     v22  LocalAddr(-3)                                    -> x1
     v23  Intrinsic { kind=VaEnd, args=[v22] }             -> x1
     v24  Imm(0)                                           -> -
-    v25  LifetimeEnd(-3)                                  -> -
+    v25  Imm(0)                                           -> -
     terminator Return(v14)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=fsum
@@ -100,7 +100,7 @@ fn ent_pc=1 n_params=1 variadic=true locals=3
     v25  LocalAddr(-3)                                    -> x0
     v26  Intrinsic { kind=VaEnd, args=[v25] }             -> x0
     v27  Imm(0)                                           -> -
-    v28  LifetimeEnd(-3)                                  -> -
+    v28  Imm(0)                                           -> -
     terminator Return(v10)
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=main

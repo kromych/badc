@@ -27,14 +27,12 @@ Disassembly of section .text:
 
 <post32>:
                	mov	x2, #0x0                // =0
-               	mov	w1, w1
-               	subs	x1, x1, #0x1
+               	subs	w1, w1, #0x1
                	b.lo	<addr>
                	add	x2, x2, x2, lsl #2
                	ldrb	w3, [x0], #0x1
                	add	x2, x2, x3
-               	mov	w1, w1
-               	subs	x1, x1, #0x1
+               	subs	w1, w1, #0x1
                	b.hs	<addr>
                	mov	x0, x2
                	ret
@@ -76,15 +74,38 @@ Disassembly of section .text:
                	ret
 
 <kept>:
+               	mov	x5, x0
+               	mov	x0, #0x0                // =0
                	mov	x3, #0x0                // =0
+               	sub	x4, x1, #0x20
+               	mov	x17, #0xffdf            // =65503
+               	movk	x17, #0x7fff, lsl #16
+               	cmp	x4, x17
+               	b.hi	<addr>
+               	and	x3, x1, #0xfffffffffffffff0
+               	mov	x4, #0x0                // =0
+               	movi	v0.2d, #0000000000000000
+               	ldr	q1, [x5, x4]
+               	uaddlp	v1.8h, v1.16b
+               	uaddlp	v1.4s, v1.8h
+               	uadalp	v0.2d, v1.4s
+               	add	x4, x4, #0x10
+               	cmp	x4, x3
+               	b.ne	<addr>
+               	ext	v1.16b, v0.16b, v0.16b, #0x8
+               	add	v0.2d, v0.2d, v1.2d
+               	mov	x0, v0.d[0]
+               	and	x1, x1, #0xf
+               	add	x4, x5, x3
                	subs	x1, x1, #0x1
                	b.lo	<addr>
-               	ldrb	w4, [x0], #0x1
-               	add	x3, x3, x4
+               	ldrb	w4, [x4]
+               	add	x0, x0, x4
+               	add	x3, x3, #0x1
+               	add	x4, x5, x3
                	subs	x1, x1, #0x1
                	b.hs	<addr>
                	str	x1, [x2]
-               	mov	x0, x3
                	ret
 
 <reference>:
@@ -117,8 +138,7 @@ Disassembly of section .text:
                	cmn	x0, #0xfff
                	cset	x3, ne
                	add	x2, x2, x3, lsl #1
-               	mov	x17, #-0x1000           // =-4096
-               	cmp	x0, x17
+               	cmn	x0, #0x1, lsl #12       // =0x1000
                	cset	x3, eq
                	add	x2, x2, x3, lsl #2
                	cmn	w1, #0x1

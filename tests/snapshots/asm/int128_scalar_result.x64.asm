@@ -242,10 +242,10 @@ Disassembly of section .text:
                	xorq	%rbp, %rdx
                	orq	%rdx, %rcx
                	testq	%rcx, %rcx
-               	sete	%cl
-               	movzbq	%cl, %rcx
-               	leal	(%rcx,%rcx,2), %ecx
-               	testl	%ecx, %ecx
+               	sete	%dl
+               	movzbq	%dl, %rdx
+               	leal	(%rdx,%rdx,2), %edx
+               	testl	%edx, %edx
                	je	<addr>
                	movl	$0x7, %eax
                	popq	%rbx
@@ -254,59 +254,22 @@ Disassembly of section .text:
                	popq	%r15
                	addq	$0x18, %rsp
                	retq
-               	movq	%r14, %rcx
-               	orq	%rbx, %rcx
-               	testq	%rcx, %rcx
+               	movq	%r14, %rdx
+               	orq	%rbx, %rdx
+               	testq	%rdx, %rdx
                	je	<addr>
                	testq	%rax, %rax
                	je	<addr>
                	leaq	0x20(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movups	(%rcx), %xmm14
+               	leaq	<rip>, %rdx
+               	movups	(%rdx), %xmm14
                	movups	%xmm14, (%rax)
-               	movq	%r14, %rcx
-               	xorq	%r15, %rcx
-               	movq	%rbx, %rdx
-               	xorq	%rbp, %rdx
-               	orq	%rdx, %rcx
                	testq	%rcx, %rcx
                	setne	%cl
                	movzbq	%cl, %rcx
                	cmpl	$0x1e, 0x24(%rsp,%rcx,4)
                	je	<addr>
                	movl	$0xb, %eax
-               	popq	%rbx
-               	popq	%rbp
-               	popq	%r14
-               	popq	%r15
-               	addq	$0x18, %rsp
-               	retq
-               	xorl	%eax, %eax
-               	movq	%rax, %rcx
-               	movq	%rax, %rdx
-               	leaq	0x1(%rax), %rsi
-               	cmpq	%rax, %rsi
-               	setb	%al
-               	movzbq	%al, %rax
-               	addq	%rax, %rcx
-               	incl	%edx
-               	movq	%rsi, %rax
-               	testq	%rcx, %rcx
-               	sete	%sil
-               	movzbq	%sil, %rsi
-               	cmpq	$0x5, %rax
-               	setb	%dil
-               	movzbq	%dil, %rdi
-               	andq	%rdi, %rsi
-               	testq	%rsi, %rsi
-               	jne	<addr>
-               	cmpl	$0x5, %edx
-               	jne	<addr>
-               	xorq	$0x5, %rax
-               	orq	%rcx, %rax
-               	testq	%rax, %rax
-               	je	<addr>
-               	movl	$0xe, %eax
                	popq	%rbx
                	popq	%rbp
                	popq	%r14

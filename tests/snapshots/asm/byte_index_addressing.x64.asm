@@ -223,7 +223,6 @@ Disassembly of section .text:
                	movb	$-0x22, <rip> # <addr>
                	movb	$-0x9, <rip> # <addr>
                	movb	$-0x11, <rip> # <addr>
-               	movb	$0x8, <rip> # <addr>
                	movb	$0x0, <rip> # <addr>
                	movb	$0x19, <rip> # <addr>
                	movb	$0x11, <rip> # <addr>

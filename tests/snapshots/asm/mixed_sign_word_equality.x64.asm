@@ -46,49 +46,48 @@ Disassembly of section .text:
                	movl	(%rax,%rbx,4), %edi
                	callq	<addr>
                	cmpl	$0x51, %ebp
+               	sete	%dl
+               	movzbq	%dl, %rdx
+               	leaq	<rip>, %rcx # <addr>
+               	movl	(%rcx,%rbx,4), %ecx
+               	cmpl	$0x51, %ecx
                	sete	%sil
                	movzbq	%sil, %rsi
-               	leaq	<rip>, %rdx # <addr>
-               	movl	(%rdx,%rbx,4), %ecx
-               	cmpl	$0x51, %ecx
-               	sete	%dil
-               	movzbq	%dil, %rdi
-               	cmpl	%edi, %esi
+               	cmpl	%esi, %edx
                	jne	<addr>
                	cmpl	$-0x1, %ebp
+               	sete	%dl
+               	movzbq	%dl, %rdx
+               	cmpl	$-0x1, %ecx
                	sete	%sil
                	movzbq	%sil, %rsi
-               	cmpl	$-0x1, %ecx
-               	sete	%dil
-               	movzbq	%dil, %rdi
-               	cmpl	%edi, %esi
+               	cmpl	%esi, %edx
                	jne	<addr>
                	cmpl	$-0x1, %eax
+               	sete	%dl
+               	movzbq	%dl, %rdx
+               	cmpl	$-0x1, %ecx
                	sete	%sil
                	movzbq	%sil, %rsi
-               	cmpl	$-0x1, %ecx
-               	sete	%cl
-               	movzbq	%cl, %rcx
-               	cmpl	%ecx, %esi
+               	cmpl	%esi, %edx
                	jne	<addr>
                	cmpl	%eax, %ebp
                	jne	<addr>
                	cmpl	$0x80000000, %eax       # imm = 0x80000000
-               	sete	%cl
-               	movzbq	%cl, %rcx
-               	movl	(%rdx,%rbx,4), %eax
-               	cmpl	$0x80000000, %eax       # imm = 0x80000000
-               	sete	%dl
-               	movzbq	%dl, %rdx
-               	cmpl	%edx, %ecx
-               	jne	<addr>
-               	cmpl	$0x80000000, %ebp       # imm = 0x80000000
-               	sete	%cl
-               	movzbq	%cl, %rcx
-               	cmpl	$0x80000000, %eax       # imm = 0x80000000
                	sete	%al
                	movzbq	%al, %rax
-               	cmpl	%eax, %ecx
+               	cmpl	$0x80000000, %ecx       # imm = 0x80000000
+               	sete	%dl
+               	movzbq	%dl, %rdx
+               	cmpl	%edx, %eax
+               	jne	<addr>
+               	cmpl	$0x80000000, %ebp       # imm = 0x80000000
+               	sete	%al
+               	movzbq	%al, %rax
+               	cmpl	$0x80000000, %ecx       # imm = 0x80000000
+               	sete	%cl
+               	movzbq	%cl, %rcx
+               	cmpl	%ecx, %eax
                	jne	<addr>
                	incq	%rbx
                	cmpl	$0x6, %ebx

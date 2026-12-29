@@ -57,17 +57,17 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	subq	$0x38, %rsp
+               	subq	$0x28, %rsp
                	subq	$0x30, %rsp
                	movl	<rip>, %edi # <addr>
                	movq	$-0x7, %rax
                	movl	$0xb2d05e00, %ecx       # imm = 0xB2D05E00
-               	movq	%rax, 0x50(%rsp)
-               	movq	%rcx, 0x58(%rsp)
+               	movq	%rax, 0x40(%rsp)
+               	movq	%rcx, 0x48(%rsp)
                	leal	0x9(%rdi), %ecx
-               	movsbq	0x50(%rsp), %rdx
+               	movsbq	0x40(%rsp), %rdx
                	addq	$0x18574, %rdx          # imm = 0x18574
-               	movl	0x58(%rsp), %esi
+               	movl	0x48(%rsp), %esi
                	movslq	%ecx, %rcx
                	addq	$0x64b, %rcx            # imm = 0x64B
                	addq	%rdx, %rcx
@@ -78,7 +78,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x30, %rsp
-               	addq	$0x38, %rsp
+               	addq	$0x28, %rsp
                	retq
                	movq	<rip>, %r10 # <addr>
                	movq	%r10, 0x38(%rsp)
@@ -100,9 +100,9 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x30, %rsp
-               	addq	$0x38, %rsp
+               	addq	$0x28, %rsp
                	retq
                	movl	$0x2a, %eax
                	addq	$0x30, %rsp
-               	addq	$0x38, %rsp
+               	addq	$0x28, %rsp
                	retq

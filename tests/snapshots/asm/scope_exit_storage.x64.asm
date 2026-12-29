@@ -201,7 +201,6 @@ Disassembly of section .text:
 
 <release>:
                	pushq	%rax
-               	movq	(%rdi), %rdi
                	testq	%rdi, %rdi
                	je	<addr>
                	movl	0x200(%rdi), %esi
@@ -213,14 +212,13 @@ Disassembly of section .text:
                	retq
 
 <crc_shape>:
-               	subq	$0x238, %rsp            # imm = 0x238
+               	subq	$0x228, %rsp            # imm = 0x228
                	testl	%edi, %edi
                	jne	<addr>
                	leaq	(%rsp), %rdi
                	movl	$0x7, %esi
                	callq	<addr>
                	leaq	(%rsp), %rdi
-               	movq	%rdi, 0x220(%rsp)
                	testq	%rdi, %rdi
                	je	<addr>
                	movl	$0x7, %esi
@@ -231,12 +229,11 @@ Disassembly of section .text:
                	movq	%rdx, %r10
                	cmovneq	%rcx, %r10
                	movq	%r10, 0x218(%rsp)
-               	leaq	0x220(%rsp), %rdi
+               	leaq	(%rsp), %rdi
                	callq	<addr>
                	movq	0x218(%rsp), %rax
-               	addq	$0x238, %rsp            # imm = 0x238
+               	addq	$0x228, %rsp            # imm = 0x228
                	retq
-               	leaq	0x220(%rsp), %rdi
                	callq	<addr>
                	leaq	(%rsp), %rdi
                	movl	$0x9, %esi
@@ -249,7 +246,7 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	cmoveq	%rdx, %rcx
                	movq	%rcx, %rax
-               	addq	$0x238, %rsp            # imm = 0x238
+               	addq	$0x228, %rsp            # imm = 0x228
                	retq
                	cmpl	$0x1, %edi
                	jne	<addr>
@@ -257,7 +254,6 @@ Disassembly of section .text:
                	movl	$0x8, %esi
                	callq	<addr>
                	leaq	(%rsp), %rdi
-               	movq	%rdi, 0x228(%rsp)
                	testq	%rdi, %rdi
                	je	<addr>
                	movl	$0x8, %esi
@@ -268,12 +264,11 @@ Disassembly of section .text:
                	movq	%rdx, %r10
                	cmovneq	%rcx, %r10
                	movq	%r10, 0x218(%rsp)
-               	leaq	0x228(%rsp), %rdi
+               	leaq	(%rsp), %rdi
                	callq	<addr>
                	movq	0x218(%rsp), %rax
-               	addq	$0x238, %rsp            # imm = 0x238
+               	addq	$0x228, %rsp            # imm = 0x228
                	retq
-               	leaq	0x228(%rsp), %rdi
                	callq	<addr>
                	jmp	<addr>
 

@@ -190,20 +190,17 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movsbq	(%rsp,%rax), %rcx
                	movsbq	0x10(%rsp,%rax), %rdx
-               	addl	%edx, %ecx
-               	movsbq	%cl, %rcx
-               	movsbq	(%rsp,%rax), %rdx
-               	movsbq	0x10(%rsp,%rax), %rsi
-               	subl	%esi, %edx
-               	movsbq	%dl, %rdx
-               	xorl	%edx, %ecx
-               	movsbq	(%rsp,%rax), %rdx
-               	movsbq	0x10(%rsp,%rax), %rsi
-               	andl	%esi, %edx
-               	orl	%edx, %ecx
-               	movsbq	0x40(%rsp,%rax), %rdx
-               	movsbq	%cl, %rcx
-               	cmpl	%ecx, %edx
+               	leal	(%rcx,%rdx), %esi
+               	movsbq	%sil, %rsi
+               	movl	%ecx, %edi
+               	subl	%edx, %edi
+               	movsbq	%dil, %rdi
+               	xorl	%edi, %esi
+               	andl	%edx, %ecx
+               	orl	%ecx, %esi
+               	movsbq	0x40(%rsp,%rax), %rcx
+               	movsbq	%sil, %rdx
+               	cmpl	%edx, %ecx
                	jne	<addr>
                	incq	%rax
                	cmpl	$0x10, %eax
@@ -215,12 +212,11 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movswq	0x20(%rsp,%rax,2), %rcx
                	movswq	0x30(%rsp,%rax,2), %rdx
-               	subl	%edx, %ecx
-               	movswq	0x20(%rsp,%rax,2), %rdx
-               	movswq	0x30(%rsp,%rax,2), %rsi
-               	imull	%esi, %edx
-               	movswq	%dx, %rdx
+               	movl	%ecx, %esi
+               	subl	%edx, %esi
+               	imull	%edx, %ecx
                	movswq	%cx, %rcx
+               	movswq	%si, %rdx
                	addl	%edx, %ecx
                	movswq	0x40(%rsp,%rax,2), %rdx
                	movswq	%cx, %rcx

@@ -77,8 +77,7 @@ Disassembly of section .text:
                	str	x1, [sp, #0x20]
                	add	x1, sp, #0x20
                	ldapr	x1, [x1]
-               	mov	x17, #0x1000            // =4096
-               	cmp	x1, x17
+               	cmp	x1, #0x1, lsl #12       // =0x1000
                	b.eq	<addr>
                	mov	x0, #0x5                // =5
                	add	sp, sp, #0x30

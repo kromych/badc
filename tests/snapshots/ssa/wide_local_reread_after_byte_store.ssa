@@ -92,8 +92,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v70  Phi { incoming=[b2:v66, b4:v68], kind=I64 }      -> x0
     v71  Imm(0)                                           -> -
     v72  Extend { value=v70, kind=I32 }                   -> -
-    v73  LifetimeEnd(-16)                                 -> -
-    v74  LifetimeEnd(-13)                                 -> -
+    v73  Imm(0)                                           -> -
+    v74  Imm(0)                                           -> -
     terminator Return(v70)
   block 4  start_pc=0
     v68  Imm(1)                                           -> x0

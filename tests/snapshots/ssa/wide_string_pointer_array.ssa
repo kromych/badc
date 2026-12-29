@@ -17,8 +17,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v9   Load { addr=v1, disp=0, kind=I64 pc_rel }        -> -
     v10  Imm(28)                                          -> -
     v11  BinopI { op=add, lhs=v3, rhs_imm=28 }            -> -
-    v12  Load { addr=v3, disp=28, kind=I32 }              -> x0
-    v13  BinopI { op=eq, lhs=v12, rhs_imm=66 }            -> x0 [cmp32]
+    v12  Load { addr=v3, disp=28, kind=I32 }              -> x1
+    v13  BinopI { op=eq, lhs=v12, rhs_imm=66 }            -> x1 [cmp32]
     v14  BinopI { op=ne, lhs=v13, rhs_imm=0 }             -> - [cmp32]
     v15  Imm(0)                                           -> -
     v16  Imm(0)                                           -> -
@@ -32,11 +32,11 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v20  ImmData(128)                                     -> -
     v21  Imm(8)                                           -> -
     v22  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> -
-    v23  Load { addr=v1, disp=8, kind=I64 pc_rel }        -> x0
+    v23  Load { addr=v1, disp=8, kind=I64 pc_rel }        -> x1
     v24  Imm(28)                                          -> -
     v25  BinopI { op=add, lhs=v23, rhs_imm=28 }           -> -
-    v26  Load { addr=v23, disp=28, kind=I32 }             -> x1
-    v27  BinopI { op=eq, lhs=v26, rhs_imm=70 }            -> x1 [cmp32]
+    v26  Load { addr=v23, disp=28, kind=I32 }             -> x2
+    v27  BinopI { op=eq, lhs=v26, rhs_imm=70 }            -> x2 [cmp32]
     v28  Imm(0)                                           -> -
     v29  Imm(0)                                           -> -
     terminator Bz { cond=v27, target=b6, fall=b4 }
@@ -47,8 +47,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v33  Load { addr=v1, disp=8, kind=I64 pc_rel }        -> -
     v34  Imm(32)                                          -> -
     v35  BinopI { op=add, lhs=v23, rhs_imm=32 }           -> -
-    v36  Load { addr=v23, disp=32, kind=I32 }             -> x1
-    v37  BinopI { op=eq, lhs=v36, rhs_imm=108 }           -> x1 [cmp32]
+    v36  Load { addr=v23, disp=32, kind=I32 }             -> x2
+    v37  BinopI { op=eq, lhs=v36, rhs_imm=108 }           -> x2 [cmp32]
     v38  BinopI { op=ne, lhs=v37, rhs_imm=0 }             -> - [cmp32]
     v39  Imm(0)                                           -> -
     v40  Imm(0)                                           -> -
@@ -63,8 +63,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v47  Load { addr=v1, disp=8, kind=I64 pc_rel }        -> -
     v48  Imm(48)                                          -> -
     v49  BinopI { op=add, lhs=v23, rhs_imm=48 }           -> -
-    v50  Load { addr=v23, disp=48, kind=I32 }             -> x0
-    v51  BinopI { op=eq, lhs=v50, rhs_imm=121 }           -> x0 [cmp32]
+    v50  Load { addr=v23, disp=48, kind=I32 }             -> x2
+    v51  BinopI { op=eq, lhs=v50, rhs_imm=121 }           -> x2 [cmp32]
     v52  BinopI { op=ne, lhs=v51, rhs_imm=0 }             -> - [cmp32]
     v53  Imm(0)                                           -> -
     v54  Imm(0)                                           -> -
@@ -78,10 +78,10 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v58  ImmData(128)                                     -> -
     v59  Imm(16)                                          -> -
     v60  BinopI { op=add, lhs=v1, rhs_imm=16 }            -> -
-    v61  Load { addr=v1, disp=16, kind=I64 pc_rel }       -> x0
+    v61  Load { addr=v1, disp=16, kind=I64 pc_rel }       -> x2
     v62  Imm(0)                                           -> -
-    v63  Load { addr=v61, disp=0, kind=I32 }              -> x1
-    v64  BinopI { op=eq, lhs=v63, rhs_imm=67 }            -> x1 [cmp32]
+    v63  Load { addr=v61, disp=0, kind=I32 }              -> x6
+    v64  BinopI { op=eq, lhs=v63, rhs_imm=67 }            -> x6 [cmp32]
     v65  Imm(0)                                           -> -
     terminator Bz { cond=v64, target=b10, fall=b8 }
   block 8  start_pc=0
@@ -91,8 +91,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v69  Load { addr=v1, disp=16, kind=I64 pc_rel }       -> -
     v70  Imm(4)                                           -> -
     v71  BinopI { op=add, lhs=v61, rhs_imm=4 }            -> -
-    v72  Load { addr=v61, disp=4, kind=I32 }              -> x1
-    v73  BinopI { op=eq, lhs=v72, rhs_imm=68 }            -> x1 [cmp32]
+    v72  Load { addr=v61, disp=4, kind=I32 }              -> x6
+    v73  BinopI { op=eq, lhs=v72, rhs_imm=68 }            -> x6 [cmp32]
     v74  BinopI { op=ne, lhs=v73, rhs_imm=0 }             -> - [cmp32]
     v75  Imm(0)                                           -> -
     v76  Imm(0)                                           -> -
@@ -107,7 +107,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v83  Load { addr=v1, disp=16, kind=I64 pc_rel }       -> -
     v84  Imm(8)                                           -> -
     v85  BinopI { op=add, lhs=v61, rhs_imm=8 }            -> -
-    v86  Load { addr=v61, disp=8, kind=I32 }              -> x1
+    v86  Load { addr=v61, disp=8, kind=I32 }              -> x6
     v87  BinopI { op=eq, lhs=v86, rhs_imm=0 }             -> - [cmp32]
     v88  BinopI { op=ne, lhs=v87, rhs_imm=0 }             -> - [cmp32]
     v89  Imm(0)                                           -> -
@@ -121,11 +121,11 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
   block 11  start_pc=0
     v94  ImmData(128)                                     -> -
     v95  Imm(0)                                           -> -
-    v96  Load { addr=v1, disp=0, kind=I64 pc_rel }        -> x2
+    v96  Load { addr=v1, disp=0, kind=I64 pc_rel }        -> -
     v97  Imm(8)                                           -> -
     v98  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> -
-    v99  Load { addr=v1, disp=8, kind=I64 pc_rel }        -> x1
-    v100 Binop { op=eq, lhs=v96, rhs=v99 }                -> x2
+    v99  Load { addr=v1, disp=8, kind=I64 pc_rel }        -> -
+    v100 Binop { op=eq, lhs=v3, rhs=v23 }                 -> x0
     v101 Imm(0)                                           -> -
     terminator Bnz { cond=v100, target=b13, fall=b12 }
   block 12  start_pc=0
@@ -136,7 +136,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v106 Imm(16)                                          -> -
     v107 BinopI { op=add, lhs=v1, rhs_imm=16 }            -> -
     v108 Load { addr=v1, disp=16, kind=I64 pc_rel }       -> -
-    v109 Binop { op=eq, lhs=v99, rhs=v61 }                -> x0
+    v109 Binop { op=eq, lhs=v23, rhs=v61 }                -> x0
     v110 Imm(0)                                           -> -
     v111 Imm(0)                                           -> -
     v112 Imm(0)                                           -> -

@@ -25,7 +25,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v19  LoadLocal { off=-1, kind=I32 }                   -> x0
     v20  Extend { value=v19, kind=I32 }                   -> -
     v21  Extend { value=v19, kind=I32 }                   -> -
-    v22  LifetimeEnd(-1)                                  -> -
+    v22  Imm(0)                                           -> -
     v23  Extend { value=v19, kind=I32 }                   -> -
     v24  StoreLocal { off=-1, value=v19, kind=I32 }       -> -
     v25  Imm(0)                                           -> -
@@ -42,8 +42,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v38  Copy { value=v33, fp=false }                     -> -
     v39  Imm(0)                                           -> -
     v40  Extend { value=v33, kind=I32 }                   -> -
-    v41  LifetimeEnd(-1)                                  -> -
-    v42  LifetimeEnd(0)                                   -> -
+    v41  Imm(0)                                           -> -
+    v42  Imm(0)                                           -> -
     terminator Return(v33)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

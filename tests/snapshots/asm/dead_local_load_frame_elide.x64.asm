@@ -41,6 +41,7 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x18, %rsp
+               	movl	$0x1, %ecx
                	movw	$0x201, 0x8(%rsp)       # imm = 0x201
                	movw	$0x403, 0xa(%rsp)       # imm = 0x403
                	movw	$0x605, 0xc(%rsp)       # imm = 0x605
@@ -50,7 +51,7 @@ Disassembly of section .text:
                	movabsq	$0x102030405060708, %r11 # imm = 0x102030405060708
                	cmpq	%r11, %rax
                	je	<addr>
-               	movl	$0x1, %eax
+               	movq	%rcx, %rax
                	addq	$0x18, %rsp
                	retq
                	leaq	0x8(%rsp), %rdi

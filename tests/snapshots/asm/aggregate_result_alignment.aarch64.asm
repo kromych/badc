@@ -18,9 +18,8 @@ Disassembly of section .text:
                	str	x22, [sp, #0x10]
                	stp	x29, x30, [sp, #0x60]
                	add	x29, sp, #0x60
-               	sxtw	x20, w0
-               	mov	x21, x1
-               	add	x17, x20, #0xf
+               	sxtw	x21, w0
+               	add	x17, x21, #0xf
                	and	x17, x17, #0xfffffffffffffff0
                	mov	x22, sp
                	sub	x22, x22, x17
@@ -31,68 +30,68 @@ Disassembly of section .text:
                	subs	x17, x17, #0x1
                	b.ne	<addr>
                	mov	sp, x22
-               	and	x1, x21, #0xff
+               	and	x20, x1, #0xff
                	mov	x0, x22
-               	mov	x2, x20
+               	mov	x2, x21
+               	mov	x1, x20
                	bl	<addr>
-               	and	x1, x21, #0xff
                	sub	x0, x29, #0x40
-               	sturb	w1, [x29, #-0x40]
-               	sturb	w1, [x29, #-0x3f]
-               	sturb	w1, [x29, #-0x3e]
-               	sturb	w1, [x29, #-0x3d]
-               	sturb	w1, [x29, #-0x3c]
-               	sturb	w1, [x29, #-0x3b]
-               	sturb	w1, [x29, #-0x3a]
-               	sturb	w1, [x29, #-0x39]
-               	sturb	w1, [x29, #-0x38]
-               	sturb	w1, [x29, #-0x37]
-               	sturb	w1, [x29, #-0x36]
-               	sturb	w1, [x29, #-0x35]
-               	sturb	w1, [x29, #-0x34]
-               	sturb	w1, [x29, #-0x33]
-               	sturb	w1, [x29, #-0x32]
-               	sturb	w1, [x29, #-0x31]
-               	sturb	w1, [x29, #-0x30]
-               	sturb	w1, [x29, #-0x2f]
-               	sturb	w1, [x29, #-0x2e]
-               	sturb	w1, [x29, #-0x2d]
-               	sturb	w1, [x29, #-0x2c]
-               	sturb	w1, [x29, #-0x2b]
-               	sturb	w1, [x29, #-0x2a]
-               	sturb	w1, [x29, #-0x29]
-               	sturb	w1, [x29, #-0x28]
-               	sturb	w1, [x29, #-0x27]
-               	sturb	w1, [x29, #-0x26]
-               	sturb	w1, [x29, #-0x25]
-               	sturb	w1, [x29, #-0x24]
-               	sturb	w1, [x29, #-0x23]
-               	sturb	w1, [x29, #-0x22]
-               	sturb	w1, [x29, #-0x21]
+               	sturb	w20, [x29, #-0x40]
+               	sturb	w20, [x29, #-0x3f]
+               	sturb	w20, [x29, #-0x3e]
+               	sturb	w20, [x29, #-0x3d]
+               	sturb	w20, [x29, #-0x3c]
+               	sturb	w20, [x29, #-0x3b]
+               	sturb	w20, [x29, #-0x3a]
+               	sturb	w20, [x29, #-0x39]
+               	sturb	w20, [x29, #-0x38]
+               	sturb	w20, [x29, #-0x37]
+               	sturb	w20, [x29, #-0x36]
+               	sturb	w20, [x29, #-0x35]
+               	sturb	w20, [x29, #-0x34]
+               	sturb	w20, [x29, #-0x33]
+               	sturb	w20, [x29, #-0x32]
+               	sturb	w20, [x29, #-0x31]
+               	sturb	w20, [x29, #-0x30]
+               	sturb	w20, [x29, #-0x2f]
+               	sturb	w20, [x29, #-0x2e]
+               	sturb	w20, [x29, #-0x2d]
+               	sturb	w20, [x29, #-0x2c]
+               	sturb	w20, [x29, #-0x2b]
+               	sturb	w20, [x29, #-0x2a]
+               	sturb	w20, [x29, #-0x29]
+               	sturb	w20, [x29, #-0x28]
+               	sturb	w20, [x29, #-0x27]
+               	sturb	w20, [x29, #-0x26]
+               	sturb	w20, [x29, #-0x25]
+               	sturb	w20, [x29, #-0x24]
+               	sturb	w20, [x29, #-0x23]
+               	sturb	w20, [x29, #-0x22]
+               	sturb	w20, [x29, #-0x21]
                	and	x0, x0, #0xf
-               	sub	x2, x29, #0x20
-               	sturb	w1, [x29, #-0x20]
-               	sturb	w1, [x29, #-0x1f]
-               	sturb	w1, [x29, #-0x1e]
-               	sturb	w1, [x29, #-0x1d]
-               	sturb	w1, [x29, #-0x1c]
-               	sturb	w1, [x29, #-0x1b]
-               	sturb	w1, [x29, #-0x1a]
-               	sturb	w1, [x29, #-0x19]
-               	sturb	w1, [x29, #-0x18]
-               	sturb	w1, [x29, #-0x17]
-               	sturb	w1, [x29, #-0x16]
-               	sturb	w1, [x29, #-0x15]
-               	sturb	w1, [x29, #-0x14]
-               	sturb	w1, [x29, #-0x13]
-               	sturb	w1, [x29, #-0x12]
-               	sturb	w1, [x29, #-0x11]
-               	and	x2, x2, #0xf
-               	add	x0, x0, x2
-               	sub	x2, x20, #0x1
-               	ldrb	w2, [x22, w2, sxtw]
-               	add	x0, x0, x2
-               	sub	x0, x0, x1
+               	sub	x1, x29, #0x20
+               	sturb	w20, [x29, #-0x20]
+               	sturb	w20, [x29, #-0x1f]
+               	sturb	w20, [x29, #-0x1e]
+               	sturb	w20, [x29, #-0x1d]
+               	sturb	w20, [x29, #-0x1c]
+               	sturb	w20, [x29, #-0x1b]
+               	sturb	w20, [x29, #-0x1a]
+               	sturb	w20, [x29, #-0x19]
+               	sturb	w20, [x29, #-0x18]
+               	sturb	w20, [x29, #-0x17]
+               	sturb	w20, [x29, #-0x16]
+               	sturb	w20, [x29, #-0x15]
+               	sturb	w20, [x29, #-0x14]
+               	sturb	w20, [x29, #-0x13]
+               	sturb	w20, [x29, #-0x12]
+               	sturb	w20, [x29, #-0x11]
+               	and	x1, x1, #0xf
+               	add	x0, x0, x1
+               	sub	x1, x21, #0x1
+               	ldrb	w1, [x22, w1, sxtw]
+               	add	x0, x0, x1
+               	sub	x0, x0, x20
                	sub	sp, x29, #0x60
                	ldp	x29, x30, [sp, #0x60]
                	ldr	x22, [sp, #0x10]

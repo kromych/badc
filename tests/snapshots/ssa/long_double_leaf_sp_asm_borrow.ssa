@@ -25,7 +25,7 @@ fn ent_pc=1 n_params=1 variadic=false locals=0
     v10  BinopI { op=add, lhs=v3, rhs_imm=8 }             -> -
     v11  LoadLocal { off=-3, disp=8, kind=I64 }           -> x0
     v12  Store { addr=v3, disp=8, value=v11, kind=I64 pc_rel } -> -
-    v13  LifetimeEnd(-3)                                  -> -
+    v13  Imm(0)                                           -> -
     terminator Return
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=narrows
@@ -79,7 +79,7 @@ fn ent_pc=3 n_params=0 variadic=false locals=16
     v27  BinopI { op=lt, lhs=v24, rhs_imm=16 }            -> x6 [cmp32]
     terminator Bz { cond=v27, target=b6, fall=b4 }
   block 6  start_pc=0
-    v23  LifetimeEnd(-16)                                 -> -
+    v23  Imm(0)                                           -> -
     terminator Return(v25)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=widens
@@ -134,7 +134,7 @@ fn ent_pc=4 n_params=1 variadic=false locals=16
     v28  BinopI { op=lt, lhs=v25, rhs_imm=16 }            -> x6 [cmp32]
     terminator Bz { cond=v28, target=b6, fall=b4 }
   block 6  start_pc=0
-    v24  LifetimeEnd(-16)                                 -> -
+    v24  Imm(0)                                           -> -
     terminator Return(v26)
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=main

@@ -67,17 +67,26 @@ Disassembly of section .text:
                	ret
 
 <triangle>:
-               	mov	x3, x0
-               	mov	x0, #0x0                // =0
-               	mov	x1, x0
-               	mov	x2, x0
-               	ldrsw	x4, [x3, x0, lsl #2]
-               	add	x2, x2, x4
-               	add	x1, x1, #0x1
-               	add	x0, x0, x1
-               	cmp	w1, #0xb
-               	b.lt	<addr>
-               	mov	x0, x2
+               	ldpsw	x1, x2, [x0]
+               	add	x1, x1, x2
+               	ldrsw	x2, [x0, #0xc]
+               	add	x1, x1, x2
+               	ldrsw	x2, [x0, #0x18]
+               	add	x1, x1, x2
+               	ldrsw	x2, [x0, #0x28]
+               	add	x1, x1, x2
+               	ldrsw	x2, [x0, #0x3c]
+               	add	x1, x1, x2
+               	ldrsw	x2, [x0, #0x54]
+               	add	x1, x1, x2
+               	ldrsw	x2, [x0, #0x70]
+               	add	x1, x1, x2
+               	ldrsw	x2, [x0, #0x90]
+               	add	x1, x1, x2
+               	ldrsw	x2, [x0, #0xb4]
+               	add	x1, x1, x2
+               	ldrsw	x0, [x0, #0xdc]
+               	add	x0, x1, x0
                	ret
 
 <upto>:
@@ -213,15 +222,20 @@ Disassembly of section .text:
                	ret
 
 <hash>:
-               	mov	x2, #0x7                // =7
-               	mov	x1, #0x0                // =0
-               	mov	x3, #0x1f               // =31
-               	ldrb	w4, [x0, x1]
-               	madd	x2, x2, x3, x4
-               	add	x1, x1, #0x1
-               	cmp	w1, #0x5
-               	b.lt	<addr>
-               	sxtw	x0, w2
+               	ldrb	w1, [x0]
+               	add	x1, x1, #0xd9
+               	mov	x2, #0x1f               // =31
+               	ldrb	w3, [x0, #0x1]
+               	madd	x1, x1, x2, x3
+               	mov	x2, #0x1f               // =31
+               	ldrb	w3, [x0, #0x2]
+               	madd	x1, x1, x2, x3
+               	mov	x2, #0x1f               // =31
+               	ldrb	w3, [x0, #0x3]
+               	madd	x1, x1, x2, x3
+               	mov	x2, #0x1f               // =31
+               	ldrb	w0, [x0, #0x4]
+               	madd	x0, x1, x2, x0
                	ret
 
 <main>:
@@ -431,24 +445,22 @@ Disassembly of section .text:
                	bl	<addr>
                	ldr	x2, [sp, #0x8]
                	mov	x1, #0x0                // =0
-               	adrp	x4, <page>
-               	add	x4, x4, <lo12>
                	mov	x3, #0x0                // =0
                	add	x3, x3, x3, lsl #1
-               	ldrsw	x5, [x2, x1, lsl #2]
-               	add	x3, x3, x5
-               	add	x5, x1, #0x1
+               	ldrsw	x4, [x2, x1, lsl #2]
+               	add	x3, x3, x4
+               	add	x4, x1, #0x1
                	add	x3, x3, x3, lsl #1
-               	ldrsw	x5, [x2, x5, lsl #2]
-               	add	x3, x3, x5
-               	add	x5, x1, #0x2
+               	ldrsw	x4, [x2, x4, lsl #2]
+               	add	x3, x3, x4
+               	add	x4, x1, #0x2
                	add	x3, x3, x3, lsl #1
-               	ldrsw	x5, [x2, x5, lsl #2]
-               	add	x3, x3, x5
-               	add	x5, x1, #0x3
+               	ldrsw	x4, [x2, x4, lsl #2]
+               	add	x3, x3, x4
+               	add	x4, x1, #0x3
                	add	x3, x3, x3, lsl #1
-               	ldrsw	x5, [x4, x5, lsl #2]
-               	add	x3, x3, x5
+               	ldrsw	x4, [x2, x4, lsl #2]
+               	add	x3, x3, x4
                	add	x1, x1, #0x4
                	cmp	w1, #0x40
                	b.lt	<addr>

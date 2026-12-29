@@ -1976,7 +1976,7 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     terminator Bz { cond=v105, target=b62, fall=b85 }   (low word)
   block 62  start_pc=0
     v113 BinopI { op=and, lhs=v97, rhs_imm=4294967295 }   -> -
-    v114 BinopI { op=or, lhs=v102, rhs_imm=1 }            -> -
+    v114 BinopI { op=or, lhs=v97, rhs_imm=1 }             -> -
     v115 BinopI { op=and, lhs=v103, rhs_imm=4294967295 }  -> -
     v116 BitCount { op=Clz, value=v103, width=4 }         -> x8
     v117 Imm(32)                                          -> -

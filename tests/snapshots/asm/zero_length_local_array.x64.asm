@@ -30,10 +30,16 @@ Disassembly of section .text:
                	cmpl	$0x0, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
-               	testq	%rax, %rax
-               	je	<addr>
                	addq	$0x28, %rsp
                	retq
+               	leaq	0x10(%rsp), %rcx
+               	movl	$0x5, %eax
+               	movabsq	$0x600000005, %rdx      # imm = 0x600000005
+               	movq	%rdx, 0x10(%rsp)
+               	movl	$0x7, 0x18(%rsp)
+               	leaq	0x8(%rsp), %rdx
+               	cmpq	%rcx, %rdx
+               	je	<addr>
                	cmpl	$0x0, <rip> # <addr>
                	je	<addr>
                	movl	$0x9, %eax
@@ -47,13 +53,3 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	addq	$0x28, %rsp
                	retq
-               	leaq	0x10(%rsp), %rcx
-               	movl	$0x5, %eax
-               	movabsq	$0x600000005, %rdx      # imm = 0x600000005
-               	movq	%rdx, 0x10(%rsp)
-               	movl	$0x7, 0x18(%rsp)
-               	leaq	0x8(%rsp), %rdx
-               	cmpq	%rcx, %rdx
-               	je	<addr>
-               	xorl	%eax, %eax
-               	jmp	<addr>

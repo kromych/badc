@@ -69,10 +69,5 @@ Disassembly of section .text:
                	jmp	<addr>
 
 <main>:
-               	xorl	%eax, %eax
-               	movq	%rax, %rcx
-               	addl	%ecx, %eax
-               	incl	%ecx
-               	cmpl	$0xa, %ecx
-               	jl	<addr>
+               	movl	$0x2d, %eax
                	retq

@@ -90,7 +90,7 @@ fn ent_pc=0 n_params=1 variadic=false locals=0
     v76  LoadLocal { off=-15, kind=I64 }                  -> x0
     v77  Imm(0)                                           -> -
     v78  BinopI { op=add, lhs=v1, rhs_imm=3 }             -> -
-    v79  Extend { value=v27, kind=I32, nsw }              -> -
+    v79  Extend { value=v78, kind=I32, nsw }              -> -
     v80  Binop { op=ne, lhs=v76, rhs=v28 }                -> x0
     v81  Imm(0)                                           -> -
     v82  Imm(0)                                           -> -
@@ -104,9 +104,9 @@ fn ent_pc=0 n_params=1 variadic=false locals=0
     v88  Load { addr=v84, disp=0, kind=I32 pc_rel }       -> -
     terminator Jmp(b6)
   block 6  start_pc=0
-    v89  LifetimeEnd(-15)                                 -> -
-    v90  LifetimeEnd(-14)                                 -> -
-    v91  LifetimeEnd(-13)                                 -> -
+    v89  Imm(0)                                           -> -
+    v90  Imm(0)                                           -> -
+    v91  Imm(0)                                           -> -
     terminator Return
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=probe_odd
@@ -213,9 +213,9 @@ fn ent_pc=1 n_params=1 variadic=false locals=1
     v87  Load { addr=v83, disp=0, kind=I32 pc_rel }       -> -
     terminator Jmp(b6)
   block 6  start_pc=0
-    v88  LifetimeEnd(-16)                                 -> -
-    v89  LifetimeEnd(-15)                                 -> -
-    v90  LifetimeEnd(-14)                                 -> -
+    v88  Imm(0)                                           -> -
+    v89  Imm(0)                                           -> -
+    v90  Imm(0)                                           -> -
     terminator Return
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=walk
@@ -310,7 +310,7 @@ fn ent_pc=2 n_params=1 variadic=false locals=12
     v107 BinopI { op=shl, lhs=v105, rhs_imm=3 }           -> x1
     v108 Binop { op=add, lhs=v101, rhs=v107 }             -> x0
     v109 Load { addr=v108, disp=0, kind=I64, volatile }   -> x0
-    v110 LifetimeEnd(-3)                                  -> -
+    v110 Imm(0)                                           -> -
     terminator Jmp(b6)
   block 6  start_pc=0
     v88  LocalAddr(-6)                                    -> x1
@@ -322,7 +322,7 @@ fn ent_pc=2 n_params=1 variadic=false locals=12
     v94  BinopI { op=shl, lhs=v92, rhs_imm=3 }            -> x0
     v95  Binop { op=add, lhs=v88, rhs=v94 }               -> x0
     v96  Load { addr=v95, disp=0, kind=I64, volatile }    -> x0
-    v97  LifetimeEnd(-6)                                  -> -
+    v97  Imm(0)                                           -> -
     terminator Jmp(b7)
   block 7  start_pc=0
     v63  LocalAddr(-9)                                    -> x1
@@ -334,7 +334,7 @@ fn ent_pc=2 n_params=1 variadic=false locals=12
     v69  BinopI { op=shl, lhs=v67, rhs_imm=3 }            -> x0
     v70  Binop { op=add, lhs=v63, rhs=v69 }               -> x0
     v71  Load { addr=v70, disp=0, kind=I64, volatile }    -> x0
-    v72  LifetimeEnd(-9)                                  -> -
+    v72  Imm(0)                                           -> -
     terminator Jmp(b8)
   block 8  start_pc=0
     v36  LocalAddr(-12)                                   -> x1
@@ -348,7 +348,7 @@ fn ent_pc=2 n_params=1 variadic=false locals=12
     v44  BinopI { op=shl, lhs=v42, rhs_imm=3 }            -> x0
     v45  Binop { op=add, lhs=v36, rhs=v44 }               -> x0
     v46  Load { addr=v45, disp=0, kind=I64, volatile }    -> x0
-    v47  LifetimeEnd(-12)                                 -> -
+    v47  Imm(0)                                           -> -
     terminator Return
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=main

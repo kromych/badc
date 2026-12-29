@@ -14,6 +14,7 @@ Disassembly of section .text:
                	brk	#0x1
 
 <via_param>:
+               	mov	x0, #0x3                // =3
                	ret
 
 <via_global>:
@@ -30,6 +31,7 @@ Disassembly of section .text:
                	ret
 
 <store_through>:
+               	mov	x1, #0x3                // =3
                	str	x1, [x0]
                	ret
 
@@ -53,12 +55,6 @@ Disassembly of section .text:
                	bl	<addr>
                	mov	x0, #0x3                // =3
                	bl	<addr>
-               	cmp	x0, #0x3
-               	b.eq	<addr>
-               	mov	x0, #0x1                // =1
-               	add	sp, sp, #0x20
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	bl	<addr>
                	cmp	x0, #0x7
                	b.eq	<addr>

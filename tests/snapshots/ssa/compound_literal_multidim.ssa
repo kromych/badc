@@ -121,8 +121,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=5
     v115 BinopI { op=add, lhs=v18, rhs_imm=3 }            -> -
     v116 Imm(2)                                           -> -
     v117 BinopI { op=add, lhs=v115, rhs_imm=2 }           -> -
-    v118 Load { addr=v18, disp=5, kind=I8 }               -> x0
-    v119 Binop { op=add, lhs=v102, rhs=v118 }             -> x0
+    v118 Load { addr=v18, disp=5, kind=I8 }               -> x2
+    v119 Binop { op=add, lhs=v102, rhs=v118 }             -> x1
     v120 Extend { value=v119, kind=I32, nsw }             -> -
     v121 Extend { value=v119, kind=I32 }                  -> -
     v122 Imm(2)                                           -> -
@@ -136,17 +136,17 @@ fn ent_pc=1 n_params=0 variadic=false locals=5
     v130 Imm(2)                                           -> -
     v131 Imm(0)                                           -> -
     v132 Extend { value=v119, kind=I32 }                  -> -
-    v133 BinopI { op=ne, lhs=v119, rhs_imm=21 }           -> x0 [cmp32]
+    v133 BinopI { op=ne, lhs=v119, rhs_imm=21 }           -> x1 [cmp32]
     v134 Imm(0)                                           -> -
     terminator Bnz { cond=v133, target=b2, fall=b1 }
   block 1  start_pc=0
     v135 ImmData(144)                                     -> -
-    v136 Load { addr=v17, disp=0, kind=I64 pc_rel }       -> x0
+    v136 Load { addr=v17, disp=0, kind=I64 pc_rel }       -> -
     v137 Imm(3)                                           -> -
-    v138 BinopI { op=add, lhs=v136, rhs_imm=3 }           -> -
+    v138 BinopI { op=add, lhs=v18, rhs_imm=3 }            -> -
     v139 Imm(2)                                           -> -
-    v140 BinopI { op=add, lhs=v136, rhs_imm=5 }           -> -
-    v141 Load { addr=v136, disp=5, kind=I8 }              -> x0
+    v140 BinopI { op=add, lhs=v18, rhs_imm=5 }            -> -
+    v141 Load { addr=v18, disp=5, kind=I8 }               -> x0
     v142 BinopI { op=ne, lhs=v141, rhs_imm=6 }            -> x0 [cmp32]
     v143 Imm(0)                                           -> -
     v144 Imm(0)                                           -> -

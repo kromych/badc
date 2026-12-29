@@ -73,8 +73,7 @@ Disassembly of section .text:
                	cmp	w0, w17
                	b.ne	<addr>
                	umov	w0, v0.h[4]
-               	mov	x17, #0x8000            // =32768
-               	cmp	w0, w17
+               	cmp	w0, #0x8, lsl #12       // =0x8000
                	b.ne	<addr>
                	umov	w0, v0.h[7]
                	cmp	w0, #0x7
@@ -137,8 +136,7 @@ Disassembly of section .text:
                	ret
                	ldrh	w0, [sp, #0x10]
                	ldr	q0, [sp, #0x10]
-               	mov	x17, #0xf000            // =61440
-               	cmp	w0, w17
+               	cmp	w0, #0xf, lsl #12       // =0xf000
                	b.ne	<addr>
                	umov	w0, v0.h[3]
                	mov	x17, #0x3579            // =13689
@@ -179,8 +177,7 @@ Disassembly of section .text:
                	cmp	w0, w17
                	b.ne	<addr>
                	umov	w0, v0.h[4]
-               	mov	x17, #0x8000            // =32768
-               	cmp	w0, w17
+               	cmp	w0, #0x8, lsl #12       // =0x8000
                	b.ne	<addr>
                	umov	w0, v0.h[7]
                	cmp	w0, #0x8
@@ -254,8 +251,7 @@ Disassembly of section .text:
                	cmp	w0, w17
                	b.ne	<addr>
                	umov	w0, v0.h[4]
-               	mov	x17, #0x8000            // =32768
-               	cmp	w0, w17
+               	cmp	w0, #0x8, lsl #12       // =0x8000
                	b.ne	<addr>
                	umov	w0, v0.h[7]
                	cmp	w0, #0x4

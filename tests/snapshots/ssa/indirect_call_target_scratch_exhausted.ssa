@@ -130,27 +130,27 @@ fn ent_pc=1 n_params=16 variadic=false locals=26
     v124 BinopI { op=add, lhs=v120, rhs_imm=8 }           -> -
     v125 LoadLocal { off=-2, disp=8, kind=I64 }           -> x1
     v126 Binop { op=add, lhs=v122, rhs=v125 }             -> x0
-    v127 LifetimeEnd(-2)                                  -> -
-    v128 LifetimeEnd(-4)                                  -> -
-    v129 LifetimeEnd(-6)                                  -> -
-    v130 LifetimeEnd(-8)                                  -> -
-    v131 LifetimeEnd(-10)                                 -> -
-    v132 LifetimeEnd(-12)                                 -> -
-    v133 LifetimeEnd(-14)                                 -> -
-    v134 LifetimeEnd(-16)                                 -> -
-    v135 LifetimeEnd(-18)                                 -> -
-    v136 LifetimeEnd(-20)                                 -> -
-    v137 LifetimeEnd(-22)                                 -> -
-    v138 LifetimeEnd(-24)                                 -> -
-    v139 LifetimeEnd(-26)                                 -> -
-    v140 LifetimeEnd(0)                                   -> -
-    v141 LifetimeEnd(0)                                   -> -
-    v142 LifetimeEnd(0)                                   -> -
+    v127 Imm(0)                                           -> -
+    v128 Imm(0)                                           -> -
+    v129 Imm(0)                                           -> -
+    v130 Imm(0)                                           -> -
+    v131 Imm(0)                                           -> -
+    v132 Imm(0)                                           -> -
+    v133 Imm(0)                                           -> -
+    v134 Imm(0)                                           -> -
+    v135 Imm(0)                                           -> -
+    v136 Imm(0)                                           -> -
+    v137 Imm(0)                                           -> -
+    v138 Imm(0)                                           -> -
+    v139 Imm(0)                                           -> -
+    v140 Imm(0)                                           -> -
+    v141 Imm(0)                                           -> -
+    v142 Imm(0)                                           -> -
     terminator Return(v126)
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=main
 fn ent_pc=2 n_params=0 variadic=false locals=0
-  spill_count=11 gpr_used=[3, 5, 14] fp_used=[]
+  spill_count=11 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ImmCode(ent_pc=0)                                -> -
@@ -159,11 +159,11 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v4   Imm(0)                                           -> -
     v5   Undef                                            -> -
     v6   Imm(0)                                           -> -
-    v7   Imm(0)                                           -> -
+    v7   Imm(0)                                           -> x7
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  Imm(1)                                           -> -
-    v11  ImmData(16)                                      -> -
+    v11  ImmData(16)                                      -> x0
     v12  Imm(0)                                           -> -
     v13  Imm(0)                                           -> -
     v14  Store { addr=v11, disp=0, value=v7, kind=I64 pc_rel } -> -
@@ -278,12 +278,12 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v123 ImmData(16)                                      -> -
     v124 Imm(0)                                           -> -
     v125 Imm(128)                                         -> -
-    v126 Store { addr=v123, disp=128, value=v74, kind=I64 pc_rel } -> -
+    v126 Store { addr=v11, disp=128, value=v74, kind=I64 pc_rel } -> -
     v127 Imm(0)                                           -> -
     v128 Imm(128)                                         -> -
     v129 Imm(2)                                           -> -
     v130 Imm(16)                                          -> -
-    v131 Store { addr=v123, disp=136, value=v130, kind=I64 pc_rel } -> -
+    v131 Store { addr=v11, disp=136, value=v130, kind=I64 pc_rel } -> -
     v132 Imm(0)                                           -> -
     v133 Imm(9)                                           -> -
     v134 Imm(0)                                           -> -
@@ -292,12 +292,12 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v137 ImmData(16)                                      -> -
     v138 Imm(0)                                           -> -
     v139 Imm(144)                                         -> -
-    v140 Store { addr=v123, disp=144, value=v133, kind=I64 pc_rel } -> -
+    v140 Store { addr=v11, disp=144, value=v133, kind=I64 pc_rel } -> -
     v141 Imm(0)                                           -> -
     v142 Imm(144)                                         -> -
     v143 Imm(2)                                           -> -
     v144 Imm(18)                                          -> -
-    v145 Store { addr=v123, disp=152, value=v144, kind=I64 pc_rel } -> -
+    v145 Store { addr=v11, disp=152, value=v144, kind=I64 pc_rel } -> -
     v146 Imm(0)                                           -> -
     v147 Imm(10)                                          -> -
     v148 Imm(0)                                           -> -
@@ -306,12 +306,12 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v151 ImmData(16)                                      -> -
     v152 Imm(0)                                           -> -
     v153 Imm(160)                                         -> -
-    v154 Store { addr=v123, disp=160, value=v88, kind=I64 pc_rel } -> -
+    v154 Store { addr=v11, disp=160, value=v88, kind=I64 pc_rel } -> -
     v155 Imm(0)                                           -> -
     v156 Imm(160)                                         -> -
     v157 Imm(2)                                           -> -
     v158 Imm(20)                                          -> -
-    v159 Store { addr=v123, disp=168, value=v158, kind=I64 pc_rel } -> -
+    v159 Store { addr=v11, disp=168, value=v158, kind=I64 pc_rel } -> -
     v160 Imm(0)                                           -> -
     v161 Imm(11)                                          -> -
     v162 Imm(0)                                           -> -
@@ -320,12 +320,12 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v165 ImmData(16)                                      -> -
     v166 Imm(0)                                           -> -
     v167 Imm(176)                                         -> -
-    v168 Store { addr=v123, disp=176, value=v161, kind=I64 pc_rel } -> -
+    v168 Store { addr=v11, disp=176, value=v161, kind=I64 pc_rel } -> -
     v169 Imm(0)                                           -> -
     v170 Imm(176)                                         -> -
     v171 Imm(2)                                           -> -
     v172 Imm(22)                                          -> -
-    v173 Store { addr=v123, disp=184, value=v172, kind=I64 pc_rel } -> -
+    v173 Store { addr=v11, disp=184, value=v172, kind=I64 pc_rel } -> -
     v174 Imm(0)                                           -> -
     v175 Imm(12)                                          -> -
     v176 Imm(0)                                           -> -
@@ -334,12 +334,12 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v179 ImmData(16)                                      -> -
     v180 Imm(0)                                           -> -
     v181 Imm(192)                                         -> -
-    v182 Store { addr=v123, disp=192, value=v102, kind=I64 pc_rel } -> -
+    v182 Store { addr=v11, disp=192, value=v102, kind=I64 pc_rel } -> -
     v183 Imm(0)                                           -> -
     v184 Imm(192)                                         -> -
     v185 Imm(2)                                           -> -
     v186 Imm(24)                                          -> -
-    v187 Store { addr=v123, disp=200, value=v186, kind=I64 pc_rel } -> -
+    v187 Store { addr=v11, disp=200, value=v186, kind=I64 pc_rel } -> -
     v188 Imm(0)                                           -> -
     v189 Imm(13)                                          -> -
     v190 Imm(0)                                           -> -
@@ -348,26 +348,26 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v193 ImmData(16)                                      -> -
     v194 Imm(0)                                           -> -
     v195 Imm(208)                                         -> -
-    v196 Store { addr=v123, disp=208, value=v189, kind=I64 pc_rel } -> -
+    v196 Store { addr=v11, disp=208, value=v189, kind=I64 pc_rel } -> -
     v197 Imm(0)                                           -> -
     v198 Imm(208)                                         -> -
     v199 Imm(2)                                           -> -
     v200 Imm(26)                                          -> -
-    v201 Store { addr=v123, disp=216, value=v200, kind=I64 pc_rel } -> -
+    v201 Store { addr=v11, disp=216, value=v200, kind=I64 pc_rel } -> -
     v202 Imm(0)                                           -> -
     v203 Imm(14)                                          -> -
     v204 Imm(0)                                           -> -
     v205 Imm(0)                                           -> -
     v206 Imm(1)                                           -> -
-    v207 ImmData(16)                                      -> x0
+    v207 ImmData(16)                                      -> -
     v208 Imm(0)                                           -> -
     v209 Imm(224)                                         -> -
-    v210 Store { addr=v207, disp=224, value=v116, kind=I64 pc_rel } -> -
+    v210 Store { addr=v11, disp=224, value=v116, kind=I64 pc_rel } -> -
     v211 Imm(0)                                           -> -
     v212 Imm(224)                                         -> -
     v213 Imm(2)                                           -> -
     v214 Imm(28)                                          -> -
-    v215 Store { addr=v207, disp=232, value=v214, kind=I64 pc_rel } -> -
+    v215 Store { addr=v11, disp=232, value=v214, kind=I64 pc_rel } -> -
     v216 Imm(0)                                           -> -
     v217 Imm(15)                                          -> -
     v218 Imm(0)                                           -> -
@@ -376,12 +376,12 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v221 ImmData(16)                                      -> -
     v222 Imm(0)                                           -> -
     v223 Imm(240)                                         -> -
-    v224 Store { addr=v207, disp=240, value=v217, kind=I64 pc_rel } -> -
+    v224 Store { addr=v11, disp=240, value=v217, kind=I64 pc_rel } -> -
     v225 Imm(0)                                           -> -
     v226 Imm(240)                                         -> -
     v227 Imm(2)                                           -> -
     v228 Imm(30)                                          -> -
-    v229 Store { addr=v207, disp=248, value=v228, kind=I64 pc_rel } -> -
+    v229 Store { addr=v11, disp=248, value=v228, kind=I64 pc_rel } -> -
     v230 Imm(0)                                           -> -
     v231 Imm(16)                                          -> -
     v232 Imm(0)                                           -> -
@@ -429,52 +429,58 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v274 Imm(48)                                          -> -
     v275 Imm(64)                                          -> -
     v276 Imm(80)                                          -> -
-    v277 BinopI { op=add, lhs=v207, rhs_imm=80 }          -> [spill 0]
+    v277 BinopI { op=add, lhs=v11, rhs_imm=80 }           -> [spill 0]
     v278 Imm(96)                                          -> -
-    v279 BinopI { op=add, lhs=v207, rhs_imm=96 }          -> [spill 1]
+    v279 BinopI { op=add, lhs=v11, rhs_imm=96 }           -> [spill 1]
     v280 Imm(112)                                         -> -
-    v281 BinopI { op=add, lhs=v207, rhs_imm=112 }         -> [spill 2]
+    v281 BinopI { op=add, lhs=v11, rhs_imm=112 }          -> [spill 2]
     v282 Imm(128)                                         -> -
-    v283 BinopI { op=add, lhs=v207, rhs_imm=128 }         -> [spill 3]
+    v283 BinopI { op=add, lhs=v11, rhs_imm=128 }          -> [spill 3]
     v284 Imm(144)                                         -> -
-    v285 BinopI { op=add, lhs=v207, rhs_imm=144 }         -> [spill 4]
+    v285 BinopI { op=add, lhs=v11, rhs_imm=144 }          -> [spill 4]
     v286 Imm(160)                                         -> -
-    v287 BinopI { op=add, lhs=v207, rhs_imm=160 }         -> [spill 5]
+    v287 BinopI { op=add, lhs=v11, rhs_imm=160 }          -> [spill 5]
     v288 Imm(176)                                         -> -
-    v289 BinopI { op=add, lhs=v207, rhs_imm=176 }         -> [spill 6]
+    v289 BinopI { op=add, lhs=v11, rhs_imm=176 }          -> [spill 6]
     v290 Imm(192)                                         -> -
-    v291 BinopI { op=add, lhs=v207, rhs_imm=192 }         -> [spill 7]
+    v291 BinopI { op=add, lhs=v11, rhs_imm=192 }          -> [spill 7]
     v292 Imm(208)                                         -> -
-    v293 BinopI { op=add, lhs=v207, rhs_imm=208 }         -> [spill 8]
+    v293 BinopI { op=add, lhs=v11, rhs_imm=208 }          -> [spill 8]
     v294 Imm(224)                                         -> -
-    v295 BinopI { op=add, lhs=v207, rhs_imm=224 }         -> [spill 9]
+    v295 BinopI { op=add, lhs=v11, rhs_imm=224 }          -> [spill 9]
     v296 Imm(240)                                         -> -
-    v297 BinopI { op=add, lhs=v207, rhs_imm=240 }         -> [spill 10]
+    v297 BinopI { op=add, lhs=v11, rhs_imm=240 }          -> [spill 10]
     v298 Imm(0)                                           -> -
-    v299 Load { addr=v207, disp=0, kind=I64 pc_rel }      -> x7
-    v300 Load { addr=v207, disp=8, kind=I64 pc_rel }      -> x6
-    v301 Load { addr=v207, disp=16, kind=I64 pc_rel }     -> x2
-    v302 Load { addr=v207, disp=24, kind=I64 pc_rel }     -> x1
-    v303 Load { addr=v207, disp=32, kind=I64 pc_rel }     -> x8
-    v304 Load { addr=v207, disp=40, kind=I64 pc_rel }     -> x9
-    v305 Load { addr=v207, disp=48, kind=I64 pc_rel }     -> x0
-    v306 Load { addr=v207, disp=56, kind=I64 pc_rel }     -> x3
-    v307 Load { addr=v207, disp=64, kind=I64 pc_rel }     -> x5
-    v308 Load { addr=v207, disp=72, kind=I64 pc_rel }     -> x14
-    v309 AggParts { desc=0, parts=[v299, v300], fp_mask=0x0 } -> -
-    v310 AggParts { desc=0, parts=[v301, v302], fp_mask=0x0 } -> -
-    v311 AggParts { desc=0, parts=[v303, v304], fp_mask=0x0 } -> -
-    v312 AggParts { desc=0, parts=[v305, v306], fp_mask=0x0 } -> -
-    v313 AggParts { desc=0, parts=[v307, v308], fp_mask=0x0 } -> -
-    v314 Call { target_pc=1, args=[v309, v310, v311, v312, v313, v277, v279, v281, v283, v285, v287, v289, v291, v293, v295, v297], fixed_args=16, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v315 BinopI { op=ne, lhs=v314, rhs_imm=360 }          -> x0
-    terminator Bz { cond=v315, target=b2, fall=b1 }
+    v299 Load { addr=v11, disp=0, kind=I64 pc_rel }       -> -
+    v300 Load { addr=v11, disp=8, kind=I64 pc_rel }       -> -
+    v301 Load { addr=v11, disp=16, kind=I64 pc_rel }      -> -
+    v302 Load { addr=v11, disp=24, kind=I64 pc_rel }      -> -
+    v303 Load { addr=v11, disp=32, kind=I64 pc_rel }      -> -
+    v304 Load { addr=v11, disp=40, kind=I64 pc_rel }      -> -
+    v305 Load { addr=v11, disp=48, kind=I64 pc_rel }      -> -
+    v306 Load { addr=v11, disp=56, kind=I64 pc_rel }      -> -
+    v307 Load { addr=v11, disp=64, kind=I64 pc_rel }      -> -
+    v308 Load { addr=v11, disp=72, kind=I64 pc_rel }      -> -
+    v309 AggParts { desc=0, parts=[v7, v7], fp_mask=0x0 } -> -
+    v310 Imm(1)                                           -> x2
+    v311 Imm(2)                                           -> x1
+    v312 AggParts { desc=0, parts=[v310, v311], fp_mask=0x0 } -> -
+    v313 Imm(4)                                           -> x9
+    v314 AggParts { desc=0, parts=[v311, v313], fp_mask=0x0 } -> -
+    v315 Imm(3)                                           -> x0
+    v316 Imm(6)                                           -> x6
+    v317 AggParts { desc=0, parts=[v315, v316], fp_mask=0x0 } -> -
+    v318 Imm(8)                                           -> x8
+    v319 AggParts { desc=0, parts=[v313, v318], fp_mask=0x0 } -> -
+    v320 Call { target_pc=1, args=[v309, v312, v314, v317, v319, v277, v279, v281, v283, v285, v287, v289, v291, v293, v295, v297], fixed_args=16, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v321 BinopI { op=ne, lhs=v320, rhs_imm=360 }          -> x0
+    terminator Bz { cond=v321, target=b2, fall=b1 }
   block 1  start_pc=0
-    v317 Imm(2)                                           -> x0
-    terminator Return(v317)
+    v323 Imm(2)                                           -> x0
+    terminator Return(v323)
   block 2  start_pc=0
-    v318 Imm(0)                                           -> x0
-    terminator Return(v318)
+    v324 Imm(0)                                           -> x0
+    terminator Return(v324)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

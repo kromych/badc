@@ -96,68 +96,19 @@ Disassembly of section .text:
                	retq
 
 <aes128_known_answer>:
-               	subq	$0xb8, %rsp
+               	pushq	%rax
                	vmovdqu	<rip>, %xmm0 # <addr>
-               	movups	%xmm0, (%rsp)
-               	vmovdqu	<rip>, %xmm0 # <addr>
-               	movups	%xmm0, 0x10(%rsp)
-               	vmovdqu	<rip>, %xmm0 # <addr>
-               	movups	%xmm0, 0x20(%rsp)
-               	vmovdqu	<rip>, %xmm0 # <addr>
-               	movups	%xmm0, 0x30(%rsp)
-               	vmovdqu	<rip>, %xmm0 # <addr>
-               	movups	%xmm0, 0x40(%rsp)
-               	vmovdqu	<rip>, %xmm0 # <addr>
-               	movups	%xmm0, 0x50(%rsp)
-               	vmovdqu	<rip>, %xmm0 # <addr>
-               	movups	%xmm0, 0x60(%rsp)
-               	vmovdqu	<rip>, %xmm0 # <addr>
-               	movups	%xmm0, 0x70(%rsp)
-               	vmovdqu	<rip>, %xmm0 # <addr>
-               	movups	%xmm0, 0x80(%rsp)
-               	vmovdqu	<rip>, %xmm0 # <addr>
-               	movups	%xmm0, 0x90(%rsp)
-               	leaq	(%rsp), %rcx
-               	vmovdqu	<rip>, %xmm0 # <addr>
-               	movups	%xmm0, 0xa0(%rsp)
-               	movups	(%rsp), %xmm0
-               	vpxor	<rip>, %xmm0, %xmm0 # <addr>
-               	movl	$0x1, %eax
-               	movq	%rax, %rdx
-               	shlq	$0x4, %rdx
-               	addq	%rcx, %rdx
-               	movups	(%rdx), %xmm1
-               	vaesenc	%xmm1, %xmm0, %xmm0
-               	incq	%rax
-               	cmpl	$0xa, %eax
-               	jl	<addr>
-               	movups	0xa0(%rsp), %xmm1
-               	vaesenclast	%xmm1, %xmm0, %xmm0
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
                	testl	%eax, %eax
                	jne	<addr>
                	xorl	%eax, %eax
-               	addq	$0xb8, %rsp
+               	popq	%r11
                	retq
-               	leaq	(%rsp), %rcx
-               	movups	0xa0(%rsp), %xmm0
-               	vpxor	<rip>, %xmm0, %xmm0 # <addr>
-               	movl	$0x9, %eax
-               	movq	%rax, %rdx
-               	shlq	$0x4, %rdx
-               	addq	%rcx, %rdx
-               	movups	(%rdx), %xmm1
-               	aesimc	%xmm1, %xmm1
-               	vaesdec	%xmm1, %xmm0, %xmm0
-               	decq	%rax
-               	testl	%eax, %eax
-               	jg	<addr>
-               	movups	(%rsp), %xmm1
-               	vaesdeclast	%xmm1, %xmm0, %xmm0
+               	vmovdqu	<rip>, %xmm0 # <addr>
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
-               	addq	$0xb8, %rsp
+               	popq	%r11
                	retq
 
 <main>:

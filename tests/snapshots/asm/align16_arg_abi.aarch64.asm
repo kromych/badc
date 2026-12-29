@@ -306,7 +306,8 @@ Disassembly of section .text:
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldp	x6, x7, [sp, #0x30]
+               	ldr	x6, [sp, #0x30]
+               	mov	x7, #0x5                // =5
                	mov	x16, #0x3               // =3
                	str	x16, [sp]
                	mov	x0, #0x1                // =1
@@ -322,7 +323,8 @@ Disassembly of section .text:
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldp	x6, x7, [sp, #0x40]
+               	mov	x6, #0x28               // =40
+               	mov	x7, #-0x2               // =-2
                	mov	x16, #0x6               // =6
                	str	x16, [sp]
                	mov	x0, #0x5                // =5
@@ -383,7 +385,8 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	fmov	d0, #2.00000000
-               	ldp	x2, x3, [sp, #0x30]
+               	ldr	x2, [sp, #0x30]
+               	mov	x3, #0x5                // =5
                	mov	x0, #0x1                // =1
                	mov	x4, #0x3                // =3
                	bl	<addr>
@@ -395,7 +398,8 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	fmov	d0, #-1.00000000
-               	ldp	x2, x3, [sp, #0x40]
+               	mov	x2, #0x28               // =40
+               	mov	x3, #-0x2               // =-2
                	mov	x0, #0x4                // =4
                	mov	x4, #0x5                // =5
                	bl	<addr>
@@ -405,7 +409,8 @@ Disassembly of section .text:
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldp	x2, x3, [sp, #0x30]
+               	ldr	x2, [sp, #0x30]
+               	mov	x3, #0x5                // =5
                	mov	x0, #0x1                // =1
                	mov	x4, #0x2                // =2
                	bl	<addr>

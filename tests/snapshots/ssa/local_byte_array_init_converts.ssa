@@ -114,9 +114,9 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v90  Imm(0)                                           -> -
     v91  Imm(0)                                           -> -
     v92  Imm(0)                                           -> x0
-    v93  LifetimeEnd(0)                                   -> -
-    v94  LifetimeEnd(0)                                   -> -
-    v95  LifetimeEnd(-1)                                  -> -
+    v93  Imm(0)                                           -> -
+    v94  Imm(0)                                           -> -
+    v95  Imm(0)                                           -> -
     terminator Return(v92)
   block 6  start_pc=0
     v105 Imm(1)                                           -> -
@@ -124,9 +124,9 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v107 BinopI { op=add, lhs=v22, rhs_imm=1 }            -> x0
     v108 Extend { value=v107, kind=I32, nsw }             -> -
     v109 Extend { value=v107, kind=I32 }                  -> -
-    v110 LifetimeEnd(0)                                   -> -
-    v111 LifetimeEnd(0)                                   -> -
-    v112 LifetimeEnd(-1)                                  -> -
+    v110 Imm(0)                                           -> -
+    v111 Imm(0)                                           -> -
+    v112 Imm(0)                                           -> -
     terminator Return(v107)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

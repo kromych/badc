@@ -205,25 +205,25 @@ Disassembly of section .text:
                	addq	$0x40, %rsp
                	retq
                	movsbq	-0x7(%rax), %rdx
-               	addl	%edx, %ecx
-               	cmpl	$0x12, %ecx
+               	addl	%ecx, %edx
+               	cmpl	$0x12, %edx
                	je	<addr>
                	movl	$0x5, %eax
                	addq	$0x10, %rsp
                	popq	%rbx
                	addq	$0x40, %rsp
                	retq
-               	movsbq	(%r9), %rcx
-               	movsbq	0xa(%r9), %rdx
-               	addl	%edx, %ecx
-               	cmpl	$0xe, %ecx
+               	movsbq	(%r9), %rdx
+               	movsbq	0xa(%r9), %rsi
+               	addl	%esi, %edx
+               	cmpl	$0xe, %edx
                	je	<addr>
                	movl	$0x6, %eax
                	addq	$0x10, %rsp
                	popq	%rbx
                	addq	$0x40, %rsp
                	retq
-               	movzbq	-0x1(%rax), %rcx
+               	andq	$0xff, %rcx
                	movsbq	%cl, %rdx
                	cmpl	$0xc, %edx
                	je	<addr>

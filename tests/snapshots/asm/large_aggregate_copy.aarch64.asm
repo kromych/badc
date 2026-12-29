@@ -44,8 +44,6 @@ Disassembly of section .text:
                	mov	x17, #0x2328            // =9000
                	cmp	w0, w17
                	b.lt	<addr>
-               	mov	x0, #0x4d2              // =1234
-               	str	w0, [sp, #0x2328]
                	ldrb	w0, [sp]
                	add	x16, sp, #0x2, lsl #12  // =0x2000
                	ldrb	w1, [x16]

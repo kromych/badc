@@ -230,13 +230,13 @@ fn ent_pc=5 n_params=0 variadic=false locals=15
     v212 ImmData(265)                                     -> -
     v213 CallExt { binding_idx=55, args=[v212, v207, v209, v211], fp_arg_mask=0x0 } -> x0
     v214 Imm(0)                                           -> x0
-    v215 LifetimeEnd(-11)                                 -> -
-    v216 LifetimeEnd(-12)                                 -> -
-    v217 LifetimeEnd(-10)                                 -> -
-    v218 LifetimeEnd(-13)                                 -> -
-    v219 LifetimeEnd(-14)                                 -> -
-    v220 LifetimeEnd(-15)                                 -> -
-    v221 LifetimeEnd(-8)                                  -> -
+    v215 Imm(0)                                           -> -
+    v216 Imm(0)                                           -> -
+    v217 Imm(0)                                           -> -
+    v218 Imm(0)                                           -> -
+    v219 Imm(0)                                           -> -
+    v220 Imm(0)                                           -> -
+    v221 Imm(0)                                           -> -
     terminator Return(v214)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

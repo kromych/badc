@@ -32,18 +32,18 @@ Disassembly of section .text:
                	movl	%eax, 0x38(%rsp)
                	movq	%rax, %rcx
                	cpuid
-               	movq	%rax, %r8
+               	movq	%rax, %rdi
                	movq	%rbx, %r9
                	leaq	0x38(%rsp), %rsi
                	xorl	%eax, %eax
                	cpuid
-               	movq	%rax, %rdi
+               	movq	%rax, %r8
                	testq	%rsi, %rsi
                	je	<addr>
                	movl	%ebx, 0x38(%rsp)
-               	testl	%edi, %edi
+               	testl	%r8d, %r8d
                	je	<addr>
-               	cmpl	%r8d, %edi
+               	cmpl	%edi, %r8d
                	jne	<addr>
                	cmpl	%r9d, 0x38(%rsp)
                	je	<addr>
@@ -60,14 +60,15 @@ Disassembly of section .text:
                	movl	%edx, 0x44(%rsp)
                	movl	%ecx, 0x48(%rsp)
                	movb	%sil, 0x4c(%rsp)
-               	cmpb	$0x20, 0x40(%rsp,%rsi)
+               	movsbq	0x40(%rsp,%rsi), %rdi
+               	cmpl	$0x20, %edi
                	jl	<addr>
-               	cmpb	$0x7e, 0x40(%rsp,%rsi)
+               	cmpl	$0x7e, %edi
                	jg	<addr>
                	incq	%rsi
                	cmpl	$0xc, %esi
                	jl	<addr>
-               	movq	%rdi, 0x28(%rsp)
+               	movq	%r8, 0x28(%rsp)
                	movq	%rcx, 0x20(%rsp)
                	movq	%rdx, 0x18(%rsp)
                	leaq	0x40(%rsp), %rdi
@@ -75,17 +76,17 @@ Disassembly of section .text:
                	callq	<addr>
                	movslq	%eax, %rax
                	movq	%rax, %rbx
-               	movq	0x28(%rsp), %rdi
+               	movq	0x28(%rsp), %r8
                	movq	0x20(%rsp), %rcx
                	movq	0x18(%rsp), %rdx
-               	movq	%rdi, 0x28(%rsp)
+               	movq	%r8, 0x28(%rsp)
                	movq	%rcx, 0x20(%rsp)
                	movq	%rdx, 0x18(%rsp)
                	leaq	0x40(%rsp), %rdi
                	leaq	<rip>, %rsi
                	callq	<addr>
                	movslq	%eax, %rax
-               	movq	0x28(%rsp), %rdi
+               	movq	0x28(%rsp), %r8
                	movq	0x20(%rsp), %rcx
                	movq	0x18(%rsp), %rdx
                	testq	%rbx, %rbx
@@ -115,13 +116,13 @@ Disassembly of section .text:
                	movl	$0x80000000, %eax       # imm = 0x80000000
                	xorl	%ecx, %ecx
                	cpuid
-               	movq	%rax, %r8
+               	movq	%rax, %rdi
                	movl	$0x80000000, %eax       # imm = 0x80000000
                	cpuid
                	movq	%rax, %rsi
                	cmpl	$0x80000001, %esi       # imm = 0x80000001
                	jb	<addr>
-               	cmpl	%r8d, %esi
+               	cmpl	%edi, %esi
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%rbx
@@ -130,7 +131,7 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	xorl	%ecx, %ecx
                	cpuid
-               	movq	%rcx, %r8
+               	movq	%rcx, %rdi
                	movq	%rdx, %r9
                	xorl	%eax, %eax
                	cpuid
@@ -139,7 +140,7 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	cpuid
                	movl	%ebx, 0x58(%rsp)
-               	cmpl	%r8d, %ecx
+               	cmpl	%edi, %ecx
                	jne	<addr>
                	cmpl	%r9d, %edx
                	jne	<addr>
@@ -164,13 +165,13 @@ Disassembly of section .text:
                	movl	%ebx, 0x58(%rsp)
                	testl	$0x20000000, %edx       # imm = 0x20000000
                	je	<addr>
-               	leal	0x1(%rdi), %r8d
+               	leal	0x1(%r8), %edi
                	movl	$0x80000000, %eax       # imm = 0x80000000
-               	andq	%r8, %rax
+               	andq	%rdi, %rax
                	cpuid
                	testl	%eax, %eax
                	je	<addr>
-               	cmpl	%r8d, %eax
+               	cmpl	%edi, %eax
                	jae	<addr>
                	incl	%esi
                	movl	$0x80000000, %eax       # imm = 0x80000000
@@ -180,7 +181,7 @@ Disassembly of section .text:
                	je	<addr>
                	cmpl	%esi, %eax
                	jae	<addr>
-               	cmpl	$0x7, %edi
+               	cmpl	$0x7, %r8d
                	jb	<addr>
                	movl	$0x7, %eax
                	xorl	%ecx, %ecx
@@ -233,7 +234,7 @@ Disassembly of section .text:
                	popq	%rbx
                	addq	$0x60, %rsp
                	retq
-               	movl	%r8d, %eax
+               	movl	%edi, %eax
                	cpuid
                	movl	%ebx, 0x58(%rsp)
                	jmp	<addr>

@@ -131,8 +131,7 @@ Disassembly of section .text:
                	movq	%rdx, 0x20(%rsp)
                	movq	$0x4000, 0x28(%rsp)     # imm = 0x4000
                	leaq	0x30(%rsp), %rax
-               	movabsq	$-0x3000000000000000, %rcx # imm = 0xD000000000000000
-               	movq	%rcx, 0x30(%rsp)
+               	movq	%rdx, 0x30(%rsp)
                	movq	$0x4000, 0x38(%rsp)     # imm = 0x4000
                	movq	%r9, %r10
                	movq	(%r10), %r11

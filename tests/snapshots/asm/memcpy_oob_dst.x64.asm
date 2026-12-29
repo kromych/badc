@@ -26,26 +26,23 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbx
-               	movl	$0x64, %edi
-               	callq	<addr>
-               	movq	%rax, %rbx
-               	movl	$0x8, %edi
-               	callq	<addr>
-               	movups	(%rbx), %xmm14
-               	movups	%xmm14, (%rax)
-               	movups	0x10(%rbx), %xmm14
-               	movups	%xmm14, 0x10(%rax)
-               	movups	0x20(%rbx), %xmm14
-               	movups	%xmm14, 0x20(%rax)
-               	movups	0x30(%rbx), %xmm14
-               	movups	%xmm14, 0x30(%rax)
-               	movups	0x40(%rbx), %xmm14
-               	movups	%xmm14, 0x40(%rax)
-               	movups	0x50(%rbx), %xmm14
-               	movups	%xmm14, 0x50(%rax)
-               	movl	0x60(%rbx), %r10d
-               	movl	%r10d, 0x60(%rax)
+               	subq	$0x78, %rsp
+               	leaq	0x8(%rsp), %rax
+               	leaq	(%rsp), %rcx
+               	movups	(%rax), %xmm14
+               	movups	%xmm14, (%rcx)
+               	movups	0x10(%rax), %xmm14
+               	movups	%xmm14, 0x10(%rcx)
+               	movups	0x20(%rax), %xmm14
+               	movups	%xmm14, 0x20(%rcx)
+               	movups	0x30(%rax), %xmm14
+               	movups	%xmm14, 0x30(%rcx)
+               	movups	0x40(%rax), %xmm14
+               	movups	%xmm14, 0x40(%rcx)
+               	movups	0x50(%rax), %xmm14
+               	movups	%xmm14, 0x50(%rcx)
+               	movl	0x60(%rax), %r10d
+               	movl	%r10d, 0x60(%rcx)
                	xorl	%eax, %eax
-               	popq	%rbx
+               	addq	$0x78, %rsp
                	retq

@@ -127,7 +127,7 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v22  Imm(0)                                           -> -
     v23  Extend { value=v9, kind=I32 }                    -> -
     v24  BinopI { op=shl, lhs=v9, rhs_imm=5 }             -> -
-    v25  Binop { op=add, lhs=v1, rhs=v16 }                -> -
+    v25  Binop { op=add, lhs=v1, rhs=v24 }                -> -
     v26  Load { addr=v17, disp=0, kind=I32 }              -> -
     v27  BinopI { op=eq, lhs=v18, rhs_imm=1 }             -> x8 [cmp32]
     terminator Bz { cond=v27, target=b7, fall=b5 }
@@ -167,7 +167,7 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     terminator Return(v10)
 ; --- SSA dump (ok=true) ent_pc=6 ---
 ; name=main
-fn ent_pc=6 n_params=0 variadic=false locals=24
+fn ent_pc=6 n_params=0 variadic=false locals=20
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -187,8 +187,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=24
     terminator Bz { cond=v13, target=b2, fall=b1 }
   block 1  start_pc=0
     v14  Imm(1)                                           -> x0
-    v15  LifetimeEnd(-24)                                 -> -
-    v16  LifetimeEnd(-20)                                 -> -
+    v15  Imm(0)                                           -> -
+    v16  Imm(0)                                           -> -
     terminator Return(v14)
   block 2  start_pc=0
     v17  LocalAddr(-20)                                   -> x0
@@ -211,8 +211,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=24
     terminator Bz { cond=v83, target=b6, fall=b5 }
   block 5  start_pc=0
     v22  Imm(2)                                           -> x0
-    v23  LifetimeEnd(-24)                                 -> -
-    v24  LifetimeEnd(-20)                                 -> -
+    v23  Imm(0)                                           -> -
+    v24  Imm(0)                                           -> -
     terminator Return(v22)
   block 6  start_pc=0
     v25  LocalAddr(-20)                                   -> x0
@@ -234,8 +234,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=24
     terminator Bz { cond=v99, target=b10, fall=b9 }
   block 9  start_pc=0
     v30  Imm(3)                                           -> x0
-    v31  LifetimeEnd(-24)                                 -> -
-    v32  LifetimeEnd(-20)                                 -> -
+    v31  Imm(0)                                           -> -
+    v32  Imm(0)                                           -> -
     terminator Return(v30)
   block 10  start_pc=0
     v33  LocalAddr(-20)                                   -> -
@@ -252,14 +252,14 @@ fn ent_pc=6 n_params=0 variadic=false locals=24
     terminator Bz { cond=v43, target=b12, fall=b11 }
   block 11  start_pc=0
     v44  Imm(4)                                           -> x0
-    v45  LifetimeEnd(-24)                                 -> -
-    v46  LifetimeEnd(-20)                                 -> -
+    v45  Imm(0)                                           -> -
+    v46  Imm(0)                                           -> -
     terminator Return(v44)
   block 12  start_pc=0
-    v47  LocalAddr(-24)                                   -> x0
-    v48  ImmData(168)                                     -> x1
-    v49  Mcpy { dst=v47, src=v48, size=32, align=8 }      -> -
-    v50  LocalAddr(-24)                                   -> -
+    v47  Imm(0)                                           -> -
+    v48  Imm(0)                                           -> -
+    v49  Imm(0)                                           -> -
+    v50  Imm(0)                                           -> -
     v51  Imm(5)                                           -> -
     v52  Imm(0)                                           -> -
     v53  Imm(5)                                           -> -
@@ -269,20 +269,20 @@ fn ent_pc=6 n_params=0 variadic=false locals=24
     v57  Imm(2143289344)                                  -> - [f32]
     terminator Jmp(b13)
   block 13  start_pc=0
-    v109 Phi { incoming=[b12:v57], kind=F32 }             -> d0 [f32]
-    v110 Imm(0)                                           -> -
-    v111 Imm(0)                                           -> - [f32]
-    v112 Binop { op=feq, lhs=v109, rhs=v109 }             -> x0
-    terminator Bz { cond=v112, target=b15, fall=b14 }
+    v103 Phi { incoming=[b12:v57], kind=F32 }             -> d0 [f32]
+    v104 Imm(0)                                           -> -
+    v105 Imm(0)                                           -> - [f32]
+    v106 Binop { op=feq, lhs=v103, rhs=v103 }             -> x0
+    terminator Bz { cond=v106, target=b15, fall=b14 }
   block 14  start_pc=0
     v58  Imm(5)                                           -> x0
-    v59  LifetimeEnd(-24)                                 -> -
-    v60  LifetimeEnd(-20)                                 -> -
+    v59  Imm(0)                                           -> -
+    v60  Imm(0)                                           -> -
     terminator Return(v58)
   block 15  start_pc=0
     v61  Imm(0)                                           -> x0
-    v62  LifetimeEnd(-24)                                 -> -
-    v63  LifetimeEnd(-20)                                 -> -
+    v62  Imm(0)                                           -> -
+    v63  Imm(0)                                           -> -
     terminator Return(v61)
   block 16  start_pc=0
     v86  Load { addr=v27, disp=0, kind=I32 }              -> -

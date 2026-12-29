@@ -139,12 +139,12 @@ Disassembly of section .text:
                	mov	x17, #0x7ff0000000000000 // =9218868437227405312
                	cmp	x1, x17
                	b.ls	<addr>
-               	cmp	w0, #0x1
-               	cset	x0, eq
-               	add	x0, x2, x0
-               	cmp	w0, #0x2
+               	mov	x1, x0
+               	cmp	w1, #0x1
+               	cset	x1, eq
+               	add	x1, x2, x1
+               	cmp	w1, #0x2
                	b.ne	<addr>
-               	mov	x0, #0x1                // =1
                	bl	<addr>
                	sxtw	x0, w0
                	cmp	x0, #0x0
@@ -160,25 +160,24 @@ Disassembly of section .text:
                	mov	x17, #0x7ff0000000000000 // =9218868437227405312
                	cmp	x1, x17
                	b.ne	<addr>
-               	mov	x0, #0x2                // =2
+               	mov	x1, #0x2                // =2
                	b	<addr>
                	mov	x17, #0x10000000000000  // =4503599627370496
                	cmp	x1, x17
                	b.lo	<addr>
-               	mov	x0, #0x3                // =3
+               	mov	x1, #0x3                // =3
                	b	<addr>
                	cmp	x1, #0x0
                	mov	x16, #0x4               // =4
                	mov	x17, #0x5               // =5
-               	csel	x0, x16, x17, ne
+               	csel	x1, x16, x17, ne
                	b	<addr>
                	mov	x17, #0x7f800000        // =2139095040
                	cmp	w1, w17
                	b.ne	<addr>
                	mov	x1, #0x2                // =2
                	b	<addr>
-               	mov	x17, #0x800000          // =8388608
-               	cmp	w1, w17
+               	cmp	w1, #0x800, lsl #12     // =0x800000
                	b.lo	<addr>
                	mov	x1, #0x3                // =3
                	b	<addr>

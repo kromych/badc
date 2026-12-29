@@ -26,48 +26,215 @@ Disassembly of section .text:
                	int3
 
 <pull>:
-               	xorl	%esi, %esi
-               	leaq	<rip>, %rdi # <addr>
-               	imulq	$0x38, %rsi, %rax
-               	leaq	(%rdi,%rax), %rdx
-               	leaq	0x1(%rsi), %rcx
-               	movsd	(%rdx), %xmm8
-               	movsd	0x8(%rdx), %xmm9
-               	movsd	0x10(%rdx), %xmm10
-               	movsd	0x30(%rdx), %xmm3
-               	cmpl	$0x5, %ecx
-               	jge	<addr>
-               	movsd	0x18(%rdx), %xmm0
-               	movsd	0x20(%rdx), %xmm1
-               	movsd	0x28(%rdx), %xmm2
-               	imulq	$0x38, %rcx, %rax
-               	addq	%rdi, %rax
-               	vsubsd	(%rax), %xmm8, %xmm5
-               	vsubsd	0x8(%rax), %xmm9, %xmm6
-               	vsubsd	0x10(%rax), %xmm10, %xmm7
-               	movsd	0x30(%rax), %xmm4
-               	vfnmadd231sd	%xmm4, %xmm5, %xmm0 # xmm0 = -(xmm5 * xmm4) + xmm0
-               	vfnmadd231sd	%xmm4, %xmm6, %xmm1 # xmm1 = -(xmm6 * xmm4) + xmm1
-               	vfnmadd231sd	%xmm4, %xmm7, %xmm2 # xmm2 = -(xmm7 * xmm4) + xmm2
-               	movapd	%xmm5, %xmm4
-               	vfmadd213sd	0x18(%rax), %xmm3, %xmm4 # xmm4 = (xmm3 * xmm4) + mem
-               	movsd	%xmm4, 0x18(%rax)
-               	movapd	%xmm6, %xmm4
-               	vfmadd213sd	0x20(%rax), %xmm3, %xmm4 # xmm4 = (xmm3 * xmm4) + mem
-               	movsd	%xmm4, 0x20(%rax)
-               	movapd	%xmm7, %xmm4
-               	vfmadd213sd	0x28(%rax), %xmm3, %xmm4 # xmm4 = (xmm3 * xmm4) + mem
-               	movsd	%xmm4, 0x28(%rax)
-               	incq	%rcx
-               	cmpl	$0x5, %ecx
-               	jl	<addr>
-               	movsd	%xmm0, 0x18(%rdx)
-               	movsd	%xmm1, 0x20(%rdx)
-               	movsd	%xmm2, 0x28(%rdx)
-               	incq	%rsi
-               	nopw	(%rax,%rax)
-               	cmpl	$0x5, %esi
-               	jl	<addr>
+               	leaq	<rip>, %rax # <addr>
+               	movups	(%rax), %xmm2
+               	vsubpd	0x38(%rax), %xmm2, %xmm0
+               	vmovapd	%xmm0, %xmm6
+               	vpermilpd	$0x1, %xmm0, %xmm7 # xmm7 = xmm0[1,0]
+               	movsd	<rip>, %xmm3 # <addr>
+               	vsubsd	<rip>, %xmm3, %xmm5 # <addr>
+               	movups	0x18(%rax), %xmm1
+               	movsd	<rip>, %xmm4 # <addr>
+               	vmovddup	%xmm4, %xmm8            # xmm8 = xmm4[0,0]
+               	vfnmadd231pd	%xmm8, %xmm0, %xmm1 # xmm1 = -(xmm0 * xmm8) + xmm1
+               	vfnmadd213sd	<rip>, %xmm5, %xmm4 # xmm4 = -(xmm5 * xmm4) + mem
+                                                # <addr>
+               	movsd	<rip>, %xmm8 # <addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	vfmadd213sd	%xmm8, %xmm0, %xmm6 # xmm6 = (xmm0 * xmm6) + xmm8
+               	movsd	%xmm6, <rip> # <addr>
+               	movapd	%xmm7, %xmm6
+               	vfmadd213sd	<rip>, %xmm0, %xmm6 # xmm6 = (xmm0 * xmm6) + mem
+                                                # <addr>
+               	movsd	%xmm6, <rip> # <addr>
+               	vfmadd213sd	<rip>, %xmm0, %xmm5 # xmm5 = (xmm0 * xmm5) + mem
+                                                # <addr>
+               	movsd	%xmm5, <rip> # <addr>
+               	vsubpd	0x70(%rax), %xmm2, %xmm5
+               	vmovapd	%xmm5, %xmm8
+               	vpermilpd	$0x1, %xmm5, %xmm9 # xmm9 = xmm5[1,0]
+               	vsubsd	<rip>, %xmm3, %xmm6 # <addr>
+               	movsd	<rip>, %xmm7 # <addr>
+               	vmovddup	%xmm7, %xmm10           # xmm10 = xmm7[0,0]
+               	vfnmadd231pd	%xmm10, %xmm5, %xmm1 # xmm1 = -(xmm5 * xmm10) + xmm1
+               	vfnmadd231sd	%xmm7, %xmm6, %xmm4 # xmm4 = -(xmm6 * xmm7) + xmm4
+               	movapd	%xmm8, %xmm5
+               	vfmadd213sd	<rip>, %xmm0, %xmm5 # xmm5 = (xmm0 * xmm5) + mem
+                                                # <addr>
+               	movsd	%xmm5, <rip> # <addr>
+               	movapd	%xmm9, %xmm5
+               	vfmadd213sd	<rip>, %xmm0, %xmm5 # xmm5 = (xmm0 * xmm5) + mem
+                                                # <addr>
+               	movsd	%xmm5, <rip> # <addr>
+               	vfmadd213sd	<rip>, %xmm6, %xmm0 # xmm0 = (xmm6 * xmm0) + mem
+                                                # <addr>
+               	movsd	%xmm0, <rip> # <addr>
+               	vsubpd	0xa8(%rax), %xmm2, %xmm0
+               	vmovapd	%xmm0, %xmm7
+               	vpermilpd	$0x1, %xmm0, %xmm8 # xmm8 = xmm0[1,0]
+               	vsubsd	<rip>, %xmm3, %xmm6 # <addr>
+               	movsd	<rip>, %xmm5 # <addr>
+               	vmovddup	%xmm5, %xmm9            # xmm9 = xmm5[0,0]
+               	vfnmadd231pd	%xmm9, %xmm0, %xmm1 # xmm1 = -(xmm0 * xmm9) + xmm1
+               	vfnmadd231sd	%xmm5, %xmm6, %xmm4 # xmm4 = -(xmm6 * xmm5) + xmm4
+               	movsd	<rip>, %xmm5 # <addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	vfmadd231sd	%xmm0, %xmm7, %xmm5 # xmm5 = (xmm7 * xmm0) + xmm5
+               	movapd	%xmm8, %xmm7
+               	vfmadd213sd	<rip>, %xmm0, %xmm7 # xmm7 = (xmm0 * xmm7) + mem
+                                                # <addr>
+               	movsd	%xmm7, <rip> # <addr>
+               	vfmadd213sd	<rip>, %xmm0, %xmm6 # xmm6 = (xmm0 * xmm6) + mem
+                                                # <addr>
+               	movsd	%xmm6, <rip> # <addr>
+               	vsubpd	0xe0(%rax), %xmm2, %xmm2
+               	vmovapd	%xmm2, %xmm7
+               	vpermilpd	$0x1, %xmm2, %xmm8 # xmm8 = xmm2[1,0]
+               	vsubsd	<rip>, %xmm3, %xmm3 # <addr>
+               	movsd	<rip>, %xmm6 # <addr>
+               	vmovddup	%xmm6, %xmm9            # xmm9 = xmm6[0,0]
+               	vfnmadd231pd	%xmm9, %xmm2, %xmm1 # xmm1 = -(xmm2 * xmm9) + xmm1
+               	movups	%xmm1, 0x18(%rax)
+               	vfnmadd231sd	%xmm6, %xmm3, %xmm4 # xmm4 = -(xmm3 * xmm6) + xmm4
+               	movsd	%xmm4, <rip> # <addr>
+               	movapd	%xmm7, %xmm1
+               	vfmadd213sd	<rip>, %xmm0, %xmm1 # xmm1 = (xmm0 * xmm1) + mem
+                                                # <addr>
+               	movsd	%xmm1, <rip> # <addr>
+               	movapd	%xmm8, %xmm1
+               	vfmadd213sd	<rip>, %xmm0, %xmm1 # xmm1 = (xmm0 * xmm1) + mem
+                                                # <addr>
+               	movsd	%xmm1, <rip> # <addr>
+               	vfmadd213sd	<rip>, %xmm3, %xmm0 # xmm0 = (xmm3 * xmm0) + mem
+                                                # <addr>
+               	movsd	%xmm0, <rip> # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	vsubsd	<rip>, %xmm1, %xmm8 # <addr>
+               	movsd	<rip>, %xmm2 # <addr>
+               	vsubsd	<rip>, %xmm2, %xmm9 # <addr>
+               	movsd	<rip>, %xmm3 # <addr>
+               	vsubsd	<rip>, %xmm3, %xmm10 # <addr>
+               	movsd	<rip>, %xmm4 # <addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	vfnmadd231sd	%xmm0, %xmm8, %xmm4 # xmm4 = -(xmm8 * xmm0) + xmm4
+               	movapd	%xmm9, %xmm6
+               	vfnmadd213sd	<rip>, %xmm0, %xmm6 # xmm6 = -(xmm0 * xmm6) + mem
+                                                # <addr>
+               	movapd	%xmm0, %xmm7
+               	vfnmadd213sd	<rip>, %xmm10, %xmm7 # xmm7 = -(xmm10 * xmm7) + mem
+                                                # <addr>
+               	movsd	<rip>, %xmm11 # <addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	vfmadd213sd	%xmm11, %xmm0, %xmm8 # xmm8 = (xmm0 * xmm8) + xmm11
+               	movsd	%xmm8, <rip> # <addr>
+               	movapd	%xmm9, %xmm8
+               	vfmadd213sd	<rip>, %xmm0, %xmm8 # xmm8 = (xmm0 * xmm8) + mem
+                                                # <addr>
+               	movsd	%xmm8, <rip> # <addr>
+               	vfmadd213sd	<rip>, %xmm10, %xmm0 # xmm0 = (xmm10 * xmm0) + mem
+                                                # <addr>
+               	movsd	%xmm0, <rip> # <addr>
+               	vsubsd	<rip>, %xmm1, %xmm8 # <addr>
+               	vsubsd	<rip>, %xmm2, %xmm9 # <addr>
+               	vsubsd	<rip>, %xmm3, %xmm10 # <addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	vfnmadd231sd	%xmm0, %xmm8, %xmm4 # xmm4 = -(xmm8 * xmm0) + xmm4
+               	vfnmadd231sd	%xmm0, %xmm9, %xmm6 # xmm6 = -(xmm9 * xmm0) + xmm6
+               	vfnmadd231sd	%xmm0, %xmm10, %xmm7 # xmm7 = -(xmm10 * xmm0) + xmm7
+               	movsd	<rip>, %xmm0 # <addr>
+               	vfmadd231sd	%xmm0, %xmm8, %xmm5 # xmm5 = (xmm8 * xmm0) + xmm5
+               	vfmadd213sd	<rip>, %xmm0, %xmm9 # xmm9 = (xmm0 * xmm9) + mem
+                                                # <addr>
+               	movapd	%xmm10, %xmm11
+               	vfmadd213sd	<rip>, %xmm0, %xmm11 # xmm11 = (xmm0 * xmm11) + mem
+                                                # <addr>
+               	movsd	<rip>, %xmm8 # <addr>
+               	vsubsd	%xmm8, %xmm1, %xmm10
+               	vsubsd	<rip>, %xmm2, %xmm2 # <addr>
+               	vsubsd	<rip>, %xmm3, %xmm3 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	vfnmadd231sd	%xmm1, %xmm10, %xmm4 # xmm4 = -(xmm10 * xmm1) + xmm4
+               	movsd	%xmm4, <rip> # <addr>
+               	vfnmadd231sd	%xmm1, %xmm2, %xmm6 # xmm6 = -(xmm2 * xmm1) + xmm6
+               	movsd	%xmm6, <rip> # <addr>
+               	vfnmadd231sd	%xmm1, %xmm3, %xmm7 # xmm7 = -(xmm3 * xmm1) + xmm7
+               	movsd	%xmm7, <rip> # <addr>
+               	movapd	%xmm10, %xmm1
+               	vfmadd213sd	<rip>, %xmm0, %xmm1 # xmm1 = (xmm0 * xmm1) + mem
+                                                # <addr>
+               	movsd	%xmm1, <rip> # <addr>
+               	movapd	%xmm2, %xmm1
+               	vfmadd213sd	<rip>, %xmm0, %xmm1 # xmm1 = (xmm0 * xmm1) + mem
+                                                # <addr>
+               	movsd	%xmm1, <rip> # <addr>
+               	vfmadd213sd	<rip>, %xmm3, %xmm0 # xmm0 = (xmm3 * xmm0) + mem
+                                                # <addr>
+               	movsd	%xmm0, <rip> # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	vsubsd	<rip>, %xmm1, %xmm2 # <addr>
+               	movsd	<rip>, %xmm3 # <addr>
+               	vsubsd	<rip>, %xmm3, %xmm4 # <addr>
+               	movsd	<rip>, %xmm6 # <addr>
+               	vsubsd	<rip>, %xmm6, %xmm7 # <addr>
+               	movsd	<rip>, %xmm10 # <addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	vfnmadd231sd	%xmm0, %xmm2, %xmm10 # xmm10 = -(xmm2 * xmm0) + xmm10
+               	movsd	%xmm10, <rip> # <addr>
+               	movapd	%xmm4, %xmm10
+               	vfnmadd213sd	<rip>, %xmm0, %xmm10 # xmm10 = -(xmm0 * xmm10) + mem
+                                                # <addr>
+               	movsd	%xmm10, <rip> # <addr>
+               	movapd	%xmm0, %xmm10
+               	vfnmadd213sd	<rip>, %xmm7, %xmm10 # xmm10 = -(xmm7 * xmm10) + mem
+                                                # <addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	vfmadd231sd	%xmm0, %xmm2, %xmm5 # xmm5 = (xmm2 * xmm0) + xmm5
+               	vfmadd231sd	%xmm0, %xmm4, %xmm9 # xmm9 = (xmm4 * xmm0) + xmm9
+               	vfmadd231sd	%xmm0, %xmm7, %xmm11 # xmm11 = (xmm7 * xmm0) + xmm11
+               	movsd	%xmm11, <rip> # <addr>
+               	vsubsd	%xmm8, %xmm1, %xmm2
+               	movsd	<rip>, %xmm4 # <addr>
+               	subsd	%xmm4, %xmm3
+               	movsd	<rip>, %xmm7 # <addr>
+               	subsd	%xmm7, %xmm6
+               	movsd	<rip>, %xmm1 # <addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	vfnmadd231sd	%xmm0, %xmm2, %xmm1 # xmm1 = -(xmm2 * xmm0) + xmm1
+               	movsd	%xmm1, <rip> # <addr>
+               	movapd	%xmm3, %xmm1
+               	vfnmadd213sd	<rip>, %xmm0, %xmm1 # xmm1 = -(xmm0 * xmm1) + mem
+                                                # <addr>
+               	movsd	%xmm1, <rip> # <addr>
+               	vfnmadd231sd	%xmm0, %xmm6, %xmm10 # xmm10 = -(xmm6 * xmm0) + xmm10
+               	movsd	%xmm10, <rip> # <addr>
+               	movsd	<rip>, %xmm10 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	vfmadd231sd	%xmm1, %xmm2, %xmm10 # xmm10 = (xmm2 * xmm1) + xmm10
+               	movapd	%xmm3, %xmm11
+               	vfmadd213sd	<rip>, %xmm1, %xmm11 # xmm11 = (xmm1 * xmm11) + mem
+                                                # <addr>
+               	vfmadd213sd	<rip>, %xmm1, %xmm6 # xmm6 = (xmm1 * xmm6) + mem
+                                                # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	subsd	%xmm8, %xmm1
+               	movsd	<rip>, %xmm2 # <addr>
+               	subsd	%xmm4, %xmm2
+               	movsd	<rip>, %xmm3 # <addr>
+               	subsd	%xmm7, %xmm3
+               	vfnmadd231sd	%xmm0, %xmm1, %xmm5 # xmm5 = -(xmm1 * xmm0) + xmm5
+               	movsd	%xmm5, <rip> # <addr>
+               	vfnmadd231sd	%xmm0, %xmm2, %xmm9 # xmm9 = -(xmm2 * xmm0) + xmm9
+               	movsd	%xmm9, <rip> # <addr>
+               	vfnmadd213sd	<rip>, %xmm3, %xmm0 # xmm0 = -(xmm3 * xmm0) + mem
+                                                # <addr>
+               	movsd	%xmm0, <rip> # <addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	vfmadd231sd	%xmm0, %xmm1, %xmm10 # xmm10 = (xmm1 * xmm0) + xmm10
+               	movsd	%xmm10, <rip> # <addr>
+               	vfmadd231sd	%xmm0, %xmm2, %xmm11 # xmm11 = (xmm2 * xmm0) + xmm11
+               	movsd	%xmm11, <rip> # <addr>
+               	vfmadd231sd	%xmm0, %xmm3, %xmm6 # xmm6 = (xmm3 * xmm0) + xmm6
+               	movsd	%xmm6, <rip> # <addr>
                	retq
 
 <next_row>:
@@ -216,49 +383,111 @@ Disassembly of section .text:
                	subq	$0x38, %rsp
                	callq	<addr>
                	xorl	%eax, %eax
-               	leaq	<rip>, %rdx # <addr>
-               	leaq	<rip>, %r8 # <addr>
-               	imulq	$0x38, %rax, %rcx
-               	addq	%r8, %rcx
-               	movsd	0x18(%rcx), %xmm0
-               	imulq	$0x18, %rax, %rsi
-               	leaq	(%rdx,%rsi), %rdi
-               	movsd	(%rdi), %xmm1
+               	movsd	<rip>, %xmm0 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
                	ucomisd	%xmm1, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movsd	0x20(%rcx), %xmm0
-               	movsd	0x8(%rdi), %xmm1
-               	nopw	(%rax,%rax)
+               	movsd	<rip>, %xmm0 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
                	ucomisd	%xmm1, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movsd	0x28(%rcx), %xmm0
-               	leaq	%cs:(%rdx,%rsi), %rcx
-               	movsd	0x10(%rcx), %xmm1
+               	movsd	<rip>, %xmm0 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	ucomisd	%xmm1, %xmm0
+               	jp	<addr>
+               	je	<addr>
+               	incl	%eax
+               	addq	$0x38, %rsp
+               	retq
+               	movl	$0x1, %eax
+               	movsd	<rip>, %xmm0 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
                	ucomisd	%xmm1, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	incq	%rax
-               	cmpl	$0x5, %eax
-               	jl	<addr>
-               	movq	$0x1, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
-               	movl	$0x2, %edi
+               	movsd	<rip>, %xmm0 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	ucomisd	%xmm1, %xmm0
+               	jp	<addr>
+               	jne	<addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	ucomisd	%xmm1, %xmm0
+               	jp	<addr>
+               	jne	<addr>
+               	movl	$0x2, %ecx
+               	movsd	<rip>, %xmm0 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	ucomisd	%xmm1, %xmm0
+               	jp	<addr>
+               	jne	<addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	ucomisd	%xmm1, %xmm0
+               	jp	<addr>
+               	jne	<addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	ucomisd	%xmm1, %xmm0
+               	jp	<addr>
+               	je	<addr>
+               	movq	%rcx, %rax
+               	jmp	<addr>
+               	movl	$0x3, %edx
+               	movsd	<rip>, %xmm0 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	ucomisd	%xmm1, %xmm0
+               	jp	<addr>
+               	jne	<addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	ucomisd	%xmm1, %xmm0
+               	jp	<addr>
+               	jne	<addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	ucomisd	%xmm1, %xmm0
+               	jp	<addr>
+               	je	<addr>
+               	movq	%rdx, %rax
+               	jmp	<addr>
+               	movl	$0x4, %edx
+               	movsd	<rip>, %xmm0 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	ucomisd	%xmm1, %xmm0
+               	jp	<addr>
+               	jne	<addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	ucomisd	%xmm1, %xmm0
+               	jp	<addr>
+               	jne	<addr>
+               	movsd	<rip>, %xmm0 # <addr>
+               	movsd	<rip>, %xmm1 # <addr>
+               	ucomisd	%xmm1, %xmm0
+               	jp	<addr>
+               	je	<addr>
+               	movq	%rdx, %rax
+               	jmp	<addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movq	%rcx, %rdi
                	movl	$0x6, %esi
                	callq	<addr>
                	cmpq	$0x40, %rax
@@ -333,6 +562,15 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	addq	$0x38, %rsp
                	retq
-               	incl	%eax
-               	addq	$0x38, %rsp
-               	retq
+               	movq	%rdx, %rax
+               	jmp	<addr>
+               	movq	%rdx, %rax
+               	jmp	<addr>
+               	movq	%rdx, %rax
+               	jmp	<addr>
+               	movq	%rdx, %rax
+               	jmp	<addr>
+               	movq	%rcx, %rax
+               	jmp	<addr>
+               	movq	%rcx, %rax
+               	jmp	<addr>

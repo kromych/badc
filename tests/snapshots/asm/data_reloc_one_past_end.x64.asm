@@ -26,15 +26,9 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	xorl	%ecx, %ecx
-               	leaq	<rip>, %rax # <addr>
-               	leaq	0x20(%rax), %rdx
-               	cmpq	%rdx, %rax
-               	je	<addr>
-               	addl	(%rax), %ecx
-               	addq	$0x8, %rax
-               	cmpq	%rdx, %rax
-               	jne	<addr>
-               	movl	%ecx, %eax
+               	movq	<rip>, %rax # <addr>
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
                	addl	<rip>, %eax # <addr>
                	retq

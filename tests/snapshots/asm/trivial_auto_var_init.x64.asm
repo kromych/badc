@@ -150,12 +150,12 @@ Disassembly of section .text:
                	pushq	%rbp
                	movq	%rsp, %rbp
                	subq	$0x10, %rsp
-               	movl	$0x128, %esi            # imm = 0x128
-               	movq	%rsi, %r11
+               	movl	$0x128, %r9d            # imm = 0x128
+               	movq	%r9, %r11
                	addq	$0xf, %r11
                	andq	$-0x10, %r11
-               	movq	%rsp, %rdi
-               	subq	%r11, %rdi
+               	movq	%rsp, %rdx
+               	subq	%r11, %rdx
                	shrq	$0xc, %r11
                	testq	%r11, %r11
                	je	<addr>
@@ -163,15 +163,43 @@ Disassembly of section .text:
                	movq	$0x0, (%rsp)
                	subq	$0x1, %r11
                	jne	<addr>
-               	movq	%rdi, %rsp
-               	leaq	0x128(%rdi), %rcx
-               	movq	%rdi, %rax
-               	cmpq	%rcx, %rax
-               	jae	<addr>
-               	movq	$0x0, (%rax)
-               	addq	$0x8, %rax
-               	cmpq	%rcx, %rax
+               	movq	%rdx, %rsp
+               	leaq	0x128(%rdx), %rsi
+               	xorl	%eax, %eax
+               	movq	%rsi, %rcx
+               	subq	%rdx, %rcx
+               	xorl	%edi, %edi
+               	cmpq	%rsi, %rdx
+               	cmovaq	%rdi, %rcx
+               	shrq	$0x3, %rcx
+               	cmpq	$0x8, %rcx
                	jb	<addr>
+               	movq	%rcx, %rax
+               	andq	$-0x4, %rax
+               	movq	%rax, %rdi
+               	shlq	$0x3, %rdi
+               	xorl	%ecx, %ecx
+               	vpxor	%xmm0, %xmm0, %xmm0
+               	leaq	(%rdx,%rcx), %r8
+               	vmovups	%ymm0, (%r8)
+               	addq	$0x20, %rcx
+               	cmpq	%rdi, %rcx
+               	jne	<addr>
+               	vzeroupper
+               	movq	%rax, %rcx
+               	shlq	$0x3, %rcx
+               	addq	%rdx, %rcx
+               	cmpq	%rsi, %rcx
+               	jae	<addr>
+               	movq	$0x0, (%rcx)
+               	incq	%rax
+               	movq	%rax, %rcx
+               	shlq	$0x3, %rcx
+               	addq	%rdx, %rcx
+               	cmpq	%rsi, %rcx
+               	jb	<addr>
+               	movq	%rdx, %rdi
+               	movq	%r9, %rsi
                	callq	<addr>
                	leave
                	retq
@@ -180,12 +208,12 @@ Disassembly of section .text:
                	pushq	%rbp
                	movq	%rsp, %rbp
                	subq	$0x10, %rsp
-               	movl	$0x5, %esi
-               	movq	%rsi, %r11
+               	movl	$0x5, %r9d
+               	movq	%r9, %r11
                	addq	$0xf, %r11
                	andq	$-0x10, %r11
-               	movq	%rsp, %rdi
-               	subq	%r11, %rdi
+               	movq	%rsp, %rdx
+               	subq	%r11, %rdx
                	shrq	$0xc, %r11
                	testq	%r11, %r11
                	je	<addr>
@@ -193,15 +221,43 @@ Disassembly of section .text:
                	movq	$0x0, (%rsp)
                	subq	$0x1, %r11
                	jne	<addr>
-               	movq	%rdi, %rsp
-               	leaq	0x8(%rdi), %rcx
-               	movq	%rdi, %rax
-               	cmpq	%rcx, %rax
-               	jae	<addr>
-               	movq	$0x0, %cs:(%rax)
-               	addq	$0x8, %rax
-               	cmpq	%rcx, %rax
+               	movq	%rdx, %rsp
+               	leaq	0x8(%rdx), %rsi
+               	xorl	%eax, %eax
+               	movq	%rsi, %rcx
+               	subq	%rdx, %rcx
+               	xorl	%edi, %edi
+               	cmpq	%rsi, %rdx
+               	cmovaq	%rdi, %rcx
+               	shrq	$0x3, %rcx
+               	cmpq	$0x8, %rcx
                	jb	<addr>
+               	movq	%rcx, %rax
+               	andq	$-0x4, %rax
+               	movq	%rax, %rdi
+               	shlq	$0x3, %rdi
+               	xorl	%ecx, %ecx
+               	vpxor	%xmm0, %xmm0, %xmm0
+               	leaq	(%rdx,%rcx), %r8
+               	vmovups	%ymm0, (%r8)
+               	addq	$0x20, %rcx
+               	cmpq	%rdi, %rcx
+               	jne	<addr>
+               	vzeroupper
+               	movq	%rax, %rcx
+               	shlq	$0x3, %rcx
+               	addq	%rdx, %rcx
+               	cmpq	%rsi, %rcx
+               	jae	<addr>
+               	movq	$0x0, (%rcx)
+               	incq	%rax
+               	movq	%rax, %rcx
+               	shlq	$0x3, %rcx
+               	addq	%rdx, %rcx
+               	cmpq	%rsi, %rcx
+               	jb	<addr>
+               	movq	%rdx, %rdi
+               	movq	%r9, %rsi
                	callq	<addr>
                	leave
                	retq

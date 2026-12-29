@@ -1083,7 +1083,7 @@ fn ent_pc=9 n_params=0 variadic=false locals=349
     v232 BinopI { op=lt, lhs=v230, rhs_imm=37 }           -> x1 [cmp32]
     terminator Bz { cond=v232, target=b31, fall=b28 }
   block 31  start_pc=0
-    v257 LocalAddr(-295)                                  -> x3
+    v257 LocalAddr(-295)                                  -> -
     v258 LocalAddr(-111)                                  -> x6
     v259 LocalAddr(-111)                                  -> -
     v260 Imm(12)                                          -> -
@@ -1096,18 +1096,18 @@ fn ent_pc=9 n_params=0 variadic=false locals=349
     v267 LocalAddr(-219)                                  -> -
     v268 LocalAddr(-200)                                  -> -
     v269 LocalAddr(-181)                                  -> -
-    v270 LocalAddr(-162)                                  -> -
+    v270 LocalAddr(-162)                                  -> x3
     v271 Imm(37)                                          -> -
     v272 Call { target_pc=4, args=[v266, v267, v268, v269, v270, v271], fixed_args=6, fp_return=false, fp_arg_mask=0x0 } -> x0
     v273 Imm(0)                                           -> -
     v274 StoreLocal { off=-4, value=v273, kind=I32, volatile } -> -
     terminator Jmp(b41)
   block 32  start_pc=0
-    v320 LocalAddr(-295)                                  -> -
-    v321 LoadLocal { off=-4, kind=I32, volatile }         -> x0
+    v320 LocalAddr(-295)                                  -> x0
+    v321 LoadLocal { off=-4, kind=I32, volatile }         -> x1
     v322 BinopI { op=shl, lhs=v321, rhs_imm=2 }           -> -
-    v323 Binop { op=add, lhs=v257, rhs=v322 }             -> -
-    v324 LoadIndexed { base=v257, index=v321, scale=4, kind=I32 } -> x1
+    v323 Binop { op=add, lhs=v320, rhs=v322 }             -> -
+    v324 LoadIndexed { base=v320, index=v321, scale=4, kind=I32 } -> x1
     v325 LocalAddr(-111)                                  -> x0
     v326 LoadLocal { off=-4, kind=I32, volatile }         -> x2
     v327 BinopI { op=shl, lhs=v326, rhs_imm=2 }           -> -
@@ -1167,11 +1167,11 @@ fn ent_pc=9 n_params=0 variadic=false locals=349
     v412 Binop { op=ne, lhs=v386, rhs=v410 }              -> x0 [cmp32]
     terminator Bz { cond=v412, target=b40, fall=b80 }
   block 38  start_pc=0
-    v404 LocalAddr(-162)                                  -> x0
-    v405 LoadLocal { off=-4, kind=I32, volatile }         -> x2
+    v404 LocalAddr(-162)                                  -> -
+    v405 LoadLocal { off=-4, kind=I32, volatile }         -> x0
     v406 BinopI { op=shl, lhs=v405, rhs_imm=2 }           -> -
-    v407 Binop { op=add, lhs=v404, rhs=v406 }             -> -
-    v408 LoadIndexed { base=v404, index=v405, scale=4, kind=U32 } -> x0
+    v407 Binop { op=add, lhs=v270, rhs=v406 }             -> -
+    v408 LoadIndexed { base=v270, index=v405, scale=4, kind=U32 } -> x0
     v409 Imm(0)                                           -> -
     terminator Jmp(b37)
   block 39  start_pc=0
@@ -1192,11 +1192,11 @@ fn ent_pc=9 n_params=0 variadic=false locals=349
     v316 BinopI { op=lt, lhs=v315, rhs_imm=37 }           -> x0 [cmp32]
     terminator Bz { cond=v316, target=b42, fall=b32 }
   block 42  start_pc=0
-    v338 LocalAddr(-331)                                  -> x3
+    v338 LocalAddr(-331)                                  -> -
     v339 Imm(0)                                           -> -
     v340 Imm(35)                                          -> -
     v341 Call { target_pc=5, args=[v338, v339, v340], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v342 LocalAddr(-313)                                  -> -
+    v342 LocalAddr(-313)                                  -> x3
     v343 Imm(-9)                                          -> -
     v344 Imm(26)                                          -> -
     v345 Call { target_pc=5, args=[v342, v343, v344], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x0
@@ -1204,11 +1204,11 @@ fn ent_pc=9 n_params=0 variadic=false locals=349
     v347 StoreLocal { off=-3, value=v346, kind=I32, volatile } -> -
     terminator Jmp(b46)
   block 43  start_pc=0
-    v437 LocalAddr(-331)                                  -> -
-    v438 LoadLocal { off=-3, kind=I32, volatile }         -> x0
+    v437 LocalAddr(-331)                                  -> x0
+    v438 LoadLocal { off=-3, kind=I32, volatile }         -> x1
     v439 BinopI { op=shl, lhs=v438, rhs_imm=2 }           -> -
-    v440 Binop { op=add, lhs=v338, rhs=v439 }             -> -
-    v441 LoadIndexed { base=v338, index=v438, scale=4, kind=I32 } -> x0
+    v440 Binop { op=add, lhs=v437, rhs=v439 }             -> -
+    v441 LoadIndexed { base=v437, index=v438, scale=4, kind=I32 } -> x0
     v442 LoadLocal { off=-3, kind=I32, volatile }         -> x1
     v443 BinopI { op=mul, lhs=v442, rhs_imm=5 }           -> x1
     v444 Extend { value=v443, kind=I32, nsw }             -> -
@@ -1217,11 +1217,11 @@ fn ent_pc=9 n_params=0 variadic=false locals=349
     v447 Binop { op=ne, lhs=v441, rhs=v445 }              -> x0 [cmp32]
     terminator Bz { cond=v447, target=b44, fall=b79 }
   block 44  start_pc=0
-    v469 LocalAddr(-313)                                  -> x0
-    v470 LoadLocal { off=-3, kind=I32, volatile }         -> x1
+    v469 LocalAddr(-313)                                  -> -
+    v470 LoadLocal { off=-3, kind=I32, volatile }         -> x0
     v471 BinopI { op=shl, lhs=v470, rhs_imm=2 }           -> -
-    v472 Binop { op=add, lhs=v469, rhs=v471 }             -> -
-    v473 LoadIndexed { base=v469, index=v470, scale=4, kind=I32 } -> x0
+    v472 Binop { op=add, lhs=v342, rhs=v471 }             -> -
+    v473 LoadIndexed { base=v342, index=v470, scale=4, kind=I32 } -> x0
     v474 LoadLocal { off=-3, kind=I32, volatile }         -> x1
     v475 BinopI { op=sub, lhs=v474, rhs_imm=9 }           -> x1
     v476 Extend { value=v475, kind=I32, nsw }             -> -
@@ -1492,234 +1492,234 @@ fn ent_pc=9 n_params=0 variadic=false locals=349
     terminator Bz { cond=v728, target=b75, fall=b74 }
   block 74  start_pc=0
     v729 Imm(60)                                          -> x0
-    v730 LifetimeEnd(-349)                                -> -
-    v731 LifetimeEnd(-143)                                -> -
-    v732 LifetimeEnd(-114)                                -> -
-    v733 LifetimeEnd(-344)                                -> -
-    v734 LifetimeEnd(-313)                                -> -
-    v735 LifetimeEnd(-331)                                -> -
-    v736 LifetimeEnd(-162)                                -> -
-    v737 LifetimeEnd(-181)                                -> -
-    v738 LifetimeEnd(-200)                                -> -
-    v739 LifetimeEnd(-219)                                -> -
-    v740 LifetimeEnd(-238)                                -> -
-    v741 LifetimeEnd(-257)                                -> -
-    v742 LifetimeEnd(-276)                                -> -
-    v743 LifetimeEnd(-295)                                -> -
-    v744 LifetimeEnd(-43)                                 -> -
-    v745 LifetimeEnd(-10)                                 -> -
-    v746 LifetimeEnd(-77)                                 -> -
-    v747 LifetimeEnd(-111)                                -> -
+    v730 Imm(0)                                           -> -
+    v731 Imm(0)                                           -> -
+    v732 Imm(0)                                           -> -
+    v733 Imm(0)                                           -> -
+    v734 Imm(0)                                           -> -
+    v735 Imm(0)                                           -> -
+    v736 Imm(0)                                           -> -
+    v737 Imm(0)                                           -> -
+    v738 Imm(0)                                           -> -
+    v739 Imm(0)                                           -> -
+    v740 Imm(0)                                           -> -
+    v741 Imm(0)                                           -> -
+    v742 Imm(0)                                           -> -
+    v743 Imm(0)                                           -> -
+    v744 Imm(0)                                           -> -
+    v745 Imm(0)                                           -> -
+    v746 Imm(0)                                           -> -
+    v747 Imm(0)                                           -> -
     terminator Return(v729)
   block 75  start_pc=0
     v748 Imm(0)                                           -> x0
-    v749 LifetimeEnd(-349)                                -> -
-    v750 LifetimeEnd(-143)                                -> -
-    v751 LifetimeEnd(-114)                                -> -
-    v752 LifetimeEnd(-344)                                -> -
-    v753 LifetimeEnd(-313)                                -> -
-    v754 LifetimeEnd(-331)                                -> -
-    v755 LifetimeEnd(-162)                                -> -
-    v756 LifetimeEnd(-181)                                -> -
-    v757 LifetimeEnd(-200)                                -> -
-    v758 LifetimeEnd(-219)                                -> -
-    v759 LifetimeEnd(-238)                                -> -
-    v760 LifetimeEnd(-257)                                -> -
-    v761 LifetimeEnd(-276)                                -> -
-    v762 LifetimeEnd(-295)                                -> -
-    v763 LifetimeEnd(-43)                                 -> -
-    v764 LifetimeEnd(-10)                                 -> -
-    v765 LifetimeEnd(-77)                                 -> -
-    v766 LifetimeEnd(-111)                                -> -
+    v749 Imm(0)                                           -> -
+    v750 Imm(0)                                           -> -
+    v751 Imm(0)                                           -> -
+    v752 Imm(0)                                           -> -
+    v753 Imm(0)                                           -> -
+    v754 Imm(0)                                           -> -
+    v755 Imm(0)                                           -> -
+    v756 Imm(0)                                           -> -
+    v757 Imm(0)                                           -> -
+    v758 Imm(0)                                           -> -
+    v759 Imm(0)                                           -> -
+    v760 Imm(0)                                           -> -
+    v761 Imm(0)                                           -> -
+    v762 Imm(0)                                           -> -
+    v763 Imm(0)                                           -> -
+    v764 Imm(0)                                           -> -
+    v765 Imm(0)                                           -> -
+    v766 Imm(0)                                           -> -
     terminator Return(v748)
   block 76  start_pc=0
     v628 Imm(51)                                          -> x0
-    v629 LifetimeEnd(-349)                                -> -
-    v630 LifetimeEnd(-143)                                -> -
-    v631 LifetimeEnd(-114)                                -> -
-    v632 LifetimeEnd(-344)                                -> -
-    v633 LifetimeEnd(-313)                                -> -
-    v634 LifetimeEnd(-331)                                -> -
-    v635 LifetimeEnd(-162)                                -> -
-    v636 LifetimeEnd(-181)                                -> -
-    v637 LifetimeEnd(-200)                                -> -
-    v638 LifetimeEnd(-219)                                -> -
-    v639 LifetimeEnd(-238)                                -> -
-    v640 LifetimeEnd(-257)                                -> -
-    v641 LifetimeEnd(-276)                                -> -
-    v642 LifetimeEnd(-295)                                -> -
-    v643 LifetimeEnd(-43)                                 -> -
-    v644 LifetimeEnd(-10)                                 -> -
-    v645 LifetimeEnd(-77)                                 -> -
-    v646 LifetimeEnd(-111)                                -> -
+    v629 Imm(0)                                           -> -
+    v630 Imm(0)                                           -> -
+    v631 Imm(0)                                           -> -
+    v632 Imm(0)                                           -> -
+    v633 Imm(0)                                           -> -
+    v634 Imm(0)                                           -> -
+    v635 Imm(0)                                           -> -
+    v636 Imm(0)                                           -> -
+    v637 Imm(0)                                           -> -
+    v638 Imm(0)                                           -> -
+    v639 Imm(0)                                           -> -
+    v640 Imm(0)                                           -> -
+    v641 Imm(0)                                           -> -
+    v642 Imm(0)                                           -> -
+    v643 Imm(0)                                           -> -
+    v644 Imm(0)                                           -> -
+    v645 Imm(0)                                           -> -
+    v646 Imm(0)                                           -> -
     terminator Return(v628)
   block 77  start_pc=0
     v603 Imm(50)                                          -> x0
-    v604 LifetimeEnd(-349)                                -> -
-    v605 LifetimeEnd(-143)                                -> -
-    v606 LifetimeEnd(-114)                                -> -
-    v607 LifetimeEnd(-344)                                -> -
-    v608 LifetimeEnd(-313)                                -> -
-    v609 LifetimeEnd(-331)                                -> -
-    v610 LifetimeEnd(-162)                                -> -
-    v611 LifetimeEnd(-181)                                -> -
-    v612 LifetimeEnd(-200)                                -> -
-    v613 LifetimeEnd(-219)                                -> -
-    v614 LifetimeEnd(-238)                                -> -
-    v615 LifetimeEnd(-257)                                -> -
-    v616 LifetimeEnd(-276)                                -> -
-    v617 LifetimeEnd(-295)                                -> -
-    v618 LifetimeEnd(-43)                                 -> -
-    v619 LifetimeEnd(-10)                                 -> -
-    v620 LifetimeEnd(-77)                                 -> -
-    v621 LifetimeEnd(-111)                                -> -
+    v604 Imm(0)                                           -> -
+    v605 Imm(0)                                           -> -
+    v606 Imm(0)                                           -> -
+    v607 Imm(0)                                           -> -
+    v608 Imm(0)                                           -> -
+    v609 Imm(0)                                           -> -
+    v610 Imm(0)                                           -> -
+    v611 Imm(0)                                           -> -
+    v612 Imm(0)                                           -> -
+    v613 Imm(0)                                           -> -
+    v614 Imm(0)                                           -> -
+    v615 Imm(0)                                           -> -
+    v616 Imm(0)                                           -> -
+    v617 Imm(0)                                           -> -
+    v618 Imm(0)                                           -> -
+    v619 Imm(0)                                           -> -
+    v620 Imm(0)                                           -> -
+    v621 Imm(0)                                           -> -
     terminator Return(v603)
   block 78  start_pc=0
     v482 Imm(41)                                          -> x0
-    v483 LifetimeEnd(-349)                                -> -
-    v484 LifetimeEnd(-143)                                -> -
-    v485 LifetimeEnd(-114)                                -> -
-    v486 LifetimeEnd(-344)                                -> -
-    v487 LifetimeEnd(-313)                                -> -
-    v488 LifetimeEnd(-331)                                -> -
-    v489 LifetimeEnd(-162)                                -> -
-    v490 LifetimeEnd(-181)                                -> -
-    v491 LifetimeEnd(-200)                                -> -
-    v492 LifetimeEnd(-219)                                -> -
-    v493 LifetimeEnd(-238)                                -> -
-    v494 LifetimeEnd(-257)                                -> -
-    v495 LifetimeEnd(-276)                                -> -
-    v496 LifetimeEnd(-295)                                -> -
-    v497 LifetimeEnd(-43)                                 -> -
-    v498 LifetimeEnd(-10)                                 -> -
-    v499 LifetimeEnd(-77)                                 -> -
-    v500 LifetimeEnd(-111)                                -> -
+    v483 Imm(0)                                           -> -
+    v484 Imm(0)                                           -> -
+    v485 Imm(0)                                           -> -
+    v486 Imm(0)                                           -> -
+    v487 Imm(0)                                           -> -
+    v488 Imm(0)                                           -> -
+    v489 Imm(0)                                           -> -
+    v490 Imm(0)                                           -> -
+    v491 Imm(0)                                           -> -
+    v492 Imm(0)                                           -> -
+    v493 Imm(0)                                           -> -
+    v494 Imm(0)                                           -> -
+    v495 Imm(0)                                           -> -
+    v496 Imm(0)                                           -> -
+    v497 Imm(0)                                           -> -
+    v498 Imm(0)                                           -> -
+    v499 Imm(0)                                           -> -
+    v500 Imm(0)                                           -> -
     terminator Return(v482)
   block 79  start_pc=0
     v450 Imm(40)                                          -> x0
-    v451 LifetimeEnd(-349)                                -> -
-    v452 LifetimeEnd(-143)                                -> -
-    v453 LifetimeEnd(-114)                                -> -
-    v454 LifetimeEnd(-344)                                -> -
-    v455 LifetimeEnd(-313)                                -> -
-    v456 LifetimeEnd(-331)                                -> -
-    v457 LifetimeEnd(-162)                                -> -
-    v458 LifetimeEnd(-181)                                -> -
-    v459 LifetimeEnd(-200)                                -> -
-    v460 LifetimeEnd(-219)                                -> -
-    v461 LifetimeEnd(-238)                                -> -
-    v462 LifetimeEnd(-257)                                -> -
-    v463 LifetimeEnd(-276)                                -> -
-    v464 LifetimeEnd(-295)                                -> -
-    v465 LifetimeEnd(-43)                                 -> -
-    v466 LifetimeEnd(-10)                                 -> -
-    v467 LifetimeEnd(-77)                                 -> -
-    v468 LifetimeEnd(-111)                                -> -
+    v451 Imm(0)                                           -> -
+    v452 Imm(0)                                           -> -
+    v453 Imm(0)                                           -> -
+    v454 Imm(0)                                           -> -
+    v455 Imm(0)                                           -> -
+    v456 Imm(0)                                           -> -
+    v457 Imm(0)                                           -> -
+    v458 Imm(0)                                           -> -
+    v459 Imm(0)                                           -> -
+    v460 Imm(0)                                           -> -
+    v461 Imm(0)                                           -> -
+    v462 Imm(0)                                           -> -
+    v463 Imm(0)                                           -> -
+    v464 Imm(0)                                           -> -
+    v465 Imm(0)                                           -> -
+    v466 Imm(0)                                           -> -
+    v467 Imm(0)                                           -> -
+    v468 Imm(0)                                           -> -
     terminator Return(v450)
   block 80  start_pc=0
     v413 Imm(31)                                          -> x0
-    v414 LifetimeEnd(-349)                                -> -
-    v415 LifetimeEnd(-143)                                -> -
-    v416 LifetimeEnd(-114)                                -> -
-    v417 LifetimeEnd(-344)                                -> -
-    v418 LifetimeEnd(-313)                                -> -
-    v419 LifetimeEnd(-331)                                -> -
-    v420 LifetimeEnd(-162)                                -> -
-    v421 LifetimeEnd(-181)                                -> -
-    v422 LifetimeEnd(-200)                                -> -
-    v423 LifetimeEnd(-219)                                -> -
-    v424 LifetimeEnd(-238)                                -> -
-    v425 LifetimeEnd(-257)                                -> -
-    v426 LifetimeEnd(-276)                                -> -
-    v427 LifetimeEnd(-295)                                -> -
-    v428 LifetimeEnd(-43)                                 -> -
-    v429 LifetimeEnd(-10)                                 -> -
-    v430 LifetimeEnd(-77)                                 -> -
-    v431 LifetimeEnd(-111)                                -> -
+    v414 Imm(0)                                           -> -
+    v415 Imm(0)                                           -> -
+    v416 Imm(0)                                           -> -
+    v417 Imm(0)                                           -> -
+    v418 Imm(0)                                           -> -
+    v419 Imm(0)                                           -> -
+    v420 Imm(0)                                           -> -
+    v421 Imm(0)                                           -> -
+    v422 Imm(0)                                           -> -
+    v423 Imm(0)                                           -> -
+    v424 Imm(0)                                           -> -
+    v425 Imm(0)                                           -> -
+    v426 Imm(0)                                           -> -
+    v427 Imm(0)                                           -> -
+    v428 Imm(0)                                           -> -
+    v429 Imm(0)                                           -> -
+    v430 Imm(0)                                           -> -
+    v431 Imm(0)                                           -> -
     terminator Return(v413)
   block 81  start_pc=0
     v363 Imm(30)                                          -> x0
-    v364 LifetimeEnd(-349)                                -> -
-    v365 LifetimeEnd(-143)                                -> -
-    v366 LifetimeEnd(-114)                                -> -
-    v367 LifetimeEnd(-344)                                -> -
-    v368 LifetimeEnd(-313)                                -> -
-    v369 LifetimeEnd(-331)                                -> -
-    v370 LifetimeEnd(-162)                                -> -
-    v371 LifetimeEnd(-181)                                -> -
-    v372 LifetimeEnd(-200)                                -> -
-    v373 LifetimeEnd(-219)                                -> -
-    v374 LifetimeEnd(-238)                                -> -
-    v375 LifetimeEnd(-257)                                -> -
-    v376 LifetimeEnd(-276)                                -> -
-    v377 LifetimeEnd(-295)                                -> -
-    v378 LifetimeEnd(-43)                                 -> -
-    v379 LifetimeEnd(-10)                                 -> -
-    v380 LifetimeEnd(-77)                                 -> -
-    v381 LifetimeEnd(-111)                                -> -
+    v364 Imm(0)                                           -> -
+    v365 Imm(0)                                           -> -
+    v366 Imm(0)                                           -> -
+    v367 Imm(0)                                           -> -
+    v368 Imm(0)                                           -> -
+    v369 Imm(0)                                           -> -
+    v370 Imm(0)                                           -> -
+    v371 Imm(0)                                           -> -
+    v372 Imm(0)                                           -> -
+    v373 Imm(0)                                           -> -
+    v374 Imm(0)                                           -> -
+    v375 Imm(0)                                           -> -
+    v376 Imm(0)                                           -> -
+    v377 Imm(0)                                           -> -
+    v378 Imm(0)                                           -> -
+    v379 Imm(0)                                           -> -
+    v380 Imm(0)                                           -> -
+    v381 Imm(0)                                           -> -
     terminator Return(v363)
   block 82  start_pc=0
     v211 Imm(20)                                          -> x0
-    v212 LifetimeEnd(-349)                                -> -
-    v213 LifetimeEnd(-143)                                -> -
-    v214 LifetimeEnd(-114)                                -> -
-    v215 LifetimeEnd(-344)                                -> -
-    v216 LifetimeEnd(-313)                                -> -
-    v217 LifetimeEnd(-331)                                -> -
-    v218 LifetimeEnd(-162)                                -> -
-    v219 LifetimeEnd(-181)                                -> -
-    v220 LifetimeEnd(-200)                                -> -
-    v221 LifetimeEnd(-219)                                -> -
-    v222 LifetimeEnd(-238)                                -> -
-    v223 LifetimeEnd(-257)                                -> -
-    v224 LifetimeEnd(-276)                                -> -
-    v225 LifetimeEnd(-295)                                -> -
-    v226 LifetimeEnd(-43)                                 -> -
-    v227 LifetimeEnd(-10)                                 -> -
-    v228 LifetimeEnd(-77)                                 -> -
-    v229 LifetimeEnd(-111)                                -> -
+    v212 Imm(0)                                           -> -
+    v213 Imm(0)                                           -> -
+    v214 Imm(0)                                           -> -
+    v215 Imm(0)                                           -> -
+    v216 Imm(0)                                           -> -
+    v217 Imm(0)                                           -> -
+    v218 Imm(0)                                           -> -
+    v219 Imm(0)                                           -> -
+    v220 Imm(0)                                           -> -
+    v221 Imm(0)                                           -> -
+    v222 Imm(0)                                           -> -
+    v223 Imm(0)                                           -> -
+    v224 Imm(0)                                           -> -
+    v225 Imm(0)                                           -> -
+    v226 Imm(0)                                           -> -
+    v227 Imm(0)                                           -> -
+    v228 Imm(0)                                           -> -
+    v229 Imm(0)                                           -> -
     terminator Return(v211)
   block 83  start_pc=0
     v115 Imm(11)                                          -> x0
-    v116 LifetimeEnd(-349)                                -> -
-    v117 LifetimeEnd(-143)                                -> -
-    v118 LifetimeEnd(-114)                                -> -
-    v119 LifetimeEnd(-344)                                -> -
-    v120 LifetimeEnd(-313)                                -> -
-    v121 LifetimeEnd(-331)                                -> -
-    v122 LifetimeEnd(-162)                                -> -
-    v123 LifetimeEnd(-181)                                -> -
-    v124 LifetimeEnd(-200)                                -> -
-    v125 LifetimeEnd(-219)                                -> -
-    v126 LifetimeEnd(-238)                                -> -
-    v127 LifetimeEnd(-257)                                -> -
-    v128 LifetimeEnd(-276)                                -> -
-    v129 LifetimeEnd(-295)                                -> -
-    v130 LifetimeEnd(-43)                                 -> -
-    v131 LifetimeEnd(-10)                                 -> -
-    v132 LifetimeEnd(-77)                                 -> -
-    v133 LifetimeEnd(-111)                                -> -
+    v116 Imm(0)                                           -> -
+    v117 Imm(0)                                           -> -
+    v118 Imm(0)                                           -> -
+    v119 Imm(0)                                           -> -
+    v120 Imm(0)                                           -> -
+    v121 Imm(0)                                           -> -
+    v122 Imm(0)                                           -> -
+    v123 Imm(0)                                           -> -
+    v124 Imm(0)                                           -> -
+    v125 Imm(0)                                           -> -
+    v126 Imm(0)                                           -> -
+    v127 Imm(0)                                           -> -
+    v128 Imm(0)                                           -> -
+    v129 Imm(0)                                           -> -
+    v130 Imm(0)                                           -> -
+    v131 Imm(0)                                           -> -
+    v132 Imm(0)                                           -> -
+    v133 Imm(0)                                           -> -
     terminator Return(v115)
   block 84  start_pc=0
     v89  Imm(10)                                          -> x0
-    v90  LifetimeEnd(-349)                                -> -
-    v91  LifetimeEnd(-143)                                -> -
-    v92  LifetimeEnd(-114)                                -> -
-    v93  LifetimeEnd(-344)                                -> -
-    v94  LifetimeEnd(-313)                                -> -
-    v95  LifetimeEnd(-331)                                -> -
-    v96  LifetimeEnd(-162)                                -> -
-    v97  LifetimeEnd(-181)                                -> -
-    v98  LifetimeEnd(-200)                                -> -
-    v99  LifetimeEnd(-219)                                -> -
-    v100 LifetimeEnd(-238)                                -> -
-    v101 LifetimeEnd(-257)                                -> -
-    v102 LifetimeEnd(-276)                                -> -
-    v103 LifetimeEnd(-295)                                -> -
-    v104 LifetimeEnd(-43)                                 -> -
-    v105 LifetimeEnd(-10)                                 -> -
-    v106 LifetimeEnd(-77)                                 -> -
-    v107 LifetimeEnd(-111)                                -> -
+    v90  Imm(0)                                           -> -
+    v91  Imm(0)                                           -> -
+    v92  Imm(0)                                           -> -
+    v93  Imm(0)                                           -> -
+    v94  Imm(0)                                           -> -
+    v95  Imm(0)                                           -> -
+    v96  Imm(0)                                           -> -
+    v97  Imm(0)                                           -> -
+    v98  Imm(0)                                           -> -
+    v99  Imm(0)                                           -> -
+    v100 Imm(0)                                           -> -
+    v101 Imm(0)                                           -> -
+    v102 Imm(0)                                           -> -
+    v103 Imm(0)                                           -> -
+    v104 Imm(0)                                           -> -
+    v105 Imm(0)                                           -> -
+    v106 Imm(0)                                           -> -
+    v107 Imm(0)                                           -> -
     terminator Return(v89)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

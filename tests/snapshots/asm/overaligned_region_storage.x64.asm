@@ -154,11 +154,12 @@ Disassembly of section .text:
                	callq	<addr>
                	movl	%eax, %ebp
                	andl	$0x1, %ebp
-               	leal	0x9(%rbx), %edx
+               	addl	$0x9, %ebx
+               	movq	%rbx, %rdx
                	leaq	0x10(%rsp), %rdi
                	movl	$0x210, %esi            # imm = 0x210
                	callq	<addr>
-               	leal	0x9(%rbx), %edx
+               	movq	%rbx, %rdx
                	leaq	0x10(%rsp), %rdi
                	movl	$0x210, %esi            # imm = 0x210
                	movl	$0x10, %ecx
@@ -311,7 +312,7 @@ Disassembly of section .text:
                	retq
                	movl	<rip>, %eax # <addr>
                	testl	%eax, %eax
-               	seta	%dil
+               	setne	%dil
                	movzbq	%dil, %rdi
                	movq	%rbx, %rsi
                	callq	<addr>
@@ -330,7 +331,7 @@ Disassembly of section .text:
                	retq
                	movl	<rip>, %eax # <addr>
                	testl	%eax, %eax
-               	seta	%dil
+               	setne	%dil
                	movzbq	%dil, %rdi
                	movq	%rbx, %rsi
                	callq	<addr>

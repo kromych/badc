@@ -17,7 +17,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v11  Undef                                            -> -
     v12  Imm(0)                                           -> -
     v13  Imm(8)                                           -> -
-    v14  LifetimeEnd(0)                                   -> -
+    v14  Imm(0)                                           -> -
     v15  Imm(0)                                           -> -
     v16  Imm(0)                                           -> -
     v17  Imm(0)                                           -> -
@@ -28,7 +28,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v22  Imm(0)                                           -> -
     v23  LocalAddr(-1)                                    -> -
     v24  Imm(0)                                           -> -
-    v25  LifetimeEnd(-1)                                  -> -
+    v25  Imm(0)                                           -> -
     v26  Imm(0)                                           -> x0
     terminator Return(v26)
 ; --- SSA dump (ok=true) ent_pc=0 ---

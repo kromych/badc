@@ -41,14 +41,6 @@ Disassembly of section .text:
                	cmpq	%r11, %rsi
                	je	<addr>
                	movl	$0x1, %eax
-               	testq	%rax, %rax
-               	je	<addr>
-               	retq
-               	movabsq	$-0x22409b8b647cc5c5, %r11 # imm = 0xDDBF64749B833A3B
-               	movq	%rsi, %rax
-               	cmpq	%r11, %rsi
-               	je	<addr>
-               	movl	$0x2, %eax
                	retq
                	movq	%rcx, %rdi
                	imulq	%rcx, %rdi
@@ -67,16 +59,14 @@ Disassembly of section .text:
                	cmpq	%r11, %rdx
                	je	<addr>
                	movl	$0x4, %eax
-               	testq	%rax, %rax
-               	je	<addr>
                	retq
                	movabsq	$-0x61c8864680b583eb, %rdi # imm = 0x9E3779B97F4A7C15
                	movq	%rcx, %r8
                	imulq	%rdi, %r8
                	movq	%rcx, %rax
                	mulq	%rdi
-               	imulq	%rsi, %rdi
-               	leaq	(%rdx,%rdi), %rcx
+               	imulq	%rdi, %rsi
+               	leaq	(%rdx,%rsi), %rcx
                	movabsq	$-0x1e22f04504ed9db0, %r11 # imm = 0xE1DD0FBAFB126250
                	movq	%r8, %rax
                	cmpq	%r11, %r8
@@ -86,14 +76,6 @@ Disassembly of section .text:
                	cmpq	%r11, %rcx
                	je	<addr>
                	movl	$0x9, %eax
-               	testq	%rax, %rax
-               	je	<addr>
                	retq
                	xorl	%eax, %eax
                	retq
-               	xorl	%eax, %eax
-               	jmp	<addr>
-               	xorl	%eax, %eax
-               	jmp	<addr>
-               	xorl	%eax, %eax
-               	jmp	<addr>

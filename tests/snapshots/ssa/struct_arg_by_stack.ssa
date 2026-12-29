@@ -64,16 +64,16 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v58  Imm(0)                                           -> -
     v59  Imm(0)                                           -> -
     v60  Store { addr=v56, disp=0, value=v21, kind=I64 pc_rel } -> -
-    v61  LifetimeEnd(0)                                   -> -
-    v62  LifetimeEnd(0)                                   -> -
+    v61  Imm(0)                                           -> -
+    v62  Imm(0)                                           -> -
     v63  ImmData(16)                                      -> -
     v64  Load { addr=v31, disp=0, kind=I64 pc_rel }       -> x0
     v65  BinopI { op=ne, lhs=v64, rhs_imm=7 }             -> x0
     terminator Bz { cond=v65, target=b2, fall=b1 }
   block 1  start_pc=0
     v66  Imm(1)                                           -> x0
-    v67  LifetimeEnd(0)                                   -> -
-    v68  LifetimeEnd(0)                                   -> -
+    v67  Imm(0)                                           -> -
+    v68  Imm(0)                                           -> -
     terminator Return(v66)
   block 2  start_pc=0
     v69  ImmData(24)                                      -> -
@@ -113,8 +113,8 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     terminator Bz { cond=v93, target=b7, fall=b6 }
   block 6  start_pc=0
     v97  Imm(2)                                           -> x0
-    v98  LifetimeEnd(0)                                   -> -
-    v99  LifetimeEnd(0)                                   -> -
+    v98  Imm(0)                                           -> -
+    v99  Imm(0)                                           -> -
     terminator Return(v97)
   block 7  start_pc=0
     v100 ImmData(56)                                      -> -
@@ -157,7 +157,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v136 Imm(0)                                           -> -
     v137 Imm(0)                                           -> -
     v138 Imm(1109)                                        -> -
-    v139 LifetimeEnd(0)                                   -> -
+    v139 Imm(0)                                           -> -
     v140 Imm(0)                                           -> -
     v141 Imm(0)                                           -> -
     v142 Imm(1011)                                        -> -
@@ -178,13 +178,13 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v157 Imm(0)                                           -> -
     v158 Imm(0)                                           -> -
     v159 Imm(0)                                           -> x0
-    v160 LifetimeEnd(0)                                   -> -
-    v161 LifetimeEnd(0)                                   -> -
+    v160 Imm(0)                                           -> -
+    v161 Imm(0)                                           -> -
     terminator Return(v159)
   block 10  start_pc=0
     v110 Imm(3)                                           -> x0
-    v111 LifetimeEnd(0)                                   -> -
-    v112 LifetimeEnd(0)                                   -> -
+    v111 Imm(0)                                           -> -
+    v112 Imm(0)                                           -> -
     terminator Return(v110)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

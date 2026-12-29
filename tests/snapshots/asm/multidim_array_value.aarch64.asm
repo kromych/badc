@@ -130,8 +130,8 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldrsw	x0, [x0, #0x14]
-               	add	x0, x0, #0x2
                	ldrsw	x1, [sp, #0x8]
+               	add	x0, x0, #0x2
                	add	x0, x0, x1
                	cmp	w0, #0xf
                	b.eq	<addr>

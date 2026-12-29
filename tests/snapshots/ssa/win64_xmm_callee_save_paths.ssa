@@ -49,15 +49,15 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     v31  Imm(0)                                           -> -
     v32  Imm(0)                                           -> -
     v33  Imm(0)                                           -> -
-    v34  LifetimeEnd(0)                                   -> -
+    v34  Imm(0)                                           -> -
     v35  Imm(0)                                           -> -
     v36  Extend { value=v19, kind=I32 }                   -> -
     v37  BinopI { op=ne, lhs=v19, rhs_imm=44 }            -> x0 [cmp32]
     terminator Bz { cond=v37, target=b2, fall=b1 }
   block 1  start_pc=0
     v38  Imm(1)                                           -> x0
-    v39  LifetimeEnd(0)                                   -> -
-    v40  LifetimeEnd(0)                                   -> -
+    v39  Imm(0)                                           -> -
+    v40  Imm(0)                                           -> -
     terminator Return(v38)
   block 2  start_pc=0
     v41  Imm(0)                                           -> -
@@ -67,8 +67,8 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     terminator Bz { cond=v44, target=b4, fall=b3 }
   block 3  start_pc=0
     v45  Imm(2)                                           -> x0
-    v46  LifetimeEnd(0)                                   -> -
-    v47  LifetimeEnd(0)                                   -> -
+    v46  Imm(0)                                           -> -
+    v47  Imm(0)                                           -> -
     terminator Return(v45)
   block 4  start_pc=0
     v48  Imm(4621819117588971520)                         -> d0
@@ -104,15 +104,15 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     v78  Imm(0)                                           -> -
     v79  Imm(0)                                           -> -
     v80  Imm(0)                                           -> -
-    v81  LifetimeEnd(0)                                   -> -
+    v81  Imm(0)                                           -> -
     v82  Imm(0)                                           -> -
     v83  Extend { value=v66, kind=I32 }                   -> -
     v84  BinopI { op=ne, lhs=v66, rhs_imm=10 }            -> x0 [cmp32]
     terminator Bz { cond=v84, target=b6, fall=b5 }
   block 5  start_pc=0
     v85  Imm(3)                                           -> x0
-    v86  LifetimeEnd(0)                                   -> -
-    v87  LifetimeEnd(0)                                   -> -
+    v86  Imm(0)                                           -> -
+    v87  Imm(0)                                           -> -
     terminator Return(v85)
   block 6  start_pc=0
     v88  Imm(0)                                           -> -
@@ -122,13 +122,13 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     terminator Bz { cond=v91, target=b8, fall=b7 }
   block 7  start_pc=0
     v92  Imm(4)                                           -> x0
-    v93  LifetimeEnd(0)                                   -> -
-    v94  LifetimeEnd(0)                                   -> -
+    v93  Imm(0)                                           -> -
+    v94  Imm(0)                                           -> -
     terminator Return(v92)
   block 8  start_pc=0
     v95  Imm(0)                                           -> x0
-    v96  LifetimeEnd(0)                                   -> -
-    v97  LifetimeEnd(0)                                   -> -
+    v96  Imm(0)                                           -> -
+    v97  Imm(0)                                           -> -
     terminator Return(v95)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

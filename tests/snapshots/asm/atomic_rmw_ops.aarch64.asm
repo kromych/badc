@@ -17,11 +17,11 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x20
-               	mov	x0, #0xa                // =10
-               	str	x0, [sp, #0x8]
+               	mov	x2, #0xa                // =10
+               	str	x2, [sp, #0x8]
                	add	x1, sp, #0x8
-               	mov	x2, #0x5                // =5
-               	ldaddal	x2, x3, [x1]
+               	mov	x0, #0x5                // =5
+               	ldaddal	x0, x3, [x1]
                	cmp	x3, #0xa
                	b.ne	<addr>
                	ldar	x3, [x1]
@@ -54,7 +54,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldsetal	x2, x3, [x1]
+               	ldsetal	x0, x3, [x1]
                	cbnz	x3, <addr>
                	ldar	x3, [x1]
                	cmp	x3, #0x5
@@ -70,7 +70,6 @@ Disassembly of section .text:
                	ldar	x5, [x1]
                	cmp	x5, #0x3
                	b.eq	<addr>
-               	mov	x0, #0x5                // =5
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
@@ -110,49 +109,50 @@ Disassembly of section .text:
                	b.ne	<addr>
                	cmp	x6, #0x7
                	b.eq	<addr>
+               	mov	x0, x2
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, #0x4                // =4
-               	str	w0, [sp, #0x10]
+               	mov	x1, #0x4                // =4
+               	str	w1, [sp, #0x10]
                	add	x1, sp, #0x10
-               	mov	x0, #0x1                // =1
-               	ldaddal	w0, w0, [x1]
-               	cmp	w0, #0x4
+               	mov	x2, #0x1                // =1
+               	ldaddal	w2, w2, [x1]
+               	cmp	w2, #0x4
                	b.ne	<addr>
-               	ldar	w0, [x1]
-               	cmp	w0, #0x5
+               	ldar	w2, [x1]
+               	cmp	w2, #0x5
                	b.eq	<addr>
                	mov	x0, #0xb                // =11
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, #-0x1               // =-1
-               	mov	x6, x2
-               	casal	w6, w0, [x1]
+               	mov	x2, #-0x1               // =-1
+               	mov	x6, x0
+               	casal	w6, w2, [x1]
                	cmp	w6, #0x5
                	b.ne	<addr>
-               	ldar	w0, [x1]
-               	cmn	w0, #0x1
+               	ldar	w1, [x1]
+               	cmn	w1, #0x1
                	b.eq	<addr>
                	mov	x0, #0xd                // =13
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, #0xc                // =12
-               	str	w0, [sp, #0x18]
+               	mov	x1, #0xc                // =12
+               	str	w1, [sp, #0x18]
                	add	x1, sp, #0x18
                	mvn	x16, x4
-               	ldclral	w16, w0, [x1]
-               	cmp	w0, #0xc
+               	ldclral	w16, w2, [x1]
+               	cmp	w2, #0xc
                	b.ne	<addr>
-               	ldar	w0, [x1]
-               	cbz	w0, <addr>
+               	ldar	w2, [x1]
+               	cbz	w2, <addr>
                	mov	x0, #0xe                // =14
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldsetal	w2, w0, [x1]
+               	ldsetal	w0, w0, [x1]
                	cbnz	w0, <addr>
                	ldar	w0, [x1]
                	cmp	w0, #0x5

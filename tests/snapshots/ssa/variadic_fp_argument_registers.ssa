@@ -38,7 +38,7 @@ fn ent_pc=0 n_params=2 variadic=true locals=3
     v26  LocalAddr(-3)                                    -> x0
     v27  Intrinsic { kind=VaEnd, args=[v26] }             -> x0
     v28  Imm(0)                                           -> -
-    v29  LifetimeEnd(-3)                                  -> -
+    v29  Imm(0)                                           -> -
     terminator Return(v9)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=vfsum
@@ -83,7 +83,7 @@ fn ent_pc=1 n_params=2 variadic=true locals=3
     v29  LocalAddr(-3)                                    -> x0
     v30  Intrinsic { kind=VaEnd, args=[v29] }             -> x0
     v31  Imm(0)                                           -> -
-    v32  LifetimeEnd(-3)                                  -> -
+    v32  Imm(0)                                           -> -
     terminator Return(v12)
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=mixed
@@ -139,7 +139,7 @@ fn ent_pc=2 n_params=3 variadic=true locals=3
     v46  Binop { op=fadd, lhs=v41, rhs=v45 }              -> d0
     v47  Imm(0)                                           -> -
     v48  Binop { op=fadd, lhs=v46, rhs=v18 }              -> d0
-    v49  LifetimeEnd(-3)                                  -> -
+    v49  Imm(0)                                           -> -
     terminator Return(v48)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=far
@@ -183,7 +183,7 @@ fn ent_pc=3 n_params=6 variadic=true locals=3
     v34  Imm(0)                                           -> -
     v35  FpCast { kind=F32ToF64, value=v33 }              -> d0
     v36  Binop { op=fadd, lhs=v35, rhs=v9 }               -> d0
-    v37  LifetimeEnd(-3)                                  -> -
+    v37  Imm(0)                                           -> -
     terminator Return(v36)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=far8
@@ -239,7 +239,7 @@ fn ent_pc=4 n_params=10 variadic=true locals=3
     v46  Imm(0)                                           -> -
     v47  FpCast { kind=F32ToF64, value=v45 }              -> d0
     v48  Binop { op=fadd, lhs=v47, rhs=v9 }               -> d0
-    v49  LifetimeEnd(-3)                                  -> -
+    v49  Imm(0)                                           -> -
     terminator Return(v48)
 ; --- SSA dump (ok=true) ent_pc=6 ---
 ; name=main

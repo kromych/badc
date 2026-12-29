@@ -15,13 +15,4 @@ Disassembly of section .text:
 
 <main>:
                	mov	x0, #0x0                // =0
-               	mov	x2, #0xa                // =10
-               	mov	x1, x0
-               	add	x0, x0, #0x1
-               	madd	x1, x0, x2, x1
-               	cmp	w0, #0x5
-               	b.lt	<addr>
-               	cmp	x1, #0x96
-               	mov	x17, #0x1               // =1
-               	csel	x0, xzr, x17, eq
                	ret

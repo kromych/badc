@@ -35,8 +35,7 @@ Disassembly of section .text:
                	lsr	x3, x3, #33
                	add	x3, x3, x3, lsl #1
                	sub	x3, x0, x3
-               	cmp	w3, #0x1
-               	b.lo	<addr>
+               	cbz	w3, <addr>
                	cmp	w3, #0x1
                	b.eq	<addr>
                	and	x3, x0, #0x3

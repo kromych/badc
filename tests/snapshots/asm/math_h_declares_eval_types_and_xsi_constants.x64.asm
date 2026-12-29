@@ -26,36 +26,5 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rax
-               	movsd	<rip>, %xmm0
-               	vandpd	<rip>, %xmm0, %xmm0
-               	comisd	<rip>, %xmm0
-               	ja	<addr>
-               	xorps	%xmm0, %xmm0
-               	vandpd	<rip>, %xmm0, %xmm0
-               	comisd	<rip>, %xmm0
-               	ja	<addr>
-               	xorps	%xmm0, %xmm0
-               	vandpd	<rip>, %xmm0, %xmm0
-               	comisd	<rip>, %xmm0
-               	ja	<addr>
-               	movsd	<rip>, %xmm0
-               	movsd	<rip>, %xmm1
-               	sqrtsd	%xmm1, %xmm1
-               	movsd	<rip>, %xmm2
-               	vfmsub213sd	%xmm2, %xmm1, %xmm0 # xmm0 = (xmm1 * xmm0) - xmm2
-               	vandpd	<rip>, %xmm0, %xmm0
-               	comisd	<rip>, %xmm0
-               	ja	<addr>
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	vsubsd	<rip>, %xmm0, %xmm0
-               	vandpd	<rip>, %xmm0, %xmm0
-               	comisd	<rip>, %xmm0
-               	jbe	<addr>
-               	movl	$0x4, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

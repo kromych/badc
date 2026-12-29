@@ -64,7 +64,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=6
     terminator Bz { cond=v25, target=b9, fall=b8 }
   block 8  start_pc=0
     v26  Imm(5)                                           -> x0
-    v27  LifetimeEnd(-6)                                  -> -
+    v27  Imm(0)                                           -> -
     terminator Return(v26)
   block 9  start_pc=0
     v28  Imm(0)                                           -> -
@@ -78,7 +78,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=6
     terminator Bz { cond=v35, target=b11, fall=b10 }
   block 10  start_pc=0
     v36  Imm(6)                                           -> x0
-    v37  LifetimeEnd(-6)                                  -> -
+    v37  Imm(0)                                           -> -
     terminator Return(v36)
   block 11  start_pc=0
     v38  Imm(0)                                           -> -
@@ -98,7 +98,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=6
     terminator Bz { cond=v51, target=b13, fall=b12 }
   block 12  start_pc=0
     v56  Imm(9)                                           -> x0
-    v57  LifetimeEnd(-6)                                  -> -
+    v57  Imm(0)                                           -> -
     terminator Return(v56)
   block 13  start_pc=0
     v58  LocalAddr(-6)                                    -> -
@@ -112,7 +112,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=6
     v66  LocalAddr(-6)                                    -> -
     v67  Imm(0)                                           -> -
     v68  Imm(0)                                           -> x0
-    v69  LifetimeEnd(-6)                                  -> -
+    v69  Imm(0)                                           -> -
     terminator Return(v68)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

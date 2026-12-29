@@ -27,7 +27,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v21  Imm(0)                                           -> -
     v22  Imm(0)                                           -> -
     v23  Imm(0)                                           -> -
-    v24  LifetimeEnd(0)                                   -> -
+    v24  Imm(0)                                           -> -
     v25  Imm(0)                                           -> -
     v26  Imm(0)                                           -> -
     v27  Imm(38177707)                                    -> -
@@ -46,7 +46,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v40  Imm(74565)                                       -> -
     v41  Imm(74565)                                       -> -
     v42  Imm(0)                                           -> -
-    v43  LifetimeEnd(0)                                   -> -
+    v43  Imm(0)                                           -> -
     v44  Imm(0)                                           -> -
     v45  Imm(0)                                           -> -
     v46  Imm(255)                                         -> -
@@ -65,7 +65,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v59  Imm(3)                                           -> -
     v60  Imm(3)                                           -> -
     v61  Imm(0)                                           -> -
-    v62  LifetimeEnd(0)                                   -> -
+    v62  Imm(0)                                           -> -
     v63  Imm(0)                                           -> -
     v64  Imm(0)                                           -> -
     v65  Imm(9)                                           -> -
@@ -89,7 +89,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v83  Imm(0)                                           -> -
     v84  Imm(0)                                           -> -
     v85  Imm(0)                                           -> -
-    v86  LifetimeEnd(0)                                   -> -
+    v86  Imm(0)                                           -> -
     v87  Imm(0)                                           -> x0
     terminator Return(v87)
 ; --- SSA dump (ok=true) ent_pc=0 ---

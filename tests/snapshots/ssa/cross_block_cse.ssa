@@ -8,128 +8,128 @@ fn ent_pc=6 n_params=0 variadic=false locals=6
     v2   Imm(0)                                           -> -
     v3   Imm(0)                                           -> -
     v4   Imm(1)                                           -> -
-    v5   LocalAddr(-5)                                    -> -
+    v5   Imm(0)                                           -> -
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
-    v8   BinopI { op=add, lhs=v5, rhs_imm=0 }             -> -
+    v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  Imm(0)                                           -> -
-    v11  Imm(4294967296)                                  -> x0
+    v11  Imm(0)                                           -> -
     v12  Imm(0)                                           -> -
     v13  Imm(1)                                           -> -
     v14  Imm(1)                                           -> -
     v15  Imm(1)                                           -> -
     v16  Imm(1)                                           -> -
-    v17  LocalAddr(-5)                                    -> -
+    v17  Imm(0)                                           -> -
     v18  Imm(1)                                           -> -
     v19  Imm(4)                                           -> -
-    v20  BinopI { op=add, lhs=v5, rhs_imm=4 }             -> -
+    v20  Imm(0)                                           -> -
     v21  Imm(1)                                           -> -
     v22  Imm(1)                                           -> -
-    v23  StoreLocal { off=-5, value=v11, kind=I64 }       -> -
+    v23  Imm(0)                                           -> -
     v24  Imm(1)                                           -> -
     v25  Imm(2)                                           -> -
     v26  Imm(2)                                           -> -
     v27  Imm(2)                                           -> -
     v28  Imm(1)                                           -> -
-    v29  LocalAddr(-5)                                    -> -
+    v29  Imm(0)                                           -> -
     v30  Imm(2)                                           -> -
     v31  Imm(8)                                           -> -
-    v32  BinopI { op=add, lhs=v5, rhs_imm=8 }             -> -
+    v32  Imm(0)                                           -> -
     v33  Imm(4)                                           -> -
     v34  Imm(4)                                           -> -
-    v35  Imm(38654705668)                                 -> x0
+    v35  Imm(0)                                           -> -
     v36  Imm(2)                                           -> -
     v37  Imm(3)                                           -> -
     v38  Imm(3)                                           -> -
     v39  Imm(3)                                           -> -
     v40  Imm(1)                                           -> -
-    v41  LocalAddr(-5)                                    -> -
+    v41  Imm(0)                                           -> -
     v42  Imm(3)                                           -> -
     v43  Imm(12)                                          -> -
-    v44  BinopI { op=add, lhs=v5, rhs_imm=12 }            -> -
+    v44  Imm(0)                                           -> -
     v45  Imm(9)                                           -> -
     v46  Imm(9)                                           -> -
-    v47  StoreLocal { off=-5, disp=8, value=v35, kind=I64 } -> -
+    v47  Imm(0)                                           -> -
     v48  Imm(3)                                           -> -
     v49  Imm(4)                                           -> -
     v50  Imm(4)                                           -> -
     v51  Imm(4)                                           -> -
     v52  Imm(1)                                           -> -
-    v53  LocalAddr(-5)                                    -> -
+    v53  Imm(0)                                           -> -
     v54  Imm(4)                                           -> -
     v55  Imm(16)                                          -> -
-    v56  BinopI { op=add, lhs=v5, rhs_imm=16 }            -> -
+    v56  Imm(0)                                           -> -
     v57  Imm(16)                                          -> -
     v58  Imm(16)                                          -> -
-    v59  Imm(107374182416)                                -> x0
+    v59  Imm(0)                                           -> -
     v60  Imm(4)                                           -> -
     v61  Imm(5)                                           -> -
     v62  Imm(5)                                           -> -
     v63  Imm(5)                                           -> -
     v64  Imm(1)                                           -> -
-    v65  LocalAddr(-5)                                    -> -
+    v65  Imm(0)                                           -> -
     v66  Imm(5)                                           -> -
     v67  Imm(20)                                          -> -
-    v68  BinopI { op=add, lhs=v5, rhs_imm=20 }            -> -
+    v68  Imm(0)                                           -> -
     v69  Imm(25)                                          -> -
     v70  Imm(25)                                          -> -
-    v71  StoreLocal { off=-5, disp=16, value=v59, kind=I64 } -> -
+    v71  Imm(0)                                           -> -
     v72  Imm(5)                                           -> -
     v73  Imm(6)                                           -> -
     v74  Imm(6)                                           -> -
     v75  Imm(6)                                           -> -
     v76  Imm(1)                                           -> -
-    v77  LocalAddr(-5)                                    -> -
+    v77  Imm(0)                                           -> -
     v78  Imm(6)                                           -> -
     v79  Imm(24)                                          -> -
-    v80  BinopI { op=add, lhs=v5, rhs_imm=24 }            -> -
+    v80  Imm(0)                                           -> -
     v81  Imm(36)                                          -> -
     v82  Imm(36)                                          -> -
-    v83  Imm(210453397540)                                -> x0
+    v83  Imm(0)                                           -> -
     v84  Imm(6)                                           -> -
     v85  Imm(7)                                           -> -
     v86  Imm(7)                                           -> -
     v87  Imm(7)                                           -> -
     v88  Imm(1)                                           -> -
-    v89  LocalAddr(-5)                                    -> -
+    v89  Imm(0)                                           -> -
     v90  Imm(7)                                           -> -
     v91  Imm(28)                                          -> -
-    v92  BinopI { op=add, lhs=v5, rhs_imm=28 }            -> -
+    v92  Imm(0)                                           -> -
     v93  Imm(49)                                          -> -
     v94  Imm(49)                                          -> -
-    v95  StoreLocal { off=-5, disp=24, value=v83, kind=I64 } -> -
+    v95  Imm(0)                                           -> -
     v96  Imm(7)                                           -> -
     v97  Imm(8)                                           -> -
     v98  Imm(8)                                           -> -
     v99  Imm(8)                                           -> -
     v100 Imm(1)                                           -> -
-    v101 LocalAddr(-5)                                    -> -
+    v101 Imm(0)                                           -> -
     v102 Imm(8)                                           -> -
     v103 Imm(32)                                          -> -
-    v104 BinopI { op=add, lhs=v5, rhs_imm=32 }            -> -
+    v104 Imm(0)                                           -> -
     v105 Imm(64)                                          -> -
     v106 Imm(64)                                          -> -
-    v107 Imm(347892351040)                                -> x0
+    v107 Imm(0)                                           -> -
     v108 Imm(8)                                           -> -
     v109 Imm(9)                                           -> -
     v110 Imm(9)                                           -> -
     v111 Imm(9)                                           -> -
     v112 Imm(1)                                           -> -
-    v113 LocalAddr(-5)                                    -> x6
+    v113 Imm(0)                                           -> -
     v114 Imm(9)                                           -> -
     v115 Imm(36)                                          -> -
-    v116 BinopI { op=add, lhs=v113, rhs_imm=36 }          -> -
+    v116 Imm(0)                                           -> -
     v117 Imm(81)                                          -> -
     v118 Imm(81)                                          -> -
-    v119 StoreLocal { off=-5, disp=32, value=v107, kind=I64 } -> -
+    v119 Imm(0)                                           -> -
     v120 Imm(9)                                           -> -
     v121 Imm(10)                                          -> -
     v122 Imm(10)                                          -> -
     v123 Imm(10)                                          -> -
     v124 Imm(0)                                           -> -
     v125 Imm(0)                                           -> -
-    v126 LocalAddr(-5)                                    -> -
+    v126 Imm(0)                                           -> -
     v127 Imm(0)                                           -> -
     v128 Imm(0)                                           -> -
     v129 Imm(0)                                           -> -
@@ -142,7 +142,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=6
     v136 Imm(0)                                           -> -
     v137 Imm(0)                                           -> -
     v138 Imm(7)                                           -> -
-    v139 LocalAddr(-5)                                    -> -
+    v139 Imm(0)                                           -> -
     v140 Imm(7)                                           -> -
     v141 Imm(0)                                           -> -
     v142 Imm(7)                                           -> -
@@ -150,7 +150,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=6
     v144 Imm(7)                                           -> -
     v145 Imm(0)                                           -> -
     v146 Imm(28)                                          -> -
-    v147 BinopI { op=add, lhs=v139, rhs_imm=28 }          -> -
+    v147 Imm(0)                                           -> -
     v148 Imm(49)                                          -> -
     v149 Imm(49)                                          -> -
     v150 Imm(49)                                          -> -
@@ -166,378 +166,387 @@ fn ent_pc=6 n_params=0 variadic=false locals=6
     v160 Imm(49)                                          -> -
     v161 Imm(0)                                           -> -
     v162 Imm(153)                                         -> -
-    v163 LocalAddr(-5)                                    -> -
-    v164 Imm(153)                                         -> x0
-    v165 Imm(0)                                           -> x1
-    terminator Jmp(b3)
-  block 1  start_pc=0
-    v464 Extend { value=v461, kind=I32 }                  -> -
-    v465 BinopI { op=mul, lhs=v461, rhs_imm=429496730 }   -> x2
-    v466 BinopI { op=shru, lhs=v465, rhs_imm=32 }         -> x2
-    v467 BinopI { op=mul, lhs=v466, rhs_imm=10 }          -> x7
-    v468 Binop { op=sub, lhs=v461, rhs=v467 }             -> x0
-    v469 Extend { value=v468, kind=I32, nsw }             -> -
-    v470 Extend { value=v460, kind=I32 }                  -> -
-    v471 BinopI { op=shl, lhs=v468, rhs_imm=2 }           -> -
-    v472 Binop { op=add, lhs=v113, rhs=v471 }             -> -
-    v473 LoadIndexed { base=v113, index=v468, scale=4, kind=I32 } -> x0
-    v474 Binop { op=add, lhs=v460, rhs=v473 }             -> x1
-    v475 Extend { value=v474, kind=I32, nsw }             -> -
-    v476 Extend { value=v474, kind=I32 }                  -> -
-    v477 BinopI { op=gt, lhs=v474, rhs_imm=200 }          -> x0 [cmp32]
-    terminator Bz { cond=v477, target=b2, fall=b22 }
-  block 2  start_pc=0
-    v486 Extend { value=v461, kind=I32 }                  -> -
-    v487 BinopI { op=mul, lhs=v461, rhs_imm=429496730 }   -> -
-    v488 BinopI { op=shru, lhs=v465, rhs_imm=32 }         -> -
-    v489 Extend { value=v466, kind=I32, nsw }             -> -
-    terminator Jmp(b3)
-  block 3  start_pc=0
-    v460 Phi { incoming=[b0:v165, b2:v474], kind=I64 }    -> x1
-    v461 Phi { incoming=[b0:v164, b2:v466], kind=I64 }    -> x0
-    v462 Extend { value=v461, kind=I32 }                  -> -
-    v463 BinopI { op=gt, lhs=v461, rhs_imm=0 }            -> x2 [cmp32]
-    terminator Bz { cond=v463, target=b4, fall=b1 }
-  block 4  start_pc=0
-    v478 Extend { value=v460, kind=I32 }                  -> -
-    v479 Extend { value=v460, kind=I32 }                  -> -
-    v480 Imm(0)                                           -> -
-    v481 Extend { value=v460, kind=I32 }                  -> -
-    v482 Imm(26)                                          -> -
-    v483 Imm(35)                                          -> -
-    v484 BinopI { op=ne, lhs=v460, rhs_imm=35 }           -> x0 [cmp32]
-    terminator Bz { cond=v484, target=b6, fall=b5 }
-  block 5  start_pc=0
-    v174 Imm(3)                                           -> x0
-    v175 LifetimeEnd(-6)                                  -> -
-    v176 LifetimeEnd(0)                                   -> -
-    v177 LifetimeEnd(-5)                                  -> -
-    terminator Return(v174)
-  block 6  start_pc=0
-    v178 Imm(999999)                                      -> -
-    v179 LocalAddr(-5)                                    -> x6
-    v180 Imm(999999)                                      -> x0
-    v181 Imm(0)                                           -> x1
-    terminator Jmp(b9)
-  block 7  start_pc=0
-    v494 Extend { value=v491, kind=I32 }                  -> -
-    v495 BinopI { op=mul, lhs=v491, rhs_imm=429496730 }   -> x2
-    v496 BinopI { op=shru, lhs=v495, rhs_imm=32 }         -> x2
-    v497 BinopI { op=mul, lhs=v496, rhs_imm=10 }          -> x7
-    v498 Binop { op=sub, lhs=v491, rhs=v497 }             -> x0
-    v499 Extend { value=v498, kind=I32, nsw }             -> -
-    v500 Extend { value=v490, kind=I32 }                  -> -
-    v501 BinopI { op=shl, lhs=v498, rhs_imm=2 }           -> -
-    v502 Binop { op=add, lhs=v179, rhs=v501 }             -> -
-    v503 LoadIndexed { base=v179, index=v498, scale=4, kind=I32 } -> x0
-    v504 Binop { op=add, lhs=v490, rhs=v503 }             -> x1
-    v505 Extend { value=v504, kind=I32, nsw }             -> -
-    v506 Extend { value=v504, kind=I32 }                  -> -
-    v507 BinopI { op=gt, lhs=v504, rhs_imm=200 }          -> x0 [cmp32]
-    terminator Bz { cond=v507, target=b8, fall=b21 }
-  block 8  start_pc=0
-    v514 Extend { value=v491, kind=I32 }                  -> -
-    v515 BinopI { op=mul, lhs=v491, rhs_imm=429496730 }   -> -
-    v516 BinopI { op=shru, lhs=v495, rhs_imm=32 }         -> -
-    v517 Extend { value=v496, kind=I32, nsw }             -> -
-    terminator Jmp(b9)
-  block 9  start_pc=0
-    v490 Phi { incoming=[b6:v181, b8:v504], kind=I64 }    -> x1
-    v491 Phi { incoming=[b6:v180, b8:v496], kind=I64 }    -> x0
-    v492 Extend { value=v491, kind=I32 }                  -> -
-    v493 BinopI { op=gt, lhs=v491, rhs_imm=0 }            -> x2 [cmp32]
-    terminator Bz { cond=v493, target=b10, fall=b7 }
-  block 10  start_pc=0
-    v508 Extend { value=v490, kind=I32 }                  -> -
-    v509 Extend { value=v490, kind=I32 }                  -> -
-    v510 Imm(0)                                           -> -
-    v511 Extend { value=v490, kind=I32 }                  -> -
-    v512 BinopI { op=ne, lhs=v490, rhs_imm=-1 }           -> x0 [cmp32]
-    terminator Bz { cond=v512, target=b12, fall=b11 }
-  block 11  start_pc=0
-    v182 Imm(4)                                           -> x0
-    v183 LifetimeEnd(-6)                                  -> -
-    v184 LifetimeEnd(0)                                   -> -
-    v185 LifetimeEnd(-5)                                  -> -
-    terminator Return(v182)
-  block 12  start_pc=0
-    v186 Imm(0)                                           -> -
-    v187 Imm(0)                                           -> -
-    v188 Imm(0)                                           -> -
-    v189 Imm(1)                                           -> -
+    v163 Imm(0)                                           -> -
+    v164 Imm(153)                                         -> -
+    v165 Imm(0)                                           -> -
+    v166 Imm(153)                                         -> -
+    v167 Imm(1)                                           -> -
+    v168 Imm(153)                                         -> -
+    v169 Imm(3)                                           -> -
+    v170 Imm(3)                                           -> -
+    v171 Imm(0)                                           -> -
+    v172 Imm(12)                                          -> -
+    v173 Imm(0)                                           -> -
+    v174 Imm(0)                                           -> -
+    v175 Imm(9)                                           -> -
+    v176 Imm(9)                                           -> -
+    v177 Imm(9)                                           -> -
+    v178 Imm(0)                                           -> -
+    v179 Imm(153)                                         -> -
+    v180 Imm(15)                                          -> -
+    v181 Imm(15)                                          -> -
+    v182 Imm(15)                                          -> -
+    v183 Imm(1)                                           -> -
+    v184 Imm(15)                                          -> -
+    v185 Imm(5)                                           -> -
+    v186 Imm(5)                                           -> -
+    v187 Imm(9)                                           -> -
+    v188 Imm(20)                                          -> -
+    v189 Imm(0)                                           -> -
     v190 Imm(0)                                           -> -
-    v191 Imm(0)                                           -> -
-    v192 Imm(0)                                           -> -
-    v193 Imm(0)                                           -> -
+    v191 Imm(34)                                          -> -
+    v192 Imm(34)                                          -> -
+    v193 Imm(34)                                          -> -
     v194 Imm(0)                                           -> -
-    v195 Imm(0)                                           -> -
+    v195 Imm(15)                                          -> -
     v196 Imm(1)                                           -> -
     v197 Imm(1)                                           -> -
-    v198 Imm(0)                                           -> -
-    v199 Imm(0)                                           -> -
+    v198 Imm(1)                                           -> -
+    v199 Imm(1)                                           -> -
     v200 Imm(1)                                           -> -
     v201 Imm(1)                                           -> -
     v202 Imm(1)                                           -> -
-    v203 Imm(1)                                           -> -
-    v204 Imm(0)                                           -> -
-    v205 Imm(1)                                           -> -
-    v206 Imm(8)                                           -> -
-    v207 Imm(0)                                           -> -
-    v208 Imm(10)                                          -> -
-    v209 Imm(10)                                          -> -
-    v210 Imm(11)                                          -> -
-    v211 Imm(11)                                          -> -
+    v203 Imm(34)                                          -> -
+    v204 Imm(4)                                           -> -
+    v205 Imm(0)                                           -> -
+    v206 Imm(0)                                           -> -
+    v207 Imm(35)                                          -> -
+    v208 Imm(35)                                          -> -
+    v209 Imm(35)                                          -> -
+    v210 Imm(0)                                           -> -
+    v211 Imm(1)                                           -> -
     v212 Imm(0)                                           -> -
-    v213 Imm(1)                                           -> -
-    v214 Imm(2)                                           -> -
-    v215 Imm(2)                                           -> -
-    v216 Imm(2)                                           -> -
-    v217 Imm(1)                                           -> -
+    v213 Imm(0)                                           -> -
+    v214 Imm(0)                                           -> -
+    v215 Imm(0)                                           -> -
+    v216 Imm(35)                                          -> -
+    v217 Imm(35)                                          -> -
     v218 Imm(0)                                           -> -
-    v219 Imm(2)                                           -> -
-    v220 Imm(16)                                          -> -
-    v221 Imm(0)                                           -> -
-    v222 Imm(20)                                          -> -
-    v223 Imm(20)                                          -> -
-    v224 Imm(21)                                          -> -
-    v225 Imm(21)                                          -> -
+    v219 Imm(35)                                          -> -
+    v220 Imm(26)                                          -> -
+    v221 Imm(35)                                          -> -
+    v222 Imm(0)                                           -> -
+    v223 Imm(999999)                                      -> -
+    v224 Imm(0)                                           -> -
+    v225 Imm(999999)                                      -> -
     v226 Imm(0)                                           -> -
-    v227 Imm(2)                                           -> -
-    v228 Imm(3)                                           -> -
-    v229 Imm(3)                                           -> -
-    v230 Imm(3)                                           -> -
-    v231 Imm(1)                                           -> -
+    v227 Imm(999999)                                      -> -
+    v228 Imm(1)                                           -> -
+    v229 Imm(999999)                                      -> -
+    v230 Imm(9)                                           -> -
+    v231 Imm(9)                                           -> -
     v232 Imm(0)                                           -> -
-    v233 Imm(3)                                           -> -
-    v234 Imm(24)                                          -> -
+    v233 Imm(36)                                          -> -
+    v234 Imm(0)                                           -> -
     v235 Imm(0)                                           -> -
-    v236 Imm(30)                                          -> -
-    v237 Imm(30)                                          -> -
-    v238 Imm(31)                                          -> -
-    v239 Imm(31)                                          -> -
-    v240 Imm(0)                                           -> -
-    v241 Imm(3)                                           -> -
-    v242 Imm(4)                                           -> -
-    v243 Imm(4)                                           -> -
-    v244 Imm(4)                                           -> -
-    v245 Imm(1)                                           -> -
-    v246 Imm(0)                                           -> -
-    v247 Imm(4)                                           -> -
-    v248 Imm(32)                                          -> -
-    v249 Imm(0)                                           -> -
-    v250 Imm(40)                                          -> -
-    v251 Imm(40)                                          -> -
-    v252 Imm(41)                                          -> -
-    v253 Imm(41)                                          -> -
-    v254 Imm(0)                                           -> -
-    v255 Imm(4)                                           -> -
-    v256 Imm(5)                                           -> -
-    v257 Imm(5)                                           -> -
-    v258 Imm(5)                                           -> -
-    v259 Imm(1)                                           -> -
-    v260 Imm(0)                                           -> -
-    v261 Imm(5)                                           -> -
-    v262 Imm(40)                                          -> -
-    v263 Imm(0)                                           -> -
-    v264 Imm(50)                                          -> -
-    v265 Imm(50)                                          -> -
-    v266 Imm(51)                                          -> -
-    v267 Imm(51)                                          -> -
-    v268 Imm(0)                                           -> -
-    v269 Imm(5)                                           -> -
-    v270 Imm(6)                                           -> -
-    v271 Imm(6)                                           -> -
-    v272 Imm(6)                                           -> -
-    v273 Imm(1)                                           -> -
+    v236 Imm(81)                                          -> -
+    v237 Imm(81)                                          -> -
+    v238 Imm(81)                                          -> -
+    v239 Imm(0)                                           -> -
+    v240 Imm(999999)                                      -> -
+    v241 Imm(99999)                                       -> -
+    v242 Imm(99999)                                       -> -
+    v243 Imm(99999)                                       -> -
+    v244 Imm(1)                                           -> -
+    v245 Imm(99999)                                       -> -
+    v246 Imm(9)                                           -> -
+    v247 Imm(9)                                           -> -
+    v248 Imm(81)                                          -> -
+    v249 Imm(36)                                          -> -
+    v250 Imm(0)                                           -> -
+    v251 Imm(0)                                           -> -
+    v252 Imm(162)                                         -> -
+    v253 Imm(162)                                         -> -
+    v254 Imm(162)                                         -> -
+    v255 Imm(0)                                           -> -
+    v256 Imm(99999)                                       -> -
+    v257 Imm(9999)                                        -> -
+    v258 Imm(9999)                                        -> -
+    v259 Imm(9999)                                        -> -
+    v260 Imm(1)                                           -> -
+    v261 Imm(9999)                                        -> -
+    v262 Imm(9)                                           -> -
+    v263 Imm(9)                                           -> -
+    v264 Imm(162)                                         -> -
+    v265 Imm(36)                                          -> -
+    v266 Imm(0)                                           -> -
+    v267 Imm(0)                                           -> -
+    v268 Imm(243)                                         -> -
+    v269 Imm(243)                                         -> -
+    v270 Imm(243)                                         -> -
+    v271 Imm(1)                                           -> -
+    v272 Imm(-1)                                          -> -
+    v273 Imm(0)                                           -> -
     v274 Imm(0)                                           -> -
-    v275 Imm(6)                                           -> -
-    v276 Imm(48)                                          -> -
+    v275 Imm(0)                                           -> -
+    v276 Imm(1)                                           -> -
     v277 Imm(0)                                           -> -
-    v278 Imm(60)                                          -> -
-    v279 Imm(60)                                          -> -
-    v280 Imm(61)                                          -> -
-    v281 Imm(61)                                          -> -
+    v278 Imm(0)                                           -> -
+    v279 Imm(0)                                           -> -
+    v280 Imm(0)                                           -> -
+    v281 Imm(0)                                           -> -
     v282 Imm(0)                                           -> -
-    v283 Imm(6)                                           -> -
-    v284 Imm(7)                                           -> -
-    v285 Imm(7)                                           -> -
-    v286 Imm(7)                                           -> -
+    v283 Imm(1)                                           -> -
+    v284 Imm(1)                                           -> -
+    v285 Imm(0)                                           -> -
+    v286 Imm(0)                                           -> -
     v287 Imm(1)                                           -> -
-    v288 Imm(0)                                           -> -
-    v289 Imm(7)                                           -> -
-    v290 Imm(56)                                          -> -
+    v288 Imm(1)                                           -> -
+    v289 Imm(1)                                           -> -
+    v290 Imm(1)                                           -> -
     v291 Imm(0)                                           -> -
-    v292 Imm(70)                                          -> -
-    v293 Imm(70)                                          -> -
-    v294 Imm(71)                                          -> -
-    v295 Imm(71)                                          -> -
-    v296 Imm(0)                                           -> -
-    v297 Imm(7)                                           -> -
-    v298 Imm(8)                                           -> -
-    v299 Imm(8)                                           -> -
-    v300 Imm(8)                                           -> -
-    v301 Imm(0)                                           -> -
-    v302 Imm(0)                                           -> -
-    v303 Imm(0)                                           -> -
+    v292 Imm(1)                                           -> -
+    v293 Imm(8)                                           -> -
+    v294 Imm(0)                                           -> -
+    v295 Imm(10)                                          -> -
+    v296 Imm(10)                                          -> -
+    v297 Imm(11)                                          -> -
+    v298 Imm(11)                                          -> -
+    v299 Imm(0)                                           -> -
+    v300 Imm(1)                                           -> -
+    v301 Imm(2)                                           -> -
+    v302 Imm(2)                                           -> -
+    v303 Imm(2)                                           -> -
     v304 Imm(1)                                           -> -
     v305 Imm(0)                                           -> -
-    v306 Imm(1)                                           -> -
-    v307 Imm(1)                                           -> -
-    v308 Imm(8)                                           -> -
-    v309 Imm(0)                                           -> -
-    v310 Imm(0)                                           -> -
-    v311 Imm(2)                                           -> -
-    v312 Imm(16)                                          -> -
+    v306 Imm(2)                                           -> -
+    v307 Imm(16)                                          -> -
+    v308 Imm(0)                                           -> -
+    v309 Imm(20)                                          -> -
+    v310 Imm(20)                                          -> -
+    v311 Imm(21)                                          -> -
+    v312 Imm(21)                                          -> -
     v313 Imm(0)                                           -> -
-    v314 Imm(0)                                           -> -
-    v315 Imm(32)                                          -> -
-    v316 Imm(1)                                           -> -
-    v317 Imm(8)                                           -> -
-    v318 Imm(0)                                           -> -
+    v314 Imm(2)                                           -> -
+    v315 Imm(3)                                           -> -
+    v316 Imm(3)                                           -> -
+    v317 Imm(3)                                           -> -
+    v318 Imm(1)                                           -> -
     v319 Imm(0)                                           -> -
-    v320 Imm(2)                                           -> -
-    v321 Imm(16)                                          -> -
+    v320 Imm(3)                                           -> -
+    v321 Imm(24)                                          -> -
     v322 Imm(0)                                           -> -
-    v323 Imm(0)                                           -> -
-    v324 Imm(32)                                          -> -
-    v325 Imm(33)                                          -> -
-    v326 Imm(0)                                           -> -
+    v323 Imm(30)                                          -> -
+    v324 Imm(30)                                          -> -
+    v325 Imm(31)                                          -> -
+    v326 Imm(31)                                          -> -
     v327 Imm(0)                                           -> -
-    v328 Imm(0)                                           -> -
-    v329 Imm(0)                                           -> -
-    v330 Imm(1)                                           -> -
-    v331 Imm(8)                                           -> -
-    v332 Imm(0)                                           -> -
+    v328 Imm(3)                                           -> -
+    v329 Imm(4)                                           -> -
+    v330 Imm(4)                                           -> -
+    v331 Imm(4)                                           -> -
+    v332 Imm(1)                                           -> -
     v333 Imm(0)                                           -> -
-    v334 Imm(2)                                           -> -
-    v335 Imm(16)                                          -> -
+    v334 Imm(4)                                           -> -
+    v335 Imm(32)                                          -> -
     v336 Imm(0)                                           -> -
-    v337 Imm(0)                                           -> -
-    v338 Imm(32)                                          -> -
-    v339 Imm(1)                                           -> -
-    v340 Imm(8)                                           -> -
+    v337 Imm(40)                                          -> -
+    v338 Imm(40)                                          -> -
+    v339 Imm(41)                                          -> -
+    v340 Imm(41)                                          -> -
     v341 Imm(0)                                           -> -
-    v342 Imm(0)                                           -> -
-    v343 Imm(2)                                           -> -
-    v344 Imm(16)                                          -> -
-    v345 Imm(0)                                           -> -
-    v346 Imm(0)                                           -> -
-    v347 Imm(32)                                          -> -
-    v348 Imm(64)                                          -> -
-    v349 Imm(6)                                           -> -
-    v350 Imm(7)                                           -> -
-    v351 Imm(6)                                           -> -
-    v352 Imm(7)                                           -> -
-    v353 Imm(42)                                          -> -
-    v354 Imm(42)                                          -> -
-    v355 Imm(45)                                          -> -
-    v356 Imm(45)                                          -> -
-    v357 Imm(45)                                          -> -
-    v358 ImmData(64)                                      -> -
-    v359 Load { addr=v358, disp=0, kind=I32 pc_rel }      -> x0
-    v360 BinopI { op=add, lhs=v359, rhs_imm=1 }           -> x0
-    v361 Store { addr=v358, disp=0, value=v360, kind=I32 pc_rel } -> -
-    v362 Imm(45)                                          -> -
-    v363 Imm(45)                                          -> -
-    v364 Imm(42)                                          -> -
-    v365 Imm(42)                                          -> -
-    v366 Imm(45)                                          -> -
-    v367 Imm(45)                                          -> -
-    v368 Imm(90)                                          -> -
-    v369 Imm(90)                                          -> -
-    v370 Imm(135)                                         -> -
-    v371 Imm(135)                                         -> -
-    v372 Imm(135)                                         -> -
-    v373 Imm(135)                                         -> -
-    v374 Imm(0)                                           -> -
-    v375 ImmData(64)                                      -> -
-    v376 Extend { value=v360, kind=I32 }                  -> -
-    v377 BinopI { op=ne, lhs=v360, rhs_imm=1 }            -> x0 [cmp32]
-    terminator Bz { cond=v377, target=b14, fall=b13 }
-  block 13  start_pc=0
-    v390 Imm(8)                                           -> x0
-    v391 LifetimeEnd(-6)                                  -> -
-    v392 LifetimeEnd(0)                                   -> -
-    v393 LifetimeEnd(-5)                                  -> -
-    terminator Return(v390)
-  block 14  start_pc=0
-    v394 Imm(12)                                          -> -
-    v395 Imm(-9223372036854775808)                        -> -
-    v396 Imm(12)                                          -> -
-    v397 Imm(-9223372036854775808)                        -> -
-    v398 Imm(4622945017495814144)                         -> -
-    v399 Imm(4611686018427387904)                         -> -
-    v400 Imm(4618441417868443648)                         -> -
-    v401 Imm(4618441417868443648)                         -> -
-    v402 Imm(0)                                           -> -
-    v403 Imm(1094713344)                                  -> - [f32]
-    v404 Imm(1082130432)                                  -> - [f32]
-    v405 Imm(1077936128)                                  -> - [f32]
-    v406 Imm(1077936128)                                  -> - [f32]
-    v407 Imm(0)                                           -> -
-    v408 Imm(4890909195324358656)                         -> -
-    v409 Imm(4890909195324358656)                         -> -
+    v342 Imm(4)                                           -> -
+    v343 Imm(5)                                           -> -
+    v344 Imm(5)                                           -> -
+    v345 Imm(5)                                           -> -
+    v346 Imm(1)                                           -> -
+    v347 Imm(0)                                           -> -
+    v348 Imm(5)                                           -> -
+    v349 Imm(40)                                          -> -
+    v350 Imm(0)                                           -> -
+    v351 Imm(50)                                          -> -
+    v352 Imm(50)                                          -> -
+    v353 Imm(51)                                          -> -
+    v354 Imm(51)                                          -> -
+    v355 Imm(0)                                           -> -
+    v356 Imm(5)                                           -> -
+    v357 Imm(6)                                           -> -
+    v358 Imm(6)                                           -> -
+    v359 Imm(6)                                           -> -
+    v360 Imm(1)                                           -> -
+    v361 Imm(0)                                           -> -
+    v362 Imm(6)                                           -> -
+    v363 Imm(48)                                          -> -
+    v364 Imm(0)                                           -> -
+    v365 Imm(60)                                          -> -
+    v366 Imm(60)                                          -> -
+    v367 Imm(61)                                          -> -
+    v368 Imm(61)                                          -> -
+    v369 Imm(0)                                           -> -
+    v370 Imm(6)                                           -> -
+    v371 Imm(7)                                           -> -
+    v372 Imm(7)                                           -> -
+    v373 Imm(7)                                           -> -
+    v374 Imm(1)                                           -> -
+    v375 Imm(0)                                           -> -
+    v376 Imm(7)                                           -> -
+    v377 Imm(56)                                          -> -
+    v378 Imm(0)                                           -> -
+    v379 Imm(70)                                          -> -
+    v380 Imm(70)                                          -> -
+    v381 Imm(71)                                          -> -
+    v382 Imm(71)                                          -> -
+    v383 Imm(0)                                           -> -
+    v384 Imm(7)                                           -> -
+    v385 Imm(8)                                           -> -
+    v386 Imm(8)                                           -> -
+    v387 Imm(8)                                           -> -
+    v388 Imm(0)                                           -> -
+    v389 Imm(0)                                           -> -
+    v390 Imm(0)                                           -> -
+    v391 Imm(1)                                           -> -
+    v392 Imm(0)                                           -> -
+    v393 Imm(1)                                           -> -
+    v394 Imm(1)                                           -> -
+    v395 Imm(8)                                           -> -
+    v396 Imm(0)                                           -> -
+    v397 Imm(0)                                           -> -
+    v398 Imm(2)                                           -> -
+    v399 Imm(16)                                          -> -
+    v400 Imm(0)                                           -> -
+    v401 Imm(0)                                           -> -
+    v402 Imm(32)                                          -> -
+    v403 Imm(1)                                           -> -
+    v404 Imm(8)                                           -> -
+    v405 Imm(0)                                           -> -
+    v406 Imm(0)                                           -> -
+    v407 Imm(2)                                           -> -
+    v408 Imm(16)                                          -> -
+    v409 Imm(0)                                           -> -
     v410 Imm(0)                                           -> -
-    v411 Imm(1593835520)                                  -> - [f32]
-    v412 Imm(1593835520)                                  -> - [f32]
+    v411 Imm(32)                                          -> -
+    v412 Imm(33)                                          -> -
     v413 Imm(0)                                           -> -
     v414 Imm(0)                                           -> -
-    v415 LocalAddr(-6)                                    -> x7
-    v416 ImmData(8)                                       -> x0
-    v417 Mcpy { dst=v415, src=v416, size=48, align=8 }    -> -
-    v418 LocalAddr(-6)                                    -> -
-    v419 Imm(6)                                           -> -
-    v420 Imm(6)                                           -> -
-    v421 Imm(0)                                           -> x0
-    terminator Jmp(b17)
-  block 15  start_pc=0
-    v552 BinopI { op=mul, lhs=v549, rhs_imm=3 }           -> x2
-    v553 BinopI { op=add, lhs=v552, rhs_imm=1 }           -> x2
-    v554 BinopI { op=shl, lhs=v549, rhs_imm=3 }           -> -
-    v555 Binop { op=add, lhs=v415, rhs=v554 }             -> -
-    v556 LoadIndexed { base=v415, index=v549, scale=8, kind=I64 } -> x6
-    v557 BinopI { op=gt, lhs=v556, rhs_imm=0 }            -> -
-    v558 Binop { op=mul, lhs=v556, rhs=v553 }             -> x8
-    v559 Binop { op=add, lhs=v550, rhs=v558 }             -> x8
-    v560 Binop { op=sub, lhs=v550, rhs=v553 }             -> x1
-    v561 BinopI { op=gt, lhs=v556, rhs_imm=0 }            -> x2
-    v562 Select { cond=v561, a=v559, b=v560, kind=I64 }   -> x1
-    terminator Jmp(b16)
-  block 16  start_pc=0
-    v570 Copy { value=v562, fp=false }                    -> -
-    v571 BinopI { op=add, lhs=v549, rhs_imm=1 }           -> x0
-    terminator Jmp(b17)
-  block 17  start_pc=0
-    v549 Phi { incoming=[b14:v421, b16:v571], kind=I64 }  -> x0
-    v550 Phi { incoming=[b14:v421, b16:v562], kind=I64 }  -> x1
-    v551 BinopI { op=lt, lhs=v549, rhs_imm=6 }            -> x2 [cmp32]
-    terminator Bz { cond=v551, target=b18, fall=b15 }
-  block 18  start_pc=0
-    v426 Imm(-1)                                          -> -
-    v427 Imm(27)                                          -> -
-    v428 Imm(17)                                          -> -
-    v429 Imm(82)                                          -> -
-    v430 Imm(66)                                          -> -
-    v431 BinopI { op=ne, lhs=v550, rhs_imm=66 }           -> x0
-    terminator Bz { cond=v431, target=b20, fall=b19 }
-  block 19  start_pc=0
-    v432 Imm(9)                                           -> x0
-    v433 LifetimeEnd(-6)                                  -> -
-    v434 LifetimeEnd(0)                                   -> -
-    v435 LifetimeEnd(-5)                                  -> -
-    terminator Return(v432)
-  block 20  start_pc=0
-    v436 Imm(0)                                           -> x0
-    v437 LifetimeEnd(-6)                                  -> -
-    v438 LifetimeEnd(0)                                   -> -
-    v439 LifetimeEnd(-5)                                  -> -
-    terminator Return(v436)
-  block 21  start_pc=0
-    v513 Imm(-1)                                          -> -
-    terminator Jmp(b12)
-  block 22  start_pc=0
-    v485 Imm(-1)                                          -> -
+    v415 Imm(0)                                           -> -
+    v416 Imm(0)                                           -> -
+    v417 Imm(1)                                           -> -
+    v418 Imm(8)                                           -> -
+    v419 Imm(0)                                           -> -
+    v420 Imm(0)                                           -> -
+    v421 Imm(2)                                           -> -
+    v422 Imm(16)                                          -> -
+    v423 Imm(0)                                           -> -
+    v424 Imm(0)                                           -> -
+    v425 Imm(32)                                          -> -
+    v426 Imm(1)                                           -> -
+    v427 Imm(8)                                           -> -
+    v428 Imm(0)                                           -> -
+    v429 Imm(0)                                           -> -
+    v430 Imm(2)                                           -> -
+    v431 Imm(16)                                          -> -
+    v432 Imm(0)                                           -> -
+    v433 Imm(0)                                           -> -
+    v434 Imm(32)                                          -> -
+    v435 Imm(64)                                          -> -
+    v436 Imm(6)                                           -> -
+    v437 Imm(7)                                           -> -
+    v438 Imm(6)                                           -> -
+    v439 Imm(7)                                           -> -
+    v440 Imm(42)                                          -> -
+    v441 Imm(42)                                          -> -
+    v442 Imm(45)                                          -> -
+    v443 Imm(45)                                          -> -
+    v444 Imm(45)                                          -> -
+    v445 ImmData(64)                                      -> -
+    v446 Load { addr=v445, disp=0, kind=I32 pc_rel }      -> x0
+    v447 BinopI { op=add, lhs=v446, rhs_imm=1 }           -> x0
+    v448 Store { addr=v445, disp=0, value=v447, kind=I32 pc_rel } -> -
+    v449 Imm(45)                                          -> -
+    v450 Imm(45)                                          -> -
+    v451 Imm(42)                                          -> -
+    v452 Imm(42)                                          -> -
+    v453 Imm(45)                                          -> -
+    v454 Imm(45)                                          -> -
+    v455 Imm(90)                                          -> -
+    v456 Imm(90)                                          -> -
+    v457 Imm(135)                                         -> -
+    v458 Imm(135)                                         -> -
+    v459 Imm(135)                                         -> -
+    v460 Imm(135)                                         -> -
+    v461 Imm(0)                                           -> -
+    v462 ImmData(64)                                      -> -
+    v463 Extend { value=v447, kind=I32 }                  -> -
+    v464 BinopI { op=ne, lhs=v447, rhs_imm=1 }            -> x0 [cmp32]
+    terminator Bz { cond=v464, target=b2, fall=b1 }
+  block 1  start_pc=0
+    v473 Imm(8)                                           -> x0
+    v474 Imm(0)                                           -> -
+    v475 Imm(0)                                           -> -
+    v476 Imm(0)                                           -> -
+    terminator Return(v473)
+  block 2  start_pc=0
+    v477 Imm(12)                                          -> -
+    v478 Imm(-9223372036854775808)                        -> -
+    v479 Imm(12)                                          -> -
+    v480 Imm(-9223372036854775808)                        -> -
+    v481 Imm(4622945017495814144)                         -> -
+    v482 Imm(4611686018427387904)                         -> -
+    v483 Imm(4618441417868443648)                         -> -
+    v484 Imm(4618441417868443648)                         -> -
+    v485 Imm(0)                                           -> -
+    v486 Imm(1094713344)                                  -> - [f32]
+    v487 Imm(1082130432)                                  -> - [f32]
+    v488 Imm(1077936128)                                  -> - [f32]
+    v489 Imm(1077936128)                                  -> - [f32]
+    v490 Imm(0)                                           -> -
+    v491 Imm(4890909195324358656)                         -> -
+    v492 Imm(4890909195324358656)                         -> -
+    v493 Imm(0)                                           -> -
+    v494 Imm(1593835520)                                  -> - [f32]
+    v495 Imm(1593835520)                                  -> - [f32]
+    v496 Imm(0)                                           -> -
+    v497 Imm(0)                                           -> -
+    v498 LocalAddr(-6)                                    -> x7
+    v499 ImmData(8)                                       -> x0
+    v500 Mcpy { dst=v498, src=v499, size=48, align=8 }    -> -
+    v501 LocalAddr(-6)                                    -> -
+    v502 Imm(6)                                           -> -
+    v503 Imm(6)                                           -> -
+    v504 Imm(0)                                           -> x0
     terminator Jmp(b5)
+  block 3  start_pc=0
+    v575 BinopI { op=mul, lhs=v572, rhs_imm=3 }           -> x2
+    v576 BinopI { op=add, lhs=v575, rhs_imm=1 }           -> x2
+    v577 BinopI { op=shl, lhs=v572, rhs_imm=3 }           -> -
+    v578 Binop { op=add, lhs=v498, rhs=v577 }             -> -
+    v579 LoadIndexed { base=v498, index=v572, scale=8, kind=I64 } -> x6
+    v580 BinopI { op=gt, lhs=v579, rhs_imm=0 }            -> -
+    v581 Binop { op=mul, lhs=v579, rhs=v576 }             -> x8
+    v582 Binop { op=add, lhs=v573, rhs=v581 }             -> x8
+    v583 Binop { op=sub, lhs=v573, rhs=v576 }             -> x1
+    v584 BinopI { op=gt, lhs=v579, rhs_imm=0 }            -> x2
+    v585 Select { cond=v584, a=v582, b=v583, kind=I64 }   -> x1
+    terminator Jmp(b4)
+  block 4  start_pc=0
+    v599 Copy { value=v585, fp=false }                    -> -
+    v600 BinopI { op=add, lhs=v572, rhs_imm=1 }           -> x0
+    terminator Jmp(b5)
+  block 5  start_pc=0
+    v572 Phi { incoming=[b2:v504, b4:v600], kind=I64 }    -> x0
+    v573 Phi { incoming=[b2:v504, b4:v585], kind=I64 }    -> x1
+    v574 BinopI { op=lt, lhs=v572, rhs_imm=6 }            -> x2 [cmp32]
+    terminator Bz { cond=v574, target=b6, fall=b3 }
+  block 6  start_pc=0
+    v586 Imm(-1)                                          -> -
+    v587 Imm(27)                                          -> -
+    v588 Imm(17)                                          -> -
+    v589 Imm(82)                                          -> -
+    v590 Imm(66)                                          -> -
+    v591 BinopI { op=ne, lhs=v573, rhs_imm=66 }           -> x0
+    terminator Bz { cond=v591, target=b8, fall=b7 }
+  block 7  start_pc=0
+    v505 Imm(9)                                           -> x0
+    v506 Imm(0)                                           -> -
+    v507 Imm(0)                                           -> -
+    v508 Imm(0)                                           -> -
+    terminator Return(v505)
+  block 8  start_pc=0
+    v509 Imm(0)                                           -> x0
+    v510 Imm(0)                                           -> -
+    v511 Imm(0)                                           -> -
+    v512 Imm(0)                                           -> -
+    terminator Return(v509)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

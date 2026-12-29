@@ -48,18 +48,17 @@ Disassembly of section .text:
                	addl	%esi, %eax
                	leal	0x9(%rcx), %esi
                	addl	%esi, %eax
-               	addl	$0xa, %ecx
-               	addl	%eax, %ecx
-               	imull	$0x64, %edx, %eax
-               	leal	0xb(%rax), %esi
-               	addl	%esi, %ecx
-               	leal	0xc(%rax), %esi
-               	addl	%esi, %ecx
-               	leal	0xd(%rax), %esi
-               	addl	%esi, %ecx
-               	leal	0xe(%rax), %esi
-               	addl	%esi, %ecx
-               	addl	$0xf, %eax
+               	leal	0xa(%rcx), %esi
+               	addl	%esi, %eax
+               	leal	0xb(%rcx), %esi
+               	addl	%esi, %eax
+               	leal	0xc(%rcx), %esi
+               	addl	%esi, %eax
+               	leal	0xd(%rcx), %esi
+               	addl	%esi, %eax
+               	leal	0xe(%rcx), %esi
+               	addl	%esi, %eax
+               	addl	$0xf, %ecx
                	addl	%ecx, %eax
                	incl	%edx
                	cmpl	$0x5, %edx

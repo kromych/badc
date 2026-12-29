@@ -14,51 +14,5 @@ Disassembly of section .text:
                	brk	#0x1
 
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x40
-               	mov	x2, sp
-               	mov	x0, #0x1                // =1
-               	movk	x0, #0x2, lsl #32
-               	add	x3, sp, #0x20
-               	mov	x1, #0xa                // =10
-               	movk	x1, #0x14, lsl #32
-               	str	x0, [sp]
-               	str	x1, [sp, #0x20]
-               	mov	x0, #0x3                // =3
-               	movk	x0, #0x4, lsl #32
-               	mov	x1, #0x1e               // =30
-               	movk	x1, #0x28, lsl #32
-               	str	x0, [sp, #0x8]
-               	str	x1, [sp, #0x28]
-               	mov	x0, #0x5                // =5
-               	movk	x0, #0x6, lsl #32
-               	mov	x1, #0x32               // =50
-               	movk	x1, #0x3c, lsl #32
-               	str	x0, [sp, #0x10]
-               	str	x1, [sp, #0x30]
-               	mov	x0, #0x7                // =7
-               	movk	x0, #0x8, lsl #32
-               	mov	x1, #0x46               // =70
-               	movk	x1, #0x50, lsl #32
-               	str	x0, [sp, #0x18]
-               	str	x1, [sp, #0x38]
-               	mov	x1, #0x0                // =0
-               	mov	x0, x1
-               	ldrsw	x4, [x2, x0, lsl #2]
-               	add	x4, x4, #0x3
-               	ldrsw	x5, [x3, x0, lsl #2]
-               	sub	x5, x5, #0x3
-               	str	w5, [x2, x0, lsl #2]
-               	str	w4, [x3, x0, lsl #2]
-               	ldrsw	x5, [x2, x0, lsl #2]
-               	madd	x1, x5, x4, x1
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x8
-               	b.lt	<addr>
-               	cmp	w1, #0xb7c
-               	mov	x17, #0x1               // =1
-               	csel	x0, xzr, x17, eq
-               	add	sp, sp, #0x40
-               	ldp	x29, x30, [sp], #0x10
+               	mov	x0, #0x0                // =0
                	ret

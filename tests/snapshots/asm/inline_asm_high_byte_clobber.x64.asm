@@ -158,9 +158,6 @@ Disassembly of section .text:
                	cmpq	$0x59c, %rax            # imm = 0x59C
                	je	<addr>
                	movl	$0x1, %eax
-               	movl	$0x2a, %ecx
-               	testq	%rax, %rax
-               	cmoveq	%rcx, %rax
                	popq	%rbx
                	retq
                	movq	%rbx, %rsi
@@ -181,5 +178,5 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x3, %eax
                	jmp	<addr>
-               	xorl	%eax, %eax
+               	movl	$0x2a, %eax
                	jmp	<addr>

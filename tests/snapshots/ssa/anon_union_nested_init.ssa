@@ -126,8 +126,8 @@ fn ent_pc=3 n_params=0 variadic=false locals=5
     terminator Bz { cond=v115, target=b4, fall=b2 }
   block 2  start_pc=0
     v117 Imm(10)                                          -> x0
-    v118 LifetimeEnd(-5)                                  -> -
-    v119 LifetimeEnd(-4)                                  -> -
+    v118 Imm(0)                                           -> -
+    v119 Imm(0)                                           -> -
     terminator Jmp(b3)
   block 3  start_pc=0
     v160 Phi { incoming=[b2:v117, b7:v154, b8:v157], kind=I64 } -> x0
@@ -176,13 +176,13 @@ fn ent_pc=3 n_params=0 variadic=false locals=5
     terminator Bz { cond=v152, target=b8, fall=b7 }
   block 7  start_pc=0
     v154 Imm(11)                                          -> x0
-    v155 LifetimeEnd(-5)                                  -> -
-    v156 LifetimeEnd(-4)                                  -> -
+    v155 Imm(0)                                           -> -
+    v156 Imm(0)                                           -> -
     terminator Jmp(b3)
   block 8  start_pc=0
     v157 Imm(0)                                           -> x0
-    v158 LifetimeEnd(-5)                                  -> -
-    v159 LifetimeEnd(-4)                                  -> -
+    v158 Imm(0)                                           -> -
+    v159 Imm(0)                                           -> -
     terminator Jmp(b3)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

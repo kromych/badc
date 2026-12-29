@@ -82,7 +82,7 @@ fn ent_pc=0 n_params=3 variadic=false locals=0
     v57  Imm(0)                                           -> -
     v58  Imm(0)                                           -> -
     v59  Imm(0)                                           -> -
-    v60  LifetimeEnd(0)                                   -> -
+    v60  Imm(0)                                           -> -
     terminator Return(v50)
   block 5  start_pc=0
     terminator Jmp(b3)
@@ -180,7 +180,7 @@ fn ent_pc=1 n_params=3 variadic=false locals=0
     v57  Imm(0)                                           -> -
     v58  Imm(0)                                           -> -
     v59  Imm(0)                                           -> -
-    v60  LifetimeEnd(0)                                   -> -
+    v60  Imm(0)                                           -> -
     terminator Return(v48)
   block 5  start_pc=0
     terminator Jmp(b3)

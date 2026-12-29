@@ -155,8 +155,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     v363 Imm(0)                                           -> -
     v364 ImmData(240)                                     -> -
     v365 Imm(12)                                          -> -
-    v366 BinopI { op=add, lhs=v364, rhs_imm=12 }          -> -
-    v367 Load { addr=v364, disp=12, kind=I32 pc_rel }     -> x1
+    v366 BinopI { op=add, lhs=v326, rhs_imm=12 }          -> -
+    v367 Load { addr=v326, disp=12, kind=I32 pc_rel }     -> x1
     v368 BinopI { op=mul, lhs=v367, rhs_imm=3 }           -> x1
     v369 Extend { value=v368, kind=I32, nsw }             -> -
     v370 BinopI { op=add, lhs=v368, rhs_imm=3 }           -> x1
@@ -171,8 +171,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     v382 Imm(0)                                           -> -
     v383 ImmData(240)                                     -> -
     v384 Imm(16)                                          -> -
-    v385 BinopI { op=add, lhs=v364, rhs_imm=16 }          -> -
-    v386 Load { addr=v364, disp=16, kind=I32 pc_rel }     -> x1
+    v385 BinopI { op=add, lhs=v326, rhs_imm=16 }          -> -
+    v386 Load { addr=v326, disp=16, kind=I32 pc_rel }     -> x1
     v387 BinopI { op=mul, lhs=v386, rhs_imm=3 }           -> x1
     v388 Extend { value=v387, kind=I32, nsw }             -> -
     v389 BinopI { op=add, lhs=v387, rhs_imm=4 }           -> x1
@@ -187,8 +187,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     v401 Imm(0)                                           -> -
     v402 ImmData(240)                                     -> -
     v403 Imm(20)                                          -> -
-    v404 BinopI { op=add, lhs=v364, rhs_imm=20 }          -> -
-    v405 Load { addr=v364, disp=20, kind=I32 pc_rel }     -> x1
+    v404 BinopI { op=add, lhs=v326, rhs_imm=20 }          -> -
+    v405 Load { addr=v326, disp=20, kind=I32 pc_rel }     -> x1
     v406 BinopI { op=mul, lhs=v405, rhs_imm=3 }           -> x1
     v407 Extend { value=v406, kind=I32, nsw }             -> -
     v408 BinopI { op=add, lhs=v406, rhs_imm=5 }           -> x1
@@ -203,8 +203,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     v420 Imm(0)                                           -> -
     v421 ImmData(240)                                     -> -
     v422 Imm(24)                                          -> -
-    v423 BinopI { op=add, lhs=v364, rhs_imm=24 }          -> -
-    v424 Load { addr=v364, disp=24, kind=I32 pc_rel }     -> x1
+    v423 BinopI { op=add, lhs=v326, rhs_imm=24 }          -> -
+    v424 Load { addr=v326, disp=24, kind=I32 pc_rel }     -> x1
     v425 BinopI { op=mul, lhs=v424, rhs_imm=3 }           -> x1
     v426 Extend { value=v425, kind=I32, nsw }             -> -
     v427 BinopI { op=add, lhs=v425, rhs_imm=6 }           -> x1
@@ -219,8 +219,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     v439 Imm(0)                                           -> -
     v440 ImmData(240)                                     -> -
     v441 Imm(28)                                          -> -
-    v442 BinopI { op=add, lhs=v440, rhs_imm=28 }          -> -
-    v443 Load { addr=v440, disp=28, kind=I32 pc_rel }     -> x1
+    v442 BinopI { op=add, lhs=v326, rhs_imm=28 }          -> -
+    v443 Load { addr=v326, disp=28, kind=I32 pc_rel }     -> x1
     v444 BinopI { op=mul, lhs=v443, rhs_imm=3 }           -> x1
     v445 Extend { value=v444, kind=I32, nsw }             -> -
     v446 BinopI { op=add, lhs=v444, rhs_imm=7 }           -> x1

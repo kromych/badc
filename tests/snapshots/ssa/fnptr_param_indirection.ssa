@@ -27,33 +27,39 @@ fn ent_pc=4 n_params=0 variadic=false locals=1
     v21  Imm(0)                                           -> -
     v22  Imm(10)                                          -> -
     v23  Imm(0)                                           -> -
-    v24  Imm(20)                                          -> -
+    v24  Imm(10)                                          -> -
     v25  Imm(20)                                          -> -
-    v26  Imm(0)                                           -> -
-    v27  Imm(0)                                           -> -
-    v28  Imm(0)                                           -> -
-    v29  LocalAddr(-1)                                    -> -
+    v26  Imm(20)                                          -> -
+    v27  Imm(20)                                          -> -
+    v28  Imm(20)                                          -> -
+    v29  Imm(0)                                           -> -
     v30  Imm(0)                                           -> -
     v31  Imm(0)                                           -> -
-    v32  ImmCode(ent_pc=0)                                -> -
+    v32  LocalAddr(-1)                                    -> -
     v33  Imm(0)                                           -> -
     v34  Imm(0)                                           -> -
     v35  ImmCode(ent_pc=0)                                -> -
     v36  Imm(0)                                           -> -
     v37  Imm(0)                                           -> -
-    v38  Imm(3)                                           -> -
+    v38  ImmCode(ent_pc=0)                                -> -
     v39  Imm(0)                                           -> -
-    v40  Imm(4)                                           -> -
-    v41  Imm(4)                                           -> -
+    v40  Imm(0)                                           -> -
+    v41  Imm(3)                                           -> -
     v42  Imm(0)                                           -> -
-    v43  Imm(0)                                           -> -
-    v44  Imm(0)                                           -> -
-    v45  Imm(0)                                           -> -
-    v46  Imm(0)                                           -> x0
-    v47  LifetimeEnd(-1)                                  -> -
-    v48  LifetimeEnd(-1)                                  -> -
-    v49  LifetimeEnd(-1)                                  -> -
-    terminator Return(v46)
+    v43  Imm(3)                                           -> -
+    v44  Imm(4)                                           -> -
+    v45  Imm(4)                                           -> -
+    v46  Imm(4)                                           -> -
+    v47  Imm(4)                                           -> -
+    v48  Imm(0)                                           -> -
+    v49  Imm(0)                                           -> -
+    v50  Imm(0)                                           -> -
+    v51  Imm(0)                                           -> -
+    v52  Imm(0)                                           -> x0
+    v53  Imm(0)                                           -> -
+    v54  Imm(0)                                           -> -
+    v55  Imm(0)                                           -> -
+    terminator Return(v52)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

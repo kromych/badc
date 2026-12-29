@@ -288,6 +288,7 @@ Disassembly of section .text:
                	movl	$0x9, %eax
                	addq	$0x158, %rsp            # imm = 0x158
                	retq
+               	leaq	0x120(%rsp), %rax
                	movl	$0xbfa00000, 0x120(%rsp) # imm = 0xBFA00000
                	movl	$0xbf400000, 0x124(%rsp) # imm = 0xBF400000
                	movl	$0xbe800000, 0x128(%rsp) # imm = 0xBE800000
@@ -303,7 +304,6 @@ Disassembly of section .text:
                	vmovups	0x120(%rsp), %ymm0
                	vextracti128	$0x1, %ymm0, %xmm1
                	movups	%xmm1, 0xc0(%rsp)
-               	leaq	0x120(%rsp), %rax
                	leaq	0x10(%rax), %rsi
                	vmovups	%ymm0, (%rsp)
                	leaq	0xc0(%rsp), %rdi

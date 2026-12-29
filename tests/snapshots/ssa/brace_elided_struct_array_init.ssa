@@ -122,11 +122,11 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     terminator Bnz { cond=v85, target=b16, fall=b15 }   (low word)
   block 15  start_pc=0
     v88  ImmData(16)                                      -> -
-    v89  BinopI { op=add, lhs=v88, rhs_imm=8 }            -> -
+    v89  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> -
     v90  Imm(96)                                          -> -
-    v91  BinopI { op=add, lhs=v88, rhs_imm=104 }          -> -
-    v92  BinopI { op=add, lhs=v88, rhs_imm=112 }          -> -
-    v93  Load { addr=v88, disp=112, kind=I64 pc_rel }     -> x0
+    v91  BinopI { op=add, lhs=v1, rhs_imm=104 }           -> -
+    v92  BinopI { op=add, lhs=v1, rhs_imm=112 }           -> -
+    v93  Load { addr=v1, disp=112, kind=I64 pc_rel }      -> x0
     v94  BinopI { op=ne, lhs=v93, rhs_imm=0 }             -> -
     v95  Imm(0)                                           -> -
     v96  Imm(0)                                           -> -

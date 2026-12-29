@@ -89,7 +89,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v70  Imm(0)                                           -> -
     v71  Imm(0)                                           -> -
     v72  ImmData(16)                                      -> -
-    v73  Imm(0)                                           -> -
+    v73  Imm(0)                                           -> x0
     v74  Imm(0)                                           -> -
     v75  ImmData(16)                                      -> -
     v76  Load { addr=v72, disp=0, kind=I32 pc_rel }       -> -
@@ -175,28 +175,25 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Jmp(b4)
   block 4  start_pc=0
     v152 ImmData(16)                                      -> -
-    v153 Load { addr=v152, disp=0, kind=I32 pc_rel }      -> x0
-    v154 BinopI { op=ne, lhs=v153, rhs_imm=2 }            -> x0 [cmp32]
+    v153 Load { addr=v72, disp=0, kind=I32 pc_rel }       -> -
+    v154 Imm(0)                                           -> -
     v155 Imm(0)                                           -> -
     v156 Imm(0)                                           -> -
     v157 Imm(0)                                           -> -
-    terminator Bz { cond=v154, target=b6, fall=b5 }
+    terminator Jmp(b5)
   block 5  start_pc=0
-    v158 Imm(4)                                           -> x0
-    terminator Return(v158)
-  block 6  start_pc=0
     v159 ImmData(16)                                      -> -
-    v160 Imm(0)                                           -> x0
+    v160 Imm(0)                                           -> -
     v161 Imm(0)                                           -> -
     v162 ImmData(16)                                      -> -
-    v163 Load { addr=v152, disp=0, kind=I32 pc_rel }      -> -
+    v163 Load { addr=v72, disp=0, kind=I32 pc_rel }       -> -
     v164 Imm(1)                                           -> -
     v165 Imm(0)                                           -> -
     v166 Imm(1)                                           -> -
     v167 Imm(1)                                           -> -
     v168 Imm(1)                                           -> -
     v169 ImmData(16)                                      -> -
-    v170 Load { addr=v152, disp=0, kind=I32 pc_rel }      -> -
+    v170 Load { addr=v72, disp=0, kind=I32 pc_rel }       -> -
     v171 Imm(2)                                           -> -
     v172 Imm(0)                                           -> -
     v173 Imm(2)                                           -> -
@@ -205,9 +202,9 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v176 Imm(0)                                           -> -
     v177 Imm(0)                                           -> -
     v178 ImmData(16)                                      -> -
-    v179 Load { addr=v152, disp=0, kind=I32 pc_rel }      -> -
+    v179 Load { addr=v72, disp=0, kind=I32 pc_rel }       -> -
     v180 Imm(3)                                           -> -
-    v181 Store { addr=v152, disp=0, value=v180, kind=I32 pc_rel } -> -
+    v181 Store { addr=v72, disp=0, value=v180, kind=I32 pc_rel } -> -
     v182 Imm(3)                                           -> -
     v183 Imm(3)                                           -> -
     v184 Imm(3)                                           -> -
@@ -217,41 +214,38 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v188 Imm(0)                                           -> -
     v189 Imm(0)                                           -> -
     v190 Imm(0)                                           -> -
-    terminator Jmp(b7)
-  block 7  start_pc=0
+    terminator Jmp(b6)
+  block 6  start_pc=0
     v191 ImmData(16)                                      -> -
-    v192 Load { addr=v152, disp=0, kind=I32 pc_rel }      -> -
+    v192 Load { addr=v72, disp=0, kind=I32 pc_rel }       -> -
     v193 Imm(0)                                           -> -
     v194 Imm(0)                                           -> -
     v195 Imm(0)                                           -> -
     v196 Imm(0)                                           -> -
-    terminator Jmp(b8)
-  block 8  start_pc=0
+    terminator Jmp(b7)
+  block 7  start_pc=0
     v198 ImmData(16)                                      -> -
     v199 Imm(0)                                           -> -
     v200 Imm(0)                                           -> -
     v201 ImmData(16)                                      -> -
-    v202 Load { addr=v152, disp=0, kind=I32 pc_rel }      -> -
+    v202 Load { addr=v72, disp=0, kind=I32 pc_rel }       -> -
     v203 Imm(1)                                           -> -
-    v204 Store { addr=v152, disp=0, value=v203, kind=I32 pc_rel } -> -
+    v204 Imm(0)                                           -> -
     v205 Imm(1)                                           -> -
     v206 Imm(1)                                           -> -
     v207 Imm(1)                                           -> -
     v208 ImmData(16)                                      -> -
-    v209 Load { addr=v208, disp=0, kind=I32 pc_rel }      -> x1
-    v210 BinopI { op=add, lhs=v209, rhs_imm=1 }           -> x1
-    v211 Store { addr=v208, disp=0, value=v210, kind=I32 pc_rel } -> -
-    v212 Extend { value=v210, kind=I32 }                  -> -
-    v213 Extend { value=v210, kind=I32 }                  -> -
-    v214 Extend { value=v210, kind=I32 }                  -> -
+    v209 Load { addr=v72, disp=0, kind=I32 pc_rel }       -> -
+    v210 Imm(2)                                           -> -
+    v211 Store { addr=v72, disp=0, value=v210, kind=I32 pc_rel } -> -
+    v212 Imm(2)                                           -> -
+    v213 Imm(2)                                           -> -
+    v214 Imm(2)                                           -> -
     v215 ImmData(16)                                      -> -
-    v216 Load { addr=v208, disp=0, kind=I32 pc_rel }      -> -
-    v217 BinopI { op=ne, lhs=v210, rhs_imm=2 }            -> x1 [cmp32]
-    terminator Bz { cond=v217, target=b10, fall=b9 }
-  block 9  start_pc=0
-    v218 Imm(6)                                           -> x0
-    terminator Return(v218)
-  block 10  start_pc=0
+    v216 Load { addr=v72, disp=0, kind=I32 pc_rel }       -> -
+    v217 Imm(0)                                           -> -
+    terminator Jmp(b8)
+  block 8  start_pc=0
     v219 Imm(8)                                           -> -
     v220 Imm(0)                                           -> -
     v221 Imm(20)                                          -> -
@@ -266,7 +260,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v230 Imm(20)                                          -> -
     v231 Imm(0)                                           -> -
     v232 Imm(0)                                           -> -
-    terminator Return(v160)
+    terminator Return(v73)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

@@ -229,22 +229,20 @@ Disassembly of section .text:
                	ldr	x1, [x0, #0x10]
                	add	x0, sp, #0xc8
                	blr	x1
-               	mov	x0, #0x1                // =1
-               	mov	x1, #0x2                // =2
-               	stp	x0, x1, [sp, #0xe0]
-               	mov	x2, #0x3                // =3
-               	str	x2, [sp, #0xf0]
-               	stp	x0, x1, [sp, #0xf8]
-               	str	x2, [sp, #0x108]
-               	add	x2, sp, #0x18
-               	mov	x0, #0x4                // =4
-               	movk	x0, #0x5, lsl #32
-               	str	x0, [sp, #0x18]
                	mov	x0, #0x6                // =6
-               	str	w0, [sp, #0x20]
-               	add	x6, sp, #0x28
+               	mov	x1, #0x1                // =1
+               	mov	x2, #0x2                // =2
+               	stp	x1, x2, [sp, #0xe0]
+               	mov	x3, #0x3                // =3
+               	str	x3, [sp, #0xf0]
+               	stp	x1, x2, [sp, #0xf8]
+               	str	x3, [sp, #0x108]
+               	add	x2, sp, #0x18
                	mov	x1, #0x4                // =4
                	movk	x1, #0x5, lsl #32
+               	str	x1, [sp, #0x18]
+               	str	w0, [sp, #0x20]
+               	add	x6, sp, #0x28
                	str	x1, [sp, #0x28]
                	str	w0, [sp, #0x30]
                	add	x16, sp, #0xf8

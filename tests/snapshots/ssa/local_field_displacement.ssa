@@ -84,16 +84,16 @@ fn ent_pc=2 n_params=0 variadic=false locals=516
     terminator Bz { cond=v47, target=b2, fall=b1 }
   block 1  start_pc=0
     v48  Imm(1)                                           -> x0
-    v49  LifetimeEnd(-516)                                -> -
-    v50  LifetimeEnd(-512)                                -> -
+    v49  Imm(0)                                           -> -
+    v50  Imm(0)                                           -> -
     terminator Return(v48)
   block 2  start_pc=0
     v51  Imm(0)                                           -> -
     v52  BinopI { op=sub, lhs=v42, rhs_imm=50 }           -> x0
     v53  Extend { value=v52, kind=I32 }                   -> -
     v54  Extend { value=v52, kind=I32 }                   -> -
-    v55  LifetimeEnd(-516)                                -> -
-    v56  LifetimeEnd(-512)                                -> -
+    v55  Imm(0)                                           -> -
+    v56  Imm(0)                                           -> -
     terminator Return(v52)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

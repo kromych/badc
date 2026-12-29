@@ -62,7 +62,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v56  Imm(0)                                           -> -
     v57  Imm(0)                                           -> -
     v58  Imm(0)                                           -> -
-    v59  LifetimeEnd(0)                                   -> -
+    v59  Imm(0)                                           -> -
     v60  Imm(0)                                           -> -
     v61  Imm(0)                                           -> -
     v62  Imm(7)                                           -> -
@@ -110,7 +110,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v104 Imm(0)                                           -> -
     v105 Imm(0)                                           -> -
     v106 Imm(0)                                           -> -
-    v107 LifetimeEnd(0)                                   -> -
+    v107 Imm(0)                                           -> -
     v108 Imm(0)                                           -> -
     v109 Imm(0)                                           -> -
     v110 Imm(7)                                           -> -
@@ -181,7 +181,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v175 Imm(0)                                           -> -
     v176 Imm(0)                                           -> -
     v177 Imm(0)                                           -> -
-    v178 LifetimeEnd(0)                                   -> -
+    v178 Imm(0)                                           -> -
     v179 Imm(0)                                           -> -
     v180 Imm(0)                                           -> -
     v181 Imm(7)                                           -> -
@@ -250,7 +250,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v244 Imm(0)                                           -> -
     v245 Imm(0)                                           -> -
     v246 Imm(0)                                           -> -
-    v247 LifetimeEnd(0)                                   -> -
+    v247 Imm(0)                                           -> -
     v248 Imm(0)                                           -> -
     v249 Imm(0)                                           -> -
     v250 Imm(7)                                           -> -
@@ -300,7 +300,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v294 Imm(0)                                           -> -
     v295 Imm(0)                                           -> -
     v296 Imm(0)                                           -> -
-    v297 LifetimeEnd(0)                                   -> -
+    v297 Imm(0)                                           -> -
     v298 Imm(0)                                           -> x0
     terminator Return(v298)
 ; --- SSA dump (ok=true) ent_pc=0 ---

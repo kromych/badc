@@ -25,7 +25,7 @@ fn ent_pc=0 n_params=1 variadic=false locals=0
     v21  Copy { value=v16, fp=false }                     -> -
     v22  Imm(0)                                           -> -
     v23  Extend { value=v16, kind=I32 }                   -> -
-    v24  LifetimeEnd(-11)                                 -> -
+    v24  Imm(0)                                           -> -
     terminator Return(v16)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=live1

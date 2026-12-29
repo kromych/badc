@@ -24,8 +24,7 @@ Disassembly of section .text:
 <two_bits>:
                	sxtw	x1, w1
                	sxtw	x2, w2
-               	and	x0, x0, #0x8000000080000000
-               	cmp	w0, #0x0
+               	tst	x0, #0x80000000
                	csel	x0, x1, x2, ne
                	ret
 

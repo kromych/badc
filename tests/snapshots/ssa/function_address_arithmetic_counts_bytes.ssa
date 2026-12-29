@@ -119,15 +119,15 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     v77  Load { addr=v76, disp=0, kind=I64 pc_rel }       -> x1
     v78  ImmCode(ent_pc=1)                                -> -
     v79  Binop { op=sub, lhs=v77, rhs=v1 }                -> x1
-    v80  BinopI { op=ne, lhs=v79, rhs_imm=-4 }            -> x0
+    v80  BinopI { op=ne, lhs=v79, rhs_imm=-4 }            -> x1
     v81  Imm(1)                                           -> -
     v82  Imm(0)                                           -> -
     terminator Bnz { cond=v80, target=b13, fall=b11 }
   block 11  start_pc=0
     v83  ImmData(72)                                      -> -
-    v84  Load { addr=v83, disp=0, kind=I64 pc_rel }       -> x0
-    v85  ImmCode(ent_pc=1)                                -> x1
-    v86  Binop { op=sub, lhs=v84, rhs=v85 }               -> x0
+    v84  Load { addr=v83, disp=0, kind=I64 pc_rel }       -> x1
+    v85  ImmCode(ent_pc=1)                                -> -
+    v86  Binop { op=sub, lhs=v84, rhs=v1 }                -> x1
     v87  BinopI { op=ne, lhs=v86, rhs_imm=6 }             -> x0
     v88  BinopI { op=ne, lhs=v87, rhs_imm=0 }             -> - [cmp32]
     v89  Imm(0)                                           -> -

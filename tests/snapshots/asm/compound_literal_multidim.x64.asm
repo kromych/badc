@@ -36,11 +36,10 @@ Disassembly of section .text:
                	addl	%edx, %ecx
                	movsbq	0x4(%rax), %rdx
                	addl	%edx, %ecx
-               	movsbq	0x5(%rax), %rax
-               	addl	%ecx, %eax
-               	cmpl	$0x15, %eax
+               	movsbq	0x5(%rax), %rdx
+               	addl	%edx, %ecx
+               	cmpl	$0x15, %ecx
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
                	cmpb	$0x6, 0x5(%rax)
                	je	<addr>
                	movl	$0x1, %eax

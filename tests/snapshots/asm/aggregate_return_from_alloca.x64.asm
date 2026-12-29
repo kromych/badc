@@ -365,8 +365,8 @@ Disassembly of section .text:
                	pushq	%r15
                	pushq	%r14
                	pushq	%rbx
-               	movq	%rdi, %r15
-               	imulq	$0xc, %r15, %rax
+               	movq	%rdi, %r14
+               	imulq	$0xc, %r14, %rax
                	movq	%rax, %r11
                	addq	$0xf, %r11
                	andq	$-0x10, %r11
@@ -380,93 +380,94 @@ Disassembly of section .text:
                	subq	$0x1, %r11
                	jne	<addr>
                	movq	%rbx, %rsp
-               	leal	(%r15,%r15,2), %r14d
-               	xorl	%eax, %eax
-               	cmpq	%r15, %rax
+               	leal	(%r14,%r14,2), %r15d
+               	xorl	%edx, %edx
+               	cmpq	%r14, %rdx
                	jge	<addr>
-               	imulq	$0xc, %rax, %rdx
-               	leal	%cs:(%rax,%r14), %ecx
-               	movb	%cl, (%rbx,%rdx)
-               	leaq	(%rbx,%rdx), %rsi
-               	leal	0x1(%rcx), %edi
-               	movb	%dil, 0x1(%rsi)
-               	addl	$0x2, %ecx
-               	movb	%cl, 0x2(%rsi)
-               	leal	(%rax,%r14), %ecx
-               	leal	0x3(%rcx), %edi
-               	movb	%dil, 0x3(%rsi)
-               	addq	%rbx, %rdx
-               	leal	0x4(%rcx), %esi
-               	movb	%sil, 0x4(%rdx)
-               	imulq	$0xc, %rax, %rsi
-               	leaq	(%rbx,%rsi), %rdx
-               	leal	0x5(%rcx), %edi
-               	movb	%dil, 0x5(%rdx)
-               	addl	$0x6, %ecx
-               	movb	%cl, 0x6(%rdx)
-               	leal	(%rax,%r14), %ecx
-               	leal	0x7(%rcx), %edi
-               	movb	%dil, 0x7(%rdx)
-               	leaq	(%rbx,%rsi), %rdx
-               	leal	0x8(%rcx), %esi
-               	movb	%sil, 0x8(%rdx)
-               	imulq	$0xc, %rax, %rdx
-               	addq	%rbx, %rdx
-               	leal	0x9(%rcx), %esi
-               	movb	%sil, 0x9(%rdx)
-               	addl	$0xa, %ecx
-               	movb	%cl, 0xa(%rdx)
-               	leal	(%rax,%r14), %ecx
-               	addl	$0xb, %ecx
-               	movb	%cl, 0xb(%rdx)
-               	incq	%rax
-               	cmpq	%r15, %rax
+               	imulq	$0xc, %rdx, %rcx
+               	leal	(%rdx,%r15), %eax
+               	movb	%al, (%rbx,%rcx)
+               	addq	%rbx, %rcx
+               	leal	0x1(%rax), %esi
+               	movb	%sil, 0x1(%rcx)
+               	leal	0x2(%rax), %esi
+               	movb	%sil, 0x2(%rcx)
+               	leal	0x3(%rax), %esi
+               	movb	%sil, 0x3(%rcx)
+               	leal	0x4(%rax), %esi
+               	movb	%sil, 0x4(%rcx)
+               	leal	0x5(%rax), %esi
+               	movb	%sil, 0x5(%rcx)
+               	leal	0x6(%rax), %esi
+               	movb	%sil, 0x6(%rcx)
+               	leal	0x7(%rax), %esi
+               	movb	%sil, 0x7(%rcx)
+               	leal	0x8(%rax), %esi
+               	movb	%sil, 0x8(%rcx)
+               	leal	0x9(%rax), %esi
+               	movb	%sil, 0x9(%rcx)
+               	leal	0xa(%rax), %esi
+               	movb	%sil, 0xa(%rcx)
+               	addl	$0xb, %eax
+               	movb	%al, 0xb(%rcx)
+               	incq	%rdx
+               	cmpq	%r14, %rdx
                	jl	<addr>
                	movq	%rbx, %rdi
                	callq	<addr>
-               	leal	(%r14,%r15), %eax
-               	addb	%al, (%rbx)
-               	addb	%al, 0x1(%rbx)
-               	addb	%al, 0x2(%rbx)
-               	addb	%al, 0x3(%rbx)
-               	addb	%al, 0x4(%rbx)
-               	addb	%al, 0x5(%rbx)
-               	addb	%al, 0x6(%rbx)
-               	addb	%al, 0x7(%rbx)
-               	addb	%al, 0x8(%rbx)
-               	addb	%al, 0x9(%rbx)
-               	addb	%al, 0xa(%rbx)
-               	addb	%al, 0xb(%rbx)
-               	movzbq	(%rbx), %rax
-               	movzbq	0x1(%rbx), %rcx
-               	shlq	$0x8, %rcx
-               	orq	%rcx, %rax
-               	movzbq	0x2(%rbx), %rcx
-               	shlq	$0x10, %rcx
-               	orq	%rcx, %rax
-               	movzbq	0x3(%rbx), %rcx
-               	shlq	$0x18, %rcx
-               	orq	%rcx, %rax
-               	movzbq	0x4(%rbx), %rcx
-               	shlq	$0x20, %rcx
-               	orq	%rcx, %rax
-               	movzbq	0x5(%rbx), %rcx
-               	shlq	$0x28, %rcx
-               	orq	%rcx, %rax
-               	movzbq	0x6(%rbx), %rcx
-               	shlq	$0x30, %rcx
-               	orq	%rcx, %rax
-               	movzbq	0x7(%rbx), %rcx
-               	shlq	$0x38, %rcx
-               	orq	%rcx, %rax
+               	leal	(%r15,%r14), %ecx
+               	movsbq	(%rbx), %rax
+               	addl	%ecx, %eax
+               	movb	%al, (%rbx)
+               	movsbq	0x1(%rbx), %rdx
+               	addl	%ecx, %edx
+               	movb	%dl, 0x1(%rbx)
+               	movsbq	0x2(%rbx), %rsi
+               	addl	%ecx, %esi
+               	movb	%sil, 0x2(%rbx)
+               	movsbq	0x3(%rbx), %rdi
+               	addl	%ecx, %edi
+               	movb	%dil, 0x3(%rbx)
+               	addb	%cl, 0x4(%rbx)
+               	addb	%cl, 0x5(%rbx)
+               	addb	%cl, 0x6(%rbx)
+               	addb	%cl, 0x7(%rbx)
+               	addb	%cl, 0x8(%rbx)
+               	addb	%cl, 0x9(%rbx)
+               	addb	%cl, 0xa(%rbx)
+               	movsbq	0xb(%rbx), %r8
+               	addl	%r8d, %ecx
+               	movb	%cl, 0xb(%rbx)
+               	andq	$0xff, %rax
+               	andq	$0xff, %rdx
+               	shlq	$0x8, %rdx
+               	orq	%rdx, %rax
+               	andq	$0xff, %rsi
+               	shlq	$0x10, %rsi
+               	orq	%rsi, %rax
+               	andq	$0xff, %rdi
+               	shlq	$0x18, %rdi
+               	orq	%rdi, %rax
+               	movzbq	0x4(%rbx), %rdx
+               	shlq	$0x20, %rdx
+               	orq	%rdx, %rax
+               	movzbq	0x5(%rbx), %rdx
+               	shlq	$0x28, %rdx
+               	orq	%rdx, %rax
+               	movzbq	0x6(%rbx), %rdx
+               	shlq	$0x30, %rdx
+               	orq	%rdx, %rax
+               	movzbq	0x7(%rbx), %rdx
+               	shlq	$0x38, %rdx
+               	orq	%rdx, %rax
                	movzbq	0x8(%rbx), %rdx
-               	movzbq	0x9(%rbx), %rcx
-               	shlq	$0x8, %rcx
-               	orq	%rcx, %rdx
-               	movzbq	0xa(%rbx), %rcx
-               	shlq	$0x10, %rcx
-               	orq	%rcx, %rdx
-               	movzbq	0xb(%rbx), %rcx
+               	movzbq	0x9(%rbx), %rsi
+               	shlq	$0x8, %rsi
+               	orq	%rsi, %rdx
+               	movzbq	0xa(%rbx), %rsi
+               	shlq	$0x10, %rsi
+               	orq	%rsi, %rdx
+               	andq	$0xff, %rcx
                	shlq	$0x18, %rcx
                	orq	%rcx, %rdx
                	leaq	-0x30(%rbp), %rsp

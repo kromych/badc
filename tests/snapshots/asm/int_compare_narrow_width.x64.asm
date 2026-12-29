@@ -40,17 +40,9 @@ Disassembly of section .text:
                	jl	<addr>
                	movl	$0x2, %eax
                	retq
-               	cmpl	%ecx, %eax
-               	jg	<addr>
-               	movl	$0x3, %eax
-               	retq
                	cmpl	$0x80000001, %ecx       # imm = 0x80000001
                	je	<addr>
                	movl	$0x4, %eax
-               	retq
-               	cmpl	%eax, %ecx
-               	jne	<addr>
-               	movl	$0x5, %eax
                	retq
                	cmpl	$0xc, %eax
                	jg	<addr>
@@ -161,7 +153,6 @@ Disassembly of section .text:
                	cmpq	$0x40, %rsi
                	jne	<addr>
                	vzeroupper
-               	nop
                	cmpl	$0x14, %edx
                	jge	<addr>
                	leaq	<rip>, %rsi # <addr>

@@ -35,12 +35,12 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x28, %rsp
-               	leaq	0x8(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	movq	0x10(%rcx), %r10
-               	movq	%r10, 0x10(%rax)
+               	leaq	0x8(%rsp), %rcx
+               	leaq	<rip>, %rax
+               	movups	(%rax), %xmm14
+               	movups	%xmm14, (%rcx)
+               	movq	0x10(%rax), %r10
+               	movq	%r10, 0x10(%rcx)
                	movl	<rip>, %eax # <addr>
                	cmpl	$0x6, %eax
                	jne	<addr>
@@ -56,24 +56,24 @@ Disassembly of section .text:
                	movl	$0xb, %eax
                	addq	$0x28, %rsp
                	retq
-               	cmpl	$0x5, <rip> # <addr>
+               	movl	<rip>, %eax # <addr>
+               	cmpl	$0x5, %eax
                	jne	<addr>
                	cmpl	$0x2, <rip> # <addr>
                	je	<addr>
                	movl	$0xc, %eax
                	addq	$0x28, %rsp
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x6, %eax
+               	movl	<rip>, %edx # <addr>
+               	cmpl	$0x6, %edx
                	jne	<addr>
-               	cmpl	$0x6, %eax
+               	cmpl	$0x6, %edx
                	jne	<addr>
-               	cmpl	$0x5, <rip> # <addr>
+               	cmpl	$0x5, %eax
                	je	<addr>
                	movl	$0xd, %eax
                	addq	$0x28, %rsp
                	retq
-               	leaq	0x8(%rsp), %rcx
                	leaq	0xc(%rcx), %rax
                	cmpl	$0xa, (%rax)
                	jne	<addr>
@@ -105,8 +105,9 @@ Disassembly of section .text:
                	addq	$0x28, %rsp
                	retq
                	movl	<rip>, %eax # <addr>
+               	movl	0x8(%rsp), %ecx
                	addl	$0x2, %eax
-               	addl	0x8(%rsp), %eax
+               	addl	%ecx, %eax
                	cmpl	$0xf, %eax
                	je	<addr>
                	movl	$0x17, %eax

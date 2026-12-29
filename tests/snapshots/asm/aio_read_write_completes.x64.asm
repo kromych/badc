@@ -191,6 +191,7 @@ Disassembly of section .text:
                	popq	%rbx
                	addq	$0x310, %rsp            # imm = 0x310
                	retq
+               	leaq	0x268(%rsp), %rcx
                	xorl	%edi, %edi
                	movq	%rdi, 0x268(%rsp)
                	movq	%rdi, 0x270(%rsp)
@@ -215,12 +216,12 @@ Disassembly of section .text:
                	movq	%rdi, 0x308(%rsp)
                	movq	0x18(%rsp), %rax
                	movl	%eax, 0x268(%rsp)
-               	leaq	0x28(%rsp), %rcx
-               	movq	%rcx, 0x278(%rsp)
+               	leaq	0x28(%rsp), %rdx
+               	movq	%rdx, 0x278(%rsp)
                	movq	$0x4, 0x280(%rsp)
                	movq	$0x8, 0x2e8(%rsp)
                	movl	%edi, 0x26c(%rsp)
-               	leaq	0x70(%rsp), %rcx
+               	leaq	0x70(%rsp), %rsi
                	movq	%rdi, 0x70(%rsp)
                	movq	%rdi, 0x78(%rsp)
                	movq	%rdi, 0x80(%rsp)
@@ -245,9 +246,8 @@ Disassembly of section .text:
                	movl	%eax, 0x70(%rsp)
                	movl	$0x2, %edx
                	movl	%edx, 0x74(%rsp)
-               	leaq	0x268(%rsp), %rax
-               	movq	%rax, 0x38(%rsp)
-               	movq	%rcx, 0x40(%rsp)
+               	movq	%rcx, 0x38(%rsp)
+               	movq	%rsi, 0x40(%rsp)
                	movq	%rdi, %rcx
                	leaq	0x38(%rsp), %rsi
                	callq	<addr>

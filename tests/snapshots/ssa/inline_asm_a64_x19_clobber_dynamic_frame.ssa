@@ -80,7 +80,7 @@ fn ent_pc=1 n_params=1 variadic=false locals=516
     v50  LocalAddr(-512)                                  -> -
     v51  LoadLocal { off=-512, kind=I8, volatile }        -> x1
     v52  Binop { op=add, lhs=v49, rhs=v51 }               -> x0
-    v53  LifetimeEnd(-512)                                -> -
+    v53  Imm(0)                                           -> -
     terminator Return(v52)
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=jumped
@@ -163,7 +163,7 @@ fn ent_pc=2 n_params=2 variadic=false locals=516
     v50  LocalAddr(-512)                                  -> -
     v51  LoadLocal { off=-512, kind=I8, volatile }        -> x1
     v52  Binop { op=add, lhs=v49, rhs=v51 }               -> x0
-    v53  LifetimeEnd(-512)                                -> -
+    v53  Imm(0)                                           -> -
     terminator Return(v52)
   block 9  start_pc=0
     v24  LoadLocal { off=-516, kind=I64, volatile }       -> x0

@@ -92,9 +92,7 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpl	$0x21, <rip> # <addr>
                	jne	<addr>
-               	cmpl	$0x2c, <rip> # <addr>
-               	je	<addr>
-               	movl	$0x1e, %eax
-               	retq
                	xorl	%eax, %eax
+               	retq
+               	movl	$0x1e, %eax
                	retq

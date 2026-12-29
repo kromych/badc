@@ -41,8 +41,6 @@ Disassembly of section .text:
 <low_words>:
                	lsr	x0, x0, #31
                	and	x1, x1, #0x7
-               	mov	x17, #0x100000000       // =4294967296
-               	add	x1, x1, x17
                	udiv	w0, w0, w1
                	mov	x17, #0xaaab            // =43691
                	movk	x17, #0xaaaa, lsl #16
@@ -57,6 +55,11 @@ Disassembly of section .text:
                	add	x1, x0, x0, lsr #61
                	asr	x1, x1, #3
                	sub	x0, x0, x1, lsl #3
+               	cmp	w0, #0x7
+               	b.gt	<addr>
+               	cmn	w0, #0x7
+               	b.ge	<addr>
+               	mov	x0, #0x3e8              // =1000
                	ret
 
 <pair>:

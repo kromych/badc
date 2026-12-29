@@ -37,30 +37,30 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x2, %eax
                	retq
-               	sarq	$0x3f, %rax
                	movq	%rax, %rcx
                	sarq	$0x3f, %rcx
-               	notl	%eax
+               	movq	%rcx, %rdx
+               	sarq	$0x3f, %rdx
                	notl	%ecx
-               	orl	%ecx, %eax
-               	testl	%eax, %eax
+               	notl	%edx
+               	orl	%edx, %ecx
+               	testl	%ecx, %ecx
                	je	<addr>
                	movl	$0x3, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	notq	%rax
-               	testq	%rax, %rax
+               	movq	<rip>, %rcx # <addr>
+               	notq	%rcx
+               	testq	%rcx, %rcx
                	je	<addr>
                	movl	$0x4, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
                	movq	%rax, %rcx
                	sarq	$0x3f, %rcx
-               	movq	%rax, %rdx
-               	xorq	$-0x3, %rdx
-               	notq	%rcx
-               	orq	%rcx, %rdx
-               	testq	%rdx, %rdx
+               	movl	%eax, %edx
+               	xorl	$-0x3, %edx
+               	notl	%ecx
+               	orl	%ecx, %edx
+               	testl	%edx, %edx
                	je	<addr>
                	movl	$0x6, %eax
                	retq

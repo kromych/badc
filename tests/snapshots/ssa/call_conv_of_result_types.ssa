@@ -165,7 +165,7 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v33  CallIndirect { target=v30, args=[v1, v3], callee_variadic=false, fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v34  Binop { op=add, lhs=v25, rhs=v33 }               -> x0
     v35  BinopI { op=sub, lhs=v34, rhs_imm=23 }           -> x0
-    v36  LifetimeEnd(0)                                   -> -
+    v36  Imm(0)                                           -> -
     terminator Return(v35)
 ; --- SSA dump (ok=true) ent_pc=6 ---
 ; name=nested_declarator

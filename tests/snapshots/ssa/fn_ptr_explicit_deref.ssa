@@ -27,18 +27,24 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v21  Imm(0)                                           -> -
     v22  Imm(0)                                           -> -
     v23  Imm(40)                                          -> -
-    v24  Imm(41)                                          -> -
+    v24  Imm(40)                                          -> -
     v25  Imm(41)                                          -> -
-    v26  Imm(0)                                           -> -
-    v27  Imm(0)                                           -> -
-    v28  Imm(0)                                           -> -
-    v29  Imm(40)                                          -> -
-    v30  Imm(41)                                          -> -
-    v31  Imm(41)                                          -> -
-    v32  Imm(0)                                           -> -
-    v33  Imm(42)                                          -> x0
-    v34  LifetimeEnd(-1)                                  -> -
-    terminator Return(v33)
+    v26  Imm(41)                                          -> -
+    v27  Imm(41)                                          -> -
+    v28  Imm(41)                                          -> -
+    v29  Imm(0)                                           -> -
+    v30  Imm(0)                                           -> -
+    v31  Imm(0)                                           -> -
+    v32  Imm(40)                                          -> -
+    v33  Imm(40)                                          -> -
+    v34  Imm(41)                                          -> -
+    v35  Imm(41)                                          -> -
+    v36  Imm(41)                                          -> -
+    v37  Imm(41)                                          -> -
+    v38  Imm(0)                                           -> -
+    v39  Imm(42)                                          -> x0
+    v40  Imm(0)                                           -> -
+    terminator Return(v39)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

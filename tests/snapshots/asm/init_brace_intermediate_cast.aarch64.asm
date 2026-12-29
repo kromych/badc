@@ -61,8 +61,7 @@ Disassembly of section .text:
                	mov	x0, #0x7                // =7
                	ret
                	ldrsw	x0, [x0, #0x4]
-               	mov	x17, #-0x8000           // =-32768
-               	cmp	w0, w17
+               	cmn	w0, #0x8, lsl #12       // =0x8000
                	b.eq	<addr>
                	mov	x0, #0x8                // =8
                	ret

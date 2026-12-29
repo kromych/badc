@@ -14,7 +14,6 @@ Disassembly of section .text:
                	brk	#0x1
 
 <weigh>:
-               	ldr	x0, [x0, #0x8]
                	lsl	x17, x0, #3
                	sub	x0, x17, x0
                	ret
@@ -30,29 +29,15 @@ Disassembly of section .text:
                	ret
 
 <use_forward>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x50
-               	mov	x1, sp
-               	ldp	x16, x17, [x0]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x0, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldr	x16, [x0, #0x20]
-               	str	x16, [x1, #0x20]
-               	add	x0, sp, #0x28
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x0]
-               	ldp	x16, x17, [x1, #0x10]
-               	stp	x16, x17, [x0, #0x10]
-               	ldr	x16, [x1, #0x20]
-               	str	x16, [x0, #0x20]
+               	str	x20, [sp, #-0x20]!
+               	stp	x29, x30, [sp, #0x10]
+               	add	x29, sp, #0x10
+               	ldp	x20, x0, [x0]
                	mov	x1, #0x7                // =7
                	bl	<addr>
-               	ldr	x1, [sp]
-               	add	x0, x0, x1
-               	add	sp, sp, #0x50
-               	ldp	x29, x30, [sp], #0x10
+               	add	x0, x0, x20
+               	ldp	x29, x30, [sp, #0x10]
+               	ldr	x20, [sp], #0x20
                	ret
 
 <use_clobber>:

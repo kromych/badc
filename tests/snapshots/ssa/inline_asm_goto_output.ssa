@@ -57,7 +57,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=1
     terminator Jmp(b2)
   block 2  start_pc=0
     v24  Phi { incoming=[b1:v18, b14:v21], kind=I64 }     -> x0
-    v25  LifetimeEnd(-1)                                  -> -
+    v25  Imm(0)                                           -> -
     v26  Extend { value=v24, kind=I32 }                   -> -
     v27  BinopI { op=ne, lhs=v24, rhs_imm=4 }             -> x0 [cmp32]
     terminator Bz { cond=v27, target=b4, fall=b3 }
@@ -76,7 +76,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=1
     terminator Jmp(b6)
   block 6  start_pc=0
     v34  Phi { incoming=[b5:v28, b13:v31], kind=I64 }     -> x0
-    v35  LifetimeEnd(-1)                                  -> -
+    v35  Imm(0)                                           -> -
     v36  Extend { value=v34, kind=I32 }                   -> -
     v37  BinopI { op=ne, lhs=v34, rhs_imm=121 }           -> x0 [cmp32]
     terminator Bz { cond=v37, target=b8, fall=b7 }
@@ -92,18 +92,19 @@ fn ent_pc=2 n_params=0 variadic=false locals=1
     terminator AsmGoto { table=2 }   [b9, b11]
   block 9  start_pc=0
     v38  Imm(-1)                                          -> -
+    v39  Imm(0)                                           -> -
     terminator Jmp(b10)
   block 10  start_pc=0
     v16  Imm(3)                                           -> x0
     terminator Return(v16)
   block 11  start_pc=0
-    v39  LoadLocal { off=-1, kind=I32 }                   -> x0
-    v40  Extend { value=v39, kind=I32 }                   -> -
-    v41  Imm(0)                                           -> -
-    v42  LifetimeEnd(-1)                                  -> -
-    v43  Extend { value=v39, kind=I32 }                   -> -
-    v44  BinopI { op=ne, lhs=v39, rhs_imm=42 }            -> x0 [cmp32]
-    terminator Bz { cond=v44, target=b12, fall=b10 }
+    v40  LoadLocal { off=-1, kind=I32 }                   -> x0
+    v41  Extend { value=v40, kind=I32 }                   -> -
+    v42  Imm(0)                                           -> -
+    v43  Imm(0)                                           -> -
+    v44  Extend { value=v40, kind=I32 }                   -> -
+    v45  BinopI { op=ne, lhs=v40, rhs_imm=42 }            -> x0 [cmp32]
+    terminator Bz { cond=v45, target=b12, fall=b10 }
   block 12  start_pc=0
     v17  Imm(42)                                          -> x0
     terminator Return(v17)

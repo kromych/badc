@@ -101,9 +101,9 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     v95  Imm(1080033280)                                  -> - [f32]
     v96  Imm(0)                                           -> -
     v97  Imm(0)                                           -> x0
-    v98  LifetimeEnd(0)                                   -> -
-    v99  LifetimeEnd(0)                                   -> -
-    v100 LifetimeEnd(0)                                   -> -
+    v98  Imm(0)                                           -> -
+    v99  Imm(0)                                           -> -
+    v100 Imm(0)                                           -> -
     terminator Return(v97)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

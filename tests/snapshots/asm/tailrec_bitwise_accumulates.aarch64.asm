@@ -14,17 +14,13 @@ Disassembly of section .text:
                	brk	#0x1
 
 <load_le32>:
-               	mov	x1, x0
-               	mov	x0, #0x0                // =0
-               	mov	x2, x0
-               	ldrb	w3, [x1, x0]
-               	lsl	x4, x0, #3
-               	lsl	x3, x3, x4
-               	add	x0, x0, #0x1
-               	orr	x2, x2, x3
-               	cmp	w0, #0x4
-               	b.lt	<addr>
-               	mov	x0, x2
+               	ldrb	w1, [x0]
+               	ldrb	w2, [x0, #0x1]
+               	orr	x1, x1, x2, lsl #8
+               	ldrb	w2, [x0, #0x2]
+               	orr	x1, x1, x2, lsl #16
+               	ldrb	w0, [x0, #0x3]
+               	orr	x0, x1, x0, lsl #24
                	ret
 
 <main>:

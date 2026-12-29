@@ -42,23 +42,16 @@ Disassembly of section .text:
 
 <on_break>:
                	subq	$0x18, %rsp
-               	pushq	%rbp
-               	pushq	%rbx
-               	xorl	%ebx, %ebx
-               	movq	%rbx, %rbp
-               	jmp	<addr>
-               	leaq	0x18(%rsp), %rdi
+               	movl	$0x0, 0x8(%rsp)
+               	leaq	0x8(%rsp), %rdi
                	callq	<addr>
-               	incl	%ebx
-               	movl	%ebx, 0x18(%rsp)
-               	addl	$0x2, %ebp
-               	cmpl	$0x2, %ebx
-               	jne	<addr>
-               	leaq	0x18(%rsp), %rdi
+               	movl	$0x1, 0x8(%rsp)
+               	leaq	0x8(%rsp), %rdi
                	callq	<addr>
-               	movq	%rbp, %rax
-               	popq	%rbx
-               	popq	%rbp
+               	movl	$0x2, 0x8(%rsp)
+               	leaq	0x8(%rsp), %rdi
+               	callq	<addr>
+               	movl	$0x6, %eax
                	addq	$0x18, %rsp
                	retq
 
@@ -77,17 +70,13 @@ Disassembly of section .text:
                	movl	$0x1, %edi
                	callq	<addr>
                	cmpl	$0x7, <rip> # <addr>
-               	setne	%al
-               	movzbq	%al, %rax
-               	xorl	%ecx, %ecx
-               	movl	%ecx, %ebx
+               	setne	%bl
+               	movzbq	%bl, %rbx
+               	xorl	%eax, %eax
                	orl	%eax, %ebx
                	movl	$0x0, <rip> # <addr>
                	movl	$0x5, %edi
                	callq	<addr>
-               	cmpl	$0x6, %eax
-               	movl	$0x1, %eax
-               	jne	<addr>
                	cmpl	$0x3, <rip> # <addr>
                	setne	%al
                	movzbq	%al, %rax

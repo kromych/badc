@@ -264,7 +264,6 @@ Disassembly of section .text:
                	jne	<addr>
                	movl	$0x0, 0x68(%rsp)
                	movl	$0x0, 0x78(%rsp)
-               	movl	$0x0, 0x88(%rsp)
                	movabsq	$0x3fffffff00000001, %rax # imm = 0x3FFFFFFF00000001
                	movq	$0x1, 0x70(%rsp)
                	movq	$0x1, 0x60(%rsp)
@@ -325,19 +324,6 @@ Disassembly of section .text:
                	sarq	$0x22, %rax
                	cmpl	$0xeaaaaaaa, %eax       # imm = 0xEAAAAAAA
                	jne	<addr>
-               	movl	0x84(%rsp), %eax
-               	shlq	$0x22, %rax
-               	sarq	$0x22, %rax
-               	cmpl	$-0x1, %eax
-               	jne	<addr>
-               	movl	0x88(%rsp), %eax
-               	shlq	$0x22, %rax
-               	sarq	$0x22, %rax
-               	cmpl	$0xeaaaaaaa, %eax       # imm = 0xEAAAAAAA
-               	je	<addr>
-               	movl	$0x11, %eax
-               	addq	$0x98, %rsp
-               	retq
                	movzwq	<rip>, %rax # <addr>
                	shlq	$0x31, %rax
                	sarq	$0x31, %rax
@@ -404,6 +390,9 @@ Disassembly of section .text:
                	addq	$0x98, %rsp
                	retq
                	xorl	%eax, %eax
+               	addq	$0x98, %rsp
+               	retq
+               	movl	$0x11, %eax
                	addq	$0x98, %rsp
                	retq
                	movl	$0xf, %eax

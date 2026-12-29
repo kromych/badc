@@ -14,7 +14,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=2
     terminator Bz { cond=v7, target=b2, fall=b1 }
   block 1  start_pc=0
     v8   Imm(15)                                          -> x0
-    v9   LifetimeEnd(-2)                                  -> -
+    v9   Imm(0)                                           -> -
     terminator Return(v8)
   block 2  start_pc=0
     v10  LocalAddr(-2)                                    -> -
@@ -27,10 +27,10 @@ fn ent_pc=0 n_params=0 variadic=false locals=2
     terminator Bz { cond=v16, target=b4, fall=b3 }
   block 3  start_pc=0
     v17  Imm(16)                                          -> x0
-    v18  LifetimeEnd(-2)                                  -> -
+    v18  Imm(0)                                           -> -
     terminator Return(v17)
   block 4  start_pc=0
-    v19  LifetimeEnd(-2)                                  -> -
+    v19  Imm(0)                                           -> -
     v20  Imm(0)                                           -> -
     v21  Imm(171)                                         -> -
     v22  Undef                                            -> -
@@ -85,7 +85,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=2
     v71  Imm(74565)                                       -> -
     v72  Imm(74565)                                       -> -
     v73  Imm(0)                                           -> -
-    v74  LifetimeEnd(0)                                   -> -
+    v74  Imm(0)                                           -> -
     v75  Imm(0)                                           -> -
     v76  Imm(255)                                         -> -
     v77  Undef                                            -> -
@@ -142,7 +142,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=2
     v128 Imm(0)                                           -> -
     v129 Imm(0)                                           -> -
     v130 Imm(0)                                           -> -
-    v131 LifetimeEnd(0)                                   -> -
+    v131 Imm(0)                                           -> -
     v132 Imm(0)                                           -> x0
     terminator Return(v132)
 ; --- SSA dump (ok=true) ent_pc=0 ---

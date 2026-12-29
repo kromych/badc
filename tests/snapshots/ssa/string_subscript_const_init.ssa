@@ -177,22 +177,21 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
   block 23  start_pc=0
     v92  Imm(0)                                           -> -
     v93  Imm(0)                                           -> -
-    v94  Imm(0)                                           -> -
-    v95  ImmData(88)                                      -> -
-    v96  Load { addr=v95, disp=0, kind=I64 pc_rel }       -> x0
-    v97  BinopI { op=eq, lhs=v96, rhs_imm=0 }             -> -
+    v94  ImmData(88)                                      -> -
+    v95  Load { addr=v94, disp=0, kind=I64 pc_rel }       -> x0
+    v96  BinopI { op=eq, lhs=v95, rhs_imm=0 }             -> -
+    v97  Imm(0)                                           -> -
     v98  Imm(0)                                           -> -
-    v99  Imm(0)                                           -> -
-    terminator Bnz { cond=v96, target=b25, fall=b24 }
+    terminator Bnz { cond=v95, target=b25, fall=b24 }
   block 24  start_pc=0
-    v104 ImmData(56)                                      -> -
-    v105 Load { addr=v104, disp=0, kind=I32 pc_rel }      -> x0
-    v106 BinopI { op=eq, lhs=v105, rhs_imm=122 }          -> x0 [cmp32]
-    v107 Imm(0)                                           -> -
-    v108 BinopI { op=eq, lhs=v106, rhs_imm=0 }            -> - [cmp32]
-    v109 Extend { value=v108, kind=I32 }                  -> -
-    v110 Extend { value=v108, kind=I32 }                  -> -
-    terminator Bnz { cond=v106, target=b26, fall=b25 }   (low word)
+    v103 ImmData(56)                                      -> -
+    v104 Load { addr=v103, disp=0, kind=I32 pc_rel }      -> x0
+    v105 BinopI { op=eq, lhs=v104, rhs_imm=122 }          -> x0 [cmp32]
+    v106 Imm(0)                                           -> -
+    v107 BinopI { op=eq, lhs=v105, rhs_imm=0 }            -> - [cmp32]
+    v108 Extend { value=v107, kind=I32 }                  -> -
+    v109 Extend { value=v107, kind=I32 }                  -> -
+    terminator Bnz { cond=v105, target=b26, fall=b25 }   (low word)
   block 25  start_pc=0
     v90  Imm(9)                                           -> x0
     terminator Return(v90)

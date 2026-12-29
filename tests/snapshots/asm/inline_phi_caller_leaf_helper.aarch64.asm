@@ -14,42 +14,5 @@ Disassembly of section .text:
                	brk	#0x1
 
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x20
-               	mov	x4, sp
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	ldp	x16, x17, [x0]
-               	stp	x16, x17, [x4]
-               	ldp	x16, x17, [x0, #0x10]
-               	stp	x16, x17, [x4, #0x10]
-               	mov	x1, #0xe667             // =58983
-               	movk	x1, #0x6a09, lsl #16
-               	mov	x2, #0xae85             // =44677
-               	movk	x2, #0xbb67, lsl #16
-               	mov	x3, #0xf372             // =62322
-               	movk	x3, #0x3c6e, lsl #16
                	mov	x0, #0x0                // =0
-               	and	x5, x1, x2
-               	bic	x3, x3, x1
-               	eor	x3, x5, x3
-               	ldr	w5, [x4, x0, lsl #2]
-               	add	x3, x3, x5
-               	add	x0, x0, #0x1
-               	mov	x16, x2
-               	mov	x2, x1
-               	mov	x1, x3
-               	mov	x3, x16
-               	cmp	w0, #0x8
-               	b.lt	<addr>
-               	eor	x0, x1, x2
-               	eor	x0, x0, x3
-               	mov	x17, #0xffef            // =65519
-               	movk	x17, #0xff6f, lsl #16
-               	cmp	w0, w17
-               	mov	x17, #0x1               // =1
-               	csel	x0, xzr, x17, eq
-               	add	sp, sp, #0x20
-               	ldp	x29, x30, [sp], #0x10
                	ret

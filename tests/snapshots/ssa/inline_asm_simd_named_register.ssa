@@ -20,9 +20,9 @@ fn ent_pc=0 n_params=3 variadic=false locals=0
     v14  InlineAsm { template="blendvps %2, %1, %0", ops=3, args=[v0, v1, v2] } -> d3
     v15  Imm(0)                                           -> -
     v16  Imm(0)                                           -> -
-    v17  LifetimeEnd(0)                                   -> -
-    v18  LifetimeEnd(0)                                   -> -
-    v19  LifetimeEnd(0)                                   -> -
+    v17  Imm(0)                                           -> -
+    v18  Imm(0)                                           -> -
+    v19  Imm(0)                                           -> -
     v20  Imm(0)                                           -> -
     v21  AggParts { desc=0, parts=[v14], fp_mask=0x1 }    -> -
     terminator Return(v21)
@@ -53,10 +53,10 @@ fn ent_pc=1 n_params=3 variadic=false locals=0
     v19  InlineAsm { template="pblendvb %2, %1, %0", ops=3, args=[v0, v1, v2] } -> d3
     v20  Imm(0)                                           -> -
     v21  Imm(0)                                           -> -
-    v22  LifetimeEnd(0)                                   -> -
-    v23  LifetimeEnd(0)                                   -> -
-    v24  LifetimeEnd(0)                                   -> -
-    v25  LifetimeEnd(0)                                   -> -
+    v22  Imm(0)                                           -> -
+    v23  Imm(0)                                           -> -
+    v24  Imm(0)                                           -> -
+    v25  Imm(0)                                           -> -
     v26  Imm(0)                                           -> -
     v27  AggParts { desc=0, parts=[v19], fp_mask=0x1 }    -> -
     terminator Return(v27)
@@ -93,7 +93,7 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     v25  Imm(0)                                           -> -
     v26  Imm(0)                                           -> -
     v27  Imm(0)                                           -> -
-    v28  LifetimeEnd(0)                                   -> -
+    v28  Imm(0)                                           -> -
     v29  Imm(0)                                           -> -
     v30  Imm(0)                                           -> x1
     v31  Imm(0)                                           -> -
@@ -143,7 +143,7 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     v62  Imm(0)                                           -> -
     v63  Imm(0)                                           -> -
     v64  Imm(0)                                           -> -
-    v65  LifetimeEnd(0)                                   -> -
+    v65  Imm(0)                                           -> -
     v66  VecExtract { vec=v23, off=0, kind=F32, bytes=16 } -> d1 [f32]
     v67  Imm(1092616192)                                  -> - [f32]
     v68  Binop { op=fne, lhs=v66, rhs=v67 }               -> x0
@@ -168,14 +168,14 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     terminator Bz { cond=v86, target=b10, fall=b8 }
   block 8  start_pc=0
     v88  Imm(1)                                           -> x0
-    v89  LifetimeEnd(0)                                   -> -
-    v90  LifetimeEnd(-34)                                 -> -
-    v91  LifetimeEnd(-33)                                 -> -
-    v92  LifetimeEnd(0)                                   -> -
-    v93  LifetimeEnd(0)                                   -> -
-    v94  LifetimeEnd(0)                                   -> -
-    v95  LifetimeEnd(0)                                   -> -
-    v96  LifetimeEnd(0)                                   -> -
+    v89  Imm(0)                                           -> -
+    v90  Imm(0)                                           -> -
+    v91  Imm(0)                                           -> -
+    v92  Imm(0)                                           -> -
+    v93  Imm(0)                                           -> -
+    v94  Imm(0)                                           -> -
+    v95  Imm(0)                                           -> -
+    v96  Imm(0)                                           -> -
     terminator Jmp(b9)
   block 9  start_pc=0
     v118 Phi { incoming=[b8:v88, b10:v107], kind=I64 }    -> x0
@@ -196,14 +196,14 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     v107 BinopI { op=add, lhs=v105, rhs_imm=24 }          -> x0
     v108 Extend { value=v107, kind=I32, nsw }             -> -
     v109 Extend { value=v107, kind=I32 }                  -> -
-    v110 LifetimeEnd(0)                                   -> -
-    v111 LifetimeEnd(-34)                                 -> -
-    v112 LifetimeEnd(-33)                                 -> -
-    v113 LifetimeEnd(0)                                   -> -
-    v114 LifetimeEnd(0)                                   -> -
-    v115 LifetimeEnd(0)                                   -> -
-    v116 LifetimeEnd(0)                                   -> -
-    v117 LifetimeEnd(0)                                   -> -
+    v110 Imm(0)                                           -> -
+    v111 Imm(0)                                           -> -
+    v112 Imm(0)                                           -> -
+    v113 Imm(0)                                           -> -
+    v114 Imm(0)                                           -> -
+    v115 Imm(0)                                           -> -
+    v116 Imm(0)                                           -> -
+    v117 Imm(0)                                           -> -
     terminator Jmp(b9)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

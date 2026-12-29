@@ -27,21 +27,9 @@ Disassembly of section .text:
                	ret
 
 <swap>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x40
-               	mov	x1, sp
-               	str	q0, [sp]
-               	str	q1, [sp, #0x10]
-               	add	x0, sp, #0x20
-               	str	q1, [x0]
-               	add	x0, x0, #0x10
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x0]
-               	ldr	q0, [sp, #0x20]
-               	ldr	q1, [sp, #0x30]
-               	add	sp, sp, #0x40
-               	ldp	x29, x30, [sp], #0x10
+               	mov	v2.16b, v0.16b
+               	mov	v0.16b, v1.16b
+               	mov	v1.16b, v2.16b
                	ret
 
 <spin>:
@@ -125,8 +113,7 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	q0, [x0]
-               	ldr	q1, [x0, #0x10]
+               	ldp	q0, q1, [x0]
                	bl	<addr>
                	fmov	s2, #5.00000000
                	fcmp	s0, s2

@@ -350,37 +350,35 @@ Disassembly of section .text:
                	popq	%rbx
                	leave
                	retq
-               	xorl	%edx, %edx
-               	movq	%rdx, %rdi
-               	movq	%rdx, %rsi
-               	shlq	$0x3, %rsi
-               	movzbq	-0x8e9(%rbp,%rsi), %rax
+               	xorl	%esi, %esi
+               	movq	%rsi, %rdi
+               	movq	%rsi, %rdx
+               	shlq	$0x3, %rdx
+               	movzbq	-0x8e9(%rbp,%rdx), %rax
                	shlq	$0x8, %rax
-               	movzbq	-0x8ea(%rbp,%rsi), %r8
+               	movzbq	-0x8ea(%rbp,%rdx), %r8
                	orq	%r8, %rax
                	shlq	$0x8, %rax
-               	movzbq	-0x8eb(%rbp,%rsi), %r8
+               	movzbq	-0x8eb(%rbp,%rdx), %r8
                	orq	%r8, %rax
                	shlq	$0x8, %rax
-               	movzbq	-0x8ec(%rbp,%rsi), %r8
+               	movzbq	-0x8ec(%rbp,%rdx), %r8
                	orq	%r8, %rax
                	shlq	$0x8, %rax
-               	movzbq	-0x8ed(%rbp,%rsi), %r8
+               	movzbq	-0x8ed(%rbp,%rdx), %r8
                	orq	%r8, %rax
                	shlq	$0x8, %rax
-               	movzbq	-0x8ee(%rbp,%rsi), %r8
+               	movzbq	-0x8ee(%rbp,%rdx), %r8
                	orq	%r8, %rax
                	shlq	$0x8, %rax
-               	movzbq	-0x8ef(%rbp,%rsi), %rsi
-               	orq	%rsi, %rax
+               	movzbq	-0x8ef(%rbp,%rdx), %r8
+               	orq	%r8, %rax
                	shlq	$0x8, %rax
-               	movq	%rdx, %rsi
-               	shlq	$0x3, %rsi
-               	movzbq	-0x8f0(%rbp,%rsi), %rsi
-               	orq	%rsi, %rax
+               	movzbq	-0x8f0(%rbp,%rdx), %rdx
+               	orq	%rdx, %rax
                	addq	%rax, %rdi
-               	incq	%rdx
-               	cmpl	$0x8, %edx
+               	incq	%rsi
+               	cmpl	$0x8, %esi
                	jl	<addr>
                	movq	-0x18(%rbp), %rax
                	movabsq	$0x100000001, %rcx      # imm = 0x100000001
@@ -915,13 +913,11 @@ Disassembly of section .text:
                	movq	0x38(%rsp), %rsi
                	cmpq	%r10, %rsi
                	jne	<addr>
-               	addq	$0xd, %rcx
-               	movq	%rcx, %r10
-               	movq	0x30(%rsp), %rcx
-               	cmpq	%r10, %rcx
+               	leaq	0xd(%rcx), %rsi
+               	movq	%rsi, %r10
+               	movq	0x30(%rsp), %rsi
+               	cmpq	%r10, %rsi
                	jne	<addr>
-               	movq	%rbx, %rcx
-               	shlq	%rcx
                	addq	$0x11, %rcx
                	movq	%rcx, %r10
                	movq	0x28(%rsp), %rcx

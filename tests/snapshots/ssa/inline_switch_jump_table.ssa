@@ -66,14 +66,14 @@ fn ent_pc=2 n_params=2 variadic=false locals=0
     v125 Copy { value=v121, fp=false }                    -> -
     v126 Imm(0)                                           -> -
     v127 Imm(0)                                           -> -
-    v128 LifetimeEnd(0)                                   -> -
+    v128 Imm(0)                                           -> -
     v129 Imm(0)                                           -> -
     v130 Imm(0)                                           -> -
     v131 Imm(0)                                           -> -
     v132 Imm(0)                                           -> -
     v133 Imm(0)                                           -> -
     v134 Imm(0)                                           -> -
-    v135 LifetimeEnd(0)                                   -> -
+    v135 Imm(0)                                           -> -
     v136 Imm(0)                                           -> -
     v137 BinopI { op=add, lhs=v1, rhs_imm=1 }             -> x2
     v138 Extend { value=v137, kind=I32, nsw }             -> x9
@@ -115,11 +115,11 @@ fn ent_pc=2 n_params=2 variadic=false locals=0
     v221 Copy { value=v217, fp=false }                    -> -
     v222 Imm(0)                                           -> -
     v223 Imm(0)                                           -> -
-    v224 LifetimeEnd(0)                                   -> -
+    v224 Imm(0)                                           -> -
     v225 Imm(0)                                           -> -
     v226 Imm(0)                                           -> -
     v227 Imm(0)                                           -> -
-    v228 LifetimeEnd(0)                                   -> -
+    v228 Imm(0)                                           -> -
     v229 Imm(0)                                           -> -
     v230 Imm(0)                                           -> -
     v231 Imm(0)                                           -> -
@@ -149,9 +149,9 @@ fn ent_pc=2 n_params=2 variadic=false locals=0
   block 14  start_pc=0
     v261 Phi { incoming=[b26:v249, b13:v250, b15:v251, b16:v252, b17:v253, b18:v254, b19:v255, b20:v256, b21:v257, b22:v258, b23:v259, b24:v260], kind=I64 } -> x0
     v262 Binop { op=add, lhs=v245, rhs=v261 }             -> x0
-    v263 LifetimeEnd(0)                                   -> -
-    v264 LifetimeEnd(0)                                   -> -
-    v265 LifetimeEnd(0)                                   -> -
+    v263 Imm(0)                                           -> -
+    v264 Imm(0)                                           -> -
+    v265 Imm(0)                                           -> -
     terminator Return(v262)
   block 15  start_pc=0
     v251 Imm(101)                                         -> x0

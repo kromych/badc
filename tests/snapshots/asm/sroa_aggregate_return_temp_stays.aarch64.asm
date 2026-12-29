@@ -57,41 +57,32 @@ Disassembly of section .text:
                	stp	w2, w1, [sp, #0x18]
                	ldr	x0, [x0]
                	bl	<addr>
-               	lsr	x6, x0, #32
+               	lsr	x9, x0, #32
                	ldp	w2, w1, [x20, #0x8]
                	lsl	x3, x2, #17
-               	orr	x7, x3, x1, lsr #15
+               	orr	x10, x3, x1, lsr #15
                	ldp	w3, w4, [x20]
                	ldr	w5, [x20, #0x10]
-               	eor	x3, x5, x3
-               	str	w3, [x20, #0x10]
-               	ldr	w5, [x20, #0x14]
-               	eor	x4, x5, x4
-               	str	w4, [x20, #0x14]
-               	ldr	w5, [x20, #0x18]
-               	eor	x2, x5, x2
-               	str	w2, [x20, #0x18]
-               	ldr	w5, [x20, #0x1c]
-               	eor	x5, x5, x1
-               	str	w5, [x20, #0x1c]
-               	ldr	w8, [x20, #0x8]
-               	eor	x3, x8, x3
-               	str	w3, [x20, #0x8]
-               	ldr	w3, [x20, #0xc]
-               	eor	x3, x3, x4
-               	str	w3, [x20, #0xc]
-               	ldr	w3, [x20]
-               	eor	x2, x3, x2
-               	str	w2, [x20]
-               	ldr	w2, [x20, #0x4]
+               	eor	x5, x5, x3
+               	ldr	w6, [x20, #0x14]
+               	eor	x6, x6, x4
+               	ldr	w7, [x20, #0x18]
+               	eor	x7, x7, x2
+               	str	w7, [x20, #0x18]
+               	ldr	w8, [x20, #0x1c]
+               	eor	x8, x8, x1
+               	str	w8, [x20, #0x1c]
                	eor	x2, x2, x5
+               	str	w2, [x20, #0x8]
+               	eor	x2, x1, x6
+               	str	w2, [x20, #0xc]
+               	eor	x2, x3, x7
+               	str	w2, [x20]
+               	eor	x2, x4, x8
                	str	w2, [x20, #0x4]
-               	ldr	w2, [x20, #0x10]
-               	eor	x2, x2, x7
-               	str	w2, [x20, #0x10]
-               	ldr	w2, [x20, #0x14]
-               	eor	x1, x2, x1, lsl #17
-               	str	w1, [x20, #0x14]
+               	eor	x2, x5, x10
+               	eor	x1, x6, x1, lsl #17
+               	stp	w2, w1, [x20, #0x10]
                	ldp	w1, w2, [x20, #0x18]
                	lsr	x3, x1, #19
                	orr	x3, x3, x2, lsl #13
@@ -99,7 +90,7 @@ Disassembly of section .text:
                	orr	x1, x1, x2, lsr #19
                	stp	w3, w1, [x20, #0x18]
                	mov	w0, w0
-               	orr	x0, x0, x6, lsl #32
+               	orr	x0, x0, x9, lsl #32
                	ldp	x29, x30, [sp, #0x20]
                	ldr	x20, [sp], #0x30
                	ret

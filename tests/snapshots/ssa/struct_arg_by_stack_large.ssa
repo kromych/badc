@@ -123,7 +123,7 @@ fn ent_pc=2 n_params=3 variadic=false locals=38
     v111 LoadLocal { off=-38, disp=299, kind=U8 }         -> -
     v112 Extend { value=v16, kind=I32 }                   -> -
     v113 Extend { value=v16, kind=I32 }                   -> -
-    v114 LifetimeEnd(-38)                                 -> -
+    v114 Imm(0)                                           -> -
     terminator Return(v16)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=check_1001
@@ -190,7 +190,7 @@ fn ent_pc=3 n_params=3 variadic=false locals=126
     v51  LoadLocal { off=-126, disp=1000, kind=U8 }       -> -
     v52  Extend { value=v16, kind=I32 }                   -> -
     v53  Extend { value=v16, kind=I32 }                   -> -
-    v54  LifetimeEnd(-126)                                -> -
+    v54  Imm(0)                                           -> -
     terminator Return(v16)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=check_24584
@@ -317,7 +317,7 @@ fn ent_pc=4 n_params=3 variadic=false locals=3073
     v111 LoadLocal { off=-3073, disp=24583, kind=U8 }     -> -
     v112 Extend { value=v16, kind=I32 }                   -> -
     v113 Extend { value=v16, kind=I32 }                   -> -
-    v114 LifetimeEnd(-3073)                               -> -
+    v114 Imm(0)                                           -> -
     terminator Return(v16)
 ; --- SSA dump (ok=true) ent_pc=6 ---
 ; name=main
@@ -558,7 +558,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=32
     v201 StoreLocal { off=-32, disp=255, value=v200, kind=I8 } -> -
     v202 Extend { value=v142, kind=I32 }                  -> -
     v203 Extend { value=v142, kind=I32 }                  -> -
-    v204 LifetimeEnd(-32)                                 -> -
+    v204 Imm(0)                                           -> -
     v205 Extend { value=v142, kind=I32 }                  -> -
     v206 Imm(2)                                           -> -
     v207 ImmData(272)                                     -> x9

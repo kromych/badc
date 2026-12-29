@@ -50,7 +50,7 @@ Disassembly of section .text:
                	movl	%edi, 0x8(%rsp)
                	subq	$0x1, %rdx
                	jb	<addr>
-               	movl	0x8(%rsp), %eax
+               	movl	%cs:0x8(%rsp), %eax
                	incq	%rsi
                	movzbq	-0x1(%rsi), %rcx
                	xorl	%ecx, %eax
@@ -68,8 +68,7 @@ Disassembly of section .text:
                	retq
 
 <sign_extended>:
-               	movabsq	$-0x61c8864680b583eb, %rax # imm = 0x9E3779B97F4A7C15
-               	imulq	%rdi, %rax
+               	imull	$0x7f4a7c15, %edi, %eax # imm = 0x7F4A7C15
                	xorl	%ecx, %ecx
                	movl	$0x92492493, %r8d       # imm = 0x92492493
                	leaq	<rip>, %r9 # <addr>
@@ -95,8 +94,7 @@ Disassembly of section .text:
 
 <sign_extended_ref>:
                	subq	$0x18, %rsp
-               	movabsq	$-0x61c8864680b583eb, %rax # imm = 0x9E3779B97F4A7C15
-               	imulq	%rdi, %rax
+               	imull	$0x7f4a7c15, %edi, %eax # imm = 0x7F4A7C15
                	movl	%eax, 0x8(%rsp)
                	movl	$0x92492493, %ecx       # imm = 0x92492493
                	leaq	<rip>, %rdi # <addr>

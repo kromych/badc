@@ -136,10 +136,10 @@ fn ent_pc=5 n_params=0 variadic=false locals=4
     v54  Imm(0)                                           -> -
     v55  Extend { value=v52, kind=I32 }                   -> -
     v56  Extend { value=v52, kind=I32 }                   -> -
-    v57  LifetimeEnd(0)                                   -> -
-    v58  LifetimeEnd(-1)                                  -> -
-    v59  LifetimeEnd(-4)                                  -> -
-    v60  LifetimeEnd(-4)                                  -> -
+    v57  Imm(0)                                           -> -
+    v58  Imm(0)                                           -> -
+    v59  Imm(0)                                           -> -
+    v60  Imm(0)                                           -> -
     terminator Return(v52)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

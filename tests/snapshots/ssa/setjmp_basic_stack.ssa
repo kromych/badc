@@ -9,7 +9,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=25
     v3   Imm(0)                                           -> -
     v4   Extend { value=v2, kind=I32 }                    -> -
     v5   Extend { value=v2, kind=I32 }                    -> -
-    v6   LifetimeEnd(-25)                                 -> -
+    v6   Imm(0)                                           -> -
     terminator Return(v2)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

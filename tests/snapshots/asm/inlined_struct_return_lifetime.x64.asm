@@ -57,36 +57,28 @@ Disassembly of section .text:
                	retq
 
 <check_three>:
-               	subq	$0x28, %rsp
-               	leaq	<rip>, %rax # <addr>
+               	movl	$0x1, %eax
+               	movl	$0x2, %ecx
+               	movl	$0x3, %edx
+               	movl	$0x4, %esi
+               	movl	$0x5, %r8d
+               	movl	$0x6, %r9d
                	movw	$0xa, <rip> # <addr>
                	cmpw	$0x0, <rip> # <addr>
                	jg	<addr>
-               	movq	$0x1, 0x8(%rsp)
-               	movq	$0x2, 0x10(%rsp)
-               	movq	$0x3, 0x18(%rsp)
-               	leaq	0x8(%rsp), %rcx
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	movq	0x10(%rcx), %r10
-               	movq	%r10, 0x10(%rax)
+               	movq	%rax, <rip> # <addr>
+               	movq	%rcx, <rip> # <addr>
+               	movq	%rdx, <rip> # <addr>
                	imulq	$0x64, <rip>, %rax # <addr>
                	imulq	$0xa, <rip>, %rcx # <addr>
                	addq	%rcx, %rax
                	addq	<rip>, %rax # <addr>
-               	addq	$0x28, %rsp
                	retq
-               	leaq	<rip>, %rcx # <addr>
-               	movq	%rcx, (%rsp)
                	testl	%edi, %edi
                	je	<addr>
-               	movq	$0x4, 0x8(%rsp)
-               	movq	$0x5, 0x10(%rsp)
-               	movq	$0x6, 0x18(%rsp)
-               	jmp	<addr>
-               	movq	$0x1, 0x8(%rsp)
-               	movq	$0x2, 0x10(%rsp)
-               	movq	$0x3, 0x18(%rsp)
+               	movq	%rsi, %rax
+               	movq	%r9, %rdx
+               	movq	%r8, %rcx
                	jmp	<addr>
 
 <main>:

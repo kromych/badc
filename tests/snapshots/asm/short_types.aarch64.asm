@@ -63,8 +63,7 @@ Disassembly of section .text:
                	sxth	x1, w0
                	lsl	x0, x1, #14
                	sxth	x0, w0
-               	mov	x17, #0x4000            // =16384
-               	cmp	w0, w17
+               	cmp	w0, #0x4, lsl #12       // =0x4000
                	b.eq	<addr>
                	mov	x0, #0x8                // =8
                	ldp	x29, x30, [sp, #0x20]
@@ -76,8 +75,7 @@ Disassembly of section .text:
                	tst	x1, #0x8000
                	csel	x0, x2, x1, ne
                	sxth	x0, w0
-               	mov	x17, #-0x8000           // =-32768
-               	cmp	w0, w17
+               	cmn	w0, #0x8, lsl #12       // =0x8000
                	b.eq	<addr>
                	mov	x0, #0xa                // =10
                	ldp	x29, x30, [sp, #0x20]
@@ -148,8 +146,8 @@ Disassembly of section .text:
                	and	x0, x16, #0xffff
                	lsl	x0, x0, #15
                	and	x0, x0, #0xffff
-               	eor	x0, x0, #0x8000
-               	cbz	w0, <addr>
+               	cmp	w0, #0x8, lsl #12       // =0x8000
+               	b.eq	<addr>
                	mov	x0, #0x11               // =17
                	ldp	x29, x30, [sp, #0x20]
                	ldr	x20, [sp], #0x30
@@ -158,8 +156,7 @@ Disassembly of section .text:
                	bl	<addr>
                	and	x0, x0, #0xffff
                	asr	x0, x0, #1
-               	mov	x17, #0x4000            // =16384
-               	cmp	w0, w17
+               	cmp	w0, #0x4, lsl #12       // =0x4000
                	b.eq	<addr>
                	mov	x0, #0x12               // =18
                	ldp	x29, x30, [sp, #0x20]

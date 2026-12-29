@@ -46,19 +46,12 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	addq	$0x38, %rsp
                	retq
-               	addq	$0x10, %rax
-               	addq	%rax, %rcx
-               	leaq	(%rsp), %rax
-               	leaq	0x30(%rax), %rsi
-               	cmpq	%rsi, %rcx
+               	leaq	0x10(%rax), %rdx
+               	addq	%rdx, %rcx
+               	addq	$0x30, %rax
+               	cmpq	%rax, %rcx
                	je	<addr>
                	movl	$0x2, %eax
-               	addq	$0x38, %rsp
-               	retq
-               	addq	$0x20, %rax
-               	cmpq	%rax, %rdx
-               	je	<addr>
-               	movl	$0x3, %eax
                	addq	$0x38, %rsp
                	retq
                	xorl	%eax, %eax

@@ -83,27 +83,27 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	testq	%rdi, %rdi
                	je	<addr>
-               	movq	%rax, %rdi
-               	sarq	$0x10, %rdi
-               	andl	$0x7, %edi
-               	cmpl	%esi, %edi
-               	sete	%sil
-               	movzbq	%sil, %rsi
-               	testq	%rsi, %rsi
+               	movq	%rax, %rcx
+               	sarq	$0x10, %rcx
+               	andl	$0x7, %ecx
+               	cmpl	%esi, %ecx
+               	sete	%cl
+               	movzbq	%cl, %rcx
+               	xorl	%esi, %esi
+               	testq	%rcx, %rcx
                	je	<addr>
                	sarq	$0x13, %rax
                	cmpl	%edx, %eax
-               	sete	%cl
-               	movzbq	%cl, %rcx
-               	xorl	%eax, %eax
-               	movl	$0x1, %edx
-               	testq	%rcx, %rcx
-               	cmoveq	%rax, %rdx
+               	sete	%al
+               	movzbq	%al, %rax
                	movl	$0x1, %ecx
-               	testq	%rdx, %rdx
-               	cmovneq	%rcx, %rax
+               	testq	%rax, %rax
+               	cmoveq	%rsi, %rcx
+               	movl	$0x1, %eax
+               	testq	%rcx, %rcx
+               	cmoveq	%rsi, %rax
                	retq
-               	movq	%rcx, %rsi
+               	movq	%rsi, %rax
                	jmp	<addr>
 
 <main>:

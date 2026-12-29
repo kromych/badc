@@ -71,16 +71,27 @@ Disassembly of section .text:
                	retq
 
 <triangle>:
-               	xorl	%eax, %eax
-               	movq	%rax, %rcx
-               	movq	%rax, %rdx
-               	movslq	(%rdi,%rax,4), %rsi
-               	addq	%rsi, %rdx
-               	incq	%rcx
+               	movslq	(%rdi), %rax
+               	movslq	0x4(%rdi), %rcx
                	addq	%rcx, %rax
-               	cmpl	$0xb, %ecx
-               	jl	<addr>
-               	movq	%rdx, %rax
+               	movslq	0xc(%rdi), %rcx
+               	addq	%rcx, %rax
+               	movslq	0x18(%rdi), %rcx
+               	addq	%rcx, %rax
+               	movslq	0x28(%rdi), %rcx
+               	addq	%rcx, %rax
+               	movslq	0x3c(%rdi), %rcx
+               	addq	%rcx, %rax
+               	movslq	0x54(%rdi), %rcx
+               	addq	%rcx, %rax
+               	movslq	0x70(%rdi), %rcx
+               	addq	%rcx, %rax
+               	movslq	0x90(%rdi), %rcx
+               	addq	%rcx, %rax
+               	movslq	0xb4(%rdi), %rcx
+               	addq	%rcx, %rax
+               	movslq	0xdc(%rdi), %rcx
+               	addq	%rcx, %rax
                	retq
 
 <upto>:
@@ -216,15 +227,20 @@ Disassembly of section .text:
                	retq
 
 <hash>:
-               	movl	$0x7, %ecx
-               	xorl	%eax, %eax
-               	imull	$0x1f, %ecx, %ecx
-               	movzbq	(%rdi,%rax), %rdx
-               	addl	%edx, %ecx
-               	incq	%rax
-               	cmpl	$0x5, %eax
-               	jl	<addr>
-               	movslq	%ecx, %rax
+               	movzbq	(%rdi), %rax
+               	addq	$0xd9, %rax
+               	imulq	$0x1f, %rax, %rax
+               	movzbq	0x1(%rdi), %rcx
+               	addq	%rcx, %rax
+               	imulq	$0x1f, %rax, %rax
+               	movzbq	0x2(%rdi), %rcx
+               	addq	%rcx, %rax
+               	imulq	$0x1f, %rax, %rax
+               	movzbq	0x3(%rdi), %rcx
+               	addq	%rcx, %rax
+               	imulq	$0x1f, %rax, %rax
+               	movzbq	0x4(%rdi), %rcx
+               	addq	%rcx, %rax
                	retq
 
 <main>:

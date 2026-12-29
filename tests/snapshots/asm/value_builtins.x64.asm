@@ -72,15 +72,13 @@ Disassembly of section .text:
                	retq
                	movss	<rip>, %xmm0 # <addr>
                	movss	%xmm0, 0x8(%rsp)
-               	movl	0x8(%rsp), %eax
-               	cmpl	$0x7fc00007, %eax       # imm = 0x7FC00007
+               	cmpl	$0x7fc00007, 0x8(%rsp)  # imm = 0x7FC00007
                	je	<addr>
                	movl	$0x6, %eax
                	addq	$0x28, %rsp
                	retq
                	movl	$0x7fc00001, 0x8(%rsp)  # imm = 0x7FC00001
-               	movl	0x8(%rsp), %eax
-               	cmpl	$0x7fc00001, %eax       # imm = 0x7FC00001
+               	cmpl	$0x7fc00001, 0x8(%rsp)  # imm = 0x7FC00001
                	je	<addr>
                	movl	$0x8, %eax
                	addq	$0x28, %rsp

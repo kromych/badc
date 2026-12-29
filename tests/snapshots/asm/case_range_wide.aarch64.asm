@@ -14,8 +14,7 @@ Disassembly of section .text:
                	brk	#0x1
 
 <classify_u>:
-               	mov	x17, #0x100000          // =1048576
-               	cmp	w0, w17
+               	cmp	w0, #0x100, lsl #12     // =0x100000
                	b.hs	<addr>
                	cmp	w0, #0x7
                	b.hs	<addr>

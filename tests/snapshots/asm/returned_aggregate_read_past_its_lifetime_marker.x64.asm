@@ -33,11 +33,10 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	movq	<rip>, %rdx # <addr>
-               	movl	$0x3, %ecx
+               	movq	<rip>, %rcx # <addr>
                	xorl	%eax, %eax
                	movb	%al, <rip> # <addr>
-               	movq	%rcx, (%rdx)
+               	movq	$0x3, (%rcx)
                	movl	$0x1, %ecx
                	cmpq	$0x3, <rip> # <addr>
                	cmovneq	%rcx, %rax

@@ -59,34 +59,34 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v49  Extend { value=v4, kind=I32 }                    -> -
     v50  Imm(0)                                           -> -
     v51  BinopI { op=add, lhs=v4, rhs_imm=2 }             -> -
-    v52  Extend { value=v11, kind=I32, nsw }              -> -
+    v52  Extend { value=v51, kind=I32, nsw }              -> -
     v53  Imm(4598175219545276416)                         -> -
     v54  Imm(1069547520)                                  -> - [f32]
     v55  Imm(7)                                           -> -
     v56  Extend { value=v4, kind=I32 }                    -> -
-    v57  Extend { value=v11, kind=I32 }                   -> -
+    v57  Extend { value=v51, kind=I32 }                   -> -
     v58  Imm(7)                                           -> -
     v59  Imm(4621819117588971520)                         -> -
-    v60  Binop { op=fmul, lhs=v7, rhs=v20 }               -> -
-    v61  FpCast { kind=FpToInt, value=v21 }               -> -
-    v62  Extend { value=v22, kind=I32, nsw }              -> -
-    v63  Binop { op=add, lhs=v4, rhs=v22 }                -> -
-    v64  Extend { value=v24, kind=I32, nsw }              -> -
-    v65  Binop { op=add, lhs=v24, rhs=v11 }               -> -
-    v66  Extend { value=v26, kind=I32, nsw }              -> -
+    v60  Binop { op=fmul, lhs=v7, rhs=v59 }               -> -
+    v61  FpCast { kind=FpToInt, value=v60 }               -> -
+    v62  Extend { value=v61, kind=I32, nsw }              -> -
+    v63  Binop { op=add, lhs=v4, rhs=v61 }                -> -
+    v64  Extend { value=v63, kind=I32, nsw }              -> -
+    v65  Binop { op=add, lhs=v63, rhs=v51 }               -> -
+    v66  Extend { value=v65, kind=I32, nsw }              -> -
     v67  Imm(4636737291354636288)                         -> -
     v68  Imm(4627730092099895296)                         -> -
     v69  Imm(25)                                          -> -
     v70  Imm(25)                                          -> -
-    v71  BinopI { op=add, lhs=v26, rhs_imm=25 }           -> -
-    v72  Extend { value=v32, kind=I32, nsw }              -> -
+    v71  BinopI { op=add, lhs=v65, rhs_imm=25 }           -> -
+    v72  Extend { value=v71, kind=I32, nsw }              -> -
     v73  Imm(1073741824)                                  -> - [f32]
     v74  Imm(1077936128)                                  -> - [f32]
     v75  Imm(3)                                           -> -
     v76  Imm(3)                                           -> -
-    v77  BinopI { op=add, lhs=v32, rhs_imm=3 }            -> -
-    v78  Extend { value=v38, kind=I32, nsw }              -> -
-    v79  BinopI { op=add, lhs=v38, rhs_imm=7 }            -> -
+    v77  BinopI { op=add, lhs=v71, rhs_imm=3 }            -> -
+    v78  Extend { value=v77, kind=I32, nsw }              -> -
+    v79  BinopI { op=add, lhs=v77, rhs_imm=7 }            -> -
     v80  Extend { value=v40, kind=I32, nsw }              -> -
     v81  Extend { value=v40, kind=I32 }                   -> -
     v82  Extend { value=v40, kind=I32 }                   -> -

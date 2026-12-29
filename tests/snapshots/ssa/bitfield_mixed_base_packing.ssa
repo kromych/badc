@@ -134,8 +134,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v128 Imm(0)                                           -> -
     v129 Imm(0)                                           -> -
     v130 Imm(0)                                           -> x0
-    v131 LifetimeEnd(0)                                   -> -
-    v132 LifetimeEnd(0)                                   -> -
+    v131 Imm(0)                                           -> -
+    v132 Imm(0)                                           -> -
     terminator Return(v130)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

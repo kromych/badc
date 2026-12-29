@@ -166,7 +166,7 @@ fn ent_pc=6 n_params=1 variadic=true locals=3
     v26  LoadLocal { off=2, kind=I32 }                    -> x1
     v27  Binop { op=add, lhs=v21, rhs=v26 }               -> x0
     v28  BinopI { op=sub, lhs=v27, rhs_imm=2 }            -> x0
-    v29  LifetimeEnd(-3)                                  -> -
+    v29  Imm(0)                                           -> -
     terminator Return(v28)
 ; --- SSA dump (ok=true) ent_pc=7 ---
 ; name=via_cast

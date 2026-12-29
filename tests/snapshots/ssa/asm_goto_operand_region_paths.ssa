@@ -157,7 +157,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     terminator Bz { cond=v23, target=b14, fall=b12 }   (low word)
   block 12  start_pc=0
     v93  Imm(-100)                                        -> -
-    v94  LifetimeEnd(-13)                                 -> -
+    v94  Imm(0)                                           -> -
     terminator Jmp(b13)
   block 13  start_pc=0
     v36  Imm(6)                                           -> x0
@@ -177,7 +177,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     v104 Binop { op=add, lhs=v100, rhs=v103 }             -> x0
     v105 Extend { value=v104, kind=I32 }                  -> -
     v106 Extend { value=v104, kind=I32 }                  -> -
-    v107 LifetimeEnd(-13)                                 -> -
+    v107 Imm(0)                                           -> -
     terminator Jmp(b16)
   block 16  start_pc=0
     v117 Phi { incoming=[b15:v104, b33:v113], kind=I64 }  -> x0
@@ -200,7 +200,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     terminator Bz { cond=v34, target=b19, fall=b18 }   (low word)
   block 18  start_pc=0
     v121 Imm(-100)                                        -> -
-    v122 LifetimeEnd(-14)                                 -> -
+    v122 Imm(0)                                           -> -
     terminator Jmp(b13)
   block 19  start_pc=0
     v123 LocalAddr(-14)                                   -> -
@@ -217,7 +217,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     v132 Binop { op=add, lhs=v128, rhs=v131 }             -> x0
     v133 Extend { value=v132, kind=I32 }                  -> -
     v134 Extend { value=v132, kind=I32 }                  -> -
-    v135 LifetimeEnd(-14)                                 -> -
+    v135 Imm(0)                                           -> -
     terminator Jmp(b21)
   block 21  start_pc=0
     v145 Phi { incoming=[b20:v132, b32:v141], kind=I64 }  -> x0
@@ -290,7 +290,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     v141 Binop { op=sub, lhs=v137, rhs=v140 }             -> x0
     v142 Extend { value=v141, kind=I32 }                  -> -
     v143 Extend { value=v141, kind=I32 }                  -> -
-    v144 LifetimeEnd(-14)                                 -> -
+    v144 Imm(0)                                           -> -
     terminator Jmp(b21)
   block 33  start_pc=0
     v108 LocalAddr(-13)                                   -> -
@@ -301,7 +301,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=0
     v113 Binop { op=sub, lhs=v109, rhs=v112 }             -> x0
     v114 Extend { value=v113, kind=I32 }                  -> -
     v115 Extend { value=v113, kind=I32 }                  -> -
-    v116 LifetimeEnd(-13)                                 -> -
+    v116 Imm(0)                                           -> -
     terminator Jmp(b16)
   block 34  start_pc=0
     v69  Imm(2)                                           -> -

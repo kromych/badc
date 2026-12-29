@@ -62,56 +62,52 @@ Disassembly of section .text:
                	ret
                	neg	x16, x5
                	staddl	x16, [x2]
-               	ldar	x2, [x2]
-               	cmp	x2, x1
+               	ldar	x6, [x2]
+               	cmp	x6, x1
                	b.eq	<addr>
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	add	x2, sp, #0x8
-               	mov	x6, #0x48               // =72
-               	ldaddal	x6, x16, [x2]
-               	ldar	x2, [x2]
+               	add	x6, sp, #0x8
+               	mov	x7, #0x48               // =72
+               	ldaddal	x7, x16, [x6]
+               	ldar	x6, [x6]
                	add	x3, x3, #0x48
-               	cmp	x2, x3
+               	cmp	x6, x3
                	b.eq	<addr>
                	mov	x0, x4
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	add	x2, sp, #0x18
-               	mov	x3, #0x2                // =2
-               	ldaddal	w3, w3, [x2]
-               	cmp	w3, #0x5
+               	add	x3, sp, #0x18
+               	mov	x4, #0x2                // =2
+               	ldaddal	w4, w4, [x3]
+               	cmp	w4, #0x5
                	b.ne	<addr>
-               	mov	x3, #0x1                // =1
-               	neg	x16, x3
-               	ldaddal	w16, w3, [x2]
-               	cmp	w3, #0x7
+               	mov	x4, #0x1                // =1
+               	neg	x16, x4
+               	ldaddal	w16, w4, [x3]
+               	cmp	w4, #0x7
                	b.ne	<addr>
-               	ldar	w2, [x2]
-               	cmp	w2, #0x6
+               	ldar	w3, [x3]
+               	cmp	w3, #0x6
                	b.eq	<addr>
                	mov	x0, #0x6                // =6
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	add	x2, sp, #0x10
-               	ldaddal	x0, x16, [x2]
-               	ldr	x0, [sp, #0x10]
-               	sub	x0, x0, x1
-               	cmp	x0, #0x4
+               	add	x3, sp, #0x10
+               	ldaddal	x0, x16, [x3]
+               	ldr	x3, [sp, #0x10]
+               	sub	x3, x3, x1
+               	cmp	x3, #0x4
                	b.eq	<addr>
                	mov	x0, #0x7                // =7
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, sp
-               	mov	x1, #0x4                // =4
-               	ldaddal	x1, x16, [x0]
-               	ldar	x0, [x0]
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
+               	ldaddal	x0, x16, [x2]
+               	ldar	x0, [x2]
                	add	x1, x1, #0x4
                	cmp	x0, x1
                	b.eq	<addr>

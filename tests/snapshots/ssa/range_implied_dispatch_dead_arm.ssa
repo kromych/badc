@@ -19,11 +19,11 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v40  BinopI { op=add, lhs=v27, rhs_imm=1 }            -> x1
     v41  Imm(0)                                           -> -
     v42  BinopI { op=and, lhs=v26, rhs_imm=4294967295 }   -> -
-    v43  BinopI { op=ult, lhs=v26, rhs_imm=1 }            -> - [cmp32]
+    v43  BinopI { op=eq, lhs=v26, rhs_imm=0 }             -> - [cmp32]
     v44  Imm(1)                                           -> x2
     v45  Imm(2)                                           -> x6
-    v46  BinopI { op=ult, lhs=v26, rhs_imm=1 }            -> x0 [cmp32]
-    v47  Select { cond=v46, a=v44, b=v45, kind=I64 }      -> x0
+    v46  BinopI { op=eq, lhs=v26, rhs_imm=0 }             -> - [cmp32]
+    v47  Select { cond=v26, a=v45, b=v44, kind=I64 }      -> x0 [cmp32]
     terminator Jmp(b2)
   block 2  start_pc=0
     v33  Copy { value=v47, fp=false }                     -> -
@@ -38,7 +38,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v32  BinopI { op=ne, lhs=v26, rhs_imm=2 }             -> - [cmp32]
     terminator Bz { cond=v30, target=b4, fall=b1 }
   block 4  start_pc=0
-    v48  LifetimeEnd(0)                                   -> -
+    v48  Imm(0)                                           -> -
     v49  BinopI { op=ne, lhs=v27, rhs_imm=2 }             -> x0
     terminator Bz { cond=v49, target=b6, fall=b5 }
   block 5  start_pc=0
@@ -61,8 +61,8 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v15  Load { addr=v12, disp=0, kind=U32, volatile pc_rel } -> x0
     v16  BinopI { op=and, lhs=v15, rhs_imm=4294967295 }   -> -
     v17  BinopI { op=and, lhs=v15, rhs_imm=1 }            -> x0
-    v18  BinopI { op=ult, lhs=v17, rhs_imm=1 }            -> x0 [cmp32]
-    terminator Bnz { cond=v18, target=b16, fall=b9 }
+    v18  BinopI { op=eq, lhs=v17, rhs_imm=0 }             -> - [cmp32]
+    terminator Bz { cond=v17, target=b16, fall=b9 }   (low word)
   block 9  start_pc=0
     v55  Imm(1)                                           -> -
     v56  Imm(20)                                          -> -
@@ -72,8 +72,8 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v60  Load { addr=v12, disp=0, kind=U32, volatile pc_rel } -> x0
     v61  BinopI { op=and, lhs=v60, rhs_imm=4294967295 }   -> -
     v62  BinopI { op=and, lhs=v60, rhs_imm=1 }            -> x0
-    v63  BinopI { op=ult, lhs=v62, rhs_imm=1 }            -> x0 [cmp32]
-    terminator Bnz { cond=v63, target=b11, fall=b10 }
+    v63  BinopI { op=eq, lhs=v62, rhs_imm=0 }             -> - [cmp32]
+    terminator Bz { cond=v62, target=b11, fall=b10 }   (low word)
   block 10  start_pc=0
     v77  Imm(1)                                           -> -
     v78  Imm(20)                                          -> -

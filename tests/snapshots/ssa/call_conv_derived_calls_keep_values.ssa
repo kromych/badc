@@ -1,7 +1,7 @@
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=through_types
 fn ent_pc=0 n_params=2 variadic=false locals=0
-  spill_count=10 gpr_used=[3, 5, 12, 13, 14, 15] fp_used=[]
+  spill_count=9 gpr_used=[3, 5, 12, 13, 14, 15] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=F64)                            -> d0
@@ -10,50 +10,50 @@ fn ent_pc=0 n_params=2 variadic=false locals=0
     v4   Imm(0)                                           -> -
     v5   ImmData(16)                                      -> -
     v6   Imm(0)                                           -> -
-    v7   Load { addr=v5, disp=0, kind=I64, volatile pc_rel } -> x3
+    v7   Load { addr=v5, disp=0, kind=I64, volatile pc_rel } -> x5
     v8   Imm(0)                                           -> -
     v9   Imm(8)                                           -> -
     v10  BinopI { op=add, lhs=v5, rhs_imm=8 }             -> -
-    v11  Load { addr=v5, disp=8, kind=I64, volatile pc_rel } -> x5
+    v11  Load { addr=v5, disp=8, kind=I64, volatile pc_rel } -> x14
     v12  Imm(0)                                           -> -
     v13  Imm(16)                                          -> -
     v14  BinopI { op=add, lhs=v5, rhs_imm=16 }            -> -
-    v15  Load { addr=v5, disp=16, kind=I64, volatile pc_rel } -> x14
+    v15  Load { addr=v5, disp=16, kind=I64, volatile pc_rel } -> x15
     v16  Imm(0)                                           -> -
     v17  Imm(24)                                          -> -
     v18  BinopI { op=add, lhs=v5, rhs_imm=24 }            -> -
-    v19  Load { addr=v5, disp=24, kind=I64, volatile pc_rel } -> x15
+    v19  Load { addr=v5, disp=24, kind=I64, volatile pc_rel } -> x13
     v20  Imm(0)                                           -> -
     v21  Imm(32)                                          -> -
     v22  BinopI { op=add, lhs=v5, rhs_imm=32 }            -> -
-    v23  Load { addr=v5, disp=32, kind=I64, volatile pc_rel } -> x13
+    v23  Load { addr=v5, disp=32, kind=I64, volatile pc_rel } -> x12
     v24  Imm(0)                                           -> -
     v25  Imm(40)                                          -> -
     v26  BinopI { op=add, lhs=v5, rhs_imm=40 }            -> -
-    v27  Load { addr=v5, disp=40, kind=I64, volatile pc_rel } -> x12
+    v27  Load { addr=v5, disp=40, kind=I64, volatile pc_rel } -> [spill 2]
     v28  Imm(0)                                           -> -
     v29  Imm(48)                                          -> -
     v30  BinopI { op=add, lhs=v5, rhs_imm=48 }            -> -
-    v31  Load { addr=v5, disp=48, kind=I64, volatile pc_rel } -> [spill 0]
+    v31  Load { addr=v5, disp=48, kind=I64, volatile pc_rel } -> [spill 3]
     v32  Imm(0)                                           -> -
     v33  Imm(56)                                          -> -
     v34  BinopI { op=add, lhs=v5, rhs_imm=56 }            -> -
-    v35  Load { addr=v5, disp=56, kind=I64, volatile pc_rel } -> [spill 1]
+    v35  Load { addr=v5, disp=56, kind=I64, volatile pc_rel } -> [spill 4]
     v36  Imm(0)                                           -> -
     v37  ImmData(80)                                      -> -
-    v38  Load { addr=v37, disp=0, kind=F64, volatile pc_rel } -> [spill 2]
+    v38  Load { addr=v37, disp=0, kind=F64, volatile pc_rel } -> [spill 5]
     v39  Imm(0)                                           -> -
     v40  BinopI { op=add, lhs=v37, rhs_imm=8 }            -> -
-    v41  Load { addr=v37, disp=8, kind=F64, volatile pc_rel } -> [spill 3]
+    v41  Load { addr=v37, disp=8, kind=F64, volatile pc_rel } -> [spill 6]
     v42  Imm(0)                                           -> -
     v43  BinopI { op=add, lhs=v37, rhs_imm=16 }           -> -
-    v44  Load { addr=v37, disp=16, kind=F64, volatile pc_rel } -> [spill 4]
+    v44  Load { addr=v37, disp=16, kind=F64, volatile pc_rel } -> [spill 7]
     v45  Imm(0)                                           -> -
     v46  BinopI { op=add, lhs=v37, rhs_imm=24 }           -> -
-    v47  Load { addr=v37, disp=24, kind=F64, volatile pc_rel } -> [spill 5]
+    v47  Load { addr=v37, disp=24, kind=F64, volatile pc_rel } -> [spill 8]
     v48  Imm(0)                                           -> -
     v49  ImmData(112)                                     -> -
-    v50  Load { addr=v49, disp=0, kind=I64 pc_rel }       -> x0
+    v50  Load { addr=v49, disp=0, kind=I64 pc_rel }       -> x3
     v51  Imm(0)                                           -> -
     v52  Load { addr=v49, disp=0, kind=I64 pc_rel }       -> -
     v53  Imm(0)                                           -> -
@@ -65,83 +65,83 @@ fn ent_pc=0 n_params=2 variadic=false locals=0
     v59  Imm(0)                                           -> -
     v60  Imm(0)                                           -> -
     v61  Imm(0)                                           -> -
-    v62  Copy { value=v1, fp=true }                       -> [spill 6]
-    v63  Copy { value=v3, fp=true }                       -> [spill 7]
-    v64  Copy { value=v50, fp=false }                     -> [spill 8]
-    v65  CallIndirect { target=v50, args=[v1, v3], callee_variadic=false, fixed_args=2, fp_return=true, fp_arg_mask=0x3 } -> d0
+    v62  Copy { value=v1, fp=true }                       -> [spill 0]
+    v63  Copy { value=v3, fp=true }                       -> [spill 1]
+    v64  CallIndirect { target=v50, args=[v1, v3], callee_variadic=false, fixed_args=2, fp_return=true, fp_arg_mask=0x3 } -> d0
+    v65  Imm(0)                                           -> -
     v66  Imm(0)                                           -> -
-    v67  Imm(0)                                           -> -
-    v68  BinopI { op=shl, lhs=v11, rhs_imm=1 }            -> x0
-    v69  Binop { op=add, lhs=v7, rhs=v68 }                -> x0
-    v70  Imm(0)                                           -> -
-    v71  BinopI { op=mul, lhs=v15, rhs_imm=3 }            -> x1
-    v72  Binop { op=add, lhs=v69, rhs=v71 }               -> x0
-    v73  Imm(0)                                           -> -
-    v74  BinopI { op=shl, lhs=v19, rhs_imm=2 }            -> x1
-    v75  Binop { op=add, lhs=v72, rhs=v74 }               -> x0
-    v76  Imm(0)                                           -> -
-    v77  BinopI { op=mul, lhs=v23, rhs_imm=5 }            -> x1
-    v78  Binop { op=add, lhs=v75, rhs=v77 }               -> x0
-    v79  Imm(0)                                           -> -
-    v80  BinopI { op=mul, lhs=v27, rhs_imm=6 }            -> x1
-    v81  Binop { op=add, lhs=v78, rhs=v80 }               -> x0
-    v82  Imm(0)                                           -> -
-    v83  BinopI { op=mul, lhs=v31, rhs_imm=7 }            -> x1
-    v84  Binop { op=add, lhs=v81, rhs=v83 }               -> x0
-    v85  Imm(0)                                           -> -
-    v86  BinopI { op=shl, lhs=v35, rhs_imm=3 }            -> x1
-    v87  Binop { op=add, lhs=v84, rhs=v86 }               -> x0
-    v88  Imm(0)                                           -> -
-    v89  Imm(2)                                           -> -
-    v90  Imm(4611686018427387904)                         -> -
-    v91  Undef                                            -> -
-    v92  Imm(0)                                           -> -
-    v93  Imm(4)                                           -> -
-    v94  Imm(4616189618054758400)                         -> -
-    v95  Binop { op=fmul.c, lhs=v41, rhs=v94 }            -> d1
-    v96  Fma { a=v38, b=v90, c=v95, neg_product=false, neg_addend=false } -> d1
-    v97  Imm(0)                                           -> -
-    v98  Imm(6)                                           -> -
-    v99  Imm(4618441417868443648)                         -> -
-    v100 Undef                                            -> -
-    v101 Fma { a=v44, b=v99, c=v96, neg_product=false, neg_addend=false } -> d1
-    v102 Imm(0)                                           -> -
-    v103 Imm(8)                                           -> -
-    v104 Imm(4620693217682128896)                         -> -
-    v105 Undef                                            -> -
-    v106 Fma { a=v47, b=v104, c=v101, neg_product=false, neg_addend=false } -> d1
-    v107 FpCast { kind=FpToInt, value=v106 }              -> x1
-    v108 Binop { op=add, lhs=v87, rhs=v107 }              -> x0
-    v109 FpCast { kind=IntToFp, value=v108 }              -> d1
-    v110 Binop { op=fadd, lhs=v65, rhs=v109 }             -> [spill 9]
+    v67  BinopI { op=shl, lhs=v11, rhs_imm=1 }            -> x14
+    v68  Binop { op=add, lhs=v7, rhs=v67 }                -> x0
+    v69  Imm(0)                                           -> -
+    v70  BinopI { op=mul, lhs=v15, rhs_imm=3 }            -> x1
+    v71  Binop { op=add, lhs=v68, rhs=v70 }               -> x0
+    v72  Imm(0)                                           -> -
+    v73  BinopI { op=shl, lhs=v19, rhs_imm=2 }            -> x13
+    v74  Binop { op=add, lhs=v71, rhs=v73 }               -> x0
+    v75  Imm(0)                                           -> -
+    v76  BinopI { op=mul, lhs=v23, rhs_imm=5 }            -> x1
+    v77  Binop { op=add, lhs=v74, rhs=v76 }               -> x0
+    v78  Imm(0)                                           -> -
+    v79  BinopI { op=mul, lhs=v27, rhs_imm=6 }            -> x1
+    v80  Binop { op=add, lhs=v77, rhs=v79 }               -> x0
+    v81  Imm(0)                                           -> -
+    v82  BinopI { op=mul, lhs=v31, rhs_imm=7 }            -> x1
+    v83  Binop { op=add, lhs=v80, rhs=v82 }               -> x0
+    v84  Imm(0)                                           -> -
+    v85  BinopI { op=shl, lhs=v35, rhs_imm=3 }            -> x1
+    v86  Binop { op=add, lhs=v83, rhs=v85 }               -> x0
+    v87  Imm(0)                                           -> -
+    v88  Imm(2)                                           -> -
+    v89  Imm(4611686018427387904)                         -> -
+    v90  Undef                                            -> -
+    v91  Imm(0)                                           -> -
+    v92  Imm(4)                                           -> -
+    v93  Imm(4616189618054758400)                         -> -
+    v94  Binop { op=fmul.c, lhs=v41, rhs=v93 }            -> d1
+    v95  Fma { a=v38, b=v89, c=v94, neg_product=false, neg_addend=false } -> d1
+    v96  Imm(0)                                           -> -
+    v97  Imm(6)                                           -> -
+    v98  Imm(4618441417868443648)                         -> -
+    v99  Undef                                            -> -
+    v100 Fma { a=v44, b=v98, c=v95, neg_product=false, neg_addend=false } -> d1
+    v101 Imm(0)                                           -> -
+    v102 Imm(8)                                           -> -
+    v103 Imm(4620693217682128896)                         -> -
+    v104 Undef                                            -> -
+    v105 Fma { a=v47, b=v103, c=v100, neg_product=false, neg_addend=false } -> d1
+    v106 FpCast { kind=FpToInt, value=v105 }              -> x1
+    v107 Binop { op=add, lhs=v86, rhs=v106 }              -> x0
+    v108 FpCast { kind=IntToFp, value=v107 }              -> d1
+    v109 Binop { op=fadd, lhs=v64, rhs=v108 }             -> [spill 3]
+    v110 Imm(0)                                           -> -
     v111 Imm(0)                                           -> -
     v112 Imm(0)                                           -> -
     v113 Imm(0)                                           -> -
     v114 Imm(0)                                           -> -
-    v115 Imm(0)                                           -> -
-    v116 CallIndirect { target=v64, args=[v62, v63], callee_variadic=false, fixed_args=2, fp_return=true, fp_arg_mask=0x3 } -> d0
+    v115 Copy { value=v108, fp=true }                     -> [spill 2]
+    v116 CallIndirect { target=v50, args=[v62, v63], callee_variadic=false, fixed_args=2, fp_return=true, fp_arg_mask=0x3 } -> d0
     v117 Imm(0)                                           -> -
     v118 Imm(0)                                           -> -
-    v119 BinopI { op=shl, lhs=v11, rhs_imm=1 }            -> x0
-    v120 Binop { op=add, lhs=v7, rhs=v119 }               -> x0
+    v119 BinopI { op=shl, lhs=v11, rhs_imm=1 }            -> -
+    v120 Binop { op=add, lhs=v7, rhs=v119 }               -> -
     v121 Imm(0)                                           -> -
-    v122 BinopI { op=mul, lhs=v15, rhs_imm=3 }            -> x1
-    v123 Binop { op=add, lhs=v120, rhs=v122 }             -> x0
+    v122 BinopI { op=mul, lhs=v15, rhs_imm=3 }            -> -
+    v123 Binop { op=add, lhs=v120, rhs=v122 }             -> -
     v124 Imm(0)                                           -> -
-    v125 BinopI { op=shl, lhs=v19, rhs_imm=2 }            -> x1
-    v126 Binop { op=add, lhs=v123, rhs=v125 }             -> x0
+    v125 BinopI { op=shl, lhs=v19, rhs_imm=2 }            -> -
+    v126 Binop { op=add, lhs=v123, rhs=v125 }             -> -
     v127 Imm(0)                                           -> -
-    v128 BinopI { op=mul, lhs=v23, rhs_imm=5 }            -> x1
-    v129 Binop { op=add, lhs=v126, rhs=v128 }             -> x0
+    v128 BinopI { op=mul, lhs=v23, rhs_imm=5 }            -> -
+    v129 Binop { op=add, lhs=v126, rhs=v128 }             -> -
     v130 Imm(0)                                           -> -
-    v131 BinopI { op=mul, lhs=v27, rhs_imm=6 }            -> x1
-    v132 Binop { op=add, lhs=v129, rhs=v131 }             -> x0
+    v131 BinopI { op=mul, lhs=v27, rhs_imm=6 }            -> -
+    v132 Binop { op=add, lhs=v129, rhs=v131 }             -> -
     v133 Imm(0)                                           -> -
-    v134 BinopI { op=mul, lhs=v31, rhs_imm=7 }            -> x1
-    v135 Binop { op=add, lhs=v132, rhs=v134 }             -> x0
+    v134 BinopI { op=mul, lhs=v31, rhs_imm=7 }            -> -
+    v135 Binop { op=add, lhs=v132, rhs=v134 }             -> -
     v136 Imm(0)                                           -> -
-    v137 BinopI { op=shl, lhs=v35, rhs_imm=3 }            -> x1
-    v138 Binop { op=add, lhs=v135, rhs=v137 }             -> x0
+    v137 BinopI { op=shl, lhs=v35, rhs_imm=3 }            -> -
+    v138 Binop { op=add, lhs=v135, rhs=v137 }             -> -
     v139 Imm(0)                                           -> -
     v140 Imm(2)                                           -> -
     v141 Imm(4611686018427387904)                         -> -
@@ -149,23 +149,23 @@ fn ent_pc=0 n_params=2 variadic=false locals=0
     v143 Imm(0)                                           -> -
     v144 Imm(4)                                           -> -
     v145 Imm(4616189618054758400)                         -> -
-    v146 Binop { op=fmul.c, lhs=v41, rhs=v145 }           -> d1
-    v147 Fma { a=v38, b=v141, c=v146, neg_product=false, neg_addend=false } -> d1
+    v146 Binop { op=fmul.c, lhs=v41, rhs=v145 }           -> -
+    v147 Fma { a=v38, b=v141, c=v146, neg_product=false, neg_addend=false } -> -
     v148 Imm(0)                                           -> -
     v149 Imm(6)                                           -> -
     v150 Imm(4618441417868443648)                         -> -
     v151 Undef                                            -> -
-    v152 Fma { a=v44, b=v150, c=v147, neg_product=false, neg_addend=false } -> d1
+    v152 Fma { a=v44, b=v150, c=v147, neg_product=false, neg_addend=false } -> -
     v153 Imm(0)                                           -> -
     v154 Imm(8)                                           -> -
     v155 Imm(4620693217682128896)                         -> -
     v156 Undef                                            -> -
-    v157 Fma { a=v47, b=v155, c=v152, neg_product=false, neg_addend=false } -> d1
-    v158 FpCast { kind=FpToInt, value=v157 }              -> x1
-    v159 Binop { op=add, lhs=v138, rhs=v158 }             -> x0
-    v160 FpCast { kind=IntToFp, value=v159 }              -> d1
-    v161 Binop { op=fadd, lhs=v116, rhs=v160 }            -> d0
-    v162 Binop { op=fadd, lhs=v110, rhs=v161 }            -> [spill 9]
+    v157 Fma { a=v47, b=v155, c=v152, neg_product=false, neg_addend=false } -> -
+    v158 FpCast { kind=FpToInt, value=v157 }              -> -
+    v159 Binop { op=add, lhs=v138, rhs=v158 }             -> -
+    v160 FpCast { kind=IntToFp, value=v159 }              -> -
+    v161 Binop { op=fadd, lhs=v116, rhs=v115 }            -> d0
+    v162 Binop { op=fadd, lhs=v109, rhs=v161 }            -> [spill 3]
     v163 Imm(0)                                           -> -
     v164 Imm(0)                                           -> -
     v165 Imm(0)                                           -> -
@@ -174,26 +174,26 @@ fn ent_pc=0 n_params=2 variadic=false locals=0
     v168 Call { target_pc=7, args=[v62, v63], fixed_args=2, fp_return=true, fp_arg_mask=0x3 } -> d0
     v169 Imm(0)                                           -> -
     v170 Imm(0)                                           -> -
-    v171 BinopI { op=shl, lhs=v11, rhs_imm=1 }            -> x0
-    v172 Binop { op=add, lhs=v7, rhs=v171 }               -> x0
+    v171 BinopI { op=shl, lhs=v11, rhs_imm=1 }            -> -
+    v172 Binop { op=add, lhs=v7, rhs=v171 }               -> -
     v173 Imm(0)                                           -> -
-    v174 BinopI { op=mul, lhs=v15, rhs_imm=3 }            -> x1
-    v175 Binop { op=add, lhs=v172, rhs=v174 }             -> x0
+    v174 BinopI { op=mul, lhs=v15, rhs_imm=3 }            -> -
+    v175 Binop { op=add, lhs=v172, rhs=v174 }             -> -
     v176 Imm(0)                                           -> -
-    v177 BinopI { op=shl, lhs=v19, rhs_imm=2 }            -> x1
-    v178 Binop { op=add, lhs=v175, rhs=v177 }             -> x0
+    v177 BinopI { op=shl, lhs=v19, rhs_imm=2 }            -> -
+    v178 Binop { op=add, lhs=v175, rhs=v177 }             -> -
     v179 Imm(0)                                           -> -
-    v180 BinopI { op=mul, lhs=v23, rhs_imm=5 }            -> x1
-    v181 Binop { op=add, lhs=v178, rhs=v180 }             -> x0
+    v180 BinopI { op=mul, lhs=v23, rhs_imm=5 }            -> -
+    v181 Binop { op=add, lhs=v178, rhs=v180 }             -> -
     v182 Imm(0)                                           -> -
-    v183 BinopI { op=mul, lhs=v27, rhs_imm=6 }            -> x1
-    v184 Binop { op=add, lhs=v181, rhs=v183 }             -> x0
+    v183 BinopI { op=mul, lhs=v27, rhs_imm=6 }            -> -
+    v184 Binop { op=add, lhs=v181, rhs=v183 }             -> -
     v185 Imm(0)                                           -> -
-    v186 BinopI { op=mul, lhs=v31, rhs_imm=7 }            -> x1
-    v187 Binop { op=add, lhs=v184, rhs=v186 }             -> x0
+    v186 BinopI { op=mul, lhs=v31, rhs_imm=7 }            -> -
+    v187 Binop { op=add, lhs=v184, rhs=v186 }             -> -
     v188 Imm(0)                                           -> -
-    v189 BinopI { op=shl, lhs=v35, rhs_imm=3 }            -> x1
-    v190 Binop { op=add, lhs=v187, rhs=v189 }             -> x0
+    v189 BinopI { op=shl, lhs=v35, rhs_imm=3 }            -> -
+    v190 Binop { op=add, lhs=v187, rhs=v189 }             -> -
     v191 Imm(0)                                           -> -
     v192 Imm(2)                                           -> -
     v193 Imm(4611686018427387904)                         -> -
@@ -201,23 +201,23 @@ fn ent_pc=0 n_params=2 variadic=false locals=0
     v195 Imm(0)                                           -> -
     v196 Imm(4)                                           -> -
     v197 Imm(4616189618054758400)                         -> -
-    v198 Binop { op=fmul.c, lhs=v41, rhs=v197 }           -> d1
-    v199 Fma { a=v38, b=v193, c=v198, neg_product=false, neg_addend=false } -> d1
+    v198 Binop { op=fmul.c, lhs=v41, rhs=v197 }           -> -
+    v199 Fma { a=v38, b=v193, c=v198, neg_product=false, neg_addend=false } -> -
     v200 Imm(0)                                           -> -
     v201 Imm(6)                                           -> -
     v202 Imm(4618441417868443648)                         -> -
     v203 Undef                                            -> -
-    v204 Fma { a=v44, b=v202, c=v199, neg_product=false, neg_addend=false } -> d1
+    v204 Fma { a=v44, b=v202, c=v199, neg_product=false, neg_addend=false } -> -
     v205 Imm(0)                                           -> -
     v206 Imm(8)                                           -> -
     v207 Imm(4620693217682128896)                         -> -
     v208 Undef                                            -> -
-    v209 Fma { a=v47, b=v207, c=v204, neg_product=false, neg_addend=false } -> d1
-    v210 FpCast { kind=FpToInt, value=v209 }              -> x1
-    v211 Binop { op=add, lhs=v190, rhs=v210 }             -> x0
-    v212 FpCast { kind=IntToFp, value=v211 }              -> d1
-    v213 Binop { op=fadd, lhs=v168, rhs=v212 }            -> d0
-    v214 Binop { op=fadd, lhs=v162, rhs=v213 }            -> [spill 9]
+    v209 Fma { a=v47, b=v207, c=v204, neg_product=false, neg_addend=false } -> -
+    v210 FpCast { kind=FpToInt, value=v209 }              -> -
+    v211 Binop { op=add, lhs=v190, rhs=v210 }             -> -
+    v212 FpCast { kind=IntToFp, value=v211 }              -> -
+    v213 Binop { op=fadd, lhs=v168, rhs=v115 }            -> d0
+    v214 Binop { op=fadd, lhs=v162, rhs=v213 }            -> [spill 3]
     v215 Imm(0)                                           -> -
     v216 Imm(0)                                           -> -
     v217 Imm(0)                                           -> -
@@ -226,26 +226,26 @@ fn ent_pc=0 n_params=2 variadic=false locals=0
     v220 Call { target_pc=7, args=[v62, v63], fixed_args=2, fp_return=true, fp_arg_mask=0x3 } -> d0
     v221 Imm(0)                                           -> -
     v222 Imm(0)                                           -> -
-    v223 BinopI { op=shl, lhs=v11, rhs_imm=1 }            -> x0
-    v224 Binop { op=add, lhs=v7, rhs=v223 }               -> x0
+    v223 BinopI { op=shl, lhs=v11, rhs_imm=1 }            -> -
+    v224 Binop { op=add, lhs=v7, rhs=v223 }               -> -
     v225 Imm(0)                                           -> -
-    v226 BinopI { op=mul, lhs=v15, rhs_imm=3 }            -> x1
-    v227 Binop { op=add, lhs=v224, rhs=v226 }             -> x0
+    v226 BinopI { op=mul, lhs=v15, rhs_imm=3 }            -> -
+    v227 Binop { op=add, lhs=v224, rhs=v226 }             -> -
     v228 Imm(0)                                           -> -
-    v229 BinopI { op=shl, lhs=v19, rhs_imm=2 }            -> x1
-    v230 Binop { op=add, lhs=v227, rhs=v229 }             -> x0
+    v229 BinopI { op=shl, lhs=v19, rhs_imm=2 }            -> -
+    v230 Binop { op=add, lhs=v227, rhs=v229 }             -> -
     v231 Imm(0)                                           -> -
-    v232 BinopI { op=mul, lhs=v23, rhs_imm=5 }            -> x1
-    v233 Binop { op=add, lhs=v230, rhs=v232 }             -> x0
+    v232 BinopI { op=mul, lhs=v23, rhs_imm=5 }            -> -
+    v233 Binop { op=add, lhs=v230, rhs=v232 }             -> -
     v234 Imm(0)                                           -> -
-    v235 BinopI { op=mul, lhs=v27, rhs_imm=6 }            -> x1
-    v236 Binop { op=add, lhs=v233, rhs=v235 }             -> x0
+    v235 BinopI { op=mul, lhs=v27, rhs_imm=6 }            -> -
+    v236 Binop { op=add, lhs=v233, rhs=v235 }             -> -
     v237 Imm(0)                                           -> -
-    v238 BinopI { op=mul, lhs=v31, rhs_imm=7 }            -> x1
-    v239 Binop { op=add, lhs=v236, rhs=v238 }             -> x0
+    v238 BinopI { op=mul, lhs=v31, rhs_imm=7 }            -> -
+    v239 Binop { op=add, lhs=v236, rhs=v238 }             -> -
     v240 Imm(0)                                           -> -
-    v241 BinopI { op=shl, lhs=v35, rhs_imm=3 }            -> x1
-    v242 Binop { op=add, lhs=v239, rhs=v241 }             -> x0
+    v241 BinopI { op=shl, lhs=v35, rhs_imm=3 }            -> -
+    v242 Binop { op=add, lhs=v239, rhs=v241 }             -> -
     v243 Imm(0)                                           -> -
     v244 Imm(2)                                           -> -
     v245 Imm(4611686018427387904)                         -> -
@@ -253,52 +253,52 @@ fn ent_pc=0 n_params=2 variadic=false locals=0
     v247 Imm(0)                                           -> -
     v248 Imm(4)                                           -> -
     v249 Imm(4616189618054758400)                         -> -
-    v250 Binop { op=fmul.c, lhs=v41, rhs=v249 }           -> d1
-    v251 Fma { a=v38, b=v245, c=v250, neg_product=false, neg_addend=false } -> d1
+    v250 Binop { op=fmul.c, lhs=v41, rhs=v249 }           -> -
+    v251 Fma { a=v38, b=v245, c=v250, neg_product=false, neg_addend=false } -> -
     v252 Imm(0)                                           -> -
     v253 Imm(6)                                           -> -
     v254 Imm(4618441417868443648)                         -> -
     v255 Undef                                            -> -
-    v256 Fma { a=v44, b=v254, c=v251, neg_product=false, neg_addend=false } -> d1
+    v256 Fma { a=v44, b=v254, c=v251, neg_product=false, neg_addend=false } -> -
     v257 Imm(0)                                           -> -
     v258 Imm(8)                                           -> -
     v259 Imm(4620693217682128896)                         -> -
     v260 Undef                                            -> -
-    v261 Fma { a=v47, b=v259, c=v256, neg_product=false, neg_addend=false } -> d1
-    v262 FpCast { kind=FpToInt, value=v261 }              -> x1
-    v263 Binop { op=add, lhs=v242, rhs=v262 }             -> x0
-    v264 FpCast { kind=IntToFp, value=v263 }              -> d1
-    v265 Binop { op=fadd, lhs=v220, rhs=v264 }            -> d0
-    v266 Binop { op=fadd, lhs=v214, rhs=v265 }            -> [spill 9]
+    v261 Fma { a=v47, b=v259, c=v256, neg_product=false, neg_addend=false } -> -
+    v262 FpCast { kind=FpToInt, value=v261 }              -> -
+    v263 Binop { op=add, lhs=v242, rhs=v262 }             -> -
+    v264 FpCast { kind=IntToFp, value=v263 }              -> -
+    v265 Binop { op=fadd, lhs=v220, rhs=v115 }            -> d0
+    v266 Binop { op=fadd, lhs=v214, rhs=v265 }            -> [spill 3]
     v267 Imm(0)                                           -> -
     v268 Imm(0)                                           -> -
     v269 Imm(0)                                           -> -
     v270 Imm(0)                                           -> -
     v271 Imm(0)                                           -> -
-    v272 CallIndirect { target=v64, args=[v62, v63], callee_variadic=false, fixed_args=2, fp_return=true, fp_arg_mask=0x3 } -> d0
-    v273 Binop { op=fadd, lhs=v266, rhs=v272 }            -> d1
+    v272 CallIndirect { target=v50, args=[v62, v63], callee_variadic=false, fixed_args=2, fp_return=true, fp_arg_mask=0x3 } -> d0
+    v273 Binop { op=fadd, lhs=v266, rhs=v272 }            -> d0
     v274 Imm(0)                                           -> -
     v275 Imm(0)                                           -> -
-    v276 BinopI { op=shl, lhs=v11, rhs_imm=1 }            -> x5
-    v277 Binop { op=add, lhs=v7, rhs=v276 }               -> x0
+    v276 BinopI { op=shl, lhs=v11, rhs_imm=1 }            -> -
+    v277 Binop { op=add, lhs=v7, rhs=v276 }               -> -
     v278 Imm(0)                                           -> -
-    v279 BinopI { op=mul, lhs=v15, rhs_imm=3 }            -> x1
-    v280 Binop { op=add, lhs=v277, rhs=v279 }             -> x0
+    v279 BinopI { op=mul, lhs=v15, rhs_imm=3 }            -> -
+    v280 Binop { op=add, lhs=v277, rhs=v279 }             -> -
     v281 Imm(0)                                           -> -
-    v282 BinopI { op=shl, lhs=v19, rhs_imm=2 }            -> x15
-    v283 Binop { op=add, lhs=v280, rhs=v282 }             -> x0
+    v282 BinopI { op=shl, lhs=v19, rhs_imm=2 }            -> -
+    v283 Binop { op=add, lhs=v280, rhs=v282 }             -> -
     v284 Imm(0)                                           -> -
-    v285 BinopI { op=mul, lhs=v23, rhs_imm=5 }            -> x1
-    v286 Binop { op=add, lhs=v283, rhs=v285 }             -> x0
+    v285 BinopI { op=mul, lhs=v23, rhs_imm=5 }            -> -
+    v286 Binop { op=add, lhs=v283, rhs=v285 }             -> -
     v287 Imm(0)                                           -> -
-    v288 BinopI { op=mul, lhs=v27, rhs_imm=6 }            -> x1
-    v289 Binop { op=add, lhs=v286, rhs=v288 }             -> x0
+    v288 BinopI { op=mul, lhs=v27, rhs_imm=6 }            -> -
+    v289 Binop { op=add, lhs=v286, rhs=v288 }             -> -
     v290 Imm(0)                                           -> -
-    v291 BinopI { op=mul, lhs=v31, rhs_imm=7 }            -> x1
-    v292 Binop { op=add, lhs=v289, rhs=v291 }             -> x0
+    v291 BinopI { op=mul, lhs=v31, rhs_imm=7 }            -> -
+    v292 Binop { op=add, lhs=v289, rhs=v291 }             -> -
     v293 Imm(0)                                           -> -
-    v294 BinopI { op=shl, lhs=v35, rhs_imm=3 }            -> x1
-    v295 Binop { op=add, lhs=v292, rhs=v294 }             -> x0
+    v294 BinopI { op=shl, lhs=v35, rhs_imm=3 }            -> -
+    v295 Binop { op=add, lhs=v292, rhs=v294 }             -> -
     v296 Imm(0)                                           -> -
     v297 Imm(2)                                           -> -
     v298 Imm(4611686018427387904)                         -> -
@@ -306,22 +306,22 @@ fn ent_pc=0 n_params=2 variadic=false locals=0
     v300 Imm(0)                                           -> -
     v301 Imm(4)                                           -> -
     v302 Imm(4616189618054758400)                         -> -
-    v303 Binop { op=fmul.c, lhs=v41, rhs=v302 }           -> d0
-    v304 Fma { a=v38, b=v298, c=v303, neg_product=false, neg_addend=false } -> d0
+    v303 Binop { op=fmul.c, lhs=v41, rhs=v302 }           -> -
+    v304 Fma { a=v38, b=v298, c=v303, neg_product=false, neg_addend=false } -> -
     v305 Imm(0)                                           -> -
     v306 Imm(6)                                           -> -
     v307 Imm(4618441417868443648)                         -> -
     v308 Undef                                            -> -
-    v309 Fma { a=v44, b=v307, c=v304, neg_product=false, neg_addend=false } -> d0
+    v309 Fma { a=v44, b=v307, c=v304, neg_product=false, neg_addend=false } -> -
     v310 Imm(0)                                           -> -
     v311 Imm(8)                                           -> -
     v312 Imm(4620693217682128896)                         -> -
     v313 Undef                                            -> -
-    v314 Fma { a=v47, b=v312, c=v309, neg_product=false, neg_addend=false } -> d0
-    v315 FpCast { kind=FpToInt, value=v314 }              -> x1
-    v316 Binop { op=add, lhs=v295, rhs=v315 }             -> x0
-    v317 FpCast { kind=IntToFp, value=v316 }              -> d0
-    v318 Binop { op=fadd, lhs=v273, rhs=v317 }            -> d0
+    v314 Fma { a=v47, b=v312, c=v309, neg_product=false, neg_addend=false } -> -
+    v315 FpCast { kind=FpToInt, value=v314 }              -> -
+    v316 Binop { op=add, lhs=v295, rhs=v315 }             -> -
+    v317 FpCast { kind=IntToFp, value=v316 }              -> -
+    v318 Binop { op=fadd, lhs=v273, rhs=v115 }            -> d0
     terminator Return(v318)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=old_style
@@ -537,159 +537,134 @@ fn ent_pc=2 n_params=1 variadic=true locals=3
     v100 Binop { op=add, lhs=v79, rhs=v99 }               -> x0
     v101 FpCast { kind=IntToFp, value=v100 }              -> d1
     v102 Binop { op=fadd, lhs=v53, rhs=v101 }             -> d0
-    v103 LifetimeEnd(-3)                                  -> -
+    v103 Imm(0)                                           -> -
     terminator Return(v102)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=int_through_types
 fn ent_pc=3 n_params=0 variadic=false locals=0
-  spill_count=8 gpr_used=[3, 5, 12, 13, 14, 15] fp_used=[]
+  spill_count=7 gpr_used=[3, 5, 12, 13, 14, 15] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ImmData(16)                                      -> -
     v2   Imm(0)                                           -> -
-    v3   Load { addr=v1, disp=0, kind=I64, volatile pc_rel } -> x3
+    v3   Load { addr=v1, disp=0, kind=I64, volatile pc_rel } -> x5
     v4   Imm(0)                                           -> -
     v5   Imm(8)                                           -> -
-    v6   BinopI { op=add, lhs=v1, rhs_imm=8 }             -> -
-    v7   Load { addr=v1, disp=8, kind=I64, volatile pc_rel } -> x5
-    v8   Imm(0)                                           -> -
-    v9   Imm(16)                                          -> -
-    v10  BinopI { op=add, lhs=v1, rhs_imm=16 }            -> -
-    v11  Load { addr=v1, disp=16, kind=I64, volatile pc_rel } -> x14
-    v12  Imm(0)                                           -> -
-    v13  Imm(24)                                          -> -
-    v14  BinopI { op=add, lhs=v1, rhs_imm=24 }            -> -
-    v15  Load { addr=v1, disp=24, kind=I64, volatile pc_rel } -> x15
+    v6   Load { addr=v1, disp=8, kind=I64, volatile pc_rel } -> x14
+    v7   Imm(0)                                           -> -
+    v8   Imm(16)                                          -> -
+    v9   Load { addr=v1, disp=16, kind=I64, volatile pc_rel } -> x15
+    v10  Imm(0)                                           -> -
+    v11  Imm(24)                                          -> -
+    v12  Load { addr=v1, disp=24, kind=I64, volatile pc_rel } -> x13
+    v13  Imm(0)                                           -> -
+    v14  Imm(32)                                          -> -
+    v15  Load { addr=v1, disp=32, kind=I64, volatile pc_rel } -> x12
     v16  Imm(0)                                           -> -
-    v17  Imm(32)                                          -> -
-    v18  BinopI { op=add, lhs=v1, rhs_imm=32 }            -> -
-    v19  Load { addr=v1, disp=32, kind=I64, volatile pc_rel } -> x13
-    v20  Imm(0)                                           -> -
-    v21  Imm(40)                                          -> -
-    v22  BinopI { op=add, lhs=v1, rhs_imm=40 }            -> -
-    v23  Load { addr=v1, disp=40, kind=I64, volatile pc_rel } -> x12
-    v24  Imm(0)                                           -> -
-    v25  Imm(48)                                          -> -
-    v26  BinopI { op=add, lhs=v1, rhs_imm=48 }            -> -
-    v27  Load { addr=v1, disp=48, kind=I64, volatile pc_rel } -> [spill 0]
+    v17  Imm(40)                                          -> -
+    v18  Load { addr=v1, disp=40, kind=I64, volatile pc_rel } -> [spill 0]
+    v19  Imm(0)                                           -> -
+    v20  Imm(48)                                          -> -
+    v21  Load { addr=v1, disp=48, kind=I64, volatile pc_rel } -> [spill 1]
+    v22  Imm(0)                                           -> -
+    v23  Imm(56)                                          -> -
+    v24  Load { addr=v1, disp=56, kind=I64, volatile pc_rel } -> [spill 2]
+    v25  Imm(0)                                           -> -
+    v26  ImmData(80)                                      -> -
+    v27  Load { addr=v26, disp=0, kind=F64, volatile pc_rel } -> [spill 3]
     v28  Imm(0)                                           -> -
-    v29  Imm(56)                                          -> -
-    v30  BinopI { op=add, lhs=v1, rhs_imm=56 }            -> -
-    v31  Load { addr=v1, disp=56, kind=I64, volatile pc_rel } -> [spill 1]
+    v29  Load { addr=v26, disp=8, kind=F64, volatile pc_rel } -> [spill 4]
+    v30  Imm(0)                                           -> -
+    v31  Load { addr=v26, disp=16, kind=F64, volatile pc_rel } -> [spill 5]
     v32  Imm(0)                                           -> -
-    v33  ImmData(80)                                      -> -
-    v34  Load { addr=v33, disp=0, kind=F64, volatile pc_rel } -> [spill 2]
-    v35  Imm(0)                                           -> -
-    v36  BinopI { op=add, lhs=v33, rhs_imm=8 }            -> -
-    v37  Load { addr=v33, disp=8, kind=F64, volatile pc_rel } -> [spill 3]
-    v38  Imm(0)                                           -> -
-    v39  BinopI { op=add, lhs=v33, rhs_imm=16 }           -> -
-    v40  Load { addr=v33, disp=16, kind=F64, volatile pc_rel } -> [spill 4]
-    v41  Imm(0)                                           -> -
-    v42  BinopI { op=add, lhs=v33, rhs_imm=24 }           -> -
-    v43  Load { addr=v33, disp=24, kind=F64, volatile pc_rel } -> [spill 5]
-    v44  Imm(0)                                           -> -
-    v45  ImmData(120)                                     -> -
-    v46  Load { addr=v45, disp=0, kind=I64 pc_rel }       -> x1
-    v47  Imm(0)                                           -> -
-    v48  Load { addr=v45, disp=0, kind=I64 pc_rel }       -> -
+    v33  Load { addr=v26, disp=24, kind=F64, volatile pc_rel } -> [spill 6]
+    v34  Imm(0)                                           -> -
+    v35  ImmData(120)                                     -> -
+    v36  Load { addr=v35, disp=0, kind=I64 pc_rel }       -> x3
+    v37  Imm(0)                                           -> -
+    v38  Load { addr=v35, disp=0, kind=I64 pc_rel }       -> -
+    v39  Imm(0)                                           -> -
+    v40  Imm(0)                                           -> -
+    v41  CallIndirect { target=v36, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v42  Imm(0)                                           -> -
+    v43  Imm(0)                                           -> -
+    v44  BinopI { op=shl, lhs=v6, rhs_imm=1 }             -> x14
+    v45  Binop { op=add, lhs=v3, rhs=v44 }                -> x1
+    v46  Imm(0)                                           -> -
+    v47  BinopI { op=mul, lhs=v9, rhs_imm=3 }             -> x2
+    v48  Binop { op=add, lhs=v45, rhs=v47 }               -> x1
     v49  Imm(0)                                           -> -
-    v50  Imm(0)                                           -> -
-    v51  CallIndirect { target=v46, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v50  BinopI { op=shl, lhs=v12, rhs_imm=2 }            -> x13
+    v51  Binop { op=add, lhs=v48, rhs=v50 }               -> x1
     v52  Imm(0)                                           -> -
-    v53  Imm(0)                                           -> -
-    v54  BinopI { op=shl, lhs=v7, rhs_imm=1 }             -> x2
-    v55  Binop { op=add, lhs=v3, rhs=v54 }                -> x2
-    v56  Imm(0)                                           -> -
-    v57  BinopI { op=mul, lhs=v11, rhs_imm=3 }            -> x6
-    v58  Binop { op=add, lhs=v55, rhs=v57 }               -> x2
-    v59  Imm(0)                                           -> -
-    v60  BinopI { op=shl, lhs=v15, rhs_imm=2 }            -> x6
-    v61  Binop { op=add, lhs=v58, rhs=v60 }               -> x2
-    v62  Imm(0)                                           -> -
-    v63  BinopI { op=mul, lhs=v19, rhs_imm=5 }            -> x6
-    v64  Binop { op=add, lhs=v61, rhs=v63 }               -> x2
-    v65  Imm(0)                                           -> -
-    v66  BinopI { op=mul, lhs=v23, rhs_imm=6 }            -> x6
-    v67  Binop { op=add, lhs=v64, rhs=v66 }               -> x2
+    v53  BinopI { op=mul, lhs=v15, rhs_imm=5 }            -> x2
+    v54  Binop { op=add, lhs=v51, rhs=v53 }               -> x1
+    v55  Imm(0)                                           -> -
+    v56  BinopI { op=mul, lhs=v18, rhs_imm=6 }            -> x2
+    v57  Binop { op=add, lhs=v54, rhs=v56 }               -> x1
+    v58  Imm(0)                                           -> -
+    v59  BinopI { op=mul, lhs=v21, rhs_imm=7 }            -> x2
+    v60  Binop { op=add, lhs=v57, rhs=v59 }               -> x1
+    v61  Imm(0)                                           -> -
+    v62  BinopI { op=shl, lhs=v24, rhs_imm=3 }            -> x2
+    v63  Binop { op=add, lhs=v60, rhs=v62 }               -> x1
+    v64  Imm(0)                                           -> -
+    v65  Imm(2)                                           -> -
+    v66  Imm(4611686018427387904)                         -> -
+    v67  Undef                                            -> -
     v68  Imm(0)                                           -> -
-    v69  BinopI { op=mul, lhs=v27, rhs_imm=7 }            -> x6
-    v70  Binop { op=add, lhs=v67, rhs=v69 }               -> x2
-    v71  Imm(0)                                           -> -
-    v72  BinopI { op=shl, lhs=v31, rhs_imm=3 }            -> x6
-    v73  Binop { op=add, lhs=v70, rhs=v72 }               -> x2
-    v74  Imm(0)                                           -> -
-    v75  Imm(2)                                           -> -
-    v76  Imm(4611686018427387904)                         -> -
-    v77  Undef                                            -> -
+    v69  Imm(4)                                           -> -
+    v70  Imm(4616189618054758400)                         -> -
+    v71  Binop { op=fmul.c, lhs=v29, rhs=v70 }            -> d0
+    v72  Fma { a=v27, b=v66, c=v71, neg_product=false, neg_addend=false } -> d0
+    v73  Imm(0)                                           -> -
+    v74  Imm(6)                                           -> -
+    v75  Imm(4618441417868443648)                         -> -
+    v76  Undef                                            -> -
+    v77  Fma { a=v31, b=v75, c=v72, neg_product=false, neg_addend=false } -> d0
     v78  Imm(0)                                           -> -
-    v79  Imm(4)                                           -> -
-    v80  Imm(4616189618054758400)                         -> -
-    v81  Binop { op=fmul.c, lhs=v37, rhs=v80 }            -> d0
-    v82  Fma { a=v34, b=v76, c=v81, neg_product=false, neg_addend=false } -> d0
-    v83  Imm(0)                                           -> -
-    v84  Imm(6)                                           -> -
-    v85  Imm(4618441417868443648)                         -> -
-    v86  Undef                                            -> -
-    v87  Fma { a=v40, b=v85, c=v82, neg_product=false, neg_addend=false } -> d0
+    v79  Imm(8)                                           -> -
+    v80  Imm(4620693217682128896)                         -> -
+    v81  Undef                                            -> -
+    v82  Fma { a=v33, b=v80, c=v77, neg_product=false, neg_addend=false } -> d0
+    v83  FpCast { kind=FpToInt, value=v82 }               -> x2
+    v84  Binop { op=add, lhs=v63, rhs=v83 }               -> x5
+    v85  Binop { op=add, lhs=v41, rhs=v84 }               -> x14
+    v86  Imm(0)                                           -> -
+    v87  Imm(0)                                           -> -
     v88  Imm(0)                                           -> -
-    v89  Imm(8)                                           -> -
-    v90  Imm(4620693217682128896)                         -> -
-    v91  Undef                                            -> -
-    v92  Fma { a=v43, b=v90, c=v87, neg_product=false, neg_addend=false } -> d0
-    v93  FpCast { kind=FpToInt, value=v92 }               -> x6
-    v94  Binop { op=add, lhs=v73, rhs=v93 }               -> x2
-    v95  Binop { op=add, lhs=v51, rhs=v94 }               -> [spill 6]
+    v89  CallIndirect { target=v36, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v90  Binop { op=add, lhs=v85, rhs=v89 }               -> x0
+    v91  Imm(0)                                           -> -
+    v92  Imm(0)                                           -> -
+    v93  Imm(0)                                           -> -
+    v94  Imm(0)                                           -> -
+    v95  Imm(0)                                           -> -
     v96  Imm(0)                                           -> -
     v97  Imm(0)                                           -> -
     v98  Imm(0)                                           -> -
-    v99  CallIndirect { target=v46, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v100 Binop { op=add, lhs=v95, rhs=v99 }               -> x0
-    v101 Imm(0)                                           -> -
-    v102 Imm(0)                                           -> -
-    v103 BinopI { op=shl, lhs=v7, rhs_imm=1 }             -> x5
-    v104 Binop { op=add, lhs=v3, rhs=v103 }               -> x1
-    v105 Imm(0)                                           -> -
-    v106 BinopI { op=mul, lhs=v11, rhs_imm=3 }            -> x2
-    v107 Binop { op=add, lhs=v104, rhs=v106 }             -> x1
+    v99  Imm(0)                                           -> -
+    v100 Imm(2)                                           -> -
+    v101 Imm(4611686018427387904)                         -> -
+    v102 Undef                                            -> -
+    v103 Imm(0)                                           -> -
+    v104 Imm(4)                                           -> -
+    v105 Imm(4616189618054758400)                         -> -
+    v106 Binop { op=fmul.c, lhs=v29, rhs=v105 }           -> -
+    v107 Fma { a=v27, b=v101, c=v106, neg_product=false, neg_addend=false } -> -
     v108 Imm(0)                                           -> -
-    v109 BinopI { op=shl, lhs=v15, rhs_imm=2 }            -> x15
-    v110 Binop { op=add, lhs=v107, rhs=v109 }             -> x1
-    v111 Imm(0)                                           -> -
-    v112 BinopI { op=mul, lhs=v19, rhs_imm=5 }            -> x2
-    v113 Binop { op=add, lhs=v110, rhs=v112 }             -> x1
-    v114 Imm(0)                                           -> -
-    v115 BinopI { op=mul, lhs=v23, rhs_imm=6 }            -> x2
-    v116 Binop { op=add, lhs=v113, rhs=v115 }             -> x1
-    v117 Imm(0)                                           -> -
-    v118 BinopI { op=mul, lhs=v27, rhs_imm=7 }            -> x2
-    v119 Binop { op=add, lhs=v116, rhs=v118 }             -> x1
-    v120 Imm(0)                                           -> -
-    v121 BinopI { op=shl, lhs=v31, rhs_imm=3 }            -> x2
-    v122 Binop { op=add, lhs=v119, rhs=v121 }             -> x1
-    v123 Imm(0)                                           -> -
-    v124 Imm(2)                                           -> -
-    v125 Imm(4611686018427387904)                         -> -
-    v126 Undef                                            -> -
-    v127 Imm(0)                                           -> -
-    v128 Imm(4)                                           -> -
-    v129 Imm(4616189618054758400)                         -> -
-    v130 Binop { op=fmul.c, lhs=v37, rhs=v129 }           -> d0
-    v131 Fma { a=v34, b=v125, c=v130, neg_product=false, neg_addend=false } -> d0
-    v132 Imm(0)                                           -> -
-    v133 Imm(6)                                           -> -
-    v134 Imm(4618441417868443648)                         -> -
-    v135 Undef                                            -> -
-    v136 Fma { a=v40, b=v134, c=v131, neg_product=false, neg_addend=false } -> d0
-    v137 Imm(0)                                           -> -
-    v138 Imm(8)                                           -> -
-    v139 Imm(4620693217682128896)                         -> -
-    v140 Undef                                            -> -
-    v141 Fma { a=v43, b=v139, c=v136, neg_product=false, neg_addend=false } -> d0
-    v142 FpCast { kind=FpToInt, value=v141 }              -> x2
-    v143 Binop { op=add, lhs=v122, rhs=v142 }             -> x1
-    v144 Binop { op=add, lhs=v100, rhs=v143 }             -> x0
-    terminator Return(v144)
+    v109 Imm(6)                                           -> -
+    v110 Imm(4618441417868443648)                         -> -
+    v111 Undef                                            -> -
+    v112 Fma { a=v31, b=v110, c=v107, neg_product=false, neg_addend=false } -> -
+    v113 Imm(0)                                           -> -
+    v114 Imm(8)                                           -> -
+    v115 Imm(4620693217682128896)                         -> -
+    v116 Undef                                            -> -
+    v117 Fma { a=v33, b=v115, c=v112, neg_product=false, neg_addend=false } -> -
+    v118 FpCast { kind=FpToInt, value=v117 }              -> -
+    v119 Binop { op=add, lhs=v90, rhs=v84 }               -> x0
+    terminator Return(v119)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=int_old_style
 fn ent_pc=4 n_params=1 variadic=false locals=0

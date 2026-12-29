@@ -14,33 +14,50 @@ Disassembly of section .text:
                	brk	#0x1
 
 <pointer>:
-               	sxtw	x7, w0
+               	sxtw	x11, w0
                	sxtw	x1, w1
-               	lsl	x8, x1, #2
-               	mul	x9, x7, x8
-               	mov	x6, #0x0                // =0
-               	mov	x0, x6
-               	cmp	w6, w7
+               	lsl	x10, x1, #2
+               	mul	x12, x11, x10
+               	mov	x7, #0x0                // =0
+               	and	x4, x1, #0xfffffffffffffffc
+               	lsl	x8, x4, #2
+               	movi	v1.2d, #0000000000000000
+               	mov	x0, x7
+               	cmp	w7, w11
                	b.ge	<addr>
                	mov	x3, #0x0                // =0
-               	madd	x4, x6, x8, x2
+               	madd	x6, x7, x10, x2
+               	cmp	w1, #0x8
+               	b.lt	<addr>
+               	madd	x5, x7, x10, x2
+               	mov	x3, #0x0                // =0
+               	mov	v0.16b, v1.16b
+               	ldr	q2, [x5, x3]
+               	add	v0.4s, v0.4s, v2.4s
+               	add	x3, x3, #0x10
+               	cmp	x3, x8
+               	b.ne	<addr>
+               	addv	s0, v0.4s
+               	smov	x3, v0.s[0]
+               	add	x0, x0, x3
+               	mov	x3, x4
                	cmp	w3, w1
                	b.ge	<addr>
-               	ldrsw	x5, [x4, x3, lsl #2]
+               	ldrsw	x5, [x6, x3, lsl #2]
                	add	x0, x0, x5
                	add	x3, x3, #0x1
                	cmp	w3, w1
                	b.lt	<addr>
-               	add	x6, x6, #0x1
-               	cmp	w6, w7
+               	add	x7, x7, #0x1
+               	cmp	w7, w11
                	b.lt	<addr>
-               	mul	x2, x7, x1
+               	mul	x2, x11, x1
                	sxtw	x2, w2
                	lsl	x2, x2, #2
-               	cmp	x9, x2
+               	cmp	x12, x2
                	b.ne	<addr>
                	lsl	x1, x1, #2
-               	cmp	x8, x1
+               	cmp	x10, x1
                	b.ne	<addr>
                	ret
                	mov	x0, #-0x1               // =-1
@@ -109,154 +126,54 @@ Disassembly of section .text:
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x110
-               	mov	x0, #0x0                // =0
-               	mov	x1, #0x100000000        // =4294967296
-               	str	x1, [sp, #0x8]
-               	mov	x1, #0x2                // =2
-               	movk	x1, #0x3, lsl #32
-               	str	x1, [sp, #0x10]
-               	mov	x1, #0xa                // =10
-               	movk	x1, #0xb, lsl #32
-               	str	x1, [sp, #0x18]
-               	mov	x1, #0xc                // =12
-               	movk	x1, #0xd, lsl #32
-               	str	x1, [sp, #0x20]
-               	mov	x1, #0x14               // =20
-               	movk	x1, #0x15, lsl #32
-               	str	x1, [sp, #0x28]
-               	mov	x1, #0x16               // =22
-               	movk	x1, #0x17, lsl #32
-               	str	x1, [sp, #0x30]
-               	mov	x4, #0x30               // =48
-               	mov	x5, #0x64               // =100
-               	add	x3, sp, #0x38
-               	mul	x6, x0, x4
-               	add	x1, x3, x6
-               	mul	x2, x0, x5
-               	str	w2, [x1]
-               	add	x7, x2, #0x1
-               	str	w7, [x1, #0x4]
-               	add	x7, x2, #0x2
-               	str	w7, [x1, #0x8]
-               	add	x7, x2, #0x3
-               	str	w7, [x1, #0xc]
-               	add	x2, x2, #0xa
-               	str	w2, [x1, #0x10]
-               	add	x2, x2, #0x1
-               	str	w2, [x1, #0x14]
-               	add	x1, x3, x6
-               	mul	x2, x0, x5
-               	add	x6, x2, #0xa
-               	add	x7, x6, #0x2
-               	str	w7, [x1, #0x18]
-               	madd	x1, x0, x4, x3
-               	add	x6, x6, #0x3
-               	str	w6, [x1, #0x1c]
-               	add	x2, x2, #0x14
-               	str	w2, [x1, #0x20]
-               	add	x6, x2, #0x1
-               	str	w6, [x1, #0x24]
-               	add	x6, x2, #0x2
-               	str	w6, [x1, #0x28]
-               	add	x2, x2, #0x3
-               	str	w2, [x1, #0x2c]
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x2
-               	b.lt	<addr>
-               	mov	x0, #0x0                // =0
-               	mov	x4, #0x3c               // =60
-               	mov	x5, #0x64               // =100
-               	add	x3, sp, #0x98
-               	mul	x6, x0, x4
-               	add	x1, x3, x6
-               	mul	x2, x0, x5
-               	str	w2, [x1]
-               	add	x7, x2, #0x1
-               	str	w7, [x1, #0x4]
-               	add	x7, x2, #0x2
-               	str	w7, [x1, #0x8]
-               	add	x7, x2, #0x3
-               	str	w7, [x1, #0xc]
-               	add	x7, x2, #0x4
-               	str	w7, [x1, #0x10]
-               	add	x2, x2, #0xa
-               	str	w2, [x1, #0x14]
-               	add	x1, x3, x6
-               	mul	x6, x0, x5
-               	add	x2, x6, #0xa
-               	add	x7, x2, #0x1
-               	str	w7, [x1, #0x18]
-               	mul	x7, x0, x4
-               	add	x1, x3, x7
-               	add	x8, x2, #0x2
-               	str	w8, [x1, #0x1c]
-               	add	x8, x2, #0x3
-               	str	w8, [x1, #0x20]
-               	add	x2, x2, #0x4
-               	str	w2, [x1, #0x24]
-               	add	x2, x6, #0x14
-               	str	w2, [x1, #0x28]
-               	add	x2, x2, #0x1
-               	str	w2, [x1, #0x2c]
-               	add	x2, x3, x7
-               	mul	x1, x0, x5
-               	add	x1, x1, #0x14
-               	add	x6, x1, #0x2
-               	str	w6, [x2, #0x30]
-               	madd	x2, x0, x4, x3
-               	add	x6, x1, #0x3
-               	str	w6, [x2, #0x34]
-               	add	x1, x1, #0x4
-               	str	w1, [x2, #0x38]
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x2
-               	b.lt	<addr>
-               	add	x5, sp, #0x8
-               	mov	x4, #0x0                // =0
-               	mov	x1, x4
-               	add	x2, x5, x4, lsl #4
-               	mov	x0, #0x0                // =0
-               	ldrsw	x3, [x2, x0, lsl #2]
-               	add	x1, x1, x3
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x4
-               	b.lt	<addr>
-               	add	x4, x4, #0x1
-               	cmp	w4, #0x3
-               	b.lt	<addr>
-               	cmp	w1, #0x8a
-               	b.eq	<addr>
-               	mov	x0, #0x1                // =1
-               	add	sp, sp, #0x110
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	add	x0, sp, #0x38
-               	ldrsw	x1, [sp, #0x94]
-               	add	x2, x0, #0x30
-               	sub	x0, x2, x0
-               	add	x0, x1, x0, asr #2
+               	sub	sp, sp, #0x60
+               	mov	x0, #0x100000000        // =4294967296
+               	str	x0, [sp]
+               	mov	x0, #0x2                // =2
+               	movk	x0, #0x3, lsl #32
+               	str	x0, [sp, #0x8]
+               	mov	x0, #0xa                // =10
+               	movk	x0, #0xb, lsl #32
+               	str	x0, [sp, #0x10]
+               	mov	x0, #0xc                // =12
+               	movk	x0, #0xd, lsl #32
+               	str	x0, [sp, #0x18]
+               	mov	x0, #0x14               // =20
+               	movk	x0, #0x15, lsl #32
+               	str	x0, [sp, #0x20]
+               	mov	x0, #0x16               // =22
+               	movk	x0, #0x17, lsl #32
+               	str	x0, [sp, #0x28]
+               	mov	x0, #0x64               // =100
+               	movk	x0, #0x65, lsl #32
+               	str	x0, [sp, #0x30]
+               	mov	x0, #0x66               // =102
+               	movk	x0, #0x67, lsl #32
+               	str	x0, [sp, #0x38]
+               	mov	x0, #0x6e               // =110
+               	movk	x0, #0x6f, lsl #32
+               	str	x0, [sp, #0x40]
+               	mov	x0, #0x70               // =112
+               	movk	x0, #0x71, lsl #32
+               	str	x0, [sp, #0x48]
+               	mov	x0, #0x78               // =120
+               	movk	x0, #0x79, lsl #32
+               	str	x0, [sp, #0x50]
+               	mov	x0, #0x7a               // =122
+               	movk	x0, #0x7b, lsl #32
+               	str	x0, [sp, #0x58]
+               	mov	x0, sp
+               	add	x1, x0, #0x30
+               	sub	x0, x1, x0
+               	asr	x0, x0, #2
+               	add	x0, x0, #0x7b
                	cmp	w0, #0x87
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
-               	add	sp, sp, #0x110
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	ldrsw	x0, [sp, #0x10c]
-               	cmp	w0, #0x7c
-               	b.eq	<addr>
-               	mov	x0, #0x3                // =3
-               	add	sp, sp, #0x110
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	ldrsw	x0, [sp, #0x64]
-               	cmp	w0, #0x17
-               	b.eq	<addr>
-               	mov	x0, #0x4                // =4
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x0                // =0
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret

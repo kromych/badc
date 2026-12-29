@@ -89,8 +89,7 @@ Disassembly of section .text:
                	cmp	x0, #0x1
                	b.ne	<addr>
                	ldr	x0, [sp, #0x50]
-               	mov	x17, #0x1000            // =4096
-               	cmp	x0, x17
+               	cmp	x0, #0x1, lsl #12       // =0x1000
                	b.ne	<addr>
                	ldr	x0, [sp, #0x78]
                	cmp	x0, #0x1
@@ -132,8 +131,7 @@ Disassembly of section .text:
                	ret
                	bl	<addr>
                	sxtw	x0, w0
-               	mov	x17, #0x1000            // =4096
-               	cmp	x0, x17
+               	cmp	x0, #0x1, lsl #12       // =0x1000
                	b.lt	<addr>
                	bl	<addr>
                	sxtw	x0, w0

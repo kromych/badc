@@ -31,45 +31,40 @@ Disassembly of section .text:
 
 <stream_xor>:
                	subq	$0x60, %rsp
-               	pushq	%r14
-               	pushq	%rbp
                	pushq	%rbx
                	movq	%rdi, %rbx
-               	movl	$0x40, %eax
-               	movq	%r8, %rbp
-               	movq	$0x0, 0x20(%rsp)
-               	movq	$0x0, 0x28(%rsp)
-               	movzbq	(%rcx), %rdx
-               	movb	%dl, 0x20(%rsp)
-               	movzbq	0x1(%rcx), %rdx
-               	movb	%dl, 0x21(%rsp)
-               	movzbq	0x2(%rcx), %rdx
-               	movb	%dl, 0x22(%rsp)
-               	movzbq	0x3(%rcx), %rdx
-               	movb	%dl, 0x23(%rsp)
-               	movzbq	0x4(%rcx), %rdx
-               	movb	%dl, 0x24(%rsp)
-               	movzbq	0x5(%rcx), %rdx
-               	movb	%dl, 0x25(%rsp)
-               	movzbq	0x6(%rcx), %rdx
-               	movb	%dl, 0x26(%rsp)
-               	movzbq	0x7(%rcx), %rcx
-               	movb	%cl, 0x27(%rsp)
-               	leaq	0x30(%rsp), %rcx
-               	leaq	0x40(%rcx), %r14
-               	movq	%rbp, %rdx
-               	leaq	0x30(%rsp), %rdi
-               	leaq	0x20(%rsp), %rsi
+               	movq	$0x0, 0x10(%rsp)
+               	movq	$0x0, 0x18(%rsp)
+               	movzbq	(%rcx), %rax
+               	movb	%al, 0x10(%rsp)
+               	movzbq	0x1(%rcx), %rax
+               	movb	%al, 0x11(%rsp)
+               	movzbq	0x2(%rcx), %rax
+               	movb	%al, 0x12(%rsp)
+               	movzbq	0x3(%rcx), %rax
+               	movb	%al, 0x13(%rsp)
+               	movzbq	0x4(%rcx), %rax
+               	movb	%al, 0x14(%rsp)
+               	movzbq	0x5(%rcx), %rax
+               	movb	%al, 0x15(%rsp)
+               	movzbq	0x6(%rcx), %rax
+               	movb	%al, 0x16(%rsp)
+               	movzbq	0x7(%rcx), %rax
+               	movb	%al, 0x17(%rsp)
+               	movq	%r8, %rdx
+               	leaq	0x20(%rsp), %rdi
+               	leaq	0x10(%rsp), %rsi
                	leaq	<rip>, %rcx # <addr>
                	callq	<addr>
                	xorl	%eax, %eax
                	movl	$0x40, %ecx
-               	leaq	0x30(%rsp), %rdx
+               	leaq	0x20(%rsp), %rdx
                	leaq	0x40(%rbx), %rsi
+               	leaq	0x40(%rdx), %rdi
                	cmpq	%rdx, %rsi
                	setbe	%sil
                	movzbq	%sil, %rsi
-               	cmpq	%rbx, %r14
+               	cmpq	%rbx, %rdi
                	setbe	%dil
                	movzbq	%dil, %rdi
                	orq	%rdi, %rsi
@@ -86,19 +81,13 @@ Disassembly of section .text:
                	vzeroupper
                	movq	%rcx, %rax
                	jmp	<addr>
-               	movzbq	0x30(%rsp,%rax), %rcx
-               	movb	%cl, (%rbx,%rax)
+               	movzbq	%cs:0x20(%rsp,%rax), %rcx
+               	movb	%cl, %cs:(%rbx,%rax)
                	incq	%rax
                	cmpl	$0x40, %eax
                	jb	<addr>
                	xorl	%eax, %eax
-               	addq	$0x40, %rbx
-               	cmpl	$0x40, %eax
-               	jae	<addr>
-               	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%rbp
-               	popq	%r14
                	addq	$0x60, %rsp
                	retq
 

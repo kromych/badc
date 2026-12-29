@@ -57,8 +57,7 @@ Disassembly of section .text:
                	leaq	0x10(%rsp), %rcx
                	movdqu	(%rcx), %xmm0
                	movdqu	%xmm0, (%rax)
-               	movl	0x20(%rsp), %eax
-               	cmpl	$0x2a, %eax
+               	cmpl	$0x2a, 0x20(%rsp)
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%rbx
@@ -102,8 +101,7 @@ Disassembly of section .text:
                	cvtps2dq	%xmm0, %xmm0
                	shufps	$0x1b, %xmm0, %xmm0     # xmm0 = xmm0[3,2,1,0]
                	movdqu	%xmm0, (%rax)
-               	movl	0x20(%rsp), %eax
-               	cmpl	$0x2a, %eax
+               	cmpl	$0x2a, 0x20(%rsp)
                	je	<addr>
                	movl	$0x7, %eax
                	popq	%rbx

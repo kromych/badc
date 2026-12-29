@@ -18,62 +18,52 @@ Disassembly of section .text:
                	cbnz	w6, <addr>
                	mov	x5, #0x0                // =0
                	and	x0, x5, #0x1
-               	ubfx	x6, x5, #4, #1
-               	eor	x1, x0, x6
-               	ubfx	x2, x5, #5, #1
-               	eor	x1, x1, x2
-               	ubfx	x3, x5, #6, #1
-               	eor	x4, x1, x3
-               	lsr	x1, x5, #7
-               	eor	x4, x4, x1
-               	eor	x7, x4, #0x1
-               	ubfx	x4, x5, #1, #1
-               	eor	x2, x4, x2
-               	eor	x2, x2, x3
-               	eor	x2, x2, x1
-               	eor	x2, x2, x0
-               	eor	x2, x2, #0x1
-               	orr	x7, x7, x2, lsl #1
-               	ubfx	x2, x5, #2, #1
-               	eor	x3, x2, x3
-               	eor	x3, x3, x1
-               	eor	x3, x3, x0
-               	eor	x3, x3, x4
-               	orr	x7, x7, x3, lsl #2
-               	ubfx	x3, x5, #3, #1
-               	eor	x1, x3, x1
-               	eor	x1, x1, x0
-               	eor	x1, x1, x4
-               	eor	x1, x1, x2
-               	orr	x4, x7, x1, lsl #3
-               	eor	x0, x6, x0
-               	ubfx	x1, x5, #1, #1
-               	eor	x0, x0, x1
-               	eor	x0, x0, x2
-               	eor	x0, x0, x3
-               	orr	x4, x4, x0, lsl #4
-               	ubfx	x0, x5, #5, #1
-               	eor	x1, x0, x1
-               	eor	x1, x1, x2
-               	eor	x2, x1, x3
                	ubfx	x1, x5, #4, #1
-               	eor	x2, x2, x1
-               	eor	x2, x2, #0x1
-               	orr	x4, x4, x2, lsl #5
-               	ubfx	x2, x5, #6, #1
-               	ubfx	x6, x5, #2, #1
-               	eor	x6, x2, x6
-               	eor	x3, x6, x3
-               	eor	x3, x3, x1
-               	eor	x3, x3, x0
-               	eor	x3, x3, #0x1
-               	orr	x3, x4, x3, lsl #6
-               	ubfx	x4, x5, #3, #1
-               	eor	x4, x4, x5, lsr #7
+               	eor	x8, x0, x1
+               	ubfx	x2, x5, #5, #1
+               	eor	x4, x8, x2
+               	ubfx	x3, x5, #6, #1
+               	eor	x6, x4, x3
+               	lsr	x4, x5, #7
+               	eor	x6, x6, x4
+               	eor	x7, x6, #0x1
+               	ubfx	x6, x5, #1, #1
+               	eor	x9, x6, x2
+               	eor	x10, x9, x3
+               	eor	x10, x10, x4
+               	eor	x10, x10, x0
+               	eor	x10, x10, #0x1
+               	orr	x11, x7, x10, lsl #1
+               	ubfx	x7, x5, #2, #1
+               	eor	x10, x7, x3
+               	eor	x12, x10, x4
+               	eor	x12, x12, x0
+               	eor	x12, x12, x6
+               	orr	x11, x11, x12, lsl #2
+               	ubfx	x5, x5, #3, #1
+               	eor	x4, x5, x4
+               	eor	x0, x4, x0
+               	eor	x0, x0, x6
+               	eor	x0, x0, x7
+               	orr	x0, x11, x0, lsl #3
+               	eor	x6, x8, x6
+               	eor	x6, x6, x7
+               	eor	x6, x6, x5
+               	orr	x0, x0, x6, lsl #4
+               	eor	x6, x9, x7
+               	eor	x6, x6, x5
+               	eor	x6, x6, x1
+               	eor	x6, x6, #0x1
+               	orr	x0, x0, x6, lsl #5
+               	eor	x5, x10, x5
+               	eor	x5, x5, x1
+               	eor	x5, x5, x2
+               	eor	x5, x5, #0x1
+               	orr	x0, x0, x5, lsl #6
                	eor	x1, x4, x1
-               	eor	x0, x1, x0
-               	eor	x0, x0, x2
-               	orr	x0, x3, x0, lsl #7
+               	eor	x1, x1, x2
+               	eor	x1, x1, x3
+               	orr	x0, x0, x1, lsl #7
                	ret
                	mov	x5, #0x1                // =1
                	mov	x2, #0x0                // =0

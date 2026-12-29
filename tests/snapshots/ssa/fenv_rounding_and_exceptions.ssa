@@ -70,8 +70,8 @@ fn ent_pc=16 n_params=2 variadic=false locals=1
     v46  CallExt { binding_idx=203, args=[v16, v21, v26, v31, v36, v41, v45], fp_arg_mask=0x0 } -> x0
     v47  Imm(61)                                          -> -
     v48  CallExt { binding_idx=2, args=[v47], fp_arg_mask=0x0 } -> x0
-    v49  LifetimeEnd(0)                                   -> -
-    v50  LifetimeEnd(-1)                                  -> -
+    v49  Imm(0)                                           -> -
+    v50  Imm(0)                                           -> -
     terminator Return
   block 13  start_pc=0
     v44  ImmData(32)                                      -> x0
@@ -1401,7 +1401,7 @@ fn ent_pc=18 n_params=0 variadic=false locals=15
     v941 CallExt { binding_idx=203, args=[v911, v916, v921, v926, v931, v936, v940], fp_arg_mask=0x0 } -> x0
     v942 Imm(61)                                          -> -
     v943 CallExt { binding_idx=2, args=[v942], fp_arg_mask=0x0 } -> x0
-    v944 LifetimeEnd(-729)                                -> -
+    v944 Imm(0)                                           -> -
     v945 ImmData(285)                                     -> -
     v946 ImmData(696)                                     -> -
     v947 Load { addr=v946, disp=0, kind=F64, volatile pc_rel } -> d0
@@ -1470,9 +1470,9 @@ fn ent_pc=18 n_params=0 variadic=false locals=15
     v992 CallExt { binding_idx=203, args=[v962, v967, v972, v977, v982, v987, v991], fp_arg_mask=0x0 } -> x0
     v993 Imm(61)                                          -> -
     v994 CallExt { binding_idx=2, args=[v993], fp_arg_mask=0x0 } -> x0
-    v995 LifetimeEnd(-730)                                -> -
-    v996 LifetimeEnd(-731)                                -> -
-    v997 LifetimeEnd(-732)                                -> -
+    v995 Imm(0)                                           -> -
+    v996 Imm(0)                                           -> -
+    v997 Imm(0)                                           -> -
     v998 ImmData(289)                                     -> -
     v999 ImmData(664)                                     -> -
     v1000 Load { addr=v999, disp=0, kind=F64, volatile pc_rel } -> d0
@@ -3076,8 +3076,8 @@ fn ent_pc=18 n_params=0 variadic=false locals=15
     v1783 CallExt { binding_idx=203, args=[v1753, v1758, v1763, v1768, v1773, v1778, v1782], fp_arg_mask=0x0 } -> x0
     v1784 Imm(61)                                          -> -
     v1785 CallExt { binding_idx=2, args=[v1784], fp_arg_mask=0x0 } -> x0
-    v1786 LifetimeEnd(-14)                                 -> -
-    v1787 LifetimeEnd(-15)                                 -> -
+    v1786 Imm(0)                                           -> -
+    v1787 Imm(0)                                           -> -
     v1788 Imm(0)                                           -> -
     v1789 Imm(0)                                           -> -
     v1790 Imm(0)                                           -> -
@@ -3861,8 +3861,8 @@ fn ent_pc=18 n_params=0 variadic=false locals=15
     v2352 CallExt { binding_idx=203, args=[v2322, v2327, v2332, v2337, v2342, v2347, v2351], fp_arg_mask=0x0 } -> x0
     v2353 Imm(61)                                          -> -
     v2354 CallExt { binding_idx=2, args=[v2353], fp_arg_mask=0x0 } -> x0
-    v2355 LifetimeEnd(-11)                                 -> -
-    v2356 LifetimeEnd(-1)                                  -> -
+    v2355 Imm(0)                                           -> -
+    v2356 Imm(0)                                           -> -
     v2357 Imm(0)                                           -> x0
     terminator Return(v2357)
   block 772  start_pc=0

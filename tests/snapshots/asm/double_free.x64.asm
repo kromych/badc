@@ -26,14 +26,5 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbx
-               	movl	$0x8, %edi
-               	callq	<addr>
-               	movq	%rax, %rbx
-               	movq	%rbx, %rdi
-               	callq	<addr>
-               	movq	%rbx, %rdi
-               	callq	<addr>
                	xorl	%eax, %eax
-               	popq	%rbx
                	retq

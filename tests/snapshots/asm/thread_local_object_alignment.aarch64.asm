@@ -165,8 +165,7 @@ Disassembly of section .text:
                	add	x0, x0, x1
                	ldrb	w1, [x10]
                	add	x0, x0, x1
-               	ldrb	w1, [x5]
-               	add	x0, x0, x1
+               	add	x0, x0, #0x4
                	cmp	w0, #0xa
                	b.eq	<addr>
                	mov	x0, x11

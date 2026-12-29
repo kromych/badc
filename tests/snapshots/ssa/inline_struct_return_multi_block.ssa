@@ -85,7 +85,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v47  Imm(0)                                           -> -
     v48  Imm(0)                                           -> -
     v49  Imm(0)                                           -> -
-    v50  LifetimeEnd(0)                                   -> -
+    v50  Imm(0)                                           -> -
     v51  Imm(0)                                           -> -
     v52  Imm(1)                                           -> -
     v53  Imm(1)                                           -> -
@@ -120,7 +120,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v82  Imm(0)                                           -> -
     v83  Imm(30600)                                       -> -
     v84  Imm(30821)                                       -> -
-    v85  LifetimeEnd(0)                                   -> -
+    v85  Imm(0)                                           -> -
     v86  Imm(0)                                           -> -
     v87  Imm(23)                                          -> -
     v88  Imm(21)                                          -> -
@@ -175,7 +175,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v137 Imm(0)                                           -> -
     v138 Imm(0)                                           -> -
     v139 Imm(0)                                           -> -
-    v140 LifetimeEnd(0)                                   -> -
+    v140 Imm(0)                                           -> -
     v141 Imm(0)                                           -> -
     v142 Imm(7)                                           -> -
     v143 Imm(7)                                           -> -
@@ -210,7 +210,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v172 Imm(0)                                           -> -
     v173 Imm(65535)                                       -> -
     v174 Imm(65777)                                       -> -
-    v175 LifetimeEnd(0)                                   -> -
+    v175 Imm(0)                                           -> -
     v176 Imm(0)                                           -> -
     v177 Imm(41)                                          -> -
     v178 Imm(42)                                          -> -
@@ -265,7 +265,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v227 Imm(0)                                           -> -
     v228 Imm(0)                                           -> -
     v229 Imm(0)                                           -> -
-    v230 LifetimeEnd(0)                                   -> -
+    v230 Imm(0)                                           -> -
     v231 Imm(0)                                           -> -
     v232 Imm(13)                                          -> -
     v233 Imm(13)                                          -> -
@@ -300,7 +300,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v262 Imm(0)                                           -> -
     v263 Imm(0)                                           -> -
     v264 Imm(229)                                         -> -
-    v265 LifetimeEnd(0)                                   -> -
+    v265 Imm(0)                                           -> -
     v266 Imm(0)                                           -> -
     v267 Imm(22)                                          -> -
     v268 Imm(25)                                          -> -
@@ -354,7 +354,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v316 Imm(0)                                           -> -
     v317 Imm(0)                                           -> -
     v318 Imm(0)                                           -> -
-    v319 LifetimeEnd(0)                                   -> -
+    v319 Imm(0)                                           -> -
     v320 Imm(0)                                           -> -
     v321 Imm(0)                                           -> -
     v322 Imm(3)                                           -> -
@@ -390,8 +390,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v352 Imm(0)                                           -> -
     v353 Imm(4386)                                        -> -
     v354 Imm(4588)                                        -> -
-    v355 LifetimeEnd(0)                                   -> -
-    v356 LifetimeEnd(0)                                   -> -
+    v355 Imm(0)                                           -> -
+    v356 Imm(0)                                           -> -
     v357 Imm(0)                                           -> -
     v358 Imm(0)                                           -> -
     v359 Imm(4)                                           -> -
@@ -446,7 +446,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v408 Imm(0)                                           -> -
     v409 Imm(0)                                           -> -
     v410 Imm(0)                                           -> -
-    v411 LifetimeEnd(0)                                   -> -
+    v411 Imm(0)                                           -> -
     v412 Imm(0)                                           -> -
     v413 Imm(0)                                           -> -
     v414 Imm(0)                                           -> -
@@ -482,8 +482,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v444 Imm(0)                                           -> -
     v445 Imm(-1)                                          -> -
     v446 Imm(2147483852)                                  -> -
-    v447 LifetimeEnd(0)                                   -> -
-    v448 LifetimeEnd(0)                                   -> -
+    v447 Imm(0)                                           -> -
+    v448 Imm(0)                                           -> -
     v449 Imm(0)                                           -> -
     v450 Imm(0)                                           -> -
     v451 Imm(2147483649)                                  -> -
@@ -493,16 +493,16 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v455 Imm(0)                                           -> -
     v456 Imm(32)                                          -> -
     v457 StoreLocal { off=-1, value=v456, kind=I32, volatile } -> -
-    v458 ImmData(112)                                     -> x6
+    v458 ImmData(112)                                     -> x2
     v459 LoadLocal { off=-1, kind=U32, volatile }         -> x0
     v460 Imm(0)                                           -> -
     v461 BinopI { op=and, lhs=v459, rhs_imm=4294967295 }  -> -
-    v462 ImmData(16)                                      -> x1
+    v462 ImmData(16)                                      -> -
     v463 BinopI { op=and, lhs=v459, rhs_imm=4294967295 }  -> -
     v464 BinopI { op=and, lhs=v459, rhs_imm=4294967295 }  -> -
     v465 BinopI { op=shru, lhs=v459, rhs_imm=5 }          -> x0
     v466 BinopI { op=and, lhs=v465, rhs_imm=4294967295 }  -> -
-    v467 BinopI { op=eq, lhs=v465, rhs_imm=9 }            -> x2 [cmp32]
+    v467 BinopI { op=eq, lhs=v465, rhs_imm=9 }            -> x1 [cmp32]
     terminator Bz { cond=v467, target=b2, fall=b1 }
   block 1  start_pc=0
     v580 ImmData(128)                                     -> -
@@ -511,7 +511,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     terminator Jmp(b2)
   block 2  start_pc=0
     v583 BinopI { op=and, lhs=v465, rhs_imm=4294967295 }  -> -
-    v584 BinopI { op=uge, lhs=v465, rhs_imm=4 }           -> x2 [cmp32]
+    v584 BinopI { op=uge, lhs=v465, rhs_imm=4 }           -> x1 [cmp32]
     terminator Bz { cond=v584, target=b4, fall=b3 }
   block 3  start_pc=0
     v585 ImmData(128)                                     -> -
@@ -519,10 +519,10 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v587 Store { addr=v585, disp=0, value=v586, kind=I32 pc_rel } -> -
     terminator Jmp(b4)
   block 4  start_pc=0
-    v588 ImmData(16)                                      -> -
+    v588 ImmData(16)                                      -> x1
     v589 BinopI { op=and, lhs=v465, rhs_imm=4294967295 }  -> -
     v590 BinopI { op=mul, lhs=v465, rhs_imm=24 }          -> x0
-    v591 Binop { op=add, lhs=v462, rhs=v590 }             -> x0
+    v591 Binop { op=add, lhs=v588, rhs=v590 }             -> x0
     v592 Load { addr=v591, disp=0, kind=U32 }             -> x1
     v593 BinopI { op=eq, lhs=v592, rhs_imm=0 }            -> - [cmp32]
     terminator Bnz { cond=v592, target=b6, fall=b5 }   (low word)
@@ -535,10 +535,10 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v594 BinopI { op=and, lhs=v465, rhs_imm=4294967295 }  -> -
     v595 BinopI { op=and, lhs=v465, rhs_imm=4294967295 }  -> -
     v596 BinopI { op=mul, lhs=v465, rhs_imm=24 }          -> -
-    v597 Binop { op=add, lhs=v462, rhs=v590 }             -> -
+    v597 Binop { op=add, lhs=v462, rhs=v596 }             -> -
     v598 Load { addr=v591, disp=0, kind=U32 }             -> x1
     v599 Imm(0)                                           -> -
-    v600 Load { addr=v591, disp=4, kind=U32 }             -> x2
+    v600 Load { addr=v591, disp=4, kind=U32 }             -> x6
     v601 Imm(0)                                           -> -
     v602 Load { addr=v591, disp=8, kind=U16 }             -> x7
     v603 Imm(0)                                           -> -
@@ -562,33 +562,38 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v621 Imm(0)                                           -> -
     v622 Imm(0)                                           -> -
     v623 Imm(0)                                           -> -
-    v624 LifetimeEnd(0)                                   -> -
+    v624 Imm(0)                                           -> -
     v625 Imm(0)                                           -> -
     v626 BinopI { op=and, lhs=v598, rhs_imm=4294967295 }  -> -
     v627 BinopI { op=and, lhs=v598, rhs_imm=4294967295 }  -> -
     v628 BinopI { op=eq, lhs=v598, rhs_imm=0 }            -> - [cmp32]
-    terminator Bnz { cond=v598, target=b14, fall=b7 }   (low word)
+    terminator Bnz { cond=v598, target=b10, fall=b7 }   (low word)
   block 7  start_pc=0
-    v525 Imm(-1)                                          -> x0
+    v525 Imm(-1)                                          -> -
     terminator Jmp(b8)
   block 8  start_pc=0
-    v531 Phi { incoming=[b7:v525, b14:v530], kind=I64 }   -> x0
-    v532 Extend { value=v531, kind=I32 }                  -> -
-    v533 Extend { value=v531, kind=I32 }                  -> -
-    v534 BinopI { op=lt, lhs=v531, rhs_imm=0 }            -> x1 [cmp32]
-    terminator Bz { cond=v534, target=b11, fall=b9 }
-  block 9  start_pc=0
     v492 Imm(-1)                                          -> -
-    v493 LifetimeEnd(0)                                   -> -
-    terminator Jmp(b10)
-  block 10  start_pc=0
+    v493 Imm(0)                                           -> -
+    terminator Jmp(b9)
+  block 9  start_pc=0
     v473 Imm(6)                                           -> x0
     terminator Return(v473)
+  block 10  start_pc=0
+    v526 BinopI { op=and, lhs=v598, rhs_imm=4294967295 }  -> -
+    v527 BinopI { op=and, lhs=v598, rhs_imm=3 }           -> x0
+    v528 BinopI { op=shl, lhs=v527, rhs_imm=2 }           -> -
+    v529 Binop { op=add, lhs=v458, rhs=v528 }             -> -
+    v530 LoadIndexed { base=v458, index=v527, scale=4, kind=I32 } -> x0
+    v531 Imm(0)                                           -> -
+    v532 Extend { value=v530, kind=I32 }                  -> -
+    v533 Extend { value=v530, kind=I32 }                  -> -
+    v534 BinopI { op=lt, lhs=v530, rhs_imm=0 }            -> x1 [cmp32]
+    terminator Bz { cond=v534, target=b11, fall=b8 }
   block 11  start_pc=0
     v494 Imm(0)                                           -> -
     v495 Imm(0)                                           -> -
     v496 Extend { value=v600, kind=I32 }                  -> x1
-    v497 Binop { op=add, lhs=v531, rhs=v496 }             -> x0
+    v497 Binop { op=add, lhs=v530, rhs=v496 }             -> x0
     v498 Imm(0)                                           -> -
     v499 Imm(0)                                           -> -
     v500 BinopI { op=and, lhs=v602, rhs_imm=65535 }       -> -
@@ -606,14 +611,14 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v512 Imm(0)                                           -> -
     v513 BinopI { op=and, lhs=v608, rhs_imm=65535 }       -> x1
     v514 Binop { op=add, lhs=v509, rhs=v513 }             -> x0
-    v515 LifetimeEnd(0)                                   -> -
+    v515 Imm(0)                                           -> -
     v516 Imm(0)                                           -> -
     v517 Imm(41)                                          -> -
     v518 Imm(42)                                          -> -
     v519 Imm(242)                                         -> -
     v520 Imm(65777)                                       -> -
     v521 BinopI { op=ne, lhs=v514, rhs_imm=65777 }        -> x0
-    terminator Bz { cond=v521, target=b12, fall=b10 }
+    terminator Bz { cond=v521, target=b12, fall=b9 }
   block 12  start_pc=0
     v474 ImmData(128)                                     -> -
     v475 Load { addr=v474, disp=0, kind=I32 pc_rel }      -> x0
@@ -626,13 +631,6 @@ fn ent_pc=6 n_params=0 variadic=false locals=1
     v484 Imm(0)                                           -> -
     v485 Extend { value=v478, kind=I32 }                  -> -
     terminator Return(v478)
-  block 14  start_pc=0
-    v526 BinopI { op=and, lhs=v598, rhs_imm=4294967295 }  -> -
-    v527 BinopI { op=and, lhs=v598, rhs_imm=3 }           -> x0
-    v528 BinopI { op=shl, lhs=v527, rhs_imm=2 }           -> -
-    v529 Binop { op=add, lhs=v458, rhs=v528 }             -> -
-    v530 LoadIndexed { base=v458, index=v527, scale=4, kind=I32 } -> x0
-    terminator Jmp(b8)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

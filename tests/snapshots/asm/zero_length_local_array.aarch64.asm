@@ -21,10 +21,19 @@ Disassembly of section .text:
                	ldrsw	x0, [x1, #0x20]
                	cbz	x0, <addr>
                	mov	x0, #0x4                // =4
-               	cbz	x0, <addr>
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
+               	add	x2, sp, #0x10
+               	mov	x0, #0x5                // =5
+               	mov	x3, #0x5                // =5
+               	movk	x3, #0x6, lsl #32
+               	str	x3, [sp, #0x10]
+               	mov	x3, #0x7                // =7
+               	str	w3, [sp, #0x18]
+               	add	x3, sp, #0x8
+               	cmp	x3, x2
+               	b.eq	<addr>
                	ldrsw	x0, [x1, #0x20]
                	cbz	x0, <addr>
                	mov	x0, #0x9                // =9
@@ -43,15 +52,3 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	add	x2, sp, #0x10
-               	mov	x0, #0x5                // =5
-               	mov	x3, #0x5                // =5
-               	movk	x3, #0x6, lsl #32
-               	str	x3, [sp, #0x10]
-               	mov	x3, #0x7                // =7
-               	str	w3, [sp, #0x18]
-               	add	x3, sp, #0x8
-               	cmp	x3, x2
-               	b.eq	<addr>
-               	mov	x0, #0x0                // =0
-               	b	<addr>

@@ -38,8 +38,8 @@ Disassembly of section .text:
                	ret
                	ldr	w0, [sp, #0x10]
                	and	x0, x0, #0xf000
-               	eor	x0, x0, #0x4000
-               	cbz	w0, <addr>
+               	cmp	w0, #0x4, lsl #12       // =0x4000
+               	b.eq	<addr>
                	mov	x0, #0x4                // =4
                	add	sp, sp, #0x80
                	ldp	x29, x30, [sp], #0x10

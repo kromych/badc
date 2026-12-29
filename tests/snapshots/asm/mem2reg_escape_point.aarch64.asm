@@ -25,30 +25,6 @@ Disassembly of section .text:
                	sub	sp, sp, #0x10
                	mov	x0, #0xa                // =10
                	str	w0, [sp, #0x8]
-               	add	x3, sp, #0x8
-               	mov	x0, #0x0                // =0
-               	mov	x2, x0
-               	mov	x1, x0
-               	b	<addr>
-               	ldrsw	x4, [x1]
-               	add	x4, x4, #0x1
-               	str	w4, [x1]
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x3
-               	b.ge	<addr>
-               	ldrsw	x4, [sp, #0x8]
-               	add	x2, x2, x4
-               	cbnz	w0, <addr>
-               	mov	x1, x3
-               	b	<addr>
-               	cmp	w2, #0x21
-               	b.eq	<addr>
-               	mov	x0, #0x2                // =2
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0xa                // =10
-               	str	w0, [sp, #0x8]
                	add	x0, sp, #0x8
                	bl	<addr>
                	ldrsw	x0, [sp, #0x8]

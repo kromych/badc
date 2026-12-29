@@ -15,8 +15,8 @@ fn ent_pc=5 n_params=0 variadic=false locals=21
     terminator Bz { cond=v8, target=b2, fall=b1 }
   block 1  start_pc=0
     v9   Imm(3)                                           -> x0
-    v10  LifetimeEnd(-18)                                 -> -
-    v11  LifetimeEnd(-21)                                 -> -
+    v10  Imm(0)                                           -> -
+    v11  Imm(0)                                           -> -
     terminator Return(v9)
   block 2  start_pc=0
     v12  Extend { value=v5, kind=I32 }                    -> -
@@ -29,8 +29,8 @@ fn ent_pc=5 n_params=0 variadic=false locals=21
     v17  LocalAddr(-21)                                   -> -
     v18  CallExt { binding_idx=229, args=[v17], fp_arg_mask=0x0 } -> x0
     v19  Imm(4)                                           -> x0
-    v20  LifetimeEnd(-18)                                 -> -
-    v21  LifetimeEnd(-21)                                 -> -
+    v20  Imm(0)                                           -> -
+    v21  Imm(0)                                           -> -
     terminator Return(v19)
   block 4  start_pc=0
     v22  LocalAddr(-18)                                   -> -
@@ -84,8 +84,8 @@ fn ent_pc=5 n_params=0 variadic=false locals=21
     v68  LocalAddr(-21)                                   -> -
     v69  CallExt { binding_idx=229, args=[v68], fp_arg_mask=0x0 } -> x0
     v70  Imm(5)                                           -> x0
-    v71  LifetimeEnd(-18)                                 -> -
-    v72  LifetimeEnd(-21)                                 -> -
+    v71  Imm(0)                                           -> -
+    v72  Imm(0)                                           -> -
     terminator Return(v70)
   block 6  start_pc=0
     v73  LocalAddr(-18)                                   -> -
@@ -97,8 +97,8 @@ fn ent_pc=5 n_params=0 variadic=false locals=21
     v77  LocalAddr(-21)                                   -> -
     v78  CallExt { binding_idx=229, args=[v77], fp_arg_mask=0x0 } -> x0
     v79  Imm(6)                                           -> x0
-    v80  LifetimeEnd(-18)                                 -> -
-    v81  LifetimeEnd(-21)                                 -> -
+    v80  Imm(0)                                           -> -
+    v81  Imm(0)                                           -> -
     terminator Return(v79)
   block 8  start_pc=0
     v82  LocalAddr(-18)                                   -> -
@@ -113,8 +113,8 @@ fn ent_pc=5 n_params=0 variadic=false locals=21
     v89  LocalAddr(-21)                                   -> -
     v90  CallExt { binding_idx=229, args=[v89], fp_arg_mask=0x0 } -> x0
     v91  Imm(7)                                           -> x0
-    v92  LifetimeEnd(-18)                                 -> -
-    v93  LifetimeEnd(-21)                                 -> -
+    v92  Imm(0)                                           -> -
+    v93  Imm(0)                                           -> -
     terminator Return(v91)
   block 10  start_pc=0
     v94  Extend { value=v5, kind=I32 }                    -> -
@@ -122,8 +122,8 @@ fn ent_pc=5 n_params=0 variadic=false locals=21
     v96  LocalAddr(-21)                                   -> -
     v97  CallExt { binding_idx=229, args=[v96], fp_arg_mask=0x0 } -> x0
     v98  Imm(0)                                           -> x0
-    v99  LifetimeEnd(-18)                                 -> -
-    v100 LifetimeEnd(-21)                                 -> -
+    v99  Imm(0)                                           -> -
+    v100 Imm(0)                                           -> -
     terminator Return(v98)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

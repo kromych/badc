@@ -93,8 +93,7 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	ldr	x0, [x0, <lo12>]
-               	mov	x17, #0x100000          // =1048576
-               	cmp	x0, x17
+               	cmp	x0, #0x100, lsl #12     // =0x100000
                	b.eq	<addr>
                	mov	x0, #0xf                // =15
                	ret

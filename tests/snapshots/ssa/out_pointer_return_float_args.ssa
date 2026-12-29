@@ -30,7 +30,7 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     v24  Imm(0)                                           -> -
     v25  Imm(0)                                           -> - [f32]
     v26  Imm(0)                                           -> -
-    v27  LifetimeEnd(0)                                   -> -
+    v27  Imm(0)                                           -> -
     v28  Imm(0)                                           -> -
     v29  Imm(0)                                           -> - [f32]
     v30  Imm(1065353216)                                  -> - [f32]
@@ -81,9 +81,9 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     v75  Imm(0)                                           -> -
     v76  Imm(0)                                           -> -
     v77  Imm(0)                                           -> -
-    v78  Imm(0)                                           -> -
+    v78  Imm(0)                                           -> - [f32]
     v79  Imm(0)                                           -> -
-    v80  Imm(0)                                           -> -
+    v80  Imm(0)                                           -> - [f32]
     v81  Imm(0)                                           -> -
     v82  Imm(0)                                           -> - [f32]
     v83  Imm(0)                                           -> -
@@ -91,63 +91,63 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     v85  Imm(0)                                           -> -
     v86  Imm(0)                                           -> - [f32]
     v87  Imm(0)                                           -> -
-    v88  Imm(0)                                           -> - [f32]
+    v88  Imm(0)                                           -> -
     v89  Imm(0)                                           -> -
     v90  Imm(0)                                           -> - [f32]
-    v91  Imm(0)                                           -> -
-    v92  LifetimeEnd(0)                                   -> -
-    v93  Imm(0)                                           -> -
-    v94  Imm(0)                                           -> - [f32]
-    v95  Imm(1069547520)                                  -> - [f32]
+    v91  Imm(1069547520)                                  -> - [f32]
+    v92  Imm(0)                                           -> -
+    v93  Imm(1)                                           -> -
+    v94  Imm(0)                                           -> -
+    v95  Imm(0)                                           -> -
     v96  Imm(0)                                           -> -
-    v97  Imm(1)                                           -> -
-    v98  Imm(0)                                           -> -
+    v97  Imm(0)                                           -> - [f32]
+    v98  Imm(1075838976)                                  -> - [f32]
     v99  Imm(0)                                           -> -
     v100 Imm(0)                                           -> -
-    v101 Imm(0)                                           -> - [f32]
-    v102 Imm(1075838976)                                  -> - [f32]
+    v101 Imm(0)                                           -> -
+    v102 Imm(0)                                           -> -
     v103 Imm(0)                                           -> -
-    v104 Imm(0)                                           -> -
+    v104 Imm(1)                                           -> -
     v105 Imm(0)                                           -> -
     v106 Imm(0)                                           -> -
     v107 Imm(0)                                           -> -
-    v108 Imm(1)                                           -> -
-    v109 Imm(0)                                           -> -
+    v108 Imm(0)                                           -> - [f32]
+    v109 Imm(1080033280)                                  -> - [f32]
     v110 Imm(0)                                           -> -
     v111 Imm(0)                                           -> -
-    v112 Imm(0)                                           -> - [f32]
-    v113 Imm(1080033280)                                  -> - [f32]
+    v112 Imm(0)                                           -> -
+    v113 Imm(0)                                           -> -
     v114 Imm(0)                                           -> -
-    v115 Imm(0)                                           -> -
+    v115 Imm(1)                                           -> -
     v116 Imm(0)                                           -> -
     v117 Imm(0)                                           -> -
     v118 Imm(0)                                           -> -
-    v119 Imm(1)                                           -> -
-    v120 Imm(0)                                           -> -
+    v119 Imm(0)                                           -> - [f32]
+    v120 Imm(1083179008)                                  -> - [f32]
     v121 Imm(0)                                           -> -
     v122 Imm(0)                                           -> -
-    v123 Imm(0)                                           -> - [f32]
-    v124 Imm(1083179008)                                  -> - [f32]
+    v123 Imm(0)                                           -> -
+    v124 Imm(0)                                           -> -
     v125 Imm(0)                                           -> -
     v126 Imm(0)                                           -> -
     v127 Imm(0)                                           -> -
     v128 Imm(0)                                           -> -
-    v129 Imm(0)                                           -> -
-    v130 Imm(0)                                           -> -
+    v129 Imm(0)                                           -> - [f32]
+    v130 Imm(1085276160)                                  -> - [f32]
     v131 Imm(0)                                           -> -
     v132 Imm(0)                                           -> -
-    v133 Imm(0)                                           -> - [f32]
-    v134 Imm(1085276160)                                  -> - [f32]
+    v133 Imm(0)                                           -> -
+    v134 Imm(0)                                           -> -
     v135 Imm(0)                                           -> -
     v136 Imm(0)                                           -> -
     v137 Imm(0)                                           -> -
-    v138 Imm(0)                                           -> -
-    v139 Imm(0)                                           -> -
-    v140 Imm(0)                                           -> -
+    v138 Imm(4621819117588971520)                         -> -
+    v139 Imm(4626322717216342016)                         -> -
+    v140 Imm(4629137466983448576)                         -> -
     v141 Imm(0)                                           -> -
-    v142 Imm(4621819117588971520)                         -> -
-    v143 Imm(4626322717216342016)                         -> -
-    v144 Imm(4629137466983448576)                         -> -
+    v142 Imm(0)                                           -> -
+    v143 Imm(0)                                           -> -
+    v144 Imm(0)                                           -> -
     v145 Imm(0)                                           -> -
     v146 Imm(0)                                           -> -
     v147 Imm(0)                                           -> -
@@ -158,39 +158,33 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     v152 Imm(0)                                           -> -
     v153 Imm(0)                                           -> -
     v154 Imm(0)                                           -> -
-    v155 Imm(0)                                           -> -
+    v155 Imm(4621819117588971520)                         -> -
     v156 Imm(0)                                           -> -
-    v157 Imm(0)                                           -> -
-    v158 LifetimeEnd(0)                                   -> -
+    v157 Imm(1)                                           -> -
+    v158 Imm(0)                                           -> -
     v159 Imm(0)                                           -> -
     v160 Imm(0)                                           -> -
-    v161 Imm(4621819117588971520)                         -> -
-    v162 Imm(0)                                           -> -
-    v163 Imm(1)                                           -> -
+    v161 Imm(0)                                           -> -
+    v162 Imm(4626322717216342016)                         -> -
+    v163 Imm(0)                                           -> -
     v164 Imm(0)                                           -> -
     v165 Imm(0)                                           -> -
     v166 Imm(0)                                           -> -
     v167 Imm(0)                                           -> -
-    v168 Imm(4626322717216342016)                         -> -
+    v168 Imm(0)                                           -> -
     v169 Imm(0)                                           -> -
     v170 Imm(0)                                           -> -
     v171 Imm(0)                                           -> -
-    v172 Imm(0)                                           -> -
+    v172 Imm(4629137466983448576)                         -> -
     v173 Imm(0)                                           -> -
     v174 Imm(0)                                           -> -
     v175 Imm(0)                                           -> -
     v176 Imm(0)                                           -> -
-    v177 Imm(0)                                           -> -
-    v178 Imm(4629137466983448576)                         -> -
+    v177 Imm(0)                                           -> x0
+    v178 Imm(0)                                           -> -
     v179 Imm(0)                                           -> -
     v180 Imm(0)                                           -> -
-    v181 Imm(0)                                           -> -
-    v182 Imm(0)                                           -> -
-    v183 Imm(0)                                           -> x0
-    v184 LifetimeEnd(0)                                   -> -
-    v185 LifetimeEnd(0)                                   -> -
-    v186 LifetimeEnd(0)                                   -> -
-    terminator Return(v183)
+    terminator Return(v177)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

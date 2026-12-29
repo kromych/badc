@@ -68,21 +68,9 @@ Disassembly of section .text:
                	sxtw	x0, w0
                	cbz	x0, <addr>
                	mov	x0, #0x1                // =1
-               	cbz	x0, <addr>
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	ldrb	w1, [x0, #0x3]
-               	cmp	w1, #0x5
-               	b.ne	<addr>
-               	ldrsw	x0, [x0, #0x8]
-               	cbz	w0, <addr>
-               	mov	x0, #0x7                // =7
-               	b	<addr>
-               	mov	x0, #0x0                // =0
-               	b	<addr>
                	ldrb	w0, [sp, #0xa]
                	cmp	w0, #0x7a
                	b.ne	<addr>
@@ -99,6 +87,15 @@ Disassembly of section .text:
                	cmp	w0, #0x64
                	b.eq	<addr>
                	mov	x0, #0x3                // =3
+               	b	<addr>
+               	adrp	x0, <page>
+               	add	x0, x0, <lo12>
+               	ldrb	w1, [x0, #0x3]
+               	cmp	w1, #0x5
+               	b.ne	<addr>
+               	ldrsw	x0, [x0, #0x8]
+               	cbz	w0, <addr>
+               	mov	x0, #0x7                // =7
                	b	<addr>
                	mov	x0, #0x0                // =0
                	b	<addr>

@@ -531,87 +531,83 @@ Disassembly of section .text:
                	movq	%rcx, 0x18(%rsp)
                	movq	%r8, 0x20(%rsp)
                	movq	%r9, 0x28(%rsp)
-               	movq	0x40(%rsp), %rsi
-               	movslq	%esi, %rdx
-               	imulq	$0x2aaaaaab, %rdx, %rcx # imm = 0x2AAAAAAB
-               	sarq	$0x20, %rcx
-               	movq	%rcx, %rdi
+               	movq	0x40(%rsp), %rcx
+               	movslq	%ecx, %rsi
+               	imulq	$0x2aaaaaab, %rsi, %rdx # imm = 0x2AAAAAAB
+               	sarq	$0x20, %rdx
+               	movq	%rdx, %rdi
                	shrq	$0x3f, %rdi
-               	addq	%rdi, %rcx
-               	imulq	$0x6, %rcx, %rcx
-               	subq	%rcx, %rdx
-               	movq	(%rsp,%rdx,8), %r8
-               	movq	0x48(%rsp), %rdi
-               	imulq	%rdi, %r8
-               	leal	0x1(%rsi), %ecx
-               	movslq	%ecx, %rdx
-               	imulq	$0x2aaaaaab, %rdx, %rcx # imm = 0x2AAAAAAB
+               	addq	%rdi, %rdx
+               	imulq	$0x6, %rdx, %rdx
+               	subq	%rdx, %rsi
+               	movq	(%rsp,%rsi,8), %r8
+               	movq	0x48(%rsp), %rdx
+               	imulq	%rdx, %r8
+               	leal	0x1(%rcx), %esi
+               	movslq	%esi, %rdi
+               	imulq	$0x2aaaaaab, %rdi, %rsi # imm = 0x2AAAAAAB
+               	sarq	$0x20, %rsi
+               	movq	%rsi, %r9
+               	shrq	$0x3f, %r9
+               	addq	%r9, %rsi
+               	imulq	$0x6, %rsi, %rsi
+               	subq	%rsi, %rdi
+               	movq	(%rsp,%rdi,8), %rsi
+               	leaq	0x1(%rdx), %rdi
+               	imulq	%rdi, %rsi
+               	addq	%rsi, %r8
+               	leal	0x2(%rcx), %esi
+               	movslq	%esi, %rdi
+               	imulq	$0x2aaaaaab, %rdi, %rsi # imm = 0x2AAAAAAB
+               	sarq	$0x20, %rsi
+               	movq	%rsi, %r9
+               	shrq	$0x3f, %r9
+               	addq	%r9, %rsi
+               	imulq	$0x6, %rsi, %rsi
+               	subq	%rsi, %rdi
+               	movq	(%rsp,%rdi,8), %rsi
+               	leaq	0x2(%rdx), %rdi
+               	imulq	%rdi, %rsi
+               	addq	%rsi, %r8
+               	leal	0x3(%rcx), %esi
+               	movslq	%esi, %rdi
+               	imulq	$0x2aaaaaab, %rdi, %rsi # imm = 0x2AAAAAAB
+               	sarq	$0x20, %rsi
+               	movq	%rsi, %r9
+               	shrq	$0x3f, %r9
+               	addq	%r9, %rsi
+               	imulq	$0x6, %rsi, %rsi
+               	subq	%rsi, %rdi
+               	movq	(%rsp,%rdi,8), %rsi
+               	leaq	0x3(%rdx), %rdi
+               	imulq	%rdi, %rsi
+               	addq	%rsi, %r8
+               	leal	0x4(%rcx), %esi
+               	movslq	%esi, %rdi
+               	imulq	$0x2aaaaaab, %rdi, %rsi # imm = 0x2AAAAAAB
+               	sarq	$0x20, %rsi
+               	movq	%rsi, %r9
+               	shrq	$0x3f, %r9
+               	addq	%r9, %rsi
+               	imulq	$0x6, %rsi, %rsi
+               	subq	%rsi, %rdi
+               	movq	(%rsp,%rdi,8), %rsi
+               	leaq	0x4(%rdx), %rdi
+               	imulq	%rdi, %rsi
+               	leaq	(%r8,%rsi), %rdi
+               	addl	$0x5, %ecx
+               	movslq	%ecx, %rsi
+               	imulq	$0x2aaaaaab, %rsi, %rcx # imm = 0x2AAAAAAB
                	sarq	$0x20, %rcx
-               	movq	%rcx, %rsi
-               	shrq	$0x3f, %rsi
-               	addq	%rsi, %rcx
+               	movq	%rcx, %r8
+               	shrq	$0x3f, %r8
+               	addq	%r8, %rcx
                	imulq	$0x6, %rcx, %rcx
-               	subq	%rcx, %rdx
-               	movq	(%rsp,%rdx,8), %rcx
-               	leaq	0x1(%rdi), %rdx
-               	imulq	%rdx, %rcx
-               	addq	%rcx, %r8
-               	movq	0x40(%rsp), %rsi
-               	leal	0x2(%rsi), %ecx
-               	movslq	%ecx, %rdx
-               	imulq	$0x2aaaaaab, %rdx, %rcx # imm = 0x2AAAAAAB
-               	sarq	$0x20, %rcx
-               	movq	%rcx, %rdi
-               	shrq	$0x3f, %rdi
-               	addq	%rdi, %rcx
-               	imulq	$0x6, %rcx, %rcx
-               	subq	%rcx, %rdx
-               	movq	(%rsp,%rdx,8), %rcx
-               	movq	0x48(%rsp), %rdi
-               	leaq	0x2(%rdi), %rdx
-               	imulq	%rdx, %rcx
-               	addq	%rcx, %r8
-               	leal	0x3(%rsi), %ecx
-               	movslq	%ecx, %rdx
-               	imulq	$0x2aaaaaab, %rdx, %rcx # imm = 0x2AAAAAAB
-               	sarq	$0x20, %rcx
-               	movq	%rcx, %rsi
-               	shrq	$0x3f, %rsi
-               	addq	%rsi, %rcx
-               	imulq	$0x6, %rcx, %rcx
-               	subq	%rcx, %rdx
-               	movq	(%rsp,%rdx,8), %rcx
-               	leaq	0x3(%rdi), %rdx
-               	imulq	%rdx, %rcx
-               	addq	%rcx, %r8
-               	movq	0x40(%rsp), %rsi
-               	leal	0x4(%rsi), %ecx
-               	movslq	%ecx, %rdx
-               	imulq	$0x2aaaaaab, %rdx, %rcx # imm = 0x2AAAAAAB
-               	sarq	$0x20, %rcx
-               	movq	%rcx, %rdi
-               	shrq	$0x3f, %rdi
-               	addq	%rdi, %rcx
-               	imulq	$0x6, %rcx, %rcx
-               	subq	%rcx, %rdx
-               	movq	(%rsp,%rdx,8), %rcx
-               	movq	0x48(%rsp), %rdi
-               	leaq	0x4(%rdi), %rdx
-               	imulq	%rdx, %rcx
-               	addq	%rcx, %r8
-               	leal	0x5(%rsi), %ecx
-               	movslq	%ecx, %rdx
-               	imulq	$0x2aaaaaab, %rdx, %rcx # imm = 0x2AAAAAAB
-               	sarq	$0x20, %rcx
-               	movq	%rcx, %rsi
-               	shrq	$0x3f, %rsi
-               	addq	%rsi, %rcx
-               	imulq	$0x6, %rcx, %rcx
-               	subq	%rcx, %rdx
-               	movq	(%rsp,%rdx,8), %rax
-               	leaq	0x5(%rdi), %rcx
+               	subq	%rcx, %rsi
+               	movq	(%rsp,%rsi,8), %rax
+               	leaq	0x5(%rdx), %rcx
                	imulq	%rcx, %rax
-               	addq	%r8, %rax
+               	addq	%rdi, %rax
                	addq	$0x38, %rsp
                	retq
 

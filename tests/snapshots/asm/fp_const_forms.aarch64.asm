@@ -86,34 +86,47 @@ Disassembly of section .text:
                	ret
 
 <loop_calls>:
-               	stp	d8, d9, [sp, #-0x30]!
-               	str	x20, [sp, #0x10]
-               	stp	x29, x30, [sp, #0x20]
-               	add	x29, sp, #0x20
-               	mov	x20, #0x0               // =0
-               	movi	d8, #0000000000000000
-               	fmov	d9, #0.50000000
+               	str	d8, [sp, #-0x20]!
+               	stp	x29, x30, [sp, #0x10]
+               	add	x29, sp, #0x10
                	fmov	d0, #0.25000000
                	bl	<addr>
-               	fmadd	d8, d8, d9, d0
+               	movi	d1, #0000000000000000
+               	fmov	d2, #0.50000000
+               	fmadd	d8, d1, d2, d0
+               	fmov	d0, d8
+               	bl	<addr>
+               	adrp	x16, <page>
+               	ldr	d1, [x16]
+               	fcmp	d0, d1
+               	b.ne	<addr>
+               	fmov	d0, #-1.00000000
+               	ldp	x29, x30, [sp, #0x10]
+               	ldr	d8, [sp], #0x20
+               	ret
+               	fmov	d0, #0.25000000
+               	bl	<addr>
+               	fmov	d1, #0.50000000
+               	fmadd	d8, d8, d1, d0
                	fmov	d0, d8
                	bl	<addr>
                	adrp	x16, <page>
                	ldr	d1, [x16]
                	fcmp	d0, d1
                	b.eq	<addr>
-               	add	x20, x20, #0x1
-               	cmp	w20, #0x3
-               	b.lt	<addr>
+               	fmov	d0, #0.25000000
+               	bl	<addr>
+               	fmov	d1, #0.50000000
+               	fmadd	d8, d8, d1, d0
                	fmov	d0, d8
-               	ldp	x29, x30, [sp, #0x20]
-               	ldr	x20, [sp, #0x10]
-               	ldp	d8, d9, [sp], #0x30
-               	ret
-               	fmov	d0, #-1.00000000
-               	ldp	x29, x30, [sp, #0x20]
-               	ldr	x20, [sp, #0x10]
-               	ldp	d8, d9, [sp], #0x30
+               	bl	<addr>
+               	adrp	x16, <page>
+               	ldr	d1, [x16]
+               	fcmp	d0, d1
+               	b.eq	<addr>
+               	fmov	d0, d8
+               	ldp	x29, x30, [sp, #0x10]
+               	ldr	d8, [sp], #0x20
                	ret
 
 <main>:

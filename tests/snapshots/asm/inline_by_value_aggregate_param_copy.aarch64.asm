@@ -19,8 +19,6 @@ Disassembly of section .text:
                	sub	sp, sp, #0x10
                	add	x0, sp, #0x8
                	strh	wzr, [x0]
-               	mov	x1, #0x8c               // =140
-               	strb	w1, [sp, #0x8]
                	mov	x1, #0x7                // =7
                	strb	w1, [sp, #0x8]
                	adrp	x1, <page>
@@ -41,8 +39,6 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, #0x8                // =8
-               	strb	w0, [sp, #0x8]
                	mov	x0, #0x37               // =55
                	strb	w0, [sp, #0x8]
                	adrp	x0, <page>

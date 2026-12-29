@@ -1060,8 +1060,7 @@ Disassembly of section .text:
                	popq	%r15
                	leave
                	retq
-               	leal	0x10(%rsi), %eax
-               	incl	%eax
+               	leal	0x11(%rsi), %eax
                	leaq	-0x50(%rbp), %rsp
                	popq	%rbx
                	popq	%r12
@@ -2882,8 +2881,7 @@ Disassembly of section .text:
                	popq	%r15
                	leave
                	retq
-               	leal	0x20(%rsi), %eax
-               	incl	%eax
+               	leal	0x21(%rsi), %eax
                	leaq	-0x50(%rbp), %rsp
                	popq	%rbx
                	popq	%r12
@@ -3355,8 +3353,7 @@ Disassembly of section .text:
                	popq	%r15
                	leave
                	retq
-               	leal	0x30(%rsi), %eax
-               	incl	%eax
+               	leal	0x31(%rsi), %eax
                	leaq	-0x50(%rbp), %rsp
                	popq	%rbx
                	popq	%r12
@@ -3866,8 +3863,7 @@ Disassembly of section .text:
                	popq	%r15
                	leave
                	retq
-               	leal	0x40(%rsi), %eax
-               	incl	%eax
+               	leal	0x41(%rsi), %eax
                	leaq	-0x50(%rbp), %rsp
                	popq	%rbx
                	popq	%r12
@@ -3878,7 +3874,6 @@ Disassembly of section .text:
                	retq
 
 <ops_s32x8>:
-               	subq	$0x20, %rsp
                	pushq	%rbx
                	vmovups	(%rsi), %ymm0
                	vmovups	(%rdx), %ymm1
@@ -4025,7 +4020,6 @@ Disassembly of section .text:
                	cmpq	%rbx, %r11
                	setge	%r11b
                	movzbq	%r11b, %r11
-               	movq	%r11, 0x10(%rsp)
                	vmovd	%eax, %xmm2
                	vextracti128	$0x0, %ymm2, %xmm15
                	vpinsrd	$0x1, %ecx, %xmm15, %xmm15
@@ -4045,7 +4039,6 @@ Disassembly of section .text:
                	vextracti128	$0x1, %ymm2, %xmm15
                	vpinsrd	$0x2, %r10d, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm2, %ymm2
-               	movq	0x10(%rsp), %r11
                	vextracti128	$0x1, %ymm2, %xmm15
                	vpinsrd	$0x3, %r11d, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm2, %ymm2
@@ -4056,7 +4049,6 @@ Disassembly of section .text:
                	vmovups	%ymm0, 0x180(%rdi)
                	popq	%rbx
                	vzeroupper
-               	addq	$0x20, %rsp
                	retq
 
 <check_s32x8>:
@@ -4210,8 +4202,7 @@ Disassembly of section .text:
                	popq	%r15
                	leave
                	retq
-               	leal	0x50(%rsi), %eax
-               	incl	%eax
+               	leal	0x51(%rsi), %eax
                	leaq	-0x50(%rbp), %rsp
                	popq	%rbx
                	popq	%r12
@@ -4727,8 +4718,7 @@ Disassembly of section .text:
                	popq	%r15
                	leave
                	retq
-               	leal	0x60(%rsi), %eax
-               	incl	%eax
+               	leal	0x61(%rsi), %eax
                	leaq	-0x50(%rbp), %rsp
                	popq	%rbx
                	popq	%r12
@@ -4872,39 +4862,62 @@ Disassembly of section .text:
                	pushq	%rbx
                	subq	$0x1e0, %rsp            # imm = 0x1E0
                	andq	$-0x20, %rsp
-               	xorl	%edx, %edx
-               	movabsq	$0x14057b7ef767814f, %r9 # imm = 0x14057B7EF767814F
-               	movabsq	$0x5851f42d4c957f2d, %r8 # imm = 0x5851F42D4C957F2D
-               	jmp	<addr>
-               	movq	%rcx, %cs:0x20(%rsp,%rdx,8)
-               	incq	%rdx
-               	cmpl	$0x4, %edx
-               	jge	<addr>
-               	movq	%r8, %rax
-               	imulq	<rip>, %rax # <addr>
-               	leaq	(%rax,%r9), %rcx
-               	movq	%rcx, <rip> # <addr>
-               	shrq	$0xb, %rcx
-               	movq	%rcx, (%rsp,%rdx,8)
-               	imulq	$0x55555556, %rdx, %rax # imm = 0x55555556
-               	shrq	$0x20, %rax
-               	leaq	(%rax,%rax,2), %rax
-               	movq	%rdx, %rsi
-               	subq	%rax, %rsi
-               	testq	%rsi, %rsi
-               	je	<addr>
-               	movq	%r8, %rax
-               	imulq	<rip>, %rax # <addr>
-               	leaq	(%rax,%r9), %rcx
-               	movq	%rcx, <rip> # <addr>
-               	shrq	$0xb, %rcx
-               	jmp	<addr>
+               	movq	<rip>, %rax # <addr>
+               	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
+               	imulq	%r11, %rax
+               	movabsq	$0x14057b7ef767814f, %r11 # imm = 0x14057B7EF767814F
+               	addq	%r11, %rax
+               	movq	%rax, <rip> # <addr>
+               	shrq	$0xb, %rax
+               	movq	%rax, (%rsp)
+               	movq	%rax, 0x20(%rsp)
+               	movq	<rip>, %rax # <addr>
+               	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
+               	imulq	%r11, %rax
+               	movabsq	$0x14057b7ef767814f, %r11 # imm = 0x14057B7EF767814F
+               	addq	%r11, %rax
+               	movq	%rax, <rip> # <addr>
+               	shrq	$0xb, %rax
+               	movq	%rax, 0x8(%rsp)
+               	movq	<rip>, %rax # <addr>
+               	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
+               	imulq	%r11, %rax
+               	movabsq	$0x14057b7ef767814f, %r11 # imm = 0x14057B7EF767814F
+               	addq	%r11, %rax
+               	movq	%rax, <rip> # <addr>
+               	shrq	$0xb, %rax
+               	movq	%rax, 0x28(%rsp)
+               	movq	<rip>, %rax # <addr>
+               	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
+               	imulq	%r11, %rax
+               	movabsq	$0x14057b7ef767814f, %r11 # imm = 0x14057B7EF767814F
+               	addq	%r11, %rax
+               	movq	%rax, <rip> # <addr>
+               	shrq	$0xb, %rax
+               	movq	%rax, 0x10(%rsp)
+               	movq	<rip>, %rax # <addr>
+               	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
+               	imulq	%r11, %rax
+               	movabsq	$0x14057b7ef767814f, %r11 # imm = 0x14057B7EF767814F
+               	addq	%r11, %rax
+               	movq	%rax, <rip> # <addr>
+               	shrq	$0xb, %rax
+               	movq	%rax, 0x30(%rsp)
+               	movq	<rip>, %rax # <addr>
+               	movabsq	$0x5851f42d4c957f2d, %r11 # imm = 0x5851F42D4C957F2D
+               	imulq	%r11, %rax
+               	movabsq	$0x14057b7ef767814f, %r11 # imm = 0x14057B7EF767814F
+               	addq	%r11, %rax
+               	movq	%rax, <rip> # <addr>
+               	shrq	$0xb, %rax
+               	movq	%rax, 0x18(%rsp)
+               	movq	%rax, 0x38(%rsp)
                	leaq	0x40(%rsp), %rdi
                	leaq	(%rsp), %rsi
                	leaq	0x20(%rsp), %rdx
                	callq	<addr>
                	xorl	%ecx, %ecx
-               	movq	(%rsp,%rcx,8), %rdi
+               	movq	%cs:(%rsp,%rcx,8), %rdi
                	movq	0x20(%rsp,%rcx,8), %r8
                	leaq	(%rdi,%r8), %rbx
                	movq	%rdi, %r14
@@ -5012,8 +5025,7 @@ Disassembly of section .text:
                	popq	%r15
                	leave
                	retq
-               	leal	0x70(%rdx), %eax
-               	incl	%eax
+               	leal	0x71(%rdx), %eax
                	leaq	-0x50(%rbp), %rsp
                	popq	%rbx
                	popq	%r12
@@ -5382,8 +5394,7 @@ Disassembly of section .text:
                	popq	%r15
                	leave
                	retq
-               	leal	0x80(%rdx), %eax
-               	incl	%eax
+               	leal	0x81(%rdx), %eax
                	leaq	-0x50(%rbp), %rsp
                	popq	%rbx
                	popq	%r12
@@ -5489,17 +5500,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x20(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -5531,17 +5532,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x24(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -5573,17 +5564,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x28(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -5615,17 +5596,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x2c(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -5657,17 +5628,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x30(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -5699,17 +5660,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x34(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -5741,17 +5692,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x38(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -5783,43 +5724,32 @@ Disassembly of section .text:
                	subq	%rax, %rcx
                	leaq	0x1(%rcx), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x3c(%rsp)
-               	leaq	(%rsp), %rbx
-               	movq	%rbx, %rsi
-               	leaq	0x40(%rsp), %rdi
+               	leaq	0x40(%rsp), %rbx
+               	movq	%rbx, %rdi
+               	leaq	(%rsp), %rsi
                	leaq	0x20(%rsp), %rdx
                	callq	<addr>
-               	xorl	%eax, %eax
-               	movss	(%rsp,%rax,4), %xmm1
-               	leaq	0x20(%rsp), %rcx
-               	movss	0x20(%rsp,%rax,4), %xmm0
-               	vaddss	%xmm0, %xmm1, %xmm2
-               	leaq	(%rsp), %rcx
-               	movss	(%rsp,%rax,4), %xmm1
-               	vsubss	%xmm0, %xmm1, %xmm3
-               	vmulss	%xmm0, %xmm1, %xmm4
-               	vdivss	%xmm0, %xmm1, %xmm5
-               	vxorpd	<rip>, %xmm1, %xmm0
-               	xorl	%esi, %esi
-               	leaq	0x40(%rsp), %rcx
+               	xorl	%ecx, %ecx
+               	movq	%rcx, %rax
+               	leaq	(%rsp), %rdx
+               	movss	(%rsp,%rax,4), %xmm0
+               	leaq	0x20(%rsp), %rdx
+               	movss	0x20(%rsp,%rax,4), %xmm1
+               	vaddss	%xmm1, %xmm0, %xmm2
+               	vsubss	%xmm1, %xmm0, %xmm3
+               	vmulss	%xmm1, %xmm0, %xmm4
+               	vdivss	%xmm1, %xmm0, %xmm5
+               	vxorpd	<rip>, %xmm0, %xmm0
                	movss	0x40(%rsp,%rax,4), %xmm1
                	ucomiss	%xmm2, %xmm1
                	jp	<addr>
                	jne	<addr>
                	movl	$0x1, %esi
                	movss	0x60(%rsp,%rax,4), %xmm1
+               	nopw	(%rax,%rax)
                	ucomiss	%xmm3, %xmm1
                	jp	<addr>
                	jne	<addr>
@@ -5830,6 +5760,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movl	$0x3, %esi
                	movss	0xa0(%rsp,%rax,4), %xmm1
+               	nopl	(%rax)
                	ucomiss	%xmm5, %xmm1
                	jp	<addr>
                	jne	<addr>
@@ -5846,12 +5777,18 @@ Disassembly of section .text:
                	popq	%rbx
                	leave
                	retq
-               	leal	0x90(%rsi), %eax
-               	incl	%eax
+               	movq	%rsi, %rcx
+               	leal	0x91(%rcx), %eax
                	leaq	-0x10(%rbp), %rsp
                	popq	%rbx
                	leave
                	retq
+               	movq	%rsi, %rcx
+               	jmp	<addr>
+               	movq	%rsi, %rcx
+               	jmp	<addr>
+               	movq	%rsi, %rcx
+               	jmp	<addr>
 
 <ops_f32x16>:
                	pushq	%rbp
@@ -5985,17 +5922,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x40(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6027,17 +5954,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x44(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6069,17 +5986,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x48(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6111,17 +6018,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x4c(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6153,17 +6050,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x50(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6195,17 +6082,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x54(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6237,17 +6114,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x58(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6279,17 +6146,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x5c(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6321,17 +6178,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x60(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6363,17 +6210,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x64(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6405,17 +6242,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x68(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6447,17 +6274,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x6c(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6489,17 +6306,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x70(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6531,17 +6338,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x74(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6573,17 +6370,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x78(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6615,37 +6402,25 @@ Disassembly of section .text:
                	subq	%rax, %rcx
                	leaq	0x1(%rcx), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2ss	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2ss	%r11, %xmm0
-               	addss	%xmm0, %xmm0
+               	cvtsi2ss	%rax, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, 0x7c(%rsp)
-               	leaq	(%rsp), %rbx
-               	movq	%rbx, %rsi
-               	leaq	0x80(%rsp), %rdi
+               	leaq	0x80(%rsp), %rbx
+               	movq	%rbx, %rdi
+               	leaq	(%rsp), %rsi
                	leaq	0x40(%rsp), %rdx
                	callq	<addr>
-               	xorl	%eax, %eax
-               	movss	(%rsp,%rax,4), %xmm1
-               	leaq	%cs:0x40(%rsp), %rcx
-               	movss	0x40(%rsp,%rax,4), %xmm0
-               	vaddss	%xmm0, %xmm1, %xmm2
-               	leaq	%cs:(%rsp), %rcx
-               	movss	(%rsp,%rax,4), %xmm1
-               	vsubss	%xmm0, %xmm1, %xmm3
-               	vmulss	%xmm0, %xmm1, %xmm4
-               	vdivss	%xmm0, %xmm1, %xmm5
-               	vxorpd	<rip>, %xmm1, %xmm0
-               	xorl	%esi, %esi
-               	leaq	0x80(%rsp), %rcx
+               	xorl	%ecx, %ecx
+               	movq	%rcx, %rax
+               	leaq	(%rsp), %rdx
+               	movss	(%rsp,%rax,4), %xmm0
+               	leaq	0x40(%rsp), %rdx
+               	movss	0x40(%rsp,%rax,4), %xmm1
+               	vaddss	%xmm1, %xmm0, %xmm2
+               	vsubss	%xmm1, %xmm0, %xmm3
+               	vmulss	%xmm1, %xmm0, %xmm4
+               	vdivss	%xmm1, %xmm0, %xmm5
+               	vxorpd	<rip>, %xmm0, %xmm0
                	movss	0x80(%rsp,%rax,4), %xmm1
                	ucomiss	%xmm2, %xmm1
                	jp	<addr>
@@ -6678,12 +6453,18 @@ Disassembly of section .text:
                	popq	%rbx
                	leave
                	retq
-               	leal	0xa0(%rsi), %eax
-               	incl	%eax
+               	movq	%rsi, %rcx
+               	leal	0xa1(%rcx), %eax
                	leaq	-0x10(%rbp), %rsp
                	popq	%rbx
                	leave
                	retq
+               	movq	%rsi, %rcx
+               	jmp	<addr>
+               	movq	%rsi, %rcx
+               	jmp	<addr>
+               	movq	%rsi, %rcx
+               	jmp	<addr>
 
 <ops_f64x4>:
                	vmovups	(%rsi), %ymm0
@@ -6750,17 +6531,7 @@ Disassembly of section .text:
                	subq	%rax, %rcx
                	leaq	0x1(%rcx), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2sd	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2sd	%r11, %xmm0
-               	addsd	%xmm0, %xmm0
+               	cvtsi2sd	%rax, %xmm0
                	vdivsd	<rip>, %xmm0, %xmm0
                	movsd	%xmm0, 0x20(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6792,17 +6563,7 @@ Disassembly of section .text:
                	subq	%rax, %rcx
                	leaq	0x1(%rcx), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2sd	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2sd	%r11, %xmm0
-               	addsd	%xmm0, %xmm0
+               	cvtsi2sd	%rax, %xmm0
                	vdivsd	<rip>, %xmm0, %xmm0
                	movsd	%xmm0, 0x28(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6834,17 +6595,7 @@ Disassembly of section .text:
                	subq	%rax, %rcx
                	leaq	0x1(%rcx), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2sd	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2sd	%r11, %xmm0
-               	addsd	%xmm0, %xmm0
+               	cvtsi2sd	%rax, %xmm0
                	vdivsd	<rip>, %xmm0, %xmm0
                	movsd	%xmm0, 0x30(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -6876,37 +6627,24 @@ Disassembly of section .text:
                	subq	%rax, %rcx
                	leaq	0x1(%rcx), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2sd	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2sd	%r11, %xmm0
-               	addsd	%xmm0, %xmm0
+               	cvtsi2sd	%rax, %xmm0
                	vdivsd	<rip>, %xmm0, %xmm0
                	movsd	%xmm0, 0x38(%rsp)
-               	leaq	(%rsp), %rbx
-               	movq	%rbx, %rsi
-               	leaq	0x40(%rsp), %rdi
+               	leaq	0x40(%rsp), %rbx
+               	movq	%rbx, %rdi
+               	leaq	(%rsp), %rsi
                	leaq	0x20(%rsp), %rdx
                	callq	<addr>
-               	xorl	%eax, %eax
-               	vmovq	(%rsp,%rax,8), %xmm1
-               	vmovq	0x20(%rsp,%rax,8), %xmm0
-               	vaddsd	%xmm0, %xmm1, %xmm2
-               	vmovq	(%rsp,%rax,8), %xmm1
-               	vsubsd	%xmm0, %xmm1, %xmm3
-               	vmulsd	%xmm0, %xmm1, %xmm4
-               	vdivsd	%xmm0, %xmm1, %xmm5
-               	vxorpd	<rip>, %xmm1, %xmm0
-               	xorl	%esi, %esi
+               	xorl	%ecx, %ecx
+               	movq	%rcx, %rax
+               	vmovq	(%rsp,%rax,8), %xmm0
+               	vmovq	0x20(%rsp,%rax,8), %xmm1
+               	vaddsd	%xmm1, %xmm0, %xmm2
+               	vsubsd	%xmm1, %xmm0, %xmm3
+               	vmulsd	%xmm1, %xmm0, %xmm4
+               	vdivsd	%xmm1, %xmm0, %xmm5
+               	vxorpd	<rip>, %xmm0, %xmm0
                	vmovq	0x40(%rsp,%rax,8), %xmm1
-               	nopw	%cs:(%rax,%rax)
-               	nop
                	ucomisd	%xmm2, %xmm1
                	jp	<addr>
                	jne	<addr>
@@ -6931,7 +6669,6 @@ Disassembly of section .text:
                	jp	<addr>
                	jne	<addr>
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	xorl	%eax, %eax
@@ -6939,12 +6676,18 @@ Disassembly of section .text:
                	popq	%rbx
                	leave
                	retq
-               	leal	0xb0(%rsi), %eax
-               	incl	%eax
+               	movq	%rsi, %rcx
+               	leal	0xb1(%rcx), %eax
                	leaq	-0x10(%rbp), %rsp
                	popq	%rbx
                	leave
                	retq
+               	movq	%rsi, %rcx
+               	jmp	<addr>
+               	movq	%rsi, %rcx
+               	jmp	<addr>
+               	movq	%rsi, %rcx
+               	jmp	<addr>
 
 <ops_f64x8>:
                	pushq	%rbp
@@ -7048,17 +6791,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2sd	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2sd	%r11, %xmm0
-               	addsd	%xmm0, %xmm0
+               	cvtsi2sd	%rax, %xmm0
                	vdivsd	<rip>, %xmm0, %xmm0
                	movsd	%xmm0, 0x40(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -7090,17 +6823,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2sd	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2sd	%r11, %xmm0
-               	addsd	%xmm0, %xmm0
+               	cvtsi2sd	%rax, %xmm0
                	vdivsd	<rip>, %xmm0, %xmm0
                	movsd	%xmm0, 0x48(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -7132,17 +6855,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2sd	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2sd	%r11, %xmm0
-               	addsd	%xmm0, %xmm0
+               	cvtsi2sd	%rax, %xmm0
                	vdivsd	<rip>, %xmm0, %xmm0
                	movsd	%xmm0, 0x50(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -7174,17 +6887,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2sd	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2sd	%r11, %xmm0
-               	addsd	%xmm0, %xmm0
+               	cvtsi2sd	%rax, %xmm0
                	vdivsd	<rip>, %xmm0, %xmm0
                	movsd	%xmm0, 0x58(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -7216,17 +6919,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2sd	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2sd	%r11, %xmm0
-               	addsd	%xmm0, %xmm0
+               	cvtsi2sd	%rax, %xmm0
                	vdivsd	<rip>, %xmm0, %xmm0
                	movsd	%xmm0, 0x60(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -7258,17 +6951,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2sd	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2sd	%r11, %xmm0
-               	addsd	%xmm0, %xmm0
+               	cvtsi2sd	%rax, %xmm0
                	vdivsd	<rip>, %xmm0, %xmm0
                	movsd	%xmm0, 0x68(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -7300,17 +6983,7 @@ Disassembly of section .text:
                	subq	%rax, %rdi
                	leaq	0x1(%rdi), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2sd	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2sd	%r11, %xmm0
-               	addsd	%xmm0, %xmm0
+               	cvtsi2sd	%rax, %xmm0
                	vdivsd	<rip>, %xmm0, %xmm0
                	movsd	%xmm0, 0x70(%rsp)
                	movq	<rip>, %rax # <addr>
@@ -7342,34 +7015,23 @@ Disassembly of section .text:
                	subq	%rax, %rcx
                	leaq	0x1(%rcx), %rax
                	xorps	%xmm0, %xmm0
-               	movq	%rax, %r10
-               	testq	%r10, %r10
-               	js	<addr>
-               	cvtsi2sd	%r10, %xmm0
-               	jmp	<addr>
-               	movq	%r10, %r11
-               	shrq	%r11
-               	andq	$0x1, %r10
-               	orq	%r10, %r11
-               	cvtsi2sd	%r11, %xmm0
-               	addsd	%xmm0, %xmm0
+               	cvtsi2sd	%rax, %xmm0
                	vdivsd	<rip>, %xmm0, %xmm0
                	movsd	%xmm0, 0x78(%rsp)
-               	leaq	(%rsp), %rbx
-               	movq	%rbx, %rsi
-               	leaq	0x80(%rsp), %rdi
+               	leaq	0x80(%rsp), %rbx
+               	movq	%rbx, %rdi
+               	leaq	(%rsp), %rsi
                	leaq	0x40(%rsp), %rdx
                	callq	<addr>
-               	xorl	%eax, %eax
-               	vmovq	(%rsp,%rax,8), %xmm1
-               	vmovq	0x40(%rsp,%rax,8), %xmm0
-               	vaddsd	%xmm0, %xmm1, %xmm2
-               	vmovq	(%rsp,%rax,8), %xmm1
-               	vsubsd	%xmm0, %xmm1, %xmm3
-               	vmulsd	%xmm0, %xmm1, %xmm4
-               	vdivsd	%xmm0, %xmm1, %xmm5
-               	vxorpd	<rip>, %xmm1, %xmm0
-               	xorl	%esi, %esi
+               	xorl	%ecx, %ecx
+               	movq	%rcx, %rax
+               	vmovq	(%rsp,%rax,8), %xmm0
+               	vmovq	0x40(%rsp,%rax,8), %xmm1
+               	vaddsd	%xmm1, %xmm0, %xmm2
+               	vsubsd	%xmm1, %xmm0, %xmm3
+               	vmulsd	%xmm1, %xmm0, %xmm4
+               	vdivsd	%xmm1, %xmm0, %xmm5
+               	vxorpd	<rip>, %xmm0, %xmm0
                	vmovq	0x80(%rsp,%rax,8), %xmm1
                	ucomisd	%xmm2, %xmm1
                	jp	<addr>
@@ -7395,7 +7057,6 @@ Disassembly of section .text:
                	jp	<addr>
                	jne	<addr>
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	$0x8, %eax
                	jl	<addr>
                	xorl	%eax, %eax
@@ -7403,12 +7064,18 @@ Disassembly of section .text:
                	popq	%rbx
                	leave
                	retq
-               	leal	0xc0(%rsi), %eax
-               	incl	%eax
+               	movq	%rsi, %rcx
+               	leal	0xc1(%rcx), %eax
                	leaq	-0x10(%rbp), %rsp
                	popq	%rbx
                	leave
                	retq
+               	movq	%rsi, %rcx
+               	jmp	<addr>
+               	movq	%rsi, %rcx
+               	jmp	<addr>
+               	movq	%rsi, %rcx
+               	jmp	<addr>
 
 <main>:
                	pushq	%rax

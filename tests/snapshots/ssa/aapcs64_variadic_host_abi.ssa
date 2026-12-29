@@ -38,7 +38,7 @@ fn ent_pc=0 n_params=1 variadic=true locals=3
     v26  Intrinsic { kind=VaEnd, args=[v25] }             -> x0
     v27  Extend { value=v10, kind=I32 }                   -> -
     v28  Extend { value=v10, kind=I32 }                   -> -
-    v29  LifetimeEnd(-3)                                  -> -
+    v29  Imm(0)                                           -> -
     terminator Return(v10)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=dsum
@@ -79,7 +79,7 @@ fn ent_pc=1 n_params=1 variadic=true locals=3
     v25  LocalAddr(-3)                                    -> x0
     v26  Intrinsic { kind=VaEnd, args=[v25] }             -> x0
     v27  Imm(0)                                           -> -
-    v28  LifetimeEnd(-3)                                  -> -
+    v28  Imm(0)                                           -> -
     terminator Return(v10)
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=mixed
@@ -138,7 +138,7 @@ fn ent_pc=2 n_params=1 variadic=true locals=3
     v16  LocalAddr(-3)                                    -> x0
     v17  Intrinsic { kind=VaEnd, args=[v16] }             -> x0
     v18  Imm(0)                                           -> -
-    v19  LifetimeEnd(-3)                                  -> -
+    v19  Imm(0)                                           -> -
     terminator Return(v10)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=icopy
@@ -209,8 +209,8 @@ fn ent_pc=3 n_params=1 variadic=true locals=6
     v49  Intrinsic { kind=VaEnd, args=[v48] }             -> x1
     v50  Extend { value=v31, kind=I32 }                   -> -
     v51  Extend { value=v31, kind=I32 }                   -> -
-    v52  LifetimeEnd(-3)                                  -> -
-    v53  LifetimeEnd(-6)                                  -> -
+    v52  Imm(0)                                           -> -
+    v53  Imm(0)                                           -> -
     terminator Return(v31)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=named_overflow
@@ -274,7 +274,7 @@ fn ent_pc=4 n_params=10 variadic=true locals=3
     v54  Intrinsic { kind=VaEnd, args=[v53] }             -> x1
     v55  Extend { value=v50, kind=I32 }                   -> -
     v56  Extend { value=v50, kind=I32 }                   -> -
-    v57  LifetimeEnd(-3)                                  -> -
+    v57  Imm(0)                                           -> -
     terminator Return(v50)
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=main

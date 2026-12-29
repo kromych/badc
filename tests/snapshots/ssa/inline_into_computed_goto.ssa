@@ -87,7 +87,7 @@ fn ent_pc=2 n_params=2 variadic=false locals=3
     terminator Jmp(b1)
   block 4  start_pc=0
     v75  Imm(0)                                           -> -
-    v76  LifetimeEnd(-3)                                  -> -
+    v76  Imm(0)                                           -> -
     terminator Return(v33)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=main
@@ -125,8 +125,8 @@ fn ent_pc=3 n_params=0 variadic=false locals=7
     v30  Copy { value=v25, fp=false }                     -> -
     v31  Imm(0)                                           -> -
     v32  Extend { value=v25, kind=I32 }                   -> -
-    v33  LifetimeEnd(-4)                                  -> -
-    v34  LifetimeEnd(-7)                                  -> -
+    v33  Imm(0)                                           -> -
+    v34  Imm(0)                                           -> -
     terminator Return(v25)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

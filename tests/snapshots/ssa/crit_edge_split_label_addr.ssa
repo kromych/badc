@@ -49,7 +49,7 @@ fn ent_pc=3 n_params=3 variadic=false locals=0
     v27  BinopI { op=and, lhs=v3, rhs_imm=4294967295 }    -> -
     v28  BinopI { op=and, lhs=v1, rhs_imm=4294967295 }    -> -
     v29  BinopI { op=and, lhs=v1, rhs_imm=15 }            -> -
-    v30  BinopI { op=xor, lhs=v12, rhs_imm=5 }            -> -
+    v30  BinopI { op=xor, lhs=v29, rhs_imm=5 }            -> -
     v31  BinopI { op=and, lhs=v13, rhs_imm=4294967295 }   -> -
     v32  BinopI { op=eq, lhs=v13, rhs_imm=0 }             -> - [cmp32]
     v33  Imm(0)                                           -> -

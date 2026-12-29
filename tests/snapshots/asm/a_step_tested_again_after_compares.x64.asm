@@ -84,27 +84,17 @@ Disassembly of section .text:
                	movups	%xmm14, 0x10(%rdi)
                	movups	%xmm14, 0x20(%rdi)
                	movups	%xmm14, 0x30(%rdi)
-               	xorl	%ecx, %ecx
-               	movq	%rcx, %rax
-               	jmp	<addr>
-               	movq	%rsi, (%rdx)
-               	leal	(%rax,%rax,8), %esi
-               	movb	%sil, 0x9(%rdx)
-               	incq	%rax
-               	cmpl	$0x4, %eax
-               	jge	<addr>
-               	movq	%rax, %rdx
-               	shlq	$0x4, %rdx
-               	addq	%rdi, %rdx
-               	cmpl	$0x3, %eax
-               	jge	<addr>
-               	leaq	0x1(%rax), %rsi
-               	shlq	$0x4, %rsi
-               	addq	%rdi, %rsi
-               	jmp	<addr>
-               	movq	%rcx, %rsi
-               	jmp	<addr>
-               	leaq	(%rsp), %rdi
+               	leaq	0x10(%rdi), %rax
+               	movq	%rax, (%rsp)
+               	movb	$0x0, 0x9(%rsp)
+               	leaq	0x20(%rdi), %rax
+               	movq	%rax, 0x10(%rsp)
+               	movb	$0x9, 0x19(%rsp)
+               	leaq	0x30(%rdi), %rax
+               	movq	%rax, 0x20(%rsp)
+               	movb	$0x12, 0x29(%rsp)
+               	movq	$0x0, 0x30(%rsp)
+               	movb	$0x1b, 0x39(%rsp)
                	callq	<addr>
                	cmpl	$0x68, %eax
                	je	<addr>

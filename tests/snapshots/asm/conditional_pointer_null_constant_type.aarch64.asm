@@ -32,8 +32,8 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	cbz	x0, <addr>
-               	cbz	x0, <addr>
+               	cmp	x0, #0x0
+               	csel	x0, x0, xzr, ne
                	ldrsw	x0, [x0, #0x10]
                	cmp	w0, #0x2a
                	b.eq	<addr>
@@ -45,5 +45,3 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, #0x0                // =0
-               	b	<addr>

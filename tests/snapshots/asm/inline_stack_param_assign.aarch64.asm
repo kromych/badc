@@ -53,20 +53,20 @@ Disassembly of section .text:
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x40
+               	sub	sp, sp, #0x30
                	adrp	x0, <page>
                	ldrsw	x0, [x0, #0x18]
                	mov	x1, #0x5e00             // =24064
                	movk	x1, #0xb2d0, lsl #16
-               	str	x1, [sp, #0x38]
+               	str	x1, [sp, #0x28]
                	mov	x6, #-0x7               // =-7
-               	strb	w6, [sp, #0x30]
+               	strb	w6, [sp, #0x20]
                	add	x2, x0, #0x9
-               	ldrsb	x3, [sp, #0x30]
+               	ldrsb	x3, [sp, #0x20]
                	mov	x17, #0x8574            // =34164
                	movk	x17, #0x1, lsl #16
                	add	x3, x3, x17
-               	ldr	w4, [sp, #0x38]
+               	ldr	w4, [sp, #0x28]
                	sxtw	x2, w2
                	add	x2, x2, #0x64b
                	add	x2, x2, x3
@@ -78,7 +78,7 @@ Disassembly of section .text:
                	cmp	x2, x17
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
-               	add	sp, sp, #0x40
+               	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret
                	adrp	x2, <page>
@@ -101,10 +101,10 @@ Disassembly of section .text:
                	cmp	x0, x17
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
-               	add	sp, sp, #0x40
+               	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x2a               // =42
-               	add	sp, sp, #0x40
+               	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret

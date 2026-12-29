@@ -31,17 +31,16 @@ Disassembly of section .text:
                	ret
 
 <bytes>:
-               	and	x1, x0, #0xff
-               	add	x1, x1, #0x1
-               	ubfx	x2, x0, #8, #8
-               	add	x2, x2, #0x2
-               	ubfx	x0, x0, #16, #8
-               	add	x0, x0, #0x3
-               	and	x1, x1, #0xff
-               	and	x2, x2, #0xff
-               	orr	x1, x1, x2, lsl #8
+               	lsr	x1, x0, #8
+               	lsr	x2, x0, #16
+               	add	x0, x0, #0x1
+               	add	x1, x1, #0x2
+               	add	x2, x2, #0x3
                	and	x0, x0, #0xff
-               	orr	x0, x1, x0, lsl #16
+               	and	x1, x1, #0xff
+               	orr	x0, x0, x1, lsl #8
+               	and	x1, x2, #0xff
+               	orr	x0, x0, x1, lsl #16
                	ret
 
 <mixed>:
@@ -49,14 +48,14 @@ Disassembly of section .text:
                	lsr	x2, x0, #32
                	and	x0, x0, #0xff
                	add	x4, x0, #0x1
-               	and	x4, x4, #0xff
                	sxth	x3, w3
                	add	x0, x3, x0
                	sxth	x0, w0
                	add	x3, x2, x3
                	add	x1, x1, w2, sxtw
+               	and	x2, x4, #0xff
                	and	x0, x0, #0xffff
-               	orr	x0, x4, x0, lsl #16
+               	orr	x0, x2, x0, lsl #16
                	orr	x0, x0, x3, lsl #32
                	ret
 
@@ -315,8 +314,8 @@ Disassembly of section .text:
 
 <bump128>:
                	add	x2, x0, #0x1
-               	cmp	x2, x0
-               	cset	x0, lo
+               	cmn	x0, #0x1
+               	cset	x0, eq
                	add	x1, x1, x0
                	mov	x0, x2
                	ret
@@ -580,16 +579,18 @@ Disassembly of section .text:
                	orr	x16, x16, x17, lsl #16
                	mov	x0, x16
                	bl	<addr>
-               	and	x1, x0, #0xff
-               	strb	w1, [sp, #0x30]
-               	ubfx	x2, x0, #8, #8
-               	strb	w2, [sp, #0x31]
-               	ubfx	x0, x0, #16, #8
-               	strb	w0, [sp, #0x32]
-               	cmp	w1, #0x2
+               	lsr	x1, x0, #8
+               	lsr	x2, x0, #16
+               	strb	w0, [sp, #0x30]
+               	strb	w1, [sp, #0x31]
+               	strb	w2, [sp, #0x32]
+               	and	x0, x0, #0xff
+               	cmp	w0, #0x2
                	b.ne	<addr>
-               	cmp	w2, #0x4
+               	and	x0, x1, #0xff
+               	cmp	w0, #0x4
                	b.ne	<addr>
+               	and	x0, x2, #0xff
                	cmp	w0, #0x6
                	b.eq	<addr>
                	mov	x0, #0x5                // =5
@@ -601,15 +602,15 @@ Disassembly of section .text:
                	movk	x0, #0x3, lsl #32
                	mov	x1, #0x4                // =4
                	bl	<addr>
-               	lsr	x2, x0, #32
-               	and	x3, x0, #0xff
-               	ubfx	x0, x0, #16, #16
-               	cmp	w3, #0x2
+               	lsr	x2, x0, #16
+               	lsr	x3, x0, #32
+               	and	x0, x0, #0xff
+               	cmp	w0, #0x2
                	b.ne	<addr>
-               	sxth	x0, w0
+               	sxth	x0, w2
                	cmp	w0, #0x3
                	b.ne	<addr>
-               	cmp	w2, #0x5
+               	cmp	w3, #0x5
                	b.ne	<addr>
                	cmp	x1, #0x7
                	b.eq	<addr>
@@ -700,14 +701,14 @@ Disassembly of section .text:
                	strb	w1, [sp, #0x68]
                	ldrb	w0, [x0]
                	bl	<addr>
-               	and	x16, x0, #0xff
+               	mov	x16, x0
                	str	x16, [sp, #0x28]
                	add	x0, sp, #0x68
                	mov	x1, #0x258              // =600
                	strh	w1, [sp, #0x68]
                	ldrh	w0, [x0]
                	bl	<addr>
-               	and	x16, x0, #0xffff
+               	mov	x16, x0
                	str	x16, [sp, #0x20]
                	add	x0, sp, #0x68
                	mov	x1, #0x1170             // =4464
@@ -722,7 +723,8 @@ Disassembly of section .text:
                	movk	x0, #0x1, lsl #32
                	bl	<addr>
                	ldr	x16, [sp, #0x28]
-               	cmp	w16, #0x6
+               	and	x1, x16, #0xff
+               	cmp	w1, #0x6
                	b.ne	<addr>
                	ldr	x16, [sp, #0x20]
                	sxth	x1, w16

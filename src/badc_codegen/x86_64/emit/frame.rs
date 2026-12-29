@@ -401,17 +401,7 @@ pub(crate) fn compute_frame_with_tail_calls(
         ),
         fixed_regs,
         fp_scratch: alloc.fp_scratch,
-        wide_regs: alloc
-            .wide
-            .iter()
-            .any(|&w| w >= super::ssa::reg_alloc::VecWidth::V256)
-            || func.insts.iter().any(|i| match i {
-                Inst::Simd { op, .. } | Inst::SimdVal { op, .. } => {
-                    crate::badc_codegen::simd::get(*op).bytes >= 32
-                }
-                Inst::InlineAsm { asm, .. } => asm.has_wide_operand(),
-                _ => false,
-            }),
+        wide_regs: (0..func.insts.len() as u32).any(|v| is_wide_code(func, alloc, v)),
         parts: super::ssa::emit_common::FrameStack {
             record: 0,
             locals: declared_locals_bytes,
@@ -1515,4 +1505,19 @@ pub(super) fn compute_param_from_home(
     abi: super::Abi,
 ) -> alloc::vec::Vec<bool> {
     param_home_clobber_set(func, alloc, abi)
+}
+
+/// Whether instruction `v` is 256- or 512-bit code: it makes a value that wide
+/// or its operation is that wide. One that nothing reads is not emitted.
+pub(super) fn is_wide_code(func: &FunctionSsa, alloc: &Allocation, v: u32) -> bool {
+    use super::ssa::reg_alloc::VecWidth;
+    let is_wide_op = || match &func.insts[v as usize] {
+        Inst::Simd { op, .. } | Inst::SimdVal { op, .. } => {
+            crate::badc_codegen::simd::get(*op).bytes >= 32
+        }
+        Inst::InlineAsm { asm, .. } => asm.has_wide_operand(),
+        _ => false,
+    };
+    (alloc.width(v) >= VecWidth::V256 || is_wide_op())
+        && !super::ssa::emit_common::is_dead_pure(func, v, alloc)
 }

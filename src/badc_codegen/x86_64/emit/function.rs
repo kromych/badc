@@ -3494,17 +3494,13 @@ fn upper_clears(
     }
     let wide = |v: ValueId| (alloc.wide.get(v as usize)).is_some_and(|&w| w >= VecWidth::V256);
     let dirties = |i: usize| {
-        let inst = &func.insts[i];
-        let mut any = wide(i as ValueId);
-        inst.for_each_operand(|o| any |= wide(o));
-        any || match inst {
-            Inst::Simd { op, .. } | Inst::SimdVal { op, .. } => {
-                crate::badc_codegen::simd::get(*op).bytes >= 32
-            }
-            Inst::InlineAsm { asm, .. } => asm.has_wide_operand(),
-            Inst::Mzero { .. } | Inst::Mcpy { .. } => true,
-            _ => false,
+        let (inst, v) = (&func.insts[i], i as ValueId);
+        if super::ssa::emit_common::is_dead_pure(func, v, alloc) {
+            return false;
         }
+        let mut any = super::frame::is_wide_code(func, alloc, v);
+        inst.for_each_operand(|o| any |= wide(o));
+        any || matches!(inst, Inst::Mzero { .. } | Inst::Mcpy { .. })
     };
     let inst_wide: Vec<bool> = (0..func.insts.len()).map(dirties).collect();
     let runs_wide: Vec<bool> = (func.blocks.iter())

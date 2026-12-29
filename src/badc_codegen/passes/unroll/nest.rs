@@ -17,6 +17,9 @@ use super::*;
 use crate::badc_codegen::ir::is_fp_arith_op;
 use crate::hash::HashMap;
 
+/// Inner loops that the copies of one loop hold at most.
+pub(super) const MAX_LOOPS: usize = 15;
+
 /// A loop to copy: its blocks in ascending order, and how often it runs.
 pub(super) struct Nest {
     header: BlockId,
@@ -448,6 +451,14 @@ mod tests {
         ] {
             assert_eq!(loops_left(src), 0, "{src}");
         }
+    }
+
+    /// A function has as many loops as it has operations on whole arrays.
+    #[test]
+    fn every_loop_of_a_function_with_many_expands() {
+        let one = "for (int i = 0; i < 4; i++) p[i] = p[i] * k + p[3 - i];\n";
+        let src = format!("void f(double *p, double k) {{ {} }}", one.repeat(20));
+        assert_eq!(loops_left(&src), 0);
     }
 
     /// 10 copies of 60 instructions, of which 16 form the addresses of two

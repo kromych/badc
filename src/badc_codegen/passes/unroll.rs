@@ -106,8 +106,9 @@ const MAX_REGION_BLOCKS: usize = 24;
 /// needs more than the counted shape's header / body / latch.
 const MAX_LOOP_BLOCKS: usize = 6;
 /// Per-function bounds: loops expanded, and the instruction count
-/// past which no further loop is attempted.
-const MAX_LOOPS_PER_FUNC: usize = 16;
+/// past which no further loop is attempted. An operation on a whole array is a
+/// loop, so a function can have many.
+const MAX_LOOPS_PER_FUNC: usize = 64;
 const MAX_FUNC_INSTS: usize = 4096;
 
 mod nest;
@@ -170,7 +171,8 @@ fn expand_loops(func: &mut FunctionSsa, is_folded: bool) -> bool {
         };
         let mut found = find_unrollable(func, &loops);
         if matches!(found, Found::None) || implied && matches!(found, Found::Branching) {
-            found = nest::find(func, &loops, left).map_or(Found::None, Found::Nest);
+            let nest = nest::find(func, &loops, left.min(nest::MAX_LOOPS));
+            found = nest.map_or(Found::None, Found::Nest);
         }
         // The function is walked for its size where there is a loop to expand.
         if matches!(found, Found::None)

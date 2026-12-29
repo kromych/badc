@@ -6,9 +6,10 @@ intermediate, so a program in any of them takes the same path as a C program:
 the optimizer (`-O`, `--verify-ssa`), the interpreter (`--interp`), the JIT
 (`--jit`), the assembler and linker, `-g` debug information, the five native
 targets (`linux-x64`, `linux-aarch64`, `macos-aarch64`, `windows-x64`,
-`windows-aarch64`), and the WebAssembly targets (`wasm32`, `wasm32-wasi`,
-`wasm64`, `wasm64-wasi`). `--jit` runs no WebAssembly target, and `--interp`
-runs none of `wasm32` and `wasm32-wasi`.
+`windows-aarch64`), [those of CorgOS and UEFI](./native-compilation.md), and the
+WebAssembly targets (`wasm32`, `wasm32-wasi`, `wasm64`, `wasm64-wasi`). `--jit`
+runs no WebAssembly target, and `--interp` runs none of `wasm32` and
+`wasm32-wasi`.
 
 Each frontend is an opt-in Cargo feature that is part of neither `default` nor
 `full`. The release drivers select their frontends at build time. Renaming a
@@ -43,7 +44,7 @@ cargo build --release --features "full modula2 hare c3 zig fortran rust"
 ```
 
 A library user names the features it needs, as in
-`badc = { version = "0.5.2", features = ["full", "modula2"] }`.
+`badc = { version = "0.7.0", features = ["full", "modula2"] }`.
 
 ## Running
 
@@ -91,7 +92,6 @@ Each frontend adds options of its own:
   bytes), `-fimplicit-none` turns implicit typing off, `-cpp` / `-nocpp`
   turn the preprocessor on or off, and `-J <dir>` / `-I <dir>` set where
   `.mod` files are written and searched.
-
 * Rust: `--extern <name>=<file>` names another crate by the file of its root, and
   `--extern-crate-name`, `--extern-edition`, `--extern-cfg`, `--extern-env`, and
   `--extern-deps` what a build tool says of it. `--extern-link` names a native library that is
@@ -147,7 +147,7 @@ The CLI tests cover each language (`tests/cli_modula2.rs`,
 `tests/cli_hare_smoke.rs`, `tests/cli_c3.rs`, `tests/cli_zig.rs`,
 `tests/cli_fortran.rs`, `tests/cli_rust.rs`, and `tests/rust_programs.rs`) and the WebAssembly targets
 (`tests/cli_wasm_frontends.rs`). Each frontend also runs upstream code.
-The Modula-2, Hare, C3, and Zig demos check the expected results in
+The Modula-2, Hare, C3, Zig, and Rust demos check the expected results in
 `demos/<language>/expected/<host>.txt`. The Fortran demo expects every
 test to pass.
 
@@ -168,10 +168,13 @@ test to pass.
   tests, a part of Reference LAPACK with its drivers and a C caller, MINPACK,
   FFTPACK and QUADPACK with their examples and tests, built into archives
   with `badc --ar` under `-O --verify-ssa`.
+* [demos/rust](../demos/rust/): a program over 24 popular crates, compiled at `-O0`
+  and `-O`, and the test suites of eleven crates.
 
 CI's `frontends` job builds with all six features on Linux, macOS and
 Windows and runs the unit and CLI tests there, the Modula-2 demo on all three,
-the Hare demo on Linux, and the C3 demos on Linux and macOS. The pre-push gate
+the Hare demo on Linux, and the C3 demos on Linux and macOS. The job `Rust frontend`
+runs the tests and the demo of Rust on all three. The pre-push gate
 runs the same on the local boxes, and the Hare, Zig and Fortran demos on every
 lane.
 All these demos fetch the upstream sources from the vendor-deps mirror.
@@ -198,8 +201,7 @@ compiled that way with `--tests`.
 * Fortran: the object-oriented features of Fortran 2003 (`EXTENDS`, `CLASS`,
   type-bound procedures), parameterized derived types and coarrays are not
   implemented; `REAL(16)` and `INTEGER(16)` are not supported.
-
-* Rust: no lints, and only some of the unstable features. For WebAssembly, a panic
-  ends the program, and `std` has no threads, processes, and sockets.
+* Rust: few of the lints, and only some of the unstable features. For WebAssembly, a
+  panic ends the program, and `std` has no threads, processes, and sockets.
 
 Each README lists its frontend's limits in full.

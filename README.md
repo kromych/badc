@@ -42,7 +42,7 @@ frontend or to the optimizer is tested with random programs of the constructs
 that it concerns.
 
 Each [driver](doc/languages.md) compiles C. Choose `badc` for C alone,
-`badz` for Zig, `badh` for Hare, `badf` for Fortran, `badc3` for C3, or
+`badz` for Zig, `badh` for Hare, `badf` for Fortran, `badc3` for C3,
 `badm2` for Modula-2, or `badr` for Rust. `badx` compiles all seven languages. The
 project can also be used as a Rust library.
 

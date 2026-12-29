@@ -15,13 +15,13 @@ In `Cargo.toml`:
 
 ```toml
 # Host JIT + VM + Modula-2 frontend
-badc = { version = "0.5.2", features = ["modula2"] }
+badc = { version = "0.7.0", features = ["modula2"] }
 
 # Full native emission + SSA optimizer + CLI + Modula-2 frontend
-badc = { version = "0.5.2", features = ["full", "modula2"] }
+badc = { version = "0.7.0", features = ["full", "modula2"] }
 
 # no_std + alloc (VM + parser + sema + SSA lowering, no std/JIT/native-emit)
-badc = { version = "0.5.2", default-features = false, features = ["modula2"] }
+badc = { version = "0.7.0", default-features = false, features = ["modula2"] }
 ```
 
 Building the CLI and running tests from this repository:

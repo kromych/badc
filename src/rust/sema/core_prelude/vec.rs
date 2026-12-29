@@ -676,7 +676,8 @@ pub mod vec {
         pub fn into_flattened(self) -> Vec<T, A> {
             let (ptr, len, cap, alloc) = self.into_parts_with_allocator();
             let (len, cap) = if size_of::<T>() == 0 {
-                (len.checked_mul(N).expect("vec len overflow"), usize::MAX)
+                let len = len.checked_mul(N);
+                (len.expect("the product of vec len and N shouldn't overflow"), usize::MAX)
             } else {
                 (len * N, cap * N)
             };

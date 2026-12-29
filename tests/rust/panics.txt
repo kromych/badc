@@ -343,6 +343,8 @@ fn main() {
     run(|| { bb(&[1, 2, 3][..]).first_chunk::<5>().unwrap(); });
     run(|| { Wrapping(bb(1u8)) / Wrapping(z() as u8); });
     run(|| { Saturating(bb(1u8)) / Saturating(z() as u8); });
+    run(|| { bb(vec![[(); usize::MAX]; 2]).into_flattened(); });
+    run(|| { bb([[(); usize::MAX]; 2]).as_flattened(); });
 }
 -- wasm lacks unwinding
 -- prints
@@ -508,6 +510,8 @@ library there is no such thing as a relaxed fence
 185:52 called `Option::unwrap()` on a `None` value
 library attempt to divide by zero
 library attempt to divide by zero
+library the product of vec len and N shouldn't overflow
+library slice len overflow
 == the frames of a backtrace
 use std::backtrace::{Backtrace, BacktraceStatus};
 use std::hint::black_box;

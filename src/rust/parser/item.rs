@@ -314,6 +314,31 @@ impl<'a> Parser<'a> {
         self.parse_items_with_attrs(attrs, first)
     }
 
+    /// The function of a procedural macro is a public one in the root of its crate (Reference,
+    /// `macro.proc`). `start` is behind its attributes.
+    fn check_macro_function(&self, item: &Item, f: &FnDecl, start: Span) {
+        for attr in &item.attrs {
+            let Some(kind) = MacroKind::of_function(attr) else {
+                continue;
+            };
+            let marked = format!("functions tagged with `#[{}]` must", attr.path.join("::"));
+            let is_in_root = self.place.module == self.env.root && !self.place.is_in_block;
+            let (span, message) = if !is_in_root {
+                let message = format!("{marked} currently reside in the root of the crate");
+                (start, message)
+            } else if item.vis != Vis::Pub {
+                (start, format!("{marked} be `pub`"))
+            } else if kind == MacroKind::Attr && ["cfg", "cfg_attr"].contains(&&*f.name) {
+                let message = format!("name `{}` is reserved in attribute namespace", f.name);
+                (f.name_span, message)
+            } else {
+                continue;
+            };
+            let error = RustError::new(Phase::Parse, span, message);
+            self.env.errors.borrow_mut().push(error);
+        }
+    }
+
     /// Parses what follows `attrs`, which start at the token `first`.
     pub(crate) fn parse_items_with_attrs(
         &mut self,
@@ -385,7 +410,10 @@ impl<'a> Parser<'a> {
             if let Some(item) = &item {
                 self.check_attrs(&item.attrs, form_of(&item.kind))?;
                 match &item.kind {
-                    ItemKind::Fn(f) => check_symbol(item, &f.name, &[&f.generics])?,
+                    ItemKind::Fn(f) => {
+                        check_symbol(item, &f.name, &[&f.generics])?;
+                        self.check_macro_function(item, f, start);
+                    }
                     ItemKind::Static(s) => check_symbol(item, &s.name, &[])?,
                     _ => {}
                 }
@@ -1094,6 +1122,11 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn is_fn_start(&self) -> bool {
+        self.fn_keyword().is_some()
+    }
+
+    /// The position of `fn` behind the qualifiers of a function that starts here.
+    pub(super) fn fn_keyword(&self) -> Option<usize> {
         let mut idx = 0;
         if self.peek(idx).kind == TokenKind::Kw(Kw::Const) {
             idx += 1;
@@ -1113,7 +1146,7 @@ impl<'a> Parser<'a> {
                 idx += 1;
             }
         }
-        self.peek(idx).kind == TokenKind::Kw(Kw::Fn)
+        (self.peek(idx).kind == TokenKind::Kw(Kw::Fn)).then_some(idx)
     }
 
     /// Takes the `...` that ends the parameters of a C-variadic function. The parameter begins

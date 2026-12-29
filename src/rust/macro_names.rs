@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use super::ast::{Binds, Decl, SpannedName, UsePath, UseTree, Vis};
+use super::ast::{Attr, Binds, Decl, SpannedName, UsePath, UseTree, Vis};
 use super::builtin_attrs::{self, Builtin};
 use super::diag::RustError;
 use super::expansions::{ExpansionId, Expansions};
@@ -156,6 +156,18 @@ pub enum MacroKind {
     Bang,
     Attr,
     Derive,
+}
+
+impl MacroKind {
+    /// The kind of macro of which `attr` marks the function.
+    pub fn of_function(attr: &Attr) -> Option<Self> {
+        match attr.path.last()?.as_str() {
+            "proc_macro" => Some(Self::Bang),
+            "proc_macro_attribute" => Some(Self::Attr),
+            "proc_macro_derive" => Some(Self::Derive),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -817,6 +829,8 @@ impl MacroNames {
         // The scan of a block can come twice to the same definition.
         let is_repeated = named.iter().any(|(old, _)| match (old, &mac) {
             (MacroRef::Rules(old), MacroRef::Rules(mac)) => old.span != mac.span,
+            // Two functions with one name are an error of their own.
+            (MacroRef::Proc(old), MacroRef::Proc(mac)) => old.function != mac.function,
             _ => false,
         });
         let kinds = [MacroKind::Bang, MacroKind::Attr, MacroKind::Derive];

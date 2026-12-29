@@ -118,6 +118,7 @@ impl<'a> Parser<'a> {
         if self.is_dry() {
             return;
         }
+        self.place.is_in_block = true;
         let start = self.cursor.mark();
         let (mut items, mut attrs) = (Vec::new(), None);
         // Paths and imports name them. Other macros are only in scope behind their definitions.

@@ -4,8 +4,9 @@
 use alloc::format;
 use alloc::string::String;
 
-use super::attr::{Attr, AttrArgs, MetaItem, MetaValue};
+use super::attr::{Attr, AttrArgs, Meta, MetaItem, MetaValue};
 use super::diag::{Phase, RustError};
+use super::names;
 use super::span::Span;
 use super::token::Delim;
 use super::unstable::Unstable;
@@ -151,6 +152,8 @@ enum Input {
     Paths,
     /// The same for lints, with `reason = "text"` at the end.
     Lints,
+    /// The name of a derive macro, and then `attributes(...)` with those of its helpers.
+    Derived,
     /// Something that is checked where the attribute is used, or has no effect.
     Any,
 }
@@ -183,8 +186,23 @@ impl Input {
                 }
                 None => true,
             }),
+            Derived => items().is_some_and(|items| match &items[..] {
+                [name] => is_name(name),
+                [name, MetaItem::Path(list)] if list.path == ["attributes"] => {
+                    let is_list = matches!(list.args, AttrArgs::Group(Delim::Paren, _));
+                    let helpers = list.args.items();
+                    is_name(name) && is_list && helpers.is_ok_and(|all| all.iter().all(is_name))
+                }
+                _ => false,
+            }),
         }
     }
+}
+
+/// Whether the item is an identifier.
+fn is_name(item: &MetaItem) -> bool {
+    let is_one = |meta: &Meta| matches!(&meta.path[..], [name] if !names::is_path_root(name));
+    is_path(item) && matches!(item, MetaItem::Path(meta) if is_one(meta))
 }
 
 fn is_path(item: &MetaItem) -> bool {
@@ -395,7 +413,7 @@ const BUILTIN: &[Builtin] = &[
     unstable("prelude_import", "prelude_import"),
     attr("proc_macro", &[Word], FUNCTION, Forms::NONE).single(),
     attr("proc_macro_attribute", &[Word], FUNCTION, Forms::NONE).single(),
-    attr("proc_macro_derive", &[Any], FUNCTION, Forms::NONE).single(),
+    attr("proc_macro_derive", &[Derived], FUNCTION, Forms::NONE).single(),
     unstable("profiler_runtime", "profiler_runtime"),
     attr("recursion_limit", &[Text], CRATE, REST),
     unstable("reexport_test_harness_main", "custom_test_frameworks"),

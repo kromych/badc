@@ -225,7 +225,10 @@ impl<'a> Loader<'a> {
         parse.crate_name = Some(name.unwrap_or(&own_name));
         let mut names = front.rust.extern_names.iter();
         let given = names.find(|(owner, _)| Some(owner.as_str()) == name);
-        parse.own_name = given.map(|(_, own)| own.as_str());
+        parse.own_name = match name {
+            Some(_) => given.map(|(_, own)| own.as_str()),
+            None => front.rust.crate_name.as_deref(),
+        };
         {
             let mut names = self.names.borrow_mut();
             match name {

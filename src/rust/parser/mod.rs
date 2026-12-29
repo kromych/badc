@@ -30,7 +30,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 
 use super::ast::*;
 use super::builtin_attrs::Form;
@@ -98,8 +98,12 @@ pub struct ParseEnv<'a> {
     pub cfg: &'a CfgContext,
     /// The name of the crate, by which the options call it if it is not the one to compile.
     pub crate_name: Option<&'a str>,
-    /// Its name for itself, if that is another one.
+    /// The name that the options give it for itself.
     pub own_name: Option<&'a str>,
+    /// The name that its attributes give it.
+    stated_name: OnceCell<String>,
+    /// Whether its attributes say that it is one of procedural macros.
+    is_macro_crate: Cell<bool>,
     /// The part of the compilation that the crate is.
     pub part: CrateText,
     /// Access to files, the environment, and procedural macros.
@@ -144,6 +148,8 @@ impl<'a> ParseEnv<'a> {
             cfg,
             crate_name: None,
             own_name: None,
+            stated_name: OnceCell::new(),
+            is_macro_crate: Cell::default(),
             part: Origin::Own.into(),
             host: None,
             root,
@@ -164,7 +170,9 @@ impl<'a> ParseEnv<'a> {
     }
 
     fn name_for_itself(&self) -> &str {
-        self.own_name.or(self.crate_name).unwrap_or("crate")
+        let stated = || self.stated_name.get().map(String::as_str);
+        let name = self.own_name.or_else(stated).or(self.crate_name);
+        name.unwrap_or("crate")
     }
 
     fn crate_id(&self) -> CrateId {
@@ -246,11 +254,58 @@ impl<'a> ParseEnv<'a> {
         })
     }
 
+    /// Reads the name in the attributes of the crate (Reference, `crate.crate_name`). The first
+    /// one counts.
+    fn read_name(&self, attrs: &[Attr]) -> Result<(), RustError> {
+        let named = attrs.iter().find(|a| a.path == ["crate_name"]);
+        // What has no text is an error of `check_attrs`.
+        let Some((attr, name)) = named.and_then(|a| Some((a, a.args.text()?))) else {
+            return Ok(());
+        };
+        let error = |message| Err(RustError::new(Phase::Parse, attr.span, message));
+        if name.is_empty() {
+            return error(String::from("crate name must not be empty"));
+        }
+        let is_wrong = |c: &char| *c != '_' && !c.is_alphanumeric();
+        if let Some(c) = name.chars().find(is_wrong) {
+            return error(format!("invalid character {c:?} in crate name: `{name}`"));
+        }
+        match self.own_name {
+            Some(given) if given != name && self.part.origin == Origin::Own => error(format!(
+                "`--crate-name` and `#[crate_name]` are required to match, but `{given}` != \
+                 `{name}`"
+            )),
+            _ => {
+                self.stated_name.get_or_init(|| name.into());
+                Ok(())
+            }
+        }
+    }
+
+    /// Reads whether the attributes of the crate say that it is one of procedural macros, which
+    /// can be nothing else (Reference, `link.proc-macro`).
+    fn read_type(&self, attrs: &[Attr]) -> Result<(), RustError> {
+        let types = attrs.iter().filter(|a| a.path == ["crate_type"]);
+        let is_macros = |a: &&Attr| a.args.text() == Some("proc-macro");
+        let (macros, others): (Vec<_>, Vec<_>) = types.partition(is_macros);
+        // The tests of such a crate are a program.
+        self.is_macro_crate
+            .set(!macros.is_empty() && !self.cfg.test_mode);
+        match (macros.first(), others.first()) {
+            (Some(_), Some(other)) => {
+                let message = "cannot mix `proc-macro` crate type with others";
+                Err(RustError::new(Phase::Parse, other.span, message))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Parses the crate whose root file is `source`.
     pub fn parse(&self, source: &Source) -> Result<Crate, Vec<RustError>> {
         let tokens = Rc::new(self.lex(source)?);
         let place = Place {
             module: self.root,
+            is_in_block: false,
             text: TextScope::default(),
             dirs: Rc::new(Dirs::of_file(&source.name, None)),
             within: ExpansionId::default(),
@@ -266,6 +321,8 @@ impl<'a> ParseEnv<'a> {
             let limit = RecursionLimit::of(&attrs);
             self.limit.set(limit.map_err(|e| alloc::vec![e])?);
             *self.features.borrow_mut() = features_of(&attrs);
+            self.read_name(&attrs).map_err(|e| alloc::vec![e])?;
+            self.read_type(&attrs).map_err(|e| alloc::vec![e])?;
             library = self.library_item(&attrs);
         }
         scan::scan(self, stream, &tokens, place.clone());
@@ -319,6 +376,8 @@ pub(crate) struct Expansion {
 pub(crate) struct Place {
     /// The module or block whose names are in scope.
     module: ModId,
+    /// Whether the items here are those of a block.
+    is_in_block: bool,
     /// The `macro_rules!` names in scope.
     text: TextScope,
     dirs: Rc<Dirs>,

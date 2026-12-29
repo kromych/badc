@@ -3126,3 +3126,24 @@ impl Sema {
         }
     }
 }
+
+impl Sema {
+    /// Whether an instance of the function `def` takes values of the types `params` and returns
+    /// one of the type `ret`.
+    pub(crate) fn has_instance(&mut self, def: DefId, params: &[Ty], ret: Ty) -> Res<bool> {
+        let info = self.def_info(def)?;
+        let mut cx = Cx::new(self, &[]);
+        let args = cx.fresh_args(&info.generics);
+        let own = info.sig.params.iter().chain([&info.sig.ret]);
+        let others = params.iter().chain([&ret]);
+        let is_like = info.sig.params.len() == params.len()
+            && own.zip(others).all(|(&own, &other)| {
+                let own = cx.sema.tys.subst(own, &args);
+                let own = cx.normalize(own);
+                cx.unify(own, other)
+            });
+        let bounds = info.preds.iter();
+        let bounds = bounds.map(|p| p.subst(&mut cx.sema.tys, &args)).collect();
+        Ok(is_like && cx.can_all_hold(bounds))
+    }
+}

@@ -78,6 +78,13 @@ impl Parser<'_> {
                 continue;
             }
             let inner = sub.parse_attr_body()?;
+            // Reference, `cfg.cfg_attr.attr-restriction`
+            let of_crate = ["crate_type", "crate_name"];
+            if let Some(name) = of_crate.iter().find(|name| inner.path == [**name]) {
+                let message =
+                    format!("the `{name}` attribute is forbidden within a `cfg_attr` attribute");
+                return Err(RustError::new(Phase::Parse, inner.at, message));
+            }
             self.expand_cfg_attr(
                 Attr {
                     span: attr.span,

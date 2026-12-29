@@ -139,9 +139,15 @@ impl Scan<'_> {
 
     /// Reports a second macro with the name in a module.
     fn expect_new(&self, is_repeated: bool, name: &str, span: Span) {
-        if is_repeated {
-            let message = format!("the name `{name}` is defined multiple times");
-            let error = RustError::new(Phase::Macro, span, message);
+        self.expect(!is_repeated, span, || {
+            format!("the name `{name}` is defined multiple times")
+        });
+    }
+
+    /// Reports an error if `is_right` is not so.
+    fn expect(&self, is_right: bool, span: Span, message: impl FnOnce() -> String) {
+        if !is_right {
+            let error = RustError::new(Phase::Macro, span, message());
             self.env.errors.borrow_mut().push(error);
         }
     }
@@ -184,7 +190,19 @@ impl Scan<'_> {
         at: (u32, Mark),
         attrs: &[Attr],
     ) -> Result<(), RustError> {
+        let start = p.cur().span;
         let vis = p.parse_vis()?;
+        let is_exported = vis == Vis::Pub && p.place.module == self.env.root;
+        if is_exported && self.env.is_macro_crate.get() {
+            let is_macro = attrs.iter().any(|a| MacroKind::of_function(a).is_some());
+            self.expect(is_macro, start, || {
+                String::from(
+                    "`proc-macro` crate types currently cannot export any items other than \
+                     functions tagged with `#[proc_macro]`, `#[proc_macro_derive]`, or \
+                     `#[proc_macro_attribute]`",
+                )
+            });
+        }
         if p.at_macro_rules() {
             let def = Rc::new(p.parse_macro_rules(attrs)?);
             p.place.define(Rc::clone(&def));
@@ -193,6 +211,11 @@ impl Scan<'_> {
             drop(rules);
             if def.is_exported {
                 let (name, span) = (def.name.clone(), def.span);
+                self.expect(!self.env.is_macro_crate.get(), span, || {
+                    String::from(
+                        "cannot export macro_rules! macros from a `proc-macro` crate type currently",
+                    )
+                });
                 let is_repeated = self.env.names.borrow_mut().export(p.place.module, def);
                 self.expect_new(is_repeated, &name, span);
             }
@@ -285,22 +308,21 @@ impl Scan<'_> {
 
     /// Declares the macro of a function of a procedural macro crate.
     fn declare_proc_macros(&mut self, p: &Parser<'_>, attrs: &[Attr]) {
-        let (Some(krate), true) = (self.env.crate_name, p.at_kw(Kw::Fn)) else {
+        let (Some(krate), Some(at)) = (self.env.crate_name, p.fn_keyword()) else {
             return;
         };
-        let TokenKind::Ident(function) = &p.peek(1).kind else {
+        let TokenKind::Ident(function) = &p.peek(at + 1).kind else {
             return;
         };
         for attr in attrs {
+            let Some(kind) = MacroKind::of_function(attr) else {
+                continue;
+            };
             let metas: Vec<Meta> = attr.args.metas().collect();
-            let (name, kind) = match attr.path.last().map(String::as_str) {
-                Some("proc_macro") => (function, MacroKind::Bang),
-                Some("proc_macro_attribute") => (function, MacroKind::Attr),
-                Some("proc_macro_derive") => match metas.first() {
-                    Some(meta) => (&meta.path[0], MacroKind::Derive),
-                    None => continue,
-                },
-                _ => continue,
+            let name = match (kind, metas.first()) {
+                (MacroKind::Derive, Some(meta)) => &meta.path[0],
+                (MacroKind::Derive, None) => continue,
+                _ => function,
             };
             let helpers = metas.iter().find(|m| m.path == ["attributes"]);
             let helpers = helpers.filter(|_| kind == MacroKind::Derive);
@@ -316,8 +338,7 @@ impl Scan<'_> {
             let mut names = self.env.names.borrow_mut();
             let is_repeated = names.declare(p.place.module, name, mac, p.place.decl(Vis::Pub));
             drop(names);
-            // The names of the others are those of their functions.
-            self.expect_new(is_repeated && kind == MacroKind::Derive, name, attr.span);
+            self.expect_new(is_repeated, name, attr.span);
         }
     }
 

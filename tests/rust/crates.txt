@@ -1220,3 +1220,170 @@ fn main() {
 0 0 1
 1 "a12 2 3" 3
 3 an error 3 3
+== the qualifiers of the functions of procedural macros
+-- macros pm
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro] pub extern "Rust" fn two(_: TokenStream) -> TokenStream { "2".parse().unwrap() }
+#[proc_macro_derive(Three)] pub const fn three(t: TokenStream) -> TokenStream { std::mem::forget(t); panic!("three") }
+-- program
+fn main() { println!("{}", pm::two!()); }
+-- prints
+2
+== the attribute that names the crate
+#![crate_name = "stated"]
+mod inside { pub fn path() -> &'static str { module_path!() } }
+struct Type;
+fn main() { println!("{} {} {}", module_path!(), inside::path(), std::any::type_name::<Type>()); }
+-- prints
+stated stated::inside stated::Type
+== a crate without a name
+#![crate_name = ""]
+fn main() {}
+-- errors
+1:* crate name must not be empty
+== a character that is in no name of a crate
+#![crate_name = "two-words"]
+fn main() {}
+-- errors
+1:* invalid character '-' in crate name: `two-words`
+== a crate of procedural macros is nothing else
+#![crate_type = "proc-macro"]
+#![crate_type = "rlib"]
+fn main() {}
+-- error
+* cannot mix `proc-macro` crate type with others
+== what a crate of procedural macros exports
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+pub fn function() {}
+pub struct Struct;
+pub mod module {}
+pub use proc_macro::Span;
+fn private() {}
+mod hidden { pub fn function() {} }
+pub(crate) fn of_the_crate() {}
+#[proc_macro] pub fn one(t: TokenStream) -> TokenStream { private(); hidden::function(); of_the_crate(); t }
+#[macro_export] macro_rules! exported { () => {} }
+-- errors
+4:1 `proc-macro` crate types currently cannot export any items other than functions tagged with `#[proc_macro]`, `#[proc_macro_derive]`, or `#[proc_macro_attribute]`
+5:1 `proc-macro` crate types currently cannot export any items other than functions tagged with `#[proc_macro]`, `#[proc_macro_derive]`, or `#[proc_macro_attribute]`
+6:1 `proc-macro` crate types currently cannot export any items other than functions tagged with `#[proc_macro]`, `#[proc_macro_derive]`, or `#[proc_macro_attribute]`
+7:1 `proc-macro` crate types currently cannot export any items other than functions tagged with `#[proc_macro]`, `#[proc_macro_derive]`, or `#[proc_macro_attribute]`
+12:17 cannot export macro_rules! macros from a `proc-macro` crate type currently
+== the functions of procedural macros are public ones in the root of their crate
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro] fn private(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(Derived)] pub(crate) fn of_the_crate(t: TokenStream) -> TokenStream { t }
+mod inside { use super::*; #[proc_macro] pub fn in_a_module(t: TokenStream) -> TokenStream { t } }
+fn function() { #[proc_macro_attribute] pub fn in_a_function(_: TokenStream, t: TokenStream) -> TokenStream { t } }
+#[proc_macro_attribute] pub fn cfg(_: TokenStream, t: TokenStream) -> TokenStream { t }
+-- errors
+4:15 functions tagged with `#[proc_macro]` must be `pub`
+5:31 functions tagged with `#[proc_macro_derive]` must be `pub`
+6:42 functions tagged with `#[proc_macro]` must currently reside in the root of the crate
+7:41 functions tagged with `#[proc_macro_attribute]` must currently reside in the root of the crate
+8:32 name `cfg` is reserved in attribute namespace
+== the types of the functions of procedural macros
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+type Stream = TokenStream;
+#[proc_macro] pub fn named(t: Stream) -> proc_macro::TokenStream { t }
+#[proc_macro] pub extern "Rust" fn own_abi(t: TokenStream) -> TokenStream { t }
+#[proc_macro] pub extern "C" fn other_abi(t: TokenStream) -> TokenStream { t }
+#[proc_macro] pub fn two(t: TokenStream, _: TokenStream) -> TokenStream { t }
+#[proc_macro_attribute] pub fn one(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(Unsafe)] pub unsafe fn derived(t: TokenStream) -> TokenStream { t }
+#[proc_macro] pub fn text(t: TokenStream) -> String { t.to_string() }
+-- errors
+7:* function-like proc macro has incorrect signature
+8:* function-like proc macro has incorrect signature
+9:* attribute proc macro has incorrect signature
+10:* derive proc macro has incorrect signature
+11:* function-like proc macro has incorrect signature
+== the attributes for the name and the type of a crate have no condition
+#![cfg_attr(all(), crate_type = "bin")]
+fn main() {}
+-- errors
+1:* the `crate_type` attribute is forbidden within a `cfg_attr` attribute
+== a condition that does not hold hides the name of a crate
+#![cfg_attr(any(), crate_name = "hidden")]
+fn main() { println!("{}", module_path!() != "hidden"); }
+-- prints
+true
+== the attribute of a derive macro needs a list
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro_derive(A, attributes(a, b,),)] pub fn a(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(PartialEq)] pub fn b(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive] pub fn c(t: TokenStream) -> TokenStream { t }
+-- error
+* malformed `proc_macro_derive` attribute input
+== the attribute of a derive macro names a derive macro by an identifier
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro_derive(A, attributes(a, b,),)] pub fn a(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(PartialEq)] pub fn b(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(m::C)] pub fn c(t: TokenStream) -> TokenStream { t }
+-- error
+* malformed `proc_macro_derive` attribute input
+== the attribute of a derive macro has only one more part
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro_derive(A, attributes(a, b,),)] pub fn a(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(PartialEq)] pub fn b(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(C, helper)] pub fn c(t: TokenStream) -> TokenStream { t }
+-- error
+* malformed `proc_macro_derive` attribute input
+== the attribute of a derive macro names the helpers by identifiers
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro_derive(A, attributes(a, b,),)] pub fn a(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(PartialEq)] pub fn b(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(C, attributes(c = ""))] pub fn c(t: TokenStream) -> TokenStream { t }
+-- error
+* malformed `proc_macro_derive` attribute input
+== the macros of a crate have different names
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro_derive(A)] pub fn first(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(A)] pub fn second(t: TokenStream) -> TokenStream { t }
+#[proc_macro_attribute] pub fn attribute(_: TokenStream, t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(attribute)] pub fn third(t: TokenStream) -> TokenStream { t }
+-- errors
+5:* the name `A` is defined multiple times
+7:* the name `attribute` is defined multiple times
+== a macro can be an instance of a generic function
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+trait Project { type Out; }
+impl Project for () { type Out = TokenStream; }
+#[proc_macro] pub fn any<T>(_: T) -> TokenStream { TokenStream::new() }
+#[proc_macro] pub fn projected(t: <() as Project>::Out) -> <() as Project>::Out { t }
+#[proc_macro_attribute] pub fn same<T: Clone>(_: T, t: T) -> T { t }
+#[proc_macro] pub fn number<T: Copy>(t: T) -> T { t }
+-- errors
+9:* *
+== the tests of a crate of procedural macros
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro] pub fn nothing(_: TokenStream) -> TokenStream { TokenStream::new() }
+#[test] pub fn exported() { assert_eq!(1 + 1, 2); }
+-- tests
+
+running 1 test
+test exported ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+-- wasm lacks procedural macros

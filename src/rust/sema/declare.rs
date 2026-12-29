@@ -12,6 +12,7 @@ use super::typeck::instance::FnSource;
 use super::typeck::ty::{AdtId, Arg, Args, TraitRef, TyKind};
 use super::*;
 use crate::rust::call_kind::CallKind;
+use crate::rust::macro_names::MacroKind;
 use crate::rust::target_features::TargetFeatures;
 
 /// What the program needs a function for, whether or not another one refers to it.
@@ -246,6 +247,7 @@ impl Sema {
                 Role::Test(test) => tests.push((f, test)),
             }
         }
+        self.check_macro_functions()?;
         match self.config.test_mode {
             true => self.declare_test_main(tests)?,
             false => self.declare_main()?,
@@ -441,6 +443,42 @@ impl Sema {
             let name = format!("{}start_{name}", crate::rust::names::MARK);
             self.started(mod_id, name, path)?
         });
+        Ok(())
+    }
+
+    /// The function of a macro takes and returns the token streams that its kind has (Reference,
+    /// `macro.proc`).
+    fn check_macro_functions(&mut self) -> Res<()> {
+        let is_macro = |f: &GenericFnTemplate| f.attrs.iter().find_map(MacroKind::of_function);
+        let macros = self.generic_fns.iter().enumerate();
+        let macros = macros.filter_map(|(i, f)| Some((GenericFnId(i as u32), is_macro(f)?)));
+        let macros: Vec<(GenericFnId, MacroKind)> = macros.collect();
+        if macros.is_empty() {
+            return Ok(());
+        }
+        let Some(stream) = self.core_adt("proc_macro", "TokenStream") else {
+            return Ok(());
+        };
+        for (f, kind) in macros {
+            let (what, takes) = match kind {
+                MacroKind::Bang => ("function-like", "TokenStream"),
+                MacroKind::Derive => ("derive", "TokenStream"),
+                MacroKind::Attr => ("attribute", "TokenStream, TokenStream"),
+            };
+            let def = self.def_id(Def::Free(f));
+            let is_plain = self.def_info(def)?.sig.call == CallKind::default();
+            let stream = self.tys.adt(stream, Vec::new());
+            let params = vec![stream; takes.split(',').count()];
+            if !(is_plain && self.has_instance(def, &params, stream)?) {
+                let decl = &self.generic_fns[f.0 as usize].decl;
+                let message = format!(
+                    "{what} proc macro has incorrect signature: its type has to be \
+                     `fn({takes}) -> TokenStream`"
+                );
+                let error = RustError::new(Phase::Sema, decl.span, message);
+                self.errors.push(error);
+            }
+        }
         Ok(())
     }
 

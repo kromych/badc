@@ -16423,6 +16423,61 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// A part without a size, such as a `void` field or an empty array, takes no
+/// storage, but its value is evaluated in its turn.
+#[test]
+fn the_value_of_a_part_without_a_size_is_evaluated() {
+    let src = r#"
+const Only = enum { only };
+const S = struct { v: void = {}, a: u8 = 0, z: [0]u8 = .{}, e: Only = .only, n: struct {} = .{} };
+const None = struct { v: void, z: [0]u8 };
+const U = union(enum) { v: void, z: [0]u8, a: u8 };
+const T = struct { n: u32 = 0 };
+fn effect(t: *T, comptime by: u32) void {
+    t.n = t.n * 10 + by;
+}
+fn none(t: *T, comptime by: u32) [0]u8 {
+    effect(t, by);
+    return .{};
+}
+fn only(t: *T, comptime by: u32) Only {
+    effect(t, by);
+    return .only;
+}
+fn structs() u32 {
+    var t: T = .{};
+    var s = S{ .v = effect(&t, 1), .a = 1, .z = none(&t, 2), .e = only(&t, 3) };
+    s = .{ .v = effect(&t, 4), .e = only(&t, 5) };
+    const all: None = .{ .v = effect(&t, 6), .z = none(&t, 7) };
+    _ = .{ &s, all };
+    return t.n;
+}
+fn unions() u32 {
+    var t: T = .{};
+    var u = U{ .v = effect(&t, 1) };
+    u = .{ .z = none(&t, 2) };
+    u = @unionInit(U, "v", effect(&t, 3));
+    return if (u == .v) t.n else 0;
+}
+fn lists() u32 {
+    var t: T = .{};
+    var a = [_]void{ effect(&t, 1), effect(&t, 2) };
+    a = .{ effect(&t, 3), effect(&t, 4) };
+    const x = .{ effect(&t, 5), @as(u32, 6), none(&t, 7) };
+    const o: ?void = effect(&t, 8);
+    _ = .{ &a, o };
+    return t.n + x[1];
+}
+pub fn main() u8 {
+    if (structs() != 1234567 or comptime structs() != 1234567) return 1;
+    if (unions() != 123 or comptime unions() != 123) return 2;
+    if (lists() != 1234584 or comptime lists() != 1234584) return 3;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// The bits of a known operand are known, so a run-time operand of another
 /// type gives the result type of the operation.
 #[test]

@@ -151,16 +151,12 @@ impl<'a> FnAnalyzer<'a> {
                         return self.void_expr(span);
                     };
                     let fty = u.fields[idx].ty;
-                    let p = if fty == TypeId::VOID {
-                        None
-                    } else {
-                        let h = self.check_expr(value, Some(fty));
-                        Some(Box::new(self.coerce_hir(h, fty)))
-                    };
+                    let h = self.check_expr(value, Some(fty));
+                    let h = self.coerce_hir(h, fty);
                     let res = HirExpr {
                         kind: HirExprKind::UnionInit {
                             field_idx: idx,
-                            payload: p,
+                            payload: (!matches!(h.kind, HirExprKind::Void)).then(|| Box::new(h)),
                         },
                         ty,
                         span,
@@ -300,14 +296,11 @@ impl<'a> FnAnalyzer<'a> {
         if let TypeKind::Union(u) = self.sema.types.get(uty).clone()
             && let Some((idx, f)) = u.fields.iter().enumerate().find(|(_, f)| f.name == fname)
         {
-            let pv = if f.ty == TypeId::VOID {
-                None
-            } else {
-                args.get(2).map(|&a| {
-                    let h = self.check_expr(a, Some(f.ty));
-                    Box::new(self.coerce_hir(h, f.ty))
-                })
-            };
+            let pv = args.get(2).and_then(|&a| {
+                let h = self.check_expr(a, Some(f.ty));
+                let h = self.coerce_hir(h, f.ty);
+                (!matches!(h.kind, HirExprKind::Void)).then(|| Box::new(h))
+            });
             return HirExpr {
                 kind: HirExprKind::UnionInit {
                     field_idx: idx,

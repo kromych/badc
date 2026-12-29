@@ -2083,6 +2083,9 @@ impl<'a> FnAnalyzer<'a> {
         {
             self.coerce_breaks_in_stmts(&mut hir_stmts, id, bty);
         }
+        if lid.is_none() && hir_stmts.is_empty() && bty == TypeId::VOID {
+            return self.void_expr(span);
+        }
         HirExpr {
             kind: HirExprKind::Block(HirBlock {
                 label: lid,

@@ -1388,6 +1388,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         for (fidx, fe) in fields {
             let f = &sinfo.fields[*fidx];
             if f.is_comptime || self.types().is_zero_sized(f.ty) {
+                let _ = self.lower_expr(fe);
+                if self.terminated {
+                    return;
+                }
                 continue;
             }
             if sinfo.layout == ContainerLayout::Packed {
@@ -1494,6 +1498,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         ty: TypeId,
     ) -> IrVal {
         if self.types().is_zero_sized(ty) {
+            for e in elems {
+                let _ = self.lower_expr(e);
+            }
             return IrVal::Void;
         }
         let dst = self.alloc_temp_addr(ty);

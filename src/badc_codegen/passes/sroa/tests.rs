@@ -1817,6 +1817,118 @@ fn volatile_access_not_split() {
     assert_eq!(before, alloc::format!("{:?}", f.insts), "tape unchanged");
 }
 
+fn load_as(addr: ValueId, disp: i32, kind: LoadKind) -> Inst {
+    Inst::Load {
+        addr,
+        disp,
+        kind,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    }
+}
+
+/// A vector member moves to a slot with the cells that it takes, and a copy
+/// between two such objects moves it whole.
+#[test]
+fn vector_fields_take_slots_of_their_width() {
+    let store_as = |addr, disp, value, kind| Inst::Store {
+        addr,
+        disp,
+        value,
+        kind,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    };
+    let insts = alloc::vec![
+        Inst::ImmData(0),                    // v0
+        load_as(0, 0, LoadKind::V256),       // v1
+        load_as(0, 32, LoadKind::V128),      // v2
+        Inst::Imm(7),                        // v3
+        Inst::LocalAddr(-7),                 // v4
+        store_as(4, 0, 1, StoreKind::V256),  // v5
+        store_as(4, 32, 2, StoreKind::V128), // v6
+        store_as(4, 48, 3, StoreKind::I8),   // v7
+        Inst::LocalAddr(-14),                // v8
+        Inst::Mcpy {
+            dst: 8,
+            src: 4,
+            size: 56,
+            align: 32
+        }, // v9
+        load_as(8, 32, LoadKind::V128),      // v10
+        store_as(0, 64, 10, StoreKind::V128), // v11
+        load_as(8, 0, LoadKind::V256),       // v12
+        store_as(0, 96, 12, StoreKind::V256), // v13
+        load_as(8, 48, LoadKind::U8),        // v14
+    ];
+    let objects = || alloc::vec![(-7, 7), (-14, 7)];
+    let mut f = func(insts.clone(), Terminator::Return(Some(14)), objects());
+    assert_eq!(split_objects(&mut f, 64).len(), 2, "both objects split");
+    let moved: Vec<LoadKind> = (f.insts.iter())
+        .filter_map(|i| match i {
+            Inst::LoadLocal { kind, .. } => Some(*kind),
+            _ => None,
+        })
+        .collect();
+    let (wide, half, byte) = (LoadKind::V256, LoadKind::V128, LoadKind::U8);
+    assert_eq!(moved, [wide, half, byte, half, wide, byte], "{:?}", f.insts);
+    let mut f = func(insts, Terminator::Return(Some(14)), objects());
+    assert_eq!(run(&mut f, 64).len(), 2, "both promote");
+    let stored = |kind| {
+        (f.insts.iter()).find_map(|i| match i {
+            Inst::Store { value, kind: k, .. } if *k == kind => Some(*value),
+            _ => None,
+        })
+    };
+    let loaded = [stored(StoreKind::V256), stored(StoreKind::V128)];
+    assert_eq!(loaded, [Some(1), Some(2)], "{:?}", f.insts);
+}
+
+/// A vector under a zero fill is a vector constant.
+#[test]
+fn a_filled_vector_field_is_a_constant() {
+    let insts = alloc::vec![
+        Inst::ImmData(0),    // v0
+        Inst::LocalAddr(-6), // v1
+        Inst::Mzero {
+            dst: 1,
+            size: 48,
+            align: 32
+        }, // v2
+        load_as(1, 0, LoadKind::V256), // v3
+        Inst::Store {
+            addr: 0,
+            disp: 0,
+            value: 3,
+            kind: StoreKind::V256,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        }, // v4
+        load_as(1, 32, LoadKind::I64), // v5
+    ];
+    let mut f = func(insts, Terminator::Return(Some(5)), alloc::vec![(-6, 6)]);
+    assert_eq!(run(&mut f, 64), alloc::vec![-6]);
+    let stored = (f.insts.iter()).find_map(|i| match i {
+        Inst::Store { value, .. } => Some(&f.insts[*value as usize]),
+        _ => None,
+    });
+    assert!(
+        matches!(
+            stored,
+            Some(Inst::VecConst {
+                imm: 0,
+                bytes: 32,
+                ..
+            })
+        ),
+        "{:?}",
+        f.insts
+    );
+}
+
 /// A long double member is read and written 16 bytes wide, and a
 /// field slot is one cell: the object stays in memory.
 #[test]

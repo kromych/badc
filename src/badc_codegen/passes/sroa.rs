@@ -13,8 +13,8 @@
 //! address inside it -- a `LocalAddr` of its base plus constant `Add` /
 //! `Sub` -- is used exclusively as
 //!
-//!   * the address of a non-volatile `Load` / `Store` at most a machine
-//!     word wide whose byte range lies inside the object, or
+//!   * the address of a non-volatile `Load` / `Store` of a vector, or at
+//!     most a machine word wide, whose byte range lies inside the object, or
 //!   * the address of a non-volatile `Load` whose value nothing reads,
 //!     which goes with the object, or
 //!   * the destination of an `Mcpy` starting at the object's first byte
@@ -58,16 +58,16 @@
 //! the tape to redirect, and a slot a direct `LoadLocal` / `StoreLocal`
 //! names is read or written under a second name that the redirect would
 //! not follow. Both are excluded up front. An over-aligned object (C11
-//! 6.7.5) splits like any other: a field is at most a machine word wide,
-//! so a plain slot holds it, and a fully split object gives up its region
-//! record.
+//! 6.7.5) splits like any other: a slot holds a scalar at its alignment and
+//! a vector is read and written unaligned, so a fully split object gives up
+//! its region record.
 //!
 //! A field takes the object's own cell when every field starts on a
 //! distinct 8-byte boundary -- what a fully unrolled constant-index
 //! array produces -- and a fresh single-cell slot otherwise, since a
-//! member's byte offset need not be a multiple of the slot pitch. Either
-//! way the base address dies and the frame compaction reclaims what is
-//! left unreferenced.
+//! member's byte offset need not be a multiple of the slot pitch. A vector
+//! has as many cells as its width takes. Either way the base address dies
+//! and the frame compaction reclaims what is left unreferenced.
 
 use crate::badc_codegen::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -398,7 +398,9 @@ pub(crate) fn run(func: &mut FunctionSsa, budget: Budget, footprints: &Footprint
             Round::default()
         };
         let progress = !round.splits.is_empty();
-        settled.extend(round.splits.iter().map(|s| s.base));
+        // The slot of a vector is an object as well.
+        let made = round.splits.iter().flat_map(|s| &s.slots);
+        settled.extend(round.splits.iter().map(|s| &s.base).chain(made));
         batch.extend(round.splits);
         if progress && round.more {
             continue;
@@ -634,8 +636,9 @@ fn stranded(func: &FunctionSsa, split: &[Split]) -> BTreeMap<i64, BTreeSet<(i64,
             left.entry(o).or_default().insert(key);
         }
     }
+    let cells = |keys: &BTreeSet<(i64, i64)>| keys.iter().map(|&(_, w)| cells_for(w)).sum::<i64>();
     left.into_iter()
-        .filter(|(o, keys)| split[*o].address_live || keys.len() as i64 >= split[*o].cells)
+        .filter(|(o, keys)| split[*o].address_live || cells(keys) >= split[*o].cells)
         .map(|(o, keys)| (split[o].base, keys))
         .collect()
 }
@@ -947,7 +950,10 @@ fn scan_objects(
                     let width = i64::from(kind.bytes());
                     if !*volatile && !consumed[i] {
                         dead_reads.push((i as u32, base));
-                    } else if *volatile || width > 8 || !is_in(cells, off, width) {
+                    } else if *volatile
+                        || width > 8 && !is_vector(*kind)
+                        || !is_in(cells, off, width)
+                    {
                         declined.insert(base);
                     } else {
                         accesses.push(Access {
@@ -974,7 +980,10 @@ fn scan_objects(
                 {
                     let off = off.wrapping_add(i64::from(*disp));
                     let width = i64::from(kind.object_bytes());
-                    if *volatile || width > 8 || !is_in(cells, off, width) {
+                    if *volatile
+                        || width > 8 && !is_vector_store(*kind)
+                        || !is_in(cells, off, width)
+                    {
                         declined.insert(base);
                     } else {
                         accesses.push(Access {
@@ -1400,7 +1409,11 @@ fn split_objects(
             let slot = if cellwise {
                 base + off / 8
             } else {
-                func.locals += 1;
+                let cells = cells_for(width);
+                func.locals += cells;
+                if cells > 1 {
+                    func.multi_cell_slots.push((-func.locals, cells));
+                }
                 -func.locals
             };
             assigned.insert((off, width), slot);
@@ -1574,8 +1587,8 @@ fn split_objects(
         }
     }
     // A fully split over-aligned object (C11 6.7.5) has no storage left to
-    // place: its fields are at most a machine word wide and live in plain
-    // slots, so its region record goes, and the region with the last one.
+    // place: its fields live in plain slots, so its region record goes, and
+    // the region with the last one.
     func.over_aligned
         .retain(|m| !slots_of.contains_key(&m.slot) || address_live.contains(&m.slot));
     if func.over_aligned.is_empty() {
@@ -1958,6 +1971,12 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                     for c in &e.copies {
                         let (addr, disp) = (src, c.off as i32);
                         let read = match (c.imm, c.from) {
+                            // Only a fill with zero covers a vector.
+                            (Some(_), _) if is_vector(c.load) => Inst::VecConst {
+                                imm: 0,
+                                kind: StoreKind::I64,
+                                bytes: c.load.bytes(),
+                            },
                             (Some(k), _) => Inst::Imm(k),
                             (None, Some(off)) => Inst::LoadLocal {
                                 off,
@@ -2037,9 +2056,25 @@ fn group_len(splits: &BTreeMap<u32, Expansion>, old: u32) -> u32 {
     }
 }
 
+fn is_vector(kind: LoadKind) -> bool {
+    matches!(kind, LoadKind::V128 | LoadKind::V256 | LoadKind::V512)
+}
+
+fn is_vector_store(kind: StoreKind) -> bool {
+    matches!(kind, StoreKind::V128 | StoreKind::V256 | StoreKind::V512)
+}
+
+/// The 8-byte cells that a field of `width` bytes takes.
+fn cells_for(width: i64) -> i64 {
+    (width + 7) / 8
+}
+
 /// Load / store kinds moving `width` bytes of a field, FP when `fp`.
 fn copy_kinds(width: i64, fp: bool) -> (LoadKind, StoreKind) {
     match (width, fp) {
+        (16, _) => (LoadKind::V128, StoreKind::V128),
+        (32, _) => (LoadKind::V256, StoreKind::V256),
+        (64, _) => (LoadKind::V512, StoreKind::V512),
         (4, true) => (LoadKind::F32, StoreKind::F32),
         (8, true) => (LoadKind::F64, StoreKind::F64),
         (1, _) => (LoadKind::U8, StoreKind::I8),

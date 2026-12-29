@@ -11385,6 +11385,9 @@ fn a_step_answers_a_test_of_the_count_before_it_and_of_its_sign() {
         ("long long", "n-- > 0"),
         ("int", "--n >= 0"),
         ("long long", "--n > -1"),
+        ("unsigned", "n--"),
+        ("unsigned", "n-- > 0"),
+        ("unsigned long long", "n-- >= 1"),
     ] {
         let src = format!(
             "unsigned f(const unsigned char *p, {ty} n) {{ unsigned a = 1, b = 0;\n\

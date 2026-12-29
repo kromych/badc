@@ -23,7 +23,8 @@
 //! incoming included, and the driver in [`super::simplify_branches`]
 //! alternates this pass with the prune to a fixed point.
 
-use crate::badc_codegen::ir::{BlockId, FunctionSsa, Inst, Terminator};
+use super::drop_redundant_extend::compute_high_observed;
+use crate::badc_codegen::ir::{BlockId, FunctionSsa, Inst, Terminator, ValueId};
 
 /// Fold every constant-condition terminator in `func`. Returns whether
 /// any terminator changed, so a driver can iterate with the prune.
@@ -252,7 +253,7 @@ pub(crate) fn fold_converging_arms(func: &mut FunctionSsa) -> bool {
 /// symbol address, a range-settled comparison), so stripping it any
 /// earlier starves them.
 pub(crate) fn strip_zero_test_conds(func: &mut FunctionSsa) -> bool {
-    use crate::badc_codegen::ir::{BinOp, LoadKind};
+    use crate::badc_codegen::ir::BinOp;
     use crate::badc_codegen::ssa::operands::{compute_use_counts, for_each_operand};
     // `(lhs, negate)` when `v` is an integer zero test of `lhs`;
     // `negate` for the `==` form, which inverts the branch sense.
@@ -282,23 +283,10 @@ pub(crate) fn strip_zero_test_conds(func: &mut FunctionSsa) -> bool {
         Some((lhs, negate, super::narrow::is_cmp32(&func.cmp32, v)))
     };
     let mut uses = compute_use_counts(func);
-    let low_word_of =
-        |func: &FunctionSsa, uses: &[u32], v: crate::badc_codegen::ir::ValueId| match func
-            .insts
-            .get(v as usize)?
-        {
-            Inst::Extend {
-                value,
-                kind: LoadKind::I32 | LoadKind::U32,
-                ..
-            }
-            | Inst::BinopI {
-                op: BinOp::And,
-                lhs: value,
-                rhs_imm: 0xFFFF_FFFF,
-            } if uses[v as usize] == 1 => Some((*value, false, true)),
-            _ => None,
-        };
+    let low_word_of = |func: &FunctionSsa, uses: &[u32], v: ValueId| {
+        let word = extended_word(func.insts.get(v as usize)?)?;
+        (uses[v as usize] == 1).then_some((word, false, true))
+    };
     let mut changed = false;
     for bidx in 0..func.blocks.len() {
         // Chains (`(x != 0) != 0`) resolve one link per round; the
@@ -531,6 +519,24 @@ pub(crate) fn low_word_xor_to_compare(func: &mut FunctionSsa, is_x86: bool) -> b
     changed
 }
 
+/// The value whose low word `inst` extends to 64 bits.
+fn extended_word(inst: &Inst) -> Option<ValueId> {
+    use crate::badc_codegen::ir::{BinOp, LoadKind};
+    match *inst {
+        Inst::Extend {
+            value,
+            kind: LoadKind::I32 | LoadKind::U32,
+            ..
+        }
+        | Inst::BinopI {
+            op: BinOp::And,
+            lhs: value,
+            rhs_imm: 0xFFFF_FFFF,
+        } => Some(value),
+        _ => None,
+    }
+}
+
 /// A branch on a counter `x` whose block computes its decrement `y = x - 1`
 /// tests `y` instead when nothing else reads `x` past `y` and `x` is not live
 /// out of the block. `x` then ends at `y`, so the two share a register, and the
@@ -538,9 +544,10 @@ pub(crate) fn low_word_xor_to_compare(func: &mut FunctionSsa, is_x86: bool) -> b
 /// signed numbers `x > 0` is `y <u m` with the greatest number `m` of their
 /// width; this takes the place of a comparison only right behind `y`, where the
 /// flags answer it. Runs after [`strip_zero_test_conds`]: a low-word test
-/// compares the low words.
+/// compares the low words. So does the test of an `x` that is the extension of
+/// a low word, and `y` steps that word itself if nothing reads more of `y`.
 pub(crate) fn test_decrements(func: &mut FunctionSsa) {
-    use crate::badc_codegen::ir::{BinOp, NO_VALUE, ValueId};
+    use crate::badc_codegen::ir::{BinOp, NO_VALUE};
     use crate::badc_codegen::passes::narrow::is_cmp32;
     use crate::badc_codegen::ssa::liveness::{self, AT_END};
     use crate::badc_codegen::ssa::mem2reg::{predecessors, successors};
@@ -604,6 +611,9 @@ pub(crate) fn test_decrements(func: &mut FunctionSsa) {
     let preds = predecessors(func);
     let mut ins: alloc::vec::Vec<Insertion> = alloc::vec::Vec::new();
     let mut tests: alloc::vec::Vec<(BlockId, bool, Option<ValueId>)> = alloc::vec::Vec::new();
+    let mut high_read: Option<alloc::vec::Vec<bool>> = None;
+    // The decrements that step the word under an extension, with that word.
+    let mut of_word: alloc::vec::Vec<(ValueId, ValueId)> = alloc::vec::Vec::new();
     for Test {
         block: b,
         x,
@@ -612,7 +622,8 @@ pub(crate) fn test_decrements(func: &mut FunctionSsa) {
     } in cand
     {
         let us = &uses[&x];
-        let mut past_y = (us.iter()).filter(|&&(ub, at)| ub == b && at > y);
+        let reads = |at: u32| at > y && (at == AT_END || !silent(at));
+        let mut past_y = (us.iter()).filter(|&&(ub, at)| ub == b && reads(at));
         let reader = compare.unwrap_or(AT_END);
         if past_y.next().is_some_and(|&(_, at)| at != reader) || past_y.next().is_some() {
             continue;
@@ -627,9 +638,14 @@ pub(crate) fn test_decrements(func: &mut FunctionSsa) {
         if succs.iter().any(|&s| into[s as usize]) {
             continue;
         }
+        let word = extended_word(&func.insts[x as usize]).filter(|_| {
+            let read = high_read.get_or_insert_with(|| compute_high_observed(func));
+            compare.is_none() && !read[y as usize]
+        });
+        of_word.extend(word.map(|word| (y, word)));
         let low_word = match compare {
             Some(c) => is_cmp32(&func.cmp32, c),
-            None => func.low_word_tests.get(b as usize) == Some(&true),
+            None => word.is_some() || func.low_word_tests.get(b as usize) == Some(&true),
         };
         let greatest = crate::badc_codegen::ssa::emit_common::greatest(low_word);
         let (op, rhs_imm) = match compare.map(|c| &func.insts[c as usize]) {
@@ -656,6 +672,11 @@ pub(crate) fn test_decrements(func: &mut FunctionSsa) {
         return;
     }
     let rewrite = tape::insert(func, &ins);
+    for (y, word) in of_word {
+        if let Inst::BinopI { lhs, .. } = &mut func.insts[rewrite.remap[y as usize] as usize] {
+            *lhs = rewrite.remap[word as usize];
+        }
+    }
     for (j, &(b, low_word, compare)) in tests.iter().enumerate() {
         let c = rewrite.ids[j];
         if let Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } =

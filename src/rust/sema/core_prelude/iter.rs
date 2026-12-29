@@ -913,7 +913,8 @@ pub mod iter {
     pub unsafe trait TrustedLen: Iterator {}
 
     /// An iterator that makes at most one item of each element that a vector has given away. A
-    /// vector can take the items in the memory of the elements.
+    /// vector can take the items in the memory of the elements. One that holds an item, such as
+    /// `Peekable`, is none: a clone of it has the item, but no element for it.
     pub(crate) unsafe trait InPlace: Iterator {
         type Element;
         fn source(&mut self) -> &mut crate::vec::IntoIter<Self::Element>;
@@ -3023,7 +3024,6 @@ mod __iter_adapters {
         SkipWhile<I, F> where F: FnMut(&I::Item) -> bool;
         Scan<I, St, F> (B) where F: FnMut(&mut St, I::Item) -> Option<B>;
         Enumerate<I>;
-        Peekable<I>;
         Skip<I>;
         Take<I>;
     }

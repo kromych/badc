@@ -700,7 +700,11 @@ through it. Including `<math.h>` without calling into it leaves no `DT_NEEDED`
 entry, as `ld --as-needed` would. A `#pragma dylib` in the program's own source
 is always recorded as a load-time dependency. That is how a program names a
 library it reaches only through runtime lookup, such as a framework whose
-initializer has to run before `dlsym` or `objc_getClass` finds a name.
+initializer has to run before `dlsym` or `objc_getClass` finds a name. A
+Mach-O image also loads each library and framework that the command or a
+Rust `#[link]` attribute names, in that order, as with ld64;
+`-dead_strip_dylibs` leaves out those that no import binds through. An ELF or
+PE image does so without an option.
 
 ### The Windows C runtime
 

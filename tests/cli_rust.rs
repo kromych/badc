@@ -1863,6 +1863,14 @@ unsafe extern "C" {
     fn sqlite3_libversion_number() -> i32;
 }
 
+#[link(name = "objc")]
+unsafe extern "C" {
+    fn objc_getClass(name: *const std::ffi::c_char) -> *const u8;
+}
+
+#[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {}
+
 fn main() {
     // 1. Populated linkme-style distributed slice with fn pointers across modules.
     let start = &raw const SLICE_START as usize;
@@ -1913,6 +1921,9 @@ fn main() {
     // 5. libsqlite3.dylib auto-linked from #[link(name = "sqlite3")].
     let sq_ver = unsafe { sqlite3_libversion_number() };
     assert!(sq_ver >= 3_000_000);
+
+    // 6. A framework of which the program uses no symbol, but a class by its name.
+    assert!(!unsafe { objc_getClass(c"NSWindow".as_ptr()) }.is_null());
 }
 "#,
     )

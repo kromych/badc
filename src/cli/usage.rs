@@ -166,6 +166,9 @@ Multi-TU knobs:
                            Library/Frameworks under --sysroot.
   -framework <name>        Link the Mach-O framework `<name>`: its
                            `.tbd` stub, else its library.
+  -dead_strip_dylibs       ld64's: a Mach-O image loads only the
+                           libraries that a reference needs, not each
+                           one that the command names.
   -u <symbol>, -u<symbol>, --undefined=<symbol>
                            Treat <symbol> as referenced, so the archive
                            member defining it joins the link.

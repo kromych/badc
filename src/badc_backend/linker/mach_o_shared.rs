@@ -35,6 +35,7 @@ use crate::badc_codegen::error::C5Error;
 use super::link_err;
 use super::mach_o_object::mach_o_machine;
 use super::object::{NativeMachine, SharedLibrary};
+use crate::badc_codegen::DylibLoad;
 use crate::badc_codegen::diag::Code;
 
 /// The tag this module's diagnostics carry.
@@ -97,7 +98,7 @@ pub fn parse_mach_o_loader(bytes: &[u8]) -> Result<SharedLibrary, C5Error> {
         ));
     }
     let mut lib = parse_exports(bytes)?;
-    lib.main_executable = true;
+    lib.load = DylibLoad::MainExecutable;
     Ok(lib)
 }
 
@@ -211,7 +212,7 @@ fn parse_exports(bytes: &[u8]) -> Result<SharedLibrary, C5Error> {
         export_symbols,
         export_versions: alloc::collections::BTreeMap::new(),
         from_image: true,
-        main_executable: false,
+        load: Default::default(),
         export_ordinals: Default::default(),
         export_hints: Default::default(),
         references: Default::default(),
@@ -464,7 +465,7 @@ pub fn parse_tbd_with_reexports(
         export_symbols,
         export_versions: alloc::collections::BTreeMap::new(),
         from_image: true,
-        main_executable: false,
+        load: Default::default(),
         export_ordinals: Default::default(),
         export_hints: Default::default(),
         references: Default::default(),
@@ -856,7 +857,7 @@ mod tests {
         assert!(!is_mach_o_dylib(&exe));
         assert!(parse_mach_o_dylib(&exe).is_err());
         // An executable is read as a bundle's loader, and a dylib is not.
-        assert!(parse_mach_o_loader(&exe).is_ok_and(|l| l.main_executable));
+        assert!(parse_mach_o_loader(&exe).is_ok_and(|l| l.load == DylibLoad::MainExecutable));
         assert!(parse_mach_o_loader(&dylib("/usr/lib/x.dylib", &[], false)).is_err());
     }
 

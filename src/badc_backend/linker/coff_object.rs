@@ -1754,7 +1754,7 @@ pub fn import_libraries(members: &[ImportMember]) -> Vec<super::object::SharedLi
                 references: Default::default(),
                 protected_exports: Default::default(),
                 from_image: true,
-                main_executable: false,
+                load: Default::default(),
                 export_ordinals: Default::default(),
                 export_hints: Default::default(),
             });

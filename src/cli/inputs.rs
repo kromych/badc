@@ -635,7 +635,7 @@ fn ingest_linker_input(
         Some(s) => s,
         None => &bytes,
     };
-    let lib = if bytes.starts_with(b"!<arch>\n") || bytes.starts_with(b"!<thin>\n") {
+    let mut lib = if bytes.starts_with(b"!<arch>\n") || bytes.starts_with(b"!<thin>\n") {
         inputs.archives.push(path.to_string());
         inputs.ordered.push(LinkInput::Archive {
             path: path.to_string(),
@@ -667,6 +667,7 @@ fn ingest_linker_input(
         inputs.ordered.push(LinkInput::Group(false));
         return Ok(());
     };
+    lib.load = badc::DylibLoad::Always;
     inputs.shared_libs.push(lib);
     inputs.shared_lib_paths.push(path.to_string());
     inputs

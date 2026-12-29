@@ -935,7 +935,7 @@ fn open_c_library_parts(libc: &crate::badc_backend::linker::TargetCLibrary, unit
                 dylibs.push(crate::badc_codegen::ResolvedDylib {
                     name: String::from(path),
                     path: String::from(path),
-                    main_executable: false,
+                    load: Default::default(),
                 });
             }
         }

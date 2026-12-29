@@ -1400,8 +1400,7 @@ pub fn build_multi_unit(
         export_all: export_all || binary_kind.is_shared(),
         export_data: export_all || binary_kind.is_shared(),
         format: target.binary_format(),
-        delay_load: Vec::new(),
-        guard_cf: false,
+        ..LinkOptions::default()
     };
 
     let mut merged = link_native_objects_with(&objs, &shared_libs, &link_opts)

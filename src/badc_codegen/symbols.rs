@@ -155,6 +155,18 @@ pub struct DwarfDataReloc {
     pub width: u8,
 }
 
+/// When a Mach-O image loads a library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DylibLoad {
+    /// If an import binds to it, as an ELF or a PE image does.
+    #[default]
+    IfUsed,
+    /// In any case, for a command names the library.
+    Always,
+    /// Never: the library is the executable that loads the image, a bundle.
+    MainExecutable,
+}
+
 /// One resolved dylib the program needs at load time. Distinct from
 /// [`crate::badc_codegen::program::DylibSpec`] in that this only contains the
 /// dylibs whose bindings the program *uses* -- declaring `<windows.h>`
@@ -168,9 +180,9 @@ pub struct ResolvedDylib {
     /// Loader-search-name or filesystem path. Goes verbatim into the
     /// LC_LOAD_DYLIB / DT_NEEDED / IMAGE_IMPORT_DESCRIPTOR Name field.
     pub path: String,
-    /// The executable a Mach-O bundle loads into: its imports bind to the
-    /// main executable, and no load command names it.
-    pub main_executable: bool,
+    /// The imports of [`DylibLoad::MainExecutable`] bind to the main executable,
+    /// and no load command names it.
+    pub load: DylibLoad,
 }
 
 impl ResolvedDylib {
@@ -197,7 +209,7 @@ impl ResolvedDylib {
         ResolvedDylib {
             name: name.to_string(),
             path: path.to_string(),
-            main_executable: false,
+            load: Default::default(),
         }
     }
 }
@@ -319,7 +331,7 @@ impl ResolvedImports {
                 self.dylibs.push(ResolvedDylib {
                     name: spec.name.clone(),
                     path: spec.path.clone(),
-                    main_executable: false,
+                    load: Default::default(),
                 });
                 self.dylibs.len() - 1
             }
@@ -384,7 +396,7 @@ impl ResolvedImports {
             .map(|s| ResolvedDylib {
                 name: s.name.clone(),
                 path: s.path.clone(),
-                main_executable: false,
+                load: Default::default(),
             })
             .unwrap_or_else(|| ResolvedDylib::runtime_default(target));
         self.dylibs.push(dylib);
@@ -442,7 +454,7 @@ impl ResolvedImports {
                     dylibs.push(ResolvedDylib {
                         name: spec.name.clone(),
                         path: spec.path.clone(),
-                        main_executable: false,
+                        load: Default::default(),
                     });
                     dylibs.len() - 1
                 }
@@ -491,7 +503,7 @@ impl ResolvedImports {
                         dylibs.push(ResolvedDylib {
                             name: spec.name.clone(),
                             path: spec.path.clone(),
-                            main_executable: false,
+                            load: Default::default(),
                         });
                         dylibs.len() - 1
                     }
@@ -520,7 +532,7 @@ impl ResolvedImports {
                 dylibs.push(ResolvedDylib {
                     name: spec.name.clone(),
                     path: spec.path.clone(),
-                    main_executable: false,
+                    load: Default::default(),
                 });
             }
         }

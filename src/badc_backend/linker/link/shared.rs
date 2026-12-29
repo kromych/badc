@@ -4,6 +4,7 @@ use super::{
     BTreeMap, C5Error, Code, Cow, Link, MODULE, MergedDylibs, String, Supplier, ToString, Vec,
     format, link_err, supplier,
 };
+use crate::badc_codegen::DylibLoad;
 
 impl<'a> Link<'a> {
     /// The `DT_NEEDED` list and the import->dylib map. Declared paths
@@ -22,7 +23,8 @@ impl<'a> Link<'a> {
     /// nothing bound through, so a bare `#include <math.h>` does not
     /// reach here. A `-l` shared library the objects did not declare
     /// joins only when its exports satisfy a reference, which is what
-    /// `ld --as-needed`, the default on most distributions, records.
+    /// `ld --as-needed`, the default on most distributions, records. ld64
+    /// records each one, unless `-dead_strip_dylibs` is given.
     pub(super) fn merge_dylibs(&self) -> Result<MergedDylibs, C5Error> {
         let mut declared: Vec<&str> = Vec::new();
         let mut seen_dylibs: crate::hash::HashSet<&str> = crate::hash::HashSet::default();
@@ -153,10 +155,16 @@ impl<'a> Link<'a> {
                 copied.push((name, at, version));
             }
         }
+        // The program may look by name for what a library has.
+        if self.loads_named {
+            let named = self.shared_libs.iter().zip(&shlib_declared);
+            let named = named.filter(|(l, _)| l.load == DylibLoad::Always);
+            named.for_each(|(_, at)| at.iter().for_each(|&i| bound[i] = true));
+        }
         // A bundle's loader goes last: it takes no load command, so the
         // libraries ahead of it keep their ordinals.
         let main = (self.shared_libs.iter().zip(&shlib_declared))
-            .find_map(|(l, at)| at.filter(|_| l.main_executable));
+            .find_map(|(l, at)| at.filter(|_| l.load == DylibLoad::MainExecutable));
         // The loader searches the list in order (gABI, "Shared Object
         // Dependencies"): the link's libraries keep link order ahead of
         // those only objects declare, as GNU ld lists a command line's

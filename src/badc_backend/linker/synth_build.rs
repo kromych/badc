@@ -54,9 +54,9 @@ use crate::badc_codegen::library_fns::LibraryFn;
 use crate::badc_codegen::program::{CodeReloc, DataReloc, ExportedFunction, Program};
 use crate::badc_codegen::target::Target;
 use crate::badc_codegen::{
-    AddrPart, Build, CopyRelocReq, DataFixup, DynamicExport, DynamicExportSection, ElfImageOptions,
-    EmitStream, EmitTarget, EmittedFinalReloc, ExecForm, FuncFixup, GotFixup, ImportKind,
-    OutputKind, ResolvedDylib, ResolvedImport, ResolvedImports,
+    AddrPart, Build, CopyRelocReq, DataFixup, DylibLoad, DynamicExport, DynamicExportSection,
+    ElfImageOptions, EmitStream, EmitTarget, EmittedFinalReloc, ExecForm, FuncFixup, GotFixup,
+    ImportKind, OutputKind, ResolvedDylib, ResolvedImport, ResolvedImports,
 };
 
 use super::link::{
@@ -1232,7 +1232,10 @@ fn synth_imports(merged: &MergedNative, target: Target) -> Result<ResolvedImport
             .map(|(i, path)| ResolvedDylib {
                 name: dylib_name_from_path(path),
                 path: path.clone(),
-                main_executable: merged.main_executable == Some(i as u32),
+                load: match merged.main_executable == Some(i as u32) {
+                    true => DylibLoad::MainExecutable,
+                    false => DylibLoad::Always,
+                },
             })
             .collect()
     };

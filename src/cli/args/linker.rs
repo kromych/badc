@@ -120,7 +120,7 @@ impl Parser {
             s if s.len() > 2
                 && s.starts_with("-O")
                 && s[2..].bytes().all(|b| b.is_ascii_digit()) => {}
-            // The link records a `-l` shared library only when it
+            // An ELF image names a `-l` shared library only when it
             // satisfies a reference, which is what `--as-needed` asks for.
             "--as-needed" => {}
             "-v" => self.verbose_ld = true,
@@ -282,6 +282,7 @@ impl Parser {
             "--emit-relocs" => link.emit_relocs = true,
             "--no-dynamic-linker" => link.no_interp = true,
             "--gc-sections" | "-dead_strip" => link.gc_sections = Some(true),
+            "-dead_strip_dylibs" => link.dead_strip_dylibs = true,
             "--no-gc-sections" => link.gc_sections = Some(false),
             // GNU ld's `--out-implib`: a PE DLL's import library, as link.exe
             // writes beside the DLL.

@@ -429,6 +429,8 @@ pub(crate) struct Link {
     /// `-F<dir>`: the directories `-framework` searches ahead of the
     /// sysroot's.
     pub(crate) framework_paths: Vec<String>,
+    /// `-dead_strip_dylibs`: no load command for a library that nothing refers to.
+    pub(crate) dead_strip_dylibs: bool,
     /// `-T` / `--script`: switches to the per-input-section engine.
     pub(crate) script_path: Option<PathBuf>,
     pub(crate) orphan_handling: badc::OrphanHandling,
@@ -572,6 +574,7 @@ impl Default for Link {
             bundle_loader: None,
             library_paths: Vec::new(),
             framework_paths: Vec::new(),
+            dead_strip_dylibs: false,
             script_path: None,
             orphan_handling: badc::OrphanHandling::Place,
             build_id: badc::BuildId::None,
@@ -800,6 +803,11 @@ impl Cli {
                      --stack-size / --allow-undefined",
                 ),
                 "it shapes a WebAssembly module",
+            )
+        } else if !mach_o && link.dead_strip_dylibs {
+            (
+                String::from("-dead_strip_dylibs"),
+                "it is ld64's, for a Mach-O image",
             )
         } else if !mach_o && link.undefined.is_some() {
             (

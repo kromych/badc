@@ -4096,6 +4096,85 @@ fn a_weak_import_from_a_dylib_reads_zero_when_the_dylib_lacks_it() {
     assert_eq!(status.code(), Some(42), "without the dylib's names");
 }
 
+/// A Mach-O image loads each library and framework that the command names, in
+/// its order, as with ld64: a program may look by name for what nothing in it
+/// refers to. `-dead_strip_dylibs` leaves out those without a reference, as an
+/// ELF image does.
+#[test]
+fn a_mach_o_image_loads_each_named_library() {
+    let dir = tempdir("macho-named-libraries");
+    let framework = "Dep.framework/Versions/A";
+    std::fs::create_dir_all(dir.join(framework)).expect("create the framework");
+    for (name, library) in [
+        ("one", "libone.dylib"),
+        ("two", "Dep.framework/Versions/A/Dep"),
+    ] {
+        let source = format!("{name}.c");
+        write_source(
+            &dir,
+            &source,
+            &format!("int {name}(void) {{ return 1; }}\n"),
+        );
+        run(
+            Command::new(badc())
+                .args(["--target=macos-aarch64", "--shared", "--export-all"])
+                .args([&source, "-o", library])
+                .current_dir(&dir),
+            "library",
+        );
+    }
+    std::fs::copy(
+        dir.join(framework).join("Dep"),
+        dir.join("Dep.framework/Dep"),
+    )
+    .unwrap();
+    write_source(
+        &dir,
+        "main.c",
+        "#include <dlfcn.h>\n\
+         int main(void) { return !!dlsym(RTLD_DEFAULT, \"one\") + !!dlsym(RTLD_DEFAULT, \"two\"); }\n",
+    );
+    for (options, wanted) in [
+        (
+            &["-framework", "Dep", "-lone"][..],
+            &["Dep", "libone.dylib"][..],
+        ),
+        (&["-lone", "-framework", "Dep"], &["libone.dylib", "Dep"]),
+        (
+            &["-lone", "-framework", "Dep", "-Wl,-dead_strip_dylibs"],
+            &[],
+        ),
+    ] {
+        run(
+            Command::new(badc())
+                .args([
+                    "--target=macos-aarch64",
+                    "main.c",
+                    "-L.",
+                    "-F.",
+                    "-o",
+                    "prog",
+                ])
+                .args(options)
+                .current_dir(&dir),
+            "link",
+        );
+        let image = std::fs::read(dir.join("prog")).expect("read prog");
+        let libraries = macho_libraries(&image);
+        let named = libraries
+            .iter()
+            .filter_map(|(_, name)| name.strip_prefix("@rpath/"));
+        assert_eq!(named.collect::<Vec<_>>(), wanted, "{options:?}");
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            let paths = format!("{0}:{0}/Dep.framework", dir.display());
+            let mut program = Command::new(dir.join("prog"));
+            program.env("DYLD_LIBRARY_PATH", paths);
+            let status = program.status().expect("run prog").code();
+            assert_eq!(status, Some(wanted.len() as i32), "{options:?}");
+        }
+    }
+}
+
 /// A link input whose suffix names no kind, such as `X.OBJ`, `libx.LIB` or a
 /// versioned `libx.so.1`, is read by content; a text file or a missing one
 /// is still refused by name.
@@ -26170,6 +26249,41 @@ fn input_call_frame_tables_reach_the_image() {
             );
         }
     }
+}
+
+/// The load commands of a Mach-O image, each with its place in the file.
+fn macho_commands(bytes: &[u8]) -> Vec<(u32, usize)> {
+    let u32at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+    let mut at = 32;
+    let commands = (0..u32at(16)).map(|_| {
+        let command = (u32at(at), at);
+        at += u32at(at + 4) as usize;
+        command
+    });
+    let commands: Vec<_> = commands.collect();
+    assert_eq!(
+        at,
+        32 + u32at(20) as usize,
+        "the header has the size of the commands"
+    );
+    commands
+}
+
+/// The string at an offset of a file.
+fn text_at(bytes: &[u8], at: usize) -> String {
+    let end = bytes[at..].iter().position(|&b| b == 0).unwrap() + at;
+    String::from_utf8_lossy(&bytes[at..end]).into_owned()
+}
+
+const LC_LOAD_DYLIB: u32 = 0xC;
+
+/// The libraries that a Mach-O image loads, each with its load command.
+fn macho_libraries(bytes: &[u8]) -> Vec<(u32, String)> {
+    let commands = macho_commands(bytes).into_iter();
+    let loads = commands.filter(|&(command, _)| command == LC_LOAD_DYLIB);
+    loads
+        .map(|(command, at)| (command, text_at(bytes, at + 24)))
+        .collect()
 }
 
 /// `(segment, section)` pairs of a Mach-O image, in declaration order.

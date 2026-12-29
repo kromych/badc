@@ -8,6 +8,7 @@ use super::{
     TLV_DESCRIPTOR_SIZE, Vec, build_version, format, id_dylib, load_dylib, load_dylinker, round_up,
     tlv_storage_present, tlv_storage_sizes, uuid_command,
 };
+use crate::badc_codegen::DylibLoad;
 
 impl<'a> MachOWriter<'a> {
     /// Whether the image lays out a thread-local template: a descriptor
@@ -139,7 +140,7 @@ impl<'a> MachOWriter<'a> {
             .imports
             .dylibs
             .iter()
-            .filter(|d| !d.main_executable)
+            .filter(|d| d.load != DylibLoad::MainExecutable)
             .map(|d| load_dylib(&d.path))
             .collect();
         // dyld refuses an image built against SDK 15.4 or later that loads

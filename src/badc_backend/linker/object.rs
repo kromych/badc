@@ -16,6 +16,7 @@ use crate::badc_backend::object::elf_abi::{
 // public surface, so the lints would still surface; gating
 // module-wide keeps the build clean.
 
+use crate::badc_codegen::DylibLoad;
 use crate::badc_codegen::diag::Code;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -266,10 +267,8 @@ pub struct SharedLibrary {
     /// -- carries no version data of its own, so the link must not read
     /// the absence of a version as the library stating none.
     pub from_image: bool,
-    /// Whether this is the executable a bundle loads into
-    /// (`-bundle_loader`): an import it supplies binds to the main
-    /// executable, which the image names in no load command.
-    pub main_executable: bool,
+    /// When a Mach-O image loads the library.
+    pub load: DylibLoad,
 }
 
 impl SharedLibrary {
@@ -291,7 +290,7 @@ impl SharedLibrary {
             references: Default::default(),
             protected_exports: Default::default(),
             from_image: false,
-            main_executable: false,
+            load: Default::default(),
         }
     }
 }
@@ -315,7 +314,7 @@ pub fn parse_shared_library(bytes: &[u8]) -> Result<SharedLibrary, C5Error> {
         export_symbols: alloc::collections::BTreeMap::new(),
         export_versions: crate::badc_backend::object::so_versions::parse_export_versions(bytes),
         from_image: true,
-        main_executable: false,
+        load: Default::default(),
         export_ordinals: Default::default(),
         export_hints: Default::default(),
         references: image.references,

@@ -1993,6 +1993,7 @@ fn emit_image(cli: &Cli, image: ImageInputs, stats: &mut LinkStats) {
         format: cli.target.binary_format(),
         delay_load: cli.link.delay_load.clone(),
         guard_cf: cli.link.pe.guard_cf,
+        dead_strip_dylibs: cli.link.dead_strip_dylibs,
     };
     let mut merged = match badc::link_native_objects_with(image.objs, image.shared_libs, &opts) {
         Ok(m) => m,

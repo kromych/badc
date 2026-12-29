@@ -11,7 +11,7 @@ mod segments;
 
 use super::code_signature;
 use crate::badc_codegen::diag::Code;
-use crate::badc_codegen::{EhFrameTarget, PointerSlot};
+use crate::badc_codegen::{DylibLoad, EhFrameTarget, PointerSlot};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -1357,7 +1357,7 @@ impl BindSource {
             BindSource::Flat
         } else if dylibs
             .get(imp.dylib_index)
-            .is_some_and(|d| d.main_executable)
+            .is_some_and(|d| d.load == DylibLoad::MainExecutable)
         {
             BindSource::MainExecutable
         } else {
@@ -2167,7 +2167,7 @@ mod tests {
             dylibs: vec![ResolvedDylib {
                 name: "libc".into(),
                 path: "/usr/lib/libSystem.B.dylib".into(),
-                main_executable: false,
+                load: Default::default(),
             }],
         };
         build.abi = crate::badc_codegen::Target::MacOSAarch64.abi();
@@ -2643,12 +2643,12 @@ mod tests {
             ResolvedDylib {
                 name: "libfoo".into(),
                 path: "/usr/lib/libfoo.dylib".into(),
-                main_executable: false,
+                load: Default::default(),
             },
             ResolvedDylib {
                 name: "libSystem".into(),
                 path: "/usr/lib/libSystem.B.dylib".into(),
-                main_executable: false,
+                load: Default::default(),
             },
         ];
         assert_eq!(tlv_bootstrap_ordinal(&dylibs).unwrap(), 2);
@@ -2700,7 +2700,7 @@ mod tests {
             .map(|i| ResolvedDylib {
                 name: format!("lib{i}"),
                 path: format!("/lib{i}.dylib"),
-                main_executable: false,
+                load: Default::default(),
             })
             .collect();
         let imports = ResolvedImports {
@@ -2745,12 +2745,12 @@ mod tests {
             ResolvedDylib {
                 name: "libSystem".into(),
                 path: "/usr/lib/libSystem.B.dylib".into(),
-                main_executable: false,
+                load: Default::default(),
             },
             ResolvedDylib {
                 name: "host".into(),
                 path: "host".into(),
-                main_executable: true,
+                load: DylibLoad::MainExecutable,
             },
         ];
         assert_eq!(import_library_ordinal(&sample_import(0, false), &dylibs), 1);

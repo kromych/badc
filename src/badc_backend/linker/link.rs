@@ -264,7 +264,8 @@ pub struct MergedNative {
     /// [`NativeObject::dylibs`] (the `#pragma dylib` paths the
     /// .o writer recorded) and from each `-l` shared library's
     /// SONAME, deduped on full path with insertion order preserved
-    /// across units. Holds only the libraries an import binds through.
+    /// across units. Holds only the libraries an import binds through and,
+    /// for a Mach-O image, those that a command names.
     pub dylibs: Vec<String>,
     /// The entry of [`Self::dylibs`] that is the executable a bundle
     /// loads into, always the last.
@@ -1375,6 +1376,9 @@ pub struct LinkOptions {
     pub delay_load: Vec<String>,
     /// `--guard-cf`: collect a PE image's valid indirect-call targets.
     pub guard_cf: bool,
+    /// `-dead_strip_dylibs`: a Mach-O image loads none of the libraries that a
+    /// command names if no import binds to it, as an ELF or a PE image does.
+    pub dead_strip_dylibs: bool,
 }
 
 /// [`link_native_objects_with_shared_libs`] under `opts`.
@@ -1598,6 +1602,8 @@ struct Link<'a> {
     groups: SectionGroups,
     /// A Mach-O image: a binding's host symbol carries the C underscore.
     mach_o: bool,
+    /// The image loads each library that a command names.
+    loads_named: bool,
     /// The image runs `.init` / `.fini` code: an ELF one.
     init_fini: bool,
     /// COFF COMDAT groups' sections, and those selection displaced.
@@ -1794,6 +1800,7 @@ impl<'a> Link<'a> {
             pe_image: opts.format == BinaryFormat::Pe,
             groups: SectionGroups::new(objs, opts.format == BinaryFormat::Pe)?,
             mach_o: opts.format == BinaryFormat::MachO,
+            loads_named: opts.format == BinaryFormat::MachO && !opts.dead_strip_dylibs,
             init_fini: opts.format == BinaryFormat::Elf,
             comdats: super::comdat::select_coff(objs)?,
             preemptible: crate::hash::HashSet::default(),

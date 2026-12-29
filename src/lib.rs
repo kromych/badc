@@ -179,13 +179,13 @@ pub use badc_codegen::asm::{AssemblerOptions, assemble};
 pub use badc_codegen::use_jobserver;
 pub use badc_codegen::{
     Aarch64ExtError, Aarch64Features, AllocationStats, AutoInclude, BinaryFormat, BuildId, C5Error,
-    CExport, CodeModel, DEFAULT_SSP_BUFFER_SIZE, ElfClass, ElfImageOptions, ExecForm, FixedReg,
-    FixedRegs, GuardSeg, GuardSymbol, Hardening, IndirectBranch, LentThreads, MachOImageOptions,
-    NativeOptions, OutputKind, PatchableEntry, PeImageOptions, Profiling, Program,
-    SYSV_TLS_GUARD_OFFSET, StackGuard, StackProtect, StackProtector, StructDef, StructField,
-    SymVisibility, Target, VariableInfo, X86ExtOption, X86Features, allocation_stats, diag,
-    fixed_register, mach_o_symbol_name, set_backend_threads, set_thread_budget, set_worker_stack,
-    stack_guard_sysreg,
+    CExport, CodeModel, DEFAULT_SSP_BUFFER_SIZE, DylibLoad, ElfClass, ElfImageOptions, ExecForm,
+    FixedReg, FixedRegs, GuardSeg, GuardSymbol, Hardening, IndirectBranch, LentThreads,
+    MachOImageOptions, NativeOptions, OutputKind, PatchableEntry, PeImageOptions, Profiling,
+    Program, SYSV_TLS_GUARD_OFFSET, StackGuard, StackProtect, StackProtector, StructDef,
+    StructField, SymVisibility, Target, VariableInfo, X86ExtOption, X86Features, allocation_stats,
+    diag, fixed_register, mach_o_symbol_name, set_backend_threads, set_thread_budget,
+    set_worker_stack, stack_guard_sysreg,
 };
 #[cfg(feature = "linker")]
 pub use badc_codegen::{Binding, DylibSpec, Linkage, Subsystem};

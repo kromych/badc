@@ -1676,7 +1676,7 @@ mod tests {
             dylibs: vec![ResolvedDylib {
                 name: "libc".into(),
                 path: "libc.so.6".into(),
-                main_executable: false,
+                load: Default::default(),
             }],
         };
         build.abi = crate::badc_codegen::Target::LinuxAarch64.abi();

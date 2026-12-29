@@ -209,7 +209,7 @@ fn main() {}
 use std::alloc::Layout;
 use std::hint::{self, black_box as bb};
 use std::num::NonZero;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::ptr::{self, NonNull};
 use std::{env, mem, slice};
 
@@ -299,9 +299,14 @@ fn main() {
         return println!("went on");
     }
     // A program without debug assertions can do anything.
-    for (n, (message, _)) in CASES.iter().enumerate().filter(|_| cfg!(debug_assertions)) {
-        let program = env::current_exe().unwrap();
-        let run = Command::new(program).arg(n.to_string()).output().unwrap();
+    let cases = CASES.iter().enumerate().filter(|_| cfg!(debug_assertions));
+    let runs = cases.map(|(n, (message, _))| {
+        let mut program = Command::new(env::current_exe().unwrap());
+        let program = program.arg(n.to_string()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        (n, message, program.spawn().unwrap())
+    });
+    for (n, message, run) in runs.collect::<Vec<_>>() {
+        let run = run.wait_with_output().unwrap();
         let text = String::from_utf8_lossy(&run.stderr);
         if !text.contains(message) || run.status.success() || !run.stdout.is_empty() {
             println!("{n}: {message}: {} {text}", run.status);

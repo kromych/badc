@@ -28,7 +28,8 @@ use std::time::{Duration, Instant};
 mod common;
 use common::TempDir;
 
-const TIME_LIMIT: Duration = Duration::from_secs(60);
+/// What a program that hangs gets. A virtual machine on a busy host needs a minute for some.
+const TIME_LIMIT: Duration = Duration::from_secs(300);
 
 enum Expected {
     Prints(String),
@@ -143,20 +144,27 @@ fn read(mut from: impl Read + Send + 'static) -> JoinHandle<String> {
 /// Whether the command succeeds, and what it writes to its output and to its error output.
 fn run(command: &mut Command) -> (bool, String, String) {
     let command = command.stdin(Stdio::null()).stdout(Stdio::piped());
-    let mut child = command.stderr(Stdio::piped()).spawn().expect("a program");
+    let child = command.stderr(Stdio::piped()).spawn();
+    let mut child = child.unwrap_or_else(|e| panic!("{command:?}: {e}"));
     let (out, err) = (child.stdout.take(), child.stderr.take());
     let (out, err) = (read(out.unwrap()), read(err.unwrap()));
     let start = Instant::now();
+    let mut is_late = false;
     let status = loop {
         if let Some(status) = child.try_wait().expect("a status") {
             break status;
         }
         if start.elapsed() > TIME_LIMIT {
+            is_late = true;
             let _ = child.kill();
         }
         std::thread::sleep(Duration::from_millis(2));
     };
-    (status.success(), out.join().unwrap(), err.join().unwrap())
+    let (out, mut err) = (out.join().unwrap(), err.join().unwrap());
+    if is_late {
+        err += &format!("\nnot done after {TIME_LIMIT:?}");
+    }
+    (status.success(), out, err)
 }
 
 impl Case {

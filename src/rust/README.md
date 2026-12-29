@@ -150,6 +150,8 @@ badc rejects:
 
 - types and borrows with which safe code can use a value after its end. The issues with the label
   [`upstream`](https://github.com/kromych/badc/issues?q=label%3Aupstream) describe them;
+- an impl of a trait of another crate for an associated type of a parameter, such as `T::Part`,
+  before the first type of the own crate: another crate can have an impl for the same type;
 - a place behind a pointer that has no value, such as `let _ = node.next` after a move of `node`;
 - a result with the lifetime of another parameter if `self` is a reference, also one to an alias;
 - a variable that turns out to be an `f32` as a variable argument, where C reads a `double`.

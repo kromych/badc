@@ -15,9 +15,7 @@ impl Sema {
         errors.extend(self.check_overlaps(None));
         // The library is several crates for the reference and one here.
         fn is_other(s: &Sema, mod_id: usize) -> bool {
-            let library = s.core_trait_id("marker", "Sized");
-            let library = library.map(|t| s.modules[s.traits[t.0 as usize].mod_id].crate_root);
-            Some(s.modules[mod_id].crate_root) != library
+            !s.is_library(s.crate_of(mod_id))
         }
         for i in 0..self.trait_impls.len() {
             errors.extend(self.check_impl_items(i));

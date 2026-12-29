@@ -534,6 +534,7 @@ impl Sema {
         }
         self.log_phase("bodies");
         self.lower_program();
+        self.check_known_impls();
         self.report_refused();
         self.no_errors()?;
         self.log_phase("lowered");

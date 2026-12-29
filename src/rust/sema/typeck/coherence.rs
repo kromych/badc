@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use super::super::{Sema, TraitId};
 use super::defs::Head;
 use super::select::{Binders, Cx, Holds};
-use super::ty::{AdtId, Arg, Args, Principal, Symbol, TraitRef, Ty, TyKind};
+use super::ty::{AdtId, Arg, Args, Principal, TraitRef, Ty, TyKind};
 use crate::hash::HashMap;
 use crate::rust::ast::{GenericParam, ImplBlock, Implementers, ItemKind};
 use crate::rust::diag::{Phase, RustError};
@@ -30,8 +30,8 @@ fn is_primitive(kind: &TyKind) -> bool {
 enum Place {
     /// This crate declares the type.
     Local,
-    /// Any type can be there: the parameter with this name.
-    Uncovered(Symbol),
+    /// Any type can be there: the parameter with this number, or an associated type of it.
+    Uncovered(u32),
     /// Nothing tells yet which type it is.
     Open,
     Foreign,
@@ -98,7 +98,11 @@ impl Sema {
                     }
                     _ => return Place::Foreign,
                 },
-                TyKind::Param(_, name) => return Place::Uncovered(*name),
+                TyKind::Param(..) | TyKind::Proj(..) => {
+                    let mut params = Vec::new();
+                    self.tys.params_of(ty, &mut params);
+                    return params.first().map_or(Place::Open, |&i| Place::Uncovered(i));
+                }
                 TyKind::Var(_) => return Place::Open,
                 _ => return Place::Foreign,
             };
@@ -188,20 +192,18 @@ impl Sema {
             return None;
         }
         let mut cx = Cx::new(self, &info.preds);
-        let written: Vec<Ty> = tr.args.iter().filter_map(Arg::ty).collect();
-        let types: Vec<Ty> = written.iter().map(|&ty| cx.normalize(ty)).collect();
+        let types = tr.args.iter().filter_map(Arg::ty);
+        let types: Vec<Ty> = types.map(|ty| cx.normalize(ty)).collect();
         let mut uncovered = None;
         let mut local = None;
-        for (&ty, &written) in types.iter().zip(&written) {
-            // rustc only warns of a parameter that an associated type stands for.
-            let is_written = !matches!(self.tys.kind(written), TyKind::Proj(..));
+        for &ty in &types {
             match self.place_of(root, ty) {
                 Place::Local => {
                     local = Some(ty);
                     break;
                 }
-                Place::Uncovered(param) if is_written => uncovered = uncovered.or(Some(param)),
-                Place::Uncovered(_) | Place::Open | Place::Foreign => {}
+                Place::Uncovered(param) => uncovered = uncovered.or(Some(param)),
+                Place::Open | Place::Foreign => {}
             }
         }
         let self_ty = types[0];
@@ -212,7 +214,8 @@ impl Sema {
             let span = declared.map_or(block.trait_span, GenericParam::span);
             Some(RustError::new(Phase::Sema, span, message))
         };
-        let uncovered = uncovered.map(|param| String::from(self.tys.name(param)));
+        let name_of = |i: u32| String::from(self.tys.name(info.generics.params[i as usize].name));
+        let uncovered = uncovered.map(name_of);
         match (uncovered, local) {
             (Some(param), Some(local)) => {
                 let hidden = Arg::Ty(self.tys.mk(TyKind::Var(0)));
@@ -251,6 +254,18 @@ impl Sema {
                 ))
             }
             (None, Some(_)) => None,
+        }
+    }
+
+    /// Reports the impls of other crates that selection has seen and that their crates cannot
+    /// have. Two such impls can be for one type without a crate that sees both.
+    pub(crate) fn check_known_impls(&mut self) {
+        let mut known = self.defs.known_trait_impls();
+        known.retain(|&i| !self.is_library(self.crate_of(self.trait_impls[i].mod_id)));
+        known.sort_unstable();
+        for i in known {
+            let error = self.orphan_error(i);
+            self.errors.extend(error);
         }
     }
 

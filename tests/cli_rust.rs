@@ -1102,6 +1102,55 @@ fn a_dependency_has_the_features_and_the_panics_of_the_program() {
     }
 }
 
+/// Each of two crates has an impl of a foreign trait for a type of the other, which neither sees.
+/// The first may not have it, as the parameter stands alone before the first local type
+/// (Reference, `items.impl.trait.orphan-rule`). A value would change its type between them.
+#[test]
+fn two_crates_have_no_impl_for_one_type() {
+    let dir = TempDir::new("badc-cli-rust-orphan");
+    let sources = [
+        (
+            "base",
+            "pub trait Holds<A, B> { type Value; }
+            pub struct Held<S: Holds<A, B>, A, B>(pub S::Value);",
+        ),
+        (
+            "first",
+            "pub struct Mine;
+            pub trait Same { type Is; }
+            impl<T> Same for T { type Is = T; }
+            impl<T> base::Holds<Mine, T> for <T as Same>::Is { type Value = usize; }
+            pub fn hold<T>(n: usize) -> base::Held<T, Mine, T> { base::Held(n) }",
+        ),
+        (
+            "second",
+            "pub struct Other;
+            impl<A, B> base::Holds<A, B> for Other { type Value = &'static u8; }
+            pub fn value<A, B>(held: base::Held<Other, A, B>) -> &'static u8 { held.0 }",
+        ),
+        (
+            "main",
+            "fn main() { println!(\"{}\", second::value(first::hold::<second::Other>(8))); }",
+        ),
+    ];
+    let mut command = badc();
+    command.arg("-fsyntax-only");
+    for (name, source) in sources {
+        let path = dir.join(format!("{name}.rs"));
+        std::fs::write(&path, source).unwrap();
+        match name {
+            "main" => command.arg(&path),
+            _ => command.args(["--extern", &format!("{name}={}", path.display())]),
+        };
+    }
+    let out = command.output().unwrap();
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{errors}");
+    let message = "first.rs:4:18: error: type parameter `T` must be covered by another type when \
+                   it appears before the first local type (`Mine`)";
+    assert!(errors.contains(message), "{errors}");
+}
+
 /// Two versions of a crate have the same name for themselves.
 #[test]
 fn a_crate_with_another_key_keeps_its_name() {

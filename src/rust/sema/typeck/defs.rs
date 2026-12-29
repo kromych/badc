@@ -436,6 +436,11 @@ impl DefTable {
             _ => None,
         }
     }
+
+    /// The trait impls whose headers something has asked for.
+    pub fn known_trait_impls(&self) -> Vec<usize> {
+        self.trait_impls.keys().copied().collect()
+    }
 }
 
 pub(crate) type Res<T> = Result<T, RustError>;

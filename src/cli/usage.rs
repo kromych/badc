@@ -1036,7 +1036,8 @@ Rust options (the `rust` feature; `.rs` inputs are Rust sources):
                            macro crate (for the programs that badc builds).
   --rust-test              Synthesize a `main` that runs every `#[test]`
                            function.
-  --cfg <flag|k=v>         Set a custom `#[cfg(...)]` / `cfg!(...)` predicate.
+  --cfg <flag|k=v>         Set a custom `#[cfg(...)]` / `cfg!(...)` predicate
+                           for the crate itself, not for those of --extern.
   --edition <year>         The edition of the crate: 2015, 2018, 2021, or 2024
                            (default).
   --extern <name>=<file>   Another crate by its root file.

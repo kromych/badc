@@ -95,7 +95,8 @@ Each frontend adds options of its own:
 * Rust: `--extern <name>=<file>` names another crate by the file of its root, and
   `--extern-crate-name`, `--extern-edition`, `--extern-cfg`, `--extern-env`, and
   `--extern-deps` what a build tool says of it. `--extern-link` names a native library that is
-  linked if the program uses the crate. `--edition` and `--cfg` are for the crate itself.
+  linked if the program uses the crate. `--edition` and `--cfg` are for the crate itself; the
+  target features and `--rust-panic` are for all crates.
   `--rust-test` builds a runner for the `#[test]` functions,
   `--rust-panic=<unwind|abort>` says what a panic does, and
   `--rust-debug-assertions` and `--rust-no-debug-assertions` set

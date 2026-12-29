@@ -1061,6 +1061,47 @@ fn one_file_with_other_features_is_another_crate() {
     );
 }
 
+/// The options for the processor and for panics apply to the code of all crates, which is one
+/// program. A name that `--cfg` sets belongs to the crate to compile. Procedural macros and the
+/// crates that they use run in the compiler, on another processor.
+#[test]
+fn a_dependency_has_the_features_and_the_panics_of_the_program() {
+    let dir = TempDir::new("badc-cli-rust-configuration");
+    let path = |name: &str| dir.join(name);
+    let targets = [("--target=linux-x64", "-mavx2", "avx2")];
+    for (target, option, feature) in targets {
+        let has =
+            format!("[cfg!(target_feature = \"{feature}\"), cfg!(panic = \"abort\"), cfg!(own)]");
+        let of_crate = format!("pub const HAS: [bool; 3] = {has};");
+        let of_macros = format!(
+            "extern crate proc_macro;
+            #[proc_macro]
+            pub fn has(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{
+                format!(\"({{:?}}, {{:?}})\", {has}, used::HAS).parse().unwrap()
+            }}"
+        );
+        let of_main = format!(
+            "const _: () = assert!(matches!(({has}, dep::HAS), ([true, true, true], [true, true, false])));
+            const _: () = assert!(matches!(mac::has!(), ([false, false, false], [false, false, false])));
+            fn main() {{}}"
+        );
+        std::fs::write(path("dep.rs"), &of_crate).unwrap();
+        std::fs::write(path("used.rs"), &of_crate).unwrap();
+        std::fs::write(path("mac.rs"), of_macros).unwrap();
+        std::fs::write(path("main.rs"), of_main).unwrap();
+        let mut command = badc();
+        command.args(["-fsyntax-only", target, option, "--rust-panic=abort"]);
+        command.args(["--cfg", "own"]);
+        for name in ["dep", "used", "mac"] {
+            let file = path(&format!("{name}.rs"));
+            command.args(["--extern", &format!("{name}={}", file.display())]);
+        }
+        let out = command.arg(path("main.rs")).output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{feature}: {errors}");
+    }
+}
+
 /// Two versions of a crate have the same name for themselves.
 #[test]
 fn a_crate_with_another_key_keeps_its_name() {

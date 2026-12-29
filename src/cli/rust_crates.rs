@@ -17,7 +17,6 @@ use badc::rust::{
 use super::args::Cli;
 use super::diag::eprint_diagnostic;
 use super::inputs::StdinSource;
-use super::rust::rust_debug_assertions_enabled;
 use super::rust_macros::{Counts, Digest, PipeErrors, ProcMacros, Runners};
 
 /// What one crate asks for.
@@ -279,13 +278,18 @@ impl<'a> Loader<'a> {
         krate
     }
 
-    /// The configuration of a crate of an `--extern` option, or of the one to compile.
+    /// The configuration of a crate of an `--extern` option, or of the one to compile. The code of
+    /// both is for the same processor and treats a panic in the same way.
     fn cfg_of(&self, name: Option<&str>) -> CfgContext {
         let Some(name) = name else {
             return self.cfg.clone();
         };
-        let mut cfg = CfgContext::for_target(self.cli.target);
-        cfg.debug_assertions = rust_debug_assertions_enabled(self.cli);
+        let mut cfg = CfgContext {
+            test_mode: false,
+            flags: BTreeSet::new(),
+            key_values: BTreeMap::new(),
+            ..self.cfg.clone()
+        };
         for (owner, (key, value)) in &self.cli.front.rust.extern_cfgs {
             if owner != name {
                 continue;

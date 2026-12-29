@@ -622,7 +622,11 @@ pub mod env {
 
     #[derive(Debug)]
     pub struct JoinPathsError {
-        inner: (),
+        inner: of_system::JoinPathsError,
+    }
+    mod of_system {
+        #[derive(Debug)]
+        pub struct JoinPathsError;
     }
     impl fmt::Display for JoinPathsError {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -640,7 +644,7 @@ pub mod env {
         T: AsRef<OsStr>,
     {
         let paths: Vec<T> = paths.into_iter().collect();
-        sys::join_paths(paths.iter().map(AsRef::as_ref)).ok_or(JoinPathsError { inner: () })
+        sys::join_paths(paths.iter().map(AsRef::as_ref)).ok_or(JoinPathsError { inner: of_system::JoinPathsError })
     }
 
     pub mod consts {

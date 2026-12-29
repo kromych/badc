@@ -813,7 +813,7 @@ pub mod string {
     }
     impl crate::fmt::Display for FromUtf8Error {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Write::write_str(f, "invalid utf-8 sequence")
+            crate::fmt::Display::fmt(&self.error, f)
         }
     }
     impl crate::error::Error for FromUtf8Error {}

@@ -430,6 +430,9 @@ pub(crate) fn run(func: &mut FunctionSsa, budget: Budget, footprints: &Footprint
     //
     // A batch whose fields mem2reg leaves in fresh slots take no fewer cells
     // than their object had is redone with those fields kept in the object.
+    if !may_split(func, |_| false, footprints) {
+        return Vec::new();
+    }
     let temps = copy_arguments(func);
     let mut fully: Vec<i64> = Vec::new();
     let mut settled: BTreeSet<i64> = BTreeSet::new();
@@ -437,13 +440,9 @@ pub(crate) fn run(func: &mut FunctionSsa, budget: Budget, footprints: &Footprint
     let mut batch: Vec<Split> = Vec::new();
     let mut before: Option<FunctionSsa> = None;
     loop {
-        let open = func
-            .multi_cell_slots
-            .iter()
-            .any(|&(base, _)| base < 0 && !settled.contains(&base));
-        let round = if open {
-            before.get_or_insert_with(|| func.clone());
-            split_objects(func, budget, footprints, &settled, &retained)
+        let is_done = |base: i64| settled.contains(&base) || temps.contains(&base);
+        let round = if may_split(func, is_done, footprints) {
+            split_objects(func, budget, footprints, &settled, &retained, &mut before)
         } else {
             Round::default()
         };
@@ -494,6 +493,82 @@ pub(crate) fn run(func: &mut FunctionSsa, budget: Budget, footprints: &Footprint
     }
     uncopy_arguments(func, &temps);
     fully
+}
+
+/// Whether [`scan_objects`] can admit an object that is not `is_done`: one whose
+/// address no instruction stores, no terminator reads, and no call takes that
+/// does not say what it accesses. This takes one look at each instruction, and
+/// most functions with objects have none that splits.
+fn may_split(func: &FunctionSsa, is_done: impl Fn(i64) -> bool, footprints: &FootprintMap) -> bool {
+    let mut open: Vec<(i64, i64)> = (func.multi_cell_slots.iter().copied())
+        .filter(|&(base, cells)| base < 0 && cells > 0 && !is_done(base))
+        .collect();
+    open.sort_unstable();
+    open.dedup_by_key(|&mut (base, _)| base);
+    if open.is_empty() {
+        return false;
+    }
+    let holder = |cell: i64| {
+        let k = open
+            .partition_point(|&(base, _)| base <= cell)
+            .checked_sub(1)?;
+        (cell < open[k].0 + open[k].1).then_some(k)
+    };
+    let mut is_open = alloc::vec![true; open.len()];
+    let mut left = open.len();
+    let mut close = |k: Option<usize>| {
+        if let Some(k) = k
+            && core::mem::take(&mut is_open[k])
+        {
+            left -= 1;
+        }
+        left == 0
+    };
+    // The object that each value is an address in.
+    let mut at: Vec<Option<usize>> = alloc::vec![None; func.insts.len()];
+    for (i, inst) in func.insts.iter().enumerate() {
+        let of = |v: ValueId| at.get(v as usize).copied().flatten();
+        let none_left = match inst {
+            Inst::LocalAddr(off) => {
+                at[i] = holder(*off).filter(|&k| open[k].0 == *off);
+                false
+            }
+            Inst::BinopI {
+                op: BinOp::Add | BinOp::Sub,
+                lhs: v,
+                ..
+            }
+            | Inst::NonZero(v) => {
+                at[i] = of(*v);
+                false
+            }
+            Inst::Store { value, .. } => close(of(*value)),
+            Inst::LoadLocal { off, .. } | Inst::StoreLocal { off, .. } => close(holder(*off)),
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let is_known = |j: usize| match inst {
+                    Inst::Call { target_pc, .. } => footprints.contains_key(&(*target_pc, j)),
+                    _ => false,
+                };
+                // An argument by value is a copy.
+                let by_value = |j: usize| call.arg_aggs.get(j).copied().flatten().is_some();
+                let mut none_left = close(holder(call.ret_slot_local));
+                for (j, &a) in call.args.iter().enumerate() {
+                    if !by_value(j) && !is_known(j) {
+                        none_left |= close(of(a));
+                    }
+                }
+                none_left
+            }
+            _ => false,
+        };
+        if none_left {
+            return false;
+        }
+    }
+    let mut ends = func.blocks.iter().filter_map(|b| b.terminator.operand());
+    !ends.any(|v| close(at.get(v as usize).copied().flatten()))
 }
 
 /// Give each by-value aggregate argument naming a candidate object a copy
@@ -1282,12 +1357,14 @@ fn scan_objects(
 /// memory-resident -- the mem2reg re-run would spill its loop-carried phis
 /// back to the frame at a net loss -- and is reconsidered after the next
 /// promotion.
+/// `before` gets a copy of the function ahead of its first change.
 fn split_objects(
     func: &mut FunctionSsa,
     regs: Budget,
     footprints: &FootprintMap,
     split_already: &BTreeSet<i64>,
     retained: &BTreeMap<i64, BTreeSet<(i64, i64)>>,
+    before: &mut Option<FunctionSsa>,
 ) -> Round {
     let budget = regs.usable;
     let Some(mut cells_of) = candidate_objects(func) else {
@@ -1522,6 +1599,7 @@ fn split_objects(
     if order.is_empty() {
         return Round::default();
     }
+    before.get_or_insert_with(|| func.clone());
     let mut slots_of: BTreeMap<i64, BTreeMap<(i64, i64), i64>> = BTreeMap::new();
     for &base in &order {
         let Some(fields) = fields_of.get(&base) else {

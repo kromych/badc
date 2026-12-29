@@ -72,6 +72,8 @@ pub(super) fn counted(
         .filter(|l| only.is_none_or(|only| only.contains(&l.header)))
         .filter(|l| l.body.len() <= MAX_BODY_BLOCKS + 1)
         .filter(|l| !(l.body.iter()).any(|&b| b != l.header && is_header[b as usize]))
+        .filter(|l| (l.body.iter()).all(|&b| b == l.header || may_be_taken(func, b)))
+        .filter(|l| (l.body.iter()).all(|&b| branches_on_steps(func, l, b, &holder)))
         .filter_map(|l| {
             let is_available = |v, pre| is_available_at_pre(v, pre, &idom, &dom, &holder);
             find(func, l.header, &l.body, &preds, &is_available)
@@ -82,6 +84,41 @@ pub(super) fn counted(
     }
     let headers = found.iter().map(|l| l.header).collect();
     Some((rewrite(func, &found), headers))
+}
+
+/// Whether the branch that ends block `b` of loop `l`, if it has one, reads no
+/// memory in the loop: the phis decide it, and what is formed ahead of the loop.
+fn branches_on_steps(func: &FunctionSsa, l: &NaturalLoop, b: BlockId, holder: &[BlockId]) -> bool {
+    let (Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. }) =
+        func.blocks[b as usize].terminator
+    else {
+        return true;
+    };
+    let is_ahead = |v: ValueId| {
+        let at = holder.get(v as usize).copied().unwrap_or(l.header);
+        !l.contains(at) || at == l.header && matches!(func.insts[v as usize], Inst::Phi { .. })
+    };
+    is_pure_down_to(func, cond, &is_ahead)
+}
+
+/// Whether [`plan_loop`] can take each instruction of block `b`.
+fn may_be_taken(func: &FunctionSsa, b: BlockId) -> bool {
+    func.blocks[b as usize].inst_range.clone().all(|v| {
+        let inst = &func.insts[v as usize];
+        is_pure_body_helper(inst)
+            || inst.is_lifetime_marker()
+            || is_ignorable_dead_inst(func, inst)
+            || matches!(
+                inst,
+                Inst::Undef
+                    | Inst::Load { .. }
+                    | Inst::LoadLocal { .. }
+                    | Inst::LoadIndexed { .. }
+                    | Inst::Store { .. }
+                    | Inst::StoreLocal { .. }
+                    | Inst::StoreIndexed { .. }
+            )
+    })
 }
 
 /// The comparison that the end of block `b` branches on, the phi that it

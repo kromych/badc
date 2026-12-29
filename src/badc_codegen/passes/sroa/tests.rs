@@ -11,6 +11,7 @@ fn split_objects(func: &mut FunctionSsa, budget: usize) -> Vec<Split> {
         &FootprintMap::new(),
         &BTreeSet::new(),
         &BTreeMap::new(),
+        &mut None,
     )
     .splits
 }
@@ -1226,7 +1227,7 @@ fn an_unaligned_copy_splits_where_the_target_allows_it() {
             ..regs(64)
         };
         let none = (&FootprintMap::new(), &BTreeSet::new(), &BTreeMap::new());
-        let round = super::split_objects(&mut f, regs, none.0, none.1, none.2);
+        let round = super::split_objects(&mut f, regs, none.0, none.1, none.2, &mut None);
         assert_eq!(round.splits.len(), usize::from(unaligned));
         let marked = (f.insts.iter()).filter(|i| {
             matches!(
@@ -1632,6 +1633,7 @@ fn copy_out_moving_more_values_than_scratch_registers_keeps_its_block_copy() {
             &FootprintMap::new(),
             &BTreeSet::new(),
             &BTreeMap::new(),
+            &mut None,
         )
         .splits
         .len();
@@ -1657,6 +1659,7 @@ fn round_reports_work_left_for_the_next_round() {
             &FootprintMap::new(),
             &BTreeSet::new(),
             &BTreeMap::new(),
+            &mut None,
         )
         .more
     };
@@ -2327,8 +2330,15 @@ fn call_argument_object_splits_the_fields_the_callee_cannot_write() {
     );
     let fps = param_footprints(&[writer]);
     let mut f = caller_passing_object(100);
-    let split =
-        super::split_objects(&mut f, regs(64), &fps, &BTreeSet::new(), &BTreeMap::new()).splits;
+    let split = super::split_objects(
+        &mut f,
+        regs(64),
+        &fps,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &mut None,
+    )
+    .splits;
     assert_eq!(split.len(), 1, "the object splits partially");
     assert!(split[0].address_live, "its storage stays for the callee");
     assert!(
@@ -2370,8 +2380,15 @@ fn a_field_the_callee_reads_keeps_its_memory_write() {
     );
     let fps = param_footprints(&[reader]);
     let mut f = caller_passing_object(100);
-    let split =
-        super::split_objects(&mut f, regs(64), &fps, &BTreeSet::new(), &BTreeMap::new()).splits;
+    let split = super::split_objects(
+        &mut f,
+        regs(64),
+        &fps,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &mut None,
+    )
+    .splits;
     assert_eq!(split.len(), 1);
     assert!(split[0].address_live);
     let stores = f
@@ -2418,8 +2435,15 @@ fn a_read_field_with_no_reuse_stays_in_the_object() {
     let mut f = caller_passing_object(100);
     // Drop the second read of the field, leaving one of each.
     f.insts[17] = Inst::Imm(0);
-    let split =
-        super::split_objects(&mut f, regs(64), &fps, &BTreeSet::new(), &BTreeMap::new()).splits;
+    let split = super::split_objects(
+        &mut f,
+        regs(64),
+        &fps,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &mut None,
+    )
+    .splits;
     assert_eq!(split.len(), 1);
     assert!(
         matches!(f.insts[13], Inst::Load { .. }),
@@ -2443,6 +2467,7 @@ fn call_with_an_opaque_parameter_declines_the_object() {
         &FootprintMap::new(),
         &BTreeSet::new(),
         &BTreeMap::new(),
+        &mut None,
     )
     .splits;
     assert!(split.is_empty(), "an unsummarised callee declines");
@@ -2494,8 +2519,15 @@ fn over_aligned_object_splits_and_drops_its_region_record() {
     f.over_aligned = alloc::vec![member(base)];
     f.frame_align = 16;
     f.realign_region_bytes = 16;
-    let split =
-        super::split_objects(&mut f, regs(64), &fps, &BTreeSet::new(), &BTreeMap::new()).splits;
+    let split = super::split_objects(
+        &mut f,
+        regs(64),
+        &fps,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &mut None,
+    )
+    .splits;
     assert_eq!(split.len(), 1);
     assert!(split[0].address_live);
     assert_eq!(

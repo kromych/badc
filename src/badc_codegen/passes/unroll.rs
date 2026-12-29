@@ -139,7 +139,17 @@ pub(crate) fn run_partial(
 }
 
 /// Whether a loop was expanded.
-pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
+fn run_one(func: &mut FunctionSsa) -> bool {
+    expand_loops(func, false)
+}
+
+/// [`run`] for one function whose branches the ranges have decided already.
+/// Whether a loop was expanded.
+pub(crate) fn run_folded(func: &mut FunctionSsa) -> bool {
+    expand_loops(func, true)
+}
+
+fn expand_loops(func: &mut FunctionSsa, is_folded: bool) -> bool {
     // A returns-twice call site must stay unique per source occurrence
     // (C99 7.13.2.1p3).
     if func.has_returns_twice_call
@@ -152,7 +162,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
     {
         return false;
     }
-    let mut implied = false;
+    let mut implied = is_folded;
     let mut expanded = false;
     for left in (0..MAX_LOOPS_PER_FUNC).rev() {
         let Some(loops) = Loops::of(func) else {

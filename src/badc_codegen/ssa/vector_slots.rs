@@ -18,6 +18,7 @@ use super::super::ir::{
     AsmBlock, AsmConstraint, AsmSeg, BinOp, FunctionSsa, Inst, LoadKind, StoreKind, Terminator,
     ValueId, VecBits,
 };
+use super::operands::Readers;
 use super::tape::{At, Insertion, insert};
 
 /// One rewritten access, by its tape index before the rewrite.
@@ -227,7 +228,7 @@ pub(crate) fn run_for_target(func: &mut FunctionSsa, allow_8byte: bool) -> BTree
         return BTreeSet::new();
     }
     let mut slots = BTreeSet::new();
-    for w in [QUAD].into_iter().chain(WIDE) {
+    for w in widths(func) {
         let s = eligible(func, false, w);
         if !s.is_empty() {
             rewrite(func, &s, w);
@@ -1009,11 +1010,8 @@ pub(crate) fn applies(func: &FunctionSsa) -> bool {
 /// [`run_for_target`]'s slots once `callee` is spliced: its aggregate parameters are
 /// ordinary objects there, and a vector return is read back whole.
 pub(crate) fn spliced_slots(callee: &FunctionSsa) -> BTreeSet<i64> {
-    let mut slots = BTreeSet::new();
-    for w in [QUAD].into_iter().chain(WIDE) {
-        slots.extend(eligible(callee, true, w));
-    }
-    slots
+    let of = |w| eligible(callee, true, w);
+    widths(callee).flat_map(of).collect()
 }
 
 fn slot_load(off: i64, w: Whole) -> Inst {
@@ -1034,6 +1032,26 @@ fn slot_store(off: i64, value: ValueId, w: Whole) -> Inst {
         volatile: false,
         nsw: false,
     }
+}
+
+/// The sizes a slot of `func` can have that holds a vector: none where nothing
+/// is accessed as one, no asm statement takes an address, and no type is one.
+fn widths(func: &FunctionSsa) -> impl Iterator<Item = Whole> + use<> {
+    let is_wide = |inst: &Inst| match *inst {
+        Inst::Load { kind, .. } | Inst::LoadLocal { kind, .. } => {
+            matches!(kind, LoadKind::V128 | LoadKind::V256 | LoadKind::V512)
+        }
+        Inst::Store { kind, .. } | Inst::StoreLocal { kind, .. } => {
+            matches!(kind, StoreKind::V128 | StoreKind::V256 | StoreKind::V512)
+        }
+        Inst::InlineAsm { .. } => true,
+        _ => false,
+    };
+    let has_vectors = !func.vector_objects.is_empty()
+        || func.agg_descs.iter().any(|d| d.is_vector())
+        || func.insts.iter().any(is_wide);
+    let widths = has_vectors.then_some([QUAD].into_iter().chain(WIDE));
+    widths.into_iter().flatten()
 }
 
 /// The slots of `w`'s size accessed whole at its kinds or by lane. With
@@ -1767,12 +1785,6 @@ fn slot_write(func: &FunctionSsa, inst: &Inst) -> Option<(i64, ValueId, StoreKin
     }
 }
 
-/// One-cell objects an 8-byte SIMD operand reads or writes: accessed whole
-/// or by lane, every value read whole from one going to such an operand, into another
-/// such object or to memory, every value written to one a constant or read
-/// from such an object or memory. `F64` accesses carry their bits in the
-/// SIMD file. Objects joined by a value take part together, when one of
-/// them meets an operand.
 /// Whether an access of `n` bytes at byte `at` is a lane of a one-cell
 /// object: narrower than it, inside its 8 bytes, at an offset its width
 /// divides.
@@ -1783,16 +1795,25 @@ fn cell_lane(at: i64, n: Option<u8>) -> bool {
     })
 }
 
+/// One-cell objects an 8-byte SIMD operand reads or writes: accessed whole
+/// or by lane, every value read whole from one going to such an operand, into another
+/// such object or to memory, every value written to one a constant or read
+/// from such an object or memory. `F64` accesses carry their bits in the
+/// SIMD file. Objects joined by a value take part together, when one of
+/// them meets an operand.
 fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
-    let n = func.insts.len();
-    let mut by: Vec<Vec<ValueId>> = alloc::vec![Vec::new(); n];
-    for (v, inst) in func.insts.iter().enumerate() {
-        inst.for_each_operand(|a| {
-            if let Some(u) = by.get_mut(a as usize) {
-                u.push(v as ValueId);
-            }
-        });
+    // What an object meets that is one of them.
+    let meets = |inst: &Inst| match inst {
+        Inst::ParamPart { kind, .. } | Inst::RetPart { kind, .. } => *kind == LoadKind::F64,
+        Inst::VecBinop { bytes, .. } => *bytes == 8,
+        Inst::SimdVal { .. } | Inst::InlineAsm { .. } | Inst::AggParts { .. } => true,
+        _ => false,
+    };
+    if func.vector_objects.is_empty() && !func.insts.iter().any(meets) {
+        return Default::default();
     }
+    let n = func.insts.len();
+    let by = Readers::of_function(func);
     let mut ends = alloc::vec![false; n];
     let mut covered = alloc::vec![false; n];
     for b in &func.blocks {
@@ -1805,7 +1826,7 @@ fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
             covered[v as usize] = true;
         }
     }
-    let unread = |v: ValueId| by[v as usize].is_empty() && !ends[v as usize];
+    let unread = |v: ValueId| by.of(v).is_empty() && !ends[v as usize];
     let goto_asm: BTreeSet<ValueId> = func
         .blocks
         .iter()
@@ -1839,7 +1860,7 @@ fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
             lhs,
             rhs_imm,
         } if lhs == a && (0..8).contains(&rhs_imm) => {
-            !ends[u as usize] && by[u as usize].iter().all(|&x| lane_access(x, u, rhs_imm))
+            !ends[u as usize] && by.of(u).iter().all(|&x| lane_access(x, u, rhs_imm))
         }
         Inst::InlineAsm { asm, args } => {
             !goto_asm.contains(&u)
@@ -1887,7 +1908,9 @@ fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
         let (off, ok) = match *inst {
             Inst::LocalAddr(off) => (
                 off,
-                covered[v] && !ends[v] && by[v].iter().all(|&u| addr_use(u, v as ValueId)),
+                covered[v]
+                    && !ends[v]
+                    && (by.of(v as ValueId).iter()).all(|&u| addr_use(u, v as ValueId)),
             ),
             Inst::LoadLocal {
                 off,
@@ -2003,7 +2026,7 @@ fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
     // object with one and no whole `F64` access is not a vector.
     for (v, inst) in func.insts.iter().enumerate() {
         if let Inst::LocalAddr(off) = *inst
-            && by[v].iter().any(|&u| {
+            && by.of(v as ValueId).iter().any(|&u| {
                 lane_access(u, v as ValueId, 0) || matches!(func.insts[u as usize], Inst::BinopI { op: BinOp::Add, lhs, .. } if lhs == v as ValueId)
             })
         {
@@ -2033,7 +2056,7 @@ fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
         },
     };
     let bits = |v: ValueId, slots: &BTreeSet<i64>| {
-        !ends[v as usize] && by[v as usize].iter().all(|&u| load_use(u, v, slots))
+        !ends[v as usize] && by.of(v).iter().all(|&u| load_use(u, v, slots))
     };
     let source = |value: ValueId, slots: &BTreeSet<i64>| {
         let inst = &func.insts[value as usize];
@@ -2140,7 +2163,7 @@ fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
                 o.value && o.is_output && o.width == 8 && o.constraint == AsmConstraint::Fp
             }),
             // An argument part, or a SIMD instruction's 8-byte operand.
-            _ => by[value as usize].iter().any(|&u| {
+            _ => by.of(value).iter().any(|&u| {
                 matches!(
                     func.insts[u as usize],
                     Inst::AggParts { .. } | Inst::SimdVal { .. } | Inst::VecBinop { bytes: 8, .. }

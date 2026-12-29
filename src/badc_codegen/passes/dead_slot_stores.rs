@@ -12,7 +12,7 @@
 use alloc::vec::Vec;
 
 use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, ValueId};
-use crate::badc_codegen::ssa::operands::{accessed, compute_use_counts};
+use crate::badc_codegen::ssa::operands::{Readers, accessed, compute_use_counts};
 
 /// Drop the dead stores of `func`; the local slots they wrote.
 pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
@@ -20,14 +20,7 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
         return Vec::new();
     }
     let uses = compute_use_counts(func);
-    let mut users: Vec<Vec<usize>> = alloc::vec![Vec::new(); func.insts.len()];
-    for (u, inst) in func.insts.iter().enumerate() {
-        inst.for_each_operand(|v| {
-            if let Some(list) = users.get_mut(v as usize) {
-                list.push(u);
-            }
-        });
-    }
+    let users = Readers::of_function(func);
     let mut ends = alloc::vec![false; func.insts.len()];
     for b in &func.blocks {
         let mut end = |v: ValueId| {
@@ -237,16 +230,10 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
 /// Whether address `a` reaches only writes into its object: a fill, a
 /// copy's destination or a store's address, directly or past `depth`
 /// constant offsets.
-fn writes_only(
-    func: &FunctionSsa,
-    users: &[Vec<usize>],
-    ends: &[bool],
-    a: usize,
-    depth: u32,
-) -> bool {
+fn writes_only(func: &FunctionSsa, users: &Readers, ends: &[bool], a: usize, depth: u32) -> bool {
     let id = a as ValueId;
     !ends[a]
-        && users[a].iter().all(|&u| match func.insts[u] {
+        && users.of(id).iter().all(|&u| match func.insts[u as usize] {
             Inst::Mzero { dst, .. } => dst == id,
             Inst::Mcpy { dst, src, .. } => dst == id && src != id,
             Inst::Store {
@@ -259,7 +246,7 @@ fn writes_only(
                 op: BinOp::Add,
                 lhs,
                 ..
-            } => lhs == id && depth > 0 && writes_only(func, users, ends, u, depth - 1),
+            } => lhs == id && depth > 0 && writes_only(func, users, ends, u as usize, depth - 1),
             _ => false,
         })
 }

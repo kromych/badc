@@ -218,6 +218,48 @@ fn count_operands(func: &FunctionSsa) -> Vec<u32> {
     counts
 }
 
+/// The instructions that read each value, in the order of the tape, one that
+/// reads it twice two times.
+pub(crate) struct Readers {
+    /// Where those of a value start in `by`, and at the end where all end.
+    start: Vec<u32>,
+    by: Vec<ValueId>,
+}
+
+impl Readers {
+    pub(crate) fn of_function(func: &FunctionSsa) -> Self {
+        let n = func.insts.len();
+        let mut start = vec![0u32; n + 1];
+        for inst in &func.insts {
+            inst.for_each_operand(|v| {
+                if (v as usize) < n {
+                    start[v as usize + 1] += 1;
+                }
+            });
+        }
+        for v in 0..n {
+            start[v + 1] += start[v];
+        }
+        let mut next = start.clone();
+        let mut by = vec![0; start[n] as usize];
+        for (reader, inst) in func.insts.iter().enumerate() {
+            inst.for_each_operand(|v| {
+                if (v as usize) < n {
+                    let at = &mut next[v as usize];
+                    by[*at as usize] = reader as ValueId;
+                    *at += 1;
+                }
+            });
+        }
+        Self { start, by }
+    }
+
+    pub(crate) fn of(&self, v: ValueId) -> &[ValueId] {
+        let v = v as usize;
+        &self.by[self.start[v] as usize..self.start[v + 1] as usize]
+    }
+}
+
 /// The `AggParts` each call takes as an argument, by that call. A call
 /// reads such an aggregate's parts at the call, in its own `parts`, which
 /// name the `AggParts` operands in argument order: a pass that places reads

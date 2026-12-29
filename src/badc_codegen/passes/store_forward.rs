@@ -1869,7 +1869,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
         }
     };
     let mut dead = Vec::new();
-    for (b, block) in func.blocks.iter().enumerate() {
+    for (b, block) in (func.blocks.iter().enumerate()).filter(|(_, block)| has_two(block)) {
         let storage = |at: At| match at {
             At::Frame(off) | At::Member(off) => alias.storage_of_slot(off),
             At::Pointer(base) => {

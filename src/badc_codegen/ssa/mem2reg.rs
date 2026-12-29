@@ -2458,9 +2458,15 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
 /// there is one.
 fn fold_direct_slot_accesses(func: &mut FunctionSsa) -> bool {
     use crate::badc_codegen::passes::index_fold::local_form;
-    let mut direct: Vec<bool> = (func.insts.iter())
-        .map(|i| matches!(i, Inst::LocalAddr(_)))
+    let objects = crate::badc_codegen::ir::ObjectCells::new(&func.multi_cell_slots);
+    let arrays: BTreeSet<i64> = (func.array_slots.iter().chain(&func.vector_objects))
+        .copied()
         .collect();
+    let is_scalar = |i: &Inst| match *i {
+        Inst::LocalAddr(off) => objects.holder(off).is_none() && !arrays.contains(&off),
+        _ => false,
+    };
+    let mut direct: Vec<bool> = func.insts.iter().map(is_scalar).collect();
     if !direct.contains(&true) {
         return false;
     }
@@ -2521,14 +2527,9 @@ fn fold_direct_slot_accesses(func: &mut FunctionSsa) -> bool {
         }
     }
     let free = address_free_slots(func);
-    let objects = crate::badc_codegen::ir::ObjectCells::new(&func.multi_cell_slots);
-    let arrays: BTreeSet<i64> = (func.array_slots.iter().chain(&func.vector_objects))
-        .copied()
-        .collect();
-    let aggregate = |off: i64| objects.holder(off).is_some() || arrays.contains(&off);
     let keep: BTreeSet<i64> = (folded.iter())
         .map(|&(_, _, off)| off)
-        .filter(|&off| free.contains(&off) && width.get(&off) != Some(&0) && !aggregate(off))
+        .filter(|&off| free.contains(&off) && width.get(&off) != Some(&0))
         .collect();
     for (v, original, off) in folded {
         if !keep.contains(&off) {

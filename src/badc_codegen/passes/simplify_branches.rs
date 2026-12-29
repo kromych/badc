@@ -90,6 +90,17 @@ pub(crate) fn run_implied(func: &mut FunctionSsa) {
     );
 }
 
+/// The cleanup that merges the blocks of a straight line as well.
+pub(crate) fn run_in_line(func: &mut FunctionSsa) {
+    run_one(
+        func,
+        &Opts {
+            merge_blocks: true,
+            ..CLEANUP
+        },
+    );
+}
+
 /// [`run_implied`] that merges the blocks of a straight line as well: all
 /// that can be done for a body with nothing else in view.
 pub(crate) fn run_merging(func: &mut FunctionSsa) {

@@ -45,7 +45,7 @@ use crate::badc_codegen::ir::{
     fp_to_int_sat, is_comparison_op,
 };
 use crate::badc_codegen::op::Intrinsic;
-use crate::badc_codegen::ssa::operands::{follow_redirects, for_each_operand, operand_reads};
+use crate::badc_codegen::ssa::operands::{Readers, follow_redirects, operand_reads};
 use crate::badc_codegen::ssa::reg_alloc::produces_fp_result;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
@@ -1081,20 +1081,6 @@ fn select_values(func: &FunctionSsa, v: ValueId) -> Option<Vec<i64>> {
     (values.len() > 1).then_some(values)
 }
 
-/// Per-value list of the instruction indices that read it. A terminator's
-/// reference is left out: it is no foldable consumer.
-fn user_lists(func: &FunctionSsa) -> Vec<Vec<ValueId>> {
-    let mut users: Vec<Vec<ValueId>> = vec![Vec::new(); func.insts.len()];
-    for (i, inst) in func.insts.iter().enumerate() {
-        for_each_operand(inst, |op| {
-            if let Some(slot) = users.get_mut(op as usize) {
-                slot.push(i as ValueId);
-            }
-        });
-    }
-    users
-}
-
 /// Fold a consumer of a select whose result is the same for every value
 /// the select can produce: `> 3ul` on a `c ? 1 : 0` is 0 either way, and
 /// so is a mask selecting none of the bits the incomings set. The
@@ -1113,7 +1099,7 @@ pub(crate) fn fold_selects(func: &mut FunctionSsa) -> bool {
     if selects.is_empty() {
         return false;
     }
-    let users = user_lists(func);
+    let users = Readers::of_function(func);
     // Per-walk visited marks, stamped with the walk's index so the reset
     // between selects is free rather than a scan of the whole tape.
     let mut seen = vec![0u32; func.insts.len()];
@@ -1122,7 +1108,7 @@ pub(crate) fn fold_selects(func: &mut FunctionSsa) -> bool {
     for (walk, (pivot, values)) in selects.iter().enumerate() {
         let stamp = walk as u32 + 1;
         queue.clear();
-        queue.extend_from_slice(&users[*pivot as usize]);
+        queue.extend_from_slice(users.of(*pivot));
         while let Some(u) = queue.pop() {
             if core::mem::replace(&mut seen[u as usize], stamp) == stamp {
                 continue;
@@ -1154,7 +1140,7 @@ pub(crate) fn fold_selects(func: &mut FunctionSsa) -> bool {
                     changed = true;
                 }
             }
-            queue.extend_from_slice(&users[u as usize]);
+            queue.extend_from_slice(users.of(u));
         }
     }
     changed

@@ -7044,6 +7044,67 @@ mod scaling {
         );
     }
 
+    /// `n` times `part`, with its number for `#`, in a function.
+    fn parts(part: &str) -> impl Fn(usize) -> String + '_ {
+        move |n| {
+            let parts: String = (0..n).map(|i| part.replace('#', &i.to_string())).collect();
+            format!(
+                "int h(int); struct s {{ long a, b, c; }};\n\
+                 long f(int *p, unsigned x, unsigned y, int n, struct s *z) {{\n\
+                 long s = 0; struct s r = *z;\n{parts}return s + r.a + r.b; }}\n"
+            )
+        }
+    }
+
+    /// What repeats in a function costs a pass the same each time: eight times
+    /// the parts take under 24 times its thread CPU time. Going along the chain
+    /// of the values that gave way to one another, or through all loops for
+    /// those inside of each, took a step for each part ahead of it.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
+    fn parts_in_sequence_cost_a_pass_the_same_each() {
+        use crate::badc_codegen::ir::FunctionSsa;
+        use crate::badc_codegen::passes::{constfold, cse, sroa, unroll};
+        use crate::badc_codegen::ssa::{mem2reg, pressure};
+        let fold = |f: &mut FunctionSsa| {
+            mem2reg::run(f);
+            constfold::run_one(f);
+        };
+        let split = |f: &mut FunctionSsa| {
+            fold(f);
+            let budget = sroa::Budget {
+                usable: 12,
+                fields: 12,
+                caller: 8,
+                unaligned: true,
+            };
+            sroa::run(f, budget, &Default::default());
+        };
+        let merge = |f: &mut FunctionSsa| {
+            let limits = pressure::Limits::new(Target::LinuxX64, crate::FixedRegs::NONE);
+            cse::run(core::slice::from_mut(f), limits);
+        };
+        let copy_loops = |f: &mut FunctionSsa| unroll::run(core::slice::from_mut(f));
+        type Pass<'a> = &'a dyn Fn(&mut FunctionSsa);
+        let cases: [(&str, Pass<'_>, Pass<'_>); 3] = [
+            ("p[(int)(x + y) + #] = #;\n", &fold, &merge),
+            (
+                "{ struct s u = r; u.a += #; if (u.b > #) r = u; }\n",
+                &split,
+                &constfold::run_one,
+            ),
+            (
+                "for (int i = 0; i < n; i++) s += h(s + #);\n",
+                &fold,
+                &copy_loops,
+            ),
+        ];
+        for (part, prep, pass) in cases {
+            let growth = pass_growth(("f", &parts(part)), true, (1000, 8000), prep, pass);
+            assert!(growth < 24.0, "8x `{part}` took {growth:.1}x the CPU time");
+        }
+    }
+
     /// A chain of loads from a constant table, each indexed by the one
     /// before, folds in one sweep: a load whose index a folded load gives
     /// folds in the same sweep, so eight times the chain takes under 24 times
@@ -7522,10 +7583,22 @@ fn wide_vectors(n: usize) -> String {
     s
 }
 
-/// How much more thread CPU time `pass` takes over the walked `wide` of
-/// `large` vectors than of `small`, each after `prep`: [`super::cpu_growth`]
-/// of the pass alone, the small one run `large / small` times a round.
+/// [`pass_growth`] over the function `wide` of [`wide_vectors`].
 fn wide_block_growth(
+    optimize: bool,
+    sizes: (usize, usize),
+    prep: impl Fn(&mut crate::badc_codegen::ir::FunctionSsa),
+    pass: impl Fn(&mut crate::badc_codegen::ir::FunctionSsa),
+) -> f64 {
+    pass_growth(("wide", &wide_vectors), optimize, sizes, prep, pass)
+}
+
+/// How much more thread CPU time `pass` takes over the walked function `name`
+/// of `source(large)` than of `source(small)`, each after `prep`:
+/// [`super::cpu_growth`] of the pass alone, the small one run `large / small`
+/// times a round.
+fn pass_growth(
+    (name, source): (&str, &dyn Fn(usize) -> String),
     optimize: bool,
     (small, large): (usize, usize),
     prep: impl Fn(&mut crate::badc_codegen::ir::FunctionSsa),
@@ -7540,14 +7613,14 @@ fn wide_block_growth(
         let opts = crate::CompileOptions::default()
             .with_no_entry_point(true)
             .with_optimize(optimize);
-        let program = crate::Compiler::with_options(wide_vectors(n), Target::LinuxX64, opts)
+        let program = crate::Compiler::with_options(source(n), Target::LinuxX64, opts)
             .compile()
             .expect("compile");
         let mut f = (produce_ssa_funcs(&program, Target::LinuxX64, optimize, true))
             .expect("walk")
             .into_iter()
-            .find(|f| f.name == "wide")
-            .expect("wide");
+            .find(|f| f.name == name)
+            .expect(name);
         prep(&mut f);
         f
     };

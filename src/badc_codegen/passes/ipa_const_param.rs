@@ -121,6 +121,28 @@ fn identifier_runs<'a>(texts: &[&'a [u8]]) -> crate::hash::HashSet<&'a [u8]> {
     seen
 }
 
+/// The pairs of bytes that follow one another somewhere in some texts, which
+/// hold a name only if they hold all its pairs.
+struct Pairs(Vec<bool>);
+
+impl Pairs {
+    fn of(texts: &[&[u8]]) -> Self {
+        let mut held = alloc::vec![false; 1 << 16];
+        for pair in texts.iter().flat_map(|t| t.windows(2)) {
+            held[Self::at(pair)] = true;
+        }
+        Self(held)
+    }
+
+    fn at(pair: &[u8]) -> usize {
+        usize::from(pair[0]) << 8 | usize::from(pair[1])
+    }
+
+    fn admit(&self, name: &[u8]) -> bool {
+        name.windows(2).all(|pair| self.0[Self::at(pair)])
+    }
+}
+
 /// Entry PCs whose function can be reached other than through the
 /// `Inst::Call` sites in `funcs`: a body materializes the address, a
 /// static or `_Thread_local` initializer holds it, an alias or the asm label
@@ -172,6 +194,7 @@ pub(crate) fn escaping_functions(
     // distinct runs answer that by equality, over far fewer bytes than
     // re-scanning every template once per function.
     let runs = identifier_runs(&asm_texts);
+    let pairs = Pairs::of(&asm_texts);
     let asm_bytes: usize = asm_texts.iter().map(|t| t.len()).sum();
     let format = target.binary_format();
     for f in funcs {
@@ -185,10 +208,11 @@ pub(crate) fn escaping_functions(
             note_search(name.len(), 0);
             runs.contains(name)
         } else {
-            asm_texts.iter().any(|t| {
-                note_search(t.len(), 0);
-                t.windows(name.len()).any(|w| w == name)
-            })
+            pairs.admit(name)
+                && asm_texts.iter().any(|t| {
+                    note_search(t.len(), 0);
+                    t.windows(name.len()).any(|w| w == name)
+                })
         };
         if hit {
             named.insert(f.name.as_str());
@@ -446,6 +470,26 @@ mod tests {
             }]
             .into(),
             ..Default::default()
+        }
+    }
+
+    /// A name with characters that are of no identifier is found in a text
+    /// wherever it stands, and none is looked for in a text without its pairs.
+    #[test]
+    fn a_text_holds_a_name_only_with_all_its_pairs() {
+        let texts: [&[u8]; 2] = [b"call a$b.c", b"jmp x.y"];
+        let pairs = Pairs::of(&texts);
+        for (name, admitted) in [
+            ("a$b.c", true),
+            ("x.y", true),
+            ("$", true),
+            ("b$a", false),
+            // Each pair is somewhere, the whole name nowhere.
+            ("a$b.y", true),
+            // The end of one text and the start of the next are no pair.
+            ("cj", false),
+        ] {
+            assert_eq!(pairs.admit(name.as_bytes()), admitted, "{name}");
         }
     }
 

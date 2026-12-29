@@ -778,6 +778,9 @@ impl<B: Bounds> Facts<B> {
     }
 
     fn set(&mut self, key: Key, r: B) {
+        if self.get(key) == r {
+            return;
+        }
         let prev = self.live.insert(key, r);
         self.undo.push((key, prev));
         self.note_bound(key, r);
@@ -2667,8 +2670,10 @@ fn survey(func: &FunctionSsa, params: &[Range], visit: &mut Visit<'_>) -> Rewrit
                 }
                 _ => None,
             });
-            // A constant moves the bounds of what it is added to.
+            // A constant moves the bounds of what it is added to. Those of a
+            // result that is not negative are its range.
             let moved = match *inst {
+                _ if r.non_negative() => None,
                 Inst::BinopI { op, lhs, rhs_imm } => match op {
                     BinOp::Add => order(lhs).moved(rhs_imm),
                     BinOp::Sub => rhs_imm.checked_neg().and_then(|k| order(lhs).moved(k)),
@@ -2722,9 +2727,12 @@ fn survey(func: &FunctionSsa, params: &[Range], visit: &mut Visit<'_>) -> Rewrit
                 }
                 None => r,
             };
-            facts.set(key, r);
-            if let Some(ek) = ekey {
-                facts.set(ek, r);
+            // What its definition says of a value holds without a fact.
+            if r != def[pc as usize] {
+                facts.set(key, r);
+                if let Some(ek) = ekey {
+                    facts.set(ek, r);
+                }
             }
         }
         // The facts at the block's end also settle its own zero-test

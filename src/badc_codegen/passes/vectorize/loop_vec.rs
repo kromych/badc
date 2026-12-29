@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use super::super::super::ssa::alias::{Alias, Base, SweepRel};
 use super::super::super::ssa::mem2reg::{DomOrder, Preds, SuccGraph, dominators};
 use super::super::super::ssa::operands;
-use super::super::layout::natural_loops;
+use super::super::layout::{NaturalLoop, natural_loops};
 use super::super::narrow::is_cmp32;
 use super::Options;
 use super::target_ops::{
@@ -427,8 +427,7 @@ fn planned_loops(
     let preds = SuccGraph::current(func).preds();
     let dom = DomOrder::build(&idom);
     let holder = build_inst_holders(func);
-    let use_blocks = build_use_blocks(func);
-    let mut alias = Alias::new(func, objects);
+    let mut read = None;
 
     let mut header = vec![false; func.blocks.len()];
     for lp in loops.iter() {
@@ -450,16 +449,9 @@ fn planned_loops(
         else {
             continue;
         };
-        if let Some(plan) = plan_loop(
-            func,
-            opts,
-            &cand,
-            &idom,
-            &dom,
-            &holder,
-            &use_blocks,
-            &mut alias,
-        ) {
+        let (use_blocks, alias) =
+            read.get_or_insert_with(|| (build_use_blocks(func), Alias::new(func, objects)));
+        if let Some(plan) = plan_loop(func, opts, &cand, &idom, &dom, &holder, use_blocks, alias) {
             out.push(plan);
             if first {
                 break;

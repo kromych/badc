@@ -641,32 +641,9 @@ fn foldable_displaced_addresses(
     mode: DispMode,
     scaled: &alloc::collections::BTreeMap<ValueId, (ValueId, ValueId, u8)>,
 ) -> alloc::collections::BTreeMap<ValueId, (Rest, i64)> {
-    let mut cand: alloc::collections::BTreeMap<ValueId, (Rest, i64)> =
-        alloc::collections::BTreeMap::new();
-    for p in 0..func.insts.len() as ValueId {
-        let found = constant_step(func, p).map(|(base, c)| (Rest::Base(base), c));
-        let found = found.or_else(|| {
-            if mode == DispMode::Wasm || scaled.contains_key(&p) {
-                return None;
-            }
-            let mut sums = Vec::new();
-            let c = constants_in_sum(func, counts, p, SUM_DEPTH, &mut sums)?;
-            Some((Rest::Sums(sums), c))
-        });
-        if let Some(found) = found.filter(|&(_, c)| c != 0) {
-            cand.insert(p, found);
-        }
-    }
-    // Per candidate, the width, displacement and alignment bound of each
-    // load or store through it; a use of another kind drops the candidate
-    // through the count below.
-    let mut uses: alloc::collections::BTreeMap<ValueId, Vec<(u8, i64, bool)>> =
-        alloc::collections::BTreeMap::new();
-    for (i, inst) in func.insts.iter().enumerate() {
-        if !crate::badc_codegen::ssa::operands::reads_operands(func, counts, i) {
-            continue;
-        }
-        let (addr, w, disp, align) = match inst {
+    // The address, width, displacement, and alignment bound of a load or store.
+    let access = |i: usize| {
+        let (addr, w, disp, align) = match func.insts[i] {
             Inst::Load {
                 addr,
                 disp,
@@ -674,7 +651,7 @@ fn foldable_displaced_addresses(
                 align,
                 pc_rel: false,
                 ..
-            } => (*addr, kind.bytes(), *disp, *align),
+            } => (addr, kind.bytes(), disp, align),
             Inst::Store {
                 addr,
                 disp,
@@ -682,24 +659,45 @@ fn foldable_displaced_addresses(
                 align,
                 pc_rel: false,
                 ..
-            } => (*addr, kind.object_bytes(), *disp, *align),
-            _ => continue,
+            } => (addr, kind.object_bytes(), disp, align),
+            _ => return None,
         };
-        if cand.contains_key(&addr) {
-            (uses.entry(addr).or_default()).push((w, i64::from(disp), align != 0));
+        let is_read = crate::badc_codegen::ssa::operands::reads_operands(func, counts, i);
+        is_read.then_some((addr, w, i64::from(disp), align != 0))
+    };
+    let n = func.insts.len();
+    let mut accesses = alloc::vec![0u32; n];
+    for (addr, ..) in (0..n).filter_map(access) {
+        accesses[addr as usize] += 1;
+    }
+    // A use of another kind needs the address.
+    let is_accessed = |&p: &ValueId| {
+        let held = accesses[p as usize];
+        held != 0 && held == counts[p as usize]
+    };
+    let mut cand: alloc::collections::BTreeMap<ValueId, (Rest, i64)> = (0..n as ValueId)
+        .filter(is_accessed)
+        .filter_map(|p| {
+            if let Some((base, c)) = constant_step(func, p) {
+                return Some((p, (Rest::Base(base), c)));
+            }
+            if mode == DispMode::Wasm || scaled.contains_key(&p) {
+                return None;
+            }
+            let mut sums = Vec::new();
+            let c = constants_in_sum(func, counts, p, SUM_DEPTH, &mut sums)?;
+            Some((p, (Rest::Sums(sums), c)))
+        })
+        .filter(|&(_, (_, c))| c != 0)
+        .collect();
+    for (addr, w, disp, bounded) in (0..n).filter_map(access) {
+        let reaches =
+            |&(_, c): &(Rest, i64)| displacement_reaches(c.checked_add(disp), w, bounded, mode);
+        if !cand.get(&addr).is_none_or(reaches) {
+            cand.remove(&addr);
         }
     }
-    cand.into_iter()
-        .filter(|(p, (_, c))| {
-            let total = counts.get(*p as usize).copied().unwrap_or(0);
-            uses.get(p).is_some_and(|u| {
-                u.len() == total as usize
-                    && u.iter().all(|&(w, d, bounded)| {
-                        displacement_reaches(c.checked_add(d), w, bounded, mode)
-                    })
-            })
-        })
-        .collect()
+    cand
 }
 
 /// Whether a `w`-byte access reaches byte offset `off` through its

@@ -1247,11 +1247,17 @@ pub(crate) static O: &[Pass] = &[
         run: |cx, funcs| {
             let budget = cx.split_budget();
             free_from_each(cx, funcs, |f| {
-                if !passes::unroll::run_one(f) || f.has_seh() {
+                if !passes::unroll::run_folded(f) || f.has_seh() {
                     return Vec::new();
                 }
+                let copied = f.body_key();
                 let slots = passes::sroa::run(f, budget, &Default::default());
-                passes::simplify_branches::run_merging(f);
+                // Without new values, the ranges have nothing to add.
+                if f.body_key() != copied {
+                    passes::simplify_branches::run_merging(f);
+                } else {
+                    passes::simplify_branches::run_in_line(f);
+                }
                 slots
             });
         },

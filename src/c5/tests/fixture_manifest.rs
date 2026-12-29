@@ -34,6 +34,7 @@ const NO_REFERENCE: &str = "neither gcc nor clang builds it, so no reference sta
 const NO_ONE_STATUS: &str =
     "gcc and clang return different statuses for it across optimization levels or hosts";
 const SVE_LENGTH: &str = "its status depends on the SVE vector length";
+const PAST_A_BLOCK: &str = "it reads past a block of the heap, which faults where memory ends there";
 
 /// One fixture: the exit status every runner expects of it, and the
 /// runners it does not run on.
@@ -2454,7 +2455,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("mcpy_temp_aliases_src.c", 0),
     row("member_array_designator.c", 0),
     no_status("memcpy_oob_dst.c", NO_ONE_STATUS),
-    row("memcpy_oob_src.c", 0),
+    no_status("memcpy_oob_src.c", PAST_A_BLOCK),
     no_status("memset_oob.c", NO_ONE_STATUS),
     row("minmax_signedness_chain.c", 0),
     row("mixed_signed_unsigned_div.c", 0),

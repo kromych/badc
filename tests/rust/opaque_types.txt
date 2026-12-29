@@ -247,3 +247,62 @@ fn main() {}
 6:26 `impl Sized` cannot be sent between threads safely
 8:26 *
 10:15 `Rc<u8>` cannot be sent between threads safely
+== the body tells the type behind `impl Trait`
+use std::fmt::Debug;
+use std::marker::PhantomData;
+
+// The function does not return, or gives only what it got from itself.
+fn diverges() -> impl Debug {
+    panic!()
+}
+fn calls_itself(n: u8) -> Result<u8, impl Debug> {
+    if n > 0 {
+        return calls_itself(n - 1);
+    }
+    Ok(1)
+}
+fn in_block(n: u8) -> Option<impl Debug> {
+    let found = match n {
+        0 => None,
+        _ => in_block(n - 1),
+    };
+    found
+}
+fn later() -> PhantomData<impl Debug> {
+    let p = PhantomData;
+    if false {
+        return PhantomData::<u8>;
+    }
+    p
+}
+
+fn main() {
+    let _: fn() -> _ = diverges;
+    println!("{:?} {:?} {:?}", calls_itself(2), in_block(2), later());
+}
+-- prints
+Ok(1) None PhantomData<u8>
+== a type behind `impl Trait` that nothing tells
+use std::fmt::Debug;
+use std::marker::PhantomData;
+
+fn nothing() -> PhantomData<impl Sized> {
+    PhantomData
+}
+fn never(n: u8) -> Vec<impl Debug> {
+    if n > 0 { panic!() }
+    loop {}
+}
+fn none() -> Option<impl Debug> {
+    None
+}
+async fn ok() -> Result<u8, impl Debug> {
+    Ok(1)
+}
+
+fn main() {}
+-- errors
+4:* type annotations needed
+7:* type annotations needed
+11:* type annotations needed
+14:* type annotations needed

@@ -571,6 +571,7 @@ impl Checker<'_> {
                 def,
                 args: generics.identity(&mut self.sema.tys).into(),
                 types: vars.clone(),
+                returned: Vec::new(),
             });
         }
         if let Some(def) = decl.def {
@@ -795,18 +796,32 @@ impl Checker<'_> {
         self.meet_goals()?;
         self.check_casts()?;
         self.meet_goals()?;
-        // A function whose result comes only from itself does not return.
-        for &ty in opaques {
-            if self.is_var(ty) {
-                self.equate(ty, never)?;
-            }
-        }
+        self.settle_opaques(opaques, never)?;
         self.check_negated()?;
         self.check_repeats(true);
         self.check_registers()?;
         self.check_variable_args()?;
         self.meet_goals()?;
         self.check_sized()
+    }
+
+    /// Checks that the body tells what the `impl Trait` types in the result of its function are.
+    fn settle_opaques(&mut self, opaques: &[Ty], never: Ty) -> Res<()> {
+        for (i, &ty) in (0..).zip(opaques) {
+            if !self.is_var(ty) {
+                continue;
+            }
+            // A function whose result comes only from itself does not return.
+            if let Some(hidden) = &self.infer.hidden
+                && !hidden.returned.contains(&i)
+            {
+                let span = self.sema.span_of_opaque(hidden.def, i);
+                let message = String::from("type annotations needed for this `impl Trait` type");
+                return Err(RustError::new(Phase::Sema, span, message));
+            }
+            self.equate(ty, never)?;
+        }
+        Ok(())
     }
 
     fn finish(&mut self, decl: &BodyDecl<'_>, opaques: Vec<Ty>) -> Res<BodyTypes> {

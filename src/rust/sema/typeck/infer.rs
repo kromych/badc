@@ -36,6 +36,8 @@ pub(super) struct Hidden {
     pub args: Args,
     /// What the types stand for.
     pub types: Vec<Ty>,
+    /// The ones that the function returns from a call of itself.
+    pub returned: Vec<u32>,
 }
 
 /// The variables of one body and what they stand for.
@@ -460,6 +462,11 @@ impl Infer {
     /// meaning. The arguments are then the function's own parameters, or such types that stand for
     /// them.
     fn hidden_type(&self, tys: &TyTable, ty: Ty) -> Option<Ty> {
+        self.own_hidden(tys, ty).map(|(_, ty)| ty)
+    }
+
+    /// The same with the number of the type.
+    fn own_hidden(&self, tys: &TyTable, ty: Ty) -> Option<(u32, Ty)> {
         let hidden = self.hidden.as_ref()?;
         let TyKind::Opaque(def, i, args) = tys.kind(ty) else {
             return None;
@@ -473,18 +480,19 @@ impl Infer {
             _ => arg == own,
         };
         let is_it = *def == hidden.def && args.iter().zip(hidden.args.iter()).all(is_own);
-        is_it.then(|| hidden.types[*i as usize])
+        is_it.then(|| (*i, hidden.types[*i as usize]))
     }
 
     /// The same if one of the types is an `impl Trait` type to which the body gives its meaning
     /// and the other one is not.
     fn unify_hidden(&mut self, tys: &mut TyTable, a: Ty, b: Ty) -> Option<bool> {
         for (own, other) in [(a, b), (b, a)] {
-            let Some(var) = self.hidden_type(tys, own) else {
+            let Some((i, var)) = self.own_hidden(tys, own) else {
                 continue;
             };
             let known = self.shallow(tys, var);
             if known == other {
+                self.hidden.iter_mut().for_each(|h| h.returned.push(i));
                 return Some(true);
             }
             // A variable gets the name of the type, not what is behind it.

@@ -7,7 +7,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crate::hash::HashMap;
+use crate::hash::{HashMap, HashSet};
 
 use super::Res;
 use super::known;
@@ -78,6 +78,8 @@ pub(super) struct Drops<'a> {
     /// The places where a coroutine waits.
     awaits: Option<Vec<HirAwaitPoint>>,
     moved: HashMap<LocalId, Moved>,
+    /// The variables that a pointer or a mutable reference can change.
+    shared: HashSet<LocalId>,
     values: HashMap<LocalId, Value>,
     scopes: Vec<Scope>,
     /// The scope for the variables of the `let` around the expression.
@@ -88,8 +90,6 @@ pub(super) struct Drops<'a> {
     flags: Vec<LocalId>,
     /// Those of whole variables, with these.
     guards: Vec<(LocalId, LocalId)>,
-    /// The number of the first variable that is a temporary of the drops.
-    first_temporary: u32,
 }
 
 /// The drops on a way out of some scopes, and what holds the value that leaves them.
@@ -102,7 +102,7 @@ impl Sema {
     /// Makes the drops of the function explicit, and lists the places where a coroutine waits.
     pub(crate) fn add_drops(&mut self, f: &mut HirFn) -> Res<()> {
         let body = core::mem::replace(&mut f.body, HirBlock::empty(f.span));
-        let moved = Moves::of(self, &body);
+        let uses = Moves::of(self, &body);
         // The captures of a coroutine are dropped in the order of the fields.
         let own: Vec<LocalId> = match &f.async_meta {
             Some(meta) => meta.capture_locals.iter().rev().map(|c| c.0).collect(),
@@ -110,7 +110,8 @@ impl Sema {
         };
         let mut drops = Drops::new(self, core::mem::take(&mut f.locals));
         drops.awaits = f.async_meta.is_some().then(Vec::new);
-        drops.moved = moved;
+        drops.moved = uses.moved;
+        drops.shared = uses.shared;
         let mut unresumed = Vec::new();
         for &id in own.iter().rev() {
             let place = drops.variable(id);
@@ -134,7 +135,7 @@ impl Sema {
             meta.guards = drops.guards;
             meta.unresumed.stmts = unresumed;
         }
-        known::decide(f, &flags);
+        known::decide(f, &flags, self.checks_overflow(f));
         Ok(())
     }
 }
@@ -287,10 +288,28 @@ pub(super) fn only_computes(e: &HirExpr) -> bool {
         | K::MakeSlice { .. }
         | K::SliceLen(_)
         | K::SlicePtr(_)
+        | K::Discriminant(_)
+        | K::BuiltinInt { .. }
+        | K::BuiltinFloat { .. }
         | K::Scope(_)
         | K::Extended(_) => true,
-        K::Unary { op, .. } => *op != UnaryOp::Neg,
+        K::Unary { op, expr } => *op != UnaryOp::Neg || is_float(expr),
+        K::Binary { op, lhs, .. } => !op.is_arithmetic() || is_float(lhs),
         _ => is_constant(e),
+    }
+}
+
+fn is_float(e: &HirExpr) -> bool {
+    matches!(e.ty, TY_F32 | TY_F64)
+}
+
+/// Whether a panic can only leave the expression, apart from its parts, because the result does
+/// not fit the type of the integers.
+pub(super) fn can_only_overflow(e: &HirExpr) -> bool {
+    match e.kind {
+        HirExprKind::Unary { .. } => true,
+        HirExprKind::Binary { op, .. } => !matches!(op, BinOpKind::Div | BinOpKind::Rem),
+        _ => false,
     }
 }
 
@@ -391,10 +410,10 @@ impl<'a> Drops<'a> {
         };
         Self {
             sema,
-            first_temporary: locals.len() as u32,
             locals,
             awaits: None,
             moved: HashMap::default(),
+            shared: HashSet::default(),
             values: HashMap::default(),
             scopes: Vec::new(),
             extended: 0,
@@ -710,7 +729,7 @@ impl<'a> Drops<'a> {
             gone_parts(
                 self.sema,
                 p,
-                Of::Variable,
+                Of::Shared,
                 &mut Vec::new(),
                 &mut |steps, gone| {
                     if gone == Gone::Moved {
@@ -723,19 +742,23 @@ impl<'a> Drops<'a> {
     }
 
     fn origin(&self, id: LocalId) -> Of {
-        match id.0 < self.first_temporary {
-            true => Of::Variable,
-            false => Of::Temporary,
+        match self.shared.contains(&id) {
+            true => Of::Shared,
+            false => Of::Own,
         }
     }
 
-    /// If the temporary in `of` has nothing to drop where it is no match for `others`, notes that
-    /// in `out`.
-    fn note_empty(&mut self, of: &Option<Path>, others: &[&HirPat], out: &mut Vec<HirStmt>) {
-        if let Some(of @ (id, steps)) = of
-            && steps.is_empty()
-            && self.origin(*id) == Of::Temporary
-            && let ty = self.locals[id.0 as usize].ty
+    /// If the part `of` a variable, which has the type `ty`, has nothing to drop where it is no
+    /// match for `others`, notes that in `out`.
+    fn note_empty(
+        &mut self,
+        of: &Option<Path>,
+        ty: TypeId,
+        others: &[&HirPat],
+        out: &mut Vec<HirStmt>,
+    ) {
+        if let Some(of @ (id, _)) = of
+            && self.origin(*id) == Of::Own
             && is_empty_after(self.sema, ty, others)
         {
             self.mark(of, false, out);
@@ -1036,7 +1059,7 @@ impl<'a> Drops<'a> {
             self.extended = outer;
             let (mut after, mut failed) = (Vec::new(), Vec::new());
             let of = path(self.sema, &place);
-            self.note_empty(&of, &[&p], &mut failed);
+            self.note_empty(&of, place.ty, &[&p], &mut failed);
             self.take_parts(&p, &place, &of, &mut after);
             out.push(match otherwise {
                 None => HirStmt::Let {
@@ -1654,7 +1677,8 @@ impl<'a> Drops<'a> {
             self.depth += 1;
             let cond = self.condition(cond)?;
             if let Some(l) = only_pattern(&cond) {
-                self.note_empty(&path(self.sema, &l.scrutinee), &[&l.pat], &mut failed);
+                let of = path(self.sema, &l.scrutinee);
+                self.note_empty(&of, l.scrutinee.ty, &[&l.pat], &mut failed);
             }
             let then_blk = self.block(then_blk)?;
             let last = self.end_of(at, then_blk.ty)?;
@@ -1730,7 +1754,7 @@ impl<'a> Drops<'a> {
             if matches!(a.pat.kind, HirPatKind::Wildcard) {
                 let others = arms.iter().filter(|(a, _)| a.guard.is_none());
                 let others: Vec<&HirPat> = others.map(|(a, _)| &a.pat).collect();
-                self.note_empty(&of, &others, &mut own);
+                self.note_empty(&of, place.ty, &others, &mut own);
             }
             self.take_parts(&a.pat, &place, &of, &mut own);
             let names = a.pat.variables();

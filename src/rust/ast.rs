@@ -1824,6 +1824,12 @@ pub enum BinOpKind {
 }
 
 impl BinOpKind {
+    /// Whether the result of integers can be none of their type.
+    pub fn is_arithmetic(self) -> bool {
+        use BinOpKind::*;
+        matches!(self, Add | Sub | Mul | Div | Rem | Shl | Shr)
+    }
+
     pub fn is_comparison(self) -> bool {
         use BinOpKind::*;
         matches!(self, Eq | Ne | Lt | Le | Gt | Ge)

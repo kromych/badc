@@ -2180,6 +2180,142 @@ made
 made
 5 6
 12 7
+== a variable that changes after a pattern did not match
+struct Noisy(&'static str);
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+fn take(n: Noisy) {
+    println!("take {}", n.0);
+}
+fn none() -> Option<Noisy> {
+    None
+}
+fn set(to: &mut Option<Noisy>, name: &'static str) {
+    *to = Some(Noisy(name));
+}
+
+fn by_reference() {
+    let mut a = none();
+    if let Some(n) = a {
+        return take(n);
+    }
+    set(&mut a, "reference");
+}
+fn by_pattern() {
+    let mut a = (none(), 1);
+    match a.0 {
+        Some(n) => return take(n),
+        None => {}
+    }
+    let (ref mut to, _) = a;
+    set(to, "pattern");
+}
+fn by_closure() {
+    let mut a = none();
+    let Some(n) = a else {
+        let mut change = || a = Some(Noisy("closure"));
+        change();
+        return println!("changed");
+    };
+    take(n);
+}
+fn by_assignment(again: bool) {
+    let mut a = none();
+    for turn in 0..3 {
+        match a {
+            Some(n) if turn == 1 => {
+                take(n);
+                a = None;
+            }
+            Some(_) => println!("kept"),
+            None if again => a = Some(Noisy("assignment")),
+            None => println!("none"),
+        }
+    }
+}
+fn by_field() {
+    struct Pair(Option<Noisy>, Option<Noisy>);
+    let mut p = Pair(none(), Some(Noisy("second")));
+    if let Some(n) = p.0 {
+        return take(n);
+    }
+    p.0 = Some(Noisy("first"));
+    if let Some(n) = p.1 {
+        take(n);
+    }
+}
+fn main() {
+    by_reference();
+    by_pattern();
+    by_closure();
+    by_assignment(false);
+    by_assignment(true);
+    by_field();
+}
+-- prints
+drop reference
+drop pattern
+changed
+drop closure
+none
+none
+none
+take assignment
+drop assignment
+drop assignment
+take second
+drop second
+drop first
+== a pattern moves a value whose destructor cannot be built
+struct Token<T>(T);
+impl<T> Drop for Token<T> {
+    fn drop(&mut self) {
+        const { panic!("a token was not given back") }
+    }
+}
+impl<T: Copy> Token<T> {
+    fn give_back(self) -> T {
+        let value = self.0;
+        std::mem::forget(self);
+        value
+    }
+}
+struct Holds {
+    token: Option<Token<u8>>,
+    number: u32,
+}
+
+// Where the pattern does not match, there is nothing to drop.
+fn let_else(token: Option<Token<u32>>) -> u32 {
+    let Some(token) = token else {
+        return 0;
+    };
+    token.give_back()
+}
+fn main() {
+    let token = Some(Token(1));
+    if let Some(token) = token {
+        println!("{}", token.give_back());
+    }
+    let result: Result<Token<u16>, &str> = Err("no token");
+    match result {
+        Ok(token) => println!("{}", token.give_back()),
+        Err(message) => println!("{message}"),
+    }
+    let holds = Holds { token: Some(Token(3)), number: 4 };
+    if let Some(token) = holds.token {
+        println!("{}", token.give_back());
+    }
+    println!("{} {}", holds.number, let_else(Some(Token(5))));
+}
+-- prints
+1
+no token
+3
+4 5
 == a destructor that cannot be built is needed at the end of a scope
 struct Token<T: 'static>(T);
 impl<T> Drop for Token<T> {

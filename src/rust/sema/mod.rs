@@ -564,15 +564,8 @@ impl Sema {
             let msg = format!("internal error: the size of `{name}` was used before it was known");
             return Err(vec![RustError::new(Phase::Sema, Span::DUMMY, msg)]);
         }
-        let overflow_checked = hir_fns
-            .iter()
-            .filter(|f| {
-                let in_library = || self.sources.origin(f.span) == Origin::Library;
-                self.config.overflow_checks
-                    && (self.inherit_overflow_fns.contains(&f.id) || !in_library())
-            })
-            .map(|f| f.id)
-            .collect();
+        let checked = hir_fns.iter().filter(|f| self.checks_overflow(f));
+        let overflow_checked = checked.map(|f| f.id).collect();
         let own = self.crates.get(&0).filter(|own| !own.is_no_main);
         let lacks_main = own.filter(|_| self.entry_fn.is_none());
         let lacks_main = lacks_main.map(|own| own.name.clone());
@@ -597,6 +590,12 @@ impl Sema {
             tracked: self.track_caller_fns,
             native_links: self.native_links.into_all(),
         })
+    }
+
+    /// Whether the arithmetic of the function panics where the result does not fit its type.
+    fn checks_overflow(&self, f: &HirFn) -> bool {
+        let in_library = || self.sources.origin(f.span) == Origin::Library;
+        self.config.overflow_checks && (self.inherit_overflow_fns.contains(&f.id) || !in_library())
     }
 
     /// Finds the features and the dependencies of the crates. Without a list the dependencies are

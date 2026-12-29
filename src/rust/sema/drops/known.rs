@@ -12,7 +12,7 @@ use crate::rust::sema::lower::{block, hir};
 use crate::rust::span::Span;
 use crate::rust::types::{TY_NEVER, TY_UNIT};
 
-use super::scopes::{is_quiet, only_computes};
+use super::scopes::{can_only_overflow, is_quiet, only_computes};
 
 /// What the flags can be at a point of the function: two bits for each, by its number.
 #[derive(Debug, Clone)]
@@ -116,6 +116,7 @@ fn at<T>(node: &T) -> At {
 
 struct Known<'a> {
     flags: &'a HashMap<LocalId, u32>,
+    checks_overflow: bool,
     cleanups: &'a [HirCleanup],
     now: Option<Facts>,
     targets: Vec<Target<'a>>,
@@ -143,8 +144,9 @@ struct Found {
     count: usize,
 }
 
-/// Decides the tests of `flags` in the function.
-pub(super) fn decide(f: &mut HirFn, flags: &[LocalId]) {
+/// Decides the tests of `flags` in the function. `checks_overflow` tells whether its arithmetic
+/// panics where the result does not fit.
+pub(super) fn decide(f: &mut HirFn, flags: &[LocalId], checks_overflow: bool) {
     /// In 64-bit words.
     const MOST_FACTS: usize = 1 << 23;
     let words = flags.len().div_ceil(32);
@@ -155,6 +157,7 @@ pub(super) fn decide(f: &mut HirFn, flags: &[LocalId]) {
     let numbers: HashMap<LocalId, u32> = numbers.collect();
     let mut known = Known {
         flags: &numbers,
+        checks_overflow,
         cleanups: &f.cleanups,
         now: Some(Facts(alloc::vec![0; words])),
         targets: Vec::new(),
@@ -466,7 +469,9 @@ impl<'a> Known<'a> {
                 });
                 let is_silent =
                     matches!(e.kind, K::Assign { .. } | K::PtrWrite { .. } | K::Then(_));
-                if !is_silent && !only_computes(e) {
+                let is_silent =
+                    is_silent || only_computes(e) || !self.checks_overflow && can_only_overflow(e);
+                if !is_silent {
                     self.can_panic();
                 }
             }

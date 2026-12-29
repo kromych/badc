@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use crate::hash::HashMap;
+use crate::hash::{HashMap, HashSet};
 
 use crate::rust::ast::UnaryOp;
 use crate::rust::hir::*;
@@ -190,9 +190,10 @@ pub(super) enum Gone {
 /// A value that a pattern takes apart.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Of {
-    /// The program can change it later, unless it has moved.
-    Variable,
-    Temporary,
+    /// Something else can change it, unless it has moved.
+    Shared,
+    /// Only assignments change it.
+    Own,
 }
 
 /// The types of the fields of a struct, of a tuple, or of a variant of an enum.
@@ -295,8 +296,8 @@ pub(super) fn gone_parts(
     // own stays whole.
     let is_open = variant.is_some() && !sema.has_explicit_drop_impl(p.ty);
     let mut left = variant.map_or(Vec::new(), |v| fields(&sema.types, p.ty, v));
-    // A variable with nothing to drop can get another value.
-    let is_kept = of == Of::Variable && !left.iter().any(|ty| sema.type_needs_drop(*ty));
+    // One with nothing to drop can get another value.
+    let is_kept = of == Of::Shared && !left.iter().any(|ty| sema.type_needs_drop(*ty));
     for (step, p) in parts {
         steps.push(step);
         let is_empty = gone_parts(sema, p, of, steps, f);
@@ -313,22 +314,48 @@ pub(super) fn gone_parts(
     is_empty
 }
 
-/// What a function moves, by variable.
+/// What a function does with its variables.
+#[derive(Default)]
+pub(super) struct Uses {
+    /// What it moves.
+    pub moved: HashMap<LocalId, Moved>,
+    /// Those that a pointer or a mutable reference can change.
+    pub shared: HashSet<LocalId>,
+}
+
 pub(super) struct Moves<'a> {
     sema: &'a mut Sema,
-    found: HashMap<LocalId, Moved>,
+    found: Uses,
 }
 
 impl<'a> Moves<'a> {
-    pub fn of(sema: &'a mut Sema, body: &HirBlock) -> HashMap<LocalId, Moved> {
-        let found = HashMap::default();
+    pub fn of(sema: &'a mut Sema, body: &HirBlock) -> Uses {
+        let found = Uses::default();
         let mut moves = Self { sema, found };
         moves.block(body);
         moves.found
     }
 
+    /// Something else can change the place `e` from here on.
+    fn share(&mut self, e: &HirExpr) {
+        match &e.kind {
+            HirExprKind::Local(id) => {
+                self.found.shared.insert(*id);
+            }
+            HirExprKind::Field { base, .. }
+            | HirExprKind::UnionField { base, .. }
+            | HirExprKind::Index { base, .. }
+            | HirExprKind::Extended(base)
+            | HirExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr: base,
+            } => self.share(base),
+            _ => {}
+        }
+    }
+
     fn note(&mut self, (id, steps): &Path) {
-        self.found.entry(*id).or_default().note(steps);
+        self.found.moved.entry(*id).or_default().note(steps);
     }
 
     fn block(&mut self, b: &HirBlock) {
@@ -366,7 +393,12 @@ impl<'a> Moves<'a> {
             return self.place(e);
         }
         match &e.kind {
-            HirExprKind::Unary { op, expr } if op.is_borrow() => self.place(expr),
+            HirExprKind::Unary { op, expr } if op.is_borrow() => {
+                if *op != UnaryOp::AddrOf {
+                    self.share(expr);
+                }
+                self.place(expr);
+            }
             HirExprKind::Assign { lhs, rhs } | HirExprKind::CompoundAssign { lhs, rhs, .. } => {
                 self.value(rhs);
                 self.place(lhs);
@@ -433,11 +465,14 @@ impl<'a> Moves<'a> {
         if !e.is_place() {
             return self.place(e);
         }
+        if pats.iter().any(|p| p.borrows()) {
+            self.share(e);
+        }
         if let Some((id, steps)) = path(self.sema, e) {
             let mut found = Vec::new();
             for p in pats {
                 let mut steps = steps.clone();
-                gone_parts(self.sema, p, Of::Variable, &mut steps, &mut |s, gone| {
+                gone_parts(self.sema, p, Of::Shared, &mut steps, &mut |s, gone| {
                     if gone == Gone::Moved {
                         found.push(s.to_vec());
                     }

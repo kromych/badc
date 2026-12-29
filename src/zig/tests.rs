@@ -13327,7 +13327,7 @@ pub fn main() u8 {
     _ = &c;
     if (@as(u128, @bitCast(a)) != 0x4000_8000_0000_0000_0000_0000_0000_0000) return 1;
     if (@as(u80, @bitCast(c)) != 0x3fff_c000_0000_0000_0000) return 2;
-    if (@sizeOf(f80) != 16 or @alignOf(f80) != 16 or @bitSizeOf(f80) != 80) return 3;
+    if (@sizeOf(f80) != 16 or @bitSizeOf(f80) != 80) return 3;
     const h = half(a);
     const t = twice(c);
     if (h != 1.5 or t != 3.0) return 4;
@@ -16076,6 +16076,46 @@ pub fn main() u8 {
 }
 "#;
     run_zig_both(src, 0);
+}
+
+/// A packed struct has the size and alignment of its integer, also past 128
+/// bits. An `f80` or `f128` without a C type (`compilerRtFloatAbi`) has the
+/// alignment of its 64-bit halves.
+#[cfg(all(feature = "target-aarch64", feature = "target-x86_64"))]
+#[test]
+fn packed_structs_and_long_floats_have_the_alignment_of_their_integers() {
+    let src = r#"
+const builtin = @import("builtin");
+const x86 = builtin.cpu.arch == .x86_64;
+const f80_align = if (x86 and builtin.os.tag != .windows) 16 else 8;
+const f128_align = if (x86 or builtin.os.tag == .linux or builtin.os.tag == .wasi) 16 else 8;
+fn check(comptime T: type, size: usize, alignment: usize) void {
+    if (@sizeOf(T) != size or @alignOf(T) != alignment) @compileError(@typeName(T));
+}
+comptime {
+    check(f80, 16, f80_align);
+    check(f128, 16, f128_align);
+    check([3]f80, 48, f80_align);
+    check(struct { a: u8, b: f128 }, if (f128_align == 16) 32 else 24, f128_align);
+    check(packed struct { a: u64, b: u64, c: u16 }, 32, 16);
+    check(packed struct { a: u128, b: u128, c: bool }, 48, 16);
+    check([2]packed struct { a: u65, b: u64 }, 64, 16);
+    check(?packed struct { a: u65, b: u64 }, 48, 16);
+}
+pub fn main() void {}
+"#;
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let opts = CompileOptions::default().with_target(target);
+        if let Err(errs) = compile_source_with_options(src, &opts) {
+            panic!("{target:?}: {}", format_errors(src, &errs));
+        }
+    }
 }
 
 /// `@as(T, place)` is a value: a reference to it is one to a constant of its

@@ -1703,6 +1703,8 @@ impl TypeTable {
             TypeKind::Bool => 1,
             TypeKind::AnyError | TypeKind::ErrorSet(_) => 2,
             TypeKind::Int { bits, .. } => int_byte_size(*bits).clamp(1, 16),
+            // The halves of a float without a C type are 64-bit integers.
+            TypeKind::Float { .. } if self.soft_float(id) => 8,
             TypeKind::Float { bits } => (u64::from(bits.next_power_of_two()) / 8).clamp(1, 16),
             TypeKind::Pointer(_) => self.target.ptr_width_bytes() as u64,
             TypeKind::Array(a) => self.align_of(a.child),
@@ -1934,14 +1936,8 @@ impl TypeTable {
                 s.size = self.size_of(bt);
                 s.align = self.align_of(bt).max(1);
             } else {
-                s.size = int_byte_size(bit_cursor.min(128) as u16);
-                if bit_cursor > 128 {
-                    s.size = u64::from(bit_cursor).div_ceil(8);
-                }
-                s.align = s.size.clamp(1, 16).next_power_of_two().min(16);
-                if s.size == 0 {
-                    s.align = 1;
-                }
+                s.size = int_byte_size(u16::try_from(bit_cursor).unwrap_or(u16::MAX));
+                s.align = s.size.clamp(1, 16);
             }
             return;
         }

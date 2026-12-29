@@ -545,13 +545,15 @@ the committed `HEAD` and refuses a tree with uncommitted changes;
 | `scripts/snapshot_drift.py`, as CI's `snapshots clean`; needs `llvm-objdump` | yes | | |
 | `demos/linux/verify.py --linker badc` over the pinned `defconfig` kernel: compile, link and boot | yes | | |
 
-For each generated input pair, `scripts/compile_throughput.py` reports
-`peak RSS/input byte` alongside the timing ratio. Each number comes from
+For each generated input pair, `scripts/compile_throughput.py` compares the
+instructions that the compiler runs for twice the input with those for the
+input, where `perf` or macOS counts them, and else the wall times. It reports
+`peak RSS/input byte` alongside the ratio. Each number comes from
 the compiler process for the fastest repetition at that input size.
 It excludes the separate linker. Compare the same size on the same host
 to spot memory regressions. The compiler's startup cost matters most on
 small inputs, and allocators differ in how quickly they release pages.
-Only the timing ratios have pass/fail thresholds.
+Only the ratios have pass/fail thresholds.
 
 The [C frontend memory study](https://github.com/kromych/badc/issues/3097)
 measured a different quantity, the heap bytes still owned by a completed

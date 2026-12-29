@@ -408,6 +408,7 @@ impl Drop for D {
 #[inline(never)] fn id<T>(t: T) -> T { tick(); t }
 #[inline(never)] fn c(x: u32, n: u32) -> bool { tick(); (x + n) % 3 == 0 }
 #[inline(never)] fn two(a: D, b: D) -> u32 { tick(); drop(a); tick(); b.0 }
+#[inline(never)] fn call<F: FnOnce(u32) -> bool>(f: F, n: u32) -> bool { tick(); let b = f(n); tick(); b }
 fn some(x: u32, d: D) -> Option<D> { tick(); if x % 2 == 0 { Some(d) } else { None } }
 struct P { a: D, b: D }
 struct Q { p: P, o: Option<D>, n: u32 }
@@ -628,6 +629,8 @@ class Moves:
             return f"let Some(mut {name}) = {value} else {{\n{code}{end}\n}};", env
         if way == 20 and singles:
             name, call = self.take(env, rnd.choice(singles)), self.name("f")
+            if rnd.random() < 0.6:
+                return self.object_call(name, call), env
             return f"let {call} = move || see(&{name});\n{call}();", env
         if way == 21 and records:
             name, i = rnd.choice(records), rnd.randrange(2)
@@ -651,6 +654,17 @@ class Moves:
             return "tick();", env
         code, after = self.inner(env, 2)
         return f"{{\n{code}\n}}", after
+
+    def object_call(self, name: str, call: str) -> str:
+        """A call that consumes a boxed object, which owns the variable `name`."""
+        rnd, family = self.rnd, self.rnd.choice(["Fn", "FnMut", "FnOnce"])
+        use = f"eat({name})" if family == "FnOnce" and rnd.random() < 0.5 else f"see(&{name})"
+        once = "Box<dyn FnOnce(u32) -> bool>"
+        of = f"Box<dyn {family}(u32) -> bool{rnd.choice(['', ' + Send'])}>"
+        value = f"Box::new(move |n: u32| {use} == (n > 1)) as {of}"
+        return rnd.choice([
+            f"call({value}, x);", f"Some(x).map({value});", f"call(Box::new({value}) as {once}, x);",
+            f"let mut {call} = {value};\n{call}(x);"])
 
     def assign(self, env: dict) -> tuple[str, dict]:
         names = [name for name in env if self.is_free(name)]
@@ -1591,8 +1605,10 @@ class Closures:
         body = ' '.join((self.use(used) for _ in range(rnd.randint(1, 3))))
         move = rnd.choice(['', '', '', 'move '])
         how = rnd.choice(
-            ['direct', 'direct', 'twice', 'once', 'many', 'shared', 'boxed', 'ret', 'never', 'ref']
+            ['direct', 'direct', 'twice', 'once', 'many', 'shared', 'boxed', 'ret', 'never', 'ref',
+             'object', 'mapped']
         )
+        family = rnd.choice(['Fn', 'FnMut', 'FnMut', 'FnOnce'])
         after = set()
         if rnd.random() < 0.6 and used:
             post = ' '.join((self.use(after, 0, used) for _ in range(rnd.randint(0, 2))))
@@ -1615,7 +1631,10 @@ class Closures:
             'never': 'let f = %s; print!("%s ", size_of_val(&f)); drop(f);',
             'ref': 'let mut f = %s; print!("%s ", size_of_val(&f)); { let g = &mut f; g(); } f();',
             'ret': 'let f = %s; print!("%s ", size_of_val(&f)); f();',
-        }[how].replace('%s "', '{} "') % f'{move}|| {{ {body} }}'
+            'object': f'let f: Box<dyn {family}() + \'_> = Box::new(%s); print!("%s ", size_of_val(&*f)); once(f);',
+            'mapped': f'let f: Box<dyn {family}(u8) + \'_> = Box::new(%s); print!("%s ", size_of_val(&*f)); '
+                      'Some(1).map(f);',
+        }[how].replace('%s "', '{} "') % f"{move}|{'_' if how == 'mapped' else ''}| {{ {body} }}"
         return f'fn t{i}() {{ {decl} {call} print!("| "); {post} print!("end "); }}'
 
 

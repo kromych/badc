@@ -72,6 +72,34 @@ impl Sema {
         Ok((params, id(ret)?))
     }
 
+    /// The slot of the vtable that calls the object, and the trait of the object.
+    fn call_slot_of(&mut self, object: TypeId) -> Res<(usize, FnKind)> {
+        let layout = self.object_layout(object)?;
+        let mut slots = layout.slots.iter().enumerate();
+        let found = slots.find_map(|(i, s)| match s {
+            Slot::Call(kind, ..) => Some((i, *kind)),
+            _ => None,
+        });
+        let ty = self.ty_of(object);
+        found.ok_or_else(|| self.type_error("the object is not callable", ty))
+    }
+
+    /// The function that calls the object in a box of the type `boxed` through a pointer, and
+    /// then drops the box.
+    fn box_once(&mut self, boxed: TypeId, params: Vec<TypeId>, ret: TypeId) -> Res<FnId> {
+        if let Some(&id) = self.defs.instances.boxes_once.get(&boxed) {
+            return Ok(id);
+        }
+        let mut types = alloc::vec![boxed];
+        types.extend(params);
+        let id = self.shim("call_box", types, ret, |l, mut values| {
+            let by = (CallBy::Trait(Family::Plain), FnKind::FnMut);
+            l.call_value(values.remove(0), by, values, ret)
+        })?;
+        self.defs.instances.boxes_once.insert(boxed, id);
+        Ok(id)
+    }
+
     pub(super) fn intrinsic_name(&self, def: DefId) -> Option<String> {
         let name = match self.def(def) {
             Def::Free(g) => &self.generic_fns[g.0 as usize].name,
@@ -392,12 +420,19 @@ impl Lowerer<'_> {
                 self.call_object(callee, object, args, ret)
             }
             _ => match self.sema.box_inner_ty(callee.ty) {
-                // The object consumes its box.
                 Some(t)
                     if kind == FnKind::FnOnce
                         && matches!(self.sema.types.get(t), TypeKind::DynTrait(_)) =>
                 {
-                    self.call_object(callee, t, args, ret)
+                    // An object that can only be called once consumes its box.
+                    let (_, own) = self.sema.call_slot_of(t)?;
+                    if own == FnKind::FnOnce {
+                        return self.call_object(callee, t, args, ret);
+                    }
+                    let params = args.iter().map(|a| a.ty).collect();
+                    let f = self.sema.box_once(callee.ty, params, ret)?;
+                    args.insert(0, callee);
+                    Ok(hir(HirExprKind::CallDirect { callee: f, args }, ret, span))
                 }
                 Some(_) => {
                     let target = self.hir_step(callee, Step::Deref)?;
@@ -426,12 +461,7 @@ impl Lowerer<'_> {
         args: Vec<HirExpr>,
         ret: TypeId,
     ) -> Res<HirExpr> {
-        let layout = self.sema.object_layout(object)?;
-        let is_call = |s: &Slot| matches!(s, Slot::Call(..));
-        let Some(slot) = layout.slots.iter().position(is_call) else {
-            let ty = self.sema.ty_of(object);
-            return Err(self.sema.type_error("the object is not callable", ty));
-        };
+        let (slot, _) = self.sema.call_slot_of(object)?;
         let params = args.iter().map(|a| a.ty).collect();
         self.object_call((receiver, slot, Abi::RUST), args, params, ret)
     }

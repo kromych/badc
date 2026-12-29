@@ -1006,3 +1006,130 @@ again: -a true
 left: -a true
 after: -a true
 true true
+== a boxed object that is called by value is dropped and freed when the call panics
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+
+/// Counts the blocks with the alignment of a `Loud`.
+struct Counting;
+
+static BLOCKS: AtomicIsize = AtomicIsize::new(0);
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        BLOCKS.fetch_add((layout.align() == 64).into(), Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        BLOCKS.fetch_sub((layout.align() == 64).into(), Relaxed);
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+#[repr(align(64))]
+struct Loud(&'static str);
+
+impl Loud {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("  drop {}", self.0);
+        if self.0 == "loudly" && !std::thread::panicking() {
+            panic!("in a destructor");
+        }
+    }
+}
+
+fn call<F: FnOnce(u32) -> Option<Loud>>(f: F, n: u32) {
+    let _result = f(n);
+    println!("  returned");
+}
+
+fn run(name: &str, f: impl FnOnce()) {
+    println!("{name}, blocks: {}", BLOCKS.load(Relaxed));
+    let message = catch_unwind(AssertUnwindSafe(f)).err().and_then(|e| e.downcast::<&str>().ok());
+    println!("  {message:?}, blocks: {}", BLOCKS.load(Relaxed));
+}
+
+macro_rules! each {
+    ($($object:ty),+) => {$({
+        println!("{}", stringify!($object));
+        let boxed = |name| -> Box<$object> {
+            let captured = Loud(name);
+            Box::new(move |n| {
+                if n == 1 {
+                    panic!("in a closure");
+                }
+                (captured.name() == "quietly").then(|| Loud("the result"))
+            })
+        };
+        run("no panic", || call(boxed("quietly"), 0));
+        run("a panic in the closure", || call(boxed("quietly"), 1));
+        run("a panic in a destructor", || call(boxed("loudly"), 0));
+        run("a panic in both", || call(boxed("loudly"), 1));
+    })+};
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    each!(
+        dyn Fn(u32) -> Option<Loud>,
+        dyn FnMut(u32) -> Option<Loud> + Send,
+        dyn FnOnce(u32) -> Option<Loud>
+    );
+}
+-- wasm lacks unwinding
+-- prints
+dyn Fn(u32) -> Option<Loud>
+no panic, blocks: 0
+  drop quietly
+  returned
+  drop the result
+  None, blocks: 0
+a panic in the closure, blocks: 0
+  drop quietly
+  Some("in a closure"), blocks: 0
+a panic in a destructor, blocks: 0
+  drop loudly
+  Some("in a destructor"), blocks: 0
+a panic in both, blocks: 0
+  drop loudly
+  Some("in a closure"), blocks: 0
+dyn FnMut(u32) -> Option<Loud> + Send
+no panic, blocks: 0
+  drop quietly
+  returned
+  drop the result
+  None, blocks: 0
+a panic in the closure, blocks: 0
+  drop quietly
+  Some("in a closure"), blocks: 0
+a panic in a destructor, blocks: 0
+  drop loudly
+  Some("in a destructor"), blocks: 0
+a panic in both, blocks: 0
+  drop loudly
+  Some("in a closure"), blocks: 0
+dyn FnOnce(u32) -> Option<Loud>
+no panic, blocks: 0
+  drop quietly
+  returned
+  drop the result
+  None, blocks: 0
+a panic in the closure, blocks: 0
+  drop quietly
+  Some("in a closure"), blocks: 0
+a panic in a destructor, blocks: 0
+  drop loudly
+  Some("in a destructor"), blocks: 0
+a panic in both, blocks: 0
+  drop loudly
+  Some("in a closure"), blocks: 0

@@ -1378,3 +1378,162 @@ fn main() {
 -- prints
 true
 5 1 2
+== a call by value drops a boxed object
+struct Loud(&'static str);
+
+impl Loud {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("  drop {}", self.0);
+    }
+}
+
+fn call<F: FnOnce(u32) -> [u32; 5]>(f: F) -> u32 {
+    let result = f(1);
+    println!("  returned");
+    result[4]
+}
+
+macro_rules! each {
+    ($($object:ty),+) => {$({
+        println!("{}", stringify!($object));
+        let boxed = |name| -> Box<$object> {
+            let captured = Loud(name);
+            Box::new(move |n| {
+                println!("  called with {n}, {}", captured.name());
+                [n + 1; 5]
+            })
+        };
+        call(boxed("by a function"));
+        Some(2).map(boxed("by a method"));
+        let nested: Box<dyn FnOnce(u32) -> [u32; 5]> = Box::new(boxed("in another box"));
+        call(nested);
+        #[allow(unused_mut)]
+        let mut direct = boxed("directly");
+        direct(3);
+        println!("  end");
+    })+};
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn elsewhere(f: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(f).join().unwrap();
+}
+
+/// A program for WebAssembly has one thread.
+#[cfg(target_family = "wasm")]
+fn elsewhere(f: impl FnOnce()) {
+    f();
+}
+
+macro_rules! thread {
+    ($($object:ty),+) => {$({
+        println!("{}", stringify!($object));
+        let captured = Loud("by a thread");
+        let boxed: Box<$object> = Box::new(move || println!("  called, {}", captured.name()));
+        elsewhere(boxed);
+        println!("  end");
+    })+};
+}
+
+fn main() {
+    each!(
+        dyn Fn(u32) -> [u32; 5],
+        dyn Fn(u32) -> [u32; 5] + Send,
+        dyn FnMut(u32) -> [u32; 5],
+        dyn FnMut(u32) -> [u32; 5] + Send,
+        dyn FnOnce(u32) -> [u32; 5],
+        dyn FnOnce(u32) -> [u32; 5] + Send
+    );
+    thread!(dyn Fn() + Send, dyn FnMut() + Send, dyn FnOnce() + Send);
+}
+-- prints
+dyn Fn(u32) -> [u32; 5]
+  called with 1, by a function
+  drop by a function
+  returned
+  called with 2, by a method
+  drop by a method
+  called with 1, in another box
+  drop in another box
+  returned
+  called with 3, directly
+  end
+  drop directly
+dyn Fn(u32) -> [u32; 5] + Send
+  called with 1, by a function
+  drop by a function
+  returned
+  called with 2, by a method
+  drop by a method
+  called with 1, in another box
+  drop in another box
+  returned
+  called with 3, directly
+  end
+  drop directly
+dyn FnMut(u32) -> [u32; 5]
+  called with 1, by a function
+  drop by a function
+  returned
+  called with 2, by a method
+  drop by a method
+  called with 1, in another box
+  drop in another box
+  returned
+  called with 3, directly
+  end
+  drop directly
+dyn FnMut(u32) -> [u32; 5] + Send
+  called with 1, by a function
+  drop by a function
+  returned
+  called with 2, by a method
+  drop by a method
+  called with 1, in another box
+  drop in another box
+  returned
+  called with 3, directly
+  end
+  drop directly
+dyn FnOnce(u32) -> [u32; 5]
+  called with 1, by a function
+  drop by a function
+  returned
+  called with 2, by a method
+  drop by a method
+  called with 1, in another box
+  drop in another box
+  returned
+  called with 3, directly
+  drop directly
+  end
+dyn FnOnce(u32) -> [u32; 5] + Send
+  called with 1, by a function
+  drop by a function
+  returned
+  called with 2, by a method
+  drop by a method
+  called with 1, in another box
+  drop in another box
+  returned
+  called with 3, directly
+  drop directly
+  end
+dyn Fn() + Send
+  called, by a thread
+  drop by a thread
+  end
+dyn FnMut() + Send
+  called, by a thread
+  drop by a thread
+  end
+dyn FnOnce() + Send
+  called, by a thread
+  drop by a thread
+  end

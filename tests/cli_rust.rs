@@ -3833,3 +3833,47 @@ fn a_function_of_mathematics_has_its_library_or_a_definition() {
         assert!(!names_library(&image), "{target}");
     }
 }
+
+/// The library is Rust that the compiler checks. For a program it checks only what that uses, and
+/// takes the rest as it is.
+#[cfg(feature = "codegen_test")]
+#[test]
+fn the_whole_library_passes_the_checks_for_each_target() {
+    let dir = TempDir::new("badc-cli-rust-library");
+    let (hosted, bare) = (dir.join("hosted.rs"), dir.join("bare.rs"));
+    std::fs::write(&hosted, "fn main() {}").unwrap();
+    let source = "#![no_std] #![no_main] #[panic_handler] \
+                  fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }";
+    std::fs::write(&bare, source).unwrap();
+    let check = |target: &'static str| {
+        let is_bare = ["wasm32", "uefi-x64", "corgos-aarch64"].contains(&target);
+        let mut badc = badc();
+        badc.env("BADC_RUST_SURVEY", "1").arg("-fsyntax-only");
+        badc.arg(format!("--target={target}"));
+        badc.arg(if is_bare { &bare } else { &hosted });
+        std::thread::spawn(move || (target, badc.output().unwrap()))
+    };
+    let targets = [
+        "linux-x64",
+        "linux-aarch64",
+        "macos-aarch64",
+        "windows-x64",
+        "windows-arm64",
+        "wasm32-wasi",
+        "wasm32",
+        "uefi-x64",
+        "corgos-aarch64",
+    ];
+    for run in targets.map(check) {
+        let (target, out) = run.join().unwrap();
+        let text = String::from_utf8_lossy(&out.stderr);
+        let (passed, others): (Vec<_>, Vec<_>) =
+            text.lines().partition(|l| l.starts_with("survey: ok"));
+        assert!(
+            passed.len() > 10_000 && others.is_empty(),
+            "{target}: {} functions pass\n{}",
+            passed.len(),
+            others.join("\n")
+        );
+    }
+}

@@ -35,7 +35,7 @@
 //!   interpretation of the header condition and latch step over the
 //!   shared VM evaluator (`crate::badc_codegen::ir::eval`), starting from constant phi
 //!   inits, or is that of an address which the loop steps to an end at a
-//!   constant distance ([`address_trips`]);
+//!   constant distance;
 //! * the expansion is at most `MAX_REGION_INSTS` instructions and
 //!   `MAX_REGION_BLOCKS` blocks.
 //!

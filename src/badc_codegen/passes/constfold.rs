@@ -1666,6 +1666,15 @@ fn floored_by_power(func: &FunctionSsa, op: BinOp, lhs: ValueId, rhs: ValueId) -
     Some(Inst::BinopI { op, lhs, rhs_imm })
 }
 
+/// The test for zero that an unsigned comparison with the constant `k` is.
+fn zero_test(op: BinOp, k: i64) -> Option<BinOp> {
+    match (op, k) {
+        (BinOp::Ugt, 0) | (BinOp::Uge, 1) => Some(BinOp::Ne),
+        (BinOp::Ule, 0) | (BinOp::Ult, 1) => Some(BinOp::Eq),
+        _ => None,
+    }
+}
+
 /// The test for the greatest value that an unsigned comparison of `x + 1`
 /// with `x` is.
 fn wraps_past_end(
@@ -2063,6 +2072,13 @@ fn fold_round(func: &mut FunctionSsa) -> bool {
                 rhs_imm: 0,
                 ..
             } => Some(Inst::Imm(i64::from(*op == BinOp::Uge))),
+            Inst::BinopI { op, lhs, rhs_imm } if zero_test(*op, *rhs_imm).is_some() => {
+                zero_test(*op, *rhs_imm).map(|op| Inst::BinopI {
+                    op,
+                    lhs: *lhs,
+                    rhs_imm: 0,
+                })
+            }
             // The shift discards every bit the mask clears.
             Inst::BinopI {
                 op: BinOp::Shl,
@@ -2372,36 +2388,31 @@ mod tests {
         }
     }
 
-    /// Unsigned, `x < 0` and `x >= 0` are constants, `x <= 0` and `x > 0` not.
+    /// Unsigned, `x < 0` and `x >= 0` are constants. The other comparisons with
+    /// 0 and those with 1 that tell 0 from the rest are tests for zero.
     #[test]
-    fn an_unsigned_comparison_with_zero_that_cannot_vary_folds() {
-        for (op, want) in [
-            (BinOp::Ult, Some(0)),
-            (BinOp::Uge, Some(1)),
-            (BinOp::Ule, None),
-            (BinOp::Ugt, None),
+    fn an_unsigned_comparison_with_zero_or_one_is_a_constant_or_a_test_for_zero() {
+        let compare = |op, rhs_imm| Inst::BinopI {
+            op,
+            lhs: 0,
+            rhs_imm,
+        };
+        for (op, k, want) in [
+            (BinOp::Ult, 0, Inst::Imm(0)),
+            (BinOp::Uge, 0, Inst::Imm(1)),
+            (BinOp::Ule, 0, compare(BinOp::Eq, 0)),
+            (BinOp::Ugt, 0, compare(BinOp::Ne, 0)),
+            (BinOp::Ult, 1, compare(BinOp::Eq, 0)),
+            (BinOp::Uge, 1, compare(BinOp::Ne, 0)),
+            (BinOp::Ule, 1, compare(BinOp::Ule, 1)),
+            (BinOp::Ugt, 1, compare(BinOp::Ugt, 1)),
+            (BinOp::Lt, 1, compare(BinOp::Lt, 1)),
+            (BinOp::Gt, 0, compare(BinOp::Gt, 0)),
         ] {
-            let mut f = fresh(vec![
-                Inst::LocalAddr(0),
-                Inst::BinopI {
-                    op,
-                    lhs: 0,
-                    rhs_imm: 0,
-                },
-            ]);
+            let mut f = fresh(vec![Inst::LocalAddr(0), compare(op, k)]);
             run_one(&mut f);
-            match want {
-                Some(k) => assert!(
-                    matches!(f.insts[1], Inst::Imm(v) if v == k),
-                    "{op:?}: {:?}",
-                    f.insts[1]
-                ),
-                None => assert!(
-                    matches!(f.insts[1], Inst::BinopI { .. }),
-                    "{op:?}: {:?}",
-                    f.insts[1]
-                ),
-            }
+            let (got, want) = (format!("{:?}", f.insts[1]), format!("{want:?}"));
+            assert_eq!(got, want, "{op:?} {k}");
         }
     }
 

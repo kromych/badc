@@ -249,6 +249,9 @@ pub(crate) struct Sema {
     pub(crate) errors: Vec<RustError>,
     /// The errors of the bodies of the crate after the first one of each.
     pub(crate) more_errors: Vec<RustError>,
+    /// The functions that have no body because of an error, which counts if the program refers
+    /// to the function.
+    refused: Vec<(FnId, RustError)>,
     /// Whether the bodies of all crates are checked to show their errors, and those of the body
     /// at hand.
     pub(crate) is_surveyed: bool,
@@ -380,6 +383,7 @@ impl Sema {
             native_links: NativeLinks::default(),
             errors: Vec::new(),
             more_errors: Vec::new(),
+            refused: Vec::new(),
             is_surveyed: cfg!(feature = "codegen_test")
                 && std::env::var_os("BADC_RUST_SURVEY").is_some(),
             surveyed: Vec::new(),
@@ -530,18 +534,21 @@ impl Sema {
         }
         self.log_phase("bodies");
         self.lower_program();
+        self.report_refused();
         self.no_errors()?;
         self.log_phase("lowered");
         super::process::trim_heap();
         self.prune().map_err(|e| vec![e])?;
         self.no_errors()?;
         self.elaborate_all_drops().map_err(|e| vec![e])?;
+        self.report_refused();
         self.no_errors()?;
         self.log_phase("destructors");
         let laid_out = self.lay_out_futures();
         #[cfg(feature = "codegen_test")]
         self.show_frames();
         laid_out.map_err(|e| vec![e])?;
+        self.report_refused();
         self.no_errors()?;
         self.log_phase("futures");
         self.lay_out_named_types();

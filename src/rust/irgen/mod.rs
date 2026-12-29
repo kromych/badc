@@ -1604,7 +1604,7 @@ impl ReachState<'_> {
             HirPart::Expr(e) => self.visit_expr(e),
             HirPart::Block(b) => self.visit_block(b),
             HirPart::Pat(p) => self.visit_pat(p),
-            HirPart::Held(held) => self.mark_fn(held.drop_fn),
+            HirPart::Held(held) => held.iter().for_each(|held| self.mark_fn(held.drop_fn)),
         }
     }
 

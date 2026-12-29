@@ -259,7 +259,8 @@ impl Sema {
                 .def_info(id)
                 .is_ok_and(|info| self.all_hold(&info.preds))
             {
-                self.plain_instance(def)?;
+                let f = self.plain_instance(def)?;
+                self.requests.without_users.push(f);
             }
         }
         for check in Check::ALL {

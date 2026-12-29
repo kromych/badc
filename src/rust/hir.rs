@@ -1742,14 +1742,14 @@ pub enum HirPart<'a> {
     Block(&'a HirBlock),
     Pat(&'a HirPat),
     /// What a panic in the block before it drops.
-    Held(&'a HirHeld),
+    Held(&'a Option<HirHeld>),
 }
 
 pub enum HirPartMut<'a> {
     Expr(&'a mut HirExpr),
     Block(&'a mut HirBlock),
     Pat(&'a mut HirPat),
-    Held(&'a mut HirHeld),
+    Held(&'a mut Option<HirHeld>),
 }
 
 impl HirExprKind {
@@ -1795,9 +1795,7 @@ macro_rules! each_part {
             fn $each<'a>(&'a $($mutable)? self, f: &mut dyn FnMut($Part<'a>)) {
                 for exit in & $($mutable)? self.list {
                     f($Part::Block(& $($mutable)? exit.block));
-                    if let Some(held) = & $($mutable)? exit.held {
-                        f($Part::Held(held));
-                    }
+                    f($Part::Held(& $($mutable)? exit.held));
                 }
             }
         }
@@ -1997,9 +1995,7 @@ macro_rules! each_part {
                         let HirThen { value, last, held } = & $($mutable)? **t;
                         f($Part::Expr(value));
                         f($Part::Block(last));
-                        if let Some(held) = held {
-                            f($Part::Held(held));
-                        }
+                        f($Part::Held(held));
                     }
                     K::Await(a) => {
                         f($Part::Expr(& $($mutable)? a.into_fut));

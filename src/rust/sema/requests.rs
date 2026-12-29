@@ -22,6 +22,8 @@ pub(crate) struct Requests {
     /// The functions that are lowered or are being lowered, and the number of the latter.
     lowered: Queries<FnId, ()>,
     running: usize,
+    /// The functions that the program has although nothing in it refers to them.
+    pub without_users: Vec<FnId>,
 }
 
 impl Requests {
@@ -65,14 +67,12 @@ impl Sema {
                 let Err(e) = self.lower_function(id) else {
                     continue;
                 };
-                // The size of a future can have needed the function before.
-                let is_same =
-                    |other: &RustError| (other.span, &other.message) == (e.span, &e.message);
-                if !self.errors.iter().any(is_same) {
-                    self.errors.push(e);
-                }
                 if self.nests_too_deep {
+                    self.errors.push(e);
                     return self.requests.queue.clear();
+                }
+                if !self.refused.iter().any(|(other, _)| *other == id) {
+                    self.refused.push((id, e));
                 }
             }
             self.initialize_statics();
@@ -206,14 +206,54 @@ impl Sema {
         !waiting.is_empty()
     }
 
+    /// Whether the crate is no program, so that others can refer to what it has.
+    pub(super) fn is_for_others(&self) -> bool {
+        self.entry_fn.is_none()
+            && !self.config.test_mode
+            && !self.config.freestanding
+            && self.panic_handler.is_none()
+    }
+
+    /// Reports the errors of the functions without a body to which the program refers. That a
+    /// type has a destructor is no reference: only a value that some path drops needs it. A
+    /// panic that would drop such a value on its way out of a block leaks it.
+    pub(super) fn report_refused(&mut self) {
+        if self.refused.is_empty() {
+            return;
+        }
+        let is_refused = |id: &FnId| self.refused.iter().any(|(other, _)| other == id);
+        let without_users = self.requests.without_users.iter().copied();
+        let mut more: Vec<FnId> = without_users.filter(is_refused).collect();
+        more.extend(self.checks.values());
+        let reached = self.reached(Roots::Finished, &more);
+        let found = core::mem::take(&mut self.refused).into_iter();
+        let (errors, rest): (Vec<_>, _) = found.partition(|(id, _)| reached.fns.has(id.0));
+        self.refused = rest;
+        for (_, e) in errors {
+            // The size of a future can have needed the function before.
+            let is_same = |other: &RustError| (other.span, &other.message) == (e.span, &e.message);
+            if !self.errors.iter().any(is_same) {
+                self.errors.push(e);
+            }
+        }
+        let mut leaked = reached.held;
+        leaked.sort();
+        leaked.dedup();
+        leaked.retain(|&f| {
+            let reached = self.reached(Roots::Nothing, &[f]);
+            self.refused.iter().any(|(id, _)| reached.fns.has(id.0))
+        });
+        if !leaked.is_empty() {
+            for f in self.completed_hir_fns.iter_mut() {
+                f.each_part_mut(&mut |part| leak(part, &leaked));
+            }
+        }
+    }
+
     /// Removes the functions, vtables, and values that nothing in the program refers to. A
     /// library keeps all of them.
     pub(super) fn prune(&mut self) -> Res<()> {
-        let is_library = self.entry_fn.is_none()
-            && !self.config.test_mode
-            && !self.config.freestanding
-            && self.panic_handler.is_none();
-        if is_library {
+        if self.is_for_others() {
             return Ok(());
         }
         let reached = self.reached_with_destructors()?;
@@ -302,5 +342,15 @@ impl Sema {
         };
         let params = locals.iter().map(|l| l.id).collect();
         self.hir_fn(id, params, locals, body, span)
+    }
+}
+
+/// Has no panic in `part` drop a value with one of the functions `leaked`.
+fn leak(part: HirPartMut<'_>, leaked: &[FnId]) {
+    match part {
+        HirPartMut::Expr(e) => e.each_part_mut(&mut |part| leak(part, leaked)),
+        HirPartMut::Block(b) => b.each_part_mut(&mut |part| leak(part, leaked)),
+        HirPartMut::Pat(_) => {}
+        HirPartMut::Held(held) => *held = held.filter(|held| !leaked.contains(&held.drop_fn)),
     }
 }

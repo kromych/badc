@@ -1,5 +1,6 @@
 //! What the parts of a program refer to.
 
+use super::typeck::instance::FnSource;
 use super::*;
 
 /// A set of numbers.
@@ -65,6 +66,11 @@ pub(super) enum Roots {
     Lowered,
     /// What the program exports, its entry, and the lowered functions of the library.
     Program,
+    /// The same, or all functions of a library, without the instances of generic functions and
+    /// the functions that the compiler has made: something has to refer to them. What a panic
+    /// drops on its way out of a block is listed apart.
+    Finished,
+    Nothing,
 }
 
 /// What was found, by the numbers.
@@ -76,12 +82,16 @@ pub(super) struct Reached {
     pub globals: Bits,
     /// The functions among `fns` that are not lowered.
     pub waiting: Vec<FnId>,
+    /// The functions that drop a value on its way out of a block after a panic, if they are
+    /// listed apart.
+    pub held: Vec<FnId>,
 }
 
 struct Walk<'a> {
     sema: &'a Sema,
     found: Reached,
     queue: Vec<FnId>,
+    lists_held: bool,
 }
 
 impl Walk<'_> {
@@ -163,7 +173,14 @@ impl Walk<'_> {
             HirPart::Expr(e) => self.visit_expr(e),
             HirPart::Block(b) => self.visit_block(b),
             HirPart::Pat(p) => self.visit_pat(p),
-            HirPart::Held(held) => self.function(held.drop_fn),
+            HirPart::Held(held) => {
+                if let Some(held) = held {
+                    match self.lists_held {
+                        true => self.found.held.push(held.drop_fn),
+                        false => self.function(held.drop_fn),
+                    }
+                }
+            }
         }
     }
 
@@ -232,6 +249,7 @@ impl Sema {
             sema: self,
             found: known,
             queue: Vec::new(),
+            lists_held: false,
         };
         walk.visit_fn(f);
         (walk.found, walk.queue)
@@ -244,29 +262,45 @@ impl Sema {
             sema,
             found: Reached::default(),
             queue: Vec::new(),
+            lists_held: roots == Roots::Finished,
         };
         let origin = |span: Span| sema.sources.origin(span);
+        let is_for_others = sema.is_for_others();
+        // Not an instance, and written in the source text.
+        let is_item = |id| {
+            let source = sema.defs.instances.sources.get(&id);
+            matches!(source, Some(FnSource::Item(_, args)) if args.is_empty())
+        };
         let mut lowered = HashMap::default();
         for f in sema.completed_hir_fns.iter() {
             lowered.insert(f.id, f);
-            let is_root = roots == Roots::Lowered
-                || f.head.link_name.is_exported()
-                || origin(f.span) == Origin::Library;
+            let is_exported = || f.head.link_name.is_exported();
+            let is_of_library = || origin(f.span) == Origin::Library;
+            let is_root = match roots {
+                Roots::Lowered => true,
+                Roots::Program => is_exported() || is_of_library(),
+                Roots::Finished => {
+                    is_exported() || (is_for_others || is_of_library()) && is_item(f.id)
+                }
+                Roots::Nothing => false,
+            };
             if is_root {
                 walk.function(f.id);
             }
         }
-        let fns = more.iter().copied();
-        let fns = fns.chain(sema.entry_fn).chain(sema.panic_handler);
-        let asm = sema.file_asm.iter();
-        let fns = fns.chain(asm.clone().flat_map(|a| a.sym_fns.iter().copied()));
-        fns.for_each(|f| walk.function(f));
-        let globals = asm.flat_map(|a| a.sym_globals.iter().copied());
-        globals.for_each(|g| walk.visit_global(g));
-        for global in &sema.globals {
-            let is_own = || roots == Roots::Lowered && origin(global.span) == Origin::Own;
-            if global.is_root() || is_own() {
-                walk.visit_global(global.id);
+        more.iter().for_each(|&f| walk.function(f));
+        if roots != Roots::Nothing {
+            let fns = sema.entry_fn.into_iter().chain(sema.panic_handler);
+            let asm = sema.file_asm.iter();
+            let fns = fns.chain(asm.clone().flat_map(|a| a.sym_fns.iter().copied()));
+            fns.for_each(|f| walk.function(f));
+            let globals = asm.flat_map(|a| a.sym_globals.iter().copied());
+            globals.for_each(|g| walk.visit_global(g));
+            let has_own = roots == Roots::Lowered || roots == Roots::Finished && is_for_others;
+            for global in &sema.globals {
+                if global.is_root() || has_own && origin(global.span) == Origin::Own {
+                    walk.visit_global(global.id);
+                }
             }
         }
         while let Some(id) = walk.queue.pop() {

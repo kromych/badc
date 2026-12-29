@@ -2109,3 +2109,147 @@ iterators and readers
     b*: deallocate
     b*: dropped
   left: 0
+== a value whose destructor cannot be built is never dropped
+use std::mem::{ManuallyDrop, forget};
+
+/// A value that the program has to give back: its destructor cannot be built.
+struct Token<T: 'static>(T);
+
+impl<T> Drop for Token<T> {
+    fn drop(&mut self) {
+        const { panic!("a token was not given back") }
+    }
+}
+
+impl<T: Copy> Token<T> {
+    fn give_back(self) -> T {
+        let value = self.0;
+        forget(self);
+        value
+    }
+}
+
+struct Noisy(&'static str);
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("{}", self.0);
+    }
+}
+
+// The token leaves the function while a destructor runs that could panic.
+fn made(x: u32) -> Token<u32> {
+    let _noisy = Noisy("made");
+    Token(x)
+}
+
+fn on_both_ways(first: bool) -> u32 {
+    let token = made(4);
+    if first { token.give_back() + 1 } else { token.give_back() + 2 }
+}
+
+fn in_a_loop() -> u32 {
+    let mut sum = 0;
+    for i in 0..3 {
+        let token = Token(i);
+        if i == 1 {
+            sum += token.give_back() * 10;
+            continue;
+        }
+        sum += token.give_back();
+    }
+    sum
+}
+
+fn inside_a_wrapper() -> u32 {
+    let kept = ManuallyDrop::new(Token(7u32));
+    ManuallyDrop::into_inner(kept).give_back()
+}
+
+#[allow(dead_code)]
+fn nobody_calls_this() {
+    drop(Token('x'));
+}
+
+fn main() {
+    println!("{} {}", on_both_ways(true), on_both_ways(false));
+    println!("{} {}", in_a_loop(), inside_a_wrapper());
+}
+-- prints
+made
+made
+5 6
+12 7
+== a destructor that cannot be built is needed at the end of a scope
+struct Token<T: 'static>(T);
+impl<T> Drop for Token<T> {
+    fn drop(&mut self) {
+        const { panic!("a token was not given back") }
+    }
+}
+fn lost() {
+    let _token = Token(1u8);
+}
+fn main() { lost(); }
+-- error
+4:17 evaluation panicked: a token was not given back
+== a destructor that cannot be built is needed for a panic
+struct Token<T: 'static>(T);
+impl<T> Drop for Token<T> {
+    fn drop(&mut self) {
+        const { panic!("a token was not given back") }
+    }
+}
+fn work() -> u8 { std::env::args().count() as u8 }
+// A panic in the call drops the token.
+fn around_a_call() -> u8 {
+    let token = Token(1u8);
+    let n = work();
+    std::mem::forget(token);
+    n
+}
+fn main() { println!("{}", around_a_call()); }
+-- error
+4:17 evaluation panicked: a token was not given back
+== a destructor that cannot be built is needed for a trait object
+struct Token<T: 'static>(T);
+impl<T> Drop for Token<T> {
+    fn drop(&mut self) {
+        const { panic!("a token was not given back") }
+    }
+}
+trait Any {}
+impl<T> Any for T {}
+fn main() {
+    let object: Box<dyn Any> = Box::new(Token(1u8));
+    std::mem::forget(object);
+}
+-- error
+4:17 evaluation panicked: a token was not given back
+== only the functions that the program calls evaluate their constants
+fn limit<const N: usize>() -> usize {
+    const { assert!(N < 4, "too many") };
+    N
+}
+#[allow(dead_code)]
+fn unused() -> usize { limit::<9>() }
+fn main() { println!("{}", limit::<5>()); }
+-- error
+2:13 evaluation panicked: too many
+== the functions of a library evaluate their constants
+#![crate_type = "lib"]
+pub fn f() -> usize {
+    const { assert!(size_of::<usize>() < 4, "too large") };
+    1
+}
+-- error
+3:13 evaluation panicked: too large
+== an exported function evaluates its constants
+#[unsafe(no_mangle)]
+extern "C" fn exported() -> usize {
+    const { assert!(size_of::<usize>() < 4, "too large") };
+    1
+}
+fn main() {}
+-- error
+3:13 evaluation panicked: too large

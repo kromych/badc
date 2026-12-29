@@ -160,6 +160,18 @@ fn an_alignment_of_a_name_leaves_types_compatible() {
     assert_eq!(Vm::new(compile_str(src)).run().expect("run"), 0);
 }
 
+/// An access to an x87 value has ten bytes, and the alignment of its object of sixteen.
+#[test]
+fn an_x87_value_is_as_aligned_as_its_object() {
+    let src = "long double x = 2.5L;\n\
+        int main(void) { long double y = x; x = y + y; return x != 5; }\n";
+    let mut program = crate::Compiler::with_target(src.to_string(), crate::Target::LinuxX64)
+        .compile()
+        .expect("compile");
+    program.strict_align = true;
+    assert_eq!(Vm::new(program).run().expect("run"), 0);
+}
+
 /// The type of a pointer says how its target is aligned (C17 6.3.2.3p7), so
 /// the check is of the program, too.
 #[test]

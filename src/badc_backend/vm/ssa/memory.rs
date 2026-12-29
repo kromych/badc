@@ -260,7 +260,8 @@ impl Memory {
     }
 
     /// Check the address of a load or a store of `width` bytes that records the alignment
-    /// `align`, where zero stands for all of its bytes.
+    /// `align`, where zero stands for that of its object: of 16 bytes for the 10 of an x87
+    /// value.
     pub(super) fn check_access_align(
         &self,
         addr: usize,
@@ -268,7 +269,10 @@ impl Memory {
         align: u8,
         kind: AccessKind,
     ) -> Result<(), C5Error> {
-        let unit = if align == 0 { width } else { align as usize };
+        let unit = match align {
+            0 => width.next_power_of_two(),
+            _ => usize::from(align),
+        };
         self.check_align_of(addr, width, unit.min(16), kind)
     }
 

@@ -530,14 +530,29 @@ impl SourceMap {
 
     /// The place of the name before the generic argument `first`.
     fn name_before(&self, first: Span) -> Option<Span> {
-        let (_, source) = self.find(first.start())?;
-        let text = &source.text[..(first.start() - source.start) as usize];
-        let text = text.trim_end().trim_end_matches('<').trim_end();
-        let text = text.trim_end_matches("::").trim_end();
+        self.name_at_end_of(first, |text| {
+            let text = text.trim_end().trim_end_matches('<').trim_end();
+            Some(text.trim_end_matches("::").trim_end())
+        })
+    }
+
+    /// The place of the name of the field whose value or pattern is at `value`, which is the
+    /// name if there is no other.
+    pub fn name_of_field(&self, value: Span) -> Span {
+        fn name(text: &str) -> Option<&str> {
+            Some(text.trim_end().strip_suffix(':')?.trim_end())
+        }
+        self.name_at_end_of(value, name).unwrap_or(value)
+    }
+
+    /// The place of the name that ends the part `of` the text before `next`.
+    fn name_at_end_of(&self, next: Span, of: impl Fn(&str) -> Option<&str>) -> Option<Span> {
+        let (_, source) = self.find(next.start())?;
+        let text = of(&source.text[..(next.start() - source.start) as usize])?;
         let is_part = |c: char| c.is_alphanumeric() || c == '_';
         let start = text.trim_end_matches(is_part).len();
         let place = |offset: usize| source.start + offset as u32;
-        (start < text.len()).then(|| first.with(place(start), place(text.len())))
+        (start < text.len()).then(|| next.with(place(start), place(text.len())))
     }
 
     /// The place of the segment `index` of the path at `span`, or `span` if the path is not

@@ -1444,7 +1444,9 @@ impl<'a> Lower<'a> {
                         name: "Sized",
                     };
                     if let Some(message) = of.wrong_count(0, 0, b.args.len()) {
-                        return self.err(b.span, message);
+                        let first = b.args.first().map(GenericArg::span);
+                        let at = first.map(|first| self.sema.sources.name_of_args(first));
+                        return self.err(at.unwrap_or(b.span), message);
                     }
                     continue;
                 }

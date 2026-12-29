@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use super::super::scope::{TypeName, ValueName};
 use super::body::*;
 use super::defs::*;
+use super::fields::FieldUse;
 use super::infer::VarKind;
 use super::select::Holds;
 use super::ty::*;
@@ -351,7 +352,8 @@ impl Checker<'_> {
                 let (_, mode) = self.peel_to(key, ty, mode, &variant, &args)?;
                 let fields = self.variant_fields(&variant, &args)?;
                 self.out.variants.insert(key, variant);
-                let names: Vec<&str> = p.fields.iter().map(|f| f.name.as_str()).collect();
+                let names = p.fields.iter().map(|f| FieldUse::new(&f.name, f.pat.span));
+                let names: Vec<FieldUse> = names.collect();
                 let given = self.pattern_fields(&variant, &names, p.rest);
                 let given = self.or_known_fields(given, &variant, &names)?;
                 for (f, i) in p.fields.iter().zip(given) {

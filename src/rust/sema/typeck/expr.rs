@@ -9,8 +9,7 @@ use super::body::*;
 use super::coerce::{Derefs, Join};
 use super::defs::*;
 use super::extend::binds_a_reference;
-use super::fields::OwnField;
-use super::fields::Rest;
+use super::fields::{FieldUse, OwnField, Rest};
 use super::infer::VarKind;
 use super::method::first_param;
 use super::pat::PatternOf;
@@ -1164,7 +1163,8 @@ impl Checker<'_> {
         }
         let fields = self.variant_fields(&variant, &args)?;
         self.out.variants.insert(expr_key(e), variant);
-        let names: Vec<&str> = s.fields.iter().map(|(n, _)| n.as_str()).collect();
+        let names = s.fields.iter().map(|(n, e)| FieldUse::new(n, e.span));
+        let names: Vec<FieldUse> = names.collect();
         let rest = match &s.base {
             Some(_) => Rest::Base,
             None if s.has_rest => Rest::Defaults,
@@ -1670,7 +1670,8 @@ impl Checker<'_> {
                 }
                 let fields = self.variant_fields(&variant, &args)?;
                 self.out.variants.insert(expr_key(lhs), variant);
-                let names: Vec<&str> = s.fields.iter().map(|(n, _)| n.as_str()).collect();
+                let names = s.fields.iter().map(|(n, e)| FieldUse::new(n, e.span));
+                let names: Vec<FieldUse> = names.collect();
                 let given = self.pattern_fields(&variant, &names, s.has_rest)?;
                 for ((_, e), i) in s.fields.iter().zip(given) {
                     self.assign_to(e, fields[i].1)?;

@@ -21,6 +21,20 @@ pub(super) enum Rest {
     Base,
 }
 
+/// A field that a literal or a pattern names.
+#[derive(Clone, Copy)]
+pub(super) struct FieldUse<'a> {
+    name: &'a str,
+    /// The place of its value or pattern.
+    value: Span,
+}
+
+impl<'a> FieldUse<'a> {
+    pub fn new(name: &'a str, value: Span) -> Self {
+        Self { name, value }
+    }
+}
+
 /// What a type itself has under the name of a field.
 pub(super) enum OwnField {
     /// The index and the type of the field.
@@ -95,7 +109,7 @@ impl Checker<'_> {
         &mut self,
         v: &Variant,
         ty: Ty,
-        names: &[&str],
+        names: &[FieldUse<'_>],
         rest: Rest,
     ) -> Res<Vec<usize>> {
         let given = self.find_fields(v, names, "has no field", "specified more than once")?;
@@ -113,7 +127,7 @@ impl Checker<'_> {
         if rest == Rest::Base && info.kind != AdtKind::Struct {
             return self.err("functional record update syntax requires a struct");
         }
-        self.reject_private(v, &info, &given)?;
+        self.reject_private((v, &info), &given, names)?;
         let missing: Vec<usize> = (0..fields.len()).filter(|i| !given.contains(i)).collect();
         match rest {
             Rest::None if info.kind == AdtKind::Union || missing.is_empty() => {}
@@ -150,9 +164,9 @@ impl Checker<'_> {
                     let names = listed(&self.field_names(fields, &unset));
                     return self.err(format!("missing field{s} {names} in initializer"));
                 }
-                self.reject_private(v, &info, &missing)?;
+                self.reject_private((v, &info), &missing, &[])?;
             }
-            Rest::Base => self.reject_private(v, &info, &missing)?,
+            Rest::Base => self.reject_private((v, &info), &missing, &[])?,
         }
         Ok(given)
     }
@@ -162,14 +176,14 @@ impl Checker<'_> {
     pub(super) fn pattern_fields(
         &mut self,
         v: &Variant,
-        names: &[&str],
+        names: &[FieldUse<'_>],
         has_rest: bool,
     ) -> Res<Vec<usize>> {
         let repeated = "bound multiple times in the pattern";
         let given = self.find_fields(v, names, "does not have a field", repeated)?;
         let info = self.sema.adt_info(v.adt)?;
         let fields = &info.variants[v.index as usize].fields;
-        self.reject_private(v, &info, &given)?;
+        self.reject_private((v, &info), &given, names)?;
         if info.kind == AdtKind::Union {
             return match (given.len(), has_rest) {
                 (1, false) => Ok(given),
@@ -210,7 +224,7 @@ impl Checker<'_> {
         &mut self,
         found: Res<Vec<usize>>,
         v: &Variant,
-        names: &[&str],
+        names: &[FieldUse<'_>],
     ) -> Res<Vec<Option<usize>>> {
         match found {
             Ok(given) => Ok(given.into_iter().map(Some).collect()),
@@ -218,7 +232,7 @@ impl Checker<'_> {
                 self.note(error)?;
                 let info = self.sema.adt_info(v.adt)?;
                 let fields = &info.variants[v.index as usize].fields;
-                let names = names.iter().map(|name| self.sema.tys.symbol(name));
+                let names = names.iter().map(|f| self.sema.tys.symbol(f.name));
                 let index = |name| fields.iter().position(|f| f.name == name);
                 Ok(names.map(index).collect())
             }
@@ -228,36 +242,54 @@ impl Checker<'_> {
     fn find_fields(
         &mut self,
         v: &Variant,
-        names: &[&str],
+        names: &[FieldUse<'_>],
         unknown: &str,
         repeated: &str,
     ) -> Res<Vec<usize>> {
         let info = self.sema.adt_info(v.adt)?;
         let fields = &info.variants[v.index as usize].fields;
         let mut found = Vec::with_capacity(names.len());
-        for name in names {
+        for of @ FieldUse { name, .. } in names {
             let symbol = self.sema.tys.symbol(name);
             let Some(i) = fields.iter().position(|f| f.name == symbol) else {
                 let owner = self.owner_of_fields(v, &info);
-                return self.err(format!("{owner} {unknown} named `{name}`"));
+                return self.err_of(of, format!("{owner} {unknown} named `{name}`"));
             };
             if found.contains(&i) {
-                return self.err(format!("field `{name}` {repeated}"));
+                return self.err_of(of, format!("field `{name}` {repeated}"));
             }
             found.push(i);
         }
         Ok(found)
     }
 
-    fn reject_private(&mut self, v: &Variant, info: &AdtInfo, used: &[usize]) -> Res<()> {
+    /// The error `message` at the name of a field.
+    fn err_of<R>(&self, of: &FieldUse<'_>, message: String) -> Res<R> {
+        let at = self.sema.sources.name_of_field(of.value);
+        Err(RustError::new(Phase::Sema, at, message))
+    }
+
+    /// Refuses the fields `used`, which have the `names` if the source names them, if one is
+    /// private.
+    fn reject_private(
+        &mut self,
+        (v, info): (&Variant, &AdtInfo),
+        used: &[usize],
+        names: &[FieldUse<'_>],
+    ) -> Res<()> {
         let fields = &info.variants[v.index as usize].fields;
-        match used.iter().find(|&&i| self.is_private(info, &fields[i])) {
-            Some(&i) => {
-                let name = String::from(self.sema.tys.name(fields[i].name));
-                let owner = self.owner_of_fields(v, info);
-                self.err(format!("field `{name}` of {owner} is private"))
-            }
-            None => Ok(()),
+        let is_private = |&i: &usize| self.is_private(info, &fields[i]);
+        let Some(at) = used.iter().position(is_private) else {
+            return Ok(());
+        };
+        let name = self.sema.tys.name(fields[used[at]].name);
+        let message = format!(
+            "field `{name}` of {} is private",
+            self.owner_of_fields(v, info)
+        );
+        match names.get(at) {
+            Some(of) => self.err_of(of, message),
+            None => self.err(message),
         }
     }
 

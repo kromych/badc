@@ -1021,7 +1021,8 @@ impl Checker<'_> {
                 "this {callee} takes {least}{takes} but {given} {verb} supplied"
             ));
         }
-        // What the expected result says about the parameters.
+        // What the expected result says about the parameters. What it leaves open keeps the
+        // variable of the callee, for which its bounds wait.
         let mut expected = None;
         if let Some(t) = exp.only_has() {
             let (t, ret) = (self.structural(t)?, self.structural(ret)?);
@@ -1042,7 +1043,8 @@ impl Checker<'_> {
                         s.pending.extend(known);
                         fits = s.solve().is_ok();
                     }
-                    let wanted = formal.iter().map(|&f| s.resolve(f));
+                    let (infer, tys) = (&s.cx.infer, &mut s.cx.sema.tys);
+                    let wanted = formal.iter().map(|&f| infer.resolve_known(tys, f));
                     let wanted = fits.then(|| wanted.collect::<Vec<Ty>>())?;
                     wanted.iter().all(|&t| s.can_be_formed(t)).then_some(wanted)
                 });

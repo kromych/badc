@@ -350,3 +350,82 @@ fn main() {
 -- prints
 own
 hidden other
+== the bounds of a callee tell the parameters of a closure where the expected type is open
+use std::iter::{Filter, Map, Peekable, Successors, successors};
+
+struct W<T, F>(T, F);
+struct S<T>(T);
+struct K<const N: usize, F>([u8; N], F);
+struct Held<F> { w: W<u8, F> }
+
+impl<T> S<T> {
+    fn with<F: Fn(&T) -> bool>(self, f: F) -> W<T, F> { W(self.0, f) }
+}
+fn w<T, F: Fn(&T) -> bool>(t: T, f: F) -> W<T, F> { W(t, f) }
+fn k<const N: usize, F: Fn([u8; N]) -> usize>(a: [u8; N], f: F) -> K<N, F> { K(a, f) }
+fn pair<A, F: Fn(A) -> A>(a: A, f: F) -> Option<(A, F)> { Some((a, f)) }
+fn take<T, F: Fn(&T) -> bool>(w: W<T, F>) -> bool { (w.1)(&w.0) }
+fn any<F>(w: W<u8, F>) -> u8 { w.0 }
+fn made(n: u8) -> W<u8, impl Fn(&u8) -> bool> { w(n, |x| x.is_power_of_two()) }
+
+fn main() {
+    // The bound of the callee tells what `x` is. The expected type says nothing about it.
+    let text = [String::from("a"), String::from("bcd")];
+    let lens: Map<_, _> = text.iter().map(|x| x.len());
+    println!("{:?}", lens.collect::<Vec<_>>());
+    let mut long: Peekable<Filter<_, _>> = text.iter().filter(|x| x.len() > 1).peekable();
+    println!("{:?}", long.peek());
+    let twice: Successors<_, _> = successors(Some(1u8), |x| x.checked_mul(6));
+    println!("{:?}", twice.collect::<Vec<_>>());
+
+    let a: W<_, _> = w(1u8, |x| x.count_ones() == 1);
+    let b: W<u8, _> = w(3, |x| x.count_ones() == 1);
+    let c: Box<W<_, _>> = Box::new(w(String::new(), |x| x.is_empty()));
+    let d: Option<W<_, _>> = Some(S(vec![1u8]).with(|x| x.len() == 2));
+    let e: (W<_, _>, [W<_, _>; 1]) = (w('a', |x| x.is_ascii()), [w(5i8, |x| x.is_negative())]);
+    println!("{} {} {} {}", take(a), take(b), take(*c), take(d.unwrap()));
+    println!("{} {}", take(e.0), e.1.into_iter().all(take));
+    println!("{} {}", any(w(7, |x| x.count_ones() == 1)), take(made(4)));
+    let held = Held { w: if text.len() == 2 { w(8, |x| x.is_power_of_two()) } else { panic!() } };
+    println!("{}", take(held.w));
+
+    let n: K<_, _> = k([1, 2, 3], |x| x.len());
+    println!("{}", (n.1)(n.0));
+    let p: Option<(_, _)> = pair(1u8, |x| x.rotate_left(1));
+    let q: Option<(u8, fn(u8) -> u8)> = pair(1, |x| x.rotate_left(2));
+    println!("{:?} {:?}", p.map(|(a, f)| f(a)), q.map(|(a, f)| f(a)));
+}
+-- prints
+[1, 3]
+Some("bcd")
+[1, 6, 36, 216]
+true false true false
+true false
+7 true
+true
+3
+Some(2) Some(4)
+== a bound for the result of a call does not tell the parameters of a closure in it
+struct W<T, F>(T, F);
+fn bare<T, F>(t: T, f: F) -> W<T, F> { W(t, f) }
+fn some<T, F: Fn(&T) -> bool>(t: T, f: Option<F>) -> W<T, F> { W(t, f.unwrap()) }
+fn take<F: Fn(&u8) -> bool>(w: W<u8, F>) {}
+
+// A bound for the result of a call is none of the callee, and tells the callee nothing.
+fn a() -> W<u8, impl Fn(&u8) -> bool> { bare(1u8, |x| x.count_ones() == 1) }
+fn b() -> W<u8, impl Fn(&u8) -> bool> { W(1u8, |x| x.count_ones() == 1) }
+fn c() { take(bare(1u8, |x| x.count_ones() == 1)); }
+fn d() { take(W(1u8, |x| x.count_ones() == 1)); }
+fn e() { some(1u8, Some(|x| x.count_ones() == 1)); }
+
+fn main() {
+    let f: W<_, fn(&u8) -> bool> = bare(1u8, |x| x.count_ones() == 1);
+    take(bare(1u8, |x: &u8| x.count_ones() == 1));
+    take(bare(1u8, f.1));
+}
+-- errors
+7:57 type annotations needed: the type must be known at this point
+8:54 type annotations needed: the type must be known at this point
+9:31 type annotations needed: the type must be known at this point
+10:28 type annotations needed: the type must be known at this point
+11:31 type annotations needed: the type must be known at this point

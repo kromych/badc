@@ -68,6 +68,8 @@ pub(crate) struct Snapshot {
 
 struct Resolve<'a> {
     infer: &'a Infer,
+    /// Whether an open variable stays that equals another one.
+    keeps_open: bool,
     memo: Memo,
 }
 
@@ -75,6 +77,7 @@ impl Folder for Resolve<'_> {
     fn ty(&mut self, table: &mut TyTable, ty: Ty) -> Option<Ty> {
         let t = self.infer.shallow(table, ty);
         match table.kind(t) {
+            TyKind::Var(i) if self.keeps_open && self.infer.is_general(*i) => Some(ty),
             TyKind::Var(_) => Some(t),
             _ if t == ty => None,
             _ => Some(table.fold(t, self)),
@@ -82,7 +85,10 @@ impl Folder for Resolve<'_> {
     }
 
     fn konst(&mut self, c: Const) -> Const {
-        self.infer.shallow_const(c)
+        match self.infer.shallow_const(c) {
+            Const::Var(_) if self.keeps_open => c,
+            c => c,
+        }
     }
 
     fn flags(&self) -> u8 {
@@ -298,18 +304,35 @@ impl Infer {
 
     /// `ty` with every variable replaced that has a type.
     pub fn resolve(&self, tys: &mut TyTable, ty: Ty) -> Ty {
-        let memo = Memo::default();
-        tys.fold(ty, &mut Resolve { infer: self, memo })
+        tys.fold(ty, &mut self.folder(false))
+    }
+
+    /// The same, but each open variable stays: bounds can wait for it that do not wait for one
+    /// that equals it.
+    pub fn resolve_known(&self, tys: &mut TyTable, ty: Ty) -> Ty {
+        tys.fold(ty, &mut self.folder(true))
     }
 
     pub fn resolve_args(&self, tys: &mut TyTable, args: &[Arg]) -> Vec<Arg> {
-        let memo = Memo::default();
-        tys.fold_args(args, &mut Resolve { infer: self, memo })
+        tys.fold_args(args, &mut self.folder(false))
     }
 
     pub fn resolve_pred(&self, tys: &mut TyTable, p: &Pred) -> Pred {
-        let memo = Memo::default();
-        p.fold(tys, &mut Resolve { infer: self, memo })
+        p.fold(tys, &mut self.folder(false))
+    }
+
+    fn folder(&self, keeps_open: bool) -> Resolve<'_> {
+        Resolve {
+            infer: self,
+            keeps_open,
+            memo: Memo::default(),
+        }
+    }
+
+    /// Whether the open variable `i` stands for any type, not only for a number.
+    fn is_general(&self, i: u32) -> bool {
+        let slot = self.vars[i as usize];
+        matches!(slot, Slot::Free(VarKind::General | VarKind::Diverging))
     }
 
     /// The open variables of `arg`, which is resolved.

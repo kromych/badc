@@ -1666,6 +1666,84 @@ def closures(rnd: random.Random) -> Program:
     return Parts(CLOSURES, functions, calls, edition)
 
 
+CONTEXTS = """\
+#![allow(warnings)]
+use std::marker::PhantomData;
+struct W<T, F>(T, F);
+struct V<T, F>(T, F, PhantomData<fn(F) -> F>);
+struct H<T, F> { w: W<T, F>, n: u8 }
+enum E<T, F> { A(W<T, F>), B(T, F) }
+struct S<T>(T);
+impl<T> S<T> {
+    fn m<F: Fn(&T) -> bool>(self, f: F) -> W<T, F> { W(self.0, f) }
+    fn n<F>(&self, f: F) -> W<u8, F> where F: Fn(&T) -> bool { W(1, f) }
+    fn p<F>(self, f: F) -> W<T, F> { W(self.0, f) }
+}
+fn w<T, F: Fn(&T) -> bool>(t: T, f: F) -> W<T, F> { W(t, f) }
+fn v<T, F: Fn(&T) -> bool>(t: T, f: F) -> V<T, F> { V(t, f, PhantomData) }
+fn o<T, F: Fn(&T) -> bool>(t: T, f: Option<F>) -> W<T, F> { W(t, f.unwrap()) }
+fn i<T, F>(t: T, f: F) -> W<T, F> where F: Fn(&T) -> bool { W(t, f) }
+fn bare<T, F>(t: T, f: F) -> W<T, F> { W(t, f) }
+fn take<T, F>(w: W<T, F>) {}
+fn held<T, F: Fn(&T) -> bool>(w: W<T, F>) {}
+fn held_v<T, F: Fn(&T) -> bool>(w: V<T, F>) {}
+fn take_v<T, F>(w: V<T, F>) {}
+fn some<X>(x: Option<X>) {}
+fn one<X>(x: X) -> X { x }
+fn yes() -> bool { true }"""
+
+
+@topic("contexts")
+def contexts(rnd: random.Random) -> Program:
+    """closures without written types in calls that a type is expected of: whether the
+    bounds of the callee and the expected type tell the types of the parameters"""
+    values = [("u8", "1u8", "x.count_ones() == 1"), ("String", "String::new()", "x.is_empty()"),
+              ("Vec<u8>", "vec![1u8]", "x.len() == 1"), ("i32", "1", "*x % 2 == 0")]
+
+    def closure(ty: str, body: str, is_told: bool = True) -> str:
+        """Where nothing tells the type, the body needs it. Otherwise it would be a type with one
+        lifetime for the reference, and with any for badc, which checks the body for all."""
+        body = rnd.choice([body, body, body, f"yes() && {body}", f"{{ let y = x; {body.replace('x', 'y')} }}",
+                           *(["true"] if is_told else [])])
+        name = f"x: &{ty}" if rnd.random() < 0.15 else "x"
+        return f"{'move ' if rnd.random() < 0.2 else ''}|{name}| {body}"
+
+    def made(ty: str, value: str, body: str) -> tuple[str, str]:
+        """An expression with a closure, and the name of its type."""
+        f, untold = closure(ty, body), closure(ty, body, False)
+        return rnd.choice([
+            (f"w({value}, {f})", "W"), (f"i({value}, {f})", "W"), (f"v({value}, {f})", "V"),
+            (f"S({value}).m({f})", "W"), (f"S::m(S({value}), {f})", "W"), (f"w({value}, {{ {f} }})", "W"),
+            (f"o({value}, Some({untold}))", "W"), (f"bare({value}, {untold})", "W"), (f"W({value}, {untold})", "W"),
+            (f"S({value}).p({untold})", "W"), (f"w({value}, one({untold}))", "W"),
+            (f"w({value}, Box::new({untold}))", "W"),
+        ])
+
+    def item(n: int) -> str:
+        ty, value, body = rnd.choice(values)
+        e, name = made(ty, value, body)
+        f = rnd.choice(["_", "_", "_", f"fn(&{ty}) -> bool", f"Box<dyn Fn(&{ty}) -> bool>"])
+        t = f"{name}<{rnd.choice(['_', ty])}, {f}>"
+        if rnd.random() < 0.2:
+            e = rnd.choice([f"{{ {e} }}", f"if yes() {{ {e} }} else {{ panic!() }}",
+                            f"match yes() {{ true => {e}, _ => panic!() }}", f"one({e})"])
+        suffix = "_v" if name == "V" else ""
+        uses = [
+            f"let a = {e};", f"let a: {t} = {e};", f"let a: {t} = {e};", f"let a: Option<{t}> = Some({e});",
+            f"let a: Box<{t}> = Box::new({e});", f"let a: ({t}, u8) = ({e}, 1);", f"let a: [{t}; 1] = [{e}];",
+            f"take{suffix}({e});", f"held{suffix}({e});", f"some(Some({e}));", f"let a: {t}; a = {e};",
+            f"let a = one::<{t}>({e});", f"let a: {name}<{t}, u8> = {name.lower()}({e}, |_| true);",
+        ]
+        if name == "W":
+            uses += [f"let a = H {{ w: {e}, n: 1 }};", f"let a: H<_, _> = H {{ w: {e}, n: 1 }};", f"let a = E::A({e});",
+                     f"let a: E<_, _> = E::A({e});", f"let a: E<_, _> = E::B({value}, {closure(ty, body, False)});"]
+        if rnd.random() < 0.1:
+            return f"fn f{n}() -> {name}<{ty}, impl Fn(&{ty}) -> bool> {{ {e} }}"
+        return f"fn f{n}() {{ {rnd.choice(uses)} }}"
+
+    return Parts(CONTEXTS, [item(n) for n in range(120)], is_strict=True)
+
+
 BINDINGS = """\
 #![allow(warnings)]
 #[derive(Debug)] struct Loud(u8);

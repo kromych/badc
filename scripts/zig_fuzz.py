@@ -1108,8 +1108,11 @@ var yes = true;"""
 class Peers:
     """Values of types that Zig joins, with their value known or not."""
 
-    INTEGERS = ["u8", "i8", "u16", "i16", "u24", "u25", "i32", "u32", "u64", "i64", "usize", "u53", "i54", "u1"]
-    FLOATS = ["f16", "f32", "f64", "f80", "f128"]
+    INTEGERS = [
+        "u8", "i8", "u16", "i16", "u24", "u25", "i32", "u32", "u64", "i64", "usize", "u53", "i54", "u1",
+        "c_char", "c_short", "c_int", "c_uint", "c_long", "c_ulong", "c_longlong",
+    ]
+    FLOATS = ["f16", "f32", "f64", "f80", "f128", "c_longdouble"]
 
     def __init__(self, rnd: random.Random):
         self.rnd = rnd

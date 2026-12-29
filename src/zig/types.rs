@@ -577,7 +577,7 @@ impl TypeTable {
             push(
                 &mut tt,
                 TypeKind::Int {
-                    signed: true,
+                    signed: target.plain_char_signed(),
                     bits: 8
                 }
             ),

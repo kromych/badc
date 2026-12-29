@@ -27305,6 +27305,35 @@ pub fn main() u8 {{
     }
 }
 
+/// `c_char` is signed where `char` of the target's C is: a byte of 0xff widens
+/// to -1 there, and to 255 on ARM64 Linux.
+#[test]
+fn c_char_is_as_signed_as_char_of_the_target() {
+    for target in Target::ALL {
+        let signed = target.plain_char_signed();
+        let src = format!(
+            r#"
+comptime {{
+    if ((@typeInfo(c_char).int.signedness == .signed) != {signed}) @compileError("signedness");
+}}
+var byte: u8 = 0xff;
+pub fn main() u8 {{
+    const p: *const c_char = @ptrCast(&byte);
+    const wide: c_int = p.*;
+    return if (wide == {}) 42 else 1;
+}}
+"#,
+            if signed { -1 } else { 255 }
+        );
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(&src, &opts)
+            .unwrap_or_else(|errs| panic!("{target:?}: {}", format_errors(&src, &errs)));
+        if !target.is_wasm() {
+            assert_eq!(Vm::new(prog).run().expect("VM failed"), 42, "{target:?}");
+        }
+    }
+}
+
 /// `callconv(.c)` on UEFI is the convention of `export` and `extern`
 /// functions, which takes the registers that it takes on Windows.
 #[test]

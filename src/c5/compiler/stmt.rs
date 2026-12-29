@@ -2067,6 +2067,7 @@ impl Compiler {
             operands,
             clobber_regs,
             clobber_fp_regs: clobbers.fp_regs,
+            late_clobbers: (0, 0),
             clobber_memory: clobbers.memory,
             basic,
             volatile: is_volatile || is_goto || basic || n_outputs == 0,

@@ -150,6 +150,9 @@ pub struct AsmBlock {
     /// register file (independent of `clobber_regs`): any view of a SIMD
     /// register on AArch64, an `xmm` register on x86-64.
     pub clobber_fp_regs: u32,
+    /// The registers of both files among these that the template overwrites only after it has read
+    /// its inputs: an input may have one if no other register is free.
+    pub late_clobbers: (u32, u32),
     /// A `"memory"` clobber was listed: an ordering barrier for memory
     /// accesses (C practice for `asm volatile("" ::: "memory")`).
     pub clobber_memory: bool,

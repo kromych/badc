@@ -188,6 +188,7 @@ impl Sema {
             clobber_regs: clobbers.regs | rules::fixed_operand_registers(&operands),
             operands,
             clobber_fp_regs: clobbers.fp_regs,
+            late_clobbers: (0, 0),
             clobber_memory: clobbers.memory,
             basic: asm.basic,
             volatile: true,

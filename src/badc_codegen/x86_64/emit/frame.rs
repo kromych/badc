@@ -573,6 +573,7 @@ pub(super) fn asm_operand_regs(
         &asm.operands,
         asm.clobber_regs | fixed.kept_gpr(),
         asm.clobber_fp_regs | fixed.fpr,
+        asm.late_clobbers,
         &|i| asm_operand_const_at(func, args, i),
         &|i| {
             matches!(asm.operands[i].constraint, AsmConstraint::Mem)

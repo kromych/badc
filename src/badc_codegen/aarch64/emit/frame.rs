@@ -750,6 +750,7 @@ pub(super) fn asm_operand_regs(
         &asm.operands,
         asm.clobber_regs | fixed.kept_gpr(),
         asm.clobber_fp_regs | fixed.fpr,
+        asm.late_clobbers,
         fp_file,
         &|i| {
             args.get(i)

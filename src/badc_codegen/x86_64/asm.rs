@@ -903,15 +903,19 @@ const WIN64_POOL: [u8; 14] = [0, 1, 2, 8, 9, 10, 11, 3, 6, 7, 12, 13, 14, 15];
 /// immediate when `const_of` yields a constant its immediate class
 /// admits, and takes no register then; nor does a memory operand
 /// `mem_direct` names RIP-relative. Shared by the emitter and the
-/// interpreter so both resolve `%N` alike.
+/// interpreter so both resolve `%N` alike. An input takes a clobbered
+/// register of `late` if no other one is free
+/// ([`AsmBlock::late_clobbers`](crate::badc_codegen::ir::AsmBlock)).
 pub fn assign_operand_regs(
     operands: &[crate::badc_codegen::ir::AsmOperand],
     clobber_regs: u32,
     clobber_fp_regs: u32,
+    mut late: (u32, u32),
     const_of: &dyn Fn(usize) -> Option<i64>,
     mem_direct: &dyn Fn(usize) -> bool,
     target: crate::badc_codegen::target::Target,
 ) -> Result<Vec<Option<u8>>, String> {
+    use crate::badc_codegen::asm::{assign_fp_operands, take_late_register};
     use crate::badc_codegen::ir::AsmConstraint as C;
     let mut assigned: Vec<Option<u8>> = alloc::vec![None; operands.len()];
     let mut used = [false; 16];
@@ -929,6 +933,7 @@ pub fn assign_operand_regs(
         if let Some(r) = named {
             assigned[i] = Some(r);
             used[r as usize] = true;
+            late.0 &= !(1 << r);
         }
     }
     // A clobbered GP register is unavailable for an operand: the template
@@ -950,6 +955,7 @@ pub fn assign_operand_regs(
     } else {
         &SYSV_POOL
     };
+    let pool_mask = pool.iter().fold(0, |mask, r| mask | 1 << r);
     for (i, op) in operands.iter().enumerate() {
         let pooled = match op.constraint {
             C::Reg | C::Flags(_) => true,
@@ -962,6 +968,7 @@ pub fn assign_operand_regs(
                 .iter()
                 .copied()
                 .find(|&r| !used[r as usize])
+                .or_else(|| take_late_register(op, &mut late.0, pool_mask))
                 .ok_or_else(|| String::from("inline asm: out of registers for operands"))?;
             used[r as usize] = true;
             assigned[i] = Some(r);
@@ -977,7 +984,7 @@ pub fn assign_operand_regs(
             fp_used[r as usize] = true;
         }
     }
-    crate::badc_codegen::asm::assign_fp_operands(operands, &mut fp_used, 0xffff, &mut assigned)?;
+    assign_fp_operands(operands, &mut fp_used, 0xffff, late.1, &mut assigned)?;
     // Matching constraints alias the register of the operand they name
     // (an earlier output, already assigned above).
     for i in 0..operands.len() {

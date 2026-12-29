@@ -2652,6 +2652,7 @@ mod tests {
                 operands: Vec::new(),
                 clobber_regs: 0,
                 clobber_fp_regs: 0,
+                late_clobbers: (0, 0),
                 clobber_memory,
                 basic: false,
                 volatile: true,

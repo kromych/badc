@@ -361,6 +361,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     operands,
                     clobber_regs,
                     clobber_fp_regs,
+                    late_clobbers: (0, 0),
                     clobber_memory,
                     basic: false,
                     volatile: true,

@@ -171,19 +171,19 @@ fn clobber_names_and_avoidance() {
     };
     // With x0 and x2 clobbered, three GP operands take x1, x3, x4.
     let gp = [op(C::Reg), op(C::Reg), op(C::Reg)];
-    let a = assign_operand_regs(&gp, (1 << 0) | (1 << 2), 0, 0xffff, &|_| None).unwrap();
+    let a = assign_operand_regs(&gp, (1 << 0) | (1 << 2), 0, (0, 0), 0xffff, &|_| None).unwrap();
     assert_eq!(a, [Some(1), Some(3), Some(4)]);
     // Every caller-saved register clobbered: the callee-saved ones serve.
     let caller_saved = 0x4003_ffff;
-    let a = assign_operand_regs(&gp, caller_saved, 0, 0xffff, &|_| None).unwrap();
+    let a = assign_operand_regs(&gp, caller_saved, 0, (0, 0), 0xffff, &|_| None).unwrap();
     assert_eq!(a, [Some(20), Some(21), Some(22)]);
-    assert!(assign_operand_regs(&gp, 0x7fff_ffff, 0, 0xffff, &|_| None).is_err());
+    assert!(assign_operand_regs(&gp, 0x7fff_ffff, 0, (0, 0), 0xffff, &|_| None).is_err());
     // An FP (d0) clobber pushes a `w` operand off d0 onto d1.
-    let a = assign_operand_regs(&[op(C::Fp)], 0, 1 << 0, 0xffff, &|_| None).unwrap();
+    let a = assign_operand_regs(&[op(C::Fp)], 0, 1 << 0, (0, 0), 0xffff, &|_| None).unwrap();
     assert_eq!(a, [Some(1)]);
     // No clobbers: the base assignment is unchanged.
     assert_eq!(
-        assign_operand_regs(&gp, 0, 0, 0xffff, &|_| None).unwrap(),
+        assign_operand_regs(&gp, 0, 0, (0, 0), 0xffff, &|_| None).unwrap(),
         [Some(0), Some(1), Some(2)]
     );
 }
@@ -1534,7 +1534,7 @@ fn assign_mem_base_operands() {
         op(C::Reg, false, false),
     ];
     assert_eq!(
-        assign_operand_regs(&ops, 0, 0, 0xffff, &|_| None).unwrap(),
+        assign_operand_regs(&ops, 0, 0, (0, 0), 0xffff, &|_| None).unwrap(),
         [Some(0), Some(1), Some(2), Some(3)]
     );
 }
@@ -1560,7 +1560,7 @@ fn assign_honors_fixed_registers() {
         op(AsmConstraint::Fixed(9), false),
         op(AsmConstraint::Reg, false),
     ];
-    let assigned = assign_operand_regs(&ops, 0, 0, 0xffff, &|_| None).unwrap();
+    let assigned = assign_operand_regs(&ops, 0, 0, (0, 0), 0xffff, &|_| None).unwrap();
     assert_eq!(assigned[0], Some(9));
     assert_ne!(assigned[1], Some(9));
     // An output and an input pinned to one register share it: the
@@ -1570,12 +1570,12 @@ fn assign_honors_fixed_registers() {
         op(AsmConstraint::Fixed(0), false),
     ];
     assert_eq!(
-        assign_operand_regs(&pair, 0, 0, 0xffff, &|_| None).unwrap(),
+        assign_operand_regs(&pair, 0, 0, (0, 0), 0xffff, &|_| None).unwrap(),
         [Some(0), Some(0)]
     );
     // x16/x17 (emit scratch) and beyond are rejected.
     let hi = [op(AsmConstraint::Fixed(16), false)];
-    assert!(assign_operand_regs(&hi, 0, 0, 0xffff, &|_| None).is_err());
+    assert!(assign_operand_regs(&hi, 0, 0, (0, 0), 0xffff, &|_| None).is_err());
 }
 
 /// SIMD operands take v0..v15, `y` within v0..v7 and `x` within v0..v15,
@@ -1596,18 +1596,57 @@ fn assign_simd_operands_honor_their_class() {
         fp_regs,
     };
     let nine = [op(0xffff); 9];
-    let got = assign_operand_regs(&nine, 0, 0, 0xffff, &|_| None).unwrap();
+    let got = assign_operand_regs(&nine, 0, 0, (0, 0), 0xffff, &|_| None).unwrap();
     assert_eq!(got, (0..9).map(Some).collect::<Vec<_>>());
     let mut mixed = [op(0); 9];
     mixed[8] = op(0xff);
-    let got = assign_operand_regs(&mixed, 0, 0xfe, 0xffff, &|_| None).unwrap();
+    let got = assign_operand_regs(&mixed, 0, 0xfe, (0, 0), 0xffff, &|_| None).unwrap();
     assert_eq!(got[8], Some(0));
     assert_eq!(got[0], Some(8));
-    assert!(assign_operand_regs(&[op(0); 17], 0, 0, 0xffff, &|_| None).is_err());
-    assert!(assign_operand_regs(&[op(0xff); 9], 0, 0, 0xffff, &|_| None).is_err());
+    assert!(assign_operand_regs(&[op(0); 17], 0, 0, (0, 0), 0xffff, &|_| None).is_err());
+    assert!(assign_operand_regs(&[op(0xff); 9], 0, 0, (0, 0), 0xffff, &|_| None).is_err());
     let mut named = [op(0); 3];
     named[2] = op(1 << 3);
-    let got = assign_operand_regs(&named, 0, 0, 0xffff, &|_| None).unwrap();
+    let got = assign_operand_regs(&named, 0, 0, (0, 0), 0xffff, &|_| None).unwrap();
     assert_eq!(got, [Some(0), Some(1), Some(3)]);
-    assert!(assign_operand_regs(&named, 0, 1 << 3, 0xffff, &|_| None).is_err());
+    assert!(assign_operand_regs(&named, 0, 1 << 3, (0, 0), 0xffff, &|_| None).is_err());
+}
+
+/// The registers of an ABI are overwritten when the inputs were read.
+#[test]
+fn an_input_can_have_a_register_that_is_overwritten_late() {
+    use crate::badc_codegen::ir::{AsmConstraint as C, AsmOperand};
+    let op = |constraint, is_output, fp_regs| AsmOperand {
+        constraint,
+        is_output,
+        is_rw: false,
+        width: 8,
+        seg: crate::badc_codegen::ir::AsmSeg::None,
+        static_arg: false,
+        value: false,
+        volatile_object: false,
+        early_clobber: false,
+        fp_regs,
+    };
+    let assign = |ops: &[AsmOperand], late| {
+        assign_operand_regs(ops, 0x4003_ffff, u32::MAX, late, 0xffff, &|_| None)
+    };
+    let all = (0x4003_ffff, u32::MAX);
+    let vectors = [
+        op(C::Fp, false, 0),
+        op(C::Fp, false, 1 << 15),
+        op(C::Fp, false, 0xff),
+    ];
+    assert_eq!(
+        assign(&vectors, all).unwrap(),
+        [Some(14), Some(15), Some(7)]
+    );
+    assert!(assign(&vectors, (0, 0)).is_err());
+    assert!(assign(&[op(C::Fp, true, 0)], all).is_err());
+    // Those that keep their values come first, and an operand has a named one for itself.
+    let mut ten = [op(C::Reg, false, 0); 11];
+    ten[10] = op(C::Fixed(15), false, 0);
+    let got = assign(&ten, all).unwrap();
+    assert_eq!(got[..9], (20..29).map(Some).collect::<Vec<_>>());
+    assert_eq!(got[9..], [Some(14), Some(15)]);
 }

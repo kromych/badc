@@ -332,6 +332,7 @@ fn sp_block(template: &str) -> crate::badc_codegen::ir::AsmBlock {
         .collect(),
         clobber_regs: 0,
         clobber_fp_regs: 0,
+        late_clobbers: (0, 0),
         clobber_memory: true,
         basic: false,
         volatile: true,

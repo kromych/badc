@@ -28,6 +28,7 @@ import argparse
 import concurrent.futures
 import dataclasses
 import os
+import platform
 import random
 import re
 import subprocess
@@ -6545,6 +6546,230 @@ def self_test(args: argparse.Namespace) -> None:
     assert "fn f() { a(\"};\"); }" in [" ".join(t.split()) for t in texts], texts
     assert "fn f() { if b { c(); } }" in [" ".join(t.split()) for t in texts], texts
     print("rust_fuzz.py self-test ok")
+
+
+# The types of operands of assembly with their sizes, and a value of each.
+ASM_TYPES = {
+    "u8": (1, "201"), "i8": (1, "-7"), "u16": (2, "40000"), "i16": (2, "-300"),
+    "u32": (4, "4000000000"), "i32": (4, "-70000"), "u64": (8, "12345678901234567890"),
+    "i64": (8, "-5"), "usize": (8, "77"), "f32": (4, "1.5"), "f64": (8, "-0.25"),
+    "*const u8": (8, "64 as *const u8"),
+}
+OTHER_ASM_TYPES = {
+    "bool": (1, "true"), "char": (4, "'x'"), "u128": (16, "9"), "(u8, u8)": (2, "(1, 2)"),
+    "&str": (16, '"text"'), "fn(u8) -> u8": (8, "|x| x"),
+}
+
+
+@dataclasses.dataclass
+class AsmRegisters:
+    """The registers of a class. `bank` is `g` for general ones, `b` for their low bytes, and `v`
+    for vectors, `whole` the modifier for 64 bits."""
+
+    bank: str
+    whole: str
+    modifiers: str
+
+
+ASM_CLASSES = {
+    "arm": {
+        "reg": AsmRegisters("g", ":x", "xw"), "vreg": AsmRegisters("v", ":d", "bhsdqv"),
+        "vreg_low16": AsmRegisters("v", ":d", "bhsdqv"),
+    },
+    "x86": {
+        "reg": AsmRegisters("g", ":r", "lxer"), "reg_abcd": AsmRegisters("g", ":r", "lxerh"),
+        "reg_byte": AsmRegisters("b", "", ""), "xmm_reg": AsmRegisters("v", "", "xyz"),
+    },
+}
+# Few registers by their names, so that some meet, and names that have no operands.
+ASM_NAMES = {
+    "arm": {
+        **{f"{p}{i}": ("g", f"x{i}") for i in range(4) for p in "xw"}, "x30": ("g", "x30"),
+        "lr": ("g", "x30"), **{f"{p}{i}": ("v", f"d{i}") for i in range(3) for p in "vbhsdq"},
+    },
+    "x86": {
+        **{n: ("g", w) for w, names in (("rax", "rax eax ax"), ("rcx", "rcx ecx cx"),
+                                        ("r8", "r8 r8d r8w")) for n in names.split()},
+        "al": ("b", "al"), "cl": ("b", "cl"), "r8b": ("b", "r8b"),
+        **{f"xmm{i}": ("v", f"xmm{i}") for i in range(3)},
+    },
+}
+NO_ASM_NAMES = {
+    "arm": "sp x29 fp x19 xzr x31 p0 x01 rax".split(),
+    "x86": "rsp ebp rbx bl ah rip k0 mm0 st(0) xmm32 x0".split(),
+}
+
+
+class Assembly:
+    """One call of `asm!`, which moves values from its inputs to its outputs. Only what the code
+    has defined is read: `in` operands until the first late output is written."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd = rnd
+        is_arm = platform.machine().lower() in ("arm64", "aarch64")
+        self.arch = "arm" if is_arm else "x86"
+        self.is_wrong = rnd.random() < 0.45
+        self.lets, self.shown, self.args = [], [], []
+        # The operands by their names here: the bank, how the template has it, and its type.
+        self.operands: dict[str, tuple[str, str, str]] = {}
+        self.defined: dict[str, int] = {}
+        self.code: list[str] = []
+
+    def slip(self, chance: float) -> bool:
+        return self.is_wrong and self.rnd.random() < chance
+
+    def register(self) -> tuple[str, str, str, bool]:
+        """How the operand names it, the bank, the text in the code, and whether it is a class."""
+        rnd = self.rnd
+        if self.slip(0.08):
+            return f'"{rnd.choice(NO_ASM_NAMES[self.arch])}"', "none", "", False
+        if rnd.random() < 0.35:
+            name = rnd.choice(list(ASM_NAMES[self.arch]))
+            bank, text = ASM_NAMES[self.arch][name]
+            return f'"{name}"', bank, text, False
+        name = rnd.choice(list(ASM_CLASSES[self.arch]))
+        return name, ASM_CLASSES[self.arch][name].bank, name, True
+
+    def type_for(self, bank: str) -> str:
+        rnd = self.rnd
+        if self.slip(0.1):
+            return rnd.choice([*OTHER_ASM_TYPES, *ASM_TYPES])
+        fits = {
+            ("arm", "g"): list(ASM_TYPES), ("arm", "v"): list(ASM_TYPES)[:-1],
+            ("arm", "none"): ["u64"], ("x86", "none"): ["u64"],
+            ("x86", "g"): list(ASM_TYPES)[2:], ("x86", "b"): ["u8", "i8"],
+            ("x86", "v"): ["u32", "i32", "u64", "i64", "f32", "f64"],
+        }
+        return rnd.choice(fits[self.arch, bank])
+
+    def operand(self, i: int) -> None:
+        rnd = self.rnd
+        name, bank, text, is_class = self.register()
+        how = rnd.choice(["in", "in", "out", "lateout", "inout", "inlateout"])
+        ty = self.type_for(bank)
+        if how != "in" and ty.startswith("fn"):
+            ty = "u64"  # No number that the code writes is a function.
+        size, value = (ASM_TYPES | OTHER_ASM_TYPES)[ty]
+        before = f"v{i}"
+        if how == "in" or how.startswith("in"):
+            self.lets.append(f"let mut v{i}: {ty} = std::hint::black_box({value});")
+        expr, after = before, before
+        if how != "in" and rnd.random() < 0.2:
+            expr, after = (f"v{i} => _", "") if how.startswith("in") else ("_", "")
+        elif how.startswith("in") and how != "in" and rnd.random() < 0.4:
+            other = self.type_for(bank) if self.slip(0.3) else ty
+            self.lets.append(f"let mut w{i}: {other};")
+            expr, after = f"v{i} => w{i}", f"w{i}"
+        elif how in ("out", "lateout"):
+            self.lets.append(f"let mut v{i}: {ty};")
+        if after and how != "in":
+            self.shown.append(after)
+        if is_class:
+            registers = ASM_CLASSES[self.arch][name]
+            named = "" if rnd.random() < 0.4 else rnd.choice(["a", "b", "fn", "type", "x_"]) + str(i)
+            text = f"@{i}{registers.whole}"
+            if self.slip(0.06):
+                others = set("abehlqrwxyz") - set(registers.modifiers)
+                text = f"@{i}:{rnd.choice(sorted(others))}"
+        else:
+            named = f"n{i}" if self.slip(0.05) else ""
+        self.args.append((i, named, is_class, f"{how}({name}) {expr}"))
+        if bank == "none":
+            return
+        self.operands[f"{how} {i}"] = (bank, text, ty)
+        if how.startswith("in"):
+            self.defined[f"{how} {i}"] = size
+
+    def move(self, to: str, readable: list[str]) -> None:
+        """Writes the operand `to` from one of the readable ones that has enough bytes, or a
+        number."""
+        rnd, arm = self.rnd, self.arch == "arm"
+        bank, text, ty = self.operands[to]
+        size = (ASM_TYPES | OTHER_ASM_TYPES)[ty][0]
+        moves = {
+            ("arm", "g", "g"): "mov {}, {}", ("arm", "v", "v"): "fmov {}, {}",
+            ("arm", "g", "v"): "fmov {}, {}", ("arm", "v", "g"): "fmov {}, {}",
+            ("x86", "g", "g"): "mov {}, {}", ("x86", "v", "v"): "movaps {}, {}",
+            ("x86", "g", "v"): "movq {}, {}", ("x86", "v", "g"): "movq {}, {}",
+            ("x86", "b", "b"): "mov {}, {}",
+        }
+        found = [r for r in readable if self.defined[r] >= size
+                 and (self.arch, bank, self.operands[r][0]) in moves]
+        if found and rnd.random() < 0.8:
+            source = rnd.choice(found)
+            line = moves[self.arch, bank, self.operands[source][0]]
+            self.code.append(line.format(text, self.operands[source][1]))
+            self.defined[to] = self.defined[source]
+        elif bank == "v":
+            self.code.append(f"movi {text}, #0" if arm else f"xorps {text}, {text}")
+            self.defined[to] = 8
+        else:
+            self.code.append(f"mov {text}, {rnd.randint(0, 100)}")
+            self.defined[to] = 8 if bank == "g" else 1
+
+    def body(self) -> None:
+        early = [o for o in self.operands if o.split()[0] in ("out", "inout")]
+        late = [o for o in self.operands if "late" in o]
+        self.rnd.shuffle(early)
+        self.rnd.shuffle(late)
+        for o in early:
+            self.move(o, [r for r in self.defined])
+        for o in late:
+            self.move(o, [r for r in self.defined])
+            # The register can have been that of an input.
+            self.defined = {r: n for r, n in self.defined.items() if not r.startswith("in ")}
+
+    def options(self) -> list[str]:
+        rnd = self.rnd
+        chosen = [o for o in ("nostack", "preserves_flags", "nomem") if rnd.random() < 0.3]
+        if self.shown and "nomem" in chosen and rnd.random() < 0.5:
+            chosen.append("pure")
+        for wrong in ("pure", "readonly", "nomem", "raw") + (("noreturn",) if self.shown else ()):
+            if self.slip(0.04):
+                chosen.append(wrong)
+        rnd.shuffle(chosen)
+        found = [f"options({', '.join(chosen)})"] if chosen else []
+        has_class = any(a[2] and not a[3].startswith("in(") for a in self.args)
+        if (not has_class and rnd.random() < 0.1) or self.slip(0.05):
+            found.insert(0, 'clobber_abi("C")')
+        return found
+
+    def item(self, name: str) -> str:
+        rnd = self.rnd
+        for i in range(rnd.randint(1, 5)):
+            self.operand(i)
+        self.body()
+        kind = {a[0]: (not a[2]) * 2 + bool(a[1]) for a in self.args}
+        self.args.sort(key=lambda a: kind[a[0]])
+        if self.slip(0.1):
+            rnd.shuffle(self.args)
+        order = [a[0] for a in self.args if not a[1] and a[2]]
+        names = {a[0]: a[1] or str(order.index(a[0])) for a in self.args if a[2]}
+        lines = [re.sub(r"@(\d+)((?::\w)?)", lambda m: "{" + names[int(m[1])] + m[2] + "}", line)
+                 for line in self.code]
+        used = " ".join(lines)
+        unused = [n for n in names.values() if not re.search(r"\{" + n + r"[:}]", used)]
+        if unused and not self.slip(0.2):
+            lines.append("/* " + " ".join("{" + n + "}" for n in unused) + " */")
+        if self.slip(0.03):
+            lines.append(rnd.choice(["/* {9} */", "/* {zz} */", "/* { */", "/* } */"]))
+        text = ", ".join([f'"{line}"' for line in lines or [""]]
+                         + [f"{a[1]} = {a[3]}" if a[1] else a[3] for a in self.args]
+                         + self.options())
+        shown = " ".join("{:?}" for _ in self.shown)
+        values = "".join(f", {v}" for v in self.shown)
+        return (f"fn {name}() -> String {{ {' '.join(self.lets)} unsafe {{ asm!({text}) }}; "
+                f'format!("{shown}"{values}) }}')
+
+
+@topic("assembly")
+def assembly(rnd: random.Random) -> Program:
+    """calls of `asm!` with operands in classes and in registers with names, late and early
+    outputs, modifiers, and options, many of them wrong: which ones the compilers reject, and what
+    the others compute"""
+    items = [Assembly(rnd).item(f"f{i}") for i in range(25)]
+    calls = [f'println!("f{i} {{}}", f{i}());' for i in range(len(items))]
+    return Parts("#![allow(warnings)]\nuse std::arch::asm;", items, calls, is_strict=True)
 
 
 def described() -> str:

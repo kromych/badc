@@ -1242,6 +1242,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         volatile: bool,
         noreturn: bool,
     ) -> IrVal {
+        // Those of an ABI are overwritten like late outputs (Reference, `asm.abi-clobbers`).
+        let late_clobbers = (clobber_regs, clobber_fp_regs);
         let mut c5_ops: Vec<AsmOperand> = Vec::with_capacity(operands.len());
         let mut args: Vec<ValueId> = Vec::with_capacity(operands.len());
         let mut post_writes: Vec<(i64, &HirExpr, TypeId)> = Vec::new();
@@ -1373,6 +1375,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             operands: c5_ops,
             clobber_regs,
             clobber_fp_regs,
+            late_clobbers,
             clobber_memory,
             basic: is_basic,
             volatile: volatile || !labels.is_empty() || is_basic,

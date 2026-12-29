@@ -170,6 +170,7 @@ pub(super) fn run_inline_asm(
         &asm.operands,
         asm.clobber_regs,
         asm.clobber_fp_regs,
+        asm.late_clobbers,
         &constant,
         // The register model holds every memory operand's address.
         &|_| false,

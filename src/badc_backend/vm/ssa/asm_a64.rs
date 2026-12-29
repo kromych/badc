@@ -324,6 +324,7 @@ pub(super) fn run(
         &asm.operands,
         asm.clobber_regs,
         asm.clobber_fp_regs,
+        asm.late_clobbers,
         0xffff,
         &|i| {
             args.get(i)

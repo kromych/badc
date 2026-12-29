@@ -513,13 +513,28 @@ impl AsmClobbers {
     }
 }
 
+/// One of the registers `allowed` for an input for which no other one is free, out of `late`:
+/// those that the template overwrites only after it has read its inputs and that no operand has.
+/// The last ones come first, as templates name the first ones.
+pub(crate) fn take_late_register(operand: &AsmOperand, late: &mut u32, allowed: u32) -> Option<u8> {
+    let free = *late & allowed;
+    if operand.is_output || free == 0 {
+        return None;
+    }
+    let r = free.ilog2() as u8;
+    *late &= !(1 << r);
+    Some(r)
+}
+
 /// Give each `Fp` operand a SIMD register of `file` that its
 /// [`AsmOperand::fp_regs`] admits and `used` leaves free, the most restricted
-/// operands first; `file` is the registers the backend gives operands.
+/// operands first; `file` is the registers the backend gives operands. An
+/// input can have one of `late` ([`take_late_register`]).
 pub(crate) fn assign_fp_operands(
     operands: &[AsmOperand],
     used: &mut [bool; 32],
     file: u32,
+    mut late: u32,
     assigned: &mut [Option<u8>],
 ) -> Result<(), String> {
     let allowed = |i: usize| match operands[i].fp_regs {
@@ -532,7 +547,9 @@ pub(crate) fn assign_fp_operands(
     fp_ops.sort_by_key(|&i| allowed(i).count_ones());
     for i in fp_ops {
         let free = |r: &u8| allowed(i) & file & (1 << r) != 0 && !used[*r as usize];
-        let Some(r) = (0..32u8).find(free) else {
+        let found = (0..32u8).find(free);
+        let shared = || take_late_register(&operands[i], &mut late, allowed(i) & file);
+        let Some(r) = found.or_else(shared) else {
             let named = operands[i].fp_regs.count_ones() == 1;
             return Err(match operands[i].fp_regs.trailing_zeros() {
                 r if named && file & (1 << r) == 0 => {
@@ -545,6 +562,7 @@ pub(crate) fn assign_fp_operands(
             });
         };
         used[r as usize] = true;
+        late &= !(1 << r);
         assigned[i] = Some(r);
     }
     Ok(())

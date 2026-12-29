@@ -724,3 +724,45 @@ unsafe fn f() {
 fn main() {}
 -- errors
 4:64 the `nostack` option was already provided
+== inputs beside the clobbers of an ABI
+use std::arch::asm;
+
+extern "C" fn half(x: f64) -> f64 {
+    x / 2.0
+}
+
+/// The clobbers are late outputs, so that the inputs can have these registers.
+#[inline(never)]
+fn call(x: f64, n: [u64; 8]) -> (f64, u64) {
+    let (r, sum): (f64, u64);
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!(
+            "add x0, {0}, {1}", "add x0, x0, {2}", "add x0, x0, {3}", "add x0, x0, {4}",
+            "add x0, x0, {5}", "add x0, x0, {6}", "add x0, x0, {7}", "fmov d0, {x:d}",
+            "str x0, [sp, -16]!", "bl {half}", "ldr x0, [sp], 16",
+            in(reg) n[0], in(reg) n[1], in(reg) n[2], in(reg) n[3], in(reg) n[4], in(reg) n[5],
+            in(reg) n[6], in(reg) n[7], x = in(vreg) x, half = sym half, out("x0") sum,
+            out("d0") r, clobber_abi("C"),
+        );
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!(
+            "mov rax, {0}", "add rax, {1}", "add rax, {2}", "add rax, {3}", "add rax, {4}",
+            "add rax, {5}", "add rax, {6}", "add rax, {7}", "movaps xmm0, {x}", "sub rsp, 48",
+            "mov [rsp + 32], rax", "call {half}", "mov rax, [rsp + 32]", "add rsp, 48",
+            in(reg) n[0], in(reg) n[1], in(reg) n[2], in(reg) n[3], in(reg) n[4], in(reg) n[5],
+            in(reg) n[6], in(reg) n[7], x = in(xmm_reg) x, half = sym half, out("rax") sum,
+            out("xmm0") r, clobber_abi("C"),
+        );
+    }
+    (r, sum)
+}
+
+fn main() {
+    println!("{:?}", call(5.0, [1, 2, 3, 4, 5, 6, 7, 8]));
+}
+-- wasm lacks aarch64 and x86-64
+-- prints
+(2.5, 36)

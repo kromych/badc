@@ -2520,14 +2520,18 @@ const GP_POOL: [u8; 25] = [
 /// per its constraint. Returns a vector parallel to `operands`: `Some(reg)` for
 /// a register operand, `None` for an immediate-only operand. `r` operands take
 /// free registers of [`GP_POOL`] and `w` operands those of the mask `fp_file`;
-/// matching constraints alias the register of the operand they name.
+/// matching constraints alias the register of the operand they name. An input
+/// takes a clobbered register of `late` if no other one is free
+/// ([`AsmBlock::late_clobbers`](crate::badc_codegen::ir::AsmBlock)).
 pub fn assign_operand_regs(
     operands: &[crate::badc_codegen::ir::AsmOperand],
     clobber_regs: u32,
     clobber_fp_regs: u32,
+    mut late: (u32, u32),
     fp_file: u32,
     const_of: &dyn Fn(usize) -> Option<i64>,
 ) -> Result<Vec<Option<u8>>, String> {
+    use crate::badc_codegen::asm::{assign_fp_operands, take_late_register};
     use crate::badc_codegen::ir::AsmConstraint as C;
     let mut assigned: Vec<Option<u8>> = alloc::vec![None; operands.len()];
     let mut used = [false; 32];
@@ -2554,6 +2558,7 @@ pub fn assign_operand_regs(
                 ));
             }
             used[r as usize] = true;
+            late.0 &= !(1 << r);
             assigned[i] = Some(r);
         }
     }
@@ -2564,6 +2569,7 @@ pub fn assign_operand_regs(
             used[r as usize] = true;
         }
     }
+    let pool = GP_POOL.iter().fold(0, |mask, r| mask | 1 << r);
     for (i, op) in operands.iter().enumerate() {
         let pooled = match op.constraint {
             C::Reg | C::Mem | C::MemBase => true,
@@ -2574,6 +2580,7 @@ pub fn assign_operand_regs(
             let r = GP_POOL
                 .into_iter()
                 .find(|&r| !used[r as usize])
+                .or_else(|| take_late_register(op, &mut late.0, pool))
                 .ok_or_else(|| String::from("inline asm: out of registers for operands"))?;
             used[r as usize] = true;
             assigned[i] = Some(r);
@@ -2591,7 +2598,7 @@ pub fn assign_operand_regs(
             fp_used[r as usize] = true;
         }
     }
-    crate::badc_codegen::asm::assign_fp_operands(operands, &mut fp_used, fp_file, &mut assigned)?;
+    assign_fp_operands(operands, &mut fp_used, fp_file, late.1, &mut assigned)?;
     for i in 0..operands.len() {
         if let C::Match(n) = operands[i].constraint {
             let r = assigned.get(n as usize).copied().flatten().ok_or_else(|| {

@@ -96,6 +96,7 @@ fn comparison(value: ValueId, kind: LoadKind, arch: &str) -> Option<Inst> {
             operands: alloc::vec![operand],
             clobber_regs: scratch,
             clobber_fp_regs: 0,
+            late_clobbers: (0, 0),
             clobber_memory: false,
             basic: false,
             volatile: true,

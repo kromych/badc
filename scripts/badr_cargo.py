@@ -370,6 +370,16 @@ def added_cfgs(given: str, plain: str) -> list[str]:
     return [c for c, n in names.items() if n == "target_feature" or n not in known and not n.startswith("target_")]
 
 
+def any_target(members: list[dict]) -> dict:
+    """The options that select one target of a workspace: a library, if there is one."""
+    targets = [(p["name"], t["name"], set(t["kind"])) for p in members for t in p["targets"]]
+    for option, wanted in (("lib", LIB_KINDS), ("bin", {"bin"}), ("example", {"example"}), ("test", {"test"})):
+        for package, name, kinds in targets:
+            if kinds & wanted:
+                return {"package": package, option: option == "lib" or name}
+    sys.exit("badr_cargo: the workspace has no target")
+
+
 def ask_cargo(args: argparse.Namespace) -> dict:
     """The unit graph, the packages, and the results of the build scripts."""
     flags = selection(args)
@@ -400,11 +410,9 @@ def ask_cargo(args: argparse.Namespace) -> dict:
         message["features"] = script_features(message["out_dir"])
         message["platform"] = next(iter(targets & set(Path(message["out_dir"]).parts)), None)
     if args.workspace:
-        # The flags for rustc are the same for all, and this asks about one library.
+        # The flags for rustc are the same for all, and this asks about one target.
         members = [p for p in described["packages"] if p["id"] in set(described["workspace_members"])]
-        libraries = [p["name"] for p in members if any(set(t["kind"]) & LIB_KINDS for t in p["targets"])]
-        one = argparse.Namespace(**vars(args) | {"workspace": False, "package": libraries[0], "lib": True})
-        flags = selection(one)
+        flags = selection(argparse.Namespace(**vars(args) | {"workspace": False} | any_target(members)))
     ask = ["cargo", "rustc", "--print", "cfg", "-Zunstable-options", *flags]
     given = run(ask, {"RUSTC_BOOTSTRAP": "1"})
     # An empty list of flags takes the place of all others.
@@ -550,6 +558,10 @@ def self_test() -> None:
         with_macros[1]["profile"]["opt_level"], with_macros[2]["profile"]["opt_level"] = "0", level
         assert of_macros.profile_options()[3:] == options
     assert quoted('a "b" \\') == '"a \\"b\\" \\\\"'
+    program = {"name": "p", "targets": [{"kind": ["custom-build"], "name": "b"}, {"kind": ["bin"], "name": "tool"}]}
+    library = {"name": "q", "targets": [{"kind": ["cdylib", "rlib"], "name": "q"}]}
+    assert any_target([program]) == {"package": "p", "bin": "tool"}
+    assert any_target([program, library]) == {"package": "q", "lib": True}
     with tempfile.TemporaryDirectory() as folder:
         for run, script, features in (("1", "2", ["a", "b"]), ("3", "4", [])):
             compiled = [1, "build_script_build", False, 256 + int(script)]

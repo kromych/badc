@@ -519,7 +519,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             TypeKind::Union(u) => {
                 if let Some((idx, f)) = u.fields.iter().enumerate().find(|(_, f)| f.name == fname) {
-                    if let Some(tag_ty) = u.runtime_tag() {
+                    if let Some(tag_ty) = u.tag_type() {
                         self.sema.generic_panic(PanicFn::InactiveUnionField, tag_ty);
                     }
                     return Runtime(HirExpr {

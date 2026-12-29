@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use crate::badc_codegen::target::{LongDoubleKind, Target};
 
 use super::ast::{ContainerLayout, ExprId, PtrSize};
-use super::sema::comptime_val::{ComptimeKey, ComptimeVal, int_eq};
+use super::sema::comptime_val::{ComptimeKey, ComptimeVal, int_eq, no_possible_value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TypeId(pub u32);
@@ -320,7 +320,8 @@ pub struct UnionInfo {
     /// A packed union's declared backing integer, `packed union(T)`.
     pub backing_ty: Option<TypeId>,
     pub fields: Vec<UnionFieldInfo>,
-    pub tag_offset: u64,
+    /// The offset of the tag, if the union stores one.
+    pub tag_offset: Option<u64>,
     pub payload_offset: u64,
     pub size: u64,
     pub align: u64,
@@ -328,14 +329,27 @@ pub struct UnionInfo {
 }
 
 impl UnionInfo {
-    /// The tag stored beside the payload: the declared one or the safety tag.
-    pub fn runtime_tag(&self) -> Option<TypeId> {
+    /// The type of the tag: the declared one or the safety tag's.
+    pub fn tag_type(&self) -> Option<TypeId> {
         self.tag_ty.or(self.safety_tag)
+    }
+
+    /// The tag stored beside the payload, and its offset.
+    pub fn stored_tag(&self) -> Option<(TypeId, u64)> {
+        self.tag_type().zip(self.tag_offset)
+    }
+
+    /// The fields that can be active: those whose type has a value.
+    pub fn possible_fields<'a>(
+        &'a self,
+        types: &'a TypeTable,
+    ) -> impl Iterator<Item = &'a UnionFieldInfo> {
+        (self.fields.iter()).filter(|f| !no_possible_value(types, f.ty))
     }
 
     /// The field whose tag value is `v`.
     pub fn field_with_tag(&self, types: &TypeTable, v: &ComptimeVal) -> Option<usize> {
-        let ty = types.tag_int_ty(self.runtime_tag()?);
+        let ty = types.tag_int_ty(self.tag_type()?);
         (self.fields.iter()).position(|f| int_eq(types, ty, f.tag(), v))
     }
 }
@@ -1973,7 +1987,8 @@ impl TypeTable {
 
     /// The layout of a union, by Zig's `resolveUnionLayout`: the tag or the
     /// payload comes first, whichever has the larger alignment, the tag when
-    /// they are equal. Only the whole is padded.
+    /// they are equal. Only the whole is padded. A union of which no more than
+    /// one field can be active stores no tag.
     pub fn layout_union(&self, u: &mut UnionInfo) {
         let (mut payload_size, mut payload_align) = (0u64, 1u64);
         for f in &u.fields {
@@ -1987,14 +2002,17 @@ impl TypeTable {
         if let Some(bt) = u.backing_ty {
             (payload_size, payload_align) = (self.size_of(bt), self.align_of(bt).max(1));
         }
-        let (tag_size, tag_align) = match u.runtime_tag() {
+        let stored = (u.tag_type()).filter(|_| u.possible_fields(self).nth(1).is_some());
+        let (tag_size, tag_align) = match stored {
             Some(t) => (self.size_of(t), self.align_of(t).max(1)),
             None => (0, 1),
         };
-        (u.tag_offset, u.payload_offset) = match tag_align >= payload_align {
+        let (tag_offset, payload_offset) = match tag_align >= payload_align {
             true => (0, tag_size),
             false => (align_up(payload_size, tag_align), 0),
         };
+        u.tag_offset = stored.map(|_| tag_offset);
+        u.payload_offset = payload_offset;
         u.align = tag_align.max(payload_align);
         u.size = align_up(tag_size + payload_size, u.align);
     }

@@ -1828,16 +1828,8 @@ fn write_comptime_at(
         }
         TypeKind::Union(u) => {
             if let ComptimeVal::Union { field_idx, payload } = val {
-                if let (Some(tag_ty), Some(f)) = (u.runtime_tag(), u.fields.get(*field_idx)) {
-                    write_comptime_at(
-                        types,
-                        heap,
-                        tag_ty,
-                        f.tag(),
-                        off + u.tag_offset as usize,
-                        out,
-                        relocs,
-                    );
+                if let (Some((tag_ty, at)), Some(f)) = (u.stored_tag(), u.fields.get(*field_idx)) {
+                    write_comptime_at(types, heap, tag_ty, f.tag(), off + at as usize, out, relocs);
                 }
                 if let Some(f) = u.fields.get(*field_idx) {
                     write_comptime_at(

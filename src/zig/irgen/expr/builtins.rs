@@ -502,10 +502,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let (tag, signed) = match self.types().get(args[0].ty).clone() {
                     TypeKind::Union(u) => {
                         let addr = self.as_addr(ev, args[0].ty);
-                        let taddr = self.b.binop_imm(BinOp::Add, addr, u.tag_offset as i64);
-                        let tt = u.tag_ty.unwrap_or(TypeId::U32);
-                        let tv = self.load_val_from_addr(taddr, tt);
-                        self.int_words(tv, tt)
+                        let tv = self.union_tag(addr, args[0].ty);
+                        self.int_words(tv, u.tag_ty.unwrap_or(TypeId::U32))
                     }
                     _ => self.int_words(ev, args[0].ty),
                 };

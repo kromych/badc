@@ -3193,7 +3193,7 @@ impl Sema {
                 safety_tag: None,
                 backing_ty: None,
                 fields: Vec::new(),
-                tag_offset: 0,
+                tag_offset: None,
                 payload_offset: 0,
                 size: 0,
                 align: 1,

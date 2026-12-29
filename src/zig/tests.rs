@@ -16168,6 +16168,53 @@ fn an_error_union_has_a_set_and_a_payload_that_fit() {
     );
 }
 
+/// `resolveUnionLayout`: a union of which no more than one field can be active
+/// stores no tag, and its tag is that field's.
+#[test]
+fn a_union_with_one_possible_field_stores_no_tag() {
+    let src = r#"
+const std = @import("std");
+const E = enum(u8) { a = 5 };
+const One = union(E) { a: u32 };
+const Wide = union(enum(u64)) { f: f64 };
+const Big = union(enum(u200)) { f: u16 };
+const Some = union(enum) { a: u32, b: noreturn, c: enum {} };
+const Two = union(enum) { a: u32, b: void, c: noreturn };
+const Bare = union { a: u16 };
+const Unit = union(enum) { a: void };
+const Opt = union(enum(u64)) { f0: ?u128 };
+fn tagged(u: anytype) []const u8 { return switch (u) { inline else => |_, t| @tagName(t) }; }
+var one: One = .{ .a = 7 };
+var some: Some = .{ .a = 8 };
+var wide: Wide = .{ .f = 1.5 };
+var big: Big = .{ .f = 9 };
+var bare: Bare = .{ .a = 10 };
+var unit: Unit = .a;
+var list: [3]One = .{ .{ .a = 1 }, .{ .a = 2 }, .{ .a = 3 } };
+pub fn main() u8 {
+    if (@sizeOf(One) != 4 or @sizeOf(Wide) != 8 or @sizeOf(Big) != 2 or @sizeOf(Some) != 4) return 1;
+    if (@sizeOf(Two) != 8 or @sizeOf(Bare) != 2 or @sizeOf(Unit) != 0 or @sizeOf(Opt) != 32) return 2;
+    if (@alignOf(Wide) != 8 or @alignOf(Big) != 2 or @sizeOf([3]One) != 12 or @sizeOf(?One) != 8) return 3;
+    if (@backingInt(std.meta.activeTag(one)) != 5 or std.meta.activeTag(some) != .a) return 4;
+    if (one != .a or some != .a or wide != .f or big != .f or unit != .a) return 5;
+    switch (one) { .a => |*x| x.* += 1 }
+    switch (some) { .a => |*x| x.* += 1, .b, .c => {} }
+    if (one.a != 8 or some.a != 9 or wide.f != 1.5 or big.f != 9 or bare.a != 10) return 6;
+    if (!std.mem.eql(u8, @tagName(one), "a") or !std.mem.eql(u8, @tagName(big), "f") or !std.mem.eql(u8, tagged(wide), "f")) return 7;
+    var sum: u32 = 0;
+    for (&list) |*x| { x.a *= 2; sum += x.a; }
+    if (sum != 12) return 8;
+    const o: ?One = one;
+    if (o.?.a != 8) return 9;
+    var buf: [40]u8 = undefined;
+    const text = std.fmt.bufPrint(&buf, "{any} {any}", .{ one, wide }) catch return 10;
+    if (text.len == 0) return 11;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// The base of an unwrapped part is taken in place, too, and a `|*x|` capture
 /// of a `switch` in an `@TypeOf` operand has the attributes of its operand.
 #[test]

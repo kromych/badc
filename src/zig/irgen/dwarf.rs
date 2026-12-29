@@ -263,8 +263,8 @@ impl DwarfBuilder {
                         ));
                     }
                 }
-                if let Some(tty) = u.runtime_tag() {
-                    out.push(self.field(types, String::from("tag"), u.tag_offset as usize, tty));
+                if let Some((tty, offset)) = u.stored_tag() {
+                    out.push(self.field(types, String::from("tag"), offset as usize, tty));
                 }
                 out
             }

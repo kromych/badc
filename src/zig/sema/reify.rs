@@ -232,7 +232,7 @@ impl Sema {
                         safety_tag: None,
                         backing_ty: arg_ty.filter(|_| layout == ContainerLayout::Packed),
                         fields,
-                        tag_offset: 0,
+                        tag_offset: None,
                         payload_offset: 0,
                         size: 0,
                         align: 1,

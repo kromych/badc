@@ -1101,17 +1101,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::UnionTag(inner) => {
                 let uv = self.lower_expr(inner);
                 let addr = self.as_addr(uv, inner.ty);
-                if let TypeKind::Union(u) = self.types().get(inner.ty).clone()
-                    && let Some(tag_ty) = u.tag_ty
-                {
-                    let taddr = if u.tag_offset == 0 {
-                        addr
-                    } else {
-                        self.b.binop_imm(BinOp::Add, addr, u.tag_offset as i64)
-                    };
-                    return self.load_val_from_addr(taddr, tag_ty);
-                }
-                IrVal::Scalar(self.b.imm(0))
+                self.union_tag(addr, inner.ty)
             }
             HirExprKind::UnionPayload {
                 base,
@@ -1324,6 +1314,26 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         IrVal::Void
     }
 
+    /// The declared tag of the union of type `ty` at `addr`, which is that of
+    /// the only field that can be active when the union stores none.
+    fn union_tag(&mut self, addr: ValueId, ty: TypeId) -> IrVal {
+        let TypeKind::Union(u) = self.types().get(ty).clone() else {
+            return IrVal::Scalar(self.b.imm(0));
+        };
+        if let Some((tag_ty, offset)) = u.stored_tag() {
+            let taddr = self.b.binop_imm(BinOp::Add, addr, offset as i64);
+            return self.load_val_from_addr(taddr, tag_ty);
+        }
+        let only = u.possible_fields(self.types()).next();
+        match only.zip(u.tag_type()) {
+            Some((f, tag_ty)) => {
+                let tag = tag_value(self.types(), tag_ty, f.tag());
+                self.tag_operand(&tag, tag_ty)
+            }
+            None => IrVal::Scalar(self.b.imm(0)),
+        }
+    }
+
     fn lower_union_init(
         &mut self,
         field_idx: usize,
@@ -1338,12 +1348,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         if let TypeKind::Union(u) = self.types().get(ty).clone() {
             let f = &u.fields[field_idx];
-            if let Some(tag_ty) = u.runtime_tag() {
-                let taddr = if u.tag_offset == 0 {
-                    dst
-                } else {
-                    self.b.binop_imm(BinOp::Add, dst, u.tag_offset as i64)
-                };
+            if let Some((tag_ty, offset)) = u.stored_tag() {
+                let taddr = self.b.binop_imm(BinOp::Add, dst, offset as i64);
                 self.store_tag(taddr, f.tag(), tag_ty);
             }
             if let Some(pe) = payload {

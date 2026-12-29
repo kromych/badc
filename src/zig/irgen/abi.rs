@@ -307,12 +307,12 @@ fn flatten_type_fields(
                         out,
                     );
                 }
-                if let Some(tty) = u.runtime_tag() {
+                if let Some((tty, offset)) = u.stored_tag() {
                     flatten_type_fields(
                         types,
                         target,
                         tty,
-                        base_off.saturating_add(u.tag_offset.min(u64::from(u32::MAX)) as u32),
+                        base_off.saturating_add(offset.min(u64::from(u32::MAX)) as u32),
                         checked,
                         depth + 1,
                         out,

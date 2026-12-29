@@ -3,6 +3,7 @@
 use super::super::panic::{PANIC_ARGS, SIGNED_OPERAND, STR_OPERAND};
 use super::super::wide_int::*;
 use super::{FnIrGen, IntWords, IrVal};
+use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::ir::{ArgWidths, BinOp, FpMask, LoadKind, ValueId};
 use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::target::CallConv;
@@ -53,6 +54,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.call_panic_fn([p0, l0, first, p1, l1, second, n]);
     }
 
+    /// The tag value `tag` as an operand of the type `tag_ty`.
+    pub(super) fn tag_operand(&mut self, tag: &BigInt, tag_ty: TypeId) -> IrVal {
+        match self.types().wide_int_signed(tag_ty) {
+            Some(_) => self.store_big_int(tag, tag_ty),
+            None => IrVal::Scalar(self.b.imm(tag.low_u128() as i64)),
+        }
+    }
+
     /// Panics unless the union at `addr` of `union_ty`, tagged or with a
     /// safety tag, has the field
     /// `field_idx` active, naming the active field as Zig's default handler
@@ -61,20 +70,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let TypeKind::Union(u) = self.types().get(union_ty).clone() else {
             return;
         };
-        let (Some(tag_ty), Some(field)) = (u.runtime_tag(), u.fields.get(field_idx)) else {
+        let (Some(tag_ty), Some(field)) = (u.tag_type(), u.fields.get(field_idx)) else {
             return;
         };
-        let taddr = self.b.binop_imm(BinOp::Add, addr, u.tag_offset as i64);
-        let tv = self.load_val_from_addr(taddr, tag_ty);
+        let tv = self.union_tag(addr, union_ty);
         let want = tag_value(self.types(), tag_ty, field.tag());
         let (words, signed) = self.int_words(tv, tag_ty);
         let same = self.words_match(&words, &want, &want, signed);
         let other = self.b.binop_imm(BinOp::Eq, same, 0);
         let text = format!("access of union field '{}' while field '", field.name);
-        let accessed = match self.types().wide_int_signed(tag_ty) {
-            Some(_) => self.store_big_int(&want, tag_ty),
-            None => IrVal::Scalar(self.b.imm(want.low_u128() as i64)),
-        };
+        let accessed = self.tag_operand(&want, tag_ty);
         let args = [(tv, tag_ty), (accessed, tag_ty)];
         self.check_or_panic_with(other, |this| {
             if this.call_panic_handler(PanicFn::InactiveUnionField, &args, Some(tag_ty)) {

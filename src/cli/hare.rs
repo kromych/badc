@@ -213,6 +213,7 @@ fn usage() -> &'static str {
        -W<name>, -Wno-<name>, -Werror=<name>, -w\n\
                         Control a diagnostic, as for C (badc --list-diagnostics)\n\
        -fsyntax-only    Parse and type-check only\n\
+       -q               Accepted; the driver says nothing about its output files\n\
        -h, --help       Show this help\n"
 }
 
@@ -269,6 +270,8 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
             "--verify-ssa" => cli.verify_ssa = true,
             "--dump-ssa" => cli.dump_ssa = true,
             "--strict-const" => cli.strict_const = true,
+            // Nothing is said about the files that are written.
+            "-q" | "--quiet" => {}
             "-o" => cli.output = Some(PathBuf::from(next_val(&mut i, "-o")?)),
             "-t" => cli.typedef_out = Some(PathBuf::from(next_val(&mut i, "-t")?)),
             "-N" => {

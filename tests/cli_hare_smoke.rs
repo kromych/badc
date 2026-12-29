@@ -243,6 +243,21 @@ fn cli_hare_stdin_exit_codes_and_multi_error_recovery() {
     let obj = dir.join("err.o");
     let obj_str = obj.to_str().unwrap();
 
+    let quiet = run_hare_stdin(
+        &[
+            "--hare",
+            "-q",
+            "-c",
+            "--target=linux-x64",
+            "-o",
+            obj_str,
+            "-",
+        ],
+        b"export fn main() void = void;",
+    );
+    assert!(quiet.status.success(), "-q is an option of every driver");
+    assert!(quiet.stdout.is_empty() && quiet.stderr.is_empty());
+
     // Lex error -> exit code 2.
     let lex_out = run_hare_stdin(
         &["--hare", "-c", "--target=linux-x64", "-o", obj_str, "-"],

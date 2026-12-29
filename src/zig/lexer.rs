@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use super::diag::{Phase, ZigError, ZigNote};
 use super::number_literal::{self, Number};
 use super::span::Span;
-use super::token::{KEYWORDS, PUNCTUATION, Token, TokenKind};
+use super::token::{Token, TokenKind, keyword, punctuation};
 use crate::badc_codegen::softfloat::{F128, Format};
 
 pub fn lex(source: &str) -> Result<Vec<Token>, Vec<ZigError>> {
@@ -137,11 +137,8 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
-        let s = &self.text[start..self.pos];
-        let kind = KEYWORDS
-            .iter()
-            .find(|(w, _)| *w == s)
-            .map_or_else(|| TokenKind::Ident(String::from(s)), |(_, k)| k.clone());
+        let word = &self.text[start..self.pos];
+        let kind = keyword(word).unwrap_or_else(|| TokenKind::Ident(String::from(word)));
         Token::new(kind, Span::new(start, self.pos))
     }
 
@@ -405,20 +402,14 @@ impl<'a> Lexer<'a> {
 
     fn lex_punct(&mut self, start: usize) -> Token {
         let rest = &self.src[self.pos..];
-        let (kind, len) = match PUNCTUATION
-            .iter()
-            .find(|(p, _)| rest.starts_with(p.as_bytes()))
-        {
-            Some((p, k)) => (k.clone(), p.len()),
-            None => {
-                self.err(
-                    start,
-                    start + 1,
-                    format!("unexpected byte 0x{:02x}", rest[0]),
-                );
-                (TokenKind::Semi, 1)
-            }
-        };
+        let (kind, len) = punctuation(rest).unwrap_or_else(|| {
+            self.err(
+                start,
+                start + 1,
+                format!("unexpected byte 0x{:02x}", rest[0]),
+            );
+            (TokenKind::Semi, 1)
+        });
         self.pos += len;
         Token::new(kind, Span::new(start, self.pos))
     }
@@ -477,6 +468,7 @@ fn int_token(digits: impl Iterator<Item = u64>, radix: u64) -> TokenKind {
 
 #[cfg(test)]
 mod tests {
+    use super::super::token::{KEYWORDS, PUNCTUATION};
     use super::*;
     use alloc::string::ToString;
     use alloc::vec;

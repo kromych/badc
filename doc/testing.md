@@ -270,9 +270,10 @@ boundary. `scripts/shape_fuzz.py` has a generator for each: a program is a
 function of the generator's name and a seed, the reference compiler and
 `badc -O0` and `badc -O` build it, and what the three print is compared. The
 `calls` generator builds a callee and a caller with each compiler in turn and
-links every pairing with badc. Where a generator cannot rule out undefined
-behavior by construction, the reference build traps on it and the program is
-skipped.
+links every pairing with badc, and so does `vector_calls`, whose functions pass
+vectors of 8 to 32 bytes next to numbers and structures. Where a generator
+cannot rule out undefined behavior by construction, the reference build traps
+on it and the program is skipped.
 
 Two generators aim at what an optimizer takes for granted. `offsets` makes an
 `int` with each kind of operation, load, call, and parameter that leaves other

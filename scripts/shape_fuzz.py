@@ -63,6 +63,8 @@ The generators:
                 The functions that `main` calls reach an object once all are
                 summed modulo 2^64. The others access memory or name a number
                 of bytes that no object has: they are built, and never called
+  vector_calls  functions in two units that call one another with vectors of 8
+                to 32 bytes, floating-point numbers, integers, and structures
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -147,9 +149,10 @@ def setup_wasm_ref(badc, cc, target, root):
 class Case:
     """One generated program: its files and how the reference builds it."""
 
-    def __init__(self, files, ref_flags=(), calls=False, mutated=False, assembly=False):
+    def __init__(self, files, ref_flags=(), calls=False, mutated=False, assembly=False, flags=()):
         self.files = files
         self.ref_flags = list(ref_flags)
+        self.flags = list(flags)
         self.calls = calls
         self.mutated = mutated
         self.assembly = assembly
@@ -1952,6 +1955,146 @@ def gen_offsets(rnd):
     return Case({"main.c": src}, ["-O1", *SANITIZE])
 
 
+# --- vector calls --------------------------------------------------------------
+
+# The element type and the lanes of the vectors that go through calls, and the
+# members of the structures.
+CALL_VECTORS = {
+    "v2f": ("float", 2),
+    "v4i": ("int", 4),
+    "v4f": ("float", 4),
+    "v2d": ("double", 2),
+    "v16c": ("signed char", 16),
+    "v8i": ("int", 8),
+    "v8f": ("float", 8),
+    "v4d": ("double", 4),
+}
+CALL_RECORDS = {
+    "S2v": [("a", "v4f"), ("b", "v4f")],
+    "S1v": [("v", "v4i")],
+    "S1w": [("v", "v8i")],
+    "Sdd": [("x", "double"), ("y", "double")],
+    "Sfff": [("x", "float"), ("y", "float"), ("z", "float")],
+    "Sld": [("n", "i64"), ("x", "double")],
+    "Svl": [("v", "v2d"), ("n", "i64")],
+}
+CALL_NUMBERS = ["int", "i64", "float", "double"]
+
+
+def vector_calls_header():
+    """The types, a maker of a value from a number, and a sum for each. Small
+    whole numbers keep the sums exact."""
+    size = {"float": 4, "int": 4, "double": 8, "signed char": 1}
+    out = ["#pragma once", "int printf(const char *, ...);", "typedef long long i64;", "typedef unsigned long long u64;"]
+    for t in CALL_NUMBERS:
+        out.append(f"static inline {t} mk_{t}(u64 k) {{ return ({t})(int)(k * 7 % 1021) - 500; }}")
+        out.append(f"static inline u64 sum_{t}({t} x) {{ return (u64)(i64)x * 0x9E3779B97F4A7C15ULL; }}")
+    for t, (e, n) in CALL_VECTORS.items():
+        lanes = f"for (int i = 0; i < {n}; i++)"
+        out.append(f"typedef {e} {t} __attribute__((vector_size({n * size[e]})));")
+        out.append(f"static inline {t} mk_{t}(u64 k)\n{{\n    {t} v;\n"
+                   f"    {lanes} v[i] = ({e})((int)((k + i * 3) * 11 % 251) - 120);\n    return v;\n}}")
+        out.append(f"static inline u64 sum_{t}({t} v)\n{{\n    u64 h = {n};\n"
+                   f"    {lanes} h = h * 31 + (u64)(i64)v[i];\n    return h;\n}}")
+    for t, members in CALL_RECORDS.items():
+        sets = " ".join(f"s.{m} = mk_{ty}(k + {i});" for i, (m, ty) in enumerate(members))
+        adds = " ".join(f"h = h * 131 + sum_{ty}(s.{m});" for m, ty in members)
+        out.append(f"typedef struct {{ {' '.join(f'{ty} {m};' for m, ty in members)} }} {t};")
+        out.append(f"static inline {t} mk_{t}(u64 k) {{ {t} s; {sets} return s; }}")
+        out.append(f"static inline u64 sum_{t}({t} s) {{ u64 h = 7; {adds} return h; }}")
+    return out + ["extern v4i gi[4]; extern v8f gf[4]; extern v2d gd[4];"]
+
+
+def vector_calls_body(rnd, i, functions, types):
+    """Statements over the parameters of function `i`: calls of the functions
+    before it, copies, lanes, arrays, and joins."""
+    result, params = functions[i][:2]
+    lines, held, named = [], {}, itertools.count(1)
+    for k, t in enumerate(params):
+        held.setdefault(t, []).append(f"p{k}")
+
+    def value(t):
+        roll = rnd.random()
+        if t in held and roll < 0.75:
+            return rnd.choice(held[t])
+        vectors = [v for v in held if v in CALL_VECTORS and (CALL_VECTORS[v][0] in FLOATING) == (t in FLOATING)]
+        if t in CALL_NUMBERS and vectors and roll < 0.93:
+            v = rnd.choice(vectors)
+            return f"{rnd.choice(held[v])}[{rnd.randrange(CALL_VECTORS[v][1])}]"
+        records = [r for r in held if r in CALL_RECORDS]
+        members = [f"{e}.{m}" for r in records for m, ty in CALL_RECORDS[r] if ty == t for e in held[r]]
+        if t in CALL_VECTORS and members and roll < 0.9:
+            return rnd.choice(members)
+        shared = {"v4i": "gi", "v8f": "gf", "v2d": "gd"}.get(t)
+        if shared and roll < 0.96:
+            return f"{shared}[{rnd.randrange(4)}]"
+        return f"mk_{t}({rnd.randrange(1000)})"
+
+    for _ in range(rnd.randint(1, 5)):
+        roll, t, v = rnd.random(), rnd.choice(types), f"t{next(named)}"
+        if roll < 0.45 and i:
+            called = rnd.randrange(i)
+            t, wanted = functions[called][:2]
+            lines.append(f"{t} {v} = f{called}({', '.join(map(value, wanted))});")
+        elif roll < 0.6:
+            sets = [f"{v}.{m} = {value(ty)};" for m, ty in CALL_RECORDS.get(t, []) if rnd.random() < 0.5]
+            lines.append(" ".join([f"{t} {v} = {value(t)};", *sets]))
+        elif roll < 0.8 and t in CALL_VECTORS:
+            e, n = CALL_VECTORS[t]
+            lines.append(f"{t} {v} = {value(t)} {rnd.choice('+-')} {value(t)};")
+            if rnd.random() < 0.4:
+                number = value("float" if e in FLOATING else "int")
+                lines.append(f"{v}[{rnd.randrange(n)}] = ({e})({number});")
+            if e in FLOATING:
+                lines.append(f"if ({v}[0] > 100000 || {v}[0] < -100000) {v} = mk_{t}(3);")
+        elif roll < 0.9:
+            t = rnd.choice([v for v in CALL_VECTORS if v != "v2f"])
+            many = rnd.randint(2, 4)
+            lines.append(f"{t} {v}[{many}] = {{ {', '.join(value(t) for _ in range(many))} }};")
+            lines.append(f"{v}[{rnd.randrange(many)}][{rnd.randrange(CALL_VECTORS[t][1])}] = {value('int')};")
+            held.setdefault(t, []).extend(f"{v}[{k}]" for k in range(many))
+            continue
+        else:
+            t = rnd.choice(list(held))
+            chosen = f"sum_{t}({value(t)}) & {1 << rnd.randrange(4)}"
+            lines.append(f"{t} {v}; if ({chosen}) {v} = {value(t)}; else {v} = {value(t)};")
+        held.setdefault(t, []).append(v)
+    if held.get(result) and rnd.random() < 0.35:
+        return lines + [f"return {rnd.choice(held[result])};"]
+    live = [(t, e) for t in held for e in held[t]]
+    rnd.shuffle(live)
+    sums = [f"h = h * 33 + sum_{t}({e});" for t, e in live[: rnd.randint(1, 8)]]
+    return lines + ["u64 h = 1;", *sums, f"return mk_{result}(h >> 5);"]
+
+
+def gen_vector_calls(rnd):
+    """Functions in two units that call one another with vectors, numbers, and
+    structures."""
+    types = CALL_NUMBERS * 3 + [v for v in CALL_VECTORS if v != "v2f"] * 3 + ["v2f"] * 2 + list(CALL_RECORDS)
+    functions = []
+    for _ in range(rnd.randint(6, 10)):
+        params = [rnd.choice(types) for _ in range(rnd.choice([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12]))]
+        functions.append((rnd.choice(types), params, rnd.choice(["callee", "caller"])))
+    declared = [f"{result} f{i}({', '.join(f'{t} p{k}' for k, t in enumerate(params))})"
+                for i, (result, params, _) in enumerate(functions)]
+    units = {"callee": ['#include "vectors.h"'],
+             "caller": ['#include "vectors.h"', "v4i gi[4]; v8f gf[4]; v2d gd[4]; volatile int one = 1;"]}
+    calls = ""
+    for i, (result, params, unit) in enumerate(functions):
+        body = "\n    ".join(vector_calls_body(rnd, i, functions, types))
+        units[unit].append(f"{declared[i]}\n{{\n    {body}\n}}")
+        args = ", ".join(f"mk_{t}(k * {rnd.randrange(1, 99)} + {rnd.randrange(99)} * one)" for t in params)
+        calls += f'        s = s * 1000003 + sum_{result}(f{i}({args}));\n        printf("%d:%llx ", {i}, s);\n'
+    fills = "gi[i] = mk_v4i(i * one); gf[i] = mk_v8f(i + one); gd[i] = mk_v2d(i + 2 * one);"
+    units["caller"].append(f"int main(void)\n{{\n    u64 s = 0;\n    for (int i = 0; i < 4; i++) {{ {fills} }}\n"
+                           f"    for (int k = 0; k < 5; k++) {{\n{calls}    }}\n"
+                           '    printf("\\n");\n    return 0;\n}')
+    files = {f"{unit}.c": "\n\n".join(text) + "\n" for unit, text in units.items()}
+    files["vectors.h"] = "\n".join(vector_calls_header() + [d + ";" for d in declared]) + "\n"
+    # Without AVX a compiler passes a 32-byte vector by a convention of its own.
+    return Case(files, calls=True, flags=["-mavx2"] if platform.machine() in ("x86_64", "AMD64") else [])
+
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -1969,6 +2112,8 @@ SPLICED = (
 
 # The generators that rewrite another's program.
 DERIVED = ("mutated", "assembly")
+# A callee and a caller, each a unit of its own.
+TWO_UNITS = ("calls", "vector_calls")
 
 
 def gen_mutated(rnd):
@@ -2003,7 +2148,7 @@ def gen_mutated(rnd):
 
 
 def gen_assembly(rnd):
-    name = rnd.choice([n for n in GENERATORS if n not in DERIVED and n != "calls"])
+    name = rnd.choice([n for n in GENERATORS if n not in DERIVED and n not in TWO_UNITS])
     case = generate(name, rnd.randrange(1 << 16))
     case.files.pop("reference.c", None)
     return Case(case.files, case.ref_flags, assembly=True)
@@ -2030,6 +2175,7 @@ GENERATORS = {
     "lanes": gen_lanes,
     "offsets": gen_offsets,
     "far": gen_far,
+    "vector_calls": gen_vector_calls,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }
@@ -2244,7 +2390,8 @@ def check_calls(case, cc, badc, cwd, target="", wasm_ref_inc=None, followed=None
 
     # badc links a position-independent executable; not every host compiler
     # emits code for one by default.
-    reference, plain, optimized = [cc, "-w", "-O1", "-fPIE"], [badc, "-q"], [badc, "-q", "-O"]
+    reference = [cc, "-w", "-O1", "-fPIE", *case.flags]
+    plain, optimized = [badc, "-q", *case.flags], [badc, "-q", "-O", *case.flags]
 
     def pairing(callee, caller):
         for compiler, unit in ((callee, "callee"), (caller, "caller")):
@@ -2256,7 +2403,7 @@ def check_calls(case, cc, badc, cwd, target="", wasm_ref_inc=None, followed=None
             return None, "link: " + first_error(linked)
         return output_of("./out", cwd)
 
-    other = [followed, "-w", "-O1", "-fPIE"] if followed else None
+    other = [followed, "-w", "-O1", "-fPIE", *case.flags] if followed else None
     return judge_calls(pairing, reference, plain, optimized, other)
 
 
@@ -2338,6 +2485,9 @@ def fuzz(args):
       for name in names:
         if name == "assembly" and (wasm or not sys.platform.startswith("linux")):
             print("shape_fuzz: assembly: not run, target is not native ELF")
+            continue
+        if name == "vector_calls" and wasm:
+            print("shape_fuzz: vector_calls: not run, no convention for all of its vectors")
             continue
         tally = {"ok": 0, "skip": 0, "differ": 0, "disagree": 0}
         for seed in range(args.seed, args.seed + args.count):

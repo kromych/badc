@@ -15831,6 +15831,44 @@ fn check() bool {
     run_zig_both(src, 52);
 }
 
+/// The operand whose field gives the function of a call is evaluated once,
+/// before the arguments.
+#[test]
+fn the_operand_of_a_called_field_is_evaluated_once() {
+    let src = r#"
+const S = struct { n: u8 = 1, call: *const fn (u8) u8 = &g };
+fn g(x: u8) u8 {
+    return x;
+}
+fn next(p: *u8) S {
+    p.* += 1;
+    return .{ .n = p.* };
+}
+fn made(p: *u8) type {
+    p.* += 1;
+    return struct {
+        const held: *const fn (u8) u8 = &g;
+    };
+}
+fn fields() u8 {
+    var n: u8 = 0;
+    const a = next(&n).call(n * 10);
+    const b = @call(.auto, next(&n).call, .{n * 10});
+    return a + b + n;
+}
+fn declarations() u8 {
+    var n: u8 = 0;
+    const a = made(&n).held(n);
+    return a * 100 + n;
+}
+pub fn main() u8 {
+    if (fields() != 32 or comptime fields() != 32) return 1;
+    return if (comptime declarations() == 101) 0 else 2;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// AstGen takes the operand of a store, `&`, a pointer capture, and a method
 /// call by reference: a comptime one, too, is evaluated once, in the order it
 /// is written, and gives the place that its branches, `try`, or `catch` select.

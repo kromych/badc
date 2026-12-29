@@ -373,7 +373,7 @@ impl Sema {
     }
 
     /// The field `name` of `base`, or of what it points to.
-    fn field_ref(
+    pub(super) fn field_ref(
         &mut self,
         site: EvalSite,
         frame: &EvalFrame,

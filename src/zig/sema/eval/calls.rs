@@ -318,7 +318,17 @@ impl Sema {
                 None => EvalFlow::Err,
             };
         }
-        if let ExprKind::Field { base, name, .. } = ce.kind {
+        let callee_site = EvalSite {
+            file,
+            cid,
+            span: ce.diagnostic_span(),
+        };
+        let callee_val = if let ExprKind::Field {
+            base,
+            name,
+            name_at,
+        } = ce.kind
+        {
             let receiver = match self.eval_ref((file, cid), frame, base, true, None) {
                 Ok(r) => r,
                 Err(flow) => return flow,
@@ -411,11 +421,18 @@ impl Sema {
                     };
                 }
             }
-        }
-
-        let callee_val = match self.eval_expr_flow(file, cid, frame, callee_expr, None) {
-            EvalFlow::Value(v) => v,
-            other => return other,
+            // A pointer to a function in a field of the operand, whose
+            // evaluation is not repeated.
+            let field = self.field_ref(callee_site, frame, receiver, (&name, name_at), false);
+            match field.and_then(|field| self.read_ref(frame.mode, field)) {
+                Ok(v) => v,
+                Err(flow) => return flow,
+            }
+        } else {
+            match self.eval_expr_flow(file, cid, frame, callee_expr, None) {
+                EvalFlow::Value(v) => v,
+                other => return other,
+            }
         };
         let key = callee_val.fn_template(&self.types);
         let fn_ty = match self.types.get(callee_val.ty) {

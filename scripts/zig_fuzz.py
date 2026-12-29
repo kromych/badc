@@ -572,11 +572,13 @@ const S = struct {
     b: [2][2]usize = .{ .{ 3, 4 }, .{ 5, 6 } },
     n: usize = 7,
     v: void = {},
+    f: *const fn (usize) usize = &twice,
     fn get(s: S, i: usize) usize { return s.a[i & 1]; }
     fn sum(s: *const S, i: usize, k: usize) usize { return s.b[i & 1][k & 1]; }
     fn part(s: *S, t: *Trace, k: u8) *S { _ = t.at(k, 0); return s; }
     fn set(s: *S, i: usize, v: usize) *S { s.a[i & 1] = v; return s; }
 };
+fn twice(a: usize) usize { return a *% 2; }
 const table = [2]S{ .{}, .{ .a = .{ 8, 9 } } };
 fn sum(list: *const [2]S) usize {
     var r: usize = 0;
@@ -648,7 +650,7 @@ class Order:
             (2, self.leaf), (2, lambda: f"({n()} {self.rnd.choice(['+%', '*%', '-%', '|', '^'])} {n()})"),
             (5, lambda: f"{self.array(less)}[{self.index(less)}]"), (1, lambda: f"{self.struct(less)}.n"),
             (1, lambda: f"three({n()}, {n()}, {n()})"), (1, lambda: f"{self.struct(less)}.get({n()})"),
-            (1, lambda: f"{self.struct(less)}.sum({n()}, {n()})"),
+            (1, lambda: f"{self.struct(less)}.sum({n()}, {n()})"), (1, lambda: f"{self.struct(less)}.f({n()})"),
             (1, lambda: f"@{self.rnd.choice(['max', 'min'])}({n()}, {n()}, {n()})"),
             (1, lambda: f"@as(usize, @intFromBool({n()} {self.rnd.choice(['==', '<', '>='])} {n()}))"),
             (1, lambda: f"(t.opt({self.mark()}, {self.rnd.choice(['null', '1'])}) orelse {n()})"),

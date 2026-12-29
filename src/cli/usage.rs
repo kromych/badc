@@ -174,6 +174,10 @@ Multi-TU knobs:
                            -framework, for a library that may be
                            missing when the program starts. The
                            addresses of what it has are null then.
+  -Wl,-ObjC                ld64's: take each archive member with an
+                           Objective-C class or category, or with
+                           Swift metadata, whether or not a reference
+                           asks for it.
   -rpath <dir>, -rpath=<dir>
                            Name <dir> to the loader of the image, which
                            looks there for its libraries: DT_RUNPATH in

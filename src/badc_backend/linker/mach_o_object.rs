@@ -135,6 +135,28 @@ pub fn mach_o_archive_symbols(bytes: &[u8]) -> Result<Vec<String>, C5Error> {
     Ok(names)
 }
 
+/// Whether ld64's `-ObjC` takes an archive member that nothing refers to: an
+/// object with a class or a category for the runtime of Objective-C, or with
+/// Swift's metadata.
+pub fn has_objc_code(object: &[u8]) -> bool {
+    let is_taken = |segment: &str, section: &str, size: u64| match (segment, section) {
+        ("__DATA", "__objc_classlist" | "__objc_catlist" | "__objc_catlist2") => size != 0,
+        ("__TEXT", section) => section.starts_with("__swift"),
+        _ => false,
+    };
+    if is_mach_o_object(object) {
+        let is_taken = |s: &Sect| is_taken(&s.seg, &s.name, s.size);
+        return read_load_commands(object).is_ok_and(|(_, sects, _)| sects.iter().any(is_taken));
+    }
+    // badc's own objects are in ELF, where one name has both parts.
+    super::object::parse_native_elf(object).is_ok_and(|o| {
+        o.sections.iter().any(|s| {
+            crate::badc_codegen::mach_o_name::section_pair(&s.name)
+                .is_some_and(|(segment, section)| is_taken(segment, section, s.size))
+        })
+    })
+}
+
 fn u32le(bytes: &[u8], off: usize) -> Option<u32> {
     let b = bytes.get(off..off + 4)?;
     Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))

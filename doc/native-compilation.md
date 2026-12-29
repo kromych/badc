@@ -487,7 +487,9 @@ first of two weak definitions wins. An ELF link takes archives as GNU ld does:
 - a `-l` shared library resolves the names it exports from its position on.
 
 A Mach-O or PE link searches every archive until nothing changes, as ld64 and
-link.exe do.
+link.exe do. ld64's `-ObjC` (as `-Wl,-ObjC`) takes the archive members with an
+Objective-C class or category, or with Swift metadata, whether or not a
+reference asks for them: the program may look for them by name only.
 
 The compiler runtime and the C library sources badc supplies join the link
 last, as an archive whose definitions are hidden, as libgcc.a's and glibc's
@@ -513,7 +515,10 @@ at load time, in an executable or a dylib. `warning` also reports each one
 (`-Wundefined-lookup`). An ELF or PE link refuses `-undefined`. A Mach-O import
 that only weak references reach binds as a weak import: its address is 0 when
 the loaded dylib lacks the name. `__attribute__((weak_import))` is `weak` on
-Mach-O and ignored elsewhere.
+Mach-O and ignored elsewhere. `-weak-l<name>`, `-weak_library <path>`, and
+`-weak_framework <name>` make every import from their library a weak one, and
+the program starts without the library (`LC_LOAD_WEAK_DYLIB`). So it does if
+all imports from a library are weak without such an option, as with ld64.
 
 `-bundle` (also `-Wl,-bundle`) links a Mach-O library only `dlopen` loads,
 an `MH_BUNDLE` image with no install name; its undefined references follow

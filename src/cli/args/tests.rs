@@ -195,9 +195,10 @@ fn lib(name: &str) -> LinkMarker {
 }
 
 /// ld64's options for libraries that may be missing when the program starts
-/// keep their place among the inputs; a link of another format refuses them.
+/// keep their place among the inputs; a link of another format refuses them, as
+/// it refuses `-ObjC`.
 #[test]
-fn weak_libraries_are_for_mach_o_images() {
+fn weak_libraries_and_objc_are_for_mach_o_images() {
     let options = "-weak-lx,-weak_library,dir/liby.dylib,-weak_framework,Z,-framework,W";
     let options = format!("-Wl,{options}");
     let cli = parse(&["--target=macos-aarch64", "a.c", &options]);
@@ -217,6 +218,18 @@ fn weak_libraries_are_for_mach_o_images() {
     let elf = parse(&[X64, "a.c", "-Wl,-weak-lx"]);
     let refusal = elf.link_refusal(false);
     assert!(refusal.is_some_and(|(what, _)| what.contains("-weak-l")));
+    // The compiler's option of this name is another one.
+    assert!(
+        parse(&["--target=macos-aarch64", "a.c", "-Wl,-ObjC"])
+            .link
+            .objc_members
+    );
+    assert!(reject(&["a.c", "-ObjC"]).0.contains("-ObjC"));
+    let elf = parse(&[X64, "a.c", "-Wl,-ObjC"]);
+    assert!(
+        elf.link_refusal(false)
+            .is_some_and(|(what, _)| what == "-ObjC")
+    );
     let missing = "badc: error: -weak_framework requires a framework name";
     assert_eq!(reject(&["a.c", "-Wl,-weak_framework"]).0, missing);
 }

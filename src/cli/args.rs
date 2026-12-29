@@ -436,6 +436,9 @@ pub(crate) struct Link {
     pub(crate) dead_strip_dylibs: bool,
     /// `-rpath`: the directories an ELF or Mach-O image names to its loader.
     pub(crate) rpath: Vec<String>,
+    /// `-ObjC`: take the archive members with Objective-C classes or
+    /// categories, or with Swift metadata, without a reference to them.
+    pub(crate) objc_members: bool,
     /// `-T` / `--script`: switches to the per-input-section engine.
     pub(crate) script_path: Option<PathBuf>,
     pub(crate) orphan_handling: badc::OrphanHandling,
@@ -602,6 +605,7 @@ impl Default for Link {
             framework_paths: Vec::new(),
             dead_strip_dylibs: false,
             rpath: Vec::new(),
+            objc_members: false,
             script_path: None,
             orphan_handling: badc::OrphanHandling::Place,
             build_id: badc::BuildId::None,
@@ -841,6 +845,8 @@ impl Cli {
                 String::from("-weak-l / -weak_library / -weak_framework"),
                 "they are ld64's, for a Mach-O image",
             )
+        } else if !mach_o && link.objc_members {
+            (String::from("-ObjC"), "it is ld64's, for a Mach-O image")
         } else if !mach_o && link.undefined.is_some() {
             (
                 String::from("-undefined"),

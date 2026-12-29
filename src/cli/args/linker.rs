@@ -123,6 +123,8 @@ impl Parser {
             // An ELF image names a `-l` shared library only when it
             // satisfies a reference, which is what `--as-needed` asks for.
             "--as-needed" => {}
+            // The compiler's `-ObjC` names the language of the sources.
+            "-ObjC" => self.link.objc_members = true,
             "-v" => self.verbose_ld = true,
             "-(" | "-)" => self
                 .link

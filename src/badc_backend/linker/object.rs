@@ -1581,6 +1581,8 @@ pub(crate) fn mach_o_family(
         "__DATA_CONST" => SectionFamily::RelRo,
         "__DATA" if sect == "__const" => read_only,
         "__DATA" => SectionFamily::Data,
+        // Embedded bitcode, and what the Swift compiler has for itself.
+        "__LLVM" => SectionFamily::Discard,
         _ => return None,
     })
 }

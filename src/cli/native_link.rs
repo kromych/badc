@@ -210,23 +210,17 @@ pub(crate) fn link_image_with_prebuilt(
             LinkInput::Object(path) => Slot::Fixed(vec![read_object_input(&path, cli.target)]),
             LinkInput::Archive { path, whole } => {
                 vcrt |= is_static_vc_runtime(&path);
-                let (members, imports) = read_archive_members(&path, cli.target);
-                for lib in imports {
+                let joins =
+                    |member: &[u8]| whole || cli.link.objc_members && badc::has_objc_code(member);
+                let archive = read_archive(&path, cli.target, joins);
+                for lib in archive.imports {
                     shared_libs.push(lib);
                     slots.push(Slot::Shared(shared_libs.len() - 1));
                 }
-                if whole {
-                    Slot::Fixed(
-                        members
-                            .into_iter()
-                            .filter_map(|m| m.read(cli.target))
-                            .collect(),
-                    )
-                } else {
-                    Slot::Lazy {
-                        members,
-                        pulled: Vec::new(),
-                    }
+                slots.push(Slot::Fixed(archive.joined));
+                Slot::Lazy {
+                    members: archive.members,
+                    pulled: Vec::new(),
                 }
             }
             LinkInput::Shared(i) => Slot::Shared(i),
@@ -867,13 +861,20 @@ fn read_object_input(obj_path: &str, target: badc::Target) -> badc::NativeObject
     parse_input_object(&bytes, obj_path.to_string(), target)
 }
 
-/// An `.a` / `.lib` input's members, and the DLLs its import members name.
-/// A member is read when the link pulls it through the archive's symbol
-/// index; without an index each is read now.
-fn read_archive_members(
-    a_path: &str,
-    target: badc::Target,
-) -> (Vec<Member>, Vec<badc::SharedLibrary>) {
+/// An `.a` / `.lib` input.
+struct Archive {
+    /// The members that join the link without a reference to them.
+    joined: Vec<badc::NativeObject>,
+    /// The others.
+    members: Vec<Member>,
+    /// The DLLs that its import members name.
+    imports: Vec<badc::SharedLibrary>,
+}
+
+/// Read an archive; `joins` tells by a member's bytes whether the link takes it
+/// without a reference to it. Another one is read when the link pulls it through
+/// the archive's symbol index; without an index each is read now.
+fn read_archive(a_path: &str, target: badc::Target, joins: impl Fn(&[u8]) -> bool) -> Archive {
     let bytes = match std::fs::read(a_path) {
         Ok(b) => b,
         Err(e) => {
@@ -905,6 +906,7 @@ fn read_archive_members(
             }
         };
     let mut out = Vec::with_capacity(members.len());
+    let mut joined = Vec::new();
     let mut imports = Vec::new();
     // A traditional import member is read as its import, as a short one is.
     let mut taken = Vec::new();
@@ -959,18 +961,27 @@ fn read_archive_members(
         } else {
             names
         };
+        let is_joined = joins(&member_bytes);
         let mut member = Member::Unread(Unread {
             archive: a_path.to_string(),
             name: m.name,
             bytes: member_bytes,
             names,
         });
+        if is_joined {
+            joined.extend(member.read(target));
+            continue;
+        }
         if !indexed {
             member.read_now(target);
         }
         out.push(member);
     }
-    (out, badc::import_libraries(&imports))
+    Archive {
+        joined,
+        members: out,
+        imports: badc::import_libraries(&imports),
+    }
 }
 
 /// An archive member the link has not read, with the names the archive's
@@ -1733,13 +1744,13 @@ fn pull_default_libraries(
                 continue;
             }
             let Some(path) = found else { continue };
-            let (members, imports) = read_archive_members(&path, cli.target);
-            for lib in imports {
+            let archive = read_archive(&path, cli.target, |_| false);
+            for lib in archive.imports {
                 shared_libs.push(lib);
                 slots.push(Slot::Shared(shared_libs.len() - 1));
             }
             slots.push(Slot::Lazy {
-                members,
+                members: archive.members,
                 pulled: Vec::new(),
             });
         }
@@ -1790,9 +1801,9 @@ fn pull_c_runtime(
         .filter_map(dll);
     let known: Vec<badc::SharedLibrary> = libs.iter().cloned().chain(dlls).collect();
     let mut added: Vec<Slot> = (0..known.len()).map(Slot::Shared).collect();
-    let (members, _) = read_archive_members(&path, cli.target);
+    let archive = read_archive(&path, cli.target, |_| false);
     added.push(Slot::Lazy {
-        members,
+        members: archive.members,
         pulled: Vec::new(),
     });
     sel.pull(&mut added, &[known.len()], &known);

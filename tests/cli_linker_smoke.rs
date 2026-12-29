@@ -4001,6 +4001,156 @@ fn a_mach_o_link_makes_the_stubs_of_objective_c_messages() {
     }
 }
 
+/// ld64's `-ObjC` takes the archive members that the runtimes of Objective-C
+/// and Swift look for by their sections: a class or a category in its list, and
+/// any section of Swift. A member that only uses classes joins the link by a
+/// reference, like any other.
+#[test]
+fn objc_takes_the_members_with_classes_and_categories() {
+    let dir = tempdir("macho-objc-members");
+    let in_section = |name: &str, section: &str, value: &str| {
+        format!(
+            "int member_{name} = 1;\n\
+             __attribute__((used, section(\"{section}\")))\n\
+             static {value};\n"
+        )
+    };
+    let entry = |name: &str| format!("void *entry = &member_{name}");
+    let members = [
+        ("class", "__DATA,__objc_classlist", entry("class"), true),
+        ("category", "__DATA,__objc_catlist", entry("category"), true),
+        ("stub", "__DATA,__objc_catlist2", entry("stub"), true),
+        (
+            "swift",
+            "__TEXT,__swift5_types",
+            "const int type = 0".into(),
+            true,
+        ),
+        ("eager", "__DATA,__objc_nlclslist", entry("eager"), false),
+        ("uses", "__DATA,__objc_selrefs", entry("uses"), false),
+        ("data", "__DATA,__swift5_types", entry("data"), false),
+    ];
+    let mut archive = vec!["--ar", "rcs", "libm.a"];
+    let objects: Vec<String> = members.iter().map(|m| format!("{}.o", m.0)).collect();
+    for (name, section, value, _) in &members {
+        let source = format!("{name}.c");
+        write_source(&dir, &source, &in_section(name, section, value));
+        run(
+            Command::new(badc())
+                .args(["--target=macos-aarch64", "-c", &source])
+                .current_dir(&dir),
+            "compile a member",
+        );
+    }
+    archive.extend(objects.iter().map(String::as_str));
+    run(
+        Command::new(badc()).args(archive).current_dir(&dir),
+        "archive",
+    );
+    write_source(&dir, "main.c", "int main(void) { return 0; }\n");
+    for option in [None, Some("-Wl,-ObjC")] {
+        run(
+            Command::new(badc())
+                .args([
+                    "--target=macos-aarch64",
+                    "main.c",
+                    "-L.",
+                    "-lm",
+                    "-o",
+                    "img",
+                ])
+                .args(option)
+                .current_dir(&dir),
+            "link",
+        );
+        let image = std::fs::read(dir.join("img")).expect("read img");
+        for (name, .., is_taken) in &members {
+            let symbol = format!("_member_{name}\0");
+            let is_there = image.windows(symbol.len()).any(|w| w == symbol.as_bytes());
+            assert_eq!(is_there, option.is_some() && *is_taken, "{name} {option:?}");
+        }
+    }
+    let out = Command::new(badc())
+        .args(["--target=linux-x64", "main.c", "-Wl,-ObjC", "-o", "img"])
+        .current_dir(&dir)
+        .output()
+        .expect("run badc");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("-ObjC"), "{err}");
+}
+
+/// A class that only its name refers to, and the methods of a category, come
+/// into a program from an archive by `-ObjC`. What an object has in `__LLVM` for
+/// its compiler stays out of the image. The objects are from the platform's
+/// compiler; hosts without one skip.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn a_program_finds_the_classes_of_an_archive_by_name() {
+    let dir = tempdir("macho-objc-program");
+    write_source(
+        &dir,
+        "late.m",
+        "__attribute__((objc_root_class)) @interface Late + (int)number; @end\n\
+         @implementation Late + (void)initialize { } + (int)number { return 40; } @end\n\
+         __attribute__((used, section(\"__LLVM,__swift_modhash\"))) static const int hash = 7;\n",
+    );
+    write_source(
+        &dir,
+        "more.m",
+        "__attribute__((objc_root_class)) @interface Base + (int)number; @end\n\
+         @interface Base (More) + (int)more; @end\n\
+         @implementation Base (More) + (int)more { return [self number] + 1; } @end\n",
+    );
+    write_source(
+        &dir,
+        "main.m",
+        "#include <objc/runtime.h>\n\
+         __attribute__((objc_root_class)) @interface Base + (int)number; @end\n\
+         @implementation Base + (void)initialize { } + (int)number { return 1; } @end\n\
+         @interface Base (More) + (int)more; @end\n\
+         int main(void) {\n\
+             Class late = objc_getClass(\"Late\");\n\
+             if (!late || !class_getClassMethod(objc_getClass(\"Base\"), @selector(more)))\n\
+                 return 1;\n\
+             return [(id)late number] + [Base more];\n\
+         }\n",
+    );
+    for name in ["late.m", "more.m", "main.m"] {
+        let ok = Command::new("cc")
+            .args(["-w", "-c", name])
+            .current_dir(&dir)
+            .output();
+        if !common::requires("cc", ok.is_ok_and(|o| o.status.success())) {
+            return;
+        }
+    }
+    run(
+        Command::new(badc())
+            .args(["--ar", "rcs", "libm.a", "late.o", "more.o"])
+            .current_dir(&dir),
+        "archive",
+    );
+    let sdk = Command::new("xcrun")
+        .arg("--show-sdk-path")
+        .output()
+        .expect("run xcrun");
+    let sdk = String::from_utf8(sdk.stdout).expect("a path");
+    for (options, status) in [(&["-lm"][..], 1), (&["-lm", "-Wl,-ObjC"], 42)] {
+        run(
+            Command::new(badc())
+                .args(["main.o", "-L.", "-lobjc", "-o", "img"])
+                .arg(format!("--sysroot={}", sdk.trim()))
+                .args(options)
+                .current_dir(&dir),
+            "link",
+        );
+        let out = Command::new(dir.join("img")).output().expect("run img");
+        assert_eq!(out.status.code(), Some(status), "{options:?}: {out:?}");
+        let sections = macho_section_names(&std::fs::read(dir.join("img")).unwrap());
+        assert!(sections.iter().all(|(segment, _)| segment != "__LLVM"));
+    }
+}
+
 /// A weak reference no input defines fails a Mach-O link, an executable's
 /// or a dylib's, as ld64 reports it; under `-undefined dynamic_lookup` it
 /// is a flat-namespace weak import, which dyld sets to 0 when no loaded

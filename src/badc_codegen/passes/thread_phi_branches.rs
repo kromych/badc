@@ -30,10 +30,12 @@ use alloc::vec::Vec;
 use super::constfold::imm_through_phis;
 use super::constfold_branch::{block_index, edge_truth};
 use super::merge_blocks::reads_alike;
-use super::narrow::is_cmp32;
+use super::narrow::{fold_at_width, is_cmp32};
 use super::unroll::{bind_phis_of, eval_value};
 use super::value_range::Order;
-use crate::badc_codegen::ir::{BinOp, BlockId, FunctionSsa, Inst, LoadKind, Terminator, ValueId};
+use crate::badc_codegen::ir::{
+    BinOp, BlockId, FunctionSsa, Inst, LoadKind, Terminator, ValueId, is_int_comparison_op,
+};
 use crate::badc_codegen::ssa::mem2reg::{SuccGraph, predecessors};
 use crate::badc_codegen::ssa::repair;
 
@@ -573,11 +575,13 @@ fn branch_test(
         return None;
     }
     let tested = phi_condition(func, cond);
-    let edge_decided = tested.is_none()
-        && preds[b as usize].len() >= 2
-        && preds[b as usize]
-            .iter()
-            .any(|&p| p != b && edge_decides(func, block_of, preds, (p, b), cond).is_some());
+    let decides = |&p: &BlockId| {
+        p != b
+            && (edge_decides(func, block_of, preds, (p, b), cond).is_some()
+                || distance_decides(func, block_of, (p, &[b]), cond).is_some())
+    };
+    let edge_decided =
+        tested.is_none() && preds[b as usize].len() >= 2 && preds[b as usize].iter().any(decides);
     (tested.is_some() || edge_decided || takes_constant(func, pending, b, None)).then_some(Branch {
         cond,
         zero,
@@ -726,6 +730,89 @@ fn edge_compares(
         (from, to) = (only, from);
     }
     None
+}
+
+/// What a value is on an edge: another value, if any, plus a number.
+type Distance = (Option<ValueId>, i64);
+
+/// Whether the edge from `p` to the blocks of `line` decides `cond` by how far
+/// apart the values are that it compares. What the line takes from a value can
+/// be all of it: the smaller of a length and a count is the length on one edge.
+fn distance_decides(
+    func: &FunctionSsa,
+    block_of: &[BlockId],
+    (p, line): (BlockId, &[BlockId]),
+    cond: ValueId,
+) -> Option<bool> {
+    let on_edge = |v| on_edge(func, block_of, (p, line), v, 0);
+    let (op, lhs, rhs) = match *func.insts.get(cond as usize)? {
+        Inst::BinopI { op, lhs, rhs_imm } => (op, on_edge(lhs)?, (None, rhs_imm)),
+        Inst::Binop { op, lhs, rhs } => (op, on_edge(lhs)?, on_edge(rhs)?),
+        _ => return None,
+    };
+    if !is_int_comparison_op(op) || lhs.0 != rhs.0 {
+        return None;
+    }
+    let is_equality = matches!(op, BinOp::Eq | BinOp::Ne);
+    let (l, r) = match lhs.0 {
+        None => (lhs.1, rhs.1),
+        // A sum can wrap, so that the order of two is open.
+        Some(_) if is_equality || lhs.1 == rhs.1 => (lhs.1.wrapping_sub(rhs.1), 0),
+        Some(_) => return None,
+    };
+    fold_at_width(op, l, r, is_cmp32(&func.cmp32, cond)).map(|holds| holds != 0)
+}
+
+/// What `v` is on the edge from `p` to the blocks of `line`, followed through at
+/// most four sums that they compute.
+fn on_edge(
+    func: &FunctionSsa,
+    block_of: &[BlockId],
+    (p, line): (BlockId, &[BlockId]),
+    v: ValueId,
+    depth: usize,
+) -> Option<Distance> {
+    let inst = func.insts.get(v as usize)?;
+    if let Inst::Imm(k) = *inst {
+        return Some((None, k));
+    }
+    let block = block_of.get(v as usize)?;
+    if !line.contains(block) {
+        return Some((Some(v), 0));
+    }
+    let next = |v| (depth < 4).then(|| on_edge(func, block_of, (p, line), v, depth + 1))?;
+    match *inst {
+        Inst::Phi {
+            ref incoming,
+            kind: LoadKind::I64,
+        } => {
+            let v = incoming.iter().find(|i| i.0 == p)?.1;
+            match func.insts.get(v as usize)? {
+                Inst::Imm(k) => Some((None, *k)),
+                _ => Some((Some(v), 0)),
+            }
+        }
+        Inst::BinopI {
+            op: BinOp::Add,
+            lhs,
+            rhs_imm,
+        } => next(lhs).map(|(of, by)| (of, by.wrapping_add(rhs_imm))),
+        Inst::BinopI {
+            op: BinOp::Sub,
+            lhs,
+            rhs_imm,
+        } => next(lhs).map(|(of, by)| (of, by.wrapping_sub(rhs_imm))),
+        Inst::Binop {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => match (next(lhs)?, next(rhs)?) {
+            ((a, by), (b, from)) if a == b => Some((None, by.wrapping_sub(from))),
+            ((a, by), (None, from)) => Some((a, by.wrapping_sub(from))),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Whether a phi of `b` takes an `Imm` from `pred`, or from any predecessor.
@@ -899,6 +986,9 @@ fn decide(
 ) -> Option<bool> {
     let Some(phi) = site.phi else {
         if let Some(nz) = edge_decides(func, block_of, preds, (p, site.head), site.cond) {
+            return Some(nz);
+        }
+        if let Some(nz) = distance_decides(func, block_of, (p, &site.chain), site.cond) {
             return Some(nz);
         }
         if !takes_constant(func, pending, site.head, Some(p)) {
@@ -1217,6 +1307,82 @@ mod tests {
             assert_eq!(f.blocks[1].terminator, Terminator::Jmp(5));
             let to = if decided { 6 } else { 2 };
             assert_eq!(f.blocks[3].terminator, Terminator::Jmp(to));
+        }
+    }
+
+    /// The smaller of a length and a count is taken from the length. What is
+    /// left is nothing on the edge where that is the length itself, and any
+    /// number on the other one.
+    #[test]
+    fn what_is_left_of_a_length_is_nothing_where_all_of_it_goes() {
+        let param = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I64,
+        };
+        let sub = |lhs, rhs| Inst::Binop {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        };
+        let sum = Inst::Binop {
+            op: BinOp::Add,
+            lhs: 0,
+            rhs: 3,
+        };
+        // Whether the edges from b0 and from b1 go past the test.
+        for (left, first, second) in [
+            (sub(0, 3), true, false),
+            (sub(3, 0), true, false),
+            (sub(1, 3), false, true),
+            (sum, false, false),
+        ] {
+            let mut f = fresh(
+                vec![
+                    param(0),
+                    param(1),
+                    Inst::Binop {
+                        op: BinOp::Ult,
+                        lhs: 1,
+                        rhs: 0,
+                    },
+                    phi(vec![(0, 0), (1, 1)]),
+                    left,
+                    Inst::BinopI {
+                        op: BinOp::Ult,
+                        lhs: 4,
+                        rhs_imm: 4,
+                    },
+                    Inst::Imm(7),
+                ],
+                vec![
+                    block(
+                        0..3,
+                        Terminator::Bnz {
+                            cond: 2,
+                            target: 1,
+                            fall_through: 2,
+                        },
+                    ),
+                    block(3..3, Terminator::Jmp(2)),
+                    block(
+                        3..6,
+                        Terminator::Bnz {
+                            cond: 5,
+                            target: 4,
+                            fall_through: 3,
+                        },
+                    ),
+                    block(6..6, Terminator::Return(Some(4))),
+                    block(6..7, Terminator::Return(Some(6))),
+                ],
+            );
+            assert_eq!(run_one(&mut f), first || second);
+            let to = |goes| if goes { 4 } else { 2 };
+            let Terminator::Bnz { fall_through, .. } = f.blocks[0].terminator else {
+                panic!("{:?}", f.blocks[0].terminator);
+            };
+            assert_eq!(fall_through, to(first));
+            assert_eq!(f.blocks[1].terminator, Terminator::Jmp(to(second)));
         }
     }
 

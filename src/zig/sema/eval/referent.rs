@@ -451,9 +451,13 @@ impl Sema {
         }
     }
 
-    /// The attributes of the address of a place that only the run time has.
+    /// The attributes of the address of a place that only the run time has, a
+    /// temporary that holds a run-time value included.
     pub(super) fn run_time_attrs(&self, r: &Referent) -> Option<PlaceAttrs> {
         match r {
+            Value(v, None) if matches!(v.val, ComptimeVal::RuntimeValue) => {
+                Some(PlaceAttrs::CONSTANT)
+            }
             Value(_, attrs) => *attrs,
             Global(.., attrs) => Some(*attrs),
             Pointee(p) => self.types.pointee_place(p.ty),

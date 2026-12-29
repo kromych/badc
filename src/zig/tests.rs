@@ -16303,6 +16303,27 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// `@TypeOf` of the address of a part of a temporary has the alignment of the
+/// part, as the address of the same part of a variable.
+#[test]
+fn a_part_of_a_temporary_is_typed_with_its_alignment() {
+    let src = r#"
+const S = extern struct { a: u8 = 1, b: u32 align(1) = 2 };
+const H = struct { x: S = .{} };
+fn make() H {
+    return .{};
+}
+var h: H = .{};
+pub fn main() u8 {
+    if (@TypeOf(&make().x.b) != *align(1) const u32) return 1;
+    if (@TypeOf(&h.x.b) != *align(1) u32) return 2;
+    const p = &make().x.b;
+    return if (p.* == 2) 0 else 3;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// The address of a variable or of a part of it is comptime-known, so a test
 /// of an optional or an error union that holds one selects its branch. That
 /// of a `threadlocal` variable is not.

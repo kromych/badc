@@ -1,7 +1,8 @@
 //! Statements, local declarations, destructuring, and deferred cleanup.
 
 use super::super::comptime_val::*;
-use super::super::eval::DeferItem;
+use super::super::eval::{DeferItem, EvalStop, LocalSlot, SlotDest};
+use super::super::{EvalSite, Sema};
 use super::{
     ElemTarget, FnAnalyzer, LocalEntry, PointerOperand, ResultLoc, Scope, comptime_number,
     constant_of, literal_val, take_constant,
@@ -11,6 +12,7 @@ use crate::zig::hir::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -533,16 +535,38 @@ impl<'a> FnAnalyzer<'a> {
             let ptr_ty = self.sema.types.intern_one_ptr(child, p.is_const);
             cv = self.sema.seq_elem_ptr(&cv, n, ptr_ty)?;
         }
-        let (slot, path, dst_ty, attrs) = self.sema.deref_slot(cv)?;
+        let (slot, path, ty, attrs) = self.sema.deref_slot(cv)?;
         if attrs.is_const {
             self.sema.err(self.file, span, "cannot assign to constant");
             return None;
         }
-        let target = self.sema.compound_operand_type(op, dst_ty);
-        let value = self.eval_comptime_checked(rhs, target, span)?;
-        self.sema
-            .store_comptime_value(self.file, span, op, (slot, path, dst_ty), value);
+        let dest = SlotDest { slot, path, ty };
+        let site = EvalSite {
+            file: self.file,
+            cid: self.cid,
+            span,
+        };
+        self.exec_comptime(span, |sema, slots| {
+            sema.exec_comptime_assign(site, slots, &dest, op, rhs)
+        });
         None
+    }
+
+    /// Runs a part of the function's comptime code over its comptime
+    /// variables, and reports when it does not complete.
+    fn exec_comptime(
+        &mut self,
+        span: Span,
+        run: impl FnOnce(&mut Sema, BTreeMap<String, LocalSlot>) -> Result<(), EvalStop>,
+    ) {
+        let reports = self.sema.reports;
+        let slots = self.current_comptime_slots();
+        if let Err(stop) = run(self.sema, slots)
+            && self.sema.reports == reports
+        {
+            let msg = "unable to evaluate comptime expression";
+            self.sema.err_comptime_failed(self.file, span, msg, stop);
+        }
     }
 
     fn check_stmt(&mut self, stmt: &Stmt, out: &mut Vec<HirStmt>) {
@@ -805,16 +829,10 @@ impl<'a> FnAnalyzer<'a> {
                     h
                 } else if self.stores_into_comptime_var(*lhs) || self.through_comptime_var_ptr(*lhs)
                 {
-                    let diags = self.sema.reports;
-                    let slots = self.current_comptime_slots();
-                    if let Err(stop) = self
-                        .sema
-                        .exec_comptime_stmt(self.file, self.cid, slots, stmt)
-                        && self.sema.reports == diags
-                    {
-                        let msg = "unable to evaluate comptime expression";
-                        self.sema.err_comptime_failed(self.file, span, msg, stop);
-                    }
+                    let (file, cid) = (self.file, self.cid);
+                    self.exec_comptime(span, |sema, slots| {
+                        sema.exec_comptime_stmt(file, cid, slots, stmt)
+                    });
                     return;
                 } else {
                     match self.check_store_place(*lhs) {

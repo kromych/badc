@@ -87,28 +87,6 @@ impl Sema {
         flow
     }
 
-    /// Complete a checked assignment without evaluating its destination
-    /// again. Read the old value only after the right operand has run.
-    pub(in crate::zig::sema) fn store_comptime_value(
-        &mut self,
-        file: FileId,
-        span: Span,
-        op: AssignOp,
-        (slot, path, dst_ty): (u32, Vec<ComptimePathStep>, TypeId),
-        rhs_val: TypedComptime,
-    ) -> EvalFlow {
-        let cur = self
-            .heap
-            .read_path(&self.types, slot, &path)
-            .unwrap_or(ComptimeVal::Undef);
-        let Some(new_val) = self.apply_comptime_compound_op(file, span, op, dst_ty, cur, rhs_val)
-        else {
-            return EvalFlow::Err;
-        };
-        self.heap.write_path(&self.types, slot, &path, new_val);
-        EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
-    }
-
     pub(super) fn eval_comptime_stmt(
         &mut self,
         file: FileId,
@@ -233,19 +211,17 @@ impl Sema {
                 let Some((slot, path, dst_ty)) = self.writable((file, *lhs), place) else {
                     return EvalFlow::Err;
                 };
-                if *op == AssignOp::Assign {
-                    let dest = SlotDest {
-                        slot,
-                        path,
-                        ty: dst_ty,
-                    };
-                    return self.eval_into((file, cid), frame, *rhs, &dest);
-                }
-                let rhs_val = match self.eval_expr_flow(file, cid, frame, *rhs, rhs_ty) {
-                    EvalFlow::Value(v) => v,
-                    other => return other,
+                let dest = SlotDest {
+                    slot,
+                    path,
+                    ty: dst_ty,
                 };
-                self.store_comptime_value(file, stmt.span, *op, (slot, path, dst_ty), rhs_val)
+                let site = EvalSite {
+                    file,
+                    cid,
+                    span: stmt.span,
+                };
+                self.eval_assign(site, frame, &dest, *op, *rhs)
             }
             StmtKind::Comptime(e) => frame.with_mode(super::EvalMode::COMPTIME, |f| {
                 self.eval_expr_flow(file, cid, f, *e, None)

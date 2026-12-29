@@ -4,7 +4,7 @@
 use super::super::comptime_val::*;
 use super::super::initializer::{Part, PartValue};
 use super::super::{Destination, ElemTarget, EvalSite, ResultLoc, Sema};
-use super::{EvalFlow, EvalFrame, LocalSlot};
+use super::{EvalFlow, EvalFrame, EvalStop, LocalSlot};
 use crate::zig::ast::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
@@ -74,6 +74,51 @@ impl Sema {
                 EvalFlow::Value(v) => self.store_whole(file, span, v, dest),
                 flow => flow,
             },
+        }
+    }
+
+    /// `dest op= rhs`. The operand in `dest` is read before `rhs` runs, as
+    /// AstGen's `assignOp` does.
+    pub(super) fn eval_assign(
+        &mut self,
+        EvalSite { file, cid, span }: EvalSite,
+        frame: &mut EvalFrame,
+        dest: &SlotDest,
+        op: AssignOp,
+        rhs: ExprId,
+    ) -> EvalFlow {
+        if op.binary().is_none() {
+            return self.eval_into((file, cid), frame, rhs, dest);
+        }
+        let old = self.heap.read_path(&self.types, dest.slot, &dest.path);
+        let old = old.unwrap_or(ComptimeVal::Undef);
+        let rhs_ty = self.compound_operand_type(op, dest.ty);
+        let v = match self.eval_expr_flow(file, cid, frame, rhs, rhs_ty) {
+            EvalFlow::Value(v) => v,
+            flow => return flow,
+        };
+        match self.apply_comptime_compound_op(file, span, op, dest.ty, old, v) {
+            Some(new) => {
+                self.write_dest(dest, new);
+                DONE
+            }
+            None => EvalFlow::Err,
+        }
+    }
+
+    /// `eval_assign` for a statement whose locals are `slots`.
+    pub(in crate::zig::sema) fn exec_comptime_assign(
+        &mut self,
+        site: EvalSite,
+        slots: BTreeMap<String, LocalSlot>,
+        dest: &SlotDest,
+        op: AssignOp,
+        rhs: ExprId,
+    ) -> Result<(), EvalStop> {
+        let mut frame = EvalFrame::from_slots(slots);
+        match self.eval_assign(site, &mut frame, dest, op, rhs) {
+            EvalFlow::Value(_) => Ok(()),
+            _ => Err(frame.stop),
         }
     }
 

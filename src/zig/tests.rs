@@ -16388,6 +16388,61 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// `dest op= rhs` reads `dest` before `rhs` is evaluated, at run time and at
+/// comptime, as AstGen's `assignOp` does.
+#[test]
+fn a_compound_assignment_reads_its_destination_first() {
+    let src = r#"
+const S = struct { a: u32 = 1, b: u32 = 2, l: [2]u32 = .{ 3, 4 } };
+fn set(p: *u32, v: u32) u32 {
+    p.* = v;
+    return 2;
+}
+fn direct() u32 {
+    var r: u32 = 1;
+    r += b: {
+        r = r * 3 + 5;
+        break :b 2;
+    };
+    r *= set(&r, 50);
+    r -|= set(&r, 0);
+    r <<= @intCast(set(&r, 9));
+    return r;
+}
+fn parts() u32 {
+    var s: S = .{};
+    const p = &s;
+    p.a += set(&p.a, 10);
+    s.l[1] ^= set(&s.l[1], 0);
+    const q = &s.l;
+    q[0] |= set(&q[0], 64);
+    var o: ?u32 = 5;
+    o.? += set(&o.?, 80);
+    return s.a * 1000 + s.l[0] * 100 + s.l[1] + o.?;
+}
+fn known() u32 {
+    comptime var x: S = .{};
+    comptime var y: u32 = 1;
+    y += comptime set(&y, 30);
+    const p = &x;
+    p.*.a += comptime set(&p.a, 20);
+    const q = &x.l;
+    q[1] += comptime set(&q[1], 70);
+    const z = &y;
+    z.* += comptime set(z, 40);
+    p.* = .{ .a = p.b, .b = p.a, .l = .{ p.l[1], p.l[0] } };
+    return comptime x.a * 100000 + x.b * 10000 + x.l[0] * 1000 + x.l[1] * 100 + y;
+}
+pub fn main() u8 {
+    if (direct() != 16 or comptime direct() != 16) return 1;
+    if (parts() != 3313 or comptime parts() != 3313) return 2;
+    if (known() != 226605) return 3;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// Zig's `zirArithmetic` and `zirBitwise` coerce the operands to the type of
 /// both before they compute, also when both are known.
 #[test]

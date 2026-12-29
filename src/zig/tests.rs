@@ -16303,6 +16303,91 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// The address of a variable or of a part of it is comptime-known, so a test
+/// of an optional or an error union that holds one selects its branch. That
+/// of a `threadlocal` variable is not.
+#[test]
+fn the_address_of_a_variable_is_comptime_known() {
+    let src = r#"
+const T = struct {
+    n: u32 = 4,
+    a: [3]u16 = .{ 1, 2, 3 },
+    in: struct { x: u8 = 7, y: u64 = 8 } = .{},
+    fn get(t: *T) u32 {
+        return t.n;
+    }
+};
+var one: T = .{};
+var list = [_]T{ .{}, .{ .n = 5 }, .{ .n = 6 } };
+threadlocal var own: u32 = 9;
+const found: ?*T = &one;
+const part: ?*u64 = &one.in.y;
+const elem: anyerror!*u16 = &list[1].a[2];
+fn optional(x: u32) u32 {
+    if (found) |t| return t.get() + x;
+    @compileError("not reached");
+}
+fn not_null(x: u32) u32 {
+    if (found != null) return x;
+    @compileError("not reached");
+}
+fn direct(x: u32) u32 {
+    if (@as(?*T, &list[2])) |t| return t.n + x;
+    @compileError("not reached");
+}
+fn error_union(x: u32) u32 {
+    if (elem) |p| return p.* + x else |_| @compileError("not reached");
+}
+fn unwrapped(x: u32) u64 {
+    const p = part orelse @compileError("not reached");
+    p.* += x;
+    const q = elem catch @compileError("not reached");
+    q.* += 1;
+    return p.* + one.in.y + list[1].a[2];
+}
+fn local(x: u32) u32 {
+    const p = &one.a[1];
+    const o: ?*u16 = p;
+    if (o) |r| r.* = @intCast(x) else @compileError("not reached");
+    return one.a[1];
+}
+fn same() u32 {
+    comptime {
+        if (&one != found.? or &list[0] == &list[1] or &one.in.y != part.?) @compileError("wrong");
+    }
+    const p = &one;
+    return if (comptime p == found.?) 1 else @compileError("not reached");
+}
+fn by_param(comptime p: *u32) u32 {
+    p.* += 1;
+    return p.*;
+}
+fn slice(x: usize) u16 {
+    const s: []u16 = &list[1].a;
+    const t = s[1..];
+    t[0] = 40;
+    if (t.len != 2) @compileError("not reached");
+    return t[x] + list[1].a[1];
+}
+fn thread() u32 {
+    const p: ?*u32 = &own;
+    if (p) |q| return q.*;
+    return 0;
+}
+pub fn main() u8 {
+    var x: u32 = 1;
+    _ = &x;
+    if (optional(x) != 5 or not_null(x) != 1 or direct(x) != 7) return 1;
+    if (error_union(x) != 4 or unwrapped(x) != 9 + 9 + 4) return 2;
+    if (local(30) != 30 or same() != 1) return 3;
+    if (by_param(&list[2].n) != 7 or list[2].n != 7) return 4;
+    if (slice(x) != 4 + 40 or thread() != 9) return 5;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// Zig's `analyzeArithmetic`, `zirBitwise`, `zirCmpEq`, and `analyzeCmp`: the
 /// operands that binary operators take, in code and in an `@TypeOf` operand.
 #[test]

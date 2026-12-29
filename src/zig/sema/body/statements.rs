@@ -189,9 +189,10 @@ impl<'a> FnAnalyzer<'a> {
     fn is_fixed_place(&self, place: &HirExpr) -> bool {
         match &place.kind {
             HirExprKind::Local(_) | HirExprKind::Global(_) => true,
-            HirExprKind::Deref(p) => {
-                matches!(p.kind, HirExprKind::Local(l) if !self.locals[l.0 as usize].is_var)
-            }
+            HirExprKind::Deref(p) => match p.kind {
+                HirExprKind::Local(l) => !self.locals[l.0 as usize].is_var,
+                _ => self.constant_operand(p).is_some(),
+            },
             HirExprKind::Field { base, .. } => self.is_fixed_place(base),
             HirExprKind::Index { base, index } => {
                 matches!(index.kind, HirExprKind::Int(_))

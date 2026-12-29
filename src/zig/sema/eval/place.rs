@@ -144,7 +144,7 @@ impl Sema {
 
     /// The address of global `id` at `offset`. A `threadlocal` variable's is
     /// run-time known, as Zig's Sema takes it with a run-time instruction.
-    pub(super) fn global_addr(&self, id: GlobalId, offset: i64) -> ComptimeVal {
+    pub(in crate::zig::sema) fn global_addr(&self, id: GlobalId, offset: i64) -> ComptimeVal {
         match self.hir_globals.get(id.0 as usize) {
             Some(g) if g.is_threadlocal => ComptimeVal::RuntimeValue,
             _ => ComptimeVal::Ptr(ComptimePtr::Global { id, offset }),

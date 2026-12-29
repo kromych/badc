@@ -689,13 +689,20 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// Address of a checked immutable object, with its original allocation
-    /// and path. Projecting a field or an element must not copy it.
+    /// The address of `base` when it is known: that of a constant object,
+    /// with its original allocation and path, or of a part of a variable.
+    /// Projecting a field or an element must not copy it.
     pub(super) fn constant_place(&self, base: &HirExpr) -> Option<ComptimePtr> {
         let (ptr, step) = match &base.kind {
             HirExprKind::Global(id) => {
+                let Some(slot) = self.sema.heap.global_const_slot(*id) else {
+                    return match self.sema.global_addr(*id, 0) {
+                        ComptimeVal::Ptr(ptr) => Some(ptr),
+                        _ => None,
+                    };
+                };
                 return Some(ComptimePtr::Slot {
-                    slot: self.sema.heap.global_const_slot(*id)?,
+                    slot,
                     path: vec![],
                     offset: 0,
                 });
@@ -730,13 +737,28 @@ impl<'a> FnAnalyzer<'a> {
             },
             _ => return None,
         };
-        let ComptimePtr::Slot {
-            slot,
-            mut path,
-            offset,
-        } = ptr
-        else {
-            return None;
+        let (slot, mut path, offset) = match ptr {
+            ComptimePtr::Slot { slot, path, offset } => (slot, path, offset),
+            ComptimePtr::Global { id, offset } => {
+                let types = &self.sema.types;
+                let at = match (step, &base.kind) {
+                    (ComptimePathStep::Index(i), _) => {
+                        (i as u64).checked_mul(types.size_of(base.ty))?
+                    }
+                    (ComptimePathStep::Field(i), HirExprKind::Field { base, .. }) => {
+                        match types.get(base.ty) {
+                            TypeKind::Struct(s) if s.layout != ContainerLayout::Packed => {
+                                s.fields.get(i)?.offset
+                            }
+                            _ => return None,
+                        }
+                    }
+                    _ => return None,
+                };
+                let offset = offset.checked_add(i64::try_from(at).ok()?)?;
+                return Some(ComptimePtr::Global { id, offset });
+            }
+            _ => return None,
         };
         if let ComptimePathStep::Index(i) = step {
             path.push(ComptimePathStep::Index(offset.checked_add(i)?));

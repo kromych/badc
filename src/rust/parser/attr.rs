@@ -327,7 +327,7 @@ impl Parser<'_> {
     /// The value after `=` of the attribute `path`.
     fn parse_attr_value(&mut self, path: &[String]) -> Result<MetaValue, RustError> {
         // The text of a documentation has no effect, and a macro may read it from a file.
-        if path == ["doc"] && self.at_attr_macro_call() {
+        if path == ["doc"] && self.at_macro_call() {
             self.parse_simple_path()?;
             self.expect(&TokenKind::Bang)?;
             self.cursor.skip_group();
@@ -346,27 +346,6 @@ impl Parser<'_> {
             | ExprKind::CStrLit(_) => first.unwrap_or(MetaValue::Other),
             _ => MetaValue::Expr,
         })
-    }
-
-    fn at_attr_macro_call(&self) -> bool {
-        let mut off = if self.cur().kind == TokenKind::ColonColon {
-            1usize
-        } else {
-            0usize
-        };
-        if !matches!(self.peek(off).kind, TokenKind::Ident(_)) {
-            return false;
-        }
-        off += 1;
-        while self.peek(off).kind == TokenKind::ColonColon {
-            off += 1;
-            if matches!(self.peek(off).kind, TokenKind::Ident(_) | TokenKind::Kw(_)) {
-                off += 1;
-            } else {
-                return false;
-            }
-        }
-        self.peek(off).kind == TokenKind::Bang
     }
 
     pub(crate) fn parse_meta_item(&mut self) -> Result<MetaItem, RustError> {

@@ -640,3 +640,29 @@ mod inner {
 fn main() {}
 -- error
 3:5 an `extern crate` loading macros must be at the crate root
+== a macro in the value of `doc` can have any path
+#![doc = crate::texts::text!("the crate")]
+#![doc = concat!("a", "b")]
+mod texts {
+    macro_rules! text {
+        ($about:literal) => { concat!("about ", $about) };
+    }
+    pub(crate) use text;
+}
+#[doc = crate::texts::text!("a function")]
+fn one() -> u8 { 1 }
+mod inner {
+    #![doc = super::texts::text!("a module")]
+    #[doc = self::super::texts::text!("a function")]
+    pub fn two() -> u8 { 2 }
+}
+macro_rules! documented {
+    ($name:ident) => {
+        #[doc = $crate::texts::text!("a function of a macro")]
+        fn $name() -> u8 { 3 }
+    };
+}
+documented! { three }
+fn main() { println!("{}", one() + inner::two() + three()); }
+-- prints
+6

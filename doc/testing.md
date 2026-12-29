@@ -275,14 +275,16 @@ vectors of 8 to 32 bytes next to numbers and structures. Where a generator
 cannot rule out undefined behavior by construction, the reference build traps
 on it and the program is skipped.
 
-Two generators aim at what an optimizer takes for granted. `offsets` makes an
+Three generators aim at what an optimizer takes for granted. `offsets` makes an
 `int` with each kind of operation, load, call, and parameter that leaves other
 bits above the low word of its register, and uses it as the offset, the start,
 or the bound of a loop over arrays. `lanes` writes and copies vectors by lanes,
 often with writes that nothing reads. `alignment` puts packed structures and
 objects of types with a lowered alignment at addresses that are no better
 aligned than they ask for. Its programs also run in the interpreter with
-`-mstrict-align`, which reports an access that is wider than that.
+`-mstrict-align`, which reports an access that is wider than that. `names` gives
+a function further declarations with the same asm label, and calls it by each of
+them.
 
 The `mutated` generator takes another generator's program and cuts it short
 or drops, repeats, swaps and replaces tokens. Nothing is compared: `badc -c`

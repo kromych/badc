@@ -123,11 +123,11 @@ fn identifier_runs<'a>(texts: &[&'a [u8]]) -> crate::hash::HashSet<&'a [u8]> {
 
 /// Entry PCs whose function can be reached other than through the
 /// `Inst::Call` sites in `funcs`: a body materializes the address, a
-/// static or `_Thread_local` initializer holds it, an alias gives it a
-/// second name, an asm template names it, a scope table names it for the
-/// language handler, code outside the unit calls it, or the `used`
-/// attribute says that something does. Any of those admits a call the pass
-/// cannot see. Assembly names a function as `target` spells it.
+/// static or `_Thread_local` initializer holds it, an alias or the asm label
+/// of another declaration gives it a second name, an asm template names it, a
+/// scope table names it for the language handler, code outside the unit calls
+/// it, or the `used` attribute says that something does. Any of those admits a
+/// call the pass cannot see. Assembly names a function as `target` spells it.
 pub(crate) fn escaping_functions(
     funcs: &[FunctionSsa],
     program: &crate::badc_codegen::program::Program,
@@ -141,16 +141,21 @@ pub(crate) fn escaping_functions(
         .chain(program.called_from_outside())
         .chain(used.map(|s| s.val as usize))
         .collect();
-    let mut named: BTreeSet<&str> = program
-        .function_aliases
-        .iter()
-        .map(|a| a.target.as_str())
+    // What refers to a symbol by name binds to the definition of that name.
+    let relocs = (program.extern_data_relocs.iter()).chain(&program.tls_extern_data_relocs);
+    let mut named: BTreeSet<&str> = (program.function_aliases.iter().map(|a| a.target.as_str()))
+        .chain((program.extern_function_imports.iter()).map(|(_, name)| name.as_str()))
+        .chain(relocs.map(|r| r.symbol_name.as_str()))
         .collect();
     // Assembly reaches a symbol by name, so any template mentioning one
     // is treated as a reference to it.
     let mut asm_texts: Vec<&[u8]> = program.file_asm.iter().map(|s| s.as_bytes()).collect();
     for f in funcs {
         out.extend(f.seh_scopes.iter().filter_map(|s| s.handler.funclet()));
+        let addresses = (f.extern_imm_code_refs.iter()).chain(&f.extern_imm_data_refs);
+        let refs = f.extern_call_refs.iter().chain(addresses);
+        let symbols = refs.filter_map(|&(_, sym)| program.symbols.get(sym as usize));
+        named.extend(symbols.filter(|s| !s.defined_here).map(|s| s.link_name()));
         for inst in &f.insts {
             match inst {
                 Inst::ImmCode(pc) => {

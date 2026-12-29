@@ -233,6 +233,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("attribute_weak_alias.c", 0),
     row("alias_extern_redeclaration.c", 0),
     row("asm_label_rename.c", 0),
+    row("functions_that_declarations_name_again.c", 0),
     row("asm_template_names_renamed_static.c", 0),
     row("alias_target_assembler_name.c", 0),
     row("overflow_builtin_result_pointer_operand.c", 0),

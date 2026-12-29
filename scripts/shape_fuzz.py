@@ -70,6 +70,11 @@ The generators:
                 an access that is wider than its place is aligned for
   vector_calls  functions in two units that call one another with vectors of 8
                 to 32 bytes, floating-point numbers, integers, and structures
+  names         functions with an asm label that other declarations have, too:
+                at file scope, in a block, weak, an alias, or an object. Each
+                call by the first name passes the same constants, the others
+                call it, take its address, or initialize an object with it. The
+                reference has one name for each function
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -2281,6 +2286,107 @@ def gen_vector_calls(rnd):
     return Case(files, calls=True, flags=["-mavx2"] if platform.machine() in ("x86_64", "AMD64") else [])
 
 
+# --- names -------------------------------------------------------------------
+
+
+NAMES = """#include <stdio.h>
+typedef unsigned long long U;
+typedef struct { long long at; } S;
+static volatile int zero;
+"""
+# What a declaration of another name for the label L says, by its kind. An alias
+# and a weak reference are for ELF.
+SECOND_NAMES = {
+    "file": "extern {head} __asm__({label});\n",
+    "object": "extern char {name}[] __asm__({label});\n",
+    "weak": "#ifdef __ELF__\nextern {head} __asm__({label}) __attribute__((weak));\n"
+            "#else\nextern {head} __asm__({label});\n#endif\n",
+    "alias": "#ifdef __ELF__\n{head} __attribute__((alias({label})));\n"
+             "#else\nextern {head} __asm__({label});\n#endif\n",
+}
+# The types of a parameter: how the function reads one, and an argument of the
+# value `{}`.
+NAMED_PARAMETERS = {
+    "int": ("{}", "{}"), "unsigned": ("{}", "{}"), "long long": ("{}", "{}"), "unsigned char": ("{}", "{} & 255"),
+    "const int *": ("*{}", "&(int){{ {} }}"), "const S *": ("{}->at", "&(S){{ {} }}"), "S": ("{}.at", "(S){{ {} }}"),
+}
+
+
+def gen_names(rnd):
+    # Of each function: its parameters, what each call by its first name passes,
+    # its other names with the kind of each, and those that an object holds.
+    functions = []
+
+    def head(name, types):
+        return f"U {name}({', '.join(f'{t} p{i}' for i, t in enumerate(types))})".replace("* ", "*")
+
+    def arguments(types, values):
+        return ", ".join(NAMED_PARAMETERS[t][1].format(v) for t, v in zip(types, values))
+
+    def call(k, others=0.6):
+        """A call of function `k`, and the declaration that its block has."""
+        types, fixed, names, held = functions[k]
+        if rnd.random() >= others or not names:
+            return f"f{k}({arguments(types, fixed)})", ""
+        name = rnd.choice(list(names))
+        values = [rnd.choice([str(rnd.randrange(300)), f"zero + {rnd.randrange(300)}"]) for _ in types]
+        given, signature = arguments(types, values), ", ".join(types)
+        block = f'U {name}({signature}) LABEL("name_{k}"); ' if names[name] == "block" else ""
+        way = rnd.random()
+        if names[name] == "object":
+            return f"((U (*)({signature}))(void *){name})({given})", ""
+        if way < 0.2:
+            return f"({{ {block}U (*volatile to)({signature}) = {name}; to({given}); }})", ""
+        if name in held and way < 0.6:
+            return f"t_{name}[zero]({given})", ""
+        if way < 0.3:
+            return f"({name} ? {name}({given}) : 1)", block
+        return f"{name}({given})", block
+
+    def function(k):
+        types = [rnd.choice(list(NAMED_PARAMETERS)) for _ in range(rnd.randrange(1, 4))]
+        fixed = [rnd.randrange(1, 40) for _ in types]
+        kinds = ["file", "file", "block", "block", "weak", "alias", "object"]
+        names = {f"f{k}_{n}": rnd.choice(kinds) for n in range(rnd.choice([0, 1, 1, 1, 2]))}
+        held = [name for name, kind in names.items() if kind not in ("block", "object") and rnd.random() < 0.3]
+        body = "    U sum = 1;\n"
+        for i, t in enumerate(types):
+            value = NAMED_PARAMETERS[t][0].format(f"p{i}")
+            body += rnd.choice([
+                f"    sum = sum * 31 + (U){value};\n",
+                f"    if ({value} {rnd.choice(['<', '==', '!=', '>'])} {rnd.randrange(1, 60)}) sum = sum * 7 + {rnd.randrange(9)};\n",
+                f"    for (int i = 0; i < ({value} & 7); i++) sum = sum * 5 + (U)i;\n",
+                f"    sum += (U){value} / {rnd.randrange(2, 9)};\n",
+            ])
+        if k and rnd.random() < 0.5:
+            text, block = call(rnd.randrange(k), 0.3)
+            body += f"    {{ {block}sum = sum * 3 + {text}; }}\n"
+        functions.append((types, fixed, names, held))
+        kind = rnd.choice(["static ", "static ", "static ", ""])
+        where = rnd.choice(["__attribute__((noinline)) ", "__attribute__((noinline)) ", ""])
+        label = f' LABEL("name_{k}")'
+        text = f"{kind}{head(f'f{k}', types)}{label};\n{kind}{where}{head(f'f{k}', types)} {{\n{body}    return sum;\n}}\n"
+        plain = text.replace(label, "")
+        for name, how in names.items():
+            table = f"static U (*const t_{name}[])({', '.join(types)}) = {{ {name} }};\n" if name in held else ""
+            plain += f"#define {name} f{k}\n{table}"
+            if how != "block":
+                text += SECOND_NAMES[how].format(name=name, head=head(name, types), label=f'"name_{k}"') + table
+        return text, plain
+
+    texts = [function(k) for k in range(rnd.randrange(3, 6))]
+    body = "int main(void) {\n"
+    for _ in range(12):
+        text, block = call(rnd.randrange(len(functions)))
+        body += f'    {{ {block}printf("%llu\\n", {text}); }}\n'
+    body += "    return 0;\n}\n"
+    # A declaration in a block is of the function itself for the reference.
+    plain = body + "\0" + "".join(p for _, p in texts)
+    plain_body, plain_functions = re.sub(r'U f\d+_\d+\([^)]*\) LABEL\("name_\d+"\); ', "", plain).split("\0")
+    label = "#define LABEL(name) __asm__(name)\n"
+    return Case({"main.c": NAMES + label + "".join(t for t, _ in texts) + body, "reference.c": NAMES + plain_functions + plain_body})
+
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -2363,6 +2469,7 @@ GENERATORS = {
     "far": gen_far,
     "alignment": gen_alignment,
     "vector_calls": gen_vector_calls,
+    "names": gen_names,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }

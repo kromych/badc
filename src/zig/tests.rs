@@ -10470,7 +10470,8 @@ pub fn main() u8 {
     comptime assert(@TypeOf(w) == u32 and x == 0.5 and w == 789);
     comptime var p, var q = .{ 1, 2 };
     comptime p, q = .{ q, p };
-    comptime assert(p == 2 and q == 1);
+    // `p` is stored before `q` takes its value.
+    comptime assert(p == 2 and q == 2);
     return 0;
 }
 "#,
@@ -14670,8 +14671,8 @@ pub fn main() u8 {
     const c: *const u8 = &g;
     @constCast(c).* = 9;
     var a: u8, var b: u8 = .{ 1, 2 };
-    a, b = .{ b, a };
-    return s.a + s.b[1] + @as(u8, @intCast(empty.len)) + buf[0] + g + a - b;
+    a, b = .{ b, 3 };
+    return s.a + s.b[1] + @as(u8, @intCast(empty.len)) + buf[0] + g + b - a;
 }
 "#,
         4 + 4 + 7 + 9 + 1,
@@ -16478,6 +16479,491 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// The language reference, "Result Locations": `x = .{ .a = p, .b = q }` is
+/// `x.a = p; x.b = q;`, at run time and at comptime.
+#[test]
+fn an_initializer_is_stored_part_by_part() {
+    let src = r#"
+const std = @import("std");
+const P = struct { a: u8 = 1, b: u8 = 2 };
+const S = struct {
+    a: u8 = 1,
+    b: u8 = 2,
+    p: P = .{ .a = 3, .b = 4 },
+    l: [3]u8 = .{ 5, 6, 7 },
+    t: struct { u8, u8 } = .{ 8, 9 },
+    o: ?P = .{ .a = 10, .b = 11 },
+    e: anyerror!P = .{ .a = 12, .b = 13 },
+    v: @Vector(2, u8) = .{ 14, 15 },
+};
+const Form = enum { fields, field, elements, tuple, nested, defaults, pointer, range, effect, vector };
+fn stored(form: Form) S {
+    var s: S = .{};
+    const p = &s.p;
+    switch (form) {
+        .fields => s = .{ .a = s.b, .b = s.a, .p = s.p },
+        .field => s.p = .{ .a = s.p.b, .b = s.p.a },
+        .elements => s.l = .{ s.l[1], s.l[2], s.l[0] },
+        .tuple => s.t = .{ s.t[1], s.t[0] },
+        .nested => s = .{ .a = 20, .p = .{ .a = s.a, .b = s.b }, .b = s.a },
+        .defaults => s = .{ .b = s.a + s.b, .p = .{ .b = s.b } },
+        .pointer => p.* = .{ .a = p.b, .b = p.a },
+        .range => s.l[1..3].* = .{ s.l[2], s.l[1] },
+        .effect => s = .{ .a = s.a + 1, .b = blk: {
+            s.a += 5;
+            break :blk s.a;
+        } },
+        .vector => s.v = .{ s.v[1], s.v[0] },
+    }
+    return s;
+}
+fn check(comptime form: Form, comptime want: anytype) !void {
+    const known = comptime stored(form);
+    for ([_]S{ stored(form), known }) |s| {
+        inline for (@typeInfo(@TypeOf(want)).@"struct".field_names) |name| {
+            if (!std.meta.eql(@field(s, name), @field(want, name))) return error.Wrong;
+        }
+    }
+}
+fn all() !void {
+    try check(.fields, .{ .a = @as(u8, 2), .b = @as(u8, 2), .p = P{ .a = 3, .b = 4 } });
+    try check(.field, .{ .p = P{ .a = 4, .b = 4 } });
+    try check(.elements, .{ .l = [3]u8{ 6, 7, 6 } });
+    try check(.tuple, .{ .t = @FieldType(S, "t"){ 9, 9 } });
+    try check(.nested, .{ .a = @as(u8, 20), .b = @as(u8, 20), .p = P{ .a = 20, .b = 2 } });
+    try check(.defaults, .{ .a = @as(u8, 1), .b = @as(u8, 3), .p = P{ .a = 1, .b = 3 } });
+    try check(.pointer, .{ .p = P{ .a = 4, .b = 4 } });
+    try check(.range, .{ .l = [3]u8{ 5, 7, 7 } });
+    try check(.effect, .{ .a = @as(u8, 7), .b = @as(u8, 7) });
+    try check(.vector, .{ .v = @Vector(2, u8){ 15, 15 } });
+}
+pub fn main() u8 {
+    all() catch return 1;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
+/// The parts of variables, of what pointers point to, of packed, extern, and
+/// union types, and of optionals and error unions are stored in the same way.
+#[test]
+fn every_kind_of_destination_takes_its_parts() {
+    let src = r#"
+const std = @import("std");
+const P = struct { a: u8 = 1, b: u8 = 2 };
+const Packed = packed struct { a: u4 = 1, b: u4 = 2, c: u8 = 3 };
+const Bits = packed struct { p: Packed = .{}, q: u16 = 7 };
+const E = extern struct { a: u8 = 1, b: u32 = 2, l: [2]u8 = .{ 3, 4 } };
+const Eu = extern union { p: extern struct { a: u8, b: u8 }, n: u16 };
+const Deep = struct { o: ?anyerror!?P = null, z: [2:9]u8 = .{ 1, 2 }, zz: [2][2]P = .{ .{ .{}, .{ .a = 3 } }, .{ .{ .a = 4 }, .{ .a = 5 } } } };
+const Un = union(enum) { p: P, l: [3]u8, o: ?P, v };
+var g: P = .{};
+var gd: Deep = .{};
+threadlocal var tl: P = .{};
+var yes = true;
+fn global() P {
+    g = .{};
+    g = .{ .a = g.b, .b = g.a };
+    return g;
+}
+fn global_typed() P {
+    g = .{};
+    g = P{ .a = g.b, .b = g.a };
+    return g;
+}
+fn thread() P {
+    tl = .{};
+    tl = .{ .a = tl.b, .b = tl.a };
+    return tl;
+}
+fn through() P {
+    var p: P = .{};
+    var q = &p;
+    _ = &q;
+    q.* = .{ .a = q.b, .b = p.a };
+    q.* = P{ .a = p.b + 3, .b = q.a };
+    return p;
+}
+fn moved() [2]P {
+    var a = [2]P{ .{}, .{ .a = 5, .b = 6 } };
+    var q = &a[0];
+    q.* = .{ .a = blk: {
+        q = &a[1];
+        break :blk 9;
+    }, .b = q.a };
+    return a;
+}
+fn index() [3]P {
+    var a = [3]P{ .{}, .{ .a = 5 }, .{ .a = 6 } };
+    var i: usize = 0;
+    a[i] = .{ .a = blk: {
+        i += 1;
+        break :blk 7;
+    }, .b = a[i].a };
+    return a;
+}
+fn bits(t: bool) Bits {
+    var b: Bits = .{};
+    b.p = .{ .a = b.p.b, .b = b.p.a, .c = if (t) b.p.a else 0 };
+    b = .{ .q = b.p.c, .p = .{ .c = @truncate(b.q) } };
+    return b;
+}
+fn bits_typed() Bits {
+    var b: Bits = .{};
+    b.p = Packed{ .a = b.p.b, .b = b.p.a, .c = b.p.a };
+    return b;
+}
+fn external() E {
+    var e: E = .{};
+    e = .{ .b = e.a, .a = @truncate(e.b), .l = .{ e.l[1], e.l[0] } };
+    return e;
+}
+fn external_union() Eu {
+    var u: Eu = .{ .n = 0x0201 };
+    u = .{ .p = .{ .a = u.p.b, .b = u.p.a } };
+    return u;
+}
+fn deep() Deep {
+    var d: Deep = .{};
+    d.o = .{ .a = 5, .b = 6 };
+    d.z = .{ d.z[1], d.z[0] };
+    d.zz = .{ .{ d.zz[0][1], d.zz[0][0] }, .{ d.zz[0][0], .{ .a = d.zz[1][0].a } } };
+    return d;
+}
+fn unions(t: bool) [4]u8 {
+    var u: Un = .{ .p = .{} };
+    u.p = .{ .a = u.p.b, .b = u.p.a };
+    const x = u.p;
+    u = .{ .l = .{ x.a, x.b, 7 } };
+    u.l = .{ u.l[2], u.l[0], u.l[1] };
+    const y = u.l;
+    u = if (t) .{ .o = .{ .a = y[0], .b = y[2] } } else .v;
+    const z = u.o.?;
+    u = .v;
+    return .{ x.a + x.b, y[1] + y[2], z.a, z.b + @as(u8, if (u == .v) 1 else 0) };
+}
+fn inlined(t: bool) P {
+    var p: P = .{};
+    p = inline for (.{ 1, 2, 3 }) |n| {
+        if (n == 2 and t) break .{ .a = p.b, .b = p.a };
+    } else .{};
+    p.a, p.b = inline for (.{ 1, 2 }) |n| {
+        if (n == 2 and t) break .{ p.b + 1, p.a };
+    } else .{ 0, 0 };
+    return p;
+}
+fn labeled(t: bool) P {
+    var p: P = .{};
+    p = sw: switch (p.a) {
+        1 => continue :sw 2,
+        2 => if (t) .{ .a = p.b, .b = p.a } else break :sw .{},
+        else => .{ .a = 0 },
+    };
+    return p;
+}
+fn left(t: bool) P {
+    var p: P = .{};
+    const f = struct {
+        fn f(q: *P, u: bool) !void {
+            q.* = .{ .a = 8, .b = if (u) return error.Left else 9 };
+        }
+    }.f;
+    f(&p, t) catch {};
+    return p;
+}
+fn tuple() struct { u8, P } {
+    var x: struct { u8, P } = .{ 3, .{} };
+    x = .{ x[1].a, .{ .a = x[0], .b = x[1].a } };
+    return x;
+}
+fn vector() @Vector(4, u8) {
+    var v: @Vector(4, u8) = .{ 1, 2, 3, 4 };
+    v = .{ v[3], v[2], v[1], v[0] };
+    v = @as(@Vector(4, u8), .{ v[3], v[2], v[1], v[0] });
+    return v;
+}
+fn all() !void {
+    const eq = std.meta.eql;
+    if (!eq(global(), P{ .a = 2, .b = 2 }) or !eq(global_typed(), P{ .a = 2, .b = 1 })) return error.Global;
+    if (!eq(thread(), P{ .a = 2, .b = 2 })) return error.Thread;
+    inline for (.{ through(), comptime through() }) |p| if (!eq(p, P{ .a = 5, .b = 2 })) return error.Through;
+    inline for (.{ moved(), comptime moved() }) |a| if (!eq(a, [2]P{ .{ .a = 9, .b = 5 }, .{ .a = 5, .b = 6 } })) return error.Moved;
+    inline for (.{ index(), comptime index() }) |a| if (!eq(a, [3]P{ .{ .a = 7, .b = 5 }, .{ .a = 5 }, .{ .a = 6 } })) return error.Index;
+    inline for (.{ bits(yes), comptime bits(true) }) |b| {
+        if (!eq(b, Bits{ .q = 2, .p = .{ .c = 2 } })) return error.Bits;
+    }
+    inline for (.{ bits_typed(), comptime bits_typed() }) |b| {
+        if (!eq(b, Bits{ .p = .{ .a = 2, .b = 1, .c = 1 } })) return error.BitsTyped;
+    }
+    inline for (.{ external(), comptime external() }) |e| {
+        if (e.a != 1 or e.b != 1 or e.l[0] != 4 or e.l[1] != 4) return error.Extern;
+    }
+    if (external_union().n != 0x0202) return error.ExternUnion;
+    inline for (.{ deep(), comptime deep() }) |d| {
+        if (!eq((try d.o.?).?, P{ .a = 5, .b = 6 }) or d.z[0] != 2 or d.z[1] != 2 or d.z[2] != 9) return error.Deep;
+        if (!eq(d.zz, [2][2]P{ .{ .{ .a = 3 }, .{ .a = 3 } }, .{ .{ .a = 3 }, .{ .a = 3 } } })) return error.Nested;
+    }
+    inline for (.{ unions(yes), comptime unions(true) }) |u| if (!eq(u, [4]u8{ 4, 14, 7, 8 })) return error.Union;
+    inline for (.{ inlined(yes), comptime inlined(true) }) |p| if (!eq(p, P{ .a = 3, .b = 3 })) return error.Inline;
+    inline for (.{ labeled(yes), comptime labeled(true) }) |p| if (!eq(p, P{ .a = 2, .b = 2 })) return error.Labeled;
+    inline for (.{ left(yes), comptime left(true) }) |p| if (!eq(p, P{ .a = 8, .b = 2 })) return error.Left;
+    inline for (.{ tuple(), comptime tuple() }) |x| if (x[0] != 1 or !eq(x[1], P{ .a = 1, .b = 1 })) return error.Tuple;
+    inline for (.{ vector(), comptime vector() }) |v| if (@reduce(.Or, v != @Vector(4, u8){ 4, 3, 3, 4 })) return error.Vector;
+}
+pub fn main() u8 {
+    all() catch |e| {
+        std.debug.print("{t}\n", .{e});
+        return 1;
+    };
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
+/// `T{ ... }`, `@as(T, e)`, and a call give their operands no result location,
+/// so their value is complete before it is stored.
+#[test]
+fn a_value_with_its_own_type_is_complete_before_it_is_stored() {
+    let src = r#"
+const std = @import("std");
+const P = struct { a: u8 = 1, b: u8 = 2 };
+const U = union(enum) { p: P, n: u8 };
+const S = struct { p: P = .{}, l: [2]u8 = .{ 3, 4 }, o: ?P = .{ .a = 5, .b = 6 }, u: U = .{ .p = .{ .a = 7, .b = 8 } } };
+fn swapped(p: *S) S {
+    return .{ .p = .{ .a = p.p.b, .b = p.p.a } };
+}
+fn typed() S {
+    var s: S = .{};
+    s.p = P{ .a = s.p.b, .b = s.p.a };
+    s.l = [_]u8{ s.l[1], s.l[0] };
+    s.o = P{ .a = s.o.?.b, .b = s.o.?.a };
+    s.u = U{ .p = P{ .a = s.u.p.b, .b = s.u.p.a } };
+    return s;
+}
+fn cast() S {
+    var s: S = .{};
+    s.p = @as(P, .{ .a = s.p.b, .b = s.p.a });
+    s.l = @as([2]u8, .{ s.l[1], s.l[0] });
+    return s;
+}
+fn inside() S {
+    var s: S = .{};
+    s = .{ .p = P{ .a = s.p.b, .b = s.p.a }, .l = [_]u8{ s.l[1], s.l[0] } };
+    return s;
+}
+fn called() S {
+    var s: S = .{};
+    s = swapped(&s);
+    return s;
+}
+fn check(s: S) !void {
+    if (s.p.a != 2 or s.p.b != 1) return error.Wrong;
+}
+fn all() !void {
+    inline for (.{ typed, cast, inside, called }) |f| {
+        try check(f());
+        try check(comptime f());
+    }
+    inline for (.{ typed, cast, inside }) |f| {
+        if (f().l[0] != 4 or f().l[1] != 3) return error.Wrong;
+        if (comptime f().l[0] != 4 or f().l[1] != 3) return error.Wrong;
+    }
+    if (typed().o.?.a != 6 or typed().o.?.b != 5 or typed().u.p.a != 8 or typed().u.p.b != 7) return error.Wrong;
+}
+pub fn main() u8 {
+    all() catch return 1;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
+/// A branch that ends in `.{ ... }` stores it before the `defer`s that run when
+/// it is left, and so do the other branches, by Zig's `AstRlAnnotate`.
+#[test]
+fn a_branch_stores_its_initializer() {
+    let src = r#"
+const P = struct { a: u8 = 1, b: u8 = 2 };
+const Form = enum { @"if", either, @"switch", block, inner, @"while", @"for", @"else", @"orelse", @"catch", payload, @"defer", empty, value };
+fn fails(yes: bool) error{No}!P {
+    return if (yes) error.No else .{ .a = 7, .b = 8 };
+}
+fn stored(form: Form, yes: bool) P {
+    var p: P = .{};
+    switch (form) {
+        .@"if" => p = if (yes) .{ .a = p.b, .b = p.a } else .{},
+        .either => p = if (!yes) .{ .a = p.b, .b = p.a } else P{ .a = p.b, .b = p.a },
+        .@"switch" => p = switch (p.a) {
+            1 => .{ .a = p.b, .b = p.a },
+            else => .{},
+        },
+        .block => p = blk: {
+            if (yes) break :blk .{ .a = p.b, .b = p.a };
+            break :blk .{};
+        },
+        .inner => p = if (yes) blk: {
+            break :blk switch (yes) {
+                true => .{ .a = p.b, .b = p.a },
+                false => .{},
+            };
+        } else .{},
+        .@"while" => p = while (yes) {
+            break .{ .a = p.b, .b = p.a };
+        } else .{},
+        .@"for" => p = for ([_]u8{ 1, 2 }) |n| {
+            if (n == 2) break .{ .a = p.b, .b = p.a };
+        } else .{},
+        .@"else" => p = for ([_]u8{ 1, 2 }) |n| {
+            if (n == 3) break .{};
+        } else .{ .a = p.b, .b = p.a },
+        .@"orelse" => p = (if (yes) null else @as(?P, p)) orelse .{ .a = p.b, .b = p.a },
+        .@"catch" => p = fails(yes) catch .{ .a = p.b, .b = p.a },
+        .payload => p = fails(!yes) catch .{ .a = p.b, .b = p.a },
+        .@"defer" => p = blk: {
+            defer p.b = 9;
+            break :blk .{ .a = p.b, .b = p.a };
+        },
+        .empty => p = blk: {
+            defer p.a = 9;
+            break :blk .{};
+        },
+        .value => p = blk: {
+            defer p.a = 9;
+            break :blk P{ .a = p.b, .b = p.a };
+        },
+    }
+    return p;
+}
+var one: u8 = 1;
+fn check(comptime form: Form, a: u8, b: u8) !void {
+    const known = comptime stored(form, true);
+    for ([_]P{ stored(form, one == 1), known }) |p| {
+        if (p.a != a or p.b != b) return error.Wrong;
+    }
+}
+fn all() !void {
+    inline for (.{ .@"if", .@"switch", .block, .inner, .@"while", .@"for", .@"else", .@"orelse", .@"catch" }) |form| try check(form, 2, 2);
+    try check(.either, 2, 1);
+    try check(.payload, 7, 8);
+    try check(.@"defer", 2, 9);
+    try check(.empty, 9, 2);
+    try check(.value, 2, 1);
+}
+pub fn main() u8 {
+    all() catch return 1;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
+/// AstGen's `assignDestructure`: the elements of a `.{ ... }` are stored in
+/// turn, and those of another value when it is complete.
+#[test]
+fn a_destructuring_stores_the_elements_in_turn() {
+    let src = r#"
+const S = struct { a: u8 = 1, b: u8 = 2, c: u8 = 3 };
+const Form = enum { fields, locals, mixed, branch, block, handled, value, array, typed, discard };
+fn pair(s: *S) struct { u8, u8 } {
+    return .{ s.b, s.a };
+}
+fn stored(form: Form, yes: bool) S {
+    var s: S = .{};
+    switch (form) {
+        .fields => {
+            s.a, s.b = .{ s.b, s.a };
+        },
+        .locals => {
+            var a: u8 = 1;
+            var b: u8 = 2;
+            a, b = .{ b, a };
+            s = .{ .a = a, .b = b };
+        },
+        .mixed => {
+            s.a, const c, var d = .{ s.b, s.a, s.a + 1 };
+            d += 1;
+            s.b, s.c = .{ c, d };
+        },
+        .branch => {
+            s.a, s.b = if (yes) .{ s.b, s.a } else .{ 0, 0 };
+        },
+        .block => {
+            s.a, s.b = blk: {
+                defer s.b += 10;
+                if (yes) break :blk .{ s.b, s.a };
+                break :blk pair(&s);
+            };
+        },
+        .handled => {
+            s.a, s.b = (if (yes) null else @as(?struct { u8, u8 }, pair(&s))) orelse .{ s.b, s.a };
+        },
+        .value => {
+            s.a, s.b = pair(&s);
+        },
+        .array => {
+            s.a, s.b = [2]u8{ s.b, s.a };
+        },
+        .typed => {
+            const x: u16, s.b = .{ @intCast(@as(u32, 300)), @intCast(@as(u32, 5)) };
+            s.a = @intCast(x - 290);
+        },
+        .discard => {
+            s.a, _, s.b = .{ s.b, s.a, s.a };
+        },
+    }
+    return s;
+}
+var one: u8 = 1;
+fn check(comptime form: Form, want: S) !void {
+    const known = comptime stored(form, true);
+    for ([_]S{ stored(form, one == 1), known }) |s| {
+        if (s.a != want.a or s.b != want.b or s.c != want.c) return error.Wrong;
+    }
+}
+fn all() !void {
+    inline for (.{ .fields, .locals, .branch, .handled, .discard }) |form| try check(form, .{ .a = 2, .b = 2 });
+    inline for (.{ .value, .array }) |form| try check(form, .{ .a = 2, .b = 1 });
+    try check(.block, .{ .a = 2, .b = 12 });
+    try check(.mixed, .{ .a = 2, .b = 2, .c = 4 });
+    try check(.typed, .{ .a = 10, .b = 5 });
+}
+pub fn main() u8 {
+    all() catch return 1;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
+/// A target of a destructuring is a place as in any other assignment.
+#[test]
+fn a_destructuring_stores_behind_an_unwrap() {
+    let src = r#"
+const C = struct { n: u8 = 1, a: [3]u8 = .{ 1, 2, 3 }, o: ?u8 = 5 };
+const W = struct { r: anyerror!C = .{}, o: ?C = .{}, b: u8 = 9 };
+fn f() !W {
+    var w: W = .{};
+    _ = &w;
+    (w.r catch return error.Left).n, const q, w.b = .{ w.b, (w.r catch unreachable).n, (w.r catch unreachable).n };
+    (w.o orelse unreachable).a[2], w.o.?.n = .{ q, w.b };
+    (try w.r).a[0], _ = .{ 7, q };
+    return w;
+}
+fn all(w: W) !void {
+    const r = try w.r;
+    if (r.n != 9 or r.a[0] != 7 or w.b != 9 or w.o.?.a[2] != 9 or w.o.?.n != 9) return error.Wrong;
+}
+pub fn main() u8 {
+    all(f() catch return 1) catch return 2;
+    all(comptime f() catch unreachable) catch return 3;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// The values of an initializer run in the order of the source, also those of
 /// parts without a size.
 #[test]
@@ -16532,6 +17018,21 @@ pub fn main() u8 {
 }
 "#;
     run_zig_both(src, 0);
+}
+
+/// Zig's `unionFieldPtr` sets the tag before the value of the field is evaluated.
+#[test]
+fn a_union_initializer_sets_the_tag_first() {
+    let src = r#"
+const U = union(enum) { p: struct { n: u8 }, n: u8 };
+pub fn main() void {
+    var u: U = .{ .p = .{ .n = 5 } };
+    _ = &u;
+    u = .{ .n = u.p.n };
+}
+"#;
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    assert_eq!(vm_status_in(src, BuildMode::Debug), aborted);
 }
 
 /// Zig's `zirStructInit`, `zirArrayInit`, and `validateArrayInitTy`: an

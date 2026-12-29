@@ -440,12 +440,13 @@ impl<'a> FnAnalyzer<'a> {
     /// type joins the scope's break type, and under a result type it is the
     /// `break`'s operand, coerced.
     pub(super) fn void_break(&mut self, sidx: usize, span: Span) -> Option<Box<HirExpr>> {
-        let target_ty = self.scopes[sidx].break_rl.ty();
+        let rl = self.scopes[sidx].break_rl.clone();
         self.scopes[sidx]
             .breaks
             .push(Peer::typed(TypeId::VOID, Some(span)));
-        let t = self.result_type(target_ty).filter(|&t| t != TypeId::VOID)?;
-        self.void_under(Some(t), span).map(Box::new)
+        let t = (self.result_type(rl.value_ty())).filter(|&t| t != TypeId::VOID)?;
+        let v = self.void_under(Some(t), span)?;
+        Some(Box::new(self.give(v, &rl)))
     }
 
     /// `{}`, coerced to the result type `t` if any: `None` when it does not

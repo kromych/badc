@@ -619,22 +619,12 @@ impl Sema {
             path.push(ComptimePathStep::Field(i));
             return Some((slot, path, field_ty, self.types.field_place(attrs, ty, i)));
         }
-        let (elem, at) = match self.types.get(ty) {
-            TypeKind::Array(a) => {
-                let elem = a.child;
-                // An element of a range is an element of the array holding it.
-                match path.last() {
-                    Some(&ComptimePathStep::Range { start, .. }) => {
-                        path.pop();
-                        (elem, start.checked_add(i)?)
-                    }
-                    _ => (elem, i),
-                }
-            }
-            TypeKind::Vector(v) => (v.child, i),
+        let elem = match self.types.get(ty) {
+            TypeKind::Array(ArrayTypeInfo { child, .. })
+            | TypeKind::Vector(VectorTypeInfo { child, .. }) => *child,
             _ => return None,
         };
-        path.push(ComptimePathStep::Index(at));
+        push_elem(&mut path, i);
         let attrs = self.types.elem_place(attrs, elem, Some(i as u64));
         Some((slot, path, elem, attrs))
     }

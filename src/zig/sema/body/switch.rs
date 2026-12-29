@@ -40,8 +40,7 @@ impl<'a> FnAnalyzer<'a> {
             && capture == Some(name.as_str())
         {
             let span = ast.expr(e).span;
-            let discard = *rl == ResultLoc::Discard;
-            let peer = Some(peer).filter(|p| p.ty != TypeId::NORETURN && !discard);
+            let peer = Some(peer).filter(|p| p.ty != TypeId::NORETURN);
             return self.check_switch(Label::name_of(&label), cond, &prongs, rl, span, peer);
         }
         self.check_expr_rl(e, rl)

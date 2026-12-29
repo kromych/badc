@@ -1,7 +1,7 @@
 //! Per-function HIR -> SSA lowering onto `badc`'s `SsaBuilder`.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -75,6 +75,8 @@ struct FnIrGen<'a, 'b> {
     at: crate::zig::span::Span,
     /// An operation's own check is being emitted.
     in_op_check: bool,
+    /// `locals_with_address` of `f`, once asked for.
+    shared_locals: Option<BTreeSet<LocalId>>,
 }
 
 /// A cast can introduce a volatile pointer without giving it a local.
@@ -292,6 +294,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn, check_volatile: bool)
         file: f.file.0,
         at: f.span,
         in_op_check: false,
+        shared_locals: None,
     };
 
     ir.set_src_from_span(f.span);
@@ -668,7 +671,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     fn lower_stmt(&mut self, stmt: &HirStmt) {
         let span = match stmt {
-            HirStmt::InitLocal { span, .. } | HirStmt::Assign { span, .. } => *span,
+            HirStmt::InitLocal { span, .. }
+            | HirStmt::Assign { span, .. }
+            | HirStmt::Activate { span, .. } => *span,
             HirStmt::Expr(e) => e.span,
             HirStmt::SourceFile(f) => {
                 // An inlined body starts with the module's safety, as Zig's.
@@ -749,9 +754,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if self.terminated {
                     return;
                 }
-                // An aggregate literal is built in the destination, which its
-                // initializers can read, as Zig's assignment result location.
-                if matches!(rhs.kind, HirExprKind::Undef) || builds_in_place(rhs) {
+                // The value is complete before it is stored, so a literal is
+                // built in the destination only when that makes no difference.
+                if matches!(rhs.kind, HirExprKind::Undef)
+                    || builds_in_place(rhs) && !self.depends(rhs, lhs)
+                {
                     self.lower_into(rhs, dst, ty);
                     return;
                 }
@@ -771,10 +778,54 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 };
                 self.copy_val_to_addr(rv, dst, ty);
             }
+            HirStmt::Activate { holder, member, .. } => {
+                let at = self.lower_lvalue(holder);
+                if !self.terminated {
+                    self.activate(at, holder.ty, *member);
+                }
+            }
             HirStmt::Expr(e) => {
                 let _ = self.lower_expr(e);
             }
             HirStmt::SourceFile(_) => {}
+        }
+    }
+
+    /// Whether the value `e` may depend on what is stored to `dest` before it
+    /// is complete.
+    fn depends(&mut self, e: &HirExpr, dest: &HirExpr) -> bool {
+        let f = self.f;
+        let shared = (self.shared_locals).get_or_insert_with(|| locals_with_address(f));
+        let overlap = Overlap {
+            types: &self.m.hir.types,
+            private: &|l| !f.locals[l.0 as usize].is_var || !shared.contains(&l),
+        };
+        overlap.depends(e, dest)
+    }
+
+    /// Makes the object of type `ty` at `at` hold `member`: its flag, error
+    /// code, or tag.
+    fn activate(&mut self, at: ValueId, ty: TypeId, member: Member) {
+        match (member, self.types().get(ty).clone()) {
+            (Member::Payload, TypeKind::Optional(c)) => {
+                if !self.types().optional_null_is_zero(c) {
+                    let flag = self.types().optional_flag_offset(c) as i64;
+                    let flag = self.b.binop_imm(BinOp::Add, at, flag);
+                    let one = self.b.imm(1);
+                    self.b.store(flag, one, StoreKind::I8);
+                }
+            }
+            (Member::Payload, TypeKind::ErrorUnion { .. }) => {
+                let none = self.b.imm(0);
+                self.b.store(at, none, StoreKind::I16);
+            }
+            (Member::Field(i), TypeKind::Union(u)) => {
+                if let Some((tag_ty, offset)) = u.stored_tag() {
+                    let tag = self.b.binop_imm(BinOp::Add, at, offset as i64);
+                    self.store_tag(tag, u.fields[i].tag(), tag_ty);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1348,12 +1399,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         if let TypeKind::Union(u) = self.types().get(ty).clone() {
             let f = &u.fields[field_idx];
-            if let Some((tag_ty, offset)) = u.stored_tag() {
-                let taddr = self.b.binop_imm(BinOp::Add, dst, offset as i64);
-                self.store_tag(taddr, f.tag(), tag_ty);
-            }
+            self.activate(dst, ty, Member::Field(field_idx));
             if let Some(pe) = payload {
                 let pv = self.lower_expr(pe);
+                if self.terminated {
+                    return IrVal::Void;
+                }
                 let paddr = if u.payload_offset == 0 {
                     dst
                 } else {
@@ -1444,15 +1495,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     && builds_in_place(inner)
                     && !self.types().optional_null_is_zero(inner.ty) =>
             {
-                let foff = self.types().optional_flag_offset(inner.ty) as i64;
-                let faddr = self.b.binop_imm(BinOp::Add, dst, foff);
-                let one = self.b.imm(1);
-                self.b.store(faddr, one, StoreKind::I8);
+                self.activate(dst, ty, Member::Payload);
                 self.lower_into(inner, dst, inner.ty);
             }
             HirExprKind::ErrorUnionOk(inner) if in_place && builds_in_place(inner) => {
-                let z = self.b.imm(0);
-                self.b.store(dst, z, StoreKind::I16);
+                self.activate(dst, ty, Member::Payload);
                 let poff = self.types().error_union_payload_offset(inner.ty) as i64;
                 let paddr = self.b.binop_imm(BinOp::Add, dst, poff);
                 self.lower_into(inner, paddr, inner.ty);
@@ -1830,7 +1877,31 @@ enum IntWords {
     Limbs(Limbs),
 }
 
-/// Whether `e` is a literal Zig builds in its result location: a struct or
+/// The locals of `f` whose address, or that of a part of them, is taken.
+fn locals_with_address(f: &HirFn) -> BTreeSet<LocalId> {
+    fn visit(e: &HirExpr, out: &mut BTreeSet<LocalId>) {
+        if let HirExprKind::AddrOf(place) = &e.kind {
+            let mut part = place;
+            while let HirExprKind::Field { base, .. }
+            | HirExprKind::Index { base, .. }
+            | HirExprKind::OptionalUnwrap { base, .. }
+            | HirExprKind::UnionPayload { base, .. }
+            | HirExprKind::ErrorUnionPayload(base) = &part.kind
+            {
+                part = base;
+            }
+            if let HirExprKind::Local(l) = part.kind {
+                out.insert(l);
+            }
+        }
+        e.for_each_child(&mut |c| visit(c, out));
+    }
+    let mut out = BTreeSet::new();
+    f.body.for_each_expr(&mut |e| visit(e, &mut out));
+    out
+}
+
+/// Whether `e` is a literal that can be built in a destination: a struct or
 /// array literal, a splat, or one in an optional or an error union.
 fn builds_in_place(e: &HirExpr) -> bool {
     match &e.kind {

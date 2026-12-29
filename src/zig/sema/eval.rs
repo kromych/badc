@@ -23,9 +23,11 @@ mod operators;
 mod place;
 mod referent;
 mod sequence;
+mod stores;
 
 pub(super) use referent::HeldOperand;
 use referent::{Referent, passes_ref};
+pub(super) use stores::{EvalLoc, SlotDest};
 
 /// Zig's note for a value of a type expression that is not comptime-known.
 const TYPES: &str = "types must be comptime-known";
@@ -40,7 +42,7 @@ fn in_bounds(idx: usize, len: u64, sentinel: Option<Sentinel>) -> bool {
 }
 
 /// Where a loop's `break` operands go: a loop that is a statement has no result.
-fn loop_result(is_statement: bool, rl: &ResultLoc) -> ResultLoc {
+fn loop_result(is_statement: bool, rl: &EvalLoc) -> EvalLoc {
     match is_statement {
         true => ResultLoc::None,
         false => rl.clone(),
@@ -89,9 +91,9 @@ pub(crate) fn cat_sentinel(lhs: Option<Sentinel>, rhs: Option<Sentinel>) -> Opti
     }
 }
 
-/// The flow out of a loop labeled `label`: a `break` to it from the loop's
-/// `else` branch gives the loop's value.
-fn loop_flow(flow: EvalFlow, label: Option<&str>) -> EvalFlow {
+/// The flow out of a loop or block labeled `label`: a `break` to it, which may
+/// be in the loop's `else` branch, gives its value.
+fn left_by_break(flow: EvalFlow, label: Option<&str>) -> EvalFlow {
     match flow {
         EvalFlow::Break {
             label: Some(l),
@@ -628,25 +630,6 @@ impl Sema {
         }
     }
 
-    /// Store `val` through the comptime lvalue `lhs`, whose variables are `slots`.
-    pub(crate) fn store_comptime_lvalue(
-        &mut self,
-        file: FileId,
-        cid: ContainerId,
-        slots: BTreeMap<String, LocalSlot>,
-        lhs: ExprId,
-        val: TypedComptime,
-    ) -> bool {
-        let mut frame = EvalFrame::from_slots(slots);
-        let Ok((slot, path, dst_ty)) = self.store_place((file, cid), &mut frame, lhs) else {
-            return false;
-        };
-        let span = self.expr_span(file, lhs);
-        let c = self.coerce_comptime(file, span, val, dst_ty);
-        self.heap.write_path(&self.types, slot, &path, c.val);
-        true
-    }
-
     /// The type a type constructor expression `kind` names.
     fn eval_type_ctor(
         &mut self,
@@ -798,7 +781,7 @@ impl Sema {
         cid: ContainerId,
         frame: &mut EvalFrame,
         expr_id: ExprId,
-        rl: &ResultLoc,
+        rl: &EvalLoc,
         is_statement: bool,
     ) -> EvalFlow {
         let outer = frame.stop.take();
@@ -899,14 +882,23 @@ impl Sema {
         cid: ContainerId,
         frame: &mut EvalFrame,
         expr_id: ExprId,
-        rl: &ResultLoc,
+        rl: &EvalLoc,
         is_statement: bool,
     ) -> EvalFlow {
         let expr = self.files[file.0 as usize].ast.expr(expr_id).clone();
-        if let ResultLoc::Ref(target) = rl
-            && !passes_ref(&expr.kind)
-        {
-            return self.eval_addr_of(file, cid, frame, expr_id, *target);
+        match rl {
+            ResultLoc::Ref(target) if !passes_ref(&expr.kind) => {
+                return self.eval_addr_of(file, cid, frame, expr_id, *target);
+            }
+            ResultLoc::Ptr(dest)
+                if self.files[file.0 as usize].ast.storing(expr_id) != Storing::Branches =>
+            {
+                return self.eval_into((file, cid), frame, expr_id, dest);
+            }
+            ResultLoc::Destructure(targets) if !expr.kind.has_branches() => {
+                return self.eval_destructured((file, cid), frame, expr_id, targets);
+            }
+            _ => {}
         }
         let target_ty = rl.operand_ty(&expr.kind);
         let span = expr.diagnostic_span();
@@ -1045,7 +1037,7 @@ impl Sema {
                 lhs,
                 capture.map(|c| c.name),
                 rhs,
-                target_ty,
+                rl,
             ),
             ExprKind::Unary { op, operand } => {
                 if op == UnaryOp::AddrOf {
@@ -1075,7 +1067,7 @@ impl Sema {
                 }
             }
             ExprKind::Binary { op, lhs, rhs, .. } => {
-                self.eval_binary_expr(EvalSite { file, cid, span }, frame, op, lhs, rhs, target_ty)
+                self.eval_binary_expr(EvalSite { file, cid, span }, frame, op, lhs, rhs, rl)
             }
             ExprKind::Field { .. } | ExprKind::Index { .. } => {
                 let place = self.eval_ref((file, cid), frame, expr_id, false, None);
@@ -1151,12 +1143,16 @@ impl Sema {
                 self.comptime_exits
                     .push(ComptimeExit::of(Some(&label.name), false, rl));
                 frame.enter(Some(&label.name), false);
-                let flow = self.eval_comptime_block(file, cid, frame, Some(&label.name), &stmts);
+                let flow = self.eval_comptime_block(file, cid, frame, &stmts);
                 self.comptime_exits.pop();
+                let flow = match flow {
+                    EvalFlow::Value(v) if v.ty == TypeId::VOID => self.give_void(file, span, rl),
+                    flow => left_by_break(flow, Some(&label.name)),
+                };
                 self.with_breaks(file, frame, expr_id, flow, rl)
             }
             ExprKind::Block { label: None, stmts } => {
-                self.eval_comptime_block(file, cid, frame, None, &stmts)
+                self.eval_comptime_block(file, cid, frame, &stmts)
             }
             ExprKind::If {
                 cond,
@@ -1193,7 +1189,7 @@ impl Sema {
                     Label::name_of(&label),
                     (cond, capture.as_ref(), cont, body),
                     (else_expr, else_capture.as_ref()),
-                    target_ty.filter(|_| !is_statement),
+                    &loop_result(is_statement, rl),
                 );
                 self.comptime_exits.pop();
                 flow
@@ -1215,7 +1211,7 @@ impl Sema {
                     Label::name_of(&label),
                     (&inputs, &captures, body),
                     else_expr,
-                    target_ty.filter(|_| !is_statement),
+                    &loop_result(is_statement, rl),
                 );
                 self.comptime_exits.pop();
                 flow
@@ -1244,11 +1240,11 @@ impl Sema {
                     body,
                     else_capture.as_ref(),
                     else_expr,
-                    target_ty,
+                    rl,
                     is_statement,
                 );
                 self.comptime_exits.pop();
-                loop_flow(flow, Label::name_of(&label))
+                left_by_break(flow, Label::name_of(&label))
             }
             ExprKind::For {
                 label,
@@ -1270,11 +1266,11 @@ impl Sema {
                     &captures,
                     body,
                     else_expr,
-                    target_ty,
+                    rl,
                     is_statement,
                 );
                 self.comptime_exits.pop();
-                loop_flow(flow, Label::name_of(&label))
+                left_by_break(flow, Label::name_of(&label))
             }
             ExprKind::Switch {
                 label,
@@ -1429,7 +1425,7 @@ impl Sema {
         lhs: ExprId,
         capture: Option<String>,
         rhs: ExprId,
-        target_ty: Option<TypeId>,
+        rl: &EvalLoc,
     ) -> EvalFlow {
         let EvalSite { file, cid, span } = site;
         let val = match self.eval_expr_flow(file, cid, frame, lhs, None) {
@@ -1442,7 +1438,7 @@ impl Sema {
                     TypeKind::ErrorUnion { payload, .. } => *payload,
                     _ => val.ty,
                 };
-                EvalFlow::Value(TypedComptime::new(pty, *v))
+                self.give(file, span, TypedComptime::new(pty, *v), rl)
             }
             // The handler of a comptime-known error is the value, with its
             // own type: Zig analyzes only the branch the operand takes.
@@ -1456,11 +1452,11 @@ impl Sema {
                     let e = TypedComptime::new(err_ty, ComptimeVal::Error(code));
                     frame.insert(cname, LocalSlot::Const(e));
                 }
-                let res = self.eval_expr_flow(file, cid, frame, rhs, target_ty);
+                let res = self.eval_flow_in(file, cid, frame, rhs, rl, false);
                 frame.pop_scope();
-                match (res, target_ty) {
-                    (EvalFlow::Value(rv), Some(t)) => {
-                        EvalFlow::Value(self.coerce_comptime(file, span, rv, t))
+                match (res, rl) {
+                    (EvalFlow::Value(rv), ResultLoc::Ty(t)) => {
+                        EvalFlow::Value(self.coerce_comptime(file, span, rv, *t))
                     }
                     (other, _) => other,
                 }
@@ -1473,18 +1469,16 @@ impl Sema {
                 if frame.mode.type_only {
                     let unknown = TypedComptime::new(err, ComptimeVal::RuntimeValue);
                     let captured = capture.map(|name| (name, unknown));
-                    return self.typeof_handled(
-                        (file, cid),
-                        frame,
-                        (lhs, pty),
-                        captured,
-                        rhs,
-                        target_ty,
-                    );
+                    return self.typeof_handled((file, cid), frame, (lhs, pty), captured, rhs, rl);
                 }
-                EvalFlow::Value(TypedComptime::new(pty, ComptimeVal::RuntimeValue))
+                self.give(
+                    file,
+                    span,
+                    TypedComptime::new(pty, ComptimeVal::RuntimeValue),
+                    rl,
+                )
             }
-            _ => EvalFlow::Value(val),
+            _ => self.give(file, span, val, rl),
         }
     }
 
@@ -1597,7 +1591,7 @@ impl Sema {
         cid: ContainerId,
         frame: &mut EvalFrame,
         expr: ExprId,
-        rl: &ResultLoc,
+        rl: &EvalLoc,
     ) -> Option<TypedComptime> {
         let v = self.arg_operand(file, cid, frame, expr, rl)?;
         (frame.mode.type_only || !matches!(v.val, ComptimeVal::RuntimeValue)).then_some(v)
@@ -1611,7 +1605,7 @@ impl Sema {
         cid: ContainerId,
         frame: &mut EvalFrame,
         expr: ExprId,
-        rl: &ResultLoc,
+        rl: &EvalLoc,
     ) -> Option<TypedComptime> {
         match self.eval_flow_in(file, cid, frame, expr, rl, false) {
             EvalFlow::Value(v) => Some(v),

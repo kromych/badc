@@ -1,8 +1,8 @@
 //! Container initializers and their result locations.
 
-use super::super::EvalSite;
 use super::super::initializer::{InitSteps, Part, PartValue};
 use super::super::layout::LayoutReason;
+use super::super::{ElemTarget, EvalSite};
 use super::FnAnalyzer;
 use crate::zig::ast::*;
 use crate::zig::hir::*;
@@ -73,7 +73,7 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The steps of the initializer `fields` of the type `ty`, whose layout
     /// and defaults are resolved first.
-    fn initializer_steps(
+    pub(super) fn initializer_steps(
         &mut self,
         ty: TypeId,
         fields: &[InitField],
@@ -110,7 +110,12 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The value of the type `ty` with the parts `parts`, in the order in which
     /// they are evaluated.
-    fn whole_init(&mut self, ty: TypeId, parts: Vec<(Part, HirExpr)>, span: Span) -> HirExpr {
+    pub(super) fn whole_init(
+        &mut self,
+        ty: TypeId,
+        parts: Vec<(Part, HirExpr)>,
+        span: Span,
+    ) -> HirExpr {
         let values = |parts: Vec<(Part, HirExpr)>| parts.into_iter().map(|(_, v)| v);
         let kind = match self.sema.types.get(ty) {
             TypeKind::Array(_) => return self.array_init(values(parts).collect(), ty, span),
@@ -133,7 +138,7 @@ impl<'a> FnAnalyzer<'a> {
 
     /// Checks the value `given` that an initializer repeats for the `comptime`
     /// field `part` of `ty`.
-    fn check_own_part(&mut self, ty: TypeId, part: Part, given: Option<ExprId>) {
+    pub(super) fn check_own_part(&mut self, ty: TypeId, part: Part, given: Option<ExprId>) {
         let own = match self.sema.types.get(ty) {
             TypeKind::Struct(s) => s.fields[part.index()].comptime_val_idx,
             _ => None,
@@ -146,7 +151,7 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// The default value of the field `part` of the struct `ty`.
-    fn default_part(&mut self, ty: TypeId, part: Part, span: Span) -> HirExpr {
+    pub(super) fn default_part(&mut self, ty: TypeId, part: Part, span: Span) -> HirExpr {
         let TypeKind::Struct(s) = self.sema.types.get(ty).clone() else {
             return self.void_expr(span);
         };
@@ -171,12 +176,12 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// The anonymous tuple or struct literal `.{ ... }`, its type built from
-    /// its elements, element `i` analyzed with the result type `elem_tys[i]`.
-    /// A comptime-known element is a `comptime` field holding its value.
+    /// its elements, element `i` analyzed for `targets[i]`. A comptime-known
+    /// element is a `comptime` field holding its value.
     pub(super) fn check_anon_init(
         &mut self,
         fields: &[InitField],
-        elem_tys: &[Option<TypeId>],
+        targets: &[ElemTarget<HirExpr>],
         span: Span,
     ) -> HirExpr {
         let run_time = |name, ty| StructFieldInfo {
@@ -198,7 +203,12 @@ impl<'a> FnAnalyzer<'a> {
                 InitField::Named { name, value, .. } => (name.clone(), *value),
                 InitField::Positional(value) => (format!("{i}"), *value),
             };
-            let et = elem_tys.get(i).copied().flatten();
+            if let Some(place) = targets.get(i).and_then(|t| t.place.as_ref()) {
+                hir_fields.push((i, self.store_expr(ve, place)));
+                sfields.push(run_time(fname, TypeId::VOID));
+                continue;
+            }
+            let et = targets.get(i).and_then(|t| t.ty);
             // A pointer into a `comptime var` is not a comptime field, though
             // its value is comptime-known.
             let into_comptime_var = match self.sema.files[self.file.0 as usize].ast.expr(ve).kind {

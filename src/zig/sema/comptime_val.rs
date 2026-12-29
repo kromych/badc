@@ -2385,6 +2385,19 @@ fn float_from_image(image: u128, bits: u16) -> F128 {
     F128::from_image(image, Format::of_bits(bits).unwrap_or(Format::F128))
 }
 
+/// Adds element `i` of an array or vector to `path`, the path to it: an
+/// element of a range is one of the array that holds it.
+pub fn push_elem(path: &mut Vec<ComptimePathStep>, i: usize) {
+    let start = match path.last() {
+        Some(&ComptimePathStep::Range { start, .. }) => {
+            path.pop();
+            start
+        }
+        _ => 0,
+    };
+    path.push(ComptimePathStep::Index(start.saturating_add(i)));
+}
+
 /// Create a default zero/undef comptime value for any runtime type.
 pub fn default_undef_val(types: &TypeTable, ty: TypeId) -> ComptimeVal {
     match types.get(ty).clone() {

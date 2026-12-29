@@ -114,7 +114,7 @@ impl<'a> FnAnalyzer<'a> {
                     ComptimeVal::Optional(Some(_))
                 )
             {
-                return self.check_branch(l, rl.ty());
+                return self.give(l, rl);
             }
             if let Some(taken) = self.unwrap_taken_branch(&l, None, rhs_expr, rl, span, true) {
                 return Self::after_operand(l, taken);
@@ -138,24 +138,18 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             };
             let unwrapped = self.payload_hir(held.clone(), inner_ty, c_ptr, span);
-            let unwrapped = self.check_branch(unwrapped, rl.ty());
+            let unwrapped = self.give(unwrapped, rl);
             let inner_ty = unwrapped.ty;
             let r = self.check_expr_rl(rhs_expr, rl);
             let r = self.check_branch(r, rl.ty());
-            let discard = *rl == ResultLoc::Discard;
-            let res_ty = if discard {
-                TypeId::VOID
-            } else if r.ty == TypeId::NORETURN {
+            let res_ty = if r.ty == TypeId::NORETURN {
                 inner_ty
             } else {
                 let l_peer = self.peer_of(&unwrapped, self.expr_span(lhs_expr));
                 let r_peer = self.peer_of(&r, self.expr_span(rhs_expr));
                 self.merge_type(target_ty, span, l_peer, r_peer)
             };
-            let unwrap = match discard {
-                true => self.discard_value(unwrapped),
-                false => self.coerce_hir(unwrapped, res_ty),
-            };
+            let unwrap = self.coerce_hir(unwrapped, res_ty);
             let r_coerced = if r.ty == TypeId::NORETURN {
                 r
             } else {

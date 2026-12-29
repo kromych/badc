@@ -15,7 +15,7 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::eval::{DeferItem, EvalEnv, EvalMode, EvalStop, LocalSlot};
-use super::{CallPos, DeclBinding, Peer, ResultLoc, Sema};
+use super::{CallPos, DeclBinding, ElemTarget, Peer, ResultLoc, Sema};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::F128;
 
@@ -31,6 +31,7 @@ mod init;
 mod loops;
 mod payloads;
 mod statements;
+mod stores;
 mod switch;
 mod transfer;
 
@@ -1294,7 +1295,8 @@ impl<'a> FnAnalyzer<'a> {
             return self.check_unary(UnaryOp::AddrOf, expr_id, *t, span);
         }
         match rl {
-            ResultLoc::Destructure(tys) if !passes => self.check_destructured(expr_id, tys),
+            ResultLoc::Destructure(targets) if !passes => self.check_destructured(expr_id, targets),
+            ResultLoc::Ptr(dest) => self.store_expr(expr_id, dest),
             ResultLoc::Discard if passes => {
                 let h = self.check_expr_kind(expr_id, rl);
                 self.discard_value(h)
@@ -1309,24 +1311,30 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// Whether `expr_id` passes the result location `rl` to its branches:
-    /// an `if` with an `else`, a `switch`, a labeled block, and a loop pass
-    /// any; a `catch`, `orelse`, and an `if` with no `else` pass a result
-    /// type or a discard.
+    /// The value `h` of a branch, given to the result location `rl`.
+    fn give(&mut self, h: HirExpr, rl: &ResultLoc) -> HirExpr {
+        match rl {
+            ResultLoc::Discard => self.discard_value(h),
+            ResultLoc::Ptr(dest) => self.store_value(h, dest),
+            ResultLoc::Destructure(targets) => self.destructure_elems(h, targets),
+            _ => self.check_branch(h, rl.ty()),
+        }
+    }
+
+    /// Whether `expr_id` passes the result location `rl` to its branches: an
+    /// `if` with no `else` passes a result type or a discard, and a `catch`,
+    /// `orelse`, and `nosuspend` any but `ref`.
     fn passes_result(&self, expr_id: ExprId, rl: &ResultLoc) -> bool {
-        let discard = !matches!(rl, ResultLoc::Ref(_) | ResultLoc::Destructure(_));
-        match &self.sema.files[self.file.0 as usize].ast.expr(expr_id).kind {
-            ExprKind::If { else_expr, .. } => discard || else_expr.is_some(),
-            ExprKind::Switch { .. }
-            | ExprKind::Block { label: Some(_), .. }
-            | ExprKind::While { .. }
-            | ExprKind::For { .. } => true,
-            ExprKind::Catch { .. } => discard,
-            ExprKind::Binary {
-                op: BinaryOp::Orelse,
-                ..
-            } => discard,
-            _ => false,
+        let kind = &self.sema.files[self.file.0 as usize].ast.expr(expr_id).kind;
+        match kind {
+            ExprKind::If { else_expr, .. } => {
+                let any = !matches!(rl, ResultLoc::Ref(_) | ResultLoc::Destructure(_));
+                any || else_expr.is_some()
+            }
+            ExprKind::Catch { .. } | ExprKind::Binary { .. } | ExprKind::NoSuspend(_) => {
+                kind.has_branches() && !matches!(rl, ResultLoc::Ref(_))
+            }
+            _ => kind.has_branches(),
         }
     }
 
@@ -1350,22 +1358,29 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// The branch value or `break` operand `value` of a destructuring with
-    /// the element result types `tys`, as a tuple: a tuple literal takes
-    /// them, and with every target typed each element has its target's
-    /// type, as Zig stores it to the target.
-    fn check_destructured(&mut self, value: ExprId, tys: &[Option<TypeId>]) -> HirExpr {
+    /// The branch value or `break` operand `value` of a destructuring, as a
+    /// tuple: a tuple literal takes the types of the targets, and with every
+    /// target typed each element has its target's type. An element with a
+    /// place is stored there in its turn, and is `void` in the tuple.
+    fn check_destructured(&mut self, value: ExprId, targets: &[ElemTarget<HirExpr>]) -> HirExpr {
         let expr = self.sema.files[self.file.0 as usize].ast.expr(value);
-        let h = match expr.kind.clone() {
+        match expr.kind.clone() {
             ExprKind::Init { ty: None, fields }
-                if fields.len() == tys.len()
+                if fields.len() == targets.len()
                     && fields.iter().all(|f| matches!(f, InitField::Positional(_))) =>
             {
-                self.check_anon_init(&fields, tys, expr.span)
+                let h = self.check_anon_init(&fields, targets, expr.span);
+                let stored = |t: &ElemTarget<HirExpr>| ElemTarget {
+                    ty: t.place.as_ref().map_or(t.ty, |_| Some(TypeId::VOID)),
+                    place: None,
+                };
+                self.destructure_elems(h, &targets.iter().map(stored).collect::<Vec<_>>())
             }
-            _ => self.check_expr_kind(value, &ResultLoc::None),
-        };
-        self.destructure_elems(h, tys)
+            _ => {
+                let h = self.check_expr_kind(value, &ResultLoc::None);
+                self.destructure_elems(h, targets)
+            }
+        }
     }
 
     fn check_expr_kind(&mut self, expr_id: ExprId, rl: &ResultLoc) -> HirExpr {
@@ -1540,9 +1555,8 @@ impl<'a> FnAnalyzer<'a> {
                     None => self.void_expr(span),
                 },
             },
-            ExprKind::NoSuspend(inner) | ExprKind::Resume(inner) => {
-                self.check_expr(inner, target_ty)
-            }
+            ExprKind::NoSuspend(inner) => self.check_expr_rl(inner, rl),
+            ExprKind::Resume(inner) => self.check_expr(inner, target_ty),
             ExprKind::Suspend(_) => self.void_expr(span),
             ExprKind::Unary { op, operand } => self.check_unary(op, operand, target_ty, span),
             ExprKind::Binary { op, lhs, rhs, .. } => self.check_binary(op, lhs, rhs, rl, span),

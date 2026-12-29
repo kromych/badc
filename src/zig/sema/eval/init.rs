@@ -82,7 +82,7 @@ impl Sema {
 
     /// The value of the `comptime` field `part` of `ty`, which `given` in an
     /// initializer has to repeat.
-    fn eval_own_part(
+    pub(super) fn eval_own_part(
         &mut self,
         (file, cid): (FileId, ContainerId),
         frame: &mut EvalFrame,
@@ -110,7 +110,7 @@ impl Sema {
     }
 
     /// The default value of the field `part` of the struct `ty`.
-    fn default_part(&self, ty: TypeId, part: Part) -> ComptimeVal {
+    pub(super) fn default_part(&self, ty: TypeId, part: Part) -> ComptimeVal {
         let TypeKind::Struct(s) = self.types.get(ty) else {
             return ComptimeVal::Undef;
         };

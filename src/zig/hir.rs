@@ -361,15 +361,31 @@ pub enum HirStmt {
         value: Option<HirExpr>,
         span: Span,
     },
+    /// The value is complete before it is stored.
     Assign {
         lhs: HirExpr,
         rhs: HirExpr,
+        span: Span,
+    },
+    /// Makes the place `holder` hold `member`, which later statements store.
+    Activate {
+        holder: HirExpr,
+        member: Member,
         span: Span,
     },
     Expr(HirExpr),
     /// The statements after it in its block are from `file`, as those of
     /// an inlined function body are.
     SourceFile(FileId),
+}
+
+/// What an optional, an error union, or a union can hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Member {
+    /// The payload of an optional or an error union.
+    Payload,
+    /// A field of a union.
+    Field(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -823,7 +839,7 @@ macro_rules! each_block_expr {
                     f(lhs);
                     f(rhs);
                 }
-                HirStmt::Expr(e) => f(e),
+                HirStmt::Activate { holder: e, .. } | HirStmt::Expr(e) => f(e),
                 HirStmt::SourceFile(_) => {}
             }
         }
@@ -983,8 +999,9 @@ impl HirBlock {
 impl HirExpr {
     /// Whether evaluating the expression writes no memory: a constant, a read
     /// of a variable, of a field or element, or through a pointer that is not
-    /// volatile, or arithmetic of those. A safety check counts as writing
-    /// nothing: when it fails it does not return, so no operand is read after.
+    /// volatile, or arithmetic and literals of those. A safety check counts as
+    /// writing nothing: when it fails it does not return, so no operand is read
+    /// after.
     pub fn writes_nothing(&self, types: &TypeTable) -> bool {
         use HirExprKind as K;
         match &self.kind {
@@ -1008,6 +1025,17 @@ impl HirExpr {
                 base.writes_nothing(types)
             }
             K::Unary { operand, .. } | K::Cast { operand, .. } => operand.writes_nothing(types),
+            K::OptionalWrap(_)
+            | K::SliceInit { .. }
+            | K::UnionInit { .. }
+            | K::StructInit(_)
+            | K::ArrayInit { .. }
+            | K::VectorInit(_)
+            | K::Splat { .. } => {
+                let mut pure = true;
+                self.for_each_child(&mut |e| pure = pure && e.writes_nothing(types));
+                pure
+            }
             K::Index { base: a, index: b }
             | K::Binary { lhs: a, rhs: b, .. }
             | K::OverflowOp { lhs: a, rhs: b, .. } => {
@@ -1025,5 +1053,78 @@ impl HirExpr {
     /// `for_each_child`, with each subexpression borrowed mutably.
     pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut HirExpr)) {
         each_child!(&mut self.kind, f, iter_mut, as_mut)
+    }
+}
+
+/// What the storage of a place belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Root {
+    Local(LocalId),
+    Global(GlobalId),
+    /// Whatever a pointer points to.
+    Pointee,
+}
+
+/// Whether a value and its destination may overlap.
+pub struct Overlap<'a> {
+    pub types: &'a TypeTable,
+    /// Whether no pointer reaches a local.
+    pub private: &'a dyn Fn(LocalId) -> bool,
+}
+
+impl Overlap<'_> {
+    /// Whether the value `e` may be another one after a part of the place
+    /// `dest` is stored to, or its evaluation may store something.
+    pub fn depends(&self, e: &HirExpr, dest: &HirExpr) -> bool {
+        !e.writes_nothing(self.types) || self.reads(e, self.root(dest))
+    }
+
+    fn through_pointer(&self, base: &HirExpr) -> bool {
+        matches!(self.types.get(base.ty), TypeKind::Pointer(_))
+    }
+
+    fn root(&self, place: &HirExpr) -> Root {
+        match &place.kind {
+            HirExprKind::Local(l) => Root::Local(*l),
+            HirExprKind::Global(g) => Root::Global(*g),
+            HirExprKind::Index { base, .. } if self.through_pointer(base) => Root::Pointee,
+            HirExprKind::Field { base, .. }
+            | HirExprKind::Index { base, .. }
+            | HirExprKind::OptionalUnwrap { base, .. }
+            | HirExprKind::UnionPayload { base, .. }
+            | HirExprKind::ErrorUnionPayload(base) => self.root(base),
+            _ => Root::Pointee,
+        }
+    }
+
+    fn reads(&self, e: &HirExpr, dest: Root) -> bool {
+        let own = match (&e.kind, dest) {
+            (HirExprKind::Local(l), Root::Local(d)) => *l == d,
+            (HirExprKind::Local(l), Root::Pointee) => !(self.private)(*l),
+            (HirExprKind::Global(g), Root::Global(d)) => *g == d,
+            (HirExprKind::Global(_), Root::Pointee) | (HirExprKind::Deref(_), _) => true,
+            (HirExprKind::Index { base, .. }, _) => self.through_pointer(base),
+            (HirExprKind::AddrOf(place), _) => return self.address_reads(place, dest),
+            _ => false,
+        };
+        let mut found = own;
+        e.for_each_child(&mut |c| found = found || self.reads(c, dest));
+        found
+    }
+
+    /// `reads` for the address of `place`, which loads only pointers and indices.
+    fn address_reads(&self, place: &HirExpr, dest: Root) -> bool {
+        match &place.kind {
+            HirExprKind::Local(_) | HirExprKind::Global(_) => false,
+            HirExprKind::Field { base, .. }
+            | HirExprKind::OptionalUnwrap { base, .. }
+            | HirExprKind::UnionPayload { base, .. }
+            | HirExprKind::ErrorUnionPayload(base) => self.address_reads(base, dest),
+            HirExprKind::Deref(p) => self.reads(p, dest),
+            HirExprKind::Index { base, index } if !self.through_pointer(base) => {
+                self.address_reads(base, dest) || self.reads(index, dest)
+            }
+            _ => true,
+        }
     }
 }

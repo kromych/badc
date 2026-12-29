@@ -45,13 +45,15 @@ use self::comptime_val::{
     ComptimeHeap, ComptimeKey, ComptimePtr, ComptimeVal, FnTemplateKey, TypedComptime,
     serialize_comptime,
 };
+use self::eval::EvalLoc;
 pub use self::peers::Peer;
 
 /// Where a value goes, as AstGen's `ResultInfo.Loc`: an `if`, `switch`,
 /// `catch` or `orelse` passes its own to its branches, and a labeled block
-/// or loop to its `break` operands and `else`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum ResultLoc {
+/// or loop to its `break` operands and `else`. A destination `P` is a place in
+/// run-time code or in the evaluator's memory.
+#[derive(Clone, Debug)]
+enum ResultLoc<P = HirExpr> {
     /// No result type: the value keeps its type, branches their peer type.
     None,
     /// The value coerces to the type.
@@ -62,11 +64,33 @@ enum ResultLoc {
     Discard,
     /// `&`: the value is taken by reference, with the address's result type.
     Ref(Option<TypeId>),
-    /// A destructuring, with the element result types.
-    Destructure(Vec<Option<TypeId>>),
+    /// A destination: the value is stored there, as `AstFile::storing` says.
+    Ptr(P),
+    /// A destructuring, with what the elements go to.
+    Destructure(Vec<ElemTarget<P>>),
 }
 
-impl ResultLoc {
+/// What an element of a destructured value goes to.
+#[derive(Clone, Debug)]
+struct ElemTarget<P> {
+    /// The result type that the target gives, if any.
+    ty: Option<TypeId>,
+    /// The place an assigned target names.
+    place: Option<P>,
+}
+
+/// A place that values are stored to.
+trait Destination {
+    fn ty(&self) -> TypeId;
+}
+
+impl Destination for HirExpr {
+    fn ty(&self) -> TypeId {
+        self.ty
+    }
+}
+
+impl<P: Destination> ResultLoc<P> {
     fn of(t: Option<TypeId>) -> Self {
         t.map_or(Self::None, Self::Ty)
     }
@@ -77,6 +101,14 @@ impl ResultLoc {
             Self::Ty(t) | Self::Hint(t) => Some(*t),
             Self::Ref(t) => *t,
             _ => None,
+        }
+    }
+
+    /// The type that a branch without a value has to have one of.
+    fn value_ty(&self) -> Option<TypeId> {
+        match self {
+            Self::Ptr(p) => Some(p.ty()),
+            _ => self.ty(),
         }
     }
 
@@ -305,11 +337,11 @@ pub struct ContainerData {
 struct ComptimeExit {
     label: Option<String>,
     is_loop: bool,
-    rl: ResultLoc,
+    rl: EvalLoc,
 }
 
 impl ComptimeExit {
-    fn of(label: Option<&str>, is_loop: bool, rl: &ResultLoc) -> Self {
+    fn of(label: Option<&str>, is_loop: bool, rl: &EvalLoc) -> Self {
         Self {
             label: label.map(String::from),
             is_loop,
@@ -1574,13 +1606,13 @@ impl Sema {
     /// float or vector of floats under its optionals and error unions. A
     /// rounding builtin's other result types give none, and a float
     /// operation reports them, as Zig's `float_op_result_ty`.
-    fn float_operand_loc(
+    fn float_operand_loc<P>(
         &mut self,
         file: FileId,
         span: Span,
         name: &str,
         ty: Option<TypeId>,
-    ) -> Result<ResultLoc, ()> {
+    ) -> Result<ResultLoc<P>, ()> {
         let Some(base) = ty.map(|t| self.types.opt_eu_base(t)) else {
             return Ok(ResultLoc::None);
         };

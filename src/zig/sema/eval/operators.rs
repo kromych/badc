@@ -2,7 +2,7 @@
 
 use super::super::comptime_val::*;
 use super::super::{EvalSite, Peer, Sema};
-use super::{EvalFlow, EvalFrame, cat_sentinel, exact_small};
+use super::{EvalFlow, EvalFrame, EvalLoc, cat_sentinel, exact_small};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::{F128, Format};
 use crate::zig::ast::*;
@@ -195,7 +195,7 @@ impl Sema {
         op: BinaryOp,
         lhs_expr: ExprId,
         rhs_expr: ExprId,
-        target_ty: Option<TypeId>,
+        rl: &EvalLoc,
     ) -> EvalFlow {
         let EvalSite { file, cid, span } = site;
         // Short-circuit operators first.
@@ -252,23 +252,24 @@ impl Sema {
                     TypeKind::Null => None,
                     _ => Some(lv.ty),
                 };
+                let payload_ty = inner_ty.unwrap_or(lv.ty);
                 return match lv.val {
                     ComptimeVal::Optional(Some(inner)) => {
-                        EvalFlow::Value(TypedComptime::new(inner_ty.unwrap_or(lv.ty), *inner))
+                        self.give(file, span, TypedComptime::new(payload_ty, *inner), rl)
                     }
                     // The handler of a comptime-known null keeps its own type.
                     ComptimeVal::Optional(None) | ComptimeVal::Null => {
-                        self.eval_expr_flow(file, cid, frame, rhs_expr, target_ty)
+                        self.eval_flow_in(file, cid, frame, rhs_expr, rl, false)
                     }
                     ComptimeVal::RuntimeValue if frame.mode.type_only => {
-                        let payload = (lhs_expr, inner_ty.unwrap_or(lv.ty));
-                        self.typeof_handled((file, cid), frame, payload, None, rhs_expr, target_ty)
+                        let payload = (lhs_expr, payload_ty);
+                        self.typeof_handled((file, cid), frame, payload, None, rhs_expr, rl)
                     }
-                    ComptimeVal::RuntimeValue => EvalFlow::Value(TypedComptime::new(
-                        inner_ty.unwrap_or(lv.ty),
-                        ComptimeVal::RuntimeValue,
-                    )),
-                    _ => EvalFlow::Value(lv),
+                    ComptimeVal::RuntimeValue => {
+                        let v = TypedComptime::new(payload_ty, ComptimeVal::RuntimeValue);
+                        self.give(file, span, v, rl)
+                    }
+                    _ => self.give(file, span, lv, rl),
                 };
             }
             _ => {}

@@ -758,7 +758,10 @@ impl<'a> FnAnalyzer<'a> {
                 let value = TypedComptime::new(payload, *v);
                 Some(match rl {
                     ResultLoc::Ref(_) => self.const_data_addr(value, None, span),
-                    _ => self.comptime_to_hir(value, target_ty, span),
+                    _ => {
+                        let h = self.comptime_to_hir(value, target_ty, span);
+                        self.give(h, rl)
+                    }
                 })
             }
             (TypeKind::ErrorUnion { err, .. }, ComptimeVal::ErrorUnion(Err(code))) => {
@@ -818,11 +821,12 @@ impl<'a> FnAnalyzer<'a> {
         };
         // With no error possible the handler is not analyzed.
         if self.sema.error_set_empty(err_ty) {
-            return HirExpr {
+            let payload = HirExpr {
                 kind: HirExprKind::ErrorUnionPayload(Box::new(lhs)),
                 ty: payload_ty,
                 span,
             };
+            return self.give(payload, rl);
         }
         let tmp = self.alloc_local(String::from("__catch"), lhs.ty, false, None, span);
         let payload = HirExpr {
@@ -834,7 +838,7 @@ impl<'a> FnAnalyzer<'a> {
             ty: payload_ty,
             span,
         };
-        let payload = self.check_branch(payload, rl.ty());
+        let payload = self.give(payload, rl);
         let payload_ty = payload.ty;
         let err_local = self.alloc_local(
             capture.unwrap_or("__catch_err").into(),
@@ -881,20 +885,14 @@ impl<'a> FnAnalyzer<'a> {
         };
         self.scopes.pop();
 
-        let discard = *rl == ResultLoc::Discard;
-        let res_ty = if discard {
-            TypeId::VOID
-        } else if rhs.ty == TypeId::NORETURN {
+        let res_ty = if rhs.ty == TypeId::NORETURN {
             payload_ty
         } else {
             let l_peer = self.peer_of(&payload, self.expr_span(lhs_expr));
             let r_peer = self.peer_of(&rhs, self.expr_span(rhs_expr));
             self.merge_type(target_ty, span, l_peer, r_peer)
         };
-        let ok_val = match discard {
-            true => self.discard_value(payload),
-            false => self.coerce_hir(payload, res_ty),
-        };
+        let ok_val = self.coerce_hir(payload, res_ty);
         let rhs_c = if rhs.ty == TypeId::NORETURN {
             rhs
         } else {

@@ -43,7 +43,13 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    `@Type`, `@Struct`, `@Tuple`, `@FieldType`, `@field`, `@hasDecl`,
    `@hasField`, `@fieldParentPtr`), `inline for` and `inline while`
    unrolling, the body of an inline call analyzed in the caller, `comptime`
-   branch elimination, and `defer` and `errdefer` on every exit.
+   branch elimination, and `defer` and `errdefer` on every exit. As in Zig
+   0.17.1, an assignment stores the parts of a `.{ ... }` one after another,
+   and a `T{ ... }` once it is complete: `a, b = .{ b, a }` and
+   `x = .{ .a = x.b, .b = x.a }` give both parts the old `b`, and
+   `x = T{ .a = x.b, .b = x.a }` swaps them. badc 0.6.1 swapped with the
+   first form, and with the second at comptime, but not with the third at
+   run time.
 4. **Lowering (`irgen/`)**: HIR onto `Program` through `SsaBuilder`, with the
    target's C calling convention for `export` and `extern` functions
    (`abi.rs`), the other x86-64 one (`x86_64_win` on Linux, `x86_64_sysv`

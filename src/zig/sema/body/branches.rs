@@ -224,13 +224,13 @@ impl<'a> FnAnalyzer<'a> {
     /// The `{}` that an `else`-less loop yields when it completes, if its
     /// `break`s or its result type make that a value to merge.
     pub(super) fn loop_completion(&mut self, sc: &Scope, span: Span) -> Option<HirExpr> {
-        if sc.break_rl.ty().is_none_or(|t| t == TypeId::VOID)
-            && sc.breaks.iter().all(|p| p.ty == TypeId::VOID)
-        {
+        let ty = sc.break_rl.value_ty();
+        if ty.is_none_or(|t| t == TypeId::VOID) && sc.breaks.iter().all(|p| p.ty == TypeId::VOID) {
             return None;
         }
-        let t = self.result_type(sc.break_rl.ty());
-        self.void_under(t, span)
+        let t = self.result_type(ty);
+        let v = self.void_under(t, span)?;
+        Some(self.give(v, &sc.break_rl))
     }
 
     /// The branches of an `if`, whose `else` may be implicit, as peers.
@@ -310,9 +310,9 @@ impl<'a> FnAnalyzer<'a> {
     ) {
         for s in stmts {
             match s {
-                HirStmt::InitLocal { value: Some(e), .. } | HirStmt::Expr(e) => {
-                    self.map_breaks_in_expr(e, target_lid, f)
-                }
+                HirStmt::InitLocal { value: Some(e), .. }
+                | HirStmt::Activate { holder: e, .. }
+                | HirStmt::Expr(e) => self.map_breaks_in_expr(e, target_lid, f),
                 HirStmt::Assign { lhs, rhs, .. } => {
                     self.map_breaks_in_expr(lhs, target_lid, f);
                     self.map_breaks_in_expr(rhs, target_lid, f);

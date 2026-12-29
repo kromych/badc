@@ -1895,8 +1895,8 @@ impl Sema {
                     {
                         return Some(self.comptime_defaults[ci].clone());
                     }
-                    if matches!(cur_val, ComptimeVal::RuntimeValue) {
-                        return Some(TypedComptime::new(f.ty, ComptimeVal::RuntimeValue));
+                    if matches!(cur_val, ComptimeVal::RuntimeValue | ComptimeVal::Undef) {
+                        return Some(TypedComptime::new(f.ty, cur_val));
                     }
                     if let ComptimeVal::Struct(ref vals) = cur_val
                         && let Some(v) = vals.get(idx)
@@ -1910,6 +1910,10 @@ impl Sema {
                 if let Some((idx, f)) = u.fields.iter().enumerate().find(|(_, f)| f.name == fname) {
                     if matches!(cur_val, ComptimeVal::RuntimeValue) {
                         return Some(TypedComptime::new(f.ty, ComptimeVal::RuntimeValue));
+                    }
+                    if matches!(cur_val, ComptimeVal::Undef) {
+                        let msg = "use of undefined value here causes illegal behavior";
+                        self.err(file, span, msg);
                     }
                     if let ComptimeVal::Union {
                         field_idx,

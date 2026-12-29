@@ -709,13 +709,15 @@ class Peers:
 
 @topic("peers")
 def peers(rnd: random.Random) -> Program:
-    """The type that `@TypeOf`, `if`, `switch`, and `break` give to values of several types, some
-    of which are known at comptime, and the conflicts between them."""
+    """The type that `@TypeOf`, `if`, `switch`, `break`, and binary operators give to values of
+    several types, some of which are known at comptime, and the conflicts between them."""
     items, calls = [], []
     for i in range(40):
         values = Peers(rnd).group()
-        form = rnd.randrange(4)
-        if form == 0 and len(values) == 2:
+        form = rnd.randrange(5)
+        if form == 4 and len(values) == 2:
+            merged = f"@TypeOf({values[0]} {rnd.choice(['+', '-', '*', '+%', '|', '&', '^', '<', '=='])} {values[1]})"
+        elif form == 0 and len(values) == 2:
             merged = f"@TypeOf(if (yes) {values[0]} else {values[1]})"
         elif form == 1:
             prongs = ", ".join(f"{n} => {v}" for n, v in enumerate(values[:-1]))

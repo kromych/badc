@@ -664,6 +664,26 @@ pub enum BinaryOp {
     ArrayMul,
 }
 
+impl BinaryOp {
+    /// `+`, `-`, `*`, `/`, and `%` with their wrapping and saturating forms.
+    pub fn is_arithmetic(self) -> bool {
+        matches!(
+            self,
+            Self::Add
+                | Self::AddWrap
+                | Self::AddSat
+                | Self::Sub
+                | Self::SubWrap
+                | Self::SubSat
+                | Self::Mul
+                | Self::MulWrap
+                | Self::MulSat
+                | Self::Div
+                | Self::Rem
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AsmOutput {
     pub name: String,

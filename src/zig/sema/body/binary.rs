@@ -506,12 +506,13 @@ impl<'a> FnAnalyzer<'a> {
             if number(l.ty) && number(r.ty) {
                 return self.binary_hir(op, l, r, span);
             }
+            if let Some(msg) = self.sema.operand_fault(op, l.ty, r.ty) {
+                self.sema.err(self.file, span, msg);
+                return self.void_expr(span);
+            }
             let (l_at, r_at) = (self.expr_span(lhs_expr), self.expr_span(rhs_expr));
             let pty = self.peer(span, self.peer_of(&l, l_at), self.peer_of(&r, r_at));
-            if !self.sema.types.equality_comparable(pty) {
-                let sym = if op == BinaryOp::Eq { "==" } else { "!=" };
-                let name = self.sema.types.type_name(pty);
-                let msg = format!("operator {sym} not allowed for type `{name}`");
+            if let Some(msg) = self.sema.peer_fault(op, (l.ty, r.ty), pty) {
                 self.sema.err(self.file, span, msg);
                 return HirExpr {
                     kind: HirExprKind::Bool(false),
@@ -534,6 +535,7 @@ impl<'a> FnAnalyzer<'a> {
         if matches!(op, BinaryOp::Add | BinaryOp::Sub)
             && self.sema.is_non_slice_ptr(l.ty)
             && !self.sema.is_non_slice_ptr(r.ty)
+            && self.sema.operand_fault(op, l.ty, r.ty).is_none()
         {
             let r = self.coerce_hir(r, TypeId::USIZE);
             return self.binary_hir(op, l, r, span);
@@ -627,6 +629,10 @@ impl<'a> FnAnalyzer<'a> {
             }
         };
 
+        if let Some(msg) = self.sema.operand_fault(op, l.ty, r.ty) {
+            self.sema.err(self.file, span, msg);
+            return self.void_expr(span);
+        }
         if hop == HirBinOp::Sub
             && self.sema.is_non_slice_ptr(l.ty)
             && self.sema.is_non_slice_ptr(r.ty)
@@ -708,6 +714,10 @@ impl<'a> FnAnalyzer<'a> {
             None => self.peer(span, self.peer_of(&l, l.span), self.peer_of(&r, r.span)),
         };
         let operands = (l.ty, r.ty);
+        if let Some(msg) = self.sema.peer_fault(op, operands, pty) {
+            self.sema.err(self.file, span, msg);
+            return self.void_expr(span);
+        }
         let l = self.coerce_hir(l, pty);
         let r = self.coerce_hir(r, pty);
         if !cmp && let Some(h) = self.fold_numeric(op, &l, &r, span) {

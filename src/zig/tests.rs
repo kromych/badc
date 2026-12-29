@@ -16199,6 +16199,43 @@ pub fn main() u8 { return run() catch 9; }
     run_zig_both(src, 0);
 }
 
+/// An `@TypeOf` operand coerces the operands of an operator to the type of
+/// both, as run-time code does.
+#[test]
+fn operands_in_a_typeof_operand_fit_their_common_type() {
+    let program = |expr: &str| {
+        format!(
+            "var i: i32 = 5;\nvar u: u8 = 5;\ncomptime {{ _ = @TypeOf({expr}); }}\npub fn main() void {{}}\n"
+        )
+    };
+    for (expr, message) in [
+        ("i | @as(u64, 4)", "expected type `u64`, found `i32`"),
+        ("u + 300", "type `u8` cannot represent integer value `300`"),
+        (
+            "i +% @as(u32, 0xffff_ffff)",
+            "type `i32` cannot represent integer value `4294967295`",
+        ),
+    ] {
+        let src = program(expr);
+        let errs = compile_errors(&src);
+        assert!(
+            errs.iter().any(|e| e.message == message),
+            "{}",
+            format_errors(&src, &errs)
+        );
+    }
+    for expr in [
+        "u + 200",
+        "u + @as(i32, -1)",
+        "i < @as(u64, 4)",
+        "u == 300",
+        "i | @as(u32, 4)",
+        "u << 7",
+    ] {
+        run_zig_both(&program(expr), 0);
+    }
+}
+
 /// The safe modes check a C pointer for null where it coerces to `*T`, also when
 /// `T` is used through pointers only and nothing else has resolved its layout.
 #[test]
@@ -16216,6 +16253,99 @@ pub fn main() u8 {
 }
 "#;
     run_zig_both(src, 0);
+}
+
+/// Zig's `analyzeArithmetic`, `zirBitwise`, `zirCmpEq`, and `analyzeCmp`: the
+/// operands that binary operators take, in code and in an `@TypeOf` operand.
+#[test]
+fn binary_operators_check_their_operands() {
+    let program = |body: &str| {
+        format!(
+            "const E = enum {{ a, b }};\nconst U = union(E) {{ a: u8, b: u8 }};\n\
+             var b: bool = true;\nvar f: f32 = 1;\nvar e: E = .a;\nvar o: ?u8 = 1;\n\
+             var t: U = .{{ .a = 1 }};\nvar p: *const u8 = &0;\nvar m: [*]const u8 = \"ab\";\n\
+             var c: [*c]const u8 = null;\nvar x: anyerror!u8 = 1;\n{body}\n"
+        )
+    };
+    let forms = |expr: &str| {
+        [
+            program(&format!("pub fn main() void {{ _ = {expr}; }}")),
+            program(&format!(
+                "comptime {{ _ = @TypeOf({expr}); }}\npub fn main() void {{}}"
+            )),
+        ]
+    };
+    for (expr, message) in [
+        (
+            "b + b",
+            "invalid operands to binary expression: `bool` and `bool`",
+        ),
+        (
+            "f +% f",
+            "invalid operands to binary expression: `f32` and `f32`",
+        ),
+        (
+            "f & f",
+            "invalid operands to binary bitwise expression: `f32` and `f32`",
+        ),
+        ("b < b", "operator < not allowed for type `bool`"),
+        ("m >= m", "operator >= not allowed for type `[*]const u8`"),
+        ("o < 1", "operator < not allowed for type `?u8`"),
+        ("x == x", "operator == not allowed for type `anyerror!u8`"),
+        (
+            "p + 1",
+            "incompatible types: `*const u8` and `comptime_int`",
+        ),
+        ("p +% p", "invalid pointer-pointer arithmetic operator"),
+        ("m * 2", "invalid pointer-integer arithmetic operator"),
+        (
+            "p == m",
+            "incompatible types: `*const u8` and `[*]const u8`",
+        ),
+        ("null == 1", "comparison of `comptime_int` with null"),
+        (
+            "56 == .b",
+            "incompatible types: `comptime_int` and `@EnumLiteral()`",
+        ),
+    ] {
+        for src in forms(expr) {
+            let errs = compile_errors(&src);
+            assert!(
+                errs.iter().any(|e| e.message == message),
+                "{expr}: {}",
+                format_errors(&src, &errs)
+            );
+        }
+    }
+    for expr in [
+        "b == !b",
+        "b & true",
+        "e == .b",
+        "t == .a",
+        ".a != t",
+        "t == e",
+        "o == 1",
+        "o != null",
+        "null == c",
+        "null == null",
+        "m + 1",
+        "c - 1",
+        "p == p",
+        "c < c",
+        "f < 2",
+        "x == error.No",
+        "error.No == x",
+        "u8 == u16",
+        ".a == .b",
+        "{} == {}",
+        "&main == &main",
+    ] {
+        for src in forms(expr) {
+            if let Err(errs) = compile_source(&src) {
+                panic!("{expr}: {}", format_errors(&src, &errs));
+            }
+        }
+    }
 }
 
 /// Zig's `fieldVal`: a field of a tagged union type names its tag, also when it

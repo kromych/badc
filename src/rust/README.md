@@ -30,9 +30,10 @@ python3 scripts/badr_cargo.py build --badc badr -p hello --bin hello -o hello
 python3 scripts/badr_cargo.py test --badc badr -p hello --lib -o hello-tests
 ```
 
-Procedural macros are built without optimization, as Cargo builds them. In a
-program with thousands of macro calls `--rust-optimize-macros` saves about 40% of
-the time to parse; each crate of macros takes about twice as long to build, once.
+Procedural macros are built without optimization, as Cargo builds them, unless the
+profile of the project optimizes one of their crates. In a program with thousands
+of macro calls `--rust-optimize-macros` saves about 40% of the time to parse; each
+crate of macros takes about twice as long to build, once.
 
 On macOS, badc starts itself again with `MallocLargeCache=0` for a program of 32 or
 more crates, unless the variable is set. The system's allocator then returns freed

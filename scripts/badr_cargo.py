@@ -305,6 +305,16 @@ class Plan:
         same = [e for e in entries if kind == "lib" or e.get("name") == target["name"]]
         return all(entry.get("harness", True) for entry in same)
 
+    def crates_of_macros(self) -> set[int]:
+        """The crates whose code runs in the compiler: those of procedural macros and what they use."""
+        found = {index for index in self.crates if "proc-macro" in self.units[index]["target"]["kind"]}
+        work = list(found)
+        while work:
+            used = {dep["index"] for dep in self.units[work.pop()]["dependencies"]} & self.keys.keys()
+            work += used - found
+            found |= used
+        return found
+
     def profile_options(self) -> list[str]:
         profile = self.units[self.root]["profile"]
         args = [] if str(profile["opt_level"]) == "0" else ["-O"]
@@ -312,6 +322,9 @@ class Plan:
         args.append("--rust-debug-assertions" if is_checked else "--rust-no-debug-assertions")
         if profile["panic"] == "abort":
             args.append("--rust-panic=abort")
+        # The option is for all macros. A profile that optimizes one of their crates expects many calls.
+        if any(str(self.units[index]["profile"]["opt_level"]) != "0" for index in self.crates_of_macros()):
+            args.append("--rust-optimize-macros")
         return args
 
 
@@ -530,6 +543,12 @@ def self_test() -> None:
     packages["app 1.0.0"]["targets"] = [{"kind": ["bin"]}, {"kind": ["lib"]}]
     assert plan.libraries("", 0) == []
     assert plan.profile_options() == ["-O", "--rust-no-debug-assertions", "--rust-panic=abort"]
+    with_macros = [unit("app", "bin", [(1, "m")]), unit("m", "proc-macro", [(2, "syn")]), unit("syn", "lib", [])]
+    no_packages = dict.fromkeys(u["pkg_id"] for u in with_macros)
+    of_macros = Plan({"units": with_macros, "roots": [0]}, no_packages, Scripts([]), 0)
+    for level, options in (("0", []), ("3", ["--rust-optimize-macros"])):
+        with_macros[1]["profile"]["opt_level"], with_macros[2]["profile"]["opt_level"] = "0", level
+        assert of_macros.profile_options()[3:] == options
     assert quoted('a "b" \\') == '"a \\"b\\" \\\\"'
     with tempfile.TemporaryDirectory() as folder:
         for run, script, features in (("1", "2", ["a", "b"]), ("3", "4", [])):

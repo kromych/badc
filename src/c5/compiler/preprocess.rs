@@ -177,6 +177,9 @@ impl Compiler {
         for name in &opts.no_builtin_fns {
             pp.set_no_builtin_name(name);
         }
+        if opts.gnu && opts.gnu_dialect {
+            pp.bind_alloca();
+        }
         pp.set_hosted(!opts.freestanding);
         if let Some(tokens) = opts.macro_expansion_limit {
             pp.set_expansion_limit(tokens);

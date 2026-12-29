@@ -12031,6 +12031,34 @@ fn a_freestanding_unit_takes_the_isdigit_builtin_it_probes() {
         .expect("__builtin_isdigit needs no library function");
 }
 
+/// Outside strict ISO C mode gcc handles `alloca` as the builtin by its name
+/// (gcc, "Other Builtins"), also where a header only declares it.
+#[cfg(all(feature = "native-emit", badc_x86_64))]
+#[test]
+fn alloca_is_a_builtin_by_its_name_in_the_gnu_dialect() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let src = "typedef __SIZE_TYPE__ size_t;\n\
+        void *alloca(size_t);\n\
+        int f(int n) { char *p = alloca(n); p[0] = 1; return p[0]; }\n";
+    let calls_function = |opts: CompileOptions| {
+        let target = Target::LinuxX64;
+        let opts = opts.with_no_entry_point(true);
+        let program = Compiler::with_options(src.to_string(), target, opts).compile();
+        let native = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::new()
+        };
+        let obj = crate::emit_native_with_options(&program.expect("compile"), target, native);
+        let symbols = elf_symbol_shndx(&obj.expect("emit"));
+        symbols.iter().any(|(name, _)| name == "alloca")
+    };
+    let gnu = CompileOptions::default().with_gnu(true);
+    let dialect = gnu.clone().with_gnu_dialect(true);
+    assert!(!calls_function(dialect.clone()));
+    assert!(calls_function(dialect.with_no_builtin(true)));
+    assert!(calls_function(gnu));
+}
+
 /// A fortified header of another C library calls the checking builtins and
 /// does not declare the functions they stand for, which gcc and clang know
 /// by themselves. An undeclared function that is no builtin stays an error.

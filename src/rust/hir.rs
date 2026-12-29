@@ -928,7 +928,9 @@ pub enum BindBy {
     Value,
     /// A reference to the part.
     Ref,
-    /// The same for the guard of the arm. Once that holds, the part moves into the variable with
+    /// A reference that the arm only uses to drop the part.
+    Dropped,
+    /// A reference for the guard of the arm. Once that holds, the part moves into the variable with
     /// this number (Reference, `expr.match.guard.value`).
     Guarded(LocalId),
 }
@@ -1068,7 +1070,7 @@ impl HirPat {
         fn add(local: LocalId, by: BindBy, found: &mut Vec<LocalId>) {
             let after = match by {
                 BindBy::Guarded(value) => Some(value),
-                BindBy::Value | BindBy::Ref => None,
+                BindBy::Value | BindBy::Ref | BindBy::Dropped => None,
             };
             for local in [Some(local), after].into_iter().flatten() {
                 if !found.contains(&local) {
@@ -1138,10 +1140,24 @@ impl HirPat {
         p
     }
 
-    /// Whether names of the pattern refer to the value itself or to a part of it.
+    /// Whether the form of the pattern tells that it matches all values.
+    pub fn always_matches(&self) -> bool {
+        match &self.kind {
+            HirPatKind::Wildcard => true,
+            HirPatKind::Binding { subpat, .. } => subpat.iter().all(|p| p.always_matches()),
+            HirPatKind::Struct { fields: ps } | HirPatKind::Tuple { elems: ps } => {
+                ps.iter().all(|(_, p)| p.always_matches())
+            }
+            HirPatKind::Deref(p) => p.always_matches(),
+            _ => false,
+        }
+    }
+
+    /// Whether names of the pattern refer to the value itself or to a part of it, so that something
+    /// can keep the address.
     pub fn borrows(&self) -> bool {
         let mut found = match &self.kind {
-            HirPatKind::Binding { by, .. } => by.is_ref(),
+            HirPatKind::Binding { by, .. } => by.is_ref() && *by != BindBy::Dropped,
             HirPatKind::Slice(s) => matches!(s.rest, HirRest::Named { by, .. } if by.is_ref()),
             HirPatKind::Overloaded { .. } => true,
             // The target is a value of its own.

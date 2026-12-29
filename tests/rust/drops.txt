@@ -1195,3 +1195,121 @@ d1 |
 d5 |
 d1 d2 d3 d4 |
 d5 |
+== a variable that matched a variant without a value can get one later
+struct D(u32);
+impl Drop for D {
+    fn drop(&mut self) {
+        print!("-{} ", self.0);
+    }
+}
+enum E {
+    One(D, u32),
+    Number(u32),
+    Two { a: D, b: D },
+    Empty,
+}
+fn inserted(mut v: Option<D>) {
+    match v {
+        None => {
+            v.insert(D(1));
+        }
+        Some(d) => drop(d),
+    }
+    print!("end ");
+}
+fn otherwise(mut v: Option<D>) {
+    if let Some(d) = v {
+        drop(d)
+    } else {
+        v.get_or_insert(D(2));
+    }
+    print!("end ");
+}
+fn let_else(mut v: Option<D>) {
+    let Some(d) = v else {
+        v.replace(D(3));
+        print!("end ");
+        return;
+    };
+    drop(d);
+}
+fn through_a_reference(mut e: E) {
+    match e {
+        E::One(d, _) => drop(d),
+        E::Number(n) => {
+            let place = &mut e;
+            *place = E::One(D(n), 1);
+        }
+        E::Two { a, b: _ } => drop(a),
+        E::Empty => std::mem::swap(&mut e, &mut E::Two { a: D(4), b: D(5) }),
+    }
+    print!("end ");
+}
+fn parts(mut v: (Option<D>, Option<D>)) {
+    match v {
+        (None, Some(d)) => v.0 = Some(d),
+        (Some(d), None) => {
+            v.1.insert(d);
+        }
+        (None, None) => {
+            v.0.insert(D(6));
+        }
+        _ => {}
+    }
+    print!("end ");
+}
+fn nested(mut v: Result<D, Option<D>>) {
+    match v {
+        Ok(d) => drop(d),
+        Err(None) => {
+            if let Err(o) = &mut v {
+                o.insert(D(7));
+            }
+        }
+        Err(Some(d)) => drop(d),
+    }
+    print!("end ");
+}
+fn in_turns() {
+    let mut v = Some(D(20));
+    for n in 21..24 {
+        match v {
+            None => {
+                v.insert(D(n));
+            }
+            Some(d) => v = (d.0 > 20).then(|| D(n + 10)),
+        }
+    }
+    print!("end ");
+}
+fn main() {
+    for f in [inserted, otherwise, let_else] {
+        f(None);
+        f(Some(D(9)));
+        println!();
+    }
+    through_a_reference(E::One(D(10), 1));
+    through_a_reference(E::Number(11));
+    through_a_reference(E::Two { a: D(12), b: D(13) });
+    through_a_reference(E::Empty);
+    println!();
+    parts((None, Some(D(14))));
+    parts((Some(D(15)), None));
+    parts((None, None));
+    parts((Some(D(16)), Some(D(17))));
+    println!();
+    nested(Ok(D(18)));
+    nested(Err(None));
+    nested(Err(Some(D(19))));
+    println!();
+    in_turns();
+    println!();
+}
+-- prints
+end -1 -9 end 
+end -2 -9 end 
+end -3 -9 
+-10 end end -11 -12 end -13 end -4 -5 
+end -14 end -15 end -6 end -16 -17 
+-18 end end -7 -19 end 
+-20 -22 end -33 

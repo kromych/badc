@@ -179,22 +179,72 @@ fn elements<'p>(
         })
 }
 
-/// Calls `f` with the steps to each part that `p` moves out of the value it takes apart.
-pub(super) fn moved_parts(
+/// Why a part of a value that a pattern took apart needs no drop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Gone {
+    Moved,
+    /// It is an enum, and all that its variant had to drop is gone.
+    Empty,
+}
+
+/// A value that a pattern takes apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Of {
+    /// The program can change it later, unless it has moved.
+    Variable,
+    Temporary,
+}
+
+/// The types of the fields of a struct, of a tuple, or of a variant of an enum.
+fn fields(types: &TypeTable, ty: TypeId, variant: usize) -> Vec<TypeId> {
+    match types.get(ty) {
+        TypeKind::Struct(s) => s.fields.iter().map(|f| f.ty).collect(),
+        TypeKind::Tuple(t) => t.elems.clone(),
+        TypeKind::Enum(e) => e.variants[variant].fields.iter().map(|f| f.ty).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a value that is no match for any of `others` has nothing to drop.
+pub(super) fn is_empty_after(sema: &mut Sema, ty: TypeId, others: &[&HirPat]) -> bool {
+    let TypeKind::Enum(e) = sema.types.get(ty) else {
+        return false;
+    };
+    let mut is_left = alloc::vec![true; e.variants.len()];
+    for p in others {
+        if let HirPatKind::EnumVariant(v) = &p.kind
+            && v.fields.iter().all(|(_, p)| p.always_matches())
+        {
+            is_left[v.variant_idx] = false;
+        }
+    }
+    let mut left = Vec::new();
+    for (i, _) in is_left.iter().enumerate().filter(|(_, is_left)| **is_left) {
+        left.extend(fields(&sema.types, ty, i));
+    }
+    !sema.has_explicit_drop_impl(ty) && !left.into_iter().any(|ty| sema.type_needs_drop(ty))
+}
+
+/// Calls `f` with the steps to each part of a value that is gone when `p` has taken it apart.
+/// Returns whether the value has nothing to drop from then on.
+pub(super) fn gone_parts(
     sema: &mut Sema,
     p: &HirPat,
+    of: Of,
     steps: &mut Vec<Step>,
-    f: &mut dyn FnMut(&[Step]),
-) {
-    let parts: Vec<(Step, &HirPat)> = match &p.kind {
+    f: &mut dyn FnMut(&[Step], Gone),
+) -> bool {
+    // Nothing moves out from behind a reference either.
+    if !sema.type_needs_drop(p.ty) {
+        return true;
+    }
+    let (parts, variant): (Vec<(Step, &HirPat)>, _) = match &p.kind {
         HirPatKind::Binding {
             by: BindBy::Value | BindBy::Guarded(_),
             ..
         } => {
-            if sema.type_needs_drop(p.ty) {
-                f(steps);
-            }
-            return;
+            f(steps, Gone::Moved);
+            return true;
         }
         // A pattern for the value in a box is one for the target of its pointer.
         HirPatKind::Struct { fields } if sema.box_inner_ty(p.ty).is_some() => {
@@ -202,47 +252,65 @@ pub(super) fn moved_parts(
                 HirPatKind::Deref(target) => Some((Step::Boxed, &**target)),
                 _ => None,
             });
-            targets.collect()
+            (targets.collect(), None)
         }
         HirPatKind::Struct { fields: ps } | HirPatKind::Tuple { elems: ps } => {
             let parts = ps.iter().map(|(i, p)| (Step::Field(*i), p));
-            parts.collect()
+            (parts.collect(), Some(0))
         }
         HirPatKind::EnumVariant(v) => {
             let parts = v.fields.iter();
             let parts = parts.map(|(i, p)| (Step::Payload(v.variant_idx, *i), p));
-            parts.collect()
+            (parts.collect(), Some(v.variant_idx))
         }
         HirPatKind::Array { elems } => {
             let parts = elems.iter().map(|(i, p)| (*i as u64, p));
-            elements(sema, p.ty, parts).collect()
+            (elements(sema, p.ty, parts).collect(), None)
         }
         HirPatKind::Slice(s) => {
             let TypeKind::Array { len, .. } = *sema.types.get(p.ty) else {
-                return;
+                return false;
             };
             let (from, to) = (s.prefix.len() as u64, len - s.suffix.len() as u64);
             let is_moved = matches!(s.rest, HirRest::Named { by, .. } if by != BindBy::Ref);
-            if is_moved && from < to && sema.type_needs_drop(p.ty) {
+            if is_moved && from < to {
                 steps.push(Step::Elements { from, to, len });
-                f(steps);
+                f(steps, Gone::Moved);
                 steps.pop();
             }
             let suffix = (to..).zip(&s.suffix);
-            elements(sema, p.ty, (0..).zip(&s.prefix).chain(suffix)).collect()
+            let parts = elements(sema, p.ty, (0..).zip(&s.prefix).chain(suffix));
+            (parts.collect(), None)
         }
         HirPatKind::Or(ps) => {
-            ps.iter().for_each(|p| moved_parts(sema, p, steps, f));
-            return;
+            let mut are_empty = true;
+            for p in ps {
+                are_empty &= gone_parts(sema, p, of, steps, f);
+            }
+            return are_empty;
         }
-        // Nothing moves out from behind a reference.
-        _ => Vec::new(),
+        _ => return false,
     };
+    // Boxes own their memory, arrays can have more elements, and a type with a destructor of its
+    // own stays whole.
+    let is_open = variant.is_some() && !sema.has_explicit_drop_impl(p.ty);
+    let mut left = variant.map_or(Vec::new(), |v| fields(&sema.types, p.ty, v));
+    // A variable with nothing to drop can get another value.
+    let is_kept = of == Of::Variable && !left.iter().any(|ty| sema.type_needs_drop(*ty));
     for (step, p) in parts {
         steps.push(step);
-        moved_parts(sema, p, steps, f);
+        let is_empty = gone_parts(sema, p, of, steps, f);
         steps.pop();
+        if let (true, Step::Field(i) | Step::Payload(_, i)) = (is_empty, step) {
+            left[i] = TY_UNIT;
+        }
     }
+    let is_left = left.into_iter().any(|ty| sema.type_needs_drop(ty));
+    let is_empty = is_open && !is_kept && !is_left;
+    if is_empty && matches!(p.kind, HirPatKind::EnumVariant(_)) {
+        f(steps, Gone::Empty);
+    }
+    is_empty
 }
 
 /// What a function moves, by variable.
@@ -369,7 +437,11 @@ impl<'a> Moves<'a> {
             let mut found = Vec::new();
             for p in pats {
                 let mut steps = steps.clone();
-                moved_parts(self.sema, p, &mut steps, &mut |s| found.push(s.to_vec()));
+                gone_parts(self.sema, p, Of::Variable, &mut steps, &mut |s, gone| {
+                    if gone == Gone::Moved {
+                        found.push(s.to_vec());
+                    }
+                });
             }
             found.into_iter().for_each(|s| self.note(&(id, s)));
         }

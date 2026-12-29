@@ -573,7 +573,7 @@ class Moves:
 
     def statement(self, env: dict) -> tuple[str, dict | None]:
         rnd, kind = self.rnd, self.rnd.choice("DDDPTBOQ")
-        way = rnd.randrange(24)
+        way = rnd.randrange(27)
         is_deep = self.depth >= 3
         singles, records = self.whole(env, "D"), self.whole(env, "PT")
         if way <= 4:
@@ -621,8 +621,8 @@ class Moves:
         if way == 18:
             return self.matched(env)
         if way == 19:
-            value = self.value(env, "O")
-            code, after = self.inner(env, 1)
+            value, without = self.optional(env)
+            code, after = self.without(without, value)
             end = "" if after is None else "\nreturn;"
             name = self.declared(env, "D")
             return f"let Some(mut {name}) = {value} else {{\n{code}{end}\n}};", env
@@ -643,6 +643,10 @@ class Moves:
             return f"let mut {self.declared(env, 'D')} = std::mem::replace(&mut {name}, {value});", env
         if way == 23 and self.depth and rnd.random() < 0.4:
             return "return;", None
+        if way == 24 and (options := self.whole(env, "O")):
+            return self.filled(env, rnd.choice(options)), env
+        if way >= 25:
+            return self.borrowed(env)
         if is_deep:
             return "tick();", env
         code, after = self.inner(env, 2)
@@ -687,19 +691,63 @@ class Moves:
         text = f"'{label}: for {i} in 0..3u32 {{\n{{\n{code}\n}}{last}\n}}"
         return text, self.merge(self.copy(env), left)
 
+    def optional(self, env: dict) -> tuple[str, dict]:
+        """An option to take apart, and what is known where it has no value: a variable stays
+        there, and can get one."""
+        without, options = self.copy(env), self.whole(env, "O")
+        if options and self.rnd.random() < 0.7:
+            return self.take(env, self.rnd.choice(options)), without
+        return self.value(env, "O"), self.copy(env)
+
+    def filled(self, env: dict, name: str) -> str:
+        """Gives an option another value through a reference."""
+        how = self.rnd.choice(["insert({})", "replace({})", "get_or_insert_with(|| {})"])
+        value = f"mk({self.rnd.randrange(90)})" if "with" in how else self.single(env)
+        return f"{name}.{how.format(value)};"
+
+    def without(self, env: dict, value: str) -> tuple[str, dict | None]:
+        """The branch for an option without a value, which it can get there."""
+        late = self.filled(env, value) + "\n" if value in env and self.rnd.random() < 0.7 else ""
+        code, after = self.inner(env, 1)
+        return late + code, after
+
+    def borrowed(self, env: dict) -> tuple[str, dict | None]:
+        """Branches that look into a temporary, which lives as long as they do."""
+        rnd, name, value = self.rnd, self.name(), f"id({self.value(env, 'O')})"
+        head = rnd.choice(["&{}", "&mut {}", "{}.as_ref()", "{}.as_mut()"]).format(value)
+        if rnd.random() < 0.2:
+            self.locked.append(set(env))
+            code, _ = self.inner(env, 1)
+            self.locked.pop()
+            return f"for {name} in {head} {{\nsee({name});\n{code}\n}}", env
+        (first, a), (second, b) = self.inner(env, 1), self.inner(env, 1)
+        first = f"see({name});\n{first}" + ("" if a is None else f"\nsee({name});")
+        if rnd.random() < 0.4:
+            text = f"if let Some({name}) = {head} {{\n{first}\n}} else {{\n{second}\n}}"
+        else:
+            otherwise = rnd.choice(["None", "_"])
+            text = (f"match {head} {{\nSome({name}) => {{\n{first}\n}}\n"
+                    f"{otherwise} => {{\n{second}\n}}\n}}")
+        return text, self.merge(a, b)
+
     def matched(self, env: dict) -> tuple[str, dict | None]:
-        name, value = self.name(), self.value(env, "O")
+        name = self.name()
+        value, without = self.optional(env)
         inside = self.copy(env)
         inside[name] = ("D", {"": "yes"})
         first, a = self.inner(inside, 2)
-        second, b = self.inner(env, 1)
+        second, b = self.without(without, value)
         if a is not None:
             a.pop(name, None)
         after, guard, more = self.merge(a, b), "", ""
         if self.rnd.random() < 0.5:
             guard, more = f" if see(&{name})", f"Some({name}) => {{ eat({name}); }}\n"
             after = self.merge(after, self.copy(env))
-        arms = f"Some(mut {name}){guard} => {{\n{first}\n}}\n{more}None => {{\n{second}\n}}"
+        elif self.rnd.random() < 0.3:
+            text = f"if let Some(mut {name}) = {value} {{\n{first}\n}} else {{\n{second}\n}}"
+            return text, after
+        otherwise = self.rnd.choice(["None", "_"])
+        arms = f"Some(mut {name}){guard} => {{\n{first}\n}}\n{more}{otherwise} => {{\n{second}\n}}"
         return f"match {value} {{\n{arms}\n}}", after
 
 

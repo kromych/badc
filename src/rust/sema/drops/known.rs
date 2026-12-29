@@ -12,7 +12,7 @@ use crate::rust::sema::lower::{block, hir};
 use crate::rust::span::Span;
 use crate::rust::types::{TY_NEVER, TY_UNIT};
 
-use super::scopes::only_computes;
+use super::scopes::{is_quiet, only_computes};
 
 /// What the flags can be at a point of the function: two bits for each, by its number.
 #[derive(Debug, Clone)]
@@ -496,6 +496,13 @@ impl Known<'_> {
                 meet(fails, self.now.as_ref());
                 self.block(&l.then);
             }
+            HirExprKind::Block {
+                label_id: None,
+                block,
+            } if let Some(e) = &block.tail => {
+                block.stmts.iter().for_each(|s| self.statement(s));
+                self.condition(e, fails);
+            }
             _ => match self.flag(e) {
                 Some(flag) => self.test(e, flag, fails),
                 None => {
@@ -584,16 +591,29 @@ fn choice(s: &HirStmt) -> Option<&HirMatch> {
     (m.scrutinee.is_place() && !calls).then_some(m)
 }
 
-/// Whether the expression is a block without anything in it.
-fn is_empty(e: &HirExpr) -> bool {
-    match &e.kind {
-        HirExprKind::Unit => true,
-        HirExprKind::Block {
-            label_id: None,
-            block,
-        } => block.stmts.is_empty() && block.tail.iter().all(|e| is_empty(e)),
-        _ => false,
+/// Whether the statement is a match that only looks at a place and has nothing to do. `last` is
+/// the cleanup that it enters last, which is in force from there on.
+fn is_idle_match(s: &HirStmt, last: &mut Option<Option<CleanupId>>) -> bool {
+    fn is_idle(e: &HirExpr, last: &mut Option<Option<CleanupId>>) -> bool {
+        match &e.kind {
+            HirExprKind::Unit => true,
+            HirExprKind::Block {
+                label_id: None,
+                block,
+            } => {
+                for s in &block.stmts {
+                    let HirStmt::Cleanup(id) = s else {
+                        return false;
+                    };
+                    *last = Some(*id);
+                }
+                block.tail.iter().all(|e| is_idle(e, last))
+            }
+            _ => false,
+        }
     }
+    let m = choice(s).filter(|m| is_quiet(&m.scrutinee));
+    m.is_some_and(|m| m.arms.iter().all(|a| is_idle(&a.body, last)))
 }
 
 struct Change<'a> {
@@ -609,12 +629,15 @@ impl Change<'_> {
         let mut left = Vec::with_capacity(b.stmts.len());
         for s in &mut b.stmts {
             let decided = self.decided(s);
-            let had_effect = choice(s).is_some_and(|m| m.arms.iter().any(|a| !is_empty(&a.body)));
             if decided != Some(false) {
                 self.statement(s, decided == Some(true));
             }
-            let has_effect = || choice(s).is_none_or(|m| m.arms.iter().any(|a| !is_empty(&a.body)));
-            left.push(decided != Some(false) && (!had_effect || has_effect()));
+            let mut last = None;
+            let is_idle = is_idle_match(s, &mut last);
+            if let Some(id) = last.filter(|_| is_idle) {
+                *s = HirStmt::Cleanup(id);
+            }
+            left.push(decided != Some(false) && (!is_idle || last.is_some()));
         }
         if left.contains(&false) {
             let mut left = left.into_iter();

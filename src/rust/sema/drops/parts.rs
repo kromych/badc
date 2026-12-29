@@ -10,9 +10,7 @@ use super::moves::Step;
 use super::scopes::Drops;
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
-use crate::rust::sema::lower::{
-    binding, block, cast, hir, let_local, local, pat, stmt, unary, unit,
-};
+use crate::rust::sema::lower::{block, cast, hir, let_local, local, pat, stmt, unary, unit};
 use crate::rust::sema::typeck::capture::Step as Part;
 use crate::rust::span::Span;
 use crate::rust::types::*;
@@ -305,11 +303,12 @@ impl Drops<'_> {
             Step::Payload(variant, _) => Some(variant),
             _ => None,
         };
-        let mut arms = Vec::new();
+        let (mut arms, mut is_rest_dropped) = (Vec::new(), false);
         for (index, variant) in e.variants.iter().enumerate() {
             // The variants from which nothing moves are dropped as a whole.
             let mut split = v.parts.iter().filter_map(|(s, _)| of(s));
             if !v.parts.is_empty() && !split.any(|i| i == index) {
+                is_rest_dropped |= variant.fields.iter().any(|f| self.needs_drop(f.ty));
                 continue;
             }
             let (mut fields, mut steps) = (Vec::new(), Vec::new());
@@ -317,7 +316,12 @@ impl Drops<'_> {
                 if self.needs_drop(f.ty) {
                     let ty = self.sema.types.intern_ref(true, f.ty);
                     let id = self.temp("part", ty, span);
-                    fields.push((i, binding(id, true, f.ty, span)));
+                    let kind = HirPatKind::Binding {
+                        local: id,
+                        by: BindBy::Dropped,
+                        subpat: None,
+                    };
+                    fields.push((i, pat(kind, f.ty, span)));
                     let field = unary(UnaryOp::Deref, local(id, ty, span), f.ty);
                     steps.push(Action::Part(
                         field,
@@ -341,7 +345,7 @@ impl Drops<'_> {
         }
         if arms.len() < e.variants.len() {
             let mut rest = Vec::new();
-            if !v.parts.is_empty() {
+            if is_rest_dropped {
                 self.drop_call(place.clone(), &mut rest)?;
             }
             arms.push((pat(HirPatKind::Wildcard, v.ty, span), rest));

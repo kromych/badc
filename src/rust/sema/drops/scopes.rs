@@ -10,7 +10,7 @@ use crate::hash::HashMap;
 
 use super::Res;
 use super::known;
-use super::moves::{Moved, Moves, Path, Step, boxed, moved_parts, path};
+use super::moves::{Gone, Moved, Moves, Of, Path, Step, boxed, gone_parts, is_empty_after, path};
 use super::parts::{Cleanups, Value, assign, is_packed, when};
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
@@ -71,6 +71,8 @@ pub(super) struct Drops<'a> {
     pub cleanups: Cleanups,
     /// The variables that say whether a value is there.
     flags: Vec<LocalId>,
+    /// The number of the first variable that is a temporary of the drops.
+    first_temporary: u32,
 }
 
 /// The drops on a way out of some scopes, and what holds the value that leaves them.
@@ -115,6 +117,18 @@ impl Sema {
         }
         known::decide(f, &flags);
         Ok(())
+    }
+}
+
+/// The pattern that decides a condition alone.
+fn only_pattern(cond: &HirExpr) -> Option<&HirLet> {
+    match &cond.kind {
+        HirExprKind::Let(l) => Some(l),
+        HirExprKind::Block {
+            label_id: None,
+            block,
+        } => only_pattern(block.tail.as_ref()?),
+        _ => None,
     }
 }
 
@@ -269,7 +283,7 @@ pub(super) fn only_computes(e: &HirExpr) -> bool {
 }
 
 /// The same for the expression with all its parts.
-fn is_quiet(e: &HirExpr) -> bool {
+pub(super) fn is_quiet(e: &HirExpr) -> bool {
     let mut is_quiet = only_computes(e);
     e.each_part(&mut |part| is_quiet &= matches!(part, HirPart::Expr(e) if self::is_quiet(e)));
     is_quiet
@@ -365,6 +379,7 @@ impl<'a> Drops<'a> {
         };
         Self {
             sema,
+            first_temporary: locals.len() as u32,
             locals,
             awaits: None,
             moved: HashMap::default(),
@@ -661,14 +676,42 @@ impl<'a> Drops<'a> {
     fn moves_of(&mut self, pats: &[&HirPat]) -> Moved {
         let mut moved = Moved::default();
         for p in pats {
-            moved_parts(self.sema, p, &mut Vec::new(), &mut |steps| {
-                moved.note(steps)
-            });
+            gone_parts(
+                self.sema,
+                p,
+                Of::Variable,
+                &mut Vec::new(),
+                &mut |steps, gone| {
+                    if gone == Gone::Moved {
+                        moved.note(steps);
+                    }
+                },
+            );
         }
         moved
     }
 
-    /// Notes what `p`, which has matched, moved out of `place`, a part `of` a variable.
+    fn origin(&self, id: LocalId) -> Of {
+        match id.0 < self.first_temporary {
+            true => Of::Variable,
+            false => Of::Temporary,
+        }
+    }
+
+    /// If the temporary in `of` has nothing to drop where it is no match for `others`, notes that
+    /// in `out`.
+    fn note_empty(&mut self, of: &Option<Path>, others: &[&HirPat], out: &mut Vec<HirStmt>) {
+        if let Some(of @ (id, steps)) = of
+            && steps.is_empty()
+            && self.origin(*id) == Of::Temporary
+            && let ty = self.locals[id.0 as usize].ty
+            && is_empty_after(self.sema, ty, others)
+        {
+            self.mark(of, false, out);
+        }
+    }
+
+    /// Notes which parts of `place`, a part `of` a variable, are gone when `p` has matched.
     fn take_parts(
         &mut self,
         p: &HirPat,
@@ -679,10 +722,19 @@ impl<'a> Drops<'a> {
         let Some((id, steps)) = of.as_ref().filter(|(id, _)| self.values.contains_key(id)) else {
             return;
         };
+        let from = self.origin(*id);
         let mut ways: Vec<(HirPat, Vec<HirStmt>)> = Vec::new();
-        for p in p.alternatives() {
+        let alternatives = p.alternatives();
+        let is_one = alternatives.len() == 1;
+        for p in alternatives {
             let (mut found, mut steps) = (Vec::new(), steps.clone());
-            moved_parts(self.sema, &p, &mut steps, &mut |s| found.push(s.to_vec()));
+            gone_parts(self.sema, &p, from, &mut steps, &mut |s, gone| {
+                // That alone is not worth a test.
+                if gone == Gone::Moved || is_one {
+                    found.retain(|part: &Vec<Step>| !part.starts_with(s));
+                    found.push(s.to_vec());
+                }
+            });
             let mut marks = Vec::new();
             for steps in found {
                 self.mark(&(*id, steps), false, &mut marks);
@@ -897,8 +949,9 @@ impl<'a> Drops<'a> {
             let use_ = Use::of(&[&p], self.moves_of(&[&p]));
             let place = self.place(init, use_, out)?;
             self.extended = outer;
-            let mut after = Vec::new();
+            let (mut after, mut failed) = (Vec::new(), Vec::new());
             let of = path(self.sema, &place);
+            self.note_empty(&of, &[&p], &mut failed);
             self.take_parts(&p, &place, &of, &mut after);
             out.push(match otherwise {
                 None => HirStmt::Let {
@@ -909,7 +962,7 @@ impl<'a> Drops<'a> {
                 Some(b) => HirStmt::LetElse(Box::new(HirLetElse {
                     pat: p.clone(),
                     init: place,
-                    otherwise: self.otherwise(b, (scope, first))?,
+                    otherwise: self.otherwise(b, (scope, first), failed)?,
                     span,
                 })),
             });
@@ -925,8 +978,12 @@ impl<'a> Drops<'a> {
     /// The block after `else`, before which the temporaries of the statement are dropped. They
     /// are in a scope of their own, and in `scope` from the number `first` on if they live longer
     /// where the pattern matches.
-    fn otherwise(&mut self, b: HirBlock, (scope, first): (usize, usize)) -> Res<HirBlock> {
-        let mut stmts = Vec::new();
+    fn otherwise(
+        &mut self,
+        b: HirBlock,
+        (scope, first): (usize, usize),
+        mut stmts: Vec<HirStmt>,
+    ) -> Res<HirBlock> {
         let at = self.scopes.len() - 1;
         self.drop_items(at, 0, &mut stmts)?;
         let temporaries = self.scopes.pop();
@@ -1485,6 +1542,9 @@ impl<'a> Drops<'a> {
             let at = self.push(Kind::Temporaries);
             self.depth += 1;
             let cond = self.condition(cond)?;
+            if let Some(l) = only_pattern(&cond) {
+                self.note_empty(&path(self.sema, &l.scrutinee), &[&l.pat], &mut failed);
+            }
             let then_blk = self.block(then_blk, None)?;
             let last = self.end_of(at, then_blk.ty)?;
             self.drop_items(at, 0, &mut failed)?;
@@ -1542,7 +1602,7 @@ impl<'a> Drops<'a> {
         let around = self.cleanup();
         let of = path(self.sema, &place);
         self.depth += 1;
-        let mut arms = Vec::with_capacity(m.arms.len());
+        let mut arms: Vec<(HirMatchArm, bool)> = Vec::with_capacity(m.arms.len());
         for mut a in m.arms {
             let before = self.awaits.as_ref().map(Vec::len);
             let at = self.push(Kind::Block(None));
@@ -1555,6 +1615,11 @@ impl<'a> Drops<'a> {
             let mut own = Vec::new();
             if has_guard {
                 self.enter(self.cleanup(), &mut own);
+            }
+            if matches!(a.pat.kind, HirPatKind::Wildcard) {
+                let others = arms.iter().filter(|(a, _)| a.guard.is_none());
+                let others: Vec<&HirPat> = others.map(|(a, _)| &a.pat).collect();
+                self.note_empty(&of, &others, &mut own);
             }
             self.take_parts(&a.pat, &place, &of, &mut own);
             let names = a.pat.variables();

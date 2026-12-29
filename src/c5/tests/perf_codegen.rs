@@ -4683,6 +4683,36 @@ u8x16 load16(const unsigned char *p) {\n\
     m.finish();
 }
 
+/// A vector whose lanes a loop writes in several blocks starts from nothing
+/// too, and not from the vector of the iteration before: its first lane is a
+/// move that clears the others.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_vector_written_in_a_loop_starts_from_nothing() {
+    const SRC: &str = "typedef long long v2di __attribute__((vector_size(16)));\n\
+int sums(v2di *p, int n, const long long *k) {\n\
+    v2di v;\n\
+    for (int i = 0; i < n; i++) {\n\
+        v[0] = k[i];\n\
+        if (p[i][0] == k[i]) return i;\n\
+        v[1] = k[i + 1];\n\
+        p[i] += v;\n\
+    }\n\
+    return n;\n}\n";
+    let mut m = Misses::default();
+    // `mov v.d[0], x`, and `vpinsrq` with any lane.
+    let words = a64(SRC, "sums");
+    let into_old = |w: &&u32| *w & 0xFFFF_FC00 == 0x4E08_1C00;
+    m.expect(words.iter().filter(into_old).count() == 0, || {
+        format!("aarch64: {words:08x?}")
+    });
+    let insns = x64(SRC, "sums");
+    m.expect(insns.iter().all(|i| i.op != 0x3A22), || {
+        format!("x86-64: {insns:x?}")
+    });
+    m.finish();
+}
+
 /// The members of a structure of two 8-byte vectors, read back where it was
 /// built, are the vectors' registers: the copy of the structure moves each
 /// cell as an integer, and its bits come back to the vector file unchanged.

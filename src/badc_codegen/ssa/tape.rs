@@ -712,6 +712,43 @@ pub(crate) fn reorder(func: &mut FunctionSsa, order: &[ValueId]) {
     }
 }
 
+/// Take the phis that only phis read off the head of their blocks: such a
+/// phi moves nothing, but interferes with every value live there.
+pub(crate) fn drop_idle_phis(func: &mut FunctionSsa) {
+    let is_phi = |v: ValueId| matches!(func.insts.get(v as usize), Some(Inst::Phi { .. }));
+    let mut read = vec![false; func.insts.len()];
+    let mut work: Vec<ValueId> = Vec::new();
+    let mut reads = |v: ValueId, work: &mut Vec<ValueId>| {
+        if is_phi(v) && !core::mem::replace(&mut read[v as usize], true) {
+            work.push(v);
+        }
+    };
+    for inst in (func.insts.iter()).filter(|i| !matches!(i, Inst::Phi { .. })) {
+        inst.for_each_operand(|v| reads(v, &mut work));
+    }
+    for b in &func.blocks {
+        b.terminator.for_each_operand(|v| reads(v, &mut work));
+    }
+    while let Some(v) = work.pop() {
+        func.insts[v as usize].for_each_operand(|v| reads(v, &mut work));
+    }
+    let idle: Vec<ValueId> = (0..func.insts.len() as ValueId)
+        .filter(|&v| is_phi(v) && !read[v as usize])
+        .collect();
+    if idle.is_empty() {
+        return;
+    }
+    // A block starts with its phis.
+    let mut order: Vec<ValueId> = (0..func.insts.len() as ValueId).collect();
+    for b in &func.blocks {
+        let end = b.inst_range.clone().find(|&v| !is_phi(v));
+        let end = end.unwrap_or(b.inst_range.end);
+        order[b.inst_range.start as usize..end as usize].sort_by_key(|&v| !read[v as usize]);
+    }
+    idle.iter().for_each(|&v| func.blank(v as usize));
+    reorder(func, &order);
+}
+
 /// Erase only unused arithmetic and phis. Keep even a dead constant or
 /// address that the emitter might look up as part of another encoding.
 pub(crate) fn compact_dead(func: &mut FunctionSsa, force: bool) -> usize {
@@ -948,6 +985,37 @@ mod tests {
         assert!(matches!(f.insts[2], Inst::Load { addr: 1, .. }));
         assert!(matches!(f.insts[3], Inst::Binop { lhs: 2, rhs: 0, .. }));
         assert_eq!(compact_dead(&mut f, true), 0);
+    }
+
+    /// Two phis that read each other and nothing else does leave the head of
+    /// their block, where the phi between them stays.
+    #[test]
+    fn phis_that_only_phis_read_are_dropped() {
+        let phi = |entry, latch| Inst::Phi {
+            incoming: vec![(0, entry), (1, latch)],
+            kind: LoadKind::I64,
+        };
+        let mut f = func_with(
+            vec![
+                Inst::Imm(1),
+                Inst::Imm(2),
+                phi(0, 4),
+                phi(1, 5),
+                phi(0, 2),
+                add(3, 0),
+            ],
+            vec![
+                block(0..2, Terminator::Jmp(1)),
+                block(2..6, Terminator::Jmp(1)),
+            ],
+        );
+        drop_idle_phis(&mut f);
+        let Inst::Phi { incoming, .. } = &f.insts[2] else {
+            panic!("{:?}", f.insts);
+        };
+        assert_eq!(incoming[..], [(0, 1), (1, 5)]);
+        assert!(matches!(f.insts[3..5], [Inst::Imm(0), Inst::Imm(0)]));
+        assert!(matches!(f.insts[5], Inst::Binop { lhs: 2, rhs: 0, .. }));
     }
 
     /// One insertion renumbers the tape, the block ranges, the operands

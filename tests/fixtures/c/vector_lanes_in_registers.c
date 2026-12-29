@@ -119,6 +119,16 @@ FIRST(double, v4d, 2)
 FIRST(int, v8i, 0)
 FIRST(int, v8i, 4)
 
+// The second vector has all lanes of the first replaced, but nothing reads it
+// as a whole: the first one is stored with its own lanes.
+__attribute__((noinline)) long long turned(v2l *to, v2l a, v2l b) {
+    v2l v = {a[1], a[0]};
+    *to = v;
+    v2l w = v;
+    w[0] = b[1];
+    return w[0];
+}
+
 // A lane of the upper half, read from an object that was stored whole after
 // lanes of both halves were written.
 __attribute__((noinline)) void see(v8f *p) { p[0][0] += 1.0f; }
@@ -207,5 +217,7 @@ int main(void) {
     if (wrong_v8f_0() || wrong_v8f_4() || wrong_v8f_5()) return 27;
     if (wrong_v4d_0() || wrong_v4d_2() || wrong_v8i_0() || wrong_v8i_4()) return 28;
     if (upper_lane((v8f){1, 2, 3, 4, 5, 6, 7, 8}, 100, 200) != 16.0f) return 30;
+    v2l r;
+    if (turned(&r, (v2l){5, 6}, (v2l){7, 8}) != 8 || r[0] != 6 || r[1] != 5) return 29;
     return 0;
 }

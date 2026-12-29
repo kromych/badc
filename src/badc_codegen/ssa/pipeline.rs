@@ -1039,6 +1039,7 @@ pub(crate) static O: &[Pass] = &[
         run: |cx, funcs| {
             let max = cx.target.vector_register_bytes() as u8;
             super::pool::for_each_mut(funcs, |f| {
+                super::vector_slots::drop_covered_vectors(f);
                 super::vector_slots::form_splats(f, max);
                 super::vector_slots::clear_zero_lanes(f);
                 super::vector_slots::form_parts(f);

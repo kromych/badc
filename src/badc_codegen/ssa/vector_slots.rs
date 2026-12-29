@@ -166,7 +166,7 @@ fn through_copy(func: &FunctionSsa, uses: &[u32], v: ValueId) -> ValueId {
 /// The bottom of a run of lane or 128-bit part inserts that `inst` tops and
 /// that writes every byte of its vector, each insert below `inst` read by
 /// the next alone: the vector under that bottom insert is overwritten
-/// everywhere.
+/// everywhere. A run is followed through a bounded number of inserts.
 pub(crate) fn covered_bottom(func: &FunctionSsa, uses: &[u32], inst: &Inst) -> Option<ValueId> {
     let &Inst::VecInsert {
         vec,
@@ -190,7 +190,7 @@ pub(crate) fn covered_bottom(func: &FunctionSsa, uses: &[u32], inst: &Inst) -> O
     let lanes = |off: u8, kind| width(kind).map(|n| ((1u64 << n) - 1) << off);
     let mut covered = lanes(off, kind)?;
     let mut below = through_copy(func, uses, vec);
-    loop {
+    for _ in 0..256 {
         let &Inst::VecInsert {
             vec,
             off,
@@ -210,6 +210,7 @@ pub(crate) fn covered_bottom(func: &FunctionSsa, uses: &[u32], inst: &Inst) -> O
         }
         below = through_copy(func, uses, vec);
     }
+    None
 }
 
 /// [`run_for_target`] with 8-byte vector cells promoted.
@@ -449,6 +450,44 @@ pub(crate) fn form_splats(func: &mut FunctionSsa, max: u8) {
             }
         }
     }
+}
+
+/// The vector under each run of inserts that writes every byte of it
+/// ([`covered_bottom`]) as one of no value, without the phis that only such
+/// runs read.
+pub(crate) fn drop_covered_vectors(func: &mut FunctionSsa) {
+    if !(func.insts.iter()).any(|i| matches!(i, Inst::VecInsert { .. })) {
+        return;
+    }
+    let uses = super::operands::compute_use_counts(func);
+    // The counts leave out what an unread insert reads.
+    let read = (func.insts.iter().zip(uses.iter())).filter(|&(_, &n)| n > 0);
+    let reads_value = |&v: &ValueId| match func.insts[v as usize] {
+        Inst::VecInsert { vec, .. } => {
+            !matches!(func.insts[vec as usize], Inst::Undef | Inst::Imm(0))
+        }
+        _ => false,
+    };
+    let bottoms: BTreeSet<ValueId> = read
+        .filter_map(|(inst, _)| covered_bottom(func, &uses, inst))
+        .filter(reads_value)
+        .collect();
+    if bottoms.is_empty() {
+        return;
+    }
+    let undefined = |&v: &ValueId| Insertion {
+        at: At::Before(v),
+        inst: Inst::Undef,
+        is_f32: false,
+        copy_of: None,
+    };
+    let rw = insert(func, &bottoms.iter().map(undefined).collect::<Vec<_>>());
+    for (&v, &nothing) in bottoms.iter().zip(&rw.ids) {
+        if let Inst::VecInsert { vec, .. } = &mut func.insts[rw.remap[v as usize] as usize] {
+            *vec = nothing;
+        }
+    }
+    super::tape::drop_idle_phis(func);
 }
 
 /// Each chain of lane inserts writing every lane of a vector, some of them
@@ -2192,6 +2231,78 @@ mod tests {
         assert!(same_value(&f, 1, 2, 3));
         f.cmp32 = alloc::vec![false, true, false].into();
         assert!(!same_value(&f, 1, 2, 3));
+    }
+
+    /// A run of inserts over every lane does not read the vector it starts
+    /// from, here the one of the iteration before. A run over some lanes does.
+    #[test]
+    fn a_vector_written_in_every_lane_starts_from_nothing() {
+        use crate::badc_codegen::ir::{Block, Terminator};
+        let start = |second_lane| {
+            let insert = |vec, value, off| Inst::VecInsert {
+                vec,
+                value,
+                off,
+                kind: StoreKind::I64,
+                bytes: 16,
+            };
+            let block = |inst_range, terminator| Block {
+                start_pc: 0,
+                term_src: Default::default(),
+                inst_range,
+                terminator,
+            };
+            let mut f = FunctionSsa {
+                insts: alloc::vec![
+                    Inst::VecConst {
+                        imm: 1,
+                        kind: StoreKind::I64,
+                        bytes: 16,
+                    },
+                    Inst::ParamRef {
+                        idx: 0,
+                        kind: LoadKind::I64,
+                    },
+                    Inst::Phi {
+                        incoming: alloc::vec![(0, 0), (1, 4)],
+                        kind: LoadKind::V128,
+                    },
+                    insert(2, 1, 0),
+                    insert(3, 1, second_lane),
+                    Inst::VecExtract {
+                        vec: 4,
+                        off: 8,
+                        kind: LoadKind::I64,
+                        bytes: 16,
+                    },
+                ]
+                .into(),
+                blocks: alloc::vec![
+                    block(0..2, Terminator::Jmp(1)),
+                    block(
+                        2..6,
+                        Terminator::Bz {
+                            cond: 5,
+                            target: 1,
+                            fall_through: 2,
+                        },
+                    ),
+                    block(6..6, Terminator::Return(Some(5))),
+                ]
+                .into(),
+                ..Default::default()
+            };
+            drop_covered_vectors(&mut f);
+            let start = f.insts.iter().find_map(|i| match i {
+                Inst::VecInsert { vec, off: 0, .. } => Some(f.insts[*vec as usize].clone()),
+                _ => None,
+            });
+            let phis = (f.insts.iter()).filter(|i| matches!(i, Inst::Phi { .. }));
+            (start, phis.count())
+        };
+        let (every, some) = (start(8), start(0));
+        assert!(matches!(every, (Some(Inst::Undef), 0)), "{every:?}");
+        assert!(matches!(some, (Some(Inst::Phi { .. }), 1)), "{some:?}");
     }
 
     /// The lanes read of a loaded vector are loads of their own, each lane

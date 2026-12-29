@@ -6,7 +6,7 @@ use badc::zig::{
     BuildMode, CompileOptions, GraphBuilder, GraphError, LineMap, Loaded, Loader, OutputMode,
     ZigError, added_module, compile_graph,
 };
-use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
+use badc::{NativeOptions, OnDemandSources, OutputKind};
 
 use super::args::{Cli, ZigModuleArg};
 use super::diag::{eprint_diagnostic, eprint_diagnostics, rendered};
@@ -396,28 +396,7 @@ fn run_zig_in_process(
     }
     let sources =
         OnDemandSources::new(program.target, front).with_required(cli.link.required.clone());
-    let mut vm = Vm::with_sources(program, badc::StdHost::default(), &sources).with_args(prog_args);
-    if cli.track_pointers {
-        vm = vm.with_pointer_tracking();
-    }
-    if cli.trace {
-        vm = vm.with_trace();
-    }
-    if cli.codegen.dump_ssa {
-        eprint!("{}", vm.ssa_dump());
-    }
-    match vm.run() {
-        Ok(res) => {
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
-            let _ = std::io::stderr().flush();
-            std::process::exit(res as i32);
-        }
-        Err(e) => {
-            eprint_diagnostic(e);
-            std::process::exit(1);
-        }
-    }
+    super::vm::interpret(cli, program, &sources, prog_args)
 }
 
 fn zig_reloc_options(cli: &Cli, pic_link: bool) -> NativeOptions {

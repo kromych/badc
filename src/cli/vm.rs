@@ -121,7 +121,18 @@ pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) ->
     );
     let sources =
         OnDemandSources::new(program.target, front).with_required(cli.link.required.clone());
-    let mut vm = Vm::with_sources(program, badc::StdHost::default(), &sources).with_args(c_args);
+    interpret(cli, program, &sources, c_args)
+}
+
+/// Run `program` in the interpreter with the checks and the output that the command line
+/// asks for, and end with its status.
+pub(super) fn interpret(
+    cli: &Cli,
+    program: badc::Program,
+    sources: &OnDemandSources,
+    args: Vec<String>,
+) -> ! {
+    let mut vm = Vm::with_sources(program, badc::StdHost::default(), sources).with_args(args);
     if cli.track_pointers {
         vm = vm.with_pointer_tracking();
     }

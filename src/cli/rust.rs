@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use badc::rust::hir::HirGlobalDef;
 use badc::rust::links::{LinkKind, NativeLink};
 use badc::rust::{CompileOptions, HirProgram, LibraryFile, LibrarySources, analyze_graph};
-use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
+use badc::{NativeOptions, OnDemandSources, OutputKind};
 
 use super::args::Cli;
 use super::diag::{eprint_diagnostic, rendered};
@@ -387,25 +387,7 @@ fn run_rust_in_process(
     }
     let sources =
         OnDemandSources::new(program.target, front).with_required(cli.link.required.clone());
-    let mut vm = Vm::with_sources(program, badc::StdHost::default(), &sources).with_args(prog_args);
-    if cli.track_pointers {
-        vm = vm.with_pointer_tracking();
-    }
-    if cli.trace {
-        vm = vm.with_trace();
-    }
-    match vm.run() {
-        Ok(res) => {
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
-            let _ = std::io::stderr().flush();
-            std::process::exit(res as i32);
-        }
-        Err(e) => {
-            eprint_diagnostic(e);
-            std::process::exit(1);
-        }
-    }
+    super::vm::interpret(cli, program, &sources, prog_args)
 }
 
 /// The levels of the warnings about code. `#[inline(always)]` is a hint (Reference,

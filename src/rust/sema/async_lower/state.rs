@@ -10,6 +10,7 @@
 //! What is needed while the coroutine waits is in its state. What a panic drops, the coroutine
 //! drops as well if it is dropped while it waits.
 
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 use crate::rust::ast::BinOpKind;
@@ -48,11 +49,21 @@ struct Target {
     label: LabelId,
     /// How many scopes are open around it.
     depth: usize,
-    /// The first stretch of a loop.
-    head: Option<usize>,
-    /// The stretches from which jumps go behind it, and where these write its value.
-    left: Vec<usize>,
+    /// Where jumps behind it write its value.
     value: Ranges,
+    breaks: Ways,
+    continues: Ways,
+}
+
+/// The ways out to one place, by the stretches that lead there.
+#[derive(Default)]
+struct Ways {
+    /// Those that go on with each part.
+    begun: Vec<Vec<usize>>,
+    /// Those that go behind all of them.
+    left: Vec<usize>,
+    /// The variables whose scopes end behind the parts.
+    open: BTreeSet<LocalId>,
 }
 
 struct Text<'a> {
@@ -73,6 +84,7 @@ struct Text<'a> {
     scopes: Vec<Vec<LocalId>>,
     is_open: Vec<bool>,
     targets: Vec<Target>,
+    returns: Ways,
     /// Where values are written to the variables.
     written: Vec<Ranges>,
     awaited: Vec<Places>,
@@ -100,6 +112,7 @@ pub(super) fn kept(sema: &Sema, f: &HirFn, meta: &HirAsyncMeta) -> Kept {
         scopes: alloc::vec![Vec::new()],
         is_open: alloc::vec![false; count],
         targets: Vec::new(),
+        returns: Ways::default(),
         written: alloc::vec![Vec::new(); count],
         awaited: alloc::vec![Places::default(); meta.await_points.len()],
     };
@@ -110,6 +123,9 @@ pub(super) fn kept(sema: &Sema, f: &HirFn, meta: &HirAsyncMeta) -> Kept {
     }
     if !meta.await_points.is_empty() {
         text.block(&f.body, None);
+        text.leave();
+        let returns = core::mem::take(&mut text.returns);
+        text.ways_out(&f.returns, returns);
     }
     text.leave();
     let flow = Flow::of(&text.stretches, &f.cleanups);
@@ -132,6 +148,21 @@ pub(super) fn kept(sema: &Sema, f: &HirFn, meta: &HirAsyncMeta) -> Kept {
             .collect(),
         captures: captures.map(|id| of(id.0)).collect(),
         awaited: text.awaited,
+    }
+}
+
+impl Ways {
+    /// The stretch `here` begins with the part `exit`, or goes behind all parts if there is none.
+    fn begin(&mut self, exit: Option<ExitId>, here: Option<usize>, open: Vec<LocalId>) {
+        let Some(ExitId(at)) = exit else {
+            return self.left.extend(here);
+        };
+        let at = at as usize;
+        if self.begun.len() <= at {
+            self.begun.resize_with(at + 1, Vec::new);
+        }
+        self.begun[at].extend(here);
+        self.open.extend(open);
     }
 }
 
@@ -252,36 +283,72 @@ impl Text<'_> {
         ids.iter().for_each(|id| self.act(*id, Act::End));
     }
 
-    fn target(&mut self, label: LabelId, head: Option<usize>) {
+    fn target(&mut self, label: LabelId) {
         self.targets.push(Target {
             label,
             depth: self.scopes.len(),
-            head,
-            left: Vec::new(),
             value: Vec::new(),
+            breaks: Ways::default(),
+            continues: Ways::default(),
         });
     }
 
-    /// Goes on behind the innermost target, whose value can be written at `to`.
-    fn behind(&mut self, to: Option<&mut Ranges>) {
+    /// Goes on behind the innermost target, which `exits` leave. Its value can be written at `to`.
+    fn behind(&mut self, exits: &HirExits, to: Option<&mut Ranges>) {
         let here = self.leave();
         let Some(mut target) = self.targets.pop() else {
             return;
         };
-        target.left.extend(here);
-        self.after(&target.left);
+        let mut left = self.ways_out(exits, target.breaks);
+        left.extend(here);
+        self.after(&left);
         if let Some(to) = to {
             to.append(&mut target.value);
         }
     }
 
-    /// Leaves the scopes in the target `label`. Returns the present stretch and the target.
-    fn jump(&mut self, label: LabelId) -> (Option<usize>, &mut Target) {
+    /// Leaves the scopes in the target `label`, by the part `exit` of the ways out if there is
+    /// one. Returns the target.
+    fn jump(&mut self, label: LabelId, is_turn: bool, exit: Option<ExitId>) -> &mut Target {
         let at = self.targets.iter().rposition(|t| t.label == label);
         let at = at.expect("a jump names a block around it");
         let open = self.scopes[self.targets[at].depth..].concat();
-        self.end(&open);
-        (self.leave(), &mut self.targets[at])
+        if exit.is_none() {
+            self.end(&open);
+        }
+        let here = self.leave();
+        let target = &mut self.targets[at];
+        let ways = match is_turn {
+            true => &mut target.continues,
+            false => &mut target.breaks,
+        };
+        ways.begin(exit, here, open);
+        target
+    }
+
+    /// Visits the ways out. Returns the stretches behind them.
+    fn ways_out(&mut self, exits: &HirExits, mut ways: Ways) -> Vec<usize> {
+        ways.begun.resize_with(exits.list.len(), Vec::new);
+        let mut last = Vec::new();
+        for (i, exit) in exits.list.iter().enumerate().rev() {
+            let from = core::mem::take(&mut ways.begun[i]);
+            if from.is_empty() {
+                continue;
+            }
+            self.after(&from);
+            self.block(&exit.block, None);
+            let here = self.leave();
+            match exit.next {
+                Some(id) => ways.begun[id.0 as usize].extend(here),
+                None => last.extend(here),
+            }
+        }
+        if !last.is_empty() {
+            self.after(&last);
+            ways.open.iter().for_each(|id| self.act(*id, Act::End));
+            ways.left.extend(self.leave());
+        }
+        ways.left
     }
 
     /// Visits a block, and notes in `to` where its value can be written.
@@ -368,49 +435,51 @@ impl Text<'_> {
                 self.waited = self.step();
                 return self.note(to, self.waited);
             }
-            K::Block {
-                label_id: None,
-                block,
-            } => return self.block(block, to),
-            K::Block {
-                label_id: Some(label),
-                block,
-            } => {
+            K::Block(block) => return self.block(block, to),
+            K::Labeled(l) => {
                 let around = self.cleanup();
-                self.target(*label, None);
-                self.block(block, to.as_deref_mut());
-                self.behind(to);
+                self.target(l.label);
+                self.block(&l.block, to.as_deref_mut());
+                self.behind(&l.breaks, to);
                 return self.enter(around);
             }
-            K::Loop { label_id, body } => {
+            K::Loop(l) => {
                 let (before, around) = (Vec::from_iter(self.leave()), self.cleanup());
                 self.after(&before);
                 let head = self.here;
-                self.target(*label_id, head);
-                self.block(body, None);
-                if let Some(here) = self.leave() {
-                    self.stretches[here].next.extend(head);
+                self.target(l.label);
+                self.block(&l.body, None);
+                let mut again = Vec::from_iter(self.leave());
+                if let Some(target) = self.targets.last_mut() {
+                    let ways = core::mem::take(&mut target.continues);
+                    again.extend(self.ways_out(&l.continues, ways));
                 }
-                self.behind(to);
+                for i in again {
+                    self.stretches[i].next.extend(head);
+                }
+                self.behind(&l.breaks, to);
                 return self.enter(around);
             }
-            K::Break { label_id, value } => {
+            K::Break { label, value, exit } => {
                 let mut written = Vec::new();
                 if let Some(e) = value {
                     self.expr(e, Some(&mut written));
                 }
-                let (here, target) = self.jump(*label_id);
-                target.left.extend(here);
+                let target = self.jump(*label, false, *exit);
                 target.value.append(&mut written);
                 return;
             }
-            K::Continue { label_id } => {
-                let (here, target) = self.jump(*label_id);
-                let head = target.head;
-                if let Some(here) = here {
-                    self.stretches[here].next.extend(head);
-                }
+            K::Continue { label, exit } => {
+                self.jump(*label, true, *exit);
                 return;
+            }
+            K::Return { value, exit } => {
+                if let Some(e) = value {
+                    self.expr(e, None);
+                    self.is_read(e);
+                }
+                let here = self.leave();
+                return self.returns.begin(*exit, here, Vec::new());
             }
             K::Then(t) => {
                 self.expr(&t.value, to.as_deref_mut());
@@ -492,7 +561,7 @@ impl Text<'_> {
                         self.expr(e, None);
                         parts.push(e);
                     }
-                    HirPart::Block(_) | HirPart::Pat(_) => {
+                    HirPart::Block(_) | HirPart::Pat(_) | HirPart::Held(_) => {
                         unreachable!("only what is above has branches and names")
                     }
                 });
@@ -540,10 +609,7 @@ impl Text<'_> {
                 self.block(&l.then, None);
             }
             HirExprKind::Scope(e) | HirExprKind::Extended(e) => self.condition(e, fails),
-            HirExprKind::Block {
-                label_id: None,
-                block,
-            } if let Some(e) = &block.tail => {
+            HirExprKind::Block(block) if let Some(e) = &block.tail => {
                 block.stmts.iter().for_each(|s| self.statement(s));
                 self.condition(e, fails);
             }
@@ -619,7 +685,8 @@ fn source_of(e: &HirExpr) -> Option<LocalId> {
         | HirExprKind::Extended(e)
         | HirExprKind::Cast { expr: e } => source_of(e),
         HirExprKind::Then(t) => source_of(&t.value),
-        HirExprKind::Block { block, .. } => source_of(block.tail.as_ref()?),
+        HirExprKind::Block(block) => source_of(block.tail.as_ref()?),
+        HirExprKind::Labeled(l) => source_of(l.block.tail.as_ref()?),
         _ => variable_of(e),
     }
 }

@@ -266,16 +266,12 @@ impl Lowerer<'_> {
                 };
             }
             // `[x; 0]` with an `x` that is evaluated. The array itself is a constant.
-            HirExprKind::Block {
-                label_id: None,
-                mut block,
-            } if !block.stmts.is_empty() && is_empty_array(block.tail.as_deref()) => {
+            HirExprKind::Block(mut block)
+                if !block.stmts.is_empty() && is_empty_array(block.tail.as_deref()) =>
+            {
                 block.tail = block.tail.map(|e| Box::new(self.addr_of(*e, mutable)));
                 block.ty = ty;
-                let kind = HirExprKind::Block {
-                    label_id: None,
-                    block,
-                };
+                let kind = HirExprKind::Block(block);
                 return HirExpr { kind, ty, ..e };
             }
             kind => HirExpr { kind, ..e },

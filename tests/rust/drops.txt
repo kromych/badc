@@ -1388,3 +1388,150 @@ fn main() {
 }
 -- error
 6:10 use of moved value: `d`
+== jumps with the same target share the drops of what they leave
+use std::cell::RefCell;
+
+thread_local!(static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
+
+struct D(&'static str);
+
+impl Drop for D {
+    fn drop(&mut self) {
+        LOG.with(|l| l.borrow_mut().push(self.0.to_string()));
+    }
+}
+
+fn step(at: u32, stop: u32) -> Result<u32, String> {
+    if at == stop { Err(format!("stop {at}")) } else { Ok(at) }
+}
+
+// Values that are there, moved, or moved on one path only.
+fn returns(stop: u32, moves: bool) -> Result<D, String> {
+    let _a = D("a");
+    step(1, stop)?;
+    let b = D("b");
+    step(2, stop)?;
+    let c = D("c");
+    let d;
+    if moves {
+        drop(b);
+    }
+    step(3, stop)?;
+    d = D("d");
+    step(4, stop)?;
+    let _pair = (D("e"), step(5, stop)?, D("f"));
+    let list = (D("g"), { step(6, stop)?; D("h") });
+    step(7, stop)?;
+    drop(c);
+    step(8, stop)?;
+    let (_, h) = list;
+    step(9, stop)?;
+    drop(d);
+    Ok(h)
+}
+
+fn turns(stop: u32) -> u32 {
+    let _outer = D("outer");
+    let mut sum = 0;
+    'all: for i in 0..4 {
+        let _i = D("i");
+        for j in 0..3 {
+            let first = D("first");
+            if j == 1 {
+                continue;
+            }
+            let _second = D("second");
+            match i * 3 + j {
+                n if n == stop => break 'all,
+                3 => continue 'all,
+                5 => {
+                    drop(first);
+                    break;
+                }
+                n => sum += n,
+            }
+            if sum > 20 {
+                return sum;
+            }
+        }
+        sum += 1;
+    }
+    sum
+}
+
+fn labeled(n: u32) -> (D, u32) {
+    let kept = D("kept");
+    let value = 'out: {
+        let x = D("x");
+        if n == 0 {
+            break 'out x;
+        }
+        let _y = D("y");
+        if n == 1 {
+            break 'out x;
+        }
+        if n == 2 {
+            break 'out D("new");
+        }
+        if n == 3 {
+            return (kept, 3);
+        }
+        x
+    };
+    (value, n)
+}
+
+fn show(what: &str, value: impl std::fmt::Debug) {
+    let log = LOG.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    println!("{what}: {value:?} after {}", log.join(" "));
+}
+
+fn main() {
+    for moves in [false, true] {
+        for stop in 1..=10 {
+            let r = returns(stop, moves).map(|d| d.0);
+            show("returns", r);
+        }
+    }
+    for stop in [0, 2, 6, 7, 99] {
+        let sum = turns(stop);
+        show("turns", sum);
+    }
+    for n in 0..=4 {
+        let (d, n) = labeled(n);
+        let name = d.0;
+        drop(d);
+        show("labeled", (name, n));
+    }
+}
+-- prints
+returns: Err("stop 1") after a
+returns: Err("stop 2") after b a
+returns: Err("stop 3") after c b a
+returns: Err("stop 4") after d c b a
+returns: Err("stop 5") after e d c b a
+returns: Err("stop 6") after g e f d c b a
+returns: Err("stop 7") after g h e f d c b a
+returns: Err("stop 8") after c g h e f d b a
+returns: Err("stop 9") after c h g e f d b a
+returns: Ok("h") after c d g e f b a h
+returns: Err("stop 1") after a
+returns: Err("stop 2") after b a
+returns: Err("stop 3") after b c a
+returns: Err("stop 4") after b d c a
+returns: Err("stop 5") after b e d c a
+returns: Err("stop 6") after b g e f d c a
+returns: Err("stop 7") after b g h e f d c a
+returns: Err("stop 8") after b c g h e f d a
+returns: Err("stop 9") after b c h g e f d a
+returns: Ok("h") after b c d g e f a h
+turns: 0 after second first i outer
+turns: 0 after second first first second first i outer
+turns: 3 after second first first second first i second first i second first i outer
+turns: 27 after second first first second first i second first i second first first second first i second first i outer
+turns: 27 after second first first second first i second first i second first first second first i second first i outer
+labeled: ("x", 0) after kept x
+labeled: ("x", 1) after y kept x
+labeled: ("new", 2) after y x kept new
+labeled: ("kept", 3) after y x kept
+labeled: ("x", 4) after y kept x

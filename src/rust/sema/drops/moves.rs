@@ -400,7 +400,7 @@ impl<'a> Moves<'a> {
             _ => e.each_part(&mut |part| match part {
                 HirPart::Expr(e) => self.value(e),
                 HirPart::Block(b) => self.block(b),
-                HirPart::Pat(_) => {}
+                HirPart::Pat(_) | HirPart::Held(_) => {}
             }),
         }
     }

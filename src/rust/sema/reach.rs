@@ -163,6 +163,7 @@ impl Walk<'_> {
             HirPart::Expr(e) => self.visit_expr(e),
             HirPart::Block(b) => self.visit_block(b),
             HirPart::Pat(p) => self.visit_pat(p),
+            HirPart::Held(held) => self.function(held.drop_fn),
         }
     }
 
@@ -219,7 +220,7 @@ impl Walk<'_> {
                 point.drop_fn.into_iter().for_each(|f| self.function(f));
             }
         }
-        f.blocks().for_each(|b| self.visit_block(b));
+        f.each_part(&mut |part| self.visit_part(part));
     }
 }
 

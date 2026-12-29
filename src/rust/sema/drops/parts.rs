@@ -402,10 +402,11 @@ impl Drops<'_> {
             TY_USIZE,
             span,
         );
-        let label_id = self.sema.fresh_label_id();
+        let label = self.sema.fresh_label_id();
         let done = HirExprKind::Break {
-            label_id,
+            label,
             value: None,
+            exit: None,
         };
         let is_done = HirExprKind::Binary {
             op: BinOpKind::Ge,
@@ -432,11 +433,11 @@ impl Drops<'_> {
         ];
         let element = unary(UnaryOp::Deref, local(at, ty, span), elem);
         self.drop_call(element, &mut stmts)?;
-        let body = Box::new(HirBlock {
+        let body = HirBlock {
             stmts,
             ..HirBlock::empty(span)
-        });
-        let kind = HirExprKind::Loop { label_id, body };
+        };
+        let kind = HirExprKind::endless(label, body);
         out.push(stmt(hir(kind, TY_UNIT, span)));
         Ok(())
     }

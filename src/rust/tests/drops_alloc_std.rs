@@ -1,7 +1,47 @@
 //! Drop glue, atomics, `Box`/`Vec`/`String`/`Rc`/`Deref`, core surface,
 //! and `std` collections, sync, I/O, path, TLS, and macro tests.
 
-use super::run_rust_both;
+use super::*;
+
+/// A function that can be left at many places, with more values at each, drops them in code that
+/// grows with their number and not with its square.
+#[test]
+fn ways_out_share_their_drops() {
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
+    if reference::requested() {
+        return;
+    }
+    let size = |step: &str, values: usize| {
+        let steps = (0..values).map(|i| step.replace('@', &i.to_string()));
+        let steps: alloc::string::String = steps.collect();
+        let src = format!(
+            "fn part(i: u32) -> Result<Box<u32>, u32> {{
+                if i < 1000 {{ Ok(Box::new(i)) }} else {{ Err(i) }}
+            }}
+            #[unsafe(no_mangle)]
+            pub fn work(turns: u32) -> Result<u32, u32> {{
+                for _ in 0..turns {{ {steps} }}
+                Ok(1)
+            }}
+            fn main() {{ let _ = work(2); }}"
+        );
+        let opts = CompileOptions::default().with_target(Target::LinuxX64);
+        let prog = compile_source_with_options(&src, &opts).expect("compiles");
+        let funcs = produce_ssa_funcs(&prog, Target::LinuxX64, false, true).expect("ssa");
+        let work = funcs.iter().find(|f| f.name == "work");
+        work.expect("the function").insts.len()
+    };
+    with_large_stack(move || {
+        for step in [
+            "let v@ = part(@)?; ",
+            "let v@ = part(@)?; if *v@ == 70 { break; } ",
+            "let v@ = part(@); if v@.is_err() { continue; } ",
+        ] {
+            let (few, many) = (size(step, 40), size(step, 80));
+            assert!(many < few * 5 / 2, "{step}: {few} and {many}");
+        }
+    });
+}
 
 #[test]
 fn drop_glue_order_flags_temporaries_and_atomics() {

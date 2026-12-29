@@ -457,8 +457,33 @@ pub struct HirFn {
     pub locals: Vec<HirLocal>,
     pub body: HirBlock,
     pub cleanups: Vec<HirCleanup>,
+    /// The ways out by `return`.
+    pub returns: HirExits,
     pub async_meta: Option<HirAsyncMeta>,
     pub span: Span,
+}
+
+/// The ways out of a function, a block, or the turn of a loop on which values are dropped. Each
+/// drops the values that are there, the last one first, and all that have the same ones left to
+/// drop go on together.
+#[derive(Debug, Clone, Default)]
+pub struct HirExits {
+    /// One that another one goes on with was made before it.
+    pub list: Vec<HirExit>,
+}
+
+/// The index of a part of the ways out, which begins with the drop of one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ExitId(pub u32);
+
+#[derive(Debug, Clone)]
+pub struct HirExit {
+    /// Drops the value.
+    pub block: HirBlock,
+    /// How a panic in it drops the value that leaves.
+    pub held: Option<HirHeld>,
+    /// Goes on with that, or leaves.
+    pub next: Option<ExitId>,
 }
 
 /// The index of one of the cleanups of a function.
@@ -476,15 +501,6 @@ pub struct HirCleanup {
 }
 
 impl HirFn {
-    /// The body, what a panic runs, and what drops a coroutine that has not started.
-    pub fn blocks(&self) -> impl Iterator<Item = &HirBlock> {
-        let cleanups = self.cleanups.iter().map(|c| &c.block);
-        let unresumed = self.async_meta.iter().map(|meta| &meta.unresumed);
-        core::iter::once(&self.body)
-            .chain(cleanups)
-            .chain(unresumed)
-    }
-
     pub fn symbol(&self) -> String {
         self.head.symbol(self.id)
     }
@@ -503,6 +519,7 @@ impl HirFn {
                 span,
             },
             cleanups: Vec::new(),
+            returns: HirExits::default(),
             async_meta: None,
             span,
         }
@@ -516,6 +533,14 @@ impl HirFn {
     pub fn take(&mut self) -> Self {
         let left = Self::without_body(self.id, Rc::clone(&self.head), self.ret, self.span);
         core::mem::replace(self, left)
+    }
+
+    /// The same, but leaves what its callers need.
+    pub fn take_code(&mut self) -> Self {
+        let params = self.params.clone();
+        let f = self.take();
+        self.params = params;
+        f
     }
 }
 
@@ -1284,7 +1309,7 @@ impl HirExpr {
                 || match part {
                     HirPart::Expr(e) => e.any(f),
                     HirPart::Block(b) => b.any(f),
-                    HirPart::Pat(_) => false,
+                    HirPart::Pat(_) | HirPart::Held(_) => false,
                 };
         });
         found
@@ -1382,10 +1407,7 @@ impl HirExpr {
             | HirExprKind::Transmute(expr)
             | HirExprKind::Scope(expr)
             | HirExprKind::Extended(expr) => expr.source(types),
-            HirExprKind::Block {
-                label_id: None,
-                block,
-            } => block.source(types),
+            HirExprKind::Block(block) => block.source(types),
             _ => Source::Own,
         }
     }
@@ -1456,6 +1478,22 @@ pub struct HirAwait {
     pub await_idx: u32,
 }
 
+/// A block that `break` can leave.
+#[derive(Debug, Clone)]
+pub struct HirLabeled {
+    pub label: LabelId,
+    pub block: HirBlock,
+    pub breaks: HirExits,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirLoop {
+    pub label: LabelId,
+    pub body: HirBlock,
+    pub breaks: HirExits,
+    pub continues: HirExits,
+}
+
 /// A value that is kept while the block `last` runs.
 #[derive(Debug, Clone)]
 pub struct HirThen {
@@ -1465,7 +1503,7 @@ pub struct HirThen {
 }
 
 /// How a panic drops the value that is kept.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HirHeld {
     pub drop_fn: FnId,
     /// What is in force after the block. A panic in it runs the cleanups up to this one, then
@@ -1541,29 +1579,28 @@ pub enum HirExprKind {
     VaStart,
     /// Takes the next one from the `VaList` that the reference points to.
     VaArg(Box<HirExpr>),
-    Block {
-        label_id: Option<LabelId>,
-        block: Box<HirBlock>,
-    },
+    Block(Box<HirBlock>),
+    Labeled(Box<HirLabeled>),
     If {
         cond: Box<HirExpr>,
         then_blk: Box<HirBlock>,
         else_expr: Option<Box<HirExpr>>,
     },
     Match(Box<HirMatch>),
-    Loop {
-        label_id: LabelId,
-        body: Box<HirBlock>,
-    },
+    Loop(Box<HirLoop>),
+    /// The jumps run the part of the ways out `exit` first, which is one of what they leave.
     Break {
-        label_id: LabelId,
+        label: LabelId,
         value: Option<Box<HirExpr>>,
+        exit: Option<ExitId>,
     },
     Continue {
-        label_id: LabelId,
+        label: LabelId,
+        exit: Option<ExitId>,
     },
     Return {
         value: Option<Box<HirExpr>>,
+        exit: Option<ExitId>,
     },
     Unary {
         op: UnaryOp,
@@ -1699,16 +1736,67 @@ pub enum HirPart<'a> {
     Expr(&'a HirExpr),
     Block(&'a HirBlock),
     Pat(&'a HirPat),
+    /// What a panic in the block before it drops.
+    Held(&'a HirHeld),
 }
 
 pub enum HirPartMut<'a> {
     Expr(&'a mut HirExpr),
     Block(&'a mut HirBlock),
     Pat(&'a mut HirPat),
+    Held(&'a mut HirHeld),
+}
+
+impl HirExprKind {
+    /// A block that `break` can leave.
+    pub fn labeled(label: LabelId, block: HirBlock) -> Self {
+        let breaks = HirExits::default();
+        Self::Labeled(Box::new(HirLabeled {
+            label,
+            block,
+            breaks,
+        }))
+    }
+
+    /// `loop { .. }`
+    pub fn endless(label: LabelId, body: HirBlock) -> Self {
+        Self::Loop(Box::new(HirLoop {
+            label,
+            body,
+            breaks: HirExits::default(),
+            continues: HirExits::default(),
+        }))
+    }
 }
 
 macro_rules! each_part {
     ($each:ident $Part:ident $($mutable:tt)?) => {
+        impl HirFn {
+            /// Calls `f` for the body, for what `return` and a panic run, and for what drops a
+            /// coroutine that has not started.
+            pub fn $each<'a>(&'a $($mutable)? self, f: &mut dyn FnMut($Part<'a>)) {
+                f($Part::Block(& $($mutable)? self.body));
+                self.returns.$each(f);
+                for cleanup in & $($mutable)? self.cleanups {
+                    f($Part::Block(& $($mutable)? cleanup.block));
+                }
+                if let Some(meta) = & $($mutable)? self.async_meta {
+                    f($Part::Block(& $($mutable)? meta.unresumed));
+                }
+            }
+        }
+
+        impl HirExits {
+            fn $each<'a>(&'a $($mutable)? self, f: &mut dyn FnMut($Part<'a>)) {
+                for exit in & $($mutable)? self.list {
+                    f($Part::Block(& $($mutable)? exit.block));
+                    if let Some(held) = & $($mutable)? exit.held {
+                        f($Part::Held(held));
+                    }
+                }
+            }
+        }
+
         impl HirStmt {
             /// Calls `f` for the parts of the statement in the order of their evaluation.
             pub fn $each<'a>(&'a $($mutable)? self, f: &mut dyn FnMut($Part<'a>)) {
@@ -1770,7 +1858,18 @@ macro_rules! each_part {
                     | K::VaStart
                     | K::Continue { .. }
                     | K::NakedAsm(_) => {}
-                    K::Block { block, .. } | K::Loop { body: block, .. } => f($Part::Block(block)),
+                    K::Block(block) => f($Part::Block(block)),
+                    K::Labeled(l) => {
+                        let HirLabeled { block, breaks, .. } = & $($mutable)? **l;
+                        f($Part::Block(block));
+                        breaks.$each(f);
+                    }
+                    K::Loop(l) => {
+                        let HirLoop { body, breaks, continues, .. } = & $($mutable)? **l;
+                        f($Part::Block(body));
+                        continues.$each(f);
+                        breaks.$each(f);
+                    }
                     K::If {
                         cond,
                         then_blk,
@@ -1792,7 +1891,7 @@ macro_rules! each_part {
                             f($Part::Expr(& $($mutable)? arm.body));
                         }
                     }
-                    K::Break { value, .. } | K::Return { value } => {
+                    K::Break { value, .. } | K::Return { value, .. } => {
                         if let Some(e) = value {
                             f($Part::Expr(e));
                         }
@@ -1890,8 +1989,12 @@ macro_rules! each_part {
                         HirAtomic::Fence => {}
                     },
                     K::Then(t) => {
-                        f($Part::Expr(& $($mutable)? t.value));
-                        f($Part::Block(& $($mutable)? t.last));
+                        let HirThen { value, last, held } = & $($mutable)? **t;
+                        f($Part::Expr(value));
+                        f($Part::Block(last));
+                        if let Some(held) = held {
+                            f($Part::Held(held));
+                        }
                     }
                     K::Await(a) => {
                         f($Part::Expr(& $($mutable)? a.into_fut));

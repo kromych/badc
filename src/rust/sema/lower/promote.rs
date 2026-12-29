@@ -103,16 +103,19 @@ impl Promoter<'_> {
             K::TupleInit(es) | K::ArrayInit(es) => all(es),
             K::StructInit { fields: fs } => fields(fs),
             K::EnumInit(init) => fields(&init.fields),
-            K::Block { block, .. } => {
-                let tail = block.tail.as_deref().filter(|_| block.stmts.is_empty());
-                tail.is_some_and(|e| self.is_fixed(e))
-            }
+            K::Block(b) => self.is_fixed_block(b),
+            K::Labeled(l) => self.is_fixed_block(&l.block),
             K::CallDirect { callee, args } => {
                 let head = &self.sema.fn_sigs[callee.0 as usize].head;
                 (self.in_constant || head.is_promotable) && all(args)
             }
             _ => false,
         }
+    }
+
+    fn is_fixed_block(&self, b: &HirBlock) -> bool {
+        let tail = b.tail.as_deref().filter(|_| b.stmts.is_empty());
+        tail.is_some_and(|e| self.is_fixed(e))
     }
 
     /// Whether `place` is, or is a part of, a static that the compiler made for a value.

@@ -40,9 +40,10 @@ const MAX_MEMORY: usize = 1 << 30;
 
 /// Why the evaluation of an expression ends without its value.
 enum Stop {
-    Break(LabelId, Image),
-    Continue(LabelId),
-    Return(Image),
+    /// Jumps with the values, and with the parts of the ways out that they run first.
+    Break(LabelId, Image, Option<ExitId>),
+    Continue(LabelId, Option<ExitId>),
+    Return(Image, Option<ExitId>),
     Error(Box<Failure>),
 }
 
@@ -213,7 +214,7 @@ impl Sema {
         let is_library = machine.sema.sources.origin(span) == Origin::Library;
         let entered = machine.enter(None, is_library, types, span);
         let value = match entered.and_then(|()| machine.expr(e)) {
-            Err(Stop::Return(value)) => Ok(value),
+            Err(Stop::Return(value, None)) => Ok(value),
             value => value,
         };
         match value.and_then(|value| finish(&mut machine, &value)) {
@@ -226,7 +227,7 @@ impl Sema {
                 }
                 Err(error)
             }
-            Err(Stop::Break(..) | Stop::Continue(_) | Stop::Return(_)) => {
+            Err(Stop::Break(..) | Stop::Continue(..) | Stop::Return(..)) => {
                 let message = "a constant leaves a loop that it is not in";
                 Err(RustError::new(Phase::Sema, span, message))
             }
@@ -570,6 +571,16 @@ impl Machine<'_> {
         value
     }
 
+    /// Runs the ways out from the part `at` on. The variables that they drop live as long as the
+    /// function runs.
+    fn exit(&mut self, exits: &HirExits, mut at: Option<ExitId>) -> Eval<()> {
+        while let Some(exit) = at.map(|id| &exits.list[id.0 as usize]) {
+            self.block(&exit.block)?;
+            at = exit.next;
+        }
+        Ok(())
+    }
+
     fn statement(&mut self, stmt: &HirStmt) -> Eval<()> {
         match stmt {
             HirStmt::Let { pat, init, span } => match init {
@@ -874,9 +885,13 @@ impl Machine<'_> {
             }
             HirExprKind::FnRef(_) | HirExprKind::ExternFnRef(_) => Image::unset(size),
             HirExprKind::CallerLocation => self.caller_location(e.span)?,
-            HirExprKind::Block { label_id, block } => match (self.block(block), label_id) {
-                (Err(Stop::Break(label, value)), Some(own)) if label == *own => value,
-                (result, _) => result?,
+            HirExprKind::Block(block) => self.block(block)?,
+            HirExprKind::Labeled(l) => match self.block(&l.block) {
+                Err(Stop::Break(label, value, exit)) if label == l.label => {
+                    self.exit(&l.breaks, exit)?;
+                    value
+                }
+                result => result?,
             },
             HirExprKind::If {
                 cond,
@@ -903,29 +918,34 @@ impl Machine<'_> {
                 self.block(&t.last)?;
                 value
             }
-            HirExprKind::Loop { label_id, body } => loop {
+            HirExprKind::Loop(l) => loop {
                 self.round(e.span)?;
-                match self.block(body) {
+                match self.block(&l.body) {
                     Ok(_) => {}
-                    Err(Stop::Continue(label)) if label == *label_id => {}
-                    Err(Stop::Break(label, value)) if label == *label_id => break value,
+                    Err(Stop::Continue(label, exit)) if label == l.label => {
+                        self.exit(&l.continues, exit)?;
+                    }
+                    Err(Stop::Break(label, value, exit)) if label == l.label => {
+                        self.exit(&l.breaks, exit)?;
+                        break value;
+                    }
                     Err(stop) => return Err(stop),
                 }
             },
-            HirExprKind::Break { label_id, value } => {
+            HirExprKind::Break { label, value, exit } => {
                 let value = match value {
                     Some(value) => self.expr(value)?,
                     None => Image::default(),
                 };
-                return Err(Stop::Break(*label_id, value));
+                return Err(Stop::Break(*label, value, *exit));
             }
-            HirExprKind::Continue { label_id } => return Err(Stop::Continue(*label_id)),
-            HirExprKind::Return { value } => {
+            HirExprKind::Continue { label, exit } => return Err(Stop::Continue(*label, *exit)),
+            HirExprKind::Return { value, exit } => {
                 let value = match value {
                     Some(value) => self.expr(value)?,
                     None => Image::default(),
                 };
-                return Err(Stop::Return(value));
+                return Err(Stop::Return(value, *exit));
             }
             HirExprKind::Unary { op, expr } => self.unary(*op, expr, e)?,
             HirExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, e)?,
@@ -1940,11 +1960,14 @@ impl Machine<'_> {
         for (&(param, _), value) in body.params.iter().zip(args) {
             self.set_local(param, value);
         }
-        let result = self.block(&body.body);
+        let result = match self.block(&body.body) {
+            Err(Stop::Return(value, exit)) => self.exit(&body.returns, exit).map(|()| value),
+            result => result,
+        };
         self.leave();
         match result {
-            Ok(value) | Err(Stop::Return(value)) => Ok(value),
-            Err(Stop::Break(..) | Stop::Continue(_)) => {
+            Ok(value) => Ok(value),
+            Err(Stop::Break(..) | Stop::Continue(..) | Stop::Return(..)) => {
                 self.fail(span, "a function leaves a loop that it is not in")
             }
             Err(Stop::Error(mut failure)) => {

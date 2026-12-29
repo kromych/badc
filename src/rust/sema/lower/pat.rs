@@ -658,7 +658,7 @@ fn add_borrowed(e: &HirExpr, out: &mut Vec<LocalId>) {
     e.each_part(&mut |part| match part {
         HirPart::Expr(e) => add_borrowed(e, out),
         HirPart::Block(b) => add_borrowed_in(b, out),
-        HirPart::Pat(_) => {}
+        HirPart::Pat(_) | HirPart::Held(_) => {}
     });
 }
 
@@ -677,7 +677,7 @@ fn add_borrowed_in(b: &HirBlock, out: &mut Vec<LocalId>) {
     b.each_part(&mut |part| match part {
         HirPart::Expr(e) => add_borrowed(e, out),
         HirPart::Block(b) => add_borrowed_in(b, out),
-        HirPart::Pat(_) => {}
+        HirPart::Pat(_) | HirPart::Held(_) => {}
     });
 }
 
@@ -689,7 +689,7 @@ fn each_mut(part: HirPartMut<'_>, f: &mut dyn FnMut(&mut HirExpr)) {
             e.each_part_mut(&mut |part| each_mut(part, f));
         }
         HirPartMut::Block(b) => b.each_part_mut(&mut |part| each_mut(part, f)),
-        HirPartMut::Pat(_) => {}
+        HirPartMut::Pat(_) | HirPartMut::Held(_) => {}
     }
 }
 

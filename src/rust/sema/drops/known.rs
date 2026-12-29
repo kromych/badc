@@ -55,11 +55,47 @@ fn meet(at: &mut Option<Facts>, path: Option<&Facts>) -> bool {
     }
 }
 
-/// A loop or a block that jumps can leave.
-struct Target {
+/// A loop or a block that jumps can leave. Only a loop has another turn.
+struct Target<'a> {
     label: LabelId,
+    breaks: Ways<'a>,
+    continues: Option<Ways<'a>>,
+}
+
+/// The ways out to one place.
+struct Ways<'a> {
+    exits: &'a HirExits,
+    /// What holds where each part of them begins.
+    begun: Vec<Option<Facts>>,
+    /// What holds behind them.
     left: Option<Facts>,
-    again: Option<Facts>,
+}
+
+impl<'a> Ways<'a> {
+    fn new(exits: &'a HirExits) -> Self {
+        Ways {
+            exits,
+            begun: alloc::vec![None; exits.list.len()],
+            left: None,
+        }
+    }
+
+    /// Adds the facts of a path that goes on with the part `at`, or behind the ways.
+    fn meet(&mut self, at: Option<ExitId>, path: &Facts) {
+        let to = match at {
+            Some(id) => &mut self.begun[id.0 as usize],
+            None => &mut self.left,
+        };
+        meet(to, Some(path));
+    }
+}
+
+/// What a jump leaves.
+#[derive(Clone, Copy)]
+enum Out {
+    Function,
+    Block(LabelId),
+    Turn(LabelId),
 }
 
 /// What a panic runs.
@@ -82,7 +118,8 @@ struct Known<'a> {
     flags: &'a HashMap<LocalId, u32>,
     cleanups: &'a [HirCleanup],
     now: Option<Facts>,
-    targets: Vec<Target>,
+    targets: Vec<Target<'a>>,
+    returns: Ways<'a>,
     in_force: InForce,
     /// What the flags can be when a panic runs a cleanup.
     at_panic: Vec<Option<Facts>>,
@@ -99,6 +136,9 @@ struct Found {
     after: HashMap<At, Option<CleanupId>>,
     /// The cleanups in place of those that statements enter.
     entered: HashMap<At, Option<CleanupId>>,
+    /// Where jumps and the parts of ways out go on instead, and the parts that no path takes.
+    exits: HashMap<At, Option<ExitId>>,
+    unused: HashSet<At>,
     /// How often something else was in force than the function says.
     count: usize,
 }
@@ -118,6 +158,7 @@ pub(super) fn decide(f: &mut HirFn, flags: &[LocalId]) {
         cleanups: &f.cleanups,
         now: Some(Facts(alloc::vec![0; words])),
         targets: Vec::new(),
+        returns: Ways::new(&f.returns),
         in_force: InForce {
             full: None,
             now: None,
@@ -126,6 +167,8 @@ pub(super) fn decide(f: &mut HirFn, flags: &[LocalId]) {
         found: Found::default(),
     };
     known.block(&f.body);
+    let returns = core::mem::replace(&mut known.returns, Ways::new(&f.returns));
+    known.ways_out(returns);
     let outer = known.after_panics();
     let Known {
         at_panic, found, ..
@@ -136,6 +179,11 @@ pub(super) fn decide(f: &mut HirFn, flags: &[LocalId]) {
         tested: HashSet::default(),
     };
     change.block(&mut f.body);
+    change.exits(&mut f.returns);
+    f.returns
+        .list
+        .iter_mut()
+        .for_each(|e| change.block(&mut e.block));
     for ((cleanup, outer), facts) in f.cleanups.iter_mut().zip(outer).zip(&at_panic) {
         cleanup.outer = outer;
         cleanup.is_used = facts.is_some();
@@ -152,9 +200,11 @@ pub(super) fn decide(f: &mut HirFn, flags: &[LocalId]) {
     if change.tested.len() < flags.len() {
         let tested = change.tested;
         let is_unused = |id: &LocalId| numbers.contains_key(id) && !tested.contains(id);
-        remove_flags(&mut f.body, &is_unused);
-        let blocks = f.cleanups.iter_mut().map(|c| &mut c.block);
-        blocks.for_each(|b| remove_flags(b, &is_unused));
+        f.each_part_mut(&mut |part| {
+            if let HirPartMut::Block(b) = part {
+                remove_flags(b, &is_unused);
+            }
+        });
     }
 }
 
@@ -166,7 +216,7 @@ fn flag_of(flags: &HashMap<LocalId, u32>, e: &HirExpr) -> Option<(LocalId, u32)>
     }
 }
 
-impl Known<'_> {
+impl<'a> Known<'a> {
     fn flag(&self, e: &HirExpr) -> Option<u32> {
         flag_of(self.flags, e).map(|(_, n)| n)
     }
@@ -187,10 +237,10 @@ impl Known<'_> {
             && b.stmts.iter().all(|s| match (test(s), choice(s)) {
                 (Some((cond, _)), _) => is_gone(cond),
                 (_, Some(m)) => m.arms.iter().all(|a| match &a.body.kind {
-                    HirExprKind::Block { block, .. } => self.is_done(block, facts),
+                    HirExprKind::Block(block) => self.is_done(block, facts),
                     kind => matches!(kind, HirExprKind::Unit),
                 }),
-                _ => false,
+                _ => matches!(s, HirStmt::Cleanup(_)),
             })
     }
 
@@ -200,6 +250,21 @@ impl Known<'_> {
             && self.is_done(&cleanup.block, facts)
         {
             id = cleanup.outer;
+        }
+        id
+    }
+
+    /// The part of the ways out, or the first one after it that has something to do.
+    fn skip_parts(
+        &self,
+        exits: &HirExits,
+        mut id: Option<ExitId>,
+        facts: &Facts,
+    ) -> Option<ExitId> {
+        while let Some(exit) = id.map(|id| &exits.list[id.0 as usize])
+            && self.is_done(&exit.block, facts)
+        {
+            id = exit.next;
         }
         id
     }
@@ -231,12 +296,12 @@ impl Known<'_> {
         }
     }
 
-    fn block(&mut self, b: &HirBlock) {
+    fn block(&mut self, b: &'a HirBlock) {
         b.stmts.iter().for_each(|s| self.statement(s));
         b.tail.iter().for_each(|e| self.expr(e));
     }
 
-    fn statement(&mut self, s: &HirStmt) {
+    fn statement(&mut self, s: &'a HirStmt) {
         match s {
             HirStmt::Let { pat, init, .. } => {
                 if let (HirPatKind::Binding { local, .. }, Some(e)) = (&pat.kind, init)
@@ -271,7 +336,7 @@ impl Known<'_> {
     }
 
     /// The patterns that a value is compared with can call functions.
-    fn pattern(&mut self, p: &HirPat) {
+    fn pattern(&mut self, p: &'a HirPat) {
         let mut calls = false;
         p.walk(&mut |p| calls |= matches!(p.kind, HirPatKind::Overloaded { .. }));
         if calls {
@@ -286,7 +351,7 @@ impl Known<'_> {
         (self.now, self.in_force) = (now, in_force);
     }
 
-    fn expr(&mut self, e: &HirExpr) {
+    fn expr(&mut self, e: &'a HirExpr) {
         self.parts_of(e);
         // An address of a place with this type can be taken.
         if e.ty == TY_NEVER && !e.is_place() {
@@ -294,7 +359,7 @@ impl Known<'_> {
         }
     }
 
-    fn parts_of(&mut self, e: &HirExpr) {
+    fn parts_of(&mut self, e: &'a HirExpr) {
         use HirExprKind as K;
         match &e.kind {
             K::Assign { lhs, rhs } if let Some(flag) = self.flag(lhs) => match rhs.kind {
@@ -304,34 +369,30 @@ impl Known<'_> {
                 }
                 _ => unreachable!("a flag gets a known value"),
             },
-            K::Block {
-                label_id: None,
-                block,
-            } => self.block(block),
-            K::Block {
-                label_id: Some(label),
-                block,
-            } => {
+            K::Block(block) => self.block(block),
+            K::Labeled(l) => {
                 let around = self.around();
                 self.targets.push(Target {
-                    label: *label,
-                    left: None,
-                    again: None,
+                    label: l.label,
+                    breaks: Ways::new(&l.breaks),
+                    continues: None,
                 });
-                self.block(block);
-                let left = self.targets.pop().and_then(|t| t.left);
-                meet(&mut self.now, left.as_ref());
+                self.block(&l.block);
+                let end = self.now.take();
+                let target = self.targets.pop().expect("the target of the block");
+                self.now = self.ways_out(target.breaks);
+                meet(&mut self.now, end.as_ref());
                 self.go_on(e, around);
             }
-            K::Loop { label_id, body } => self.turns(e, *label_id, body),
-            K::Break { label_id, value } => {
+            K::Loop(l) => self.turns(e, l),
+            K::Break { label, value, exit } => {
                 value.iter().for_each(|v| self.expr(v));
-                let now = self.now.take();
-                meet(&mut self.target(*label_id).left, now.as_ref());
+                self.jump(e, Out::Block(*label), *exit);
             }
-            K::Continue { label_id } => {
-                let now = self.now.take();
-                meet(&mut self.target(*label_id).again, now.as_ref());
+            K::Continue { label, exit } => self.jump(e, Out::Turn(*label), *exit),
+            K::Return { value, exit } => {
+                value.iter().for_each(|v| self.expr(v));
+                self.jump(e, Out::Function, *exit);
             }
             K::If {
                 cond,
@@ -401,11 +462,10 @@ impl Known<'_> {
                     HirPart::Expr(e) => self.expr(e),
                     HirPart::Block(b) => self.block(b),
                     HirPart::Pat(p) => self.pattern(p),
+                    HirPart::Held(_) => {}
                 });
-                let is_silent = matches!(
-                    e.kind,
-                    K::Assign { .. } | K::PtrWrite { .. } | K::Return { .. } | K::Then(_)
-                );
+                let is_silent =
+                    matches!(e.kind, K::Assign { .. } | K::PtrWrite { .. } | K::Then(_));
                 if !is_silent && !only_computes(e) {
                     self.can_panic();
                 }
@@ -413,9 +473,59 @@ impl Known<'_> {
         }
     }
 
-    fn target(&mut self, label: LabelId) -> &mut Target {
+    fn ways(&mut self, out: Out) -> &mut Ways<'a> {
+        let (label, is_turn) = match out {
+            Out::Function => return &mut self.returns,
+            Out::Block(label) => (label, false),
+            Out::Turn(label) => (label, true),
+        };
         let target = self.targets.iter_mut().rev().find(|t| t.label == label);
-        target.expect("a jump names a block around it")
+        let target = target.expect("a jump names a block around it");
+        match (is_turn, &mut target.continues) {
+            (false, _) => &mut target.breaks,
+            (true, Some(continues)) => continues,
+            (true, None) => unreachable!("`continue` names a loop"),
+        }
+    }
+
+    /// The jump `e` begins a way out with the part `exit`, or behind the parts that have nothing
+    /// to drop on this path.
+    fn jump(&mut self, e: &HirExpr, out: Out, exit: Option<ExitId>) {
+        let Some(now) = self.now.take() else {
+            return;
+        };
+        let exits = self.ways(out).exits;
+        let first = self.skip_parts(exits, exit, &now);
+        note(
+            &mut self.found.exits,
+            at(e),
+            (first != exit).then_some(first),
+        );
+        self.ways(out).meet(first, &now);
+    }
+
+    /// Visits the parts of ways out. Returns what holds behind them.
+    fn ways_out(&mut self, mut ways: Ways<'a>) -> Option<Facts> {
+        for (i, exit) in ways.exits.list.iter().enumerate().rev() {
+            self.now = ways.begun[i].take();
+            if self.now.is_none() {
+                self.found.unused.insert(at(exit));
+                continue;
+            }
+            self.found.unused.remove(&at(exit));
+            self.in_force = InForce {
+                full: None,
+                now: None,
+            };
+            self.block(&exit.block);
+            if let Some(now) = self.now.take() {
+                let next = self.skip_parts(ways.exits, exit.next, &now);
+                let other = (next != exit.next).then_some(next);
+                note(&mut self.found.exits, at(exit), other);
+                ways.meet(next, &now);
+            }
+        }
+        ways.left
     }
 
     /// What is in force before branches, and the count of the changes so far.
@@ -431,23 +541,25 @@ impl Known<'_> {
     }
 
     /// The body of a loop, until another turn adds nothing.
-    fn turns(&mut self, e: &HirExpr, label: LabelId, body: &HirBlock) {
+    fn turns(&mut self, e: &HirExpr, l: &'a HirLoop) {
         let around = self.around();
         let (mut head, mut left) = (self.now.take(), None);
         loop {
             self.targets.push(Target {
-                label,
-                left: None,
-                again: None,
+                label: l.label,
+                breaks: Ways::new(&l.breaks),
+                continues: Some(Ways::new(&l.continues)),
             });
             self.now.clone_from(&head);
             self.in_force = around.0;
-            self.settle_before(at(body), around.1);
-            self.block(body);
+            self.settle_before(at(&l.body), around.1);
+            self.block(&l.body);
+            let end = self.now.take();
             let target = self.targets.pop().expect("the target of the loop");
-            meet(&mut left, target.left.as_ref());
-            let is_new = meet(&mut head, target.again.as_ref());
-            if !(meet(&mut head, self.now.as_ref()) || is_new) {
+            meet(&mut left, self.ways_out(target.breaks).as_ref());
+            let again = target.continues.and_then(|ways| self.ways_out(ways));
+            let is_new = meet(&mut head, again.as_ref());
+            if !(meet(&mut head, end.as_ref()) || is_new) {
                 break;
             }
         }
@@ -455,7 +567,7 @@ impl Known<'_> {
         self.go_on(e, around);
     }
 
-    fn match_expr(&mut self, e: &HirExpr, m: &HirMatch) {
+    fn match_expr(&mut self, e: &'a HirExpr, m: &'a HirMatch) {
         self.expr(&m.scrutinee);
         let around = self.around();
         let in_guards = self.in_force;
@@ -480,7 +592,7 @@ impl Known<'_> {
     }
 
     /// Visits a condition, and adds the facts of the paths on which it does not hold to `fails`.
-    fn condition(&mut self, e: &HirExpr, fails: &mut Option<Facts>) {
+    fn condition(&mut self, e: &'a HirExpr, fails: &mut Option<Facts>) {
         match &e.kind {
             HirExprKind::Binary {
                 op: BinOpKind::LogAnd,
@@ -496,10 +608,7 @@ impl Known<'_> {
                 meet(fails, self.now.as_ref());
                 self.block(&l.then);
             }
-            HirExprKind::Block {
-                label_id: None,
-                block,
-            } if let Some(e) = &block.tail => {
+            HirExprKind::Block(block) if let Some(e) = &block.tail => {
                 block.stmts.iter().for_each(|s| self.statement(s));
                 self.condition(e, fails);
             }
@@ -552,8 +661,8 @@ impl Known<'_> {
     }
 }
 
-fn note(all: &mut HashMap<At, Option<CleanupId>>, place: At, entered: Option<Option<CleanupId>>) {
-    match entered {
+fn note<T>(all: &mut HashMap<At, T>, place: At, what: Option<T>) {
+    match what {
         Some(id) => all.insert(place, id),
         None => all.remove(&place),
     };
@@ -597,10 +706,7 @@ fn is_idle_match(s: &HirStmt, last: &mut Option<Option<CleanupId>>) -> bool {
     fn is_idle(e: &HirExpr, last: &mut Option<Option<CleanupId>>) -> bool {
         match &e.kind {
             HirExprKind::Unit => true,
-            HirExprKind::Block {
-                label_id: None,
-                block,
-            } => {
+            HirExprKind::Block(block) => {
                 for s in &block.stmts {
                     let HirStmt::Cleanup(id) = s else {
                         return false;
@@ -624,6 +730,18 @@ struct Change<'a> {
 }
 
 impl Change<'_> {
+    /// Changes where the parts of ways out go on, but not what they drop.
+    fn exits(&mut self, exits: &mut HirExits) {
+        for exit in &mut exits.list {
+            if let Some(next) = self.found.exits.remove(&at(exit)) {
+                exit.next = next;
+            }
+            if self.found.unused.contains(&at(exit)) {
+                exit.block.stmts.clear();
+            }
+        }
+    }
+
     fn block(&mut self, b: &mut HirBlock) {
         let first = self.found.before.remove(&at(b));
         let mut left = Vec::with_capacity(b.stmts.len());
@@ -673,10 +791,7 @@ impl Change<'_> {
                 let kind = core::mem::replace(&mut expr.kind, HirExprKind::Unit);
                 if let HirExprKind::If { mut then_blk, .. } = kind {
                     self.block(&mut then_blk);
-                    expr.kind = HirExprKind::Block {
-                        label_id: None,
-                        block: then_blk,
-                    };
+                    expr.kind = HirExprKind::Block(then_blk);
                 }
             }
             _ => s.each_part_mut(&mut |part| self.part(part)),
@@ -687,7 +802,7 @@ impl Change<'_> {
         match part {
             HirPartMut::Expr(e) => self.expr(e),
             HirPartMut::Block(b) => self.block(b),
-            HirPartMut::Pat(_) => {}
+            HirPartMut::Pat(_) | HirPartMut::Held(_) => {}
         }
     }
 
@@ -696,6 +811,18 @@ impl Change<'_> {
             self.found.before.remove(&at(e)),
             self.found.after.remove(&at(e)),
         );
+        let other = self.found.exits.remove(&at(e));
+        match &mut e.kind {
+            HirExprKind::Break { exit, .. }
+            | HirExprKind::Continue { exit, .. }
+            | HirExprKind::Return { exit, .. } => *exit = other.unwrap_or(*exit),
+            HirExprKind::Labeled(l) => self.exits(&mut l.breaks),
+            HirExprKind::Loop(l) => {
+                self.exits(&mut l.breaks);
+                self.exits(&mut l.continues);
+            }
+            _ => {}
+        }
         match (&e.kind, flag_of(self.flags, e)) {
             (_, Some((id, _))) => {
                 self.tested.insert(id);
@@ -748,7 +875,7 @@ fn remove_in(
 ) {
     match part {
         HirPartMut::Block(b) => remove_flags(b, is_unused),
-        HirPartMut::Pat(_) => {}
+        HirPartMut::Pat(_) | HirPartMut::Held(_) => {}
         // A change of a flag that enters another cleanup.
         HirPartMut::Expr(e) if is_change(e) => e.kind = HirExprKind::Unit,
         HirPartMut::Expr(e) => {

@@ -147,8 +147,7 @@ pub(crate) fn block(stmts: Vec<HirStmt>, tail: HirExpr) -> HirExpr {
         ty,
         span,
     });
-    let label_id = None;
-    hir(HirExprKind::Block { label_id, block }, ty, span)
+    hir(HirExprKind::Block(block), ty, span)
 }
 
 pub(crate) fn stmt(expr: HirExpr) -> HirStmt {

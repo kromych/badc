@@ -36,6 +36,7 @@ mod coroutine;
 mod ops;
 mod simd;
 mod variant;
+use control::{ControlTarget, Returns};
 use variant::FieldValue;
 pub(super) use variant::{Test, switch_key};
 
@@ -53,11 +54,18 @@ pub(super) enum AggDst {
     AsyncStateOffset(i64),
 }
 
-pub(super) struct ControlTarget {
-    break_bb: BlockId,
-    continue_bb: Option<BlockId>,
-    result_slot: Option<(i64, TypeId)>,
-    scope_depth: usize,
+/// A scope at whose end the storage of its slots ends.
+struct OpenScope {
+    slots: Vec<i64>,
+    /// How many jumps there were before it.
+    before: u32,
+}
+
+impl OpenScope {
+    fn new(before: u32) -> Self {
+        let slots = Vec::new();
+        Self { slots, before }
+    }
 }
 
 /// What a place behind a pointer is for.
@@ -83,12 +91,15 @@ pub(super) struct FnIrGen<'a, 'b> {
     result_slot: Option<i64>,
     pub(super) ret_abi: RustReturnAbi,
     pub(super) ret_ty: TypeId,
-    pub(super) targets: BTreeMap<LabelId, ControlTarget>,
+    targets: BTreeMap<LabelId, ControlTarget>,
+    returns: Returns,
     pub(super) terminated: bool,
     pub(super) overflow_checks: bool,
     /// What the place that is evaluated is for.
     access: Access,
-    pub(super) scopes: Vec<Vec<i64>>,
+    scopes: Vec<OpenScope>,
+    /// How many jumps there were that drop something.
+    jumps: u32,
     /// The slots in the open scopes.
     open: HashSet<i64>,
     /// Those whose storage ends nowhere yet.
@@ -358,10 +369,12 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         ret_abi: abi.ret_abi,
         ret_ty: f.ret,
         targets: BTreeMap::new(),
+        returns: Returns::default(),
         terminated: false,
         overflow_checks,
         access: Access::Value,
-        scopes: vec![Vec::new()],
+        scopes: vec![OpenScope::new(0)],
+        jumps: 0,
         open: HashSet::default(),
         endless: Vec::new(),
         span: f.span,
@@ -381,6 +394,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         ir.emit_cancel(None, &meta.unresumed);
     }
     ir.return_block(&f.body);
+    ir.emit_returns();
     ir.emit_landings();
     ir.b.close_dead_blocks();
     ir.b.place_region_members();
@@ -507,7 +521,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// Opens a scope: a block for its variables, or a statement for the values that its
     /// expressions pass on.
     pub(super) fn open_scope(&mut self) {
-        self.scopes.push(Vec::new());
+        self.scopes.push(OpenScope::new(self.jumps));
     }
 
     /// Closes the innermost scope, which ends the storage of its slots.
@@ -518,10 +532,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// Closes the innermost scope, whose slots end at several places.
     pub(super) fn take_scope(&mut self) -> Vec<i64> {
-        let slots = self.scopes.pop().unwrap_or_default();
+        let Some(OpenScope { slots, before }) = self.scopes.pop() else {
+            return Vec::new();
+        };
         slots.iter().for_each(|slot| {
             self.open.remove(slot);
         });
+        let ways = self.targets.values_mut().flat_map(ControlTarget::ways);
+        let ways = ways.chain([&mut self.returns.ways]);
+        ways.for_each(|w| w.leave(&slots, before));
         slots
     }
 
@@ -540,8 +559,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// Ends the storage of the scopes that a jump to one with `depth` open scopes leaves.
     fn leave_scopes(&mut self, depth: usize) {
         for at in (depth..self.scopes.len()).rev() {
-            for i in 0..self.scopes[at].len() {
-                self.end_storage(self.scopes[at][i]);
+            for i in 0..self.scopes[at].slots.len() {
+                self.end_storage(self.scopes[at].slots[i]);
             }
         }
     }
@@ -581,7 +600,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             && self.open.insert(slot)
             && let Some(scope) = self.scopes.last_mut()
         {
-            scope.push(slot);
+            scope.slots.push(slot);
             self.endless.push(slot);
         }
     }
@@ -602,7 +621,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// The slot of a variable, or 0 without storage.
     fn slot_of(&self, id: LocalId) -> i64 {
         let slot = self.local_slots[id.0 as usize];
-        // The code that a panic goes on with comes after the scopes in which it runs.
+        // The code that a panic goes on with comes after the scopes in which it runs. On a way
+        // out these count as open.
         let lives = || {
             let is_param = self.f.locals[id.0 as usize].is_param;
             is_param || self.landings.is_cleanup || self.open.contains(&slot)
@@ -1170,11 +1190,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// Evaluates `e` and returns its value from the function.
     fn return_value(&mut self, e: Option<&HirExpr>) {
         if let Some(HirExpr {
-            kind:
-                HirExprKind::Block {
-                    label_id: None,
-                    block,
-                },
+            kind: HirExprKind::Block(block),
             ..
         }) = e
         {
@@ -1211,7 +1227,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// The value `Poll::Ready(e)`, which ends the coroutine.
     fn eval_ready(&mut self, meta: &HirAsyncMeta, e: Option<&HirExpr>) -> IrVal {
-        let ready = meta.ready_variant_idx as usize;
         // An address is of no use after waiting.
         let waits = |e: &HirExpr| e.any(&mut |e| matches!(e.kind, HirExprKind::Await(_)));
         let output = match e {
@@ -1222,6 +1237,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.terminated {
             return IrVal::Void;
         }
+        self.ready(meta, output)
+    }
+
+    fn ready(&mut self, meta: &HirAsyncMeta, output: FieldValue<'_>) -> IrVal {
+        let ready = meta.ready_variant_idx as usize;
         let dst = self.result_memory();
         let value = self.make_variant(meta.poll_enum_ty, ready, &[(0, output)], dst);
         if !self.terminated
@@ -1413,10 +1433,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if let Some(d) = eff_dst {
             let ty = expr.ty;
             match &expr.kind {
-                HirExprKind::Block {
-                    label_id: None,
-                    block,
-                } => return self.eval_block_into(block, Some(d)),
+                HirExprKind::Block(block) => return self.eval_block_into(block, Some(d)),
                 HirExprKind::If {
                     cond,
                     then_blk,
@@ -1515,24 +1532,28 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::CallerLocation => IrVal::Scalar(self.caller_location()),
             HirExprKind::VaStart => self.va_start(ty),
             HirExprKind::VaArg(list) => self.va_arg(list, ty),
-            HirExprKind::Block { label_id, block } => self.eval_labeled_block(*label_id, block, ty),
+            HirExprKind::Block(block) => self.eval_block(block),
+            HirExprKind::Labeled(l) => self.eval_labeled_block(l, ty),
             HirExprKind::If {
                 cond,
                 then_blk,
                 else_expr,
             } => self.eval_if(cond, then_blk, else_expr.as_deref(), ty, None),
             HirExprKind::Match(m) => self.eval_match_into(&m.scrutinee, &m.arms, ty, None),
-            HirExprKind::Loop { label_id, body } => self.eval_loop(*label_id, body, ty),
-            HirExprKind::Break { label_id, value } => {
-                self.eval_break(*label_id, value.as_deref());
+            HirExprKind::Loop(l) => self.eval_loop(l, ty),
+            HirExprKind::Break { label, value, exit } => {
+                self.eval_break(*label, value.as_deref(), *exit);
                 IrVal::Void
             }
-            HirExprKind::Continue { label_id } => {
-                self.eval_continue(*label_id);
+            HirExprKind::Continue { label, exit } => {
+                self.eval_continue(*label, *exit);
                 IrVal::Void
             }
-            HirExprKind::Return { value } => {
-                self.return_value(value.as_deref());
+            HirExprKind::Return { value, exit } => {
+                match exit {
+                    Some(exit) => self.return_by(value.as_deref(), *exit),
+                    None => self.return_value(value.as_deref()),
+                }
                 IrVal::Void
             }
             HirExprKind::Unary { op, expr: inner } => self.eval_unary(*op, inner, ty),

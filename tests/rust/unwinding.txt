@@ -1133,3 +1133,118 @@ a panic in a destructor, blocks: 0
 a panic in both, blocks: 0
   drop loudly
   Some("in a closure"), blocks: 0
+== a destructor panics on a way out that others share
+use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+thread_local!(static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
+
+struct D(&'static str, bool);
+
+impl Drop for D {
+    fn drop(&mut self) {
+        LOG.with(|l| l.borrow_mut().push(self.0.to_string()));
+        if self.1 {
+            panic!("{}", self.0);
+        }
+    }
+}
+
+fn leave(at: u32, bad: u32) -> Option<&'static str> {
+    let _a = D("a", bad == 1);
+    if at == 1 {
+        return Some("value 1");
+    }
+    let _b = D("b", bad == 2);
+    if at == 2 {
+        return Some("value 2");
+    }
+    let _c = D("c", bad == 3);
+    let inner = 'block: {
+        let _d = D("d", bad == 4);
+        if at == 3 {
+            break 'block "value 3";
+        }
+        let _e = D("e", bad == 5);
+        if at == 4 {
+            break 'block "value 4";
+        }
+        return None;
+    };
+    Some(inner)
+}
+
+fn turns(at: u32, bad: u32) -> u32 {
+    for i in 0..3 {
+        let _x = D("x", bad == 1 && i == at);
+        if i == at {
+            continue;
+        }
+        let _y = D("y", bad == 2 && i == 2);
+        if i == 2 {
+            continue;
+        }
+    }
+    at
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let show = |what: &str, ok: bool| {
+        let log = LOG.with(|l| std::mem::take(&mut *l.borrow_mut()));
+        println!("{what}: {ok} after {}", log.join(", "));
+    };
+    for at in 1..=5 {
+        for bad in 0..=5 {
+            let r = catch_unwind(AssertUnwindSafe(|| leave(at, bad)));
+            show(&format!("leave {at} {bad}"), r.is_ok());
+        }
+    }
+    for at in 0..3 {
+        for bad in 0..3 {
+            let r = catch_unwind(|| turns(at, bad));
+            show(&format!("turns {at} {bad}"), r.is_ok());
+        }
+    }
+}
+-- wasm lacks unwinding
+-- prints
+leave 1 0: true after a
+leave 1 1: false after a
+leave 1 2: true after a
+leave 1 3: true after a
+leave 1 4: true after a
+leave 1 5: true after a
+leave 2 0: true after b, a
+leave 2 1: false after b, a
+leave 2 2: false after b, a
+leave 2 3: true after b, a
+leave 2 4: true after b, a
+leave 2 5: true after b, a
+leave 3 0: true after d, c, b, a
+leave 3 1: false after d, c, b, a
+leave 3 2: false after d, c, b, a
+leave 3 3: false after d, c, b, a
+leave 3 4: false after d, c, b, a
+leave 3 5: true after d, c, b, a
+leave 4 0: true after e, d, c, b, a
+leave 4 1: false after e, d, c, b, a
+leave 4 2: false after e, d, c, b, a
+leave 4 3: false after e, d, c, b, a
+leave 4 4: false after e, d, c, b, a
+leave 4 5: false after e, d, c, b, a
+leave 5 0: true after e, d, c, b, a
+leave 5 1: false after e, d, c, b, a
+leave 5 2: false after e, d, c, b, a
+leave 5 3: false after e, d, c, b, a
+leave 5 4: false after e, d, c, b, a
+leave 5 5: false after e, d, c, b, a
+turns 0 0: true after x, y, x, y, x
+turns 0 1: false after x
+turns 0 2: false after x, y, x, y, x
+turns 1 0: true after y, x, x, y, x
+turns 1 1: false after y, x, x
+turns 1 2: false after y, x, x, y, x
+turns 2 0: true after y, x, y, x, x
+turns 2 1: false after y, x, y, x, x
+turns 2 2: true after y, x, y, x, x

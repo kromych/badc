@@ -54,10 +54,9 @@ impl Lowerer<'_> {
                 None => return self.block_expr(block, ty),
                 Some(_) => {
                     let id = self.enter(label.as_ref(), false, ty);
-                    let block = Box::new(self.block(block, ty)?);
+                    let block = self.block(block, ty)?;
                     self.leave();
-                    let label_id = Some(id);
-                    HirExprKind::Block { label_id, block }
+                    HirExprKind::labeled(id, block)
                 }
             },
             ExprKind::ConstBlock(b) => return self.const_block(b, ty, span),
@@ -94,9 +93,8 @@ impl Lowerer<'_> {
                     }
                 } else {
                     // The temporaries live as long as those of the statement.
-                    let (then_ty, label_id) = (then_blk.ty, None);
-                    let block = then_blk;
-                    let then = hir(HirExprKind::Block { label_id, block }, then_ty, span);
+                    let then_ty = then_blk.ty;
+                    let then = hir(HirExprKind::Block(then_blk), then_ty, span);
                     let otherwise = else_expr.map_or_else(|| unit(span), |e| *e);
                     return Ok(either(s.place, pat, after(lets, then), otherwise, ty, span));
                 }
@@ -110,10 +108,10 @@ impl Lowerer<'_> {
                 scrutinee, arms, ..
             } => self.match_expr(scrutinee, arms, ty)?,
             ExprKind::Loop { label, body } => {
-                let label_id = self.enter(label.as_ref(), true, ty);
-                let body = Box::new(self.branch(body, TY_UNIT)?);
+                let label = self.enter(label.as_ref(), true, ty);
+                let body = self.branch(body, TY_UNIT)?;
                 self.leave();
-                HirExprKind::Loop { label_id, body }
+                HirExprKind::endless(label, body)
             }
             ExprKind::While(w) => {
                 let id = self.enter(w.label.as_ref(), true, ty);
@@ -142,16 +140,17 @@ impl Lowerer<'_> {
             }
             ExprKind::For(f) => self.for_loop(f, span)?,
             ExprKind::Break { label, value } => {
-                let (label_id, ty) = self.exit(label.as_ref(), false, span)?;
+                let (label, ty) = self.exit(label.as_ref(), false, span)?;
                 let value = match value {
                     Some(v) => Some(Box::new(self.expr_to(v, ty)?)),
                     None => None,
                 };
-                HirExprKind::Break { label_id, value }
+                let exit = None;
+                HirExprKind::Break { label, value, exit }
             }
             ExprKind::Continue { label } => {
-                let (label_id, _) = self.exit(label.as_ref(), true, span)?;
-                HirExprKind::Continue { label_id }
+                let (label, _) = self.exit(label.as_ref(), true, span)?;
+                HirExprKind::Continue { label, exit: None }
             }
             ExprKind::Return { value } => {
                 let ret = self.frame().ret;
@@ -159,7 +158,7 @@ impl Lowerer<'_> {
                     Some(v) => Some(Box::new(self.expr_to(v, ret)?)),
                     None => None,
                 };
-                HirExprKind::Return { value }
+                HirExprKind::Return { value, exit: None }
             }
             ExprKind::Unary { op, expr } => return self.unary_op(e, *op, expr, ty),
             ExprKind::Binary { op, lhs, rhs } => return self.binary_op(e, *op, lhs, rhs, ty),
@@ -222,8 +221,7 @@ impl Lowerer<'_> {
                         tail: Some(Box::new(none)),
                         span,
                     });
-                    let label_id = None;
-                    return Ok(hir(HirExprKind::Block { label_id, block }, ty, span));
+                    return Ok(hir(HirExprKind::Block(block), ty, span));
                 }
                 let value = Box::new(self.expr_to(value, elem)?);
                 HirExprKind::ArrayRepeat { value, len }
@@ -257,14 +255,13 @@ impl Lowerer<'_> {
                         self.call_trait(("ops", "Try", "from_output"), &[ty], alloc::vec![value])?
                     }
                 };
-                let block = Box::new(HirBlock {
+                let block = HirBlock {
                     stmts: Vec::new(),
                     ty: value.ty,
                     tail: Some(Box::new(value)),
                     span,
-                });
-                let label_id = Some(id);
-                HirExprKind::Block { label_id, block }
+                };
+                HirExprKind::labeled(id, block)
             }
             ExprKind::OffsetOf { .. } => {
                 let types = Rc::clone(&self.types);
@@ -449,9 +446,8 @@ impl Lowerer<'_> {
         if !b.stmts.iter().any(is_super) && inner.tail.as_ref().is_none_or(|t| ends_itself(t)) {
             return Ok(inner);
         }
-        let (ty, span, label_id) = (inner.ty, inner.span, None);
-        let block = Box::new(inner);
-        let inner = hir(HirExprKind::Block { label_id, block }, ty, span);
+        let (ty, span) = (inner.ty, inner.span);
+        let inner = hir(HirExprKind::Block(Box::new(inner)), ty, span);
         Ok(HirBlock {
             stmts: Vec::new(),
             tail: Some(Box::new(scope(inner))),
@@ -463,8 +459,7 @@ impl Lowerer<'_> {
     pub(super) fn block_expr(&mut self, b: &Block, to: TypeId) -> Res<HirExpr> {
         let block = Box::new(self.block(b, to)?);
         let ty = block.ty;
-        let label_id = None;
-        Ok(hir(HirExprKind::Block { label_id, block }, ty, b.span))
+        Ok(hir(HirExprKind::Block(block), ty, b.span))
     }
 
     fn statement(&mut self, s: &Stmt, out: &mut Vec<HirStmt>) -> Res<()> {
@@ -1010,27 +1005,27 @@ fn fail(exit: Option<LabelId>, value: HirExpr) -> HirExpr {
     match exit {
         Some(id) => break_to(id, Some(value), span),
         None => {
-            let value = Some(Box::new(value));
-            hir(HirExprKind::Return { value }, TY_NEVER, span)
+            let (value, exit) = (Some(Box::new(value)), None);
+            hir(HirExprKind::Return { value, exit }, TY_NEVER, span)
         }
     }
 }
 
-fn break_to(label_id: LabelId, value: Option<HirExpr>, span: Span) -> HirExpr {
-    let value = value.map(Box::new);
-    hir(HirExprKind::Break { label_id, value }, TY_NEVER, span)
+fn break_to(label: LabelId, value: Option<HirExpr>, span: Span) -> HirExpr {
+    let (value, exit) = (value.map(Box::new), None);
+    hir(HirExprKind::Break { label, value, exit }, TY_NEVER, span)
 }
 
 /// `loop { step; }`.
-fn repeat(label_id: LabelId, step: HirExpr) -> HirExprKind {
+fn repeat(label: LabelId, step: HirExpr) -> HirExprKind {
     let span = step.span;
-    let body = Box::new(HirBlock {
+    let body = HirBlock {
         stmts: alloc::vec![stmt(step)],
         tail: None,
         ty: TY_UNIT,
         span,
-    });
-    HirExprKind::Loop { label_id, body }
+    };
+    HirExprKind::endless(label, body)
 }
 
 /// The arms `pat => then, _ => otherwise`.
@@ -1074,7 +1069,8 @@ fn ends_itself(e: &HirExpr) -> bool {
         | HirExprKind::FnRef(_)
         | HirExprKind::Local(_)
         | HirExprKind::Global(_) => true,
-        HirExprKind::Block { block, .. } => block.tail.as_ref().is_none_or(|t| ends_itself(t)),
+        HirExprKind::Block(b) => b.tail.as_ref().is_none_or(|t| ends_itself(t)),
+        HirExprKind::Labeled(l) => l.block.tail.as_ref().is_none_or(|t| ends_itself(t)),
         _ => false,
     }
 }

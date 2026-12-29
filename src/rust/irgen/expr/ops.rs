@@ -399,10 +399,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.jmp(bb_true);
                 }
             }
-            HirExprKind::Block {
-                label_id: None,
-                block: blk,
-            } => {
+            HirExprKind::Block(blk) => {
                 for stmt in &blk.stmts {
                     self.eval_stmt(stmt);
                     if self.terminated {
@@ -1436,10 +1433,9 @@ pub(super) fn const_bool_expr(expr: &HirExpr) -> Option<bool> {
             op: UnaryOp::Not,
             expr: inner,
         } if expr.ty == TY_BOOL => const_bool_expr(inner).map(|b| !b),
-        HirExprKind::Block {
-            label_id: None,
-            block: blk,
-        } if blk.stmts.is_empty() => blk.tail.as_deref().and_then(const_bool_expr),
+        HirExprKind::Block(blk) if blk.stmts.is_empty() => {
+            blk.tail.as_deref().and_then(const_bool_expr)
+        }
         HirExprKind::Binary {
             op: BinOpKind::LogAnd,
             lhs,

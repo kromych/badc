@@ -81,11 +81,7 @@ pub fn prune_unreachable_bodies(hir: &mut HirProgram, freestanding: bool) -> (us
         if reach.fns[f.id.0 as usize] {
             kept += 1;
         } else {
-            f.body.stmts = Vec::new();
-            f.body.tail = None;
-            f.locals = Vec::new();
-            f.cleanups = Vec::new();
-            f.async_meta = None;
+            f.take_code();
         }
     }
     for g in &mut hir.globals {
@@ -120,14 +116,6 @@ fn set_head(ssa: &mut FunctionSsa, head: &FnHead) {
     ssa.section = head.link_section.clone();
 }
 
-/// The body of a function, which its lowering frees.
-struct TakenBody {
-    body: HirBlock,
-    locals: Vec<HirLocal>,
-    cleanups: Vec<HirCleanup>,
-    async_meta: Option<HirAsyncMeta>,
-}
-
 pub fn lower_to_program_consuming(
     hir: &mut HirProgram,
     target: Target,
@@ -141,34 +129,9 @@ pub fn lower_to_program_consuming(
             *init = HirGlobalInit::Missing;
         }
     }
-    let mut fn_bodies: Vec<Option<TakenBody>> = Vec::with_capacity(hir.fns.len());
-    for f in &mut hir.fns {
-        if reach.fns[f.id.0 as usize] {
-            let (bty, bspan) = (f.body.ty, f.body.span);
-            let body = core::mem::replace(
-                &mut f.body,
-                HirBlock {
-                    stmts: Vec::new(),
-                    tail: None,
-                    ty: bty,
-                    span: bspan,
-                },
-            );
-            fn_bodies.push(Some(TakenBody {
-                body,
-                locals: core::mem::take(&mut f.locals),
-                cleanups: core::mem::take(&mut f.cleanups),
-                async_meta: f.async_meta.take(),
-            }));
-        } else {
-            f.body.stmts = Vec::new();
-            f.body.tail = None;
-            f.locals = Vec::new();
-            f.cleanups = Vec::new();
-            f.async_meta = None;
-            fn_bodies.push(None);
-        }
-    }
+    let fns: Vec<HirFn> = (hir.fns.iter_mut().map(HirFn::take_code))
+        .filter(|f| reach.fns[f.id.0 as usize])
+        .collect();
     let mut ctx = ModuleIrGen::new_with_reachability(hir, target, opts, reach);
     if ctx.debug_info {
         ctx.dwarf.populate_struct_fields(&hir.types);
@@ -177,7 +140,7 @@ pub fn lower_to_program_consuming(
     ctx.layout_vtables();
     ctx.layout_globals();
     ctx.emit_frame_tables();
-    ctx.lower_all_fns_consuming(&mut fn_bodies);
+    fns.into_iter().for_each(|f| ctx.lower_fn(&f));
     ctx.emit_entry_wrapper();
     ctx.finish()
 }
@@ -1098,22 +1061,6 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
-    fn lower_all_fns_consuming(&mut self, fn_bodies: &mut [Option<TakenBody>]) {
-        for (idx, body_slot) in fn_bodies.iter_mut().enumerate() {
-            let Some(taken) = body_slot.take() else {
-                continue;
-            };
-            let f = HirFn {
-                body: taken.body,
-                locals: taken.locals,
-                cleanups: taken.cleanups,
-                async_meta: taken.async_meta,
-                ..self.hir.fns[idx].clone()
-            };
-            self.lower_fn(&f);
-        }
-    }
-
     fn emit_entry_wrapper(&mut self) {
         let Some(entry_fid) = self.hir.entry_fn else {
             return;
@@ -1654,6 +1601,7 @@ impl ReachState<'_> {
             HirPart::Expr(e) => self.visit_expr(e),
             HirPart::Block(b) => self.visit_block(b),
             HirPart::Pat(p) => self.visit_pat(p),
+            HirPart::Held(held) => self.mark_fn(held.drop_fn),
         }
     }
 
@@ -1715,9 +1663,6 @@ impl ReachState<'_> {
             HirExprKind::DynMethodCall(call) => self.mark_unknown_call(call.abi),
             HirExprKind::DropDyn(_) => self.mark_unknown_call(Abi::RUST),
             HirExprKind::Await(aw) => self.mark_call(aw.poll_fn),
-            HirExprKind::Then(t) => {
-                t.held.iter().for_each(|h| self.mark_fn(h.drop_fn));
-            }
             HirExprKind::InlineAsm(asm) => self.mark_asm(&asm.sym_fns, &asm.sym_globals),
             HirExprKind::NakedAsm(na) => self.mark_asm(&na.sym_fns, &na.sym_globals),
             _ => {}
@@ -1810,7 +1755,7 @@ fn compute_reachability(hir: &HirProgram, freestanding: bool) -> Reachability {
                     }
                 }
             }
-            hfn.blocks().for_each(|b| st.visit_block(b));
+            hfn.each_part(&mut |part| st.visit_part(part));
         }
         while let Some(gid) = st.glo_queue.pop() {
             if let Some(HirGlobalInit::Value(object)) = hir.globals[gid.0 as usize].init() {

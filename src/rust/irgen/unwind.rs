@@ -32,13 +32,23 @@ pub(super) struct Live {
 pub(super) struct Landings {
     /// What is in force at the current expression.
     pub live: Live,
-    held: Vec<(HirHeld, ValueId)>,
+    held: Vec<(HirHeld, Kept)>,
     blocks: BTreeMap<Live, BlockId>,
     /// Those whose code is not written yet.
     open: Vec<(Live, BlockId)>,
     /// Whether the code that is written runs because of a panic. Another one that leaves a call
     /// in it ends the program.
     pub(super) is_cleanup: bool,
+}
+
+/// Where a value is that is kept while variables are dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kept {
+    At(ValueId),
+    /// In the slot, for code that comes from several places.
+    In(i64),
+    /// It has no size, but this alignment.
+    Nowhere(i64),
 }
 
 impl FnIrGen<'_, '_> {
@@ -78,16 +88,25 @@ impl FnIrGen<'_, '_> {
 
     /// Runs `last` while a value of the type `ty` is kept, which a panic drops as `held` says.
     pub(super) fn hold(&mut self, value: IrVal, ty: TypeId, held: HirHeld, last: &HirBlock) {
-        let align = self.types().align_of(ty) as i64;
-        let address = match self.types().is_zero_sized(ty) {
-            true => self.b.imm(align),
-            false => self.materialize_addr(value, ty),
+        let kept = match self.types().is_zero_sized(ty) {
+            true => Kept::Nowhere(self.types().align_of(ty) as i64),
+            false => Kept::At(self.materialize_addr(value, ty)),
         };
-        let index = self.landings.held.len();
-        self.landings.held.push((held, address));
-        let outer = self.landings.live.held.replace(index);
+        let outer = self.landings.live.held;
+        self.keep(held, kept);
         let _ = self.eval_block(last);
         self.landings.live.held = outer;
+    }
+
+    /// From here on a panic drops the value that is `kept` as `held` says.
+    pub(super) fn keep(&mut self, held: HirHeld, kept: Kept) {
+        let all = &mut self.landings.held;
+        let known = all.iter().rposition(|h| *h == (held, kept));
+        let index = known.unwrap_or_else(|| {
+            all.push((held, kept));
+            all.len() - 1
+        });
+        self.landings.live.held = Some(index);
     }
 
     /// Writes the code of the landings.
@@ -123,9 +142,14 @@ impl FnIrGen<'_, '_> {
             return Live { awaited, ..live };
         }
         // The cleanups that follow one another were made in the opposite order.
-        if let Some((held, address)) = live.held.map(|i| self.landings.held[i])
+        if let Some((held, kept)) = live.held.map(|i| self.landings.held[i])
             && live.cleanup <= held.until
         {
+            let address = match kept {
+                Kept::At(address) => address,
+                Kept::In(slot) => self.b.local_addr(slot),
+                Kept::Nowhere(align) => self.b.imm(align),
+            };
             self.emit_drop_at(address, held.drop_fn);
             let held = None;
             return Live { held, ..live };

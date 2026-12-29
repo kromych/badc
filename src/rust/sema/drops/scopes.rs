@@ -1,7 +1,8 @@
 //! Makes the drops of a function explicit. What has to be dropped is in a variable or in a
 //! temporary, which is dropped at the end of its scope and on each way out of the scope, unless
 //! the value was moved away. For a panic, each value has a cleanup that drops it and then goes
-//! on with the values from before it.
+//! on with the values from before it. The jumps out of a function, a block, or the turn of a
+//! loop share their drops in the same way.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -37,11 +38,22 @@ enum Held {
     Operand(TypeId, Option<LocalId>),
 }
 
-#[derive(Clone, Copy)]
 struct Item {
     held: Held,
     /// What drops it, and then the items before it, when a panic leaves the code.
     cleanup: Option<CleanupId>,
+    /// The same for the jumps so far, by where they go. There is none if there is nothing to
+    /// drop.
+    exits: Vec<(Way, Option<ExitId>)>,
+}
+
+/// Where a jump goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Way {
+    /// The outermost scope that it leaves.
+    to: usize,
+    /// Another turn of the loop whose body that is begins.
+    is_turn: bool,
 }
 
 struct Scope {
@@ -55,6 +67,9 @@ struct Scope {
     /// The variables to declare at its beginning, and those that are false there.
     declared: Vec<LocalId>,
     flags: Vec<LocalId>,
+    /// The ways behind the block that it is, and to the next turn of the loop.
+    breaks: HirExits,
+    continues: HirExits,
 }
 
 pub(super) struct Drops<'a> {
@@ -105,7 +120,8 @@ impl Sema {
             drops.register(id, 0, true, &mut first)?;
         }
         let ty = body.ty;
-        let value = drops.ended(block_expr(body, None))?;
+        let value = drops.ended(block_expr(body))?;
+        f.returns = core::mem::take(&mut drops.scopes[0].breaks);
         let value = drops.close(first, value)?;
         f.body = into_block(value, ty);
         f.locals = drops.locals;
@@ -124,10 +140,7 @@ impl Sema {
 fn only_pattern(cond: &HirExpr) -> Option<&HirLet> {
     match &cond.kind {
         HirExprKind::Let(l) => Some(l),
-        HirExprKind::Block {
-            label_id: None,
-            block,
-        } => only_pattern(block.tail.as_ref()?),
+        HirExprKind::Block(block) => only_pattern(block.tail.as_ref()?),
         _ => None,
     }
 }
@@ -197,19 +210,15 @@ fn then(value: HirExpr, last: Last) -> HirExpr {
     hir(kind, ty, span)
 }
 
-fn block_expr(b: HirBlock, label_id: Option<LabelId>) -> HirExpr {
+fn block_expr(b: HirBlock) -> HirExpr {
     let (ty, span) = (b.ty, b.span);
-    let block = Box::new(b);
-    hir(HirExprKind::Block { label_id, block }, ty, span)
+    hir(HirExprKind::Block(Box::new(b)), ty, span)
 }
 
 fn into_block(e: HirExpr, ty: TypeId) -> HirBlock {
     let span = e.span;
     match e.kind {
-        HirExprKind::Block {
-            label_id: None,
-            block,
-        } => *block,
+        HirExprKind::Block(block) => *block,
         kind => HirBlock {
             stmts: Vec::new(),
             tail: Some(Box::new(HirExpr { kind, ..e })),
@@ -424,6 +433,8 @@ impl<'a> Drops<'a> {
             items: Vec::new(),
             declared: Vec::new(),
             flags: Vec::new(),
+            breaks: HirExits::default(),
+            continues: HirExits::default(),
         });
         self.scopes.len() - 1
     }
@@ -443,7 +454,17 @@ impl<'a> Drops<'a> {
         let outer = scope.cleanup;
         scope.cleanup = self.cleanups.add(stmts, outer);
         let cleanup = scope.cleanup.filter(|_| scope.cleanup != outer);
-        scope.items.push(Item { held, cleanup });
+        let exits = Vec::new();
+        scope.items.push(Item {
+            held,
+            cleanup,
+            exits,
+        });
+        // From now on the jumps that drop later items drop this one, too.
+        let later = self.scopes[at + 1..].iter_mut();
+        later
+            .flat_map(|s| &mut s.items)
+            .for_each(|i| i.exits.clear());
         if cleanup.is_some() {
             self.renew_cleanups(at + 1);
         }
@@ -513,14 +534,22 @@ impl<'a> Drops<'a> {
     /// The drops `stmts` on the way out of the scopes from `at` on. A panic in one of them also
     /// drops the value of the type `ty` that leaves the scopes.
     fn last(&mut self, at: usize, ty: TypeId, stmts: Vec<HirStmt>) -> Res<Last> {
-        if stmts.is_empty() || !self.cleanups.is_on {
-            return Ok(Last { stmts, held: None });
+        let held = match stmts.is_empty() {
+            true => None,
+            false => self.held(at, ty)?,
+        };
+        Ok(Last { stmts, held })
+    }
+
+    /// How a panic drops the value of the type `ty` while it leaves the scopes from `at` on.
+    fn held(&mut self, at: usize, ty: TypeId) -> Res<Option<HirHeld>> {
+        if !self.cleanups.is_on {
+            return Ok(None);
         }
         let drop_fn = self.sema.get_or_create_drop_glue(ty, Span::DUMMY)?;
         let around = at.checked_sub(1).map(|i| &self.scopes[i]);
         let until = around.and_then(|s| s.cleanup);
-        let held = drop_fn.map(|drop_fn| HirHeld { drop_fn, until });
-        Ok(Last { stmts, held })
+        Ok(drop_fn.map(|drop_fn| HirHeld { drop_fn, until }))
     }
 
     /// Ends the innermost scope after `out`, a statement that gives values to `ids`. What it
@@ -544,15 +573,12 @@ impl<'a> Drops<'a> {
             .iter()
             .map(|id| declaration(*id, self.locals[id.0 as usize].ty));
         out.extend(names);
-        out.push(stmt(block_expr(
-            HirBlock {
-                stmts,
-                tail,
-                ty,
-                span,
-            },
-            None,
-        )));
+        out.push(stmt(block_expr(HirBlock {
+            stmts,
+            tail,
+            ty,
+            span,
+        })));
         Ok(())
     }
 
@@ -561,7 +587,7 @@ impl<'a> Drops<'a> {
             return after(first, value);
         }
         let (ty, span) = (value.ty, value.span);
-        block_expr(self.block_of(first, Some(value), last, ty, span), None)
+        block_expr(self.block_of(first, Some(value), last, ty, span))
     }
 
     /// The block of `stmts` and `tail` with the drops `last` at the end.
@@ -766,24 +792,25 @@ impl<'a> Drops<'a> {
     /// Drops the items of `scope` from the number `first` on, the last one first.
     fn drop_items(&mut self, scope: usize, first: usize, out: &mut Vec<HirStmt>) -> Res<()> {
         for i in (first..self.scopes[scope].items.len()).rev() {
-            let mut item = self.scopes[scope].items[i];
-            if let Held::Operand(ty, None) = item.held
-                && self.needs_drop(ty)
-            {
-                let id = self.temp("operand", ty, Span::DUMMY);
-                item.held = Held::Operand(ty, Some(id));
-                self.scopes[scope].items[i] = item;
-            }
-            let outer = match item.cleanup {
-                Some(id) => self.cleanups.list[id.0 as usize].outer,
-                None => None,
-            };
-            if item.cleanup.is_some() {
-                self.enter(outer, out);
-            }
-            self.drop_held(item.held, outer, out)?;
+            self.drop_item(scope, i, out)?;
         }
         Ok(())
+    }
+
+    fn drop_item(&mut self, scope: usize, i: usize, out: &mut Vec<HirStmt>) -> Res<()> {
+        let item = &self.scopes[scope].items[i];
+        let (mut held, cleanup) = (item.held, item.cleanup);
+        if let Held::Operand(ty, None) = held
+            && self.needs_drop(ty)
+        {
+            held = Held::Operand(ty, Some(self.temp("operand", ty, Span::DUMMY)));
+            self.scopes[scope].items[i].held = held;
+        }
+        let outer = cleanup.and_then(|id| self.cleanups.list[id.0 as usize].outer);
+        if cleanup.is_some() {
+            self.enter(outer, out);
+        }
+        self.drop_held(held, outer, out)
     }
 
     fn drop_held(
@@ -807,12 +834,20 @@ impl<'a> Drops<'a> {
         Ok(())
     }
 
-    /// The drops on a way out of the scopes from `to` on. A coroutine that `waits` comes back.
-    fn leave(&mut self, to: usize, waits: bool) -> Res<Vec<HirStmt>> {
+    /// The drops of a coroutine that waits here and is dropped instead of resumed.
+    fn cancel(&mut self) -> Res<Vec<HirStmt>> {
         let mut out = Vec::new();
-        for at in (to..self.scopes.len()).rev() {
+        for at in (0..self.scopes.len()).rev() {
             self.drop_items(at, 0, &mut out)?;
-            let scope = &mut self.scopes[at];
+        }
+        self.bind_operands(0, true);
+        Ok(out)
+    }
+
+    /// The operands so far that a way out of the scopes from `to` on drops have to be in
+    /// variables, and all of them if the coroutine waits and comes back.
+    fn bind_operands(&mut self, to: usize, waits: bool) {
+        for scope in &mut self.scopes[to..] {
             let holds = |i: &Item| matches!(i.held, Held::Operand(_, Some(_)));
             let needed = match waits {
                 true => scope.items.len() + 1,
@@ -823,12 +858,57 @@ impl<'a> Drops<'a> {
                 *bound = needed.max(*bound);
             }
         }
-        Ok(out)
+    }
+
+    /// The part of the ways out with which a jump from here begins, if it drops something. A
+    /// panic in it also drops the value of the type `ty` that leaves the scopes.
+    fn exit(&mut self, way: Way, ty: TypeId) -> Res<Option<ExitId>> {
+        let (mut items, mut next) = (Vec::new(), None);
+        // The items that no jump with this way has dropped yet are the last ones.
+        'known: for at in (way.to..self.scopes.len()).rev() {
+            for (i, item) in self.scopes[at].items.iter().enumerate().rev() {
+                if let Some((_, id)) = item.exits.iter().find(|(w, _)| *w == way) {
+                    next = *id;
+                    break 'known;
+                }
+                items.push((at, i));
+            }
+        }
+        let mut held = None;
+        for (at, i) in items.into_iter().rev() {
+            let mut stmts = Vec::new();
+            self.drop_item(at, i, &mut stmts)?;
+            if !stmts.iter().all(|s| matches!(s, HirStmt::Cleanup(_))) {
+                let held = match held {
+                    Some(held) => held,
+                    None => *held.insert(self.held(way.to, ty)?),
+                };
+                let block = HirBlock {
+                    stmts,
+                    ..HirBlock::empty(Span::DUMMY)
+                };
+                let left = &mut self.scopes[way.to];
+                let exits = match way.is_turn {
+                    true => &mut left.continues.list,
+                    false => &mut left.breaks.list,
+                };
+                exits.push(HirExit { block, held, next });
+                next = Some(ExitId(exits.len() as u32 - 1));
+            }
+            self.scopes[at].items[i].exits.push((way, next));
+        }
+        self.bind_operands(way.to, false);
+        Ok(next)
     }
 
     // Statements
 
-    fn block(&mut self, b: HirBlock, label: Option<LabelId>) -> Res<HirBlock> {
+    fn block(&mut self, b: HirBlock) -> Res<HirBlock> {
+        Ok(self.block_with(b, None)?.0)
+    }
+
+    /// The block, and its scope with the jumps to `label` that leave it.
+    fn block_with(&mut self, b: HirBlock, label: Option<LabelId>) -> Res<(HirBlock, Scope)> {
         let HirBlock {
             stmts,
             tail,
@@ -846,8 +926,8 @@ impl<'a> Drops<'a> {
         };
         out.append(&mut self.declarations(at));
         let last = self.end_of(at, tail.as_ref().map_or(TY_UNIT, |e| e.ty))?;
-        self.scopes.pop();
-        Ok(self.block_of(out, tail, last, ty, span))
+        let scope = self.scopes.pop().expect("the scope of the block");
+        Ok((self.block_of(out, tail, last, ty, span), scope))
     }
 
     /// A statement of a block, before which the block declares what the statement needs.
@@ -995,7 +1075,7 @@ impl<'a> Drops<'a> {
         }
         let span = b.span;
         self.depth += 1;
-        let left = self.ended(block_expr(b, None))?;
+        let left = self.ended(block_expr(b))?;
         self.depth -= 1;
         self.scopes[scope].items.extend(extended);
         self.scopes[scope].cleanup = cleanup;
@@ -1227,20 +1307,35 @@ impl<'a> Drops<'a> {
         let kind = match e.kind {
             K::Scope(e) => return self.ended(*e),
             K::Extended(e) => return self.value(*e),
-            K::Block { label_id, block } => {
-                let block = Box::new(self.block(*block, label_id)?);
-                let value = hir(K::Block { label_id, block }, ty, span);
-                return Ok(match label_id {
-                    Some(_) => self.merged(around, value),
-                    None => value,
-                });
+            K::Block(b) => {
+                let block = Box::new(self.block(*b)?);
+                return Ok(hir(K::Block(block), ty, span));
             }
-            K::Loop { label_id, body } => {
+            K::Labeled(l) => {
+                let HirLabeled { label, block, .. } = *l;
+                let (block, Scope { breaks, .. }) = self.block_with(block, Some(label))?;
+                let kind = K::Labeled(Box::new(HirLabeled {
+                    label,
+                    block,
+                    breaks,
+                }));
+                return Ok(self.merged(around, hir(kind, ty, span)));
+            }
+            K::Loop(l) => {
+                let HirLoop { label, body, .. } = *l;
                 self.depth += 1;
-                let body = Box::new(self.block(*body, Some(label_id))?);
+                let (body, scope) = self.block_with(body, Some(label))?;
                 self.depth -= 1;
-                let value = hir(K::Loop { label_id, body }, ty, span);
-                return Ok(self.merged(around, value));
+                let Scope {
+                    breaks, continues, ..
+                } = scope;
+                let kind = K::Loop(Box::new(HirLoop {
+                    label,
+                    body,
+                    breaks,
+                    continues,
+                }));
+                return Ok(self.merged(around, hir(kind, ty, span)));
             }
             K::If {
                 cond,
@@ -1266,16 +1361,20 @@ impl<'a> Drops<'a> {
                 self.depth -= 1;
                 K::Binary { op, lhs, rhs }
             }
-            K::Return { value } => {
-                return self.jump(value, 0, |value| K::Return { value }, span);
+            K::Return { value, .. } => {
+                let (to, is_turn) = (0, false);
+                let kind = |value, exit| K::Return { value, exit };
+                return self.jump(value, Way { to, is_turn }, kind, span);
             }
-            K::Break { label_id, value } => {
-                let to = self.labeled(label_id);
-                return self.jump(value, to, |value| K::Break { label_id, value }, span);
+            K::Break { label, value, .. } => {
+                let (to, is_turn) = (self.labeled(label), false);
+                let kind = |value, exit| K::Break { label, value, exit };
+                return self.jump(value, Way { to, is_turn }, kind, span);
             }
-            K::Continue { label_id } => {
-                let to = self.labeled(label_id);
-                return self.jump(None, to, |_| K::Continue { label_id }, span);
+            K::Continue { label, .. } => {
+                let (to, is_turn) = (self.labeled(label), true);
+                let kind = |_, exit| K::Continue { label, exit };
+                return self.jump(None, Way { to, is_turn }, kind, span);
             }
             K::Unary { op, expr } if op.is_borrow() => {
                 let expr = Box::new(self.place(*expr, Use::borrowed(), &mut out)?);
@@ -1360,7 +1459,7 @@ impl<'a> Drops<'a> {
         for label in &mut a.labels {
             let b = core::mem::replace(label, HirBlock::empty(Span::DUMMY));
             let ty = b.ty;
-            *label = into_block(self.ended(block_expr(b, None))?, ty);
+            *label = into_block(self.ended(block_expr(b))?, ty);
         }
         self.depth -= 1;
         Ok(a)
@@ -1373,12 +1472,12 @@ impl<'a> Drops<'a> {
         scope.expect("a jump names a block around it")
     }
 
-    /// Leaves the scopes from `to` on with a value.
+    /// Leaves scopes with a value.
     fn jump(
         &mut self,
         value: Option<Box<HirExpr>>,
-        to: usize,
-        kind: impl FnOnce(Option<Box<HirExpr>>) -> HirExprKind,
+        way: Way,
+        kind: impl FnOnce(Option<Box<HirExpr>>, Option<ExitId>) -> HirExprKind,
         span: Span,
     ) -> Res<HirExpr> {
         let value = match value {
@@ -1388,22 +1487,15 @@ impl<'a> Drops<'a> {
         if let Some(v) = value.as_ref().filter(|v| v.ty == TY_NEVER) {
             return Ok(v.clone());
         }
-        let drops = self.leave(to, false)?;
-        if drops.is_empty() {
-            return Ok(hir(kind(value.map(Box::new)), TY_NEVER, span));
-        }
-        let Some(value) = value else {
-            return Ok(block(drops, hir(kind(None), TY_NEVER, span)));
-        };
-        let last = self.last(to, value.ty, drops)?;
-        let value = Box::new(then(value, last));
-        Ok(hir(kind(Some(value)), TY_NEVER, span))
+        let ty = value.as_ref().map_or(TY_UNIT, |v| v.ty);
+        let exit = self.exit(way, ty)?;
+        Ok(hir(kind(value.map(Box::new), exit), TY_NEVER, span))
     }
 
     fn wait(&mut self, mut a: HirAwait, ty: TypeId, span: Span) -> Res<HirExpr> {
         a.into_fut = Box::new(self.value(*a.into_fut)?);
         a.cancel = HirBlock {
-            stmts: self.leave(0, true)?,
+            stmts: self.cancel()?,
             ..HirBlock::empty(span)
         };
         let (fut_ty, drop_fn) = (a.fut_ty, self.sema.get_or_create_drop_glue(a.fut_ty, span)?);
@@ -1545,7 +1637,7 @@ impl<'a> Drops<'a> {
             if let Some(l) = only_pattern(&cond) {
                 self.note_empty(&path(self.sema, &l.scrutinee), &[&l.pat], &mut failed);
             }
-            let then_blk = self.block(then_blk, None)?;
+            let then_blk = self.block(then_blk)?;
             let last = self.end_of(at, then_blk.ty)?;
             self.drop_items(at, 0, &mut failed)?;
             first = self.declarations(at);
@@ -1554,7 +1646,7 @@ impl<'a> Drops<'a> {
         } else {
             let cond = self.lazy_operand(cond)?;
             self.depth += 1;
-            (cond, self.block(then_blk, None)?)
+            (cond, self.block(then_blk)?)
         };
         let mut else_expr = match else_expr {
             Some(e) => Some(self.ended(e)?),
@@ -1580,7 +1672,7 @@ impl<'a> Drops<'a> {
             return b;
         }
         let (ty, span) = (b.ty, b.span);
-        self.block_of(Vec::new(), Some(block_expr(b, None)), last, ty, span)
+        self.block_of(Vec::new(), Some(block_expr(b)), last, ty, span)
     }
 
     /// The value `e` of branches or of a loop. After them the same is in force as `before`, so
@@ -1710,7 +1802,7 @@ impl<'a> Drops<'a> {
         if arms.iter().all(|(_, waits)| !waits) {
             return on(place, arms.into_iter().map(|a| a.0).collect(), ty);
         }
-        let (of, label_id) = (place.ty, self.sema.fresh_label_id());
+        let (of, label) = (place.ty, self.sema.fresh_label_id());
         let ptr = self.pointer_to(place);
         let (ptr_ty, id) = (ptr.ty, self.temp("scrutinee", ptr.ty, span));
         out.push(let_local(id, ptr));
@@ -1718,8 +1810,8 @@ impl<'a> Drops<'a> {
         let done = |value: HirExpr| match value.ty {
             TY_NEVER => value,
             _ => {
-                let value = Some(Box::new(value));
-                hir(HirExprKind::Break { label_id, value }, TY_NEVER, span)
+                let (value, exit) = (Some(Box::new(value)), None);
+                hir(HirExprKind::Break { label, value, exit }, TY_NEVER, span)
             }
         };
         let (mut stmts, mut group) = (Vec::new(), Vec::new());
@@ -1754,6 +1846,6 @@ impl<'a> Drops<'a> {
             ty,
             span,
         };
-        block_expr(choice, Some(label_id))
+        hir(HirExprKind::labeled(label, choice), ty, span)
     }
 }

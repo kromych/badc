@@ -33,6 +33,7 @@ use alloc::vec::Vec;
 
 use crate::badc_codegen::target::Target;
 
+use super::OutputMode;
 use super::ast::*;
 use super::diag::{Phase, ZigError, ZigNote};
 use super::hir::*;
@@ -140,6 +141,7 @@ pub struct SemaConfig {
     pub test_mode: bool,
     pub test_filter: Option<String>,
     pub build_mode: BuildMode,
+    pub output_mode: OutputMode,
     /// `root`, `std` and `builtin`, which every file imports.
     pub named_modules: BTreeMap<String, FileId>,
     /// `(m, name)`: the module the files of the module rooted at `m` import
@@ -599,9 +601,11 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
                         entry_fn = Some(fid);
                     }
                 }
-                _ => {
+                _ if sema.config.output_mode == OutputMode::Exe => {
                     sema.err(root_file, Span::DUMMY, "`main` must be a function");
                 }
+                // `std.start` decides what a library does with it.
+                _ => {}
             }
         }
     }

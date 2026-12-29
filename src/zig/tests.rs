@@ -16208,6 +16208,23 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// `std.start` gives a program its entry, which calls `main`. A library may
+/// have another declaration of that name.
+#[test]
+fn a_library_may_declare_a_main_that_is_no_function() {
+    let src = "const main = struct {\n    pub fn f() u8 {\n        return 3;\n    }\n};\n\
+               export fn entry() u8 {\n    return main.f();\n}\n";
+    for (mode, ok) in [
+        (OutputMode::StaticLib, true),
+        (OutputMode::DynamicLib, true),
+        (OutputMode::Exe, false),
+    ] {
+        let opts = CompileOptions::default().with_output_mode(mode);
+        let result = compile_source_with_options(src, &opts);
+        assert_eq!(result.is_ok(), ok, "{mode:?}");
+    }
+}
+
 /// A packed struct has the size and alignment of its integer, also past 128
 /// bits. An `f80` or `f128` without a C type (`compilerRtFloatAbi`) has the
 /// alignment of its 64-bit halves.

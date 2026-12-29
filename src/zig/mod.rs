@@ -224,6 +224,7 @@ pub fn analyze_graph(
         test_mode: opts.test_mode,
         test_filter: opts.test_filter.clone(),
         build_mode: opts.build_mode,
+        output_mode: opts.output_mode,
         named_modules: graph.named_modules,
         module_deps: graph.module_deps,
         file_modules: graph.file_modules,

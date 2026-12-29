@@ -6,7 +6,9 @@ use alloc::vec::Vec;
 use crate::badc_codegen::target::Target;
 use crate::zig::hir::HirProgram;
 use crate::zig::types::TypeId;
-use crate::zig::{BuildMode, FileId, LineMap, SemaConfig, SourceFile, ZigError, analyze, parse};
+use crate::zig::{
+    BuildMode, FileId, LineMap, OutputMode, SemaConfig, SourceFile, ZigError, analyze, parse,
+};
 
 extern crate std;
 
@@ -27,6 +29,7 @@ fn config() -> SemaConfig {
         test_mode: false,
         test_filter: None,
         build_mode: BuildMode::Debug,
+        output_mode: OutputMode::Exe,
         named_modules: BTreeMap::new(),
         module_deps: BTreeMap::new(),
         file_modules: BTreeMap::new(),

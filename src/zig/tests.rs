@@ -16131,6 +16131,43 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// `validateErrorUnionPayloadType`: the payload of an error union is no error
+/// set and no opaque type, and its set is an error set.
+#[test]
+fn an_error_union_has_a_set_and_a_payload_that_fit() {
+    for (decl, message) in [
+        ("const T = u8!u8;", "expected error set type, found `u8`"),
+        (
+            "const T = anyerror!anyerror;",
+            "error union with payload of error set type `anyerror` not allowed",
+        ),
+        (
+            "const T = error{A}!error{B};",
+            "error union with payload of error set type `error{B}` not allowed",
+        ),
+        (
+            "const T = anyerror!anyopaque;",
+            "error union with payload of opaque type `anyopaque` not allowed",
+        ),
+        (
+            "fn T() !anyerror { return error.A; }",
+            "error union with payload of error set type `anyerror` not allowed",
+        ),
+    ] {
+        let src = format!("{decl}\npub fn main() void {{ _ = &T; }}\n");
+        let errs = compile_errors(&src);
+        assert!(
+            errs.iter().any(|e| e.message == message),
+            "{}",
+            format_errors(&src, &errs)
+        );
+    }
+    run_zig_both(
+        "const T = anyerror!anyerror!u8;\nvar t: T = 3;\npub fn main() !u8 { return try try t; }\n",
+        3,
+    );
+}
+
 /// The base of an unwrapped part is taken in place, too, and a `|*x|` capture
 /// of a `switch` in an `@TypeOf` operand has the attributes of its operand.
 #[test]

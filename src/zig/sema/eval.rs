@@ -733,11 +733,20 @@ impl Sema {
             ExprKind::ErrorUnion { err, payload } => {
                 let e_ty = self.eval_type_expr(file, cid, env, err)?;
                 let p_ty = self.eval_type_expr(file, cid, env, payload)?;
-                self.types.intern_error_union(e_ty, p_ty)
+                if !matches!(
+                    self.types.get(e_ty),
+                    TypeKind::AnyError | TypeKind::ErrorSet(_) | TypeKind::Generic
+                ) {
+                    let name = self.types.type_name(e_ty);
+                    let msg = format!("expected error set type, found `{name}`");
+                    self.err(file, self.expr_span(file, err), msg);
+                    return None;
+                }
+                self.error_union_type(file, e_ty, (payload, p_ty))?
             }
             ExprKind::InferredErrorUnion(payload) => {
                 let p_ty = self.eval_type_expr(file, cid, env, payload)?;
-                self.types.intern_error_union(TypeId::ANYERROR, p_ty)
+                self.error_union_type(file, TypeId::ANYERROR, (payload, p_ty))?
             }
             ExprKind::FnType(proto) => {
                 let fn_ty = self.resolve_fn_proto_type(file, cid, env, &proto, None)?;
@@ -748,6 +757,25 @@ impl Sema {
             ExprKind::Container { .. } => self.instantiate_container(file, cid, env, expr_id, None),
             _ => return None,
         })
+    }
+
+    /// The error union of the set `err` and the payload type that the
+    /// expression `payload` names, by Zig's `validateErrorUnionPayloadType`.
+    pub(super) fn error_union_type(
+        &mut self,
+        file: FileId,
+        err: TypeId,
+        (payload, ty): (ExprId, TypeId),
+    ) -> Option<TypeId> {
+        let kind = match self.types.get(ty) {
+            TypeKind::AnyOpaque | TypeKind::Opaque { .. } => "opaque",
+            TypeKind::AnyError | TypeKind::ErrorSet(_) => "error set",
+            _ => return Some(self.types.intern_error_union(err, ty)),
+        };
+        let name = self.types.type_name(ty);
+        let msg = format!("error union with payload of {kind} type `{name}` not allowed");
+        self.err(file, self.expr_span(file, payload), msg);
+        None
     }
 
     pub(crate) fn eval_expr_flow(

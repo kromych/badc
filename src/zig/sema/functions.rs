@@ -334,7 +334,7 @@ impl Sema {
         {
             let payload = self.eval_type_expr(file, cid, env, inner)?;
             let err = inferred.unwrap_or(TypeId::ANYERROR);
-            return Some(self.types.intern_error_union(err, payload));
+            return self.error_union_type(file, err, (inner, payload));
         }
         self.eval_type_expr(file, cid, env, ret_expr)
     }

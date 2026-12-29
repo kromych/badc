@@ -186,17 +186,20 @@ GATING_DEMOS = (
     # x86_64) and the only pure self-link -- badc's own linker over
     # 100%-badc objects, no system linker. The two levels CI's qemu job
     # builds, back to back in one slot (run_demos.DEMO_ENV): -O0, and -O
-    # with --verify-ssa on every unit. Each build boots the published kernel
-    # bundle to a shell through the box's UEFI firmware and powers off. An
+    # with --verify-ssa on every unit. After the pool each emulator boots the
+    # published kernel bundle to a shell through the box's UEFI firmware and
+    # powers off, with the host to itself: beside the pool the guest of the
+    # -O0 one did not get past its delay loop, twice in the x86_64 lane. An
     # -O emulator that compiled, linked and ran faulted in that boot on CI
     # while this board, building -O0 alone and booting nothing, was green
     # on all five lanes; --verify-ssa names that pass defect at compile
-    # time. The slot takes 67 s on the idle aarch64 box and 85 s on the
-    # x86_64 one, against 24 s and 27 s for the -O0 build alone, inside
-    # the phase tcl sets. Needs pkg-config, the glib, zlib and libfdt
+    # time. Builds and boots take 67 s on the idle aarch64 box and 85 s on
+    # the x86_64 one, against 24 s and 27 s for the -O0 build alone. Needs pkg-config, the glib, zlib and libfdt
     # development packages, and OVMF (x86_64) or AAVMF (aarch64).
-    ("demos/qemu/smoke.py", LINUX),
-    ("demos/qemu/smoke.py@O", LINUX),
+    ("demos/qemu/smoke.py@O0-build", LINUX),
+    ("demos/qemu/smoke.py@O-build", LINUX),
+    ("demos/qemu/smoke.py@O0-boot", LINUX),
+    ("demos/qemu/smoke.py@O-boot", LINUX),
     # The whole upstream src/ tree five ways, deliberately not
     # amalgamated: BearSSL reuses `static` names across files, so this
     # is the internal-linkage and cross-TU exercise. Runs 17 KAT suites.
@@ -1166,16 +1169,19 @@ def self_test() -> int:
     assert '-path "*/objs/qemu-system-' in extra, extra
 
     # The qemu demo runs at -O0 and -O on the Linux lanes, both booted
-    # through the box's firmware and the -O one under --verify-ssa.
+    # through the box's firmware after the pool, and the -O one is built under
+    # --verify-ssa.
     # The runner holds a smoke's configurations in one slot: they share its
     # cache. Every entry names a smoke and every configuration is defined.
     import run_demos
 
     roster = [d for d, kinds in GATING_DEMOS if "linux" in kinds]
-    qemu = [d for d in roster if run_demos.script(d) == "demos/qemu/smoke.py"]
-    assert qemu == ["demos/qemu/smoke.py", "demos/qemu/smoke.py@O"], qemu
-    for d, opt in zip(qemu, "01"):
-        env = run_demos.DEMO_ENV[d]
+    qemu = [d for d in roster if run_demos.script(d) == run_demos.QEMU]
+    steps = [(level, step) for step in ("build", "boot") for level in ("O0", "O")]
+    assert qemu == [f"{run_demos.QEMU}@{level}-{step}" for level, step in steps], qemu
+    for d, (level, step) in zip(qemu, steps):
+        env, opt = run_demos.DEMO_ENV[d], "1" if level == "O" else "0"
+        assert env["BADC_QEMU_STEP"] == step, env
         assert env["BADC_QEMU_BOOT"] == "gate" and env["BADC_QEMU_REQUIRE_FIRMWARE"] == "1", env
         assert env["BADC_QEMU_OPT"] == env["BADC_QEMU_VERIFY_SSA"] == opt, env
     for d, _ in GATING_DEMOS:
@@ -1184,7 +1190,8 @@ def self_test() -> int:
     slots = run_demos.slots(roster)
     after = [d for d in roster if d in run_demos.AFTER_POOL]
     openssl = "demos/openssl/smoke.py"
-    assert after == [f"{openssl}@timed", f"{openssl}@asm-timed", "demos/tcl/smoke.py@timed"], after
+    timed = [f"{openssl}@timed", f"{openssl}@asm-timed", "demos/tcl/smoke.py@timed"]
+    assert sorted(after) == sorted([*timed, *qemu[2:]]), after
     # OpenSSL runs on the Linux lanes in CI's two configurations, C and
     # --asm, each split as tcl is; the untimed builds share one slot, first.
     assert slots[0] == [f"{openssl}@untimed", f"{openssl}@asm-untimed"], slots
@@ -1258,7 +1265,7 @@ def self_test() -> int:
         assert openssl_advance(state, 1) == 0 and openssl_next(state) == 0
     # The timer-bound entries start after this pool and another lane's.
     assert run_demos.self_test() == 0
-    assert qemu in slots and sum(map(len, slots)) + len(after) == len(roster), slots
+    assert qemu[:2] in slots and sum(map(len, slots)) + len(after) == len(roster), slots
     # A slot is one demo directory's entries, which share its cache.
     assert all(len({Path(run_demos.script(e)).parent for e in s}) == 1 for s in slots), slots
     assert ["demos/c3/smoke.py", "demos/c3/frontend_smoke.py"] in slots, slots

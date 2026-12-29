@@ -108,7 +108,7 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     everywhere), openssl
     (Linux lanes, one configuration per box per run, below), sqlite3, lua,
     miniz, monocypher, stb, tweetnacl, quickjs, raylib, curl, libmill, libdill,
-    coroutines, nasm, doom, qemu at -O0 and at -O (`qemu@O`), edk2, symcrypt
+    coroutines, nasm, doom, qemu at -O0 and at -O, edk2, symcrypt
     (Linux lanes), bearssl, bzip2, kissfft, gui_hello, nt_loader, systeminformer (Windows
     lanes), kernel,
     tinycc, chibicc, uemacs, picocom, tcl. Each entry names the lane kinds it runs on, and `scripts/run_demos.py`
@@ -117,11 +117,11 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     configuration the runner's `DEMO_ENV` and `DEMO_ARGS` define; the
     entries of one demo directory -- a smoke's configurations and the
     scripts beside it -- share its cache, so they run back to back in one
-    slot, each with its own verdict. tcl and openssl run their timer-bound
-    tests after the pool drains (the runner's `AFTER_POOL`): `tcl@untimed` and
+    slot, each with its own verdict. tcl, openssl, and qemu run what is timer-bound
+    after the pool drains (the runner's `AFTER_POOL`): `tcl@untimed` and
     the box's `openssl@untimed` or `openssl@asm-untimed` in the pool, then its
-    `openssl@timed` or `openssl@asm-timed` and `tcl@timed`, one at a time, with
-    the host to itself: the pool, every `cargo_test.py` suite and every
+    `openssl@timed` or `openssl@asm-timed`, `tcl@timed`, and the boots of qemu, one
+    at a time, with the host to itself: the pool, every `cargo_test.py` suite and every
     `demos/linux/verify.py` kernel build hold `~/.badc-load.lock` shared, and
     the timed phase holds it exclusively (`scripts/host_load.py`), so another
     lane's load on the same machine waits for it, and it for that load. Its
@@ -187,18 +187,21 @@ Out of `GATING_DEMOS` by measurement, and covered by CI instead: `demos/yasm`
 and `demos/python`; the script records the measurement behind each.
 
 `demos/qemu` runs on the Linux lanes at the two levels CI's qemu job builds:
-`qemu` at -O0 and `qemu@O` at -O with every unit compiled under `--verify-ssa`,
-which CI does not run. Each build self-links, runs, boots the published kernel
-bundle to a shell and powers off, through the box's own UEFI firmware (the
-system OVMF or AAVMF, where CI boots the `ovmf` lane's badc-built images); an
-entry fails on a box without that firmware. While the gate built -O0 alone and
+`qemu@O0-build` at -O0 and `qemu@O-build` at -O with every unit compiled under
+`--verify-ssa`, which CI does not run. Each build self-links and runs. Once the
+pool has drained, `qemu@O0-boot` and `qemu@O-boot` boot the published kernel
+bundle to a shell and power off, one after the other with the host to
+themselves, through the box's own UEFI firmware (the system OVMF or AAVMF, where
+CI boots the `ovmf` lane's badc-built images); an entry fails on a box without
+that firmware. Beside the pool the 16 processors of the -O0 emulator got about
+8% of a CPU each, and twice the guest did not get past its delay loop. While the gate built -O0 alone and
 booted nothing, an -O pass defect whose qemu-system-aarch64 faulted in CI's
-boot passed all five lanes. Built with that commit's compiler, `qemu@O` now
+boot passed all five lanes. Built with that commit's compiler, `qemu@O-build` now
 fails at compile time naming the pass, the function and the value, and the same
-build without the verifier faults in its boot. The two configurations share
-the demo's cache, so they run in one slot: 67 s on the idle aarch64 box and
-85 s on the x86_64 one, against 24 s and 27 s for the -O0 build alone. The
-phase stays tcl-bound: 138 to 140 s and 155 to 164 s per lane.
+build without the verifier faults in its boot. The builds share the demo's
+cache, so they run in one slot. Builds and boots together take 67 s on the idle
+aarch64 box and 85 s on the x86_64 one, against 24 s and 27 s for the -O0 build
+alone.
 
 `demos/openssl` runs on the Linux lanes, one configuration per box per run.
 CI's openssl job builds the C implementations and the `--asm` build, each at -O0

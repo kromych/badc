@@ -48,7 +48,7 @@ def script(entry: str) -> str:
 
 
 def name(entry: str) -> str:
-    """`qemu` for demos/qemu/smoke.py, `qemu@O` for its `O` configuration,
+    """`qemu@O-boot` for the configuration `O-boot` of demos/qemu/smoke.py,
     `c3/frontend_smoke` for a demo's script other than its smoke."""
     path, _, config = entry.partition("@")
     script_path = pathlib.PurePosixPath(path)
@@ -87,10 +87,13 @@ def run_one(entry: str) -> tuple[str, int, float, str]:
 
 
 # The emulator demo at the two levels CI's qemu job builds: -O0, and -O,
-# here with the SSA checks after every pass. Each build self-links, starts,
-# and boots the published kernel bundle to a shell through the box's UEFI
-# firmware, then powers off; the per-boot cap is CI's. Both name every
-# knob, so the caller's environment cannot change what an entry builds.
+# here with the SSA checks after every pass. Each build self-links and starts
+# in the pool; once that has drained, each emulator boots the published kernel
+# bundle to a shell through the box's UEFI firmware, then powers off; the
+# per-boot cap is CI's. In the pool, the 16 processors of the -O0 emulator got
+# so little time that the guest did not start. Every entry names every knob, so
+# the caller's environment cannot change what it builds.
+QEMU = "demos/qemu/smoke.py"
 QEMU_BOOT = {
     "BADC_QEMU_REQUIRE_RUN": "1",
     "BADC_QEMU_BOOT": "gate",
@@ -113,20 +116,29 @@ DEMO_ENV = {
     "demos/fortran/smoke.py": FRONTENDS,
     "demos/zig/smoke.py": FRONTENDS,
     "demos/rust/smoke.py": FRONTENDS,
-    "demos/qemu/smoke.py": {**QEMU_BOOT, "BADC_QEMU_OPT": "0", "BADC_QEMU_VERIFY_SSA": "0"},
-    "demos/qemu/smoke.py@O": {**QEMU_BOOT, "BADC_QEMU_OPT": "1", "BADC_QEMU_VERIFY_SSA": "1"},
+    **{
+        f"{QEMU}@{level}-{step}": {
+            **QEMU_BOOT, "BADC_QEMU_STEP": step, "BADC_QEMU_OPT": opt, "BADC_QEMU_VERIFY_SSA": opt,
+        }
+        for level, opt in (("O0", "0"), ("O", "1")) for step in ("build", "boot")
+    },
     "demos/tcl/smoke.py@untimed": {"BADC_TCL_TESTS": "untimed"},
     "demos/tcl/smoke.py@timed": {"BADC_TCL_TESTS": "timed"},
     **{f"{OPENSSL}@{c}{t}": {"BADC_OPENSSL_TESTS": t} for c in ("", "asm-") for t in ("untimed", "timed")},
 }
 DEMO_ARGS = {f"{OPENSSL}@asm-{t}": ["--asm"] for t in ("untimed", "timed")}
-AFTER_POOL = {"demos/tcl/smoke.py@timed", f"{OPENSSL}@timed", f"{OPENSSL}@asm-timed"}
+AFTER_POOL = {
+    "demos/tcl/smoke.py@timed", f"{OPENSSL}@timed", f"{OPENSSL}@asm-timed",
+    f"{QEMU}@O0-boot", f"{QEMU}@O-boot",
+}
 # A smoke named bare runs as the configurations that divide its tests
 # between the pool and the phase after it.
 SPLIT = {
     "demos/tcl/smoke.py": ["demos/tcl/smoke.py@untimed", "demos/tcl/smoke.py@timed"],
     OPENSSL: [f"{OPENSSL}@untimed", f"{OPENSSL}@timed"],
     f"{OPENSSL}@asm": [f"{OPENSSL}@asm-untimed", f"{OPENSSL}@asm-timed"],
+    QEMU: [f"{QEMU}@O0-build", f"{QEMU}@O0-boot"],
+    f"{QEMU}@O": [f"{QEMU}@O-build", f"{QEMU}@O-boot"],
 }
 
 
@@ -198,10 +210,12 @@ def self_test() -> int:
         f"{OPENSSL}@asm-untimed",
         f"{OPENSSL}@timed",
         f"{OPENSSL}@asm-timed",
-        "demos/qemu/smoke.py",
+        f"{QEMU}@O0-build",
         "demos/tcl/smoke.py@untimed",
         "demos/tcl/smoke.py@timed",
-        "demos/qemu/smoke.py@O",
+        f"{QEMU}@O0-boot",
+        f"{QEMU}@O-build",
+        f"{QEMU}@O-boot",
         "demos/lua/smoke.py",
         "demos/c3/frontend_smoke.py",
         "demos/c3/smoke.py",
@@ -246,7 +260,10 @@ def self_test() -> int:
         let_go = float(released.read_text())
     assert not failures, failures
     after = after_pool(roster)
-    assert after == [f"{OPENSSL}@timed", f"{OPENSSL}@asm-timed", "demos/tcl/smoke.py@timed"]
+    assert after == [
+        f"{OPENSSL}@timed", f"{OPENSSL}@asm-timed", "demos/tcl/smoke.py@timed",
+        f"{QEMU}@O0-boot", f"{QEMU}@O-boot",
+    ]
     pool_end = max(end for e, (_, end) in spans.items() if e not in AFTER_POOL)
     # One at a time after the pool, in roster order.
     for prev, entry in zip([None, *after], after):
@@ -254,7 +271,7 @@ def self_test() -> int:
         assert start >= (spans[prev][1] if prev else pool_end), (entry, spans)
         # Without fcntl (Windows) nothing locks.
         assert host_load.fcntl is None or start >= let_go, (entry, let_go)
-    assert spans["demos/qemu/smoke.py"][1] <= spans["demos/qemu/smoke.py@O"][0], spans
+    assert spans[f"{QEMU}@O0-build"][1] <= spans[f"{QEMU}@O-build"][0], spans
     # Two scripts of one demo directory share its cache: never side by side.
     assert spans["demos/c3/frontend_smoke.py"][1] <= spans["demos/c3/smoke.py"][0], spans
     assert spans[f"{OPENSSL}@untimed"][1] <= spans[f"{OPENSSL}@asm-untimed"][0], spans
@@ -264,10 +281,11 @@ def self_test() -> int:
     # --openssl keeps one configuration's entries and every other demo.
     for which, kept in (("c", SPLIT[OPENSSL]), ("asm", SPLIT[f"{OPENSSL}@asm"]), ("both", roster[:4])):
         assert only_openssl(roster, which) == [*kept, *roster[4:]], which
-    bare = expand(["demos/lua/smoke.py", "demos/tcl/smoke.py", OPENSSL, f"{OPENSSL}@asm"])
+    bare = expand(["demos/lua/smoke.py", "demos/tcl/smoke.py", OPENSSL, f"{OPENSSL}@asm", f"{QEMU}@O"])
     assert bare == [
         "demos/lua/smoke.py", "demos/tcl/smoke.py@untimed", "demos/tcl/smoke.py@timed",
         f"{OPENSSL}@untimed", f"{OPENSSL}@timed", f"{OPENSSL}@asm-untimed", f"{OPENSSL}@asm-timed",
+        f"{QEMU}@O-build", f"{QEMU}@O-boot",
     ], bare
     print("[run_demos] self-test OK")
     return 0

@@ -4,7 +4,8 @@
 //! both used and discarded, and a `var` never evaluated by reference
 //! (`checkUsed`); a name declared again (`detectLocalShadowing`,
 //! `scanContainer`); an unused or redefined label; a discarded switch or
-//! error capture; and a jump out of a deferred expression.
+//! error capture; a jump out of a deferred expression; and code after an
+//! expression that never yields a value (`reachableExpr`, `blockExprStmts`).
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -399,6 +400,70 @@ impl<'a> Walker<'a> {
         }));
     }
 
+    /// Whether the syntax of `id` says that it yields no value, as AstGen's
+    /// `refIsNoReturn`.
+    fn diverts(&self, id: ExprId) -> bool {
+        match &self.ast.expr(id).kind {
+            ExprKind::Return(_)
+            | ExprKind::Break { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Unreachable => true,
+            ExprKind::NoSuspend(e) => self.diverts(*e),
+            ExprKind::BuiltinCall { name, .. } => {
+                matches!(name.as_str(), "panic" | "trap" | "compileError")
+            }
+            _ => false,
+        }
+    }
+
+    /// Reports the code at `next`, which only runs after `id`, when `id`
+    /// yields no value.
+    fn reaches(&mut self, id: ExprId, next: Span) {
+        if !self.failed && self.diverts(id) {
+            let at = self.ast.expr(id).span;
+            let msg = "unreachable code".into();
+            self.error(next, msg, &[(at, "control flow is diverted here")]);
+        }
+    }
+
+    /// Checks that the operands whose value the expression `id` needs yield one.
+    fn check_operands(&mut self, id: ExprId) {
+        let e = self.ast.expr(id);
+        let arg = |args: &[ExprId], i: usize| [args.get(i).copied(), None];
+        let (operands, next) = match &e.kind {
+            ExprKind::Return(v)
+            | ExprKind::Break { value: v, .. }
+            | ExprKind::Continue { value: v, .. } => ([*v, None], id),
+            ExprKind::Switch { cond, .. } => ([Some(*cond), None], id),
+            ExprKind::Try(v) if !matches!(self.ast.expr(*v).kind, ExprKind::Call { .. }) => {
+                ([Some(*v), None], id)
+            }
+            ExprKind::Catch { lhs, rhs, .. }
+            | ExprKind::Binary {
+                op: BinaryOp::Orelse,
+                lhs,
+                rhs,
+                ..
+            } => ([Some(*lhs), None], *rhs),
+            ExprKind::Binary { op, lhs, rhs, .. }
+                if !matches!(op, BinaryOp::And | BinaryOp::Or) =>
+            {
+                ([Some(*lhs), Some(*rhs)], id)
+            }
+            ExprKind::BuiltinCall { name, args } => match name.as_str() {
+                "as" => (arg(args, 1), id),
+                "bitCast" => (arg(args, 0), id),
+                "unionInit" => (arg(args, 2), id),
+                _ => return,
+            },
+            _ => return,
+        };
+        let next = self.ast.expr(next).span;
+        for operand in operands.into_iter().flatten() {
+            self.reaches(operand, next);
+        }
+    }
+
     fn exprs(&mut self, ids: impl IntoIterator<Item = Option<ExprId>>) {
         for e in ids.into_iter().flatten() {
             self.expr(e, Rl::Val);
@@ -435,13 +500,20 @@ impl<'a> Walker<'a> {
                 return self.fail(e.span, msg.into(), &[]);
             }
         }
+        self.check_operands(id);
         match &e.kind {
             ExprKind::Ident(name) => self.ident(id, name, e.span, rl),
             ExprKind::Block { label, stmts } => {
                 let mark = self.frames.len();
                 self.target(label, Kind::Block, rl.place(), Rl::Val);
-                for &s in stmts {
+                for (i, &s) in stmts.iter().enumerate() {
                     self.stmt(s);
+                    let (StmtKind::Expr(e) | StmtKind::NoSuspend(e)) = &ast.stmt(s).kind else {
+                        continue;
+                    };
+                    if let Some(&next) = stmts.get(i + 1) {
+                        self.reaches(*e, ast.stmt(next).span);
+                    }
                 }
                 self.close(mark);
             }
@@ -697,11 +769,15 @@ impl<'a> Walker<'a> {
         match &ast.stmt(id).kind {
             StmtKind::VarDecl(v) => {
                 self.exprs([v.ty, v.align, v.addrspace, v.linksection, v.init]);
+                if let Some(e) = v.init {
+                    self.reaches(e, ast.stmt(id).span);
+                }
                 let cat = if v.is_const { Cat::Const } else { Cat::Var };
                 self.declare(&v.name, v.name_span, cat);
             }
             StmtKind::Destructure { targets, value, .. } => {
                 self.expr(*value, Rl::Val);
+                self.reaches(*value, ast.stmt(id).span);
                 for t in targets {
                     match t {
                         DestructureTarget::VarDecl {
@@ -1092,6 +1168,50 @@ fn loc() void {
                     );
                 }
             }
+        }
+    }
+
+    /// Only the syntax counts: a loop with no end, a block that returns, or
+    /// a call of a function of type `noreturn` diverts nothing.
+    #[test]
+    fn code_after_a_diverting_expression_is_unreachable() {
+        for body in [
+            "return; _ = 1;",
+            "while (true) { break; _ = 1; }",
+            "while (true) { continue; _ = 1; }",
+            "if (b) { unreachable; _ = 1; }",
+            "if (b) { @panic(\"\"); _ = 1; }",
+            "if (b) { @trap(); _ = 1; }",
+            "if (b) { nosuspend return; _ = 1; }",
+            "const x: u8 = return; _ = x;",
+            "const x, const y = return; _ = .{ x, y };",
+            "return return;",
+            "_ = 1 + return;",
+            "_ = @as(u8, return);",
+            "_ = (return) orelse 1;",
+            "_ = switch (@as(u8, 1)) { else => l: { break :l return; } };",
+        ] {
+            let src = format!("fn f(b: bool) void {{ _ = &b; {body} }}\n");
+            let errs = errors(&src);
+            assert!(
+                errs.iter().any(|e| e.starts_with("unreachable code")),
+                "{src}{errs:?}"
+            );
+        }
+        for body in [
+            "return;",
+            "while (true) {} _ = 1;",
+            "{ return; } _ = 1;",
+            "if (b) { comptime unreachable; _ = 1; }",
+            "g(); _ = 1;",
+            "if (b) return else return; _ = 1;",
+            "if (b) return; _ = 1;",
+            "g(return);",
+        ] {
+            let src = format!(
+                "fn g() noreturn {{ unreachable; }}\nfn f(b: bool) void {{ _ = &b; {body} }}\n"
+            );
+            assert_eq!(errors(&src), Vec::<String>::new(), "{src}");
         }
     }
 

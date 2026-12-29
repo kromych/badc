@@ -166,8 +166,13 @@ class Check:
 
     def difference(self, program: Program) -> Difference | None:
         """What the functions do that both compilers accept, then which ones only one accepts."""
-        kept, why = self.accepted(program, lambda: self.compilers.reference(self.source, "-fno-emit-bin"))
-        ours, why_not = self.accepted(program, lambda: self.compilers.ours(self.source, "-fsyntax-only"))
+        theirs = self.accepted(program, lambda: self.compilers.reference(self.source, "-fno-emit-bin"))
+        if isinstance(theirs, str):
+            raise Skipped(theirs)
+        mine = self.accepted(program, lambda: self.compilers.ours(self.source, "-fsyntax-only"))
+        if isinstance(mine, str):
+            return Difference(f"badc: {mine}", program)
+        (kept, why), (ours, why_not) = theirs, mine
         both = program.of([i for i in kept if i in ours])
         if both.items and (found := self.compare_runs(both)):
             return found
@@ -205,8 +210,9 @@ class Check:
                 return Difference(what + f"{want[0]} after {len(want[1])}", program)
         return None
 
-    def accepted(self, program: Program, compiler: Callable) -> tuple[list[int], dict[int, str]]:
-        """The functions that a compiler accepts together, and the messages for the others."""
+    def accepted(self, program: Program, compiler: Callable) -> tuple[list[int], dict[int, str]] | str:
+        """The functions that a compiler accepts together, and the messages for the others; or the
+        message of a failure at none of them, as that of a compiler that crashes or does not end."""
         kept, why = list(range(len(program.items))), {}
         while kept:
             present = program.of(kept)
@@ -218,7 +224,7 @@ class Check:
             rejected = {present.item_at(line): text for line, text in errors.items()}
             rejected.pop(None, None)
             if not rejected:
-                raise Skipped(first_message(result))
+                return first_message(result)
             why |= {kept[i]: text for i, text in rejected.items()}
             kept = [n for i, n in enumerate(kept) if i not in rejected]
         return kept, why
@@ -694,6 +700,167 @@ def order(rnd: random.Random) -> Program:
     return Program(ORDER, items, calls)
 
 
+FLOW = """\
+const std = @import("std");
+const Fault = error{ Zero, One };
+const Trace = struct {
+    s: [160]u8 = @splat(0),
+    n: usize = 0,
+    seed: u32,
+    fn at(t: *Trace, k: u8) void { if (t.n < t.s.len) { t.s[t.n] = k; t.n += 1; } }
+    fn flip(t: *Trace, k: u8) bool { t.at(k); t.seed = t.seed *% 69069 +% 1; return t.seed >> 16 & 1 == 1; }
+    fn num(t: *Trace, k: u8) usize { return if (t.flip(k)) 1 else 2; }
+    fn opt(t: *Trace, k: u8) ?usize { return if (t.flip(k)) null else 3; }
+    fn err(t: *Trace, k: u8) Fault!usize { return if (!t.flip(k)) 4 else if (t.flip(k)) error.Zero else error.One; }
+};
+fn run(comptime f: fn (*Trace) Fault!usize, seed: u32) struct { Trace, Fault!usize } {
+    @setEvalBranchQuota(100000);
+    var t: Trace = .{ .seed = seed };
+    const r = f(&t);
+    return .{ t, r };
+}
+fn show(id: u32, when: []const u8, x: struct { Trace, Fault!usize }) void {
+    std.debug.print("{d} {s} {any} {any}\\n", .{ id, when, x[0].s[0..x[0].n], x[1] });
+}"""
+
+
+@dataclasses.dataclass
+class Target:
+    """What a jump can leave: a labeled block, a loop, or a labeled switch."""
+    label: str
+    kind: str
+    takes: bool     # whether a `break` has an operand
+    used: bool = False
+
+
+class Flow:
+    """Jumps out of nested blocks, loops, and switches, with deferred expressions on the way."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd, self.marks, self.targets, self.deferred = rnd, 0, [], False
+
+    def pick(self, *weighted: tuple[int, Callable[[], str]]) -> str:
+        return self.rnd.choices([f for _, f in weighted], [n for n, _ in weighted])[0]()
+
+    def mark(self) -> int:
+        self.marks += 1
+        return self.marks
+
+    def flip(self) -> str:
+        return f"t.flip({self.mark()})"
+
+    def jump(self, otherwise: Callable[[], str] | None = None) -> str:
+        """An expression that yields no value, or `otherwise`, by default a mark, where none is
+        valid. One in ten in a deferred expression leaves that, which is an error."""
+        inside = self.deferred and self.rnd.randrange(10) > 0
+        after = len(self.targets) - self.targets[::-1].index(None) if inside else 0
+        targets = [x for x in self.targets[after:] if x]
+        ways: list[tuple[Target | None, str]] = []
+        for x in targets:
+            ways.append((x, f"break :{x.label}{f' {self.value(0)}' if x.takes else ''}"))
+            ways += [(x, f"continue :{x.label}")] if x.kind == "loop" else []
+        if loops := [x for x in targets if x.kind == "loop"]:
+            ways += [(None, f"break{f' {self.value(0)}' if loops[-1].takes else ''}"), (None, "continue")]
+        if not inside:
+            ways += [(None, f"return {self.value(0)}"), (None, f"return error.{self.rnd.choice(['Zero', 'One'])}")]
+        if not ways:
+            return otherwise() if otherwise else f"t.at({self.mark()})"
+        target, text = self.rnd.choice(ways)
+        if target:
+            target.used = True
+        return text
+
+    def body(self, depth: int, target: Target | None = None) -> str:
+        """The statements of a block; a label that they do not use gets a use."""
+        self.targets += [target] if target else []
+        out = [self.statement(depth - 1) for _ in range(self.rnd.randrange(1, 4))]
+        if target:
+            if not target.used and target.kind != "switch":
+                out.append(f"if ({self.flip()}) break :{target.label}{f' {self.value(0)}' if target.takes else ''};")
+            self.targets.pop()
+        return " ".join(out)
+
+    def ending(self) -> str:
+        """Nothing or a jump, and rarely a statement that nothing reaches."""
+        if self.rnd.randrange(4):
+            return ""
+        return f" {self.jump()};" + (f" t.at({self.mark()});" if self.rnd.randrange(12) == 0 else "")
+
+    def deferral(self, depth: int) -> str:
+        word = self.rnd.choice(["defer", "defer", "errdefer"])
+        held, self.deferred, self.targets = (self.deferred, self.targets), True, [*self.targets, None]
+        what = self.pick((3, lambda: f"t.at({self.mark()});"), (2, lambda: f"{{ {self.body(depth)} }}"),
+                         (1, lambda: f"_ = t.err({self.mark()}) catch {self.jump(lambda: self.value(0))};"))
+        self.deferred, self.targets = held
+        return f"{word} {what}"
+
+    def loop(self, depth: int, takes: bool) -> str:
+        x = Target(f"l{self.mark()}", "loop", takes)
+        head = self.rnd.choice([f"{x.label}: for (0..{self.rnd.randrange(1, 4)}) |_|", f"{x.label}: while ({self.flip()})"])
+        text = f"{head} {{ {self.body(depth, x)} }}"
+        if takes:
+            return f"({text} else {self.value(depth - 1)})"
+        return text + (f" else {{ {self.body(depth - 1)} }}" if self.rnd.randrange(3) == 0 else "")
+
+    def value(self, depth: int) -> str:
+        if depth <= 0:
+            return f"t.num({self.mark()})"
+        less = depth - 1
+
+        def block() -> str:
+            x = Target(f"l{self.mark()}", "block", True)
+            return f"({x.label}: {{ {self.body(less, x)} break :{x.label} {self.value(less)}; }})"
+
+        return self.pick(
+            (2, lambda: self.value(0)), (3, block), (2, lambda: self.loop(less, True)),
+            (2, lambda: f"(t.opt({self.mark()}) orelse {self.value(less)})"),
+            (2, lambda: f"(t.err({self.mark()}) catch {self.value(less)})"),
+            (2, lambda: f"(t.opt({self.mark()}) orelse {self.jump(lambda: self.value(0))})"),
+            (1, lambda: f"(t.err({self.mark()}) catch |e| switch (e) {{ "
+                        f"error.Zero => {self.jump(lambda: self.value(0))}, error.One => {self.value(less)} }})"),
+            (0 if self.deferred and self.rnd.randrange(10) else 2, lambda: f"(try t.err({self.mark()}))"),
+            (1, lambda: f"(if ({self.flip()}) {self.value(less)} else {self.value(less)})"))
+
+    def statement(self, depth: int) -> str:
+        if depth <= 0:
+            return self.pick((2, lambda: f"t.at({self.mark()});"), (2, lambda: f"if ({self.flip()}) {self.jump()};"),
+                             (1, lambda: f"defer t.at({self.mark()});"))
+
+        def block() -> str:
+            x = Target(f"l{self.mark()}", "block", False)
+            return f"{x.label}: {{ {self.body(depth, x)}{self.ending()} }}"
+
+        def switch() -> str:
+            x = Target(f"l{self.mark()}", "switch", False, True)
+            return (f"{x.label}: switch (t.num({self.mark()})) {{ 1 => {{ {self.body(depth, x)} continue :{x.label} 2; }}, "
+                    f"else => {{ {self.body(depth, x)} }} }}")
+
+        return self.pick(
+            (2, lambda: self.statement(0)), (3, lambda: self.deferral(depth - 1)), (3, block), (1, switch),
+            (3, lambda: self.loop(depth, False)), (4, lambda: f"r = r *% 3 +% {self.value(depth - 1)};"),
+            (1, lambda: f"if ({self.flip()}) {{ {self.body(depth)}{self.ending()} }} else {{ {self.body(depth)} }}"))
+
+
+@topic("flow")
+def flow(rnd: random.Random) -> Program:
+    """Nested blocks, loops, and switches with jumps out of them, and the deferred expressions
+    that run on the way. Jumps out of a deferred expression and code after a jump are errors."""
+    items, calls = [], []
+    while len(items) < 24:
+        g = Flow(rnd)
+        body = " ".join(g.statement(rnd.randrange(1, 4)) for _ in range(rnd.randrange(2, 5)))
+        if g.marks > 150:
+            continue
+        i = len(items)
+        items.append(f"fn t{i}(t: *Trace) Fault!usize {{ var r: usize = 0; _ = &r; {body} return r; }}")
+        # At comptime, Zig 0.17.1 takes a store in a prong of `catch |e| switch (e)` for one under a
+        # run-time condition, and rejects it.
+        when = {"run": ""} | ({} if "catch |e| switch" in body else {"comptime": "comptime "})
+        calls.append(" ".join(f'show({i}, "{w}", {k}run(t{i}, {seed}));'
+                              for seed in (rnd.randrange(1 << 20) for _ in range(3)) for w, k in when.items()))
+    return Program(FLOW, items, calls)
+
+
 PEERS = """\
 const std = @import("std");
 const Bad = error{ Gone, Other };
@@ -978,6 +1145,17 @@ def self_test() -> None:
     program = Program("a\nb", ["fn t0() void {}", "fn t1() void {}"], ["t0();", "t1();"])
     lines = program.text.split("\n")
     assert [program.item_at(lines.index(s) + 1) for s in ("b", "fn t1() void {}", "t0();")] == [None, 1, 0]
+
+    class Hangs:
+        def reference(self, *_) -> subprocess.CompletedProcess:
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        def ours(self, *_) -> subprocess.CompletedProcess:
+            return subprocess.CompletedProcess([], 124, "", "error: it does not end")
+
+    with tempfile.TemporaryDirectory(prefix="zig_fuzz") as work:
+        found = Check(Hangs(), Path(work) / "p1.zig").difference(program)
+    assert found and found.what == "badc: error: it does not end", found
     texts = [" ".join(t.split()) for t in smaller("fn f() { a(); if (b) { c(); } }")]
     assert "fn f() { if (b) { c(); } }" in texts and "fn f() { a(); }" in texts, texts
 

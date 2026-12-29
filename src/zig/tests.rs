@@ -5639,7 +5639,7 @@ pub fn main() u8 {
 fn the_root_panic_handler_receives_every_panic() {
     let program = |handler: &str, body: &str| {
         format!(
-            "const std = @import(\"std\");\n{handler}\nconst U = union(enum) {{ a: u8, b: u16 }};\nfn get(k: usize) usize {{\n    return k;\n}}\npub fn main() u8 {{\n{body}\n    return 0;\n}}\n"
+            "const std = @import(\"std\");\n{handler}\nconst U = union(enum) {{ a: u8, b: u16 }};\nfn get(k: usize) usize {{\n    return k;\n}}\npub fn main() u8 {{\n{body}\n}}\n"
         )
     };
     let full = "pub const panic = std.debug.FullPanic(lengthOf);\nfn lengthOf(msg: []const u8, ra: ?usize) noreturn {\n    _ = ra;\n    std.process.exit(@intCast(msg.len));\n}";

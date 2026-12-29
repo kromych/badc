@@ -846,7 +846,7 @@ pub mod __process_unix {
     pub struct Command {
         program: CString,
         args: Vec<CString>,
-        pub env: __Environment,
+        pub(crate) env: __Environment,
         dir: Option<CString>,
         root: Option<CString>,
         uid: Option<u32>,
@@ -857,7 +857,7 @@ pub mod __process_unix {
         /// A text with a zero byte cannot be passed on.
         has_nul: bool,
         pre_exec: Vec<PreExec>,
-        pub streams: [Option<Stdio>; 3],
+        pub(crate) streams: [Option<Stdio>; 3],
     }
 
     pub type Arg = CString;

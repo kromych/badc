@@ -278,7 +278,7 @@ pub mod string {
 
     #[repr(C)]
     pub struct String {
-        pub vec: crate::vec::Vec<u8>,
+        vec: crate::vec::Vec<u8>,
     }
 
     pub trait ToString {

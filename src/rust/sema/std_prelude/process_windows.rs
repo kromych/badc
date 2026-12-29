@@ -433,14 +433,14 @@ pub mod __process_windows {
 
     pub struct Command {
         program: OsString,
-        pub args: Vec<Arg>,
-        pub env: __Environment,
+        pub(crate) args: Vec<Arg>,
+        pub(crate) env: __Environment,
         dir: Option<OsString>,
         flags: u32,
         show_window: Option<u16>,
         always_quotes: bool,
         inherits: bool,
-        pub streams: [Option<Stdio>; 3],
+        pub(crate) streams: [Option<Stdio>; 3],
     }
 
     impl Command {

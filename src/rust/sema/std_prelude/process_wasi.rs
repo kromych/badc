@@ -51,9 +51,9 @@ pub(crate) mod __process_wasi {
     pub struct Command {
         program: OsString,
         args: Vec<OsString>,
-        pub env: __Environment,
+        pub(crate) env: __Environment,
         dir: Option<PathBuf>,
-        pub streams: [Option<Stdio>; 3],
+        pub(crate) streams: [Option<Stdio>; 3],
     }
 
     pub type Arg = OsString;

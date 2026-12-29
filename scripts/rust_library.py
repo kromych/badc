@@ -6,6 +6,8 @@
   traits   whether each documented type has each documented trait, as a table of constants that
            both compilers evaluate
   params   the same for a list of types and the traits that have one of them as a parameter
+  fields   the public fields of the structs in the sources of the library here that the
+           documentation does not have: with one, a program can break what the type promises
 
 Nothing is run, so `--target` compares the library of any target for which the reference has std.
 The documentation is the component `rust-docs` of a toolchain, by default of the active one
@@ -342,6 +344,50 @@ def check_table(compilers: Compilers, name: str, types: list[str], traits: list[
     return found
 
 
+def closing(text: str, start: int) -> int:
+    """The place after the bracket that closes the one at `start`."""
+    depth = 0
+    for i in range(start, len(text)):
+        depth += text[i] in "<([{"
+        depth -= text[i] in ")]}" or text[i] == ">" and text[i - 1] != "-"
+        if depth == 0:
+            return i + 1
+    raise ValueError(text[start : start + 40])
+
+
+def public_fields(source: str) -> dict[str, set[str]]:
+    """The fields of each `pub struct` that other crates can use. Names with `__` are out of reach."""
+    source = re.sub(r"//[^\n]*", "", source)
+    found: dict[str, set[str]] = {}
+    for m in re.finditer(r"\bpub struct (\w+)", source):
+        start = m.end()
+        if source[start] == "<":
+            start = closing(source, start)
+        start += re.match(r"[^;{(]*", source[start:]).end()
+        if source[start] == ";":
+            continue
+        body = re.sub(r"#\[[^\]]*\]", "", source[start + 1 : closing(source, start) - 1])
+        for i, part in enumerate(p.strip() for p in split(body)):
+            name = re.match(r"pub (\w+)\s*:(?!:)", part)
+            if part.startswith("pub ") and (name is None or not name[1].startswith("__")):
+                found.setdefault(m[1], set()).add(name[1] if name else str(i))
+    return found
+
+
+def check_fields(docs: Path, library: Path) -> list[str]:
+    documented: dict[str, set[str]] = {}
+    for _, kind, name, text in pages(docs):
+        if kind == "struct":
+            documented.setdefault(name, set()).update(re.findall(r'id="structfield\.(\w+)"', text))
+    differences = []
+    for source in sorted(library.glob("*_prelude/**/*.rs")):
+        for struct, fields in public_fields(source.read_text(encoding="utf-8")).items():
+            for field in sorted(fields - documented.get(struct, fields)):
+                differences.append(f"fields: `{field}` of `{struct}` is public in {source.name}")
+    print(f"fields: {len(documented)} structs, {len(differences)} differences")
+    return differences
+
+
 def self_test() -> None:
     assert split("a<b, c>, fn() -> d, (e, f)") == ["a<b, c>", "fn() -> d", "(e, f)"]
     markup = '<a class="trait" href="x" title="trait std::os::fd::AsFd">AsFd</a> for &amp;T<div class="where">where\n T: X</div>'
@@ -355,6 +401,8 @@ def self_test() -> None:
         "mod m3 { fn is<'z, X, T, F: Fn(T) -> T>() where T: Copy, T: 'z, F: 'z, X: Own<F> {} "
         "pub fn f<'z, T, F: Fn(T) -> T>() where T: Copy, T: 'z, F: 'z { is::<&'z T, T, F>() } }"
     ), found.check(3, True)
+    source = "pub struct P<T: Fn(u8) -> u8> { a: u8, #[x] pub b: Vec<(T, T)>, pub(crate) c: T, pub __d: T }"
+    assert public_fields(source + "pub struct Q(u8, pub ::a::B); pub struct R;") == {"P": {"b"}, "Q": {"1"}}
     program = table(["u8", "str"], ["Copy"])
     assert program.count("::HAS") == 2 and program.splitlines()[3].count("P<str>") == 1, program
     print("rust_library.py self-test ok")
@@ -362,7 +410,7 @@ def self_test() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("parts", nargs="*", metavar="PART", help="impls, traits, or params (default: all)")
+    parser.add_argument("parts", nargs="*", metavar="PART", help="impls, traits, params, or fields (default: all)")
     parser.add_argument("--badc", default="badr", help="the compiler, with the Rust frontend")
     parser.add_argument("--badc-home", default="", help="the folder with its library")
     parser.add_argument("--rustc", default=os.environ.get("BADC_RUST_REFERENCE", "rustc"))
@@ -377,9 +425,10 @@ def main() -> int:
         return 0
     if not args.inside:
         return capped.run([sys.executable, __file__, "--inside", *sys.argv[1:]], args.gib, 3600)
-    parts = args.parts or ["impls", "traits", "params"]
-    if set(parts) - {"impls", "traits", "params"}:
-        parser.error("the parts are impls, traits, and params")
+    all_parts = ["impls", "traits", "params", "fields"]
+    parts = args.parts or all_parts
+    if set(parts) - set(all_parts):
+        parser.error(f"the parts are {', '.join(all_parts)}")
     if not args.docs:
         root = subprocess.run(["rustc", "--print", "sysroot"], capture_output=True, text=True, check=True)
         args.docs = str(Path(root.stdout.strip()) / "share/doc/rust/html")
@@ -395,6 +444,9 @@ def main() -> int:
             differences += check_table(compilers, "traits", *documented_types(docs))
         if "params" in parts:
             differences += check_table(compilers, "params", *with_parameters())
+        if "fields" in parts:
+            library = Path(__file__).resolve().parent.parent / "src/rust/sema"
+            differences += check_fields(docs, library)
     for difference in differences:
         print(difference)
     return int(bool(differences))

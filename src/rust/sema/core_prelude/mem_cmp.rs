@@ -1719,7 +1719,7 @@ pub mod pin {
     #[repr(transparent)]
     #[fundamental]
     pub struct Pin<Ptr> {
-        pub pointer: Ptr,
+        pub(crate) pointer: Ptr,
     }
 
     impl<Ptr: crate::ops::CoerceUnsized<U>, U> crate::ops::CoerceUnsized<Pin<U>> for Pin<Ptr> {}

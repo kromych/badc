@@ -84,16 +84,18 @@ pub mod future {
         fn into_future(self) -> F { self }
     }
 
-    pub struct Ready<T>(pub crate::option::Option<T>);
+    pub struct Ready<T>(pub(crate) crate::option::Option<T>);
 
     pub fn ready<T>(t: T) -> Ready<T> {
         Ready(crate::option::Option::Some(t))
     }
 
-    pub struct Pending<T>(pub crate::marker::PhantomData<fn() -> T>);
+    pub struct Pending<T> {
+        data: crate::marker::PhantomData<fn() -> T>,
+    }
 
     pub fn pending<T>() -> Pending<T> {
-        Pending(crate::marker::PhantomData)
+        Pending { data: crate::marker::PhantomData }
     }
 
     impl<T> Future for Pending<T> {

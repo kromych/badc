@@ -2283,3 +2283,43 @@ A HandleOrNull could not be converted to a handle because it was null
 InvalidHandleError(())
 true
 0 1 0
+== the fields of the library's types that are not documented are private
+use std::future::{Pending, Ready};
+use std::pin::Pin;
+
+fn push(s: &mut String) {
+    s.vec.push(0xff);
+}
+fn unpin<T>(p: Pin<&mut T>) -> &mut T {
+    p.pointer
+}
+fn futures(ready: Ready<u8>, pending: Pending<u8>) {
+    ready.0;
+    pending.0;
+}
+enum Void {}
+fn is_empty(p: Pin<Void>) {
+    match p {}
+}
+
+fn main() {}
+-- errors
+5:7 field `vec` of struct `String` is private
+8:7 field `pointer` of struct `Pin` is private
+11:11 field `0` of struct `*
+12:13 no field `0` on type `*
+16:11 non-exhaustive patterns: type `Pin<Void>` is non-empty
+== a literal cannot name a private field of the library
+use std::pin::Pin;
+
+fn text() -> String {
+    String { vec: vec![0xff] }
+}
+fn pin<T>(pointer: &mut T) -> Pin<&mut T> {
+    Pin { pointer }
+}
+
+fn main() {}
+-- errors
+4:14 field `vec` of struct `String` is private
+7:11 field `pointer` of struct `Pin` is private

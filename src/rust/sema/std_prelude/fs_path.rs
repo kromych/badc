@@ -1512,12 +1512,12 @@ pub mod fs {
 
         #[derive(Clone, Debug)]
         pub struct OpenOptions {
-            pub read: bool,
-            pub write: bool,
-            pub append: bool,
-            pub truncate: bool,
-            pub create: bool,
-            pub create_new: bool,
+            pub(crate) read: bool,
+            pub(crate) write: bool,
+            pub(crate) append: bool,
+            pub(crate) truncate: bool,
+            pub(crate) create: bool,
+            pub(crate) create_new: bool,
             custom_flags: i32,
             mode: Mode,
         }
@@ -1641,8 +1641,8 @@ pub mod fs {
 
         #[derive(Copy, Clone, Debug, Default)]
         pub struct FileTimes {
-            pub accessed: Option<SystemTime>,
-            pub modified: Option<SystemTime>,
+            pub(crate) accessed: Option<SystemTime>,
+            pub(crate) modified: Option<SystemTime>,
             #[cfg(target_os = "macos")]
             created: Option<SystemTime>,
         }
@@ -2314,12 +2314,12 @@ pub mod fs {
 
         #[derive(Clone, Debug)]
         pub struct OpenOptions {
-            pub read: bool,
-            pub write: bool,
-            pub append: bool,
-            pub truncate: bool,
-            pub create: bool,
-            pub create_new: bool,
+            pub(crate) read: bool,
+            pub(crate) write: bool,
+            pub(crate) append: bool,
+            pub(crate) truncate: bool,
+            pub(crate) create: bool,
+            pub(crate) create_new: bool,
         }
         impl OpenOptions {
             pub fn new() -> OpenOptions {
@@ -2373,8 +2373,8 @@ pub mod fs {
 
         #[derive(Copy, Clone, Debug, Default)]
         pub struct FileTimes {
-            pub accessed: Option<SystemTime>,
-            pub modified: Option<SystemTime>,
+            pub(crate) accessed: Option<SystemTime>,
+            pub(crate) modified: Option<SystemTime>,
         }
 
         impl FileAttr {
@@ -2953,12 +2953,12 @@ pub mod fs {
 
         #[derive(Clone, Debug)]
         pub struct OpenOptions {
-            pub read: bool,
-            pub write: bool,
-            pub append: bool,
-            pub truncate: bool,
-            pub create: bool,
-            pub create_new: bool,
+            pub(crate) read: bool,
+            pub(crate) write: bool,
+            pub(crate) append: bool,
+            pub(crate) truncate: bool,
+            pub(crate) create: bool,
+            pub(crate) create_new: bool,
             custom_flags: u32,
             access_mode: Option<u32>,
             attributes: u32,
@@ -3093,8 +3093,8 @@ pub mod fs {
 
         #[derive(Copy, Clone, Debug, Default)]
         pub struct FileTimes {
-            pub accessed: Option<SystemTime>,
-            pub modified: Option<SystemTime>,
+            pub(crate) accessed: Option<SystemTime>,
+            pub(crate) modified: Option<SystemTime>,
             created: Option<SystemTime>,
         }
         impl FileTimesExt for super::FileTimes {

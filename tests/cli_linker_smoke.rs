@@ -4175,6 +4175,100 @@ fn a_mach_o_image_loads_each_named_library() {
     }
 }
 
+/// ld64's `-weak-l`, `-weak_library`, and `-weak_framework` name a library that
+/// may be missing when the program starts: the image loads it with
+/// `LC_LOAD_WEAK_DYLIB`, and the address of a function of it is null then. One
+/// such option counts for a library that `-l` names, too. Without any, a
+/// library is weak if each reference to it is.
+#[test]
+fn a_program_starts_without_a_weak_library() {
+    let dir = tempdir("macos-weak-library");
+    write_source(
+        &dir,
+        "dep.c",
+        "int dep(void) { return 7; }\nint dep_n = 9;\n",
+    );
+    let strong = "int dep(void);\nextern int dep_n;\n";
+    let weak = "int dep(void) __attribute__((weak_import));\n\
+                extern int dep_n __attribute__((weak_import));\n";
+    let main = "int main(void) {\n\
+                    int (*volatile f)(void) = dep;\n\
+                    int *volatile n = &dep_n;\n\
+                    return f && n ? f() + *n : f || n ? 1 : 42;\n\
+                }\n";
+    write_source(&dir, "strong.c", &[strong, main].concat());
+    write_source(&dir, "weak.c", &[weak, main].concat());
+    let mixed = "int dep(void) __attribute__((weak_import));\nextern int dep_n;\n";
+    write_source(&dir, "mixed.c", &[mixed, main].concat());
+    let badc_for = |args: &[&str]| {
+        let mut c = Command::new(badc());
+        c.arg("--target=macos-aarch64").args(args).current_dir(&dir);
+        c
+    };
+    let framework = "Dep.framework/Versions/A";
+    std::fs::create_dir_all(dir.join(framework)).expect("create the framework");
+    let in_framework = format!("{framework}/Dep");
+    for library in ["libdep.dylib", &in_framework] {
+        run(
+            &mut badc_for(&["--shared", "--export-all", "dep.c", "-o", library]),
+            "library",
+        );
+    }
+    std::fs::copy(dir.join(&in_framework), dir.join("Dep.framework/Dep")).unwrap();
+    for (source, options, command) in [
+        ("strong.c", &["-ldep"][..], LC_LOAD_DYLIB),
+        ("strong.c", &["-Wl,-weak-ldep"], LC_LOAD_WEAK_DYLIB),
+        (
+            "strong.c",
+            &["-Wl,-weak_library,libdep.dylib"],
+            LC_LOAD_WEAK_DYLIB,
+        ),
+        (
+            "strong.c",
+            &["-F.", "-Wl,-weak_framework,Dep"],
+            LC_LOAD_WEAK_DYLIB,
+        ),
+        ("strong.c", &["-ldep", "-Wl,-weak-ldep"], LC_LOAD_WEAK_DYLIB),
+        ("weak.c", &["-ldep"], LC_LOAD_WEAK_DYLIB),
+        ("mixed.c", &["-ldep"], LC_LOAD_DYLIB),
+    ] {
+        let link = ["-L.", "-Wl,-rpath,@loader_path/libs", "-o", "prog", source];
+        run(
+            &mut badc_for(&[&link[..], options].concat()),
+            "link against the library",
+        );
+        let image = std::fs::read(dir.join("prog")).expect("read prog");
+        let mut libraries = macho_libraries(&image).into_iter();
+        let library = libraries.rfind(|(_, name)| name.starts_with("@rpath/"));
+        let (found, name) = library.expect("a command for the library");
+        assert_eq!(found, command, "{source} {options:?}");
+        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            continue;
+        }
+        let place = dir.join("libs").join(name.trim_start_matches("@rpath/"));
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        std::fs::copy(dir.join("libdep.dylib"), &place).unwrap();
+        let start = || {
+            Command::new(dir.join("prog"))
+                .output()
+                .expect("run prog")
+                .status
+                .code()
+        };
+        assert_eq!(start(), Some(16), "{source} {options:?} with the library");
+        std::fs::remove_file(&place).unwrap();
+        let without = (command == LC_LOAD_WEAK_DYLIB).then_some(42);
+        assert_eq!(start(), without, "{source} {options:?} without the library");
+    }
+    // Also a library that nothing refers to.
+    write_source(&dir, "none.c", "int main(void) { return 0; }\n");
+    let link = ["none.c", "-L.", "-Wl,-weak-ldep", "-o", "prog"];
+    run(&mut badc_for(&link), "link");
+    let libraries = macho_libraries(&std::fs::read(dir.join("prog")).unwrap());
+    let unused = (LC_LOAD_WEAK_DYLIB, "@rpath/libdep.dylib".to_string());
+    assert!(libraries.contains(&unused), "{libraries:?}");
+}
+
 /// A link input whose suffix names no kind, such as `X.OBJ`, `libx.LIB` or a
 /// versioned `libx.so.1`, is read by content; a text file or a missing one
 /// is still refused by name.
@@ -26366,11 +26460,12 @@ fn text_at(bytes: &[u8], at: usize) -> String {
 }
 
 const LC_LOAD_DYLIB: u32 = 0xC;
+const LC_LOAD_WEAK_DYLIB: u32 = 0x8000_0018;
 
 /// The libraries that a Mach-O image loads, each with its load command.
 fn macho_libraries(bytes: &[u8]) -> Vec<(u32, String)> {
     let commands = macho_commands(bytes).into_iter();
-    let loads = commands.filter(|&(command, _)| command == LC_LOAD_DYLIB);
+    let loads = commands.filter(|c| matches!(c.0, LC_LOAD_DYLIB | LC_LOAD_WEAK_DYLIB));
     loads
         .map(|(command, at)| (command, text_at(bytes, at + 24)))
         .collect()

@@ -189,12 +189,27 @@ impl Parser {
             "-no-pie" => link.pie = Some(false),
             "-l" => {
                 let name = operand(iter, "badc: error: -l requires a library name")?;
+                let is_weak = false;
                 link.markers
-                    .push((self.positional.len(), LinkMarker::Lib(name)));
+                    .push((self.positional.len(), LinkMarker::Lib { name, is_weak }));
             }
-            s if s.starts_with("-l") && s.len() > 2 => link
-                .markers
-                .push((self.positional.len(), LinkMarker::Lib(s[2..].to_string()))),
+            s if s.starts_with("-l") && s.len() > 2 => {
+                let (name, is_weak) = (s[2..].to_string(), false);
+                link.markers
+                    .push((self.positional.len(), LinkMarker::Lib { name, is_weak }));
+            }
+            // ld64's: as `-l`, a path, and `-framework`, for a library that
+            // may be missing when the program starts.
+            s if s.starts_with("-weak-l") && s.len() > "-weak-l".len() => {
+                let (name, is_weak) = (s["-weak-l".len()..].to_string(), true);
+                link.markers
+                    .push((self.positional.len(), LinkMarker::Lib { name, is_weak }));
+            }
+            "-weak_library" => {
+                let path = operand(iter, "badc: error: -weak_library requires a path")?;
+                link.markers
+                    .push((self.positional.len(), LinkMarker::WeakPath(path)));
+            }
             "-L" => link
                 .library_paths
                 .push(operand(iter, "badc: error: -L requires a directory")?),
@@ -213,10 +228,14 @@ impl Parser {
                 let dir = s.split_once('=').map_or("", |(_, dir)| dir);
                 link.add_rpath(dir.to_string());
             }
-            "-framework" => {
-                let name = operand(iter, "badc: error: -framework requires a framework name")?;
-                link.markers
-                    .push((self.positional.len(), LinkMarker::Framework(name)));
+            "-framework" | "-weak_framework" => {
+                let missing = format!("badc: error: {arg} requires a framework name");
+                let name = operand(iter, &missing)?;
+                let is_weak = arg == "-weak_framework";
+                link.markers.push((
+                    self.positional.len(),
+                    LinkMarker::Framework { name, is_weak },
+                ));
             }
             // `--entry=<sym>` fixes the image entry symbol at the link
             // step, so precompiled `.o` inputs need no `#pragma

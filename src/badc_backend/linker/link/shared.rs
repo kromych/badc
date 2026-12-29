@@ -158,7 +158,8 @@ impl<'a> Link<'a> {
         // The program may look by name for what a library has.
         if self.loads_named {
             let named = self.shared_libs.iter().zip(&shlib_declared);
-            let named = named.filter(|(l, _)| l.load == DylibLoad::Always);
+            let named =
+                named.filter(|(l, _)| matches!(l.load, DylibLoad::Always | DylibLoad::Weak));
             named.for_each(|(_, at)| at.iter().for_each(|&i| bound[i] = true));
         }
         // A bundle's loader goes last: it takes no load command, so the
@@ -182,6 +183,11 @@ impl<'a> Link<'a> {
                 dylibs.push(declared[i].to_string());
             }
         }
+        // One option that names a library weakly counts for all, as with ld64.
+        let weak = (self.shared_libs.iter().zip(&shlib_declared))
+            .filter(|(l, _)| l.load == DylibLoad::Weak)
+            .filter_map(|(_, at)| at.filter(|&i| bound[i]));
+        let weak_dylibs = weak.map(|i| merged_idx[i]).collect();
         let main_executable = main.filter(|&i| bound[i]).map(|i| merged_idx[i]);
         let import_dylib_map: BTreeMap<String, u32> = routing
             .into_iter()
@@ -211,6 +217,7 @@ impl<'a> Link<'a> {
         Ok(MergedDylibs {
             dylibs,
             main_executable,
+            weak_dylibs,
             import_dylib_map,
             import_symbols,
             import_ordinals,

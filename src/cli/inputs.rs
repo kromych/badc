@@ -734,11 +734,18 @@ enum Named {
     Lib {
         name: String,
         whole: bool,
+        is_weak: bool,
     },
     /// A shared library given by its path, read as `-l` reads one.
-    SharedPath(String),
+    SharedPath {
+        path: String,
+        is_weak: bool,
+    },
     /// `-framework <name>`.
-    Framework(String),
+    Framework {
+        name: String,
+        is_weak: bool,
+    },
 }
 
 /// The positional inputs classified by extension, the libraries `-l`
@@ -890,14 +897,21 @@ impl Inputs {
         let mut whole = false;
         let mut take_markers = |upto: usize, named: &mut Vec<Named>, whole: &mut bool| {
             while let Some((_, m)) = markers.next_if(|(at, _)| *at <= upto) {
-                match m {
-                    LinkMarker::Lib(name) => named.push(Named::Lib {
-                        name: name.clone(),
+                match m.clone() {
+                    LinkMarker::Lib { name, is_weak } => named.push(Named::Lib {
+                        name,
                         whole: *whole,
+                        is_weak,
                     }),
-                    LinkMarker::Group(open) => named.push(Named::Input(LinkInput::Group(*open))),
-                    LinkMarker::WholeArchive(on) => *whole = *on,
-                    LinkMarker::Framework(name) => named.push(Named::Framework(name.clone())),
+                    LinkMarker::Group(open) => named.push(Named::Input(LinkInput::Group(open))),
+                    LinkMarker::WholeArchive(on) => *whole = on,
+                    LinkMarker::Framework { name, is_weak } => {
+                        named.push(Named::Framework { name, is_weak });
+                    }
+                    LinkMarker::WeakPath(path) => named.push(Named::SharedPath {
+                        path,
+                        is_weak: true,
+                    }),
                 }
             }
         };
@@ -975,7 +989,10 @@ impl Inputs {
                 }
                 InputKind::Shared => {
                     link_inputs.push(LinkInputCli::Shared(a.clone()));
-                    named.push(Named::SharedPath(a.clone()));
+                    named.push(Named::SharedPath {
+                        path: a.clone(),
+                        is_weak: false,
+                    });
                 }
                 InputKind::Archive => {
                     archives.push(a.clone());
@@ -1042,14 +1059,21 @@ impl Inputs {
             std::process::exit(1);
         };
         for entry in core::mem::take(&mut self.named) {
-            let (name, whole) = match entry {
+            let first = self.shared_libs.len();
+            let (name, whole, is_weak) = match entry {
                 Named::Input(input) => {
                     self.ordered.push(input);
                     continue;
                 }
-                Named::Lib { name, whole } => (name, whole),
-                Named::Framework(name) if in_process => refuse(format!("`-framework {name}`")),
-                Named::Framework(name) => {
+                Named::Lib {
+                    name,
+                    whole,
+                    is_weak,
+                } => (name, whole, is_weak),
+                Named::Framework { name, .. } if in_process => {
+                    refuse(format!("`-framework {name}`"))
+                }
+                Named::Framework { name, is_weak } => {
                     if cli.target.binary_format() != badc::BinaryFormat::MachO {
                         eprintln!("badc: error: `-framework {name}` names a Mach-O framework");
                         std::process::exit(1);
@@ -1069,16 +1093,18 @@ impl Inputs {
                         eprintln!("badc: error: {e}");
                         std::process::exit(1);
                     }
+                    self.mark_weak(first, is_weak);
                     continue;
                 }
-                Named::SharedPath(path) if in_process => refuse(format!("`{path}`")),
-                Named::SharedPath(path) => {
+                Named::SharedPath { path, .. } if in_process => refuse(format!("`{path}`")),
+                Named::SharedPath { path, is_weak } => {
                     if let Err(e) =
                         ingest_linker_input(self, &path, &search_paths, cli.target, false, 0)
                     {
                         eprintln!("badc: error: {e}");
                         std::process::exit(1);
                     }
+                    self.mark_weak(first, is_weak);
                     continue;
                 }
             };
@@ -1097,6 +1123,7 @@ impl Inputs {
                         eprintln!("badc: error: {e}");
                         std::process::exit(1);
                     }
+                    self.mark_weak(first, is_weak);
                 }
                 None if !cli.freestanding && badc::c_library_part(&name, cli.target) => {}
                 // A Windows system DLL badc describes needs no file: on a host
@@ -1155,11 +1182,24 @@ impl Inputs {
         }
         self.target_libc = executable_c_library(cli).filter(|_| hosted);
     }
+
+    /// The option that has named the shared libraries from `first` on says
+    /// whether they may be missing when the program starts.
+    fn mark_weak(&mut self, first: usize, is_weak: bool) {
+        for lib in self.shared_libs[first..].iter_mut().filter(|_| is_weak) {
+            lib.load = badc::DylibLoad::Weak;
+        }
+    }
+
     /// Append a library name (as from a C3 manifest's `linked-libraries`) to be
     /// resolved on the next [`Self::resolve_libraries`] pass.
     #[cfg(feature = "c3")]
     pub(crate) fn push_linked_library(&mut self, name: String) {
-        self.named.push(Named::Lib { name, whole: false });
+        self.named.push(Named::Lib {
+            name,
+            whole: false,
+            is_weak: false,
+        });
     }
 
     /// Fall back to stdin when no positional source was given

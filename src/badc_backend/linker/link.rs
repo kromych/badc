@@ -272,6 +272,9 @@ pub struct MergedNative {
     /// The entry of [`Self::dylibs`] that is the executable a bundle
     /// loads into, always the last.
     pub main_executable: Option<u32>,
+    /// The entries of [`Self::dylibs`] without which a Mach-O image starts:
+    /// those that the link names so, and those whose imports are all weak.
+    pub weak_dylibs: BTreeSet<u32>,
     /// Per-import dylib routing: maps an import name (as it
     /// appears in [`Self::imports`]) to its index in [`Self::dylibs`].
     /// Populated from each unit's `NT_BADC_BINDING_MAP` note with
@@ -1291,6 +1294,7 @@ pub fn link_native_objects_with_options(
 struct MergedDylibs {
     dylibs: Vec<String>,
     main_executable: Option<u32>,
+    weak_dylibs: BTreeSet<u32>,
     import_dylib_map: BTreeMap<String, u32>,
     import_symbols: BTreeMap<String, String>,
     import_ordinals: BTreeMap<String, u16>,
@@ -2162,10 +2166,21 @@ impl<'a> Link<'a> {
                 _ => false,
             };
         }
-        let weak_imports = (self.imports.iter())
-            .filter(|n| weak_refs.contains(n.as_str()) && !strong_refs.contains(n.as_str()))
-            .cloned()
-            .collect();
+        let mut weak_dylibs = merged_dylibs.weak_dylibs;
+        let library = |name: &String| merged_dylibs.import_dylib_map.get(name).copied();
+        let is_weak = |n: &&String| {
+            weak_refs.contains(n.as_str()) && !strong_refs.contains(n.as_str())
+                || library(n).is_some_and(|i| weak_dylibs.contains(&i))
+        };
+        let weak_imports: BTreeSet<String> =
+            (self.imports.iter()).filter(is_weak).cloned().collect();
+        if self.mach_o {
+            let (weak, strong): (Vec<_>, Vec<_>) =
+                (self.imports.iter()).partition(|n| weak_imports.contains(*n));
+            let strong: BTreeSet<u32> = strong.into_iter().filter_map(library).collect();
+            let weak = weak.into_iter().filter_map(library);
+            weak_dylibs.extend(weak.filter(|i| !strong.contains(i)));
+        }
         Ok(MergedNative {
             text: self.text,
             text_align: self.text_align,
@@ -2198,6 +2213,7 @@ impl<'a> Link<'a> {
             dylibs: merged_dylibs.dylibs,
             rpath: self.rpath,
             main_executable: merged_dylibs.main_executable,
+            weak_dylibs,
             import_dylib_map: merged_dylibs.import_dylib_map,
             import_symbols: merged_dylibs.import_symbols,
             import_ordinals: merged_dylibs.import_ordinals,

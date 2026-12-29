@@ -399,14 +399,17 @@ impl Default for Codegen {
 /// A link input list entry besides the positional files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LinkMarker {
-    /// `-l<name>`.
-    Lib(String),
+    /// `-l<name>`, or ld64's `-weak-l<name>`.
+    Lib { name: String, is_weak: bool },
     /// `--start-group` / `-(` when true, `--end-group` / `-)` when false.
     Group(bool),
     /// `--whole-archive` when true, `--no-whole-archive` when false.
     WholeArchive(bool),
-    /// `-framework <name>`: a Mach-O framework's library.
-    Framework(String),
+    /// `-framework <name>` or `-weak_framework <name>`: a Mach-O framework's
+    /// library.
+    Framework { name: String, is_weak: bool },
+    /// `-weak_library <path>`.
+    WeakPath(String),
 }
 
 /// Options that shape a link.
@@ -538,15 +541,28 @@ impl Link {
     /// The `-l` names, in command-line order.
     pub(crate) fn lib_names(&self) -> impl Iterator<Item = &str> {
         self.markers.iter().filter_map(|(_, m)| match m {
-            LinkMarker::Lib(name) => Some(name.as_str()),
+            LinkMarker::Lib { name, .. } => Some(name.as_str()),
             _ => None,
         })
     }
 
     /// Whether the command names a library to link: `-l` or `-framework`.
     pub(crate) fn names_libraries(&self) -> bool {
-        (self.markers.iter())
-            .any(|(_, m)| matches!(m, LinkMarker::Lib(_) | LinkMarker::Framework(_)))
+        let is_library = |m: &LinkMarker| match m {
+            LinkMarker::Lib { .. } | LinkMarker::Framework { .. } | LinkMarker::WeakPath(_) => true,
+            LinkMarker::Group(_) | LinkMarker::WholeArchive(_) => false,
+        };
+        self.markers.iter().any(|(_, m)| is_library(m))
+    }
+
+    /// Whether an option of ld64 names a library that may be missing when
+    /// the program starts.
+    fn names_weak_libraries(&self) -> bool {
+        self.markers.iter().any(|(_, m)| match m {
+            LinkMarker::Lib { is_weak, .. } | LinkMarker::Framework { is_weak, .. } => *is_weak,
+            LinkMarker::WeakPath(_) => true,
+            LinkMarker::Group(_) | LinkMarker::WholeArchive(_) => false,
+        })
     }
 
     /// Group bounds on the command line pair up without nesting; a group a
@@ -819,6 +835,11 @@ impl Cli {
             (
                 String::from("-dead_strip_dylibs"),
                 "it is ld64's, for a Mach-O image",
+            )
+        } else if !mach_o && link.names_weak_libraries() {
+            (
+                String::from("-weak-l / -weak_library / -weak_framework"),
+                "they are ld64's, for a Mach-O image",
             )
         } else if !mach_o && link.undefined.is_some() {
             (
@@ -1250,7 +1271,8 @@ fn read_args(p: &mut Parser, argv: Vec<String>) -> Result<Option<Parsed>, ParseE
                     || a.starts_with("-l")
                     || a.starts_with("-L")
                     || a.starts_with("-F")
-                    || a == "-framework";
+                    || a.starts_with("-weak")
+                    || matches!(a, "-framework" | "-rpath");
                 if saw_positional && !is_link {
                     break;
                 }
@@ -1268,6 +1290,9 @@ fn read_args(p: &mut Parser, argv: Vec<String>) -> Result<Option<Parsed>, ParseE
                         | "-l"
                         | "-F"
                         | "-framework"
+                        | "-weak_framework"
+                        | "-weak_library"
+                        | "-rpath"
                         | "-u"
                         | "-T"
                         | "-e"

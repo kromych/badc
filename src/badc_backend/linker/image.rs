@@ -1372,6 +1372,7 @@ mod tests {
             dylibs: alloc::vec![],
             rpath: alloc::vec![],
             main_executable: None,
+            weak_dylibs: Default::default(),
             import_dylib_map: alloc::collections::BTreeMap::new(),
             import_symbols: alloc::collections::BTreeMap::new(),
             import_ordinals: alloc::collections::BTreeMap::new(),

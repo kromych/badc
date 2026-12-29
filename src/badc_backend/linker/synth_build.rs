@@ -1233,9 +1233,10 @@ fn synth_imports(merged: &MergedNative, target: Target) -> Result<ResolvedImport
             .map(|(i, path)| ResolvedDylib {
                 name: dylib_name_from_path(path),
                 path: path.clone(),
-                load: match merged.main_executable == Some(i as u32) {
-                    true => DylibLoad::MainExecutable,
-                    false => DylibLoad::Always,
+                load: match i as u32 {
+                    i if merged.main_executable == Some(i) => DylibLoad::MainExecutable,
+                    i if merged.weak_dylibs.contains(&i) => DylibLoad::Weak,
+                    _ => DylibLoad::Always,
                 },
             })
             .collect()
@@ -2172,6 +2173,7 @@ mod tests {
             dylibs: alloc::vec![],
             rpath: alloc::vec![],
             main_executable: None,
+            weak_dylibs: Default::default(),
             debug_info: alloc::vec![],
             debug_abbrev: alloc::vec![],
             debug_line: alloc::vec![],

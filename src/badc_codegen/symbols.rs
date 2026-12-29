@@ -163,6 +163,9 @@ pub enum DylibLoad {
     IfUsed,
     /// In any case, for a command names the library.
     Always,
+    /// In any case, but the program starts without it (`LC_LOAD_WEAK_DYLIB`), and
+    /// the addresses of its imports are null then.
+    Weak,
     /// Never: the library is the executable that loads the image, a bundle.
     MainExecutable,
 }

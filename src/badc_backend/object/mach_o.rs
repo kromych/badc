@@ -48,6 +48,7 @@ const LC_SYMTAB: u32 = 0x2;
 const LC_DYSYMTAB: u32 = 0xB;
 const LC_LOAD_DYLINKER: u32 = 0xE;
 const LC_LOAD_DYLIB: u32 = 0xC;
+const LC_LOAD_WEAK_DYLIB: u32 = 0x18 | LC_REQ_DYLD;
 const LC_ID_DYLIB: u32 = 0xD;
 const LC_DYLD_INFO_ONLY: u32 = 0x22 | LC_REQ_DYLD;
 const LC_MAIN: u32 = 0x28 | LC_REQ_DYLD;
@@ -880,9 +881,14 @@ fn path_command(cmd: u32, path: &str) -> Vec<u8> {
 }
 
 /// `LC_LOAD_DYLIB` -- declare a dependency on a shared library that dyld
-/// must load before our entry point runs.
-fn load_dylib(path: &str) -> Vec<u8> {
-    dylib_command(LC_LOAD_DYLIB, path)
+/// must load before our entry point runs -- or `LC_LOAD_WEAK_DYLIB`, for one
+/// that may be missing.
+fn load_dylib(library: &crate::badc_codegen::ResolvedDylib) -> Vec<u8> {
+    let command = match library.load {
+        DylibLoad::Weak => LC_LOAD_WEAK_DYLIB,
+        _ => LC_LOAD_DYLIB,
+    };
+    dylib_command(command, &library.path)
 }
 
 /// `LC_ID_DYLIB` -- this image's install name.

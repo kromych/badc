@@ -189,6 +189,38 @@ fn include_paths_keep_the_two_scopes_apart() {
     );
 }
 
+fn lib(name: &str) -> LinkMarker {
+    let (name, is_weak) = (name.to_string(), false);
+    LinkMarker::Lib { name, is_weak }
+}
+
+/// ld64's options for libraries that may be missing when the program starts
+/// keep their place among the inputs; a link of another format refuses them.
+#[test]
+fn weak_libraries_are_for_mach_o_images() {
+    let options = "-weak-lx,-weak_library,dir/liby.dylib,-weak_framework,Z,-framework,W";
+    let options = format!("-Wl,{options}");
+    let cli = parse(&["--target=macos-aarch64", "a.c", &options]);
+    let named = |name: &str, is_weak| LinkMarker::Framework {
+        name: name.to_string(),
+        is_weak,
+    };
+    let x = LinkMarker::Lib {
+        name: "x".to_string(),
+        is_weak: true,
+    };
+    let y = LinkMarker::WeakPath("dir/liby.dylib".to_string());
+    assert_eq!(
+        cli.link.markers,
+        [x, y, named("Z", true), named("W", false)].map(|m| (2, m))
+    );
+    let elf = parse(&[X64, "a.c", "-Wl,-weak-lx"]);
+    let refusal = elf.link_refusal(false);
+    assert!(refusal.is_some_and(|(what, _)| what.contains("-weak-l")));
+    let missing = "badc: error: -weak_framework requires a framework name";
+    assert_eq!(reject(&["a.c", "-Wl,-weak_framework"]).0, missing);
+}
+
 #[test]
 fn libraries_take_both_spellings() {
     let cli = parse(&["-Ldir", "-L", "dir2", "-lm", "-l", "c", "a.c"]);
@@ -196,13 +228,7 @@ fn libraries_take_both_spellings() {
         cli.link.library_paths,
         vec!["dir".to_string(), "dir2".to_string()]
     );
-    assert_eq!(
-        cli.link.markers,
-        [
-            (1, LinkMarker::Lib("m".to_string())),
-            (1, LinkMarker::Lib("c".to_string()))
-        ]
-    );
+    assert_eq!(cli.link.markers, [(1, lib("m")), (1, lib("c"))]);
     assert_eq!(
         reject(&["-L"]),
         ("badc: error: -L requires a directory".to_string(), 1)
@@ -2444,12 +2470,12 @@ fn link_markers_keep_their_place_among_the_positionals() {
         cli.link.markers,
         [
             (2, LinkMarker::WholeArchive(true)),
-            (3, LinkMarker::Lib("x".to_string())),
+            (3, lib("x")),
             (3, LinkMarker::WholeArchive(false)),
             (3, LinkMarker::Group(true)),
-            (3, LinkMarker::Lib("y".to_string())),
+            (3, lib("y")),
             (4, LinkMarker::Group(false)),
-            (4, LinkMarker::Lib("z".to_string())),
+            (4, lib("z")),
         ]
     );
     for (args, msg) in [

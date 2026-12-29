@@ -141,7 +141,7 @@ impl<'a> MachOWriter<'a> {
             .dylibs
             .iter()
             .filter(|d| d.load != DylibLoad::MainExecutable)
-            .map(|d| load_dylib(&d.path))
+            .map(load_dylib)
             .collect();
         // dyld refuses an image built against SDK 15.4 or later that loads
         // no library; one that binds none loads libSystem.
@@ -149,7 +149,7 @@ impl<'a> MachOWriter<'a> {
             let runtime = crate::badc_codegen::ResolvedDylib::runtime_default(
                 crate::badc_codegen::Target::MacOSAarch64,
             );
-            c.dylib_lcs.push(load_dylib(&runtime.path));
+            c.dylib_lcs.push(load_dylib(&runtime));
         }
         let default_minos = if self.init_func_offsets.is_empty() {
             MIN_MACOS

@@ -169,6 +169,11 @@ Multi-TU knobs:
   -dead_strip_dylibs       ld64's: a Mach-O image loads only the
                            libraries that a reference needs, not each
                            one that the command names.
+  -weak-l<name>, -weak_library <path>, -weak_framework <name>
+                           ld64's: as -l, the path of a library, and
+                           -framework, for a library that may be
+                           missing when the program starts. The
+                           addresses of what it has are null then.
   -rpath <dir>, -rpath=<dir>
                            Name <dir> to the loader of the image, which
                            looks there for its libraries: DT_RUNPATH in

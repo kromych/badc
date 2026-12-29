@@ -1313,3 +1313,78 @@ end -3 -9
 end -14 end -15 end -6 end -16 -17 
 -18 end end -7 -19 end 
 -20 -22 end -33 
+== a borrow of an array of no elements lasts, and its operand is dropped at once
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn local() -> &'static [D; 0] {
+    let d = D("local");
+    let r = &[d; 0];
+    println!("after");
+    r
+}
+fn mutable() -> &'static mut [D; 0] {
+    &mut [D("mutable"); 0]
+}
+fn text(n: &str) -> &'static [String] {
+    &[n.to_string(); 0]
+}
+// No element has the lifetime of the operand.
+fn borrowed<'a>(s: &'a str) -> &'static [&'static str; 0] {
+    &[s; 0]
+}
+fn leaves(n: u8) -> Option<&'static [u8; 0]> {
+    Some(&[if n == 0 { return None } else { n }; 0])
+}
+
+fn main() {
+    println!("{}", local().len());
+    println!("{}", mutable().len());
+    println!("{} {}", text("a").len(), borrowed("a").len());
+    let slice: &'static [D] = &[D("slice"); 0];
+    println!("{}", slice.len());
+    match &[D("scrutinee"); 0] {
+        [] => println!("empty"),
+    }
+    let mut all: Vec<&'static [D; 0]> = Vec::new();
+    for name in ["one", "two"] {
+        all.push(&[D(name); 0]);
+        println!("pushed {name}");
+    }
+    let count = [D("receiver"); 0].iter().count();
+    println!("{} {count}", all.len());
+    println!("{:?} {:?}", leaves(0), leaves(1));
+}
+-- prints
+drop local
+after
+0
+drop mutable
+0
+0 0
+drop slice
+0
+drop scrutinee
+empty
+drop one
+pushed one
+drop two
+pushed two
+drop receiver
+2 0
+None Some([])
+== the operand of an array of no elements is moved
+struct D;
+
+fn main() {
+    let d = D;
+    let r: &'static [D; 0] = &[d; 0];
+    drop(d);
+    drop(r);
+}
+-- error
+6:10 use of moved value: `d`

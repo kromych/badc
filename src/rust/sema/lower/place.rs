@@ -265,6 +265,19 @@ impl Lowerer<'_> {
                     false => cast(*expr, ty),
                 };
             }
+            // `[x; 0]` with an `x` that is evaluated. The array itself is a constant.
+            HirExprKind::Block {
+                label_id: None,
+                mut block,
+            } if !block.stmts.is_empty() && is_empty_array(block.tail.as_deref()) => {
+                block.tail = block.tail.map(|e| Box::new(self.addr_of(*e, mutable)));
+                block.ty = ty;
+                let kind = HirExprKind::Block {
+                    label_id: None,
+                    block,
+                };
+                return HirExpr { kind, ty, ..e };
+            }
             kind => HirExpr { kind, ..e },
         };
         let e = self.lasting(e, mutable);
@@ -418,4 +431,9 @@ pub(super) fn field(base: HirExpr, field_idx: usize, ty: TypeId) -> HirExpr {
     let span = base.span;
     let base = Box::new(base);
     hir(HirExprKind::Field { base, field_idx }, ty, span)
+}
+
+/// Whether `e` is there, and is an array of no elements.
+fn is_empty_array(e: Option<&HirExpr>) -> bool {
+    e.is_some_and(|e| matches!(&e.kind, HirExprKind::ArrayInit(es) if es.is_empty()))
 }

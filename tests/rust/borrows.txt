@@ -2675,3 +2675,13 @@ fn main() {}
 30:13 cannot borrow `*p` as mutable more than once at a time
 39:5 lifetime may not live long enough
 48:17 cannot borrow `*p` as mutable more than once at a time
+== a value beside an array of no elements is no constant
+fn f(n: u8) -> &'static ([u8; 0], u8) {
+    &([n; 0], n)
+}
+
+fn main() {
+    f(1);
+}
+-- error
+2:5 cannot return reference to temporary value

@@ -348,6 +348,11 @@ impl Builder<'_, '_> {
                     return Ok(self.made(result));
                 }
                 let one = self.consume(value)?;
+                if is_empty {
+                    // It is dropped, and no element has it.
+                    self.arrives(one);
+                    return Ok(self.made(result));
+                }
                 self.pass(one, elem, value.span);
                 if self.is_on() && self.out.copies.contains(&expr_key(e)) {
                     self.arise(value.span);

@@ -31,12 +31,25 @@ impl Builder<'_, '_> {
         if self.out.reborrows.contains_key(&expr_key(e)) {
             return self.consume(e);
         }
-        let place = self.place_or_value(e, mutable)?;
+        let place = match self.is_empty_repeat(e) {
+            // The operand is evaluated, and the array without elements is a constant.
+            true => {
+                let value = self.walk(e)?;
+                self.new_slot(value, Until::EndOfProgram, e.span)
+            }
+            false => self.place_or_value(e, mutable)?,
+        };
         if place.root != Root::Temp || !place.steps.is_empty() {
             return Ok(self.borrowed(place, mutable, span));
         }
         let ty = self.cx.sema.tys.reference(mutable, place.ty());
         Ok(self.made(ty))
+    }
+
+    /// Whether `e` is `[x; 0]`.
+    fn is_empty_repeat(&self, e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::ArrayRepeat { .. })
+            && matches!(self.cx.kind(self.ty(e)), TyKind::Array(_, Const::Value(0)))
     }
 
     /// The borrow of the operand `e` of a comparison. If a coercion reborrows the operand, that is

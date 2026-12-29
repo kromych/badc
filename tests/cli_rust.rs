@@ -1667,11 +1667,12 @@ fn main() {
     unsafe { CFRelease(cf) };
     assert_eq!(len, 13);
 
-    // 4. Hypervisor.framework call (ARM64 Apple Silicon).
+    // 4. Hypervisor.framework call. A system that is in a virtual machine may not support guests.
+    const HV_UNSUPPORTED: i32 = 0xFAE9_400F_u32 as i32;
     let mut max_ipa: u32 = 0;
-    let hv_rc = unsafe { hv_vm_config_get_max_ipa_size(&mut max_ipa as *mut u32) };
-    assert_eq!(hv_rc, 0);
-    assert!(max_ipa >= 36);
+    let hv_rc = unsafe { hv_vm_config_get_max_ipa_size(&mut max_ipa) };
+    let is_answer = hv_rc == HV_UNSUPPORTED || hv_rc == 0 && max_ipa >= 36;
+    assert!(is_answer, "{hv_rc:#x} {max_ipa}");
 
     // 5. libsqlite3.dylib auto-linked from #[link(name = "sqlite3")].
     let sq_ver = unsafe { sqlite3_libversion_number() };

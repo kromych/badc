@@ -720,6 +720,64 @@ struct FixturePermits {
 
 struct FixturePermit<'a>(&'a FixturePermits);
 
+/// The fixtures that run now. The JIT runs them in this process, and a
+/// fault that ends it says which they are.
+#[cfg(windows)]
+mod running {
+    use std::sync::{Mutex, Once};
+
+    unsafe extern "system" {
+        fn SetUnhandledExceptionFilter(filter: usize) -> usize;
+    }
+
+    /// The start of an `EXCEPTION_RECORD`, to which the first field of the
+    /// `EXCEPTION_POINTERS` points.
+    #[repr(C)]
+    struct Exception {
+        code: u32,
+        flags: u32,
+        nested: usize,
+        address: usize,
+    }
+
+    static NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub(super) struct Running(String);
+
+    impl Running {
+        pub(super) fn start(name: &str) -> Self {
+            static FILTER: Once = Once::new();
+            FILTER.call_once(|| {
+                unsafe { SetUnhandledExceptionFilter(report as *const () as usize) };
+            });
+            let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+            names.push(name.into());
+            Running(name.into())
+        }
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+            let at = names.iter().position(|n| *n == self.0);
+            at.map(|at| names.swap_remove(at));
+        }
+    }
+
+    unsafe extern "system" fn report(exception: *const *const Exception) -> i32 {
+        const CONTINUE_SEARCH: i32 = 0;
+        // SAFETY: the system passes the exception that no handler took.
+        let Exception { code, address, .. } = unsafe { &**exception };
+        let names = NAMES.try_lock().map(|n| n.join(", ")).unwrap_or_default();
+        // The output of the macros is held for the end of a test, which does not come.
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("exception {code:#x} at {address:#x} while these fixtures ran: {names}\n"),
+        );
+        CONTINUE_SEARCH
+    }
+}
+
 impl Drop for FixturePermit<'_> {
     fn drop(&mut self) {
         let mut free = self.0.free.lock().unwrap_or_else(|e| e.into_inner());
@@ -792,6 +850,8 @@ where
                         break;
                     };
                     let _permit = pool.acquire();
+                    #[cfg(windows)]
+                    let _running = running::Running::start(name);
                     if let Some(msg) = check(name, expected) {
                         failures
                             .lock()
@@ -857,6 +917,34 @@ fn an_image_that_cannot_start_is_a_spawn_error() {
     let missing = unique_temp_path("badc-test", "missing", ".bin");
     let err = (image_command(&missing).output()).expect_err("there is no image to start");
     assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
+}
+
+/// A fault in one of the fixtures that share the process ends it, and the
+/// message names those that ran.
+#[cfg(windows)]
+#[test]
+fn a_fault_names_the_fixtures_that_ran() {
+    const CHILD: &str = "BADC_TEST_FAULT";
+    if std::env::var_os(CHILD).is_some() {
+        parity_failures_in(&FixturePermits::new(1), &[("faults.c", ())], |_, _| {
+            let nowhere = core::ptr::without_provenance_mut::<u8>(8);
+            unsafe { nowhere.write_volatile(1) };
+            None
+        });
+    }
+    let module = module_path!().split_once("::").unwrap().1;
+    let name = format!("{module}::a_fault_names_the_fixtures_that_ran");
+    let out = std::process::Command::new(std::env::current_exe().expect("current_exe"))
+        .args(["--exact", &name, "--test-threads=1"])
+        .env(CHILD, "1")
+        .output()
+        .expect("re-exec the test binary");
+    assert_eq!(out.status.code(), Some(0xC000_0005_u32 as i32));
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        text.contains("exception 0xc0000005 at 0x") && text.contains("ran: faults.c"),
+        "{text}"
+    );
 }
 
 /// Completion order is the reverse of corpus order here, so an unsorted

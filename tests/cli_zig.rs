@@ -1,7 +1,8 @@
 //! CLI integration tests for the Zig frontend (`--features "full zig"`).
 
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 mod common;
 use common::TempDir;
@@ -17,6 +18,59 @@ fn exe_path(dir: &std::path::Path, stem: &str) -> PathBuf {
         dir.join(format!("{stem}.exe"))
     } else {
         dir.join(stem)
+    }
+}
+
+/// The output of `cmd`; `None` once it has run `secs` seconds, when the
+/// process is killed.
+fn output_within(cmd: &mut Command, secs: u64) -> Option<Output> {
+    let mut child = (cmd.stdout(Stdio::null()).stderr(Stdio::piped()))
+        .spawn()
+        .expect("start badc");
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while child.try_wait().expect("wait for badc").is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Some(child.wait_with_output().expect("read badc's messages"))
+}
+
+/// A jump out of a deferred expression runs the deferred expressions, that
+/// one among them, so its analysis has to end by itself.
+#[test]
+fn zig_ends_for_a_jump_out_of_a_deferred_expression() {
+    let dir = TempDir::new("badc-cli-zig-defer-jump");
+    let src = dir.join("jump.zig");
+    let out_of = |what| format!("{what} defer expression");
+    for (stmt, what) in [
+        ("defer return;", "cannot return from"),
+        ("errdefer return;", "cannot return from"),
+        ("defer { if (b) return; }", "cannot return from"),
+        ("defer h(b) catch return;", "cannot return from"),
+        ("defer { defer return; }", "cannot return from"),
+        ("defer h(b) catch {}; defer return;", "cannot return from"),
+        ("defer try h(b);", "'try' not allowed inside"),
+        ("errdefer try h(b);", "'try' not allowed inside"),
+        ("while (b) { defer break; }", "cannot break out of"),
+        ("l: { defer break :l; }", "cannot break out of"),
+        ("while (b) { defer continue; }", "cannot continue out of"),
+    ] {
+        let program = format!(
+            "fn h(b: bool) error{{X}}!void {{\n    if (b) return error.X;\n}}\n\
+             fn g(b: bool) error{{X}}!void {{\n    {stmt}\n    return h(b);\n}}\n\
+             export fn f(b: bool) void {{\n    g(b) catch {{}};\n}}\n\
+             comptime {{\n    g(false) catch {{}};\n}}\n"
+        );
+        std::fs::write(&src, program).unwrap();
+        let out = output_within(badc().arg("-fsyntax-only").arg(&src), 20)
+            .unwrap_or_else(|| panic!("{stmt}: the analysis does not end"));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stmt}");
+        assert!(err.contains(&out_of(what)), "{stmt}: {err}");
     }
 }
 

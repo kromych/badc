@@ -80,20 +80,11 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     pub(super) fn emit_defers_from(&mut self, from_scope: usize, out: &mut Vec<HirStmt>) {
-        let mut to_run = Vec::new();
-        for s in self.scopes[from_scope..].iter().rev() {
-            for item in s.cleanups.iter().rev() {
-                if let DeferItem::Defer(d) = item {
-                    to_run.push(*d);
-                }
-            }
-        }
-        for d in to_run {
-            let e = self.check_unused(d);
-            out.push(HirStmt::Expr(e));
-        }
+        self.emit_cleanups_lifo(from_scope, None, false, Span::default(), out);
     }
 
+    /// The deferred expressions of the scopes from `from_scope` on, the last
+    /// one first. Each is analyzed without itself and those that ran before.
     pub(super) fn emit_cleanups_lifo(
         &mut self,
         from_scope: usize,
@@ -102,71 +93,83 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
         out: &mut Vec<HirStmt>,
     ) {
-        let mut items = Vec::new();
-        for s in self.scopes[from_scope..].iter().rev() {
-            for item in s.cleanups.iter().rev() {
-                items.push(item.clone());
+        let mut ran = Vec::new();
+        for scope in (from_scope..self.scopes.len()).rev() {
+            while let Some(item) = self.scopes[scope].cleanups.pop() {
+                self.emit_cleanup(item.clone(), err_local, conditional_err, span, out);
+                ran.push((scope, item));
             }
         }
-        for item in items {
-            match item {
-                DeferItem::Defer(d) => {
-                    let e = self.check_unused(d);
-                    out.push(HirStmt::Expr(e));
+        for (scope, item) in ran.into_iter().rev() {
+            self.scopes[scope].cleanups.push(item);
+        }
+    }
+
+    fn emit_cleanup(
+        &mut self,
+        item: DeferItem,
+        err_local: Option<LocalId>,
+        conditional_err: bool,
+        span: Span,
+        out: &mut Vec<HirStmt>,
+    ) {
+        match item {
+            DeferItem::Defer(d) => {
+                let e = self.check_unused(d);
+                out.push(HirStmt::Expr(e));
+            }
+            DeferItem::ErrDefer { capture, body } => {
+                let Some(el) = err_local else {
+                    return;
+                };
+                self.scopes.push(Scope::new());
+                if let Some(cname) = capture {
+                    self.bind_local(
+                        cname,
+                        LocalEntry::Runtime {
+                            id: el,
+                            ty: TypeId::ANYERROR,
+                            comptime_val: None,
+                        },
+                    );
                 }
-                DeferItem::ErrDefer { capture, body } => {
-                    let Some(el) = err_local else {
-                        continue;
-                    };
-                    self.scopes.push(Scope::new());
-                    if let Some(cname) = capture {
-                        self.bind_local(
-                            cname,
-                            LocalEntry::Runtime {
-                                id: el,
-                                ty: TypeId::ANYERROR,
-                                comptime_val: None,
-                            },
-                        );
-                    }
-                    let e = self.check_unused(body);
-                    self.scopes.pop();
-                    if conditional_err {
-                        out.push(HirStmt::Expr(HirExpr {
-                            kind: HirExprKind::If {
-                                cond: Box::new(HirExpr {
-                                    kind: HirExprKind::Binary {
-                                        op: HirBinOp::Ne,
-                                        lhs: Box::new(HirExpr {
-                                            kind: HirExprKind::Cast {
-                                                kind: HirCastKind::IntToInt,
-                                                operand: Box::new(HirExpr {
-                                                    kind: HirExprKind::Local(el),
-                                                    ty: TypeId::ANYERROR,
-                                                    span,
-                                                }),
-                                            },
-                                            ty: TypeId::U16,
-                                            span,
-                                        }),
-                                        rhs: Box::new(HirExpr {
-                                            kind: HirExprKind::Int(0),
-                                            ty: TypeId::U16,
-                                            span,
-                                        }),
-                                    },
-                                    ty: TypeId::BOOL,
-                                    span,
-                                }),
-                                then_expr: Box::new(e),
-                                else_expr: None,
-                            },
-                            ty: TypeId::VOID,
-                            span,
-                        }));
-                    } else {
-                        out.push(HirStmt::Expr(e));
-                    }
+                let e = self.check_unused(body);
+                self.scopes.pop();
+                if conditional_err {
+                    out.push(HirStmt::Expr(HirExpr {
+                        kind: HirExprKind::If {
+                            cond: Box::new(HirExpr {
+                                kind: HirExprKind::Binary {
+                                    op: HirBinOp::Ne,
+                                    lhs: Box::new(HirExpr {
+                                        kind: HirExprKind::Cast {
+                                            kind: HirCastKind::IntToInt,
+                                            operand: Box::new(HirExpr {
+                                                kind: HirExprKind::Local(el),
+                                                ty: TypeId::ANYERROR,
+                                                span,
+                                            }),
+                                        },
+                                        ty: TypeId::U16,
+                                        span,
+                                    }),
+                                    rhs: Box::new(HirExpr {
+                                        kind: HirExprKind::Int(0),
+                                        ty: TypeId::U16,
+                                        span,
+                                    }),
+                                },
+                                ty: TypeId::BOOL,
+                                span,
+                            }),
+                            then_expr: Box::new(e),
+                            else_expr: None,
+                        },
+                        ty: TypeId::VOID,
+                        span,
+                    }));
+                } else {
+                    out.push(HirStmt::Expr(e));
                 }
             }
         }

@@ -31,8 +31,8 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    that names no local, declaration or primitive, a local, parameter or
    capture neither used nor discarded, a
    discard of one that is used, a `var` never evaluated by reference, a name
-   that shadows a local or a declaration, an unused or redefined label, and
-   a discarded switch or error capture.
+   that shadows a local or a declaration, an unused or redefined label, a
+   discarded switch or error capture, and a jump out of a deferred expression.
 3. **Semantic analysis and comptime evaluation (`types.rs`, `hir.rs`,
    `sema/`)**: lazy declaration resolution, container layout including
    packed fields and explicitly tagged unions, with a layout that needs

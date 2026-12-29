@@ -231,23 +231,21 @@ fn trips(
     around: usize,
     max_loops: usize,
 ) -> Option<usize> {
+    let count = outer.trips(func).filter(|&n| n <= MAX_TRIP)?;
     let mut steps = Steps::start(func, outer, &BTreeMap::new());
     let mut size = 0;
-    for k in 0..=MAX_TRIP {
-        if steps.is_end()? {
-            return Some(k);
-        }
+    for k in 1..=count {
         size += around;
         for l in inner {
             let trips = Steps::start(func, &l.counter, &steps.state).count()?;
             size += trips * l.all + l.header;
         }
-        if size > MAX_REGION_INSTS || (k + 1) * inner.len() > max_loops {
+        if size > MAX_REGION_INSTS || k * inner.len() > max_loops {
             return None;
         }
         steps.step();
     }
-    None
+    Some(count)
 }
 
 /// Puts `trips` copies of the loop of `nest` in its place, and one more of its
@@ -396,6 +394,11 @@ mod tests {
 
     /// The loops that are left of those of function `f`.
     fn loops_left(src: &str) -> usize {
+        natural_loops(&expanded(src)).len()
+    }
+
+    /// Function `f` as the pass leaves it.
+    fn expanded(src: &str) -> FunctionSsa {
         let target = Target::LinuxAarch64;
         let opts = CompileOptions::default()
             .with_no_entry_point(true)
@@ -409,7 +412,7 @@ mod tests {
         constfold::run_one(f);
         run_one(f);
         crate::badc_codegen::ssa::verify::after_pass(core::slice::from_ref(f), src);
-        natural_loops(f).len()
+        f.clone()
     }
 
     /// The inner loop has a constant trip count in each iteration of the outer
@@ -451,6 +454,44 @@ mod tests {
         ] {
             assert_eq!(loops_left(src), 0, "{src}");
         }
+    }
+
+    /// Two arrays of one length are read together, and each has an end. The one
+    /// that is tested second is not reached: the loop is copied as one with a
+    /// single end, or keeps one test. An end that is or may be nearer stays.
+    #[test]
+    fn an_end_that_the_first_one_comes_ahead_of_goes() {
+        let sized = |second: &str| {
+            format!(
+                "long h(long *, long *);
+                 long f(void) {{
+                   long a[4], b[8], s = h(a, b), *x = a, *y = b;
+                   for (; x != a + 4; x++, y++) {{
+                     if (y == b + {second}) return -1;
+                     if (*x - *y > s) s = *x - *y;
+                   }}
+                   return s;
+                 }}"
+            )
+        };
+        assert_eq!(loops_left(&sized("4")), 0);
+        assert_eq!(loops_left(&sized("7")), 0);
+        assert_eq!(loops_left(&sized("3")), 1);
+        let ends = |second: &str, body: &str| {
+            let f = expanded(&format!(
+                "void f(double *p, double *q, long n, long m) {{
+                   for (double *e = p + n, *g = q + {second}; p != e; p++) {{ {body} }}
+                 }}"
+            ));
+            let is_fork =
+                |b: &&Block| matches!(b.terminator, Terminator::Bz { .. } | Terminator::Bnz { .. });
+            f.blocks.iter().filter(is_fork).count()
+        };
+        let ahead = "if (q == g) return; *p += *q++;";
+        assert_eq!(ends("n", ahead), 1);
+        assert_eq!(ends("m", ahead), 2);
+        assert_eq!(ends("n - 1", ahead), 2);
+        assert_eq!(ends("n", "*p += *q++; if (q == g) return;"), 2);
     }
 
     /// A function has as many loops as it has operations on whole arrays.

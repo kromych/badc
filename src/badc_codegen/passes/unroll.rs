@@ -165,6 +165,9 @@ fn expand_loops(func: &mut FunctionSsa, is_folded: bool) -> bool {
     }
     let mut implied = is_folded;
     let mut expanded = false;
+    if Loops::of(func).is_some_and(|loops| drop_later_ends(func, &loops)) {
+        super::simplify_branches::run_in_line(func);
+    }
     for left in (0..MAX_LOOPS_PER_FUNC).rev() {
         let Some(loops) = Loops::of(func) else {
             return expanded;
@@ -745,6 +748,7 @@ fn emitted_insts(func: &FunctionSsa) -> usize {
 
 /// A loop's exit test and the values its header steps, read off the header
 /// and its two predecessors.
+#[derive(Clone)]
 struct Counter {
     cond: ValueId,
     /// The successor the header's branch names as its target.
@@ -760,6 +764,7 @@ struct Counter {
 }
 
 /// A phi whose input one branch decides, on `cond`.
+#[derive(Clone)]
 struct Merge {
     phi: ValueId,
     cond: ValueId,
@@ -897,7 +902,7 @@ impl Counter {
     fn trips(&self, func: &FunctionSsa) -> Option<usize> {
         Steps::start(func, self, &BTreeMap::new())
             .count()
-            .or_else(|| address_trips(func, self))
+            .or_else(|| way(func, self)?.trips())
     }
 }
 
@@ -940,10 +945,53 @@ fn origin(func: &FunctionSsa, mut v: ValueId) -> (Origin, i64) {
     (origin, distance)
 }
 
-/// The trips of a loop that adds a constant to an address until it is equal
-/// to an end, where start and end have the same origin: the distance, if it
-/// is a whole number of steps. All of it is modulo 2^64, as the addition is.
-fn address_trips(func: &FunctionSsa, c: &Counter) -> Option<usize> {
+/// How far a loop steps a value until it is equal to an end: a value of the
+/// function, if any, and a number, modulo 2^64.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Way {
+    length: (Option<ValueId>, i64),
+    step: i64,
+}
+
+impl Way {
+    /// From `start` to `end`.
+    fn length(func: &FunctionSsa, start: ValueId, end: ValueId) -> Option<(Option<ValueId>, i64)> {
+        let ((from, a), (to, b)) = (origin(func, start), origin(func, end));
+        if from == to {
+            return Some((None, b.wrapping_sub(a)));
+        }
+        let Origin::Value(sum) = to else {
+            return None;
+        };
+        let Inst::Binop {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } = func.insts[sum as usize]
+        else {
+            return None;
+        };
+        [(lhs, rhs), (rhs, lhs)].into_iter().find_map(|(at, by)| {
+            let (of, ahead) = origin(func, at);
+            (of == from).then(|| (Some(by), b.wrapping_add(ahead).wrapping_sub(a)))
+        })
+    }
+
+    /// The trips, if the length is a number and a whole number of steps.
+    fn trips(&self) -> Option<usize> {
+        let (None, distance) = self.length else {
+            return None;
+        };
+        // The lowest distance by -1 has no result.
+        let is_whole = distance.checked_rem(self.step) == Some(0);
+        let trips = is_whole.then(|| distance / self.step)?;
+        usize::try_from(trips).ok().filter(|&n| n <= COUNT_CAP)
+    }
+}
+
+/// The way of a loop that adds a constant to a value until it is equal to an
+/// end. All of it is modulo 2^64, as the addition is.
+fn way(func: &FunctionSsa, c: &Counter) -> Option<Way> {
     let (mut test, mut exits_on_zero) = (c.cond, c.is_bz == (c.target == c.exit));
     while let Inst::BinopI {
         op: op @ (BinOp::Eq | BinOp::Ne),
@@ -975,13 +1023,72 @@ fn address_trips(func: &FunctionSsa, c: &Counter) -> Option<usize> {
             let (Origin::Value(from), step) = origin(func, back) else {
                 return None;
             };
-            let ((start, a), (stop, b)) = (origin(func, init), origin(func, end));
-            let distance = b.wrapping_sub(a).wrapping_sub(lead);
-            // The lowest distance by -1 has no result.
-            let is_whole = from == phi && start == stop && distance.checked_rem(step) == Some(0);
-            let trips = is_whole.then(|| distance / step)?;
-            usize::try_from(trips).ok().filter(|&n| n <= COUNT_CAP)
+            if from != phi || step == 0 {
+                return None;
+            }
+            let (by, distance) = Way::length(func, init, end)?;
+            let length = (by, distance.wrapping_sub(lead));
+            Some(Way { length, step })
         })
+}
+
+/// Makes each branch out of a loop stay in it that never leaves, as the header
+/// leaves in an earlier iteration or in the same one: two slices of one length
+/// that are read together have two such ends. Whether there is one.
+fn drop_later_ends(func: &mut FunctionSsa, Loops { preds, all }: &Loops) -> bool {
+    let mut stay: Vec<(ValueId, i64)> = Vec::new();
+    for l in all.iter() {
+        let mut first = None;
+        for &b in l.body.iter().filter(|&&b| b != l.header) {
+            let (cond, target, fall_through, is_bz) = match func.blocks[b as usize].terminator {
+                Terminator::Bz {
+                    cond,
+                    target,
+                    fall_through,
+                } => (cond, target, fall_through, true),
+                Terminator::Bnz {
+                    cond,
+                    target,
+                    fall_through,
+                } => (cond, target, fall_through, false),
+                _ => continue,
+            };
+            let (enter, exit) = match (l.contains(target), l.contains(fall_through)) {
+                (true, false) => (target, fall_through),
+                (false, true) => (fall_through, target),
+                _ => continue,
+            };
+            let header = || Counter::of(func, l.header, &l.body, preds);
+            let Some(counter) = first.get_or_insert_with(header) else {
+                break;
+            };
+            let end = Counter {
+                cond,
+                target,
+                is_bz,
+                enter,
+                exit,
+                ..counter.clone()
+            };
+            let is_within = |trips: usize| counter.trips(func).is_some_and(|n| n <= trips);
+            let is_later = match way(func, &end) {
+                Some(b) if way(func, counter) == Some(b) => true,
+                _ => end.trips(func).is_some_and(is_within),
+            };
+            if is_later {
+                stay.push((cond, i64::from(is_bz != (enter == target))));
+            }
+        }
+    }
+    if stay.is_empty() {
+        return false;
+    }
+    let uses = crate::badc_codegen::ssa::operands::compute_use_counts(func);
+    stay.retain(|&(cond, _)| uses[cond as usize] == 1);
+    for &(cond, holds) in &stay {
+        func.insts[cond as usize] = Inst::Imm(holds);
+    }
+    !stay.is_empty()
 }
 
 /// Whether a copy of a loop may hold another copy of `inst`. A volatile

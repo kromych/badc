@@ -16,6 +16,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<ZigError>> {
 }
 
 struct Lexer<'a> {
+    text: &'a str,
+    /// The bytes of `text`.
     src: &'a [u8],
     pos: usize,
     errors: Vec<ZigError>,
@@ -31,6 +33,7 @@ impl<'a> Lexer<'a> {
             0
         };
         Self {
+            text: source,
             src: bytes,
             pos,
             errors: Vec::new(),
@@ -134,7 +137,7 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
-        let s = core::str::from_utf8(&self.src[start..self.pos]).unwrap_or("");
+        let s = &self.text[start..self.pos];
         let kind = KEYWORDS
             .iter()
             .find(|(w, _)| *w == s)
@@ -174,7 +177,7 @@ impl<'a> Lexer<'a> {
                 Span::new(start, self.pos),
             );
         }
-        let name = core::str::from_utf8(&self.src[name_start..self.pos]).unwrap_or("");
+        let name = &self.text[name_start..self.pos];
         Token::new(
             TokenKind::Builtin(String::from(name)),
             Span::new(start, self.pos),
@@ -217,22 +220,10 @@ impl<'a> Lexer<'a> {
                 0
             }
             Some(_) => {
-                // Decode UTF-8 scalar value.
-                let rest = &self.src[self.pos..];
-                match core::str::from_utf8(rest)
-                    .ok()
-                    .and_then(|s| s.chars().next())
-                {
-                    Some(c) => {
-                        self.pos += c.len_utf8();
-                        c as u32
-                    }
-                    None => {
-                        let byte = self.src[self.pos];
-                        self.pos += 1;
-                        u32::from(byte)
-                    }
-                }
+                // The quote before it is ASCII, so a character begins here.
+                let c = self.text[self.pos..].chars().next().unwrap_or_default();
+                self.pos += c.len_utf8();
+                c as u32
             }
         };
         if self.peek() == Some(b'\'') {

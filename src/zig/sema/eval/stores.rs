@@ -4,7 +4,7 @@
 use super::super::comptime_val::*;
 use super::super::initializer::{Part, PartValue};
 use super::super::{Destination, ElemTarget, EvalSite, ResultLoc, Sema};
-use super::{EvalFlow, EvalFrame, EvalStop, LocalSlot};
+use super::{EvalFlow, EvalFrame, EvalMode, EvalStop, LocalSlot};
 use crate::zig::ast::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
@@ -90,8 +90,7 @@ impl Sema {
         if op.binary().is_none() {
             return self.eval_into((file, cid), frame, rhs, dest);
         }
-        let old = self.heap.read_path(&self.types, dest.slot, &dest.path);
-        let old = old.unwrap_or(ComptimeVal::Undef);
+        let old = self.comptime_value_at(dest);
         let rhs_ty = self.compound_operand_type(op, dest.ty);
         let v = match self.eval_expr_flow(file, cid, frame, rhs, rhs_ty) {
             EvalFlow::Value(v) => v,
@@ -104,7 +103,23 @@ impl Sema {
         }
     }
 
-    /// `eval_assign` for a statement whose locals are `slots`.
+    /// The place in a comptime variable that `lhs` names in a function whose
+    /// locals are `slots`.
+    pub(in crate::zig::sema) fn comptime_dest(
+        &mut self,
+        at: (FileId, ContainerId),
+        slots: BTreeMap<String, LocalSlot>,
+        lhs: ExprId,
+    ) -> Result<SlotDest, EvalStop> {
+        let mut frame = EvalFrame::from_slots(slots);
+        match self.store_place(at, &mut frame, lhs) {
+            Ok((slot, path, ty)) => Ok(SlotDest { slot, path, ty }),
+            Err(_) => Err(frame.stop),
+        }
+    }
+
+    /// Runs `dest op= rhs`, a statement of run-time code whose locals are
+    /// `slots`. `false` when it stores no known value.
     pub(in crate::zig::sema) fn exec_comptime_assign(
         &mut self,
         site: EvalSite,
@@ -112,11 +127,32 @@ impl Sema {
         dest: &SlotDest,
         op: AssignOp,
         rhs: ExprId,
-    ) -> Result<(), EvalStop> {
+    ) -> bool {
+        let reports = self.reports;
         let mut frame = EvalFrame::from_slots(slots);
-        match self.eval_assign(site, &mut frame, dest, op, rhs) {
-            EvalFlow::Value(_) => Ok(()),
-            _ => Err(frame.stop),
+        frame.mode = EvalMode::FOLD;
+        let flow = self.eval_assign(site, &mut frame, dest, op, rhs);
+        matches!(flow, EvalFlow::Value(_))
+            && self.reports == reports
+            && !self.comptime_value_at(dest).holds_runtime()
+    }
+
+    pub(in crate::zig::sema) fn comptime_value_at(&self, dest: &SlotDest) -> ComptimeVal {
+        let v = self.heap.read_path(&self.types, dest.slot, &dest.path);
+        v.unwrap_or(ComptimeVal::Undef)
+    }
+
+    /// `dest op= v`, where `old` is what `dest` held before.
+    pub(in crate::zig::sema) fn store_known(
+        &mut self,
+        (file, span): (FileId, Span),
+        dest: &SlotDest,
+        op: AssignOp,
+        old: ComptimeVal,
+        v: TypedComptime,
+    ) {
+        if let Some(v) = self.apply_comptime_compound_op(file, span, op, dest.ty, old, v) {
+            self.write_dest((file, span), dest, v);
         }
     }
 

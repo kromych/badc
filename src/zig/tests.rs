@@ -16488,6 +16488,154 @@ fn a_store_to_a_comptime_variable_does_not_depend_on_the_run_time() {
     }
 }
 
+/// A comptime variable takes known values only.
+#[test]
+fn a_run_time_value_is_not_stored_to_a_comptime_variable() {
+    for stmts in [
+        "if (opt(b)) |v| x = 2 + 0 * v;",
+        "x = g(2);",
+        "x += g(2);",
+        "x = if (b) 3 else 4;",
+        "const p = &x; p.* = g(2);",
+        "x, const c = .{ g(2), 3 }; _ = c;",
+        "var r: u32 = 1; r += 1; x = r;",
+        "x = blk: { if (b) break :blk 3; break :blk 4; };",
+        "x = opt(b) orelse 3;",
+    ] {
+        let found = stored_in_run_time_code(stmts).map_err(|(message, _)| message);
+        let want = String::from("cannot store runtime value in compile time variable");
+        assert_eq!(found, Err(want), "{stmts}");
+    }
+    let found = stored_in_run_time_code("if (b) { x, const c = .{ 2, 3 }; _ = c; }");
+    let (message, _) = found.expect_err("a store under a condition");
+    assert_eq!(
+        message,
+        "store to comptime variable depends on runtime condition"
+    );
+}
+
+/// A function stores to its comptime variables under the conditions that they
+/// are declared under: by assignments, destructurings, and pointers, and
+/// also a value that is known besides effects at run time.
+#[test]
+fn a_function_stores_to_its_comptime_variables() {
+    let src = r#"
+var seed: u32 = 7;
+fn flip() bool {
+    seed = seed *% 69069 +% 1;
+    return seed >> 16 & 1 == 1;
+}
+inline fn bump(p: *u32) void {
+    p.* += 5;
+}
+/// Stores under the same conditions as the declaration.
+fn nested(b: bool) u32 {
+    comptime var x: u32 = 1;
+    x += 1;
+    var r: u32 = 0;
+    if (b) {
+        comptime var y: u32 = x;
+        y += 10;
+        r += y;
+        while (flip()) {
+            comptime var z = y;
+            z *= 2;
+            r += z;
+        }
+    } else {
+        comptime var y = x * 3;
+        y += 1;
+        r += y;
+    }
+    x += 1;
+    return r * 100 + x;
+}
+/// A `break` out of an `inline` loop at run time does not end what the loop
+/// does at comptime, and what follows a labeled block does not depend on it.
+fn jumps(b: bool) u32 {
+    comptime var x: u32 = 0;
+    var r: u32 = 0;
+    inline for (0..4) |i| {
+        if (b and flip()) break;
+        x += i;
+        r += x;
+    }
+    x += 1;
+    blk: {
+        {
+            if (b) break :blk;
+            x += 1;
+        }
+        r += 1000;
+    }
+    x += 1;
+    return r + x * 10000;
+}
+fn known(b: bool) u32 {
+    comptime var x: u32 = 3;
+    if (x % 2 == 1) x += 1 else x += 2;
+    switch (x) {
+        4 => x *= 2,
+        else => unreachable,
+    }
+    const p = &x;
+    p.* += 1;
+    bump(&x);
+    comptime {
+        if (x == 14) x = 20;
+    }
+    return x + @intFromBool(b);
+}
+fn swaps(b: bool) u32 {
+    comptime var x: u32 = 1;
+    comptime var y: u32 = 2;
+    x, y = .{ y, x };
+    var r: u32 = 0;
+    x, r = .{ x + 5, @intFromBool(b) };
+    const k, y = .{ x, y + 40 };
+    comptime var a = [2]u32{ 3, 4 };
+    a[0], a[1] = .{ a[1], a[0] };
+    return x * 1000 + y * 10 + r + k + a[0] + a[1];
+}
+fn effects(b: bool) u32 {
+    var r: u32 = 0;
+    comptime var x: u32 = 1;
+    x = blk: {
+        r += @intFromBool(b);
+        break :blk 7;
+    };
+    x += blk: {
+        r += 2;
+        break :blk x;
+    };
+    return x * 10 + r;
+}
+/// The elements of known values, and of the one taken branch.
+fn elements(b: bool) u32 {
+    const t: struct { u32, u8 } = .{ 6, 7 };
+    comptime var x: u32 = 0;
+    comptime var y: u8 = 0;
+    x, y = t;
+    var r = x * 10 + y;
+    x, y = [2]u8{ 8, 9 };
+    r = r * 100 + x * 10 + y;
+    x, _ = if (x == 8) .{ y, b } else .{ 1, 2 };
+    return r * 10 + x;
+}
+pub fn main() u8 {
+    if (nested(true) % 100 != 3 or nested(false) != 703) return 1;
+    if (jumps(false) != 91010) return 2;
+    if (jumps(true) / 10000 != 9) return 3;
+    if (known(true) != 21 or known(false) != 20) return 4;
+    if (swaps(true) != 7420 + 1 + 7 + 8) return 5;
+    if (effects(true) != 143 or effects(false) != 142) return 6;
+    if (elements(true) != 67899) return 7;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// The address of a variable or of a part of it is comptime-known, so a test
 /// of an optional or an error union that holds one selects its branch. That
 /// of a `threadlocal` variable is not.

@@ -38,7 +38,8 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    `sema/`)**: lazy declaration resolution, container layout including
    packed fields and explicitly tagged unions, with a layout that needs
    itself reported as a dependency loop and field defaults evaluated once
-   the layout is final, a mutable comptime heap,
+   the layout is final, a mutable comptime heap, whose variables take known
+   values only and no store that depends on the run time,
    generic containers and functions instantiated per argument set, result
    locations, peer type resolution, the reflection builtins (`@typeInfo`,
    `@Type`, `@Struct`, `@Tuple`, `@FieldType`, `@field`, `@hasDecl`,

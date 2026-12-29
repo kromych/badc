@@ -1,8 +1,8 @@
 //! Statements, local declarations, destructuring, and deferred cleanup.
 
 use super::super::comptime_val::*;
-use super::super::eval::{DeferItem, EvalStop, LocalSlot, SlotDest};
-use super::super::{EvalSite, Sema};
+use super::super::eval::{DeferItem, SlotDest};
+use super::super::{Dest, Destination};
 use super::{
     ElemTarget, FnAnalyzer, LocalEntry, PointerOperand, ResultLoc, Scope, comptime_number,
     constant_of, literal_val, take_constant,
@@ -12,7 +12,6 @@ use crate::zig::hir::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -270,20 +269,24 @@ impl<'a> FnAnalyzer<'a> {
         let mut elems = Vec::with_capacity(targets.len());
         for (t, ty) in targets.iter().zip(&tys) {
             let place = match t {
+                DestructureTarget::Expr(le)
+                    if self.stores_into_comptime_var(*le) || self.through_comptime_var_ptr(*le) =>
+                {
+                    self.comptime_dest(*le, span).map(Dest::Comptime)
+                }
                 DestructureTarget::Expr(le) if !self.is_discard_ident(*le) => {
                     let place = match self.check_store_place(*le) {
                         super::access::Place::Runtime(place) => place,
                         super::access::Place::Fixed(_) => self.check_expr(*le, None),
                     };
                     self.check_assignable(*le, &place, span);
-                    Some(self.hold_place(place, out))
+                    Some(Dest::Place(self.hold_place(place, out)))
                 }
                 _ => None,
             };
-            let ty = ty.or(place.as_ref().map(|p| p.ty));
+            let ty = ty.or(place.as_ref().map(|p| p.ty()));
             elems.push(ElemTarget { ty, place });
         }
-        let elem_tys: Vec<Option<TypeId>> = elems.iter().map(|t| t.ty).collect();
         let untyped = elems.iter().all(|t| t.ty.is_none() && t.place.is_none());
         let rl = match ResultLoc::Destructure(elems) {
             // Only the values of branches have to meet element by element.
@@ -372,9 +375,19 @@ impl<'a> FnAnalyzer<'a> {
             span,
         };
         for (i, t) in targets.iter().enumerate() {
+            // What is assigned to is stored where the value is made.
+            let DestructureTarget::VarDecl {
+                is_const,
+                name,
+                align,
+                span: tspan,
+                ..
+            } = t
+            else {
+                continue;
+            };
             let elem_expr = self.extract_destructure_elem(tmp_expr.clone(), rhs_ty, i, span);
-            // A known element may fit a target narrower than its type,
-            // whether the target is declared here or assigned to.
+            // A known element may fit a target narrower than its type.
             let field = match self.sema.types.get(rhs_ty) {
                 TypeKind::Struct(s) => s.fields.get(i).and_then(|f| f.comptime_val_idx),
                 _ => None,
@@ -383,61 +396,47 @@ impl<'a> FnAnalyzer<'a> {
                 .map(|ci| self.sema.comptime_defaults[ci].clone())
                 .or_else(|| ct_elems.as_ref()?.get(i).cloned())
                 .or_else(|| known[i].clone());
-            let elem = elem.map(|cv| match elem_tys[i] {
+            let explicit_ty = tys[i];
+            let elem = elem.map(|cv| match explicit_ty {
                 Some(dst) => self.sema.coerce_comptime(self.file, span, cv, dst),
                 None => cv,
             });
-            let elem_expr = match (&elem, elem_tys[i]) {
+            let elem_expr = match (&elem, explicit_ty) {
                 (Some(cv), Some(dst)) if dst != elem_expr.ty => {
                     self.comptime_to_hir(cv.clone(), None, span)
                 }
                 _ => elem_expr,
             };
-            match t {
-                DestructureTarget::VarDecl {
-                    is_const,
-                    name,
-                    align,
-                    span: tspan,
-                    ..
-                } => {
-                    let env = self.current_comptime_env();
-                    let explicit_ty = tys[i];
-                    let align =
-                        align.and_then(|e| self.sema.resolve_align(self.file, self.cid, &env, e));
-                    let ct_elem = if *is_const { elem } else { None };
-                    if let Some(ref cv) = ct_elem
-                        && (field.is_some()
-                            || explicit_ty.is_none() && self.sema.comptime_only(cv.ty))
-                    {
-                        self.bind_local(name.clone(), LocalEntry::Comptime(cv.clone()));
-                        continue;
-                    }
-                    let dst_ty = explicit_ty.unwrap_or(elem_expr.ty);
-                    let val = self.coerce_hir(elem_expr, dst_ty);
-                    if name == "_" {
-                        out.push(HirStmt::Expr(val));
-                    } else {
-                        let lid = self.alloc_local(name.clone(), dst_ty, false, align, *tspan);
-                        self.locals[lid.0 as usize].is_var = !*is_const;
-                        self.bind_local(
-                            name.clone(),
-                            LocalEntry::Runtime {
-                                id: lid,
-                                ty: dst_ty,
-                                comptime_val: ct_elem,
-                            },
-                        );
-                        out.push(HirStmt::InitLocal {
-                            local: lid,
-                            value: Some(val),
-                            span: *tspan,
-                        });
-                    }
-                }
-                // It is stored where the value is made.
-                DestructureTarget::Expr(_) => {}
+            let env = self.current_comptime_env();
+            let align = align.and_then(|e| self.sema.resolve_align(self.file, self.cid, &env, e));
+            let ct_elem = if *is_const { elem } else { None };
+            if let Some(ref cv) = ct_elem
+                && (field.is_some() || explicit_ty.is_none() && self.sema.comptime_only(cv.ty))
+            {
+                self.bind_local(name.clone(), LocalEntry::Comptime(cv.clone()));
+                continue;
             }
+            let dst_ty = explicit_ty.unwrap_or(elem_expr.ty);
+            let val = self.coerce_hir(elem_expr, dst_ty);
+            if name == "_" {
+                out.push(HirStmt::Expr(val));
+                continue;
+            }
+            let lid = self.alloc_local(name.clone(), dst_ty, false, align, *tspan);
+            self.locals[lid.0 as usize].is_var = !*is_const;
+            self.bind_local(
+                name.clone(),
+                LocalEntry::Runtime {
+                    id: lid,
+                    ty: dst_ty,
+                    comptime_val: ct_elem,
+                },
+            );
+            out.push(HirStmt::InitLocal {
+                local: lid,
+                value: Some(val),
+                span: *tspan,
+            });
         }
     }
 
@@ -544,32 +543,8 @@ impl<'a> FnAnalyzer<'a> {
             return None;
         }
         let dest = SlotDest { slot, path, ty };
-        let site = EvalSite {
-            file: self.file,
-            cid: self.cid,
-            span,
-        };
-        self.exec_comptime(span, |sema, slots| {
-            sema.exec_comptime_assign(site, slots, &dest, op, rhs)
-        });
+        self.assign_comptime(&dest, op, rhs, span, out);
         None
-    }
-
-    /// Runs a part of the function's comptime code over its comptime
-    /// variables, and reports when it does not complete.
-    fn exec_comptime(
-        &mut self,
-        span: Span,
-        run: impl FnOnce(&mut Sema, BTreeMap<String, LocalSlot>) -> Result<(), EvalStop>,
-    ) {
-        let reports = self.sema.reports;
-        let slots = self.current_comptime_slots();
-        if let Err(stop) = run(self.sema, slots)
-            && self.sema.reports == reports
-        {
-            let msg = "unable to evaluate comptime expression";
-            self.sema.err_comptime_failed(self.file, span, msg, stop);
-        }
     }
 
     fn check_stmt(&mut self, stmt: &Stmt, out: &mut Vec<HirStmt>) {
@@ -832,10 +807,9 @@ impl<'a> FnAnalyzer<'a> {
                     h
                 } else if self.stores_into_comptime_var(*lhs) || self.through_comptime_var_ptr(*lhs)
                 {
-                    let (file, cid) = (self.file, self.cid);
-                    self.exec_comptime(span, |sema, slots| {
-                        sema.exec_comptime_stmt(file, cid, slots, stmt)
-                    });
+                    if let Some(dest) = self.comptime_dest(*lhs, span) {
+                        self.assign_comptime(&dest, *op, *rhs, span, out);
+                    }
                     return;
                 } else {
                     match self.check_store_place(*lhs) {
@@ -1056,7 +1030,7 @@ impl<'a> FnAnalyzer<'a> {
     pub(super) fn destructure_elems(
         &mut self,
         h: HirExpr,
-        targets: &[ElemTarget<HirExpr>],
+        targets: &[ElemTarget<Dest>],
     ) -> HirExpr {
         let (span, ty, n) = (h.span, h.ty, targets.len());
         let held: Vec<TypeId> = match self.sema.types.get(ty) {
@@ -1082,10 +1056,12 @@ impl<'a> FnAnalyzer<'a> {
             }
             return h;
         }
-        let known = match is_tuple {
-            false => self.known_operand(&h).and_then(|v| self.sema.seq_elems(&v)),
-            true => None,
+        let own = |i: usize| match self.sema.types.get(ty) {
+            TypeKind::Struct(s) => s.fields[i].is_comptime,
+            _ => false,
         };
+        let own: Vec<bool> = (0..n).map(own).collect();
+        let known = (self.known_operand(&h)).and_then(|v| self.sema.seq_elems(&v));
         let tmp = self.alloc_local(String::from("__destr_elems"), ty, false, None, span);
         let base = HirExpr {
             kind: HirExprKind::Local(tmp),
@@ -1095,11 +1071,11 @@ impl<'a> FnAnalyzer<'a> {
         let mut inits = Vec::with_capacity(n);
         for (i, t) in targets.iter().enumerate() {
             let v = match known.as_ref().and_then(|elems| elems.get(i)) {
-                Some(v) => {
+                Some(v) if !own[i] => {
                     let cv = TypedComptime::new(held[i], v.clone());
                     self.comptime_to_hir(cv, t.ty, span)
                 }
-                None => self.extract_destructure_elem(base.clone(), ty, i, span),
+                _ => self.extract_destructure_elem(base.clone(), ty, i, span),
             };
             let v = match &t.place {
                 Some(place) => self.store_value(v, place),

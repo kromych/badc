@@ -1,8 +1,10 @@
 //! Assignments: a value goes to its destination whole or part by part, as
 //! `AstFile::storing` and the steps of its initializer say.
 
-use super::super::ResultLoc;
+use super::super::comptime_val::*;
+use super::super::eval::SlotDest;
 use super::super::initializer::{InitStep, Part, PartValue};
+use super::super::{Dest, EvalSite, ResultLoc};
 use super::FnAnalyzer;
 use crate::zig::ast::*;
 use crate::zig::hir::*;
@@ -50,10 +52,11 @@ impl<'a> FnAnalyzer<'a> {
         match self.ast().storing(e) {
             Storing::Parts => self.check_parts_into(e, dest),
             Storing::Branches => {
+                let dest = Dest::Place(dest.clone());
                 let h = self.check_expr_kind(e, &ResultLoc::Ptr(dest.clone()));
                 Stored::Done(vec![HirStmt::Expr(match h.ty {
                     TypeId::VOID => h,
-                    _ => self.store_value(h, dest),
+                    _ => self.store_value(h, &dest),
                 })])
             }
             Storing::Whole => {
@@ -65,23 +68,134 @@ impl<'a> FnAnalyzer<'a> {
 
     /// `e` stored to `dest`, as an expression of type `void`, or `noreturn`
     /// when its evaluation does not end.
-    pub(super) fn store_expr(&mut self, e: ExprId, dest: &HirExpr) -> HirExpr {
+    pub(super) fn store_expr(&mut self, e: ExprId, dest: &Dest) -> HirExpr {
         let span = self.expr_span(e);
-        match self.check_into(e, dest) {
+        let place = match dest {
+            Dest::Place(place) => place,
+            Dest::Comptime(d) => return self.store_comptime(d, AssignOp::Assign, e, span),
+        };
+        match self.check_into(e, place) {
             Stored::Whole(v) => self.store_value(v, dest),
             Stored::Done(stmts) => Self::statements(stmts, span),
         }
     }
 
     /// The complete value `v` stored to `dest`, as `store_expr`.
-    pub(super) fn store_value(&mut self, v: HirExpr, dest: &HirExpr) -> HirExpr {
+    pub(super) fn store_value(&mut self, v: HirExpr, dest: &Dest) -> HirExpr {
         if v.ty == TypeId::NORETURN {
             return v;
         }
         let span = v.span;
-        let rhs = self.coerce_hir(v, dest.ty);
-        let lhs = dest.clone();
+        let lhs = match dest {
+            Dest::Place(place) => place.clone(),
+            Dest::Comptime(d) => {
+                let old = self.sema.comptime_value_at(d);
+                return self.store_known(d, AssignOp::Assign, old, v, span);
+            }
+        };
+        let rhs = self.coerce_hir(v, lhs.ty);
         Self::statements(vec![HirStmt::Assign { lhs, rhs, span }], span)
+    }
+
+    /// The statement `dest op= e` with a `dest` in a comptime variable.
+    pub(super) fn assign_comptime(
+        &mut self,
+        dest: &SlotDest,
+        op: AssignOp,
+        e: ExprId,
+        span: Span,
+        out: &mut Vec<HirStmt>,
+    ) {
+        let effects = self.store_comptime(dest, op, e, span);
+        if !matches!(effects.kind, HirExprKind::Void) {
+            out.push(HirStmt::Expr(effects));
+        }
+    }
+
+    /// `dest op= e` in a comptime variable, as an expression of type `void`:
+    /// what `e` does at run time besides having a known value.
+    fn store_comptime(&mut self, dest: &SlotDest, op: AssignOp, e: ExprId, span: Span) -> HirExpr {
+        let site = EvalSite {
+            file: self.file,
+            cid: self.cid,
+            span,
+        };
+        let slots = self.current_comptime_slots();
+        let storing = match op {
+            AssignOp::Assign => self.ast().storing(e),
+            _ => Storing::Whole,
+        };
+        let cp = self.sema.begin_speculation();
+        let done = (self.sema).exec_comptime_assign(site, slots, dest, op, e);
+        // Only the evaluator stores part by part, so its messages stay then.
+        let by_parts = matches!(storing, Storing::Parts);
+        (self.sema).end_speculation(cp, done || by_parts);
+        if done {
+            return self.void_expr(span);
+        }
+        match storing {
+            Storing::Parts => {
+                if !self.sema.reported_since(cp) {
+                    let msg = "unable to evaluate comptime expression";
+                    self.sema.err(self.file, span, msg);
+                }
+                self.void_expr(span)
+            }
+            Storing::Branches => {
+                let dest = Dest::Comptime(dest.clone());
+                let h = self.check_expr_kind(e, &ResultLoc::Ptr(dest.clone()));
+                match h.ty {
+                    TypeId::VOID => h,
+                    _ => self.store_value(h, &dest),
+                }
+            }
+            Storing::Whole => {
+                let old = self.sema.comptime_value_at(dest);
+                let want = self.sema.compound_operand_type(op, dest.ty);
+                let reports = self.sema.reports;
+                let v = self.check_expr(e, want);
+                match self.sema.reports == reports {
+                    true => self.store_known(dest, op, old, v, span),
+                    false => self.void_expr(span),
+                }
+            }
+        }
+    }
+
+    /// `dest op= v`, where `old` is what `dest` held before `v` was analyzed.
+    fn store_known(
+        &mut self,
+        dest: &SlotDest,
+        op: AssignOp,
+        old: ComptimeVal,
+        v: HirExpr,
+        span: Span,
+    ) -> HirExpr {
+        if v.ty == TypeId::NORETURN {
+            return v;
+        }
+        let Some(cv) = self.known_operand(&v) else {
+            let msg = "cannot store runtime value in compile time variable";
+            self.sema.err(self.file, span, msg);
+            return self.void_expr(span);
+        };
+        (self.sema).store_known((self.file, span), dest, op, old, cv);
+        Self::after_operand(v, self.void_expr(span))
+    }
+
+    /// The place in a comptime variable that `lhs` names, reported when it is
+    /// not known.
+    pub(super) fn comptime_dest(&mut self, lhs: ExprId, span: Span) -> Option<SlotDest> {
+        let reports = self.sema.reports;
+        let (at, slots) = ((self.file, self.cid), self.current_comptime_slots());
+        let found = self.sema.comptime_dest(at, slots, lhs);
+        if let Err(stop) = found
+            && self.sema.reports == reports
+        {
+            let msg = "unable to evaluate comptime expression";
+            self.sema.err_comptime_failed(self.file, span, msg, stop);
+        }
+        found.ok()
     }
 
     fn statements(mut stmts: Vec<HirStmt>, span: Span) -> HirExpr {

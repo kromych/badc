@@ -615,21 +615,6 @@ impl Sema {
         }
     }
 
-    /// Execute `stmt` at comptime over the variables `slots`.
-    pub(crate) fn exec_comptime_stmt(
-        &mut self,
-        file: FileId,
-        cid: ContainerId,
-        slots: BTreeMap<String, LocalSlot>,
-        stmt: &Stmt,
-    ) -> Result<(), EvalStop> {
-        let mut frame = EvalFrame::from_slots(slots);
-        match self.eval_comptime_stmt(file, cid, &mut frame, stmt) {
-            EvalFlow::Value(_) => Ok(()),
-            _ => Err(frame.stop),
-        }
-    }
-
     /// The type a type constructor expression `kind` names.
     fn eval_type_ctor(
         &mut self,

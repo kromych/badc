@@ -2,7 +2,7 @@
 
 use super::super::initializer::{InitSteps, Part, PartValue};
 use super::super::layout::LayoutReason;
-use super::super::{ElemTarget, EvalSite};
+use super::super::{Dest, ElemTarget, EvalSite};
 use super::FnAnalyzer;
 use crate::zig::ast::*;
 use crate::zig::hir::*;
@@ -181,7 +181,7 @@ impl<'a> FnAnalyzer<'a> {
     pub(super) fn check_anon_init(
         &mut self,
         fields: &[InitField],
-        targets: &[ElemTarget<HirExpr>],
+        targets: &[ElemTarget<Dest>],
         span: Span,
     ) -> HirExpr {
         let run_time = |name, ty| StructFieldInfo {

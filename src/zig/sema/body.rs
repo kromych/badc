@@ -15,7 +15,7 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::eval::{DeferItem, EvalEnv, EvalMode, EvalStop, LocalSlot};
-use super::{CallPos, DeclBinding, ElemTarget, Peer, ResultLoc, Sema};
+use super::{CallPos, DeclBinding, Dest, ElemTarget, Peer, ResultLoc, Sema};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::F128;
 use scopes::Scopes;
@@ -1366,7 +1366,7 @@ impl<'a> FnAnalyzer<'a> {
     /// tuple: a tuple literal takes the types of the targets, and with every
     /// target typed each element has its target's type. An element with a
     /// place is stored there in its turn, and is `void` in the tuple.
-    fn check_destructured(&mut self, value: ExprId, targets: &[ElemTarget<HirExpr>]) -> HirExpr {
+    fn check_destructured(&mut self, value: ExprId, targets: &[ElemTarget<Dest>]) -> HirExpr {
         let expr = self.sema.files[self.file.0 as usize].ast.expr(value);
         match expr.kind.clone() {
             ExprKind::Init { ty: None, fields }
@@ -1374,7 +1374,7 @@ impl<'a> FnAnalyzer<'a> {
                     && fields.iter().all(|f| matches!(f, InitField::Positional(_))) =>
             {
                 let h = self.check_anon_init(&fields, targets, expr.span);
-                let stored = |t: &ElemTarget<HirExpr>| ElemTarget {
+                let stored = |t: &ElemTarget<Dest>| ElemTarget {
                     ty: t.place.as_ref().map_or(t.ty, |_| Some(TypeId::VOID)),
                     place: None,
                 };

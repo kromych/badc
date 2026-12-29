@@ -861,6 +861,133 @@ def flow(rnd: random.Random) -> Program:
     return Program(FLOW, items, calls)
 
 
+class Variables:
+    """Statements that store to comptime variables of a function that also runs at run time."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd, self.count, self.level = rnd, 0, 0
+        self.held = [("v0", 0)]         # the comptime variables with the level of each
+        self.loops: list[bool] = []     # whether each loop around is `inline`
+
+    def pick(self, *weighted: tuple[int, Callable[[], str]]) -> str:
+        return self.rnd.choices([f for _, f in weighted], [n for n, _ in weighted])[0]()
+
+    def new(self) -> int:
+        self.count += 1
+        return self.count
+
+    def flip(self) -> str:
+        return f"t.flip({self.new()})"
+
+    def known(self) -> str:
+        v = self.rnd.choice(self.held)[0]
+        k = self.rnd.randrange(1, 9)
+        return self.rnd.choice([v, f"{v} +% {k}", f"{v} *% {k}", f"{v} % {k}", f"(if ({v} % 2 == 0) {k} else {v})", str(k)])
+
+    def value(self) -> str:
+        """A known value, and rarely one of the run time."""
+        return self.known() if self.rnd.randrange(30) else f"t.num({self.new()})"
+
+    def target(self) -> str:
+        """Most often a variable that is declared under the same run-time conditions."""
+        here = [v for v, level in self.held if level == self.level]
+        return self.rnd.choice(here if here and self.rnd.randrange(12) else [v for v, _ in self.held])
+
+    def declared(self) -> str:
+        v = f"v{self.new()}"
+        text = f"comptime var {v}: usize = {self.known()}; {v} +%= {self.rnd.randrange(9)};"
+        self.held.append((v, self.level))
+        return text
+
+    def store(self) -> str:
+        v = self.target()
+        return self.pick(
+            (6, lambda: f"{v} {self.rnd.choice(['=', '+%=', '*%=', '^='])} {self.value()};"),
+            (1, lambda: f"comptime {{ {v} +%= {self.known()}; }}"),
+            (1, lambda: f"{{ const p = &{v}; p.* {self.rnd.choice(['=', '+%='])} {self.value()}; }}"),
+            (1, lambda: f"{v}, {self.target()} = .{{ {self.value()}, {self.value()} }};"),
+            (1, lambda: f"bump(&{v});"))
+
+    def bytes(self) -> str:
+        """An array of bytes with stores to one, several, the sentinel, and of undefined ones."""
+        s, i, k, c = f"s{self.new()}", self.rnd.randrange(3), self.rnd.randrange(3), self.rnd.randrange(65, 91)
+        j = i + self.rnd.randrange(1, 3)
+        stores = [f"{s}[{i}] = @truncate({self.known()});", f"{s}[{i}] = undefined; {s}[{i}] = {c};",
+                  f"{s}[{i}..{j}].* = {s}[{k}..{k + j - i}].*;", f"@memset({s}[{i}..{j}], {c});", f"{s}[{s}.len] = 0;",
+                  f"comptime {{ var c: [2]u8 = undefined; c[{k % 2}] = {c}; {s}[{i}..{i + 2}].* = c; {s}[{i + 1 - k % 2}] = {c + 1}; }}"]
+        text = " ".join(self.rnd.choice(stores) for _ in range(self.rnd.randrange(1, 4)))
+        return f'comptime var {s}: [5:0]u8 = "abcde".*; {text} inline for ({s}) |b| {{ r = r *% 31 +% b; }}'
+
+    def body(self, depth: int, at_run_time: bool, loop: bool | None = None) -> str:
+        """The statements of a block; `loop` says whether it is one of an `inline` loop."""
+        count, self.level = len(self.held), self.level + at_run_time
+        self.loops += [] if loop is None else [loop]
+        some = [self.declared()] if at_run_time and self.rnd.randrange(3) else []
+        some += [self.statement(depth - 1) for _ in range(self.rnd.randrange(1, 4))]
+        self.level -= at_run_time
+        if loop is not None:
+            self.loops.pop()
+        del self.held[count:]
+        return " ".join(some)
+
+    def block(self, depth: int, value: str) -> str:
+        """A labeled block with a value on the right side of an operator."""
+        label = f"l{self.new()}"
+        return f"{label}: {{ {self.body(depth, True)} break :{label} {value}; }}"
+
+    def statement(self, depth: int) -> str:
+        if depth <= 0:
+            jumps = [(1, lambda: f"if ({self.condition()}) {self.rnd.choice(['break', 'break', 'continue'])};")] if self.loops else []
+            return self.pick((5, self.store), (4, lambda: f"r = r *% 31 +% {self.known()};"), *jumps,
+                             (1, lambda: f"if ({self.flip()}) return {self.known()};"))
+
+        def left() -> str:
+            label = f"l{self.new()}"
+            before, after = self.body(depth, False), self.body(depth, False)
+            return f"{label}: {{ {before} if ({self.condition()}) break :{label}; {after} }}"
+
+        def counted() -> str:
+            i = f"n{self.new()}"
+            return f"comptime var {i}: usize = 0; inline while ({i} < 3) : ({i} += 1) {{ {self.body(depth, False, True)} }}"
+
+        return self.pick(
+            (3, lambda: self.statement(0)), (3, self.declared), (1, self.bytes), (2, left), (1, counted),
+            (3, lambda: f"if ({self.flip()}) {{ {self.body(depth, True)} }} else {{ {self.body(depth, True)} }}"),
+            (2, lambda: f"if ({self.known()} % 2 == 0) {{ {self.body(depth, False)} }} else {{ {self.body(depth, False)} }}"),
+            (2, lambda: f"while ({self.flip()}) {{ {self.body(depth, True, False)} }}"),
+            (1, lambda: f"for (0..2) |_| {{ {self.body(depth, True, False)} }}"),
+            (2, lambda: f"inline for (0..3) |k{self.new()}| {{ r +%= k{self.count}; {self.body(depth, False, True)} }}"),
+            (1, lambda: f"switch (t.num({self.new()})) {{ 1 => {{ {self.body(depth, True)} }}, else => {{ {self.body(depth, True)} }} }}"),
+            (1, lambda: f"switch ({self.known()} % 3) {{ 1 => {{ {self.body(depth, False)} }}, else => {{ {self.body(depth, False)} }} }}"),
+            (1, lambda: f"r +%= t.opt({self.new()}) orelse {self.block(depth, self.known())};"),
+            (1, lambda: f"r +%= t.err({self.new()}) catch {self.block(depth, self.known())};"),
+            (1, lambda: f"r +%= try t.err({self.new()});"),
+            (1, lambda: f"if ({self.flip()} {self.rnd.choice(['and', 'or'])} {self.block(depth, 'true')}) t.at({self.new()});"),
+            (1, lambda: f"defer {{ {self.store()} t.at(@truncate({self.known()})); }}"))
+
+    def condition(self) -> str:
+        return self.flip() if self.rnd.randrange(3) else f"{self.known()} % 3 == 0"
+
+
+@topic("variables")
+def variables(rnd: random.Random) -> Program:
+    """Comptime variables of a function, with stores under conditions, in loops, and in blocks
+    that jumps leave. A store that depends on the run time, or stores a value of it, is an error."""
+    head = FLOW + "\ninline fn bump(p: *usize) void {\n    p.* +%= 5;\n}"
+    items, calls = [], []
+    while len(items) < 24:
+        g = Variables(rnd)
+        body = " ".join(g.statement(rnd.randrange(0, 3)) for _ in range(rnd.randrange(2, 7)))
+        if g.count > 120:
+            continue
+        i = len(items)
+        items.append(f"fn t{i}(t: *Trace) Fault!usize {{ var r = t.num(0); comptime var v0: usize = 1; "
+                     f"r += v0; v0 += 1; {body} return r; }}")
+        calls.append(" ".join(f'show({i}, "{w}", {k}run(t{i}, {seed}));' for seed in (rnd.randrange(1 << 20) for _ in range(3))
+                              for w, k in (("run", ""), ("comptime", "comptime "))))
+    return Program(head, items, calls)
+
+
 PEERS = """\
 const std = @import("std");
 const Bad = error{ Gone, Other };

@@ -50,10 +50,10 @@ pub use self::peers::Peer;
 
 /// Where a value goes, as AstGen's `ResultInfo.Loc`: an `if`, `switch`,
 /// `catch` or `orelse` passes its own to its branches, and a labeled block
-/// or loop to its `break` operands and `else`. A destination `P` is a place in
-/// run-time code or in the evaluator's memory.
+/// or loop to its `break` operands and `else`. A destination `P` is one of
+/// run-time code or a place in the evaluator's memory.
 #[derive(Clone, Debug)]
-enum ResultLoc<P = HirExpr> {
+enum ResultLoc<P = Dest> {
     /// No result type: the value keeps its type, branches their peer type.
     None,
     /// The value coerces to the type.
@@ -84,9 +84,20 @@ trait Destination {
     fn ty(&self) -> TypeId;
 }
 
-impl Destination for HirExpr {
+/// What run-time code stores to: a place of its own, or one in a comptime
+/// variable.
+#[derive(Clone, Debug)]
+enum Dest {
+    Place(HirExpr),
+    Comptime(eval::SlotDest),
+}
+
+impl Destination for Dest {
     fn ty(&self) -> TypeId {
-        self.ty
+        match self {
+            Self::Place(p) => p.ty,
+            Self::Comptime(d) => d.ty,
+        }
     }
 }
 

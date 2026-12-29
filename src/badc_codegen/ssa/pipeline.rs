@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use core::cell::OnceCell;
 
 use super::emit_common::{ExternFnTarget, time_pass_arch};
+use super::settled::Step;
 use super::shadow::{LiveSets, ParamRanges, ReachGraph};
 use crate::badc_codegen::diag::Sink;
 use crate::badc_codegen::ir::{CallOperands, FunctionSsa};
@@ -1160,7 +1161,7 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |_, funcs| {
             super::pool::for_each_mut(funcs, |f| {
-                super::settled::unless_settled(f, "constfold", &[], passes::constfold::run_one);
+                super::settled::unless_settled(f, Step::Constfold, passes::constfold::run_one);
             });
         },
     },

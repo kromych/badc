@@ -2472,9 +2472,8 @@ fn held(facts: &Facts<Range>, def: &[Range], key: Key, v: ValueId) -> Range {
 /// point can re-run the branch fold and the prune on the result. A body
 /// the fold left unchanged under the same `params` is not walked again.
 pub(crate) fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
-    crate::badc_codegen::ssa::settled::unless_settled(func, "value_range", params, |f| {
-        fold(f, params)
-    })
+    use crate::badc_codegen::ssa::settled::{Step, unless_settled};
+    unless_settled(func, Step::ValueRange(params), |f| fold(f, params))
 }
 
 /// The ranges of both operands of each integer operation `wanted` names,
@@ -3093,7 +3092,8 @@ mod tests {
     fn a_settled_body_is_walked_again_only_once_it_changes() {
         let mut f = fresh(vec![Inst::Imm(1), Inst::Imm(2)], 0);
         let settled = |f: &FunctionSsa, params: &[Range]| {
-            f.settled.holds("value_range", f.body_key(), params)
+            let step = crate::badc_codegen::ssa::settled::Step::ValueRange(params);
+            f.settled.holds(step, f.body_key())
         };
         assert!(!run_one(&mut f, &[]));
         assert!(settled(&f, &[]));

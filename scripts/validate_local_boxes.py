@@ -591,8 +591,8 @@ FAIL_TAIL_LINES = 120
 STEP_FN = (
     "step() { "
     'log=$(mktemp); if python3 scripts/capped.py -- "$@" > "$log" 2>&1; then '
-    'grep "^cargo_test.py: " "$log" || true; '
-    'grep -v "^cargo_test.py: " "$log" | tail -3; rm -f "$log"; '
+    'grep -a "^cargo_test.py: " "$log" || true; '
+    'grep -av "^cargo_test.py: " "$log" | tail -3; rm -f "$log"; '
     'else rc=$?; echo "--- lane step FAILED (rc=$rc): $*"; '
     f'tail -{FAIL_TAIL_LINES} "$log"; rm -f "$log"; exit $rc; fi; '
     "}"

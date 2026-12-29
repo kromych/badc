@@ -237,16 +237,40 @@ impl CallSite {
     }
 }
 
-/// A call expression's span, that of its callee, the source offset of its `(`,
-/// and whether a `@call` modifier requires (true) or forbids (false) inlining it.
+/// A call expression's span, that of its callee, and the source offset of its `(`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CallPos {
     pub span: Span,
     pub callee: Span,
     pub lparen: u32,
-    pub inline: Option<bool>,
+    pub form: CallForm,
     /// A consumer will use the returned pointer before lowering to runtime.
     pub pointer_operand: bool,
+}
+
+/// How a call is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallForm {
+    /// `f(args)`, where an argument has the type of its parameter as its
+    /// result type.
+    Plain,
+    /// `@call`, whose arguments are the fields of a tuple, with the inlining
+    /// that the modifier requires (true) or forbids (false).
+    Builtin { inline: Option<bool> },
+}
+
+impl CallForm {
+    pub fn inline(self) -> Option<bool> {
+        match self {
+            Self::Plain => None,
+            Self::Builtin { inline } => inline,
+        }
+    }
+
+    /// The result type of an argument to a parameter of type `param`.
+    pub fn result_type(self, param: Option<TypeId>) -> Option<TypeId> {
+        param.filter(|_| self == Self::Plain)
+    }
 }
 
 /// How many arguments a function takes, a receiver included, and where it is
@@ -436,9 +460,8 @@ pub struct Sema {
     /// argument count, whether the tuple is read through `CALL_ARGS`, and
     /// the modifier's value.
     call_nodes: BTreeMap<(FileId, ExprId, usize, bool, CallModifier), ExprId>,
-    /// The calls `@call` makes with `.always_inline` (true) and
-    /// `.never_inline` (false).
-    pub(crate) call_inline: BTreeMap<(FileId, ExprId), bool>,
+    /// The calls that `@call`s stand for.
+    builtin_calls: BTreeMap<(FileId, ExprId), CallForm>,
     pub comptime_fn_memo: BTreeMap<(FnTemplateKey, Vec<(TypeId, ComptimeKey)>), TypedComptime>,
     pub fn_pending_bodies: Vec<PendingFnBody>,
     /// Each instance's place in `fn_pending_bodies`, and the instances whose
@@ -596,7 +619,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         fn_memo: BTreeMap::new(),
         fn_origins: BTreeMap::new(),
         call_nodes: BTreeMap::new(),
-        call_inline: BTreeMap::new(),
+        builtin_calls: BTreeMap::new(),
         comptime_fn_memo: BTreeMap::new(),
         fn_pending_bodies: Vec::new(),
         body_queue_index: BTreeMap::new(),
@@ -1488,6 +1511,11 @@ impl Sema {
         self.option_tag(file, span, cv, ("CallModifier", &tags))
     }
 
+    pub(crate) fn call_form(&self, file: FileId, call: ExprId) -> CallForm {
+        let form = self.builtin_calls.get(&(file, call));
+        form.copied().unwrap_or(CallForm::Plain)
+    }
+
     /// The call `@call(modifier, callee, tuple)` stands for: `callee` applied
     /// to a tuple literal's fields, or to the `len` fields of `tuple` or, with
     /// `bound`, of the tuple named `CALL_ARGS`. Under `.compile_time` the call
@@ -1534,11 +1562,13 @@ impl Sema {
         } else {
             call
         };
-        match modifier {
-            CallModifier::AlwaysInline => self.call_inline.insert((file, call), true),
-            CallModifier::NeverInline => self.call_inline.insert((file, call), false),
+        let inline = match modifier {
+            CallModifier::AlwaysInline => Some(true),
+            CallModifier::NeverInline => Some(false),
             _ => None,
         };
+        self.builtin_calls
+            .insert((file, call), CallForm::Builtin { inline });
         self.call_nodes.insert(key, node);
         node
     }

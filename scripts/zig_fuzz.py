@@ -1184,7 +1184,7 @@ class Calls:
     # A function and its parameters: a number, a byte, a known number, a type, or the struct.
     FUNCTIONS = [("zero", ""), ("one", "n"), ("two", "nb"), ("typed", "tnn"), ("known", "kn"), ("in_one", "n"), ("in_two", "kn"),
                  ("S.get", "s"), ("S.add", "pn"), ("S.mixed", "skn"), ("S.mixed", "pkn"), ("S.times", "sn"), ("fixed", "n"),
-                 ("table.call", "nb"), ("held", "n"), ("moved.call", "nb")]
+                 ("table.call", "nb"), ("(&one)", "n"), ("held", "n"), ("moved.call", "nb")]
     MEMBERS = [("get", ""), ("add", "n"), ("mixed", "kn"), ("times", "n")]
 
     def __init__(self, rnd: random.Random):
@@ -1210,7 +1210,9 @@ class Calls:
     def call(self, depth: int) -> str:
         if self.rnd.randrange(3) == 0:
             name, params = self.rnd.choice(self.MEMBERS)
-            return f"{self.struct(depth)}.{name}({self.given(params, depth)})"
+            callee, given = f"{self.struct(depth)}.{name}", self.given(params, depth)
+            # `@call` takes no method.
+            return f"{callee}({given})" if self.rnd.randrange(60) else f"@call(.auto, {callee}, .{{{given}}})"
         name, params = self.rnd.choice(self.FUNCTIONS)
         if self.rnd.randrange(4):
             return f"{name}({self.given(params, depth)})"

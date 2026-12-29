@@ -16637,6 +16637,83 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// The arguments of `@call` are the fields of a tuple, which have no result
+/// type. Its callee is an expression, too, so it names no method and no decl
+/// literal, and `.always_inline` takes a function that is known.
+#[test]
+fn the_operands_of_a_builtin_call_are_expressions_of_their_own() {
+    let head = r#"
+const S = struct {
+    n: u8 = 1,
+    call: *const fn (u8) u8 = &g,
+    fn add(s: S, x: u8) u8 {
+        return s.n + x;
+    }
+    fn make(x: u8) S {
+        return .{ .n = x };
+    }
+};
+fn g(x: u8) u8 {
+    return x;
+}
+extern fn puts(s: [*:0]const u8) c_int;
+const one: S = .{};
+var moved: S = .{};
+var w: u32 = 3;
+"#;
+    for (call, want) in [
+        (
+            "@call(.auto, g, .{@truncate(w)})",
+            "@truncate must have a known result type",
+        ),
+        (
+            "@call(.auto, S.add, .{ .{}, 1 })",
+            "expected type `root.S`, found `@TypeOf(.{})`",
+        ),
+        (
+            "@call(.auto, one.add, .{1})",
+            "no field named `add` in struct `root.S`",
+        ),
+        ("@call(.auto, g, one)", "expected a tuple, found `root.S`"),
+        (
+            "@as(S, @call(.auto, .make, .{1}))",
+            "type `@EnumLiteral()` not a function",
+        ),
+    ] {
+        for stmt in [format!("_ = {call};"), format!("_ = comptime {call};")] {
+            let errs = compile_errors(&format!("{head}pub fn main() void {{ {stmt} }}"));
+            assert_eq!(errs[0].message, want, "{stmt}");
+        }
+    }
+    for (call, want) in [
+        (
+            "@call(.always_inline, moved.call, .{1})",
+            "modifier 'always_inline' requires a comptime-known function",
+        ),
+        (
+            "@call(.always_inline, puts, .{\"a\"})",
+            "inline call of extern function",
+        ),
+    ] {
+        let errs = compile_errors(&format!("{head}pub fn main() void {{ _ = {call}; }}"));
+        assert_eq!(errs[0].message, want, "{call}");
+    }
+    let src = format!(
+        r#"{head}
+pub fn main() u8 {{
+    const a = @call(.auto, S.add, .{{ one, 4 }});
+    const b = @call(.never_inline, S.add, .{{ S{{ .n = 2 }}, @as(u8, @truncate(w)) }});
+    const c = comptime @call(.auto, S.add, .{{ @as(S, .{{ .n = 5 }}), 6 }});
+    const d = @call(.auto, moved.call, .{{7}});
+    const e = @call(.always_inline, one.call, .{{@as(u8, @truncate(w))}});
+    const f = @call(.always_inline, &g, .{{moved.n}});
+    return if (a == 5 and b == 5 and c == 11 and d == 7 and e == 3 and f == 1) 0 else 1;
+}}
+"#
+    );
+    run_zig_both(&src, 0);
+}
+
 /// `@memcpy` and `@memmove` take a destination that can be stored to, a length
 /// from one of their operands, elements of one type, and equal lengths.
 /// Known operands of `@memcpy` may not overlap.

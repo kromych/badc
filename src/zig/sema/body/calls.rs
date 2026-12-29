@@ -3,7 +3,7 @@
 use super::super::comptime_val::*;
 use super::super::eval::const_env;
 use super::super::options::{self, BuiltinOption};
-use super::super::{Arity, CALL_ARGS, CallModifier, CallPos, DeclBinding};
+use super::super::{Arity, CALL_ARGS, CallForm, CallModifier, CallPos, DeclBinding};
 use super::{CallerState, FnAnalyzer, InlineFrame, LocalEntry, ResultLoc, Scope, Scopes};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
@@ -70,8 +70,12 @@ impl<'a> FnAnalyzer<'a> {
             .expr(callee_expr)
             .clone();
 
+        // The callee of `@call` is an expression of its own: neither a decl
+        // literal nor a method of its operand.
+        let is_plain = pos.form == CallForm::Plain;
+
         // 1. Decl literal call: `.init(args...)` inferred from `target_ty`
-        let decl = self.decl_literal_binding(callee_expr, target_ty);
+        let decl = self.decl_literal_binding(callee_expr, target_ty.filter(|_| is_plain));
         if let Some(key) = decl
             .as_ref()
             .and_then(|b| b.fn_template(&self.sema.types).cloned())
@@ -109,6 +113,7 @@ impl<'a> FnAnalyzer<'a> {
                 _ => recv_hir.ty,
             };
             let method = (self.sema.types.container_id_of(recv_struct_ty))
+                .filter(|_| is_plain)
                 .and_then(|tcid| self.sema.resolve_container_decl(tcid, &name));
             // Zig reports a receiver at the `.` of the call.
             let recv_hir = match method.is_some() {
@@ -206,12 +211,12 @@ impl<'a> FnAnalyzer<'a> {
         if self.sema.fn_failed(key) {
             return self.void_expr(span);
         }
-        if inline && pos.inline == Some(false) {
+        if inline && pos.form.inline() == Some(false) {
             let msg = "cannot perform inline call with 'never_inline' modifier";
             self.sema.err(self.file, span, msg);
             return self.void_expr(span);
         }
-        let inline = inline || pos.inline == Some(true);
+        let inline = inline || pos.form.inline() == Some(true);
         // As in Zig's `analyzeCall`, a declared comptime-only return type
         // makes the call, arguments included, comptime.
         let Ok(declared_ret) = self.sema.declared_return_type(key, proto) else {
@@ -263,13 +268,14 @@ impl<'a> FnAnalyzer<'a> {
                 break;
             };
 
+            let result_ty = pos.form.result_type(p_expected);
             // An inlined body can consume a pointer to comptime storage
             // even when its parameter has an ordinary pointer type.
             if p_is_comptime || comptime_ret.is_some() || inline && self.comptime_reference(ae) {
                 let env = self.current_comptime_env();
                 let diags = self.sema.reports;
                 let cv = (self.sema)
-                    .eval_comptime_expr(self.file, self.cid, &env, ae, p_expected)
+                    .eval_comptime_expr(self.file, self.cid, &env, ae, result_ty)
                     .filter(|cv| !cv.val.holds_runtime());
                 let Some(cv) = cv else {
                     if self.sema.reports == diags {
@@ -294,7 +300,7 @@ impl<'a> FnAnalyzer<'a> {
                 ct_env.insert(pname, coerced.clone());
                 arg_specs.push((coerced.ty, Some(coerced)));
             } else {
-                let h = self.check_expr(ae, p_expected);
+                let h = self.check_expr(ae, result_ty);
                 let final_ty = p_expected.unwrap_or(h.ty);
                 let h = self.coerce_hir(h, final_ty);
                 if (inline || p_expected.is_none() && self.sema.comptime_only(final_ty))
@@ -359,7 +365,7 @@ impl<'a> FnAnalyzer<'a> {
         if proto.is_varargs {
             let fixed = proto.params.len().saturating_sub(usize::from(has_recv));
             let extra = arg_exprs.get(fixed..).unwrap_or_default();
-            coerced_args.extend(self.check_call_args(&[], true, extra));
+            coerced_args.extend(self.check_call_args(&[], true, (extra, pos.form)));
         }
         HirExpr {
             kind: HirExprKind::Call {
@@ -571,12 +577,12 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         params: &[TypeId],
         is_varargs: bool,
-        arg_exprs: &[ExprId],
+        (arg_exprs, form): (&[ExprId], CallForm),
     ) -> Vec<HirExpr> {
         let mut args = Vec::with_capacity(arg_exprs.len());
         for (i, &ae) in arg_exprs.iter().enumerate() {
             let expected = params.get(i).copied();
-            let h = self.check_expr(ae, expected);
+            let h = self.check_expr(ae, form.result_type(expected));
             let dst = match expected {
                 Some(t) => t,
                 None if is_varargs => self.vararg_type(&h),
@@ -700,6 +706,11 @@ impl<'a> FnAnalyzer<'a> {
         if !(self.sema).takes_args((self.file, pos.callee), arity, arg_exprs.len(), has_recv) {
             return self.void_expr(span);
         }
+        if pos.form.inline() == Some(true) {
+            self.sema
+                .err(self.file, span, "inline call of extern function");
+            return self.void_expr(span);
+        }
         self.check_callable(self.fn_callconv(fn_ty), span, None);
         self.naked_runtime("call", span);
         let mut args = Vec::with_capacity(arg_exprs.len() + 1);
@@ -708,7 +719,7 @@ impl<'a> FnAnalyzer<'a> {
             args.push(self.method_receiver(recv, *first, span));
             rest = others;
         }
-        args.extend(self.check_call_args(rest, sig.is_varargs, arg_exprs));
+        args.extend(self.check_call_args(rest, sig.is_varargs, (arg_exprs, pos.form)));
         HirExpr {
             kind: HirExprKind::CallExtern {
                 must_tail: false,
@@ -719,6 +730,16 @@ impl<'a> FnAnalyzer<'a> {
             ty: sig.ret,
             span,
         }
+    }
+
+    /// The declared function that the pointer `callee` holds, when it is known.
+    fn known_function(&self, callee: &HirExpr) -> Option<FnTemplateKey> {
+        let id = match self.known_operand(callee)?.val {
+            ComptimeVal::FnConcrete(id) | ComptimeVal::Ptr(ComptimePtr::Fn(id)) => id,
+            _ => return None,
+        };
+        let (key, bound) = self.sema.fn_origins.get(&id)?;
+        bound.iter().all(Option::is_none).then(|| key.clone())
     }
 
     fn call_indirect(&mut self, callee: HirExpr, arg_exprs: &[ExprId], pos: CallPos) -> HirExpr {
@@ -758,9 +779,18 @@ impl<'a> FnAnalyzer<'a> {
         if !(self.sema).takes_args((self.file, pos.callee), arity, arg_exprs.len(), false) {
             return self.void_expr(span);
         }
+        if pos.form.inline() == Some(true) {
+            if let Some(key) = self.known_function(&callee) {
+                let call = self.call_fn_template(&key, None, arg_exprs, None, pos);
+                return Self::after_operand(callee, call);
+            }
+            let msg = "modifier 'always_inline' requires a comptime-known function";
+            self.sema.err(self.file, pos.callee, msg);
+            return self.void_expr(span);
+        }
         self.check_callable(self.fn_callconv(fn_ty), span, None);
         self.naked_runtime("call", span);
-        let args = self.check_call_args(&sig.params, sig.is_varargs, arg_exprs);
+        let args = self.check_call_args(&sig.params, sig.is_varargs, (arg_exprs, pos.form));
         HirExpr {
             kind: HirExprKind::CallIndirect {
                 must_tail: false,
@@ -896,8 +926,8 @@ impl<'a> FnAnalyzer<'a> {
             TypeKind::Struct(s) if s.is_tuple => s.fields.len(),
             _ => {
                 let name = self.sema.types.type_name(h.ty);
-                let msg = format!("`@call` takes an argument tuple, not `{name}`");
-                self.sema.err(self.file, span, msg);
+                let msg = format!("expected a tuple, found `{name}`");
+                self.sema.err(self.file, h.span, msg);
                 return self.void_expr(span);
             }
         };

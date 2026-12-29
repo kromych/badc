@@ -926,12 +926,11 @@ impl<'a> FnAnalyzer<'a> {
         {
             // An inline call can address comptime storage and still perform
             // runtime operations. Keep the checked call and its effects.
-            let inline = self.sema.call_inline.get(&(self.file, expr)).copied();
             let pos = CallPos {
                 span,
                 callee: self.sema.callee_span(self.file, callee),
                 lparen,
-                inline,
+                form: self.sema.call_form(self.file, expr),
                 pointer_operand: true,
             };
             let h = self.check_call(callee, &args, None, pos);
@@ -1643,12 +1642,11 @@ impl<'a> FnAnalyzer<'a> {
                 args,
                 lparen,
             } => {
-                let inline = self.sema.call_inline.get(&(self.file, expr_id)).copied();
                 let pos = CallPos {
                     span,
                     callee: self.sema.callee_span(self.file, callee),
                     lparen,
-                    inline,
+                    form: self.sema.call_form(self.file, expr_id),
                     pointer_operand: false,
                 };
                 self.check_call(callee, &args, target_ty, pos)

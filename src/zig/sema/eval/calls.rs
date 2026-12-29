@@ -2,7 +2,7 @@
 
 use super::super::comptime_val::*;
 use super::super::options::Operand;
-use super::super::{Arity, CallModifier, CallSite, EvalSite, Sema};
+use super::super::{Arity, CallForm, CallModifier, CallSite, EvalSite, Sema};
 use super::{EvalFlow, EvalFrame, EvalMode, EvalStop, LocalSlot, const_env};
 use crate::zig::ast::*;
 use crate::zig::span::Span;
@@ -21,8 +21,6 @@ enum ParamTypes<'a> {
     /// Those of a function type, for a call through a pointer, and where the
     /// function is declared, when it is known.
     OfType(&'a FnTypeInfo, Option<(FileId, Span)>),
-    /// The callee is no function; the call is an error.
-    Unknown,
 }
 
 impl Sema {
@@ -235,11 +233,8 @@ impl Sema {
             TypeKind::Struct(s) if s.is_tuple => s.fields.len(),
             _ => {
                 let name = self.types.type_name(tv.ty);
-                self.err(
-                    file,
-                    span,
-                    format!("`@call` takes an argument tuple, not `{name}`"),
-                );
+                let at = self.expr_span(file, args[2]);
+                self.err(file, at, format!("expected a tuple, found `{name}`"));
                 return EvalFlow::Err;
             }
         };
@@ -288,22 +283,24 @@ impl Sema {
         }
     }
 
-    /// The call `callee_expr(arg_exprs)` at `call`, an inline call when an
+    /// The call `callee_expr(args)` at `call`, an inline call when an
     /// `.always_inline` modifier makes it one.
     pub(super) fn eval_comptime_call(
         &mut self,
         (call, cid): (CallSite, ContainerId),
         frame: &mut EvalFrame,
         callee_expr: ExprId,
-        arg_exprs: &[ExprId],
+        args: (&[ExprId], CallForm),
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
         let (file, span) = (call.file, call.span);
         // Check for method call `obj.method(args...)` or decl-literal call `.method(args...)`.
         let ce = self.files[file.0 as usize].ast.expr(callee_expr).clone();
         let at = self.callee_span(file, callee_expr);
+        // As in run-time code, the callee of `@call` is an expression of its own.
+        let is_plain = args.1 == CallForm::Plain;
         if let ExprKind::EnumLiteral(ref mname) = ce.kind
-            && let Some(tt) = target_ty
+            && let Some(tt) = target_ty.filter(|_| is_plain)
             && let Some(tcid) = self
                 .types
                 .container_id_of(self.types.decl_literal_scope(tt))
@@ -312,11 +309,10 @@ impl Sema {
                 .and_then(|b| b.fn_template(&self.types).cloned())
         {
             let callee = ParamTypes::Declared(&key);
-            let vals =
-                match self.eval_call_args((file, cid), frame, (callee, at), vec![], arg_exprs) {
-                    Ok(vals) => vals,
-                    Err(flow) => return flow,
-                };
+            let vals = match self.eval_call_args((file, cid), frame, (callee, at), vec![], args) {
+                Ok(vals) => vals,
+                Err(flow) => return flow,
+            };
             return match self.call_fn_in(frame.mode, &mut frame.stop, &key, &vals, call) {
                 Some(v) => EvalFlow::Value(v),
                 None => EvalFlow::Err,
@@ -343,22 +339,17 @@ impl Sema {
                         .and_then(|b| b.fn_template(&self.types).cloned())
                 {
                     let callee = ParamTypes::Declared(&key);
-                    let vals = match self.eval_call_args(
-                        (file, cid),
-                        frame,
-                        (callee, at),
-                        vec![],
-                        arg_exprs,
-                    ) {
-                        Ok(vals) => vals,
-                        Err(flow) => return flow,
-                    };
+                    let vals =
+                        match self.eval_call_args((file, cid), frame, (callee, at), vec![], args) {
+                            Ok(vals) => vals,
+                            Err(flow) => return flow,
+                        };
                     return match self.call_fn_in(frame.mode, &mut frame.stop, &key, &vals, call) {
                         Some(v) => EvalFlow::Value(v),
                         None => EvalFlow::Err,
                     };
                 }
-            } else {
+            } else if is_plain {
                 // Method call: `val.method(args...)` where `val` is a struct/enum/union (or pointer to one).
                 let recv_struct_ty = match self.types.get(base_val.ty) {
                     TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
@@ -403,22 +394,17 @@ impl Sema {
                             Some(sig) => {
                                 let recv = Some((self_arg, ce.span));
                                 let sig = (&sig, declared);
-                                self.eval_call_type((file, cid), frame, sig, at, recv, arg_exprs)
+                                self.eval_call_type((file, cid), frame, sig, at, recv, args)
                             }
                             None => EvalFlow::Err,
                         };
                     };
                     let (callee, first) = (ParamTypes::Declared(key), vec![self_arg]);
-                    let vals = match self.eval_call_args(
-                        (file, cid),
-                        frame,
-                        (callee, at),
-                        first,
-                        arg_exprs,
-                    ) {
-                        Ok(vals) => vals,
-                        Err(flow) => return flow,
-                    };
+                    let vals =
+                        match self.eval_call_args((file, cid), frame, (callee, at), first, args) {
+                            Ok(vals) => vals,
+                            Err(flow) => return flow,
+                        };
                     return match self.call_fn_in(frame.mode, &mut frame.stop, key, &vals, call) {
                         Some(v) => EvalFlow::Value(v),
                         None => EvalFlow::Err,
@@ -446,14 +432,18 @@ impl Sema {
             && !sig.is_generic(&self.types)
         {
             let sig = (sig, self.fn_declared_at(&callee_val));
-            return self.eval_call_type((file, cid), frame, sig, at, None, arg_exprs);
+            return self.eval_call_type((file, cid), frame, sig, at, None, args);
         }
         let callee = match (key, &sig) {
             (Some(key), _) => ParamTypes::Declared(key),
             (None, Some(sig)) => ParamTypes::OfType(sig, self.fn_declared_at(&callee_val)),
-            (None, None) => ParamTypes::Unknown,
+            (None, None) => {
+                let name = self.types.type_name(callee_val.ty);
+                self.err(file, at, format!("type `{name}` not a function"));
+                return EvalFlow::Err;
+            }
         };
-        let vals = match self.eval_call_args((file, cid), frame, (callee, at), vec![], arg_exprs) {
+        let vals = match self.eval_call_args((file, cid), frame, (callee, at), vec![], args) {
             Ok(vals) => vals,
             Err(flow) => return flow,
         };
@@ -492,7 +482,7 @@ impl Sema {
         (sig, declared): (&FnTypeInfo, Option<(FileId, Span)>),
         at: Span,
         recv: Option<(TypedComptime, Span)>,
-        args: &[ExprId],
+        (args, form): (&[ExprId], CallForm),
     ) -> EvalFlow {
         let arity = Arity::of_type(sig, declared);
         if !self.takes_args((file, at), arity, args.len(), recv.is_some()) {
@@ -506,7 +496,7 @@ impl Sema {
         }
         for &arg in args {
             let target = params.next();
-            let val = match self.eval_expr_flow(file, cid, frame, arg, target) {
+            let val = match self.eval_expr_flow(file, cid, frame, arg, form.result_type(target)) {
                 EvalFlow::Value(v) => v,
                 flow => return flow,
             };
@@ -519,14 +509,15 @@ impl Sema {
     }
 
     /// Appends the values of `arg_exprs` to `vals`, each evaluated with its
-    /// parameter's type in `callee` as the result type when that type resolves.
+    /// parameter's type in `callee` as the result type when that type resolves
+    /// and the call has the `form` that gives one.
     fn eval_call_args(
         &mut self,
         (file, cid): (FileId, ContainerId),
         frame: &mut EvalFrame,
         (callee, at): (ParamTypes<'_>, Span),
         mut vals: Vec<TypedComptime>,
-        arg_exprs: &[ExprId],
+        (arg_exprs, form): (&[ExprId], CallForm),
     ) -> Result<Vec<TypedComptime>, EvalFlow> {
         if let Some(arity) = self.arity_of(callee)
             && !self.takes_args((file, at), arity, arg_exprs.len(), !vals.is_empty())
@@ -539,9 +530,8 @@ impl Sema {
                 ParamTypes::OfType(sig, _) => {
                     (sig.params.get(vals.len()).copied()).filter(|&t| t != TypeId::GENERIC)
                 }
-                ParamTypes::Unknown => None,
             };
-            match self.eval_expr_flow(file, cid, frame, ae, target) {
+            match self.eval_expr_flow(file, cid, frame, ae, form.result_type(target)) {
                 EvalFlow::Value(v) => vals.push(v),
                 other => return Err(other),
             }
@@ -559,7 +549,6 @@ impl Sema {
                 Some(Arity::of_decl(key.file, proto))
             }
             ParamTypes::OfType(sig, declared) => Some(Arity::of_type(sig, declared)),
-            ParamTypes::Unknown => None,
         }
     }
 

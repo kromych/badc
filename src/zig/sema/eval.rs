@@ -1098,12 +1098,12 @@ impl Sema {
                 self.eval_builtin_call(EvalSite { file, cid, span }, frame, &name, &args, target_ty)
             }
             ExprKind::Call { callee, args, .. } => {
-                let inline = self.call_inline.get(&(file, expr_id)) == Some(&true);
+                let form = self.call_form(file, expr_id);
                 let site = CallSite {
-                    inline,
+                    inline: form.inline() == Some(true),
                     ..CallSite::at(file, span)
                 };
-                self.eval_comptime_call((site, cid), frame, callee, &args, target_ty)
+                self.eval_comptime_call((site, cid), frame, callee, (&args, form), target_ty)
             }
             ExprKind::Init { ty, fields } => {
                 // A ZON list with a slice result type is a slice of an array

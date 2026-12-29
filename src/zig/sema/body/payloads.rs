@@ -2,7 +2,7 @@
 
 use super::super::comptime_val::*;
 use super::super::eval::HeldOperand;
-use super::super::{CallPos, Peer};
+use super::super::{CallForm, CallPos, Peer};
 use super::{FnAnalyzer, LocalEntry, ResultLoc, Scope, UnwrapRef};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
@@ -184,7 +184,7 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                     callee,
                     lparen,
-                    inline: None,
+                    form: CallForm::Plain,
                     pointer_operand: false,
                 };
                 self.call_fn_template(&key, None, &args, None, pos)

@@ -1268,8 +1268,10 @@ impl<'a> FnAnalyzer<'a> {
         {
             idx.kind = HirExprKind::Int(k as i128);
         }
-        // Zig's `elemVal` reads a lane through a pointer by its address.
-        if through_ptr {
+        // Zig's `elem_ptr_load` reads a lane by its address, unless the vector
+        // is a comptime-known value.
+        let is_vector = matches!(self.sema.types.get(b.ty), TypeKind::Vector(_));
+        if through_ptr || is_vector && known.is_none() && self.constant_operand(&b).is_none() {
             self.check_lane_index(b.ty, &idx);
         }
         let elem_ty = match self.sema.types.get(b.ty).clone() {

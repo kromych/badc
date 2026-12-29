@@ -4193,10 +4193,6 @@ fn safe_modes_check_bounds() {
             aborted,
         ),
         ("    return s[1..6][1];", aborted),
-        (
-            "    var v: @Vector(4, u8) = .{ 1, 2, 3, 4 };\n    _ = &v;\n    return v[i];",
-            aborted,
-        ),
         ("    @setRuntimeSafety(false);\n    return s[1..3][1];", 12),
     ];
     for (body, want) in cases {
@@ -16279,6 +16275,39 @@ fn an_initializer_with_a_type_takes_no_suffix() {
     }
 }
 
+/// A lane of a run-time vector is read by its address, which needs a
+/// comptime-known index. A comptime-known vector takes any index.
+#[test]
+fn a_lane_of_a_run_time_vector_has_a_known_index() {
+    let program = |body: &str| {
+        format!(
+            "const k: @Vector(4, u8) = .{{ 1, 2, 3, 4 }};\nvar v: @Vector(4, u8) = k;\n\
+             var i: usize = 2;\npub fn main() u8 {{ {body} }}\n"
+        )
+    };
+    for body in [
+        "return k[i];",
+        "return v[2];",
+        "const a: [4]u8 = v; return a[i];",
+    ] {
+        run_zig_both(&program(body), 3);
+    }
+    for body in [
+        "return v[i];",
+        "return (v + v)[i];",
+        "const p = &v; return p[i];",
+    ] {
+        let src = program(body);
+        let errs = compile_errors(&src);
+        let is_index = |e: &ZigError| e.message == "vector index not comptime known";
+        assert!(
+            errs.iter().any(is_index),
+            "{body}: {}",
+            format_errors(&src, &errs)
+        );
+    }
+}
+
 /// A packed struct has the size and alignment of its integer, also past 128
 /// bits. An `f80` or `f128` without a C type (`compilerRtFloatAbi`) has the
 /// alignment of its 64-bit halves.
@@ -24591,9 +24620,8 @@ pub fn main() u8 {
 /// A vector of elements whose bit size is not their byte size packs its
 /// lanes by bit size, as Zig's `Type.abiSize` and `writeToPackedMemory`
 /// lay it out: lane `i` at bit `i * @bitSizeOf(T)`, in comptime and
-/// run-time `@bitCast`s, lane stores, lane pointers, reads at a run-time
-/// index, and coercions to and from arrays. A lane is a place only at a
-/// comptime-known index.
+/// run-time `@bitCast`s, lane stores, lane pointers, and coercions to and from
+/// arrays, which take a run-time index.
 #[test]
 fn a_vector_of_sub_byte_elements_packs_its_lanes() {
     run_zig_both(
@@ -24626,13 +24654,15 @@ pub fn main() u8 {
     _ = &i;
     v[7] = false;
     v[1] = true;
-    if (@as(u8, @bitCast(v)) == 0x07 and v[i - 6] and !v[i]) n |= 16;
+    const lanes: [8]bool = v;
+    if (@as(u8, @bitCast(v)) == 0x07 and v[1] and !v[7] and lanes[i - 6] and !lanes[i]) n |= 16;
     var w: Q = q;
     var j: usize = 3;
     _ = &j;
     w[3] -= 5;
     w[0] += 1;
-    if (@as(u16, @bitCast(w)) == 0xa322 and w[j] == 10) n |= 32;
+    const nibbles: [4]u4 = w;
+    if (@as(u16, @bitCast(w)) == 0xa322 and w[3] == 10 and nibbles[j] == 10) n |= 32;
     const p = &w[2];
     p.* = 9;
     if (@as(u16, @bitCast(w)) == 0xa922) n |= 64;
@@ -24656,7 +24686,9 @@ pub fn main() u8 {
     var many: @Vector(128, bool) = @splat(false);
     many[100] = true;
     many[63] = true;
-    if (big[bi] == 0xabcdef and big[bi + 2] == 0x123456 and many[bi * 50] and many[bi + 61] and !many[bi + 62]) n |= 4096;
+    const wide: [5]u24 = big;
+    const flags: [128]bool = many;
+    if (wide[bi] == 0xabcdef and wide[bi + 2] == 0x123456 and flags[bi * 50] and flags[bi + 61] and !flags[bi + 62]) n |= 4096;
     var u: @Vector(8, bool) = @splat(false);
     const up = &u;
     up[3] = true;
@@ -24668,7 +24700,7 @@ pub fn main() u8 {
     const mp: [*]@Vector(8, bool) = &pair;
     mp[0] = u;
     mp[i - 6][3] = false;
-    if (@as(u8, @bitCast(pair[0])) == 0xc9 and @as(u8, @bitCast(pair[1])) == 0xf7 and up.*[i - 4] and mp[1][i - 3]) n |= 8192;
+    if (@as(u8, @bitCast(pair[0])) == 0xc9 and @as(u8, @bitCast(pair[1])) == 0xf7 and up.*[3] and mp[1][4]) n |= 8192;
     const ov = @addWithOverflow(@as(@Vector(4, u8), .{ 255, 1, 200, 0 }), @as(@Vector(4, u8), .{ 1, 1, 100, 0 }));
     if (@as(u4, @bitCast(ov[1])) == 0b0101) n |= 2048;
     return if (n == 16383) 42 else @truncate(n);

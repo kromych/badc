@@ -909,6 +909,7 @@ pub mod iter {
 
     /// An iterator whose `size_hint` is exact. The upper bound is `None` only if there are more
     /// elements than `usize` can count.
+    #[unstable(feature = "trusted_len")]
     pub unsafe trait TrustedLen: Iterator {}
 
     /// An iterator that makes at most one item of each element that a vector has given away. A
@@ -1143,6 +1144,7 @@ pub mod iter {
     try_sums! { Product product }
 
     /// The types of which there are ranges to iterate over.
+    #[unstable(feature = "step_trait")]
     pub trait Step: Clone + PartialOrd + Sized {
         fn steps_between(start: &Self, end: &Self) -> (usize, Option<usize>);
         fn forward_checked(start: Self, count: usize) -> Option<Self>;
@@ -2556,6 +2558,7 @@ mod __iter_adapters {
     }
 
     #[derive(Clone)]
+    #[unstable(feature = "iter_intersperse")]
     pub struct Intersperse<I: Iterator<Item: Clone>> {
         separator: I::Item,
         gaps: Gaps<I>,
@@ -2588,6 +2591,7 @@ mod __iter_adapters {
         }
     }
 
+    #[unstable(feature = "iter_intersperse")]
     pub struct IntersperseWith<I: Iterator, G> {
         separator: G,
         gaps: Gaps<I>,
@@ -2877,6 +2881,7 @@ mod __iter_adapters {
     }
 
     #[derive(Clone)]
+    #[unstable(feature = "iter_map_windows")]
     pub struct MapWindows<I: Iterator, F, const N: usize> {
         f: F,
         iter: I,
@@ -2931,6 +2936,7 @@ mod __iter_adapters {
     }
 
     #[derive(Clone, Debug)]
+    #[unstable(feature = "iter_array_chunks")]
     pub struct ArrayChunks<I: Iterator, const N: usize> {
         iter: I,
         remainder: Option<array::IntoIter<I::Item, N>>,

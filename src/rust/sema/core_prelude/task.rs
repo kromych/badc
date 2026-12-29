@@ -153,7 +153,8 @@ pub mod task {
     }
 
     macro_rules! wakers {
-        ($($Waker:ident)*) => {$(
+        ($($(#[$attr:meta])* $Waker:ident;)*) => {$(
+            $(#[$attr])*
             #[repr(transparent)]
             pub struct $Waker {
                 waker: RawWaker,
@@ -239,7 +240,11 @@ pub mod task {
             }
         )*};
     }
-    wakers!(Waker LocalWaker);
+    wakers! {
+        Waker;
+        #[unstable(feature = "local_waker")]
+        LocalWaker;
+    }
 
     const impl AsRef<LocalWaker> for Waker {
         fn as_ref(&self) -> &LocalWaker {
@@ -292,6 +297,7 @@ pub mod task {
     }
 
     #[derive(Debug)]
+    #[unstable(feature = "local_waker")]
     pub struct ContextBuilder<'a> {
         waker: &'a Waker,
         local_waker: &'a LocalWaker,
@@ -352,7 +358,11 @@ pub mod task {
 
     /// Wakers that are shared pointers to values of the trait `$Wake`.
     macro_rules! shared_wakers {
-        ($($Wake:ident $Shared:ident $Waker:ident $VTable:ident ($($bounds:tt)*);)*) => {$(
+        ($(
+            $(#[$attr:meta])*
+            $Wake:ident $Shared:ident $Waker:ident $VTable:ident ($($bounds:tt)*);
+        )*) => {$(
+            $(#[$attr])*
             pub trait $Wake {
                 fn wake(self: $Shared<Self>);
                 fn wake_by_ref(self: &$Shared<Self>) {
@@ -398,11 +408,13 @@ pub mod task {
     }
     shared_wakers! {
         Wake Arc Waker ArcVTable (Send + Sync + 'static);
+        #[unstable(feature = "local_waker")]
         LocalWake Rc LocalWaker RcVTable ('static);
     }
 
     macro_rules! waker_fns {
         ($($name:ident $Wake:ident $Shared:ident $Waker:ident;)*) => {$(
+            #[unstable(feature = "waker_fn")]
             pub fn $name<F: Fn() + Send + Sync + 'static>(f: F) -> $Waker {
                 struct WakeFn<F> {
                     f: F,

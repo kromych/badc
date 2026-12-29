@@ -124,6 +124,7 @@ pub mod slice {
     }
 
     /// What can be compared with the start and the end of a slice.
+    #[unstable(feature = "slice_pattern")]
     pub trait SlicePattern {
         type Item;
         fn as_slice(&self) -> &[Self::Item];
@@ -205,7 +206,8 @@ pub mod slice {
 
     impl crate::error::Error for GetDisjointMutError {}
 
-    pub unsafe trait GetDisjointMutIndex: Clone {
+    #[unstable(feature = "get_disjoint_mut_helpers")]
+    pub impl(crate) unsafe trait GetDisjointMutIndex: Clone {
         fn is_in_bounds(&self, len: usize) -> bool;
         fn is_overlapping(&self, other: &Self) -> bool;
     }
@@ -238,12 +240,14 @@ pub mod slice {
             a.start <= a.last && a.last < len, a.start <= b.last && b.start <= a.last;
     }
 
+    #[unstable(feature = "slice_concat_trait")]
     pub trait Concat<Item: ?Sized> {
         type Output;
         #[unstable(feature = "slice_concat_trait")]
         fn concat(slice: &Self) -> Self::Output;
     }
 
+    #[unstable(feature = "slice_concat_trait")]
     pub trait Join<Separator> {
         type Output;
         #[unstable(feature = "slice_concat_trait")]

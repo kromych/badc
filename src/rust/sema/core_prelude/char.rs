@@ -124,7 +124,8 @@ pub mod char {
     }
 
     macro_rules! sequences {
-        ($($name:ident($n:literal) $($double_ended:ident)?;)*) => { $(
+        ($($(#[$attr:meta])* $name:ident($n:literal) $($double_ended:ident)?;)*) => { $(
+            $(#[$attr])*
             #[derive(Clone)]
             pub struct $name(Sequence<$n>);
 
@@ -188,7 +189,9 @@ pub mod char {
         EscapeDebug(10);
         ToLowercase(3) double_ended;
         ToUppercase(3) double_ended;
+        #[unstable(feature = "titlecase")]
         ToTitlecase(3) double_ended;
+        #[unstable(feature = "casefold")]
         ToCasefold(3) double_ended;
     }
 
@@ -264,6 +267,7 @@ pub mod char {
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    #[unstable(feature = "titlecase")]
     pub enum CharCase {
         Lower = 0,
         Title = 2,

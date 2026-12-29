@@ -1,8 +1,12 @@
 pub mod marker {
     #[diagnostic::on_unimplemented(message = "values of type `{Self}` may or may not have a size")]
+    #[unstable(feature = "sized_hierarchy")]
+    #[rustc_deny_explicit_impl]
     pub trait PointeeSized {}
     impl<T: ?Sized> PointeeSized for T {}
     #[diagnostic::on_unimplemented(message = "the size for values of type `{Self}` cannot be known")]
+    #[unstable(feature = "sized_hierarchy")]
+    #[rustc_deny_explicit_impl]
     pub trait MetaSized: PointeeSized {}
     impl<T: ?Sized> MetaSized for T {}
     #[diagnostic::on_unimplemented(message = "the size for values of type `{Self}` cannot be known at compilation time")]
@@ -10,12 +14,17 @@ pub mod marker {
     pub trait Sized: MetaSized {}
     /// Holds for the types that a pointer to `Self` can be made to point to by adding metadata.
     /// The compiler decides it.
+    #[unstable(feature = "unsize")]
+    #[rustc_deny_explicit_impl]
     pub trait Unsize<T: ?Sized> {}
     pub trait Copy: crate::clone::Clone {}
     /// Implemented with `derive(PartialEq)`: the constants of the type can be patterns.
     #[diagnostic::on_unimplemented(message = "the type `{Self}` does not `#[derive(PartialEq)]`")]
+    #[unstable(feature = "structural_match")]
     pub trait StructuralPartialEq {}
     /// The type of the discriminants of `Self`. The compiler implements it for every type.
+    #[unstable(feature = "discriminant_kind")]
+    #[rustc_deny_explicit_impl]
     pub trait DiscriminantKind {
         type Discriminant: crate::clone::Clone
             + Copy
@@ -616,6 +625,7 @@ pub mod mem {
         1
     }
     #[rustc_intrinsic]
+    #[unstable(feature = "variant_count")]
     pub const fn variant_count<T>() -> usize {
         0
     }
@@ -706,6 +716,7 @@ pub mod mem {
     /// An alignment, which is a power of two.
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     #[repr(transparent)]
+    #[unstable(feature = "ptr_alignment_type")]
     pub struct Alignment(crate::num::NonZero<usize>);
 
     impl Alignment {
@@ -1920,8 +1931,10 @@ pub mod hint {
     #[inline]
     pub const fn cold_path() {}
     #[inline]
+    #[unstable(feature = "likely_unlikely")]
     pub const fn likely(b: bool) -> bool { b }
     #[inline]
+    #[unstable(feature = "likely_unlikely")]
     pub const fn unlikely(b: bool) -> bool { b }
     #[inline]
     #[badc_checked]

@@ -1552,6 +1552,7 @@ pub mod __btree_map {
     }
 
     #[non_exhaustive]
+    #[unstable(feature = "map_try_insert")]
     pub struct OccupiedError<'a, K: 'a, V: 'a> {
         pub entry: OccupiedEntry<'a, K, V>,
         pub key: K,

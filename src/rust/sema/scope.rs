@@ -9,9 +9,10 @@ use super::constant::ConstId;
 use super::typeck::defs::{Def, Scope};
 use super::typeck::ty::{AdtId, Symbol};
 use super::*;
+use crate::rust::attr::feature_of;
 use crate::rust::expansions::ExpansionId;
-use crate::rust::names;
 use crate::rust::span::Edition;
+use crate::rust::{names, unstable};
 
 /// What a name means in the type namespace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,8 +39,18 @@ pub(crate) enum ValueName {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reach {
     Everywhere,
+    /// The crate with this root module, and those that turn on the unstable feature.
+    Feature(usize, Symbol),
     /// The module and those in it.
     Module(usize),
+}
+
+/// How an item is declared.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Declaration {
+    reach: Reach,
+    /// The expansion that has the declaration.
+    within: ExpansionId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +70,13 @@ pub(crate) struct Entry<T> {
     own: Option<Binding<T>>,
     /// From glob imports. The name is ambiguous if they differ.
     globs: Vec<Binding<T>>,
+}
+
+impl Declaration {
+    /// Whether only some modules of the crate can use the name.
+    pub fn is_restricted(&self) -> bool {
+        matches!(self.reach, Reach::Module(_))
+    }
 }
 
 impl<T> Entry<T> {
@@ -239,13 +257,21 @@ pub(super) struct Import {
     seen: Seen,
 }
 
+/// A part of a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Name(usize),
+    All,
+}
+
 /// The modules that a lookup looks at, with their versions, and the import for which it is.
 #[derive(Debug, Default)]
 struct Seen {
     modules: Vec<(usize, u32)>,
     import: Option<u32>,
-    /// What the first name of the path is that cannot be used where the path is, and its index.
-    private: Option<(String, usize)>,
+    /// Why the first name of the path that cannot be used where the path is cannot, and what of
+    /// the path the message is about.
+    private: Option<(String, Part)>,
     /// The index of the name that is looked up in the path.
     index: usize,
 }
@@ -377,6 +403,12 @@ impl Sema {
     pub(super) fn reaches(&self, reach: Reach, from: usize) -> bool {
         match reach {
             Reach::Everywhere => true,
+            Reach::Feature(owner, feature) => {
+                let root = self.modules[from].crate_root;
+                let feature = self.tys.name(feature);
+                let user = self.crates.get(&root);
+                root == owner || user.is_some_and(|krate| krate.features.contains(feature))
+            }
             Reach::Module(m) => self.is_inside(from, m),
         }
     }
@@ -404,7 +436,11 @@ impl Sema {
     pub(super) fn is_within(&self, inner: Reach, outer: Reach) -> bool {
         match (inner, outer) {
             (_, Reach::Everywhere) => true,
-            (Reach::Everywhere, Reach::Module(_)) => false,
+            // The crate of a module to which the name gets turns on the feature.
+            (Reach::Module(_), Reach::Feature(..)) => true,
+            (Reach::Everywhere | Reach::Feature(..), Reach::Module(_)) => false,
+            (Reach::Everywhere, Reach::Feature(..)) => false,
+            (Reach::Feature(_, f), Reach::Feature(_, g)) => f == g,
             (Reach::Module(m), Reach::Module(n)) => self.is_inside(m, n),
         }
     }
@@ -426,9 +462,20 @@ impl Sema {
         }
     }
 
+    /// From where an item with these attributes, declared in the module `m`, can be used.
+    pub(super) fn declared(&mut self, m: usize, attrs: &[Attr], by: Decl) -> Declaration {
+        let feature = feature_of(attrs, "unstable").filter(|_| by.vis == Vis::Pub);
+        let reach = match feature {
+            Some(name) => Reach::Feature(self.modules[m].crate_root, self.tys.symbol(&name)),
+            None => self.reach_of(m, by.vis),
+        };
+        let within = by.within;
+        Declaration { reach, within }
+    }
+
     /// Declares `name` in the module `m`.
-    pub(super) fn declare_name<T: Space>(&mut self, m: usize, name: &str, to: T, by: Decl) {
-        self.bind(m, name, to, (self.reach_of(m, by.vis), by.within));
+    pub(super) fn declare_name<T: Space>(&mut self, m: usize, name: &str, to: T, by: Declaration) {
+        self.bind(m, name, to, by);
     }
 
     fn bind<T: Space>(
@@ -436,7 +483,7 @@ impl Sema {
         m: usize,
         name: &str,
         to: T,
-        (reach, within): (Reach, ExpansionId),
+        Declaration { reach, within }: Declaration,
     ) {
         let name = self.tys.symbol(name);
         let binding = Binding {
@@ -453,7 +500,7 @@ impl Sema {
 
     /// Declares the type `id` in the module `m`, and the constructor of a struct, which is as
     /// visible as its fields are.
-    pub(super) fn declare_adt_name(&mut self, m: usize, name: &str, id: AdtId, by: Decl) {
+    pub(super) fn declare_adt_name(&mut self, m: usize, name: &str, id: AdtId, by: Declaration) {
         self.declare_name(m, name, TypeName::Adt(id), by);
         let Ok(decl) = self.adt_decl(id) else {
             return;
@@ -470,19 +517,19 @@ impl Sema {
             StructKind::Unit => &[][..],
             StructKind::Tuple(fields) => fields,
         };
-        let mut reach = self.reach_of(m, by.vis);
+        let mut reach = by.reach;
         for f in fields {
             reach = self.narrower(reach, self.reach_of(m, f.vis));
         }
         if self.non_exhaustive.contains(&id) {
             reach = self.narrower(reach, self.reach_of(m, Vis::PubCrate));
         }
-        self.bind(m, name, ValueName::Ctor(id, 0), (reach, by.within));
+        self.bind(m, name, ValueName::Ctor(id, 0), Declaration { reach, ..by });
     }
 
     /// Records the imports of `tree`, which are resolved when all items are declared.
-    pub(super) fn declare_imports(&mut self, m: usize, tree: &UseTree, by: Decl) {
-        let reach = self.reach_of(m, by.vis);
+    pub(super) fn declare_imports(&mut self, m: usize, tree: &UseTree, by: Declaration) {
+        let Declaration { reach, within } = by;
         for (path, binds) in tree.imports() {
             let kind = match binds {
                 Binds::Name(name) => ImportKind::Name(self.tys.symbol(names::written(&name))),
@@ -496,7 +543,7 @@ impl Sema {
                 path,
                 kind,
                 reach,
-                within: by.within,
+                within,
                 seen: Seen {
                     import,
                     ..Seen::default()
@@ -646,7 +693,8 @@ impl Sema {
             };
             let path = i.path.names();
             let (message, span) = match failed.private {
-                Some((what, index)) => (format!("{what} is private"), i.path.place(index)),
+                Some((why, Part::Name(index))) => (why, i.path.place(index)),
+                Some((why, Part::All)) => (why, i.path.place_up_to(path.len() - 1)),
                 None => {
                     // `self` cannot follow the name before it.
                     let is_self = failed.index > 0 && path[failed.index] == "self";
@@ -842,7 +890,8 @@ impl Sema {
             ..Seen::default()
         };
         let (_, reach) = self.find::<T>(i.path.names(), i.into, seen)?;
-        Some((!self.is_within(i.reach, reach)).then_some(reach))
+        let is_limited = matches!(reach, Reach::Module(_)) && !self.is_within(i.reach, reach);
+        Some(is_limited.then_some(reach))
     }
 
     /// From where the type `adt` can be used by its name.
@@ -995,13 +1044,15 @@ impl Sema {
             }
         };
         if seen.private.is_none() && !self.reaches(found.reach, from) {
-            let import = if found.import.is_some() {
-                " import"
-            } else {
-                ""
-            };
-            let what = format!("{}{import} `{name}`", found.to.kind(self));
-            seen.private = Some((what, seen.index));
+            seen.private = Some(match found.reach {
+                Reach::Feature(_, name) => (unstable::use_of(self.tys.name(name)), Part::All),
+                _ => {
+                    let kind = found.to.kind(self);
+                    let import = found.import.map_or("", |_| " import");
+                    let why = format!("{kind}{import} `{name}` is private");
+                    (why, Part::Name(seen.index))
+                }
+            });
         }
         Some(Ok((found.to, found.reach)))
     }
@@ -1135,24 +1186,24 @@ impl Sema {
         span: Span,
     ) -> Result<Option<T>, RustError> {
         let seen = &mut Seen::default();
-        let mut index = path.len().saturating_sub(1);
-        let message = match (self.lookup(path, from, seen), &seen.private) {
+        let (message, part) = match (self.lookup(path, from, seen), seen.private.take()) {
             (None, _) => return Ok(None),
             // An item of the place where a `macro` item is declared can be private.
             (Some(Ok((t, _))), Some(_)) if path.iter().any(|n| names::is_item(n)) => {
                 return Ok(Some(t));
             }
             (Some(Ok((t, _))), None) => return Ok(Some(t)),
-            (Some(Ok(_)), Some((what, at))) => {
-                index = *at;
-                format!("{what} is private")
-            }
+            (Some(Ok(_)), Some(private)) => private,
             (Some(Err(Unusable::Ambiguous)), _) => {
                 let name = path.last().map_or("", |n| names::written(n));
-                format!("`{name}` is ambiguous")
+                let last = Part::Name(path.len().saturating_sub(1));
+                (format!("`{name}` is ambiguous"), last)
             }
         };
-        let span = self.sources.segment(span, index);
+        let span = match part {
+            Part::Name(index) => self.sources.segment(span, index),
+            Part::All => span,
+        };
         Err(RustError::new(Phase::Sema, span, message))
     }
 

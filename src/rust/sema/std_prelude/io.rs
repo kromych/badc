@@ -6,6 +6,7 @@ pub mod __io_buffer {
     use crate::ptr::NonNull;
     use crate::slice;
 
+    #[unstable(feature = "core_io_borrowed_buf")]
     pub struct BorrowedBuf<'data, T> {
         buf: &'data mut [MaybeUninit<T>],
         filled: usize,
@@ -14,6 +15,7 @@ pub mod __io_buffer {
     }
 
     /// The part of a buffer that is not filled.
+    #[unstable(feature = "core_io_borrowed_buf")]
     pub struct BorrowedCursor<'a, T> {
         buf: NonNull<BorrowedBuf<'a, T>>,
         /// The lifetime is the one of the buffer's borrow, and may shrink.

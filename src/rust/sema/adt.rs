@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use super::Sema;
 use super::generics::{GenericTypeId, GenericTypeKind, GenericTypeTemplate, ReprAttr};
 use super::resolve::parse_repr_attrs;
+use super::scope::Declaration;
 use super::typeck::defs::{AdtKind, CtorKind, Res, Scope};
 use super::typeck::ty::{AdtId, Args};
 use crate::rust::ast::*;
@@ -167,7 +168,7 @@ impl Sema {
         (mod_id, span): (usize, Span),
         decl: AdtDecl,
         attrs: Vec<Attr>,
-        by: Decl,
+        by: Declaration,
     ) {
         let decl = template((mod_id, span), decl, &attrs);
         self.declare_nominal(Rc::new(decl), attrs, by);
@@ -184,7 +185,7 @@ impl Sema {
         (mod_id, span): (usize, Span),
         name: String,
         attrs: Vec<Attr>,
-        by: Decl,
+        by: Declaration,
     ) {
         let decl = GenericTypeTemplate {
             mod_id,
@@ -198,7 +199,12 @@ impl Sema {
     }
 
     /// Declares a type that differs from all others.
-    fn declare_nominal(&mut self, decl: Rc<GenericTypeTemplate>, attrs: Vec<Attr>, by: Decl) {
+    fn declare_nominal(
+        &mut self,
+        decl: Rc<GenericTypeTemplate>,
+        attrs: Vec<Attr>,
+        by: Declaration,
+    ) {
         let id = if decl.generics.is_empty() {
             let ty = self.types.declare(decl.named_type(decl.name.clone()));
             self.plain_types.insert(ty, Rc::clone(&decl));
@@ -218,7 +224,7 @@ impl Sema {
         if has_attr(&attrs, "non_exhaustive") {
             self.non_exhaustive.insert(id);
         }
-        if by.vis != Vis::Pub && self.sources.origin(decl.span) != Origin::Library {
+        if by.is_restricted() && self.sources.origin(decl.span) != Origin::Library {
             self.tys.hidden.adts.insert(id);
         }
         self.declare_adt_name(decl.mod_id, &decl.name, id, by);

@@ -14,6 +14,7 @@ use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::{Edition, Origin, Span};
+use crate::rust::unstable;
 
 /// An associated item that a name can mean.
 #[derive(Debug, Clone, PartialEq)]
@@ -219,9 +220,9 @@ impl Checker<'_> {
     /// all that it has.
     pub(super) fn check_feature(&mut self, def: DefId) -> Res<()> {
         match self.missing_feature(self.sema.def(def)) {
-            Some(feature) if self.sema.sources.origin(self.span) != Origin::Library => self.err(
-                alloc::format!("use of unstable library feature `{feature}`"),
-            ),
+            Some(feature) if self.sema.sources.origin(self.span) != Origin::Library => {
+                self.err(unstable::use_of(&feature))
+            }
             _ => Ok(()),
         }
     }

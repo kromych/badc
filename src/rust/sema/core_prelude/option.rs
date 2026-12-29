@@ -630,6 +630,7 @@ pub mod option {
     __iterators_of_one!(Item: into_item => Option);
 
     #[derive(Clone, Debug)]
+    #[unstable(feature = "option_into_flat_iter")]
     pub struct OptionFlatten<A> {
         iter: Option<A>,
     }

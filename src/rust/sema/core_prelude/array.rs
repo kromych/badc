@@ -96,6 +96,7 @@ pub mod array {
     type Wrap<R, const N: usize> =
         <<R as Try>::Residual as Residual<[<R as Try>::Output; N]>>::TryType;
 
+    #[unstable(feature = "array_try_from_fn")]
     pub const fn try_from_fn<R, const N: usize, F>(mut f: F) -> Wrap<R, N>
     where
         R: Try<Residual: Residual<[R::Output; N]>>,

@@ -461,6 +461,7 @@ pub mod __net_addr {
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     #[non_exhaustive]
+    #[unstable(feature = "ip")]
     pub enum Ipv6MulticastScope {
         Reserved0,
         InterfaceLocal,

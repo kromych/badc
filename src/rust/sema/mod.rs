@@ -827,8 +827,8 @@ impl Sema {
     }
 }
 
-/// Whether `a` has no effect after parsing: documentation, lint levels, and stability, which
-/// are most of the attributes.
+/// Whether `a` has no effect after parsing: documentation, lint levels, and most marks of
+/// stability, which are most of the attributes.
 fn is_informational_attr(a: &Attr) -> bool {
     matches!(
         a.path.first().map(String::as_str),
@@ -847,7 +847,6 @@ fn is_informational_attr(a: &Attr) -> bool {
                 | "must_use"
                 | "deprecated"
                 | "stable"
-                | "unstable"
                 | "rustc_const_stable"
                 | "rustc_const_unstable"
         )

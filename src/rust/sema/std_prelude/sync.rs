@@ -216,6 +216,7 @@ pub(crate) mod __sync {
     }
 
     /// A lock that the thread which has it can take again.
+    #[unstable(feature = "reentrant_lock")]
     pub struct ReentrantLock<T: ?Sized> {
         lock: __lock::Mutex,
         /// The number of the thread that has the lock, or zero.
@@ -226,6 +227,7 @@ pub(crate) mod __sync {
     }
 
     #[must_use = "if unused the ReentrantLock will immediately unlock"]
+    #[unstable(feature = "reentrant_lock")]
     pub struct ReentrantLockGuard<'a, T: ?Sized + 'a> {
         lock: &'a ReentrantLock<T>,
     }

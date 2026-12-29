@@ -1181,6 +1181,7 @@ pub mod net {
     impl FusedIterator for Incoming<'_> {}
 
     #[derive(Debug)]
+    #[unstable(feature = "tcplistener_into_incoming")]
     pub struct IntoIncoming {
         listener: TcpListener,
     }

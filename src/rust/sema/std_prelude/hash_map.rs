@@ -967,6 +967,7 @@ mod __hash_map {
 
     /// The error of `try_insert` for a key that the map has.
     #[non_exhaustive]
+    #[unstable(feature = "map_try_insert")]
     pub struct OccupiedError<'a, K, V> {
         pub entry: OccupiedEntry<'a, K, V>,
         /// The key that was not inserted.
@@ -1719,16 +1720,19 @@ mod __hash_set {
         Union { iter }
     }
 
+    #[unstable(feature = "hash_set_entry")]
     pub enum Entry<'a, T, S> {
         Occupied(OccupiedEntry<'a, T, S>),
         Vacant(VacantEntry<'a, T, S>),
     }
 
+    #[unstable(feature = "hash_set_entry")]
     pub struct OccupiedEntry<'a, T, S> {
         set: &'a mut HashSet<T, S>,
         index: usize,
     }
 
+    #[unstable(feature = "hash_set_entry")]
     pub struct VacantEntry<'a, T, S> {
         set: &'a mut HashSet<T, S>,
         hash: u64,

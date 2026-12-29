@@ -2323,3 +2323,43 @@ fn main() {}
 -- errors
 4:14 field `vec` of struct `String` is private
 7:11 field `pointer` of struct `Pin` is private
+== an import of an unstable item of the library needs its feature
+use std::marker::Unsize;
+use std::ops::{Deref, CoerceUnsized};
+use std::str::pattern;
+use std::task::*;
+fn main() {
+    let _: Option<Poll<u8>> = None;
+}
+-- errors
+1:5 use of unstable library feature `unsize`
+2:23 use of unstable library feature `coerce_unsized`
+3:5 use of unstable library feature `pattern`
+== a path to an unstable item of the library needs its feature
+fn searched<P: std::str::pattern::Pattern>(_: P) {}
+struct S;
+impl std::marker::StructuralPartialEq for S {}
+fn main() {
+    let _ = std::mem::variant_count::<Option<u8>>();
+    let _: std::fmt::Sign;
+    let _ = std::hint::likely(true);
+    let _ = std::fmt::Sign::Plus;
+}
+-- errors
+1:16 use of unstable library feature `pattern`
+3:6 use of unstable library feature `structural_match`
+5:13 use of unstable library feature `variant_count`
+6:12 use of unstable library feature `formatting_options`
+7:13 use of unstable library feature `likely_unlikely`
+8:13 use of unstable library feature `formatting_options`
+== an item of the library whose feature is on
+#![feature(pattern, variant_count)]
+use std::str::pattern::Pattern;
+fn starts<P: Pattern>(s: &str, p: P) -> bool { p.is_prefix_of(s) }
+fn main() {
+    println!("{} {}", starts("abc", "ab"), starts("abc", 'b'));
+    println!("{}", std::mem::variant_count::<Option<u8>>());
+}
+-- prints
+true false
+2

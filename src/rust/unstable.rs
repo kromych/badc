@@ -154,10 +154,7 @@ impl Unstable {
                 format!("the extern \"{name}\" ABI is experimental and subject to change")
             }
             Cfg(name) => format!("`cfg({name})` is experimental and subject to change"),
-            Macro(name) => {
-                let feature = feature_in(MACROS, name).first().unwrap_or(&name);
-                format!("use of unstable library feature `{feature}`")
-            }
+            Macro(name) => use_of(feature_in(MACROS, name).first().unwrap_or(&name)),
             part => part.describe().1.into(),
         }
     }
@@ -191,6 +188,11 @@ impl Unstable {
     pub fn cfg(name: &str) -> Option<Self> {
         find(CFGS, name).map(|known| Cfg(known.0))
     }
+}
+
+/// What the error for the use of a part of the library that needs `feature` says.
+pub fn use_of(feature: &str) -> String {
+    format!("use of unstable library feature `{feature}`")
 }
 
 /// Names with their features.

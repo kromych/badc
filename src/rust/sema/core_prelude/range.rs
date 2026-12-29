@@ -162,6 +162,7 @@ mod __range {
         }
     }
 
+    #[unstable(feature = "range_into_bounds")]
     pub trait IntoBounds<T>: RangeBounds<T> {
         fn into_bounds(self) -> (Bound<T>, Bound<T>);
 
@@ -196,12 +197,14 @@ mod __range {
     }
 
     /// The end that a `OneSidedRange` has.
+    #[unstable(feature = "one_sided_range")]
     pub enum OneSidedRangeBound {
         StartInclusive,
         End,
         EndInclusive,
     }
 
+    #[unstable(feature = "one_sided_range")]
     pub trait OneSidedRange<T>: RangeBounds<T> {
         fn bound(self) -> (OneSidedRangeBound, T);
     }

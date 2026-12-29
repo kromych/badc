@@ -27,6 +27,7 @@ pub mod backtrace {
         Captured(Vec<BacktraceFrame>, usize),
     }
 
+    #[unstable(feature = "backtrace_frames")]
     pub struct BacktraceFrame {
         /// The address behind the call.
         address: usize,

@@ -153,6 +153,7 @@ pub mod thread {
     #[thread_local]
     static ID: Cell<Option<ThreadId>> = Cell::new(None);
 
+    #[unstable(feature = "current_thread_id")]
     pub fn current_id() -> ThreadId {
         ID.get().unwrap_or_else(|| {
             let id = ThreadId::new();

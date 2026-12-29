@@ -7,6 +7,7 @@ pub mod clone {
     }
 
     /// Clones a value, possibly without a size known at compile time, into memory.
+    #[unstable(feature = "clone_to_uninit")]
     pub unsafe trait CloneToUninit {
         /// `dest` has the size and the alignment of `self`.
         unsafe fn clone_to_uninit(&self, dest: *mut u8);
@@ -31,6 +32,7 @@ pub mod clone {
         }
     }
 
+    #[unstable(feature = "trivial_clone")]
     pub unsafe trait TrivialClone: Clone {}
     macro_rules! __copy_clone {
         ($($t:ty)*) => { $(
@@ -147,7 +149,8 @@ pub mod convert {
     }
 
     /// The conversions of floating-point numbers to integers.
-    pub trait FloatToInt<Int> {}
+    #[unstable(feature = "convert_float_to_int")]
+    pub impl(crate) trait FloatToInt<Int> {}
     macro_rules! __float_to_int {
         ($($t:ident)*) => {$(
             impl FloatToInt<$t> for f32 {}

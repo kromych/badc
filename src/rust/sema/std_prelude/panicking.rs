@@ -103,6 +103,7 @@ mod __std_panicking {
         });
         taken.unwrap()
     }
+    #[unstable(feature = "panic_update_hook")]
     pub fn update_hook<F>(hook: F)
     where
         F: Fn(&(dyn Fn(&PanicInfo<'_>) + Send + Sync + 'static), &PanicInfo<'_>)
@@ -272,6 +273,7 @@ mod __std_panicking {
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     #[non_exhaustive]
+    #[unstable(feature = "panic_backtrace_config")]
     pub enum BacktraceStyle {
         Short,
         Full,
@@ -280,11 +282,13 @@ mod __std_panicking {
     /// The style that the program or the environment asks for, or 0.
     static STYLE: AtomicU8 = AtomicU8::new(0);
 
+    #[unstable(feature = "panic_backtrace_config")]
     pub fn set_backtrace_style(style: BacktraceStyle) {
         STYLE.store(1 + style as u8, Ordering::Relaxed);
     }
 
     /// `None` where the program does not know its frames.
+    #[unstable(feature = "panic_backtrace_config")]
     pub fn get_backtrace_style() -> Option<BacktraceStyle> {
         if !cfg!(any(unix, windows)) {
             return None;

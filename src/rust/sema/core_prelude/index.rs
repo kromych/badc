@@ -186,6 +186,7 @@ mod __index {
 
     /// The part of a slice of `bounds.end` elements that `range` selects.
     #[track_caller]
+    #[unstable(feature = "slice_range")]
     pub fn range<R: ops::RangeBounds<usize>>(range: R, bounds: ops::RangeTo<usize>) -> ops::Range<usize> {
         match select(range, bounds.end) {
             Ok((start, end)) => start..end,
@@ -193,6 +194,7 @@ mod __index {
         }
     }
 
+    #[unstable(feature = "slice_range")]
     pub fn try_range<R>(range: R, bounds: ops::RangeTo<usize>) -> Option<ops::Range<usize>>
     where
         R: ops::RangeBounds<usize>,

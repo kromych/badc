@@ -256,6 +256,7 @@ pub mod ops {
 
     /// Holds for pointers that can be made to point to an unsized type. The compiler implements
     /// it for references and raw pointers.
+    #[unstable(feature = "coerce_unsized")]
     pub trait CoerceUnsized<T: ?Sized>: Sized {}
 
     pub trait Deref {
@@ -278,6 +279,7 @@ pub mod ops {
     ///
     /// # Safety
     /// `deref` and `deref_mut` have no effects, do not panic, and always return the same place.
+    #[unstable(feature = "deref_pure_trait")]
     pub unsafe trait DerefPure: crate::marker::PointeeSized {}
 
     unsafe impl<T: ?Sized> DerefPure for &T {}
@@ -359,6 +361,7 @@ pub mod ops {
         }
     }
 
+    #[unstable(feature = "try_trait_v2_yeet")]
     pub struct Yeet<T>(pub T);
 
     const impl<T> FromResidual<Yeet<()>> for crate::option::Option<T> {
@@ -375,11 +378,13 @@ pub mod ops {
         }
     }
 
+    #[unstable(feature = "try_trait_v2")]
     pub trait FromResidual<R = <Self as Try>::Residual> {
         #[unstable(feature = "try_trait_v2")]
         fn from_residual(residual: R) -> Self;
     }
 
+    #[unstable(feature = "try_trait_v2_residual")]
     pub trait Residual<O>: Sized {
         type TryType: Try<Output = O, Residual = Self>;
     }
@@ -429,6 +434,8 @@ pub mod ops {
     }
 
     /// Holds for function pointer types only. The compiler decides it.
+    #[unstable(feature = "fn_static")]
+    #[rustc_deny_explicit_impl]
     pub trait FnPtr: crate::marker::Copy {
         #[inline]
         #[unstable(feature = "fn_static")]
@@ -437,6 +444,7 @@ pub mod ops {
         }
     }
 
+    #[unstable(feature = "try_trait_v2")]
     pub trait Try: FromResidual {
         type Output;
         type Residual;

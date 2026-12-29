@@ -168,10 +168,12 @@ pub mod str {
         unsafe { &mut *(v as *mut [u8] as *mut str) }
     }
 
+    #[unstable(feature = "str_from_raw_parts")]
     pub const unsafe fn from_raw_parts<'a>(ptr: *const u8, len: usize) -> &'a str {
         unsafe { from_utf8_unchecked(crate::slice::from_raw_parts(ptr, len)) }
     }
 
+    #[unstable(feature = "str_from_raw_parts")]
     pub const unsafe fn from_raw_parts_mut<'a>(ptr: *mut u8, len: usize) -> &'a mut str {
         unsafe { from_utf8_unchecked_mut(crate::slice::from_raw_parts_mut(ptr, len)) }
     }
@@ -319,11 +321,13 @@ pub mod str {
         }
     }
     /// Searching a string for a character, a set of characters, or a string.
+    #[unstable(feature = "pattern")]
     pub mod pattern {
         use super::{first_char, last_char, memchr, memrchr, part};
 
         /// A part of the haystack that a searcher has looked at.
         #[derive(Copy, Clone, Eq, PartialEq, Debug)]
+        #[unstable(feature = "pattern")]
         pub enum SearchStep {
             Match(usize, usize),
             Reject(usize, usize),
@@ -332,6 +336,7 @@ pub mod str {
 
         /// Reports the haystack from its start on in adjacent steps, whose ends are on
         /// character boundaries.
+        #[unstable(feature = "pattern")]
         pub unsafe trait Searcher<'a> {
             fn haystack(&self) -> &'a str;
             fn next(&mut self) -> SearchStep;
@@ -356,6 +361,7 @@ pub mod str {
         }
 
         /// Reports the haystack from its end on.
+        #[unstable(feature = "pattern")]
         pub unsafe trait ReverseSearcher<'a>: Searcher<'a> {
             fn next_back(&mut self) -> SearchStep;
             fn next_match_back(&mut self) -> Option<(usize, usize)> {
@@ -379,16 +385,19 @@ pub mod str {
         }
 
         /// A searcher that finds the same matches from both ends.
+        #[unstable(feature = "pattern")]
         pub trait DoubleEndedSearcher<'a>: ReverseSearcher<'a> {}
 
         /// A pattern with a UTF-8 text.
         #[derive(Clone, Copy, Eq, PartialEq, Debug)]
+        #[unstable(feature = "pattern")]
         pub enum Utf8Pattern<'a> {
             StringPattern(&'a [u8]),
             CharPattern(char),
         }
 
         /// What the search functions of `str` look for.
+        #[unstable(feature = "pattern")]
         pub trait Pattern: Sized {
             type Searcher<'a>: Searcher<'a>;
 
@@ -532,9 +541,13 @@ pub mod str {
         }
         use self::char_set::{CharSet, CharSetSearcher};
 
+        #[unstable(feature = "pattern")]
         pub type CharPredicateSearcher<'a, F> = CharSetSearcher<'a, F>;
+        #[unstable(feature = "pattern")]
         pub type CharArraySearcher<'a, const N: usize> = CharSetSearcher<'a, [char; N]>;
+        #[unstable(feature = "pattern")]
         pub type CharArrayRefSearcher<'a, 'b, const N: usize> = CharSetSearcher<'a, &'b [char; N]>;
+        #[unstable(feature = "pattern")]
         pub type CharSliceSearcher<'a, 'b> = CharSetSearcher<'a, &'b [char]>;
 
         #[inline]
@@ -565,6 +578,7 @@ pub mod str {
         }
 
         #[derive(Clone, Debug)]
+        #[unstable(feature = "pattern")]
         pub struct CharSearcher<'a> {
             haystack: &'a str,
             front: usize,
@@ -876,6 +890,7 @@ pub mod str {
 
         /// The searches from the two ends do not affect each other.
         #[derive(Clone, Debug)]
+        #[unstable(feature = "pattern")]
         pub struct StrSearcher<'a, 'b> {
             haystack: &'a str,
             needle: &'b str,

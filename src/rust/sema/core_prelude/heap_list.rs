@@ -427,11 +427,13 @@ pub mod __binary_heap {
     }
 
     #[derive(Clone, Debug)]
+    #[unstable(feature = "binary_heap_into_iter_sorted")]
     pub struct IntoIterSorted<T> {
         inner: BinaryHeap<T>,
     }
 
     #[derive(Debug)]
+    #[unstable(feature = "binary_heap_drain_sorted")]
     pub struct DrainSorted<'a, T: Ord> {
         inner: &'a mut BinaryHeap<T>,
     }

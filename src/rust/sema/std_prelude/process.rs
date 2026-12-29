@@ -247,6 +247,7 @@ pub mod process {
         }
     }
 
+    #[unstable(feature = "command_resolved_envs")]
     pub struct CommandResolvedEnvs {
         inner: btree_map::IntoIter<sys::Key, OsString>,
     }
@@ -504,6 +505,7 @@ pub mod process {
     }
 
     #[derive(PartialEq, Eq, Clone, Copy, Debug)]
+    #[unstable(feature = "exit_status_error")]
     pub struct ExitStatusError(ExitStatus);
 
     impl ExitStatusError {

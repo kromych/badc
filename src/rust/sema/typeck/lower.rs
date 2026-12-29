@@ -19,6 +19,7 @@ use crate::rust::diag::{Phase, RustError};
 use crate::rust::names;
 use crate::rust::span::{Edition, Origin, Span};
 use crate::rust::types::{TY_USIZE, TypeId, int_type};
+use crate::rust::unstable;
 
 /// Where a type is that cannot be an `impl Trait` type (Reference, `type.impl-trait`).
 #[derive(Debug, Clone, Copy)]
@@ -1371,8 +1372,7 @@ impl<'a> Lower<'a> {
             && !(self.sema.crate_of(self.scope.mod_id)).can_use(&feature, self.sema.crate_of(owner))
             && self.sema.sources.origin(span) != Origin::Library
         {
-            let message = alloc::format!("use of unstable library feature `{feature}`");
-            return self.err(span, message);
+            return self.err(span, unstable::use_of(&feature));
         }
         let generics = declared.map(|(generics, _)| generics);
         let args = match generics {

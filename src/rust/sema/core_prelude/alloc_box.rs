@@ -7,6 +7,7 @@ mod __try_reserve {
         kind: TryReserveErrorKind,
     }
     #[derive(Clone, PartialEq, Eq, Debug)]
+    #[unstable(feature = "try_reserve_kind")]
     pub enum TryReserveErrorKind {
         CapacityOverflow,
         AllocError { layout: Layout, non_exhaustive: () },
@@ -478,6 +479,7 @@ pub mod alloc {
     }
 
     /// An allocator whose clones can free what it allocated.
+    #[unstable(feature = "allocator_ext")]
     pub unsafe trait AllocatorClone: Allocator + Clone {}
     unsafe impl<A: Allocator + ?Sized> AllocatorClone for &A {}
     unsafe impl AllocatorClone for Global {}

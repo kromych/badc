@@ -105,7 +105,8 @@ impl Sema {
             self.check_termination(f)?;
             // A name for the function that the root of the crate can use.
             let name = format!("$test:{i}");
-            self.declare_name(0, &name, ValueName::Fn(Def::Free(f)), Decl::default());
+            let by = self.declared(0, &[], Decl::default());
+            self.declare_name(0, &name, ValueName::Fn(Def::Free(f)), by);
             let mut call = call_expr(path_expr(&["crate", &name]), Vec::new());
             call.span = span;
             let report = path_expr(&["core", "process", "Termination", "report"]);

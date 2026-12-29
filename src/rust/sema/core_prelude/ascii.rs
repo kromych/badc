@@ -124,6 +124,7 @@ pub mod ascii {
 
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     #[repr(u8)]
+    #[unstable(feature = "ascii_char")]
     pub enum Char {
         Null = 0, StartOfHeading = 1, StartOfText = 2, EndOfText = 3,
         EndOfTransmission = 4, Enquiry = 5, Acknowledge = 6, Bell = 7,

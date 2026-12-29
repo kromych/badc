@@ -59,7 +59,7 @@ impl Sema {
 
     pub(super) fn collect_module_items(&mut self, mod_id: usize, items: Vec<Item>) {
         for item in items {
-            let by = item.decl();
+            let by = self.declared(mod_id, &item.attrs, item.decl());
             let name = item.kind.name().map(String::from);
             let owner = name.map_or(BlockOwner::Nothing, BlockOwner::Item);
             self.collect_blocks(mod_id, &owner, item.blocks);
@@ -142,7 +142,7 @@ impl Sema {
                 ItemKind::Trait(tr) => {
                     let id = TraitId(self.traits.len() as u32);
                     self.declare_name(mod_id, &tr.name, TypeName::Trait(id), by);
-                    if by.vis != Vis::Pub && self.sources.origin(item.span) != Origin::Library {
+                    if by.is_restricted() && self.sources.origin(item.span) != Origin::Library {
                         self.tys.hidden.traits.insert(id);
                     }
                     let decl = Rc::from(tr);
@@ -234,7 +234,7 @@ impl Sema {
         let links: Vec<_> = links.collect();
         let wasm_module: Option<Rc<str>> = block.wasm_module.map(Rc::from);
         for item in block.items {
-            let by = item.decl;
+            let by = self.declared(mod_id, &item.attrs, item.decl);
             let import = |name: &str| Import {
                 symbol: self.foreign_symbol(name, &item.attrs),
                 library: links.first().cloned(),

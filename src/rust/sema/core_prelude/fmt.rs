@@ -49,12 +49,14 @@ pub mod fmt {
     }
 
     #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    #[unstable(feature = "formatting_options")]
     pub enum Sign {
         Plus,
         Minus,
     }
 
     #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    #[unstable(feature = "formatting_options")]
     pub enum DebugAsHex {
         Lower,
         Upper,
@@ -76,6 +78,7 @@ pub mod fmt {
     const NO_ALIGN: u32 = 3 << 29;
 
     #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    #[unstable(feature = "formatting_options")]
     pub struct FormattingOptions {
         flags: u32,
         width: u16,
@@ -1105,6 +1108,7 @@ pub mod fmt {
     integers!(i8 u8 i16 u16 i32 u32 i64 u64 isize usize i128 u128);
 
     /// The integers, with room for the decimal digits of all their values and a sign.
+    #[unstable(feature = "fmt_internals")]
     pub trait NumBufferTrait {
         type Buf: AsMut<[MaybeUninit<u8>]>;
         const DEFAULT: Self::Buf;

@@ -960,8 +960,9 @@ pub mod mem {
         pub const fn dismiss(guard: Self) -> T {
             let mut guard = ManuallyDrop::new(guard);
             unsafe {
+                let value = ManuallyDrop::take(&mut guard.inner);
                 ManuallyDrop::drop(&mut guard.f);
-                ManuallyDrop::take(&mut guard.inner)
+                value
             }
         }
     }

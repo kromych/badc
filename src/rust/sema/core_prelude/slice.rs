@@ -331,9 +331,10 @@ pub mod slice {
             T: Clone,
         {
             assert_eq!(self.len(), src.len(), "destination and source slices have different lengths");
-            for (to, from) in self.iter_mut().zip(src) {
-                to.write(from.clone());
-            }
+            // A panic drops the clones that are there.
+            let mut clones = unsafe { mem::__Written::at(self.as_mut_ptr().cast::<T>()) };
+            src.iter().for_each(|value| unsafe { clones.push(value.clone()) });
+            clones.keep();
             unsafe { self.assume_init_mut() }
         }
 

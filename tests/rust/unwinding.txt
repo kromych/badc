@@ -1677,3 +1677,57 @@ too many elements
     a: dropped
   Some("capacity overflow")
   left: 0
+== values of the library are dropped when a clone or a destructor panics
+use std::mem::{DropGuard, MaybeUninit};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+struct Item(u8);
+impl Clone for Item {
+    fn clone(&self) -> Item {
+        if self.0 == 3 { panic!("no clone of {}", self.0) }
+        Item(self.0 + 10)
+    }
+}
+impl Drop for Item {
+    fn drop(&mut self) { println!("drop {}", self.0); }
+}
+struct Bomb;
+impl Drop for Bomb {
+    fn drop(&mut self) { panic!("the function is dropped") }
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|info| println!("{}", info.payload_as_str().unwrap())));
+    // The clones that are there are dropped, and nothing behind them.
+    let from = [Item(1), Item(2), Item(3), Item(4)];
+    let mut to = [const { MaybeUninit::uninit() }; 4];
+    println!("{}", catch_unwind(AssertUnwindSafe(|| { to.write_clone_of_slice(&from); })).is_err());
+    let copy = to[..2].write_clone_of_slice(&from[..2]);
+    println!("{} {}", copy[0].0, copy[1].0);
+    unsafe { to[..2].assume_init_drop() };
+
+    // The value of a guard is dropped, though its function panics in its own drop.
+    let bomb = Bomb;
+    let guard = DropGuard::new(Item(5), move |item: Item| { let _ = &bomb; println!("run with {}", item.0); });
+    println!("{}", catch_unwind(AssertUnwindSafe(|| { DropGuard::dismiss(guard); })).is_err());
+    let item = DropGuard::dismiss(DropGuard::new(Item(6), |_| ()));
+    println!("{}", item.0);
+}
+-- wasm lacks unwinding
+-- prints
+no clone of 3
+drop 11
+drop 12
+true
+11 12
+drop 11
+drop 12
+the function is dropped
+drop 5
+true
+6
+drop 6
+drop 1
+drop 2
+drop 3
+drop 4

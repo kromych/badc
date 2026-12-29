@@ -236,7 +236,7 @@ def reduced(check: Check, found: Difference, jobs: int) -> Difference:
 
     def tried(job: tuple[int, Program]) -> Difference | None:
         i, program = job
-        own = Check(check.compilers, check.source.with_stem(f"{check.source.stem}_{i}"))
+        own = type(check)(check.compilers, check.source.with_stem(f"{check.source.stem}_{i}"))
         try:
             return own.difference(program)
         except Skipped:
@@ -251,14 +251,17 @@ def reduced(check: Check, found: Difference, jobs: int) -> Difference:
                         for i, item in enumerate(p.items) for text in smaller(item)]
 
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-        start = 0
+        start, smaller_since = 0, False
         while True:
             left = programs(found.program)
             if start >= len(left):
-                return found
+                if not smaller_since:
+                    return found
+                start, smaller_since = 0, False
+                continue
             differences = [d for d in pool.map(tried, enumerate(left[start : start + jobs])) if d]
             if differences:
-                found, start = min(differences, key=lambda d: len(d.program.text)), 0
+                found, smaller_since = min(differences, key=lambda d: len(d.program.text)), True
             else:
                 start += jobs
 
@@ -924,6 +927,15 @@ def self_test() -> None:
     assert [program.item_at(lines.index(s) + 1) for s in ("b", "fn t1() void {}", "t0();")] == [None, 1, 0]
     texts = [" ".join(t.split()) for t in smaller("fn f() { a(); if (b) { c(); } }")]
     assert "fn f() { if (b) { c(); } }" in texts and "fn f() { a(); }" in texts, texts
+
+    class CallsC(Check):
+        def difference(self, program: Program) -> Difference | None:
+            return Difference("", program) if "c();" in program.text else None
+
+    items = ["fn t0() { a(); b(); }", "fn t1() { a(); if (b) { a(); c(); } d(); }", "fn t2() { d(); }"]
+    whole = Difference("", Program("a", items, ["t0();", "t1();", "t2();"]))
+    least = reduced(CallsC(None, source), whole, 2).program
+    assert [" ".join(i.split()) for i in least.items] == ["fn t1() { if (b) { c(); } }"], least.items
     print("zig_fuzz.py self-test ok")
 
 

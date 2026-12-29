@@ -125,6 +125,43 @@ of the constants that the reference has. A compilation reads only the functions 
 program names, and what these need (`arch_items.rs`). Most functions have no body: their
 attribute is the instruction, which a call becomes (`sema/lower/instruction.rs`).
 
+## Where badc and rustc differ
+
+The Reference decides these cases, and the soundness of safe code. A program for each is in
+`tests/rust/unlike_rustc.txt`, with what badc makes of it.
+
+badc accepts:
+
+- a function that returns a borrow on one branch and uses the variable on the other;
+- a borrow beside a future that holds the variable and that nothing uses any more;
+- a closure with each trait that its body allows, whatever the first bound on it asks for, and an
+  `async` closure that borrows from its captures as `Fn`;
+- a closure that names a variable and does not use its value, as a function pointer;
+- functions of different generality in the arms of a `match`;
+- a constant as a pattern for a reference to its type, like a literal;
+- `self: &Alias` for an alias of the type, and lifetimes in the type of `self`, as what gives an
+  elided lifetime of the result;
+- an alignment for an enum without variants;
+- a cast from a pointer to a struct that ends in an object to a pointer to the object.
+
+badc rejects:
+
+- types and borrows with which safe code can use a value after its end. The issues with the label
+  [`upstream`](https://github.com/kromych/badc/issues?q=label%3Aupstream) describe them;
+- a place behind a pointer that has no value, such as `let _ = node.next` after a move of `node`;
+- a result with the lifetime of another parameter if `self` is a reference, also one to an alias;
+- a variable that turns out to be an `f32` as a variable argument, where C reads a `double`.
+
+At run time:
+
+- Values are dropped in the order of the Reference: the elements of an array from the first one
+  on, also if some were moved, and variables in the reverse order of an array pattern with `..`.
+- A value that leaves a scope is dropped if a destructor on the way panics. rustc loses it.
+- The elements of `vec![...]` need no room on the stack.
+- Futures are smaller, because variables whose values are not needed at the same time share memory.
+- With debug assertions, `ptr::read`, `ptr::write`, and `transmute` to an enum check their
+  arguments in each form in which they can be called.
+
 ## Rules for changes
 
 - No decision depends on the name of a crate, or on the name of a type or a

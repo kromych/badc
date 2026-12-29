@@ -81,11 +81,21 @@ def script_features(out_dir: str) -> list[str] | None:
     own = Path(out_dir).parent
     runs = own.glob("fingerprint/run-build-script-*.json")
     hashes = {dep[3] for run in runs for dep in json.loads(run.read_text(encoding="utf-8"))["deps"]}
-    for script in own.parent.glob("*/fingerprint/build-script-*.json"):
+    package = own.parent
+    places = [package]
+    if len(package.parents) > 3:
+        # A script that runs for `--target` is compiled for the host, outside of the target's folder.
+        places.append(package.parents[3] / package.relative_to(package.parents[2]))
+    for script in (s for place in places for s in place.glob("*/fingerprint/build-script-*.json")):
         its_hash = bytes.fromhex(script.with_suffix("").read_text(encoding="utf-8"))
         if int.from_bytes(its_hash, "little") in hashes:
             return sorted(json.loads(json.loads(script.read_text(encoding="utf-8"))["features"]))
     return None
+
+
+def platform_name(platform: str | None) -> str | None:
+    """The name of a target as Cargo's folders have it. That of a file is without the extension."""
+    return Path(platform).stem if platform and platform.endswith(".json") else platform
 
 
 class Scripts:
@@ -100,11 +110,17 @@ class Scripts:
                     runs.append(message)
 
     def of(self, unit: dict) -> dict:
-        """The run with the features of the unit. The last one counts where Cargo ran a script for
-        the host and for the target."""
+        """The run for the platform of the unit, with its features. Those of one kind differ in the
+        profile alone."""
         runs = self.found.get(unit["pkg_id"], [])
-        same = [run for run in runs if run.get("features") == sorted(unit["features"])]
-        return (same or runs or [{}])[-1]
+        if len(runs) < 2:
+            return (runs or [{}])[0]
+        wanted = (platform_name(unit.get("platform")), sorted(unit["features"]))
+        same = [run for run in runs if (run.get("platform"), run.get("features")) == wanted]
+        if not same:
+            platform = wanted[0] or "the host"
+            sys.exit(f"badr_cargo: no run of the build script of {unit['pkg_id']} is for {platform} with {wanted[1]}")
+        return same[-1]
 
     @staticmethod
     def link_args(run: dict, is_bin: bool, name: str) -> list[str]:
@@ -366,8 +382,10 @@ def ask_cargo(args: argparse.Namespace) -> dict:
     checked = run(["cargo", "check", "--message-format=json", *flags, *tests], {})
     messages = [json.loads(line) for line in checked.splitlines() if line.startswith("{")]
     kept = [m for m in messages if m.get("reason") == "build-script-executed"]
+    targets = {platform_name(unit.get("platform")) for unit in json.loads(graph)["units"]} - {None}
     for message in kept:
         message["features"] = script_features(message["out_dir"])
+        message["platform"] = next(iter(targets & set(Path(message["out_dir"]).parts)), None)
     if args.workspace:
         # The flags for rustc are the same for all, and this asks about one library.
         members = [p for p in described["packages"] if p["id"] in set(described["workspace_members"])]
@@ -526,8 +544,30 @@ def self_test() -> None:
                 (kept / kind).write_text((256 + int(own)).to_bytes(8, "little").hex())
         assert script_features(f"{folder}/1/out") == ["a", "b"] and script_features(f"{folder}/3/out") == []
         assert script_features(f"{folder}/5/out") is None
-    runs = [message | {"features": f, "out_dir": o} for f, o in ((["std"], "/1"), (["std", "x"], "/2"))]
-    assert Plan({"units": units, "roots": [0]}, packages, Scripts(runs), 0).env(0)["OUT_DIR"] == "/1"
+        # The same run in the folder of a target, whose script is in that of the host.
+        host, target = (Path(folder) / p / "debug/build/app" for p in (".", "some-target"))
+        for own, place in (("1", target), ("2", host)):
+            place.mkdir(parents=True)
+            (Path(folder) / own).rename(place / own)
+        assert script_features(str(target / "1/out")) == ["a", "b"]
+    runs = [
+        message | {"features": features, "platform": platform, "out_dir": out_dir}
+        for features, platform, out_dir in (
+            (["std"], "some-target", "/1"), (["std", "x"], "some-target", "/2"), (["std"], None, "/3"),
+        )
+    ]
+    built = Plan({"units": units, "roots": [0]}, packages, Scripts(runs), 0)
+    assert built.env(0)["OUT_DIR"] == "/1"
+    units[0]["platform"] = None
+    assert built.env(0)["OUT_DIR"] == "/3"
+    units[0]["platform"] = "/targets/other.json"
+    try:
+        found = built.env(0)
+    except SystemExit as error:
+        assert "is for other with ['std']" in str(error), error
+    else:
+        raise AssertionError(found)
+    units[0]["platform"] = "some-target"
     with tempfile.TemporaryDirectory() as folder:
         manifest = Path(folder) / "Cargo.toml"
         manifest.write_text('[lib]\n[[test]]\nname = "own"\nharness = false\n[[test]]\nname = "other"\n')

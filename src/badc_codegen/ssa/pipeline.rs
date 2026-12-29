@@ -1042,6 +1042,7 @@ pub(crate) static O: &[Pass] = &[
                 super::vector_slots::form_splats(f, max);
                 super::vector_slots::clear_zero_lanes(f);
                 super::vector_slots::form_parts(f);
+                super::vector_slots::load_lanes(f);
             });
         },
     },

@@ -626,6 +626,100 @@ pub(crate) fn form_parts(func: &mut FunctionSsa) {
     }
 }
 
+/// Each vector that is loaded for reads of its lanes alone, all in its block,
+/// as loads of those lanes in its place.
+pub(crate) fn load_lanes(func: &mut FunctionSsa) {
+    let is_vector = |k| {
+        matches!(
+            k,
+            LoadKind::F64 | LoadKind::V128 | LoadKind::V256 | LoadKind::V512
+        )
+    };
+    let mut reads: BTreeMap<ValueId, Vec<ValueId>> = BTreeMap::new();
+    for b in &func.blocks {
+        for v in b.inst_range.clone() {
+            match func.insts[v as usize] {
+                Inst::Load {
+                    kind,
+                    volatile: false,
+                    pc_rel: false,
+                    ..
+                } if is_vector(kind) => {
+                    reads.insert(v, Vec::new());
+                }
+                Inst::VecExtract { vec, .. } if b.inst_range.contains(&vec) => {
+                    if let Some(lanes) = reads.get_mut(&vec) {
+                        lanes.push(v);
+                    }
+                }
+                ref inst => inst.for_each_operand(|a| {
+                    reads.remove(&a);
+                }),
+            }
+        }
+    }
+    for b in &func.blocks {
+        b.terminator.for_each_operand(|a| {
+            reads.remove(&a);
+        });
+    }
+    let mut ins: Vec<Insertion> = Vec::new();
+    let mut load_of: Vec<(ValueId, usize)> = Vec::new();
+    for (&v, lanes) in &reads {
+        let Inst::Load {
+            addr,
+            disp: base,
+            kind: whole,
+            align,
+            ..
+        } = func.insts[v as usize]
+        else {
+            unreachable!("only loads are recorded");
+        };
+        let align = if align == 0 { whole.bytes() } else { align };
+        let first = ins.len();
+        for &lane in lanes {
+            let Inst::VecExtract { off, kind, .. } = func.insts[lane as usize] else {
+                unreachable!("only reads of lanes are recorded");
+            };
+            let disp = base + i32::from(off);
+            let is_same = |i: &Insertion| matches!(i.inst, Inst::Load { disp: d, kind: k, .. } if (d, k) == (disp, kind));
+            if let Some(at) = ins[first..].iter().position(is_same) {
+                load_of.push((lane, first + at));
+                continue;
+            }
+            let at = crate::badc_codegen::offset_align(align.into(), off.into());
+            load_of.push((lane, ins.len()));
+            ins.push(Insertion {
+                at: At::Before(v),
+                inst: Inst::Load {
+                    addr,
+                    disp,
+                    kind,
+                    volatile: false,
+                    align: if at >= kind.bytes().into() {
+                        0
+                    } else {
+                        at as u8
+                    },
+                    pc_rel: false,
+                },
+                is_f32: kind == LoadKind::F32,
+                copy_of: None,
+            });
+        }
+    }
+    if ins.is_empty() {
+        return;
+    }
+    let rw = insert(func, &ins);
+    let mut value: Vec<ValueId> = (0..func.insts.len() as ValueId).collect();
+    for (lane, i) in load_of {
+        value[rw.remap[lane as usize] as usize] = rw.ids[i];
+    }
+    func.map_operands(|v| value.get(v as usize).copied().unwrap_or(v));
+}
+
 /// The reads half of [`split_wide_lanes`].
 fn split_wide_reads(func: &mut FunctionSsa) {
     let sites: Vec<ValueId> = func
@@ -2098,6 +2192,75 @@ mod tests {
         assert!(same_value(&f, 1, 2, 3));
         f.cmp32 = alloc::vec![false, true, false].into();
         assert!(!same_value(&f, 1, 2, 3));
+    }
+
+    /// The lanes read of a loaded vector are loads of their own, each lane
+    /// once. A vector that something else reads, or one read in another block,
+    /// stays whole.
+    #[test]
+    fn lanes_of_a_loaded_vector_are_loaded() {
+        use crate::badc_codegen::ir::{Block, Terminator};
+        let extract = |off, kind| Inst::VecExtract {
+            vec: 1,
+            off,
+            kind,
+            bytes: 32,
+        };
+        let insts = [
+            Inst::ImmData(0),
+            Inst::Load {
+                addr: 0,
+                disp: 8,
+                kind: LoadKind::V256,
+                volatile: false,
+                align: 8,
+                pc_rel: false,
+            },
+            extract(20, LoadKind::I32),
+            extract(16, LoadKind::V128),
+            extract(20, LoadKind::I32),
+            Inst::Binop {
+                op: BinOp::Add,
+                lhs: 2,
+                rhs: 4,
+            },
+        ];
+        let block = |inst_range, terminator| Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range,
+            terminator,
+        };
+        let loads = |blocks: Vec<Block>| {
+            let mut f = FunctionSsa {
+                insts: insts.to_vec().into(),
+                blocks: blocks.into(),
+                ..Default::default()
+            };
+            load_lanes(&mut f);
+            let sum = (f.insts.iter()).find_map(|i| match i {
+                Inst::Binop { lhs, rhs, .. } => Some((*lhs, *rhs)),
+                _ => None,
+            });
+            let loads = f.insts.iter().filter_map(|i| match i {
+                Inst::Load {
+                    disp, kind, align, ..
+                } => Some((*disp, *kind, *align)),
+                _ => None,
+            });
+            (loads.collect::<Vec<_>>(), sum)
+        };
+        let whole = (8, LoadKind::V256, 8);
+        let (found, sum) = loads(alloc::vec![block(0..6, Terminator::Return(Some(5)))]);
+        let lanes = [(28, LoadKind::I32, 0), (24, LoadKind::V128, 8), whole];
+        assert_eq!((&found[..], sum), (&lanes[..], Some((1, 1))));
+        let (found, _) = loads(alloc::vec![block(0..6, Terminator::Return(Some(1)))]);
+        assert_eq!(found, [whole]);
+        let two = [
+            block(0..2, Terminator::Jmp(1)),
+            block(2..6, Terminator::Return(Some(5))),
+        ];
+        assert_eq!(loads(two.to_vec()).0, [whole]);
     }
 
     /// A lane load an insert takes as a double is read by no instruction as

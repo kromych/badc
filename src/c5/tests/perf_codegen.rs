@@ -4065,6 +4065,25 @@ __m256i four(long long a, long long b, long long c, long long d) {\n\
     m.finish();
 }
 
+/// A vector that is loaded for some of its lanes alone is the loads of
+/// those lanes, whatever its width.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn lanes_read_of_a_loaded_vector_are_loads() {
+    const SRC: &str = "typedef int v4si __attribute__((vector_size(16)));\n\
+typedef int v8si __attribute__((vector_size(32)));\n\
+int one(const v4si *p) { v4si v = *p; return v[2]; }\n\
+int two(const v4si *p) { v4si v = *p; return v[1] + v[3]; }\n\
+int wide(const v8si *p) { v8si v = *p; return v[3] + v[6]; }\n";
+    let mut m = Misses::default();
+    for (name, arm, x86) in [("one", 2, 2), ("two", 4, 3), ("wide", 4, 3)] {
+        let (a, x) = (a64(SRC, name), x64(SRC, name));
+        m.expect(a.len() == arm, || format!("aarch64 {name}: {a:x?}"));
+        m.expect(x.len() == x86, || format!("x86-64 {name}: {x:x?}"));
+    }
+    m.finish();
+}
+
 /// The first lane written into a vector of zeros clears the others: an
 /// integer is `vmovd`, another one beside it `vpinsrd`, and a number from
 /// memory is its load. Each zero took a write of its own. Over a vector of

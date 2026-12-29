@@ -2,7 +2,7 @@
 
 use super::super::Sema;
 use super::super::comptime_val::*;
-use super::{EvalFlow, SliceEnd, in_bounds};
+use super::{EvalFlow, SliceEnd};
 use crate::zig::ast::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
@@ -166,7 +166,6 @@ impl Sema {
         span: Span,
         mut base: TypedComptime,
         idx: usize,
-        mode: super::EvalMode,
     ) -> EvalFlow {
         if base.val.targets_global() {
             base.val = ComptimeVal::RuntimeValue;
@@ -187,7 +186,7 @@ impl Sema {
                     },
                 };
                 let pointee = TypedComptime::new(p.child, val);
-                return self.eval_comptime_index(file, span, pointee, idx, mode);
+                return self.eval_comptime_index(file, span, pointee, idx);
             }
         }
         let elem_ty = match self.types.get(base.ty) {
@@ -246,44 +245,6 @@ impl Sema {
                 format!("comptime index {idx} out of bounds (len {})", elems.len()),
             );
             return EvalFlow::Err;
-        }
-        // Under @TypeOf an element's type and alignment need no read of
-        // the underlying storage. Still check any bounds the type gives.
-        if mode.type_only {
-            let bounds = match self.types.get(base.ty) {
-                TypeKind::Array(a) => Some((a.len, a.sentinel)),
-                TypeKind::Pointer(p) => match p.size {
-                    PtrSize::One => match self.types.get(p.child) {
-                        TypeKind::Array(a) => Some((a.len, a.sentinel)),
-                        _ => return EvalFlow::Err,
-                    },
-                    PtrSize::Slice => match base.val {
-                        ComptimeVal::Slice { len, .. } => Some((len as u64, p.sentinel)),
-                        _ => None,
-                    },
-                    PtrSize::Many | PtrSize::C if matches!(base.val, ComptimeVal::Undef) => {
-                        self.err(
-                            file,
-                            span,
-                            "use of undefined value here causes illegal behavior",
-                        );
-                        return EvalFlow::Err;
-                    }
-                    _ => None,
-                },
-                _ => return EvalFlow::Err,
-            };
-            if let Some((len, sentinel)) = bounds
-                && !in_bounds(idx, len, sentinel)
-            {
-                self.err(
-                    file,
-                    span,
-                    format!("index {idx} outside array of length {len}"),
-                );
-                return EvalFlow::Err;
-            }
-            return EvalFlow::Value(TypedComptime::new(elem_ty, ComptimeVal::RuntimeValue));
         }
         EvalFlow::Err
     }

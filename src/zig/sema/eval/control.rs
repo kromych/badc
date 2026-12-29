@@ -4,8 +4,8 @@ use super::super::EvalSite;
 use super::super::comptime_val::*;
 use super::super::layout::LayoutReason;
 use super::super::switch_cover::CheckedProng;
-use super::super::{ComptimePlace, ComptimeSwitch, Peer, ResultLoc, Sema};
-use super::{DeferItem, EvalFlow, EvalFrame, LocalSlot, TypedExit};
+use super::super::{ComptimeSwitch, Peer, ResultLoc, Sema};
+use super::{DeferItem, EvalFlow, EvalFrame, HeldOperand, LocalSlot, TypedExit};
 use crate::zig::ast::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
@@ -231,10 +231,10 @@ impl Sema {
                             ) {
                                 continue;
                             }
-                            let Some((slot, path, dst_ty)) =
-                                self.comptime_store_place(file, cid, frame, *le)
-                            else {
-                                return EvalFlow::Err;
+                            let place = self.store_place((file, cid), frame, *le);
+                            let (slot, path, dst_ty) = match place {
+                                Ok(place) => place,
+                                Err(flow) => return flow,
                             };
                             let c = self.coerce_comptime(
                                 file,
@@ -265,38 +265,25 @@ impl Sema {
                         other => other,
                     };
                 }
-                // Under `@TypeOf` a store to a run-time place has no effect.
-                if frame.mode.type_only
-                    && self
-                        .resolve_comptime_lvalue(file, cid, frame, *lhs)
-                        .is_none()
+                let place = match self.eval_ref((file, cid), frame, *lhs, true, None) {
+                    Ok(place) => place,
+                    Err(flow) => return flow,
+                };
+                let rhs_ty = self.compound_operand_type(*op, self.referent_ty(&place));
+                // In an `@TypeOf` operand, a store to a place that only the
+                // run time has has no effect.
+                if frame.mode.type_only && self.run_time_attrs(&place).is_some_and(|a| !a.is_const)
                 {
-                    let place = match self.eval_addr_of(file, cid, frame, *lhs, None) {
-                        EvalFlow::Value(v) => v,
-                        other => return other,
-                    };
-                    let (dst_ty, is_const) = match self.types.get(place.ty) {
-                        TypeKind::Pointer(p) => (p.child, p.is_const),
-                        _ => return EvalFlow::Err,
-                    };
-                    if is_const {
-                        let span = self.expr_span(file, *lhs);
-                        self.err(file, span, "cannot assign to constant");
-                        return EvalFlow::Err;
-                    }
-                    let rhs_ty = self.compound_operand_type(*op, dst_ty);
                     return match self.eval_expr_flow(file, cid, frame, *rhs, rhs_ty) {
                         EvalFlow::Value(_) => {
                             EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
                         }
-                        other => other,
+                        flow => flow,
                     };
                 }
-                let Some((slot, path, dst_ty)) = self.comptime_store_place(file, cid, frame, *lhs)
-                else {
+                let Some((slot, path, dst_ty)) = self.writable((file, *lhs), place) else {
                     return EvalFlow::Err;
                 };
-                let rhs_ty = self.compound_operand_type(*op, dst_ty);
                 let rhs_val = match self.eval_expr_flow(file, cid, frame, *rhs, rhs_ty) {
                     EvalFlow::Value(v) => v,
                     other => return other,
@@ -396,18 +383,13 @@ impl Sema {
         else_capture: Option<&Capture>,
         else_expr: Option<ExprId>,
         rl: &ResultLoc,
-        by_ref: bool,
     ) -> EvalFlow {
-        let branch = |s: &mut Self, frame: &mut EvalFrame, e| {
-            if by_ref {
-                s.eval_addr_of(file, cid, frame, e, rl.ty())
-            } else {
-                s.eval_flow_in(file, cid, frame, e, rl, false)
-            }
-        };
-        let cv = match self.eval_expr_flow(file, cid, frame, cond, None) {
-            EvalFlow::Value(v) => self.null_tested(v),
-            other => return other,
+        let branch =
+            |s: &mut Self, frame: &mut EvalFrame, e| s.eval_flow_in(file, cid, frame, e, rl, false);
+        let by_ref = capture.is_some_and(|c| c.is_ptr);
+        let (cv, held) = match self.eval_operand((file, cid), frame, cond, by_ref, None) {
+            Ok((v, held)) => (self.null_tested(v), held),
+            Err(flow) => return flow,
         };
         if !self.check_condition(file, cond, cv.ty, capture, else_capture) {
             return EvalFlow::Err;
@@ -415,7 +397,7 @@ impl Sema {
         let cv = self.capture_condition(cv, capture);
         if frame.mode.type_only && matches!(cv.val, ComptimeVal::RuntimeValue) {
             let branches = [(Some(then_expr), capture), (else_expr, else_capture)];
-            return self.typeof_branches(file, cid, frame, cv.ty, &branches, rl.ty());
+            return self.typeof_branches(file, cid, frame, cv.ty, &branches, rl);
         }
         if self.runtime_cond(file, cond, &cv) {
             return EvalFlow::Err;
@@ -431,10 +413,7 @@ impl Sema {
                     frame.push_scope();
                     if let Some(cap) = capture {
                         let step = (cv.ty, Some(ComptimePathStep::Payload));
-                        let place = (cap.is_ptr)
-                            .then(|| self.operand_place(file, cid, frame, cond))
-                            .flatten();
-                        let bound = self.bind_payload(cap.is_ptr, place, step, inner_ty, *inner);
+                        let bound = self.bind_payload(cap.is_ptr, held, step, inner_ty, *inner);
                         frame.insert(cap.name.clone(), LocalSlot::Const(bound));
                     }
                     let r = branch(self, frame, then_expr);
@@ -454,10 +433,7 @@ impl Sema {
                     frame.push_scope();
                     if let Some(cap) = capture {
                         let step = (cv.ty, Some(ComptimePathStep::Payload));
-                        let place = (cap.is_ptr)
-                            .then(|| self.operand_place(file, cid, frame, cond))
-                            .flatten();
-                        let bound = self.bind_payload(cap.is_ptr, place, step, payload, *inner);
+                        let bound = self.bind_payload(cap.is_ptr, held, step, payload, *inner);
                         frame.insert(cap.name.clone(), LocalSlot::Const(bound));
                     }
                     let r = branch(self, frame, then_expr);
@@ -508,7 +484,7 @@ impl Sema {
         frame: &mut EvalFrame,
         cond_ty: TypeId,
         branches: &[(Option<ExprId>, Option<&Capture>); 2],
-        target_ty: Option<TypeId>,
+        rl: &ResultLoc,
     ) -> EvalFlow {
         let (then_ty, else_ty) = match self.types.get(cond_ty) {
             TypeKind::Optional(inner) => (*inner, TypeId::VOID),
@@ -522,7 +498,7 @@ impl Sema {
                 continue;
             };
             let captured = self.typed_capture(cap, cap_ty);
-            let flow = self.eval_branch((file, cid), frame, captured, body, target_ty);
+            let flow = self.eval_branch((file, cid), frame, captured, body, rl);
             if let Err(stop) = self.typed_branch(file, frame, body, flow, &mut peers) {
                 return stop;
             }
@@ -547,13 +523,13 @@ impl Sema {
         frame: &mut EvalFrame,
         captured: impl IntoIterator<Item = TypedBinding>,
         body: ExprId,
-        target_ty: Option<TypeId>,
+        rl: &ResultLoc,
     ) -> EvalFlow {
         frame.push_scope();
         for (name, value) in captured {
             frame.insert(name, LocalSlot::Const(value));
         }
-        let flow = self.eval_expr_flow(file, cid, frame, body, target_ty);
+        let flow = self.eval_flow_in(file, cid, frame, body, rl, false);
         frame.pop_scope();
         flow
     }
@@ -598,7 +574,8 @@ impl Sema {
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
         let mut peers = vec![Peer::typed(payload, Some(self.expr_span(file, lhs)))];
-        let flow = self.eval_branch((file, cid), frame, captured, rhs, target_ty);
+        let rl = ResultLoc::of(target_ty);
+        let flow = self.eval_branch((file, cid), frame, captured, rhs, &rl);
         match self.typed_branch(file, frame, rhs, flow, &mut peers) {
             Ok(()) => self.typed_peers(file, &peers),
             Err(stop) => stop,
@@ -734,7 +711,7 @@ impl Sema {
         let mut unused = Vec::new();
         let mut flows = Ok(());
         if let Some((body, cont, captured)) = body {
-            let flow = self.eval_branch((file, cid), frame, captured, body, None);
+            let flow = self.eval_branch((file, cid), frame, captured, body, &ResultLoc::None);
             let flow = self.used_result(file, body, flow);
             flows = self.typed_branch(file, frame, body, flow, &mut unused);
             if let (Ok(()), Some(cont)) = (&flows, cont) {
@@ -749,7 +726,8 @@ impl Sema {
         }
         match end {
             Some((Some(e), failed)) => {
-                let flow = self.eval_branch((file, cid), frame, failed, e, target_ty);
+                let rl = ResultLoc::of(target_ty);
+                let flow = self.eval_branch((file, cid), frame, failed, e, &rl);
                 if let Err(stop) = self.typed_branch(file, frame, e, flow, &mut peers) {
                     return stop;
                 }
@@ -766,10 +744,9 @@ impl Sema {
         &mut self,
         (file, cid): (FileId, ContainerId),
         frame: &mut EvalFrame,
-        cond_expr: ExprId,
         (prongs, checked): (&[SwitchProng], &[CheckedProng]),
         cond: &TypedComptime,
-        target_ty: Option<TypeId>,
+        rl: &ResultLoc,
     ) -> EvalFlow {
         let mut peers = Vec::new();
         for (index, prong) in prongs.iter().enumerate() {
@@ -778,10 +755,9 @@ impl Sema {
                 let operand = TypedComptime::new(cond.ty, operand);
                 let mut captured = Vec::new();
                 if let Some(cap) = prong.capture.as_ref().filter(named) {
-                    let site = (file, cid);
                     let at = (checked, index);
-                    let v =
-                        self.switch_payload(site, frame, (cond_expr, None), at, prong, &operand);
+                    let held = HeldOperand::TEMPORARY;
+                    let v = self.switch_payload(file, held, at, prong, &operand);
                     captured.push((cap.name.clone(), v));
                 }
                 if let Some(cap) = prong.tag_capture.as_ref().filter(named) {
@@ -794,7 +770,7 @@ impl Sema {
                     }
                     captured.push((cap.name.clone(), tag));
                 }
-                let flow = self.eval_branch((file, cid), frame, captured, prong.body, target_ty);
+                let flow = self.eval_branch((file, cid), frame, captured, prong.body, rl);
                 if let Err(stop) = self.typed_branch(file, frame, prong.body, flow, &mut peers) {
                     return stop;
                 }
@@ -826,9 +802,10 @@ impl Sema {
                 self.err(file, span, "comptime evaluation exceeded branch quota");
                 return EvalFlow::Err;
             }
-            let cv = match self.eval_expr_flow(file, cid, frame, cond, None) {
-                EvalFlow::Value(v) => self.null_tested(v),
-                other => return other,
+            let by_ref = capture.is_some_and(|c| c.is_ptr);
+            let (cv, held) = match self.eval_operand((file, cid), frame, cond, by_ref, None) {
+                Ok((v, held)) => (self.null_tested(v), held),
+                Err(flow) => return flow,
             };
             if !self.check_condition(file, cond, cv.ty, capture, else_capture) {
                 return EvalFlow::Err;
@@ -875,8 +852,10 @@ impl Sema {
                 return EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
             }
             frame.push_scope();
-            if let (Some(cap), Some(val)) = (capture, cap_val) {
-                frame.insert(cap.name.clone(), LocalSlot::Const(val));
+            if let (Some(cap), Some(v)) = (capture, cap_val) {
+                let step = (cv.ty, Some(ComptimePathStep::Payload));
+                let bound = self.bind_payload(cap.is_ptr, held, step, v.ty, v.val);
+                frame.insert(cap.name.clone(), LocalSlot::Const(bound));
             }
             let bf = self.eval_expr_flow(file, cid, frame, body, None);
             let bf = self.used_result(file, body, bf);
@@ -1110,11 +1089,13 @@ impl Sema {
         label: Option<&str>,
         cond_expr: ExprId,
         prongs: &[SwitchProng],
-        target_ty: Option<TypeId>,
+        rl: &ResultLoc,
     ) -> EvalFlow {
-        let mut cur_cond = match self.eval_expr_flow(file, cid, frame, cond_expr, None) {
-            EvalFlow::Value(v) => v,
-            other => return other,
+        let by_ref = (prongs.iter()).any(|p| p.capture.as_ref().is_some_and(|c| c.is_ptr));
+        let operand = self.eval_operand((file, cid), frame, cond_expr, by_ref, None);
+        let (mut cur_cond, mut held) = match operand {
+            Ok(operand) => operand,
+            Err(flow) => return flow,
         };
         let site = EvalSite {
             file,
@@ -1125,54 +1106,45 @@ impl Sema {
         if frame.mode.type_only && matches!(cur_cond.val, ComptimeVal::RuntimeValue) {
             frame.enter(label, false);
             let arms = (prongs, checked.as_slice());
-            let flow =
-                self.typeof_prongs((file, cid), frame, cond_expr, arms, &cur_cond, target_ty);
+            let flow = self.typeof_prongs((file, cid), frame, arms, &cur_cond, rl);
             return self.with_breaks(file, frame, cond_expr, flow);
         }
-        let mut place = self.operand_place(file, cid, frame, cond_expr);
+        let arms = (prongs, checked.as_slice());
         let Some(label) = label else {
             return self.eval_switch_prongs(
-                file,
-                cid,
+                (file, cid),
                 frame,
-                (cond_expr, place.clone()),
-                (prongs, &checked),
+                cond_expr,
+                held,
+                arms,
                 cur_cond,
-                target_ty,
+                rl,
             );
         };
         let operand_ty = cur_cond.ty;
         self.comptime_switches.push(ComptimeSwitch {
             label: String::from(label),
             operand_ty,
-            place: None,
+            by_ref,
+            held: None,
         });
+        self.comptime_blocks.push((String::from(label), rl.clone()));
         let res = loop {
-            let flow = self.eval_switch_prongs(
-                file,
-                cid,
-                frame,
-                (cond_expr, place.clone()),
-                (prongs, &checked),
-                cur_cond,
-                target_ty,
-            );
-            place = self
-                .comptime_switches
-                .last_mut()
-                .and_then(|sw| sw.place.take());
+            let flow =
+                self.eval_switch_prongs((file, cid), frame, cond_expr, held, arms, cur_cond, rl);
+            let next = self.comptime_switches.last_mut();
+            held = (next.and_then(|sw| sw.held.take())).unwrap_or(HeldOperand::TEMPORARY);
             match flow {
                 EvalFlow::Continue {
                     label: cl,
                     value: Some(next_val),
                 } if cl.as_deref() == Some(label) => {
                     self.eval_steps += 1;
+                    let span = self.expr_span(file, cond_expr);
                     if self.eval_steps > self.eval_quota {
-                        let span = self.expr_span(file, cond_expr);
                         self.err(file, span, "comptime evaluation exceeded branch quota");
                         break EvalFlow::Err;
                     }
-                    let span = self.expr_span(file, cond_expr);
                     cur_cond = self.coerce_comptime(file, span, next_val, operand_ty);
                 }
                 EvalFlow::Break { label: bl, value } if bl.as_deref() == Some(label) => {
@@ -1181,6 +1153,7 @@ impl Sema {
                 other => break other,
             }
         };
+        self.comptime_blocks.pop();
         self.comptime_switches.pop();
         res
     }
@@ -1189,9 +1162,8 @@ impl Sema {
     /// prong of a tagged union captures the selected field.
     pub(in crate::zig::sema) fn switch_payload(
         &mut self,
-        (file, cid): (FileId, ContainerId),
-        frame: &mut EvalFrame,
-        (expr, place): (ExprId, Option<ComptimePlace>),
+        file: FileId,
+        held: HeldOperand,
         (checked, index): (&[CheckedProng], usize),
         prong: &SwitchProng,
         cond: &TypedComptime,
@@ -1238,7 +1210,8 @@ impl Sema {
             Some(ComptimePathStep::Field(i)) => Some(i),
             _ => None,
         };
-        let mut result = self.bind_payload(by_ptr, place.clone(), (cond.ty, step), ty, val);
+        let attrs = held.attrs;
+        let mut result = self.bind_payload(by_ptr, held, (cond.ty, step), ty, val);
         // A capture of several fields has the type of them all.
         let at = prong.capture.as_ref().map_or(prong.span, |c| c.span);
         let group = match prong.is_inline {
@@ -1254,16 +1227,6 @@ impl Sema {
                 false => result,
             };
         }
-        let attrs = match place {
-            Some((_, _, attrs)) => attrs,
-            None if self.is_plain_place(file, expr) => {
-                self.runtime_place_attrs(file, cid, frame, expr)
-            }
-            None => PlaceAttrs {
-                is_const: true,
-                ..Default::default()
-            },
-        };
         let Some(i) = field else {
             result.ty = self.types.place_ptr(ty, attrs);
             return result;
@@ -1279,30 +1242,13 @@ impl Sema {
         result
     }
 
-    /// The comptime object and the path in it that the operand `e` of a
-    /// capturing `if`, `switch` or `continue` names, when `e` is a place with
-    /// no call in it.
-    pub(super) fn operand_place(
-        &mut self,
-        file: FileId,
-        cid: ContainerId,
-        frame: &mut EvalFrame,
-        e: ExprId,
-    ) -> Option<ComptimePlace> {
-        if !self.is_plain_place(file, e) {
-            return None;
-        }
-        let (slot, path, _, attrs) = self.resolve_place(file, cid, frame, e, true)?;
-        Some((slot, path, attrs))
-    }
-
     /// What a capture binds to `val`, of type `ty`, which `step` reaches in
-    /// an operand of type `holder` at `place`: the value, or for a `|*x|`
+    /// the operand `held` of type `holder`: the value, or for a `|*x|`
     /// capture (`by_ptr`) a pointer to it there, else to a constant copy.
     pub(in crate::zig::sema) fn bind_payload(
         &mut self,
         by_ptr: bool,
-        place: Option<ComptimePlace>,
+        held: HeldOperand,
         (holder, step): (TypeId, Option<ComptimePathStep>),
         ty: TypeId,
         val: ComptimeVal,
@@ -1310,19 +1256,19 @@ impl Sema {
         if !by_ptr {
             return TypedComptime::new(ty, val);
         }
-        let attrs = PlaceAttrs {
-            is_const: place.as_ref().is_none_or(|p| p.2.is_const),
-            ..Default::default()
-        };
         let attrs = match (step.clone(), self.types.get(holder)) {
             (Some(ComptimePathStep::Field(i)), TypeKind::Union(_)) => {
-                self.types.field_place(attrs, holder, i)
+                self.types.field_place(held.attrs, holder, i)
             }
-            _ => attrs,
+            (Some(ComptimePathStep::Payload), _) => PlaceAttrs {
+                align: None,
+                ..held.attrs
+            },
+            _ => held.attrs,
         };
         let pty = self.types.place_ptr(ty, attrs);
-        let ptr = match place {
-            Some((slot, mut path, _)) => {
+        let ptr = match held.place {
+            Some((slot, mut path)) => {
                 path.extend(step);
                 ComptimePtr::Slot {
                     slot,
@@ -1338,45 +1284,18 @@ impl Sema {
         TypedComptime::new(pty, ComptimeVal::Ptr(ptr))
     }
 
-    /// Whether `e` names a place with no call in it, so that resolving it
-    /// again evaluates nothing twice.
-    fn is_plain_place(&self, file: FileId, mut e: ExprId) -> bool {
-        loop {
-            let kind = &self.files[file.0 as usize].ast.expr(e).kind;
-            if let Some(operand) = kind.unwrapped() {
-                e = operand;
-                continue;
-            }
-            match kind {
-                ExprKind::Ident(_) => return true,
-                ExprKind::Field { base, .. } | ExprKind::Deref(base) => e = *base,
-                ExprKind::Index { base, index } => {
-                    let ast = &self.files[file.0 as usize].ast;
-                    if !matches!(
-                        ast.expr(*index).kind,
-                        ExprKind::Ident(_) | ExprKind::IntLit(_)
-                    ) {
-                        return false;
-                    }
-                    e = *base;
-                }
-                _ => return false,
-            }
-        }
-    }
-
     /// Evaluates the prong of `prongs` that `cur_cond` selects, the value of
-    /// the operand `cond.0`, at `cond.1` where it is a comptime variable's.
+    /// the operand `cond_expr`, which is `held` where the captures point.
     #[allow(clippy::too_many_arguments)]
     fn eval_switch_prongs(
         &mut self,
-        file: FileId,
-        cid: ContainerId,
+        (file, cid): (FileId, ContainerId),
         frame: &mut EvalFrame,
-        (cond_expr, place): (ExprId, Option<ComptimePlace>),
+        cond_expr: ExprId,
+        held: HeldOperand,
         (prongs, checked): (&[SwitchProng], &[CheckedProng]),
         cur_cond: TypedComptime,
-        target_ty: Option<TypeId>,
+        rl: &ResultLoc,
     ) -> EvalFlow {
         if cur_cond.val.holds_runtime() && !frame.mode.type_only {
             let span = self.expr_span(file, cond_expr);
@@ -1393,14 +1312,7 @@ impl Sema {
         if let Some(ref cap) = prong.capture
             && cap.name != "_"
         {
-            let cap_val = self.switch_payload(
-                (file, cid),
-                frame,
-                (cond_expr, place),
-                (checked, idx),
-                prong,
-                &cur_cond,
-            );
+            let cap_val = self.switch_payload(file, held, (checked, idx), prong, &cur_cond);
             frame.insert(cap.name.clone(), LocalSlot::Const(cap_val));
         }
         if let Some(tcap) = prong.tag_capture.as_ref().map(|c| &c.name)
@@ -1409,7 +1321,7 @@ impl Sema {
             let tag_val = self.switch_tag(&cur_cond);
             frame.insert(tcap.clone(), LocalSlot::Const(tag_val));
         }
-        let res = self.eval_expr_flow(file, cid, frame, prong.body, target_ty);
+        let res = self.eval_flow_in(file, cid, frame, prong.body, rl, false);
         frame.pop_scope();
         res
     }

@@ -7,7 +7,6 @@ use super::{EvalFlow, EvalFrame, EvalMode, EvalStop, LocalSlot, const_env};
 use crate::zig::ast::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
-use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -319,9 +318,13 @@ impl Sema {
             };
         }
         if let ExprKind::Field { base, name, .. } = ce.kind {
-            let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
-                EvalFlow::Value(v) => v,
-                other => return other,
+            let receiver = match self.eval_ref((file, cid), frame, base, false, None) {
+                Ok(r) => r,
+                Err(flow) => return flow,
+            };
+            let base_val = match self.read_ref(frame.mode, receiver.clone()) {
+                Ok(v) => v,
+                Err(flow) => return flow,
             };
             // Namespace call: `Mod.func(...)` (base is `Type`).
             if base_val.ty == TypeId::TYPE {
@@ -373,40 +376,7 @@ impl Sema {
                     let self_arg = if needs_ptr
                         && !matches!(self.types.get(base_val.ty), TypeKind::Pointer(_))
                     {
-                        if let Some((slot, path, elem_ty, attrs)) =
-                            self.resolve_var_place(file, cid, frame, base)
-                        {
-                            let pty = self.types.place_ptr(elem_ty, attrs);
-                            TypedComptime::new(
-                                pty,
-                                ComptimeVal::Ptr(ComptimePtr::Slot {
-                                    slot,
-                                    path,
-                                    offset: 0,
-                                }),
-                            )
-                        } else if let Some((id, offset, ty, attrs)) =
-                            self.resolve_comptime_global_lvalue(file, cid, frame, base)
-                        {
-                            // A global receiver is its own place, not a copy.
-                            let pty = self.types.place_ptr(ty, attrs);
-                            TypedComptime::new(pty, self.global_addr(id, offset))
-                        } else if self.in_runtime_local(file, frame, base) {
-                            // An implicit address in a method call has the
-                            // same qualifiers as an explicit `&receiver`.
-                            let attrs = self.runtime_place_attrs(file, cid, frame, base);
-                            let pty = self.types.place_ptr(base_val.ty, attrs);
-                            TypedComptime::new(pty, ComptimeVal::RuntimeValue)
-                        } else {
-                            let pty = self.types.intern_one_ptr(base_val.ty, true);
-                            TypedComptime::new(
-                                pty,
-                                ComptimeVal::Ptr(ComptimePtr::Const {
-                                    val: Box::new(base_val.val),
-                                    ty: base_val.ty,
-                                }),
-                            )
-                        }
+                        self.ref_address(receiver)
                     } else if !needs_ptr
                         && matches!(self.types.get(base_val.ty), TypeKind::Pointer(_))
                     {

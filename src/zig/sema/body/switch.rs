@@ -3,6 +3,7 @@
 use super::super::EvalSite;
 use super::super::Peer;
 use super::super::comptime_val::*;
+use super::super::eval::HeldOperand;
 use super::super::switch_cover::{CheckedProng, SelectedField};
 use super::{FnAnalyzer, LocalEntry, ResultLoc, Scope, SwitchArmOperand, take_sole_constant};
 use crate::badc_codegen::bigint::BigInt;
@@ -68,7 +69,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         let checked = self.sema.check_switch_items(site, cond_ty, prongs, &env);
         if let Some(cv) = self.known_operand(&cond)
-            && let Some((index, cond_expr, cv)) =
+            && let Some((index, taken, cv)) =
                 self.known_prong(label, (cond_expr, cv), prongs, &checked)
         {
             let p = &prongs[index];
@@ -82,15 +83,12 @@ impl<'a> FnAnalyzer<'a> {
             if let Some(ref cap) = p.capture
                 && cap.name != "_"
             {
-                let mut frame = super::super::eval::EvalFrame::new(&env);
-                let cap_v = self.sema.switch_payload(
-                    (self.file, self.cid),
-                    &mut frame,
-                    (cond_expr, None),
-                    (&checked, index),
-                    p,
-                    &cv,
-                );
+                let mut held = HeldOperand::TEMPORARY;
+                if has_ptr_cap && taken == cond_expr {
+                    held.attrs = self.place_attrs(&cond);
+                }
+                let at = (checked.as_slice(), index);
+                let cap_v = self.sema.switch_payload(self.file, held, at, p, &cv);
                 self.bind_local(cap.name.clone(), LocalEntry::Comptime(cap_v));
             }
             if let Some(tname) = p.tag_capture.as_ref().map(|c| &c.name)

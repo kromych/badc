@@ -297,17 +297,15 @@ pub struct ContainerData {
     pub backing_expr: Option<ExprId>,
 }
 
-/// A labeled `switch` the evaluator is in: its label, its operand's type,
-/// and the place of the operand a `continue` to it gave, where one did.
-pub struct ComptimeSwitch {
-    pub label: String,
-    pub operand_ty: TypeId,
-    pub place: Option<ComptimePlace>,
+/// A labeled `switch` the evaluator is in.
+struct ComptimeSwitch {
+    label: String,
+    operand_ty: TypeId,
+    /// Whether a prong captures the operand by reference.
+    by_ref: bool,
+    /// Where the operand is that a `continue` to it gave, when one did.
+    held: Option<eval::HeldOperand>,
 }
-
-/// A comptime variable's slot, a path to a place in its value, and the
-/// qualifiers of a pointer to that place.
-pub type ComptimePlace = (u32, Vec<comptime_val::ComptimePathStep>, PlaceAttrs);
 
 /// Cached `std.builtin.Type` layout built once on demand by `@typeInfo`.
 pub type ContainerMemoKey = (
@@ -432,10 +430,10 @@ pub struct Sema {
     export_aliases: Vec<crate::zig::hir::HirExportAlias>,
     /// The labeled switches under comptime evaluation, innermost last, with
     /// their operand types: the result type of a `continue` operand.
-    pub comptime_switches: Vec<ComptimeSwitch>,
+    comptime_switches: Vec<ComptimeSwitch>,
     /// The labeled blocks being evaluated, with the result type their
     /// `break`s' operands take.
-    pub comptime_blocks: Vec<(String, Option<TypeId>)>,
+    comptime_blocks: Vec<(String, ResultLoc)>,
     /// `std.lang.Type`, once `@typeInfo` has looked it up.
     pub type_info_ty: Option<TypeId>,
     pub next_label_id: u32,

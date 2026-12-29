@@ -2,6 +2,7 @@
 
 use super::super::Peer;
 use super::super::comptime_val::*;
+use super::super::eval::HeldOperand;
 use super::{
     BreakOperandFn, FnAnalyzer, LocalEntry, ResultLoc, Scope, after_effects, comptime_number,
     known_bool, leaves_inline_iteration, literal_val, take_constant,
@@ -469,9 +470,13 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 self.scopes.push(Scope::new());
                 if let Some(cap) = bind {
-                    let v = self
-                        .sema
-                        .bind_payload(cap.is_ptr, None, (cv.ty, None), ty, val);
+                    let v = self.sema.bind_payload(
+                        cap.is_ptr,
+                        HeldOperand::TEMPORARY,
+                        (cv.ty, None),
+                        ty,
+                        val,
+                    );
                     self.bind_local(cap.name.clone(), LocalEntry::Comptime(v));
                 }
                 let res = self.check_expr_rl(taken, rl);
@@ -484,7 +489,7 @@ impl<'a> FnAnalyzer<'a> {
                     if let Some(cap) = capture {
                         let v = self.sema.bind_payload(
                             cap.is_ptr,
-                            None,
+                            HeldOperand::TEMPORARY,
                             (cv.ty, None),
                             inner_ty,
                             *inner,

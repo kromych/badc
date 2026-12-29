@@ -15652,6 +15652,8 @@ fn order() u32 {
     return bad;
 }
 pub fn main() u8 {
+    const known = comptime order();
+    if (known != 0) return 1;
     const bad = order();
     return if (bad > 255) 255 else @intCast(bad);
 }
@@ -15713,6 +15715,104 @@ pub fn main() u8 {
     );
     let texts: Vec<_> = errs.iter().map(|e| e.message.as_str()).collect();
     assert_eq!(texts, ["capture group with incompatible types"]);
+}
+
+/// AstGen takes the operand of a store, `&`, a pointer capture, and a method
+/// call by reference: a comptime one, too, is evaluated once, in the order it
+/// is written, and gives the place that its branches, `try`, or `catch` select.
+#[test]
+fn a_comptime_operand_is_evaluated_to_its_place_once() {
+    let src = r#"
+const E = error{ Gone, Left };
+const Trace = struct {
+    s: [8]u8 = @splat(0),
+    n: usize = 0,
+    fn at(t: *Trace, k: u8, v: usize) usize {
+        t.s[t.n] = k;
+        t.n += 1;
+        return v;
+    }
+    fn is(t: *const Trace, want: []const u8) bool {
+        for (want, 0..) |k, i| if (t.s[i] != k) return false;
+        return t.n == want.len;
+    }
+};
+const C = struct {
+    n: u8 = 1,
+    a: [3]u8 = .{ 1, 2, 3 },
+    fn part(c: *C, t: *Trace) *C {
+        _ = t.at('p', 0);
+        return c;
+    }
+    fn sum(c: C) u32 {
+        return @as(u32, c.n) * 1000 + @as(u32, c.a[0]) * 100 + @as(u32, c.a[1]) * 10 + c.a[2];
+    }
+};
+const U = union(enum) { c: C, b: u8 };
+const W = struct { c: C = .{}, o: ?C = .{ .n = 2 }, r: E!C = .{ .n = 3 }, u: U = .{ .c = .{} } };
+const known: C = .{ .n = 6 };
+fn swap(x: *u8, y: *u8) void {
+    const t = x.*;
+    x.* = y.*;
+    y.* = t;
+}
+fn stores(t: bool, i: usize) E!u32 {
+    var w: W = .{};
+    (if (t) (try w.r) else w.c).n = 30;
+    (switch (i) { 0 => w.c, else => (w.o orelse return error.Left) }).a[i] = 7;
+    (pick: { if (!t) break :pick w.c; break :pick (w.r catch return error.Left); }).a[i] = 5;
+    swap(&w.c.n, &(if (t) w.o.? else w.c).n);
+    if ((if (t) w.o else w.o)) |*v| v.a[0] = 4;
+    if ((if (t) w.r else w.r)) |*v| { v.a[2] = 8; } else |_| {}
+    switch ((if (t) w.u else w.u)) { .c => |*v| v.n = 6, .b => {} }
+    var sum = w.c.sum() + w.o.?.sum() * 3 + (try w.r).sum() * 7 + w.u.c.sum() * 11;
+    while (w.o) |*v| {
+        v.n += 1;
+        sum += v.n;
+        if (v.n > 4) w.o = null;
+    }
+    w.r = error.Gone;
+    (w.r catch w.c).a[1] = 9;
+    return sum + w.c.sum();
+}
+fn leaves() E!u32 {
+    var w: W = .{};
+    w.r = error.Gone;
+    (w.r catch return error.Left).n = 4;
+    return 0;
+}
+fn order() u32 {
+    var bad: u32 = 0;
+    var t: Trace = .{};
+    var l = [2][2]C{ .{ .{}, .{} }, .{ .{}, .{} } };
+    l[t.at('a', 1)][t.at('b', 0)].a[t.at('c', 2)] = @intCast(t.at('d', 9));
+    if (!t.is("abcd") or l[1][0].a[2] != 9) bad |= 1;
+    t = .{};
+    l[t.at('a', 0)][t.at('b', 1)].part(&t).n += @intCast(t.at('c', 4));
+    if (!t.is("abpc") or l[0][1].n != 5) bad |= 2;
+    t = .{};
+    swap(&l[t.at('a', 0)][t.at('b', 1)].n, &l[t.at('c', 1)][t.at('d', 0)].a[t.at('e', 2)]);
+    if (!t.is("abcde") or l[0][1].n != 9 or l[1][0].a[2] != 5) bad |= 4;
+    t = .{};
+    const s = l[t.at('a', 1)][t.at('b', 0)..][t.at('c', 0)].a[t.at('d', 1)..];
+    s[t.at('e', 1)] = 6;
+    if (!t.is("abcde") or l[1][0].a[2] != 6) bad |= 8;
+    if (&known != &(if (bad == 0) known else l[0][0])) bad |= 16;
+    return bad;
+}
+var yes = true;
+var one: usize = 1;
+pub fn main() u8 {
+    const c = comptime stores(true, 1) catch 0;
+    const r = stores(yes, one) catch 1;
+    if (c != r) return 100;
+    if (c != 287208) return 103;
+    if ((comptime leaves()) != error.Left or leaves() != error.Left) return 101;
+    if (comptime order() != 0) return 102;
+    return @intCast(order());
+}
+"#;
+    run_zig_both(src, 0);
 }
 
 /// `@as(T, place)` is a value: a reference to it is one to a constant of its

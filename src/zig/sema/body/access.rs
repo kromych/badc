@@ -786,13 +786,10 @@ impl<'a> FnAnalyzer<'a> {
             return None;
         }
         let sentinel = if let Some(s) = sent {
-            let EvalFlow::Value(actual) = self.sema.eval_comptime_index(
-                self.file,
-                span,
-                base.clone(),
-                end,
-                super::EvalMode::FOLD,
-            ) else {
+            let EvalFlow::Value(actual) =
+                self.sema
+                    .eval_comptime_index(self.file, span, base.clone(), end)
+            else {
                 return None;
             };
             let expected = self.sema.types.sentinel_val(s);
@@ -1194,13 +1191,7 @@ impl<'a> FnAnalyzer<'a> {
                     );
                     return Runtime(self.void_expr(span));
                 }
-                return match self.sema.eval_comptime_index(
-                    self.file,
-                    span,
-                    v,
-                    idx,
-                    super::EvalMode::COMPTIME,
-                ) {
+                return match self.sema.eval_comptime_index(self.file, span, v, idx) {
                     super::super::eval::EvalFlow::Value(value) => Fixed(value),
                     _ => Runtime(self.void_expr(span)),
                 };
@@ -1309,8 +1300,7 @@ impl<'a> FnAnalyzer<'a> {
                 .or_else(|| self.constant_operand(&b))
             && (required || !v.val.refs_comptime_var(&self.sema.heap))
             && let super::super::eval::EvalFlow::Value(cv) =
-                self.sema
-                    .eval_comptime_index(self.file, span, v, i, super::EvalMode::FOLD)
+                self.sema.eval_comptime_index(self.file, span, v, i)
             && !cv.val.holds_runtime()
         {
             return Fixed(cv);

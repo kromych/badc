@@ -140,6 +140,17 @@ pub struct PlaceAttrs {
     pub packed: Option<PackedOffset>,
 }
 
+impl PlaceAttrs {
+    /// Those of a constant with its type's alignment.
+    pub const CONSTANT: Self = Self {
+        is_const: true,
+        is_volatile: false,
+        is_allowzero: false,
+        align: None,
+        packed: None,
+    };
+}
+
 /// Where a bit pointer's child lies in the integer that holds it, Zig's
 /// `packed_offset`: `*align(A:bit_offset:host_size) T`, the host size in bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]

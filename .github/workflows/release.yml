@@ -250,6 +250,8 @@ jobs:
               cp "$dir$name$ext" "dist/stage/$stage/"
               chmod +x "dist/stage/$stage/$name$ext"
               cp README.md LICENSE* "dist/stage/$stage/"
+              # Builds the packages of Cargo with the Rust frontend.
+              case "$name" in badr|badx) cp scripts/badr_cargo.py "dist/stage/$stage/" ;; esac
               if [ -n "$ext" ]; then
                 (cd dist/stage && zip -qr "../$stage.zip" "$stage")
               else

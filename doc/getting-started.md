@@ -21,9 +21,11 @@ Each [release](https://github.com/kromych/badc/releases/latest) packages
 [one archive per driver](languages.md) for Linux x86-64, Linux ARM64, macOS
 ARM64, Windows x64, and Windows ARM64. The archive name gives the driver,
 tag, and Rust target triple, for example `badz-v0.7.0-aarch64-apple-darwin.tar.gz`.
-Each archive holds the executable, `README.md`, and `LICENSE`. The all-language
-driver is called `badx` starting in 0.6.1 and `badc-x` in 0.6.0. The headers and the C runtime are built
-into the binary. A release also carries `SHA256SUMS`, and every archive and
+Each archive holds the executable, `README.md`, and `LICENSE`; those of `badr` and
+`badx` also have `badr_cargo.py`, which [builds Cargo packages](../src/rust/README.md#use).
+The all-language driver is called `badx` starting in 0.6.1 and `badc-x` in 0.6.0. The
+headers, the C runtime, and the libraries of the other languages are built into the
+binary; only Hare's standard library comes from its own tree. A release also carries `SHA256SUMS`, and every archive and
 binary has a build-provenance attestation that ties it to the release
 workflow's run: `gh attestation verify <file> --repo kromych/badc` checks
 it.
@@ -33,6 +35,7 @@ With Rust installed, build from a clone or from crates.io:
 ```sh
 cargo install --path . --features full   # from a clone of this repository
 cargo install badc --features full       # from crates.io
+cargo install badc --features "full rust"
 ```
 
 The `badc` binary requires the `full` feature. The default feature set builds

@@ -91,7 +91,10 @@ mix with C, what is checked, and the limits.
 The root of the repository has a small program in each language:
 [`hello.c`](./hello.c), [`hello.mod`](./hello.mod), [`hello.ha`](./hello.ha),
 [`hello.c3`](./hello.c3), [`hello.zig`](./hello.zig), [`hello.f90`](./hello.f90),
-and [`hello.rs`](./hello.rs). `badx` picks the frontend by the name of the file:
+and [`hello.rs`](./hello.rs). Unpack `badx` for your system from the
+[latest release](https://github.com/kromych/badc/releases/latest), or
+[build it](./doc/getting-started.md#install). It is a single file that needs nothing
+else, and it picks the frontend by the name of the source:
 
 ```sh
 badx -O hello.rs -o hello && ./hello    # a native program

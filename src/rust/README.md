@@ -22,8 +22,9 @@ dependency can name; without it, a crate can name all of them. `--extern-link`
 names a native library in the form of rustc's `-l`, which is linked if the
 program uses the crate.
 
-`scripts/badr_cargo.py` does that for the packages of Cargo: it asks Cargo for the
-crates of a target and for the results of their build scripts, and runs badc once.
+`scripts/badr_cargo.py`, which is also in the release archives of `badr` and `badx`, does
+that for the packages of Cargo: it asks Cargo for the crates of a target and for the
+results of their build scripts, and runs badc once.
 
 ```sh
 python3 scripts/badr_cargo.py build --badc badr -p hello --bin hello -o hello

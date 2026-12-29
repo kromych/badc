@@ -1415,6 +1415,45 @@ impl HirExpr {
             _ => Source::Own,
         }
     }
+
+    /// What the memory of the value is a part of.
+    pub fn extent(&self, types: &TypeTable) -> Extent {
+        if matches!(self.source(types), Source::Own | Source::Constant) {
+            return Extent::Whole;
+        }
+        match &self.kind {
+            HirExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr,
+            } => {
+                let is_raw = |e: &HirExpr| matches!(types.get(e.ty), TypeKind::Ptr { .. });
+                // `ptr::read` makes a reference of its pointer.
+                let is_cast = matches!(&expr.kind, HirExprKind::Cast { expr } if is_raw(expr));
+                match is_cast || is_raw(expr) {
+                    true => Extent::Unknown,
+                    false => Extent::Reference,
+                }
+            }
+            HirExprKind::Field { base, .. } | HirExprKind::Index { base, .. } => {
+                let is_part = types.size_of(base.ty) != types.size_of(self.ty);
+                match base.extent(types) {
+                    Extent::Whole if is_part => Extent::Part,
+                    extent => extent,
+                }
+            }
+            HirExprKind::Move(expr)
+            | HirExprKind::Cast { expr }
+            | HirExprKind::Transmute(expr)
+            | HirExprKind::Scope(expr)
+            | HirExprKind::Extended(expr) => expr.extent(types),
+            HirExprKind::Block(block) => match &block.tail {
+                Some(tail) => tail.extent(types),
+                None => Extent::Whole,
+            },
+            HirExprKind::UnionField { .. } => Extent::Unknown,
+            _ => Extent::Whole,
+        }
+    }
 }
 
 impl HirBlock {
@@ -1439,6 +1478,31 @@ pub enum Source {
     Place,
     /// Data that nobody may write.
     Constant,
+}
+
+/// What the memory of a value is a part of, as far as it can overlap that of another value with
+/// the same type in part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extent {
+    /// Of nothing: it is a variable, a temporary value, or a constant.
+    Whole,
+    /// Of a variable.
+    Part,
+    /// Of something behind a reference or in a box.
+    Reference,
+    /// Of anything: it is behind a raw pointer, or in a field of a union, which others overlap.
+    Unknown,
+}
+
+impl Extent {
+    /// Whether two values with the same type are in the same place or do not overlap.
+    pub fn is_apart_from(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Whole, _) | (_, Self::Whole) => true,
+            (Self::Unknown, _) => false,
+            _ => self == other,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

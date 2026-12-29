@@ -860,6 +860,50 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
+    /// [`Self::store_irval_to_addr`] of a value whose memory can overlap `dst` in part: all of it
+    /// is read before a part is written.
+    fn move_to_addr(&mut self, dst: ValueId, val: IrVal, ty: TypeId, packed: bool) {
+        /// So many bytes can be in registers between the reads and the writes.
+        const FEW: u64 = 64;
+        let (IrVal::Addr(src), size) = (val, self.types().size_of(ty)) else {
+            return self.store_irval_to_addr(dst, val, ty, packed);
+        };
+        if size > FEW && self.m.freestanding {
+            let own = IrVal::Addr(self.materialize_fresh_temp_addr(val, ty));
+            return self.store_irval_to_addr(dst, own, ty, packed);
+        }
+        if size > FEW {
+            let sig = CSig {
+                params: &[TY_USIZE; 3],
+                ret: TY_USIZE,
+                is_variadic: false,
+            };
+            let size = self.b.imm(size as i64);
+            self.call_c("memmove", sig, vec![dst, src, size]);
+            return;
+        }
+        let align = if packed { 1 } else { self.types().align_of(ty) };
+        let mut parts = Vec::new();
+        let mut at = 0;
+        while at < size {
+            let (width, load, store) = match size - at {
+                8.. => (8, LoadKind::I64, StoreKind::I64),
+                4.. => (4, LoadKind::U32, StoreKind::I32),
+                2.. => (2, LoadKind::U16, StoreKind::I16),
+                _ => (1, LoadKind::U8, StoreKind::I8),
+            };
+            let known = 1 << (at | align).trailing_zeros();
+            let align = if known >= width { 0 } else { known as u8 };
+            let from = self.after(src, at);
+            parts.push((at, self.b.load_at(from, load, false, align), store, align));
+            at += width;
+        }
+        for (at, part, store, align) in parts {
+            let to = self.after(dst, at);
+            self.b.store_at(to, part, store, false, align);
+        }
+    }
+
     pub(super) fn load_irval_from_slot(&mut self, slot: i64, ty: TypeId) -> IrVal {
         if slot == 0 || self.types().is_zero_sized(ty) {
             return IrVal::Void;
@@ -1571,12 +1615,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::Unary { op, expr: inner } => self.eval_unary(*op, inner, ty),
             HirExprKind::Binary { op, lhs, rhs } => self.eval_binary(*op, lhs, rhs, ty),
             HirExprKind::Assign { lhs, rhs } => {
-                let rv = self.eval_operand(rhs, lhs.may_write());
+                let is_kept = lhs.may_write();
+                let rv = self.eval_operand(rhs, is_kept);
                 if self.terminated {
                     return IrVal::Void;
                 }
                 let (laddr, packed) = self.eval_lvalue_addr(lhs);
-                self.store_irval_to_addr(laddr, rv, lhs.ty, packed);
+                let (from, to) = (rhs.extent(self.types()), lhs.extent(self.types()));
+                match is_kept || from.is_apart_from(to) {
+                    true => self.store_irval_to_addr(laddr, rv, lhs.ty, packed),
+                    false => self.move_to_addr(laddr, rv, lhs.ty, packed),
+                }
                 IrVal::Void
             }
             HirExprKind::CompoundAssign { op, lhs, rhs } => {
@@ -1677,7 +1726,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return IrVal::Void;
                 }
                 let is_unaligned = *how == WriteBy::Unaligned;
-                self.store_irval_to_addr(at, value, val.ty, is_unaligned);
+                match val.extent(self.types()) {
+                    Extent::Whole => self.store_irval_to_addr(at, value, val.ty, is_unaligned),
+                    _ => self.move_to_addr(at, value, val.ty, is_unaligned),
+                }
                 IrVal::Void
             }
             HirExprKind::VolatileRead(ptr) => self.read_volatile(ptr, ty, None),

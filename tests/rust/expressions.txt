@@ -1426,3 +1426,72 @@ fn main() {
 }
 -- prints
 [97, 98, 99, 1, 100, 255, 120, 120, 120] [] [122]
+== a copy reads its source before it writes, also where both overlap
+use std::{hint::black_box, ptr};
+
+/// What is wrong after a copy by `by` elements from the middle of the memory, for each way.
+fn distances<E: Copy + PartialEq, const N: usize>(name: &str, element: fn(usize) -> E) {
+    let ways: [(&str, fn(*mut [E; N], *const [E; N])); 8] = [
+        ("assign", |to, from| unsafe { *to = *from }),
+        ("block", |to, from| unsafe { *to = { black_box(1); *from } }),
+        ("write", |to, from| unsafe { to.write(*from) }),
+        ("read", |to, from| unsafe { *to = from.read() }),
+        ("both", |to, from| unsafe { ptr::write(to, ptr::read(from)) }),
+        ("unaligned", |to, from| unsafe { to.write_unaligned(from.read_unaligned()) }),
+        ("variable", |to, from| unsafe { let value = *from; *to = value }),
+        ("turned", |to, from| unsafe { *to = std::array::from_fn(|i| (*from)[(i + 1) % N]) }),
+    ];
+    for (way, copy) in ways {
+        let mut wrong = Vec::new();
+        for to in 0..=2 * N {
+            let mut memory: Vec<E> = (0..3 * N).map(element).collect();
+            let mut wanted = memory.clone();
+            wanted.copy_within(N..2 * N, to);
+            if way == "turned" { wanted[to..to + N].rotate_left(1); }
+            let base = memory.as_mut_ptr();
+            copy(base.wrapping_add(to).cast(), base.wrapping_add(N).cast());
+            if memory != wanted { wrong.push(to as isize - N as isize); }
+        }
+        if !wrong.is_empty() { println!("{name} {way}: {wrong:?}"); }
+    }
+    println!("{name}");
+}
+
+#[repr(C)] #[derive(Clone, Copy)] struct After { pad: [u8; 3], value: [u8; 40] }
+#[repr(C)] #[derive(Clone, Copy)] struct Before { value: [u8; 40], pad: [u8; 3] }
+#[repr(C)] union Both { after: After, before: Before }
+
+/// The fields of a union overlap, and a pointer can lead to bytes beside the field of a variable.
+fn fields() {
+    let bytes = |from| std::array::from_fn(|i| (from + i) as u8);
+    let mut both = Both { after: After { pad: [0; 3], value: bytes(3) } };
+    unsafe { both.after.value = both.before.value };
+    println!("{:?}", unsafe { both.after.value });
+    let mut whole = Before { value: bytes(1), pad: [41, 42, 43] };
+    let beside = (&raw mut whole).cast::<u8>().wrapping_add(3).cast::<[u8; 40]>();
+    unsafe { *beside = whole.value };
+    println!("{:?}", unsafe { *beside });
+}
+
+fn main() {
+    distances::<u8, 7>("7 bytes", |i| i as u8);
+    distances::<u8, 16>("16 bytes", |i| i as u8);
+    distances::<u8, 33>("33 bytes", |i| i as u8);
+    distances::<u16, 13>("26 bytes", |i| i as u16 * 257);
+    distances::<u32, 8>("32 bytes", |i| i as u32 * 0x1010101);
+    distances::<u64, 3>("24 bytes", |i| i as u64 * 0x101010101010101);
+    distances::<u8, 64>("64 bytes", |i| i as u8);
+    distances::<u8, 100>("100 bytes", |i| i as u8);
+    fields();
+}
+-- prints
+7 bytes
+16 bytes
+33 bytes
+26 bytes
+32 bytes
+24 bytes
+64 bytes
+100 bytes
+[0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]

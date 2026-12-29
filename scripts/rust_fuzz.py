@@ -7033,6 +7033,115 @@ def assembly(rnd: random.Random) -> Program:
     return Parts("#![allow(warnings)]\nuse std::arch::asm;", items, calls, is_strict=True)
 
 
+OVERLAPS = """\
+#![allow(warnings)]
+use std::{array::from_fn, hint::black_box, mem::zeroed, ptr};
+#[repr(C, align(16))] struct Room([u8; 1024]);
+fn run(name: &str, step: unsafe fn(*mut u8, usize, usize), a: usize, b: usize) {
+    let mut room = Room(from_fn(|i| (i * 13 + i / 7) as u8));
+    unsafe { step((&raw mut room).cast(), black_box(a), black_box(b)) };
+    println!("{name} {}", room.0.iter().map(|b| format!("{b:02x}")).collect::<String>());
+}"""
+# What a step does with `p` and `q`, which are pointers to `T`. `@` is an expression for a `T` that
+# reads `*p` in another order, `E` the type with the alignment of `T`, and `K` a number of them.
+OVERLAPPING = [
+    "*q = *p;", "q.write(*p);", "q.write(p.read());", "ptr::write(q, ptr::read(p));", "*q = p.read();",
+    "let t = *p; *q = t;", "let t = p.read(); q.write(t);", "*q = same(*p);", "*q = same(same(*p));",
+    "*q = get(p);", "q.write(get(p));", "put(q, *p);", "put(q, get(p));", "*q = turned(p);",
+    "q.write(turned(p));", "put(q, turned(p));", "*q = @;", "q.write(@);", "let t = @; *q = t;",
+    "*q = if black_box(true) { *p } else { zeroed() };", "*q = { black_box(1); *p };",
+    "*q = match black_box(2) { 1 => zeroed(), 2 => *p, _ => @ };", "let n; (*q, n) = (*p, 1u8);",
+    "*q.cast::<[T; 2]>() = [*p, *p.cast::<E>().add(K).cast::<T>()];", "(|t: T| *q = t)(*p);",
+    "struct W(T); *q.cast::<W>() = W(*p);",
+    "#[repr(C)] #[derive(Clone, Copy)] struct W(T, [E; K]); *q.cast::<W>() = *p.cast::<W>();",
+    "black_box(ptr::replace(q, *p));", "ptr::swap(p, q);", "ptr::copy(p, q, 1);",
+    "for i in 0..3 { *q.cast::<E>().add(i).cast::<T>() = *p; }", "let r = &mut *q; *r = turned(r);",
+    "let r = &mut *q; let p: *const T = r; *r = @;", "let p = q; *p = @;", "let p = q; *p = turned(p);",
+    "#[repr(C)] struct O { a: [E; K], t: T, b: [E; K] } let mut o = base.cast::<O>().read(); "
+    "let x = (&raw mut o.t).cast::<E>().DISTANCE.cast::<T>(); STORE base.cast::<O>().write(o);",
+    "#[repr(C)] #[derive(Clone, Copy)] struct A { a: [E; K], t: T } "
+    "#[repr(C)] #[derive(Clone, Copy)] struct B { t: T, b: [E; K] } "
+    "#[repr(C)] union U { a: A, b: B } let u = &mut *base.cast::<U>(); u.a.t = u.b.t;",
+]
+UNALIGNED = ["q.write_unaligned(p.read_unaligned());", "let t = p.read_unaligned(); q.write_unaligned(t);",
+             "ptr::write_unaligned(q, get(p));"]
+
+
+def overlapping_type(rnd: random.Random) -> tuple[str, str, int, int, str]:
+    """A type without padding of which any bytes are a value: its declaration as `T`, the type with
+    its alignment, both sizes, and an expression that reads `*p` in another order."""
+    widths = {"u8": 1, "u16": 2, "u32": 4, "u64": 8}
+
+    def turned(place: str, n: int) -> str:
+        by = rnd.randrange(1, n) if n > 1 else 0
+        if n > 12:
+            return f"from_fn(|i| {place}[(i + {by}) % {n}])"
+        return f"[{', '.join(f'{place}[{(i + by) % n}]' for i in range(n))}]"
+
+    if rnd.random() < 0.55:
+        element = rnd.choice(["u8", "u8", *widths])
+        n = rnd.choice([1, 2, 3, 4, 5, 7, 8, 9, 12, 15, 16, 17, 20, 24, 31, 32, 33, 40, 48, 64, 65, 100])
+        n = max(1, min(n, 200 // widths[element]))
+        return f"type T = [{element}; {n}];", element, widths[element], n * widths[element], turned("(*p)", n)
+    fields = []
+    for i in range(rnd.randint(1, 6)):
+        fields.append([f"f{i}", rnd.choice(list(widths)), rnd.choice([0, 0, 1, 2, 3, 5, 9, 16])])
+    fields.sort(key=lambda f: -widths[f[1]])
+    largest = fields[0][1]
+    size = sum(widths[ty] * max(n, 1) for _, ty, n in fields)
+    if size % widths[largest]:
+        fields.append(["rest", "u8", widths[largest] - size % widths[largest]])
+        size += fields[-1][2]
+    scalars = [name for name, _, n in fields if not n]
+    values = [f"{name}: " + (turned(f"(*p).{name}", n) if n else f"(*p).{rnd.choice(scalars)} as {ty}")
+              for name, ty, n in fields]
+    declared = ", ".join(f"{name}: [{ty}; {n}]" if n else f"{name}: {ty}" for name, ty, n in fields)
+    text = f"#[repr(C)] #[derive(Clone, Copy)] struct T {{ {declared} }}"
+    return text, largest, widths[largest], size, f"T {{ {', '.join(values)} }}"
+
+
+def overlapping_step(rnd: random.Random, name: str) -> tuple[str, str]:
+    declared, element, width, size, turned = overlapping_type(rnd)
+    is_unaligned = rnd.random() < 0.15
+    form = rnd.choice(UNALIGNED if is_unaligned else OVERLAPPING)
+    if is_unaligned:
+        width = 1
+    k = rnd.randint(1, min(12, max(1, size // width)))
+    sides = [f".add({rnd.randint(0, k)})", f".sub({rnd.randint(0, k)})"]
+    text = form.replace("STORE", rnd.choice(["*x = o.t;", "o.t = *x;", "x.write(o.t);", "o.t = x.read();"]))
+    text = text.replace(".DISTANCE", rnd.choice(sides)).replace("K", str(k)).replace("@", turned)
+    text = re.sub(r"\bE\b", element, text)
+    read = "p.read_unaligned()" if is_unaligned else rnd.choice(["*p", "p.read()"])
+    helpers = {
+        "same": "fn same(t: T) -> T { t }",
+        "get": f"unsafe fn get(p: *const T) -> T {{ {read} }}",
+        "put": f"unsafe fn put(q: *mut T, t: T) {{ {rnd.choice(['*q = t', 'q.write(t)'])} }}",
+        "turned": f"unsafe fn turned(p: *const T) -> T {{ {turned} }}",
+    }
+    inline = ["#[inline(never)] ", "#[inline(always)] ", "#[inline] ", ""]
+    named = [helper for h, helper in helpers.items() if f"{h}(" in text]
+    used = "".join(f"{rnd.choice(inline)}{helper} " for helper in named)
+    a = width * rnd.randrange(0, 200 // width)
+    distance = width * rnd.choice([0, *rnd.choices(range(1, size // width + 2), k=5)])
+    b = max(a + distance if rnd.random() < 0.6 else a - distance, 0)
+    offsets = ("a", "b") if rnd.random() < 0.6 else (str(a), str(b))
+    places = f"let (p, q) = (base.add({offsets[0]}).cast::<T>(), base.add({offsets[1]}).cast::<T>());"
+    if rnd.random() < 0.3:
+        # The memory is an object that the function knows.
+        own = "let mut room = base.cast::<Room>().read(); let whole = base; let base = (&raw mut room).cast::<u8>();"
+        places, text = f"{own} {places}", f"{text} whole.cast::<Room>().write(room);"
+    item = f"unsafe fn {name}(base: *mut u8, a: usize, b: usize) {{ {declared} {used}{places} {text} }}"
+    return item, f'run("{name}", {name}, {a}, {b});'
+
+
+@topic("overlaps")
+def overlaps(rnd: random.Random) -> Program:
+    """copies between places behind raw pointers that overlap in part or are the same, by
+    assignments, reads and writes, calls, and results that read the place they go to: the bytes"""
+    steps = [overlapping_step(rnd, f"step{i}") for i in range(30)]
+    return Parts(OVERLAPS, [item for item, _ in steps], [call for _, call in steps])
+
+
 def described() -> str:
     lines = []
     for name, topic in TOPICS.items():

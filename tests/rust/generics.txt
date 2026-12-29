@@ -461,3 +461,13 @@ Some("7")
 ["6", "7", "6", "6"]
 [1, 1, 1] 3
 7 7 7 7
+== the type of a const parameter does not name `Self`
+struct S;
+
+impl S {
+    fn f<const N: Self>() {}
+}
+
+fn main() {}
+-- error
+4:19 cannot use `Self` in const parameter type

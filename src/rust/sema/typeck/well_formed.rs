@@ -292,6 +292,18 @@ impl<'a> Check<'a> {
 
     /// The type of a const parameter (Reference, `items.generics.const.allowed-types`).
     fn const_param(&mut self, scope: &Rc<Scope>, te: &TypeExpr) {
+        let mut is_self = |part: TypePart<'_>| match part {
+            TypePart::Type(te) => {
+                matches!(&te.kind, TypeExprKind::Path { segs, .. } if segs[0] == "Self")
+            }
+            _ => false,
+        };
+        if te.any(&mut is_self) {
+            let message = "cannot use `Self` in const parameter type";
+            self.errors
+                .push(RustError::new(Phase::Sema, te.span, message));
+            return;
+        }
         let Ok(ty) = Lower::new(self.cx.sema, scope).ty(te) else {
             return;
         };

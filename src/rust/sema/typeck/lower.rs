@@ -722,8 +722,18 @@ impl<'a> Lower<'a> {
         Ok((Principal::Trait(tid, args[1..].to_vec()), assocs))
     }
 
-    pub fn trait_id(&self, path: &[String], span: Span) -> Res<TraitId> {
+    pub fn trait_id(&mut self, path: &[String], span: Span) -> Res<TraitId> {
         let shown = || names::path(path);
+        if let [name] = path
+            && let Some(param) = self.find_param(name, span)?
+        {
+            let kind = match param {
+                Arg::Ty(_) => "type",
+                _ => "const",
+            };
+            let message = alloc::format!("expected trait, found {kind} parameter `{}`", shown());
+            return self.err(span, message);
+        }
         match self.sema.meaning(path, self.scope.mod_id, span)? {
             Some(TypeName::Trait(t)) => Ok(t),
             Some(other) => {
@@ -1428,6 +1438,13 @@ impl<'a> Lower<'a> {
                 Bound::Relaxed(b) => {
                     if Some(self.trait_id(&b.path, b.span)?) != self.sema.lang().sized {
                         return self.err(b.span, String::from(Bound::WRONGLY_RELAXED));
+                    }
+                    let of = Generic {
+                        kind: "trait",
+                        name: "Sized",
+                    };
+                    if let Some(message) = of.wrong_count(0, 0, b.args.len()) {
+                        return self.err(b.span, message);
                     }
                     continue;
                 }

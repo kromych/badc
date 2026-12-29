@@ -354,3 +354,19 @@ fn main() {}
 10:12 *
 11:9 *
 12:9 *
+== a type parameter hides a trait of the same name in the bounds
+use std::io::Read;
+
+fn f<T: Read, U, Read>() {}
+
+fn main() {
+    f::<u8, u8, u8>();
+}
+-- error
+3:9 expected trait, found type parameter `Read`
+== `?Sized` has no arguments
+fn f<T: ?Sized<i32>>() {}
+
+fn main() {}
+-- error
+1:10 trait takes 0 generic arguments but 1 generic argument was supplied

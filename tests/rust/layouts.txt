@@ -764,3 +764,35 @@ fn main() {
 12
 65536 65536
 0 3
+== `offset_of!` is for a field with a size
+use std::mem::offset_of;
+
+struct Slice {
+    a: u8,
+    tail: [i32],
+}
+struct Outer {
+    x: u8,
+    inner: Slice,
+}
+struct Tail<T: ?Sized> {
+    a: u16,
+    tail: T,
+}
+
+fn main() {
+    offset_of!(Slice, a);
+    offset_of!(Slice, tail);
+    offset_of!(Outer, inner);
+}
+fn generic<T, U: ?Sized>() {
+    offset_of!(Tail<T>, tail);
+    offset_of!(Tail<dyn Fn()>, a);
+    offset_of!(Tail<dyn Fn()>, tail);
+    offset_of!(Tail<U>, tail);
+}
+-- errors
+18:* the size for values of type `[i32]` cannot be known at compilation time
+19:* the size for values of type `[i32]` cannot be known at compilation time
+24:* the size for values of type `dyn Fn()
+25:* the size for values of type `U` cannot be known at compilation time

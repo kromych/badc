@@ -154,3 +154,14 @@ fn main() {
 }
 -- error
 3:14 this function takes at least 1 argument but 0 arguments were supplied
+== an external function with the calling convention of Rust has a fixed number of arguments
+unsafe extern "system" {
+    fn has_more(x: u8, ...);
+}
+unsafe extern "Rust" {
+    fn has_no_more(x: u8, ...);
+}
+
+fn main() {}
+-- error
+5:5 C-variadic functions with the "Rust" calling convention are not supported

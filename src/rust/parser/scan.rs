@@ -314,7 +314,10 @@ impl Scan<'_> {
                 allowed: allowed_by(attrs),
             }));
             let mut names = self.env.names.borrow_mut();
-            names.declare(p.place.module, name, mac, p.place.decl(Vis::Pub));
+            let is_repeated = names.declare(p.place.module, name, mac, p.place.decl(Vis::Pub));
+            drop(names);
+            // The names of the others are those of their functions.
+            self.expect_new(is_repeated && kind == MacroKind::Derive, name, attr.span);
         }
     }
 

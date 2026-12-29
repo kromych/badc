@@ -77,6 +77,8 @@ impl Checker<'_> {
             match self.own_field(ty, field)? {
                 OwnField::Yes(i, t) => {
                     path.push(i);
+                    // The offset of another field can depend on the value.
+                    self.cx.sized.push((t, *at));
                     ty = t;
                 }
                 OwnField::Private(message) => {

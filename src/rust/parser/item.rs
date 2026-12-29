@@ -1008,6 +1008,10 @@ impl<'a> Parser<'a> {
             let (decl, end) = self.parse_extern_crate()?;
             if !self.is_dry() {
                 check_extern_self(&decl, attrs, start)?;
+                if has_attr(attrs, "macro_use") && self.place.module != self.env.root {
+                    let message = "an `extern crate` loading macros must be at the crate root";
+                    return Err(RustError::new(Phase::Parse, start, message));
+                }
                 self.env.note_root(&decl.name);
             }
             return Ok(Some((
@@ -1847,6 +1851,14 @@ impl<'a> Parser<'a> {
             let form = match &mut item.kind {
                 ForeignKind::Fn(f) if f.name == "main" => {
                     let message = "the `main` function cannot be declared in an `extern` block";
+                    return Err(RustError::new(Phase::Parse, item.span, message));
+                }
+                ForeignKind::Fn(f) if f.call.is_variadic && !abi.has_variadic() => {
+                    let abi = abi.name();
+                    let message = format!(
+                        "C-variadic functions with the \"{abi}\" calling convention are not \
+                         supported"
+                    );
                     return Err(RustError::new(Phase::Parse, item.span, message));
                 }
                 ForeignKind::Fn(f) => {

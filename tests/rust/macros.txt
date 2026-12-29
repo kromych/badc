@@ -631,3 +631,12 @@ fn main() {
 5
 [;] x
 [let z = 3] x y
+== `#[macro_use]` on an `extern crate` is for the root of a crate
+mod inner {
+    #[macro_use]
+    extern crate core;
+}
+
+fn main() {}
+-- error
+3:5 an `extern crate` loading macros must be at the crate root

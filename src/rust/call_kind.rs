@@ -88,6 +88,16 @@ impl Abi {
         )
     }
 
+    /// Whether a function of an `extern` block with this ABI can have variable arguments
+    /// (Reference, `items.extern.variadic.conventions`).
+    pub fn has_variadic(self) -> bool {
+        let name = self.name();
+        matches!(
+            name.strip_suffix("-unwind").unwrap_or(name),
+            "aapcs" | "C" | "cdecl" | "efiapi" | "system" | "sysv64" | "win64"
+        )
+    }
+
     /// Whether a panic goes on in the caller of a function with this ABI. At the others it ends
     /// the program.
     pub fn unwinds(self) -> bool {

@@ -684,3 +684,59 @@ d4 d1 None
 d4 d1 None
 d4 d1 Some(0)
 d4 d1 Some(0)
+== a program can use the unwinder of the platform
+#[cfg(unix)]
+mod unwinder {
+    use std::ffi::{c_int, c_void};
+    type Trace = extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+    unsafe extern "C" {
+        fn _Unwind_Backtrace(trace: Trace, argument: *mut c_void) -> c_int;
+        fn _Unwind_GetIP(context: *mut c_void) -> usize;
+        fn _Unwind_GetCFA(context: *mut c_void) -> usize;
+        fn _Unwind_FindEnclosingFunction(pc: *mut c_void) -> *mut c_void;
+    }
+    extern "C" fn frame(context: *mut c_void, argument: *mut c_void) -> c_int {
+        let frames = unsafe { &mut *argument.cast::<Vec<(usize, usize)>>() };
+        let (pc, cfa) = unsafe { (_Unwind_GetIP(context), _Unwind_GetCFA(context)) };
+        let function = unsafe { _Unwind_FindEnclosingFunction(pc as *mut c_void) };
+        frames.push((function as usize, cfa));
+        0
+    }
+    /// The function and the stack of each frame.
+    #[inline(never)]
+    pub fn frames() -> Vec<(usize, usize)> {
+        let mut frames = Vec::new();
+        unsafe { _Unwind_Backtrace(frame, (&raw mut frames).cast()) };
+        frames
+    }
+}
+#[cfg(unix)]
+fn trace() -> Vec<(usize, usize)> {
+    unwinder::frames()
+}
+#[cfg(not(unix))]
+fn trace() -> Vec<(usize, usize)> {
+    vec![(inner as fn(u32) -> _ as usize, 1), (outer as fn(u32) -> _ as usize, 2)]
+}
+#[inline(never)]
+fn inner(n: u32) -> (Vec<(usize, usize)>, u32) {
+    let found = trace();
+    (std::hint::black_box(found), n + 1)
+}
+#[inline(never)]
+fn outer(n: u32) -> (Vec<(usize, usize)>, u32) {
+    let (found, n) = inner(std::hint::black_box(n));
+    (found, n * 2)
+}
+fn main() {
+    let (frames, n) = outer(1);
+    let at = |f: fn(u32) -> (Vec<(usize, usize)>, u32)| {
+        frames.iter().position(|(function, _)| *function == f as usize)
+    };
+    let (inner, outer) = (at(inner), at(outer));
+    println!("{n} {} {} {}", inner.is_some(), outer.is_some(), inner < outer);
+    println!("{}", frames.is_sorted_by_key(|(_, stack)| *stack));
+}
+-- prints
+4 true true true
+true

@@ -25501,6 +25501,44 @@ fn libgcc_unwinds_badc_frames_and_restores_their_saves() {
     }
 }
 
+/// A program reaches the unwinder of the platform through `<unwind.h>` and through declarations of
+/// its own (C17 7.1.4p2): the link takes the functions from libgcc_s on Linux and from libSystem
+/// on macOS.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_program_reaches_the_unwinder_of_the_platform() {
+    let dir = tempdir("a_program_reaches_the_unwinder_of_the_platform");
+    let declared = "int _Unwind_Backtrace(int (*)(void *, void *), void *);\n\
+                    unsigned long _Unwind_GetIP(void *);\n\
+                    void *_Unwind_FindEnclosingFunction(void *);\n\
+                    typedef int reason; typedef void context;\n";
+    let included = "#include <unwind.h>\n\
+                    typedef _Unwind_Reason_Code reason; typedef _Unwind_Context context;\n";
+    let body = "int main(void);\n\
+                static reason one(context *c, void *p) {\n\
+                    void *f = _Unwind_FindEnclosingFunction((void *)_Unwind_GetIP(c));\n\
+                    *(int *)p += f == (void *)main;\n\
+                    return 0;\n\
+                }\n\
+                __attribute__((noinline)) int frames(int k) {\n\
+                    int n = 0;\n\
+                    _Unwind_Backtrace(one, &n);\n\
+                    return n + k;\n\
+                }\n\
+                int main(void) { return frames(6) - 7; }\n";
+    for (name, head) in [("declared", declared), ("included", included)] {
+        let source = write_source(&dir, &format!("{name}.c"), &format!("{head}{body}"));
+        for opt in ["-O0", "-O"] {
+            let program = dir.join(format!("{name}{opt}"));
+            let mut link = Command::new(badc());
+            link.arg("-q").arg(opt).arg("-o").arg(&program).arg(&source);
+            run(&mut link, "link a program that uses the unwinder");
+            let status = Command::new(&program).status().expect("run the program");
+            assert_eq!(status.code(), Some(0), "{name} {opt}");
+        }
+    }
+}
+
 /// The program [`libgcc_unwinds_badc_frames_and_restores_their_saves`] runs.
 #[cfg(target_os = "linux")]
 const UNWIND_PROBE: &str = r#"#include <dlfcn.h>

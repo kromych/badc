@@ -10,10 +10,11 @@
 //! `_WIN32`) to pick the right `#pragma dylib(...)` and
 //! `#pragma binding(...)`. Each entry also names the targets it is served
 //! on: those whose C library, SDK or compiler ships the header, as
-//! `libc/header-targets.txt` records them, plus the ones
-//! `BEYOND_REFERENCE` gives a reason for. On any other target the name
-//! is not found, as with the system compilers, so `__has_include` and
-//! `#include` probes select the target's own interfaces.
+//! `libc/header-targets.txt` records them, without the ones
+//! `SHORT_OF_REFERENCE` and with the ones `BEYOND_REFERENCE` gives a
+//! reason for. On any other target the name is not found, as with the
+//! system compilers, so `__has_include` and `#include` probes select the
+//! target's own interfaces.
 //!
 //! Adding a header: drop the file under `libc/include/` (a header the
 //! compiler provides rather than the C library, as `COMPILER_HEADERS` lists
@@ -154,6 +155,15 @@ pub(super) const BEYOND_REFERENCE: &[(&str, TargetSet, &str)] = &[
     ),
 ];
 
+/// The headers that a target's reference toolchain has and badc does not
+/// serve there, with those targets and the reason.
+#[cfg(test)]
+const SHORT_OF_REFERENCE: &[(&str, TargetSet, &str)] = &[(
+    "unwind.h",
+    WINDOWS,
+    "its functions are in gcc's runtime library; MSVC has no such header, and Windows unwinds by RtlVirtualUnwind",
+)];
+
 /// Extension headers the references ship only for inclusion behind
 /// `<immintrin.h>` (an `#error` alone, the table's `f`); badc's include
 /// `<x86intrin.h>`, so each also compiles alone. The reason covers the
@@ -248,7 +258,7 @@ pub(super) const INTRINSIC_HEADERS: &[&str] = &[
 /// The rest of the headers that live in the compiler's own include
 /// directory rather than with the C library: C99 4p6's freestanding set,
 /// C11's `<stdalign.h>`, `<stdnoreturn.h>` and `<stdatomic.h>`, C23's
-/// `<stdckdint.h>`, `<mm_malloc.h>`, `<cpuid.h>`, and clang's `<ptrcheck.h>`. badc's `<tgmath.h>` and `<inttypes.h>`
+/// `<stdckdint.h>`, `<mm_malloc.h>`, `<cpuid.h>`, `<unwind.h>`, and clang's `<ptrcheck.h>`. badc's `<tgmath.h>` and `<inttypes.h>`
 /// are built on its `<math.h>` and `<stdlib.h>` and stay with the library.
 const COMPILER_HEADERS: &[&str] = &[
     "float.h",
@@ -265,6 +275,7 @@ const COMPILER_HEADERS: &[&str] = &[
     "ptrcheck.h",
     "mm_malloc.h",
     "cpuid.h",
+    "unwind.h",
 ];
 
 /// Whether `name` is a C library header the registry carries, other than
@@ -460,6 +471,7 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("fcntl.h", ALL_WASI),
     header!("syslog.h", POSIX),
     header!("execinfo.h", POSIX),
+    header!("unwind.h", POSIX, compiler),
     header!("sys/types.h", ALL_WASI),
     header!("sys/uio.h", POSIX_WASI),
     header!("sys/ipc.h", POSIX),
@@ -1245,7 +1257,8 @@ mod tests {
 
     /// Each entry is served on the targets whose reference toolchain ships
     /// it -- the `y` and `p` cells of `libc/header-targets.txt`, which
-    /// `scripts/measure_header_targets.py` writes -- and on those
+    /// `scripts/measure_header_targets.py` writes -- without those
+    /// `SHORT_OF_REFERENCE` gives a reason for, and on those
     /// `BEYOND_REFERENCE` gives a reason for, which the reference lacks.
     #[cfg(feature = "headers")]
     #[test]
@@ -1289,13 +1302,22 @@ mod tests {
                     "{name}: a reason recorded where the reference ships it"
                 ));
             }
-            let checked = TargetSet(targets.0 & measured_mask.0);
-            if checked != measured.or(beyond) {
+            let short = (SHORT_OF_REFERENCE.iter().filter(|e| e.0 == name))
+                .fold(TargetSet(0), |set, e| set.or(e.1));
+            if short.0 & !measured.0 != 0 {
                 failures.push(alloc::format!(
-                    "{name}: served on {:?}, measured {:?}, beyond the reference {:?}",
+                    "{name}: a reason recorded where the reference lacks it"
+                ));
+            }
+            let checked = TargetSet(targets.0 & measured_mask.0);
+            if checked != TargetSet(measured.0 & !short.0).or(beyond) {
+                failures.push(alloc::format!(
+                    "{name}: served on {:?}, measured {:?}, beyond the reference {:?}, \
+                     short of it {:?}",
                     ids(checked),
                     ids(measured),
-                    ids(beyond)
+                    ids(beyond),
+                    ids(short)
                 ));
             }
         }

@@ -621,6 +621,9 @@ stream accepts writes past its size and keeps only `size` bytes of them.
   comparison, and subscripting, and `__builtin_shufflevector`. Two vector types
   of one size convert implicitly only under `-flax-vector-conversions` (`=all`,
   the bare flag, or `=integer`); `--msvc` makes `all` the default.
+- `<unwind.h>` on Linux and macOS: the level I interface of the Itanium C++
+  ABI's exception handling and gcc's additions, such as `_Unwind_Backtrace`.
+  The functions are those of `libgcc_s.so.1` and libSystem.
 - Named variadic macro parameters (`#define f(args...)`).
 - `__FUNCTION__` and `__PRETTY_FUNCTION__`, alongside C99's `__func__`.
 - GNU line markers (`# N "file"`), alongside C99's `#line N "file"`.

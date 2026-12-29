@@ -80,14 +80,7 @@ impl<'a> FnAnalyzer<'a> {
             Some((many, len)) => (many, Some(len)),
             None => (dst, None),
         };
-        let ptr = HirExpr {
-            kind: HirExprKind::Cast {
-                kind: HirCastKind::PtrCast,
-                operand: Box::new(v),
-            },
-            ty: ptr_ty,
-            span,
-        };
+        let ptr = self.checked_ptr_cast(HirCastKind::PtrCast, v, ptr_ty, span);
         let Some(len) = len else {
             return ptr;
         };
@@ -461,16 +454,8 @@ impl<'a> FnAnalyzer<'a> {
                 let Some(dst) = cast_target(self) else {
                     return self.void_expr(span);
                 };
-                self.sema.ensure_pointee_layout(dst);
                 let v = self.check_expr(args[0], Some(TypeId::USIZE));
-                HirExpr {
-                    kind: HirExprKind::Cast {
-                        kind: HirCastKind::PtrFromInt,
-                        operand: Box::new(v),
-                    },
-                    ty: dst,
-                    span,
-                }
+                self.checked_ptr_cast(HirCastKind::PtrFromInt, v, dst, span)
             }
             "bitCast" => {
                 let Some(dst) = cast_target(self) else {

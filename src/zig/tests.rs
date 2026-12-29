@@ -16135,6 +16135,25 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// The safe modes check a C pointer for null where it coerces to `*T`, also when
+/// `T` is used through pointers only and nothing else has resolved its layout.
+#[test]
+fn a_c_pointer_to_a_type_without_a_layout_coerces() {
+    let src = r#"
+const S = extern struct { n: u32 };
+var c: [*c]S = null;
+fn address(p: *S) usize {
+    return @intFromPtr(p);
+}
+pub fn main() u8 {
+    var n: usize = 0;
+    if (c != null) n = address(c);
+    return @truncate(n);
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// A packed struct has the size and alignment of its integer, also past 128
 /// bits. An `f80` or `f128` without a C type (`compilerRtFloatAbi`) has the
 /// alignment of its 64-bit halves.

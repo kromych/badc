@@ -351,7 +351,8 @@ impl Lives {
 
     /// The flow of the free lifetimes, and of those of the binders with one side for all
     /// lifetimes and the other one for some. With `is_back`, the sides change in the binders of
-    /// types that have to be equal.
+    /// types that have to be equal. The lifetimes of such a binder are then the same ones, whatever
+    /// the type does with them.
     fn flow_in_binders(
         &mut self,
         shape: &Shape,
@@ -365,7 +366,7 @@ impl Lives {
                 let (depth, index) = match l.in_binder() {
                     Some((depth, index)) if depth < p.depth => (depth, index),
                     // One of a binder around the type is the same on both sides.
-                    _ => return (l, None),
+                    _ => return (l, None, false),
                 };
                 let mut binder = p.binder.expect("the type has the binder");
                 for _ in 0..depth {
@@ -373,7 +374,8 @@ impl Lives {
                         .outer
                         .expect("the type has the binder");
                 }
-                let is_from_open = match shape.binders[binder as usize].variance {
+                let of_binder = shape.binders[binder as usize].variance;
+                let is_from_open = match of_binder {
                     Variance::Independent | Variance::Covariant => true,
                     Variance::Contravariant => false,
                     Variance::Invariant => is_back,
@@ -391,12 +393,17 @@ impl Lives {
                     s.level -= level - 1;
                     life
                 });
-                (life, Some((level, is_open)))
+                let is_equal = of_binder == Variance::Invariant;
+                (life, Some((level, is_open)), is_equal)
             };
             let (a, b) = (of(self, a, Side::From), of(self, b, Side::To));
-            self.relate(p.variance, a.0, b.0);
-            opened[0].push(a);
-            opened[1].push(b);
+            let variance = match a.2 || b.2 {
+                true => Variance::Invariant.of(p.variance),
+                false => p.variance,
+            };
+            self.relate(variance, a.0, b.0);
+            opened[0].push((a.0, a.1));
+            opened[1].push((b.0, b.1));
         }
         opened
     }

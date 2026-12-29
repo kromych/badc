@@ -447,7 +447,11 @@ impl Walk<'_> {
             return Ok(());
         }
         let mut parts = self.sema.collect_parts(self.need, |p| p.ty(ty))?;
-        let is_adt = matches!(self.sema.tys.kind(ty), TyKind::Adt(..));
+        let adt = match self.sema.tys.kind(ty) {
+            TyKind::Adt(id, _) => Some(*id),
+            _ => None,
+        };
+        let is_adt = adt.is_some();
         if self.need == Need::Uses && is_adt && at.variance == Variance::Invariant {
             for part in &mut parts {
                 if let Part::Lifetimes(_, v) | Part::Type(_, v) = part {
@@ -455,7 +459,15 @@ impl Walk<'_> {
                 }
             }
         }
-        self.parts(&parts, at)
+        let first = self.out.binders.len();
+        self.parts(&parts, at)?;
+        // What a pinned pointer promises depends on its impl of `Deref`. A type with another
+        // binder can have another impl.
+        if is_adt && adt == self.sema.lang().pin {
+            let inside = self.out.binders[first..].iter_mut();
+            inside.for_each(|b| b.variance = Variance::Invariant);
+        }
+        Ok(())
     }
 }
 

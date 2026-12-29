@@ -83,7 +83,8 @@ conflicts with a borrow that is still needed is an error.
   equality leaves out. It tells `for<'a> fn(&'a u8)` from `fn(&'static u8)` where that
   matters: for `TypeId`, for instances, and between two impls. Which lifetimes a type
   binds is never a matter of inference: its form tells it, also after a projection has
-  been replaced by the type that it stands for.
+  been replaced by the type that it stands for. The form of the pointer in a `Pin` never
+  changes, because the promise of the `Pin` is about one impl of `Deref`.
 - **Declarations** (`lifetimes.rs`, `declared.rs`, `implied.rs`): elision, default
   bounds of objects, and what a well-formed type implies. Whoever relies on a
   well-formed type has it demanded.

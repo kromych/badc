@@ -903,3 +903,44 @@ fn main() {
 ["first", "second", "third"] 2
 2
 -- wasm lacks inline assembly
+
+== the pointer of a pinned value keeps its impl
+use std::marker::PhantomData;
+use std::ops::{Deref, DerefMut};
+use std::pin::Pin;
+
+type General = for<'a> fn(&'a ());
+type Special = fn(&'static ());
+
+struct Held<'a, T, M>(&'a mut T, PhantomData<M>);
+
+impl<T> Deref for Held<'_, T, General> {
+    type Target = ();
+    fn deref(&self) -> &() {
+        &()
+    }
+}
+
+impl<T> Deref for Held<'_, T, Special> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0
+    }
+}
+
+impl<T> DerefMut for Held<'_, T, Special> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.0
+    }
+}
+
+fn pinned<T>(mut value: T, f: impl FnOnce(Pin<&mut T>)) -> T {
+    let general: Pin<Held<'_, T, General>> = Pin::new(Held(&mut value, PhantomData));
+    let mut special: Pin<Held<'_, T, Special>> = general;
+    f(special.as_mut());
+    value
+}
+
+fn main() {}
+-- errors unlike rustc
+32:50 lifetime may not live long enough

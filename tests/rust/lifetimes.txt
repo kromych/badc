@@ -3453,3 +3453,45 @@ fn main() {
 27:14 use of undeclared lifetime name `'c2`
 28:29 use of undeclared lifetime name `'c3`
 29:32 use of undeclared lifetime name `'c4`
+
+== the lifetimes of a pinned pointer can get shorter
+use std::future::Future;
+use std::pin::Pin;
+
+fn shorter<'a, 'b: 'a>(p: Pin<&'b mut u8>) -> Pin<&'a mut u8> {
+    p
+}
+
+fn boxed<'a>(p: Pin<Box<dyn Future<Output = u8>>>) -> Pin<Box<dyn Future<Output = u8> + 'a>> {
+    p
+}
+
+type Same = Pin<Box<dyn for<'a> Fn(&'a str) -> &'a str>>;
+
+fn renamed(p: Pin<Box<dyn for<'b> Fn(&'b str) -> &'b str>>) -> Same {
+    p
+}
+
+fn in_binder(f: for<'a> fn(Pin<&'a mut u8>), mut x: u8) -> u8 {
+    let for_one: fn(Pin<&mut u8>) = f;
+    for_one(Pin::new(&mut x));
+    x
+}
+
+fn beside<'x, 'y: 'x>(p: Pin<&'y for<'a> fn(&'a str, &'x str)>) -> Pin<&'x fn(&str, &'y str)> {
+    p
+}
+
+fn main() {
+    let mut x = 1;
+    *shorter(Pin::new(&mut x)) += 1;
+    drop(boxed(Box::pin(async { 1 })));
+    println!("{x} {}", renamed(Box::pin(|s: &str| s))("abc"));
+    static PRINT: for<'a> fn(&'a str, &'static str) = |a, b| println!("{a}{b}");
+    beside(Pin::new(&PRINT))("d", "e");
+    println!("{}", in_binder(|mut p| *p += 1, 4));
+}
+-- prints
+2 abc
+de
+5

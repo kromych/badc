@@ -3834,6 +3834,60 @@ fn a_function_of_mathematics_has_its_library_or_a_definition() {
     }
 }
 
+/// A crate can be there for the program and for its procedural macros. If both are made of the
+/// same, they are one crate with two names, whose dependencies have two names as well.
+#[test]
+fn a_crate_with_two_names_finds_its_dependencies_in_a_macro() {
+    let dir = TempDir::new("badc-cli-rust-two-names");
+    let main = "fn main() { print!(\"{} {}\", mid::number(), mac::number!()); }";
+    let files = [
+        (
+            "low",
+            "#[macro_export] macro_rules! number { () => { 40 } }",
+        ),
+        ("mid", "pub fn number() -> u32 { low::number!() + 2 }"),
+        (
+            "mac",
+            "extern crate proc_macro; use proc_macro::TokenStream; #[proc_macro] \
+             pub fn number(_: TokenStream) -> TokenStream { \
+                 mid::number().to_string().parse().unwrap() \
+             }",
+        ),
+        ("main", main),
+    ];
+    let path = |name: &str| dir.join(format!("{name}.rs"));
+    for (name, text) in files {
+        std::fs::write(path(name), text).unwrap();
+    }
+    let mut command = badc();
+    let mut add = |name: String, of: &str| {
+        let extern_crate = format!("{name}={}", path(of).display());
+        command.args(["--extern", &extern_crate]);
+        command.args(["--extern-edition", &format!("{name}:2021")]);
+        command.args(["--extern-crate-name", &format!("{name}:{of}")]);
+    };
+    for i in ["1", "2"] {
+        add(format!("low{i}"), "low");
+        add(format!("mid{i}"), "mid");
+    }
+    add("mac".into(), "mac");
+    for uses in [
+        "mid1:low=low1",
+        "mid2:low=low2",
+        "mac:mid=mid2",
+        ":mid=mid1",
+    ] {
+        command.args(["--extern-dep", uses]);
+    }
+    let bin = exe_path(&dir, "main");
+    let out = command.arg(path("main")).arg("-o").arg(&bin).output();
+    let out = out.unwrap();
+    let messages = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{messages}");
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42 42");
+}
+
 /// The library is Rust that the compiler checks. For a program it checks only what that uses, and
 /// takes the rest as it is.
 #[cfg(feature = "codegen_test")]

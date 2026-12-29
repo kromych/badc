@@ -69,6 +69,8 @@ enum Program {
 struct Parsed {
     /// What it was read from.
     digest: Digest,
+    /// The names with which paths in it begin.
+    roots: BTreeSet<String>,
     /// The crates that it can refer to.
     uses: BTreeSet<String>,
 }
@@ -114,18 +116,7 @@ impl<'a> ProcMacros<'a> {
         roots: &BTreeSet<String>,
         macros: &[ProcMacro],
     ) {
-        let mut crates = self.crates.borrow_mut();
-        let known = crate_names(self.cli, name);
-        let names = roots.iter().filter_map(|root| match known.known.get(root) {
-            Some(target) => Some(target),
-            None => (!known.is_complete).then_some(root),
-        });
-        let uses = names
-            .filter(|used| crates.contains_key(*used))
-            .cloned()
-            .collect();
-        crates.insert(name.into(), Parsed { digest, uses });
-        drop(crates);
+        self.insert(name, digest, roots.clone());
         if macros.is_empty() {
             return;
         }
@@ -141,12 +132,30 @@ impl<'a> ProcMacros<'a> {
         self.programs.borrow_mut().insert(name.into(), program);
     }
 
-    /// Records that `name` is another name of the crate `key`.
+    /// Records that `name` is another name of the crate `key`. The options can have other names
+    /// for its dependencies as well.
     pub(super) fn name_crate(&self, name: &str, key: &str) {
-        let mut crates = self.crates.borrow_mut();
-        if let Some(parsed) = crates.get(key).cloned() {
-            crates.insert(name.into(), parsed);
+        let parsed = self.crates.borrow().get(key).cloned();
+        if let Some(parsed) = parsed {
+            self.insert(name, parsed.digest, parsed.roots);
         }
+    }
+
+    fn insert(&self, name: &str, digest: Digest, roots: BTreeSet<String>) {
+        let mut crates = self.crates.borrow_mut();
+        let known = crate_names(self.cli, name);
+        let names = roots.iter().filter_map(|root| match known.known.get(root) {
+            Some(target) => Some(target),
+            None => (!known.is_complete).then_some(root),
+        });
+        let names = names.filter(|used| crates.contains_key(*used));
+        let uses = names.cloned().collect();
+        let parsed = Parsed {
+            digest,
+            roots,
+            uses,
+        };
+        crates.insert(name.into(), parsed);
     }
 
     fn program(&self, krate: &str) -> Built {

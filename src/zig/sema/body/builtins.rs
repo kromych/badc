@@ -866,6 +866,70 @@ impl<'a> FnAnalyzer<'a> {
         Some((a, b))
     }
 
+    /// `@memset`, `@memcpy`, and `@memmove`, made at comptime when the memory is
+    /// that of a comptime variable.
+    fn check_memory_builtin(&mut self, name: &str, args: &[ExprId], span: Span) -> HirExpr {
+        let at = (self.file, span);
+        let spans = [0, 1].map(|i| self.expr_span(args[i]));
+        let Some(dst) = self.check_pointer_operand(args[0]) else {
+            return self.void_expr(span);
+        };
+        let dst_ty = match &dst {
+            PointerOperand::Runtime(h) => h.ty,
+            PointerOperand::Comptime(v, _) => v.ty,
+        };
+        let elem = match name {
+            "memset" => match self.sema.memset_element(self.file, spans[0], dst_ty) {
+                Some(elem) => Some(elem),
+                None => return self.void_expr(span),
+            },
+            _ => None,
+        };
+        let is_copy_ok = |s: &mut Self, dst: &TypedComptime, src: &TypedComptime| {
+            let operands = [(spans[0], dst), (spans[1], src)];
+            s.sema.check_copy(at, operands, name == "memmove")
+        };
+        let dst = match dst {
+            PointerOperand::Comptime(v, checked) => {
+                if let Some(src) = self.eval_comptime_checked(args[1], elem, span) {
+                    if elem.is_some() {
+                        self.sema.exec_comptime_memset(at, &v, &src);
+                    } else if is_copy_ok(self, &v, &src) {
+                        self.sema.exec_comptime_memcpy(at, &v, &src);
+                    }
+                }
+                let h = self.void_expr(span);
+                return match checked {
+                    Some(call) => Self::after_operand(*call, h),
+                    None => h,
+                };
+            }
+            PointerOperand::Runtime(h) => h,
+        };
+        let reports = self.sema.reports;
+        let src = self.check_expr(args[1], elem);
+        let ends = [dst.ty, src.ty].contains(&TypeId::NORETURN);
+        if elem.is_none() && !ends && self.sema.reports == reports {
+            let (d, s) = (self.typed_operand(&dst), self.typed_operand(&src));
+            if !is_copy_ok(self, &d, &s) {
+                return self.void_expr(span);
+            }
+        }
+        let (op, src) = match elem {
+            Some(ty) => (HirBuiltinOp::Memset, self.coerce_hir(src, ty)),
+            None if name == "memcpy" => (HirBuiltinOp::Memcpy, src),
+            None => (HirBuiltinOp::Memmove, src),
+        };
+        HirExpr {
+            kind: HirExprKind::Builtin {
+                op,
+                args: vec![dst, src],
+            },
+            ty: TypeId::VOID,
+            span,
+        }
+    }
+
     /// The vector, overflow-arithmetic and atomic builtins, and those that map
     /// to a [`HirBuiltinOp`].
     fn check_operation_builtin(
@@ -1243,51 +1307,7 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 (op, aty, vec![a, b])
             }
-            "memcpy" | "memmove" | "memset" => {
-                let Some(dst) = self.check_pointer_operand(args[0]) else {
-                    return self.void_expr(span);
-                };
-                let src_target = if name == "memset" {
-                    let ty = match &dst {
-                        PointerOperand::Runtime(h) => h.ty,
-                        PointerOperand::Comptime(v, _) => v.ty,
-                    };
-                    let Some(elem) =
-                        self.sema
-                            .memset_element(self.file, self.expr_span(args[0]), ty)
-                    else {
-                        return self.void_expr(span);
-                    };
-                    Some(elem)
-                } else {
-                    None
-                };
-                let dst = match dst {
-                    PointerOperand::Comptime(v, checked) => {
-                        if let Some(src) = self.eval_comptime_checked(args[1], src_target, span) {
-                            let at = (self.file, span);
-                            if name == "memset" {
-                                self.sema.exec_comptime_memset(at, &v, &src);
-                            } else {
-                                self.sema.exec_comptime_memcpy(at, &v, &src);
-                            }
-                        }
-                        let h = self.void_expr(span);
-                        return match checked {
-                            Some(call) => Self::after_operand(*call, h),
-                            None => h,
-                        };
-                    }
-                    PointerOperand::Runtime(h) => h,
-                };
-                let src = self.check_expr(args[1], src_target);
-                let (op, src) = match src_target {
-                    Some(ty) => (HirBuiltinOp::Memset, self.coerce_hir(src, ty)),
-                    None if name == "memcpy" => (HirBuiltinOp::Memcpy, src),
-                    None => (HirBuiltinOp::Memmove, src),
-                };
-                (op, TypeId::VOID, vec![dst, src])
-            }
+            "memcpy" | "memmove" | "memset" => return self.check_memory_builtin(name, args, span),
             "panic" => {
                 self.naked_runtime("@panic", span);
                 let str_ty = self.sema.types.intern_slice(TypeId::U8, true, None);

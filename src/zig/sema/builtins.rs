@@ -13,7 +13,7 @@ use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::comptime_val::*;
-use crate::zig::hir::HirReduceOp;
+use crate::zig::hir::{GlobalId, HirReduceOp};
 
 /// A sequence's typed elements and, when they share one, the element type
 /// and sentinel.
@@ -41,6 +41,13 @@ pub(crate) fn cast_unwraps(name: &str) -> Option<(bool, bool)> {
         "errorCast" => (false, true),
         _ => return None,
     })
+}
+
+/// The object that a known pointer points into.
+#[derive(PartialEq)]
+enum Pointed {
+    Slot(u32),
+    Global(GlobalId),
 }
 
 impl Sema {
@@ -247,25 +254,135 @@ impl Sema {
         false
     }
 
-    pub(super) fn memset_element(&mut self, file: FileId, at: Span, ty: TypeId) -> Option<TypeId> {
-        let types = &self.types;
-        let message = match types.get(ty) {
-            TypeKind::Pointer(p) if p.size == PtrSize::One && !types.is_array_ptr(ty) => None,
-            TypeKind::Pointer(p) if p.is_const => Some("cannot memset constant pointer"),
-            TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C) => {
-                Some("unknown @memset length")
-            }
-            TypeKind::Pointer(_) => return types.memory_elem(ty),
-            _ => None,
-        };
-        match message {
-            Some(msg) => self.err(file, at, msg),
-            None => {
-                let ty = types.type_name(ty);
-                self.err(file, at, format!("type `{ty}` is not an indexable pointer"));
-            }
+    /// The element type of the operand at `at` of a memory builtin, which has
+    /// the type `ty`, as Zig's `checkMemOperand` asks for.
+    fn mem_operand(&mut self, file: FileId, at: Span, ty: TypeId) -> Option<TypeId> {
+        if let TypeKind::Pointer(p) = self.types.get(ty)
+            && (p.size != PtrSize::One || self.types.is_array_ptr(ty))
+        {
+            return self.types.memory_elem(ty);
         }
+        let msg = format!(
+            "type `{}` is not an indexable pointer",
+            self.types.type_name(ty)
+        );
+        let note = "operand must be a slice, a many pointer or a pointer to an array";
+        self.err_with_notes(file, at, &msg, vec![(at, String::from(note))]);
         None
+    }
+
+    pub(super) fn memset_element(&mut self, file: FileId, at: Span, ty: TypeId) -> Option<TypeId> {
+        let elem = self.mem_operand(file, at, ty)?;
+        let message = match self.types.get(ty) {
+            TypeKind::Pointer(p) if p.is_const => "cannot memset constant pointer",
+            TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C) => {
+                "unknown @memset length"
+            }
+            _ => return Some(elem),
+        };
+        self.err(file, at, message);
+        None
+    }
+
+    /// The operands of `@memcpy`, or with `overlap` of `@memmove`, where the
+    /// call at `span` states them, as Zig's `zirMemcpy` checks them. `false`
+    /// when an error is reported.
+    pub(super) fn check_copy(
+        &mut self,
+        (file, span): (FileId, Span),
+        [(dst_at, dst), (src_at, src)]: [(Span, &TypedComptime); 2],
+        overlap: bool,
+    ) -> bool {
+        let Some(dst_elem) = self.mem_operand(file, dst_at, dst.ty) else {
+            return false;
+        };
+        let Some(src_elem) = self.mem_operand(file, src_at, src.ty) else {
+            return false;
+        };
+        if matches!(self.types.get(dst.ty), TypeKind::Pointer(p) if p.is_const) {
+            self.err(file, dst_at, "cannot copy to constant pointer");
+            return false;
+        }
+        let no_len = |s: &Self, ty| {
+            matches!(s.types.get(ty), TypeKind::Pointer(p)
+                if matches!(p.size, PtrSize::Many | PtrSize::C))
+        };
+        if no_len(self, dst.ty) && no_len(self, src.ty) {
+            let name = |ty| self.types.type_name(ty);
+            let notes = vec![
+                (
+                    dst_at,
+                    format!("destination type `{}` provides no length", name(dst.ty)),
+                ),
+                (
+                    src_at,
+                    format!("source type `{}` provides no length", name(src.ty)),
+                ),
+            ];
+            self.err_with_notes(file, span, "unknown copy length", notes);
+            return false;
+        }
+        if !self.in_memory(dst_elem, src_elem, false) {
+            let [d, s] = [dst_elem, src_elem].map(|t| self.types.type_name(t));
+            let msg = format!("pointer element type `{s}` cannot coerce into element type `{d}`");
+            self.err(file, span, msg);
+            return false;
+        }
+        let lens = [dst, src].map(|v| self.copy_operand_len(v));
+        if let [Some(d), Some(s)] = lens
+            && d != s
+        {
+            let notes = [(dst_at, d), (src_at, s)].map(|(at, n)| (at, format!("length {n} here")));
+            self.err_with_notes(file, span, "non-matching copy lengths", notes.into());
+            return false;
+        }
+        let bytes = (lens[0].or(lens[1])).map(|n| n as i64 * self.size_of(dst_elem) as i64);
+        if !overlap
+            && let (Some(n), Some(d), Some(s)) =
+                (bytes, self.pointed_object(dst), self.pointed_object(src))
+            && d.0 == s.0
+            && (d.1 - s.1).abs() < n
+        {
+            self.err(file, span, "'@memcpy' arguments alias");
+            return false;
+        }
+        true
+    }
+
+    /// What the known pointer or slice `v` points into, and where in bytes.
+    fn pointed_object(&self, v: &TypedComptime) -> Option<(Pointed, i64)> {
+        let (ComptimeVal::Ptr(ptr) | ComptimeVal::Slice { ptr, .. }) = &v.val else {
+            return None;
+        };
+        if let ComptimePtr::Global { id, offset } = ptr {
+            return Some((Pointed::Global(*id), *offset));
+        }
+        let (slot, offset) = self.heap.pointer_place(&self.types, ptr)?;
+        Some((Pointed::Slot(slot), offset))
+    }
+
+    /// `@memcpy` of the operands `args` with the values `dst` and `src` at
+    /// comptime, or with `overlap` `@memmove`.
+    pub(super) fn eval_copy(
+        &mut self,
+        EvalSite { file, span, .. }: EvalSite,
+        frame: &EvalFrame,
+        args: &[ExprId],
+        [dst, src]: [&TypedComptime; 2],
+        overlap: bool,
+    ) -> bool {
+        let operands = [
+            (self.expr_span(file, args[0]), dst),
+            (self.expr_span(file, args[1]), src),
+        ];
+        let reports = self.reports;
+        if !self.check_copy((file, span), operands, overlap) {
+            return false;
+        }
+        if !(frame.mode.type_only && dst.val.holds_runtime()) {
+            self.exec_comptime_memcpy((file, span), dst, src);
+        }
+        self.reports == reports
     }
 
     /// The destination the cast builtin `name` takes from its result type
@@ -833,10 +950,9 @@ impl Sema {
                 // first, so an overlap copies as `@memmove` does.
                 let dst = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let src = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                if !(frame.mode.type_only && dst.val.holds_runtime()) {
-                    self.exec_comptime_memcpy((file, span), &dst, &src);
-                }
-                Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+                let site = EvalSite { file, cid, span };
+                self.eval_copy(site, frame, args, [&dst, &src], name == "memmove")
+                    .then(|| TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "memset" => {
                 let dst = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -2330,7 +2446,7 @@ impl Sema {
     fn copy_operand_len(&self, v: &TypedComptime) -> Option<usize> {
         match (&v.val, self.types.get(v.ty)) {
             (ComptimeVal::Slice { len, .. }, _) => Some(*len),
-            (ComptimeVal::Ptr(_), TypeKind::Pointer(p)) => match self.types.get(p.child) {
+            (_, TypeKind::Pointer(p)) if p.size == PtrSize::One => match self.types.get(p.child) {
                 TypeKind::Array(a) => Some(a.len as usize),
                 _ => None,
             },

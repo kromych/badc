@@ -16636,6 +16636,88 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// `@memcpy` and `@memmove` take a destination that can be stored to, a length
+/// from one of their operands, elements of one type, and equal lengths.
+/// Known operands of `@memcpy` may not overlap.
+#[test]
+fn the_operands_of_a_copy_are_checked() {
+    for (stmts, want) in [
+        (
+            "const c: [2]u8 = \"ab\".*; @memcpy(&c, \"cd\");",
+            "cannot copy to constant pointer",
+        ),
+        (
+            "var w: [2]u16 = undefined; @memcpy(&w, \"ab\");",
+            "pointer element type `u8` cannot coerce into element type `u16`",
+        ),
+        (
+            "var d: [4]u8 = undefined; @memmove(&d, \"abc\");",
+            "non-matching copy lengths",
+        ),
+        (
+            "var d: [4]u8 = undefined; const p: [*]u8 = &d; @memcpy(p, p + 2);",
+            "unknown copy length",
+        ),
+        (
+            "var x: u8 = 0; @memcpy(&x, \"a\");",
+            "type `*u8` is not an indexable pointer",
+        ),
+    ] {
+        for src in [
+            format!("pub fn main() void {{ {stmts} }}"),
+            format!("comptime {{ {stmts} }} pub fn main() void {{}}"),
+        ] {
+            assert_eq!(compile_errors(&src)[0].message, want, "{src}");
+        }
+    }
+    for src in [
+        "comptime { var d: [6]u8 = undefined; @memcpy(d[1..4], d[0..3]); } pub fn main() void {}",
+        "var g: [6]u8 = undefined; pub fn main() void { @memcpy(g[1..4], g[0..3]); }",
+    ] {
+        let errs = compile_errors(src);
+        assert_eq!(errs[0].message, "'@memcpy' arguments alias", "{src}");
+    }
+    let src = r#"
+const T = struct { t: type, n: u8 };
+fn types() [4]type {
+    var a: [4]type = .{ u8, u16, u32, u64 };
+    const b: [3]type = .{ u32, u64, u32 };
+    @memcpy(a[0..3], b[0..3]);
+    return a;
+}
+fn moved() [5]u8 {
+    var a: [5]u8 = "abcde".*;
+    @memmove(a[1..4], a[0..3]);
+    @memcpy(a[0..0], "");
+    return a;
+}
+const K = @TypeOf(blk: {
+    var b: [4]u8 = undefined;
+    @memcpy(b[0..2], "ab");
+    break :blk b;
+});
+var g: [6]u8 = "abcdef".*;
+pub fn main() u8 {
+    const t = comptime types();
+    if (t[0] != u32 or t[1] != u64 or t[2] != u32) return 1;
+    const m = comptime moved();
+    if (m[0] != 'a' or m[1] != 'a' or m[2] != 'b' or m[3] != 'c' or m[4] != 'e') return 2;
+    if (K != [4]u8) return 3;
+    @memcpy(g[0..3], g[3..6]);
+    @memmove(g[1..4], g[0..3]);
+    if (g[0] != 'd' or g[1] != 'd' or g[3] != 'f') return 4;
+    var n: usize = 2;
+    _ = &n;
+    @memcpy(g[0..n], "xy");
+    @memcpy(g[2..][0..n], g[4..][0..n]);
+    const c: [*c]u8 = &g;
+    @memcpy(c, "z");
+    return if (g[0] == 'z' and g[1] == 'y' and g[2] == 'e') 0 else 5;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// The address of a variable or of a part of it is comptime-known, so a test
 /// of an optional or an error union that holds one selects its branch. That
 /// of a `threadlocal` variable is not.

@@ -988,6 +988,77 @@ def variables(rnd: random.Random) -> Program:
     return Program(head, items, calls)
 
 
+COPIES = """\
+const std = @import("std");
+var g: [8]u8 = "abcdefgh".*;
+var numbers = [_]usize{ 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+fn at(i: usize) usize { return if (@inComptime()) i else numbers[i]; }
+fn show(id: u32, when: []const u8, s: [16]u8) void {
+    std.debug.print("{d} {s} {s}\\n", .{ id, when, s });
+}"""
+
+
+class Copies:
+    """`@memcpy`, `@memmove`, and `@memset` with operands of each kind, a few of which do not fit."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd = rnd
+
+    def rarely(self) -> bool:
+        return self.rnd.randrange(16) == 0
+
+    def end(self, name: str, start: int, count: int, const: bool) -> tuple[str, bool]:
+        """`count` elements of the array `name` from `start` on, and whether the type has the length."""
+        many = f"@as([*]{'const ' if const else ''}u8, &{name})"
+        return self.rnd.choice([
+            (f"{name}[{start}..{start + count}]", True), (f"{name}[{start}..][0..{count}]", True),
+            (f"{name}[at({start})..at({start + count})]", True), (f"{name}[at({start})..][0..{count}]", True),
+            (f"{many}[{start}..{start + count}]", True), (f"{many} + {start}", False), (f"@as([*c{many[6:]} + {start}", False)])
+
+    def store(self) -> str:
+        n, i = self.rnd.randrange(5), self.rnd.randrange(4)
+        if self.rarely():
+            return f"@memcpy(g[{i}..{i + 2}], g[{i + 1}..{i + 3}]);"
+        dst = "c" if self.rarely() else self.rnd.choice("ab")
+        to, has_length = self.end(dst, i, n, dst == "c")
+        if self.rnd.randrange(4) == 0:
+            return f"@memset({to}, {self.rnd.choice(['65', 'b[2]', 'undefined' if self.rarely() else '66'])});"
+        move = self.rnd.randrange(3) == 0
+        src = self.rnd.choice("abc")
+        # Parts that overlap are an error at run time, and end the program.
+        j = i + self.rnd.randrange(-i, 4 - i) if move or src != dst else (i + 4 if i + n <= 4 else max(0, i - n))
+        n = n if move or src != dst or abs(i - j) >= n else 0
+        to, has_length = self.end(dst, i, n, dst == "c")
+        m = n + 1 if self.rarely() else n
+        kind = self.rnd.randrange(8)
+        if kind == 0 and has_length:
+            source = f'"{"vwxyz"[:m]}"'
+        elif kind == 1 and self.rarely():
+            source = "&w"
+        else:
+            source, length = self.end(src, j, m, src == "c" or self.rnd.randrange(3) == 0)
+            if not (length or has_length) and not self.rarely():
+                source = f"{src}[{j}..{j + m}]"
+        if m != n:
+            # Only a length that is known to differ is an error of the compiler.
+            to, source = f"{dst}[{i}..{i + n}]", f"{src}[{j}..{j + m}]"
+        return f"@mem{'move' if move else 'cpy'}({to}, {source});"
+
+
+@topic("copies")
+def copies(rnd: random.Random) -> Program:
+    """`@memcpy`, `@memmove`, and `@memset` of arrays, slices, and pointers with and without a
+    length. Lengths and elements that do not fit, and stores to constants are errors."""
+    items, calls = [], []
+    for i in range(24):
+        g = Copies(rnd)
+        body = " ".join(g.store() for _ in range(rnd.randrange(1, 5)))
+        items.append(f'fn t{i}() [16]u8 {{ var a: [8]u8 = "abcdefgh".*; var b: [8]u8 = "ABCDEFGH".*; const c: [8]u8 = "12345678".*; '
+                     f"const w = [_]u16{{ 1, 2, 3, 4 }}; _ = .{{ &a, &b, &c, &w }}; {body} return a ++ b; }}")
+        calls.append(f'show({i}, "run", t{i}()); show({i}, "comptime", comptime t{i}());')
+    return Program(COPIES, items, calls)
+
+
 PEERS = """\
 const std = @import("std");
 const Bad = error{ Gone, Other };

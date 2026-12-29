@@ -273,10 +273,10 @@ impl Sema {
                 EvalFlow::Value(v) => v,
                 other => return other,
             };
-            if !(frame.mode.type_only && dst.val.holds_runtime()) {
-                self.exec_comptime_memcpy((file, span), &dst, &src);
-            }
-            return EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
+            return match self.eval_copy(site, frame, args, [&dst, &src], name == "memmove") {
+                true => EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void)),
+                false => EvalFlow::Err,
+            };
         }
         let res =
             self.eval_comptime_builtin(EvalSite { file, cid, span }, frame, name, args, target_ty);

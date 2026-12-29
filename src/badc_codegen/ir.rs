@@ -2857,10 +2857,6 @@ pub struct FunctionSsa {
     /// coalescing are disabled when set, and the inliner keeps such a
     /// body out of line.
     pub has_returns_twice_call: bool,
-    /// True once `passes::unroll` fully expanded at least one loop in this
-    /// function. Set by the unroll pass; read by the inliner's candidate
-    /// pool. False for every function the unroll pass left unchanged.
-    pub did_unroll: bool,
     /// Stack-protector classification of the declared automatic objects;
     /// see [`SspFacts`]. Recorded by the front end, applied against the
     /// selected `-fstack-protector*` mode by the per-arch lowering.
@@ -3464,7 +3460,6 @@ impl crate::badc_codegen::layout::DataOffsets for FunctionSsa {
             frame_align: _,
             realign_region_bytes: _,
             has_returns_twice_call: _,
-            did_unroll: _,
             did_inline: _,
             frees_rbp: _,
             edges_split: _,

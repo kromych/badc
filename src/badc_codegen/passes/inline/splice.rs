@@ -1678,7 +1678,6 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         // The candidate filter rejects returns-twice callees, so only the
         // caller's own flag can be set here.
         has_returns_twice_call: original.has_returns_twice_call,
-        did_unroll: original.did_unroll,
         did_inline: original.did_inline,
         frees_rbp: original.frees_rbp,
         edges_split: original.edges_split,

@@ -174,7 +174,7 @@ impl<'a> Cx<'a> {
             self.target.abi(),
             code_syms,
             extern_fns,
-            &escaping,
+            Some(&escaping),
             &mut self.inline_baseline,
             &mut *self.sink,
         );
@@ -741,7 +741,7 @@ pub(crate) static O0: &[Pass] = &[
                 cx.target.abi(),
                 code_syms,
                 extern_fns,
-                &BTreeSet::new(),
+                None,
                 &mut BTreeMap::new(),
                 &mut *cx.sink,
             );

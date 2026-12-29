@@ -98,7 +98,6 @@ fn keyed(func: &mut FunctionSsa) -> Keyed<'_> {
         frame_align: _,
         realign_region_bytes: _,
         has_returns_twice_call: _,
-        did_unroll: _,
         did_inline: _,
         frees_rbp: _,
         edges_split: _,

@@ -1741,7 +1741,6 @@ mod tests {
             frame_align: 0,
             realign_region_bytes: 0,
             has_returns_twice_call: false,
-            did_unroll: false,
             did_inline: false,
             frees_rbp: false,
             edges_split: false,

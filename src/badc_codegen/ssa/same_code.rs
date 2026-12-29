@@ -175,7 +175,6 @@ macro_rules! code {
             frame_align,
             realign_region_bytes,
             has_returns_twice_call,
-            did_unroll,
             ssp,
             did_inline,
             frees_rbp,
@@ -268,14 +267,7 @@ macro_rules! code {
                     realign_region_bytes,
                     has_returns_twice_call,
                 ),
-                (
-                    did_unroll,
-                    ssp,
-                    did_inline,
-                    frees_rbp,
-                    edges_split,
-                    fenv_access,
-                ),
+                (ssp, did_inline, frees_rbp, edges_split, fenv_access),
                 (block_seh, predicted, funclet_slots),
             ),
         )

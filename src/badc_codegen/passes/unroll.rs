@@ -180,10 +180,6 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
             );
         }
         expand(func, &plan);
-        // Record that a loop was expanded: the post-inline scalar
-        // promotion re-runs mem2reg only on functions where unrolling
-        // turned an array subscript into a constant offset.
-        func.did_unroll = true;
         expanded = true;
         fold_chained_adds(func);
         // Fold the copies' index chains before the next round reads a
@@ -216,7 +212,6 @@ fn partial_unroll_loops(func: &mut FunctionSsa, keep: &dyn Fn(&FunctionSsa) -> B
         };
         done_headers.insert(h);
         partial_unroll_chain(func, h, &chain, &phis, FACTOR);
-        func.did_unroll = true;
         super::constfold::run_one(func);
         fold_chained_adds(func);
     }

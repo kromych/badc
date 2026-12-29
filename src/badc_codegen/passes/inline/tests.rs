@@ -981,7 +981,7 @@ fn a_large_frame_callee_stays_out_of_a_small_caller() {
             abi,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &BTreeSet::new(),
+            None,
             &mut BTreeMap::new(),
             &mut Sink::default(),
         );
@@ -1598,11 +1598,11 @@ fn expanded_body_over_the_cap_stays_out_of_line() {
     let own: Vec<_> = funcs.iter().map(|f| Some(emitted_inst_count(f))).collect();
     // 3 + 2 * (22 - 1): each site trades its one call for the body.
     assert_eq!(
-        inlined_inst_counts(&read, &Indices::new(&funcs), &own, &sccs, 32),
+        inlined_inst_counts(&read, &Indices::new(&funcs), &own, &|i| sccs.comp[i], 32),
         alloc::vec![22, 45]
     );
     let admitted = |cap: u32| {
-        let e = inlined_inst_counts(&read, &Indices::new(&funcs), &own, &sccs, cap);
+        let e = inlined_inst_counts(&read, &Indices::new(&funcs), &own, &|i| sccs.comp[i], cap);
         (0..2).filter(|&i| e[i] <= cap as usize).count()
     };
     // The leaf fits a cap of 32; the mid-level body does not, though
@@ -1635,7 +1635,7 @@ fn a_call_inside_a_cycle_does_not_expand_the_estimate() {
     let read: Vec<&FunctionSsa> = funcs.iter().collect();
     let own: Vec<_> = funcs.iter().map(|f| Some(emitted_inst_count(f))).collect();
     assert_eq!(
-        inlined_inst_counts(&read, &Indices::new(&funcs), &own, &sccs, 32),
+        inlined_inst_counts(&read, &Indices::new(&funcs), &own, &|i| sccs.comp[i], 32),
         alloc::vec![2, 2]
     );
 }
@@ -3249,7 +3249,7 @@ fn a_run_without_the_inline_exemption_stops_at_the_budget() {
             abi,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &BTreeSet::new(),
+            None,
             &mut BTreeMap::new(),
             &mut Sink::default(),
         );
@@ -3305,12 +3305,12 @@ fn devirt(
 
 /// The pass entry points with no imported targets, the shape the
 /// tests below build; the imported path has its own tests.
-fn run(funcs: &mut [FunctionSsa], cap: u32, abi: Abi, code_syms: &BTreeMap<u32, usize>) {
+fn run(funcs: &mut Vec<FunctionSsa>, cap: u32, abi: Abi, code_syms: &BTreeMap<u32, usize>) {
     run_repacked(funcs, cap, abi, code_syms, false);
 }
 
 fn run_repacked(
-    funcs: &mut [FunctionSsa],
+    funcs: &mut Vec<FunctionSsa>,
     cap: u32,
     abi: Abi,
     code_syms: &BTreeMap<u32, usize>,
@@ -3327,7 +3327,7 @@ fn run_repacked(
 }
 
 fn run_within(
-    funcs: &mut [FunctionSsa],
+    funcs: &mut Vec<FunctionSsa>,
     limits: Limits,
     abi: Abi,
     code_syms: &BTreeMap<u32, usize>,
@@ -3338,7 +3338,7 @@ fn run_within(
         abi,
         code_syms,
         &BTreeMap::new(),
-        &BTreeSet::new(),
+        Some(&BTreeSet::new()),
         &mut BTreeMap::new(),
         &mut Sink::default(),
     );
@@ -3418,10 +3418,9 @@ fn devirt_with(
     extern_fns: &BTreeMap<usize, ExternFnTarget>,
 ) -> bool {
     let sp: BTreeSet<usize> = sp.iter().copied().collect();
-    let regions: Vec<_> = (funcs.iter())
-        .map(|f| regions.get(&f.ent_pc).cloned())
-        .collect();
-    !devirtualize_indirect_calls(funcs, &sp, &regions, syms, extern_fns).is_empty()
+    let pcs: Vec<usize> = funcs.iter().map(|f| f.ent_pc).collect();
+    let regions = |i: usize| regions.get(&pcs[i]);
+    !devirtualize_indirect_calls(funcs, &sp, regions, syms, extern_fns).is_empty()
 }
 
 /// The pair rewrites into the direct call; the guards each hold it
@@ -3686,28 +3685,90 @@ fn a_spliced_block_takes_over_the_cleanup_of_a_call_with_unused_parts() {
     assert!(matches!(last, Some(Inst::Call { target_pc: 30, .. })));
 }
 
-/// The calls in a body that nothing reaches any longer go with it. One
-/// whose address is taken stays, and so do its calls.
+/// A round goes from the callers to what they call. A caller reads the bodies
+/// of its callees, and of theirs. A callee that it leaves without a site goes
+/// instead of being rewritten, and so does what only that one called. Callers
+/// on a cycle come last and together.
 #[test]
-fn a_body_without_callers_holds_no_call_sites() {
+fn a_round_goes_from_the_callers_to_what_they_call() {
+    let calls: [&[usize]; 6] = [&[11], &[12], &[13], &[], &[15], &[14, 13]];
+    let mut funcs: Vec<FunctionSsa> = (10..16).map(leaf).collect();
+    let mut records: Vec<Record> = (calls.iter().enumerate())
+        .map(|(i, calls)| Record {
+            origin: Origin {
+                has_all_sites: i != 0,
+                locals: 0,
+                own: FrameUse::default(),
+                insts: 1,
+                comp: 0,
+            },
+            state: CallerState::default(),
+            known: Known {
+                targets: Some(calls.to_vec()),
+                ..Default::default()
+            },
+        })
+        .collect();
+    let indices = Indices::new(&funcs);
+    let waits = calls.iter().map(|calls| !calls.is_empty()).collect();
+    let sites = alloc::vec![0, 1, 1, 2, 1, 1];
+    let mut schedule = Schedule::new(&records, waits, sites, &[true; 6], &indices);
+    assert_eq!(schedule.next(), [0]);
+    assert_eq!(schedule.read_in(&[0], &records), BTreeSet::from([1, 2, 3]));
+    // 10 takes the bodies of 11 and 12, and is left with the call of 13.
+    schedule.done(0, &[11]);
+    assert_eq!(schedule.replace(&[11], &[13]), [1]);
+    schedule.drop_unused(alloc::vec![1], &mut funcs, &mut records);
+    let left: Vec<usize> = (0..6).filter(|&i| !funcs[i].insts.is_empty()).collect();
+    assert_eq!(left, [0, 3, 4, 5]);
+    assert_eq!(schedule.sites[3], 2);
+    assert_eq!(schedule.next(), [4, 5]);
+    assert!(schedule.next().is_empty());
+}
+
+/// A function that nothing reaches any longer is dropped, and its calls with
+/// it. One stays whose address is taken, that another unit can call, or that a
+/// function that stays calls.
+#[test]
+fn a_function_without_callers_is_dropped() {
     let internal = |f: FunctionSsa| FunctionSsa {
         is_internal: true,
         ..f
     };
-    let funcs = alloc::vec![
-        multi_call_caller(1, 0, 600, 1),
-        internal(multi_call_caller(2, 0, 600, 1)),
-        internal(multi_call_caller(600, 0, 700, 2)),
-        internal(leaf(700)),
-    ];
-    let indices = Indices::new(&funcs);
-    let called: Vec<Vec<usize>> = funcs.iter().map(direct_targets).collect();
-    let targets = |i: usize| called[i].as_slice();
-    for (escaping, of_600) in [(BTreeSet::new(), 1), (BTreeSet::from([2]), 2)] {
-        assert_eq!(
-            call_site_counts(&funcs, &targets, &indices, &escaping),
-            BTreeMap::from([(600, of_600), (700, 2)])
+    let unit = || {
+        alloc::vec![
+            multi_call_caller(1, 0, 600, 1),
+            internal(multi_call_caller(2, 0, 600, 1)),
+            internal(multi_call_caller(600, 0, 700, 2)),
+            internal(leaf(700)),
+            leaf(800),
+        ]
+    };
+    for (escaping, left) in [
+        (Some(BTreeSet::new()), alloc::vec![1, 800]),
+        (Some(BTreeSet::from([2])), alloc::vec![1, 2, 800]),
+        (Some(BTreeSet::from([700])), alloc::vec![1, 700, 800]),
+        (None, alloc::vec![1, 2, 600, 700, 800]),
+    ] {
+        let mut funcs = unit();
+        super::run(
+            &mut funcs,
+            Limits {
+                cap: 32,
+                stack: StackGrowth::DEFAULT,
+                repacked: false,
+                marked_past_budget: true,
+                split: None,
+            },
+            Target::LinuxX64.abi(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            escaping.as_ref(),
+            &mut BTreeMap::new(),
+            &mut Sink::default(),
         );
+        let pcs: Vec<usize> = funcs.iter().map(|f| f.ent_pc).collect();
+        assert_eq!(pcs, left, "{escaping:?}");
     }
 }
 

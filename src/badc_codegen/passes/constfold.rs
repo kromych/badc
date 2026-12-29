@@ -2118,7 +2118,6 @@ mod tests {
             locals: 0,
             ssp: crate::badc_codegen::ir::SspFacts::default(),
             has_returns_twice_call: false,
-            did_unroll: false,
             did_inline: false,
             frees_rbp: false,
             edges_split: false,

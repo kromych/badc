@@ -8,12 +8,14 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 
 use super::super::super::ssa::alias::{Alias, Base, SweepRel};
 use super::super::super::ssa::mem2reg::{DomOrder, Preds, SuccGraph, dominators};
 use super::super::super::ssa::operands;
 use super::super::layout::{NaturalLoop, natural_loops};
 use super::super::narrow::is_cmp32;
+use super::super::unread_bytes::BytesRead;
 use super::Options;
 use super::target_ops::{
     BinPlan, BlendPlan, ByteWidenAccPlan, CmpMaskPlan, HorizIntRedPlan, Int32ToFpPlan, UnaryPlan,
@@ -476,6 +478,8 @@ fn build_inst_holders(func: &FunctionSsa) -> Vec<BlockId> {
 struct Readers {
     start: Vec<u32>,
     by: Vec<(BlockId, ValueId)>,
+    /// How much of each value is read, once a loop needs to know.
+    bytes: OnceCell<BytesRead>,
 }
 
 impl Readers {
@@ -506,7 +510,8 @@ impl Readers {
             by[next[v as usize] as usize] = reader;
             next[v as usize] += 1;
         }
-        Readers { start, by }
+        let bytes = OnceCell::new();
+        Readers { start, by, bytes }
     }
 
     fn of(&self, v: ValueId) -> &[(BlockId, ValueId)] {
@@ -1950,8 +1955,14 @@ fn external_readers_truncate_to(
         _ => false,
     };
     let mut outside = (readers.of(phi).iter()).filter(|(b, _)| !cand.contains_block(*b));
+    // One that goes on with the value, such as the sum of another loop, needs no
+    // more of it than is read of its own.
+    let takes_low = |reader| {
+        let read = readers.bytes.get_or_init(|| BytesRead::of_function(func));
+        read.takes_low(func, reader, bytes)
+    };
     outside.all(|&(b, reader)| match func.blocks[b as usize].terminator {
-        _ if reader != NO_VALUE => truncates(reader),
+        _ if reader != NO_VALUE => truncates(reader) || takes_low(reader),
         Terminator::Return(_) => func.ret_low_word && bytes == 4,
         _ => false,
     })

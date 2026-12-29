@@ -14054,6 +14054,43 @@ void to_each_other(double *x, double *end) {\n\
     }
 }
 
+/// A 32-bit sum is computed in 32-bit lanes if the code behind the loop reads
+/// no more of it, also through the sum of a loop around it or of one after it,
+/// and in a comparison of words. A sum of double words reads all of it.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_sum_that_goes_on_behind_its_loop_vectorizes() {
+    const SRC: &str = "unsigned nest(const unsigned *p, int n, int m) {\n\
+    unsigned s = 0;\n\
+    for (int j = 0; j < m; j++) {\n\
+        const unsigned *q = p + (long)j * n;\n\
+        for (int i = 0; i < n; i++) s ^= q[i];\n\
+    }\n\
+    return s;\n\
+}\n\
+int compared(const int *p, int n, int *most) {\n\
+    int s = 0;\n\
+    for (int i = 0; i < n; i++) s += p[i];\n\
+    if (s > *most) *most = s;\n\
+    return s & 0xff;\n\
+}\n\
+unsigned long widened(const unsigned *p, int n, int m) {\n\
+    unsigned s = 0;\n\
+    unsigned long all = 0;\n\
+    for (int j = 0; j < m; j++) {\n\
+        for (int i = 0; i < n; i++) s ^= p[i];\n\
+        all += s;\n\
+    }\n\
+    return all;\n\
+}\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        for (name, vector) in [("nest", true), ("compared", true), ("widened", false)] {
+            let dump = ssa_dump_for(SRC, name, target, true);
+            assert_eq!(dump.contains("kind=V"), vector, "{target:?}\n{dump}");
+        }
+    }
+}
+
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn loop_vec_vectorizes_counted_array_loops_on_both_targets() {

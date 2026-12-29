@@ -11,12 +11,14 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::iter::successors;
 
-use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, LoadKind, StoreKind, ValueId};
+use super::narrow::is_cmp32;
+use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, LoadKind, StoreKind, Terminator, ValueId};
 
 /// Some of the eight bytes of a value, the lowest in bit 0.
 type Bytes = u8;
 
 const ALL: Bytes = !0;
+const LOW_WORD: Bytes = 0x0f;
 
 /// A word has at most eight members, and a write of one is a mask and an `Or`.
 const MOST_STEPS: usize = 2 * 8 + 1;
@@ -93,8 +95,42 @@ fn read_by(inst: &Inst, read: Bytes) -> Option<Bytes> {
     })
 }
 
-/// Per value, the bytes that something reads, and the values whose operands
-/// are yet to follow.
+/// Whether `inst` does more than give a value.
+fn has_effect(func: &FunctionSsa, inst: &Inst) -> bool {
+    !matches!(inst, Inst::Phi { .. }) && !func.is_pure(inst)
+}
+
+/// [`read_by`] of the instruction `v`, as its marks have it.
+fn read_by_value(func: &FunctionSsa, v: ValueId, read: Bytes) -> Option<Bytes> {
+    let inst = &func.insts[v as usize];
+    let is_binop = matches!(inst, Inst::Binop { .. } | Inst::BinopI { .. });
+    if has_effect(func, inst) {
+        // The id of a store stands for the value that it stored.
+        None
+    } else if is_binop && is_cmp32(&func.cmp32, v) {
+        Some(LOW_WORD)
+    } else {
+        read_by(inst, read)
+    }
+}
+
+/// Per value, the bytes that something reads.
+pub(crate) struct BytesRead(Vec<Bytes>);
+
+impl BytesRead {
+    pub(crate) fn of_function(func: &FunctionSsa) -> Self {
+        Self(Reads::of_function(func))
+    }
+
+    /// Whether `reader` reads no more than the low `bytes`, fewer than eight, of
+    /// each operand.
+    pub(crate) fn takes_low(&self, func: &FunctionSsa, reader: ValueId, bytes: u8) -> bool {
+        let read = read_by_value(func, reader, self.0[reader as usize]);
+        read.is_some_and(|read| read >> bytes == 0)
+    }
+}
+
+/// [`BytesRead`] as it grows, and the values whose operands are yet to follow.
 struct Reads {
     of: Vec<Bytes>,
     work: Vec<ValueId>,
@@ -117,11 +153,10 @@ impl Reads {
             of: vec![0; func.insts.len()],
             work: Vec::new(),
         };
-        let has_effect = |i: &Inst| !matches!(i, Inst::Phi { .. }) && !func.is_pure(i);
         for block in &func.blocks {
             for v in block.inst_range.clone() {
                 let inst = &func.insts[v as usize];
-                if !has_effect(inst) {
+                if !has_effect(func, inst) {
                     continue;
                 }
                 let mut stored = match *inst {
@@ -143,7 +178,11 @@ impl Reads {
                     _ => reads.want(of, ALL),
                 });
             }
-            (block.terminator).for_each_operand(|of| reads.want(of, ALL));
+            let returned = match block.terminator {
+                Terminator::Return(_) if func.ret_low_word => LOW_WORD,
+                _ => ALL,
+            };
+            (block.terminator).for_each_operand(|of| reads.want(of, returned));
         }
         while let Some(v) = reads.work.pop() {
             let inst = &func.insts[v as usize];
@@ -153,9 +192,8 @@ impl Reads {
                 reads.want(a, read);
                 reads.want(b, read);
             } else {
-                // The id of a store stands for the value that it stored.
-                let of_value = read_by(inst, read).filter(|_| !has_effect(inst));
-                inst.for_each_operand(|of| reads.want(of, of_value.unwrap_or(ALL)));
+                let of_value = read_by_value(func, v, read).unwrap_or(ALL);
+                inst.for_each_operand(|of| reads.want(of, of_value));
             }
         }
         reads.of

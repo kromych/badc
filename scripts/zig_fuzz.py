@@ -74,7 +74,15 @@ class Topic:
 
 TOPICS: dict[str, Topic] = {}
 # A part of a function, and the issue that records why badc and Zig may differ on it.
-ACCEPTED: list[tuple[str, str]] = []
+ACCEPTED: list[tuple[str, str]] = [
+    # An initializer that reads the payload it is stored to gets an undefined one at comptime,
+    # and badc takes an undefined operand for zero.
+    (r"w\.u = \.\{ \.c = [^;]*\bw\.u\.c\b|w\.o = [^;]*\bw\.o\.\?|w\.r = [^;]*\(try w\.r\)", "#3530"),
+]
+
+
+def is_accepted(item: str) -> bool:
+    return any(re.search(part, item) for part, _ in ACCEPTED)
 
 
 def topic(name: str) -> Callable:
@@ -116,10 +124,10 @@ class Compilers:
             return subprocess.CompletedProcess(command, 124, "", "error: it does not end")
 
     def reference(self, source: Path, *output: str) -> subprocess.CompletedProcess:
-        return self.run([self.zig, "build-exe", *output, str(source)], COMPILE_SECONDS)
+        return self.run([self.zig, "build-exe", "-j1", *output, str(source)], COMPILE_SECONDS)
 
     def ours(self, source: Path, *options: str) -> subprocess.CompletedProcess:
-        mode = ["-q", "--verify-ssa", "--zig-mode=debug", f"--zig-std={self.std}"]
+        mode = ["-q", "-j1", "--verify-ssa", "--zig-mode=debug", f"--zig-std={self.std}"]
         return self.run([self.badc, *mode, *options, str(source)], COMPILE_SECONDS)
 
     def output(self, program: Path) -> tuple[int, list[str]]:
@@ -164,7 +172,7 @@ class Check:
         if both.items and (found := self.compare_runs(both)):
             return found
         for i in sorted(set(kept) ^ set(ours)):
-            if any(re.search(part, program.items[i]) for part, _ in ACCEPTED):
+            if is_accepted(program.items[i]):
                 continue
             what = (f"badc rejects this, and Zig does not: {why_not[i]}" if i in kept else
                     f"Zig rejects this, and badc does not: {why[i]}")
@@ -182,11 +190,14 @@ class Check:
             if result.returncode:
                 return Difference(f"{level}: badc: {first_message(result)}", program)
             status, got = self.compilers.output(self.program)
+            names = [int(re.search(r"\d+", item)[0]) for item in program.items]
             for theirs, mine in zip(want[1], got):
                 if theirs != mine:
-                    i = int(theirs.split()[0]) if theirs.split() else 0
-                    names = [int(re.search(r"\d+", item)[0]) for item in program.items]
+                    i, when, *_ = [*theirs.split(), "0", ""]
+                    i = int(i)
                     alone = program.of([names.index(i)]) if i in names else program
+                    if when == "comptime" and i in names and is_accepted(alone.items[0]):
+                        continue
                     what = f"{level}:\n  zig:  {theirs[:300]}\n  badc: {mine[:300]}"
                     return Difference(f"{what}\n  {alone.items[0][:900]}", alone)
             if (status, len(got)) != (want[0], len(want[1])):
@@ -426,10 +437,36 @@ class Places:
             (2, f"{c}.any();"), (2, f"w.b = {c}.get();"), (2, f"w.b = {c}.val();"),
             (1, f"C.inc(&{c});"), (1, f"C.any(&{c});"))
 
+    def initializer(self, place: str) -> str:
+        """A value of type `C` from parts of `place`, where it is to be stored."""
+        def part() -> str:
+            return self.pick((3, f"{place}.n"), (3, f"{place}.a[{self.index(3)}]"), (1, f"({place}.o orelse 7)"),
+                             (1, "w.c.n"), (1, self.number))
+
+        def literal() -> str:
+            fields = [f".n = {part()}", f".o = {part()}",
+                      f".a = {self.pick((3, '.'), (1, '[3]u8'))}{{ {part()}, {part()}, {part()} }}"]
+            fields = self.rnd.sample(fields, self.rnd.randrange(1, 4))
+            return f"{self.pick((4, '.'), (2, 'C'))}{{ {', '.join(fields)} }}"
+
+        label = self.name("l")
+        return self.pick(
+            (6, literal), (1, lambda: f"@as(C, {literal()})"), (2, lambda: self.branches(literal)),
+            (1, lambda: self.branches(lambda: self.pick((1, literal), (1, self.struct)))),
+            (1, lambda: f"C.maybe({self.number()}) orelse {literal()}"),
+            (1, lambda: f"C.made({self.number()}) catch {literal()}"),
+            (1, lambda: f"{label}: {{ defer {place}.n +%= 1; break :{label} {literal()}; }}"))
+
     def store(self) -> str:
         c, other = self.struct(), self.struct()
         q = self.name("q")
         return self.pick(
+            (6, lambda: f"{c} = {self.initializer(c)};"), (1, lambda: f"w.o = {self.initializer('w.o.?')};"),
+            (1, lambda: f"w.r = {self.initializer('(try w.r)')};"),
+            (2, lambda: f"w.u = .{{ .c = {self.initializer('w.u.c')} }};"),
+            (2, lambda: f"w = .{{ .c = {self.initializer('w.c')}, .b = w.c.n, .e = .{{ w.e[1], w.c }} }};"),
+            (2, lambda: f"{c}.n, {c}.a[{self.index(3)}] = .{{ {c}.a[{self.index(3)}], {c}.n }};"),
+            (1, lambda: f"{c}.n, const {q}, w.b = .{{ w.b, {c}.n, {c}.n }}; w.b +%= {q};"),
             (4, f"{c}.n = {self.number()};"), (3, f"{c}.n +%= {self.number()};"), (3, f"{c} = {other};"),
             (2, f"{c} = .{{ .n = {self.number()} }};"), (3, f"{c}.a[{self.index(3)}] = {self.number()};"),
             (2, f"{c}.a[1..][{self.index(2)}] = {self.number()};"),
@@ -521,18 +558,25 @@ const Trace = struct {
     fn opt(t: *Trace, k: u8, v: ?usize) ?usize { _ = t.at(k, 0); return v; }
     fn err(t: *Trace, k: u8, v: usize) error{Zero}!usize { _ = t.at(k, 0); return if (v == 0) error.Zero else v; }
     fn pick(t: *Trace, k: u8) []const S { _ = t.at(k, 0); return &table; }
+    fn none(t: *Trace, k: u8) void { _ = t.at(k, 0); }
     fn end(t: *Trace, r: usize) State { t.s.r = r; return t.s; }
 };
 const S = struct {
     a: [2]usize = .{ 1, 2 },
     b: [2][2]usize = .{ .{ 3, 4 }, .{ 5, 6 } },
     n: usize = 7,
+    v: void = {},
     fn get(s: S, i: usize) usize { return s.a[i & 1]; }
     fn sum(s: *const S, i: usize, k: usize) usize { return s.b[i & 1][k & 1]; }
     fn part(s: *S, t: *Trace, k: u8) *S { _ = t.at(k, 0); return s; }
     fn set(s: *S, i: usize, v: usize) *S { s.a[i & 1] = v; return s; }
 };
 const table = [2]S{ .{}, .{ .a = .{ 8, 9 } } };
+fn sum(list: *const [2]S) usize {
+    var r: usize = 0;
+    for (list) |s| { for (s.a ++ s.b[0] ++ s.b[1] ++ .{s.n}) |x| r = r *% 31 +% x; }
+    return r;
+}
 fn three(a: usize, b: usize, c: usize) usize { return a +% 3 *% b +% 5 *% c; }
 fn show(id: u32, when: []const u8, r: anyerror!State) void {
     const s = r catch unreachable;
@@ -571,8 +615,14 @@ class Order:
             (1, lambda: f"many[{i()}]"), (2, lambda: f"t.pick({self.mark()})[{i()}]"),
             (1, lambda: f"local[{i()}].part(t, {self.mark()})"), (1, lambda: f"slice[{i()}..][0]"),
             (1, lambda: f"local[{i()}].set({i()}, {self.number(depth - 1)})"),
-            (1, lambda: f"S{{ .n = {self.number(depth - 1)}, .a = .{{ {self.number(depth - 1)}, {self.leaf()} }} }}"),
+            (1, lambda: f"(S{self.fields(depth)})"),
             (1, lambda: f"(if ({self.number(depth - 1)} > {self.leaf()}) table[{i()}] else local[{i()}])"))
+
+    def fields(self, depth: int) -> str:
+        """The initializers of some fields of an `S`, in any order."""
+        n = lambda: self.number(depth - 1)  # noqa: E731
+        fields = [f".n = {n()}", f".a = .{{ {n()}, {self.leaf()} }}", f".v = t.none({self.mark()})"]
+        return f"{{ {', '.join(self.rnd.sample(fields, self.rnd.randrange(1, 4)))} }}"
 
     def array(self, depth: int) -> str:
         """Two numbers."""
@@ -617,6 +667,9 @@ class Order:
             (4, lambda: f"r = r *% 3 +% {self.number(depth)};"), (3, lambda: f"{place()} = {n()};"),
             (2, lambda: f"{place()} {self.rnd.choice(['+%=', '^=', '*%='])} {n()};"),
             (1, lambda: f"{{ const x, const y = .{{ {n()}, {n()} }}; r +%= x -% y; }}"),
+            (1, lambda: f"{{ {place()}, const x, {place()} = .{{ {n()}, {n()}, {n()} }}; r +%= x; }}"),
+            (2, lambda: f"local[{i()}] = {self.pick((2, lambda: '.'), (1, lambda: 'S'))}{self.fields(less)};"),
+            (1, lambda: f"local[{i()}].a = .{{ {n()}, {n()} }};"),
             (1, lambda: f"for ({self.struct(less)}.a[{i()}..], {n()}..) |x, k| r +%= x *% k;"),
             (1, lambda: f"@memcpy(local[{i()}].a[{i()}..][0..1], table[{i()}].a[{i()}..][0..1]);"),
             (1, lambda: f"{{ defer _ = {self.leaf()}; r +%= {n()}; }}"),
@@ -636,7 +689,7 @@ def order(rnd: random.Random) -> Program:
         items.append(
             f"fn t{i}() State {{ var trace: Trace = .{{}}; const t = &trace; var local = [2]S{{ .{{}}, .{{ .n = 11 }} }}; "
             f"var r: usize = 0; const slice: []S = &local; const many: [*]S = &local; _ = .{{ t, &r, slice, many }}; "
-            f"{body} return t.end(r +% local[0].a[0] +% local[1].n); }}")
+            f"{body} return t.end(r +% sum(&local)); }}")
         calls.append(f'show({i}, "run", t{i}()); show({i}, "comptime", comptime t{i}());')
     return Program(ORDER, items, calls)
 

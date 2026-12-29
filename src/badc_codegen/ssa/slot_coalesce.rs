@@ -727,6 +727,9 @@ struct GroupInterference {
     g_interfere: Vec<u64>,
 }
 
+/// The part of the events of a block that the groups of each word are in.
+type Spans = BTreeMap<usize, core::ops::Range<usize>>;
+
 /// Group lifetime: a shareable group is busy from its first event (a
 /// store, or the address take that every access data-depends on) to its
 /// last read. Partial stores cannot kill a group, so reads gen and
@@ -778,6 +781,15 @@ fn group_interference(
     }
     let mut g_interfere = alloc::vec![0u64; nsg * gwords];
     let paths = Paths::new(graph);
+    let spans: Vec<Spans> = (block_events.iter())
+        .map(|evs| {
+            let mut spans = BTreeMap::new();
+            for (i, &(_, sg, _)) in evs.iter().enumerate() {
+                spans.entry(sg / 64).or_insert(i..i).end = i + 1;
+            }
+            spans
+        })
+        .collect();
     for word in 0..gwords {
         // The scoped ones among the groups of this word.
         let scoped_mask = (sidx.iter().skip(word * 64).take(64).enumerate())
@@ -785,6 +797,7 @@ fn group_interference(
         mark_interference(
             &paths,
             &block_events,
+            &spans,
             (word, scoped_mask),
             (gwords, &mut g_interfere),
         );
@@ -867,11 +880,13 @@ impl<'a> Paths<'a> {
 fn mark_interference(
     paths: &Paths<'_>,
     block_events: &[Vec<(u32, usize, u8)>],
+    spans: &[Spans],
     (word, scoped_mask): (usize, u64),
     (gwords, g_interfere): (usize, &mut [u64]),
 ) {
     // No bit for a group of another word.
     let bit_of = |sg: usize| u64::from(sg / 64 == word) << (sg % 64);
+    let span = |b: usize| spans[b].get(&word).cloned().unwrap_or(0..0);
     let nb = block_events.len();
     let mut g_read = alloc::vec![0u64; nb];
     let mut g_event = alloc::vec![0u64; nb];
@@ -879,7 +894,7 @@ fn mark_interference(
     // Per block: the groups whose last event in it is the end marker.
     let mut g_end_last = alloc::vec![0u64; nb];
     for (b, evs) in block_events.iter().enumerate() {
-        for &(_, sg, kind) in evs {
+        for &(_, sg, kind) in &evs[span(b)] {
             let bit = bit_of(sg);
             g_event[b] |= bit;
             if kind & READ != 0 {
@@ -953,7 +968,8 @@ fn mark_interference(
         // that ended: a `Return` reads the returned object past its marker.
         let mut fresh: BTreeSet<(u32, usize)> = BTreeSet::new();
         let mut ended = dead_in[b];
-        for &(pc, sg, kind) in evs.iter().filter(|e| bit_of(e.1) != 0) {
+        let own = span(b);
+        for &(pc, sg, kind) in evs[own.clone()].iter().filter(|e| bit_of(e.1) != 0) {
             let bit = bit_of(sg);
             first_ev.entry(sg).or_insert(pc);
             if kind & ESCAPE != 0 {
@@ -972,8 +988,16 @@ fn mark_interference(
         let mut before = g_event[b];
         let mut firsts: Vec<(u32, usize)> = first_ev.iter().map(|(&sg, &pc)| (pc, sg)).collect();
         firsts.sort_unstable();
-        let mut i = evs.len();
-        while i > 0 {
+        // None of the groups is busy behind the last of their events if none is
+        // at the exit, nor ahead of the first one if none has started before.
+        let (from, mut i) = (
+            if s_in == 0 { own.start } else { 0 },
+            if live == 0 { own.end } else { evs.len() },
+        );
+        while i > 0 && i < evs.len() && evs[i].0 == evs[i - 1].0 {
+            i += 1;
+        }
+        while i > from {
             let hi = i;
             let pc = evs[i - 1].0;
             while i > 0 && evs[i - 1].0 == pc {

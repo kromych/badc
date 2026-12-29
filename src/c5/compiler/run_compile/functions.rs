@@ -1294,7 +1294,7 @@ impl Compiler {
                 // An array of unknown or zero length has no element cells.
                 let array_size = v.array_size.max(0);
                 if array_size == 0
-                    && crate::badc_codegen::types::is_vector_ty(&self.structs, v.type_tag)
+                    && self.is_register_vector(v.type_tag)
                     && !vector_objects.contains(&v.fp_slot)
                 {
                     vector_objects.push(v.fp_slot);

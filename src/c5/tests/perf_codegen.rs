@@ -4152,6 +4152,20 @@ void wrap(v16c *r, const signed char *p) { *r = load(p); }\n";
     m.finish();
 }
 
+/// An object of a 32-byte vector type is a vector on x86-64 though only
+/// copies read it: a copy is one load and one store.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_32_byte_vector_object_moves_whole() {
+    const SRC: &str = "typedef int v8i __attribute__((vector_size(32)));\n\
+void copy(v8i *to, const v8i *from) { v8i t = *from; *to = t; }\n";
+    let insns = x64(SRC, "copy");
+    let moves = |op: u16| insns.iter().filter(|i| i.op == op && i.l256).count();
+    // `vmovups` twice, `vzeroupper`, and `ret`.
+    let counts = (moves(0x0F10), moves(0x0F11), insns.len());
+    assert_eq!(counts, (1, 1, 4), "{insns:x?}");
+}
+
 /// A half of a 16-byte vector parameter taken through `memcpy` is a lane of
 /// its register, and two 8-byte halves stored side by side and read back
 /// whole are one insert: nothing for the low half, `mov d0, v0.d[1]` and

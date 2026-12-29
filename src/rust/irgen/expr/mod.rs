@@ -179,9 +179,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         if in_state(loc.id) || m.hir.types.is_zero_sized(loc.ty) {
             local_slots.push(0);
         } else if m.hir.types.is_aggregate(loc.ty) {
-            let sz = m.hir.types.size_of(loc.ty).max(1) as i64;
-            let al = m.hir.types.align_of(loc.ty).max(1) as i64;
-            local_slots.push(b.alloc_synthetic_struct(sz, al));
+            local_slots.push(alloc_object(&mut b, m, loc.ty));
         } else {
             local_slots.push(b.alloc_synthetic_local());
         }
@@ -452,6 +450,21 @@ impl StatePlaces {
     fn local(&self, id: LocalId) -> Option<u64> {
         self.locals.get(id.0 as usize).copied().flatten()
     }
+}
+
+fn is_vector(types: &TypeTable, ty: TypeId) -> bool {
+    matches!(types.get(ty), TypeKind::Struct(s) if s.repr.is_simd)
+}
+
+/// A slot for an aggregate of the type.
+fn alloc_object(b: &mut SsaBuilder, m: &ModuleIrGen, ty: TypeId) -> i64 {
+    let types = &m.hir.types;
+    let (size, align) = (types.size_of(ty).max(1), types.align_of(ty).max(1));
+    let slot = b.alloc_synthetic_struct(size as i64, align as i64);
+    if is_vector(types, ty) && size <= u64::from(m.target.vector_register_bytes()) {
+        b.add_vector_object(slot);
+    }
+    slot
 }
 
 impl<'a, 'b> FnIrGen<'a, 'b> {
@@ -727,9 +740,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if !self.types().is_aggregate(ty) {
             return self.b.alloc_synthetic_local();
         }
-        let size = self.types().size_of(ty) as i64;
-        let align = self.types().align_of(ty).max(1) as i64;
-        self.b.alloc_synthetic_struct(size, align)
+        alloc_object(&mut self.b, self.m, ty)
     }
 
     /// A slot for a value that the statement or the block of the innermost scope passes on.
@@ -1834,7 +1845,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     fn is_vector(&self, ty: TypeId) -> bool {
-        matches!(self.types().get(ty), TypeKind::Struct(s) if s.repr.is_simd)
+        is_vector(self.types(), ty)
     }
 
     /// The value of the type `ty` whose bytes are all zero, at `to`.

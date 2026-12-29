@@ -2765,7 +2765,8 @@ pub struct FunctionSsa {
     /// array reaches the canary before it reaches another object. Empty for
     /// a function that holds none.
     pub array_slots: Vec<i64>,
-    /// Base slot of each automatic object of a GNU vector type, which
+    /// Base slot of each automatic object of a vector type that a register
+    /// of the target holds (`Target::vector_register_bytes`), which
     /// `vector_slots` takes as a vector whether or not a SIMD operand
     /// meets it.
     pub vector_objects: Vec<i64>,

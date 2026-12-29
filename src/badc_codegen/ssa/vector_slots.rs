@@ -1149,10 +1149,17 @@ fn eligible(func: &FunctionSsa, spliced: bool, w: Whole) -> BTreeSet<i64> {
             }
         });
     }
-    // An object of a 16-byte vector type is a vector whatever reads it.
-    if w.cells == 2 {
-        simd.extend(func.vector_objects.iter().copied());
+    // An object of a vector type is a vector whatever reads it. Objects of two
+    // sizes can share a base slot, whose size no list then names.
+    let mut sizes: BTreeMap<i64, Option<i64>> = BTreeMap::new();
+    if w.cells != 2 && !func.vector_objects.is_empty() {
+        for &(slot, cells) in &func.multi_cell_slots {
+            let size = sizes.entry(slot).or_insert(Some(cells));
+            *size = size.filter(|&c| c == cells);
+        }
     }
+    let of_width = |s: &i64| w.cells == 2 || sizes.get(s) == Some(&Some(w.cells));
+    simd.extend(func.vector_objects.iter().copied().filter(of_width));
     let addressed: BTreeSet<i64> = addr.values().copied().collect();
     slots.retain(|s| !reject.contains(s) && reads.contains(s) && addressed.contains(s));
     // A copy between two of them makes both vectors when either is one: the

@@ -1037,7 +1037,7 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::vector_slots::form_splats",
         when: |cx, _| cx.walked && (!cx.target.is_wasm() || cx.wasm_simd128()),
         run: |cx, funcs| {
-            let max = if cx.target.is_x86_64() { 32 } else { 16 };
+            let max = cx.target.vector_register_bytes() as u8;
             super::pool::for_each_mut(funcs, |f| {
                 super::vector_slots::form_splats(f, max);
                 super::vector_slots::clear_zero_lanes(f);

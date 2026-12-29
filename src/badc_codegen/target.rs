@@ -436,6 +436,12 @@ impl Target {
         matches!(self, Target::ElfX64(_) | Target::PeX64(_))
     }
 
+    /// The bytes of the widest register that optimized code holds a vector
+    /// in without an option or a feature: AVX2 is assumed on x86-64.
+    pub fn vector_register_bytes(self) -> u32 {
+        if self.is_x86_64() { 32 } else { 16 }
+    }
+
     /// The ceiling on a vector type's alignment, `None` where the ABI gives
     /// a vector its width. AAPCS64 5.1 defines the 8- and 16-byte short
     /// vectors and a wider vector keeps the 16-byte boundary gcc- and

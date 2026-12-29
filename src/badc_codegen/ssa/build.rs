@@ -611,6 +611,14 @@ impl SsaBuilder {
         self.func.owned_params.push(p);
     }
 
+    /// Record an object of a vector type based at `slot`, for
+    /// `FunctionSsa::vector_objects`.
+    pub fn add_vector_object(&mut self, slot: i64) {
+        if let Some(slot) = self.own_slot(slot) {
+            self.func.vector_objects.push(slot);
+        }
+    }
+
     /// Record a declared array based at `slot`.
     pub fn add_array_slot(&mut self, slot: i64) {
         if let Some(slot) = self.own_slot(slot) {
@@ -847,12 +855,13 @@ impl SsaBuilder {
     /// frame slot `ret_slot_local`.
     pub fn set_call_ret_agg(&mut self, v: ValueId, ret_agg: u32, ret_slot_local: i64) {
         let ret_slot_local = self.call_result_slot(ret_slot_local);
-        // A vector result's temporary is an object of the vector type.
-        let vector = self
-            .func
-            .agg_descs
-            .get(ret_agg as usize)
-            .is_some_and(|d| d.is_vector());
+        // A vector result's temporary is an object of the vector type. The
+        // layout of one wider than 16 bytes is a single field where a register
+        // holds it.
+        let in_register = |d: &crate::badc_codegen::ir::AggDesc| {
+            d.is_vector() && (d.size <= 16 || d.fields.len() == 1)
+        };
+        let vector = (self.func.agg_descs.get(ret_agg as usize)).is_some_and(in_register);
         if vector && !self.func.vector_objects.contains(&ret_slot_local) {
             self.func.vector_objects.push(ret_slot_local);
         }

@@ -360,6 +360,7 @@ impl Lowerer<'_> {
             pending_variant_idx: pending,
             output_ty: output,
             unresumed: HirBlock::empty(span),
+            guards: Vec::new(),
         });
         Ok(hf)
     }

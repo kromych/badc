@@ -13,6 +13,7 @@
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
+use crate::hash::HashMap;
 use crate::rust::ast::BinOpKind;
 use crate::rust::hir::*;
 use crate::rust::sema::Sema;
@@ -33,6 +34,10 @@ pub(super) enum Act {
     Lend,
     /// Its scope ends.
     End,
+    /// Its flag becomes true. It has a value to drop.
+    There,
+    /// Its flag becomes false. What drops it later does not run.
+    Gone,
 }
 
 /// A part of the text that runs as a whole.
@@ -85,6 +90,8 @@ struct Text<'a> {
     is_open: Vec<bool>,
     targets: Vec<Target>,
     returns: Ways,
+    /// The variables with flags, by these.
+    guards: HashMap<LocalId, LocalId>,
     /// Where values are written to the variables.
     written: Vec<Ranges>,
     awaited: Vec<Places>,
@@ -113,6 +120,7 @@ pub(super) fn kept(sema: &Sema, f: &HirFn, meta: &HirAsyncMeta) -> Kept {
         is_open: alloc::vec![false; count],
         targets: Vec::new(),
         returns: Ways::default(),
+        guards: meta.guards.iter().copied().collect(),
         written: alloc::vec![Vec::new(); count],
         awaited: alloc::vec![Places::default(); meta.await_points.len()],
     };
@@ -128,7 +136,8 @@ pub(super) fn kept(sema: &Sema, f: &HirFn, meta: &HirAsyncMeta) -> Kept {
         text.ways_out(&f.returns, returns);
     }
     text.leave();
-    let flow = Flow::of(&text.stretches, &f.cleanups);
+    let guarded = meta.guards.iter().map(|g| g.1.0);
+    let flow = Flow::of(&text.stretches, &f.cleanups, guarded);
     let mut kept = flow.kept(&text.waits);
     let of_state = [meta.self_local, meta.cx_local];
     let captures = meta.capture_locals.iter().map(|c| c.0);
@@ -248,6 +257,13 @@ impl Text<'_> {
     fn lend(&mut self, place: &HirExpr) {
         if let Some(id) = variable_of(place) {
             self.act(id, Act::Lend);
+        }
+    }
+
+    /// The variable `id` gets the value `e`, which matters if it is the flag of another one.
+    fn flag(&mut self, id: LocalId, e: &HirExpr) {
+        if let (Some(&of), HirExprKind::BoolLit(is_there)) = (self.guards.get(&id), &e.kind) {
+            self.act(of, if *is_there { Act::There } else { Act::Gone });
         }
     }
 
@@ -372,6 +388,9 @@ impl Text<'_> {
                     }
                 }
                 self.declared(pat, init.is_some().then_some(&written));
+                if let (HirPatKind::Binding { local, .. }, Some(e)) = (&pat.kind, init) {
+                    self.flag(*local, e);
+                }
             }
             HirStmt::LetElse(l) => {
                 self.expr(&l.init, Some(&mut written));
@@ -417,7 +436,8 @@ impl Text<'_> {
             K::Assign { lhs, rhs } if let K::Local(id) = lhs.kind => {
                 let mut written = Vec::new();
                 self.expr(rhs, Some(&mut written));
-                return self.set(id, &written);
+                self.set(id, &written);
+                return self.flag(id, rhs);
             }
             K::Await(a) => {
                 let mut place = Vec::new();

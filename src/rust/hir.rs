@@ -357,6 +357,8 @@ pub struct HirAsyncMeta {
     pub kept: Vec<(LocalId, Places)>,
     /// The parts of the body that need the captures.
     pub captured: Vec<Places>,
+    /// The flags that are true while a variable has its value, each with that variable.
+    pub guards: Vec<(LocalId, LocalId)>,
     pub await_points: Vec<HirAwaitPoint>,
     pub poll_enum_ty: TypeId,
     pub ready_variant_idx: u32,

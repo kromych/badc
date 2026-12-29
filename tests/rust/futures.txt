@@ -938,3 +938,135 @@ fn main() {
 9 1: None in 1 after a
 9 3: None in 3 after c d c b a
 9 6: Some(Ok(("e", 22))) in 5 after c d c c d f a b e
+== a value that was moved takes no memory, whatever is dropped before it
+use std::cell::Cell;
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+thread_local!(static DROPS: Cell<u32> = const { Cell::new(0) });
+
+struct Big([u8; 1000]);
+
+impl Drop for Big {
+    fn drop(&mut self) {
+        DROPS.set(DROPS.get() + u32::from(self.0[999]));
+    }
+}
+
+struct Small(u32);
+
+impl Drop for Small {
+    fn drop(&mut self) {
+        DROPS.set(DROPS.get() + self.0);
+    }
+}
+
+struct Later(bool);
+
+impl Future for Later {
+    type Output = ();
+    fn poll(mut self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        if std::mem::replace(&mut self.0, true) { Poll::Ready(()) } else { Poll::Pending }
+    }
+}
+
+async fn step(at: u32) -> u32 {
+    Later(false).await;
+    at
+}
+
+// `_small` is dropped before `x`, on each way out and by a panic.
+async fn turns(n: u32) -> u32 {
+    for i in 0..n {
+        let x = Big([1; 1000]);
+        let _small = Small(100);
+        if step(i).await == 1 {
+            continue;
+        }
+        drop(x);
+        let y = Big([10; 1000]);
+        if step(i).await == 3 {
+            break;
+        }
+        drop(y);
+    }
+    n
+}
+
+async fn once(stop: u32) -> Result<u32, u32> {
+    let x = Big([1; 1000]);
+    let _small = Small(100);
+    if step(1).await == stop {
+        return Err(1);
+    }
+    drop(x);
+    if step(2).await == stop {
+        return Err(2);
+    }
+    let y = Big([10; 1000]);
+    if step(3).await == stop {
+        return Err(3);
+    }
+    drop(y);
+    Ok(4)
+}
+
+// The value comes back.
+async fn again(stop: u32) -> u32 {
+    let mut x = Big([1; 1000]);
+    let _small = Small(100);
+    for i in 0..3 {
+        drop(x);
+        if step(i).await == stop {
+            return i;
+        }
+        x = Big([10; 1000]);
+        step(i).await;
+    }
+    3
+}
+
+// Polled to the end, or dropped after some turns.
+fn run<F: Future<Output: std::fmt::Debug>>(name: &str, make: impl Fn() -> F) {
+    print!("{name}: small {};", size_of_val(&make()) < 1500);
+    let mut cx = Context::from_waker(Waker::noop());
+    for most in [1, 2, 3, 4, 99] {
+        DROPS.set(0);
+        let mut result = None;
+        {
+            let mut f = pin!(make());
+            for _ in 0..most {
+                if let Poll::Ready(value) = f.as_mut().poll(&mut cx) {
+                    result = Some(value);
+                    break;
+                }
+            }
+        }
+        print!(" {result:?} {}", DROPS.get());
+    }
+    println!();
+}
+
+fn main() {
+    for n in [1, 2, 4] {
+        run("turns", || turns(n));
+    }
+    for stop in 1..=4 {
+        run("once", || once(stop));
+    }
+    for stop in [0, 2, 9] {
+        run("again", || again(stop));
+    }
+}
+-- prints
+turns: small true; None 101 None 111 Some(1) 111 Some(1) 111 Some(1) 111
+turns: small true; None 101 None 111 None 212 Some(2) 212 Some(2) 212
+turns: small true; None 101 None 111 None 212 None 313 Some(4) 434
+once: small true; None 101 Some(Err(1)) 101 Some(Err(1)) 101 Some(Err(1)) 101 Some(Err(1)) 101
+once: small true; None 101 None 101 Some(Err(2)) 101 Some(Err(2)) 101 Some(Err(2)) 101
+once: small true; None 101 None 101 None 111 Some(Err(3)) 111 Some(Err(3)) 111
+once: small true; None 101 None 101 None 111 Some(Ok(4)) 111 Some(Ok(4)) 111
+again: small true; None 101 Some(0) 101 Some(0) 101 Some(0) 101 Some(0) 101
+again: small true; None 101 None 111 None 111 None 121 Some(2) 121
+again: small true; None 101 None 111 None 111 None 121 Some(3) 131

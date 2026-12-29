@@ -86,6 +86,8 @@ pub(super) struct Drops<'a> {
     pub cleanups: Cleanups,
     /// The variables that say whether a value is there.
     flags: Vec<LocalId>,
+    /// Those of whole variables, with these.
+    guards: Vec<(LocalId, LocalId)>,
     /// The number of the first variable that is a temporary of the drops.
     first_temporary: u32,
 }
@@ -129,6 +131,7 @@ impl Sema {
         let flags = drops.flags;
         if let (Some(meta), Some(awaits)) = (&mut f.async_meta, drops.awaits) {
             meta.await_points = awaits;
+            meta.guards = drops.guards;
             meta.unresumed.stmts = unresumed;
         }
         known::decide(f, &flags);
@@ -398,6 +401,7 @@ impl<'a> Drops<'a> {
             depth: 0,
             cleanups,
             flags: Vec::new(),
+            guards: Vec::new(),
         }
     }
 
@@ -639,6 +643,7 @@ impl<'a> Drops<'a> {
         }
         moved.whole |= self.depth > self.scopes[scope].depth;
         let value = self.tracked(ty, moved, scope)?;
+        self.guards.extend(value.flag.map(|flag| (flag, id)));
         self.values.insert(id, value);
         if is_there {
             self.mark(&(id, Vec::new()), true, out);

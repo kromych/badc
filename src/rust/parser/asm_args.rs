@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::lexer::{in_nfc, split_name};
 use crate::rust::span::{SourceMap, Span};
 
 type Checked<T> = Result<T, RustError>;
@@ -39,13 +40,9 @@ struct Placeholder<'s> {
 impl<'s> Placeholder<'s> {
     /// Parses what follows an opening brace. An error has the text that is wrong.
     fn parse(source: &'s str) -> Result<Self, (&'s str, String)> {
-        let word = |rest: &'s str| {
-            let is_number = rest.starts_with(|c: char| c.is_ascii_digit());
-            let ends = |c: char| match is_number {
-                true => !c.is_ascii_digit(),
-                false => !c.is_alphanumeric() && c != '_',
-            };
-            rest.split_at(rest.find(ends).unwrap_or(rest.len()))
+        let word = |rest: &'s str| match rest.find(|c: char| !c.is_ascii_digit()) {
+            Some(0) => split_name(rest),
+            end => rest.split_at(end.unwrap_or(rest.len())),
         };
         let (operand, mut rest) = word(source.trim_start());
         if operand == "r" && rest.starts_with('#') {
@@ -276,8 +273,9 @@ impl Template<'_> {
             }
             _ if name.starts_with(|c: char| c.is_ascii_digit()) => name.into(),
             _ => {
-                let mut names = self.operands.iter().map(|o| o.name.as_deref());
-                let found = names.position(|n| n == Some(name));
+                let name = in_nfc(name);
+                let mut names = self.operands.iter().map(|o| o.name.as_ref());
+                let found = names.position(|n| n == Some(&name));
                 return found.ok_or_else(|| format!("there is no argument named `{name}`"));
             }
         };

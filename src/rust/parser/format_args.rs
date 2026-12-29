@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use super::Parser;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::lexer::{in_nfc, split_name};
 use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::token::{Token, TokenKind};
@@ -124,12 +125,9 @@ impl<'s> FormatString<'s> {
     }
 
     fn word(&mut self) -> &'s str {
-        match self.peek() {
-            Some(c) if c == '_' || c.is_alphabetic() => {
-                self.take(|c| c == '_' || c.is_alphanumeric())
-            }
-            _ => "",
-        }
+        let (word, rest) = split_name(self.rest);
+        self.rest = rest;
+        word
     }
 
     fn position(&mut self) -> Parsed<Option<Position<'s>>> {
@@ -451,7 +449,8 @@ impl<'a> Parser<'a> {
                 };
                 Err(RustError::new(Phase::Macro, at, msg))
             }
-            Position::Name(name) => {
+            Position::Name(source_name) => {
+                let name = &*in_nfc(source_name);
                 let known = args.iter().position(|a| a.name.as_deref() == Some(name));
                 if known.is_none() && !is_literal {
                     let msg = format!(
@@ -462,8 +461,8 @@ impl<'a> Parser<'a> {
                 }
                 let i = known.unwrap_or(args.len());
                 if known.is_none() {
-                    let offset = name.as_ptr() as usize - source.as_ptr() as usize;
-                    let place = self.env.sources.in_literal(at, offset, name);
+                    let offset = source_name.as_ptr() as usize - source.as_ptr() as usize;
+                    let place = self.env.sources.in_literal(at, offset, source_name);
                     args.push(Arg {
                         name: Some(name.into()),
                         value: path(vec![self.variable(name, context)], place),

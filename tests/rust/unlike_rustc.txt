@@ -852,3 +852,54 @@ fn main() {
 }
 -- prints unlike rustc
 Some(2)
+== the name of an argument in two spellings
+fn main() {
+    let café = 1;
+    println!("{café} {café} {café:>café$}", café = 2);
+    println!("{café} {café:?}");
+}
+-- prints unlike rustc
+2 2  2
+1 1
+== the operands of assembly are evaluated once, from left to right
+use std::arch::asm;
+
+fn noted(log: &mut Vec<&'static str>, what: &'static str, value: u64) -> u64 {
+    log.push(what);
+    value
+}
+
+fn main() {
+    let mut log = Vec::new();
+    let mut array = [0u64; 4];
+    let mut index = 1;
+    unsafe {
+        asm!("mov {o}, {v}", "/* {s} */", o = out(reg) array[index], v = in(reg) 7u64, s = in(reg) { index = 3; 0u64 });
+    }
+    println!("{array:?} {index}");
+    let (mut first, mut second) = ([0u64; 2], [0u64; 2]);
+    let mut part: &mut [u64] = &mut first;
+    unsafe {
+        asm!("mov {o}, {v}", "/* {s} */", o = out(reg) part[1], v = in(reg) 7u64, s = in(reg) { part = &mut second; 0u64 });
+    }
+    println!("{first:?} {second:?}");
+    let mut kept = 5u64;
+    unsafe {
+        asm!("/* {a} {b} {c} */",
+            a = in(reg) noted(&mut log, "first", 1),
+            b = inout(reg) noted(&mut log, "second", 2) => kept,
+            c = in(reg) noted(&mut log, "third", 3));
+    }
+    println!("{log:?} {kept}");
+    let mut same = 0u64;
+    unsafe {
+        asm!("mov {a}, {x}", "mov {b}, {y}", a = out(reg) same, b = lateout(reg) same, x = in(reg) 1u64, y = in(reg) 2u64);
+    }
+    println!("{same}");
+}
+-- prints unlike rustc
+[0, 7, 0, 0] 3
+[0, 7] [0, 0]
+["first", "second", "third"] 2
+2
+-- wasm lacks inline assembly

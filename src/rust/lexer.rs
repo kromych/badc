@@ -7,7 +7,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use ra_ap_rustc_lexer::{
-    Base, DocStyle, FrontmatterAllowed, LiteralKind as RLit, TokenKind as RTok,
+    Base, DocStyle, FrontmatterAllowed, LiteralKind as RLit, TokenKind as RTok, is_id_continue,
+    is_id_start,
 };
 
 mod strings;
@@ -67,6 +68,22 @@ pub(super) fn in_nfc(name: &str) -> String {
         true => String::from(name),
         false => name.nfc().collect(),
     }
+}
+
+/// The part of `text` before what is no part of a name (Reference, `ident.syntax`), and the rest.
+pub(super) fn split_name(text: &str) -> (&str, &str) {
+    let mut end = 0;
+    for c in text.chars() {
+        let is_part = match end {
+            0 => is_id_start(c),
+            _ => is_id_continue(c),
+        };
+        if !is_part {
+            break;
+        }
+        end += c.len_utf8();
+    }
+    text.split_at(end)
 }
 
 /// Whether the raw identifier or lifetime has a name that none can have (Reference,

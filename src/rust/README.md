@@ -142,7 +142,8 @@ badc accepts:
 - `self: &Alias` for an alias of the type, and lifetimes in the type of `self`, as what gives an
   elided lifetime of the result;
 - an alignment for an enum without variants;
-- a cast from a pointer to a struct that ends in an object to a pointer to the object.
+- a cast from a pointer to a struct that ends in an object to a pointer to the object;
+- a name in a format string whose accents are characters of their own, as in all other places.
 
 badc rejects:
 
@@ -158,6 +159,7 @@ At run time:
   on, also if some were moved, and variables in the reverse order of an array pattern with `..`.
 - A value that leaves a scope is dropped if a destructor on the way panics. rustc loses it.
 - The elements of `vec![...]` need no room on the stack.
+- The place of an output of `asm!` is evaluated once, before the operands behind it.
 - Futures are smaller, because variables whose values are not needed at the same time share memory.
 - With debug assertions, `ptr::read`, `ptr::write`, and `transmute` to an enum check their
   arguments in each form in which they can be called.
@@ -207,8 +209,6 @@ With the feature `codegen_test` there are aids for work on the checks:
 - **Library.** `Rc`, `Arc`, and the collections other than `Vec` have no parameter for an
   allocator, which is unstable in std. With `-O`, backtraces do not list calls that were
   inlined.
-- **Identifiers** are not normalized: two spellings of a letter with an accent are two
-  names.
 - **WebAssembly.** A panic ends the program; there are no exceptions of WebAssembly
   that could run destructors. `core::arch::wasm32` has no vectors and no atomics, and
   WASI has no `std::net` but the addresses.

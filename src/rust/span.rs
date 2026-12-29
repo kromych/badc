@@ -8,6 +8,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
+use ra_ap_rustc_lexer::is_id_continue;
+
 use super::diag::{Phase, RustError};
 use super::expansions::Expansions;
 use super::lexer::normalized;
@@ -549,8 +551,7 @@ impl SourceMap {
     fn name_at_end_of(&self, next: Span, of: impl Fn(&str) -> Option<&str>) -> Option<Span> {
         let (_, source) = self.find(next.start())?;
         let text = of(&source.text[..(next.start() - source.start) as usize])?;
-        let is_part = |c: char| c.is_alphanumeric() || c == '_';
-        let start = text.trim_end_matches(is_part).len();
+        let start = text.trim_end_matches(is_id_continue).len();
         let place = |offset: usize| source.start + offset as u32;
         (start < text.len()).then(|| next.with(place(start), place(text.len())))
     }
@@ -580,7 +581,7 @@ impl SourceMap {
             }
         }
         let segment = text[start..].trim_start();
-        let is_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '#');
+        let is_part = |c: char| is_id_continue(c) || c == '#';
         let len = segment.find(|c| !is_part(c)).unwrap_or(segment.len());
         if seen < index || len == 0 {
             return span;

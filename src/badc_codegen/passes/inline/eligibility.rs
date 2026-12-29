@@ -397,6 +397,14 @@ pub(super) fn candidacy(
                 }
                 _ => {}
             }
+            if let Some(call) = inst.call_operands()
+                && call.ret_slot_local == rs
+                && let Some(ai) = call.ret_agg
+                && func.agg_descs[ai as usize].size as i64 > agg_size
+            {
+                say(format_args!("call whose result exceeds the result slot"));
+                return false;
+            }
             for (addr, disp, width) in stores.into_iter().flatten() {
                 if let Some(base) = slot_base_offset(func, addr, rs)
                     && (base + disp < 0 || base + disp + width > agg_size)
@@ -606,10 +614,13 @@ pub(super) fn candidacy(
             // named by `ret_slot_local`, which the reloc path relocates with
             // the rest of the callee's locals -- the same shift its
             // `LocalAddr` readers take -- so the call reproduces there. The
-            // flat path allocates no region and keeps the rejection.
+            // flat path allocates no region: there the slot has to be the
+            // one that it redirects to the caller's return slot.
             Inst::Call { call: cop, .. }
             | Inst::CallIndirect { call: cop, .. }
-                if cop.ret_agg.is_none() || (reloc && cop.ret_slot_local < 0) =>
+                if cop.ret_agg.is_none()
+                    || cop.ret_slot_local < 0
+                        && (reloc || Some(cop.ret_slot_local) == result_slot) =>
             {
                 // A call through a function pointer differs only in that the
                 // target is one more value operand for the splice to remap;

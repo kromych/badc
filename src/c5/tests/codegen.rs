@@ -18791,6 +18791,37 @@ fn out_pointer_result_temporaries_share_their_storage() {
     }
 }
 
+/// A function that returns the structure that another call returns is spliced
+/// into its callers, for a structure in registers and for one in memory.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_function_that_returns_what_a_call_does_is_spliced() {
+    use crate::Target;
+    for members in [
+        "long a, b;",
+        "double a; int b;",
+        "double a, b, c, d;",
+        "long a, b[8];",
+    ] {
+        let src = alloc::format!(
+            "struct v {{ {members} }};
+            struct v made(int);
+            static inline struct v next(int i) {{ return made(i + 5); }}
+            static inline struct v at(struct v (*f)(int), int i) {{ return f(i + 7); }}
+            long f(int i) {{ return (long)next(i).a; }}
+            long g(int i) {{ return (long)at(made, i).a; }}"
+        );
+        for target in [Target::LinuxAarch64, Target::LinuxX64, Target::WindowsX64] {
+            for (name, step) in [("f", "rhs_imm=5 "), ("g", "rhs_imm=7 ")] {
+                let (body, insts) = optimized_function(&src, name, target);
+                let has = |what: &str| insts.iter().any(|(_, i)| i.contains(what));
+                let is_spliced = has(step) && !has("CallIndirect");
+                assert!(is_spliced, "{target:?} {members}: {body}");
+            }
+        }
+    }
+}
+
 /// Forty-eight arrays of a structure read through one pointer in loops
 /// nested in another: every array's address is invariant in both, more
 /// than the register file holds. The addresses that would be spilled are

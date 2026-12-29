@@ -2283,7 +2283,8 @@ pub(super) fn inline_caller(
                             ) {
                                 // A call that writes the result object writes
                                 // that of the site.
-                                let own = out_ptr.as_ref().map_or(0, |o| o.slot);
+                                let own = out_ptr.as_ref().map(|o| o.slot);
+                                let own = callee_result_slot.or(own).unwrap_or(0);
                                 shift_ret_slot(&mut translated, 0, (own, ret_slot));
                                 keep_panics(&mut translated, call.on_panic);
                                 nest(&mut translated, call.cells_around);

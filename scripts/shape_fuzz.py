@@ -1307,7 +1307,7 @@ def gen_returns(rnd):
         c = rnd.randrange(10)
         i, j = rnd.sample(range(m), 2)
         k = rnd.randrange(len(fields))
-        mk = rnd.choice(["mk", "mk", "mk_call"])
+        mk = rnd.choice(["mk", "mk", "mk_call", "mk_on", "mk_at"])
         if c <= 2:
             keep = f"r{i} = t;" if rnd.random() < 0.7 else f"r{i}.f{k} = t.f{k};"
             other = f"r{j}.f{k} = {value(fields[k], read(f't.f{k}', fields[k]) + ' + 3')};"
@@ -1334,6 +1334,10 @@ def gen_returns(rnd):
     body = "".join(f"    s.f{k} = {value(t, f'x * {rnd.randrange(3, 99)} + y + {k}')};\n" for k, t in enumerate(fields))
     for name, attr in (("mk", "static inline __attribute__((always_inline))"), ("mk_call", "__attribute__((noinline))")):
         src += f"{attr} struct S {name}(unsigned long x, unsigned long y) {{\n    struct S s;\n{body}    return s;\n}}\n"
+    # Functions that return what a call does, by its name and through a pointer.
+    src += "static inline struct S mk_on(unsigned long x, unsigned long y) { return mk_call(y, x + 1); }\n"
+    src += "static struct S (*volatile maker)(unsigned long, unsigned long) = mk_on;\n"
+    src += "static inline struct S mk_at(unsigned long x, unsigned long y) { return maker(x ^ y, x); }\n"
     src += "static inline struct S pick(struct S a, struct S b, unsigned long u) { return u & 8 ? a : b; }\n"
     src += "__attribute__((noinline)) unsigned long sink(struct S *p) {\n    unsigned long h = 0;\n"
     src += "".join(f"    h = h * 31 + {read(f'p->f{k}', t)};\n" for k, t in enumerate(fields))

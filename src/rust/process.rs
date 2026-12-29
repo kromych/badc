@@ -35,7 +35,39 @@ pub fn memory_mib() -> u64 {
         let kib = line.and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok());
         kib.unwrap_or(0) / 1024
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct MemoryCounters {
+            size: u32,
+            page_faults: u32,
+            /// The working set and the pools, each with its peak.
+            others: [usize; 6],
+            committed: usize,
+            peak_committed: usize,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut core::ffi::c_void;
+            fn K32GetProcessMemoryInfo(
+                process: *mut core::ffi::c_void,
+                counters: *mut MemoryCounters,
+                size: u32,
+            ) -> i32;
+        }
+        let size = size_of::<MemoryCounters>() as u32;
+        let mut counters = core::mem::MaybeUninit::<MemoryCounters>::zeroed();
+        // SAFETY: the buffer has the layout and the size that the function is told, and zeros are
+        // valid in it.
+        let counters = unsafe {
+            match K32GetProcessMemoryInfo(GetCurrentProcess(), counters.as_mut_ptr(), size) {
+                0 => return 0,
+                _ => counters.assume_init(),
+            }
+        };
+        counters.committed as u64 >> 20
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     0
 }
 

@@ -899,6 +899,9 @@ impl<'a> Cx<'a> {
             let Answer::Yes(Selection::Bound(b)) = &answer else {
                 return answer;
             };
+            if self.is_open_beside_impl(tr, depth) {
+                return Answer::Maybe;
+            }
             return match self.object_fits(b, depth) {
                 Holds::Yes => answer,
                 Holds::Maybe => Answer::Maybe,
@@ -1125,6 +1128,14 @@ impl<'a> Cx<'a> {
         for (part, _) in Replace::parts_of(kind).types {
             self.params_in(part, out);
         }
+    }
+
+    /// Whether `tr` is of an object type and has open arguments that an impl for the type can meet
+    /// as well as the type's own trait. Neither comes first, so nothing tells what they are.
+    fn is_open_beside_impl(&mut self, tr: &TraitRef, depth: u32) -> bool {
+        matches!(self.kind(tr.self_ty()), TyKind::Dyn(_))
+            && self.args_open(&tr.args)
+            && !self.impls_beside_object(tr, depth).is_empty()
     }
 
     /// The impls for the type of `tr`, an object type, whose bounds do not rule them out.
@@ -1810,7 +1821,7 @@ impl<'a> Cx<'a> {
                 },
                 Answer::Yes(Selection::Builtin(nested)) => Answer::Yes(nested),
                 // The goal stays, but can tell what is open in it.
-                Answer::Maybe => match self.learn_from_object(tr) {
+                Answer::Maybe => match self.learn_from_object(tr, depth) {
                     true => Answer::Yes(alloc::vec![goal.clone()]),
                     false => Answer::Maybe,
                 },
@@ -1860,9 +1871,9 @@ impl<'a> Cx<'a> {
 
     /// Binds variables of `tr`, which an object type meets only by the one bound of its own that
     /// fits. Returns whether there were any.
-    fn learn_from_object(&mut self, tr: &TraitRef) -> bool {
+    fn learn_from_object(&mut self, tr: &TraitRef, depth: u32) -> bool {
         let object = tr.self_ty();
-        if !matches!(self.kind(object), TyKind::Dyn(_)) {
+        if !matches!(self.kind(object), TyKind::Dyn(_)) || self.is_open_beside_impl(tr, depth) {
             return false;
         }
         let bounds = self.bounds_of(object);

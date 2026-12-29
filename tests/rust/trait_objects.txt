@@ -617,3 +617,35 @@ fn main() {
 -- prints
 1
 2 7
+== an impl beside the supertrait of an object leaves an argument open
+trait Name { const NAME: &'static str; }
+impl Name for u8 { const NAME: &'static str = "u8"; }
+impl Name for u16 { const NAME: &'static str = "u16"; }
+trait Tr<X: Name> { fn name(&self) -> &'static str { X::NAME } }
+impl<X: Name, U: ?Sized> Tr<X> for U {}
+trait Sub: Tr<u8> {}
+struct S;
+impl Sub for S {}
+fn name_of<X: Name, U: Tr<X> + ?Sized>(u: &U) -> &'static str { u.name() }
+fn main() {
+    let x: &dyn Sub = &S;
+    name_of(x);
+}
+-- errors
+12:5 type annotations needed
+== a method call on an object takes the method of its supertrait
+trait Name { const NAME: &'static str; }
+impl Name for u8 { const NAME: &'static str = "u8"; }
+impl Name for u16 { const NAME: &'static str = "u16"; }
+trait Tr<X: Name> { fn name(&self) -> &'static str { X::NAME } }
+impl<X: Name, U: ?Sized> Tr<X> for U {}
+trait Sub: Tr<u8> {}
+struct S;
+impl Sub for S {}
+fn name_of<X: Name, U: Tr<X> + ?Sized>(u: &U) -> &'static str { u.name() }
+fn main() {
+    let x: &dyn Sub = &S;
+    println!("{} {}", x.name(), name_of::<u16, _>(x));
+}
+-- prints
+u8 u16

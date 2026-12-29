@@ -42,7 +42,7 @@ impl FnIrGen<'_, '_> {
         let w = self.atomic_width(ty);
         if self.types().is_aggregate(ty) {
             let a = self.alloc_temp_addr(ty);
-            self.b.store(a, raw, StoreKind::int_of_width(w));
+            a.store(&mut self.b, raw, StoreKind::int_of_width(w));
             return IrVal::Addr(a);
         }
         if self.in_fp_register(ty) {
@@ -73,7 +73,8 @@ impl FnIrGen<'_, '_> {
             let zero = self.b.imm(0);
             store_limbs(&mut self.b, prior, &[zero, zero]);
             store_limbs(&mut self.b, desired, &[zero, zero]);
-            self.b.atomic_cas16(addr, prior, desired, MemOrder::SeqCst);
+            self.b
+                .atomic_cas16(addr, prior.ptr, desired.ptr, MemOrder::SeqCst);
             return IrVal::Addr(prior);
         }
         let raw = self
@@ -147,9 +148,10 @@ impl FnIrGen<'_, '_> {
     /// actual contents. The operand is evaluated once, outside the loop.
     fn atomic_retry16(&mut self, addr: ValueId, op: HirAtomicRmwOp, v: IrVal, ty: TypeId) -> IrVal {
         use HirAtomicRmwOp::*;
-        let operand = self.as_addr(v, ty);
+        let operand = self.as_aligned_addr(v, ty);
         let prior = self.alloc_temp_addr(ty);
-        let first = load_limbs(&mut self.b, addr, 2);
+        let object = self.natural_addr(addr, ty);
+        let first = load_limbs(&mut self.b, object, 2);
         store_limbs(&mut self.b, prior, &first);
         let (retry, done) = (self.b.new_block(), self.b.new_block());
         self.b.jmp(retry);
@@ -170,7 +172,7 @@ impl FnIrGen<'_, '_> {
                     self.binary_val(op, a, ty, b, ty, ty)
                 }
             };
-            self.as_addr(next, ty)
+            self.as_aligned_addr(next, ty)
         } else {
             let a = self.load_int_limbs(prior, ty);
             let b = self.load_int_limbs(operand, ty);
@@ -206,7 +208,9 @@ impl FnIrGen<'_, '_> {
             store_limbs(&mut self.b, desired, &next);
             desired
         };
-        let ok = self.b.atomic_cas16(addr, prior, desired, MemOrder::SeqCst);
+        let ok = self
+            .b
+            .atomic_cas16(addr, prior.ptr, desired.ptr, MemOrder::SeqCst);
         self.b.branch_zero(ok, retry, done);
         self.b.switch_to(done);
         IrVal::Addr(prior)
@@ -282,7 +286,7 @@ impl FnIrGen<'_, '_> {
         if self.types().is_zero_sized(child) {
             let dst = self.alloc_temp_addr(ty);
             let zero = self.b.imm(0);
-            self.b.store(dst, zero, StoreKind::I8);
+            dst.store(&mut self.b, zero, StoreKind::I8);
             return IrVal::Addr(dst);
         }
         if self.types().size_of(child) == 16 {
@@ -290,12 +294,12 @@ impl FnIrGen<'_, '_> {
             let exp = self.as_addr(ev, child);
             let words = load_limbs(&mut self.b, exp, 2);
             store_limbs(&mut self.b, dst, &words);
-            let des = self.as_addr(dv, child);
-            let ok = self.b.atomic_cas16(addr, dst, des, MemOrder::SeqCst);
+            let des = self.as_aligned_addr(dv, child);
+            let ok = (self.b).atomic_cas16(addr, dst.ptr, des.ptr, MemOrder::SeqCst);
             let failed = self.b.binop_imm(BinOp::Xor, ok, 1);
-            let foff = self.types().optional_flag_offset(child) as i64;
-            let faddr = self.b.binop_imm(BinOp::Add, dst, foff);
-            self.b.store(faddr, failed, StoreKind::I8);
+            let flag = self.types().optional_flag_offset(child);
+            let flag = dst.at(&mut self.b, flag);
+            flag.store(&mut self.b, failed, StoreKind::I8);
             return IrVal::Addr(dst);
         }
         let w = self.atomic_width(child);
@@ -313,10 +317,10 @@ impl FnIrGen<'_, '_> {
             return IrVal::Scalar(self.b.binop(BinOp::And, prev, keep));
         }
         let dst = self.alloc_temp_addr(ty);
-        self.b.store(dst, prev, StoreKind::int_of_width(w));
-        let foff = self.types().optional_flag_offset(child) as i64;
-        let faddr = self.b.binop_imm(BinOp::Add, dst, foff);
-        self.b.store(faddr, failed, StoreKind::I8);
+        dst.store(&mut self.b, prev, StoreKind::int_of_width(w));
+        let flag = self.types().optional_flag_offset(child);
+        let flag = dst.at(&mut self.b, flag);
+        flag.store(&mut self.b, failed, StoreKind::I8);
         IrVal::Addr(dst)
     }
 }

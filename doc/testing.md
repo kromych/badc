@@ -395,7 +395,9 @@ python3 scripts/zig_fuzz.py --zig <zig 0.17.1> --badc target/release/badc --coun
 lists them. A program is a list of functions, each of which returns the bytes
 of its state. The official compiler and badc are compared by what every
 function does at run time and at comptime, with badc at `-O0` and at `-O`, and
-by which functions they reject.
+by which functions they reject. The interpreter runs the programs, too, with
+`-mstrict-align`, which reports an access at an address that is less aligned
+than the access states.
 
 | option | effect |
 |---|---|

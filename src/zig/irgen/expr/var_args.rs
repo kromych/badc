@@ -27,7 +27,7 @@ impl FnIrGen<'_, '_> {
                 (Intrinsic::VaStart, p)
             }
         };
-        self.b.intrinsic(op as i64, vec![addr, operand]);
+        self.b.intrinsic(op as i64, vec![addr.ptr, operand]);
         self.load_val_from_addr(addr, ty)
     }
 
@@ -56,7 +56,7 @@ impl FnIrGen<'_, '_> {
         let (desc, needs_temp) = self.va_arg_desc(ty);
         let mut args = vec![ptr, self.b.imm(desc.pack())];
         if needs_temp {
-            args.push(self.alloc_temp_addr(ty));
+            args.push(self.alloc_temp_addr(ty).ptr);
         }
         let addr = self.b.intrinsic(Intrinsic::VaArg as i64, args);
         match self.types().float_bits(ty) {
@@ -68,7 +68,7 @@ impl FnIrGen<'_, '_> {
                 let x = self.b.load(addr, LoadKind::F64);
                 IrVal::Scalar(self.b.fp_narrow_to_f32(x))
             }
-            _ => self.load_val_from_addr(addr, ty),
+            _ => self.load_val_from_addr(self.natural_addr(addr, ty), ty),
         }
     }
 }

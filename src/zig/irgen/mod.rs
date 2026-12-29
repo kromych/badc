@@ -1,6 +1,7 @@
 //! Lowering concrete Zig HIR directly onto `badc::badc_codegen::Program` SSA IR.
 
 pub mod abi;
+mod addr;
 pub mod dwarf;
 pub mod expr;
 mod float_image;

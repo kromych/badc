@@ -9,6 +9,8 @@ use crate::badc_codegen::ir::{BinOp, BitCountOp, FpCastKind, LoadKind, StoreKind
 use crate::badc_codegen::ssa::build::SsaBuilder;
 use crate::zig::hir::HirOverflowOp;
 
+use super::addr::Addr;
+
 /// Normalize a scalar integer SSA value (<= 64 bits) to exact `(signed, bits)`.
 pub(crate) fn normalize_int(b: &mut SsaBuilder, val: ValueId, signed: bool, bits: u16) -> ValueId {
     match bits {
@@ -53,21 +55,23 @@ pub(crate) fn bit_reverse_64(b: &mut SsaBuilder, x: ValueId) -> ValueId {
 pub(crate) type Limbs = Vec<ValueId>;
 
 /// The `n` limbs at `addr`.
-pub(crate) fn load_limbs(b: &mut SsaBuilder, addr: ValueId, n: usize) -> Limbs {
-    (0..n)
-        .map(|i| {
-            let at = b.binop_imm(BinOp::Add, addr, 8 * i as i64);
-            b.load(at, LoadKind::I64)
-        })
+pub(super) fn load_limbs(b: &mut SsaBuilder, addr: Addr, n: usize) -> Limbs {
+    (0..n as u64)
+        .map(|i| addr.at(b, 8 * i).load(b, LoadKind::I64))
         .collect()
 }
 
 /// Stores the limbs `v` at `addr`.
-pub(crate) fn store_limbs(b: &mut SsaBuilder, addr: ValueId, v: &[ValueId]) {
-    for (i, &l) in v.iter().enumerate() {
-        let at = b.binop_imm(BinOp::Add, addr, 8 * i as i64);
-        b.store(at, l, StoreKind::I64);
+pub(super) fn store_limbs(b: &mut SsaBuilder, addr: Addr, v: &[ValueId]) {
+    for (i, &l) in (0u64..).zip(v) {
+        addr.at(b, 8 * i).store(b, l, StoreKind::I64);
     }
+}
+
+/// Room for `n` limbs.
+fn limb_buffer(b: &mut SsaBuilder, n: usize) -> Addr {
+    let slot = b.alloc_synthetic_struct(8 * n as i64, 8);
+    Addr::new(b.local_addr(slot), 8)
 }
 
 /// `v`, sign-extended from `i128`, in `n` limbs.
@@ -197,10 +201,9 @@ fn add_at(b: &mut SsaBuilder, out: &mut [Option<ValueId>], k: usize, v: ValueId)
 }
 
 /// The limb at `index` of the buffer at `buf`.
-fn limb_at(b: &mut SsaBuilder, buf: ValueId, index: ValueId) -> ValueId {
+fn limb_at(b: &mut SsaBuilder, buf: Addr, index: ValueId) -> ValueId {
     let off = b.binop_imm(BinOp::Shl, index, 3);
-    let at = b.binop(BinOp::Add, buf, off);
-    b.load(at, LoadKind::I64)
+    buf.at_multiple(b, off, 8).load(b, LoadKind::I64)
 }
 
 /// The limb shift `amt / 64`, at most `n`, and the bit shift `amt % 64`
@@ -222,11 +225,10 @@ fn split_shift(b: &mut SsaBuilder, amt: ValueId, n: usize) -> (ValueId, ValueId,
 /// limb shift and a bit shift that takes the bits out of the limb below.
 pub(crate) fn shl_limbs(b: &mut SsaBuilder, a: &[ValueId], amt: ValueId) -> Limbs {
     let n = a.len();
-    let buf_slot = b.alloc_synthetic_struct(8 * (2 * n as i64 + 1), 8);
-    let buf = b.local_addr(buf_slot);
+    let buf = limb_buffer(b, 2 * n + 1);
     let zero = const_limbs(b, 0, n + 1);
     store_limbs(b, buf, &zero);
-    let upper = b.binop_imm(BinOp::Add, buf, 8 * (n as i64 + 1));
+    let upper = buf.at(b, 8 * (n as u64 + 1));
     store_limbs(b, upper, a);
     let (q, r, inv, keep) = split_shift(b, amt, n);
     (0..n)
@@ -248,14 +250,13 @@ pub(crate) fn shl_limbs(b: &mut SsaBuilder, a: &[ValueId], amt: ValueId) -> Limb
 /// limbs of the sign, or zero, above `a`.
 pub(crate) fn shr_limbs(b: &mut SsaBuilder, a: &[ValueId], amt: ValueId, signed: bool) -> Limbs {
     let n = a.len();
-    let buf_slot = b.alloc_synthetic_struct(8 * (2 * n as i64 + 1), 8);
-    let buf = b.local_addr(buf_slot);
+    let buf = limb_buffer(b, 2 * n + 1);
     store_limbs(b, buf, a);
     let fill = match signed {
         true => b.binop_imm(BinOp::Shr, a[n - 1], 63),
         false => b.imm(0),
     };
-    let upper = b.binop_imm(BinOp::Add, buf, 8 * n as i64);
+    let upper = buf.at(b, 8 * n as u64);
     store_limbs(b, upper, &vec![fill; n + 1]);
     let (q, r, inv, keep) = split_shift(b, amt, n);
     (0..n)
@@ -433,8 +434,7 @@ fn select(b: &mut SsaBuilder, cond: ValueId, t: ValueId, f: ValueId) -> ValueId 
 /// The high limb is already extended from the integer's actual width.
 pub(super) fn decimal_string(b: &mut SsaBuilder, value: &[ValueId], signed: bool) -> ValueId {
     let n = value.len() as i64;
-    let tmp = b.alloc_synthetic_struct(8 * n, 8);
-    let magnitude = b.local_addr(tmp);
+    let magnitude = limb_buffer(b, value.len());
     let zero = b.imm(0);
     let negative = if signed {
         let neg = b.binop_imm(BinOp::Lt, value[value.len() - 1], 0);
@@ -473,14 +473,14 @@ pub(super) fn decimal_string(b: &mut SsaBuilder, value: &[ValueId], signed: bool
     b.switch_to(word);
     let i = b.load_local(offset, LoadKind::I64);
     let i = b.binop_imm(BinOp::Sub, i, 4);
-    let ptr = b.binop(BinOp::Add, magnitude, i);
-    let lo = b.load(ptr, LoadKind::U32);
+    let half = magnitude.at_multiple(b, i, 4);
+    let lo = half.load(b, LoadKind::U32);
     let rem = b.load_local(carry, LoadKind::I64);
     let hi = b.binop_imm(BinOp::Shl, rem, 32);
     let x = b.binop(BinOp::Or, hi, lo);
     let q = b.binop_imm(BinOp::Divu, x, 10);
     let r = b.binop_imm(BinOp::Modu, x, 10);
-    b.store(ptr, q, StoreKind::I32);
+    half.store(b, q, StoreKind::I32);
     let any = b.load_local(more, LoadKind::I64);
     let any = b.binop(BinOp::Or, any, q);
     b.store_local(more, any, StoreKind::I64);
@@ -515,15 +515,8 @@ pub(crate) fn udivmod_limbs(
     want_rem: bool,
 ) -> Limbs {
     let n = num.len();
-    let size = 8 * n as i64;
-    let q_slot = b.alloc_synthetic_struct(size, 8);
-    let r_slot = b.alloc_synthetic_struct(size, 8);
-    let n_slot = b.alloc_synthetic_struct(size, 8);
+    let [q_addr, r_addr, n_addr] = [(); 3].map(|()| limb_buffer(b, n));
     let i_slot = b.alloc_synthetic_local();
-
-    let q_addr = b.local_addr(q_slot);
-    let r_addr = b.local_addr(r_slot);
-    let n_addr = b.local_addr(n_slot);
     let zero = const_limbs(b, 0, n);
     store_limbs(b, q_addr, &zero);
     store_limbs(b, r_addr, &zero);
@@ -566,7 +559,7 @@ pub(crate) fn udivmod_limbs(
     let r_sub = sub_limbs(b, &r_new, den);
     store_limbs(b, r_addr, &r_sub);
     let q_set = b.binop(BinOp::Or, q_sh[0], one);
-    b.store(q_addr, q_set, StoreKind::I64);
+    q_addr.store(b, q_set, StoreKind::I64);
     b.jmp(bb_next);
 
     b.switch_to(bb_next);
@@ -601,13 +594,10 @@ pub(crate) fn sdivmod_limbs(
     want_rem: bool,
 ) -> Limbs {
     let n = num.len();
-    let size = 8 * n as i64;
     let n_neg = b.binop_imm(BinOp::Lt, num[n - 1], 0);
     let d_neg = b.binop_imm(BinOp::Lt, den[n - 1], 0);
-    let an_slot = b.alloc_synthetic_struct(size, 8);
-    let ad_slot = b.alloc_synthetic_struct(size, 8);
-    let an_addr = b.local_addr(an_slot);
-    let ad_addr = b.local_addr(ad_slot);
+    let an_addr = limb_buffer(b, n);
+    let ad_addr = limb_buffer(b, n);
     store_limbs(b, an_addr, num);
     store_limbs(b, ad_addr, den);
 
@@ -632,8 +622,7 @@ pub(crate) fn sdivmod_limbs(
     let an = load_limbs(b, an_addr, n);
     let ad = load_limbs(b, ad_addr, n);
     let ures = udivmod_limbs(b, &an, &ad, want_rem);
-    let res_slot = b.alloc_synthetic_struct(size, 8);
-    let res_addr = b.local_addr(res_slot);
+    let res_addr = limb_buffer(b, n);
     store_limbs(b, res_addr, &ures);
 
     let neg_res = if want_rem {

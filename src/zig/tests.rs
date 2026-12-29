@@ -3,17 +3,24 @@
 
 #[cfg(feature = "std")]
 use crate::jit_run;
-use crate::{Target, Vm};
+use crate::{Program, StdHost, Target, Vm};
 
 use super::*;
 
 mod frame_slots;
 
+/// The interpreter of `prog`, which checks that an address has the alignment that an access
+/// through it states.
+fn vm(mut prog: Program) -> Vm<StdHost> {
+    prog.strict_align = true;
+    Vm::new(prog)
+}
+
 fn run_zig_vm(src: &str) -> i64 {
     let prog = compile_source(src).unwrap_or_else(|errs| {
         panic!("Zig compile failed:\n{}", format_errors(src, &errs));
     });
-    Vm::new(prog).run().expect("VM execution failed")
+    vm(prog).run().expect("VM execution failed")
 }
 
 #[cfg(feature = "std")]
@@ -28,7 +35,7 @@ fn run_zig_both(src: &str, expected: i64) {
     let prog = compile_source(src).unwrap_or_else(|errs| {
         panic!("Zig compile failed:\n{}", format_errors(src, &errs));
     });
-    let vm_res = Vm::new(prog.clone()).run().expect("VM failed");
+    let vm_res = vm(prog.clone()).run().expect("VM failed");
     assert_eq!(vm_res, expected, "VM mismatch");
     #[cfg(feature = "std")]
     {
@@ -575,7 +582,7 @@ test "strings" {
     });
     #[cfg(feature = "std")]
     assert_eq!(jit_run(&prog, &[]).expect("JIT test runner failed"), 0);
-    assert_eq!(Vm::new(prog).run().expect("VM test runner failed"), 0);
+    assert_eq!(vm(prog).run().expect("VM test runner failed"), 0);
 }
 
 #[test]
@@ -678,7 +685,7 @@ fn run_zig_opt_verified(src: &str, expected: i64) {
     let prog = compile_source(src).unwrap_or_else(|errs| {
         panic!("Zig compile failed:\n{}", format_errors(src, &errs));
     });
-    let vm_res = Vm::new(prog.clone()).run().expect("VM failed");
+    let vm_res = vm(prog.clone()).run().expect("VM failed");
     assert_eq!(vm_res, expected, "VM mismatch");
     #[cfg(all(feature = "native-emit", feature = "optimizer"))]
     {
@@ -1557,7 +1564,7 @@ pub fn main() u8 {
         },
     )
     .expect("inline asm vm compile");
-    assert_eq!(Vm::new(vm_prog).run().expect("inline asm vm run"), 42);
+    assert_eq!(vm(vm_prog).run().expect("inline asm vm run"), 42);
 }
 
 /// Enum and union tags of types wider than 128 bits keep their values: run-time
@@ -4577,7 +4584,7 @@ fn a_windows_panic_runs_under_the_interpreter() {
         names("kernel32.dll").unwrap(),
         ["GetStdHandle", "WriteFile"]
     );
-    assert_eq!(Vm::new(prog).run().expect("run"), 3);
+    assert_eq!(vm(prog).run().expect("run"), 3);
 }
 
 /// `x catch unreachable` reaching its handler panics in the safe modes,
@@ -9623,7 +9630,7 @@ fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let prog = compile_source_with_options(src, &opts).unwrap_or_else(|errs| {
         panic!("Zig compile failed:\n{}", format_errors(src, &errs));
     });
-    Vm::new(prog).run().expect("VM execution failed")
+    vm(prog).run().expect("VM execution failed")
 }
 
 /// Debug and ReleaseSafe panic on integer overflow and at `unreachable`;
@@ -11889,7 +11896,7 @@ pub fn main() u8 {
         };
         let prog = compile_source_with_options(SRC, &opts)
             .unwrap_or_else(|errs| panic!("{}", format_errors(SRC, &errs)));
-        assert_eq!(Vm::new(prog).run().expect("VM failed"), 42, "{target:?}");
+        assert_eq!(vm(prog).run().expect("VM failed"), 42, "{target:?}");
     }
     run_zig_both(SRC, 42);
 }
@@ -13370,7 +13377,7 @@ fn std_nan() f128 {
         };
         let prog = compile_source_with_options(src, &opts)
             .unwrap_or_else(|errs| panic!("{}", format_errors(src, &errs)));
-        assert_eq!(Vm::new(prog).run().expect("VM failed"), 0, "{target:?}");
+        assert_eq!(vm(prog).run().expect("VM failed"), 0, "{target:?}");
     }
     run_zig_both(src, 0);
 }
@@ -13452,7 +13459,7 @@ pub fn main() u8 {
         };
         let prog = compile_source_with_options(src, &opts)
             .unwrap_or_else(|errs| panic!("{}", format_errors(src, &errs)));
-        assert_eq!(Vm::new(prog).run().expect("VM failed"), 0, "{target:?}");
+        assert_eq!(vm(prog).run().expect("VM failed"), 0, "{target:?}");
     }
     run_zig_both(src, 0);
 }
@@ -13587,7 +13594,7 @@ pub fn main() u8 {{
         let src = src_for(target.is_x86_64());
         let prog = compile_source_with_options(&src, &opts)
             .unwrap_or_else(|errs| panic!("{}", format_errors(&src, &errs)));
-        assert_eq!(Vm::new(prog).run().expect("VM failed"), 0, "{target:?}");
+        assert_eq!(vm(prog).run().expect("VM failed"), 0, "{target:?}");
     }
     run_zig_opt_verified(&src_for(CompileOptions::default().target.is_x86_64()), 0);
 }
@@ -13622,7 +13629,7 @@ pub fn main() u8 {{
         };
         let prog = compile_source_with_options(&src, &opts)
             .unwrap_or_else(|errs| panic!("{}", format_errors(&src, &errs)));
-        assert_eq!(Vm::new(prog).run().expect("VM failed"), 0, "{target:?}");
+        assert_eq!(vm(prog).run().expect("VM failed"), 0, "{target:?}");
     }
 }
 
@@ -13662,7 +13669,7 @@ pub fn main() u8 {{
         };
         let prog = compile_source_with_options(&src, &opts)
             .unwrap_or_else(|errs| panic!("{}", format_errors(&src, &errs)));
-        assert_eq!(Vm::new(prog).run().expect("VM failed"), 0, "{target:?}");
+        assert_eq!(vm(prog).run().expect("VM failed"), 0, "{target:?}");
     }
 }
 
@@ -14944,7 +14951,7 @@ fn run_variadic(src: &str, expected: i64) {
     ] {
         let opts = CompileOptions::default().with_target(target);
         let prog = compile_source_with_options(src, &opts).expect("compile");
-        let got = Vm::new(prog)
+        let got = vm(prog)
             .run()
             .unwrap_or_else(|e| panic!("{target:?}: {e:?}"));
         assert_eq!(got, expected, "{target:?}");
@@ -20430,7 +20437,7 @@ fn a_file_struct_field_may_name_its_importer_declaration() {
             e.iter().map(|e| &e.message).collect::<Vec<_>>()
         );
     });
-    assert_eq!(Vm::new(prog).run().expect("VM failed"), 42);
+    assert_eq!(vm(prog).run().expect("VM failed"), 42);
 }
 
 /// A container's tag type may name one of its own declarations, and the
@@ -20553,11 +20560,7 @@ fn the_upstream_builtin_gives_the_output_and_link_modes() {
                 e.iter().map(|e| &e.message).collect::<Vec<_>>()
             );
         });
-        assert_eq!(
-            Vm::new(prog).run().expect("VM failed"),
-            expected,
-            "{mode:?}"
-        );
+        assert_eq!(vm(prog).run().expect("VM failed"), expected, "{mode:?}");
     }
 }
 
@@ -20635,7 +20638,7 @@ fn the_upstream_std_panic_handles_a_root_without_one() {
             .with_build_mode(BuildMode::Debug);
         let prog = compile_graph(graph, &opts)
             .unwrap_or_else(|errs| panic!("{}", format_errors(&root, &errs)));
-        assert_eq!(Vm::new(prog).run().expect("VM failed"), expected, "{body}");
+        assert_eq!(vm(prog).run().expect("VM failed"), expected, "{body}");
     }
 }
 
@@ -20680,7 +20683,7 @@ test f {}
         let prog = compile_graph(graph, &opts).unwrap_or_else(|e| {
             panic!("test runner compile failed:\n{}", format_errors(user, &e));
         });
-        assert_eq!(Vm::new(prog.clone()).run().expect("VM failed"), expected);
+        assert_eq!(vm(prog.clone()).run().expect("VM failed"), expected);
         #[cfg(feature = "std")]
         assert_eq!(
             i64::from(jit_run(&prog, &[]).expect("JIT failed")),
@@ -21088,7 +21091,7 @@ pub fn main() u8 {
         ..CompileOptions::default()
     };
     let prog = compile_source_with_options(src, &options).expect("asm compile");
-    assert_eq!(Vm::new(prog).run().expect("asm run"), 42);
+    assert_eq!(vm(prog).run().expect("asm run"), 42);
 }
 
 #[test]
@@ -25530,7 +25533,7 @@ pub fn main() u8 {
     ] {
         let opts = CompileOptions::default().with_target(target);
         let prog = compile_source_with_options(src, &opts).expect("compile failed");
-        assert_eq!(Vm::new(prog).run().expect("VM failed"), 31, "{target:?}");
+        assert_eq!(vm(prog).run().expect("VM failed"), 31, "{target:?}");
     }
 }
 
@@ -25741,7 +25744,7 @@ fn the_test_runner_flushes_only_stdout() {
     let opts = CompileOptions::default().with_test_mode(true);
     let prog = compile_source_with_options("test \"a\" {}\ntest \"b\" {}\n", &opts)
         .unwrap_or_else(|errs| panic!("Zig compile failed: {errs:?}"));
-    assert_eq!(Vm::new(prog.clone()).run().expect("VM failed"), 0);
+    assert_eq!(vm(prog.clone()).run().expect("VM failed"), 0);
     let held = unsafe { tmpfile() };
     assert!(!held.is_null(), "tmpfile");
     unsafe { flockfile(held) };
@@ -26222,7 +26225,7 @@ pub fn main() u8 {
         },
     )
     .expect("asm operand compile");
-    assert_eq!(Vm::new(prog).run().expect("asm operand run"), 20);
+    assert_eq!(vm(prog).run().expect("asm operand run"), 20);
 }
 
 /// A vector of elements whose bit size is not their byte size packs its
@@ -27298,7 +27301,7 @@ pub fn main() u8 {{
         };
         let prog = compile_source_with_options(&src, &opts)
             .unwrap_or_else(|errs| panic!("{target:?}: {}", format_errors(&src, &errs)));
-        assert_eq!(Vm::new(prog).run().expect("VM failed"), 42, "{target:?}");
+        assert_eq!(vm(prog).run().expect("VM failed"), 42, "{target:?}");
     }
 }
 
@@ -29414,4 +29417,156 @@ pub fn main() u8 {
 "#,
         0,
     );
+}
+
+#[test]
+fn an_access_states_the_alignment_of_its_place() {
+    // Fields with a lower alignment than their types, and pointers and slices whose types have
+    // one: read, written, copied, captured, and cleared.
+    run_zig_both(
+        r#"
+const Bad = error{ Gone, Other };
+const Small = struct { a: u32 = 1, b: u64 = 2, c: u16 = 3 };
+const Big = extern struct { x: u128 = 4, y: [3]u64 = .{ 5, 6, 7 } };
+const Un = union(enum) { n: u64, s: Small, z };
+const P = packed struct { a: u5 = 1, b: u27 = 2, c: u64 = 3 };
+const V = @Vector(4, f32);
+const Odd = struct {
+    lead: u8 = 9,
+    int: u32 align(1) = 10,
+    wide: u128 align(1) = 11,
+    big: i200 align(1) = -12,
+    f: f64 align(1) = 13.5,
+    ext: f80 align(1) = 2.25,
+    quad: f128 align(1) = 3.25,
+    er: Bad align(1) = error.Other,
+    o: ?u64 align(1) = 14,
+    r: Bad!u32 align(1) = 15,
+    s: Small align(1) = .{},
+    x: Big align(1) = .{},
+    u: Un align(1) = .{ .s = .{} },
+    p: P align(1) = .{},
+    a: [3]u32 align(1) = .{ 16, 17, 18 },
+    v: V align(1) = .{ 1, 2, 3, 4 },
+    l: []const u8 align(1) = "abc",
+};
+fn sum(o: *const Odd) f64 {
+    var t: f64 = @floatFromInt(o.lead + o.int + o.wide);
+    t += @floatFromInt(@as(i64, @intCast(o.big)));
+    t += o.f + @as(f64, @floatCast(o.ext)) + @as(f64, @floatCast(o.quad));
+    if (o.er == error.Other) t += 2;
+    if (o.o) |x| t += @floatFromInt(x);
+    t += @floatFromInt((o.r catch 0) + o.s.a + o.s.b + o.s.c + o.x.x + o.x.y[1]);
+    switch (o.u) {
+        .n => |x| t += @floatFromInt(x),
+        .s => |x| t += @floatFromInt(x.b),
+        .z => {},
+    }
+    t += @floatFromInt(o.p.a + @as(u64, o.p.b) + o.p.c);
+    for (o.a) |x| t += @floatFromInt(x);
+    return t + @reduce(.Add, o.v) + @as(f64, @floatFromInt(o.l.len + o.l[1]));
+}
+fn change(o: *Odd, i: usize) void {
+    o.int += 1;
+    o.wide *= 2;
+    o.big -= 5;
+    o.f *= 2;
+    o.ext += 1;
+    o.quad -= 1;
+    o.er = error.Gone;
+    if (o.o) |*x| x.* += 1;
+    o.r = 21;
+    o.s = .{ .b = 22 };
+    o.s.c += 1;
+    o.x.y[i] = 23;
+    o.u.s.b += 3;
+    o.p.b += 1;
+    o.a[i] += 5;
+    for (&o.a) |*x| x.* += 1;
+    o.v[2] = 8;
+    o.v += @splat(1);
+    o.l = o.l[1..];
+}
+fn copies(o: *Odd, i: usize) f64 {
+    const all = o.*;
+    const x, const a, const v = .{ o.x, o.a, o.v };
+    o.s = .{ .a = a[i] };
+    o.x = .{ .x = x.x + 1, .y = .{ x.y[2], x.y[1], x.y[0] } };
+    o.a = .{ a[2], a[1], a[0] };
+    o.u = .z;
+    o.r = error.Gone;
+    o.o = null;
+    o.v = v * v;
+    return sum(&all) + sum(o);
+}
+fn pointers(bytes: *[256]u8, i: usize) u64 {
+    const p64: *align(1) u64 = @ptrCast(bytes[1..]);
+    const many: [*]align(1) u32 = @ptrCast(bytes[29..]);
+    const list: []align(1) u64 = @as([*]align(1) u64, @ptrCast(bytes[61..]))[0..4];
+    const big: *align(1) Big = @ptrCast(bytes[131..]);
+    p64.* = 2;
+    for (0..4) |k| many[k] = @intCast(k + 4);
+    for (list, 0..) |*x, k| x.* = k + 10;
+    list[i] += 100;
+    big.* = .{};
+    big.y[i] = p64.*;
+    const local = big.*;
+    @memset(many[0..2], 9);
+    var t: u64 = @intCast(local.x);
+    for (local.y) |x| t = t * 31 + x;
+    for (list) |x| t = t * 31 + x;
+    for (many[0..4]) |x| t = t * 31 + x;
+    return t;
+}
+pub fn main() u8 {
+    var o: Odd = .{};
+    var i: usize = 1;
+    _ = &i;
+    const first = sum(&o);
+    change(&o, i);
+    const second = sum(&o);
+    const third = copies(&o, i);
+    var bytes: [256]u8 align(16) = @splat(0);
+    const fourth = pointers(&bytes, i);
+    if (first != 254) return 1;
+    if (second != 338.5) return 2;
+    if (third != 738) return 3;
+    if (fourth != 105791272496989005) return 4;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+/// Without `strict_align` the code of an access does not depend on its alignment.
+#[test]
+#[cfg(all(feature = "native-emit", feature = "optimizer"))]
+fn an_unaligned_access_has_the_code_of_an_aligned_one() {
+    let object = |target: Target, align: &str| {
+        let src = format!(
+            "export fn get(p: [*]{align}const u32, i: usize) u32 {{ return p[i]; }}\n\
+             export fn set(p: [*]{align}u64, i: usize, v: u64) void {{ p[i] = v; }}\n\
+             export fn part(p: *{align}const [4]f64) f64 {{ return p[3]; }}\n"
+        );
+        let opts = CompileOptions {
+            target,
+            ..CompileOptions::default()
+        };
+        let prog = compile_source_with_options(&src, &opts)
+            .unwrap_or_else(|errs| panic!("{}", format_errors(&src, &errs)));
+        let opts = crate::NativeOptions {
+            output_kind: crate::OutputKind::Relocatable,
+            optimize: true,
+            ..crate::NativeOptions::default()
+        };
+        crate::emit_native_with_options(&prog, target, opts).expect("emit")
+    };
+    for target in [Target::LinuxAarch64, Target::LinuxX64] {
+        assert_eq!(
+            object(target, "align(1) "),
+            object(target, ""),
+            "{target:?}"
+        );
+    }
 }

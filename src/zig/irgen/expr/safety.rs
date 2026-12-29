@@ -1,5 +1,6 @@
 //! Runtime safety checks, panic calls, and traps.
 
+use super::super::addr::Addr;
 use super::super::panic::{PANIC_ARGS, SIGNED_OPERAND, STR_OPERAND};
 use super::super::wide_int::*;
 use super::{FnIrGen, IntWords, IrVal};
@@ -66,7 +67,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// safety tag, has the field
     /// `field_idx` active, naming the active field as Zig's default handler
     /// does.
-    pub(super) fn check_union_field(&mut self, addr: ValueId, union_ty: TypeId, field_idx: usize) {
+    pub(super) fn check_union_field(&mut self, addr: Addr, union_ty: TypeId, field_idx: usize) {
         let TypeKind::Union(u) = self.types().get(union_ty).clone() else {
             return;
         };
@@ -312,16 +313,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.types().optional_null_is_zero(child) {
             let p = if self.types().is_slice(child) {
                 let addr = self.as_addr(ov, opt_ty);
-                self.b.load(addr, self.m.ptr_load_kind())
+                self.load_slice_ptr(addr)
             } else {
                 self.as_scalar(ov, opt_ty)
             };
             return self.b.binop_imm(BinOp::Ne, p, 0);
         }
         let addr = self.as_addr(ov, opt_ty);
-        let foff = self.types().optional_flag_offset(child) as i64;
-        let faddr = self.b.binop_imm(BinOp::Add, addr, foff);
-        let flag = self.b.load(faddr, LoadKind::U8);
+        let flag = self.types().optional_flag_offset(child);
+        let flag = addr.at(&mut self.b, flag);
+        let flag = flag.load(&mut self.b, LoadKind::U8);
         self.b.binop_imm(BinOp::Ne, flag, 0)
     }
 
@@ -542,12 +543,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         let (addr, empty) = match src_slice {
             true => {
-                let ptr_lk = self.m.ptr_load_kind();
                 let at = self.as_addr(ov, src_ty);
-                let len_at = self.b.binop_imm(BinOp::Add, at, self.m.ptr_size() as i64);
-                let len = self.b.load(len_at, ptr_lk);
+                let len = self.load_slice_len(at);
                 (
-                    self.b.load(at, ptr_lk),
+                    self.load_slice_ptr(at),
                     Some(self.b.binop_imm(BinOp::Eq, len, 0)),
                 )
             }

@@ -3,9 +3,10 @@
 
 Each topic writes programs of one kind from a seed. A program is a list of
 functions, each of which runs once at run time and once at comptime and
-returns the bytes of its state. The reference compiler builds it, `badc -O0`
-and `badc -O` do the same, and the tool compares which functions the
-compilers reject and what the program prints.
+returns the bytes of its state. The reference compiler builds it, `badc` does
+the same at -O0 and -O, and the tool compares which functions the compilers
+reject and what the program prints. The interpreter of `badc` runs it, too,
+and stops at an access whose address lacks the alignment that it states.
 
 The topics:
 
@@ -41,6 +42,29 @@ VERSION = "0.17.1"
 COMPILE_SECONDS, RUN_SECONDS = 300, 60
 
 
+# What the programs print with: the interpreter has `printf`, too.
+PRINT = """\
+const std = @import("std");
+pub const panic = std.debug.no_panic;
+extern fn printf(format: [*:0]const u8, ...) c_int;
+extern fn fflush(file: ?*anyopaque) c_int;
+/// Prints texts, numbers, and lists of numbers on one line.
+fn print(line: anytype) void {
+    inline for (line) |x| {
+        if (@TypeOf(x) == [:0]const u8) {
+            _ = printf("%s ", x.ptr);
+        } else if (@typeInfo(@TypeOf(x)) == .int) {
+            _ = printf("%llu ", @as(u64, x));
+        } else for (x) |n| {
+            _ = printf("%llu ", @as(u64, n));
+        }
+    }
+    _ = printf("\\n");
+    _ = fflush(null);
+}
+"""
+
+
 @dataclasses.dataclass
 class Program:
     """Functions on lines of their own, each with the line of `main` that calls it."""
@@ -54,15 +78,20 @@ class Program:
 
     @property
     def text(self) -> str:
-        return "\n".join([self.head, *self.items, "pub fn main() void {", *self.calls, "}", ""])
+        main = ["pub export fn main() c_int {", *self.calls, "return 0; }"]
+        return "\n".join([PRINT + self.head, *self.items, *main, ""])
 
     def of(self, kept: list[int]) -> Program:
         return Program(self.head, [self.items[i] for i in kept], [self.calls[i] for i in kept])
 
+    @property
+    def first(self) -> int:
+        """The line of the first function."""
+        return (PRINT + self.head).count("\n") + 2
+
     def item_at(self, line: int) -> int | None:
         """The index of the function in this line, or whose call is in it."""
-        first = self.head.count("\n") + 2
-        i, call = line - first, line - first - len(self.items) - 1
+        i, call = line - self.first, line - self.first - len(self.items) - 1
         found = i if i < len(self.items) else call
         return found if 0 <= found < len(self.items) else None
 
@@ -124,7 +153,7 @@ class Compilers:
             return subprocess.CompletedProcess(command, 124, "", "error: it does not end")
 
     def reference(self, source: Path, *output: str) -> subprocess.CompletedProcess:
-        return self.run([self.zig, "build-exe", "-j1", *output, str(source)], COMPILE_SECONDS)
+        return self.run([self.zig, "build-exe", "-j1", "-lc", *output, str(source)], COMPILE_SECONDS)
 
     def ours(self, source: Path, *options: str) -> subprocess.CompletedProcess:
         mode = ["-q", "-j1", "--verify-ssa", "--zig-mode=debug", f"--zig-std={self.std}"]
@@ -133,7 +162,7 @@ class Compilers:
     def output(self, program: Path) -> tuple[int, list[str]]:
         result = self.run([str(program)], RUN_SECONDS)
         program.unlink(missing_ok=True)
-        return result.returncode, result.stderr.split("\n")
+        return result.returncode, result.stdout.split("\n")
 
 
 def errors_at(messages: str, source: Path, first: int) -> dict[int, str]:
@@ -190,11 +219,17 @@ class Check:
         if result.returncode:
             raise Skipped(first_message(result))
         want = self.compilers.output(self.program)
-        for level in ("-O0", "-O"):
-            result = self.compilers.ours(self.source, level, "-o", str(self.program))
-            if result.returncode:
-                return Difference(f"{level}: badc: {first_message(result)}", program)
-            status, got = self.compilers.output(self.program)
+        for level in ("--interp -mstrict-align", "-O0", "-O", "-O -mstrict-align"):
+            if "--interp" in level:
+                result = self.compilers.ours(self.source, *level.split())
+                status, got = result.returncode, result.stdout.split("\n")
+                if status != want[0]:
+                    return Difference(f"{level}: badc: {first_message(result)}", program)
+            else:
+                result = self.compilers.ours(self.source, *level.split(), "-o", str(self.program))
+                if result.returncode:
+                    return Difference(f"{level}: badc: {first_message(result)}", program)
+                status, got = self.compilers.output(self.program)
             names = [int(re.search(r"\d+", item)[0]) for item in program.items]
             for theirs, mine in zip(want[1], got):
                 if theirs != mine:
@@ -220,7 +255,7 @@ class Check:
             result = compiler()
             if result.returncode == 0:
                 break
-            errors = errors_at(result.stderr + result.stdout, self.source, program.head.count("\n") + 2)
+            errors = errors_at(result.stderr + result.stdout, self.source, program.first)
             rejected = {present.item_at(line): text for line, text in errors.items()}
             rejected.pop(None, None)
             if not rejected:
@@ -284,7 +319,6 @@ def reduced(check: Check, found: Difference, jobs: int) -> Difference:
 
 
 STATE = """\
-const std = @import("std");
 const Bad = error{ Gone, Other };
 const C = struct {
     n: u8 = 1,
@@ -340,8 +374,8 @@ const Dump = struct {
         d.byte(v.b);
     }
 };
-fn show(id: u32, when: []const u8, r: anyerror!State) void {
-    if (r) |s| std.debug.print("{d} {s} {any}\\n", .{ id, when, s }) else |e| std.debug.print("{d} {s} {t}\\n", .{ id, when, e });
+fn show(id: u32, when: [:0]const u8, r: anyerror!State) void {
+    if (r) |s| print(.{ id, when, s }) else |e| print(.{ id, when, @as([:0]const u8, @errorName(e)) });
 }
 var yes = true;
 var one: usize = 1;"""
@@ -556,7 +590,6 @@ def stores(rnd: random.Random) -> Program:
 
 
 ORDER = """\
-const std = @import("std");
 const State = struct { s: [96]u8 = @splat(0), n: usize = 0, r: usize = 0 };
 const Trace = struct {
     s: State = .{},
@@ -586,9 +619,9 @@ fn sum(list: *const [2]S) usize {
     return r;
 }
 fn three(a: usize, b: usize, c: usize) usize { return a +% 3 *% b +% 5 *% c; }
-fn show(id: u32, when: []const u8, r: anyerror!State) void {
+fn show(id: u32, when: [:0]const u8, r: anyerror!State) void {
     const s = r catch unreachable;
-    std.debug.print("{d} {s} {any} {d}\\n", .{ id, when, s.s[0..s.n], s.r });
+    print(.{ id, when, s.s[0..s.n], s.r });
 }"""
 
 
@@ -703,7 +736,6 @@ def order(rnd: random.Random) -> Program:
 
 
 FLOW = """\
-const std = @import("std");
 const Fault = error{ Zero, One };
 const Trace = struct {
     s: [160]u8 = @splat(0),
@@ -721,8 +753,9 @@ fn run(comptime f: fn (*Trace) Fault!usize, seed: u32) struct { Trace, Fault!usi
     const r = f(&t);
     return .{ t, r };
 }
-fn show(id: u32, when: []const u8, x: struct { Trace, Fault!usize }) void {
-    std.debug.print("{d} {s} {any} {any}\\n", .{ id, when, x[0].s[0..x[0].n], x[1] });
+fn show(id: u32, when: [:0]const u8, x: struct { Trace, Fault!usize }) void {
+    const marks = x[0].s[0..x[0].n];
+    if (x[1]) |r| print(.{ id, when, marks, r }) else |e| print(.{ id, when, marks, @as([:0]const u8, @errorName(e)) });
 }"""
 
 
@@ -991,12 +1024,11 @@ def variables(rnd: random.Random) -> Program:
 
 
 COPIES = """\
-const std = @import("std");
 var g: [8]u8 = "abcdefgh".*;
 var numbers = [_]usize{ 0, 1, 2, 3, 4, 5, 6, 7, 8 };
 fn at(i: usize) usize { return if (@inComptime()) i else numbers[i]; }
-fn show(id: u32, when: []const u8, s: [16]u8) void {
-    std.debug.print("{d} {s} {s}\\n", .{ id, when, s });
+fn show(id: u32, when: [:0]const u8, s: [16]u8) void {
+    print(.{ id, when, s });
 }"""
 
 
@@ -1062,14 +1094,13 @@ def copies(rnd: random.Random) -> Program:
 
 
 PEERS = """\
-const std = @import("std");
 const Bad = error{ Gone, Other };
 const Worse = error{ Other, Third };
 const En = enum { a, b };
 const Un = union(En) { a: u8, b: u16 };
 const S = struct { n: u8 = 1 };
-fn show(id: u32, when: []const u8, name: []const u8) void {
-    std.debug.print("{d} {s} {s}\\n", .{ id, when, name });
+fn show(id: u32, when: [:0]const u8, name: [:0]const u8) void {
+    print(.{ id, when, name });
 }
 var yes = true;"""
 
@@ -1147,13 +1178,12 @@ def peers(rnd: random.Random) -> Program:
             merged = f"@TypeOf(switch (@as(u8, @intFromBool(yes))) {{ {prongs}, else => {values[-1]} }})"
         else:
             merged = f"@TypeOf({', '.join(values)})"
-        items.append(f"fn t{i}() []const u8 {{ return @typeName({merged}); }}")
+        items.append(f"fn t{i}() [:0]const u8 {{ return @typeName({merged}); }}")
         calls.append(f'show({i}, "run", t{i}());')
     return Program(PEERS, items, calls)
 
 
 CALLS = """\
-const std = @import("std");
 fn zero() u32 { return 1; }
 fn one(a: u32) u32 { return a +% 2; }
 fn two(a: u32, b: u8) u32 { return a *% 3 +% b; }
@@ -1175,8 +1205,8 @@ var moved: Table = .{};
 const fixed: *const fn (u32) u32 = &one;
 var held: *const fn (u32) u32 = &one;
 var seed: u32 = 11;
-fn show(id: u32, when: []const u8, x: u32) void {
-    std.debug.print("{d} {s} {d}\\n", .{ id, when, x });
+fn show(id: u32, when: [:0]const u8, x: u32) void {
+    print(.{ id, when, x });
 }"""
 
 
@@ -1237,7 +1267,6 @@ def calls(rnd: random.Random) -> Program:
 
 
 POINTERS = """\
-const std = @import("std");
 const Bad = error{ Gone, Other };
 const U = union(enum) { x: u8, y: u64 };
 const P = packed struct { a: u3 = 1, b: u5 = 2, c: u16 = 3 };
@@ -1262,8 +1291,8 @@ var list: [4]C align(16) = @splat(.{});
 fn some() ?C { return .{}; }
 fn made() Bad!C { return .{}; }
 fn new() C { return .{}; }
-fn show(id: u32, name: anyerror![]const u8) void {
-    std.debug.print("{d} run {s}\\n", .{ id, name catch "error" });
+fn show(id: u32, name: anyerror![:0]const u8) void {
+    print(.{ id, @as([:0]const u8, "run"), name catch "error" });
 }
 var one: usize = 1;"""
 
@@ -1329,7 +1358,7 @@ def pointers(rnd: random.Random) -> Program:
             code = f"const q = {operand}; return @typeName(@TypeOf(q));"
         body = f"return @typeName(@TypeOf({operand}));" if rnd.randrange(2) else f'{code} return "none";' if "const q" not in code else code
         items.append(
-            f"fn t{i}(i: usize, c: C) anyerror![]const u8 {{ var l: C align(8) = .{{}}; const lk: C align(8) = .{{}}; var lo: ?C = .{{}}; "
+            f"fn t{i}(i: usize, c: C) anyerror![:0]const u8 {{ var l: C align(8) = .{{}}; const lk: C align(8) = .{{}}; var lo: ?C = .{{}}; "
             f"var lr: Bad!C = .{{}}; const s: []align(8) C = &list; const m: [*]const C = &list; const ck: [2]C = .{{ .{{}}, .{{}} }}; const p = &w; "
             f"const ap: *align(16) C = &v; _ = .{{ i, &l, &lk, &lo, &lr, s, m, &ck, p, ap }}; _ = &c; {body} }}")
         calls.append(f"show({i}, t{i}(one, .{{}}));")
@@ -1337,7 +1366,6 @@ def pointers(rnd: random.Random) -> Program:
 
 
 LAYOUTS = """\
-const std = @import("std");
 const En = enum { a, b, c };
 const Row = struct {
     v: [40]usize = @splat(0),
@@ -1353,8 +1381,8 @@ const Row = struct {
 fn apart(base: anytype, part: anytype) usize {
     return if (@inComptime()) 0 else @intFromPtr(part) - @intFromPtr(base);
 }
-fn show(id: u32, when: []const u8, r: Row) void {
-    std.debug.print("{d} {s} {any}\\n", .{ id, when, r.v[0..r.n] });
+fn show(id: u32, when: [:0]const u8, r: Row) void {
+    print(.{ id, when, r.v[0..r.n] });
 }"""
 
 
@@ -1411,6 +1439,274 @@ def layouts(rnd: random.Random) -> Program:
         items.append(" ".join([*body, "return r; }"]))
         calls.append(f'show({i}, "run", t{i}()); show({i}, "comptime", comptime t{i}());')
     return Program(LAYOUTS, items, calls)
+
+
+UNALIGNED = """\
+const Bad = error{ Gone, Other };
+const In = struct {
+    x: u32,
+    y: u64,
+    z: u16,
+    fn sum(s: In) u64 { return s.x + s.y + s.z; }
+    fn look(s: *align(1) const In) u64 { return s.y; }
+    fn next(s: *align(1) In) void { s.y +%= 1; s.x = s.z; }
+};
+const Out = extern struct { a: u8, b: u32 align(1), c: [3]u16 align(1), d: u64 };
+const Few = enum(u32) { one = 1, two = 70000, _ };
+const Un = union(enum) { n: u64, v: [5]u16, s: In, z };
+const Raw = extern union { n: u64, v: [3]u16, f: f32 };
+const Pack = packed struct { a: u5, b: u27, c: i64, d: bool };
+const Half = packed struct(u16) { a: u7, b: i9 };
+const V3 = @Vector(3, u32);
+const V4 = @Vector(4, f32);
+const V9 = @Vector(9, bool);
+const one: In = .{ .x = 1, .y = 2, .z = 3 };
+var at: usize = 1;
+const Sum = struct {
+    v: u64 = 1,
+    fn word(s: *Sum, x: u64) void { s.v = (s.v ^ x) *% 0x100000001b3; }
+    fn add(s: *Sum, v: anytype) void {
+        const T = @TypeOf(v);
+        switch (@typeInfo(T)) {
+            .int => |i| {
+                var x: @Int(.unsigned, i.bits) = @bitCast(v);
+                while (i.bits > 64) {
+                    s.word(@truncate(x));
+                    x >>= 64;
+                    if (x == 0) return;
+                }
+                s.word(@truncate(x));
+            },
+            .comptime_int => s.word(v),
+            .float => |f| s.add(@as(@Int(.unsigned, f.bits), @bitCast(v))),
+            .bool => s.word(@intFromBool(v)),
+            .@"enum" => s.add(@intFromEnum(v)),
+            .error_set => s.word(if (v == error.Gone) 1 else 2),
+            .optional => if (v) |x| s.add(x) else s.word(77),
+            .error_union => if (v) |x| s.add(x) else |e| s.add(@as(Bad, e)),
+            .array => for (v) |x| s.add(x),
+            .vector => |i| inline for (0..i.len) |k| s.add(v[k]),
+            .@"struct" => |i| inline for (i.field_names) |name| s.add(@field(v, name)),
+            .@"union" => |i| if (i.tag_type == null) s.add(v.v) else switch (v) { inline else => |x| s.add(x) },
+            .pointer => |p| if (p.size == .slice) { s.word(v.len); for (v) |x| s.add(x); } else s.add(v.*),
+            .void => s.word(3),
+            else => unreachable,
+        }
+    }
+};
+fn swap(comptime T: type, a: *align(1) T, b: *align(1) T) void { const t = a.*; a.* = b.*; b.* = t; }
+fn pass(comptime T: type, v: T) T { return v; }"""
+# The types of the places: two values, and below statements for a place `@` of the type.
+UNALIGNED_TYPES = """\
+u16 | 258 | 7
+  @ ^= 5; h.add(@ +% 1);
+  h.add(@byteSwap(@)); h.add(@as([2]u8, @bitCast(@)));
+u24 | 70000 | 9
+  @ +%= 1 << 20; h.add(@);
+  h.add(@popCount(@)); h.add(@as(u8, @truncate(@)));
+i32 | 5 | -70000
+  @ = @ *% 3; h.add(-%@);
+  switch (@) { 5 => h.add(1), 6...99 => h.add(2), else => h.add(3) }
+  h.add(@ < 9); h.add(@ == 5 and @ != 6);
+  h.add(@as(f32, @floatFromInt(@))); h.add(@abs(@));
+  const r = @addWithOverflow(@, 1 << 30); h.add(r[0]); h.add(r[1]);
+u64 | 1 << 40 | 3
+  @ <<= 2; @ += 1; h.add(~@);
+  h.add(@max(@, 9)); @ = @min(@, 99);
+  h.add(([3]u8{ 1, 2, 3 })[@as(usize, @intCast(@ % 3))]);
+  for (0..@ % 4) |x| h.add(x);
+i128 | -5 | 1 << 100
+  @ -%= 1; @ = @ *% 3; h.add(@);
+  h.add(@ < 0); h.add(@as(i16, @truncate(@)));
+  h.add(@divTrunc(@, 7)); h.add(@ >> 9);
+  const r = @mulWithOverflow(@, @); h.add(r[0]); h.add(r[1]);
+u200 | 1 << 150 | 77
+  @ +%= 1; h.add(@ ^ 5);
+  h.add(@clz(@)); h.add(@as(u64, @truncate(@ >> 90)));
+  switch (@) { 77 => h.add(1), else => h.add(2) }
+f16 | 1.5 | -0.25
+  @ *= 3; h.add(-@); h.add(@ < 0);
+  h.add(@as(f64, @floatCast(@)));
+f32 | 1.5 | -0.25
+  @ *= 3; h.add(-@); h.add(@ < 0);
+  h.add(@as(i32, @trunc(@ * 100))); h.add(@abs(@));
+f64 | 2.5 | 1e10
+  @ /= 4; @ = -@; h.add(@ >= 2.5);
+  h.add(@as(u128, @trunc(@abs(@)))); h.add(@max(@, 3));
+f80 | 2.5 | -1e10
+  @ += 4; @ = -@; h.add(@);
+  h.add(@as(f32, @floatCast(@))); h.add(@ < 3);
+f128 | 2.5 | -1e10
+  @ *= 4; @ = -@; h.add(@);
+  h.add(@as(f64, @floatCast(@))); h.add(@max(@, 3)); h.add(@abs(@));
+bool | true | false
+  @ = !@; h.add(@);
+  if (@) h.add(5);
+Few | .one | .two
+  h.add(@intFromEnum(@)); h.add(@ == .two);
+  switch (@) { .one => h.add(1), .two => h.add(2), _ => h.add(3) }
+Bad | error.Gone | error.Other
+  h.add(@ == error.Other); @ = error.Gone;
+  switch (@) { error.Gone => h.add(1), error.Other => h.add(2) }
+[5]u32 | .{ 1, 2, 3, 4, 5 } | @splat(9)
+  h.add(@[k]); @[k] = 70; @[k] ^= 3; @[1] = @[k];
+  for (@) |x| h.add(x);
+  for (&@) |*x| x.* +%= 1;
+  @ = .{ @[4], @[3], @[2], @[1], @[0] };
+  @memset(@[0..2], 8); @memcpy(@[0..k], @[3..][0..k]);
+  const s = @[k..]; h.add(s.len); h.add(s[0]); s[0] = 1; h.add(s);
+  h.add(@[1..3].*); h.add(@[k..][0..2].*);
+  const a, const b, _, _, _ = @; h.add(b); h.add(a);
+[9]u64 | @splat(4) | .{ 1, 2, 3, 4, 5, 6, 7, 8, 9 }
+  h.add(@[8]); @[k] = 1; const t = @; h.add(t);
+  @memmove(@[1..5], @[0..4]);
+[3][2]u16 | @splat(.{ 1, 2 }) | .{ .{ 1, 2 }, .{ 3, 4 }, .{ 5, 6 } }
+  h.add(@[k][1]); @[1] = @[k]; @[2][k] = 9;
+[3:0]u16 | .{ 1, 2, 3 } | .{ 4, 5, 6 }
+  h.add(@[3]); const s: [:0]align(1) const u16 = &@; h.add(s[k]);
+struct { u8, u64, u16 } | .{ 1, 2, 3 } | .{ 4, 5, 6 }
+  h.add(@[1]); @[1] ^= 7;
+  const a, const b, const c = @; h.add(b); h.add(a); h.add(c);
+In | one | .{ .x = 4, .y = 5, .z = 6 }
+  h.add(@.y); @.x ^= 1; h.add(@.sum());
+  h.add(In.look(&@)); In.next(&@); h.add(@);
+  @ = .{ .x = 9, .y = @.y, .z = @.z };
+  @.z = @truncate(@.x); const y = &@.y; y.* += 1; h.add(y.*);
+Out | .{ .a = 1, .b = 2, .c = .{ 3, 4, 5 }, .d = 6 } | .{ .a = 7, .b = 1 << 30, .c = @splat(8), .d = 1 << 40 }
+  h.add(@.b); @.c[k] = 9; h.add(@.c); @.d +%= @.b;
+  @.b = @truncate(@.d); const c = @; h.add(c);
+Un | .{ .v = .{ 1, 2, 3, 4, 5 } } | .{ .s = one }
+  switch (@) { .n => |x| h.add(x), .v => |x| h.add(x[k]), .s => |x| h.add(x.y), .z => h.add(1) }
+  switch (@) { .n => |*x| x.* +%= 1, .v => |*x| x[k] = 9, .s => |*x| x.y = 5, .z => {} }
+  h.add(@ == .v); @ = .{ .n = 1 << 40 }; h.add(@.n); @.n += 1;
+  @ = .z; h.add(@tagName(@).len);
+Raw | .{ .n = (1 << 40) + 5 } | .{ .v = .{ 1, 2, 3 } }
+  h.add(@.v[k]); @.v[1] = 7; h.add(@.v);
+  @.f = -1.5; h.add(@.f);
+Pack | .{ .a = 1, .b = 2, .c = -3, .d = true } | .{ .a = 31, .b = 1 << 26, .c = 1 << 40, .d = false }
+  h.add(@.c); @.b +%= 1 << 25; @.c = -9; @.a = 3;
+  const q = &@.c; q.* -= 5; h.add(q.*); h.add(@ == @);
+  h.add(@as(u97, @bitCast(@))); if (@.d) h.add(1);
+Half | .{ .a = 1, .b = -2 } | .{ .a = 99, .b = 200 }
+  h.add(@.b); @.a +%= 100; const q = &@.b; q.* = -7; h.add(q.*);
+  switch (@) { Half{ .a = 1, .b = -2 } => h.add(1), else => h.add(2) }
+[2]Pack | @splat(.{ .a = 1, .b = 2, .c = -3, .d = true }) | @splat(.{ .a = 9, .b = 8, .c = 7, .d = false })
+  h.add(@[k].c); @[k].b = 5; h.add(@[1]);
+?u64 | 5 | null
+  if (@) |x| h.add(x);
+  if (@) |*x| x.* += 1;
+  h.add(@ orelse 9); h.add(@ == null); h.add(@ == 5); h.add(@ != @);
+  while (@) |x| { h.add(x); @ = null; }
+  if (@ != null) { @.? += 3; h.add(@.?); }
+?[7]u16 | @splat(3) | null
+  if (@) |x| h.add(x[k]); if (@) |*x| x[k] = 8;
+  h.add(@ orelse @as([7]u16, @splat(7)));
+?In | one | null
+  if (@) |*x| { x.y += 1; h.add(x.sum()); } else @ = .{ .x = 7, .y = 8, .z = 9 };
+  h.add(if (@) |x| x.y else 5);
+?*const In | &one | null
+  if (@) |p| h.add(p.y); h.add(@ == null); @ = &one;
+Bad!u64 | 5 | error.Other
+  if (@) |x| h.add(x) else |e| h.add(@as(Bad, e));
+  h.add(@ catch 3); @ = error.Gone; h.add(@ catch |e| @as(u64, if (e == error.Gone) 4 else 5));
+Bad!In | one | error.Gone
+  if (@) |x| h.add(x.sum()) else |_| h.add(1);
+  @ = .{ .x = 7, .y = 8, .z = 9 }; h.add(@);
+[]const u16 | &.{ 1, 2, 3 } | &.{ 4, 5 }
+  h.add(@.len); h.add(@[@.len - 1]); if (@.len > 1) @ = @[1..]; for (@) |x| h.add(x);
+  h.add(@.ptr[0]); @.len = 1; h.add(@);
+V3 | .{ 1, 2, 3 } | @splat(9)
+  @ +%= @as(V3, @splat(1)); h.add(@[1]); @[2] = 8;
+  h.add(@reduce(.Add, @)); h.add(@ *% @); h.add(@ == V3{ 2, 3, 4 });
+  h.add(@shuffle(u32, @, undefined, @Vector(2, i32){ 2, 0 }));
+V4 | .{ 1, 2, 3, 4 } | @splat(-1.5)
+  @ *= @as(V4, @splat(0.5)); h.add(@ - V4{ 4, 3, 2, 1 }); h.add(@reduce(.Max, @));
+  h.add(@select(f32, @ > V4{ 0, 5, 0, 5 }, @, V4{ 9, 9, 9, 9 }));
+  h.add(@as(@Vector(4, i32), @trunc(@)));
+V9 | @splat(true) | .{ true, false, true, false, true, false, true, false, true }
+  h.add(@[8]); @[3] = !@[3]; h.add(@reduce(.Or, @));
+[2]V3 | @splat(.{ 1, 2, 3 }) | @splat(@splat(7))
+  @[k] +%= @[0]; h.add(@[1]); @[1][2] = 5;
+[2]f80 | .{ 1.5, 2.5 } | @splat(-4)
+  @[k] += @[0]; h.add(@[k]);
+[2]Un | @splat(.{ .n = 5 }) | @splat(.z)
+  switch (@[k]) { .n => |x| h.add(x), else => h.add(2) }
+  @[k] = .{ .s = one }; h.add(@[k].s.y); @[0] = @[1];
+"""
+
+
+class Unaligned:
+    """Places of random types with no alignment, and statements that use them."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd = rnd
+        self.types: dict[str, tuple[list[str], list[str]]] = {}
+        for line in UNALIGNED_TYPES.splitlines():
+            if line.startswith("  "):
+                self.types[name][1].append(line.strip())
+            else:
+                name, first, second = line.split(" | ")
+                self.types[name] = [first, second], []
+
+    def function(self, i: int) -> str:
+        """A function with a few places, and their values at the end."""
+        names = [self.rnd.choice(list(self.types)) for _ in range(self.rnd.randrange(1, 4))]
+        fields, setup, places = ["lead: u8 = 1"], [], []
+        for n, name in enumerate(names):
+            values = self.types[name][0]
+            value, other = self.rnd.sample(values, 2)
+            aligned = f"align({self.rnd.choice([1, 1, 1, 2])})"
+            fields.append(f"f{n}: {name} {aligned} = {value}")
+            # What a pointer to bytes, an element of a slice, or a part of a struct in a struct names.
+            kind, room = self.rnd.randrange(8), f"@ptrCast(bytes[{256 * n + self.rnd.randrange(8)}..])"
+            if kind < 3:
+                place = f"{self.rnd.choice(['o', 'l', 'g'])}.f{n}"
+            elif kind == 3:
+                setup.append(f"const p{n}: *align(1) {name} = {room}; p{n}.* = {value};")
+                place = f"p{n}.*"
+            elif kind == 4:
+                setup.append(f"const s{n} = @as([*]align(1) {name}, {room})[0..2]; "
+                             f"@memset(s{n}, {value}); s{n}[1] = {other};")
+                place = f"s{n}[{self.rnd.choice(['0', '1', 'k'])}]"
+            elif kind == 5:
+                setup.append(f"const m{n}: [*]align(1) {name} = {room}; m{n}[k] = {value};")
+                place = f"m{n}[k]"
+            elif kind == 6:
+                setup.append(f"var w{n}: struct {{ a: u8, n: struct {{ b: u8, f: {name} }} align(1) }} = "
+                             f".{{ .a = 1, .n = .{{ .b = 2, .f = {value} }} }}; const q{n} = &w{n}; _ = .{{ q{n} }};")
+                place = self.rnd.choice([f"w{n}.n.f", f"q{n}.n.f"])
+            else:
+                setup.append(f"const z{n}: *align(1) ?struct {{ b: u8, f: {name} }} = {room}; "
+                             f"z{n}.* = .{{ .b = 2, .f = {value} }};")
+                place = f"z{n}.*.?.f"
+            places.append((name, place, other))
+        body = [self.statement(*self.rnd.choice(places)) for _ in range(self.rnd.randrange(2, 7))]
+        body += [f"h.add({place});" for _, place, _ in places]
+        return (f"fn t{i}(k: usize) u64 {{ const S = struct {{ {', '.join(fields)}, var g: @This() = .{{}}; }}; const g = &S.g; "
+                f"var l: S = .{{}}; const o = &l; var room: [1024]u8 align(32) = undefined; const bytes = room[1..]; "
+                f"var h: Sum = .{{}}; _ = .{{ g, &l, o, bytes, k }}; {' '.join(setup)} {' '.join(body)} return h.v; }}")
+
+    def statement(self, name: str, place: str, other: str) -> str:
+        """A statement for the place of type `name`; `other` is a value of the type."""
+        kind = self.rnd.randrange(8)
+        if kind == 0:
+            return f"{place} = {other};"
+        if kind == 1:
+            return f"{{ var t: {name} = {other}; swap({name}, &t, &{place}); h.add(t); }}"
+        if kind == 2:
+            return f"h.add(pass({name}, {place}));"
+        if kind == 3:
+            return f"{{ const t = [2]{name}{{ {place}, {other} }}; h.add(t[k ^ 1]); {place} = t[k]; }}"
+        return "{ " + re.sub(r"@(?![A-Za-z_])", lambda _: place, self.rnd.choice(self.types[name][1])) + " }"
+
+
+@topic("unaligned")
+def unaligned(rnd: random.Random) -> Program:
+    """Values of 40 types at addresses without their alignment: fields with `align(1)`, and what
+    pointers and slices with `align(1)` point to, read, written, captured, passed, and compared."""
+    items = [Unaligned(rnd).function(i) for i in range(40)]
+    calls = [f'print(.{{ @as([:0]const u8, "{i} run"), t{i}(at) }});' for i in range(40)]
+    return Program(UNALIGNED, items, calls)
 
 
 def self_test() -> None:

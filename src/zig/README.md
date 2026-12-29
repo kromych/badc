@@ -60,7 +60,9 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    on Windows), and `naked` functions with no frame. Other calling
    conventions are rejected. C variadic calls and definitions use the
    target's `VaList` with `@cVaStart`, `@cVaArg`, `@cVaCopy`, and `@cVaEnd`.
-   Integer arithmetic past 64 bits
+   An address holds the alignment that its place has (`addr.rs`), which each
+   access through it states: `-mstrict-align` and `p: *align(1) u32` give
+   loads and stores of single bytes. Integer arithmetic past 64 bits
    (`wide_int.rs`), `@Vector` operations (`@splat`, `@shuffle`, `@select`,
    `@reduce`, lane arithmetic),
    saturating and `*WithOverflow` arithmetic, packed field access, optionals

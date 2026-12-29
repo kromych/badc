@@ -40,7 +40,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let then_term = self.terminated;
         if !then_term {
             if let Some(slot) = res_slot {
-                let dst = self.b.local_addr(slot);
+                let dst = self.slot_addr(slot, ty);
                 self.copy_val_to_addr(tv, dst, ty);
             }
             self.b.jmp(bb_merge);
@@ -53,7 +53,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let et = self.terminated;
             if !et {
                 if let Some(slot) = res_slot {
-                    let dst = self.b.local_addr(slot);
+                    let dst = self.slot_addr(slot, ty);
                     self.copy_val_to_addr(ev, dst, ty);
                 }
                 self.b.jmp(bb_merge);
@@ -71,7 +71,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         self.terminated = false;
         if let Some(slot) = res_slot {
-            let addr = self.b.local_addr(slot);
+            let addr = self.slot_addr(slot, ty);
             self.load_val_from_addr(addr, ty)
         } else {
             IrVal::Void
@@ -136,7 +136,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let ev = self.lower_expr(ee);
             if !self.terminated {
                 if let Some((slot, rty)) = res_slot {
-                    let dst = self.b.local_addr(slot);
+                    let dst = self.slot_addr(slot, rty);
                     self.copy_val_to_addr(ev, dst, rty);
                 }
                 self.b.jmp(bb_exit);
@@ -149,7 +149,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.b.switch_to(bb_exit);
         self.terminated = false;
         if let Some((slot, rty)) = res_slot {
-            let addr = self.b.local_addr(slot);
+            let addr = self.slot_addr(slot, rty);
             self.load_val_from_addr(addr, rty)
         } else {
             IrVal::Void
@@ -189,7 +189,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let bits = bits.clamp(1, 65535) as u16;
         let addr = self.as_addr(v, ty);
         if size <= 8 {
-            let w = self.b.load(addr, LoadKind::int_of_width(size.max(1) as u8));
+            let w = addr.load(&mut self.b, LoadKind::int_of_width(size.max(1) as u8));
             return (
                 IntWords::Word(normalize_int(&mut self.b, w, signed, bits)),
                 signed,
@@ -299,7 +299,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let v = self.lower_expr(&c.body);
             if !self.terminated {
                 if let Some((slot, rty)) = res_slot {
-                    let dst = self.b.local_addr(slot);
+                    let dst = self.slot_addr(slot, rty);
                     self.copy_val_to_addr(v, dst, rty);
                 }
                 self.b.jmp(bb_exit);
@@ -326,7 +326,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let v = self.lower_expr(ee);
             if !self.terminated {
                 if let Some((slot, rty)) = res_slot {
-                    let dst = self.b.local_addr(slot);
+                    let dst = self.slot_addr(slot, rty);
                     self.copy_val_to_addr(v, dst, rty);
                 }
                 self.b.jmp(bb_exit);
@@ -347,7 +347,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Void;
         }
         if let Some((slot, rty)) = res_slot {
-            let addr = self.b.local_addr(slot);
+            let addr = self.slot_addr(slot, rty);
             self.load_val_from_addr(addr, rty)
         } else {
             IrVal::Void
@@ -375,12 +375,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             if let Some(ro_slot) = self.ret_out_slot {
                 let out_ptr = self.b.load_local(ro_slot, self.m.ptr_load_kind());
-                self.copy_val_to_addr(v, out_ptr, self.ret_ty);
+                let out = self.natural_addr(out_ptr, self.ret_ty);
+                self.copy_val_to_addr(v, out, self.ret_ty);
                 self.b.return_(out_ptr);
             } else {
                 let tmp = self.alloc_temp_addr(self.ret_ty);
                 self.copy_val_to_addr(v, tmp, self.ret_ty);
-                self.b.return_(tmp);
+                self.b.return_(tmp.ptr);
             }
             self.terminated = true;
             return;
@@ -407,17 +408,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.types().is_zero_sized(self.ret_ty) {
             self.b.return_none();
         } else if !matches!(self.ret_abi, ZigReturnAbi::Scalar) {
-            let sz = self.types().size_of(self.ret_ty) as i64;
-            let al = self.types().align_of(self.ret_ty).max(1) as u32;
-            if let Some(ro_slot) = self.ret_out_slot {
-                let out_ptr = self.b.load_local(ro_slot, self.m.ptr_load_kind());
-                self.b.mzero(out_ptr, sz, al);
-                self.b.return_(out_ptr);
-            } else {
-                let tmp = self.alloc_temp_addr(self.ret_ty);
-                self.b.mzero(tmp, sz, al);
-                self.b.return_(tmp);
-            }
+            let out = match self.ret_out_slot {
+                Some(slot) => {
+                    let ptr = self.b.load_local(slot, self.m.ptr_load_kind());
+                    self.natural_addr(ptr, self.ret_ty)
+                }
+                None => self.alloc_temp_addr(self.ret_ty),
+            };
+            self.clear(out, self.ret_ty);
+            self.b.return_(out.ptr);
         } else {
             let z = self.b.imm(0);
             self.b.return_(z);

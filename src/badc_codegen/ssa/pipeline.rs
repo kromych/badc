@@ -762,9 +762,27 @@ const DROP_NONZERO: Pass = Pass {
     run: |_, funcs| super::pool::for_each_mut(funcs, passes::nonzero::drop_facts),
 };
 
+/// Without `strict_align`, only WebAssembly's code states the alignment of an access. The
+/// folds of addresses are for accesses that state none.
+const DROP_ACCESS_ALIGNMENTS: Pass = Pass {
+    name: "ssa::drop_access_alignments",
+    when: |cx, _| cx.walked && !cx.native.strict_align && !cx.target.is_wasm(),
+    run: |_, funcs| {
+        use crate::badc_codegen::ir::Inst;
+        super::pool::for_each_mut(funcs, |func| {
+            for inst in &mut func.insts {
+                if let Inst::Load { align, .. } | Inst::Store { align, .. } = inst {
+                    *align = 0;
+                }
+            }
+        });
+    },
+};
+
 /// -O0.
 pub(crate) static O0: &[Pass] = &[
     DROP_NONZERO,
+    DROP_ACCESS_ALIGNMENTS,
     TO_BULK_MEMORY,
     // An `always_inline` function inlines at every optimization level; at
     // -O0 the inliner takes those calls alone.
@@ -851,6 +869,7 @@ pub(crate) static O0: &[Pass] = &[
 /// -O up to the target's own passes. The passes before the data liveness
 /// run on the walk's bodies; a compaction retry supplies their output.
 pub(crate) static O: &[Pass] = &[
+    DROP_ACCESS_ALIGNMENTS,
     // Every computed goto of a function through one dispatch block.
     Pass {
         name: "passes::factor_gotos::run",

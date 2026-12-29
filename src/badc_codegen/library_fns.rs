@@ -48,7 +48,8 @@ impl LibraryFn {
     pub const ALL: &'static [Self] = library_fns!(
         Memcpy Memmove Memset Strlen Malloc Calloc Free;
         "acos" "acosh" "asin" "asinh" "atan" "atan2" "atanh" "cbrt" "cos" "cosh" "erf" "erfc"
-        "exp" "exp2" "expm1" "log" "log10" "log1p" "log2" "pow" "sin" "sinh" "tan" "tanh" "tgamma"
+        "exp" "exp2" "expm1" "fabs" "log" "log10" "log1p" "log2" "pow" "sin" "sinh" "sqrt" "tan"
+        "tanh" "tgamma"
     );
 
     pub fn name(self) -> &'static str {

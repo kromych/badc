@@ -1,15 +1,18 @@
-//! Calls of functions of `<math.h>` with constant arguments.
+//! Calls of functions of `<math.h>` that need no library.
 
-use crate::badc_codegen::ir::{FunctionSsa, Inst, ValueId};
+use alloc::vec::Vec;
+
+use crate::badc_codegen::ir::{BinOp, FpCastKind, FunctionSsa, Inst, ValueId};
 use crate::badc_codegen::library_fns::{LibraryCalls, LibraryFn, MathFn};
 use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::passes::invokes;
 use crate::badc_codegen::program::Program;
 use crate::math::wide;
 
-/// Puts its value, the nearest one of its type, in place of each such call. A call stays if it can set
-/// `errno` or raise an exception other than that for an inexact result (C17 7.12.1), and where the
-/// program has access to the floating-point environment (C17 7.6.1).
+/// Puts its value, the nearest one of its type, in place of each such call with constant arguments,
+/// and the instruction in place of `fabs` and of a `sqrt` of a number that is not less than zero. A
+/// call stays if it can set `errno` or raise an exception other than that for an inexact result (C17
+/// 7.12.1), and where the program has access to the floating-point environment (C17 7.6.1).
 pub(crate) fn run(funcs: &mut [FunctionSsa], program: &Program) {
     let library = LibraryCalls::of(program);
     if !library.is_empty() {
@@ -26,9 +29,10 @@ fn run_one(func: &mut FunctionSsa, library: &LibraryCalls) {
         let inst = &func.insts[v];
         if let Some((LibraryFn::Math(callee), args)) = library.get(func, inst)
             && !invokes::cleans_up(inst)
-            && let Some(bits) = value_of(func, callee, args)
+            && let Some(new) = instruction(func, callee, args)
+                .or_else(|| value_of(func, callee, args).map(Inst::Imm))
         {
-            func.insts[v] = Inst::Imm(bits);
+            func.insts[v] = new;
             changed = true;
         }
     }
@@ -37,19 +41,85 @@ fn run_one(func: &mut FunctionSsa, library: &LibraryCalls) {
     }
 }
 
+/// The instruction that does what `callee` does with `args`.
+fn instruction(func: &FunctionSsa, callee: MathFn, args: &[ValueId]) -> Option<Inst> {
+    let &[arg] = args else { return None };
+    let arg = argument(func, arg);
+    let kind = match (callee.base, callee.is_f32) {
+        ("fabs", false) => Intrinsic::Fabs,
+        ("fabs", true) => Intrinsic::Fabsf,
+        ("sqrt", is_f32) if !may_be_below_zero(func, arg, is_f32, &mut Vec::new()) => {
+            match is_f32 {
+                false => Intrinsic::Sqrt,
+                true => Intrinsic::Sqrtf,
+            }
+        }
+        _ => return None,
+    };
+    let args = alloc::vec![arg];
+    let kind = kind as i64;
+    Some(Inst::Intrinsic { kind, args })
+}
+
+/// The value of an argument, which the `__builtin_` spelling of a name has in an instruction.
+fn argument(func: &FunctionSsa, v: ValueId) -> ValueId {
+    match &func.insts[v as usize] {
+        Inst::Intrinsic { kind, args } if Intrinsic::is_builtin_arg(*kind) => args[0],
+        _ => v,
+    }
+}
+
+/// The most values that [`may_be_below_zero`] looks at.
+const MAX_SEEN: usize = 32;
+
+/// Whether the number `v` may be less than zero, which neither a NaN nor -0.0 is. A value of a loop
+/// that is found again, among `seen`, is not if the others of its cycle are not.
+fn may_be_below_zero(
+    func: &FunctionSsa,
+    v: ValueId,
+    is_f32: bool,
+    seen: &mut Vec<ValueId>,
+) -> bool {
+    if seen.contains(&v) {
+        return false;
+    }
+    if seen.len() == MAX_SEEN {
+        return true;
+    }
+    seen.push(v);
+    let mut may = |v| may_be_below_zero(func, v, is_f32, seen);
+    match &func.insts[v as usize] {
+        Inst::Imm(bits) if is_f32 => f32::from_bits(*bits as u32) < 0.0,
+        Inst::Imm(bits) => f64::from_bits(*bits as u64) < 0.0,
+        Inst::Binop { op, lhs, rhs } => match op {
+            BinOp::Fmul | BinOp::FmulContractible => lhs != rhs && (may(*lhs) || may(*rhs)),
+            BinOp::Fadd => may(*lhs) || may(*rhs),
+            _ => true,
+        },
+        Inst::Select { a, b, .. } => may(*a) || may(*b),
+        Inst::Phi { incoming, .. } => incoming.iter().any(|&(_, v)| may(v)),
+        Inst::FpCast { kind, value } => match kind {
+            FpCastKind::F32ToF64 => may_be_below_zero(func, *value, true, seen),
+            FpCastKind::F64ToF32 => may_be_below_zero(func, *value, false, seen),
+            kind => *kind != FpCastKind::UIntToFp,
+        },
+        Inst::Intrinsic { kind, .. } => {
+            use Intrinsic::{Fabs, Fabsf, Sqrt, Sqrtf};
+            !matches!(
+                Intrinsic::from_i64(*kind),
+                Some(Fabs | Fabsf | Sqrt | Sqrtf)
+            )
+        }
+        _ => true,
+    }
+}
+
 /// The bits of the value that `callee` gives for `args`, if they are constants.
 fn value_of(func: &FunctionSsa, callee: MathFn, args: &[ValueId]) -> Option<i64> {
-    let number = |mut v: ValueId| {
-        if let Inst::Intrinsic { kind, args } = &func.insts[v as usize]
-            && Intrinsic::is_builtin_arg(*kind)
-        {
-            v = args[0];
-        }
-        match func.insts[v as usize] {
-            Inst::Imm(bits) if callee.is_f32 => Some(f64::from(f32::from_bits(bits as u32))),
-            Inst::Imm(bits) => Some(f64::from_bits(bits as u64)),
-            _ => None,
-        }
+    let number = |v: ValueId| match func.insts[argument(func, v) as usize] {
+        Inst::Imm(bits) if callee.is_f32 => Some(f64::from(f32::from_bits(bits as u32))),
+        Inst::Imm(bits) => Some(f64::from_bits(bits as u64)),
+        _ => None,
     };
     let (x, y) = match *args {
         [x] => (number(x)?, 0.0),

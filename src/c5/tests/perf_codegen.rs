@@ -630,6 +630,61 @@ fn a_square_root_is_an_expression() {
     m.finish();
 }
 
+/// A call of `sqrt` is the instruction where the argument is not less than zero, the domain error of
+/// the function (C17 7.12.7.5p2), as is one of `fabs`, which has no error.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_root_of_a_number_that_is_not_negative_is_no_call() {
+    const SRC: &str = "double sqrt(double), fabs(double); float sqrtf(float);\n\
+        double length(double x, double y) { return sqrt(x * x + y * y); }\n\
+        float widened(float x) { return sqrt(1 + (double)(x * x)); }\n\
+        float narrow(float x, unsigned long n) { return sqrtf(x * x * (float)n); }\n\
+        double norm(const double *a, int n) { double s = 0;\n\
+        for (int i = 0; i < n; i++) { double x = a[i]; s += x * x; } return sqrt(s); }\n\
+        double fourth(double x) { return sqrt(sqrt(fabs(x))); }\n\
+        double any(double x) { return sqrt(x); }\n\
+        double less(double x) { return sqrt(x * x - 1); }\n\
+        double product(double x, double y) { return sqrt(x * y); }\n\
+        double counted(long n) { return sqrt((double)n); }\n\
+        double sum(const double *a, int n) { double s = 0;\n\
+        for (int i = 0; i < n; i++) s += a[i]; return sqrt(s); }\n";
+    let mut m = Misses::default();
+    let functions = [
+        ("length", 1),
+        ("widened", 1),
+        ("narrow", 1),
+        ("norm", 1),
+        ("fourth", 2),
+        ("any", 0),
+        ("less", 0),
+        ("product", 0),
+        ("counted", 0),
+        ("sum", 0),
+    ];
+    for (name, roots) in functions {
+        let insns = x64(SRC, name);
+        let is_call = |i: &X64Insn| matches!(i.op, 0xE8 | 0xE9);
+        let found = insns.iter().filter(|i| i.op == 0x0F51).count();
+        m.expect(
+            found == roots && insns.iter().any(is_call) == (roots == 0),
+            || format!("x86-64 {name}, {roots}: {insns:x?}"),
+        );
+        let ws = a64(SRC, name);
+        // BL, and FSQRT of a double or a float.
+        let is_call = |w: u32| w >> 26 == 0x25 || w >> 26 == 0x05;
+        let is_root = |w: u32| w & 0xFFBF_FC00 == 0x1E21_C000;
+        let found = ws.iter().filter(|&&w| is_root(w)).count();
+        m.expect(found == roots, || {
+            format!("aarch64 {name}, {roots}: {ws:08x?}")
+        });
+        let calls = ws.last().is_some_and(|&w| is_call(w)) || ws.iter().any(|&w| w >> 26 == 0x25);
+        m.expect(calls == (roots == 0), || {
+            format!("aarch64 {name}: {ws:08x?}")
+        });
+    }
+    m.finish();
+}
+
 /// Every direct branch lands on an instruction that is neither the next one
 /// nor an unconditional branch.
 pub(super) fn a64_branches_land_on_code(ws: &[u32]) -> bool {

@@ -911,6 +911,12 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |_, funcs| passes::simplify_branches::run(funcs),
     },
+    // A call that is an instruction neither keeps a loop as it is nor adds to the size of a callee.
+    Pass {
+        name: "passes::const_math::run early",
+        when: walked,
+        run: |cx, funcs| passes::const_math::run(funcs, cx.program),
+    },
     // Unroll constant-trip loops after mem2reg (the loop-carried
     // values are phis by then) and before the inliner, so a helper
     // whose body was a short loop becomes a single-block inline

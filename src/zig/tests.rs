@@ -27362,6 +27362,37 @@ pub fn main() u8 {
     );
 }
 
+/// An error union has the alignment of its payload also when that has no size.
+#[test]
+fn an_error_union_is_aligned_for_an_empty_payload() {
+    run_zig_both(
+        r#"
+const Empty = struct { f: [0]u64 };
+fn get(fail: bool) error{Gone}!Empty {
+    return if (fail) error.Gone else .{ .f = .{} };
+}
+pub fn main() u8 {
+    const T = error{Gone}!Empty;
+    if (@sizeOf(T) != 8 or @alignOf(T) != 8 or @alignOf(?T) != 8) return 1;
+    if (@sizeOf(error{Gone}!void) != 2 or @alignOf(error{Gone}!u0) != 2) return 2;
+    var row = [_]T{ get(false), get(true), get(false) };
+    _ = &row;
+    if (@intFromPtr(&row[1]) - @intFromPtr(&row[0]) != 8) return 3;
+    var good: u8 = 0;
+    for (&row) |*r| {
+        if (r.*) |*e| {
+            if (@intFromPtr(e) % 8 == 0) good += 1;
+        } else |err| if (err == error.Gone) {
+            good += 40;
+        }
+    }
+    return good;
+}
+"#,
+        42,
+    );
+}
+
 /// `callconv(.c)` on UEFI is the convention of `export` and `extern`
 /// functions, which takes the registers that it takes on Windows.
 #[test]

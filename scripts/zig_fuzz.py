@@ -1394,7 +1394,10 @@ class Layouts:
 
     INTEGERS = ["u8", "u16", "u32", "u64", "u128", "i7", "u24", "u40", "u65", "usize"]
     PLAIN = [*INTEGERS, "f16", "f32", "f64", "f80", "f128", "bool", "void", "*u8", "[]u8", "En", "anyerror"]
-    EXTERN = ["u8", "u16", "u32", "u64", "f32", "f64", "bool", "*u8", "?*u8", "[3]u8", "[5]u16"]
+    EXTERN = [
+        "u8", "u16", "u32", "u64", "f32", "f64", "bool", "*u8", "?*u8", "[3]u8", "[5]u16", "i128", "f16", "f128",
+        "c_char", "c_long", "c_longdouble", "[2]c_longdouble", "enum(u16) { x }",
+    ]
 
     def __init__(self, rnd: random.Random):
         self.rnd = rnd
@@ -1418,6 +1421,8 @@ class Layouts:
             fields = [f"f{i}: {self.rnd.choice(self.INTEGERS + ['bool', 'f32'])}" for i in range(n)]
         elif kind.startswith("extern"):
             fields = [f"f{i}: {self.rnd.choice(self.EXTERN)}{self.aligned()}" for i in range(n)]
+        elif kind == "struct" and self.rnd.randrange(8) == 0:
+            fields = [f"f{i}: [0]{self.part(depth)}{self.aligned()}" for i in range(n)]
         else:
             fields = [f"f{i}: {self.part(depth)}{self.aligned()}" for i in range(n)]
         return f"{kind} {{ {', '.join(fields)} }}", n, "union" in kind

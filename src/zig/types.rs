@@ -1626,14 +1626,8 @@ impl TypeTable {
                 }
             }
             TypeKind::ErrorUnion { payload, .. } => {
-                let psz = self.size_of(*payload);
-                if psz == 0 {
-                    2
-                } else {
-                    let pal = self.align_of(*payload).max(2);
-                    let poff = align_up(2, self.align_of(*payload).max(1));
-                    align_up(poff + psz, pal)
-                }
+                let end = self.error_union_payload_offset(*payload) + self.size_of(*payload);
+                align_up(end, self.align_of(*payload).max(2))
             }
             TypeKind::Enum(e) => {
                 self.assert_resolved(id);
@@ -1692,13 +1686,7 @@ impl TypeTable {
                     self.align_of(*child).max(1)
                 }
             }
-            TypeKind::ErrorUnion { payload, .. } => {
-                if self.size_of(*payload) == 0 {
-                    2
-                } else {
-                    self.align_of(*payload).max(2)
-                }
-            }
+            TypeKind::ErrorUnion { payload, .. } => self.align_of(*payload).max(2),
             TypeKind::Enum(e) => {
                 self.assert_resolved(id);
                 self.align_of(e.backing_ty)

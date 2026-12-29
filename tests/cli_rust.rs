@@ -1102,6 +1102,50 @@ fn a_dependency_has_the_features_and_the_panics_of_the_program() {
     }
 }
 
+/// The folders with the libraries of another target say nothing about the program that runs the
+/// macros here: one program serves for all of them.
+#[test]
+fn macros_do_not_depend_on_the_folders_of_another_target() {
+    let dir = TempDir::new("badc-cli-rust-macro-folders");
+    let path = |name: &str| dir.join(name);
+    let of_macros = "extern crate proc_macro;
+        #[proc_macro]
+        pub fn three(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
+            \"3\".parse().unwrap()
+        }";
+    std::fs::write(path("mac.rs"), of_macros).unwrap();
+    let source = "#![no_std] #![no_main] const _: () = assert!(mac::three!() == 3);";
+    std::fs::write(path("main.rs"), source).unwrap();
+    let programs = path("programs");
+    for name in ["libraries", "root"] {
+        std::fs::create_dir(path(name)).unwrap();
+    }
+    let folder = |option: &str, name: &str| format!("{option}{}", path(name).display());
+    let folders = [
+        vec![],
+        vec![folder("-L", "libraries")],
+        vec![folder("-F", "libraries"), folder("--sysroot=", "root")],
+    ];
+    for options in folders {
+        let out = badc()
+            .env("BADC_PROC_MACRO_CACHE", &programs)
+            .args(["-fsyntax-only", "--target=wasm32"])
+            .args(&options)
+            .args(["--extern", &format!("mac={}", path("mac.rs").display())])
+            .arg(path("main.rs"))
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{options:?}: {errors}");
+    }
+    let made = std::fs::read_dir(&programs).unwrap().map(|entry| {
+        let name = entry.unwrap().file_name();
+        name.to_string_lossy().into_owned()
+    });
+    let made: Vec<String> = made.filter(|name| !name.ends_with(".lock")).collect();
+    assert_eq!(made.len(), 1, "{made:?}");
+}
+
 /// Each of two crates has an impl of a foreign trait for a type of the other, which neither sees.
 /// The first may not have it, as the parameter stands alone before the first local type
 /// (Reference, `items.impl.trait.orphan-rule`). A value would change its type between them.

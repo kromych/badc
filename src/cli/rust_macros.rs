@@ -303,12 +303,16 @@ impl Job {
                 option("--extern-deps", format!("{owner}:{}", names.join(",")));
             }
         }
-        if let Some(sysroot) = &cli.sysroot {
+        // The program runs here. The folders given for another target have the libraries of that.
+        let is_for_host = cli.target == badc::Target::host();
+        if is_for_host {
+            dirs.extend(cli.link.library_paths.iter().cloned());
+        }
+        dirs.iter().for_each(|dir| option("-L", dir.clone()));
+        if let Some(sysroot) = cli.sysroot.as_ref().filter(|_| is_for_host) {
             option("--sysroot", sysroot.to_string_lossy().into_owned());
         }
-        dirs.extend(cli.link.library_paths.iter().cloned());
-        dirs.iter().for_each(|dir| option("-L", dir.clone()));
-        for dir in &cli.link.framework_paths {
+        for dir in cli.link.framework_paths.iter().filter(|_| is_for_host) {
             option("-F", dir.clone());
         }
 

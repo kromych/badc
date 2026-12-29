@@ -16,6 +16,7 @@ FILTERS = (
 CLI = (
     "cli_modula2", "cli_hare_smoke", "cli_c3", "cli_zig", "cli_fortran",
     "cli_rust", "rust_programs", "cli_wasm_frontends", "cli_variadic_calls",
+    "cli_hello",
 )
 # The tests of the Rust frontend take as long as those of all others, so CI
 # runs the two groups side by side.

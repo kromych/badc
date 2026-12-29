@@ -48,7 +48,8 @@ A library user names the features it needs, as in
 
 ## Running
 
-The driver picks the frontend per input file, so the usual options apply:
+The driver picks the frontend per input file, so the usual options apply, as here to
+the programs in the root of the repository:
 
 ```sh
 badc -O hello.mod -o hello && ./hello          # native executable

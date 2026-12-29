@@ -88,18 +88,26 @@ to objects that badc's linker links.
 [Languages](./doc/languages.md) says how to enable and run each one, how they
 mix with C, what is checked, and the limits.
 
-From the repository root, use the Zig frontend in `badx` to compile
-[N-queens](https://badc.dev/playground/?engine=wasm#ex=nqueens&l=zig)
-for the host or for WebAssembly with WASI Preview 1.
+The root of the repository has the same small program in each language:
+[`hello.c`](./hello.c), [`hello.mod`](./hello.mod), [`hello.ha`](./hello.ha),
+[`hello.c3`](./hello.c3), [`hello.zig`](./hello.zig), [`hello.f90`](./hello.f90),
+and [`hello.rs`](./hello.rs). `badx` picks the frontend by the name of the file:
 
 ```sh
-badx -O playground/examples/nqueens/zig/main.zig -o queens
-badx -O --target=wasm32-wasi playground/examples/nqueens/zig/main.zig -o queens.wasm
+badx -O hello.rs -o hello && ./hello    # a native program
+badx --jit hello.zig                    # run in the JIT
+badx --interp hello.f90                 # run in the interpreter
+badx -S hello.c3                        # list the instructions
 ```
 
-Both programs print `total: 1225` on the last line. Use `wasm32` or `wasm64`
-for a [freestanding module](./doc/getting-started.md#compile-for-webassembly)
-and `wasm32-wasi` or `wasm64-wasi` to link the bundled startup code and C library.
+The [playground](https://badc.dev/playground/) compiles and runs larger programs in the
+browser: [N-queens in Zig](https://badc.dev/playground/#ex=nqueens&l=zig),
+[a Sudoku solver in Hare](https://badc.dev/playground/#ex=sudoku&l=hare),
+[the n-body problem in Fortran](https://badc.dev/playground/#ex=nbody&l=fortran),
+[flocking birds in Modula-2](https://badc.dev/playground/#ex=gfx-2d-boids&l=modula2),
+[a ray-marching shader in C3](https://badc.dev/playground/#ex=gfx-3d-shader&l=c3), and
+[DOOM in Rust](https://badc.dev/playground/#ex=doom&l=rust). Most of them come in the
+other languages, too.
 
 ## Demos
 

@@ -274,7 +274,9 @@ demos/hare/*
 demos/gui_hello/.build/
 # wdm_driver: per-target driver images land in `.build/`.
 demos/wdm_driver/.build/
+# What the commands of the README make of the programs in the root.
 hello
+/hello.s
 sqlite3_main
 # Local crash artefacts (kept out of git but useful while working on
 # `tools/core-walker.py`).

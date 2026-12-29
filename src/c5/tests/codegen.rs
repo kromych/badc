@@ -18735,7 +18735,9 @@ fn a_zero_literal_assignment_through_a_pointer_keeps_no_frame() {
 /// and dead after its copy, so each call's result temporary shares
 /// storage with the next one's. Thirty pairs of such calls, each result
 /// copied into an object whose address escapes, keep a frame of a few
-/// temporaries rather than one per call.
+/// temporaries rather than one per call. So do calls of an inline function
+/// that returns what the callee does: the call in its place writes the
+/// temporary of the caller, and names a cell of the caller's frame.
 #[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn out_pointer_result_temporaries_share_their_storage() {
@@ -18757,7 +18759,12 @@ fn out_pointer_result_temporaries_share_their_storage() {
          int f(void *d, int k) {{ struct rec r; struct hpd h = {{0, 0}};\n\
          switch (k) {{\n{cases}}}\n return 0; }}\n"
     );
-    for target in [Target::LinuxX64, Target::WindowsX64] {
+    let wrapped = src.replace("r = mk(", "r = by(").replace(
+        "int f(",
+        "static inline struct rec by(void *d, int i) { return mk(d, i); }\nint f(",
+    );
+    let targets = [Target::LinuxX64, Target::WindowsX64];
+    for (target, src) in targets.iter().flat_map(|&t| [(t, &src), (t, &wrapped)]) {
         let program = Compiler::with_options(
             src.clone(),
             target,
@@ -18769,9 +18776,9 @@ fn out_pointer_result_temporaries_share_their_storage() {
         .expect("compile");
         let mut opts = NativeOptions {
             output_kind: OutputKind::Relocatable,
-            ..NativeOptions::new().with_optimize()
+            ..NativeOptions::new().with_optimize().with_verify_ssa()
         };
-        opts.frame_larger_than = Some(512);
+        opts.frame_larger_than = Some(192);
         let build = crate::badc_codegen::lower_for(&program, target, opts).expect("lower");
         assert!(
             build

@@ -1110,7 +1110,7 @@ fn place_slots(
     let movable = |off: i64| off < 0 && -off > floor && -off <= total;
     // Without -O a debugger finds each of these variables in its own storage.
     let variables = match compact {
-        true => Vec::new(),
+        true => Default::default(),
         false => f.unshared.clone(),
     };
 
@@ -1819,7 +1819,7 @@ fn relayout_region(
         block_slots[b].push(m.slot);
     }
     (f.over_aligned, f.frame_align, f.realign_region_bytes) = if blocks.is_empty() {
-        (Vec::new(), 0, 0)
+        Default::default()
     } else {
         super::super::ir::place_region(blocks)
     };
@@ -2356,7 +2356,7 @@ mod tests {
             );
             // Slot -7 is live (the region member); slot -3's member has no
             // reference left and drops under compact.
-            f.over_aligned = alloc::vec![member(-7, 0, align), member(-3, align, align)];
+            f.over_aligned = alloc::vec![member(-7, 0, align), member(-3, align, align)].into();
             f.frame_align = align;
             f.realign_region_bytes = 2 * align;
             coalesce(&mut f, true, false);
@@ -2368,7 +2368,7 @@ mod tests {
 
         // Every member dropped: the region clears entirely.
         let mut f = one_block(alloc::vec![Inst::Imm(0)], 0, 4);
-        f.over_aligned = alloc::vec![member(-2, 0, 16)];
+        f.over_aligned = alloc::vec![member(-2, 0, 16)].into();
         f.frame_align = 16;
         f.realign_region_bytes = 16;
         coalesce(&mut f, true, false);
@@ -2418,7 +2418,8 @@ mod tests {
                 off: 0,
                 align: 16,
                 size: 16,
-            }];
+            }]
+            .into();
             f.frame_align = 16;
             f.realign_region_bytes = 16;
             f
@@ -2472,7 +2473,7 @@ mod tests {
                 6,
             );
             f.multi_cell_slots = alloc::vec![(-3, 2)];
-            f.array_slots = alloc::vec![-3];
+            f.array_slots = alloc::vec![-3].into();
             f
         };
         let mut f = build();
@@ -2963,9 +2964,9 @@ mod tests {
                             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                             fp_return: false,
                             arg_aggs: if by_value {
-                                alloc::vec![Some(0)]
+                                alloc::vec![Some(0)].into()
                             } else {
-                                alloc::vec![]
+                                Default::default()
                             },
                             ret_agg: None,
                             ret_slot_local: 0,

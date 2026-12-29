@@ -13,12 +13,12 @@ fn call_to(target_pc: usize) -> Inst {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             callee_conv: crate::badc_codegen::target::CallConv::Target,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             parts: Vec::new(),
             pack: false,
-            extra_arg_widths: alloc::vec::Vec::new(),
+            extra_arg_widths: Default::default(),
             ret_type_tag: None,
             must_tail: false,
             on_panic: Default::default(),
@@ -575,12 +575,12 @@ fn indirect_call_callee_shares_region_across_sites() {
                 fp_arg_mask: crate::badc_codegen::ir::FpMask::EMPTY,
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
-                arg_aggs: alloc::vec![],
+                arg_aggs: alloc::vec![].into(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
-                extra_arg_widths: alloc::vec::Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 must_tail: false,
                 on_panic: Default::default(),
@@ -1371,12 +1371,12 @@ fn self_recursive_callee_is_rejected() {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             callee_conv: crate::badc_codegen::target::CallConv::Target,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             parts: Vec::new(),
             pack: false,
-            extra_arg_widths: alloc::vec::Vec::new(),
+            extra_arg_widths: Default::default(),
             ret_type_tag: None,
             must_tail: false,
             on_panic: Default::default(),
@@ -1822,7 +1822,7 @@ fn multi_block_splice_ids_stay_within_the_arena() {
             terminator: Terminator::Return(Some(1)),
         }]
         .into(),
-        extern_call_refs: alloc::vec![(1, 9)],
+        extern_call_refs: alloc::vec![(1, 9)].into(),
         ..Default::default()
     };
     let mut funcs = alloc::vec![callee, caller];
@@ -2463,12 +2463,12 @@ fn unhonoured_flags_only_called_callees() {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 callee_conv: crate::badc_codegen::target::CallConv::Target,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
-                extra_arg_widths: alloc::vec::Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 must_tail: false,
                 on_panic: Default::default(),
@@ -2565,12 +2565,12 @@ fn unhonoured_names_the_intrinsic() {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             callee_conv: crate::badc_codegen::target::CallConv::Target,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             parts: Vec::new(),
             pack: false,
-            extra_arg_widths: alloc::vec::Vec::new(),
+            extra_arg_widths: Default::default(),
             ret_type_tag: None,
             must_tail: false,
             on_panic: Default::default(),
@@ -2869,12 +2869,12 @@ fn assigned_stack_passed_parameter_cell_is_materialized() {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             callee_conv: crate::badc_codegen::target::CallConv::Target,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             parts: Vec::new(),
             pack: false,
-            extra_arg_widths: alloc::vec::Vec::new(),
+            extra_arg_widths: Default::default(),
             ret_type_tag: None,
             must_tail: false,
             on_panic: Default::default(),
@@ -3033,11 +3033,11 @@ fn region_16_callee_merges_into_caller() {
         size: 16,
     };
     let mut callee = asm_callee(100, 2);
-    callee.over_aligned = alloc::vec![member(-1, 0)];
+    callee.over_aligned = alloc::vec![member(-1, 0)].into();
     callee.frame_align = 16;
     callee.realign_region_bytes = 16;
     let mut caller = multi_call_caller(1, 2, 100, 2);
-    caller.over_aligned = alloc::vec![member(-2, 0)];
+    caller.over_aligned = alloc::vec![member(-2, 0)].into();
     caller.frame_align = 16;
     caller.realign_region_bytes = 16;
     let mut funcs = alloc::vec![caller, callee];
@@ -3075,11 +3075,11 @@ fn region_above_16_callee_merges_at_its_alignment() {
         size: align,
     };
     let mut callee = asm_callee(100, 2);
-    callee.over_aligned = alloc::vec![member(-1, 0, 32)];
+    callee.over_aligned = alloc::vec![member(-1, 0, 32)].into();
     callee.frame_align = 32;
     callee.realign_region_bytes = 32;
     let mut caller = multi_call_caller(1, 2, 100, 1);
-    caller.over_aligned = alloc::vec![member(-2, 0, 16)];
+    caller.over_aligned = alloc::vec![member(-2, 0, 16)].into();
     caller.frame_align = 16;
     caller.realign_region_bytes = 16;
     let mut funcs = alloc::vec![caller, callee];
@@ -3114,12 +3114,12 @@ fn indirect_pair_caller(ent_pc: usize, k: usize, callee_variadic: bool) -> Funct
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 callee_conv: crate::badc_codegen::target::CallConv::Target,
-                arg_aggs: alloc::vec![],
+                arg_aggs: alloc::vec![].into(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
-                extra_arg_widths: alloc::vec::Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 must_tail: false,
                 on_panic: Default::default(),
@@ -3427,7 +3427,7 @@ fn indirect_call_of_an_imported_address_becomes_direct() {
 
     // The reference names symbol 9, the import is symbol 7.
     let mut funcs = alloc::vec![indirect_pair_caller(1, 200, false)];
-    funcs[0].extern_imm_code_refs = alloc::vec![(0, 9)];
+    funcs[0].extern_imm_code_refs = alloc::vec![(0, 9)].into();
     assert!(!devirt_with(
         &mut funcs,
         &[],
@@ -3501,7 +3501,7 @@ fn indirect_call_of_imm_code_becomes_direct() {
 #[test]
 fn devirt_consults_the_symbol_for_a_ref_carrying_target() {
     let mut pair = indirect_pair_caller(1, 0, false);
-    pair.extern_imm_code_refs = alloc::vec![(0, 7)];
+    pair.extern_imm_code_refs = alloc::vec![(0, 7)].into();
     let mut funcs = alloc::vec![pair.clone(), leaf(0)];
     assert!(!devirt(&mut funcs, &[], &BTreeMap::new(), &BTreeMap::new()));
 
@@ -4246,7 +4246,8 @@ fn a_callee_is_read_with_its_aggregates_in_registers() {
             off: 0,
             size: 32,
             align: 32,
-        }],
+        }]
+        .into(),
         frame_align: 32,
         realign_region_bytes: 32,
         ..body

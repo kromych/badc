@@ -1966,11 +1966,11 @@ pub(crate) fn run(
         for comp in (direct_targets(f).iter()).filter_map(|t| cycle_of.get(t)) {
             *cycle_budget.entry(*comp).or_default() += 1;
         }
-        (
-            lasting_use(f, &live, true),
-            emitted_over(f, &live),
-            cycle_budget,
-        )
+        let own = lasting_use(f, &live, true);
+        let size = emitted_over(f, &live);
+        // The rounds rewrite most bodies or drop them.
+        f.shrink();
+        (own, size, cycle_budget)
     });
     let mut records: Vec<Record> = (funcs.iter().zip(found).zip(&sccs.comp))
         .map(|((f, (own, size, cycle_budget)), &comp)| Record {

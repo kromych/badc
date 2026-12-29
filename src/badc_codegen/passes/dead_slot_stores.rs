@@ -218,7 +218,7 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
                 func.frame_align,
                 func.realign_region_bytes,
             ) = if blocks.is_empty() {
-                (Vec::new(), 0, 0)
+                Default::default()
             } else {
                 crate::badc_codegen::ir::place_region(blocks)
             };

@@ -227,7 +227,7 @@ fn a_site_in_the_destination_is_the_copy_that_serves_the_loop() {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             fp_return: false,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             ..Default::default()
@@ -691,7 +691,7 @@ fn a_hoist_that_would_buy_a_callee_saved_register_is_dropped() {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 fp_return: false,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 ..Default::default()
@@ -1092,7 +1092,7 @@ fn a_load_from_the_object_of_a_parameter_moves_out() {
             idx: 0,
             kind: LoadKind::I64,
         };
-        f.param_objects = object;
+        f.param_objects = object.into();
         plan_loads(&f, 0, &[], &Weights::default()).len()
     };
     assert_eq!(moved(vec![16]), 1);

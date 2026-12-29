@@ -693,7 +693,8 @@ mod tests {
             off: 0,
             align: 32,
             size: 64,
-        }];
+        }]
+        .into();
         assert_eq!(check(&f), Ok(()));
     }
 

@@ -161,12 +161,12 @@ fn accum_add_long() -> FunctionSsa {
                     low_word_args: 0,
                     arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                     callee_conv: crate::badc_codegen::target::CallConv::Target,
-                    arg_aggs: Vec::new(),
+                    arg_aggs: Default::default(),
                     ret_agg: None,
                     ret_slot_local: 0,
                     parts: Vec::new(),
                     pack: false,
-                    extra_arg_widths: alloc::vec::Vec::new(),
+                    extra_arg_widths: Default::default(),
                     ret_type_tag: None,
                     must_tail: false,
                     on_panic: Default::default(),
@@ -228,7 +228,7 @@ fn accumulator_add_forms_a_loop_with_acc_phi() {
 #[test]
 fn the_entry_tests_prediction_moves_with_it() {
     let mut f = accum_add_long();
-    f.predicted = vec![Some(crate::badc_codegen::ir::Arm::Target)];
+    f.predicted = vec![Some(crate::badc_codegen::ir::Arm::Target)].into();
     run(core::slice::from_mut(&mut f));
     let header = (f.blocks.len() - 1) as BlockId;
     assert_eq!(f.predicted_arm(0), None);
@@ -433,12 +433,12 @@ fn const_void_tail() -> FunctionSsa {
                     low_word_args: 0,
                     arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                     callee_conv: crate::badc_codegen::target::CallConv::Target,
-                    arg_aggs: Vec::new(),
+                    arg_aggs: Default::default(),
                     ret_agg: None,
                     ret_slot_local: 0,
                     parts: Vec::new(),
                     pack: false,
-                    extra_arg_widths: alloc::vec::Vec::new(),
+                    extra_arg_widths: Default::default(),
                     ret_type_tag: None,
                     must_tail: false,
                     on_panic: Default::default(),
@@ -550,7 +550,8 @@ fn a_label_at_the_entry_keeps_the_recursion() {
     f.label_data_relocs = vec![crate::badc_codegen::ir::LabelDataReloc {
         data_offset: 0,
         block: 0,
-    }];
+    }]
+    .into();
     assert!(unchanged(&f));
 }
 
@@ -690,12 +691,12 @@ fn pure_value_tail_is_left_to_emit_conversion() {
                     low_word_args: 0,
                     arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                     callee_conv: crate::badc_codegen::target::CallConv::Target,
-                    arg_aggs: Vec::new(),
+                    arg_aggs: Default::default(),
                     ret_agg: None,
                     ret_slot_local: 0,
                     parts: Vec::new(),
                     pack: false,
-                    extra_arg_widths: alloc::vec::Vec::new(),
+                    extra_arg_widths: Default::default(),
                     ret_type_tag: None,
                     must_tail: false,
                     on_panic: Default::default(),

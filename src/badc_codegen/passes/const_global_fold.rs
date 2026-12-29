@@ -1310,9 +1310,9 @@ mod tests {
                 ]
                 .into(),
                 extern_imm_data_refs: if extern_ref {
-                    alloc::vec![(0, 0)]
+                    alloc::vec![(0, 0)].into()
                 } else {
-                    Vec::new()
+                    Default::default()
                 },
                 ..Default::default()
             };

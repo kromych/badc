@@ -2783,9 +2783,9 @@ mod tests {
             align: 64,
             size: 64,
         };
-        f.over_aligned = alloc::vec![member(-8, 0), member(-4, 64)];
+        f.over_aligned = alloc::vec![member(-8, 0), member(-4, 64)].into();
         assert!(apart(&f, 8, 9));
-        f.over_aligned = alloc::vec![member(-8, 0), member(-4, 0)];
+        f.over_aligned = alloc::vec![member(-8, 0), member(-4, 0)].into();
         assert!(!apart(&f, 8, 9));
     }
 
@@ -3209,12 +3209,12 @@ mod tests {
                 low_word_args: 0,
                 arg_widths: Default::default(),
                 callee_conv: crate::badc_codegen::target::CallConv::Target,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
-                extra_arg_widths: alloc::vec::Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 must_tail: false,
                 on_panic: Default::default(),

@@ -11,7 +11,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::ir::{Block, BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
+use super::super::ir::{Block, BlockId, FunctionSsa, Inst, NO_VALUE, Rare, Terminator, ValueId};
 
 /// The parts of a [`FunctionSsa`] keyed by value id.
 struct Keyed<'a> {
@@ -21,10 +21,10 @@ struct Keyed<'a> {
     cmp32: &'a mut Vec<bool>,
     div32: &'a mut Vec<bool>,
     blocks: &'a mut Vec<Block>,
-    extern_call_refs: &'a mut Vec<(u32, u32)>,
-    extern_imm_code_refs: &'a mut Vec<(u32, u32)>,
-    extern_imm_data_refs: &'a mut Vec<(u32, u32)>,
-    extern_tls_refs: &'a mut Vec<(u32, u32)>,
+    extern_call_refs: &'a mut Rare<(u32, u32)>,
+    extern_imm_code_refs: &'a mut Rare<(u32, u32)>,
+    extern_imm_data_refs: &'a mut Rare<(u32, u32)>,
+    extern_tls_refs: &'a mut Rare<(u32, u32)>,
 }
 
 fn keyed(func: &mut FunctionSsa) -> Keyed<'_> {
@@ -347,10 +347,10 @@ pub(crate) struct Undo {
     cmp32: Vec<bool>,
     div32: Vec<bool>,
     blocks: Vec<Block>,
-    extern_call_refs: Vec<(u32, u32)>,
-    extern_imm_code_refs: Vec<(u32, u32)>,
-    extern_imm_data_refs: Vec<(u32, u32)>,
-    extern_tls_refs: Vec<(u32, u32)>,
+    extern_call_refs: Rare<(u32, u32)>,
+    extern_imm_code_refs: Rare<(u32, u32)>,
+    extern_imm_data_refs: Rare<(u32, u32)>,
+    extern_tls_refs: Rare<(u32, u32)>,
 }
 
 impl Undo {
@@ -970,7 +970,7 @@ mod tests {
                 block(4097..4100, Terminator::Return(Some(4099))),
             ],
         );
-        f.extern_imm_data_refs = vec![(4097, 7)];
+        f.extern_imm_data_refs = vec![(4097, 7)].into();
         f.cmp32 = vec![false; 4100].into();
         f.cmp32[4099] = true;
         assert_eq!(compact_dead(&mut f, false), 4096);
@@ -1038,7 +1038,7 @@ mod tests {
             alloc::vec![block(0..2, Terminator::Return(Some(1)))],
         );
         f.f32_values = alloc::vec![false, false].into();
-        f.extern_imm_data_refs = alloc::vec![(0, 7)];
+        f.extern_imm_data_refs = alloc::vec![(0, 7)].into();
         let rw = insert(
             &mut f,
             &[Insertion {
@@ -1074,7 +1074,7 @@ mod tests {
         f.f32_values = alloc::vec![false, true, false].into();
         f.cmp32 = alloc::vec![false, true, true].into();
         f.div32 = alloc::vec![true, false, true].into();
-        f.extern_imm_data_refs = alloc::vec![(0, 7), (2, 9)];
+        f.extern_imm_data_refs = alloc::vec![(0, 7), (2, 9)].into();
         let mut tape = Rebuild::with_capacity(4);
         assert_eq!(tape.add(Inst::Imm(5), Default::default(), true), 0);
         for old in [2, 1, 2] {
@@ -1105,7 +1105,7 @@ mod tests {
             alloc::vec![Inst::Imm(1), Inst::Imm(2)],
             alloc::vec![block(0..2, Terminator::Return(Some(1)))],
         );
-        f.extern_imm_data_refs = alloc::vec![(1, 3)];
+        f.extern_imm_data_refs = alloc::vec![(1, 3)].into();
         let n_before = f.insts.len();
         let (_rw, undo) = insert_undoable(
             &mut f,
@@ -1323,7 +1323,7 @@ mod tests {
         f.inst_src = alloc::vec![at(10), at(11), at(12), at(13), at(14)];
         f.f32_values = alloc::vec![false, true, false, false, false].into();
         f.cmp32 = alloc::vec![false, false, false, false, true].into();
-        f.extern_imm_data_refs = alloc::vec![(3, 9)];
+        f.extern_imm_data_refs = alloc::vec![(3, 9)].into();
         concat(&mut f, &[alloc::vec![0, 2]]);
         // New order: v0, v3, v4, v1, v2.
         assert_eq!(f.blocks[0].inst_range, 0..3);

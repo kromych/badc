@@ -74,7 +74,7 @@ fn passed_object(extra: Vec<Inst>) -> FunctionSsa {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             fp_return: false,
-            arg_aggs: alloc::vec![Some(0)],
+            arg_aggs: alloc::vec![Some(0)].into(),
             ret_agg: None,
             ret_slot_local: 0,
             ..Default::default()
@@ -1753,7 +1753,7 @@ fn copied_out(cells: i64) -> FunctionSsa {
 #[test]
 fn array_bearing_object_keeps_its_block_copy() {
     let mut f = copied_out(2);
-    f.array_slots = alloc::vec![-2];
+    f.array_slots = alloc::vec![-2].into();
     let before = alloc::format!("{:?}", f.insts);
     assert!(
         split_objects(&mut f, 64).is_empty(),
@@ -1923,12 +1923,12 @@ fn aggregate_return_temp_not_split() {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 callee_conv: crate::badc_codegen::target::CallConv::Target,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: Some(0),
                 ret_slot_local: -2,
                 parts: Vec::new(),
                 pack: false,
-                extra_arg_widths: alloc::vec::Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 must_tail: false,
                 on_panic: Default::default(),
@@ -2200,12 +2200,12 @@ fn call_to(target_pc: usize, args: Vec<ValueId>) -> Inst {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             callee_conv: crate::badc_codegen::target::CallConv::Target,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             parts: Vec::new(),
             pack: false,
-            extra_arg_widths: alloc::vec::Vec::new(),
+            extra_arg_widths: Default::default(),
             ret_type_tag: None,
             must_tail: false,
             on_panic: Default::default(),
@@ -2486,7 +2486,7 @@ fn over_aligned_object_splits_and_drops_its_region_record() {
         size: 16,
     };
     let mut f = two_elem_array();
-    f.over_aligned = alloc::vec![member(-2)];
+    f.over_aligned = alloc::vec![member(-2)].into();
     f.frame_align = 16;
     f.realign_region_bytes = 16;
     let split = split_objects(&mut f, 64);
@@ -2516,7 +2516,7 @@ fn over_aligned_object_splits_and_drops_its_region_record() {
     let fps = param_footprints(&[reader]);
     let mut f = caller_passing_object(100);
     let base = f.multi_cell_slots[0].0;
-    f.over_aligned = alloc::vec![member(base)];
+    f.over_aligned = alloc::vec![member(base)].into();
     f.frame_align = 16;
     f.realign_region_bytes = 16;
     let split = super::split_objects(

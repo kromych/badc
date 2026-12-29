@@ -116,10 +116,10 @@ fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         use_counts: Default::default(),
         settled: Default::default(),
         cfg: Default::default(),
-        seh_scopes: Vec::new(),
-        block_seh: Vec::new(),
-        predicted: Vec::new(),
-        funclet_slots: Vec::new(),
+        seh_scopes: Default::default(),
+        block_seh: Default::default(),
+        predicted: Default::default(),
+        funclet_slots: Default::default(),
         name: alloc::string::String::new(),
         ent_pc: 0,
         end_pc: 0,
@@ -145,12 +145,12 @@ fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         is_internal: false,
         const_params: 0,
         restrict_params: 0,
-        param_objects: alloc::vec::Vec::new(),
+        param_objects: Default::default(),
         inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); insts.len()],
         f32_values: alloc::vec![false; insts.len()].into(),
         cmp32: Vec::new().into(),
         div32: Vec::new().into(),
-        low_word_tests: Vec::new(),
+        low_word_tests: Default::default(),
         param_fp_mask: crate::badc_codegen::ir::FpMask::EMPTY,
         param_widths: crate::badc_codegen::ir::ArgWidths::default(),
         agg_descs: alloc::vec::Vec::new(),
@@ -162,14 +162,14 @@ fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         ret_type_tag: None,
         indirect_result_slot: 0,
         computed_goto_targets: Default::default(),
-        label_data_relocs: Vec::new(),
+        label_data_relocs: Default::default(),
         jump_tables: Default::default(),
         multi_cell_slots: Vec::new(),
-        array_slots: Vec::new(),
-        vector_objects: Vec::new(),
-        owned_params: Vec::new(),
+        array_slots: Default::default(),
+        vector_objects: Default::default(),
+        owned_params: Default::default(),
         synthetic_base: 0,
-        unshared: Vec::new(),
+        unshared: Default::default(),
         result_param: false,
         over_aligned: Default::default(),
         frame_align: 0,
@@ -183,11 +183,11 @@ fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         short_addresses: false,
         insts: insts.into(),
         blocks: blocks.into(),
-        extern_call_refs: Vec::new(),
-        extern_imm_code_refs: Vec::new(),
-        extern_imm_data_refs: Vec::new(),
-        extern_tls_refs: Vec::new(),
-        extra_param_widths: alloc::vec::Vec::new(),
+        extern_call_refs: Default::default(),
+        extern_imm_code_refs: Default::default(),
+        extern_imm_data_refs: Default::default(),
+        extern_tls_refs: Default::default(),
+        extra_param_widths: Default::default(),
     }
 }
 
@@ -1959,12 +1959,12 @@ fn insert_phis_remaps_extern_reloc_value_ids() {
     ];
     let mut f = func_with(insts, blocks);
     // Extern data reloc on the ImmData at id 6 (parser symbol 42).
-    f.extern_imm_data_refs = alloc::vec![(6, 42)];
+    f.extern_imm_data_refs = alloc::vec![(6, 42)].into();
     // The other three tables move the same way. An entry past the
     // tape names nothing and is dropped.
-    f.extern_call_refs = alloc::vec![(6, 43), (9, 40)];
-    f.extern_imm_code_refs = alloc::vec![(6, 44)];
-    f.extern_tls_refs = alloc::vec![(6, 45)];
+    f.extern_call_refs = alloc::vec![(6, 43), (9, 40)].into();
+    f.extern_imm_code_refs = alloc::vec![(6, 44)].into();
+    f.extern_tls_refs = alloc::vec![(6, 45)].into();
     let promotable = BTreeSet::from([-1i64]);
     let idom = dominators(&f);
     let df = dominance_frontiers(&f, &idom);
@@ -2223,7 +2223,7 @@ fn a_parameter_cell_or_a_filled_local_read_on_an_unstored_path_stays_in_memory()
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             fp_return: false,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: -1,
             ..Default::default()

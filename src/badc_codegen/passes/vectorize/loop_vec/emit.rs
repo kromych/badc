@@ -187,7 +187,11 @@ impl<'a> EmitCtx<'a> {
             .find(|&&(id, _)| id == v)
         {
             self.b.func.extern_imm_data_refs.push((new_id, sym));
-            self.b.func.extern_imm_data_refs.sort_unstable();
+            self.b
+                .func
+                .extern_imm_data_refs
+                .as_mut_slice()
+                .sort_unstable();
         }
         self.dom_scalar_cache.insert(v, new_id);
         new_id

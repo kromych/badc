@@ -1699,7 +1699,7 @@ fn apply_with_ids(func: &mut FunctionSsa, hoists: &[Hoist]) -> (Undo, Vec<ValueI
         &mut func.extern_imm_data_refs,
         &mut func.extern_tls_refs,
     ] {
-        table.sort_unstable();
+        table.as_mut_slice().sort_unstable();
     }
     // Rewrite each folded-immediate site to the register form over the
     // copy, reading the already-remapped lhs back off the tape.

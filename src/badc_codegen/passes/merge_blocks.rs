@@ -455,7 +455,8 @@ mod tests {
         f.label_data_relocs = vec![LabelDataReloc {
             data_offset: 0,
             block: 1,
-        }];
+        }]
+        .into();
         assert!(!run_one(&mut f), "label address in static data");
 
         // A row no dispatch names any more still lists the block.

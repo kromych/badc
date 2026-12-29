@@ -1,7 +1,7 @@
 //! Remap values and merge the callee body and stack frame at each call site.
 
 use super::*;
-use crate::badc_codegen::ir::OnPanic;
+use crate::badc_codegen::ir::{OnPanic, Rare};
 use crate::badc_codegen::passes::invokes;
 use crate::badc_codegen::passes::result_in_place::is_result_address;
 
@@ -1528,7 +1528,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
     // translation-unit parser symbols, valid in the merged function because
     // each callee is in the same unit. A spliced call maps to its callee's
     // return value, which is not a call: its own entry goes with it.
-    let carry = |refs: &[(u32, u32)], m: &[ValueId], out: &mut Vec<(u32, u32)>| {
+    let carry = |refs: &[(u32, u32)], m: &[ValueId], out: &mut Rare<(u32, u32)>| {
         for &(vid, sym) in refs {
             let nv = map_v(vid, m);
             if nv != NO_VALUE {
@@ -1540,10 +1540,10 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
     original
         .extern_call_refs
         .retain(|(vid, _)| !spliced_calls.contains(vid));
-    let mut call_refs = Vec::new();
-    let mut code_refs = Vec::new();
-    let mut data_refs = Vec::new();
-    let mut tls_refs = Vec::new();
+    let mut call_refs = Rare::new();
+    let mut code_refs = Rare::new();
+    let mut data_refs = Rare::new();
+    let mut tls_refs = Rare::new();
     carry(&original.extern_call_refs, &remap, &mut call_refs);
     carry(&original.extern_imm_code_refs, &remap, &mut code_refs);
     carry(&original.extern_imm_data_refs, &remap, &mut data_refs);
@@ -1579,15 +1579,17 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
 
     // A block's predicted branch is its terminator's, which its last part
     // carries.
-    let mut predicted = vec![None; new_blocks.len()];
-    for b in 0..n_caller {
-        predicted[out_of(b as u32) as usize] = original.predicted.get(b).copied().flatten();
-    }
-    for p in &plans {
-        for ci in 0..p.callee.blocks.len() {
-            predicted[(p.callee_base + ci as u32) as usize] =
-                p.callee.predicted.get(ci).copied().flatten();
+    let own = (original.predicted.iter().enumerate()).map(|(b, &arm)| (out_of(b as u32), arm));
+    let theirs = plans.iter().flat_map(|p| {
+        let of_callee = p.callee.predicted.iter().enumerate();
+        of_callee.map(|(b, &arm)| (p.callee_base + b as u32, arm))
+    });
+    let mut predicted = Rare::new();
+    for (b, arm) in own.chain(theirs).filter(|(_, arm)| arm.is_some()) {
+        if predicted.is_empty() {
+            predicted = vec![None; new_blocks.len()].into();
         }
+        predicted[b as usize] = arm;
     }
     *caller = FunctionSsa {
         name: original.name,
@@ -1595,10 +1597,10 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         end_pc: original.end_pc,
         locals: frame.locals,
         // Neither side of an inline holds a `__try` region.
-        seh_scopes: Vec::new(),
-        block_seh: Vec::new(),
+        seh_scopes: Default::default(),
+        block_seh: Default::default(),
         predicted,
-        funclet_slots: Vec::new(),
+        funclet_slots: Default::default(),
         // The caller's frame now holds the callees' automatic objects, so it
         // inherits their stack-protector classification.
         ssp: frame.ssp,
@@ -1637,7 +1639,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         // Rebuilt by `passes::narrow` after the pipeline settles.
         cmp32: Default::default(),
         div32: Default::default(),
-        low_word_tests: Vec::new(),
+        low_word_tests: Default::default(),
         param_fp_mask: original.param_fp_mask,
         param_widths: original.param_widths,
         extra_param_widths: original.extra_param_widths,
@@ -1701,9 +1703,9 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
 struct MergedFrame {
     locals: i64,
     multi_cell_slots: Vec<(i64, i64)>,
-    array_slots: Vec<i64>,
-    vector_objects: Vec<i64>,
-    over_aligned: Vec<crate::badc_codegen::ir::RegionMember>,
+    array_slots: Rare<i64>,
+    vector_objects: Rare<i64>,
+    over_aligned: Rare<crate::badc_codegen::ir::RegionMember>,
     frame_align: i64,
     realign_region_bytes: i64,
     ssp: crate::badc_codegen::ir::SspFacts,

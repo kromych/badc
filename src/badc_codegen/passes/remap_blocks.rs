@@ -112,7 +112,7 @@ pub(crate) fn remap_block_ids(func: &mut FunctionSsa, new_id: &[BlockId]) {
                 *slot = func.block_seh.get(old).copied().flatten();
             }
         }
-        func.block_seh = scopes;
+        func.block_seh = scopes.into();
     }
     if !func.predicted.is_empty() {
         let mut arms = alloc::vec![None; func.blocks.len()];
@@ -121,7 +121,7 @@ pub(crate) fn remap_block_ids(func: &mut FunctionSsa, new_id: &[BlockId]) {
                 *slot = func.predicted.get(old).copied().flatten();
             }
         }
-        func.predicted = arms;
+        func.predicted = arms.into();
     }
 }
 

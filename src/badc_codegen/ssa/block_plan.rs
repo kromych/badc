@@ -1000,7 +1000,8 @@ mod tests {
         f.label_data_relocs = alloc::vec![LabelDataReloc {
             data_offset: 0,
             block: 2,
-        }];
+        }]
+        .into();
         f.jump_tables = alloc::vec![alloc::vec![3, 6], alloc::vec![5, 4]].into();
         f.blocks[0].terminator = Terminator::JumpTable { idx: 0, table: 0 };
         f.blocks[6].terminator = Terminator::AsmGoto { table: 1 };
@@ -1371,7 +1372,7 @@ mod tests {
         // `cbnz x` / `test r64` see 2^32; `cbnz w` / `test r32` see 0.
         let (mut f, a) = counted(Inst::Imm(wide), Vec::new());
         assert_eq!(decided(&f, &a), Some(1));
-        f.low_word_tests = alloc::vec![false, false, true, false];
+        f.low_word_tests = alloc::vec![false, false, true, false].into();
         assert_eq!(decided(&f, &a), Some(3));
     }
 

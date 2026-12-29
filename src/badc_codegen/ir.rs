@@ -21,8 +21,8 @@ pub use inline_asm::*;
 
 pub mod eval;
 mod stamped;
-pub use stamped::Derived;
 pub(crate) use stamped::Stamped;
+pub use stamped::{Derived, Rare};
 
 /// Index into a function's instruction list.
 pub type ValueId = u32;
@@ -108,7 +108,7 @@ pub struct CallOperands {
     /// parameter's type, past the prototype the promoted argument's.
     pub arg_widths: ArgWidths,
     /// The byte widths of the arguments past the 64 `arg_widths` holds.
-    pub extra_arg_widths: Vec<u8>,
+    pub extra_arg_widths: Rare<u8>,
     /// The callee's declared return type tag, when known; a typed call
     /// signature (WebAssembly) states it.
     pub ret_type_tag: Option<i64>,
@@ -119,7 +119,7 @@ pub struct CallOperands {
     /// an aggregate laid out by the function's `agg_descs[i]`,
     /// passed by value per the host ABI; `None` is a scalar arg.
     /// Empty (treated as all-`None`) for a scalar-only call.
-    pub arg_aggs: Vec<Option<u32>>,
+    pub arg_aggs: Rare<Option<u32>>,
     /// `Some(i)` when the callee returns the aggregate
     /// `agg_descs[i]` by value; `None` for scalar / void.
     pub ret_agg: Option<u32>,
@@ -2354,13 +2354,13 @@ impl ArgWidths {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct FpMask {
     low: u64,
-    high: Vec<u64>,
+    high: Rare<u64>,
 }
 
 impl FpMask {
     pub const EMPTY: FpMask = FpMask {
         low: 0,
-        high: Vec::new(),
+        high: Rare::new(),
     };
 
     pub fn set(&mut self, i: usize) {
@@ -2407,7 +2407,7 @@ impl FpMask {
     pub(crate) fn from_bits(bits: u64) -> FpMask {
         FpMask {
             low: bits,
-            high: Vec::new(),
+            high: Rare::new(),
         }
     }
 }
@@ -2650,7 +2650,7 @@ pub struct FunctionSsa {
     pub restrict_params: u64,
     /// By parameter, the size of the object whose address each call passes for
     /// it, where the source language has one there; 0 or no entry elsewhere.
-    pub param_objects: Vec<u64>,
+    pub param_objects: Rare<u64>,
     /// Flat list of all SSA instructions in the function, indexed
     /// by [`ValueId`]. Each [`Block::inst_range`] is a contiguous
     /// slice of this list.
@@ -2683,20 +2683,20 @@ pub struct FunctionSsa {
     /// records the symbol; the linker binds each pair by the symbol's
     /// name so `Inst::Call::target_pc` lands on the defining unit's
     /// `ent_pc`. Empty for functions built outside the walker.
-    pub extern_call_refs: Vec<(u32, u32)>,
+    pub extern_call_refs: Rare<(u32, u32)>,
     /// Per-Inst extern symbol references for `Inst::ImmCode(pc)`.
     /// Same shape as `extern_call_refs`; the linker resolves the
     /// referenced symbol to its function's merged ent_pc.
-    pub extern_imm_code_refs: Vec<(u32, u32)>,
+    pub extern_imm_code_refs: Rare<(u32, u32)>,
     /// Per-Inst extern symbol references for `Inst::ImmData(off)`.
     /// Same shape as `extern_call_refs`; the linker resolves the
     /// referenced symbol to its object's merged data offset.
-    pub extern_imm_data_refs: Vec<(u32, u32)>,
+    pub extern_imm_data_refs: Rare<(u32, u32)>,
     /// Per-Inst extern symbol references for `Inst::TlsAddr(off)`.
     /// Same shape as `extern_call_refs`; the linker resolves the
     /// referenced symbol to its thread-local object's merged TLS
     /// offset.
-    pub extern_tls_refs: Vec<(u32, u32)>,
+    pub extern_tls_refs: Rare<(u32, u32)>,
     /// Per-Inst single-precision marker, parallel to `insts`. `true`
     /// when the value's FP register holds an `f32` (single) pattern in
     /// its low 32 bits rather than an `f64` (double). C99 6.3.1.8 does
@@ -2722,7 +2722,7 @@ pub struct FunctionSsa {
     /// bits of its condition, which `constfold_branch::strip_zero_test_conds`
     /// took from a compare `narrow` marked 32-bit. Set immediately before
     /// allocation; a shorter table is read as all-false.
-    pub low_word_tests: Vec<bool>,
+    pub low_word_tests: Rare<bool>,
     /// Per-parameter floating-point mask: bit `i` set when declared
     /// parameter `i` is a floating-point scalar passed in an FP
     /// argument register (C99 6.2.5p10). The callee resolves each
@@ -2736,7 +2736,7 @@ pub struct FunctionSsa {
     /// `Inst::Call::arg_widths` gives it.
     pub param_widths: ArgWidths,
     /// The byte widths of the parameters past the 64 `param_widths` holds.
-    pub extra_param_widths: Vec<u8>,
+    pub extra_param_widths: Rare<u8>,
     /// Interned aggregate layouts referenced by the call
     /// instructions' `arg_aggs` / `ret_agg` and this function's
     /// `param_aggs` / `ret_agg`. Empty for SSA built outside the
@@ -2811,7 +2811,7 @@ pub struct FunctionSsa {
     /// tagged block index. Every listed block is also a computed-goto
     /// target, so the CFG keeps it reachable and its id stable through
     /// the block-remapping passes. Empty for the common case.
-    pub label_data_relocs: Vec<LabelDataReloc>,
+    pub label_data_relocs: Rare<LabelDataReloc>,
     /// Target-block lists for the function's `Terminator::JumpTable`
     /// terminators, keyed by the terminator's `table` index. Entry
     /// `i` is the successor for a runtime index of `i`; blocks may
@@ -2842,18 +2842,18 @@ pub struct FunctionSsa {
     /// every other local in a protected frame, so a linear overflow of an
     /// array reaches the canary before it reaches another object. Empty for
     /// a function that holds none.
-    pub array_slots: Vec<i64>,
+    pub array_slots: Rare<i64>,
     /// Base slot of each automatic object of a vector type that a register
     /// of the target holds (`Target::vector_register_bytes`), which
     /// `vector_slots` takes as a vector whether or not a SIMD operand
     /// meets it.
-    pub vector_objects: Vec<i64>,
+    pub vector_objects: Rare<i64>,
     /// Aggregate parameters the caller passes as the address of a copy the
     /// callee owns, copied into their slot groups on entry.
-    pub owned_params: Vec<OwnedParam>,
+    pub owned_params: Rare<OwnedParam>,
     /// The slots of variables that share no storage without -O, where a
     /// debugger shows them. The other movable slots share it in any case.
-    pub unshared: Vec<i64>,
+    pub unshared: Rare<i64>,
     /// Automatic objects whose required alignment exceeds the 8-byte frame
     /// slot (C11 6.7.5 `_Alignas` / GNU `aligned`, or a type whose natural
     /// alignment is 16). The prologue reserves a `frame_align`-aligned
@@ -2861,7 +2861,7 @@ pub struct FunctionSsa {
     /// to `region_base + off` rather than the fp-relative slot, and slot
     /// coalescing keys the member outside the locals so it holds no storage
     /// there. Empty for the common case.
-    pub over_aligned: Vec<RegionMember>,
+    pub over_aligned: Rare<RegionMember>,
     /// Alignment of the over-aligned region (max over `over_aligned`, a power
     /// of two >= 16), or 0 when no automatic object needs it. Exactly 16 keeps
     /// a static frame: the frame base is 16-aligned and every frame region a
@@ -2904,16 +2904,16 @@ pub struct FunctionSsa {
     /// removed, speculated or moved (`Inst::touches_fenv`).
     pub fenv_access: bool,
     /// The `__try` regions.
-    pub seh_scopes: Vec<SehScope>,
+    pub seh_scopes: Rare<SehScope>,
     /// Per block, the innermost region its code lies in; empty when
     /// `seh_scopes` is, and a block past its end lies in none.
-    pub block_seh: Vec<Option<u32>>,
+    pub block_seh: Rare<Option<u32>>,
     /// Per block, the arm of its `Bz` / `Bnz` its controlling expression's
     /// `__builtin_expect` predicts; read through [`Self::predicted_arm`].
-    pub predicted: Vec<Option<Arm>>,
+    pub predicted: Rare<Option<Arm>>,
     /// The slots the function's filter funclets reach, by the index of an
     /// [`Inst::ParentLocalAddr`]: they stay in the frame for the whole body.
-    pub funclet_slots: Vec<i64>,
+    pub funclet_slots: Rare<i64>,
 }
 
 /// An automatic object of the over-aligned region (`FunctionSsa::over_aligned`):
@@ -2932,10 +2932,10 @@ pub struct RegionMember {
 /// alignment first and otherwise in the given order. Returns the members
 /// with their offsets in placement order, the region's alignment (at least
 /// 16), and its size rounded to that alignment.
-pub(crate) fn place_region(mut blocks: Vec<Vec<RegionMember>>) -> (Vec<RegionMember>, i64, i64) {
+pub(crate) fn place_region(mut blocks: Vec<Vec<RegionMember>>) -> (Rare<RegionMember>, i64, i64) {
     let align_of = |b: &[RegionMember]| b.iter().map(|m| m.align).max().unwrap_or(1);
     blocks.sort_by_key(|b| core::cmp::Reverse(align_of(b)));
-    let (mut placed, mut region_align, mut cursor) = (Vec::new(), 16, 0);
+    let (mut placed, mut region_align, mut cursor) = (Rare::new(), 16, 0);
     for block in blocks {
         let align = align_of(&block);
         region_align = region_align.max(align);
@@ -2994,6 +2994,19 @@ pub(crate) struct Marks {
 }
 
 impl FunctionSsa {
+    /// Gives back what the body can do without: the tables that can be derived
+    /// from it again, and the room for more.
+    pub(crate) fn shrink(&mut self) {
+        self.use_counts = Derived::default();
+        self.cfg = Derived::default();
+        self.insts.shrink();
+        self.blocks.shrink();
+        self.f32_values.shrink();
+        self.inst_src.shrink_to_fit();
+        self.agg_descs.shrink_to_fit();
+        self.multi_cell_slots.shrink_to_fit();
+    }
+
     /// The local slots in use: those that an instruction of a block names,
     /// where an address or a loaded value counts only if `uses` has a read
     /// of it, and those that the prologue or a handler reaches.
@@ -3607,6 +3620,14 @@ mod tests {
     fn an_instruction_is_five_words() {
         assert_eq!(core::mem::size_of::<Inst>(), 40);
         assert_eq!(core::mem::align_of::<Inst>(), 8);
+    }
+
+    /// A unit has hundreds of thousands of functions, so a list that few of
+    /// them fill is [`Rare`].
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_function_is_under_a_hundred_words() {
+        assert!(core::mem::size_of::<FunctionSsa>() < 800);
     }
 
     /// Positions below 64 are held inline and allocate nothing; a mask is

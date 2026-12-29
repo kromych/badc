@@ -2932,7 +2932,7 @@ impl CallArgBuf {
             extra_widths: Vec::new(),
             low_word_mask: 0,
             trailing_char_lens: Vec::new(),
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
         }
     }
 

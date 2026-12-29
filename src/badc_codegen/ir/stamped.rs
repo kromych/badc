@@ -6,6 +6,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::fmt;
+use core::hash::{Hash, Hasher};
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -33,6 +34,11 @@ impl<T> Stamped<T> {
             }
             s => s,
         }
+    }
+
+    /// Gives back the room for more items, which writes none of them.
+    pub(crate) fn shrink(&mut self) {
+        self.items.shrink_to_fit();
     }
 }
 
@@ -107,6 +113,150 @@ impl<'a, T> IntoIterator for &'a mut Stamped<T> {
     type IntoIter = core::slice::IterMut<'a, T>;
     fn into_iter(self) -> Self::IntoIter {
         self.deref_mut().iter_mut()
+    }
+}
+
+/// A vector that is empty in most functions: it takes one word until something
+/// is put into it. A write through [`DerefMut`] makes the vector, those of the
+/// methods here do so only for an element.
+#[allow(clippy::box_collection)]
+pub struct Rare<T>(Option<Box<Vec<T>>>);
+
+impl<T> Rare<T> {
+    pub const fn new() -> Self {
+        Self(None)
+    }
+
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        self.0.as_mut().map_or(&mut [], |items| items)
+    }
+
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut T> {
+        self.as_mut_slice().get_mut(i)
+    }
+
+    pub fn iter_mut(&mut self) -> core::slice::IterMut<'_, T> {
+        self.as_mut_slice().iter_mut()
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        self.retain_mut(|item| keep(item));
+    }
+
+    pub fn retain_mut(&mut self, keep: impl FnMut(&mut T) -> bool) {
+        if let Some(items) = &mut self.0 {
+            items.retain_mut(keep);
+        }
+    }
+
+    pub fn extend(&mut self, items: impl IntoIterator<Item = T>) {
+        let mut items = items.into_iter();
+        if let Some(first) = items.next() {
+            let own = self.0.get_or_insert_default();
+            own.push(first);
+            own.extend(items);
+        }
+    }
+}
+
+impl<T: 'static> Rare<T> {
+    const EMPTY: &'static Vec<T> = &Vec::new();
+}
+
+impl<T: 'static> Deref for Rare<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        self.0.as_deref().unwrap_or(Self::EMPTY)
+    }
+}
+
+impl<T: 'static> DerefMut for Rare<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        self.0.get_or_insert_default()
+    }
+}
+
+impl<T> Default for Rare<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: Clone + 'static> Clone for Rare<T> {
+    fn clone(&self) -> Self {
+        Vec::clone(self).into()
+    }
+}
+
+impl<T: PartialEq + 'static> PartialEq for Rare<T> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl<T: Eq + 'static> Eq for Rare<T> {}
+
+impl<T: Hash + 'static> Hash for Rare<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (**self).hash(state);
+    }
+}
+
+impl<T: PartialEq + 'static, const N: usize> PartialEq<[T; N]> for Rare<T> {
+    fn eq(&self, other: &[T; N]) -> bool {
+        **self == *other
+    }
+}
+
+impl<T: PartialEq + 'static> PartialEq<Vec<T>> for Rare<T> {
+    fn eq(&self, other: &Vec<T>) -> bool {
+        **self == *other
+    }
+}
+
+impl<T: fmt::Debug + 'static> fmt::Debug for Rare<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
+impl<T> From<Vec<T>> for Rare<T> {
+    fn from(items: Vec<T>) -> Self {
+        Self((!items.is_empty()).then(|| Box::new(items)))
+    }
+}
+
+impl<T> FromIterator<T> for Rare<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        Vec::from_iter(iter).into()
+    }
+}
+
+impl<T> IntoIterator for Rare<T> {
+    type Item = T;
+    type IntoIter = alloc::vec::IntoIter<T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.map_or_else(Vec::new, |items| *items).into_iter()
+    }
+}
+
+impl<'a, T: 'static> IntoIterator for &'a Rare<T> {
+    type Item = &'a T;
+    type IntoIter = core::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut Rare<T> {
+    type Item = &'a mut T;
+    type IntoIter = core::slice::IterMut<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
     }
 }
 
@@ -209,7 +359,7 @@ impl<K, T> fmt::Debug for Derived<K, T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Derived, Stamped};
+    use super::{Derived, Rare, Stamped};
     use alloc::sync::Arc;
     use alloc::vec;
     use alloc::vec::Vec;
@@ -233,6 +383,23 @@ mod tests {
         assert_ne!(a.stamp(), t);
         let fresh: Stamped<u32> = vec![1, 2].into();
         assert_ne!(fresh.stamp(), s);
+    }
+
+    /// Only an element makes the vector.
+    #[test]
+    fn an_empty_rare_list_is_one_word() {
+        let mut a: Rare<u32> = Rare::new();
+        a.extend([]);
+        a.retain(|_| true);
+        a.iter_mut().for_each(|x| *x = 1);
+        assert!(a.0.is_none() && a.is_empty() && a.get_mut(0).is_none());
+        a.extend([3, 1]);
+        a.as_mut_slice().sort_unstable();
+        assert_eq!(a, [1, 3]);
+        assert_eq!(a, vec![1, 3]);
+        a.clear();
+        assert!(a.0.is_none() && Rare::<u32>::from(Vec::new()).0.is_none());
+        assert_eq!(size_of::<Rare<u32>>(), size_of::<usize>());
     }
 
     /// Threads that read the stamp of one unstamped array at once all get

@@ -1308,7 +1308,8 @@ mod tests {
         f.label_data_relocs = vec![crate::badc_codegen::ir::LabelDataReloc {
             data_offset: 0,
             block: 1,
-        }];
+        }]
+        .into();
         f
     }
 
@@ -1437,7 +1438,7 @@ mod tests {
             ],
         );
         assert_eq!(cold_blocks(&f), vec![false; 4]);
-        f.predicted = vec![Some(Arm::FallThrough), None, None, None];
+        f.predicted = vec![Some(Arm::FallThrough), None, None, None].into();
         assert_eq!(cold_blocks(&f), vec![false, true, true, false]);
     }
 

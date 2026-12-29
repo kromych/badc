@@ -235,7 +235,7 @@ fn run_one(f: &mut FunctionSsa, strict_align: bool) {
         f.insts[a] = f.insts[dst as usize].clone();
         if let Some(&(_, sym)) = f.extern_imm_data_refs.iter().find(|&&(v, _)| v == dst) {
             f.extern_imm_data_refs.push((a as ValueId, sym));
-            f.extern_imm_data_refs.sort_unstable();
+            f.extern_imm_data_refs.as_mut_slice().sort_unstable();
         }
     }
     // Each redirected instruction is a writer whose address is the
@@ -1099,7 +1099,7 @@ mod tests {
     #[test]
     fn a_destination_set_after_the_writes_is_named_at_the_base() {
         let mut f = filled_then_copied(Inst::ImmData(40));
-        f.extern_imm_data_refs = alloc::vec![(3, 5)];
+        f.extern_imm_data_refs = alloc::vec![(3, 5)].into();
         run_one(&mut f, false);
         assert!(matches!(f.insts[1], Inst::ImmData(40)), "{:?}", shape(&f));
         assert!(matches!(f.insts[2], Inst::Mzero { dst: 1, .. }));

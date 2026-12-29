@@ -303,10 +303,10 @@ impl SsaBuilder {
             ssp: crate::badc_codegen::ir::SspFacts::default(),
             n_params,
             is_variadic,
-            seh_scopes: Vec::new(),
-            block_seh: Vec::new(),
-            predicted: Vec::new(),
-            funclet_slots: Vec::new(),
+            seh_scopes: Default::default(),
+            block_seh: Default::default(),
+            predicted: Default::default(),
+            funclet_slots: Default::default(),
             is_inline: false,
             is_always_inline: false,
             is_noinline: false,
@@ -325,24 +325,24 @@ impl SsaBuilder {
             no_stack_protector: false,
             const_params: 0,
             restrict_params: 0,
-            param_objects: alloc::vec::Vec::new(),
+            param_objects: Default::default(),
             insts: Default::default(),
             inst_src: Vec::new(),
             blocks: Default::default(),
             use_counts: Default::default(),
             settled: Default::default(),
             cfg: Default::default(),
-            extern_call_refs: Vec::new(),
-            extern_imm_code_refs: Vec::new(),
-            extern_imm_data_refs: Vec::new(),
-            extern_tls_refs: Vec::new(),
+            extern_call_refs: Default::default(),
+            extern_imm_code_refs: Default::default(),
+            extern_imm_data_refs: Default::default(),
+            extern_tls_refs: Default::default(),
             f32_values: Default::default(),
             cmp32: Default::default(),
             div32: Default::default(),
-            low_word_tests: Vec::new(),
+            low_word_tests: Default::default(),
             param_fp_mask: crate::badc_codegen::ir::FpMask::EMPTY,
             param_widths: crate::badc_codegen::ir::ArgWidths::default(),
-            extra_param_widths: Vec::new(),
+            extra_param_widths: Default::default(),
             agg_descs: alloc::vec::Vec::new(),
             param_aggs: alloc::vec::Vec::new(),
             param_local_slots: alloc::vec::Vec::new(),
@@ -352,16 +352,16 @@ impl SsaBuilder {
             ret_type_tag: None,
             indirect_result_slot: 0,
             computed_goto_targets: Default::default(),
-            label_data_relocs: Vec::new(),
+            label_data_relocs: Default::default(),
             jump_tables: Default::default(),
             multi_cell_slots: Vec::new(),
-            array_slots: Vec::new(),
-            vector_objects: Vec::new(),
-            owned_params: Vec::new(),
+            array_slots: Default::default(),
+            vector_objects: Default::default(),
+            owned_params: Default::default(),
             synthetic_base: -1,
-            unshared: Vec::new(),
+            unshared: Default::default(),
             result_param: false,
-            over_aligned: Vec::new(),
+            over_aligned: Default::default(),
             frame_align: 0,
             realign_region_bytes: 0,
             has_returns_twice_call: false,
@@ -510,7 +510,7 @@ impl SsaBuilder {
         let mut levels = alloc::vec![FrameLevel {
             parent: self.func.ent_pc,
             slot_base: base,
-            slots: self.func.funclet_slots.clone(),
+            slots: self.func.funclet_slots.to_vec(),
             indirect,
             reached: alloc::collections::BTreeSet::new(),
             frame_slot: held,
@@ -540,7 +540,7 @@ impl SsaBuilder {
                 *slot = held + base;
             }
         }
-        self.func.funclet_slots = slots;
+        self.func.funclet_slots = slots.into();
         if let Some(p) = self.parent_frame.as_mut() {
             p.levels = levels;
         }
@@ -572,7 +572,7 @@ impl SsaBuilder {
     }
 
     pub fn set_param_objects(&mut self, sizes: Vec<u64>) {
-        self.func.param_objects = sizes;
+        self.func.param_objects = sizes.into();
     }
 
     /// Enable the register-divisor modulo split. See [`Self::binop`].
@@ -839,7 +839,7 @@ impl SsaBuilder {
 
     /// Record the slots of the variables, which share no storage without -O.
     pub fn set_unshared(&mut self, slots: Vec<i64>) {
-        self.func.unshared = slots;
+        self.func.unshared = slots.into();
     }
 
     /// Record the convention of the call `v` of a library function.
@@ -937,7 +937,7 @@ impl SsaBuilder {
             Inst::Call { call, .. }
             | Inst::CallIndirect { call, .. }
             | Inst::CallExt { call, .. } => {
-                call.extra_arg_widths = extra;
+                call.extra_arg_widths = extra.into();
             }
             _ => {}
         }
@@ -957,7 +957,7 @@ impl SsaBuilder {
 
     /// Record overflow parameter widths for parameters at index >= 64.
     pub fn set_extra_param_widths(&mut self, extra: Vec<u8>) {
-        self.func.extra_param_widths = extra;
+        self.func.extra_param_widths = extra.into();
     }
 
     /// Record the call's `low_word_args` ([`Inst::Call`]).
@@ -979,7 +979,7 @@ impl SsaBuilder {
             | Inst::CallIndirect { call, .. }
             | Inst::CallExt { call, .. } => {
                 let CallOperands { arg_aggs: a, .. } = &mut **call;
-                *a = arg_aggs;
+                *a = arg_aggs.into();
             }
             _ => {}
         }
@@ -2055,10 +2055,10 @@ impl SsaBuilder {
                 fp_arg_mask,
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
-                extra_arg_widths: Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 callee_conv,
-                arg_aggs: alloc::vec::Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
@@ -2096,10 +2096,10 @@ impl SsaBuilder {
                 fp_arg_mask,
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
-                extra_arg_widths: Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 callee_conv,
-                arg_aggs: alloc::vec::Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
@@ -2138,10 +2138,10 @@ impl SsaBuilder {
                 fp_arg_mask,
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
-                extra_arg_widths: Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 callee_conv,
-                arg_aggs: alloc::vec::Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
@@ -2470,7 +2470,7 @@ impl SsaBuilder {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 fp_return,
-                arg_aggs: alloc::vec::Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 pack,

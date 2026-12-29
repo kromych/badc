@@ -16,7 +16,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
+use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, NO_VALUE, Rare, Terminator, ValueId};
 use super::mem2reg::{SuccGraph, predecessors};
 use super::operands::{
     bundle_callers, compute_use_counts, for_each_operand, operands_read, redirect_reads,
@@ -539,7 +539,7 @@ pub(crate) fn split_ranges(func: &mut FunctionSsa, target: Target, crowded: &[Va
         for (j, &copy) in ids.iter().enumerate() {
             // A copy inherits its original's binding and reads the copy of its operand.
             let orig = members[first[i] + j];
-            let bound = |table: &mut Vec<(u32, u32)>, syms: &crate::hash::HashMap<u32, u32>| {
+            let bound = |table: &mut Rare<(u32, u32)>, syms: &crate::hash::HashMap<u32, u32>| {
                 if let Some(&s) = syms.get(&orig) {
                     table.push((copy, s));
                 }
@@ -581,7 +581,7 @@ pub(crate) fn split_ranges(func: &mut FunctionSsa, target: Target, crowded: &[Va
         &mut func.extern_imm_data_refs,
         &mut func.extern_tls_refs,
     ] {
-        table.sort_unstable();
+        table.as_mut_slice().sort_unstable();
     }
 }
 
@@ -631,7 +631,7 @@ mod tests {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 fp_return: false,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 ..Default::default()
@@ -891,12 +891,12 @@ mod tests {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 callee_conv: crate::badc_codegen::target::CallConv::Target,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
-                extra_arg_widths: alloc::vec::Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 must_tail: false,
                 on_panic: Default::default(),
@@ -1288,7 +1288,7 @@ mod tests {
             vec![Inst::ImmData(8), plus(0, 8), call_of(vec![]), store_of(1)],
             vec![block(0..4, Terminator::Return(None))],
         );
-        f.extern_imm_data_refs = vec![(0, 4)];
+        f.extern_imm_data_refs = vec![(0, 4)].into();
         split_across_calls(&mut f, Target::LinuxAarch64);
         assert!(matches!(f.insts[3], Inst::ImmData(8)), "{:?}", f.insts);
         assert!(matches!(
@@ -1321,7 +1321,7 @@ mod tests {
             vec![Inst::ImmData(8), call_of(vec![]), store_of(0)],
             vec![block(0..3, Terminator::Return(None))],
         );
-        f.extern_imm_data_refs = vec![(0, 4)];
+        f.extern_imm_data_refs = vec![(0, 4)].into();
         split_across_calls(&mut f, Target::LinuxX64);
         assert!(matches!(f.insts[2], Inst::ImmData(8)));
         assert_eq!(f.extern_imm_data_refs, vec![(0, 4), (2, 4)]);

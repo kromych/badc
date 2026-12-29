@@ -189,7 +189,7 @@ fn a_scalar_of_a_promised_object_is_passed_by_value() {
         for (size, is_enough) in [(8, true), (7, false), (0, false)] {
             let (mut funcs, program) = lowered(src, target);
             let f = funcs.iter_mut().find(|f| f.name == "f").expect("f");
-            f.param_objects = alloc::vec![size];
+            f.param_objects = alloc::vec![size].into();
             pass(&mut funcs, &program, target);
             assert_eq!(!by_address(&funcs), is_enough, "{target:?}: {size}");
             let f = funcs.iter().find(|f| f.name == "f").expect("f");

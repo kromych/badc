@@ -15,12 +15,12 @@ fn call(target_pc: usize) -> Inst {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             callee_conv: crate::badc_codegen::target::CallConv::Target,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             parts: Vec::new(),
             pack: false,
-            extra_arg_widths: alloc::vec::Vec::new(),
+            extra_arg_widths: Default::default(),
             ret_type_tag: None,
             must_tail: false,
             on_panic: Default::default(),
@@ -122,7 +122,7 @@ fn a_required_tail_call_to_a_noreturn_function_keeps_its_return() {
 #[test]
 fn a_call_another_unit_defines_ends_its_block_by_its_declaration() {
     let mut f = returns_call_plus_one(10, 0);
-    f.extern_call_refs = vec![(0, 3)];
+    f.extern_call_refs = vec![(0, 3)].into();
     let mut funcs = vec![f];
     seal_all(&mut funcs, known(&[], &[3], &[]), false);
     assert!(sealed(&funcs[0]));
@@ -139,7 +139,7 @@ fn a_library_binding_that_does_not_return_ends_its_block() {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             fp_return: false,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             ..Default::default()

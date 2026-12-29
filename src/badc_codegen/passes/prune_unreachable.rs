@@ -117,10 +117,10 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
             .filter(|&(v, _)| !dead_value[v as usize])
             .collect()
     };
-    func.extern_call_refs = keep(&func.extern_call_refs);
-    func.extern_imm_code_refs = keep(&func.extern_imm_code_refs);
-    func.extern_imm_data_refs = keep(&func.extern_imm_data_refs);
-    func.extern_tls_refs = keep(&func.extern_tls_refs);
+    func.extern_call_refs = keep(&func.extern_call_refs).into();
+    func.extern_imm_code_refs = keep(&func.extern_imm_code_refs).into();
+    func.extern_imm_data_refs = keep(&func.extern_imm_data_refs).into();
+    func.extern_tls_refs = keep(&func.extern_tls_refs).into();
 
     // The doomed blocks' instructions stay behind in the flat `insts`
     // array. Rewrite them to inert immediates: an operand list left in
@@ -231,12 +231,12 @@ mod tests {
                         low_word_args: 0,
                         arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                         callee_conv: crate::badc_codegen::target::CallConv::Target,
-                        arg_aggs: Vec::new(),
+                        arg_aggs: Default::default(),
                         ret_agg: None,
                         ret_slot_local: 0,
                         parts: Vec::new(),
                         pack: false,
-                        extra_arg_widths: alloc::vec::Vec::new(),
+                        extra_arg_widths: Default::default(),
                         ret_type_tag: None,
                         must_tail: false,
                         on_panic: Default::default(),
@@ -251,7 +251,7 @@ mod tests {
                 block(2..3, Terminator::Jmp(1)),
             ],
         );
-        f.extern_call_refs = vec![(2, 7)];
+        f.extern_call_refs = vec![(2, 7)].into();
         run_one(&mut f);
         assert_eq!(f.blocks.len(), 2, "the unreachable block is removed");
         assert!(
@@ -362,12 +362,12 @@ mod tests {
                         low_word_args: 0,
                         arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                         callee_conv: crate::badc_codegen::target::CallConv::Target,
-                        arg_aggs: Vec::new(),
+                        arg_aggs: Default::default(),
                         ret_agg: None,
                         ret_slot_local: 0,
                         parts: Vec::new(),
                         pack: false,
-                        extra_arg_widths: alloc::vec::Vec::new(),
+                        extra_arg_widths: Default::default(),
                         ret_type_tag: None,
                         must_tail: false,
                         on_panic: Default::default(),
@@ -385,7 +385,7 @@ mod tests {
             ],
         );
         f.jump_tables = vec![vec![1, 3]].into();
-        f.extern_call_refs = vec![(2, 7)];
+        f.extern_call_refs = vec![(2, 7)].into();
         run_one(&mut f);
         assert_eq!(f.blocks.len(), 3, "the orphaned block is removed");
         assert!(

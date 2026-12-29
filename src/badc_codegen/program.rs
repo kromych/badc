@@ -1522,7 +1522,8 @@ mod data_offset_tests {
             label_data_relocs: alloc::vec![LabelDataReloc {
                 data_offset: 104,
                 block: 0,
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         f.remap_data_offsets(&DropAll);

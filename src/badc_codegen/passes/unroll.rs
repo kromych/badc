@@ -2455,7 +2455,8 @@ mod tests {
         f.label_data_relocs = vec![crate::badc_codegen::ir::LabelDataReloc {
             data_offset: 0,
             block: 4,
-        }];
+        }]
+        .into();
         run_one(&mut f);
         assert_eq!(f.blocks.len(), 3, "header + chain collapse to one block");
         assert_well_formed(&f);
@@ -2681,12 +2682,12 @@ mod tests {
                         low_word_args: 0,
                         arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                         callee_conv: crate::badc_codegen::target::CallConv::Target,
-                        arg_aggs: Vec::new(),
+                        arg_aggs: Default::default(),
                         ret_agg: None,
                         ret_slot_local: 0,
                         parts: Vec::new(),
                         pack: false,
-                        extra_arg_widths: alloc::vec::Vec::new(),
+                        extra_arg_widths: Default::default(),
                         ret_type_tag: None,
                         must_tail: false,
                         on_panic: Default::default(),
@@ -2714,8 +2715,8 @@ mod tests {
                 block(6..6, Terminator::Return(None)),
             ],
         );
-        f.extern_call_refs = vec![(4, 11)];
-        f.extern_imm_data_refs = vec![(3, 12)];
+        f.extern_call_refs = vec![(4, 11)].into();
+        f.extern_imm_data_refs = vec![(3, 12)].into();
         run_one(&mut f);
         assert_well_formed(&f);
         assert_eq!(f.extern_call_refs.len(), 2, "one call ref per copy");

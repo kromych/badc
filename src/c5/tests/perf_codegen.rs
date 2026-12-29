@@ -5105,14 +5105,14 @@ u32 zero(unsigned x) { return (u32){x - x, x - x, x - x, x - x}; }\n";
         let words = a64(SRC, name);
         m.expect(words == want, || format!("aarch64 {name}: {words:08x?}"));
     }
-    // An 8-byte vector of different constant lanes is one 64-bit constant
-    // moved over: `movabsq`, `vmovq` and `ret`.
+    // An 8-byte vector of different constant lanes is one 64-bit literal:
+    // `vmovq` and `ret`.
     let lanes = x64(
         "typedef signed char v8c __attribute__((vector_size(8)));\n\
 v8c f(void) { signed char b = 1; return (v8c){b, 2, 3, 4, 5, 6, 7, (signed char)(b + 7)}; }\n",
         "f",
     );
-    m.expect(lanes.len() == 3, || format!("x86-64 lanes: {lanes:x?}"));
+    m.expect(lanes.len() == 2, || format!("x86-64 lanes: {lanes:x?}"));
     for (name, n) in [("z", 1), ("andall", 1), ("cpl", 3), ("zero", 2)] {
         let insns = x64(SRC, name);
         m.expect(insns.len() == n, || format!("x86-64 {name}: {insns:x?}"));
@@ -12419,6 +12419,37 @@ double clamp0(double x) { return x > 0.0 ? x : 0.0; }\n";
         assert!(!insns.iter().any(|i| i.op == 0x0F6E), "{name}: {insns:x?}");
         assert!(insns.iter().any(built), "{name}: {insns:x?}");
     }
+}
+
+/// A constant vector is a read-only literal: on x86-64 the memory operand of
+/// the operation that reads it, on AArch64 one load, without a general
+/// register for its value.
+#[cfg(all(badc_x86_64, badc_aarch64, feature = "optimizer"))]
+#[test]
+fn a_constant_vector_is_a_literal() {
+    const SRC: &str = "typedef unsigned v4u __attribute__((vector_size(16)));\n\
+typedef unsigned v8u __attribute__((vector_size(32)));\n\
+v4u add(v4u x) { return x + (v4u){1, 2, 3, 0x89ABCDEF}; }\n\
+v4u equal(v4u x) { return (v4u){0x12345, 0x12345, 0x12345, 0x12345} ^ x; }\n\
+v4u lanes(v4u x) { unsigned k = 0x12345; return (v4u){k, k, k, k} ^ x; }\n\
+v8u wide(v8u x) { return x + (v8u){1, 2, 3, 4, 1, 2, 3, 4}; }\n";
+    let mut m = Misses::default();
+    for name in ["add", "equal", "lanes", "wide"] {
+        let x = x64(SRC, name);
+        let rip = |i: &X64Insn| i.modrm.is_some_and(|m| m >> 6 == 0 && m & 7 == 5);
+        // The operation and `ret`.
+        m.expect(x.len() == 2 && rip(&x[0]), || {
+            format!("x86-64 {name}: {x:x?}")
+        });
+    }
+    // `adrp`, `ldr q`, the operation, and `ret`. Lanes that differ are a load
+    // from the data that the compound literal initializes.
+    let a = a64(SRC, "lanes");
+    let loads = a.iter().filter(|&&w| w & 0xFFC0_0000 == 0x3DC0_0000);
+    m.expect((a.len(), loads.count()) == (4, 1), || {
+        format!("AArch64 lanes: {a:08x?}")
+    });
+    m.finish();
 }
 
 /// A linker reads a section-symbol reference into a mergeable section as the

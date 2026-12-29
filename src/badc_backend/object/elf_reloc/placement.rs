@@ -516,6 +516,7 @@ impl<'a> RelocWriter<'a> {
             let name = match width {
                 4 => ".rodata.cst4",
                 16 => ".rodata.cst16",
+                32 => ".rodata.cst32",
                 _ => ".rodata.cst8",
             };
             let (_, len) = build.rodata.literals.spans[k];

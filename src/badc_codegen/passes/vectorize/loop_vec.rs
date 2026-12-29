@@ -24,7 +24,7 @@ use super::target_ops::{
 };
 use crate::badc_codegen::ir::{
     BinOp, Block, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, InstSrc, LoadKind, NO_VALUE,
-    StoreKind, Terminator, ValueId, VecLane, is_divmod_op, is_fp_comparison_op,
+    StoreKind, Terminator, ValueId, VecBits, VecLane, is_divmod_op, is_fp_comparison_op,
     is_int_comparison_op,
 };
 use crate::badc_codegen::simd::{Addend, FOp, Form, Sem};

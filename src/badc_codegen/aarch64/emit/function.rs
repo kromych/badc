@@ -156,8 +156,8 @@ struct FunctionEmitter<'a, 'b> {
     block_addr_fixups: Vec<(usize, BlockId, Reg)>,
     /// `(table_start, table_idx)` per `Terminator::JumpTable`.
     jump_table_fixups: Vec<(usize, u32)>,
-    /// `(site, bits, single)` per floating literal load.
-    fp_literals: Vec<(usize, u64, bool)>,
+    /// Loads of literals into the vector registers.
+    literals: Vec<LiteralUse>,
     /// Inline-asm `.subsection` replacement sequences, appended after the
     /// body.
     deferred_regions: Vec<DeferredAsmRegion>,
@@ -389,7 +389,7 @@ pub(crate) fn emit_function(
         landings: Vec::new(),
         block_addr_fixups: Vec::new(),
         jump_table_fixups: Vec::new(),
-        fp_literals: Vec::new(),
+        literals: Vec::new(),
         deferred_regions: Vec::new(),
         binary128_calls: (!func.is_naked && saves_lr(frame, alloc)).then(Vec::new),
         seh_placed: Vec::new(),
@@ -474,7 +474,7 @@ impl FunctionEmitter<'_, '_> {
             self.landings.clear();
             self.block_addr_fixups.clear();
             self.jump_table_fixups.clear();
-            self.fp_literals.clear();
+            self.literals.clear();
             self.deferred_regions.clear();
         }
     }
@@ -1090,7 +1090,7 @@ impl FunctionEmitter<'_, '_> {
                 alloc,
                 scratch,
                 frame,
-                &mut self.fp_literals,
+                &mut self.literals,
             ) {
                 return self.rollback(e);
             }
@@ -1162,7 +1162,7 @@ impl FunctionEmitter<'_, '_> {
             alloc,
             scratch,
             frame,
-            &mut self.fp_literals,
+            &mut self.literals,
         ) {
             return self.rollback(e);
         }
@@ -1220,9 +1220,13 @@ impl FunctionEmitter<'_, '_> {
             && !alloc.imm_held(v)
         {
             let (x, single) = (self.fcx.scratch.primary, func.is_f32(v));
-            let literals = &mut self.fp_literals;
+            let literals = &mut self.literals;
             emit_fp_imm(self.cx.code, d, *bits as u64, single, x, literals);
             return Ok(());
+        }
+        if let Inst::VecConst { bits, bytes } = inst {
+            let to = (place, self.fcx.frame, self.fcx.scratch);
+            return emit_vec_const(self.cx.code, (*bits, *bytes), to, &mut self.literals);
         }
         if let Inst::InlineAsm { asm, args } = inst
             && let Terminator::AsmGoto { table } = block.terminator
@@ -1640,16 +1644,15 @@ impl FunctionEmitter<'_, '_> {
         self.patch_direct_goto_branches()?;
         self.patch_branch_fixups()?;
         self.materialize_jump_tables();
-        self.materialize_fp_literals();
+        self.materialize_literals();
         Ok(())
     }
 
-    /// Hand each floating literal load to the unit's pool. Past the last
-    /// bail site, like the tables.
-    fn materialize_fp_literals(&mut self) {
-        for (site, bits, single) in core::mem::take(&mut self.fp_literals) {
-            let width = if single { 4 } else { 8 };
-            self.rodata.literals.load(site, bits, width);
+    /// Hand each load of a literal to the unit's pool. Past the last bail
+    /// site, like the tables.
+    fn materialize_literals(&mut self) {
+        for literal in core::mem::take(&mut self.literals) {
+            self.rodata.literals.load(literal, AddrPart::Whole);
         }
     }
 

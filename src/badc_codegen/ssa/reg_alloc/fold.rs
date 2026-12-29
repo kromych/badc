@@ -663,16 +663,22 @@ fn fp_commutes(op: BinOp) -> bool {
 /// floating add, subtract, multiply or divide of the constant's precision
 /// reading it second, or first where the operation commutes, a fused
 /// multiply-add reading it once, or a comparison reading it on the side
-/// `[u]comis` takes from memory, with no other constant operand. Such a
-/// constant takes no register.
+/// `[u]comis` takes from memory, with no other constant operand. And the
+/// constant vectors that every reader takes so ([`x86_memory_sources`]),
+/// other than those that one instruction makes. Such a constant takes no
+/// register.
 pub(crate) fn fp_literal_operands(
     func: &FunctionSsa,
     use_counts: &[u32],
 ) -> alloc::collections::BTreeSet<ValueId> {
     let f32 = |v: ValueId| func.is_f32(v);
     let literal = |v: ValueId| {
-        matches!(func.insts.get(v as usize), Some(Inst::Imm(bits)) if *bits != 0)
-            && use_counts.get(v as usize).is_some_and(|&n| n > 0)
+        let constant = match func.insts.get(v as usize) {
+            Some(Inst::Imm(bits)) => *bits != 0,
+            Some(Inst::VecConst { bits, .. }) => ![VecBits::ZERO, VecBits::ONES].contains(bits),
+            _ => false,
+        };
+        constant && use_counts.get(v as usize).is_some_and(|&n| n > 0)
     };
     let reads = operands_read(func, use_counts);
     // Per value: read in a register somewhere.
@@ -704,11 +710,18 @@ pub(crate) fn fp_literal_operands(
                 let (held, mem) = if swapped { (rhs, lhs) } else { (lhs, rhs) };
                 (literal(mem) && !literal(held) && f32(mem) == f32(held)).then_some(mem)
             }
+            Inst::VecBinop { .. } | Inst::SimdVal { .. } => x86_memory_sources(inst)
+                .find(|s| {
+                    literal(s.memory)
+                        && matches!(func.insts[s.memory as usize], Inst::VecConst { bytes, .. } if bytes == s.bytes)
+                })
+                .map(|s| s.memory),
             _ => None,
         }
         .filter(|&c| {
             f32(c) == f32(r as ValueId)
                 || matches!(*inst, Inst::Binop { op, .. } if crate::badc_codegen::ir::is_fp_comparison_op(op))
+                || matches!(func.insts[c as usize], Inst::VecConst { .. })
         });
         for_each_operand(inst, |o| {
             if Some(o) != folded
@@ -728,6 +741,57 @@ pub(crate) fn fp_literal_operands(
     (0..func.insts.len() as ValueId)
         .filter(|&v| literal(v) && !held[v as usize])
         .collect()
+}
+
+/// A source of a vector operation that x86-64 can read from memory, `bytes`
+/// wide, and the other one, which it reads from a register.
+pub(crate) struct MemorySource {
+    pub(crate) memory: ValueId,
+    pub(crate) held: ValueId,
+    pub(crate) bytes: u8,
+}
+
+/// The last source of a vector operation, and the first where the operation
+/// gives the same result with the two swapped.
+pub(crate) fn x86_memory_sources(inst: &Inst) -> impl Iterator<Item = MemorySource> {
+    use crate::badc_codegen::{simd, x86_64};
+    let two = match *inst {
+        Inst::VecBinop {
+            op,
+            bytes: bytes @ (16 | 32),
+            lhs,
+            rhs,
+            ..
+        } => {
+            let commutes = matches!(
+                op,
+                BinOp::Add | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor
+            );
+            Some(([lhs, rhs], [bytes; 2], commutes))
+        }
+        Inst::SimdVal {
+            op,
+            imm: None,
+            ref args,
+        } if x86_64::emit::reads_memory(simd::get(op)) => {
+            let row = simd::get(op);
+            let bytes = [0, 1].map(|i| row.arg_bytes(i));
+            Some(([args[0], args[1]], bytes, row.sem.commutes()))
+        }
+        _ => None,
+    };
+    let sources = two
+        .into_iter()
+        .flat_map(|([a, b], [first, last], commutes)| {
+            let source = |memory, held, bytes| MemorySource {
+                memory,
+                held,
+                bytes,
+            };
+            let swapped = commutes.then(|| source(a, b, first));
+            core::iter::once(source(b, a, last)).chain(swapped)
+        });
+    sources.filter(|s| s.memory != s.held)
 }
 
 /// The integer `LoadLocal`s whose one reader is an argument a call in the

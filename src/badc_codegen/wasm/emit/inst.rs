@@ -387,7 +387,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 return Err(self.unsupported("structured exception handling"));
             }
             // 128-bit WebAssembly SIMD
-            Inst::VecConst { imm, kind, bytes } => self.emit_vec_const(v, *imm, *kind, *bytes)?,
+            Inst::VecConst { bits, bytes } => self.emit_vec_const(v, *bits, *bytes)?,
             Inst::VecSplat { value, kind, bytes } => {
                 self.emit_vec_splat(v, *value, *kind, *bytes)?
             }

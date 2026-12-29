@@ -506,47 +506,43 @@ pub struct RodataBuild {
 /// One slot per pattern and width, in a run of 8-byte and one of 4-byte slots.
 #[derive(Debug, Default)]
 pub struct LiteralPool {
-    slots: alloc::collections::BTreeMap<(u64, u8), u64>,
-    runs: [Vec<u8>; 3],
+    slots: alloc::collections::BTreeMap<(u128, u8), u64>,
+    runs: [Vec<u8>; Self::WIDTHS.len()],
     /// `(code_offset, width, offset in run, part)` per load.
     loads: Vec<(usize, u8, u64, AddrPart)>,
     /// `(offset, len)` of each run in `RodataBuild::bytes` once placed.
-    pub spans: [(u64, u64); 3],
+    pub spans: [(u64, u64); Self::WIDTHS.len()],
+}
+
+/// A read of the literal `bits` of `width` bytes. At the code offset `site`
+/// is the `adrp` + `ldr` pair, or the displacement of a rip-relative operand.
+/// One of 32 bytes has `bits` twice.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LiteralUse {
+    pub(crate) site: usize,
+    pub(crate) bits: u128,
+    pub(crate) width: u8,
 }
 
 impl LiteralPool {
     /// The widths of the runs, in placement order.
-    pub const WIDTHS: [u8; 3] = [8, 4, 16];
+    pub const WIDTHS: [u8; 4] = [8, 4, 16, 32];
 
     fn run(width: u8) -> usize {
-        match width {
-            4 => 1,
-            16 => 2,
-            _ => 0,
-        }
+        let run = Self::WIDTHS.iter().position(|&w| w == width);
+        run.expect("a literal has one of the widths")
     }
 
-    /// The `adrp` + `ldr` pair at `code_offset` loads `width` bytes of `bits`.
-    pub(crate) fn load(&mut self, code_offset: usize, bits: u64, width: u8) {
-        self.load_part(code_offset, bits, width, AddrPart::Whole);
-    }
-
-    /// The rip-relative operand whose displacement is at `field` reads
-    /// `width` bytes of `bits`; a 16-byte literal's upper half is zero.
-    pub(crate) fn load_disp32(&mut self, field: usize, bits: u64, width: u8) {
-        self.load_part(field, bits, width, AddrPart::Disp32);
-    }
-
-    fn load_part(&mut self, code_offset: usize, bits: u64, width: u8, part: AddrPart) {
+    /// `part` of the literal's address is what the site takes.
+    pub(crate) fn load(&mut self, literal: LiteralUse, part: AddrPart) {
+        let LiteralUse { site, bits, width } = literal;
         let run = &mut self.runs[Self::run(width)];
         let at = *self.slots.entry((bits, width)).or_insert_with(|| {
             let at = run.len() as u64;
-            let mut bytes = [0u8; 16];
-            bytes[..8].copy_from_slice(&bits.to_le_bytes());
-            run.extend_from_slice(&bytes[..width.into()]);
+            run.extend(bits.to_le_bytes().iter().cycle().take(width.into()));
             at
         });
-        self.loads.push((code_offset, width, at, part));
+        self.loads.push((site, width, at, part));
     }
 }
 

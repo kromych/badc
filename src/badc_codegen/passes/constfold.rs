@@ -41,8 +41,8 @@
 
 use crate::badc_codegen::ir::eval;
 use crate::badc_codegen::ir::{
-    BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId, fp_to_int_sat,
-    is_comparison_op,
+    BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId, VecBits,
+    fp_to_int_sat, is_comparison_op,
 };
 use crate::badc_codegen::ssa::operands::{for_each_operand, operand_reads};
 use crate::badc_codegen::ssa::reg_alloc::produces_fp_result;
@@ -78,7 +78,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa) {
     }
     // After the rounds, which fold a round trip of a constant whole and
     // the lane reads of a constant vector's inserts.
-    fold_constant_halves(func);
+    fold_constant_inserts(func);
     if !fenv {
         compared_truncations(func);
     }
@@ -168,10 +168,10 @@ fn fold_constant_lanes(func: &mut FunctionSsa) -> bool {
         // A splat of a value that has become a constant.
         if let Inst::VecSplat { value, kind, bytes } = func.insts[i]
             && let Some(&Inst::Imm(imm)) = func.insts.get(value as usize)
-            && (imm == 0 || kind == integer_kind(store_width(kind)))
+            && (imm == 0 || kind == StoreKind::int_of_width(store_width(kind)))
         {
-            let kind = integer_kind(store_width(kind));
-            func.insts[i] = Inst::VecConst { imm, kind, bytes };
+            let bits = VecBits::splat(imm, store_width(kind));
+            func.insts[i] = Inst::VecConst { bits, bytes };
             changed = true;
             continue;
         }
@@ -198,22 +198,13 @@ fn fold_constant_lanes(func: &mut FunctionSsa) -> bool {
         };
         let base = match func.insts.get(vec as usize) {
             Some(Inst::Imm(0) | Inst::Undef) => 0u64,
-            Some(&Inst::VecConst {
-                imm,
-                kind: k,
-                bytes: 8,
-            }) => {
-                let bits = 8 * u32::from(store_width(k));
-                let lane = imm as u64 & (u64::MAX >> (64 - bits));
-                (0..64 / bits).fold(0, |p, j| p | lane << (j * bits))
-            }
+            Some(&Inst::VecConst { bits, bytes: 8 }) => bits.halves()[0],
             _ => continue,
         };
         let mask = (u64::MAX >> (64 - 8 * w)) << (8 * u32::from(off));
         let merged = (base & !mask) | ((x as u64) << (8 * u32::from(off)) & mask);
         func.insts[i] = Inst::VecConst {
-            imm: merged as i64,
-            kind: StoreKind::I64,
+            bits: VecBits::splat(merged as i64, 8),
             bytes: 8,
         };
         changed = true;
@@ -225,13 +216,11 @@ fn fold_constant_lanes(func: &mut FunctionSsa) -> bool {
 /// and displacement, where the caller knows the data.
 pub(crate) type ConstLoad<'a> = &'a dyn Fn(&FunctionSsa, ValueId, i32) -> Option<[u8; 16]>;
 
-/// The 16 bytes of a constant vector `v`, or `None`: a `VecConst` splat,
-/// zero, a load `load` resolves, integer constants inserted into a
-/// constant (or into an undefined vector every byte of which the inserts
-/// write), the high half [`fold_constant_halves`] inserts over its low one,
-/// or an integer SIMD row over constants
-/// ([`crate::badc_codegen::simd::eval_constant`]); `depth` bounds the operands
-/// followed.
+/// The 16 bytes of a constant vector `v`, or `None`: a `VecConst`, zero, a
+/// load `load` resolves, integer constants inserted into a constant (or into
+/// an undefined vector every byte of which the inserts write), or an integer
+/// SIMD row over constants ([`crate::badc_codegen::simd::eval_constant`]);
+/// `depth` bounds the operands followed.
 fn vector_bytes(func: &FunctionSsa, v: ValueId, depth: u32, load: ConstLoad) -> Option<[u8; 16]> {
     let (bytes, known) = vector_bytes_known(func, v, depth, load)?;
     (known == u16::MAX).then_some(bytes)
@@ -247,22 +236,10 @@ fn vector_bytes_known(
     if depth == 0 {
         return None;
     }
-    let splat = |imm: i64, kind: StoreKind| {
-        let w = usize::from(store_width(kind));
-        let mut o = [0u8; 16];
-        for (k, b) in o.iter_mut().enumerate() {
-            *b = (imm as u64 >> (8 * (k % w))) as u8;
-        }
-        o
-    };
     match *func.insts.get(v as usize)? {
         Inst::Imm(0) => Some(([0; 16], u16::MAX)),
         Inst::Undef => Some(([0; 16], 0)),
-        Inst::VecConst {
-            imm,
-            kind,
-            bytes: 16,
-        } => Some((splat(imm, kind), u16::MAX)),
+        Inst::VecConst { bits, bytes: 16 } => Some((bits.to_le_bytes(), u16::MAX)),
         Inst::Copy { value, .. } => vector_bytes_known(func, value, depth - 1, load),
         Inst::Load {
             addr,
@@ -285,14 +262,7 @@ fn vector_bytes_known(
                     &Inst::Imm(x),
                     StoreKind::I8 | StoreKind::I16 | StoreKind::I32 | StoreKind::I64,
                 ) => x,
-                (
-                    &Inst::VecConst {
-                        imm,
-                        kind: k,
-                        bytes: 8,
-                    },
-                    StoreKind::F64,
-                ) => i64::from_le_bytes(splat(imm, k)[..8].try_into().ok()?),
+                (&Inst::VecConst { bits, bytes: 8 }, StoreKind::F64) => bits.halves()[0] as i64,
                 _ => return None,
             };
             let at = usize::from(off);
@@ -319,46 +289,27 @@ fn fold_constant_rows(func: &mut FunctionSsa) -> bool {
 }
 
 /// An integer SIMD row over constant 16-byte vectors -- `load` resolving
-/// the loads of constant data -- whose value is one 64-bit lane in both
-/// halves is that `VecConst`, and one whose value is an integer (a lane
-/// extract, a sign mask) that `Imm`; an integer lane read of any such row
-/// is the lane's constant, extended as the read takes it.
+/// the loads of constant data -- is the `VecConst` of its value, and one
+/// whose value is an integer (a lane extract, a sign mask) that `Imm`; an
+/// integer lane read of any such row is the lane's constant, extended as the
+/// read takes it.
 pub(crate) fn fold_constant_rows_with(func: &mut FunctionSsa, load: ConstLoad) -> bool {
     let mut changed = false;
     for i in 0..func.insts.len() {
         match func.insts[i] {
-            Inst::SimdVal { op, imm, ref args } if args.len() == 1 => {
-                let int = vector_bytes(func, args[0], 8, load)
-                    .and_then(|a| crate::badc_codegen::simd::eval_constant_int(op, imm, &a));
-                if let Some(x) = int {
-                    func.insts[i] = Inst::Imm(x);
-                    changed = true;
-                    continue;
-                }
-                let Some(o) = vector_bytes(func, i as ValueId, 8, load) else {
-                    continue;
+            Inst::SimdVal { op, imm, ref args } => {
+                let int = match args[..] {
+                    [a] => vector_bytes(func, a, 8, load)
+                        .and_then(|a| crate::badc_codegen::simd::eval_constant_int(op, imm, &a)),
+                    _ => None,
                 };
-                let (lo, hi) = (&o[..8], &o[8..]);
-                if lo == hi {
-                    func.insts[i] = Inst::VecConst {
-                        imm: i64::from_le_bytes(lo.try_into().unwrap()),
-                        kind: StoreKind::I64,
-                        bytes: 16,
-                    };
-                    changed = true;
-                }
-            }
-            Inst::SimdVal { .. } => {
-                let Some(o) = vector_bytes(func, i as ValueId, 8, load) else {
-                    continue;
+                let vector = || vector_bytes(func, i as ValueId, 8, load);
+                let bits = |o| Inst::VecConst {
+                    bits: VecBits::from_le_bytes(o),
+                    bytes: 16,
                 };
-                let (lo, hi) = (&o[..8], &o[8..]);
-                if lo == hi {
-                    func.insts[i] = Inst::VecConst {
-                        imm: i64::from_le_bytes(lo.try_into().unwrap()),
-                        kind: StoreKind::I64,
-                        bytes: 16,
-                    };
+                if let Some(value) = int.map(Inst::Imm).or_else(|| vector().map(bits)) {
+                    func.insts[i] = value;
                     changed = true;
                 }
             }
@@ -398,12 +349,9 @@ pub(crate) fn fold_constant_rows_with(func: &mut FunctionSsa, load: ConstLoad) -
     changed
 }
 
-/// A chain of three or more integer constants inserted into a 16-byte
-/// constant vector, each insert read by the next alone, is its two 64-bit
-/// halves: the second insert from the end becomes the low half in both
-/// lanes, the one after it the high half as an 8-byte constant, and the
-/// last inserts that over the low one. Equal halves are one splat.
-fn fold_constant_halves(func: &mut FunctionSsa) -> bool {
+/// Constants inserted into a 16-byte constant vector, each insert read by the
+/// next alone, are the constant with these lanes.
+fn fold_constant_inserts(func: &mut FunctionSsa) -> bool {
     let mut uses = vec![0u32; func.insts.len()];
     for inst in &func.insts {
         inst.for_each_operand(|v| {
@@ -474,63 +422,21 @@ fn fold_constant_halves(func: &mut FunctionSsa) -> bool {
             known |= mask;
             match func.insts[vec as usize] {
                 Inst::Imm(0) | Inst::Undef => break Some(0u128),
-                Inst::VecConst {
-                    imm,
-                    kind,
-                    bytes: 16,
-                } => {
-                    let w = 8 * u32::from(store_width(kind));
-                    let l = u128::from(imm as u64) & (u128::MAX >> (128 - w));
-                    break Some((0..128 / w).fold(0, |p, j| p | l << (j * w)));
+                Inst::VecConst { bits, bytes: 16 } => {
+                    break Some(u128::from_le_bytes(bits.to_le_bytes()));
                 }
                 _ => at = vec,
             }
         };
         let Some(base) = base else { continue };
-        if chain.len() < 3 {
-            continue;
-        }
         let v = (base & !known) | bits;
-        let (lo, hi) = (v as u64 as i64, (v >> 64) as u64 as i64);
-        let (pair_lo, pair_hi) = (chain[2], chain[1]);
-        if lo == hi {
-            func.insts[last] = Inst::VecConst {
-                imm: lo,
-                kind: StoreKind::I64,
-                bytes: 16,
-            };
-        } else {
-            func.insts[pair_lo as usize] = Inst::VecConst {
-                imm: lo,
-                kind: StoreKind::I64,
-                bytes: 16,
-            };
-            func.insts[pair_hi as usize] = Inst::VecConst {
-                imm: hi,
-                kind: StoreKind::I64,
-                bytes: 8,
-            };
-            func.insts[last] = Inst::VecInsert {
-                vec: pair_lo,
-                value: pair_hi,
-                off: 8,
-                kind: StoreKind::F64,
-                bytes: 16,
-            };
-        }
+        func.insts[last] = Inst::VecConst {
+            bits: VecBits::from_le_bytes(v.to_le_bytes()),
+            bytes: 16,
+        };
         changed = true;
     }
     changed
-}
-
-/// The store of an integer of `width` bytes.
-fn integer_kind(width: u8) -> StoreKind {
-    match width {
-        1 => StoreKind::I8,
-        2 => StoreKind::I16,
-        4 => StoreKind::I32,
-        _ => StoreKind::I64,
-    }
 }
 
 /// Bytes a lane insert of `kind` writes.
@@ -671,17 +577,15 @@ fn fold_lane_reads(func: &mut FunctionSsa) -> bool {
                     }
                     break;
                 }
-                // And of a constant splat, its lane's bytes at the offset
-                // the read takes within the lane.
-                Inst::VecConst {
-                    imm, kind: stored, ..
-                } => {
-                    let size = store_width(stored);
-                    let at = off % size;
-                    if at + width > size {
+                // And of a constant, its bytes at the offset the read takes
+                // within the pattern.
+                Inst::VecConst { bits, .. } => {
+                    let [low, high] = bits.halves();
+                    let half = if off % 16 < 8 { low } else { high };
+                    if off % 8 + width > 8 {
                         break;
                     }
-                    let lane = (imm as u64) >> (8 * u32::from(at));
+                    let lane = half >> (8 * u32::from(off % 8));
                     let read = match kind {
                         LoadKind::I8 => Some(lane as i8 as i64),
                         LoadKind::U8 => Some(lane as u8 as i64),
@@ -689,7 +593,7 @@ fn fold_lane_reads(func: &mut FunctionSsa) -> bool {
                         LoadKind::U16 => Some(lane as u16 as i64),
                         LoadKind::I32 => Some(lane as i32 as i64),
                         LoadKind::U32 => Some(lane as u32 as i64),
-                        LoadKind::I64 => Some(imm),
+                        LoadKind::I64 => Some(lane as i64),
                         _ => None,
                     };
                     if let Some(k) = read {
@@ -877,15 +781,11 @@ fn vector_identity(func: &FunctionSsa, i: usize) -> Option<ValueId> {
     };
     let splat = |v: ValueId| match func.insts.get(v as usize) {
         Some(Inst::Imm(0)) => Some(0u64),
-        Some(&Inst::VecConst { imm, kind, .. }) => {
-            let bits = 8 * u32::from(store_width(kind));
-            let mask = u64::MAX >> (64 - bits);
-            match imm as u64 & mask {
-                0 => Some(0),
-                m if m == mask => Some(u64::MAX),
-                _ => None,
-            }
-        }
+        Some(&Inst::VecConst { bits, .. }) => match bits {
+            VecBits::ZERO => Some(0),
+            VecBits::ONES => Some(u64::MAX),
+            _ => None,
+        },
         _ => None,
     };
     let constant = |v: ValueId| matches!(func.insts.get(v as usize), Some(Inst::VecConst { .. }));

@@ -425,7 +425,7 @@ pub(crate) fn emit_function(
             asm_text_abs_refs,
             asm_text_labels,
             abs_addr_refs,
-            fp_literals: Vec::new(),
+            literals: Vec::new(),
         };
         let entry_mark = out.mark();
         let steps = flag_steps(func, alloc, abi.strict_align);
@@ -757,8 +757,8 @@ impl FnEmit<'_, '_> {
         );
         self.patch_branches()?;
         self.materialize_jump_tables(rodata);
-        for (field, bits, width) in core::mem::take(&mut self.out.fp_literals) {
-            rodata.literals.load_disp32(field, bits, width);
+        for literal in core::mem::take(&mut self.out.literals) {
+            rodata.literals.load(literal, AddrPart::Disp32);
         }
         uw.end = self.out.cx.code.len() as u32;
         let landings = self.landings.iter();
@@ -998,7 +998,7 @@ impl FnEmit<'_, '_> {
         let body = self.out.mark();
         for pass in 0.. {
             self.block_addr_fixups.clear();
-            self.out.fp_literals.clear();
+            self.out.literals.clear();
             self.jump_table_fixups.clear();
             self.seh_placed.clear();
             self.exits.clear();
@@ -1360,9 +1360,11 @@ impl FnEmit<'_, '_> {
                     Reg(d),
                     self.fcx.frame.wide_regs,
                 );
-                self.out
-                    .fp_literals
-                    .push((field, *bits as u64, if single { 4 } else { 8 }));
+                self.out.literals.push(LiteralUse {
+                    site: field,
+                    bits: u128::from(*bits as u64),
+                    width: if single { 4 } else { 8 },
+                });
             }
             return Ok(());
         }

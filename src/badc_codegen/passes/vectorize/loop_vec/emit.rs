@@ -107,8 +107,7 @@ impl<'a> EmitCtx<'a> {
         }
         let cv = self.b.push_inst(
             Inst::VecConst {
-                imm,
-                kind: sk,
+                bits: VecBits::splat(imm, sk.bytes()),
                 bytes,
             },
             false,
@@ -254,8 +253,7 @@ fn emit_step_vec(b: &mut Builder<'_>, lane: VecLane, bytes: u8, vf: u8) -> Value
     if lane == VecLane::I32 && vf.is_multiple_of(2) {
         let mut cur = b.push_inst(
             Inst::VecConst {
-                imm: 1i64 << 32,
-                kind: StoreKind::I64,
+                bits: VecBits::splat(1i64 << 32, 8),
                 bytes,
             },
             false,
@@ -281,8 +279,7 @@ fn emit_step_vec(b: &mut Builder<'_>, lane: VecLane, bytes: u8, vf: u8) -> Value
     let w = lane.bytes();
     let mut cur = b.push_inst(
         Inst::VecConst {
-            imm: 0,
-            kind: sk,
+            bits: VecBits::ZERO,
             bytes,
         },
         false,

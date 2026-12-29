@@ -277,6 +277,16 @@ pub(super) fn emit_inst(
     if let Some(mem) = alloc.selection.vector_memory.get(&v) {
         return super::intrinsic::emit_vector_memory(code, inst, mem);
     }
+    if let Some(source) =
+        super::ssa::reg_alloc::x86_memory_sources(inst).find(|s| alloc.fp_mem_operand(s.memory))
+        && let Inst::VecConst { bits, bytes } = func.insts[source.memory as usize]
+    {
+        let held = place_of(alloc, source.held);
+        let literal =
+            super::intrinsic::emit_vector_literal(code, inst, held, (bits, bytes), dst, frame)?;
+        out.literals.push(literal);
+        return Ok(());
+    }
     match inst {
         Inst::AllocaInit(slot) => {
             // Slot 0: this function doesn't use alloca. Non-zero:
@@ -394,7 +404,7 @@ pub(super) fn emit_inst(
                 } else {
                     *lhs
                 };
-                note_literal(&mut out.fp_literals, end, func, folded, func.is_f32(folded));
+                note_literal(&mut out.literals, end, func, folded, func.is_f32(folded));
             }
             Ok(())
         }
@@ -534,7 +544,7 @@ pub(super) fn emit_inst(
         {
             let literal =
                 super::arith::emit_fp_sign(code, dst, v, args[0], true, func, alloc, frame)?;
-            out.fp_literals.push(literal);
+            out.literals.push(literal);
             Ok(())
         }
         Inst::Intrinsic { kind, args } => {
@@ -584,8 +594,9 @@ pub(super) fn emit_inst(
         Inst::VecSplat { value, kind, bytes } => {
             emit_vec_splat(code, (*value, *kind, *bytes), dst, alloc, frame)
         }
-        Inst::VecConst { imm, kind, bytes } => {
-            emit_vec_const(code, (*imm, *kind, *bytes), dst, frame)
+        Inst::VecConst { bits, bytes } => {
+            (out.literals).extend(emit_vec_const(code, (*bits, *bytes), dst, frame)?);
+            Ok(())
         }
         Inst::InlineAsm { .. } if !cfg!(feature = "inline-asm") => {
             Err(Unsupported::new(crate::badc_codegen::asm::NO_INLINE_ASM))
@@ -598,7 +609,7 @@ pub(super) fn emit_inst(
         Inst::Fneg(value) => {
             let literal =
                 super::arith::emit_fp_sign(code, dst, v, *value, false, func, alloc, frame)?;
-            out.fp_literals.push(literal);
+            out.literals.push(literal);
             Ok(())
         }
         Inst::Fma {
@@ -1074,14 +1085,18 @@ fn folded_operand(
 /// Records the literal of a folded constant `folded` in the disp32 of its
 /// reader, which ends at `end` with no immediate after it.
 fn note_literal(
-    literals: &mut Vec<(usize, u64, u8)>,
+    literals: &mut Vec<LiteralUse>,
     end: usize,
     func: &FunctionSsa,
     folded: super::super::ir::ValueId,
     single: bool,
 ) {
     if let Inst::Imm(bits) = func.insts[folded as usize] {
-        literals.push((end - 4, bits as u64, if single { 4 } else { 8 }));
+        literals.push(LiteralUse {
+            site: end - 4,
+            bits: u128::from(bits as u64),
+            width: if single { 4 } else { 8 },
+        });
     }
 }
 
@@ -1102,7 +1117,7 @@ fn note_folded(
         ..
     } = func.insts[folded as usize]
     else {
-        return note_literal(&mut out.fp_literals, end, func, folded, single);
+        return note_literal(&mut out.literals, end, func, folded, single);
     };
     let Some((d, total_disp)) =
         super::super::passes::index_fold::pc_rel_data(func, addr, i64::from(disp))

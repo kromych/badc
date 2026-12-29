@@ -10,6 +10,7 @@ use super::code_buf::CodeBuf;
 use super::reg_alloc::{Allocation, Place};
 use super::sve_alloc::PredPlace;
 use crate::badc_codegen::diag::{Code, Diagnostic, Sink};
+use crate::badc_codegen::fixups::LiteralUse;
 use crate::badc_codegen::ir::CallOperands;
 
 mod lower;
@@ -888,10 +889,10 @@ pub(crate) trait EmitBackend {
 pub(crate) struct X64Backend {
     pub(crate) wide_regs: bool,
 }
-/// The aarch64 one collects the `(site, bits, single)` literal loads it emits.
+/// The aarch64 one collects the loads of literals that it emits.
 #[derive(Default)]
 pub(crate) struct Aarch64Backend {
-    pub(crate) fp_literals: core::cell::RefCell<alloc::vec::Vec<(usize, u64, bool)>>,
+    pub(crate) literals: core::cell::RefCell<alloc::vec::Vec<LiteralUse>>,
 }
 
 /// Emit a resolved FP location-to-location move. The four source/target

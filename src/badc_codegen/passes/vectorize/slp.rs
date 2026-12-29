@@ -15,7 +15,7 @@ use super::target_ops::{
     vec_load_kind, vec_store_kind,
 };
 use crate::badc_codegen::ir::{
-    BinOp, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, ValueId, VecLane,
+    BinOp, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, ValueId, VecBits, VecLane,
 };
 use crate::badc_codegen::passes::byteload::resolve_base_offset;
 use crate::badc_codegen::simd::{Addend, FOp, Form, Sem};
@@ -1293,8 +1293,7 @@ fn emit_forest(
                     push_ins(
                         at,
                         Inst::VecConst {
-                            imm,
-                            kind,
+                            bits: VecBits::splat(imm, kind.bytes()),
                             bytes: node.bytes,
                         },
                         false,
@@ -1344,8 +1343,7 @@ fn emit_forest(
                     push_ins(
                         at,
                         Inst::VecConst {
-                            imm,
-                            kind,
+                            bits: VecBits::splat(imm, kind.bytes()),
                             bytes: node.bytes,
                         },
                         false,

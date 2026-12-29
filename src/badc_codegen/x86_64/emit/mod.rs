@@ -44,7 +44,7 @@ use alloc::vec::Vec;
 
 use super::super::ir::{
     AsmSeg, BinOp, BitCountOp, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, StoreKind,
-    Terminator,
+    Terminator, VecBits,
 };
 use super::GotFixup;
 use super::encode::{
@@ -69,6 +69,7 @@ use super::ssa::reg_alloc::{Allocation, ArgSet, Place, VecWidth};
 use super::table::Mnem;
 use super::text as t;
 use super::{AddrPart, DataFixup};
+use crate::badc_codegen::fixups::LiteralUse;
 use crate::badc_codegen::target::Target;
 
 // The submodules reach the parent-level items as `super::<item>`, the
@@ -89,6 +90,7 @@ pub use inline_asm::asm_mem_size;
 use inline_asm::*;
 pub(crate) use inline_asm::{encode_x86_file_asm_section_code, jcc_cond, short_branch_opcode};
 use inst::*;
+pub(crate) use intrinsic::reads_memory;
 use intrinsic::*;
 use mem::*;
 
@@ -899,9 +901,8 @@ struct Out<'a, 'b> {
     asm_text_abs_refs: &'b mut Vec<super::AsmTextAbsRef>,
     asm_text_labels: &'b mut Vec<super::AsmTextLabel>,
     abs_addr_refs: &'b mut Vec<super::AbsAddrRef>,
-    /// `(displacement offset, bits, width)` per floating constant or mask
-    /// read from a read-only literal.
-    fp_literals: Vec<(usize, u64, u8)>,
+    /// Constants and masks of the vector registers read from literals.
+    literals: Vec<LiteralUse>,
 }
 
 /// The length of every output buffer at one point of the emission.

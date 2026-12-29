@@ -478,6 +478,75 @@ pub(super) fn emit_vector_memory(
     )
 }
 
+/// The VEX instruction of a two-source row without an immediate, and the
+/// operands `b`, `a`, and `d` in the order it takes them.
+fn two_sources(
+    row: &crate::badc_codegen::x86_simd::SimdOp,
+    (a, b, d): (u8, WideSrc, u8),
+) -> Option<(super::asm::Mnemonic, alloc::vec::Vec<super::asm::Concrete>)> {
+    use crate::badc_codegen::simd::Form;
+    if row.form != Form::Vv || !matches!(row.bytes, 16 | 32) {
+        return None;
+    }
+    let ops = wide_operands(row, None, a, Some(b), d);
+    let m = match wide_lowering(row) {
+        true => wide_mnemonic(row.mnem, &ops).ok()?,
+        false => super::asm::vex_mnemonic(row.mnem)?,
+    };
+    Some((m, ops))
+}
+
+/// Whether the instruction of `row` reads its last source from memory as well
+/// as from a register.
+pub(crate) fn reads_memory(row: &crate::badc_codegen::x86_simd::SimdOp) -> bool {
+    two_sources(row, (0, WideSrc::Literal, 0))
+        .is_some_and(|(m, ops)| super::asm::encode(&mut Vec::new(), 8, m, None, &ops).is_ok())
+}
+
+/// A vector operation whose one source is the constant `bits` of `bytes`
+/// bytes, read from a literal, and the other is `held`.
+pub(super) fn emit_vector_literal(
+    code: &mut CodeBuf,
+    inst: &Inst,
+    held: Place,
+    (bits, bytes): (VecBits, u8),
+    dst: Place,
+    frame: Frame,
+) -> Emit<LiteralUse> {
+    let w = VecWidth::of_bytes(bytes);
+    let Some(a) = materialize_wide(code, w, held, Reg(frame.fp_scratch[0]), frame) else {
+        return fail("x86 simd: a source has no place");
+    };
+    let rd = match dst {
+        Place::FpReg(r) => r,
+        _ => frame.fp_scratch[0],
+    };
+    let (mnem, vex, m, ops) = match *inst {
+        Inst::VecBinop {
+            op, lane, bytes, ..
+        } => {
+            let mnem = vector_mnemonic(op, lane, bytes)?;
+            let ops = alloc::vec![
+                WideSrc::Literal.operand(bytes),
+                wide_reg(bytes, a.0),
+                wide_reg(bytes, rd)
+            ];
+            (mnem, false, wide_mnemonic(mnem, &ops)?, ops)
+        }
+        Inst::SimdVal { op, .. } => {
+            let row = crate::badc_codegen::simd::get(op);
+            match two_sources(row, (a.0, WideSrc::Literal, rd)) {
+                Some((m, ops)) => (row.mnem, !wide_lowering(row), m, ops),
+                None => return fail("x86 simd: no memory form"),
+            }
+        }
+        _ => return fail("x86 simd: not a vector operation"),
+    };
+    let literal = encode_literal(code, (mnem, vex, m), (bits, bytes), &ops)?;
+    mirror_wide_dst(code, w, dst, Reg(rd), frame);
+    Ok(literal)
+}
+
 /// `Inst::VecBinop`: the SSE instruction for the element-wise operation, an
 /// 8-byte vector in the low half of the xmm register.
 pub(super) fn emit_vec_binop(
@@ -2260,6 +2329,26 @@ fn mem_at(base: Reg) -> super::asm::Concrete {
 enum WideSrc {
     Reg(u8),
     Mem(Reg, i32),
+    Literal,
+}
+
+impl WideSrc {
+    /// The operand of a form that reads `bytes` of it.
+    fn operand(self, bytes: u8) -> super::asm::Concrete {
+        use super::asm::Concrete;
+        let size = crate::badc_codegen::ir::AsmRegSize::Quad;
+        match self {
+            WideSrc::Reg(n) => wide_reg(bytes, n),
+            WideSrc::Mem(base, disp) => Concrete::Mem {
+                base: base.0,
+                index: None,
+                scale: 1,
+                disp,
+                size,
+            },
+            WideSrc::Literal => Concrete::RipRel { disp: 0, size },
+        }
+    }
 }
 
 /// The operands of a wide form in AT&T order for its VEX or EVEX
@@ -2276,16 +2365,7 @@ fn wide_operands(
     use super::asm::Concrete;
     use crate::badc_codegen::simd::{Form, Sem};
     let reg = |n: u8| wide_reg(row.arg_bytes(0), n);
-    let src = |s: WideSrc| match s {
-        WideSrc::Reg(n) => wide_reg(row.arg_bytes(1), n),
-        WideSrc::Mem(base, disp) => Concrete::Mem {
-            base: base.0,
-            index: None,
-            scale: 1,
-            disp,
-            size: crate::badc_codegen::ir::AsmRegSize::Quad,
-        },
-    };
+    let src = |s: WideSrc| s.operand(row.arg_bytes(1));
     let mut ops = alloc::vec::Vec::with_capacity(4);
     if matches!(row.form, Form::VvI | Form::VI | Form::VvvI) {
         ops.push(Concrete::Imm(i64::from(imm.unwrap_or(0))));
@@ -2321,23 +2401,50 @@ pub(super) fn encode_wide(
     mnem: &'static str,
     ops: &[super::asm::Concrete],
 ) -> Emit {
-    use super::asm::{Concrete, Mnemonic};
-    let zmm = ops
-        .iter()
-        .any(|o| matches!(*o, Concrete::Reg { reg, .. } if super::evex::reg_needs_evex(reg)));
-    let m = if zmm {
-        match super::simd::evex_mnemonic(mnem) {
-            Some((name, width)) => Mnemonic::Avx512 {
-                name,
-                decor: super::simd::Decor::default(),
-                width,
-            },
-            None => return fail(alloc::format!("x86 simd: `{mnem}` has no EVEX form")),
-        }
-    } else {
-        super::asm::mnemonic_by_name(mnem).unwrap_or(Mnemonic::Table(mnem))
-    };
+    let m = wide_mnemonic(mnem, ops)?;
     encode_named(code, mnem, false, m, ops).or_else(|e| fail(alloc::format!("x86 simd: {e}")))
+}
+
+fn wide_mnemonic(mnem: &'static str, ops: &[super::asm::Concrete]) -> Emit<super::asm::Mnemonic> {
+    use super::asm::{Concrete, Mnemonic};
+    let evex =
+        |o: &Concrete| matches!(*o, Concrete::Reg { reg, .. } if super::evex::reg_needs_evex(reg));
+    if !ops.iter().any(evex) {
+        return Ok(super::asm::mnemonic_by_name(mnem).unwrap_or(Mnemonic::Table(mnem)));
+    }
+    match super::simd::evex_mnemonic(mnem) {
+        Some((name, width)) => Ok(Mnemonic::Avx512 {
+            name,
+            decor: super::simd::Decor::default(),
+            width,
+        }),
+        None => fail(alloc::format!("x86 simd: `{mnem}` has no EVEX form")),
+    }
+}
+
+/// [`encode_named`] for a form without an immediate that reads `width` bytes
+/// of `bits` through its rip-relative operand.
+fn encode_literal(
+    code: &mut CodeBuf,
+    (mnem, vex, m): (&str, bool, super::asm::Mnemonic),
+    (bits, width): (VecBits, u8),
+    ops: &[super::asm::Concrete],
+) -> Emit<LiteralUse> {
+    let at = code.len();
+    if let Err(e) = super::asm::encode(code, 8, m, None, ops) {
+        return fail(alloc::format!("x86 simd: {e}"));
+    }
+    let site = code.len() - 4;
+    code.describe(at, || {
+        let name = alloc::format!("{}{mnem}", if vex { "v" } else { "" });
+        t::asm_text(&name, m, None, ops, Some((site - at) as u8))
+    });
+    let bits = match width {
+        4 => u128::from(bits.halves()[0] as u32),
+        8 => u128::from(bits.halves()[0]),
+        _ => u128::from_le_bytes(bits.to_le_bytes()),
+    };
+    Ok(LiteralUse { site, bits, width })
 }
 
 /// Encode `mnem`, the VEX form of it under `vex`, with AT&T-order `ops`
@@ -2712,17 +2819,7 @@ fn emit_x86_simd_val_wide(
                 _ => return fail("x86 simd: operand 1 has no place"),
             };
             let r = |n| wide_reg(row.bytes, n);
-            let b = match b {
-                WideSrc::Reg(n) => r(n),
-                WideSrc::Mem(base, disp) => super::asm::Concrete::Mem {
-                    base: base.0,
-                    index: None,
-                    scale: 1,
-                    disp,
-                    size: crate::badc_codegen::ir::AsmRegSize::Quad,
-                },
-            };
-            encode_wide(code, row.mnem, &[r(m), b, r(a), r(rd)])?;
+            encode_wide(code, row.mnem, &[r(m), b.operand(row.bytes), r(a), r(rd)])?;
         }
         Form::Vvv | Form::VvvI => {
             // The accumulator is copied into the register the result forms
@@ -3011,72 +3108,56 @@ pub(super) fn emit_vec_extract(
     Ok(())
 }
 
-/// `Inst::VecConst`: `vpxor` for zero and `vpcmpeqd` for all ones, which
-/// read no register; another lane is built in a general register and
-/// broadcast. An 8-byte vector's upper half is cleared by `vmovq`.
+/// `Inst::VecConst`: `vpxor` for zero and `vpcmpeqd` for all ones, else the
+/// load of a literal: of the 4 or 8 bytes that fill the vector or are its low
+/// ones ahead of zeros, or of the 16 that it repeats. An 8-byte vector's
+/// upper half is zero.
 pub(super) fn emit_vec_const(
     code: &mut CodeBuf,
-    (imm, kind, bytes): (i64, StoreKind, u8),
+    (bits, bytes): (VecBits, u8),
     dst: Place,
     frame: Frame,
-) -> Emit {
-    let s1 = scratch(code, S1);
-    use super::asm::Concrete;
-    use crate::badc_codegen::ir::AsmRegSize;
+) -> Emit<Option<LiteralUse>> {
     let rd = match dst {
         Place::FpReg(r) => r,
         _ => frame.fp_scratch[0],
     };
-    let full = bytes.max(16);
-    let (bits, mnem) = match kind {
-        StoreKind::I64 => (64, "vpbroadcastq"),
-        StoreKind::I32 => (32, "vpbroadcastd"),
-        StoreKind::I16 => (16, "vpbroadcastw"),
-        StoreKind::I8 => (8, "vpbroadcastb"),
-        _ => return fail("VecConst: not an integer lane kind"),
-    };
-    let mask = u64::MAX >> (64 - bits);
-    let lane = imm as u64 & mask;
-    let r = wide_reg(16, rd);
-    if lane == 0 {
+    let (r, w) = (wide_reg(16, rd), wide_reg(bytes.max(16), rd));
+    let mut literal = None;
+    if bits == VecBits::ZERO {
         encode_wide(code, "vpxor", &[r, r, r])?;
-    } else if lane == mask {
-        let w = wide_reg(full, rd);
-        if full == 64 || super::evex::reg_needs_evex(rd) {
-            encode_wide(code, "vpternlogd", &[Concrete::Imm(0xFF), w, w, w])?;
+    } else if bits == VecBits::ONES {
+        if bytes == 64 || super::evex::reg_needs_evex(rd) {
+            let all = super::asm::Concrete::Imm(0xFF);
+            encode_wide(code, "vpternlogd", &[all, w, w, w])?;
         } else {
             encode_wide(code, "vpcmpeqd", &[w, w, w])?;
         }
-    } else if bytes == 8 && bits == 64 {
-        // One lane fills the vector: `vmovq` clears the bits above it.
-        super::encode::emit_mov_r_imm64(code, s1, lane as i64);
-        let g = Concrete::Reg {
-            reg: s1.0,
-            size: AsmRegSize::Quad,
-        };
-        encode_wide(code, "vmovq", &[g, r])?;
-        super::mem::mirror_fp_dst(code, dst, Reg(rd), frame);
-        return Ok(());
+        if bytes == 8 {
+            encode_wide(code, "vmovq", &[r, r])?;
+        }
     } else {
-        super::encode::emit_mov_r_imm64(code, s1, lane as i64);
-        let (mov, size) = if bits == 64 {
-            ("vmovq", AsmRegSize::Quad)
-        } else {
-            ("vmovd", AsmRegSize::Long)
+        let (mnem, width) = match (bytes, bits.lane()) {
+            (8, _) => ("vmovq", 8),
+            (16, _) if bits.halves()[1] == 0 => ("vmovq", 8),
+            (_, Some((_, 1 | 2 | 4))) => ("vpbroadcastd", 4),
+            (_, Some(_)) => ("vpbroadcastq", 8),
+            (16, None) => ("vmovdqu", 16),
+            (32, None) => ("vbroadcasti128", 16),
+            (_, None) => ("vbroadcasti32x4", 16),
         };
-        let g = Concrete::Reg { reg: s1.0, size };
-        encode_wide(code, mov, &[g, r])?;
-        encode_wide(code, mnem, &[r, wide_reg(full, rd)])?;
+        let ops = [WideSrc::Literal.operand(width), w];
+        let m = wide_mnemonic(mnem, &ops)?;
+        literal = Some(encode_literal(code, (mnem, false, m), (bits, width), &ops)?);
     }
     if bytes == 8 {
-        encode_wide(code, "vmovq", &[r, r])?;
         super::mem::mirror_fp_dst(code, dst, Reg(rd), frame);
     } else if bytes > 16 {
         mirror_wide_dst(code, VecWidth::of_bytes(bytes), dst, Reg(rd), frame);
     } else {
         mirror_v128_dst(code, dst, Reg(rd), frame);
     }
-    Ok(())
+    Ok(literal)
 }
 
 /// `Inst::VecSplat`: `vpbroadcast*` of a general register moved in by

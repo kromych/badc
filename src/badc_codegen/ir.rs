@@ -669,15 +669,8 @@ pub enum Inst {
         kind: StoreKind,
         bytes: u8,
     },
-    /// The `bytes`-byte vector with every lane `imm` stored as the integer
-    /// `kind`: a splat of a constant, which needs no general register --
-    /// `pxor` / `movi #0` for zero, `pcmpeqd` / `movi` of 0xff bytes for
-    /// all ones.
-    VecConst {
-        imm: i64,
-        kind: StoreKind,
-        bytes: u8,
-    },
+    /// The constant vector of `bytes` bytes that repeats `bits`.
+    VecConst { bits: VecBits, bytes: u8 },
     /// `a` when `cond` is nonzero, else `b`, both computed, of an integer
     /// kind, `F32` or `F64`: `csel`, `fcsel` or `cmov`.
     Select {
@@ -1337,6 +1330,45 @@ impl Inst {
                 }
             }
         }
+    }
+}
+
+/// The 16 bytes that a constant vector repeats, as its two 64-bit halves. An
+/// 8-byte vector has two equal ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VecBits([u64; 2]);
+
+impl VecBits {
+    pub const ZERO: Self = Self([0; 2]);
+    pub const ONES: Self = Self([u64::MAX; 2]);
+
+    /// The low `width` bytes of `lane` in every lane.
+    pub fn splat(lane: i64, width: u8) -> Self {
+        let bits = 8 * u32::from(width);
+        let lane = lane as u64 & (u64::MAX >> (64 - bits));
+        Self([(0..64 / bits).fold(0, |half, k| half | lane << (k * bits)); 2])
+    }
+
+    pub fn from_le_bytes(bytes: [u8; 16]) -> Self {
+        let bits = u128::from_le_bytes(bytes);
+        Self([bits as u64, (bits >> 64) as u64])
+    }
+
+    pub fn to_le_bytes(self) -> [u8; 16] {
+        (u128::from(self.0[1]) << 64 | u128::from(self.0[0])).to_le_bytes()
+    }
+
+    pub fn halves(self) -> [u64; 2] {
+        self.0
+    }
+
+    /// The narrowest lane that fills the vector, and its width in bytes.
+    pub fn lane(self) -> Option<(u64, u8)> {
+        let half = self.0[0];
+        [1, 2, 4, 8]
+            .into_iter()
+            .find(|&width| Self::splat(half as i64, width) == self)
+            .map(|width| (half & (u64::MAX >> (64 - 8 * u32::from(width))), width))
     }
 }
 
@@ -3444,6 +3476,25 @@ pub fn object_size_fallback(kind: i64, target: crate::badc_codegen::target::Targ
 
 #[cfg(test)]
 mod tests {
+    /// The narrowest lane names a constant vector, and its bytes give it back.
+    #[test]
+    fn a_constant_vector_is_its_bytes() {
+        for (lane, width, narrowest) in [
+            (0x2020, 2, (0x20, 1)),
+            (-2, 4, (0xFFFF_FFFE, 4)),
+            (0x0001_0001, 8, (0x0001_0001, 8)),
+            (0, 8, (0, 1)),
+        ] {
+            let bits = VecBits::splat(lane, width);
+            assert_eq!(bits.lane(), Some(narrowest));
+            assert_eq!(VecBits::from_le_bytes(bits.to_le_bytes()), bits);
+        }
+        let any = VecBits::from_le_bytes(core::array::from_fn(|i| i as u8));
+        assert_eq!(any.lane(), None);
+        assert_eq!(any.halves(), [0x0706_0504_0302_0100, 0x0F0E_0D0C_0B0A_0908]);
+        assert_eq!(VecBits::splat(-1, 1), VecBits::ONES);
+    }
+
     /// A cell belongs to the first listed object that holds it: found by
     /// a search where no two objects overlap, and down the list where two
     /// do. A cell of no object stands alone.

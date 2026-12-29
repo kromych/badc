@@ -563,9 +563,6 @@ pub(super) fn emit_inst(
         Inst::VecSplat { value, kind, bytes } => {
             emit_vec_splat(code, (*value, *kind, *bytes), (dst, alloc, frame, scratch))
         }
-        Inst::VecConst { imm, kind, bytes } => {
-            emit_vec_const(code, (*imm, *kind, *bytes), (dst, frame, scratch))
-        }
         Inst::Fma {
             a,
             b,
@@ -1506,27 +1503,27 @@ fn emit_vec_splat(
 
 /// `Inst::VecConst`: one `movi` or `mvni` where the lanes have the modified
 /// immediate form -- zero, all ones, bytes of either, a byte shifted within
-/// its lane -- else the lane built in a general register and `dup`ed.
-fn emit_vec_const(
+/// its lane --, the lane `dup`ed from a general register that one instruction
+/// loads, else a literal.
+pub(super) fn emit_vec_const(
     code: &mut CodeBuf,
-    (imm, kind, bytes): (i64, StoreKind, u8),
+    (value, bytes): (VecBits, u8),
     (dst, frame, scratch): (Place, Frame, &ScratchPool),
+    literals: &mut Vec<LiteralUse>,
 ) -> Emit {
     use super::table::Opnd;
     if bytes != 16 && bytes != 8 {
         return fail("VecConst: only 8- and 16-byte vectors");
     }
-    let esize: u32 = match kind {
-        StoreKind::I64 => 8,
-        StoreKind::I32 => 4,
-        StoreKind::I16 => 2,
-        StoreKind::I8 => 1,
-        _ => return fail("VecConst: not an integer lane kind"),
+    let [pattern, high] = value.halves();
+    // The write of a 64-bit vector clears the upper half of the register.
+    let (value, q) = match high {
+        0 if pattern != 0 => (VecBits::splat(pattern as i64, 8), false),
+        _ => (value, bytes == 16),
     };
-    let (q, bits) = (bytes == 16, 8 * esize);
+    let (lane, width) = value.lane().unwrap_or((pattern, 8));
+    let (esize, bits) = (u32::from(width), 8 * u32::from(width));
     let mask = u64::MAX >> (64 - bits);
-    let lane = imm as u64 & mask;
-    let pattern = (0..64 / bits).fold(0u64, |p, i| p | lane << (i * bits));
     let qd = match dst {
         Place::FpReg(r) => r,
         _ => frame.fp_scratch[0],
@@ -1548,7 +1545,9 @@ fn emit_vec_const(
         (v >> 8 == 0).then(|| encodes(m, ops)).flatten()
     };
     let bytewise = pattern.to_le_bytes().iter().all(|&b| b == 0 || b == 0xFF);
-    let word = if bytewise {
+    let word = if value.lane().is_none() {
+        None
+    } else if bytewise {
         // A 64-bit vector's byte mask is the scalar D form, a 128-bit one's 2D.
         let d = Opnd::VReg {
             num: qd,
@@ -1581,6 +1580,13 @@ fn emit_vec_const(
                 return fail(e);
             }
         }
+        None if value.lane().is_none() || super::encode::imm64_insts(lane) > 1 => {
+            let read = match q {
+                true => (u128::from_le_bytes(value.to_le_bytes()), 16),
+                false => (pattern.into(), 8),
+            };
+            emit_literal_load(code, qd, read, scratch.primary, literals);
+        }
         None => {
             super::encode::load_imm64(code, scratch.primary, lane);
             emit(
@@ -1593,7 +1599,7 @@ fn emit_vec_const(
             );
         }
     }
-    if q {
+    if bytes == 16 {
         propagate_v128(code, frame, dst, qd, scratch.primary);
     } else {
         store_spilled_fp(code, frame, dst, qd);
@@ -1816,7 +1822,7 @@ pub(super) fn schedule_int_reg_moves(code: &mut CodeBuf, moves: &mut Vec<(u8, u8
 ///
 /// TODO: FpReg sources and destinations; the promotion path admits only
 /// int-store slots (`slot_stores_only_int`).
-/// A constant rebuilt from a literal adds its load to `fp_literals`.
+/// A constant rebuilt from a literal adds its load to `literals`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_phi_predecessor_moves(
     code: &mut CodeBuf,
@@ -1825,7 +1831,7 @@ pub(super) fn emit_phi_predecessor_moves(
     alloc: &Allocation,
     scratch: &ScratchPool,
     frame: Frame,
-    fp_literals: &mut Vec<(usize, u64, bool)>,
+    literals: &mut Vec<LiteralUse>,
 ) -> Emit {
     let mut backend = super::ssa::emit_common::Aarch64Backend::default();
     let moved = super::ssa::emit_common::emit_phi_predecessor_moves(
@@ -1840,29 +1846,47 @@ pub(super) fn emit_phi_predecessor_moves(
         frame.fp_scratch[1],
         frame.fp_scratch[0],
     );
-    fp_literals.append(backend.fp_literals.get_mut());
+    literals.append(backend.literals.get_mut());
     moved
 }
 
 /// Write the pattern `bits` (`single`: a float's) to `d`: `load_fp_imm` within
-/// two instructions, else an `adrp` + `ldr` of a read-only literal, whose
-/// `(site, bits, single)` joins `literals`. `stage` is free.
+/// two instructions, else the load of a read-only literal. `stage` is free.
 pub(super) fn emit_fp_imm(
     code: &mut CodeBuf,
     d: u8,
     bits: u64,
     single: bool,
     stage: Reg,
-    literals: &mut Vec<(usize, u64, bool)>,
+    literals: &mut Vec<LiteralUse>,
 ) {
-    use super::encode::{LDR_D, LDR_S, enc_mem, fp_imm8, imm64_insts, load_fp_imm};
+    use super::encode::{fp_imm8, imm64_insts, load_fp_imm};
     let bits = if single { bits & 0xFFFF_FFFF } else { bits };
     if bits == 0 || fp_imm8(bits, single).is_some() || imm64_insts(bits) == 1 {
         load_fp_imm(code, d, bits, single, stage);
         return;
     }
-    literals.push((code.len(), bits, single));
-    let op = if single { LDR_S } else { LDR_D };
+    let width = if single { 4 } else { 8 };
+    emit_literal_load(code, d, (bits.into(), width), stage, literals);
+}
+
+/// `adrp` + `ldr` of the literal `bits` of `width` bytes into the vector
+/// register `d`, its address in `stage`.
+fn emit_literal_load(
+    code: &mut CodeBuf,
+    d: u8,
+    (bits, width): (u128, u8),
+    stage: Reg,
+    literals: &mut Vec<LiteralUse>,
+) {
+    use super::encode::{LDR_D, LDR_Q, LDR_S, enc_mem};
+    let op = match width {
+        4 => LDR_S,
+        8 => LDR_D,
+        _ => LDR_Q,
+    };
+    let site = code.len();
+    literals.push(LiteralUse { site, bits, width });
     emit(code, enc_adrp(stage, 0));
     emit(code, enc_mem(op, d, stage, op.scaled(0)));
 }
@@ -1995,7 +2019,7 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::Aarch64Ba
         }
     }
     fn fp_reg_load_const(&self, code: &mut CodeBuf, dst: u8, stage: u8, bits: i64, is_f64: bool) {
-        let mut literals = self.fp_literals.borrow_mut();
+        let mut literals = self.literals.borrow_mut();
         emit_fp_imm(code, dst, bits as u64, !is_f64, Reg(stage), &mut literals);
     }
 }

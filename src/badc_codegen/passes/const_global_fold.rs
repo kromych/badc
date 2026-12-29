@@ -22,7 +22,7 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, LoadKind, ValueId};
+use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, LoadKind, ValueId, VecBits};
 use crate::badc_codegen::library_fns::{LibraryCalls, LibraryFn};
 use crate::badc_codegen::program::Program;
 use crate::badc_codegen::ssa::operands::accessed;
@@ -102,6 +102,9 @@ pub(crate) struct ConstData<'a> {
     library: LibraryCalls,
     /// Pointer byte width of the target unit (`4` on wasm32, `8` elsewhere).
     ptr_width: i64,
+    /// A vector operation of the target reads a constant from memory, so a
+    /// register for the address of the data or for its value is not needed.
+    vector_literals: bool,
     data: &'a [u8],
 }
 
@@ -214,6 +217,7 @@ impl<'a> ConstData<'a> {
             relocs,
             library: LibraryCalls::of(program),
             ptr_width: program.target.ptr_width_bytes() as i64,
+            vector_literals: program.target.is_x86_64(),
             data: &program.data,
         }
     }
@@ -287,6 +291,15 @@ impl<'a> ConstData<'a> {
         let bytes = self.data.get(off as usize..(off + width) as usize)?;
         raw[..width as usize].copy_from_slice(bytes);
         Some(ConstValue::Bytes(raw))
+    }
+
+    /// The 16 bytes at `off`, [`Self::read`] as two halves without an address.
+    fn read16(&self, off: i64) -> Option<[u8; 16]> {
+        let half = |at: i64| match self.read(at, 8)? {
+            ConstValue::Bytes(b) => Some(u128::from(u64::from_le_bytes(b))),
+            ConstValue::Addr(_) => None,
+        };
+        Some((half(off + 8)? << 64 | half(off)?).to_le_bytes())
     }
 }
 
@@ -583,29 +596,21 @@ pub(crate) fn fold_data_queries(func: &mut FunctionSsa, cd: &ConstData<'_>) -> b
     changed
 }
 
-/// Fold non-volatile integer loads from const, initialized data, and lanes
-/// of vectors loaded from it, into the initializer's value (C99 6.7.3: a const object's stored value cannot
-/// be modified, so the image is the object's value for the whole
-/// execution). Returns true when any load folded. Runs inside the branch
-/// fold's fixed point so a load whose address becomes constant only
-/// after a phi collapses still folds.
-/// `0` or `-1` when the `bytes` of const data at `off` are all zero or all
-/// one bits.
-fn uniform_fill(cd: &ConstData<'_>, off: i64, bytes: i64) -> Option<i64> {
-    let mut fill = None;
-    for k in (0..bytes).step_by(8) {
-        let ConstValue::Bytes(b) = cd.read(off + k, 8)? else {
-            return None;
-        };
-        let word = i64::from_le_bytes(b);
-        if (word != 0 && word != -1) || fill.is_some_and(|f| f != word) {
-            return None;
-        }
-        fill = Some(word);
-    }
-    fill
+/// The 16 bytes that a vector of `bytes` bytes of const data at `off` repeats.
+fn vector_bits(cd: &ConstData<'_>, off: i64, bytes: u8) -> Option<VecBits> {
+    let first = cd.read16(off)?;
+    let repeats = (16..i64::from(bytes))
+        .step_by(16)
+        .all(|k| cd.read16(off + k) == Some(first));
+    repeats.then(|| VecBits::from_le_bytes(first))
 }
 
+/// Fold non-volatile loads from const, initialized data, and lanes of vectors
+/// loaded from it, into the initializer's value (C99 6.7.3: a const object's
+/// stored value cannot be modified, so the image is the object's value for
+/// the whole execution). Returns true when any load folded. Runs inside the
+/// branch fold's fixed point so a load whose address becomes constant only
+/// after a phi collapses still folds.
 pub(crate) fn fold_loads(func: &mut FunctionSsa, cd: &ConstData<'_>) -> bool {
     let ext = extern_imm_data(func);
     // A SIMD row over vectors loaded from constant data, and the lanes
@@ -613,15 +618,7 @@ pub(crate) fn fold_loads(func: &mut FunctionSsa, cd: &ConstData<'_>) -> bool {
     let rows = {
         let ext = &ext;
         let load = |func: &FunctionSsa, addr: ValueId, disp: i32| -> Option<[u8; 16]> {
-            let off = data_addr(func, ext, addr, i64::from(disp))?;
-            let mut o = [0u8; 16];
-            for (k, half) in o.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-                let ConstValue::Bytes(b) = cd.read(off + 8 * k as i64, 8)? else {
-                    return None;
-                };
-                *half = b;
-            }
-            Some(o)
+            cd.read16(data_addr(func, ext, addr, i64::from(disp))?)
         };
         super::constfold::fold_constant_rows_with(func, &load)
     };
@@ -632,8 +629,8 @@ pub(crate) fn fold_loads(func: &mut FunctionSsa, cd: &ConstData<'_>) -> bool {
     let mut folded: BTreeMap<ValueId, Option<i64>> = BTreeMap::new();
     for i in func.blocks.iter().flat_map(|b| b.inst_range.clone()) {
         let (addr, disp, kind) = match func.insts[i as usize] {
-            // A whole vector of zero or all-one bytes is a constant splat,
-            // which the targets form without the load.
+            // A whole vector is a constant: of zero or all-one bytes, one
+            // that the targets form without the load.
             Inst::Load {
                 addr,
                 disp,
@@ -643,13 +640,10 @@ pub(crate) fn fold_loads(func: &mut FunctionSsa, cd: &ConstData<'_>) -> bool {
             } => {
                 let bytes: u8 = if kind == LoadKind::V128 { 16 } else { 32 };
                 if let Some(off) = data_addr(func, &ext, addr, i64::from(disp))
-                    && let Some(fill) = uniform_fill(cd, off, i64::from(bytes))
+                    && let Some(bits) = vector_bits(cd, off, bytes)
+                    && (cd.vector_literals || [VecBits::ZERO, VecBits::ONES].contains(&bits))
                 {
-                    func.insts[i as usize] = Inst::VecConst {
-                        imm: fill,
-                        kind: crate::badc_codegen::ir::StoreKind::I64,
-                        bytes,
-                    };
+                    func.insts[i as usize] = Inst::VecConst { bits, bytes };
                     changed_vectors = true;
                 }
                 continue;
@@ -1272,6 +1266,7 @@ mod tests {
             relocs: Vec::new(),
             library: LibraryCalls::default(),
             ptr_width: 8,
+            vector_literals: true,
             data: &data,
         };
         assert_eq!(cd.intervals, [(0, 24), (40, 48), (48, 56), (60, 100)]);
@@ -1295,6 +1290,7 @@ mod tests {
             relocs: Vec::new(),
             library: LibraryCalls::default(),
             ptr_width: 8,
+            vector_literals: true,
             data: &data,
         };
         let query = |extern_ref: bool| {

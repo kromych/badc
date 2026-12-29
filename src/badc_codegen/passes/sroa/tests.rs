@@ -1919,9 +1919,8 @@ fn a_filled_vector_field_is_a_constant() {
         matches!(
             stored,
             Some(Inst::VecConst {
-                imm: 0,
+                bits: VecBits::ZERO,
                 bytes: 32,
-                ..
             })
         ),
         "{:?}",

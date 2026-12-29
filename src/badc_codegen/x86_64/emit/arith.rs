@@ -737,7 +737,7 @@ pub(super) fn emit_fp_sign(
     func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
-) -> Emit<(usize, u64, u8)> {
+) -> Emit<LiteralUse> {
     let src_place = place_of(alloc, value);
     let Some(dd) = fp_or_spill_dst(dst, frame) else {
         return fail("fp sign: dst not fp reg / spill");
@@ -753,7 +753,11 @@ pub(super) fn emit_fp_sign(
     };
     let field = super::encode::emit_vex_pd_logic_rip(code, op, dd, dn);
     fp_spill_dst_to_slot(code, dst, dd, frame);
-    Ok((field, mask, 16))
+    Ok(LiteralUse {
+        site: field,
+        bits: mask.into(),
+        width: 16,
+    })
 }
 
 /// A unary FP intrinsic that is one instruction: `sqrtsd` / `sqrtss`, or a

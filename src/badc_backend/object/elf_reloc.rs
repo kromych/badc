@@ -1048,7 +1048,7 @@ struct Layout {
     writer_bodies: Vec<(usize, u64, Vec<u8>)>,
     jt_placements: Vec<TablePlacement>,
     /// The entry and base of the 8-byte, then the 4-byte literal run.
-    literal_placements: [Option<(usize, u64)>; 3],
+    literal_placements: [Option<(usize, u64)>; crate::badc_codegen::LiteralPool::WIDTHS.len()],
     /// A default section the unit leaves empty while a named entry claims
     /// its name is dropped, so the name is carried once.
     text_shadowed: bool,

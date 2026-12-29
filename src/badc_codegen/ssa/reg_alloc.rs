@@ -76,7 +76,7 @@ use core::cmp::Reverse;
 
 use super::super::ir::{
     AtomicRmwOp, BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, Terminator,
-    ValueId,
+    ValueId, VecBits,
 };
 use super::FixedRegs;
 use crate::badc_codegen::target::Target;

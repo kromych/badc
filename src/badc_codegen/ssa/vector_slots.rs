@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 
 use super::super::ir::{
     AsmBlock, AsmConstraint, AsmSeg, BinOp, FunctionSsa, Inst, LoadKind, StoreKind, Terminator,
-    ValueId,
+    ValueId, VecBits,
 };
 use super::tape::{At, Insertion, insert};
 
@@ -432,7 +432,10 @@ pub(crate) fn form_splats(func: &mut FunctionSsa, max: u8) {
                 };
                 // A constant's splat needs no register for the constant.
                 func.insts[i] = match func.insts[value as usize] {
-                    Inst::Imm(imm) if kind_is_int(kind) => Inst::VecConst { imm, kind, bytes },
+                    Inst::Imm(imm) if kind_is_int(kind) => Inst::VecConst {
+                        bits: VecBits::splat(imm, kind.bytes()),
+                        bytes,
+                    },
                     _ => Inst::VecSplat { value, kind, bytes },
                 };
                 while let Some(u) = uses.get_mut(vec as usize) {
@@ -2255,8 +2258,7 @@ mod tests {
             let mut f = FunctionSsa {
                 insts: alloc::vec![
                     Inst::VecConst {
-                        imm: 1,
-                        kind: StoreKind::I64,
+                        bits: VecBits::splat(1, 8),
                         bytes: 16,
                     },
                     Inst::ParamRef {

@@ -73,7 +73,9 @@ use crate::badc_codegen::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId};
+use crate::badc_codegen::ir::{
+    BinOp, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId, VecBits,
+};
 use crate::badc_codegen::ssa::operands::{accessed, for_each_operand};
 use crate::badc_codegen::ssa::tape::{self, At, Insertion};
 
@@ -1973,8 +1975,7 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                         let read = match (c.imm, c.from) {
                             // Only a fill with zero covers a vector.
                             (Some(_), _) if is_vector(c.load) => Inst::VecConst {
-                                imm: 0,
-                                kind: StoreKind::I64,
+                                bits: VecBits::ZERO,
                                 bytes: c.load.bytes(),
                             },
                             (Some(k), _) => Inst::Imm(k),

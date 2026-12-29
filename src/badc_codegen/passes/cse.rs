@@ -36,7 +36,7 @@
 
 use crate::badc_codegen::ir::{
     BinOp, BitCountOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, Marks, NO_VALUE,
-    Terminator, ValueId, is_comparison_op,
+    Terminator, ValueId, VecBits, is_comparison_op,
 };
 use crate::badc_codegen::ssa::operands::{compute_use_counts, operands_read};
 use crate::badc_codegen::ssa::pressure::{FP, GPR, Regions, pressure};
@@ -72,10 +72,9 @@ pub(crate) enum Key {
     ShiftOp(BinOp, ValueId, ValueId, BinOp, u8, Marks),
     BitField(ValueId, u8, u8, bool, Marks),
     Udiv128(ValueId, ValueId, ValueId, Marks),
-    // A splat by its lane width and vector width: of a value, or of a
-    // constant's lane bits.
+    // A splat of a value by its lane width and vector width.
     VecSplat(ValueId, u8, u8),
-    VecConst(u64, u8, u8),
+    VecConst(VecBits, u8),
     PureAsm(u32, [ValueId; 4], u8, Marks),
 }
 
@@ -485,11 +484,7 @@ fn key_of(
         Inst::VecSplat { value, kind, bytes } => {
             Some(Key::VecSplat(r(*value), lane_bytes(*kind), *bytes))
         }
-        Inst::VecConst { imm, kind, bytes } => {
-            let width = lane_bytes(*kind);
-            let lane = *imm as u64 & (u64::MAX >> (64 - 8 * u32::from(width)));
-            Some(Key::VecConst(lane, width, *bytes))
-        }
+        Inst::VecConst { bits, bytes } => Some(Key::VecConst(*bits, *bytes)),
         Inst::Fneg(v) => Some(Key::Fneg(r(*v), marks)),
         Inst::FpCast { kind, value } => Some(Key::FpCast(*kind, r(*value), marks)),
         Inst::Fma {

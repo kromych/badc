@@ -445,10 +445,14 @@ fn fmt_inst(inst: &Inst) -> String {
             "VecSplat {{ value=v{value}, kind={}, bytes={bytes} }}",
             fmt_store_kind(*kind)
         ),
-        VecConst { imm, kind, bytes } => format!(
-            "VecConst {{ imm={imm}, kind={}, bytes={bytes} }}",
-            fmt_store_kind(*kind)
-        ),
+        VecConst { bits, bytes } => match (bits.lane(), bits.halves()) {
+            (Some((lane, width)), _) => {
+                format!("VecConst {{ lane={lane:#x}, width={width}, bytes={bytes} }}")
+            }
+            (None, [low, high]) => {
+                format!("VecConst {{ low={low:#x}, high={high:#x}, bytes={bytes} }}")
+            }
+        },
         VecExtract {
             vec,
             off,

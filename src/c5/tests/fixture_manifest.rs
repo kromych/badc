@@ -149,6 +149,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("ssse3_abs_sign_horizontal_and_alignr_follow_the_sdm.c", 0),
     row("sse2_averages_minmax_and_count_shifts_follow_the_sdm.c", 0),
     row("vector_casts_keep_the_bits.c", 0),
+    row("constant_vectors.c", 42),
     row("max_alignment_placement.c", 0),
     row("neon_raid6_checksum.c", 0),
     row("long_double_math.c", 0),

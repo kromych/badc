@@ -231,6 +231,9 @@ atomic ([`_Atomic` objects](#_atomic-objects)). Under `--msvc` it and
   (`-std=c89` through `-std=c17`, `-std=iso9899:*`) and under `-trigraphs` or
   `-ftrigraphs`; `-fno-trigraphs` turns them off. The default dialect, the
   GNU dialects, and C23, which removed them, keep `??` sequences as written.
+- A source is read as UTF-8 (5.2.1). A byte that is not part of a UTF-8
+  character is passed over in a comment, and is kept as it is in a string
+  literal or a character constant, as with gcc and clang.
 - Translation limits (5.2.4.1): blocks, parenthesized expressions,
   declarators and initializer lists nest 512 deep together, where the
   standard asks for 127 and 63. An expression's tree is at most 65,536
@@ -606,10 +609,10 @@ stream accepts writes past its size and keeps only `size` bytes of them.
 ### GCC
 
 - Statement expressions (`({ ... })`) and case ranges (`case a ... b:`).
-- Labels as values: `&&label` and `goto *expr`, including `&&label` elements
-  in an automatic or static array initializer. A label's address is a
-  link-time constant, so a static table is initialized data, each element
-  relocated against its label. A computed goto runs the `cleanup` functions of the scopes it leaves when every
+- Labels as values: `&&label` and `goto *expr`. A label's address is an address
+  constant, so any element or member of a static object can have one in its
+  initializer: the object is initialized data, relocated against its labels.
+  A thread-local object cannot. A computed goto runs the `cleanup` functions of the scopes it leaves when every
   label whose address is taken leaves the same ones, and is rejected otherwise.
   gcc runs none of them, and clang rejects the jump.
 - Array range designators (`[a ... b] = value`).
@@ -630,7 +633,8 @@ stream accepts writes past its size and keeps only `size` bytes of them.
 - GNU line markers (`# N "file"`), alongside C99's `#line N "file"`.
 - Pragmas: `#pragma pack(N)` with `push` and `pop`; `#pragma GCC visibility`
   `push` and `pop`; `#pragma weak name` and `#pragma weak alias = target`;
-  `#pragma push_macro` and `pop_macro`; `#pragma once`.
+  `#pragma push_macro` and `pop_macro`; `#pragma once`; `#pragma mark`, which
+  is for editors and does nothing.
 - The GNU89 inline model, per function with `__attribute__((gnu_inline))` and
   per unit with `-fgnu89-inline` or an edition before C99: an `extern inline` definition provides no
   external definition and a plain `inline` one does, the reverse of C99
@@ -1037,7 +1041,8 @@ partial, `__ARM_FEATURE_SVE` stays undefined and `-march=` / `-mcpu=` refuse
   `_byteswap_*` lower to a byte swap once a pragma names them. Under
   `-fno-builtin`, and for a name `-fno-builtin-<name>` names, it binds only
   reserved names (7.1.3); `alloca` is a macro
-  over `__builtin_alloca`, as in the glibc and macOS headers. A name that is
+  over `__builtin_alloca`, as in the glibc and macOS headers. With `--gnu` and
+  `-std=gnu*`, `alloca` is the builtin by its name, whatever declares it. A name that is
   no builtin draws B1007 (cl's C4163) unless one of badc's intrinsic headers
   declares it in the unit, as the `_mm_*` functions are.
 - `#pragma entrypoint(<name>)` replaces `main` as the entry point, for example

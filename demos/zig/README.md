@@ -1,9 +1,9 @@
 # Zig library demos
 
 `demos/zig/` compiles and runs the upstream unit test suites of eight pure-Zig
-libraries through `badc --zig-test -O --verify-ssa`, with no C intermediate and
-no `zig` compiler. Each suite runs from its checkout's root, as `zig build test`
-runs it.
+libraries through `badc --zig-test -O --zig-mode=release-safe --verify-ssa`, with
+no C intermediate and no `zig` compiler. Each suite runs from its checkout's root,
+as `zig build test` runs it.
 
 ## Setup and run
 
@@ -16,7 +16,7 @@ python3 demos/zig/smoke.py -v
 `setup.py` unpacks each library into `demos/zig/src/` (gitignored) from the
 GitHub archive of its pinned commit, mirrored on the vendor-deps release and
 checked against its sha256; `bootstrap_zig.py` takes Zig's source the same
-way. `smoke.py` compiles each library with `-O --verify-ssa` and fails if a test
+way. `smoke.py` compiles each library with these options and fails if a test
 `expected/<host>.txt` lists does not pass, or a listed library's test binary
 does not exit 0, or when the host has no list; a test that passes and is
 not listed is printed as newly passing. `smoke.py --record` writes the host's
@@ -34,7 +34,7 @@ target/release/badc -O --target=wasm32-wasi playground/examples/nqueens/zig/main
 
 The resulting WASI Preview 1 command uses the bundled C library to print
 the number of solutions for each board size from 1 to 10. The release
-binary with the Zig frontend is `badx`. See [WebAssembly and WASI](../../doc/native-compilation.md#webassembly-and-wasi)
+binaries with the Zig frontend are `badz` and `badx`. See [WebAssembly and WASI](../../doc/native-compilation.md#webassembly-and-wasi)
 for the 64-bit and freestanding targets.
 
 ## Libraries tested
@@ -83,9 +83,10 @@ passes under badc come from backend-specific skips in `cast.zig`,
 with each arm value in each result position, from a discarded value to a
 typed `const`, a returned value, and an argument. It compares whether a
 case compiles, its first error, and the values it prints with Zig's
-results, which `result_location.json` holds with the cases where badc is
-known to differ. A new difference fails the run, and so does a listed case
-that now agrees with Zig; `--update` rewrites the list.
+results, which `result_location.json` holds with a list of the cases where
+badc is known to differ, now empty. A difference that is not listed fails the
+run, and so does a listed case that agrees with Zig; `--update` rewrites the
+list.
 
 ```sh
 python3 demos/zig/result_location.py --badc target/release/badc
@@ -123,7 +124,9 @@ aggregate sentinels, which hits `unreachable` under both `badc` and Clang
 `-fsanitize=unreachable`, and `AlignAs` `packed struct(u12)` leaving 4
 uninitialized upper bits in C `uint16_t` when hashed in `free_locals_map`).
 
-Verified fixed-point artifacts (Stage 3 == Stage 4, `-OReleaseSmall -fsingle-threaded`):
+Verified fixed-point artifacts (Stage 3 == Stage 4) with badc 0.5.3 and
+`-OReleaseSmall -fsingle-threaded`. The executables differ with each version of
+badc:
 
 | Target | Format | `compiler_rt.c` | `zig.c` | Executable | Stage 3 == Stage 4 |
 |---|---|---|---|---|---|

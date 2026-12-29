@@ -436,3 +436,19 @@ checks their results against `zig/expected/<host>.txt`. With
 `test/behavior.zig` directly and checks the passing files against the
 same manifest. See [`zig/README.md`](./zig/README.md) for both suites
 and the builds of the Zig compiler itself.
+
+## fortran/
+
+Five Fortran libraries through the Fortran frontend (`--features fortran`), each
+archived with `badc --ar`: Reference BLAS with its twelve test programs, a part
+of Reference LAPACK, MINPACK, FFTPACK, and QUADPACK with their tests, all with
+`-O --verify-ssa` and without another Fortran compiler or `libgfortran`. A C
+program calls into the first two. See [`fortran/README.md`](./fortran/README.md).
+
+## rust/
+
+A program over 24 popular crates (among them `tokio`, `serde_json`, `rayon`,
+`regex`, and `clap`) through the Rust frontend (`--features rust`) at `-O0` and
+`-O`, whose output has to be that of rustc's build, and the test suites of eleven
+crates at `-O`, checked against `rust/expected/<host>.txt`. See
+[`rust/README.md`](./rust/README.md).

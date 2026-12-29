@@ -78,8 +78,8 @@ python3 scripts/snapshots.py --check
 Run `python3 scripts/backend_layers.py` to check that `badc_codegen` builds
 on its own and `badc_backend` builds with it. Both checks omit every frontend.
 
-The Modula-2, Hare, C3, Zig and Fortran frontends are features outside `full`,
-which CI's `frontends` job builds and tests on Linux, macOS and Windows:
+The Modula-2, Hare, C3, Zig, Fortran, and Rust frontends are features outside
+`full`, which CI's `frontends` jobs build and test on Linux, macOS, and Windows:
 
 ```sh
 python3 scripts/frontend_checks.py clippy
@@ -91,7 +91,7 @@ python3 scripts/frontend_checks.py debug-cli
 ```
 
 `cli_wasm_frontends` compiles and links [WebAssembly](doc/native-compilation.md#webassembly-and-wasi)
-from all five opt-in frontends. Install Node.js to run the resulting modules
+from all opt-in frontends. Install Node.js to run the resulting modules
 too. The suite reports which runs the local engine cannot perform.
 
 A change to one platform's code (the Windows C library, a backend, an object

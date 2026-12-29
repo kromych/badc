@@ -18,7 +18,7 @@ release is for and what remains to be tested and shipped.
 ## 0.7.1
 
 [Milestone 0.7.1](https://github.com/kromych/badc/milestone/19) holds the
-issues that 0.6.2 left open.
+issues that 0.7.0 leaves open.
 
 * **Generated code.** Prioritize [integer live-range splitting](https://github.com/kromych/badc/issues/364)
   and [shared scratch-register rules](https://github.com/kromych/badc/issues/2287).

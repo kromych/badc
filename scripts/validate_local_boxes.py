@@ -154,7 +154,7 @@ GATING_DEMOS = (
     # library, 542 s and 752 s there, everywhere; the unit tests of eight Zig
     # libraries everywhere, 6 to 12 s a lane; Reference BLAS and LAPACK,
     # MINPACK, FFTPACK and QUADPACK built at -O with --verify-ssa, with their
-    # own tests, everywhere, 21 to 50 s a lane; a Rust program over 24 popular
+    # own tests, everywhere, 21 to 50 s a lane; a Rust program over 25 popular
     # crates, and the test suites of eleven, everywhere.
     ("demos/modula2/smoke.py", ALL),
     ("demos/hare/smoke.py", ALL),

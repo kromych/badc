@@ -74,9 +74,9 @@ project can also be used as a Rust library.
 | [Modula-2](./src/m2/README.md): ISO/IEC 10514-1, PIM3/PIM4, gm2's extensions | `modula2` | gcc's gm2 test suite and libraries, and the Amsterdam Compiler Kit's Modula-2 library and test programs |
 | [Hare](./src/hare/README.md) 0.26.3 | `hare` | harec's tests, the `hare` driver, and the standard library's tests |
 | [C3](./src/c3/README.md) | `c3` | c3c's test suite, its unit tests, and the hosted `lib/std` modules |
-| [Zig](./src/zig/README.md) | `zig` | the Zig 0.17.1 compiler, [Zig's behavior tests](./demos/zig/README.md#zigs-behavior-suite), and eight Zig library suites. badc compiles the tests directly. The compiler badc builds from Zig's sources emits the official `zig2.c` byte for byte. Built from that `zig2.c`, the compiler compiles itself to a byte-identical fixed point. |
+| [Zig](./src/zig/README.md) 0.17.1 | `zig` | the Zig 0.17.1 compiler, [Zig's behavior tests](./demos/zig/README.md#zigs-behavior-suite), and eight Zig library suites. badc compiles the tests directly. The compiler badc builds from Zig's sources emits the official `zig2.c` byte for byte. Built from that `zig2.c`, the compiler compiles itself to a byte-identical fixed point. |
 | [Fortran](./src/fortran/README.md) 90, FORTRAN 77 fixed form | `fortran` | Reference BLAS, a part of Reference LAPACK, MINPACK, FFTPACK, and QUADPACK, with their tests |
-| [Rust](./src/rust/README.md), editions 2015 to 2024 | `rust` | the examples of the Rust Reference, rustc's UI tests, and [24 popular crates](./demos/rust/README.md). The rustc 1.100 that badc compiles compiles itself to a byte-identical fixed point. badc compiled by its own Rust frontend reproduces itself byte for byte on the five native targets. badc also compiles the Zed editor, Firecracker, and cloud-hypervisor, and their tests; both hypervisors boot Linux. |
+| [Rust](./src/rust/README.md), editions 2015 to 2024 | `rust` | the examples of the Rust Reference, rustc's UI tests, and [25 popular crates](./demos/rust/README.md). The rustc 1.100 that badc compiles compiles itself to a byte-identical fixed point. badc compiled by its own Rust frontend reproduces itself byte for byte on the five native targets. badc also compiles the Zed editor, Firecracker, and cloud-hypervisor, and their tests; both hypervisors boot Linux. |
 
 All seven languages share the optimizer (`-O`), the interpreter (`--interp`),
 the JIT (`--jit`), and `-g` debug information. Each frontend compiles for
@@ -88,7 +88,7 @@ to objects that badc's linker links.
 [Languages](./doc/languages.md) says how to enable and run each one, how they
 mix with C, what is checked, and the limits.
 
-The root of the repository has the same small program in each language:
+The root of the repository has a small program in each language:
 [`hello.c`](./hello.c), [`hello.mod`](./hello.mod), [`hello.ha`](./hello.ha),
 [`hello.c3`](./hello.c3), [`hello.zig`](./hello.zig), [`hello.f90`](./hello.f90),
 and [`hello.rs`](./hello.rs). `badx` picks the frontend by the name of the file:
@@ -119,9 +119,10 @@ exercises.
   targets, [Lua](./demos/lua/), [QuickJS](./demos/quickjs/),
   [Tcl](./demos/tcl/).
 * _Languages other than C_: the [Modula-2](./demos/modula2/),
-  [Hare](./demos/hare/), [C3](./demos/c3/), [Zig](./demos/zig/), and
-  [Fortran](./demos/fortran/) demos build and run real-world code and test
-  suites through their frontends ([Languages](#languages)).
+  [Hare](./demos/hare/), [C3](./demos/c3/), [Zig](./demos/zig/),
+  [Fortran](./demos/fortran/), and [Rust](./demos/rust/) demos build and run
+  real-world code and test suites through their frontends
+  ([Languages](#languages)).
 * _Systems software_: [SQLite](./demos/sqlite3/), [curl](./demos/curl/),
   [QEMU](./demos/qemu/). QEMU is over a thousand units per target, linked by
   badc's own linker. The badc-built `qemu-system-aarch64` and
@@ -148,9 +149,10 @@ exercises.
   compiler builds against the badc-built library.
 * _Graphics and math_: [stb](./demos/README.md#stb),
   [raylib](./demos/raylib/) with a Lode Runner game,
-  [Nuklear](./demos/nuklear/), [kissfft](./demos/kissfft/), and the
-  [GUI](./demos/gui_hello/) demos: one windowed program per OS family, each
-  cross-compiled to every target. Nuklear's demo windows, rendered without a
+  [DOOM](./demos/doom/), which plays four recorded games frame for frame as the
+  reference compiler's build does, [Nuklear](./demos/nuklear/),
+  [kissfft](./demos/kissfft/), and the [GUI](./demos/gui_hello/) demos: one
+  windowed program per OS family, each cross-compiled to every target. Nuklear's demo windows, rendered without a
   display, give the same frames under badc `-O0`, badc `-O`, and the host
   compiler.
 * _Windows system code_: the [WDM](./demos/README.md#wdm_driver) kernel

@@ -14,7 +14,9 @@ let status = Vm::new(program).with_pointer_tracking().run()?;
 with `CompileOptions`. From a `Program`:
 
 * `emit_native` and `emit_native_with_options` return the image as bytes;
-* `jit_run` and `jit_run_with_options` run it in-process on the host;
+* `jit_run` and `jit_run_with_options` run it in-process on the host. Its memory
+  is unmapped when `main` has returned, unless the program starts a thread, gives
+  the system a function to call later, or looks functions up by their names;
 * `jit_load` maps it into the process and runs its constructors without
   running `main`; the `JitModule` it returns gives the address of each
   function and object the program defines with external linkage

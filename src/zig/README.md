@@ -1,12 +1,13 @@
 # Zig frontend (`badc::zig`)
 
-The Zig frontend lowers Zig sources onto `badc`'s SSA IR (`Program` and
+The Zig frontend lowers Zig 0.17.1 onto `badc`'s SSA IR (`Program` and
 `FunctionSsa`), so a Zig program takes the path a C program takes: the SSA
 optimizer (`-O --verify-ssa`), the interpreter (`--interp`), the JIT (`--jit`),
 DWARF (`-g`), archives (`--ar`), and shared libraries (`--shared`). It emits
 native code for `macos-aarch64`, `linux-x64`, `linux-aarch64`, `windows-x64`,
-and `windows-arm64`, and [WebAssembly](#webassembly) for 32- and 64-bit
-targets, with no C intermediate.
+and `windows-arm64`, for [CorgOS and UEFI](../../doc/native-compilation.md#targets),
+and [WebAssembly](#webassembly) for 32- and 64-bit targets, with no C
+intermediate.
 
 It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
 (`cargo build --release --features "full zig"`). The library builds under
@@ -42,10 +43,11 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    values only and no store that depends on the run time,
    generic containers and functions instantiated per argument set, result
    locations, peer type resolution, the reflection builtins (`@typeInfo`,
-   `@Type`, `@Struct`, `@Tuple`, `@FieldType`, `@field`, `@hasDecl`,
-   `@hasField`, `@fieldParentPtr`), `inline for` and `inline while`
-   unrolling, the body of an inline call analyzed in the caller, `comptime`
-   branch elimination, and `defer` and `errdefer` on every exit. As in Zig
+   `@Struct`, `@Enum`, `@Union`, `@Tuple`, `@Int`, `@Pointer`, `@Fn`,
+   `@FieldType`, `@field`, `@hasDecl`, `@hasField`, `@fieldParentPtr`),
+   unrolling of `inline for` and `inline while`, the body of an inline call
+   analyzed in the caller, `comptime` branch elimination, and `defer` and
+   `errdefer` on every exit. As in Zig
    0.17.1, an assignment stores the parts of a `.{ ... }` one after another,
    and a `T{ ... }` once it is complete: `a, b = .{ b, a }` and
    `x = .{ .a = x.b, .b = x.a }` give both parts the old `b`, and
@@ -117,9 +119,10 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
   is a file, instead of the bundled `std`. It expects Zig 0.17.1's `std`,
   whose declarations the generated `builtin` module names.
 - `--zig-no-stdlib`: leave the bundled `std` out.
-- `--zig-mode=debug|release-safe|release-fast|release-small`: the mode
-  `@import("builtin").mode` reports; Debug by default, ReleaseFast with `-O`.
-  A release mode implies `-O` unless an `-O` option names the level.
+- `--zig-mode=debug|release-safe|release-fast|release-small`: the mode, which
+  `@import("builtin").mode` reports as `.debug`, `.safe`, `.fast`, or `.small`;
+  `debug` by default, `release-fast` with `-O`. A release mode implies `-O`
+  unless an `-O` option names the level.
 
 `@embedFile` takes the root file of the module's dependency of that name, of
 any type, or a file relative to the source that embeds it. A dependency is
@@ -127,7 +130,7 @@ read as Zig only where a file imports it.
 
 ## WebAssembly
 
-Use `badx` from a release or `target/release/badc` from the build above.
+Use `badz` or `badx` from a release, or `target/release/badc` from the build above.
 For a command with a `pub fn main`, or a runner for Zig tests, choose
 `wasm32-wasi` or `wasm64-wasi`. Run the resulting module in a WASI Preview 1
 runtime.
@@ -165,7 +168,8 @@ for the linker options and runtime requirements.
   run time. Zig leaves the choice unspecified.
 - A weak `@extern` symbol's address is null when no definition is linked,
   so `if`, `orelse`, `.?`, and `== null` test it at run time and comptime
-  does not decide them. Zig 0.17.1 folds the test to non-null, and a
+  does not decide them. A Mach-O link rejects such a symbol unless a
+  dynamic library defines it. Zig 0.17.1 folds the test to non-null, and a
   program that calls through an absent weak symbol faults.
 - Two `@extern` of one symbol give pointers that compare equal at
   comptime, as their addresses are. Zig 0.17.1 compares them unequal.
@@ -174,8 +178,13 @@ for the linker options and runtime requirements.
 - Comptime calls nest as deep as the compile thread's stack holds: 12483
   levels in a release build of the driver, which reserves 1 GiB, and
   1000 where a library caller's stack is not known.
+- At comptime an undefined value reads as zero, where Zig 0.17.1 reports
+  its use.
 - The bundled `std` is a subset of Zig's; its `std.math` calls the C
   library, so results follow the platform's libm.
+- `--interp` runs programs with the bundled `std`. A program that Zig's own
+  `std` starts (`--zig-std`) calls system functions that the interpreter
+  does not have.
 - The VM debugger names a function by its link name
   (`__zig_f<N>_<name>` for a function that is neither `export` nor
   `extern`).

@@ -32,12 +32,12 @@ python3 scripts/badr_cargo.py test --badc badr -p hello --lib -o hello-tests
 
 Procedural macros are built without optimization, as Cargo builds them, unless the
 profile of the project optimizes one of their crates. In a program with thousands
-of macro calls `--rust-optimize-macros` saves about 40% of the time to parse; each
+of macro calls `--rust-optimize-macros` saves about half of the time to parse; each
 crate of macros takes about twice as long to build, once.
 
-On macOS, badc starts itself again with `MallocLargeCache=0` for a program of 32 or
-more crates, unless the variable is set. The system's allocator then returns freed
-memory, which lowers the peak by a third for large programs.
+On macOS, badc starts itself again with `MallocLargeCache=0` for a program that
+depends on 32 or more crates, unless the variable is set. The system's allocator then
+returns freed memory, which lowers the peak by a third for large programs.
 
 | Variable | Effect |
 | --- | --- |
@@ -67,6 +67,10 @@ procedural macros. The macros of a crate are compiled into a program that runs
 on the host and answers the parser through a pipe. The `cfg`s in that crate,
 and in the crates that only macros use, are about the host. The programs stay
 in the cache until a source or an option changes.
+
+Functions with the same code become one before the optimizer; many instances of
+generic functions are alike. With `-g` they stay apart, since a debugger shows the
+types of each.
 
 ## The borrow checker
 
@@ -130,8 +134,9 @@ attribute is the instruction, which a call becomes (`sema/lower/instruction.rs`)
 
 ## Where badc and rustc differ
 
-The Reference decides these cases, and the soundness of safe code. A program for each is in
-`tests/rust/unlike_rustc.txt`, with what badc makes of it.
+The Reference decides these cases, and the soundness of safe code. Programs for them are in
+`tests/rust/unlike_rustc.txt`, with what badc makes of each, and in `tests/cli_rust.rs` for the
+impls that take several crates.
 
 badc accepts:
 
@@ -139,11 +144,14 @@ badc accepts:
 - a borrow beside a future that holds the variable and that nothing uses any more;
 - a closure with each trait that its body allows, whatever the first bound on it asks for, and an
   `async` closure that borrows from its captures as `Fn`;
+- a closure that returns a reference that it has captured, also if it states the type of its
+  result without a lifetime;
 - a closure that names a variable and does not use its value, as a function pointer;
 - functions of different generality in the arms of a `match`;
 - a constant as a pattern for a reference to its type, like a literal;
-- `self: &Alias` for an alias of the type, and lifetimes in the type of `self`, as what gives an
-  elided lifetime of the result;
+- `self: &Alias` for an alias of the type, lifetimes in the type of `self`, and a named lifetime
+  that is the only one of the parameters, as what gives an elided lifetime of the result;
+- a bound on a projection as a bound on the type that it is equal to;
 - an alignment for an enum without variants;
 - a cast from a pointer to a struct that ends in an object to a pointer to the object;
 - a name in a format string whose accents are characters of their own, as in all other places.
@@ -165,7 +173,8 @@ At run time:
 - A value that leaves a scope is dropped if a destructor on the way panics. rustc loses it.
 - The elements of `vec![...]` need no room on the stack.
 - The place of an output of `asm!` is evaluated once, before the operands behind it.
-- Futures are smaller, because variables whose values are not needed at the same time share memory.
+- Most futures are smaller, because variables whose values are not needed at the same time share
+  memory.
 - With debug assertions, `ptr::read`, `ptr::write`, and `transmute` to an enum check their
   arguments in each form in which they can be called.
 
@@ -209,7 +218,7 @@ With the feature `codegen_test` there are aids for work on the checks:
 
 - **Errors that rustc reports and badc does not.** Among them: most lints. The borrows of
   a `#[thread_local]` static do not end with the thread. Errors in the declarations of a
-  dependency are not reported either.
+  dependency are not reported either, but for an impl that the orphan rules forbid.
 - **Library.** `Rc`, `Arc`, and the collections other than `Vec` have no parameter for an
   allocator, which is unstable in std. With `-O`, backtraces do not list calls that were
   inlined.

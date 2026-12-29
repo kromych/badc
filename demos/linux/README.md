@@ -755,10 +755,10 @@ what follows it: the SRSO alignment gap of the x86_64 linker script made
 symbols, which the map leaves out, made `no_hash_pointers_enable`, 36
 bytes, read as 57368. `scripts/function_sizes.py` reports the same
 distribution as two ratios over an object set. The badc-built 7.2.9
-defconfig images measure 82825 functions on aarch64, largest 20956 bytes
-(`ma35d1_clocks_probe`) and 85 over 4 KiB, and 160115 on x86_64, largest
-49267 (`hidinput_configure_usage`) and 117 over 4 KiB; the budgets are
-29696 and 103, and 57344 and 133.
+defconfig images measure 65536 functions on aarch64, largest 21384 bytes and
+197 over 4 KiB, and 127267 on x86_64, largest 49081 and 249 over 4 KiB. The
+largest one is `hidinput_configure_usage` in both. The budgets are 29696 and
+227, and 57344 and 287.
 
 ### KASLR displacements
 

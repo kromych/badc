@@ -2,7 +2,7 @@
 """Compile and run a program over popular crates, and the test suites of some of them, with badc.
 
 `app/` is the program: it computes measurements with rayon, sends them over TCP
-with tokio as JSON that flate2 has compressed, and sums them up. It uses 24
+with tokio as JSON that flate2 has compressed, and sums them up. It uses 25
 crates, five of which are procedural macros or need some. badc compiles it at
 `-O0` and `-O`, and what it prints must be the text in `app/expected.txt`, which
 rustc's build prints too.

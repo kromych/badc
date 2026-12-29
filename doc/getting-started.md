@@ -20,7 +20,7 @@ builds need. `badc --help` describes the rest.
 Each [release](https://github.com/kromych/badc/releases/latest) packages
 [one archive per driver](languages.md) for Linux x86-64, Linux ARM64, macOS
 ARM64, Windows x64, and Windows ARM64. The archive name gives the driver,
-tag, and Rust target triple, for example `badz-v0.6.1-aarch64-apple-darwin.tar.gz`.
+tag, and Rust target triple, for example `badz-v0.7.0-aarch64-apple-darwin.tar.gz`.
 Each archive holds the executable, `README.md`, and `LICENSE`. The all-language
 driver is called `badx` starting in 0.6.1 and `badc-x` in 0.6.0. The headers and the C runtime are built
 into the binary. A release also carries `SHA256SUMS`, and every archive and
@@ -45,7 +45,7 @@ for example `python3 scripts/build_drivers.py badz badm2`.
 
 ## First run
 
-`hello.c`:
+`hello.c`, which is in the root of the repository:
 
 ```c
 #include <stdio.h>
@@ -53,6 +53,7 @@ for example `python3 scripts/build_drivers.py badz badm2`.
 
 int main() {
     int a = 123;
+
     printf("Hello %d\n", a);
     return 0;
 }
@@ -120,7 +121,7 @@ export fn add(a: i32, b: i32) i32 {
 }
 ```
 
-Use the release's `badx` for [Zig](../src/zig/README.md), or use
+Use the release's `badz` or `badx` for [Zig](../src/zig/README.md), or use
 `target/release/badc` after `cargo build --release --features "full zig"`.
 
 ```sh
@@ -233,23 +234,23 @@ lldb ./hello
 
 ```console
 (lldb) b main
-Breakpoint 1: where = hello`main + 12 at hello.c:5, address = 0x00000001000007bc
+Breakpoint 1: where = hello`main + 12 at hello.c:5, address = 0x00000001000005fc
 (lldb) run
-Process 52314 stopped
+Process 73937 stopped
 * thread #1, queue = 'com.apple.main-thread', stop reason = breakpoint 1.1
-    frame #0: 0x00000001000007bc hello`main at hello.c:5
+    frame #0: 0x00000001000005fc hello`main at hello.c:5
    2    #include <stdlib.h>
    3
    4    int main() {
 -> 5        int a = 123;
-   6        printf("Hello %d\n", a);
-   7        return 0;
-   8    }
+   6
+   7        printf("Hello %d\n", a);
+   8        return 0;
 (lldb) n
-Process 52314 stopped
+Process 73937 stopped
 * thread #1, queue = 'com.apple.main-thread', stop reason = step over
-    frame #0: 0x00000001000007c4 hello`main at hello.c:6
--> 6        printf("Hello %d\n", a);
+    frame #0: 0x0000000100000604 hello`main at hello.c:7
+-> 7        printf("Hello %d\n", a);
 (lldb) v
 (int) a = 123
 ```

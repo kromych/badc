@@ -102,9 +102,9 @@ interpreter that keeps code apart from data and can check every heap access
 
 The [opt-in frontends](./languages.md) in `badx` lower their sources to the
 same SSA IR as C. They share the optimizer, interpreter, host JIT, and code
-generators for the five native targets and, except for Rust, the four
-WebAssembly targets. Modula-2, C3, Zig, Fortran, and Rust sources can share a
-command line with C sources. Calls in either direction use the target's C ABI.
+generators for the five native targets and the four WebAssembly targets.
+Modula-2, C3, Zig, Fortran, and Rust sources can share a command line with C
+sources. Calls in either direction use the target's C ABI.
 
 The Rust frontend checks types, traits, and borrows, runs procedural macros, and
 comes with its own `core` and `std`. It compiles all crates of a program in one

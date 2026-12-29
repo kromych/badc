@@ -3,7 +3,7 @@
 Two kinds of checks of badc's [Rust frontend](../../src/rust/README.md), with
 crates as crates.io publishes them:
 
-* **A program that uses 24 crates** (`app/`). It computes measurements of some
+* **A program that uses 25 crates** (`app/`). It computes measurements of some
   stations with `rayon`, `rand_chacha`, and `sha2`; sends them over TCP with
   `tokio` as JSON that `serde_json` writes and `flate2` compresses; and sums
   them up with `itertools`, `indexmap`, `dashmap`, `crossbeam-channel`, and

@@ -52,7 +52,7 @@ need the driver, linker, or image writers.
 
 The [other languages](languages.md) have their own features. These commands
 test the Zig driver, the Rust programs with their expected output, and the
-WebAssembly output of the five opt-in frontends that have it.
+WebAssembly output of the opt-in frontends.
 
 ```sh
 cargo test --features "full zig" --test cli_zig
@@ -84,10 +84,10 @@ which `cargo test` lets pass. A test still running 30 minutes after libtest
 names it as slow stops the run's process group and fails it, naming the test.
 CI and the local gate run the tests this way.
 
-A release build, `cargo test --release --features full`, runs a few tests that a
+A release build, `cargo test --release --features full`, runs the tests that a
 debug build compiles and ignores as too slow there: calls with large
-stack-argument areas, and the checks that the front end's cost grows linearly
-with input size. A debug build
+stack-argument areas, and the checks that the cost of a compilation grows
+linearly with the size of its input. A debug build
 checks the `debug_assert!` invariants and the register allocation of every
 function it compiles (`check_allocation`), which a release build skips, so run
 both. A release build with the `codegen_test` feature runs the allocation check
@@ -185,6 +185,10 @@ with it; GNU objdump's text differs. The `post-commit` hook regenerates the
 snapshots after each commit, and CI's `snapshots clean` job fails on any
 difference.
 
+`wat/` in the same directory has the WebAssembly text of a few fixtures. The library
+test `wasm32_wat_golden_snapshots` compares it, and writes it with
+`UPDATE_WAT_SNAPSHOTS=1`.
+
 ## Coverage
 
 ```sh
@@ -245,12 +249,13 @@ message, or the verdict and the build. Each badc run keeps its
 | option | effect |
 |---|---|
 | `--case <seed>` | rerun one case |
-| `--leg <leg>` | `default`; `inline-cap-4096`, badc with `--inline-cap=4096`; `pressure`, two registers per bank, which needs a `codegen_test` build; `gnu`, csmith 2.4.0's GNU C extensions |
+| `--leg <leg>` | `default`; `inline-cap-4096`, badc with `--inline-cap=4096`; `pressure`, two registers per bank, which needs a `codegen_test` build; `gnu`, csmith 2.4.0's GNU C extensions; `simd128`, WebAssembly's vectors |
+| `--target <target>` | build for another target; a WebAssembly module runs under Node.js |
 | `--reduce-minutes N` | spend up to N minutes shrinking new findings with `cvise` or `creduce` from `PATH`, else with `scripts/c_reduce.py` |
 | `--publish` | file the findings; without it the script prints what it would file |
 
-`.github/workflows/csmith-fuzz.yml` runs all four legs, five minutes each,
-daily at 03:41 UTC on Linux x86-64 and then on Linux ARM64. Each new finding
+`.github/workflows/csmith-fuzz.yml` runs the legs for native code, five minutes
+each, daily at 03:41 UTC on Linux x86-64 and then on Linux ARM64. Each new finding
 becomes a comment on the issue `compiler fuzzing, <Monday>...<Sunday>` for
 the ISO week, which the run opens if needed. The comment links the source,
 kept as an asset of the `fuzz-cases-v1` release with its reduction beside it,
@@ -275,7 +280,7 @@ vectors of 8 to 32 bytes next to numbers and structures. Where a generator
 cannot rule out undefined behavior by construction, the reference build traps
 on it and the program is skipped.
 
-Three generators aim at what an optimizer takes for granted. `offsets` makes an
+Four generators aim at what an optimizer takes for granted. `offsets` makes an
 `int` with each kind of operation, load, call, and parameter that leaves other
 bits above the low word of its register, and uses it as the offset, the start,
 or the bound of a loop over arrays. `lanes` writes and copies vectors by lanes,
@@ -396,11 +401,12 @@ by which functions they reject.
 | `--reduce` | leave out functions and statements while the programs still differ |
 | `--keep <dir>` | save the programs that differ |
 
-badc compiles the programs with the reference's standard library. The
-`zig-bin-*` archives on the vendor-deps release hold the reference for macOS on
-ARM64 and for Linux. A difference that badc has on purpose is in the tool's
-list, with its issue. The lanes of the local gate have no official Zig, so they
-run the tool's self-test alone.
+badc compiles the programs with the reference's standard library. The archives
+`zig-aarch64-macos-0.17.1.tar.xz`, `zig-aarch64-linux-0.17.1.tar.xz`, and
+`zig-x86_64-linux-0.17.1.tar.xz` on the vendor-deps release hold the reference.
+A difference that badc has on purpose is in the tool's list, with its issue.
+The lanes of the local gate have no official Zig, so they run the tool's
+self-test alone.
 
 ### Reducing a case
 
@@ -571,12 +577,13 @@ freestanding WebAssembly.
 |---|---|---|
 | `fmt + clippy` | Linux x86-64 | rustfmt, clippy with and without `full`, the documentation links (`cargo doc`), the scripts' self-tests, the ASCII-only check |
 | `build badc` | all five, and `ubuntu-24.04` | the release binary that later jobs use |
-| `test` | all five | the test suites in a debug build, the `--no-default-features` build, and most demo smokes |
+| `test` | all five | the test suites in a debug build, and the `--no-default-features` build |
+| `demos` | all five | SQLite, miniz, kissfft, bzip2, TweetNaCl, Monocypher, BearSSL, curl, raylib (Windows), QuickJS, Lua, chibicc, TinyCC, stb, Nuklear, gui_hello, nt_loader, SimpleVisor |
 | `pressure` | Linux x86-64 and ARM64 | the library tests and twelve demos with the register allocator limited to N registers per bank, N in 2, 3, 5, 7, 8, 9 and 16, and on x86-64 N = 4 with the x86-64 scratch pair first in the bank and every allocation checked |
 | `feature combos` | Linux x86-64 | Checks all feature combinations in `scripts/feature_combos.py`, code generation and backend builds without frontends, the all-features package builds and their compressed sizes against the 10 MiB upload limit, and the playground crate for `wasm32-unknown-unknown`. |
-| `frontends`, `Rust frontend` | all five | Runs unit and CLI tests of the opt-in frontends, including shared debugger and WebAssembly checks. Those of Rust are jobs of their own. Repeats unit tests in debug on Linux x86-64 and, except for Rust, CLI tests in debug on macOS. Also runs the Modula-2 suites, the Hare toolchain (Linux), the C3 compiler and suites (Linux and macOS), and Clippy and documentation checks (Linux x86-64). |
+| `frontends`, `Rust frontend` | all five | Runs unit and CLI tests of the opt-in frontends, including shared debugger and WebAssembly checks. Those of Rust are jobs of their own. Repeats unit tests in debug on Linux x86-64 and, except for Rust, CLI tests in debug on macOS. Also runs the Modula-2 suites, the Hare toolchain (Linux), the C3 compiler and suites (Linux and macOS), a Rust program over popular crates and their suites, and, on Linux x86-64, Clippy, the documentation checks, and the times of the Fortran loops. |
 | `snapshots clean` | Linux x86-64 | `scripts/snapshots.py --check` |
-| `perf comparison` | Linux x86-64 and ARM64, Windows x64 and ARM64 | the benchmarks and the compile-throughput check |
+| `perf comparison` | Linux x86-64 and ARM64, Windows x64 and ARM64 | the benchmarks, the compile-throughput check, and `scripts/thread_parity.py`, which compares the objects of one compiler thread with those of several |
 | demo suites | per demo | Tcl, OpenSSL (C and assembly), SymCrypt, System Informer, libmill, libdill, coroutines, uemacs, picocom, GNU Screen, Vim, CPython, nasm, yasm, edk2 |
 | `ovmf` | Linux x86-64 and ARM64 | OVMF and AAVMF firmware built with badc |
 | `qemu` | Linux x86-64 and ARM64, at `-O0` and `-O` | QEMU built and linked by badc, booting Linux through that firmware |
@@ -598,6 +605,9 @@ last run gives another tree, and the full run follows.
 x86-64 on demand and on a pull request labeled `zig-fixpoint`: Zig 0.17.1
 bootstrapped through badc and through the system `cc` must build
 byte-identical compilers. Its header gives the measured times and sizes.
+`.github/workflows/rust-fixpoint.yml` runs `scripts/rust_fixpoint.py` on all five
+runners, on demand and on a pull request labeled `rust-fixpoint`: badc compiled by
+its own Rust frontend must reproduce itself, and then runs badc's tests.
 
 ## Before a push
 
@@ -606,14 +616,17 @@ byte-identical compilers. Its header gives the measured times and sizes.
 `python3 scripts/install_hooks.py` links the hooks in `scripts/git-hooks/`
 into `.git/hooks/`:
 
-* `pre-push` rejects non-ASCII bytes in source files, then runs
-  `cargo fmt --check`, clippy with `-D warnings` with and without
-  `--features full` and for each other Rust target installed,
+* `pre-push` rejects non-ASCII bytes, MAC addresses, and private IPv4 addresses
+  in source files, and a tree with more functions over 500 lines than
+  `scripts/long_functions.py` allows. It then runs
+  `cargo fmt --check`, the check of `doc/diagnostics.md`
+  (`scripts/diagnostics_doc.py`), clippy with `-D warnings` with and without
+  `--features full`, for each other Rust target installed, and for the playground,
   `cargo doc --no-deps --features full --document-private-items` with
   warnings denied, `cargo build --no-default-features --lib`, and
   `cargo clippy --all-features --all-targets -- -D warnings`.
-* `post-commit` checks for snapshot drift. If it reports differences, run
-  `python3 scripts/snapshots.py` and review the changes before committing them.
+* `post-commit` regenerates the snapshots. If it reports differences, review
+  them in the working tree and add them to the commit.
 
 ### The local gate
 
@@ -635,8 +648,8 @@ the committed `HEAD` and refuses a tree with uncommitted changes;
 
 | step | Linux | Windows | macOS |
 |---|---|---|---|
-| `cargo clippy --all-targets --features full -- -D warnings` | yes | | |
-| `cargo doc --no-deps --features full --document-private-items` with `-D warnings`, `scripts/harness_self_tests.py`, as CI's `fmt + clippy` | yes | | |
+| `cargo fmt --check`, `scripts/harness_self_tests.py`, as CI's `fmt + clippy` | yes | | |
+| `cargo clippy --all-targets -- -D warnings`, and `cargo doc --no-deps --document-private-items` with `-D warnings`, each with `--features full` and with all frontends | yes | | |
 | `scripts/feature_combos.py` and `scripts/backend_layers.py`, as in CI's `feature combos` | yes | | |
 | release build, then `scripts/cargo_test.py` in release and in debug | yes | yes | yes |
 | frontend build, unit tests, and CLI tests in release | yes | yes | yes |
@@ -646,7 +659,7 @@ the committed `HEAD` and refuses a tree with uncommitted changes;
 | `scripts/rust_fuzz.py --count 5` with the release build of the frontends | yes | | yes |
 | the library tests in release with `--features "codegen_test full"` under `BADC_MAX_GPR=2 BADC_MAX_FPR=2`, and under N = 4 with the x86-64 scratch pair first and every allocation checked, as CI's `pressure` jobs | yes | | |
 | the gating demos, run concurrently by `scripts/run_demos.py` | yes | yes | yes |
-| `scripts/compile_throughput.py --check` | yes | | yes |
+| `scripts/compile_throughput.py --check`, `scripts/thread_parity.py` | yes | | yes |
 | `scripts/snapshot_drift.py`, as CI's `snapshots clean`; needs `llvm-objdump` | yes | | |
 | `demos/linux/verify.py --linker badc` over the pinned `defconfig` kernel: compile, link and boot | yes | | |
 
@@ -711,9 +724,9 @@ build with `-j1 --target=linux-aarch64 -O -Istage1 -c` peaked at
 The gating demos are `GATING_DEMOS` in the script, with the reason for each.
 At this commit they are OpenSSL on Linux, one configuration per
 architecture alternating between runs (`OPENSSL_ASSIGNMENTS`), the
-Modula-2, Hare, C3, Zig, and Fortran frontends' suites, Tcl, edk2, SymCrypt,
+Modula-2, Hare, C3, Zig, Fortran, and Rust frontends' suites, Tcl, edk2, SymCrypt,
 QEMU at `-O0` and at `-O`, BearSSL, SQLite, Lua, miniz, Monocypher, stb, TweetNaCl,
-QuickJS, raylib, curl, libmill, libdill, coroutines, nasm, bzip2, kissfft,
+QuickJS, raylib, curl, libmill, libdill, coroutines, nasm, DOOM, bzip2, kissfft,
 gui_hello, nt_loader, System Informer, the demo kernel, TinyCC, chibicc,
 uemacs, and picocom; each runs on the
 systems it supports. A machine without `qemu-system-<arch>` compiles and links

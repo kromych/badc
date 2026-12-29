@@ -27,7 +27,7 @@ does not repeat.
 
 The pre-push gate (`scripts/validate_local_boxes.py`) and CI's `kernel` job
 build, link, and boot `defconfig` on both architectures with
-`demos/linux/verify.py`. The gate's log at d5a973207 reads:
+`demos/linux/verify.py`. The gate's log at ec74b5c2b reads:
 
 | | x86_64 | aarch64 |
 |---|---|---|
@@ -35,7 +35,7 @@ build, link, and boot `defconfig` on both architectures with
 | units left to another compiler | 0 | 0 |
 | links made by badc / left to GNU ld | 11 / 0 | 9 / 0 |
 | boots passing every check | 4 of 4, at displacements the machine drew | 4 of 4, at 4 displacements the gate chose |
-| 250 MB zstd initramfs unpack | 2.74 s, reported only | 2.05 s, bound 7.5 s |
+| 250 MB zstd initramfs unpack | 2.04 s, reported only | 1.64 s, bound 7.5 s |
 
 ### Compile
 

@@ -31,7 +31,7 @@ as a library under `--no-default-features` (`no_std + alloc`).
 | | Modula-2 | Hare | C3 | Zig | Fortran | Rust |
 |---|---|---|---|---|---|---|
 | Feature | `modula2` | `hare` | `c3` | `zig` | `fortran` | `rust` |
-| Language | ISO/IEC 10514-1 (default), PIM3/PIM4, and gm2's extensions to either | Hare 0.26.3 | C3, checked against the c3c tree of 2026-11-30 | Zig, checked against the libraries [demos/zig](../demos/zig/) pins | Fortran 90, FORTRAN 77 fixed form, and parts of Fortran 2003 and 2008 | Rust, by the Reference; the behavior of rustc 1.100 where that is silent |
+| Language | ISO/IEC 10514-1 (default), PIM3/PIM4, and gm2's extensions to either | Hare 0.26.3 | C3, checked against the c3c tree of 2026-11-30 | Zig 0.17.1 | Fortran 90, FORTRAN 77 fixed form, and parts of Fortran 2003 and 2008 | Rust, by the Reference; the behavior of rustc 1.100 where that is silent |
 | Sources | `.mod` `.m2` `.mi`, definition modules `.def` `.md` | `.ha` | `.c3` `.c3i` | `.zig` | `.f90` `.f95` `.f03` `.f08` `.f` `.for` `.f77` `.ftn`; the uppercase extensions are preprocessed | `.rs` |
 | Selected by | the extension, or `-x modula2` / `-x modula2-pim` | the extension, `--hare`, or invocation as `harec` | the extension, or `-x c3` / `-x c3i` | the extension, or `-x zig` | the extension, or `-x fortran` / `-x f90` / `-x f77` | the extension, or `-x rust` |
 | Library | 58 bundled ISO and PIM modules, loaded on demand | Hare's own standard library, found through `-L` or `HAREPATH` | a bundled `std::*` subset, or c3c's `lib/std` through `--c3-stdlib` | a bundled `std` subset and a `builtin` generated for the target, or a `std` tree through `--zig-std` | the intrinsic modules `ISO_FORTRAN_ENV`, `ISO_C_BINDING` and `IEEE_ARITHMETIC`; I/O and intrinsics lower onto the C library | bundled `core`, `alloc` and `std` |
@@ -102,6 +102,7 @@ Each frontend adds options of its own:
   `--rust-panic=<unwind|abort>` says what a panic does, and
   `--rust-debug-assertions` and `--rust-no-debug-assertions` set
   `debug_assertions` with the overflow checks, which `-O` turns off.
+  `--rust-no-checks` leaves out the checks of bounds and divisions.
   `RUST_BACKTRACE=1` in the environment of a program has a panic show the calls that led to
   it, with their files and lines if the program was compiled with `-g`.
 
@@ -127,7 +128,7 @@ its C name; a C3 function binds to C through `extern` and `@cname`. A C3
 which resolve as `-l` does. Hare modules compile to relocatable objects
 (`badc -c mod.ha -o mod.o`) that badc's linker links.
 
-A C library function that a Modula-2, C3, Zig or Fortran program declares,
+A C library function that a Modula-2, C3, Zig, Fortran or Rust program declares,
 or that the frontend calls for it, binds as in a C program that declares it
 without including its header (C17 7.1.4p2): to the library and symbol the
 bundled headers bind it to for the target, which
@@ -148,7 +149,8 @@ cargo test --features "full modula2 hare c3 zig fortran rust" --lib -- \
 The CLI tests cover each language (`tests/cli_modula2.rs`,
 `tests/cli_hare_smoke.rs`, `tests/cli_c3.rs`, `tests/cli_zig.rs`,
 `tests/cli_fortran.rs`, `tests/cli_rust.rs`, and `tests/rust_programs.rs`) and the WebAssembly targets
-(`tests/cli_wasm_frontends.rs`). Each frontend also runs upstream code.
+(`tests/cli_wasm_frontends.rs`). `tests/cli_hello.rs` runs the small programs in the root
+of the repository in every way. Each frontend also runs upstream code.
 The Modula-2, Hare, C3, Zig, and Rust demos check the expected results in
 `demos/<language>/expected/<host>.txt`. The Fortran demo expects every
 test to pass.
@@ -170,7 +172,7 @@ test to pass.
   tests, a part of Reference LAPACK with its drivers and a C caller, MINPACK,
   FFTPACK and QUADPACK with their examples and tests, built into archives
   with `badc --ar` under `-O --verify-ssa`.
-* [demos/rust](../demos/rust/): a program over 24 popular crates, compiled at `-O0`
+* [demos/rust](../demos/rust/): a program over 25 popular crates, compiled at `-O0`
   and `-O`, and the test suites of eleven crates.
 
 CI's `frontends` job builds with all six features on Linux, macOS and

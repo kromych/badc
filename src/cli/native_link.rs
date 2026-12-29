@@ -1468,6 +1468,9 @@ fn select_archive_members(
             all_lazy(&slots)
         };
         sel.pull(&mut slots, &span, shared_libs);
+        if embedded.cli.target.binary_format() == badc::BinaryFormat::Pe {
+            pull_c_runtime(embedded.cli, &mut sel, &mut slots, shared_libs);
+        }
     }
     let mut native_objs: Vec<badc::NativeObject> = Vec::new();
     let mut pool = 0..0;
@@ -1658,6 +1661,26 @@ fn yield_pool_definitions(
     }
 }
 
+fn default_library_dirs(cli: &Cli) -> Vec<String> {
+    let mut dirs: Vec<String> = vec![String::new()];
+    dirs.extend(cli.link.library_paths.iter().cloned());
+    if let Some(root) = &cli.sysroot {
+        dirs.extend(super::paths::sysroot_library_paths(cli.target, root));
+    }
+    dirs.extend(super::paths::pe_lib_env_paths(cli.target));
+    dirs
+}
+
+/// The default libraries that the included units name.
+fn asked_for(slots: &[Slot]) -> impl Iterator<Item = String> {
+    let units = slots.iter().flat_map(|slot| match slot {
+        Slot::Fixed(objs) => &objs[..],
+        Slot::Lazy { pulled, .. } => pulled,
+        Slot::Shared(_) | Slot::Group(_) => &[],
+    });
+    units.flat_map(|o| o.default_libs.iter().cloned())
+}
+
 /// The units' default libraries -- COFF `/DEFAULTLIB:`, ELF `.deplibs`, which
 /// C's `#pragma comment(lib)`, C3's `@link` and Modula-2's `<* LINK *>` write
 /// -- added after the inputs, as link.exe and lld add them, in the working
@@ -1672,21 +1695,10 @@ fn pull_default_libraries(
     shared_libs: &mut Vec<badc::SharedLibrary>,
 ) {
     let fmt = cli.target.binary_format();
-    let mut dirs: Vec<String> = vec![String::new()];
-    dirs.extend(cli.link.library_paths.iter().cloned());
-    if let Some(root) = &cli.sysroot {
-        dirs.extend(super::paths::sysroot_library_paths(cli.target, root));
-    }
-    dirs.extend(super::paths::pe_lib_env_paths(cli.target));
+    let dirs = default_library_dirs(cli);
     let mut searched = badc::hash::HashSet::<String>::default();
     loop {
-        let named: Vec<String> = (slots.iter())
-            .flat_map(|slot| match slot {
-                Slot::Fixed(objs) => objs.iter().collect::<Vec<_>>(),
-                Slot::Lazy { pulled, .. } => pulled.iter().collect(),
-                Slot::Shared(_) | Slot::Group(_) => Vec::new(),
-            })
-            .flat_map(|o| o.default_libs.iter().cloned())
+        let named: Vec<String> = asked_for(slots)
             .filter(|n| searched.insert(n.to_ascii_lowercase()) && !is_c_runtime_library(n))
             .collect();
         let first = slots.len();
@@ -1697,10 +1709,7 @@ fn pull_default_libraries(
                 } else {
                     vec![format!("{name}.lib"), format!("lib{name}.a")]
                 };
-                (dirs.iter())
-                    .flat_map(|d| file.iter().map(move |f| std::path::Path::new(d).join(f)))
-                    .find(|p| p.is_file())
-                    .map(|p| p.to_string_lossy().into_owned())
+                super::inputs::find_pe_file(&dirs, &file)
             } else if badc::c_library_part(&name, cli.target) {
                 continue;
             } else {
@@ -1749,6 +1758,45 @@ fn pull_default_libraries(
             .collect();
         sel.pull(slots, &span, shared_libs);
     }
+}
+
+/// Adds what a PE link still lacks from the library of the C runtime that a unit asks for,
+/// `libcmt` or `msvcrt`: the support of C++ that no DLL exports, such as the `operator delete`
+/// that takes a size, and the guards of local statics. The DLLs of the C library come first,
+/// and the startup is badc's, so the library is not searched as the others are.
+fn pull_c_runtime(
+    cli: &Cli,
+    sel: &mut Selection,
+    slots: &mut Vec<Slot>,
+    libs: &[badc::SharedLibrary],
+) {
+    let dirs = default_library_dirs(cli);
+    let is_startup = |name: &String| {
+        let name = name.to_ascii_lowercase();
+        let stem = name.strip_suffix(".lib").unwrap_or(&name);
+        matches!(stem, "libcmt" | "libcmtd" | "msvcrt" | "msvcrtd")
+    };
+    let Some(name) = asked_for(slots).find(is_startup) else {
+        return;
+    };
+    let file = std::path::Path::new(&name).with_extension("lib");
+    let file = file.to_string_lossy().into_owned();
+    let Some(path) = super::inputs::find_pe_file(&dirs, &[file]) else {
+        return;
+    };
+    let dll = |name| super::inputs::find_windows_system_dll(name, cli.target);
+    let dlls = ["msvcrt", "ucrtbase", "kernel32"]
+        .into_iter()
+        .filter_map(dll);
+    let known: Vec<badc::SharedLibrary> = libs.iter().cloned().chain(dlls).collect();
+    let mut added: Vec<Slot> = (0..known.len()).map(Slot::Shared).collect();
+    let (members, _) = read_archive_members(&path, cli.target);
+    added.push(Slot::Lazy {
+        members,
+        pulled: Vec::new(),
+    });
+    sel.pull(&mut added, &[known.len()], &known);
+    slots.extend(added.pop());
 }
 
 /// The MSVC C runtime's libraries, static and DLL, release and debug.

@@ -1,4 +1,6 @@
+use std::ffi::{OsStr, OsString};
 use std::io::{IsTerminal, Read};
+use std::path::Path;
 
 use badc::Target;
 #[cfg(feature = "rust")]
@@ -139,6 +141,28 @@ fn pe_library_spellings(name: &str) -> [String; 7] {
     ]
 }
 
+/// The file of a library for a PE link: in the first directory that has one of `names`, the
+/// first of them. File names on Windows do not distinguish case, so where the host's do, a
+/// name in another case will do.
+pub(crate) fn find_pe_file(dirs: &[String], names: &[String]) -> Option<String> {
+    let found = dirs.iter().map(Path::new).find_map(|dir| {
+        let file = |name: &OsStr| Some(dir.join(name)).filter(|p| p.is_file());
+        let exact = names.iter().find_map(|name| file(name.as_ref()));
+        if exact.is_some() || cfg!(windows) {
+            return exact;
+        }
+        let empty = dir.as_os_str().is_empty();
+        let entries = std::fs::read_dir(if empty { Path::new(".") } else { dir }).ok()?;
+        let entries: Vec<OsString> = entries.flatten().map(|e| e.file_name()).collect();
+        let in_any_case = |name| entries.iter().find(|e| e.eq_ignore_ascii_case(name));
+        names
+            .iter()
+            .filter_map(in_any_case)
+            .find_map(|name| file(name))
+    });
+    found.map(|p| p.to_string_lossy().into_owned())
+}
+
 /// The directories `-framework` searches: the `-F` ones, then the SDK's
 /// `System/Library/Frameworks` and `Library/Frameworks` under a declared
 /// sysroot, as ld64 searches them under `-syslibroot`.
@@ -176,14 +200,17 @@ pub(crate) fn find_framework(name: &str, dirs: &[String]) -> Option<String> {
 /// ships only the stub, and where both exist they describe the same
 /// library. PE takes [`pe_library_spellings`].
 pub(crate) fn find_library(name: &str, search_paths: &[String], target: Target) -> Option<String> {
+    let fmt = target.binary_format();
     // `-l:<file>` names the file itself.
     if let Some(file) = name.strip_prefix(':') {
+        if fmt == badc::BinaryFormat::Pe {
+            return find_pe_file(search_paths, &[file.to_string()]);
+        }
         return (search_paths.iter())
             .map(|d| std::path::Path::new(d).join(file))
             .find(|p| p.is_file())
             .map(|p| p.to_string_lossy().into_owned());
     }
-    let fmt = target.binary_format();
     if fmt == badc::BinaryFormat::Wasm {
         let archive = format!("lib{name}.a");
         return (search_paths.iter())
@@ -192,11 +219,7 @@ pub(crate) fn find_library(name: &str, search_paths: &[String], target: Target) 
             .map(|p| p.to_string_lossy().into_owned());
     }
     if fmt == badc::BinaryFormat::Pe {
-        let names = pe_library_spellings(name);
-        return (search_paths.iter())
-            .flat_map(|d| names.iter().map(move |n| std::path::Path::new(d).join(n)))
-            .find(|p| p.is_file())
-            .map(|p| p.to_string_lossy().into_owned());
+        return find_pe_file(search_paths, &pe_library_spellings(name));
     }
     let [shared, archive] = library_spellings(name, target);
     for dir in search_paths {

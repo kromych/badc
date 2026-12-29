@@ -7652,6 +7652,127 @@ fn default_libraries_resolve_as_l_does() {
     }
 }
 
+/// The library of the C runtime that an object of another compiler names gives a PE link what
+/// no DLL exports, here the `operator delete` that takes a size. What the DLLs of the C library
+/// export comes from them, and so do the names that a member of the library needs.
+#[test]
+fn the_c_runtime_library_of_an_object_gives_what_no_dll_has() {
+    let dir = tempdir("c-runtime-library");
+    let compile = |name: &str, text: &str, target: &str| {
+        let (src, obj) = (
+            write_source(&dir, name, text),
+            dir.join(format!("{name}.obj")),
+        );
+        let mut command = Command::new(badc());
+        command
+            .args([&format!("--target={target}"), "-c", "-o"])
+            .arg(&obj)
+            .arg(&src);
+        run(&mut command, &format!("{target}: compile {name}"));
+        obj
+    };
+    let delete = r#"void sized(void *, unsigned long long) __asm__("??3@YAXPEAX_K@Z");"#;
+    let user = format!(
+        "#pragma comment(lib, \"LIBCMT\")\n{delete}\n#include <stdlib.h>\n#include <string.h>\n\
+         int main(void) {{ char *p = malloc(2); strcpy(p, \"a\");\n\
+         int n = (int)strlen(p); sized(p, 2); return n - 1; }}\n"
+    );
+    let library = format!(
+        "{delete}\n#include <stdlib.h>\nvoid sized(void *p, unsigned long long n) {{ (void)n; free(p); }}\n"
+    );
+    let wrong = "unsigned long long strlen(const char *s) { (void)s; return 3; }\n";
+    for target in ["windows-x64", "windows-arm64"] {
+        let main = compile("main.c", &user, target);
+        let members = [
+            compile("delete.c", &library, target),
+            compile("strlen.c", wrong, target),
+        ];
+        let archive = dir.join("libcmt.lib");
+        let _ = std::fs::remove_file(&archive);
+        let mut command = Command::new(badc());
+        run(
+            command.arg("--ar").arg("-o").arg(&archive).args(&members),
+            "archive the members",
+        );
+        let image = dir.join(format!("{target}.exe"));
+        let link = |dirs: &[String]| {
+            let mut command = Command::new(badc());
+            command
+                .arg(format!("--target={target}"))
+                .args(dirs)
+                .env_remove("LIB");
+            command
+                .arg(&main)
+                .arg("-o")
+                .arg(&image)
+                .output()
+                .expect("run badc")
+        };
+        let failed = link(&[]);
+        let messages = String::from_utf8_lossy(&failed.stderr);
+        assert!(
+            !failed.status.success() && messages.contains("??3@YAXPEAX_K@Z"),
+            "{messages}"
+        );
+        let linked = link(&[format!("-L{}", dir.display())]);
+        let messages = String::from_utf8_lossy(&linked.stderr);
+        assert!(linked.status.success(), "{target}: {messages}");
+        let bytes = std::fs::read(&image).unwrap();
+        for name in ["strlen", "free"] {
+            let import = [name.as_bytes(), &[0]].concat();
+            assert!(
+                bytes.windows(import.len()).any(|w| w == import),
+                "{target}: no import of {name}"
+            );
+        }
+        let is_host = cfg!(windows) && target.ends_with("arm64") == cfg!(target_arch = "aarch64");
+        if is_host {
+            run(&mut Command::new(&image), "run the program");
+        }
+    }
+}
+
+/// File names on Windows do not distinguish case, so a PE link finds a library by its name in
+/// another case on every host, whichever way the library is named.
+#[test]
+fn a_pe_link_finds_a_library_whatever_the_case_of_its_name() {
+    let dir = tempdir("library-case");
+    let give = write_source(&dir, "give.c", "int give(void) { return 3; }\n");
+    let named = write_source(
+        &dir,
+        "named.c",
+        "#pragma comment(lib, \"EXTRA\")\nint give(void);\nint main(void) { return give() - 3; }\n",
+    );
+    let plain = write_source(
+        &dir,
+        "plain.c",
+        "int give(void);\nint main(void) { return give() - 3; }\n",
+    );
+    for target in ["windows-x64", "windows-arm64"] {
+        let target = format!("--target={target}");
+        let member = dir.join("give.obj");
+        let mut command = Command::new(badc());
+        command.args([&target, "-c", "-o"]).arg(&member).arg(&give);
+        run(&mut command, "compile the member");
+        let archive = dir.join("Extra.Lib");
+        let _ = std::fs::remove_file(&archive);
+        let mut command = Command::new(badc());
+        command.arg("--ar").arg("-o").arg(&archive).arg(&member);
+        run(&mut command, "archive the member");
+        for (source, library) in [
+            (&named, None),
+            (&plain, Some("-lextra")),
+            (&plain, Some("-l:extra.LIB")),
+        ] {
+            let mut command = Command::new(badc());
+            command.arg(&target).arg(source).args(library);
+            command.arg(format!("-L{}", dir.display())).arg("-o");
+            command.arg(dir.join("program.exe")).env_remove("LIB");
+            run(&mut command, &format!("{target}: {library:?}"));
+        }
+    }
+}
+
 /// `<windows.h>` declares `MessageBoxA` and `MessageBoxW`, bound to
 /// user32.dll, with the message-box constants: a GUI program calling one
 /// links with no other declaration and imports it from user32.dll.

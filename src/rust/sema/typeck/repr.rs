@@ -294,6 +294,11 @@ impl Cx<'_> {
                     has_size: true,
                 });
             }
+            TyKind::Closure(id, args) if !self.closures.contains_key(&id) => {
+                let fields = self.sema.fields_of_closure(id, &args).ok()?;
+                parts.extend(fields.iter().map(|&ty| Part { ty, ..part }));
+                return of_parts(1);
+            }
             TyKind::Dyn(_) => return None,
             _ => {}
         }

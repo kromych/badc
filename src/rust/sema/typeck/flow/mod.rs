@@ -19,7 +19,8 @@ use core::hash::{Hash, Hasher};
 use super::super::GlobalId;
 use super::body::{Key, LocalId};
 use super::borrows::LoanId;
-use super::ty::Ty;
+use super::select::Cx;
+use super::ty::{Ty, TyKind};
 use crate::rust::diag::RustError;
 use crate::rust::span::Span;
 
@@ -208,6 +209,21 @@ impl Place {
     fn is_value(&self) -> bool {
         matches!(self.root, Root::Temp | Root::Slot(_)) && self.steps.is_empty()
     }
+
+    /// The least alignment of the packed structs and unions that the place is a part of.
+    pub fn packing(&self, cx: &mut Cx<'_>) -> Option<u32> {
+        let mut packing: Option<u32> = None;
+        for (i, (step, _)) in self.steps.iter().enumerate().rev() {
+            if matches!(step, Step::Deref) {
+                break;
+            }
+            if let TyKind::Adt(id, _) = cx.kind(self.before(i)) {
+                let own = cx.sema.adt_decl(id).ok().and_then(|d| d.repr.packed);
+                packing = own.into_iter().chain(packing).min();
+            }
+        }
+        packing
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,6 +342,9 @@ pub(super) struct Flow {
     /// The unsafe operations that are neither in an unsafe function nor in an unsafe block, and
     /// the dereferences that have to be written.
     pub errors: Vec<RustError>,
+    /// The parts of packed structs and unions that references are made to. Whether that is
+    /// allowed can depend on what a closure captures.
+    pub packed: Vec<(Place, Span)>,
     /// The ends of variables and temporaries, and the drops, that are evaluated at compile time.
     pub evaluated: Vec<Point>,
     /// Where something gets a value there that has nothing to drop, such as `None`.

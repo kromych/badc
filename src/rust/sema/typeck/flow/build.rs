@@ -296,26 +296,6 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// Whether the place is a part of a packed struct or union that can need another alignment
-    /// than it has there, so that no reference can point to it (Reference,
-    /// `layout.repr.alignment`).
-    fn is_unaligned(&mut self, place: &Place) -> bool {
-        let mut packing: Option<u32> = None;
-        for (i, (step, _)) in place.steps.iter().enumerate().rev() {
-            if matches!(step, Step::Deref) {
-                break;
-            }
-            if let TyKind::Adt(id, _) = self.cx.kind(place.before(i)) {
-                let own = self.cx.sema.adt_decl(id).ok().and_then(|d| d.repr.packed);
-                packing = own.into_iter().chain(packing).min();
-            }
-        }
-        packing.is_some_and(|packing| {
-            let extent = self.cx.extent(place.ty());
-            extent.is_none_or(|e| e.align > u64::from(packing))
-        })
-    }
-
     /// Borrows the place. The result is the reference.
     pub(super) fn borrowed(&mut self, place: Place, mutable: bool, span: Span) -> Operand {
         self.lent(place, mutable, span).0
@@ -333,11 +313,8 @@ impl Builder<'_, '_> {
         } else {
             Access::Borrow
         };
-        if !self.is_on() && !self.is_raw && self.is_unaligned(&place) {
-            let message = "reference to field of packed struct is unaligned";
-            self.flow
-                .errors
-                .push(RustError::new(Phase::Sema, span, message));
+        if !self.is_on() && !self.is_raw && place.packing(self.cx).is_some() {
+            self.flow.packed.push((place.clone(), span));
         }
         self.used(place.clone(), access, span);
         self.arise(span);

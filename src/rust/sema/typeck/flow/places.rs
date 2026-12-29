@@ -221,12 +221,12 @@ impl Builder<'_, '_> {
                     slices.values.iter().for_each(|v| self.arrives(*v));
                     // The index is compared with the length, for which the whole has to be there.
                     // That does not look at the elements, so it is in no one's way.
-                    match self.cx.kind(place.ty()) {
-                        _ if self.is_on() => {}
-                        TyKind::Slice(_) => {
-                            self.borrowed(place.clone(), false, e.span);
-                        }
-                        _ => self.used(place.clone(), Access::Read, e.span),
+                    let access = match self.cx.kind(place.ty()) {
+                        TyKind::Slice(_) => Access::Borrow,
+                        _ => Access::Read,
+                    };
+                    if !self.is_on() {
+                        self.used(place.clone(), access, e.span);
                     }
                     self.can_panic();
                     let to = self.element_of(place.typed(), elem);

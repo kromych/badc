@@ -900,3 +900,96 @@ alloc::boxed::Box<u8>
 alloc::boxed::Box<u8, &alloc::alloc::Global>
 alloc::vec::Vec<alloc::vec::Vec<u8>, &alloc::alloc::Global>
 core::option::Option<alloc::boxed::Box<dyn core::ops::function::Fn(alloc::boxed::Box<str>)>>
+== calls of functions in packed structs
+#[repr(C, packed)] struct P { a: u8, f: fn(u32) -> u32, g: [fn(u32) -> u32; 2], h: Option<fn(u32) -> u32>, u: unsafe extern "C" fn(u32) -> u32 }
+#[repr(C, packed(2))] struct Q<F> { a: u8, f: F }
+#[repr(C, packed)] struct Packed<F> { a: u8, f: F }
+fn inc(x: u32) -> u32 { x + 1 }
+fn dec(x: u32) -> u32 { x - 1 }
+unsafe extern "C" fn twice(x: u32) -> u32 { x * 2 }
+fn call<F: Fn(u32) -> u32 + Copy>(q: &Q<F>, x: u32) -> u32 { ({ q.f })(x) }
+fn main() {
+    let p = P { a: 1, f: inc, g: [inc, dec], h: Some(dec), u: twice };
+    println!("{} {} {}", (p.f)(4), (p.g[1])(4), (p.h.unwrap())(9));
+    println!("{}", unsafe { (p.u)(21) });
+    let r = &p; println!("{}", (r.f)((r.g[0])(1)) + p.a as u32);
+    let q = Q { a: 2, f: inc as fn(u32) -> u32 }; println!("{} {}", (q.f)(6), q.a);
+    let k = 5; println!("{}", call(&Q { a: 3, f: move |x| x + k }, 1));
+    let v = [Q { a: 1, f: dec as fn(u32) -> u32 }]; let i = v.len() - 1; println!("{}", (v[i].f)(1));
+    // A closure has the alignment of what it captures.
+    let (b, h) = (3u8, 9u16);
+    let mut s = Packed { a: 1, f: move |x: u32| x + b as u32 };
+    println!("{} {}", (s.f)(1), (&s.f)(2));
+    let c = &mut s.f; println!("{}", c(3));
+    println!("{}", (Packed { a: 1, f: |x: u32| x + 1 }.f)(1));
+    println!("{} {}", (Q { a: 1, f: move |x: u32| x + h as u32 }.f)(1), s.a);
+}
+-- prints
+5 3 8
+42
+4
+7 2
+6
+0
+4 5
+6
+2
+10 1
+== references to closures in packed structs
+#[repr(C, packed)] struct Q<F> { a: u8, f: F }
+#[repr(C, packed(2))] struct R<F> { a: u8, f: F }
+fn once<F: FnOnce(u64) -> u64>(q: Q<F>) -> u64 { (q.f)(1) }
+fn generic<F: Fn(u64) -> u64>(q: &Q<F>) -> u64 { (q.f)(1) }
+fn main() {
+    let (k, b) = (5u64, 3u8);
+    let mut q = Q { a: 1, f: move |x: u64| x + k };
+    println!("{}", (q.f)(1));
+    let mut n = 0; let mut c = Q { a: 1, f: move || { n += 1; n } };
+    println!("{}", (c.f)());
+    let small = Q { a: 1, f: move |x: u64| x + b as u64 };
+    println!("{}", (small.f)(1));
+    let none = Q { a: 1, f: |x: u64| x + 1 };
+    println!("{}", (none.f)(1));
+    let r = R { a: 1, f: move |x: u64| x + b as u64 };
+    println!("{}", (r.f)(1));
+    let r = R { a: 1, f: &q }; println!("{}", (r.f.f)(2));
+    let text = String::from("t"); let s = Q { a: 1, f: move || text };
+    println!("{}", (s.f)());
+    let held = q.f; println!("{}", held(2));
+    let by = &none.f; println!("{}", by(2));
+    let by = &c.f;
+    println!("{}", once(Q { a: 1, f: |x| x + 1 }));
+}
+-- errors
+4:50 reference to field of packed struct is unaligned
+8:20 reference to field of packed struct is unaligned
+10:20 reference to field of packed struct is unaligned
+17:47 reference to field of packed struct is unaligned
+22:14 reference to field of packed struct is unaligned
+== indices into slices in packed structs
+use std::ptr;
+#[repr(C, packed)] struct Tail { a: u8, t: [u16] }
+#[repr(C, packed)] struct Head { a: u8, t: [u16; 3] }
+#[repr(C)] struct Plain { a: u8, t: [u16] }
+fn tail(bytes: &'static [u8; 7]) -> &'static Tail { unsafe { &*(ptr::slice_from_raw_parts(bytes.as_ptr(), 3) as *const Tail) } }
+#[inline(never)] fn first(p: &Tail) -> u16 { p.t[0] }
+#[inline(never)] fn at(p: &Tail, i: usize) -> u16 { let x = p.t[i]; x }
+#[inline(never)] fn ends(p: &Tail) -> (u16, u16) { let Tail { t: [a, .., b], .. } = *p else { return (0, 0) }; (a, b) }
+#[inline(never)] fn set(p: &mut Tail, i: usize, x: u16) { p.t[i] = x; p.t[i] += 1; }
+#[inline(never)] fn raw(p: &Tail, i: usize) -> *const u16 { &raw const p.t[i] }
+#[inline(never)] fn head(p: &Head, i: usize) -> u16 { p.t[i] }
+#[inline(never)] fn plain(p: &Plain, i: usize) -> &u16 { &p.t[i] }
+fn main() {
+    let p = tail(b"1234567");
+    println!("{} {} {:?} {}", first(p), at(p, 2), ends(p), p.a);
+    let mut own = *b"abcdefg"; let q = unsafe { &mut *(ptr::slice_from_raw_parts_mut(own.as_mut_ptr(), 3) as *mut Tail) };
+    set(q, 1, 7); println!("{:?} {}", ends(q), unsafe { raw(q, 1).read_unaligned() }); println!("{own:?}");
+    println!("{}", head(&Head { a: 1, t: [1, 2, 3] }, 1));
+    let words = [1u16, 2, 3, 4]; let s = unsafe { &*(ptr::slice_from_raw_parts(words.as_ptr(), 3) as *const Plain) }; println!("{}", plain(s, 2));
+}
+-- prints
+13106 14134 (13106, 14134) 49
+(25442, 26470) 8
+[97, 98, 99, 8, 0, 102, 103]
+2
+4

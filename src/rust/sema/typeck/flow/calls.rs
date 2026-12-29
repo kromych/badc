@@ -119,7 +119,7 @@ impl Builder<'_, '_> {
         let value = match kind {
             _ if is_value && derefs + inner == 0 => self.made(of),
             // The pointer is copied.
-            _ if is_function && self.is_on() => self.consumed(place, callee.span),
+            _ if is_function => self.consumed(place, callee.span),
             FnKind::Fn => self.borrowed(place, false, callee.span),
             FnKind::FnMut => self.borrowed(place, true, callee.span),
             FnKind::FnOnce => self.consumed(place, callee.span),

@@ -184,6 +184,13 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, flow: &Flow) -> Vec<RustEr
                         c.check_pointer(&pointer, flow.nodes[i].span, &state);
                     }
                 }
+                Event::Call(_) => {
+                    for (place, access) in uses.at(i) {
+                        if matches!(access, Access::Borrow | Access::BorrowMut) {
+                            c.check_alignment(place, flow.nodes[i].span);
+                        }
+                    }
+                }
                 _ => {}
             }
             for (place, access) in uses.at(i) {
@@ -191,6 +198,9 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, flow: &Flow) -> Vec<RustEr
                 c.apply(place, *access, &mut state);
             }
         }
+    }
+    for (place, span) in &flow.packed {
+        c.check_alignment(place, *span);
     }
     c.errors.sort_by_key(|e| e.span);
     c.errors
@@ -233,6 +243,19 @@ impl<'u, 'a> Check<'u, 'a> {
 }
 
 impl Check<'_, '_> {
+    /// No reference can point to a part of a packed struct or union that can need another
+    /// alignment than it has there (Reference, `layout.repr.alignment`).
+    fn check_alignment(&mut self, place: &Place, span: Span) {
+        let Some(packing) = place.packing(self.cx) else {
+            return;
+        };
+        let extent = self.cx.extent(place.ty());
+        if extent.is_none_or(|e| e.align > u64::from(packing)) {
+            let message = "reference to field of packed struct is unaligned";
+            self.error(span, message.into());
+        }
+    }
+
     /// Adds the uses that an event makes to `out`.
     fn uses<'u>(&mut self, event: &'u Event, out: &mut Vec<(Cow<'u, Place>, Access)>) {
         match event {

@@ -906,7 +906,7 @@ class Futures:
 
     def statement(self, scope: list, depth: int) -> str:
         """A statement, which can add names to the scope."""
-        rnd, way = self.rnd, self.rnd.randrange(22)
+        rnd, way = self.rnd, self.rnd.randrange(27)
         number, wait, size = self.number, self.wait, self.rnd.choice(self.SIZES)
         owned = [(n, k) for n, k in scope if isinstance(k, int) and k > 0]
         loud = [n for n, k in scope if k == "d"]
@@ -963,7 +963,14 @@ class Futures:
                     f"let (_, {name}) = {name};")
             scope.append((name, "d"))
             return line
-        if depth < 2 and 8 <= way <= 17:
+        if way == 22:
+            name, some, none = self.name(), self.name("t"), rnd.choice(["None", "_"])
+            line = (f"let {name} = match some({number(scope, 1)}, {self.bytes(scope, size, 2)}) {{\n"
+                    f"Some({some}) => {some},\n{none} => {{\n{self.block(scope, 2)}\n"
+                    f"return {wait(scope)};\n}}\n}};")
+            scope.append((name, size))
+            return line
+        if depth < 2 and (8 <= way <= 17 or way > 22):
             return self.nested(scope, depth, way, size)
         return f'log("w{self.count} ");\n{wait(scope)};'
 
@@ -991,6 +998,22 @@ class Futures:
         if way == 15:
             return (f"let {a} = async {{ {wait(scope)} ^ {number(scope, 1)} }};\n{inside()}\n"
                     f"acc ^= {a}.await;")
+        both = f"({number(scope, 1)}, (D::new({value}), {self.bytes(scope, size, 2)}))"
+        if way == 23:
+            return (f"match res{both} {{\nOk(({a}, {b})) => {{\n{inside((a, 'd'), (b, size))}\n}}\n"
+                    f"Err({a}) => {{\n{inside((a, 'd'))}\n}}\n}}")
+        if way == 24:
+            later = self.rnd.choice([f"{a} = Some(D::new({value} + 1))", f"{a}.insert(D::new({value} + 1))"])
+            return (f"let mut {a} = some({number(scope, 1)}, D::new({value}));\nmatch {a} {{\n"
+                    f"None => {{\n{inside()}\n{later};\n}}\nSome(ref {b}) => {{\nacc ^= {b}.get();\n"
+                    f"{inside()}\nacc ^= {b}.get();\n}}\n}}\n{wait(scope)};\n"
+                    f"acc ^= {a}.map_or(0, |d| d.get());")
+        if way == 25:
+            return (f"if let Some({b}) = &some{both} {{\n{inside()}\nacc ^= {b}.0.get() ^ sum(&{b}.1.0);\n"
+                    f"}} else {{\n{inside()}\n}}")
+        if way == 26:
+            return (f"let mut {a} = some{both};\nmatch {a} {{\nSome(({b}, _)) => {{\n{inside((b, 'd'))}\n}}\n"
+                    f"None => {{\n{a}.insert((D::new({value} + 3), big(x)));\n{inside()}\n}}\n}}")
         if way == 16:
             text = self.bytes([*scope, (i, "u")], size, 2)
             return (f"let mut {i} = 0u32;\nwhile let Some({a}) = some({i}, {text}) {{\n{i} += 1;\n"

@@ -665,3 +665,147 @@ d2 d1 Some(None) Some(None)
 d2 d1 Some(Some(2)) d21 d12 d23 d14 Some(Some(14))
 d3 d1 d2 Some(None) Some(None)
 d3 d1 d2 None d21 None
+== a branch does not keep what only other branches need
+use std::future::Future;
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll, Waker};
+struct Wait(bool);
+impl Future for Wait {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        match std::mem::replace(&mut self.0, true) {
+            true => Poll::Ready(()),
+            false => Poll::Pending,
+        }
+    }
+}
+fn wait() -> Wait {
+    Wait(false)
+}
+struct Big([u8; 300]);
+impl Drop for Big {
+    fn drop(&mut self) {
+        print!("-{} ", self.0[299]);
+    }
+}
+fn some(x: u8) -> Option<Big> {
+    (x > 1).then(|| Big([x; 300]))
+}
+fn pair(x: u8) -> Option<(Big, Option<u8>)> {
+    Some((Big([x; 300]), (x > 1).then_some(x)))
+}
+fn both(x: u8) -> Result<Big, Big> {
+    if x > 1 { Ok(Big([x; 300])) } else { Err(Big([x + 50; 300])) }
+}
+async fn other(x: u8) -> u8 {
+    let big = Big([x + 100; 300]);
+    wait().await;
+    big.0[7]
+}
+async fn last(x: u8) -> u8 {
+    match some(x) {
+        None => other(x).await,
+        Some(big) => {
+            wait().await;
+            big.0[0]
+        }
+    }
+}
+async fn first(x: u8) -> u8 {
+    match some(x) {
+        Some(big) => {
+            wait().await;
+            big.0[0]
+        }
+        None => other(x).await,
+    }
+}
+async fn each(x: u8) -> u8 {
+    match both(x) {
+        Ok(a) => {
+            wait().await;
+            a.0[0]
+        }
+        Err(b) => {
+            wait().await;
+            b.0[1]
+        }
+    }
+}
+async fn if_let(x: u8) -> u8 {
+    if let Some(big) = some(x) {
+        wait().await;
+        big.0[0]
+    } else {
+        other(x).await
+    }
+}
+// The first part matches before the second one does not.
+async fn let_else(x: u8) -> u8 {
+    let Some((big, Some(n))) = pair(x) else {
+        return other(x).await;
+    };
+    wait().await;
+    big.0[0] + n
+}
+async fn in_turn(x: u8) -> u8 {
+    let mut sum = 0;
+    for i in 0..3 {
+        let Some((big, Some(n))) = pair(x + i) else {
+            sum += other(x + i).await;
+            continue;
+        };
+        wait().await;
+        sum += big.0[0] + n;
+    }
+    sum
+}
+// What was matched is needed in both branches here.
+async fn kept(x: u8) -> u8 {
+    let mut value = some(x);
+    match value {
+        None => {
+            let n = other(x).await;
+            value = Some(Big([n; 300]));
+        }
+        Some(ref mut big) => {
+            wait().await;
+            big.0[299] += 1;
+        }
+    }
+    wait().await;
+    value.map_or(0, |big| big.0[299])
+}
+fn run<F: Future<Output = u8>>(make: impl Fn(u8) -> F, limit: usize) {
+    let is_small = size_of::<F>() < limit;
+    for x in [1, 2] {
+        let mut f = pin!(make(x));
+        let value = loop {
+            if let Poll::Ready(value) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                break value;
+            }
+        };
+        print!("{value} | ");
+        // One that is dropped while it waits.
+        _ = pin!(make(x)).poll(&mut Context::from_waker(Waker::noop()));
+        print!("| ");
+    }
+    println!("{is_small}");
+}
+fn main() {
+    run(last, 400);
+    run(first, 400);
+    run(each, 400);
+    run(if_let, 400);
+    run(let_else, 400);
+    run(in_turn, 400);
+    run(kept, 700);
+}
+-- prints
+-101 101 | -101 | -2 2 | -2 | true
+-101 101 | -101 | -2 2 | -2 | true
+-51 51 | -51 | -2 2 | -2 | true
+-101 101 | -101 | -2 2 | -2 | true
+-1 -101 101 | -1 -101 | -2 4 | -2 | true
+-1 -101 -2 -3 111 | -1 -101 | -2 -3 -4 18 | -2 | true
+-101 -101 101 | -101 | -3 3 | -2 | true

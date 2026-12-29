@@ -20,6 +20,7 @@ use crate::rust::span::Span;
 use crate::rust::types::MonoArg;
 use crate::rust::types::*;
 
+mod flow;
 mod state;
 
 #[derive(Clone, Copy, Debug)]
@@ -103,8 +104,9 @@ impl Sema {
             return Err(self.needs_own_layout(poll));
         };
         let kept = meta.kept.iter();
-        let kept = kept.map(|&(id, needed)| (f.locals[id.0 as usize].ty, needed));
-        let awaited = meta.await_points.iter().map(|a| (a.fut_ty, a.needed));
+        let kept = kept.map(|(id, needed)| (f.locals[id.0 as usize].ty, needed.clone()));
+        let awaited = meta.await_points.iter();
+        let awaited = awaited.map(|a| (a.fut_ty, a.needed.clone()));
         let kept = kept.chain(awaited).collect();
         self.types.set_frame(state, meta.captured.clone(), kept);
         Ok(())
@@ -173,11 +175,11 @@ impl Sema {
             let kept = meta.kept.iter().map(|k| name_of(k.0));
             let awaited = (0..meta.await_points.len()).map(|i| format!("future {i}"));
             for (i, name) in kept.chain(awaited).enumerate() {
-                let (ty, needed) = frame.kept[i];
-                let (from, to) = (needed.from, needed.to);
+                let (ty, needed) = &frame.kept[i];
+                let (ty, needed) = (*ty, needed.parts());
                 let ty_name = self.types.type_name(ty);
                 let (at, size) = (frame.offsets[i], size(ty));
-                std::eprintln!("  {at:5} {size:5} [{from}, {to}] {name}: {ty_name}");
+                std::eprintln!("  {at:5} {size:5} {needed:?} {name}: {ty_name}");
             }
         }
     }

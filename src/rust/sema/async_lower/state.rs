@@ -1,179 +1,178 @@
-//! What a coroutine keeps in its state, and which part of its body needs each of these places.
-//! Two that are never needed at the same time can share memory.
+//! What a coroutine keeps in its state, and where its body needs each of these places. Two that
+//! are never needed at the same time can share memory.
 //!
-//! The analysis follows the paths through the body: a variable is kept if a path uses it after
-//! the coroutine waited, or waits while something can have its address. What a panic drops, the
-//! coroutine drops as well if it is dropped while it waits. Only the flags that say what is
-//! still there can have no other use than a cleanup.
+//! The body consists of stretches of text without branches. A place is needed
 //!
-//! The part that needs a place is an interval in the order of the text. That of a variable
-//! starts where its value can be written first, and ends with its last use, or with its scope if
-//! its address was taken. A loop needs all of what it uses from outside in each turn.
+//! * from where its value can be written first to its last use, on each path between them,
+//! * from where something gets its address to the end of its scope, and
+//! * where a cleanup is in force that uses it.
+//!
+//! What is needed while the coroutine waits is in its state. What a panic drops, the coroutine
+//! drops as well if it is dropped while it waits.
 
-use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use crate::rust::ast::BinOpKind;
 use crate::rust::hir::*;
 use crate::rust::sema::Sema;
-use crate::rust::types::{Extent, TY_NEVER};
+use crate::rust::types::{Places, TY_NEVER, TypeKind};
 
-/// The time between two waits, as a path through the body sees it.
-type Epoch = u32;
+use super::flow::Flow;
 
-/// What a path knows of a variable.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct Flow {
-    /// When it was used or got its value last.
-    seen: Option<Epoch>,
-    /// Something can have its address, to the end of its scope.
-    is_borrowed: bool,
+/// The numbers of the first and the last place of some parts of the text.
+pub(super) type Ranges = Vec<(u32, u32)>;
+
+/// What happens to a variable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Act {
+    Use,
+    /// It gets a value, or is declared. What it had before is not needed.
+    Set,
+    /// Something can have its address from here on.
+    Lend,
+    /// Its scope ends.
+    End,
 }
 
-impl Flow {
-    /// What is known if both can hold.
-    fn or(self, other: Flow) -> Flow {
-        Flow {
-            // The older one, which is another time than the present one.
-            seen: match (self.seen, other.seen) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            },
-            is_borrowed: self.is_borrowed || other.is_borrowed,
-        }
-    }
+/// A part of the text that runs as a whole.
+pub(super) struct Stretch {
+    pub first: u32,
+    pub last: u32,
+    pub acts: Vec<(u32, LocalId, Act)>,
+    /// Those that can follow.
+    pub next: Vec<usize>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Declared {
-    #[default]
-    Never,
-    /// In the open scope with this depth.
-    Inside(usize),
-    /// Another turn of a loop can declare it again.
-    Before,
+/// A loop or a block that jumps can leave.
+struct Target {
+    label: LabelId,
+    /// How many scopes are open around it.
+    depth: usize,
+    /// The first stretch of a loop.
+    head: Option<usize>,
+    /// The stretches from which jumps go behind it, and where these write its value.
+    left: Vec<usize>,
+    value: Ranges,
 }
 
-#[derive(Clone, Default)]
-struct Variable {
-    flow: Flow,
-    declared: Declared,
-    /// No statement declares it, so it belongs to the whole body.
-    is_unscoped: bool,
-    is_capture: bool,
-    /// A cleanup tests it, which can run at any point of its scope.
-    is_tested: bool,
-    is_kept: bool,
-    /// Its address was taken on one path at least.
-    was_borrowed: bool,
-    needed: Option<Extent>,
-}
-
-/// The end of a path that left the main line of the text.
-struct End {
-    epoch: Epoch,
-    /// How many changes the main line had seen when the path left it.
-    from: usize,
-    /// What the path changed.
-    changed: BTreeMap<LocalId, Flow>,
-}
-
-/// Paths that meet again.
-#[derive(Default)]
-struct Paths {
-    /// Those that go on.
-    ends: Vec<End>,
-    /// What the others changed that is declared around the loop or block that they can leave.
-    left: Vec<(LocalId, Flow)>,
-}
-
-struct Uses<'a> {
+struct Text<'a> {
     sema: &'a Sema,
-    epoch: Epoch,
-    last_epoch: Epoch,
-    /// Whether a path leads here.
-    is_reached: bool,
-    /// The present place in the text.
+    stretches: Vec<Stretch>,
+    /// The present one, if a path leads here.
+    here: Option<usize>,
+    /// The number of the present place.
     now: u32,
     /// The place behind the last one where the coroutine waited.
     waited: u32,
-    variables: Vec<Variable>,
+    /// The stretches that end where the coroutine waits, with the cleanup in force there.
+    waits: Vec<(usize, Option<CleanupId>)>,
+    /// The cleanups in force, each from a place on. Branches begin and end with the one in force
+    /// before them.
+    in_force: Vec<(Option<CleanupId>, u32)>,
     /// The variables that the open scopes declare. The first scope is that of the body.
     scopes: Vec<Vec<LocalId>>,
-    /// How many scopes are open around the innermost loop or block that a jump can leave.
-    around_target: usize,
-    /// What the changed variables were before.
-    changes: Vec<(LocalId, Flow)>,
-    awaited: Vec<Extent>,
+    is_open: Vec<bool>,
+    targets: Vec<Target>,
+    /// Where values are written to the variables.
+    written: Vec<Ranges>,
+    awaited: Vec<Places>,
 }
 
 /// What a coroutine keeps while it waits, with the parts of the body that need each.
 pub(super) struct Kept {
-    pub variables: Vec<(LocalId, Extent)>,
+    pub variables: Vec<(LocalId, Places)>,
     /// The futures for which it waits, by the places.
-    pub awaited: Vec<Extent>,
+    pub awaited: Vec<Places>,
     /// The captures and the parameters, which the state has anyway.
-    pub captures: Vec<Extent>,
+    pub captures: Vec<Places>,
 }
 
 pub(super) fn kept(sema: &Sema, f: &HirFn, meta: &HirAsyncMeta) -> Kept {
-    let mut uses = Uses {
+    let count = f.locals.len();
+    let mut text = Text {
         sema,
-        epoch: 0,
-        last_epoch: 0,
-        is_reached: true,
+        stretches: Vec::new(),
+        here: None,
         now: 0,
         waited: 0,
-        variables: alloc::vec![Variable::default(); f.locals.len()],
+        waits: Vec::new(),
+        in_force: Vec::new(),
         scopes: alloc::vec![Vec::new()],
-        around_target: 0,
-        changes: Vec::new(),
-        awaited: alloc::vec![Extent::default(); meta.await_points.len()],
+        is_open: alloc::vec![false; count],
+        targets: Vec::new(),
+        written: alloc::vec![Vec::new(); count],
+        awaited: alloc::vec![Places::default(); meta.await_points.len()],
     };
+    text.start();
     for (id, _) in &meta.capture_locals {
-        uses.capture(*id);
-    }
-    for cleanup in &f.cleanups {
-        cleanup.block.any(&mut |e| {
-            if let HirExprKind::If { cond, .. } = &e.kind
-                && let HirExprKind::Local(id) = cond.kind
-            {
-                uses.variable(id).is_tested = true;
-            }
-            false
-        });
+        text.is_open[id.0 as usize] = true;
+        text.written[id.0 as usize].push((0, 0));
     }
     if !meta.await_points.is_empty() {
-        uses.block(&f.body);
+        text.block(&f.body, None);
     }
-    let whole = Extent {
-        from: 0,
-        to: uses.now,
-    };
-    let needed = |v: &Variable| {
-        let ends = !v.is_unscoped && !(v.is_capture && v.was_borrowed);
-        v.needed.filter(|_| ends).unwrap_or(whole)
-    };
+    text.leave();
+    let flow = Flow::of(&text.stretches, &f.cleanups);
+    let mut kept = flow.kept(&text.waits);
     let of_state = [meta.self_local, meta.cx_local];
-    let kept = f.locals.iter().zip(&uses.variables);
-    let kept = kept.filter(|(l, v)| v.is_kept && !v.is_capture && !of_state.contains(&l.id));
-    let variables = kept.map(|(l, v)| (l.id, needed(v))).collect();
-    let captures = meta.capture_locals.iter();
-    let captures = captures.map(|(id, _)| needed(&uses.variables[id.0 as usize]));
+    let captures = meta.capture_locals.iter().map(|c| c.0);
+    of_state
+        .into_iter()
+        .chain(captures.clone())
+        .for_each(|id| kept.remove(id.0));
+    let variables: Vec<u32> = kept.iter().collect();
+    captures.clone().for_each(|id| _ = kept.insert(id.0));
+    let needed = flow.places(text.written, &text.stretches, &text.in_force, &kept);
+    let mut needed = needed.into_iter().map(Some).collect::<Vec<_>>();
+    let mut of = |id: u32| needed[id as usize].take().unwrap_or_default();
     Kept {
-        variables,
-        captures: captures.collect(),
-        awaited: uses.awaited,
+        variables: variables
+            .into_iter()
+            .map(|id| (LocalId(id), of(id)))
+            .collect(),
+        captures: captures.map(|id| of(id.0)).collect(),
+        awaited: text.awaited,
     }
 }
 
-fn waits(b: &HirBlock) -> bool {
-    b.any(&mut |e| matches!(e.kind, HirExprKind::Await(_)))
-}
+impl Text<'_> {
+    /// Begins a stretch that no other one leads to.
+    fn start(&mut self) {
+        let (first, last) = (self.now + 1, self.now);
+        let (acts, next) = (Vec::new(), Vec::new());
+        self.here = Some(self.stretches.len());
+        self.stretches.push(Stretch {
+            first,
+            last,
+            acts,
+            next,
+        });
+    }
 
-impl Uses<'_> {
-    fn variable(&mut self, id: LocalId) -> &mut Variable {
-        &mut self.variables[id.0 as usize]
+    /// Ends the present stretch.
+    fn leave(&mut self) -> Option<usize> {
+        let here = self.here.take()?;
+        self.stretches[here].last = self.now;
+        Some(here)
+    }
+
+    /// Goes on behind the stretches `from`. No path leads here if there are none.
+    fn after(&mut self, from: &[usize]) {
+        self.leave();
+        if !from.is_empty() {
+            self.start();
+        }
+        for &i in from {
+            self.stretches[i].next.extend(self.here);
+        }
+    }
+
+    /// Paths leave here, to go on behind the stretches in `to`.
+    fn fork(&mut self, to: &mut Vec<usize>) {
+        if let Some(here) = self.leave() {
+            to.push(here);
+            self.after(&[here]);
+        }
     }
 
     fn step(&mut self) -> u32 {
@@ -186,440 +185,416 @@ impl Uses<'_> {
         self.now + 1
     }
 
-    fn new_epoch(&mut self) {
-        self.last_epoch += 1;
-        self.epoch = self.last_epoch;
+    fn act(&mut self, id: LocalId, act: Act) {
+        let at = self.step();
+        if let Some(here) = self.here {
+            self.stretches[here].acts.push((at, id, act));
+        }
     }
 
-    fn change(&mut self, id: LocalId, flow: Flow) {
-        if !self.is_reached {
+    /// The variable gets a value that was written at `written`.
+    fn set(&mut self, id: LocalId, written: &[(u32, u32)]) {
+        self.act(id, Act::Set);
+        let Some(here) = self.here else {
             return;
-        }
-        let before = core::mem::replace(&mut self.variable(id).flow, flow);
-        if before != flow {
-            self.changes.push((id, before));
-        }
-    }
-
-    /// The variable has its value from the beginning.
-    fn capture(&mut self, id: LocalId) {
-        *self.variable(id) = Variable {
-            flow: Flow {
-                seen: Some(self.epoch),
-                is_borrowed: false,
-            },
-            declared: Declared::Inside(0),
-            is_capture: true,
-            needed: Some(Extent::default()),
-            ..Variable::default()
         };
-        self.scopes[0].push(id);
+        let since = written.last().map_or(self.now, |range| range.1);
+        let since = since.max(self.stretches[here].first);
+        let of_variable = &mut self.written[id.0 as usize];
+        of_variable.extend(written);
+        of_variable.push((since, self.now));
     }
 
-    /// The variable is needed from `from` to here.
-    fn needs(&mut self, id: LocalId, from: u32) {
-        let to = self.now;
-        let v = self.variable(id);
-        let n = v.needed.unwrap_or(Extent { from, to });
-        v.needed = Some(Extent {
-            from: n.from.min(from),
-            to: n.to.max(to),
-        });
-        if v.declared == Declared::Never {
-            (v.declared, v.is_unscoped) = (Declared::Inside(0), true);
-            self.scopes[0].push(id);
+    /// Notes that a value can be written from `from` to here.
+    fn note(&self, to: Option<&mut Ranges>, from: u32) {
+        if let Some(to) = to
+            && self.here.is_some()
+        {
+            to.push((from, self.now.max(from)));
         }
     }
 
-    fn used(&mut self, id: LocalId) {
-        let (now, epoch) = (self.step(), self.epoch);
-        self.needs(id, now);
-        let v = self.variable(id);
-        v.is_kept |= v.flow.seen.is_some_and(|seen| seen != epoch);
-        let mut flow = v.flow;
-        flow.seen = Some(epoch);
-        self.change(id, flow);
+    fn lend(&mut self, place: &HirExpr) {
+        if let Some(id) = variable_of(place) {
+            self.act(id, Act::Lend);
+        }
     }
 
-    /// The variable gets a value here, whatever it had before. It can be written from `from` on.
-    fn set(&mut self, id: LocalId, from: u32) {
-        self.needs(id, from);
-        let mut flow = self.variable(id).flow;
-        flow.seen = Some(self.epoch);
-        self.change(id, flow);
-    }
-
-    /// The variables of `p` are declared here. If they get values, these can be written from
-    /// `from` on.
-    fn declared(&mut self, p: &HirPat, from: Option<u32>) {
-        self.step();
-        let depth = self.scopes.len() - 1;
+    /// The variables of `p` are declared here, and get values that were written at `written`.
+    fn declared(&mut self, p: &HirPat, written: Option<&[(u32, u32)]>) {
         for id in p.variables() {
             // It is declared where its scope begins, and again where it gets a value.
-            if !matches!(self.variable(id).declared, Declared::Inside(_)) {
-                self.variable(id).declared = Declared::Inside(depth);
-                self.scopes[depth].push(id);
-                let is_borrowed = self.variable(id).is_tested;
-                self.variable(id).was_borrowed |= is_borrowed;
-                let seen = None;
-                self.change(id, Flow { seen, is_borrowed });
+            let is_open = core::mem::replace(&mut self.is_open[id.0 as usize], true);
+            if !is_open && let Some(scope) = self.scopes.last_mut() {
+                scope.push(id);
             }
-            from.into_iter().for_each(|from| self.set(id, from));
+            match written {
+                Some(written) => self.set(id, written),
+                None if is_open => {}
+                None => self.act(id, Act::Set),
+            }
         }
     }
 
-    /// Visits what `f` does as a scope.
-    fn scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+    /// Visits a scope, and returns the variables that it declares.
+    fn scope(&mut self, f: impl FnOnce(&mut Self)) -> Vec<LocalId> {
         self.scopes.push(Vec::new());
-        let r = f(self);
-        let now = self.step();
-        for id in self.scopes.pop().unwrap_or_default() {
-            if self.variable(id).was_borrowed {
-                self.needs(id, now);
-            }
-            self.variable(id).declared = Declared::Before;
-        }
-        r
-    }
-
-    /// Something keeps the address of the place `e`.
-    fn borrowed(&mut self, e: &HirExpr) {
-        if let Some(id) = variable_of(e) {
-            self.variable(id).was_borrowed = true;
-            let mut flow = self.variable(id).flow;
-            flow.is_borrowed = true;
-            self.change(id, flow);
-        }
-    }
-
-    fn wait(&mut self) {
-        for id in self.scopes.iter().flatten() {
-            let v = &mut self.variables[id.0 as usize];
-            v.is_kept |= v.flow.is_borrowed;
-        }
-        self.new_epoch();
-    }
-
-    /// A path leaves the main line here and changes nothing.
-    fn leaves(&self, paths: &mut Paths) {
-        if self.is_reached {
-            paths.ends.push(End {
-                epoch: self.epoch,
-                from: self.changes.len(),
-                changed: BTreeMap::new(),
-            });
-        }
-    }
-
-    /// Visits a path that leaves the main line here, and goes back to it.
-    fn path<R>(&mut self, paths: &mut Paths, f: impl FnOnce(&mut Self) -> R) -> R {
-        let (from, start, is_reached) = (self.changes.len(), self.epoch, self.is_reached);
-        let r = f(self);
-        let mut changed = BTreeMap::new();
-        for (id, before) in self.changes.split_off(from).into_iter().rev() {
-            let v = &mut self.variables[id.0 as usize];
-            changed.entry(id).or_insert(v.flow);
-            v.flow = before;
-        }
-        if self.is_reached {
-            let epoch = self.epoch;
-            paths.ends.push(End {
-                epoch,
-                from,
-                changed,
-            });
-        } else {
-            let (variables, target) = (&self.variables, self.around_target);
-            let is_around = |id: LocalId| {
-                let declared = variables[id.0 as usize].declared;
-                matches!(declared, Declared::Inside(depth) if depth < target)
-            };
-            paths
-                .left
-                .extend(changed.into_iter().filter(|(id, _)| is_around(*id)));
-        }
-        (self.epoch, self.is_reached) = (start, is_reached);
-        r
-    }
-
-    /// Goes on where the paths meet, and not on the main line.
-    fn join(&mut self, paths: Paths) {
-        let Paths { ends, left } = paths;
-        let first = ends.iter().map(|end| end.from).min();
-        let first = first.unwrap_or(self.changes.len());
-        // What the main line changed since a path left it.
-        let main = self.changes[first..].to_vec();
-        self.is_reached = !ends.is_empty();
-        if ends.iter().any(|end| end.epoch != self.epoch) {
-            self.new_epoch();
-        }
-        let present = self.epoch;
-        let of_ends = ends.iter().flat_map(|end| end.changed.keys());
-        let ids: BTreeSet<LocalId> = of_ends.chain(main.iter().map(|c| &c.0)).copied().collect();
-        for id in ids {
-            let now = self.variable(id).flow;
-            let at_end = |end: &End| {
-                let mut flow = end.changed.get(&id).copied().unwrap_or_else(|| {
-                    let mut later = main[end.from - first..].iter();
-                    later.find(|c| c.0 == id).map_or(now, |c| c.1)
-                });
-                if flow.seen == Some(end.epoch) {
-                    flow.seen = Some(present);
-                }
-                flow
-            };
-            if let Some(flow) = ends.iter().map(at_end).reduce(Flow::or) {
-                self.change(id, flow);
-            }
-        }
-        self.can_have_changed(left);
-    }
-
-    fn can_have_changed(&mut self, variables: Vec<(LocalId, Flow)>) {
-        for (id, flow) in variables {
-            let flow = self.variable(id).flow.or(flow);
-            self.change(id, flow);
-        }
-    }
-
-    /// Visits something that only some paths evaluate.
-    fn perhaps(&mut self, f: impl FnOnce(&mut Self)) {
-        let mut paths = Paths::default();
-        self.leaves(&mut paths);
-        self.path(&mut paths, f);
-        self.join(paths);
-    }
-
-    /// Visits a loop or a block that a jump can leave.
-    fn target(&mut self, f: impl FnOnce(&mut Self)) {
-        let (before, is_reached) = (self.last_epoch, self.is_reached);
-        let open = self.scopes.len();
-        let around = core::mem::replace(&mut self.around_target, open);
         f(self);
-        (self.around_target, self.is_reached) = (around, is_reached);
-        if self.last_epoch != before {
-            self.new_epoch();
+        let ids = self.scopes.pop().unwrap_or_default();
+        self.end(&ids);
+        for id in &ids {
+            self.is_open[id.0 as usize] = false;
+        }
+        ids
+    }
+
+    fn end(&mut self, ids: &[LocalId]) {
+        ids.iter().for_each(|id| self.act(*id, Act::End));
+    }
+
+    fn target(&mut self, label: LabelId, head: Option<usize>) {
+        self.targets.push(Target {
+            label,
+            depth: self.scopes.len(),
+            head,
+            left: Vec::new(),
+            value: Vec::new(),
+        });
+    }
+
+    /// Goes on behind the innermost target, whose value can be written at `to`.
+    fn behind(&mut self, to: Option<&mut Ranges>) {
+        let here = self.leave();
+        let Some(mut target) = self.targets.pop() else {
+            return;
+        };
+        target.left.extend(here);
+        self.after(&target.left);
+        if let Some(to) = to {
+            to.append(&mut target.value);
         }
     }
 
-    fn block(&mut self, b: &HirBlock) {
-        self.block_into(b);
+    /// Leaves the scopes in the target `label`. Returns the present stretch and the target.
+    fn jump(&mut self, label: LabelId) -> (Option<usize>, &mut Target) {
+        let at = self.targets.iter().rposition(|t| t.label == label);
+        let at = at.expect("a jump names a block around it");
+        let open = self.scopes[self.targets[at].depth..].concat();
+        self.end(&open);
+        (self.leave(), &mut self.targets[at])
     }
 
-    /// Visits a block, and returns where its value can be written first.
-    fn block_into(&mut self, b: &HirBlock) -> u32 {
+    /// Visits a block, and notes in `to` where its value can be written.
+    fn block(&mut self, b: &HirBlock, to: Option<&mut Ranges>) {
         self.scope(|s| {
             b.stmts.iter().for_each(|stmt| s.statement(stmt));
-            match &b.tail {
-                Some(e) => s.expr_into(e),
-                None => s.next(),
+            if let Some(e) = &b.tail {
+                s.expr(e, to);
             }
-        })
+        });
     }
 
     fn statement(&mut self, stmt: &HirStmt) {
+        let mut written = Vec::new();
         match stmt {
             HirStmt::Let { pat, init, .. } => {
-                let from = init.as_ref().map(|e| self.matched(e, pat));
-                self.declared(pat, from);
+                if let Some(e) = init {
+                    self.expr(e, Some(&mut written));
+                    if pat.borrows() {
+                        self.lend(e);
+                    }
+                }
+                self.declared(pat, init.is_some().then_some(&written));
             }
             HirStmt::LetElse(l) => {
-                let from = self.matched(&l.init, &l.pat);
-                let mut paths = Paths::default();
-                self.path(&mut paths, |s| s.block(&l.otherwise));
-                self.can_have_changed(paths.left);
-                self.declared(&l.pat, Some(from));
+                self.expr(&l.init, Some(&mut written));
+                let here = Vec::from_iter(self.leave());
+                self.after(&here);
+                self.block(&l.otherwise, None);
+                self.after(&here);
+                if l.pat.borrows() {
+                    self.lend(&l.init);
+                }
+                self.declared(&l.pat, Some(&written));
             }
-            HirStmt::Expr { expr, .. } => self.expr(expr),
-            HirStmt::Cleanup(_) => {}
+            HirStmt::Expr { expr, .. } => self.expr(expr, None),
+            HirStmt::Cleanup(id) => self.enter(*id),
         }
     }
 
-    /// Visits the value `e` that `p` takes apart, and returns where its parts can be written
-    /// first.
-    fn matched(&mut self, e: &HirExpr, p: &HirPat) -> u32 {
-        if p.borrows() {
-            self.borrowed(e);
+    fn cleanup(&self) -> Option<CleanupId> {
+        self.in_force.last().and_then(|f| f.0)
+    }
+
+    fn enter(&mut self, id: Option<CleanupId>) {
+        if self.cleanup() != id {
+            self.in_force.push((id, self.next()));
         }
-        self.expr_into(e)
     }
 
-    fn expr(&mut self, e: &HirExpr) {
-        self.expr_into(e);
+    /// Visits an expression, and notes in `to` where its value can be written. While the
+    /// coroutine waits, a value that is not complete is in variables.
+    fn expr(&mut self, e: &HirExpr, to: Option<&mut Ranges>) {
+        self.parts_of(e, to.filter(|_| e.ty != TY_NEVER));
+        // An address of a place with this type can be taken.
+        if e.ty == TY_NEVER && !e.is_place() {
+            self.leave();
+        }
     }
 
-    /// Visits an expression, and returns where its value can be written first to the place that
-    /// is its destination. While the coroutine waits, a value that is not complete is in
-    /// variables.
-    fn expr_into(&mut self, e: &HirExpr) -> u32 {
-        let from = self.value(e);
-        self.is_reached &= e.ty != TY_NEVER;
-        from
-    }
-
-    fn value(&mut self, e: &HirExpr) -> u32 {
-        let (start, waited) = (self.next(), self.waited);
+    fn parts_of(&mut self, e: &HirExpr, mut to: Option<&mut Ranges>) {
+        use HirExprKind as K;
+        let (from, waited) = (self.next(), self.waited);
         match &e.kind {
-            HirExprKind::Local(id) => {
-                self.used(*id);
-                return start;
+            K::Local(id) => self.act(*id, Act::Use),
+            K::Assign { lhs, rhs } if let K::Local(id) = lhs.kind => {
+                let mut written = Vec::new();
+                self.expr(rhs, Some(&mut written));
+                return self.set(id, &written);
             }
-            HirExprKind::Assign { lhs, rhs } if let HirExprKind::Local(id) = lhs.kind => {
-                let from = self.expr_into(rhs);
-                self.step();
-                self.set(id, from);
-                return start;
-            }
-            HirExprKind::Await(a) => {
-                let from = self.expr_into(&a.into_fut);
-                self.wait();
+            K::Await(a) => {
+                let mut place = Vec::new();
+                self.expr(&a.into_fut, Some(&mut place));
+                let (at, around) = (self.step(), self.cleanup());
+                let here = Vec::from_iter(self.leave());
+                self.waits.extend(here.iter().map(|&i| (i, around)));
                 // Nothing follows this.
-                self.path(&mut Paths::default(), |s| s.block(&a.cancel));
-                let to = self.step();
-                self.awaited[a.await_idx as usize] = Extent { from, to };
+                self.after(&here);
+                self.block(&a.cancel, None);
+                self.after(&here);
+                self.enter(around);
+                place.push((at, self.step()));
+                self.awaited[a.await_idx as usize] = place.into();
                 self.waited = self.step();
-                return self.waited;
+                return self.note(to, self.waited);
             }
-            HirExprKind::Block {
+            K::Block {
                 label_id: None,
                 block,
-            } => return self.block_into(block),
-            HirExprKind::Block { block, .. } => {
-                self.target(|s| s.block(block));
-                return start;
+            } => return self.block(block, to),
+            K::Block {
+                label_id: Some(label),
+                block,
+            } => {
+                let around = self.cleanup();
+                self.target(*label, None);
+                self.block(block, to.as_deref_mut());
+                self.behind(to);
+                return self.enter(around);
             }
-            HirExprKind::Loop { body, .. } => {
-                self.target(|s| s.turns(body));
-                return start;
+            K::Loop { label_id, body } => {
+                let (before, around) = (Vec::from_iter(self.leave()), self.cleanup());
+                self.after(&before);
+                let head = self.here;
+                self.target(*label_id, head);
+                self.block(body, None);
+                if let Some(here) = self.leave() {
+                    self.stretches[here].next.extend(head);
+                }
+                self.behind(to);
+                return self.enter(around);
             }
-            HirExprKind::Then(t) => {
-                let from = self.expr_into(&t.value);
-                self.block(&t.last);
-                return from;
+            K::Break { label_id, value } => {
+                let mut written = Vec::new();
+                if let Some(e) = value {
+                    self.expr(e, Some(&mut written));
+                }
+                let (here, target) = self.jump(*label_id);
+                target.left.extend(here);
+                target.value.append(&mut written);
+                return;
             }
-            HirExprKind::Scope(e) | HirExprKind::Extended(e) => return self.expr_into(e),
-            HirExprKind::If {
+            K::Continue { label_id } => {
+                let (here, target) = self.jump(*label_id);
+                let head = target.head;
+                if let Some(here) = here {
+                    self.stretches[here].next.extend(head);
+                }
+                return;
+            }
+            K::Then(t) => {
+                self.expr(&t.value, to.as_deref_mut());
+                let last = self.next();
+                self.block(&t.last, None);
+                self.is_read(&t.value);
+                return self.note(to, last);
+            }
+            K::Scope(e) | K::Extended(e) => return self.expr(e, to),
+            K::If {
                 cond,
                 then_blk,
                 else_expr,
             } => {
-                let (mut paths, mut fails) = (Paths::default(), Paths::default());
-                let from = self.scope(|s| {
+                let (mut fails, around) = (Vec::new(), self.cleanup());
+                let ids = self.scope(|s| {
                     s.condition(cond, &mut fails);
-                    s.path(&mut paths, |s| s.block_into(then_blk))
+                    s.block(then_blk, to.as_deref_mut());
                 });
-                self.join(fails);
-                let other = self.path(&mut paths, |s| Some(s.expr_into(else_expr.as_ref()?)));
-                self.join(paths);
-                return other.map_or(from, |other| from.min(other));
+                let mut done = Vec::from_iter(self.leave());
+                self.after(&fails);
+                self.enter(around);
+                self.end(&ids);
+                if let Some(e) = else_expr {
+                    self.expr(e, to);
+                }
+                done.extend(self.leave());
+                self.after(&done);
+                return self.enter(around);
             }
-            HirExprKind::Let(l) => {
-                let from = self.matched(&l.scrutinee, &l.pat);
-                self.perhaps(|s| {
-                    s.declared(&l.pat, Some(from));
-                    s.block(&l.then);
-                });
-                return start;
+            K::Let(_) => {
+                let mut done = Vec::new();
+                self.condition(e, &mut done);
+                done.extend(self.leave());
+                self.after(&done);
             }
-            HirExprKind::Binary {
+            K::Binary {
                 op: BinOpKind::LogAnd | BinOpKind::LogOr,
                 lhs,
                 rhs,
             } => {
-                self.expr(lhs);
-                self.perhaps(|s| s.expr(rhs));
-                return start;
+                let mut done = Vec::new();
+                self.expr(lhs, None);
+                self.fork(&mut done);
+                self.expr(rhs, None);
+                done.extend(self.leave());
+                self.after(&done);
             }
-            HirExprKind::Match(m) => return self.match_expr(m).unwrap_or(start),
-            HirExprKind::Unary { op, expr } if op.is_borrow() => self.borrowed(expr),
+            K::Match(m) => return self.match_expr(m, to),
             // A destructor does not keep the address.
-            HirExprKind::CallDirect { callee, args }
-                if self.sema.drop_glue_fn_ids.contains(callee) =>
-            {
+            K::CallDirect { callee, args } if self.sema.drop_glue_fn_ids.contains(callee) => {
                 args.iter().for_each(|a| self.dropped(a));
-                return start;
             }
-            _ => {}
+            K::InlineAsm(a) => {
+                e.each_part(&mut |part| {
+                    if let HirPart::Expr(e) = part {
+                        self.expr(e, None);
+                    }
+                });
+                let (here, around) = (Vec::from_iter(self.leave()), self.cleanup());
+                let mut done = here.clone();
+                for label in &a.labels {
+                    self.after(&here);
+                    self.block(label, None);
+                    done.extend(self.leave());
+                    self.enter(around);
+                }
+                self.after(&done);
+            }
+            _ => {
+                if let K::Unary { op, expr } = &e.kind
+                    && op.is_borrow()
+                {
+                    self.lend(expr);
+                }
+                let mut parts = Vec::new();
+                e.each_part(&mut |part| match part {
+                    HirPart::Expr(e) => {
+                        self.expr(e, None);
+                        parts.push(e);
+                    }
+                    HirPart::Block(_) | HirPart::Pat(_) => {
+                        unreachable!("only what is above has branches and names")
+                    }
+                });
+                // An operand can be read when all of them are evaluated.
+                if parts.len() > 1 {
+                    parts.into_iter().for_each(|e| self.is_read(e));
+                }
+            }
         }
-        e.each_part(&mut |part| match part {
-            HirPart::Expr(e) => self.expr(e),
-            HirPart::Block(b) => self.block(b),
-            HirPart::Pat(p) => self.declared(p, Some(start)),
-        });
         // A function writes its result when all arguments are known.
-        match self.waited != waited && e.is_call() {
-            true => self.waited,
-            false => start,
+        let is_later = self.waited != waited && e.is_call();
+        self.note(to, if is_later { self.waited } else { from });
+    }
+
+    /// The value of `e`, which was evaluated before, is read here.
+    fn is_read(&mut self, e: &HirExpr) {
+        let is_scalar = matches!(
+            self.sema.types.get(e.ty),
+            TypeKind::Unit
+                | TypeKind::Bool
+                | TypeKind::Char
+                | TypeKind::Int(_)
+                | TypeKind::Float(_)
+        );
+        if let Some(id) = source_of(e).filter(|_| !is_scalar) {
+            self.act(id, Act::Use);
         }
     }
 
-    /// Visits a condition, and notes the paths on which it does not hold.
-    fn condition(&mut self, e: &HirExpr, fails: &mut Paths) {
+    /// Visits a condition, and adds the stretches after which it does not hold to `fails`.
+    fn condition(&mut self, e: &HirExpr, fails: &mut Vec<usize>) {
         match &e.kind {
             HirExprKind::Binary { op, lhs, rhs } if *op == BinOpKind::LogAnd => {
                 self.condition(lhs, fails);
                 self.condition(rhs, fails);
             }
             HirExprKind::Let(l) => {
-                let from = self.matched(&l.scrutinee, &l.pat);
-                self.leaves(fails);
-                self.declared(&l.pat, Some(from));
-                self.block(&l.then);
+                let mut written = Vec::new();
+                self.expr(&l.scrutinee, Some(&mut written));
+                self.fork(fails);
+                if l.pat.borrows() {
+                    self.lend(&l.scrutinee);
+                }
+                self.declared(&l.pat, Some(&written));
+                self.block(&l.then, None);
             }
             HirExprKind::Scope(e) | HirExprKind::Extended(e) => self.condition(e, fails),
+            HirExprKind::Block {
+                label_id: None,
+                block,
+            } if let Some(e) = &block.tail => {
+                block.stmts.iter().for_each(|s| self.statement(s));
+                self.condition(e, fails);
+            }
             _ => {
-                self.expr(e);
-                self.leaves(fails);
+                self.expr(e, None);
+                self.fork(fails);
             }
         }
     }
 
-    /// The body of a loop. What one turn leaves, the next one can use.
-    fn turns(&mut self, body: &HirBlock) {
-        let (start, waited, is_reached) = (self.step(), self.waited, self.is_reached);
-        if waits(body) {
-            self.block(body);
-            (self.now, self.waited, self.is_reached) = (start, waited, is_reached);
-            // The turn can have ended at several places.
-            self.new_epoch();
-        }
-        self.block(body);
-        let end = self.step();
-        for id in self.scopes.iter().flatten() {
-            let needed = &mut self.variables[id.0 as usize].needed;
-            if let Some(needed) = needed.as_mut().filter(|n| n.to >= start) {
-                (needed.from, needed.to) = (needed.from.min(start), end);
-            }
-        }
-    }
-
-    fn match_expr(&mut self, m: &HirMatch) -> Option<u32> {
-        if m.arms.iter().any(|a| a.pat.borrows()) {
-            self.borrowed(&m.scrutinee);
-        }
-        self.expr(&m.scrutinee);
-        let of = variable_of(&m.scrutinee);
-        let (mut paths, mut first) = (Paths::default(), None);
+    fn match_expr(&mut self, m: &HirMatch, mut to: Option<&mut Ranges>) {
+        self.expr(&m.scrutinee, None);
+        let (of, around) = (variable_of(&m.scrutinee), self.cleanup());
+        let (mut next, mut done) = (Vec::from_iter(self.leave()), Vec::new());
+        let mut before = Vec::new();
         for arm in &m.arms {
-            let from = self.scope(|s| {
-                let start = s.next();
-                s.declared(&arm.pat, Some(start));
+            self.after(&next);
+            self.end(&before);
+            next.clear();
+            self.fork(&mut next);
+            before = self.scope(|s| {
+                let from = s.next();
+                if arm.pat.borrows() {
+                    s.lend(&m.scrutinee);
+                }
+                s.declared(&arm.pat, Some(&[(from, from)]));
                 // The names of the arm get the parts of the value one by one.
-                of.iter().for_each(|&id| s.needs(id, start));
+                of.into_iter().for_each(|id| s.act(id, Act::Use));
                 // The next arms can follow the guard.
-                arm.guard.iter().for_each(|e| s.expr(e));
-                s.path(&mut paths, |s| s.expr_into(&arm.body))
+                if let Some(guard) = &arm.guard {
+                    s.condition(guard, &mut next);
+                }
+                s.enter(around);
+                s.expr(&arm.body, to.as_deref_mut());
+                let is_dropped = |p: &HirPat| {
+                    let by_drop = BindBy::Dropped;
+                    matches!(p.kind, HirPatKind::Binding { by, .. } if by == by_drop)
+                };
+                let of = of.filter(|_| arm.pat.any(&mut |p| is_dropped(p)));
+                of.into_iter().for_each(|id| s.act(id, Act::Use));
             });
-            first = Some(first.map_or(from, |first: u32| first.min(from)));
+            done.extend(self.leave());
+            self.enter(around);
         }
-        self.join(paths);
-        first
+        self.after(&done);
     }
 
     fn dropped(&mut self, e: &HirExpr) {
         match &e.kind {
             HirExprKind::Cast { expr } | HirExprKind::Unary { expr, .. } => self.dropped(expr),
-            _ => self.expr(e),
+            _ => self.expr(e, None),
         }
     }
 }
@@ -632,5 +607,19 @@ fn variable_of(e: &HirExpr) -> Option<LocalId> {
         | HirExprKind::UnionField { base, .. }
         | HirExprKind::Index { base, .. } => variable_of(base),
         _ => None,
+    }
+}
+
+/// The variable that can still have the value of `e` after its evaluation.
+fn source_of(e: &HirExpr) -> Option<LocalId> {
+    match &e.kind {
+        HirExprKind::Move(e)
+        | HirExprKind::Transmute(e)
+        | HirExprKind::Scope(e)
+        | HirExprKind::Extended(e)
+        | HirExprKind::Cast { expr: e } => source_of(e),
+        HirExprKind::Then(t) => source_of(&t.value),
+        HirExprKind::Block { block, .. } => source_of(block.tail.as_ref()?),
+        _ => variable_of(e),
     }
 }

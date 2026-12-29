@@ -3,7 +3,7 @@
 use super::*;
 
 /// A set of numbers.
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Bits(Vec<u64>);
 
 impl Bits {
@@ -21,6 +21,27 @@ impl Bits {
         let bit = 1 << (i % 64);
         let is_new = self.0[at] & bit == 0;
         self.0[at] |= bit;
+        is_new
+    }
+
+    pub fn remove(&mut self, i: u32) {
+        if let Some(word) = self.0.get_mut(i as usize / 64) {
+            *word &= !(1 << (i % 64));
+        }
+    }
+
+    /// Adds those in `other` that are not in `except`. True if one was not in the set.
+    pub fn add(&mut self, other: &Bits, except: Option<&Bits>) -> bool {
+        if self.0.len() < other.0.len() {
+            self.0.resize(other.0.len(), 0);
+        }
+        let mut is_new = false;
+        for (i, (word, other)) in self.0.iter_mut().zip(&other.0).enumerate() {
+            let except = except.and_then(|e| e.0.get(i)).copied().unwrap_or(0);
+            let more = other & !except & !*word;
+            is_new |= more != 0;
+            *word |= more;
+        }
         is_new
     }
 

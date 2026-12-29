@@ -71,17 +71,42 @@ pub enum Parts {
     Variants(Vec<EnumVariantInfo>),
 }
 
-/// The part of the body of a coroutine, by numbers in the order of the text, that needs
-/// something of the state. Both ends belong to it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Extent {
-    pub from: u32,
-    pub to: u32,
+/// Parts of the body of a coroutine by numbers in the order of the text, each from its first
+/// place to its last one. They neither overlap nor touch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Places(Vec<(u32, u32)>);
+
+impl From<Vec<(u32, u32)>> for Places {
+    fn from(mut parts: Vec<(u32, u32)>) -> Self {
+        parts.sort_unstable();
+        parts.dedup_by(|next, part| {
+            let touches = next.0 <= part.1.saturating_add(1);
+            if touches {
+                part.1 = part.1.max(next.1);
+            }
+            touches
+        });
+        Self(parts)
+    }
 }
 
-impl Extent {
-    fn meets(self, other: Extent) -> bool {
-        self.from <= other.to && other.from <= self.to
+impl Places {
+    pub fn parts(&self) -> &[(u32, u32)] {
+        &self.0
+    }
+
+    fn meet(&self, other: &Places) -> bool {
+        let (mut i, mut j) = (0, 0);
+        while let (Some(a), Some(b)) = (self.0.get(i), other.0.get(j)) {
+            if a.0 <= b.1 && b.0 <= a.1 {
+                return true;
+            }
+            match a.1 < b.1 {
+                true => i += 1,
+                false => j += 1,
+            }
+        }
+        false
     }
 }
 
@@ -89,9 +114,9 @@ impl Extent {
 #[derive(Debug, Clone, Default)]
 pub struct Frame {
     /// The parts of the body that need the fields after the number.
-    pub captured: Vec<Extent>,
+    pub captured: Vec<Places>,
     /// The variables and the futures, with the parts of the body that need them.
-    pub kept: Vec<(TypeId, Extent)>,
+    pub kept: Vec<(TypeId, Places)>,
     /// The places of `kept`. What is never needed at the same time can share memory.
     pub offsets: Vec<u64>,
 }
@@ -213,7 +238,7 @@ impl TypeTable {
     }
 
     /// Tells what the coroutine with the state `id` keeps while it waits.
-    pub fn set_frame(&mut self, id: TypeId, captured: Vec<Extent>, kept: Vec<(TypeId, Extent)>) {
+    pub fn set_frame(&mut self, id: TypeId, captured: Vec<Places>, kept: Vec<(TypeId, Places)>) {
         let offsets = Vec::new();
         let frame = Frame {
             captured,
@@ -729,35 +754,32 @@ impl TypeTable {
     /// Adds the frame of a coroutine to its `fields`. The large things come first, each at the
     /// lowest place that is free in all of the part that needs it.
     fn place_frame(&self, fields: &[TypeId], p: &mut Placed, frame: &mut Frame) {
-        let whole = Extent {
-            from: 0,
-            to: u32::MAX,
-        };
-        let needed = core::iter::once(whole).chain(frame.captured.iter().copied());
-        let needed = needed.chain(core::iter::repeat(whole));
+        let whole = Places(alloc::vec![(0, u32::MAX)]);
+        let needed = core::iter::once(&whole).chain(&frame.captured);
+        let needed = needed.chain(core::iter::repeat(&whole));
         let of_field = |((&ty, &at), needed)| (at, at + self.size_of(ty), needed);
         let fields = fields.iter().zip(&p.offsets).zip(needed);
         let mut placed: Vec<_> = fields.map(of_field).collect();
         placed.retain(|(from, to, _)| from != to);
         placed.sort_by_key(|part| part.0);
-        frame.offsets = alloc::vec![0; frame.kept.len()];
+        let mut offsets = alloc::vec![0; frame.kept.len()];
         let size = |i: usize| self.size_of(frame.kept[i].0);
         let align = |i: usize| self.align_of(frame.kept[i].0);
         let mut order: Vec<usize> = (0..frame.kept.len()).collect();
         order.sort_by_key(|&i| (Reverse(size(i)), Reverse(align(i))));
         for i in order {
             p.align = p.align.max(align(i));
-            let (size, needed) = (size(i), frame.kept[i].1);
+            let (size, needed) = (size(i), &frame.kept[i].1);
             let mut at = 0u64;
             for &(from, to, other) in &placed {
                 if at.saturating_add(size) <= from {
                     break;
                 }
-                if to > at && needed.meets(other) {
+                if to > at && needed.meet(other) {
                     at = align_up(to, align(i));
                 }
             }
-            frame.offsets[i] = at;
+            offsets[i] = at;
             let end = at.saturating_add(size);
             p.end = p.end.max(end);
             if size != 0 {
@@ -766,6 +788,7 @@ impl TypeTable {
             }
         }
         p.size = align_up(p.end, p.align);
+        frame.offsets = offsets;
     }
 
     /// Whether the type, whose fields have layouts, has no value.

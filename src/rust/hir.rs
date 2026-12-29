@@ -16,7 +16,7 @@ use super::ast::{BinOpKind, UnaryOp};
 use super::links::{Import, NativeLink};
 use super::names;
 use super::span::{SourceMap, Span};
-use super::types::{Extent, TY_UNIT, TypeId, TypeKind, TypeTable};
+use super::types::{Places, TY_UNIT, TypeId, TypeKind, TypeTable};
 use crate::badc_codegen::ir::{AtomicRmwOp, MemOrder};
 use crate::badc_codegen::simd;
 use crate::hash::HashMap;
@@ -339,8 +339,8 @@ pub enum Lives {
 #[derive(Debug, Clone)]
 pub struct HirAwaitPoint {
     pub fut_ty: TypeId,
-    /// The part of the body that needs the place of the future.
-    pub needed: Extent,
+    /// The parts of the body that need the place of the future.
+    pub needed: Places,
     /// Drops the future, if that does something.
     pub drop_fn: Option<FnId>,
 }
@@ -354,9 +354,9 @@ pub struct HirAsyncMeta {
     pub capture_locals: Vec<(LocalId, TypeId)>,
     /// The variables that it needs again after waiting, and the parts of the body that need
     /// their places.
-    pub kept: Vec<(LocalId, Extent)>,
+    pub kept: Vec<(LocalId, Places)>,
     /// The parts of the body that need the captures.
-    pub captured: Vec<Extent>,
+    pub captured: Vec<Places>,
     pub await_points: Vec<HirAwaitPoint>,
     pub poll_enum_ty: TypeId,
     pub ready_variant_idx: u32,

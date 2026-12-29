@@ -1411,7 +1411,7 @@ impl<'a> Drops<'a> {
             a.await_idx = awaits.len() as u32;
             awaits.push(HirAwaitPoint {
                 fut_ty,
-                needed: Extent::default(),
+                needed: Places::default(),
                 drop_fn,
             });
         }

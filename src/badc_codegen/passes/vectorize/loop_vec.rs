@@ -9,6 +9,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::OnceCell;
+use core::ops::RangeInclusive;
 
 use super::super::super::ssa::alias::{Alias, Base, SweepRel};
 use super::super::super::ssa::mem2reg::{DomOrder, Preds, SuccGraph, dominators};
@@ -1183,8 +1184,8 @@ impl AffineAddr {
 }
 
 impl LoopCandidate {
-    // A wrapping sign extension can be ignored only if both endpoints fit.
-    fn index_fits_i32(&self, func: &FunctionSsa, offset: i64) -> bool {
+    // An extension can be ignored only if both endpoints fit `range`.
+    fn index_fits(&self, func: &FunctionSsa, offset: i64, range: RangeInclusive<i64>) -> bool {
         let Inst::Imm(first) = func.insts[self.init as usize] else {
             return false;
         };
@@ -1199,10 +1200,8 @@ impl LoopCandidate {
         let Some(lo) = first.checked_add(offset) else {
             return false;
         };
-        i32::try_from(lo).is_ok()
-            && lo
-                .checked_add(n - 1)
-                .is_some_and(|hi| i32::try_from(hi).is_ok())
+        let hi = lo.checked_add(n - 1);
+        range.contains(&lo) && hi.is_some_and(|hi| range.contains(&hi))
     }
 }
 
@@ -1231,6 +1230,11 @@ fn decompose_addr(
     }
     let sub = |x: ValueId| decompose_addr(func, x, cand, idom, dom, holder, loop_inv, depth - 1);
     let word_of = |x: ValueId| sub(x).filter(|a| a.stride == 1);
+    const SIGNED: RangeInclusive<i64> = i32::MIN as i64..=i32::MAX as i64;
+    const UNSIGNED: RangeInclusive<i64> = 0..=u32::MAX as i64;
+    let is_index = |a: &AffineAddr, range| {
+        a.base == BaseExpr::default() && cand.index_fits(func, a.disp, range)
+    };
     // The test of the trip count needs the word of the first iteration.
     let extended = |a: AffineAddr| {
         let is_ahead = |x| x == cand.iv_phi || is_available_at_pre(x, cand.pre, idom, dom, holder);
@@ -1255,12 +1259,9 @@ fn decompose_addr(
             value,
             kind: LoadKind::I32,
             ..
-        } => word_of(value).and_then(|a| {
-            let is_index = a.base == BaseExpr::default();
-            match is_index && cand.index_fits_i32(func, a.disp) {
-                true => Some(a),
-                false => extended(a),
-            }
+        } => word_of(value).and_then(|a| match is_index(&a, SIGNED) {
+            true => Some(a),
+            false => extended(a),
         }),
         Inst::Extend {
             value,
@@ -1281,7 +1282,10 @@ fn decompose_addr(
             op: BinOp::And,
             lhs: value,
             rhs_imm: 0xffff_ffff,
-        } => word_of(value).and_then(extended),
+        } => word_of(value).and_then(|a| match is_index(&a, UNSIGNED) {
+            true => Some(a),
+            false => extended(a),
+        }),
         Inst::BinopI { op, lhs, rhs_imm } => match op {
             BinOp::Add => {
                 let mut a = sub(lhs)?;

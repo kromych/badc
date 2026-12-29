@@ -586,18 +586,10 @@ impl Checker<'_> {
         match p {
             PatPath::Const(value, t) => {
                 self.out.values.insert(key, value);
-                let equal = self.core_trait("cmp", "PartialEq")?;
                 self.constants.push(ConstantPat {
                     key,
                     span: self.span,
                 });
-                let is_equal = self.trait_goal(equal, alloc::vec![t, t]);
-                if self.holds(&is_equal, 0) == Holds::No {
-                    let ty = self.show(t);
-                    return self.err(alloc::format!(
-                        "constant of non-structural type `{ty}` in a pattern"
-                    ));
-                }
                 let ty = self.structural(ty)?;
                 if self.unify(ty, t) {
                     return Ok(());

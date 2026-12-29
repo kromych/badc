@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use super::body::*;
 use super::defs::*;
 use super::expr::{is_rest, takes_apart};
-use super::select::Cx;
+use super::select::{Cx, Holds};
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -176,6 +176,24 @@ fn domain(kind: IntKind) -> (u128, u128) {
     }
 }
 
+/// Checks that the type of a constant that is a pattern has `==`.
+fn has_equality(cx: &mut Cx<'_>, v: &Value, span: Span) -> Res<()> {
+    let (Value::Const(def, args), Some(trait_id)) = (v, cx.sema.core_trait_id("cmp", "PartialEq"))
+    else {
+        return Ok(());
+    };
+    let ty = cx.sema.def_info(*def)?.sig.ret;
+    let ty = cx.sema.tys.subst(ty, args);
+    let ty = cx.normalize(ty);
+    let args = Rc::new([Arg::Ty(ty), Arg::Ty(ty)]);
+    if cx.holds(&Pred::Trait(TraitRef { trait_id, args }), 0) == Holds::Yes {
+        return Ok(());
+    }
+    let ty = cx.show(ty);
+    let message = format!("constant of non-structural type `{ty}` in a pattern");
+    Err(RustError::new(Phase::Sema, span, message))
+}
+
 /// The value of a constant that is a pattern. It has to be known before the values of the
 /// parameters in scope are (Reference, `patterns.const.generic`).
 fn constant(cx: &mut Cx<'_>, v: &Value, span: Span) -> Res<Constant> {
@@ -202,6 +220,7 @@ pub(super) fn check_constants(
 ) -> Res<()> {
     for c in constants {
         if let Some(v) = out.values.get(&c.key) {
+            has_equality(cx, v, c.span)?;
             let (value, ty) = constant(cx, v, c.span)?;
             cx.sema.const_pat(&value, ty, c.span)?;
         }

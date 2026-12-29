@@ -418,3 +418,17 @@ impl<'a> S<'a> {
 fn main() { let s = S::new(&7); println!("{} {:?} {}", s.count(), s.own, s.of); }
 -- prints
 10 [7, 7, 7] 7
+== a bound does not fulfill those of the impl that its own type needs
+fn itself<U>() where <U as IntoIterator>::IntoIter: DoubleEndedIterator {}
+fn another<U>() where <U as IntoIterator>::IntoIter: Clone {}
+fn one_of_two<U>() where <U as IntoIterator>::IntoIter: DoubleEndedIterator, <U as IntoIterator>::IntoIter: Clone {}
+fn stated<U: Iterator>() where <U as IntoIterator>::IntoIter: DoubleEndedIterator {}
+
+fn main() {
+    itself::<Vec<u8>>();
+    stated::<std::ops::Range<u8>>();
+}
+-- errors
+1:* *
+2:* *
+3:* *

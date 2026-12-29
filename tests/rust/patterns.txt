@@ -899,3 +899,33 @@ fn main() {
 -- prints
 42
 (7, "hi")
+== a constant in a pattern whose type is known later
+struct Plain;
+#[derive(PartialEq)]
+struct Equal;
+struct Of<T>(T);
+impl<T> Of<T> {
+    const NONE: Option<T> = None;
+}
+
+fn plain(x: Option<Plain>) -> bool {
+    matches!(x, Of::NONE)
+}
+
+fn equal(x: Option<Equal>) -> bool {
+    matches!(x, Of::NONE)
+}
+
+fn later(x: Option<Plain>) {
+    let y = None;
+    if let Of::NONE = y {}
+    let _ = [x, y];
+}
+
+fn main() {
+    println!("{} {}", plain(None), equal(None));
+    later(None);
+}
+-- errors
+10:17 constant of non-structural type `Option<Plain>` in a pattern
+19:12 constant of non-structural type `Option<Plain>` in a pattern

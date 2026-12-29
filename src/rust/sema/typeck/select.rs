@@ -394,20 +394,50 @@ impl<'a> Cx<'a> {
             }
             false
         });
-        cx.env = env.clone().into();
-        for p in &mut env {
-            let normal = cx.normalize_env_pred(p);
-            // An impl gives types with the variables for its parameters.
-            *p = cx.infer.resolve_pred(&mut cx.sema.tys, &normal);
+        cx.set_env(env.clone());
+        let mut open = Vec::new();
+        for (i, p) in env.iter_mut().enumerate() {
+            match cx.normal_form(p) {
+                Some(normal) => *p = normal,
+                None => open.push(i),
+            }
         }
-        cx.holds_cache.clear();
-        cx.projections.clear();
-        cx.bounds_cache.clear();
-        cx.fitting.clear();
-        cx.env = env.into();
+        if !open.is_empty() {
+            cx.set_env(env.clone());
+        }
+        // The normal forms of the others can fulfill the bounds of the impls that these need.
+        for i in open {
+            if let Some(normal) = cx.normal_form(&env[i]) {
+                env[i] = normal;
+            }
+        }
+        cx.set_env(env);
         cx.pending.clear();
         cx.sized.clear();
         cx
+    }
+
+    fn set_env(&mut self, env: Vec<Pred>) {
+        self.holds_cache.clear();
+        self.projections.clear();
+        self.bounds_cache.clear();
+        self.fitting.clear();
+        self.env = env.into();
+    }
+
+    /// The normal form of a bound of the item, if the impls that it needs apply without this form.
+    fn normal_form(&mut self, p: &Pred) -> Option<Pred> {
+        self.pending.clear();
+        let normal = self.normalize_env_pred(p);
+        let goals: Vec<Pred> = self.pending.drain(..).map(|o| o.pred).collect();
+        if goals.is_empty() || self.all_hold(goals, 0) != Holds::No {
+            // An impl gives types with the variables for its parameters.
+            return Some(self.infer.resolve_pred(&mut self.sema.tys, &normal));
+        }
+        // Another bound can have the same projection.
+        self.infer = Infer::default();
+        self.projections.clear();
+        None
     }
 
     fn normalize_env_pred(&mut self, p: &Pred) -> Pred {
@@ -1416,14 +1446,18 @@ impl<'a> Cx<'a> {
             let Pred::Trait(tr) = &goal else {
                 break;
             };
-            let parts = match self.select(tr, 0) {
+            let mut parts = match self.select(tr, 0) {
                 Answer::Yes(Selection::Builtin(parts)) => parts,
                 Answer::Yes(Selection::Impl(idx)) => match self.match_impl(idx, tr) {
                     Some(args) => self.impl_bounds(idx, &args),
                     None => break,
                 },
+                Answer::No => self.bounds_of_only_impl(tr),
                 _ => break,
             };
+            // Another part can tell which type has to be `Sized`.
+            let sized = self.lang.sized;
+            parts.sort_by_key(|p| matches!(p, Pred::Trait(t) if Some(t.trait_id) == sized));
             let mut unmet = None;
             for p in parts {
                 if self.holds(&p, 0) == Holds::No {
@@ -1447,6 +1481,20 @@ impl<'a> Cx<'a> {
         match held {
             Some(goal) => (goal, true),
             None => (goal, false),
+        }
+    }
+
+    /// The bounds of the impl that `tr` needs, although one of them does not hold.
+    fn bounds_of_only_impl(&mut self, tr: &TraitRef) -> Vec<Pred> {
+        let head = self.sema.head_of(self.shallow(tr.self_ty()));
+        let mut impls = self.sema.impls_for(tr.trait_id, head, false);
+        impls.retain(|&idx| self.probe(|s| s.match_header(idx, tr).is_some()));
+        match impls[..] {
+            [idx] => {
+                let args = self.match_header(idx, tr);
+                args.map_or_else(Vec::new, |args| self.impl_bounds(idx, &args))
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -1489,15 +1537,21 @@ impl<'a> Cx<'a> {
         a.trait_id == b.trait_id && self.infer.unify_args(&mut self.sema.tys, &a.args, &b.args)
     }
 
-    /// The arguments with which the header of the impl is `tr`.
+    /// The arguments with which the header of the impl is `tr`, if they can have the sizes it needs.
     pub fn match_impl(&mut self, idx: usize, tr: &TraitRef) -> Option<Vec<Arg>> {
+        let args = self.match_header(idx, tr)?;
+        let info = self.sema.trait_impl(idx).ok()?;
+        self.sized_args(&info.generics, &args).then_some(args)
+    }
+
+    fn match_header(&mut self, idx: usize, tr: &TraitRef) -> Option<Vec<Arg>> {
         let info = self.sema.trait_impl(idx).ok()?;
         let args = self.fresh_args(&info.generics);
         let header = info.trait_ref.as_ref()?;
         let header: Args = self.sema.tys.subst_args(&header.args, &args);
         let header = self.normalize_args(&header);
         let fits = self.infer.unify_args(&mut self.sema.tys, &header, &tr.args);
-        (fits && self.sized_args(&info.generics, &args)).then_some(args)
+        fits.then_some(args)
     }
 
     /// Whether the impl is for types that bind the same lifetimes as those of `tr`.
@@ -1597,6 +1651,16 @@ impl<'a> Cx<'a> {
     /// Decides the goals together. The types of projections bind variables, which can decide
     /// other goals. A goal that is decided is replaced by its nested goals.
     pub(super) fn all_hold(&mut self, goals: Vec<Pred>, depth: u32) -> Holds {
+        let mut sized = Vec::new();
+        let found = self.all_but_sizes_hold(goals, &mut sized, depth);
+        match sized.into_iter().any(|t| self.is_unsized(t)) {
+            true => Holds::No,
+            false => found,
+        }
+    }
+
+    /// The same, but the types that have to be `Sized` and that a goal can still tell go to `sized`.
+    fn all_but_sizes_hold(&mut self, goals: Vec<Pred>, sized: &mut Vec<Ty>, depth: u32) -> Holds {
         let mut open: Vec<(Pred, u32)> = goals.into_iter().map(|g| (g, depth)).collect();
         loop {
             let mut progress = false;
@@ -1606,6 +1670,11 @@ impl<'a> Cx<'a> {
                     return Holds::Maybe;
                 }
                 if let Pred::Trait(tr) = &goal {
+                    let ty = tr.self_ty();
+                    if Some(tr.trait_id) == self.lang.sized && self.sema.tys.has(ty, HAS_VAR) {
+                        sized.push(ty);
+                        continue;
+                    }
                     match self.trait_holds(tr, depth) {
                         Holds::No => return Holds::No,
                         Holds::Maybe => rest.push((goal, depth)),

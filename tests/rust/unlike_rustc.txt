@@ -751,3 +751,18 @@ fn main() {
 }
 -- errors
 3:19 cannot find type `Sign` in this scope
+== a bound on a projection holds for the type that it is equal to
+fn second<A, B>(mut a: A) -> Option<u8>
+where
+    A: Iterator<Item = B>,
+    <B as IntoIterator>::IntoIter: Clone,
+    A::Item: Iterator<Item = u8>,
+{
+    a.next()?.clone().nth(1)
+}
+
+fn main() {
+    println!("{:?}", second([1..5, 6..8].into_iter()));
+}
+-- prints unlike rustc
+Some(2)

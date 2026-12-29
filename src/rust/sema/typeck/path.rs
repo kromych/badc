@@ -496,12 +496,14 @@ impl Checker<'_> {
             return Ok(self.fn_value(def, args));
         }
         let args: Args = args.into();
-        let ty = self.sema.def_info(def)?.sig.ret;
-        let ty = self.sema.tys.subst(ty, &args);
+        let info = self.sema.def_info(def)?;
+        let ty = self.sema.tys.subst(info.sig.ret, &args);
         let ty = self.normalize(ty);
         if let Def::Trait(trait_id, _) = self.sema.def(def) {
             let args = Rc::clone(&args);
             self.require(Pred::Trait(TraitRef { trait_id, args }), 0);
+        } else {
+            self.require_all(&info.preds, &args);
         }
         Ok((Value::Const(def, args), ty))
     }

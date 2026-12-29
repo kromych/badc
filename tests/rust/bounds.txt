@@ -370,3 +370,84 @@ fn f<T: ?Sized<i32>>() {}
 fn main() {}
 -- error
 1:10 trait takes 0 generic arguments but 1 generic argument was supplied
+== a type that a bound tells has the size that the impl needs
+trait Shown {}
+trait Has { type Of: ?Sized; }
+struct Made<F>(F);
+impl<A, F: Fn() -> A> Shown for Made<F> {}
+struct Wide<T>(T);
+impl<U, T: Has<Of = U>> Shown for Wide<T> {}
+struct Plain<T: ?Sized>(T);
+impl<T> Shown for Plain<T> {}
+
+fn shown<X: ?Sized + Shown>() {}
+fn of_a_function<A: ?Sized, F: Fn() -> A>() { shown::<Made<F>>() }
+fn of_a_parameter<A: ?Sized, F: Has<Of = A>>() { shown::<Wide<F>>() }
+fn in_the_header<A: ?Sized>() { shown::<Plain<A>>() }
+fn known<F: Has<Of = str>>() { shown::<Wide<F>>() }
+fn open<F: Has>() { shown::<Wide<F>>() }
+fn with_a_size<F: Has>() where F::Of: Sized { shown::<Wide<F>>() }
+
+trait Size { fn size(&self) -> usize; }
+impl<U, T: Has<Of = U>> Size for T { fn size(&self) -> usize { size_of::<U>() } }
+impl Has for u8 { type Of = str; }
+impl Has for u16 { type Of = [u8; 3]; }
+
+fn main() {
+    println!("{}", 1u16.size());
+    println!("{}", 1u8.size());
+}
+-- errors
+11:55 the size for values of type `A` cannot be known at compilation time
+12:58 the size for values of type `A` cannot be known at compilation time
+13:41 the size for values of type `A` cannot be known at compilation time
+14:40 the size for values of type `str` cannot be known at compilation time
+15:29 the size for values of type `<F as Has>::Of` cannot be known at compilation time
+25:24 no method named `size` found for type `u8` in the current scope
+== a bound of an impl can tell a type for its constants
+trait Has { type Of; }
+impl Has for u8 { type Of = u16; }
+struct Of<T>(T);
+impl<U, T: Has<Of = U>> Of<T> {
+    const SIZE: usize = size_of::<U>();
+}
+impl<T: Copy> Of<T> {
+    const NONE: Option<T> = None;
+}
+
+const SIZE: usize = Of::<u8>::SIZE;
+
+fn main() {
+    let none: Option<char> = Of::NONE;
+    println!("{SIZE} {} {none:?} {:?}", Of::<u8>::SIZE, Of::<u8>::NONE);
+}
+-- prints
+2 2 None None
+== the constants of an impl need its bounds
+trait Has { type Of; }
+impl Has for u8 { type Of = String; }
+struct Of<T>(T);
+impl<U: Copy, T: Has<Of = U>> Of<T> {
+    const SIZE: usize = size_of::<U>();
+}
+impl<T: Copy> Of<T> {
+    const NONE: Option<T> = None;
+}
+
+const NONE: Option<Vec<u8>> = Of::NONE;
+
+fn main() {
+    let none: Option<String> = Of::NONE;
+    let later = Of::NONE;
+    let _: Option<Box<u8>> = later;
+    println!("{}", none.is_none());
+}
+
+fn size() -> usize {
+    Of::<u8>::SIZE
+}
+-- errors
+11:31 the trait bound `Vec<u8>: Copy` is not satisfied
+14:32 the trait bound `String: Copy` is not satisfied
+15:17 the trait bound `Box<u8>: Copy` is not satisfied
+21:15 *

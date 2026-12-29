@@ -1436,7 +1436,7 @@ impl CallArgs<'_> {
                     let w = if self.sve[i].is_some() {
                         VecWidth::Scalable
                     } else {
-                        VecWidth::Scalar
+                        self.alloc.width(self.args[i])
                     };
                     let src = self.arg_place(i);
                     if matches!(src, Place::FpReg(_)) || w == VecWidth::Scalable {
@@ -1471,19 +1471,29 @@ impl CallArgs<'_> {
             let super::ArgPlacement::FpReg(r) = placement else {
                 continue;
             };
-            let ap = self.arg_place(i);
-            if self.sve[i].is_some() || matches!(ap, Place::FpReg(_)) {
-                continue;
-            }
-            let Some(src) = materialize_fp_shifted(code, ap, r, self.frame, self.sp_shift()) else {
-                return fail("Call: FP arg not fp reg / spill");
-            };
-            if src != r {
-                emit(code, super::encode::enc_fmov_d_d(r, src));
+            if self.sve[i].is_none() {
+                self.reload_fp_arg(code, i, r)?;
             }
         }
         super::sve::schedule_pred_moves(code, self.frame, &mut preds);
         Ok(())
+    }
+
+    /// Argument `i`, a value of the FP file, in register `r`: the moves
+    /// between registers were scheduled before.
+    fn reload_fp_arg(&self, code: &mut CodeBuf, i: usize, r: u8) -> Emit {
+        let (from, shift) = (self.arg_place(i), self.sp_shift());
+        let loaded = match (from, self.alloc.width(self.args[i])) {
+            (Place::FpReg(_), _) => Some(r),
+            (_, super::ssa::reg_alloc::VecWidth::V128) => {
+                materialize_v128_shifted(code, from, r, self.frame, shift, Reg(16))
+            }
+            _ => materialize_fp_shifted(code, from, r, self.frame, shift),
+        };
+        match loaded {
+            Some(_) => Ok(()),
+            None => fail("Call: FP arg not fp reg / spill"),
+        }
     }
 
     /// How far the call lowered sp ([`Frame::sp_lowering`]), which an
@@ -1638,37 +1648,32 @@ impl CallArgs<'_> {
 
     /// FP arguments before the integer ones, since an FP value can sit in an
     /// integer register as a bit pattern the integer marshal overwrites. The
-    /// d-to-d moves are a parallel copy scheduled first, with the second FP
-    /// scratch breaking cycles; spilled and integer sources then
+    /// moves between registers are a parallel copy scheduled first, with the
+    /// second FP scratch breaking cycles; spilled and integer sources then
     /// materialize into their targets.
     fn marshal_fp_args(&self, code: &mut CodeBuf) -> Emit {
         if self.sve.iter().any(Option::is_some) {
             return self.marshal_sve_regs(code);
         }
-        let mut fp_moves: Vec<(u8, u8)> = Vec::new();
+        let mut fp_moves = Vec::new();
         for (i, &placement) in self.plan.placements.iter().enumerate() {
             if let super::ArgPlacement::FpReg(r) = placement
-                && let Place::FpReg(s) = self.arg_place(i)
-                && s != r
+                && let from @ Place::FpReg(_) = self.arg_place(i)
             {
-                fp_moves.push((s, r));
+                fp_moves.push((from, Place::FpReg(r), self.alloc.width(self.args[i])));
             }
         }
-        schedule_dreg_moves(code, &mut fp_moves, self.frame.fp_scratch[1]);
+        super::ssa::emit_common::schedule_fp_place_moves(
+            &super::ssa::emit_common::Aarch64Backend::default(),
+            code,
+            &mut fp_moves,
+            self.frame,
+            self.frame.fp_scratch[1],
+            self.frame.fp_scratch[0],
+        );
         for (i, &placement) in self.plan.placements.iter().enumerate() {
-            let super::ArgPlacement::FpReg(r) = placement else {
-                continue;
-            };
-            let ap = self.arg_place(i);
-            // Register-to-register moves were scheduled above.
-            if let Place::FpReg(_) = ap {
-                continue;
-            }
-            let Some(src) = materialize_fp_shifted(code, ap, r, self.frame, self.sp_shift()) else {
-                return fail("Call: FP arg not fp reg / spill");
-            };
-            if src != r {
-                emit(code, super::encode::enc_fmov_d_d(r, src));
+            if let super::ArgPlacement::FpReg(r) = placement {
+                self.reload_fp_arg(code, i, r)?;
             }
         }
         Ok(())

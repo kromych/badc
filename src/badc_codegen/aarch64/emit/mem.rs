@@ -1591,8 +1591,6 @@ pub(super) fn store_spilled_fp(code: &mut CodeBuf, frame: Frame, dst: Place, src
     }
 }
 
-/// An `IntReg` source is the zero a fill stores; `fmov d, x` clears the upper
-/// half with it.
 pub(super) fn materialize_v128(
     code: &mut CodeBuf,
     place: Place,
@@ -1600,10 +1598,24 @@ pub(super) fn materialize_v128(
     frame: Frame,
     addr_scratch: Reg,
 ) -> Option<u8> {
+    materialize_v128_shifted(code, place, scratch_q, frame, 0, addr_scratch)
+}
+
+/// An `IntReg` source is the zero a fill stores; `fmov d, x` clears the upper
+/// half with it. `sp_shift` is as for [`materialize_fp_shifted`].
+pub(super) fn materialize_v128_shifted(
+    code: &mut CodeBuf,
+    place: Place,
+    scratch_q: u8,
+    frame: Frame,
+    sp_shift: u32,
+    addr_scratch: Reg,
+) -> Option<u8> {
     match place {
         Place::FpReg(r) => Some(r),
         Place::Spill(slot) => {
-            let off = v128_spill_off(frame, slot);
+            let shift = if frame.dynamic_sp { 0 } else { sp_shift };
+            let off = v128_spill_off(frame, slot) + shift;
             emit_spill_ldr_q(code, frame, scratch_q, off, addr_scratch);
             Some(scratch_q)
         }

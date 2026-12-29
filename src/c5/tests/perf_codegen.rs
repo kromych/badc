@@ -8108,6 +8108,30 @@ v8si chosen(int c, const v8si *p) { v8si z = {0}; if (c) z = *p; return z; }\n";
     }
 }
 
+/// A vector among the arguments of a call moves from register to register,
+/// also where two change places, and not through memory.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn vector_arguments_move_between_registers() {
+    const SRC: &str = "typedef int v4si __attribute__((vector_size(16)));\n\
+typedef int v8si __attribute__((vector_size(32)));\n\
+v4si callee(v4si, float, v4si);\n\
+v8si wide_callee(v8si, int, v8si);\n\
+v4si swap(v4si a, float x, v4si b) { return callee(b, x, a); }\n\
+v8si wide(v8si a, int n, v8si b) { return wide_callee(b, n, a + b); }\n";
+    let mut m = Misses::default();
+    for name in ["swap", "wide"] {
+        let x = x64_at(SRC, name, true);
+        let in_memory = x.iter().any(|i| i.mem_base().is_some());
+        m.expect(!in_memory, || format!("x86-64 {name}: {x:x?}"));
+    }
+    // A load or store of a SIMD register. A vector of 32 bytes is in memory.
+    let a = a64_at(SRC, "swap", true);
+    let in_memory = a.iter().any(|w| w & 0x0E00_0000 == 0x0C00_0000);
+    m.expect(!in_memory, || format!("AArch64 swap: {a:08x?}"));
+    m.finish();
+}
+
 /// Windows x64 takes vectors of 16 and 32 bytes and `__int128` by address and
 /// returns them in xmm0 or ymm0, as a function with `ms_abi` does on System V.
 /// Without a hidden pointer the argument's address is in rcx.

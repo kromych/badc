@@ -1809,16 +1809,6 @@ pub(super) fn schedule_int_reg_moves(code: &mut CodeBuf, moves: &mut Vec<(u8, u8
     );
 }
 
-/// `schedule_int_reg_moves` over d-registers with `fmov d, d`.
-pub(super) fn schedule_dreg_moves(code: &mut CodeBuf, moves: &mut Vec<(u8, u8)>, scratch_d: u8) {
-    super::ssa::emit_common::schedule_reg_moves_via_scratch(
-        code,
-        moves,
-        scratch_d,
-        |code, t, s| emit(code, super::encode::enc_fmov_d_d(t, s)),
-    );
-}
-
 /// The predecessor-exit moves for each `Inst::Phi` of every CFG
 /// successor of `self_block`: the phi's incoming value for this block
 /// moves into the phi's `Place`, so the phi position itself emits

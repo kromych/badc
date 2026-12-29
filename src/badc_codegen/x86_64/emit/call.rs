@@ -304,20 +304,18 @@ impl Marshal<'_> {
         Ok(())
     }
 
-    /// FP register placements: the xmm-to-xmm moves as a parallel copy first,
-    /// so every xmm source is consumed before a spilled or integer source
-    /// lands in its target xmm; a cycle goes through a free operand scratch,
-    /// else the GPR scratch 0.
+    /// FP register placements: the moves between registers as a parallel copy
+    /// first, so every source is consumed before a spilled or integer source
+    /// lands in its target; a cycle goes through a free operand scratch, else
+    /// the GPR scratch 0. A function with vectors has both operand scratches.
     fn fp_args(&self, code: &mut CodeBuf) -> Emit {
-        let mut fp_moves: Vec<(u8, u8)> = Vec::new();
+        let mut fp_moves: Vec<(Place, Place, VecWidth)> = Vec::new();
         let mut targets = 0u32;
         for (i, &placement) in self.plan.placements.iter().enumerate() {
             if let super::ArgPlacement::FpReg(r) = placement {
                 targets |= 1 << r;
-                if let Place::FpReg(s) = self.arg_place(i)
-                    && s != r
-                {
-                    fp_moves.push((s, r));
+                if let from @ Place::FpReg(_) = self.arg_place(i) {
+                    fp_moves.push((from, Place::FpReg(r), self.alloc.width(self.args[i])));
                 }
             }
         }
@@ -326,12 +324,31 @@ impl Marshal<'_> {
             .into_iter()
             .find(|&r| r != super::ssa::reg_alloc::NO_FP_SCRATCH && targets & (1 << r) == 0);
         match fp_free {
-            Some(r) => schedule_xmm_reg_moves(code, &mut fp_moves, Reg(r)),
+            Some(r) => {
+                let b = super::ssa::emit_common::X64Backend {
+                    wide_regs: self.frame.wide_regs,
+                };
+                super::ssa::emit_common::schedule_fp_place_moves(
+                    &b,
+                    code,
+                    &mut fp_moves,
+                    self.frame,
+                    r,
+                    r,
+                );
+            }
             None => {
+                let mut scalars = Vec::new();
+                for m in fp_moves {
+                    let (Place::FpReg(s), Place::FpReg(t), VecWidth::Scalar) = m else {
+                        return self.fail("vector arg without an operand scratch");
+                    };
+                    scalars.push((s, t));
+                }
                 let g = scratch(code, S0);
                 super::ssa::emit_common::schedule_reg_moves_via_scratch(
                     code,
-                    &mut fp_moves,
+                    &mut scalars,
                     g.0 | GPR_SCRATCH_MARK,
                     |code, t, s| match (t & GPR_SCRATCH_MARK != 0, s & GPR_SCRATCH_MARK != 0) {
                         (true, _) => super::encode::emit_movq_r_xmm(code, g, Reg(s)),
@@ -343,23 +360,18 @@ impl Marshal<'_> {
         }
         for (i, &placement) in self.plan.placements.iter().enumerate() {
             if let super::ArgPlacement::FpReg(r) = placement {
-                match self.arg_place(i) {
-                    Place::FpReg(_) => {}
-                    ap @ (Place::Spill(_) | Place::IntReg(_)) => {
-                        let Some(src) = materialize_fp_shifted(
-                            code,
-                            ap,
-                            Reg(r),
-                            self.frame,
-                            self.plan.scratch_bytes,
-                        ) else {
-                            return self.fail("fp arg not in fp reg / spill / int reg");
-                        };
-                        if src.0 != r {
-                            emit_movapd_xmm_xmm(code, Reg(r), src);
-                        }
+                let (from, to) = (self.arg_place(i), Reg(r));
+                let (frame, shift) = (self.frame, self.plan.scratch_bytes);
+                let loaded = match (from, self.alloc.width(self.args[i])) {
+                    (Place::FpReg(_), _) => Some(to),
+                    (_, VecWidth::V128) => materialize_v128_shifted(code, from, to, frame, shift),
+                    (_, w @ (VecWidth::V256 | VecWidth::V512)) => {
+                        materialize_wide_shifted(code, w, from, to, frame, shift)
                     }
-                    Place::None => return self.fail("fp arg not in fp reg / spill / int reg"),
+                    _ => materialize_fp_shifted(code, from, to, frame, shift),
+                };
+                if loaded.is_none() {
+                    return self.fail("fp arg not in fp reg / spill / int reg");
                 }
             }
         }

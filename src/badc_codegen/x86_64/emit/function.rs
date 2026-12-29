@@ -82,18 +82,6 @@ fn schedule_place_moves(
     )
 }
 
-/// Sequentialize a parallel copy over xmm registers: leaves first, then a
-/// residual cycle through `scratch`, which lies outside the allocator's
-/// xmm pool.
-pub(super) fn schedule_xmm_reg_moves(code: &mut CodeBuf, moves: &mut Vec<(u8, u8)>, scratch: Reg) {
-    super::ssa::emit_common::schedule_reg_moves_via_scratch(
-        code,
-        moves,
-        scratch.0,
-        |code, t, s| emit_movapd_xmm_xmm(code, Reg(t), Reg(s)),
-    );
-}
-
 /// The x86_64 moves the shared parallel-copy scheduler emits.
 impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backend {
     const ARCH: &'static str = "x86_64";

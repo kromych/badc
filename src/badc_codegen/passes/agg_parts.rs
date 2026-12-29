@@ -670,20 +670,19 @@ fn argument_values(
             for (k, agg) in arg_aggs.iter().enumerate().take(fixed_args) {
                 let Some(d) = agg else { continue };
                 let desc = &func.agg_descs[*d as usize];
-                if desc.is_vector() {
-                    continue;
-                }
                 if (desc.size, desc.align) != (8, 8) {
                     let placed = placements.as_ref().and_then(|p| p.get(k).copied());
+                    let in_regs = matches!(placed, Some(ArgPlacement::StructRegs { .. }));
                     let on_stack = sysv && matches!(placed, Some(ArgPlacement::StructStack { .. }));
-                    // A scalar part moves as a scalar argument does.
+                    // A scalar part moves as a scalar argument does, and a
+                    // vector, which is in one register, as one of its width.
+                    let is_vector =
+                        |p: &RegPart| matches!(p.class, RegClass::Vector | RegClass::Vector256);
                     let parts = register_parts(desc, abi, false).filter(|p| {
-                        (matches!(placed, Some(ArgPlacement::StructRegs { .. }))
-                            || (on_stack && stack_parts + p.len() <= STACK_PARTS))
-                            && p.len() > 1
+                        let vectors = p.iter().any(is_vector);
+                        (in_regs || (on_stack && !vectors && stack_parts + p.len() <= STACK_PARTS))
+                            && (p.len() > 1 || vectors)
                             && tape_carries(p, desc.fields.len())
-                            && p.iter()
-                                .all(|p| matches!(p.class, RegClass::Integer | RegClass::Sse))
                     });
                     let Some(parts) = parts else { continue };
                     if on_stack {

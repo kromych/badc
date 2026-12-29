@@ -478,12 +478,22 @@ fn v128_spill_addr(frame: Frame, slot: u32) -> (Reg, i32) {
     spill_slot_addr(frame, slot + 1)
 }
 
-/// An `IntReg` source is the zero a fill stores; `movq` clears the upper half.
 fn materialize_v128(code: &mut CodeBuf, place: Place, scratch: Reg, frame: Frame) -> Option<Reg> {
+    materialize_v128_shifted(code, place, scratch, frame, 0)
+}
+
+/// An `IntReg` source is the zero a fill stores; `movq` clears the upper half.
+fn materialize_v128_shifted(
+    code: &mut CodeBuf,
+    place: Place,
+    scratch: Reg,
+    frame: Frame,
+    sp_shift: u32,
+) -> Option<Reg> {
     match place {
         Place::FpReg(r) => Some(Reg(r)),
         Place::Spill(slot) => {
-            let (sb, off) = v128_spill_addr(frame, slot);
+            let (sb, off) = spill_slot_addr_shifted(frame, slot + 1, sp_shift);
             match code.holding(sb.0, off, SpillWidth::Vector(16)) {
                 Some(r) if r == scratch.0 => {}
                 Some(r) => emit_movapd_xmm_xmm(code, scratch, Reg(r)),
@@ -557,8 +567,6 @@ fn emit_wide_mov(code: &mut CodeBuf, w: VecWidth, dst: Reg, src: Reg) {
     }
 }
 
-/// [`materialize_v128`] for a value of any vector width; `vmovq` clears the
-/// bits above 64.
 fn materialize_wide(
     code: &mut CodeBuf,
     w: VecWidth,
@@ -566,10 +574,23 @@ fn materialize_wide(
     scratch: Reg,
     frame: Frame,
 ) -> Option<Reg> {
+    materialize_wide_shifted(code, w, place, scratch, frame, 0)
+}
+
+/// [`materialize_v128_shifted`] for a value of any vector width; `vmovq`
+/// clears the bits above 64.
+fn materialize_wide_shifted(
+    code: &mut CodeBuf,
+    w: VecWidth,
+    place: Place,
+    scratch: Reg,
+    frame: Frame,
+    sp_shift: u32,
+) -> Option<Reg> {
     match place {
         Place::FpReg(r) => Some(Reg(r)),
         Place::Spill(slot) => {
-            let (sb, off) = wide_spill_addr(frame, w, slot);
+            let (sb, off) = spill_slot_addr_shifted(frame, slot + w.units() - 1, sp_shift);
             match code.holding(sb.0, off, wide_spill_width(w)) {
                 Some(r) if r == scratch.0 => {}
                 Some(r) => emit_wide_mov(code, w, scratch, Reg(r)),

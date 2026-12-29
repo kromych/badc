@@ -704,6 +704,23 @@ fn expand_loops(
     });
 }
 
+/// The split of the objects that only fixed offsets reach since the subscripts
+/// are folded.
+fn split_folded(cx: &mut Cx<'_>, funcs: &mut [FunctionSsa]) {
+    let budget = cx.split_budget();
+    free_from_each(cx, funcs, |f| {
+        if f.has_seh() || !inline::splits(f) {
+            return Vec::new();
+        }
+        let whole = f.body_key();
+        let slots = passes::sroa::run(f, budget, &Default::default());
+        if f.body_key() != whole {
+            passes::simplify_branches::run_merging(f);
+        }
+        slots
+    });
+}
+
 /// The data liveness after the -O passes. Inlining a static callee into
 /// its last caller, and the branch fold dropping calls in unreachable
 /// arms, can leave a static function with no remaining references.
@@ -1250,6 +1267,11 @@ pub(crate) static O: &[Pass] = &[
                 false,
             );
         },
+    },
+    Pass {
+        name: "passes::sroa::run folded",
+        when: walked,
+        run: |cx, funcs| split_folded(cx, funcs),
     },
     // Small heap blocks that stay in their function move to its frame, and
     // split there. Inlining has made their sizes constants by now.

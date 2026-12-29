@@ -65,6 +65,7 @@ use eligibility::{
     candidacy, forwarded_param_cells, in_block_mask, is_inline_candidate, materialized_param_cells,
     relocated_param_cells,
 };
+pub(crate) use likely::splits;
 use likely::{Likely, has_loop, likely};
 pub(super) use splice::*;
 

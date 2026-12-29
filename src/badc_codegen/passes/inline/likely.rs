@@ -115,6 +115,11 @@ impl<'a> Objects<'a> {
     }
 }
 
+/// Whether the split has an object of `func` to take apart.
+pub(crate) fn splits(func: &FunctionSsa) -> bool {
+    !func.multi_cell_slots.is_empty() && likely(func, &live_inst_mask(func)).splits
+}
+
 /// Tells it for `func`, whose [`live_inst_mask`] is `live`. It folds nothing, so
 /// that a body whose branches a constant decides counts for more than is left.
 pub(super) fn likely(func: &FunctionSsa, live: &[bool]) -> Likely {

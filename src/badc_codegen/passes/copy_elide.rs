@@ -1,4 +1,5 @@
-//! Aggregates built in a temporary and copied once.
+//! Aggregates built in a temporary and copied once, and copies of objects
+//! that have no value.
 //!
 //! A compound literal is an object of its own (C99 6.5.2.5p5), so
 //! `*a = (struct A){ ... }` fills a frame temporary and copies it into
@@ -41,11 +42,17 @@
 //! leading member; an out-pointer call carries no result layout, so its
 //! copy must cover the temporary's whole cells, which a copy of a leading
 //! member cannot.
+//!
+//! Ahead of that, copies out of objects that nothing has written yet are
+//! dropped: the bytes of such an object are indeterminate (C17 6.2.4p6), so
+//! the destination may keep the ones that it has. A structure or a union is
+//! never a trap representation (C17 6.2.6.1p6), and Rust copies a
+//! `MaybeUninit` without a value the same way.
 
-use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, NO_VALUE, ValueId};
+use super::super::ir::{BinOp, Block, BlockId, FunctionSsa, Inst, NO_VALUE, ValueId};
 use crate::badc_codegen::ir::CallOperands;
 use crate::badc_codegen::offset_align;
-use crate::badc_codegen::ssa::operands::accessed;
+use crate::badc_codegen::ssa::operands::{accessed, operand_reads};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -56,8 +63,6 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], strict_align: bool) {
     });
 }
 
-/// The frame slot and byte offset an address value names: a
-/// `LocalAddr`, or a constant add off one.
 /// The frame cells of the object based at `slot`: its multi-cell record's,
 /// else one.
 fn cells(f: &FunctionSsa, slot: i64) -> i64 {
@@ -66,6 +71,8 @@ fn cells(f: &FunctionSsa, slot: i64) -> i64 {
         .map_or(1, |&(_, c)| c)
 }
 
+/// The frame slot and byte offset an address value names: a
+/// `LocalAddr`, or a constant add off one.
 fn base_of(f: &FunctionSsa, v: ValueId) -> Option<(i64, i64)> {
     match f.insts.get(v as usize)? {
         Inst::LocalAddr(off) if *off < 0 => Some((*off, 0)),
@@ -78,10 +85,161 @@ fn base_of(f: &FunctionSsa, v: ValueId) -> Option<(i64, i64)> {
     }
 }
 
+/// What an instruction does to the objects that copies read, by their index.
+enum Event {
+    /// Writes the object, or gives its address to something that may.
+    Write(usize),
+    /// Copies an object, to one of the others or elsewhere.
+    Copy(ValueId, usize, Option<usize>),
+}
+
+/// Follows the events of a block: `written` has a bit for each object that has
+/// been written. Calls `is_void` for each copy of one that has not been.
+fn follow(events: &[Event], written: &mut [u64], mut is_void: impl FnMut(ValueId)) {
+    let mask = |i: usize| (i / 64, 1u64 << (i % 64));
+    for event in events {
+        match *event {
+            Event::Write(i) => written[mask(i).0] |= mask(i).1,
+            Event::Copy(copy, from, _) if written[mask(from).0] & mask(from).1 == 0 => {
+                is_void(copy)
+            }
+            Event::Copy(_, _, to) => {
+                if let Some(i) = to {
+                    written[mask(i).0] |= mask(i).1;
+                }
+            }
+        }
+    }
+}
+
+/// The copies out of objects of the frame that no path from the entry has
+/// written, nor given the address of to anything but loads, copies, and
+/// address arithmetic. Such a copy writes nothing to its destination.
+fn void_copies(f: &FunctionSsa) -> Vec<ValueId> {
+    let mut objects: Vec<(i64, i64)> = f.multi_cell_slots.to_vec();
+    objects.sort_unstable();
+    // The base of the object with the cell `slot`, and its cells.
+    let object = |slot: i64| {
+        let after = objects.partition_point(|&(base, _)| base <= slot);
+        let before = after.checked_sub(1).map(|i| objects[i]);
+        (before.filter(|&(base, cells)| slot < base + cells)).unwrap_or((slot, 1))
+    };
+    // The object that a copy reads, if it reads nothing else.
+    let source = |inst: &Inst| {
+        let &Inst::Mcpy { src, size, .. } = inst else {
+            return None;
+        };
+        let (slot, off) = base_of(f, src)?;
+        let (base, cells) = object(slot);
+        let start = off.checked_add((slot - base) * 8)?;
+        let end = start.checked_add(size)?;
+        (start >= 0 && end <= cells * 8).then_some(base)
+    };
+    let mut sources: Vec<i64> = f.insts.iter().filter_map(source).collect();
+    if sources.is_empty() || f.has_seh() {
+        return Vec::new();
+    }
+    sources.sort_unstable();
+    sources.dedup();
+    let index = |slot: i64| sources.binary_search(&object(slot).0).ok();
+    let named = |v: ValueId| base_of(f, v).and_then(|(slot, _)| index(slot));
+    let events_of = |block: &Block| {
+        let mut events = Vec::new();
+        for v in block.inst_range.clone() {
+            let inst = &f.insts[v as usize];
+            if let (Inst::Mcpy { dst, .. }, Some(from)) = (inst, source(inst).and_then(index)) {
+                events.push(Event::Copy(v, from, named(*dst)));
+                continue;
+            }
+            match inst {
+                Inst::Load { .. } | Inst::LoadLocal { .. } | Inst::LocalAddr(_) => {}
+                Inst::BinopI { op: BinOp::Add, .. } => {}
+                // An end marker writes nothing. That the object has no value
+                // behind it is not used.
+                Inst::LifetimeEnd(_) => {}
+                _ => {
+                    events.extend(inst.named_local().and_then(index).map(Event::Write));
+                    inst.for_each_operand(|o| events.extend(named(o).map(Event::Write)));
+                }
+            }
+        }
+        let end = &block.terminator;
+        end.for_each_operand(|o| events.extend(named(o).map(Event::Write)));
+        events
+    };
+    let events: Vec<Vec<Event>> = f.blocks.iter().map(events_of).collect();
+    let words = sources.len().div_ceil(64);
+    let filled = f.param_local_slots.iter().chain(&f.funclet_slots);
+    let mut state = alloc::vec![0u64; words];
+    for i in filled
+        .chain([&f.indirect_result_slot])
+        .filter_map(|&s| index(s))
+    {
+        state[i / 64] |= 1 << (i % 64);
+    }
+    // What has been written at the start of each block that a path reaches.
+    let mut at: Vec<Option<Vec<u64>>> = alloc::vec![None; f.blocks.len()];
+    let succ = crate::badc_codegen::ssa::mem2reg::SuccGraph::current(f);
+    let mut work = Vec::new();
+    if let Some(entry) = at.first_mut() {
+        *entry = Some(state);
+        work.push(0 as BlockId);
+    }
+    while let Some(b) = work.pop() {
+        let Some(mut state) = at[b as usize].clone() else {
+            continue;
+        };
+        follow(&events[b as usize], &mut state, |_| ());
+        for &s in succ.of(b) {
+            let known = &mut at[s as usize];
+            let grows = match known {
+                None => true,
+                Some(known) => state.iter().zip(&*known).any(|(new, old)| new & !old != 0),
+            };
+            if grows {
+                let known = known.get_or_insert_with(|| alloc::vec![0; words]);
+                known
+                    .iter_mut()
+                    .zip(&state)
+                    .for_each(|(old, new)| *old |= new);
+                work.push(s);
+            }
+        }
+    }
+    let mut void = Vec::new();
+    for (events, state) in events.iter().zip(&mut at) {
+        if let Some(state) = state {
+            follow(events, state, |copy| void.push(copy));
+        }
+    }
+    void
+}
+
+/// Drops the copies of [`void_copies`]. The bytes that they read have no value
+/// (C17 6.2.4p6), so the destination may keep the ones that it has.
+fn drop_void_copies(f: &mut FunctionSsa) {
+    let void = void_copies(f);
+    if void.is_empty() {
+        return;
+    }
+    let reads = operand_reads(f);
+    for v in void {
+        match f.insts[v as usize] {
+            Inst::Mcpy { dst: value, .. } if reads[v as usize] != 0 => {
+                let is_fp = false;
+                f.insts[v as usize] = Inst::Copy { value, is_fp };
+            }
+            _ => f.blank(v as usize),
+        }
+    }
+    drop_unread_addresses(f, |_| true);
+}
+
 fn run_one(f: &mut FunctionSsa, strict_align: bool) {
     if f.synthetic_base < 0 || !f.insts.iter().any(|i| matches!(i, Inst::Mcpy { .. })) {
         return;
     }
+    drop_void_copies(f);
     // Where each slot is named, and by what. A slot this pass may
     // rewrite is named only by `LocalAddr`s feeding its writers and the
     // one copy that reads it. A lifetime marker accesses nothing.
@@ -260,9 +418,13 @@ fn run_one(f: &mut FunctionSsa, strict_align: bool) {
             is_fp: false,
         };
     }
-    // The temporary's address values have no readers left. They emit no
-    // code either way, but the frame repack keeps a slot any instruction
-    // names, so drop the name.
+    // The temporary's address values have no readers left.
+    drop_unread_addresses(f, |slot| taken.contains(&slot));
+}
+
+/// Drops the addresses of the slots `of` that nothing reads. They emit no
+/// code either way, but the frame repack keeps a slot any instruction names.
+fn drop_unread_addresses(f: &mut FunctionSsa, of: impl Fn(i64) -> bool) {
     let mut live = alloc::vec![false; f.insts.len()];
     for inst in &f.insts {
         inst.for_each_operand(|v| {
@@ -281,7 +443,7 @@ fn run_one(f: &mut FunctionSsa, strict_align: bool) {
     }
     for i in 0..f.insts.len() {
         if let Inst::LocalAddr(off) = f.insts[i]
-            && taken.contains(&off)
+            && of(off)
             && !live[i]
         {
             f.blank(i);
@@ -945,6 +1107,118 @@ mod tests {
             .into_iter()
             .find(|f| f.name == name)
             .expect("the function")
+    }
+
+    /// A copy out of an object that nothing writes goes, and so do those that
+    /// would copy its bytes on. One whose source is written stays: on a path
+    /// that a loop or an arm takes, in a part, by a callee, or by the prologue.
+    #[test]
+    fn a_copy_of_an_object_without_a_value_goes() {
+        let src = "struct S { long at[8]; };
+            struct S get(int k);
+            void use(struct S *p);
+            void never(void) { struct S a, b; b = a; use(&b); }
+            void chain(void) { struct S a, b, c; b = a; c = b; b = c; use(&b); }
+            void member(long i) { struct { struct S s[3]; } a; struct S b; b = a.s[1]; use(&b); }
+            void through(struct S *p) { struct S a; *p = a; }
+            void around(int n) {
+                struct S a, b;
+                for (int i = 0; i < n; i++) { if (i) { b = a; use(&b); } a.at[i & 7] = i; }
+            }
+            void arm(int n) { struct S a, b; if (n) a = *(struct S *)(long)n; b = a; use(&b); }
+            void element(int i) { struct S a, b; a.at[i & 7] = i; b = a; use(&b); }
+            void escaped(void) { struct S a, b; use(&a); b = a; use(&b); }
+            void later(struct S **p) { struct S a, b; *p = &a; use(0); b = a; use(&b); }
+            void onward(int k) { struct S a, b, c; a = get(k); a.at[k & 7]++; b = a; c = b; use(&c); }
+            void parameter(struct S a) { struct S b; b = a; use(&b); }
+            void before(void) { struct S a, b; b = a; a.at[0] = 1; use(&a); use(&b); }
+            void each(int n) {
+                for (int i = 0; i < n; i++) { struct S a, b; b = a; a.at[i & 7] = i; use(&a); use(&b); }
+            }\n";
+        let copies = |f: &FunctionSsa| {
+            let is_copy = |i: &&Inst| matches!(i, Inst::Mcpy { .. });
+            f.insts.iter().filter(is_copy).count()
+        };
+        for (name, dropped) in [
+            ("never", 1),
+            ("before", 1),
+            ("each", 0),
+            ("chain", 3),
+            ("member", 1),
+            ("through", 1),
+            ("around", 0),
+            ("arm", 0),
+            ("element", 0),
+            ("escaped", 0),
+            ("later", 0),
+            ("onward", 0),
+            ("parameter", 0),
+        ] {
+            let mut f = walked(src, name);
+            let before = copies(&f);
+            assert_ne!(before, 0, "{name}: {:?}", shape(&f));
+            drop_void_copies(&mut f);
+            assert_eq!(before - copies(&f), dropped, "{name}: {:?}", shape(&f));
+        }
+    }
+
+    /// The marker of the end of a lifetime is no write, and the pass does not take
+    /// from it that the object has no value behind it.
+    #[test]
+    fn an_end_marker_decides_nothing_about_a_copy_behind_it() {
+        let store = Inst::StoreLocal {
+            off: -4,
+            disp: 0,
+            value: 0,
+            kind: StoreKind::I64,
+            volatile: false,
+            nsw: false,
+        };
+        for (write, stays) in [(store, true), (Inst::Imm(1), false)] {
+            let copy = Inst::Mcpy {
+                dst: 0,
+                src: 1,
+                size: 16,
+                align: 8,
+            };
+            let mut f = one_block(
+                alloc::vec![
+                    Inst::ImmData(0),
+                    Inst::LocalAddr(-4),
+                    write,
+                    Inst::LifetimeEnd(-4),
+                    copy
+                ],
+                4,
+                alloc::vec![(-4, 2)],
+            );
+            drop_void_copies(&mut f);
+            assert_eq!(matches!(f.insts[4], Inst::Mcpy { .. }), stays);
+        }
+    }
+
+    /// Any cell of an object names it, and a copy that reads past its cells stays.
+    #[test]
+    fn a_copy_outside_the_cells_of_its_source_stays() {
+        for (slot, size, stays) in [(-4, 16, false), (-3, 8, false), (-4, 24, true)] {
+            let copy = Inst::Mcpy {
+                dst: 0,
+                src: 1,
+                size,
+                align: 8,
+            };
+            let mut f = one_block(
+                alloc::vec![Inst::ImmData(0), Inst::LocalAddr(slot), copy],
+                4,
+                alloc::vec![(-4, 2)],
+            );
+            drop_void_copies(&mut f);
+            assert_eq!(
+                matches!(f.insts[2], Inst::Mcpy { .. }),
+                stays,
+                "{slot} {size}"
+            );
+        }
     }
 
     /// Per call returning an aggregate, in tape order: whether it now

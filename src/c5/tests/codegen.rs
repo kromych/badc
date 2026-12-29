@@ -18822,6 +18822,52 @@ fn a_function_that_returns_what_a_call_does_is_spliced() {
     }
 }
 
+/// An object that is copied before anything writes it takes no storage, as its
+/// bytes have no value (C17 6.2.4p6), also where an inline function returns it.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn an_object_that_is_only_copied_from_takes_no_frame() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let src = "struct Buffer { unsigned char at[4096]; };\n\
+         void use(void *p);\n\
+         static inline struct Buffer empty(void) { struct Buffer b; return b; }\n\
+         static inline struct Buffer passed(struct Buffer b) { return b; }\n\
+         void copied(void) { struct Buffer a, b; b = a; use(&b); }\n\
+         void returned(void) { struct Buffer b = empty(); use(&b); }\n\
+         void on(void) { struct Buffer b = passed(passed(empty())); use(&b); }\n\
+         void both(void) { struct Buffer a, b; use(&a); b = a; use(&b); }\n";
+    for target in [Target::LinuxAarch64, Target::LinuxX64] {
+        let options = CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true);
+        let program = Compiler::with_options(src.into(), target, options);
+        let program = program.compile().expect("compile");
+        let mut opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::new().with_optimize()
+        };
+        opts.frame_larger_than = Some(4096 + 64);
+        let build = crate::badc_codegen::lower_for(&program, target, opts).expect("lower");
+        let large = |name: &str| {
+            let name = alloc::format!("function `{name}`");
+            build.diagnostics.iter().any(|d| d.text.contains(&name))
+        };
+        for (name, want) in [
+            ("copied", false),
+            ("returned", false),
+            ("on", false),
+            ("both", true),
+        ] {
+            assert_eq!(
+                large(name),
+                want,
+                "{target:?} {name}: {:?}",
+                build.diagnostics
+            );
+        }
+    }
+}
+
 /// Forty-eight arrays of a structure read through one pointer in loops
 /// nested in another: every array's address is invariant in both, more
 /// than the register file holds. The addresses that would be spilled are

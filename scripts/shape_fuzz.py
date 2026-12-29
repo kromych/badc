@@ -82,6 +82,10 @@ The generators:
                 arm, after a store or a call, after a null test, or a byte of
                 another object; called in cycles with addresses of globals,
                 members, and locals, and with null
+  copies        structures and arrays in them copied by assignment, `memcpy`,
+                calls, and swaps while they have no value yet, or only a part of
+                one, on branches and in loops; read where a value has been
+                written on every path
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -2753,6 +2757,153 @@ def gen_blocks(rnd):
     return Case({"main.c": src + "    }\n    return kept == &kept;\n}\n"}, ["-O1"] + SANITIZE)
 
 
+# --- copies ------------------------------------------------------------------
+
+
+COPIES = """#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+typedef unsigned long long U;
+typedef long long S;
+typedef struct {
+"""
+
+
+def gen_copies(rnd):
+    """Structures that are copied while they have no value, or a part of one. A model of the program
+    knows which members have a value on each path, and what a block prints at its end has one on all
+    of them. `x` and the counters decide the paths and the subscripts."""
+    kinds, lengths = ["unsigned char", "short", "int", "S", "U", "double"], [0, 0, 0, 2, 3, 8, 40, 300]
+    members = [(f"m{i}", rnd.choice(kinds), rnd.choice(lengths)) for i in range(rnd.randrange(1, 7))]
+    everything = {(m, i) for m, _, n in members for i in range(n or 1)}
+    serial, functions = itertools.count(), []
+
+    def number(counters):
+        return rnd.choice(["x", "x", *counters, *counters])
+
+    def condition(counters):
+        n = number(counters)
+        return rnd.choice([f"{n} & {1 << rnd.randrange(3)}", f"{n} % 3 == {rnd.randrange(3)}", f"{n} > {rnd.randrange(4)}"])
+
+    def block(objects, depth, counters=()):
+        """Its own objects, its statements, and the places with a value at the end of each execution."""
+        mine = [f"o{next(serial)}" for _ in range(rnd.choice([0, 1, 2]) if objects else rnd.choice([2, 3]))]
+        names = [*objects, *mine]
+        return mine, [statement(names, depth, counters) for _ in range(rnd.randrange(3, 8))], {}
+
+    def statement(names, depth, counters):
+        shape, a, b = rnd.randrange(24), rnd.choice(names), rnd.choice(names)
+        if shape < 8:
+            name, _, n = rnd.choice(members)
+            return "write", a, name, n and rnd.choice([str(rnd.randrange(n)), f"({number(counters)} + {rnd.randrange(9)}) % {n}"])
+        if shape == 8:
+            return "head", a, b, rnd.randrange(len(members))
+        if shape == 9:
+            return "swap", a, b
+        if shape == 10:
+            return "pick", a, condition(counters), b, rnd.choice(names)
+        if shape == 11:
+            return "zero", a
+        if shape < 14 and functions:
+            return "call", a, rnd.choice(functions), b, f"({number(counters)} + {rnd.randrange(5)})"
+        if depth and shape < 17:
+            i = f"i{next(serial)}"
+            return "for", i, rnd.choice(["2", "3", f"{number(counters)} % 4"]), block(names, depth - 1, (*counters, i))
+        if depth and shape < 20:
+            return "if", condition(counters), block(names, depth - 1, counters), block(names, 0, counters)
+        forms = ["{0} = {1};", "*at(&{0}) = *at(&{1});", "memcpy(&{0}, &{1}, sizeof(T));"]
+        return "copy", a, b, rnd.choice(forms[:2] if a == b else forms)
+
+    def run(body, held, env):
+        """Follows an execution of a block. `held` has the places with a value of each object."""
+        held = {**held, **{name: set() for name in body[0]}}
+
+        def assign(name, places):
+            places = set(places)
+            held[name].clear()
+            held[name].update(places)
+
+        def value(text):
+            return eval(str(text), {}, env)
+
+        for kind, a, *s in body[1]:
+            if kind == "write":
+                held[a].add((s[0], value(s[1])))
+            elif kind == "copy":
+                assign(a, held[s[0]])
+            elif kind == "head":
+                first = [m for m, _, _ in members[:s[1]]]
+                assign(a, {p for p in held[a] if p[0] not in first} | {p for p in held[s[0]] if p[0] in first})
+            elif kind == "swap":
+                other = set(held[s[0]])
+                assign(s[0], held[a])
+                assign(a, other)
+            elif kind == "pick":
+                assign(a, held[s[1] if value(s[0]) else s[2]])
+            elif kind == "zero":
+                assign(a, everything)
+            elif kind == "call":
+                inside = {"p": set(held[s[1]]), "r": set()}
+                run(s[0]["body"], inside, {"x": value(s[2])})
+                assign(a, inside["r"])
+            elif kind == "for":
+                for i in range(value(s[0])):
+                    run(s[1], held, {**env, a: i})
+            else:
+                run(s[0] if value(a) else s[1], held, env)
+        for name, places in held.items():
+            body[2][name] = places & body[2].get(name, everything)
+
+    def text(body, pad):
+        inner = pad + "    "
+        out = "".join(f"{pad}T {o};\n{pad}(void)&{o};\n" for o in body[0])
+        for kind, a, *s in body[1]:
+            if kind == "write":
+                k, ty = rnd.randrange(3, 99), next(ty for m, ty, _ in members if m == s[0])
+                number = f"(h * {k} + {k})" if ty != "double" else f"((h ^ {k}) & 1023)"
+                out += f"{pad}{a}.{s[0]}{f'[{s[1]}]' if s[1] else ''} = ({ty}){number};\n"
+            elif kind == "copy":
+                out += f"{pad}{s[1].format(a, s[0])}\n"
+            elif kind == "head":
+                out += f"{pad}memmove(&{a}, &{s[0]}, offsetof(T, {members[s[1]][0]}));\n"
+            elif kind == "swap":
+                out += f"{pad}swap(&{a}, &{s[0]});\n"
+            elif kind == "pick":
+                out += f"{pad}{a} = {s[0]} ? {s[1]} : {s[2]};\n"
+            elif kind == "zero":
+                out += f"{pad}memset(&{a}, 0, sizeof(T));\n"
+            elif kind == "call":
+                out += f"{pad}{a} = {s[0]['name']}({s[1]}, {s[2]});\n"
+            elif kind == "for":
+                out += f"{pad}for (U {a} = 0; {a} < {s[0]}; {a}++) {{\n{text(s[1], inner)}{pad}}}\n"
+            else:
+                out += f"{pad}if ({a}) {{\n{text(s[0], inner)}{pad}}} else {{\n{text(s[1], inner)}{pad}}}\n"
+        for name, places in body[2].items():
+            for m, i in rnd.sample(sorted(places), min(len(places), rnd.randrange(4))):
+                _, ty, n = next(member for member in members if member[0] == m)
+                read = f"{'(S)' if ty == 'double' else ''}{name}.{m}{f'[{i}]' if n else ''}"
+                out += f"{pad}h = h * 31 + (U){read};\n"
+        return out
+
+    for k in range(rnd.randrange(3)):
+        functions.append({"name": f"f{k}", "body": block(["p", "r"], rnd.randrange(2))})
+    tests, inputs = [block([], 2) for _ in range(3)], [0, 1, 2, 3, 5, 6, 7, 9, 12, 14, 27, 250]
+    for x, body in itertools.product(inputs, tests):
+        run(body, {}, {"x": x})
+    src = COPIES + "".join(f"    {ty} {m}{f'[{n}]' if n else ''};\n" for m, ty, n in members)
+    src += "} T;\nstatic U h = 1;\nstatic inline T *at(T *p) { return p; }\n"
+    src += "static inline void swap(T *a, T *b) { T t = *a; *a = *b; *b = t; }\n"
+    for f in functions:
+        where = rnd.choice(["static", "static", "static __attribute__((noinline))"])
+        src += f"{where} T {f['name']}(T p, U x) {{\n    T r;\n    (void)&r;\n{text(f['body'], '    ')}    return r;\n}}\n"
+    for k, body in enumerate(tests):
+        src += f"static void test{k}(U x) {{\n{text(body, '    ')}}}\n"
+    src += f"int main(void) {{\n    static volatile U inputs[] = {{ {', '.join(map(str, inputs))} }};\n"
+    src += f"    for (int i = 0; i < {len(inputs)}; i++) {{\n"
+    src += "".join(f'        test{k}(inputs[i]);\n        printf("%d %llu\\n", i, h);\n' for k in range(len(tests)))
+    return Case({"main.c": src + "    }\n    return 0;\n}\n"})
+
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -2839,6 +2990,7 @@ GENERATORS = {
     "names": gen_names,
     "arguments": gen_arguments,
     "blocks": gen_blocks,
+    "copies": gen_copies,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }

@@ -178,7 +178,7 @@ impl Sema {
 
     /// The value at `path` when it is the sentinel after an array's elements,
     /// which the object does not hold.
-    fn sentinel_at(&self, slot: u32, path: &[ComptimePathStep]) -> Option<ComptimeVal> {
+    pub(super) fn sentinel_at(&self, slot: u32, path: &[ComptimePathStep]) -> Option<ComptimeVal> {
         let (&ComptimePathStep::Index(i), array) = path.split_last()? else {
             return None;
         };

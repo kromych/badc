@@ -833,7 +833,9 @@ impl Sema {
                 // first, so an overlap copies as `@memmove` does.
                 let dst = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let src = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                self.exec_comptime_memcpy(&dst, &src);
+                if !(frame.mode.type_only && dst.val.holds_runtime()) {
+                    self.exec_comptime_memcpy((file, span), &dst, &src);
+                }
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "memset" => {
@@ -842,7 +844,9 @@ impl Sema {
                 let elem = self.memset_element(file, at, dst.ty)?;
                 let val = self.arg_val(file, cid, frame, *args.get(1)?, Some(elem))?;
                 let val = self.coerce_comptime(file, span, val, elem);
-                self.exec_comptime_memset(&dst, &val);
+                if !(frame.mode.type_only && dst.val.holds_runtime()) {
+                    self.exec_comptime_memset((file, span), &dst, &val);
+                }
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "src" => self.eval_comptime_src(file, span),
@@ -1941,7 +1945,12 @@ impl Sema {
         }
     }
 
-    pub fn exec_comptime_memcpy(&mut self, dst: &TypedComptime, src: &TypedComptime) {
+    pub fn exec_comptime_memcpy(
+        &mut self,
+        at: (FileId, Span),
+        dst: &TypedComptime,
+        src: &TypedComptime,
+    ) {
         let (slot, path, offset) = match &dst.val {
             ComptimeVal::Slice {
                 ptr: ComptimePtr::Slot { slot, path, offset },
@@ -1950,7 +1959,7 @@ impl Sema {
             | ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
                 (*slot, path.clone(), *offset)
             }
-            _ => return,
+            _ => return self.err_copied_at_run_time(at, dst),
         };
         let len = self
             .copy_operand_len(dst)
@@ -1960,7 +1969,9 @@ impl Sema {
             for (i, elem) in elems.into_iter().take(len).enumerate() {
                 let mut p = path.clone();
                 p.push(ComptimePathStep::Index(offset + i));
-                self.heap.write_path(&self.types, slot, &p, elem);
+                if !self.store_slot(at, slot, &p, elem) {
+                    return;
+                }
             }
         }
     }
@@ -2327,7 +2338,20 @@ impl Sema {
         }
     }
 
-    pub fn exec_comptime_memset(&mut self, dst: &TypedComptime, val: &TypedComptime) {
+    /// Reports `dst`, where `@memcpy` or `@memset` stores at comptime, when it
+    /// is memory that only the run time has.
+    fn err_copied_at_run_time(&mut self, (file, at): (FileId, Span), dst: &TypedComptime) {
+        if self.copy_operand_len(dst) != Some(0) {
+            self.err(file, at, "unable to evaluate comptime expression");
+        }
+    }
+
+    pub fn exec_comptime_memset(
+        &mut self,
+        at: (FileId, Span),
+        dst: &TypedComptime,
+        val: &TypedComptime,
+    ) {
         let (slot, path, offset, len) = match &dst.val {
             ComptimeVal::Slice {
                 ptr: ComptimePtr::Slot { slot, path, offset },
@@ -2344,12 +2368,14 @@ impl Sema {
                 );
                 (*slot, path.clone(), *offset, n)
             }
-            _ => return,
+            _ => return self.err_copied_at_run_time(at, dst),
         };
         for i in 0..len {
             let mut p = path.clone();
             p.push(ComptimePathStep::Index(offset + i));
-            self.heap.write_path(&self.types, slot, &p, val.val.clone());
+            if !self.store_slot(at, slot, &p, val.val.clone()) {
+                return;
+            }
         }
     }
 

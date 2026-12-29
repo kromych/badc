@@ -97,12 +97,10 @@ impl Sema {
             EvalFlow::Value(v) => v,
             flow => return flow,
         };
-        match self.apply_comptime_compound_op(file, span, op, dest.ty, old, v) {
-            Some(new) => {
-                self.write_dest(dest, new);
-                DONE
-            }
-            None => EvalFlow::Err,
+        let new = self.apply_comptime_compound_op(file, span, op, dest.ty, old, v);
+        match new.is_some_and(|v| self.write_dest((file, span), dest, v)) {
+            true => DONE,
+            false => EvalFlow::Err,
         }
     }
 
@@ -138,12 +136,34 @@ impl Sema {
         if self.reports != reports {
             return EvalFlow::Err;
         }
-        self.write_dest(dest, v.val);
-        DONE
+        match self.write_dest((file, span), dest, v.val) {
+            true => DONE,
+            false => EvalFlow::Err,
+        }
     }
 
-    fn write_dest(&mut self, dest: &SlotDest, v: ComptimeVal) {
-        self.heap.write_path(&self.types, dest.slot, &dest.path, v);
+    /// Stores `v` at `path` in the comptime variable `slot`. `false` when it is
+    /// not stored, which is reported.
+    pub(in crate::zig::sema) fn store_slot(
+        &mut self,
+        (file, at): (FileId, Span),
+        slot: u32,
+        path: &[ComptimePathStep],
+        v: ComptimeVal,
+    ) -> bool {
+        // An object does not hold the sentinel, which no store may change.
+        let stored = match self.sentinel_at(slot, path) {
+            Some(sentinel) => sentinel.to_key() == v.to_key(),
+            None => self.heap.write_path(&self.types, slot, path, v),
+        };
+        if !stored {
+            self.err(file, at, "unable to evaluate comptime expression");
+        }
+        stored
+    }
+
+    fn write_dest(&mut self, at: (FileId, Span), dest: &SlotDest, v: ComptimeVal) -> bool {
+        self.store_slot(at, dest.slot, &dest.path, v)
     }
 
     /// The value `v` of a branch of the expression at `span`, given to `rl`.
@@ -193,6 +213,7 @@ impl Sema {
         };
         // As Zig's `opt_eu_base_ptr_init` and `unionFieldPtr`, what holds the
         // parts is made to hold them first, undefined.
+        let from = (file, span);
         let mut at = dest.clone();
         loop {
             let (held, inner) = match self.types.get(at.ty) {
@@ -203,7 +224,9 @@ impl Sema {
                 }
                 _ => break,
             };
-            self.write_dest(&at, held);
+            if !self.write_dest(from, &at, held) {
+                return EvalFlow::Err;
+            }
             at = at.payload(inner);
         }
         if let (TypeKind::Union(_), [step]) = (self.types.get(ty), steps.steps.as_slice()) {
@@ -211,25 +234,27 @@ impl Sema {
                 field_idx: step.part.index(),
                 payload: self.undefined(step.ty),
             };
-            self.write_dest(&at, v);
+            if !self.write_dest(from, &at, v) {
+                return EvalFlow::Err;
+            }
         }
         for step in &steps.steps {
             let part = at.part(step.part, step.ty);
-            match step.value {
+            let v = match step.value {
                 PartValue::Source(v) => match self.eval_into((file, cid), frame, v, &part) {
-                    EvalFlow::Value(v) if v.ty != TypeId::NORETURN => {}
+                    EvalFlow::Value(v) if v.ty != TypeId::NORETURN => continue,
                     flow => return flow,
                 },
-                PartValue::Default => {
-                    let v = self.default_part(ty, step.part);
-                    self.write_dest(&part, v);
-                }
+                PartValue::Default => self.default_part(ty, step.part),
                 PartValue::Own(given) => {
                     match self.eval_own_part((file, cid), frame, (ty, step.part), given) {
-                        Ok(v) => self.write_dest(&part, v),
+                        Ok(v) => v,
                         Err(flow) => return flow,
                     }
                 }
+            };
+            if !self.write_dest(from, &part, v) {
+                return EvalFlow::Err;
             }
         }
         match self.steps_complete(file, span, ty, &steps) {

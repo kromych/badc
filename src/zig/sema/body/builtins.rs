@@ -1265,10 +1265,11 @@ impl<'a> FnAnalyzer<'a> {
                 let dst = match dst {
                     PointerOperand::Comptime(v, checked) => {
                         if let Some(src) = self.eval_comptime_checked(args[1], src_target, span) {
+                            let at = (self.file, span);
                             if name == "memset" {
-                                self.sema.exec_comptime_memset(&v, &src);
+                                self.sema.exec_comptime_memset(at, &v, &src);
                             } else {
-                                self.sema.exec_comptime_memcpy(&v, &src);
+                                self.sema.exec_comptime_memcpy(at, &v, &src);
                             }
                         }
                         let h = self.void_expr(span);

@@ -16383,6 +16383,63 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// `@memcpy` and `@memset` at comptime store to memory that comptime has.
+#[test]
+fn a_comptime_copy_to_a_variable_of_the_run_time_is_an_error() {
+    for stmt in ["@memcpy(&g, \"abc\");", "@memset(&g, 5);"] {
+        let src =
+            format!("var g: [3]u8 = .{{ 1, 2, 3 }}; comptime {{ {stmt} }} pub fn main() void {{}}");
+        assert_eq!(
+            compile_errors(&src)[0].message,
+            "unable to evaluate comptime expression",
+            "{stmt}"
+        );
+    }
+}
+
+/// Bytes of a comptime array can be undefined, one or several, and its
+/// sentinel can be stored again.
+#[test]
+fn bytes_of_a_comptime_array_are_stored_one_by_one() {
+    let src = r#"
+fn sum(comptime s: []const u8) u32 {
+    var r: u32 = 0;
+    for (s) |c| r += c;
+    return r;
+}
+pub fn main() u8 {
+    const ok = comptime blk: {
+        var b: [4]u8 = "abcd".*;
+        b[1] = undefined;
+        b[1] = 'x';
+        var c: [2]u8 = undefined;
+        c[0] = 'y';
+        b[2..4].* = c;
+        b[3] = 'z';
+        if (!@import("std").mem.eql(u8, &b, "axyz")) @compileError(&b);
+        b[0..2].* = undefined;
+        const n: [2]u8 = .{ 'n', undefined };
+        b[0..2].* = n;
+        b[1] = 'o';
+        var z: [3:0]u8 = undefined;
+        z[0..3].* = "end".*;
+        z[z.len] = 0;
+        break :blk sum(&b) == 'n' + 'o' + 'y' + 'z' and sum(&z) == 'e' + 'n' + 'd';
+    };
+    comptime var l: [4]u8 = "abcd".*;
+    comptime var p: [2]u8 = undefined;
+    p[1] = 'q';
+    l[0..2].* = p;
+    l[0] = 'r';
+    comptime var e: [2:7]u8 = .{ 1, 2 };
+    e[2] = 7;
+    e[1] = e[2];
+    return if (ok and e[1] == 7 and l[0] == 'r' and l[1] == 'q' and l[2] == 'c') 0 else 1;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// The address of a variable or of a part of it is comptime-known, so a test
 /// of an optional or an error union that holds one selects its branch. That
 /// of a `threadlocal` variable is not.

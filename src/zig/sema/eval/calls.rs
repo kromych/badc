@@ -273,7 +273,9 @@ impl Sema {
                 EvalFlow::Value(v) => v,
                 other => return other,
             };
-            self.exec_comptime_memcpy(&dst, &src);
+            if !(frame.mode.type_only && dst.val.holds_runtime()) {
+                self.exec_comptime_memcpy((file, span), &dst, &src);
+            }
             return EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
         }
         let res =

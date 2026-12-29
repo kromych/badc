@@ -396,6 +396,15 @@ impl ComptimeVal {
                 if !heap.is_const(*slot))
     }
 
+    /// Whether it is a number or a list of numbers.
+    fn is_numeric(&self) -> bool {
+        match self {
+            ComptimeVal::Bytes(_) => true,
+            ComptimeVal::Array(vs) => vs.iter().all(|v| v.as_int().is_some()),
+            v => v.as_int().is_some(),
+        }
+    }
+
     /// Whether the value holds a run-time value, directly or through a
     /// constant pointer or an aggregate.
     pub fn holds_runtime(&self) -> bool {
@@ -1158,6 +1167,13 @@ fn write_path_rec(
     if matches!(cur, ComptimeVal::Undef) {
         *cur = default_undef_val(types, ty);
     }
+    // Only a list of values has room for one that is not a number.
+    if let ComptimeVal::Bytes(bytes) = cur
+        && !val.is_numeric()
+    {
+        let elems = bytes.iter().map(|b| ComptimeVal::Int(i128::from(*b)));
+        *cur = ComptimeVal::Array(elems.collect());
+    }
     let child = step_type(types, ty, first).unwrap_or(ty);
     match (cur, first) {
         (ComptimeVal::Struct(fields), ComptimePathStep::Field(i)) => {
@@ -1206,6 +1222,7 @@ fn write_path_rec(
                     .into_iter()
                     .map(|x| ComptimeVal::Int(i128::from(x)))
                     .collect(),
+                ComptimeVal::Undef => vec![ComptimeVal::Undef; *len].into(),
                 _ => return false,
             };
             match elems.get_mut(*start..start + len) {

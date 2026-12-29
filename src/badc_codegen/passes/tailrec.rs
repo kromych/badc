@@ -56,8 +56,9 @@ use crate::badc_codegen::ir::{
 };
 use crate::badc_codegen::ssa::operands::for_each_operand;
 
-pub(crate) fn run(funcs: &mut [FunctionSsa]) {
+pub(crate) fn run(funcs: &mut [FunctionSsa], target: crate::badc_codegen::Target) {
     crate::badc_codegen::ssa::pool::for_each_mut(funcs, |f| {
+        super::return_call::return_in_arms(f, target, |arm, ext| arm.of_self_call(ext));
         if let Some(plan) = analyze(f) {
             rewrite(f, &plan);
         }

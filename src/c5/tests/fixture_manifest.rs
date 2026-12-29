@@ -547,6 +547,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("strength_reduce_compound_divmod.c", 0),
     row("strength_reduce_inlined_divmod.c", 0),
     row("return_callee_saved_value.c", 0),
+    row("calls_that_end_an_arm.c", 0),
     row("spill_slot_reuse_disjoint_calls.c", 0),
     row("rotate_variable_count.c", 0),
     row("rotate_32bit_words.c", 0),

@@ -3155,15 +3155,17 @@ int driver(void) { g_x = 7; g_y = 35; g_adder(&g_out, g_x, g_y); return g_out; }
 
 /// A self tail call under a constant accumulator -- `1 + f(x)`,
 /// `f(x) - k`, `f(x) * 2` folded to a shift -- becomes a loop: the
-/// functions call nothing.
+/// functions call nothing, whether they return in each arm or once.
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn tail_call_under_a_constant_accumulator_becomes_a_loop() {
     const SRC: &str = "long depth(const unsigned char *pc) { if (*pc) return 1 + depth(pc + 1); return 0; }\n\
 long down(long n) { if (n) return down(n - 1) - 3; return 100; }\n\
-long twice(long n) { if (n) return twice(n - 1) * 2; return 1; }\n";
+long twice(long n) { if (n) return twice(n - 1) * 2; return 1; }\n\
+long sum(long n) { return n ? n + sum(n - 1) : 0; }\n\
+int narrow(int n) { int r = 0; if (n > 0) r = n + narrow(n - 1); return r; }\n";
     let mut m = Misses::default();
-    for name in ["depth", "down", "twice"] {
+    for name in ["depth", "down", "twice", "sum", "narrow"] {
         let ws = a64(SRC, name);
         // `bl`
         m.expect(!ws.iter().any(|&w| w & 0xFC00_0000 == 0x9400_0000), || {
@@ -7285,6 +7287,27 @@ mod scaling {
         );
         let cmov = |i: &&X64Insn| matches!(i.op, 0x0F40..=0x0F4F);
         assert_eq!(x64(&source(N), "f").iter().filter(cmov).count(), N);
+    }
+
+    /// A function whose returns all meet in one block, each with the result
+    /// of a call: they leave the phi there together, so eight times the calls
+    /// take under 14 times the compile's thread CPU time at `-O`.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
+    fn many_calls_that_end_an_arm_compile_in_time_linear_in_their_number() {
+        use core::fmt::Write;
+        const N: usize = 6000;
+        let source = |n: usize| {
+            let mut src = String::from("long g(long);\nlong f(long k) {\n    switch (k) {\n");
+            for i in 0..n {
+                let _ = writeln!(src, "    case {i}: return k > 3 ? g({i}) : g(k + {i});");
+            }
+            src + "    }\n    return 0;\n}\n"
+        };
+        let growth = compile_growth(source, (N / 8, N), true);
+        assert!(growth < 14.0, "8x the calls took {growth:.1}x the CPU time");
+        let calls = |i: &&X64Insn| i.op == 0xE8;
+        assert_eq!(x64(&source(N / 8), "f").iter().filter(calls).count(), 0);
     }
 }
 
@@ -12913,6 +12936,52 @@ int show(double d) { return printf(\"%f\\n\", d); }\n";
         insns("show").iter().any(|i| i.op == 0xB0 && i.imm == 1),
         "printf gets no al"
     );
+}
+
+/// A call that gives the value of a conditional expression, or of a variable that
+/// each arm sets, is the last thing its arm does, and becomes a jump. It stays a
+/// call where its result is converted or used, and in a function that has given
+/// away the address of a local.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_call_that_ends_an_arm_is_a_jump() {
+    const SRC: &str = "long f(long); long g(long); int h(int); signed char c(int);\n\
+double d(double); void use(long *);\n\
+long either(long a, long b) { return a ? f(b) : g(b); }\n\
+long one(long a, long b) { return a ? f(b) : b; }\n\
+long common(long a, long b) {\n\
+    long r = 7;\n\
+    switch (a) { case 1: r = f(b); break; case 2: r = g(b + 1); break; }\n\
+    return r;\n\
+}\n\
+int narrow(int a, int b) { return a ? h(b) : b + 1; }\n\
+double real(int a, double b) { return a ? d(b) : b; }\n\
+int widens(int a, int b) { return a ? c(b) : b; }\n\
+long goes_on(long a, long b) { return (a ? f(b) : g(b)) + 1; }\n\
+long frame(long a, long b) { long t = b; use(&t); return a ? f(b) : t; }\n";
+    let mut m = Misses::default();
+    for (name, calls) in [
+        ("either", 0),
+        ("one", 0),
+        ("common", 0),
+        ("narrow", 0),
+        ("real", 0),
+        ("widens", 1),
+        ("goes_on", 2),
+        ("frame", 2),
+    ] {
+        let ws = a64(SRC, name);
+        let bl = |w: &&u32| **w & 0xFC00_0000 == 0x9400_0000;
+        m.expect(ws.iter().filter(bl).count() == calls, || {
+            format!("aarch64 {name}, {calls} calls: {ws:08x?}")
+        });
+        let insns = x64(SRC, name);
+        m.expect(
+            insns.iter().filter(|i| i.op == 0xE8).count() == calls,
+            || format!("x86-64 {name}, {calls} calls: {insns:x?}"),
+        );
+    }
+    m.finish();
 }
 
 /// A function returning nothing ends in its last call: a library call and a

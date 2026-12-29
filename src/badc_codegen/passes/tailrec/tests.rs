@@ -201,7 +201,7 @@ fn accum_add_long() -> FunctionSsa {
 #[test]
 fn accumulator_add_forms_a_loop_with_acc_phi() {
     let mut f = accum_add_long();
-    run(core::slice::from_mut(&mut f));
+    run(core::slice::from_mut(&mut f), crate::Target::LinuxX64);
     assert_well_formed(&f);
     let header = (f.blocks.len() - 1) as BlockId;
     // Entry jumps to the header; the recursive block jumps back to it.
@@ -229,7 +229,7 @@ fn accumulator_add_forms_a_loop_with_acc_phi() {
 fn the_entry_tests_prediction_moves_with_it() {
     let mut f = accum_add_long();
     f.predicted = vec![Some(crate::badc_codegen::ir::Arm::Target)].into();
-    run(core::slice::from_mut(&mut f));
+    run(core::slice::from_mut(&mut f), crate::Target::LinuxX64);
     let header = (f.blocks.len() - 1) as BlockId;
     assert_eq!(f.predicted_arm(0), None);
     assert_eq!(
@@ -248,7 +248,7 @@ fn accumulator_add_backedge_reextends_narrow_param() {
         idx: 0,
         kind: LoadKind::I8,
     };
-    run(core::slice::from_mut(&mut f));
+    run(core::slice::from_mut(&mut f), crate::Target::LinuxX64);
     assert_well_formed(&f);
     // A back-edge Extend{I8} of the recursive argument is present.
     assert!(
@@ -283,7 +283,7 @@ fn narrow_return_reextends_the_accumulator() {
     f.f32_values.push(false);
     f.blocks[2].inst_range = 2..6;
     f.blocks[2].terminator = Terminator::Return(Some(5));
-    run(core::slice::from_mut(&mut f));
+    run(core::slice::from_mut(&mut f), crate::Target::LinuxX64);
     assert_well_formed(&f);
     // Two I32 extends beyond the param back edge: the accumulator step and
     // the base return both re-narrow.
@@ -355,7 +355,7 @@ fn a_call_narrowed_at_its_use_still_accumulates() {
         (LoadKind::U16, Narrow::Zero(0xffff), Narrow::Zero(0xffff)),
     ] {
         let mut f = accum_narrowed_call(param, call, sum);
-        run(core::slice::from_mut(&mut f));
+        run(core::slice::from_mut(&mut f), crate::Target::LinuxX64);
         assert_well_formed(&f);
         assert!(
             !f.insts
@@ -469,7 +469,7 @@ fn const_void_tail() -> FunctionSsa {
 #[test]
 fn const_void_tail_forms_a_loop_without_acc_phi() {
     let mut f = const_void_tail();
-    run(core::slice::from_mut(&mut f));
+    run(core::slice::from_mut(&mut f), crate::Target::LinuxX64);
     assert_well_formed(&f);
     let header = (f.blocks.len() - 1) as BlockId;
     assert!(matches!(f.blocks[0].terminator, Terminator::Jmp(h) if h == header));
@@ -500,7 +500,7 @@ fn valueless_void_tail() -> FunctionSsa {
 #[test]
 fn valueless_void_tail_forms_a_loop() {
     let mut f = valueless_void_tail();
-    run(core::slice::from_mut(&mut f));
+    run(core::slice::from_mut(&mut f), crate::Target::LinuxX64);
     assert_well_formed(&f);
     let header = (f.blocks.len() - 1) as BlockId;
     assert!(matches!(f.blocks[0].terminator, Terminator::Jmp(h) if h == header));
@@ -528,7 +528,7 @@ fn differing_constant_exits_are_rejected() {
 fn unchanged(f: &FunctionSsa) -> bool {
     let before = alloc::format!("{:?}", f.insts);
     let mut c = f.clone();
-    run(core::slice::from_mut(&mut c));
+    run(core::slice::from_mut(&mut c), crate::Target::LinuxX64);
     before == alloc::format!("{:?}", c.insts) && c.blocks.len() == f.blocks.len()
 }
 
@@ -561,7 +561,7 @@ fn a_label_past_the_entry_keeps_its_block() {
     let mut f = accum_add_long();
     f.computed_goto_targets = vec![1].into();
     assert!(!unchanged(&f));
-    run(core::slice::from_mut(&mut f));
+    run(core::slice::from_mut(&mut f), crate::Target::LinuxX64);
     assert_eq!(*f.computed_goto_targets, vec![1]);
     assert!(matches!(f.blocks[1].terminator, Terminator::Return(_)));
 }
@@ -627,7 +627,7 @@ fn a_floating_parameter_is_carried_around_the_loop() {
     f.f32_values = vec![false, true, false, false, false, false, false].into();
     f.n_params = 2;
     f.param_fp_mask = crate::badc_codegen::ir::FpMask::from_bits(0b10);
-    run(core::slice::from_mut(&mut f));
+    run(core::slice::from_mut(&mut f), crate::Target::LinuxX64);
     assert_well_formed(&f);
     let is_phi = |i: &Inst| matches!(i, Inst::Phi { kind, .. } if *kind == LoadKind::F32);
     let phi = f.insts.iter().position(is_phi).expect("a phi of the float");

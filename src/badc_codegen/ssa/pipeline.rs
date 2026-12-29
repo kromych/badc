@@ -1027,7 +1027,7 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "passes::tailrec::run",
         when: walked,
-        run: |_, funcs| passes::tailrec::run(funcs),
+        run: |cx, funcs| passes::tailrec::run(funcs, cx.target),
     },
     // A small self-recursive body, its tail calls now loops, goes into
     // its own recursive calls a few levels deep.
@@ -1581,7 +1581,7 @@ pub(crate) static O_LAST: &[Pass] = &[
         when: always,
         run: |cx, funcs| {
             let tags = super::emit_common::callee_return_tags(cx.program, funcs);
-            passes::return_call::run(funcs, &tags, cx.target);
+            passes::return_call::run(funcs, &tags, cx.target, cx.native.sibling_calls);
         },
     },
     // An access past a pointer's step reads through the stepped value.

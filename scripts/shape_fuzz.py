@@ -86,6 +86,9 @@ The generators:
                 calls, and swaps while they have no value yet, or only a part of
                 one, on branches and in loops; read where a value has been
                 written on every path
+  arms          functions of every scalar type whose arms end in calls of one
+                another and of themselves, converted, added to, or behind other
+                calls, and that have one `return`
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -2904,6 +2907,74 @@ def gen_copies(rnd):
     return Case({"main.c": src + "    }\n    return 0;\n}\n"})
 
 
+# --- arms --------------------------------------------------------------------
+
+
+ARMS = """#include <stdio.h>
+typedef unsigned long long U;
+static U steps;
+__attribute__((noinline)) static void look(void *p) { steps += *(unsigned char *)p; }
+"""
+
+
+def gen_arms(rnd):
+    integers = ["signed char", "unsigned char", "short", "unsigned short", "int", "unsigned", "long long", "U", "_Bool"]
+    floats = ["float", "double"]
+    types = [rnd.choice(integers if rnd.random() < 0.75 else floats) for _ in range(rnd.randrange(4, 8))]
+
+    def leaf(ty):
+        value = rnd.choice(["x", "x + d", f"x * {rnd.randrange(2, 200)}", str(rnd.randrange(300)), f"(U)d << {rnd.randrange(3, 40)}"])
+        return f"({ty})(({value}) & 1023)" if ty in floats else f"({ty})({value})"
+
+    def call(ty):
+        """A call of a function that the type can take the result of; `d` ends the recursion."""
+        callees = [k for k, other in enumerate(types) if ty in floats or other in integers]
+        alike = [k for k in callees if types[k] == ty]
+        k = rnd.choice(alike if alike and rnd.random() < 0.7 else callees or [None])
+        if k is None:
+            return leaf(ty)
+        return f"f{k}(d - {rnd.randrange(1, 4)}, {rnd.choice(['x', 'x + 1', 'x ^ d', f'x * {rnd.randrange(3, 9)}'])})"
+
+    def result(ty):
+        shape = rnd.randrange(8)
+        if shape == 0:
+            return leaf(ty)
+        if shape == 1:
+            sum_ = f"{leaf(ty)} + {call(ty)}" if ty in floats else f"(U){leaf(ty)} {rnd.choice('+^|')} (U){call(ty)}"
+            return f"({ty})({sum_})"
+        return call(ty)
+
+    def body(ty):
+        test = lambda: rnd.choice(["d & 1", "d & 2", "x & 1", "x % 3 == 1", "d > 4", "x > 100"])
+        text = f"    if (d <= 0) return {leaf(ty)};\n"
+        extra = rnd.randrange(6)
+        if extra == 0:
+            text += "    U kept = x;\n    look(&kept);\n    x += kept & 3;\n"
+        elif extra == 1:
+            text += f"    U got = (U){call(rnd.choice(integers))};\n    steps += got;\n"
+        shape = rnd.randrange(4)
+        if shape == 0:
+            return text + f"    return {test()} ? {result(ty)} : {test()} ? {result(ty)} : {result(ty)};\n"
+        if shape == 1:
+            behind = rnd.choice(["", "", " steps++;"])
+            return text + (f"    {ty} r = {leaf(ty)};\n    if ({test()}) {{ r = {result(ty)};{behind} }}\n"
+                           f"    else if ({test()}) r = {result(ty)};\n    return r;\n")
+        if shape == 2:
+            arms = "".join(f"    case {k}: r = {result(ty)}; break;\n" for k in range(rnd.randrange(2, 5)))
+            return text + f"    {ty} r = {leaf(ty)};\n    switch (d % 5) {{\n{arms}    }}\n    return r;\n"
+        return text + f"    for (int i = 0; i < (d & 3); i++) x += (U)i;\n    return {test()} ? {result(ty)} : {result(ty)};\n"
+
+    heads = [f"static {rnd.choice(['', '__attribute__((noinline)) '])}{ty} f{k}(int d, U x)" for k, ty in enumerate(types)]
+    src = ARMS + "".join(f"{h};\n" for h in heads)
+    src += "".join(f"{h} {{\n{body(ty)}}}\n" for h, ty in zip(heads, types))
+    src += "int main(void) {\n    static volatile U inputs[] = { 0, 1, 7, 100, 4000000000, 1234567890123 };\n"
+    src += "    for (int i = 0; i < 6; i++) for (int d = 0; d < 11; d++) {\n"
+    for k, ty in enumerate(types):
+        shown = '"%.9g ", (double)' if ty in floats else '"%lld ", (long long)'
+        src += f"        printf({shown}f{k}(d, inputs[i]));\n"
+    return Case({"main.c": src + '        printf("%llu\\n", steps);\n    }\n    return 0;\n}\n'})
+
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -2991,6 +3062,7 @@ GENERATORS = {
     "arguments": gen_arguments,
     "blocks": gen_blocks,
     "copies": gen_copies,
+    "arms": gen_arms,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }

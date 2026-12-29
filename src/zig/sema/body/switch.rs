@@ -82,10 +82,10 @@ impl<'a> FnAnalyzer<'a> {
             if let Some(ref cap) = p.capture
                 && cap.name != "_"
             {
-                let mut held = HeldOperand::TEMPORARY;
-                if has_ptr_cap && taken == cond_expr {
-                    held.attrs = self.place_attrs(&cond);
-                }
+                let held = match has_ptr_cap && taken == cond_expr {
+                    true => self.held_operand(&cond, &cv),
+                    false => HeldOperand::TEMPORARY,
+                };
                 let at = (checked.as_slice(), index);
                 let cap_v = self.sema.switch_payload(self.file, held, at, p, &cv);
                 self.bind_local(cap.name.clone(), LocalEntry::Comptime(cap_v));

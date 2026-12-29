@@ -912,8 +912,9 @@ impl TypeTable {
     }
 
     /// The payload of the optional or error union `holder` in the place
-    /// `base`, by Zig's `analyzeOptionalPayloadPtr` and
-    /// `analyzeErrUnionPayloadPtr`: the latter keeps only that it is constant.
+    /// `base` when the value is not known, by Zig's `analyzeOptionalPayloadPtr`
+    /// and `analyzeErrUnionPayloadPtr`: the latter keeps only that it is
+    /// constant. The payload of a known value keeps all, as by `ptrEuPayload`.
     pub fn payload_place(&self, base: PlaceAttrs, holder: TypeId) -> PlaceAttrs {
         match self.get(holder) {
             TypeKind::ErrorUnion { .. } => PlaceAttrs {

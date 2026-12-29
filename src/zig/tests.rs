@@ -16303,6 +16303,65 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// A `|*x|` capture and the address of an unwrapped payload point into the
+/// constant that holds it, and have the alignment that it states, also when
+/// its value is known.
+#[test]
+fn a_pointer_to_the_payload_of_a_known_constant_is_into_the_constant() {
+    let src = r#"
+const C = struct { n: u32 = 7, m: u8 = 1 };
+const U = union(enum) { c: C, d: u64 };
+const some: ?C align(16) = .{};
+const ok: anyerror!C align(32) = .{};
+const both: U align(8) = .{ .c = .{ .m = 2 } };
+const plain: ?C = .{ .n = 8 };
+fn same(a: anytype, b: anytype) bool {
+    return @intFromPtr(a) == @intFromPtr(b);
+}
+fn aligned(p: *align(16) const C) u32 {
+    return p.n;
+}
+fn captures() u8 {
+    if (some) |*p| {
+        if (@TypeOf(p) != *align(16) const C or !same(p, &some.?) or aligned(p) != 7) return 1;
+    } else return 2;
+    if (ok) |*p| {
+        if (@TypeOf(p) != *align(32) const C or aligned(p) != 7) return 3;
+    } else |_| return 4;
+    if (plain) |*p| {
+        if (@TypeOf(p) != *const C or !same(p, &plain.?) or p.n != 8) return 5;
+    }
+    switch (both) {
+        .c => |*p| if (!same(p, &both.c) or p.m != 2) return 6,
+        .d => return 7,
+    }
+    return 0;
+}
+fn unwrapped() u8 {
+    const p = &(some orelse unreachable);
+    if (@TypeOf(p) != *align(16) const C or !same(p, &some.?)) return 1;
+    const q = &(ok catch unreachable);
+    if (@TypeOf(q) != *align(32) const C or aligned(q) != 7) return 2;
+    const r = &(plain orelse unreachable).m;
+    if (!same(r, &plain.?.m) or r.* != 1) return 3;
+    return 0;
+}
+fn locals() u8 {
+    const l: ?C align(8) = .{ .n = 3 };
+    if (l) |*p| {
+        if (@TypeOf(p) != *align(8) const C or !same(p, &l.?) or p.n != 3) return 1;
+    }
+    const k: ?C = .{ .n = 4 };
+    if (k) |*p| if (!same(p, &k.?)) return 2;
+    return 0;
+}
+pub fn main() u8 {
+    return captures() * 16 + unwrapped() * 4 + locals();
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// `@TypeOf` of the address of a part of a temporary has the alignment of the
 /// part, as the address of the same part of a variable.
 #[test]

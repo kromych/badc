@@ -1,6 +1,7 @@
 //! Fields, slices, and assignment through a place.
 
 use super::super::comptime_val::*;
+use super::super::eval::HeldOperand;
 use super::{FnAnalyzer, LocalEntry, ResultLoc};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
@@ -215,6 +216,7 @@ impl<'a> FnAnalyzer<'a> {
             Access::Address => {
                 let h = self.check_place_expr(expr, None);
                 if !self.is_place_syntax(expr)
+                    && self.constant_place(&h).is_none()
                     && let Some(cv) = self.constant_operand(&h)
                     && let Some(place) = self.const_global_expr(&cv, None, None, h.span)
                 {
@@ -773,6 +775,27 @@ impl<'a> FnAnalyzer<'a> {
             path,
             offset: 0,
         })
+    }
+
+    /// The operand `h` of the value `known` where a pointer to a part of it
+    /// points: into the constant that holds it, else to a copy.
+    pub(super) fn held_operand(&mut self, h: &HirExpr, known: &TypedComptime) -> HeldOperand {
+        let object = match h.kind {
+            HirExprKind::Local(id) => self.local_const_global(id, known, None, h.span),
+            _ => None,
+        };
+        let place = match self.constant_place(object.as_ref().unwrap_or(h)) {
+            Some(ComptimePtr::Slot {
+                slot,
+                path,
+                offset: 0,
+            }) => Some((slot, path)),
+            _ => None,
+        };
+        HeldOperand {
+            place,
+            attrs: self.place_attrs(h),
+        }
     }
 
     /// Take the address of a known array in place. Other sequences

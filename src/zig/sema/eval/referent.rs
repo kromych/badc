@@ -663,12 +663,10 @@ impl Sema {
                 return Ok(match held {
                     Object((slot, mut path, ty, attrs)) if ty == v.ty => {
                         path.push(ComptimePathStep::Payload);
-                        let attrs = self.types.payload_place(attrs, ty);
                         Object((slot, path, payload, attrs))
                     }
                     held => {
                         let attrs = self.run_time_attrs(&held);
-                        let attrs = attrs.map(|a| self.types.payload_place(a, v.ty));
                         Value(TypedComptime::new(payload, *inner), attrs)
                     }
                 });

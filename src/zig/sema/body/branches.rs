@@ -417,7 +417,7 @@ impl<'a> FnAnalyzer<'a> {
     #[allow(clippy::too_many_arguments)]
     fn check_comptime_if(
         &mut self,
-        cond: (ExprId, TypedComptime),
+        cond: (ExprId, &HirExpr, TypedComptime),
         capture: Option<&Capture>,
         then_expr: ExprId,
         else_capture: Option<&Capture>,
@@ -425,7 +425,11 @@ impl<'a> FnAnalyzer<'a> {
         rl: &ResultLoc,
         span: Span,
     ) -> Option<HirExpr> {
-        let (cond_expr, cv) = cond;
+        let (cond_expr, cond, cv) = cond;
+        let held = match capture {
+            Some(c) if c.is_ptr => self.held_operand(cond, &cv),
+            _ => HeldOperand::TEMPORARY,
+        };
         let cv = self.sema.capture_condition(cv, capture);
         match self.sema.types.get(cv.ty).clone() {
             TypeKind::Bool => {
@@ -459,13 +463,8 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 self.scopes.push(Scope::new());
                 if let Some(cap) = bind {
-                    let v = self.sema.bind_payload(
-                        cap.is_ptr,
-                        HeldOperand::TEMPORARY,
-                        (cv.ty, None),
-                        ty,
-                        val,
-                    );
+                    let step = (cv.ty, Some(ComptimePathStep::Payload));
+                    let v = self.sema.bind_payload(cap.is_ptr, held, step, ty, val);
                     self.bind_local(cap.name.clone(), LocalEntry::Comptime(v));
                 }
                 let res = self.check_expr_rl(taken, rl);
@@ -476,13 +475,8 @@ impl<'a> FnAnalyzer<'a> {
                 ComptimeVal::Optional(Some(inner)) => {
                     self.scopes.push(Scope::new());
                     if let Some(cap) = capture {
-                        let v = self.sema.bind_payload(
-                            cap.is_ptr,
-                            HeldOperand::TEMPORARY,
-                            (cv.ty, None),
-                            inner_ty,
-                            *inner,
-                        );
+                        let step = (cv.ty, Some(ComptimePathStep::Payload));
+                        let v = (self.sema).bind_payload(cap.is_ptr, held, step, inner_ty, *inner);
                         self.bind_local(cap.name.clone(), LocalEntry::Comptime(v));
                     }
                     let res = self.check_expr_rl(then_expr, rl);
@@ -525,7 +519,7 @@ impl<'a> FnAnalyzer<'a> {
             .known_operand(&cond)
             .filter(|v| !self.sema.null_unknown(&v.val))
             && let Some(h) = self.check_comptime_if(
-                (cond_expr, cv),
+                (cond_expr, &cond, cv),
                 capture,
                 then_expr,
                 else_capture,

@@ -1,6 +1,7 @@
 //! Error and optional payloads, captures, and propagation.
 
 use super::super::comptime_val::*;
+use super::super::eval::HeldOperand;
 use super::super::{CallPos, Peer};
 use super::{FnAnalyzer, LocalEntry, ResultLoc, Scope, UnwrapRef};
 use crate::zig::ast::*;
@@ -747,6 +748,10 @@ impl<'a> FnAnalyzer<'a> {
         let cv = self
             .known_operand(lhs)
             .filter(|v| !self.sema.null_unknown(&v.val))?;
+        let held = match rl {
+            ResultLoc::Ref(_) => self.held_operand(lhs, &cv),
+            _ => HeldOperand::TEMPORARY,
+        };
         let cv = if optional {
             self.sema.c_pointer_optional(cv)
         } else {
@@ -757,7 +762,11 @@ impl<'a> FnAnalyzer<'a> {
             | (TypeKind::Optional(payload), ComptimeVal::Optional(Some(v))) => {
                 let value = TypedComptime::new(payload, *v);
                 Some(match rl {
-                    ResultLoc::Ref(_) => self.const_data_addr(value, None, span),
+                    ResultLoc::Ref(_) => {
+                        let step = (cv.ty, Some(ComptimePathStep::Payload));
+                        let ptr = self.sema.bind_payload(true, held, step, payload, value.val);
+                        self.comptime_to_hir(ptr, None, span)
+                    }
                     _ => {
                         let h = self.comptime_to_hir(value, target_ty, span);
                         self.give(h, rl)

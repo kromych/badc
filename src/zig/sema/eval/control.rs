@@ -630,7 +630,10 @@ impl Sema {
             ComptimeVal::ErrorUnion(r) => Some(r.is_ok()),
             _ => None,
         };
-        let place = self.types.payload_place(held.attrs, cv.ty);
+        let place = match known {
+            Some(_) => held.attrs,
+            None => self.types.payload_place(held.attrs, cv.ty),
+        };
         let captured = self.typed_capture(capture, payload, place);
         let body = (known != Some(false)).then_some((body, cont, captured.into_iter().collect()));
         let failed = self.typed_capture(else_capture, failure, PlaceAttrs::CONSTANT);
@@ -1242,7 +1245,6 @@ impl Sema {
             (Some(ComptimePathStep::Field(i)), TypeKind::Union(_)) => {
                 self.types.field_place(held.attrs, holder, i)
             }
-            (Some(ComptimePathStep::Payload), _) => self.types.payload_place(held.attrs, holder),
             _ => held.attrs,
         };
         let pty = self.types.place_ptr(ty, attrs);

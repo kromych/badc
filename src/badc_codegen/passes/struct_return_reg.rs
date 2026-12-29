@@ -142,13 +142,33 @@ fn run_one(func: &mut FunctionSsa, strict_align: bool) {
     }
 }
 
+/// The frame slot and the byte offset in it that a value is the address of,
+/// by value.
+struct Addrs(Vec<Option<(i64, i64)>>);
+
+impl Addrs {
+    fn get(&self, v: ValueId) -> Option<(i64, i64)> {
+        *self.0.get(v as usize)?
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(Option::is_none)
+    }
+
+    /// Those of slots that `keep` admits.
+    fn retain(&mut self, keep: impl Fn(i64) -> bool) {
+        for addr in &mut self.0 {
+            *addr = addr.filter(|&(slot, _)| keep(slot));
+        }
+    }
+}
+
 /// Escape-and-visibility context shared by both promotion forms.
 struct SlotCtx {
-    /// Every value naming a frame-slot byte -> `(slot, byte offset)`.
-    /// With `derived` set this also holds the constant `add` / `sub`
-    /// displacements built off a slot address, which the piece form
-    /// resolves into an access displacement.
-    addrs: BTreeMap<ValueId, (i64, i64)>,
+    /// Every value naming a frame-slot byte. With `derived` set this also
+    /// holds the constant `add` / `sub` displacements built off a slot
+    /// address, which the piece form resolves into an access displacement.
+    addrs: Addrs,
     /// Slots accessed outside the `LocalAddr` forms modeled here:
     /// `LoadLocal` / `StoreLocal`, a call's aggregate-return result temp
     /// (written by the call itself), and the indirect-result slot.
@@ -156,12 +176,10 @@ struct SlotCtx {
 }
 
 fn slot_ctx(func: &FunctionSsa, derived: bool) -> SlotCtx {
-    let mut addrs: BTreeMap<ValueId, (i64, i64)> = BTreeMap::new();
+    let mut addrs = Addrs(alloc::vec![None; func.insts.len()]);
     for (i, inst) in func.insts.iter().enumerate() {
         match inst {
-            Inst::LocalAddr(s) => {
-                addrs.insert(i as ValueId, (*s, 0));
-            }
+            Inst::LocalAddr(s) => addrs.0[i] = Some((*s, 0)),
             // Operand ids precede their use, so one forward walk resolves
             // a chain of constant displacements off a slot address.
             Inst::BinopI { op, lhs, rhs_imm } if derived => {
@@ -170,17 +188,17 @@ fn slot_ctx(func: &FunctionSsa, derived: bool) -> SlotCtx {
                     BinOp::Sub => rhs_imm.checked_neg(),
                     _ => None,
                 };
-                if let (Some(step), Some(&(s, off))) = (step, addrs.get(lhs))
+                if let (Some(step), Some((s, off))) = (step, addrs.get(*lhs))
                     && let Some(off) = off.checked_add(step)
                 {
-                    addrs.insert(i as ValueId, (s, off));
+                    addrs.0[i] = Some((s, off));
                 }
             }
             _ => {}
         }
     }
     let far = |v: &ValueId, disp: i32, width: i64| {
-        let &(slot, off) = addrs.get(v)?;
+        let (slot, off) = addrs.get(*v)?;
         accessed(off, disp.into(), width).is_none().then_some(slot)
     };
     let mut opaque: BTreeSet<i64> = BTreeSet::new();
@@ -218,31 +236,24 @@ fn slot_ctx(func: &FunctionSsa, derived: bool) -> SlotCtx {
 /// Slots whose address is referenced as an operand in more than one
 /// block. The one-word form neutralizes its store function-wide, so a
 /// read anywhere else would see the slot after the store is gone.
-fn multi_block_slots(func: &FunctionSsa, addrs: &BTreeMap<ValueId, (i64, i64)>) -> BTreeSet<i64> {
+fn multi_block_slots(func: &FunctionSsa, addrs: &Addrs) -> BTreeSet<i64> {
     let mut slot_block: BTreeMap<i64, u32> = BTreeMap::new();
     let mut multi_block: BTreeSet<i64> = BTreeSet::new();
     for (b, block) in func.blocks.iter().enumerate() {
         let b = b as u32;
-        let mut refs: Vec<ValueId> = Vec::new();
+        let mut note = |v: ValueId| {
+            if let Some((s, _)) = addrs.get(v)
+                && *slot_block.entry(s).or_insert(b) != b
+            {
+                multi_block.insert(s);
+            }
+        };
         for idx in block.inst_range.clone() {
             if let Some(inst) = func.insts.get(idx as usize) {
-                inst.for_each_operand(|v| refs.push(v));
+                inst.for_each_operand(&mut note);
             }
         }
-        refs.extend(block.terminator.operand());
-        for v in refs {
-            if let Some(&(s, _)) = addrs.get(&v) {
-                match slot_block.get(&s) {
-                    Some(&bb) if bb != b => {
-                        multi_block.insert(s);
-                    }
-                    None => {
-                        slot_block.insert(s, b);
-                    }
-                    _ => {}
-                }
-            }
-        }
+        block.terminator.operand().into_iter().for_each(note);
     }
     multi_block
 }
@@ -287,7 +298,7 @@ fn promote_once(func: &mut FunctionSsa, strict_align: bool) -> bool {
                     align,
                     ..
                 } => {
-                    if let Some(&(s, _)) = la_slot.get(addr) {
+                    if let Some((s, _)) = la_slot.get(*addr) {
                         // A write into a tracked slot. Promotable only as a
                         // single full-width non-volatile store at offset 0;
                         // any other store shape disqualifies the slot.
@@ -303,7 +314,7 @@ fn promote_once(func: &mut FunctionSsa, strict_align: bool) -> bool {
                         }
                     }
                     // The stored value being a slot address is an escape.
-                    if let Some(&(s, _)) = la_slot.get(value) {
+                    if let Some((s, _)) = la_slot.get(*value) {
                         mark_disq(&mut slots, s);
                     }
                 }
@@ -315,7 +326,7 @@ fn promote_once(func: &mut FunctionSsa, strict_align: bool) -> bool {
                     align,
                     ..
                 } => {
-                    if let Some(&(s, _)) = la_slot.get(addr) {
+                    if let Some((s, _)) = la_slot.get(*addr) {
                         if *disp == 0 && !*volatile && *align == 0 {
                             slots
                                 .entry(s)
@@ -334,7 +345,7 @@ fn promote_once(func: &mut FunctionSsa, strict_align: bool) -> bool {
                     align,
                 } => {
                     // A whole-slot copy out of the slot is a read.
-                    if let Some(&(s, _)) = la_slot.get(src) {
+                    if let Some((s, _)) = la_slot.get(*src) {
                         if *size == 8 && !(strict_align && *align < 8) {
                             slots
                                 .entry(s)
@@ -350,7 +361,7 @@ fn promote_once(func: &mut FunctionSsa, strict_align: bool) -> bool {
                     // init) before the full-width store is dead; any other
                     // copy carries data the single store does not, so it
                     // disqualifies the slot.
-                    if let Some(&(s, _)) = la_slot.get(dst) {
+                    if let Some((s, _)) = la_slot.get(*dst) {
                         let template = *size == 8
                             && matches!(func.insts.get(*src as usize), Some(Inst::ImmData(_)));
                         let u = slots.entry(s).or_insert_with(SlotUse::empty);
@@ -362,7 +373,7 @@ fn promote_once(func: &mut FunctionSsa, strict_align: bool) -> bool {
                     }
                 }
                 Inst::Mzero { dst, size, .. } => {
-                    if let Some(&(s, _)) = la_slot.get(dst) {
+                    if let Some((s, _)) = la_slot.get(*dst) {
                         let u = slots.entry(s).or_insert_with(SlotUse::empty);
                         if *size <= 8 && u.store_idx == 0 && !u.disqualified {
                             u.templates.push(idx);
@@ -374,7 +385,7 @@ fn promote_once(func: &mut FunctionSsa, strict_align: bool) -> bool {
                 // Any other operand that is a slot address escapes it.
                 other => {
                     other.for_each_operand(|v| {
-                        if let Some(&(s, _)) = la_slot.get(&v) {
+                        if let Some((s, _)) = la_slot.get(v) {
                             mark_disq(&mut slots, s);
                         }
                     });
@@ -382,7 +393,7 @@ fn promote_once(func: &mut FunctionSsa, strict_align: bool) -> bool {
             }
         }
         // A slot address used by the block terminator escapes it.
-        if let Some(&(s, _)) = block.terminator.operand().and_then(|v| la_slot.get(&v)) {
+        if let Some((s, _)) = block.terminator.operand().and_then(|v| la_slot.get(v)) {
             mark_disq(&mut slots, s);
         }
 
@@ -627,7 +638,7 @@ fn piece_fwd(p: &Piece, at: i64, kind: LoadKind) -> Option<PieceFwd> {
 /// or that carry a volatile access, anywhere in the function. Another
 /// pointer may then alias the slot, so neither its contents nor its
 /// writes are known.
-fn escaped_slots(func: &FunctionSsa, addrs: &BTreeMap<ValueId, (i64, i64)>) -> BTreeSet<i64> {
+fn escaped_slots(func: &FunctionSsa, addrs: &Addrs) -> BTreeSet<i64> {
     let mut escaped: BTreeSet<i64> = BTreeSet::new();
     for block in func.blocks.iter() {
         for idx in block.inst_range.clone() {
@@ -635,14 +646,14 @@ fn escaped_slots(func: &FunctionSsa, addrs: &BTreeMap<ValueId, (i64, i64)>) -> B
                 break;
             };
             // A slot address is not itself an access; its own uses decide.
-            if addrs.contains_key(&idx) {
+            if addrs.get(idx).is_some() {
                 continue;
             }
             match inst {
                 Inst::Load {
                     addr, volatile: v, ..
                 } => {
-                    if let Some(&(s, _)) = addrs.get(addr)
+                    if let Some((s, _)) = addrs.get(*addr)
                         && *v
                     {
                         escaped.insert(s);
@@ -654,19 +665,19 @@ fn escaped_slots(func: &FunctionSsa, addrs: &BTreeMap<ValueId, (i64, i64)>) -> B
                     volatile: v,
                     ..
                 } => {
-                    if let Some(&(s, _)) = addrs.get(addr)
+                    if let Some((s, _)) = addrs.get(*addr)
                         && *v
                     {
                         escaped.insert(s);
                     }
                     // A stored slot address outlives the instruction.
-                    if let Some(&(s, _)) = addrs.get(value) {
+                    if let Some((s, _)) = addrs.get(*value) {
                         escaped.insert(s);
                     }
                 }
                 Inst::Mcpy { dst, src, .. } => {
                     // A copy within one slot is outside the model.
-                    if let (Some(&(d, _)), Some(&(s, _))) = (addrs.get(dst), addrs.get(src))
+                    if let (Some((d, _)), Some((s, _))) = (addrs.get(*dst), addrs.get(*src))
                         && d == s
                     {
                         escaped.insert(s);
@@ -674,84 +685,159 @@ fn escaped_slots(func: &FunctionSsa, addrs: &BTreeMap<ValueId, (i64, i64)>) -> B
                 }
                 Inst::Mzero { .. } => {}
                 other => other.for_each_operand(|v| {
-                    if let Some(&(s, _)) = addrs.get(&v) {
+                    if let Some((s, _)) = addrs.get(v) {
                         escaped.insert(s);
                     }
                 }),
             }
         }
-        if let Some(&(s, _)) = block.terminator.operand().and_then(|v| addrs.get(&v)) {
+        if let Some((s, _)) = block.terminator.operand().and_then(|v| addrs.get(v)) {
             escaped.insert(s);
         }
     }
     escaped
 }
 
-/// Linear walk of one block, tracking each tracked slot's known pieces
-/// from the `pieces` state at block entry. With `acc` given, the walk
+/// A slot, and the byte in it where an access starts.
+type At = (i64, i64);
+
+/// An access to a tracked slot.
+enum Access {
+    Store {
+        to: At,
+        value: ValueId,
+        kind: StoreKind,
+    },
+    Load {
+        from: At,
+        kind: LoadKind,
+    },
+    Zero {
+        to: At,
+        size: i64,
+    },
+    /// Its ends as far as they are tracked, and the value it stands for.
+    Copy {
+        to: Option<At>,
+        from: Option<At>,
+        size: i64,
+        dst: ValueId,
+    },
+}
+
+/// The accesses to the tracked slots, each with its instruction, block by
+/// block.
+struct Accesses {
+    all: Vec<(u32, Access)>,
+    of_block: Vec<core::ops::Range<usize>>,
+}
+
+impl Accesses {
+    fn of_function(func: &FunctionSsa, tracked: &Addrs) -> Self {
+        let mut all = Vec::new();
+        let mut of_block = Vec::with_capacity(func.blocks.len());
+        let at = |v: &ValueId, disp: i32| {
+            let (slot, off) = tracked.get(*v)?;
+            Some((slot, off + i64::from(disp)))
+        };
+        for block in &func.blocks {
+            let start = all.len();
+            for idx in block.inst_range.clone() {
+                let Some(inst) = func.insts.get(idx as usize) else {
+                    break;
+                };
+                let access = match *inst {
+                    Inst::Store {
+                        ref addr,
+                        disp,
+                        value,
+                        kind,
+                        ..
+                    } => at(addr, disp).map(|to| Access::Store { to, value, kind }),
+                    Inst::Load {
+                        ref addr,
+                        disp,
+                        kind,
+                        ..
+                    } => at(addr, disp).map(|from| Access::Load { from, kind }),
+                    Inst::Mzero { ref dst, size, .. } => {
+                        at(dst, 0).map(|to| Access::Zero { to, size })
+                    }
+                    Inst::Mcpy {
+                        dst, ref src, size, ..
+                    } => {
+                        let (to, from) = (at(&dst, 0), at(src, 0));
+                        (to.is_some() || from.is_some()).then_some(Access::Copy {
+                            to,
+                            from,
+                            size,
+                            dst,
+                        })
+                    }
+                    _ => None,
+                };
+                all.extend(access.map(|access| (idx, access)));
+            }
+            of_block.push(start..all.len());
+        }
+        Self { all, of_block }
+    }
+
+    fn of(&self, b: BlockId) -> &[(u32, Access)] {
+        &self.all[self.of_block[b as usize].clone()]
+    }
+
+    fn has_writes(&self) -> bool {
+        let is_write = |access: &Access| match access {
+            Access::Load { .. } => false,
+            Access::Copy { to, .. } => to.is_some(),
+            Access::Store { .. } | Access::Zero { .. } => true,
+        };
+        self.all.iter().any(|(_, access)| is_write(access))
+    }
+}
+
+/// Linear walk of the accesses of one block, tracking each slot's known
+/// pieces from the `pieces` state at block entry. With `acc` given, the walk
 /// also records the covered loads, the writes, and the reads it could
 /// not forward.
 fn scan_block(
-    func: &FunctionSsa,
-    ctx: &SlotCtx,
-    escaped: &BTreeSet<i64>,
-    block: &crate::badc_codegen::ir::Block,
+    accesses: &[(u32, Access)],
     pieces: &mut PieceMap,
     mut acc: Option<&mut BTreeMap<i64, PieceAcc>>,
 ) {
-    let tracked = |v: &ValueId| -> Option<(i64, i64)> {
-        ctx.addrs
-            .get(v)
-            .copied()
-            .filter(|(s, _)| !escaped.contains(s) && !ctx.opaque.contains(s))
-    };
-    for idx in block.inst_range.clone() {
-        let Some(inst) = func.insts.get(idx as usize) else {
-            break;
-        };
-        match inst {
-            Inst::Store {
-                addr,
-                disp,
+    for &(idx, ref access) in accesses {
+        match *access {
+            Access::Store {
+                to: (s, at),
                 value,
                 kind,
-                ..
             } => {
-                if let Some((s, off)) = tracked(addr) {
-                    let at = off + *disp as i64;
-                    let w = kind.object_bytes();
-                    let m = pieces.entry(s).or_default();
-                    clear_range(m, at, at + w as i64);
-                    // An FP store leaves the range unknown: its value
-                    // sits in the other register class.
-                    if matches!(
-                        kind,
-                        StoreKind::I8 | StoreKind::I16 | StoreKind::I32 | StoreKind::I64
-                    ) {
-                        m.insert(
-                            at,
-                            Piece {
-                                width: i64::from(w),
-                                value: PieceValue::Stored(*value),
-                            },
-                        );
-                    }
-                    if let Some(acc) = acc.as_deref_mut() {
-                        acc.entry(s).or_default().writes.push((idx, *value));
-                    }
+                let w = i64::from(kind.object_bytes());
+                let m = pieces.entry(s).or_default();
+                clear_range(m, at, at + w);
+                // An FP store leaves the range unknown: its value
+                // sits in the other register class.
+                if matches!(
+                    kind,
+                    StoreKind::I8 | StoreKind::I16 | StoreKind::I32 | StoreKind::I64
+                ) {
+                    let value = PieceValue::Stored(value);
+                    m.insert(at, Piece { width: w, value });
+                }
+                if let Some(acc) = acc.as_deref_mut() {
+                    acc.entry(s).or_default().writes.push((idx, value));
                 }
             }
-            Inst::Load {
-                addr, disp, kind, ..
+            Access::Load {
+                from: (s, at),
+                kind,
             } => {
-                if let Some((s, off)) = tracked(addr)
-                    && let Some(acc) = acc.as_deref_mut()
-                {
-                    let at = off + *disp as i64;
+                if let Some(acc) = acc.as_deref_mut() {
                     let fwd = pieces
                         .get(&s)
                         .and_then(|m| m.range(..=at).next_back())
-                        .and_then(|(&o, p)| piece_fwd(p, at - o, *kind));
+                        .and_then(|(&o, p)| piece_fwd(p, at - o, kind));
                     let a = acc.entry(s).or_default();
                     match fwd {
                         Some(f) => a.fwds.push((idx, f)),
@@ -759,60 +845,47 @@ fn scan_block(
                     }
                 }
             }
-            Inst::Mzero { dst, size, .. } => {
-                if let Some((ds, doff)) = tracked(dst) {
-                    let m = pieces.entry(ds).or_default();
-                    clear_range(m, doff, doff + *size);
-                    if *size > 0 {
-                        m.insert(
-                            doff,
-                            Piece {
-                                width: *size,
-                                value: PieceValue::Zero,
-                            },
-                        );
-                    }
-                    if let Some(acc) = acc.as_deref_mut() {
-                        acc.entry(ds).or_default().writes.push((idx, NO_VALUE));
-                    }
+            Access::Zero { to: (s, at), size } => {
+                let m = pieces.entry(s).or_default();
+                clear_range(m, at, at + size);
+                if size > 0 {
+                    let value = PieceValue::Zero;
+                    m.insert(at, Piece { width: size, value });
+                }
+                if let Some(acc) = acc.as_deref_mut() {
+                    acc.entry(s).or_default().writes.push((idx, NO_VALUE));
                 }
             }
-            Inst::Mcpy { dst, src, size, .. } => match (tracked(dst), tracked(src)) {
+            Access::Copy {
+                to,
+                from,
+                size,
+                dst,
+            } => {
                 // A copy between two tracked slots carries the source's
                 // covered pieces to the destination; bytes the source
                 // does not track become unknown there.
-                (Some((ds, doff)), Some((ss, soff))) => {
-                    let moved: Vec<(i64, Piece)> = pieces
-                        .get(&ss)
-                        .map(|m| {
-                            m.iter()
-                                .filter(|&(&o, p)| o >= soff && o + p.width <= soff + *size)
-                                .map(|(&o, p)| (doff + (o - soff), *p))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let m = pieces.entry(ds).or_default();
-                    clear_range(m, doff, doff + *size);
-                    m.extend(moved);
-                    if let Some(acc) = acc.as_deref_mut() {
-                        acc.entry(ss).or_default().live_read = true;
-                        acc.entry(ds).or_default().writes.push((idx, *dst));
+                let known = to.and(from).and_then(|(s, at)| Some((pieces.get(&s)?, at)));
+                let moved: Vec<(i64, Piece)> = known.map_or_else(Vec::new, |(m, at)| {
+                    (m.iter())
+                        .filter(|&(&o, p)| o >= at && o + p.width <= at + size)
+                        .map(|(&o, p)| (o - at, *p))
+                        .collect()
+                });
+                if let Some((s, at)) = to {
+                    let m = pieces.entry(s).or_default();
+                    clear_range(m, at, at + size);
+                    m.extend(moved.into_iter().map(|(o, p)| (at + o, p)));
+                }
+                if let Some(acc) = acc.as_deref_mut() {
+                    if let Some((s, _)) = from {
+                        acc.entry(s).or_default().live_read = true;
+                    }
+                    if let Some((s, _)) = to {
+                        acc.entry(s).or_default().writes.push((idx, dst));
                     }
                 }
-                (Some((ds, doff)), None) => {
-                    clear_range(pieces.entry(ds).or_default(), doff, doff + *size);
-                    if let Some(acc) = acc.as_deref_mut() {
-                        acc.entry(ds).or_default().writes.push((idx, *dst));
-                    }
-                }
-                (None, Some((ss, _))) => {
-                    if let Some(acc) = acc.as_deref_mut() {
-                        acc.entry(ss).or_default().live_read = true;
-                    }
-                }
-                (None, None) => {}
-            },
-            _ => {}
+            }
         }
     }
 }
@@ -827,6 +900,9 @@ fn scan_block(
 /// and therefore dominates the block: the value is available at the
 /// reads this seeds.
 fn meet(preds: &[BlockId], exit: &[Option<PieceMap>], live: &[i64]) -> PieceMap {
+    if live.is_empty() {
+        return PieceMap::new();
+    }
     let mut known = preds.iter().filter_map(|&p| exit[p as usize].as_ref());
     let Some(first) = known.next() else {
         return PieceMap::new();
@@ -875,50 +951,31 @@ fn add_range(set: &mut BTreeMap<i64, i64>, mut lo: i64, mut hi: i64) -> i64 {
 /// entry in the depth-first tree passes no write, so the block holds none
 /// of the slot's pieces in any round. Each slot is followed back from its
 /// readers once, so the cost is the size of the sets.
-fn live_slots(
-    func: &FunctionSsa,
-    ctx: &SlotCtx,
-    escaped: &BTreeSet<i64>,
-    preds: &Preds,
-    rpo: &[BlockId],
-) -> Vec<Vec<i64>> {
-    let nb = func.blocks.len();
+fn live_slots(accesses: &Accesses, preds: &Preds, rpo: &[BlockId]) -> Vec<Vec<i64>> {
+    let nb = accesses.of_block.len();
     let mut order = alloc::vec![u32::MAX; nb];
     for (i, &b) in rpo.iter().enumerate() {
         order[b as usize] = i as u32;
     }
-    let tracked = |v: &ValueId| {
-        (ctx.addrs.get(v).copied()).filter(|(s, _)| !escaped.contains(s) && !ctx.opaque.contains(s))
-    };
     // (slot, first byte, end, whether it reads), a copy's read first.
-    let accesses = |inst: &Inst| -> [Option<(i64, i64, i64, bool)>; 2] {
-        let at = |(s, off): (i64, i64), disp: i64, w: i64, read| {
-            Some((s, off + disp, off + disp + w, read))
-        };
-        match inst {
-            Inst::Store {
-                addr, disp, kind, ..
-            } => [
-                tracked(addr)
-                    .and_then(|a| at(a, *disp as i64, i64::from(kind.object_bytes()), false)),
-                None,
-            ],
-            Inst::Load { addr, .. } => [tracked(addr).and_then(|a| at(a, 0, 0, true)), None],
-            Inst::Mzero { dst, size, .. } => {
-                [tracked(dst).and_then(|a| at(a, 0, *size, false)), None]
+    let ranges = |access: &Access| -> [Option<(i64, i64, i64, bool)>; 2] {
+        let read = |(s, at): At| (s, at, at, true);
+        let write = |(s, at): At, size: i64| (s, at, at + size, false);
+        match *access {
+            Access::Store { to, kind, .. } => {
+                [Some(write(to, i64::from(kind.object_bytes()))), None]
             }
-            Inst::Mcpy { dst, src, size, .. } => [
-                tracked(src).and_then(|a| at(a, 0, 0, true)),
-                tracked(dst).and_then(|a| at(a, 0, *size, false)),
-            ],
-            _ => [None, None],
+            Access::Load { from, .. } => [Some(read(from)), None],
+            Access::Zero { to, size } => [Some(write(to, size)), None],
+            Access::Copy { to, from, size, .. } => [from.map(read), to.map(|to| write(to, size))],
         }
     };
     let in_blocks = || {
-        (func.blocks.iter().enumerate()).flat_map(|(b, block)| {
-            (block.inst_range.clone())
-                .filter_map(|i| func.insts.get(i as usize))
-                .flat_map(move |inst| accesses(inst).into_iter().flatten().map(move |a| (b, a)))
+        (accesses.of_block.iter().enumerate()).flat_map(|(b, of_block)| {
+            let all = accesses.all[of_block.clone()].iter();
+            all.flat_map(move |(_, access)| {
+                ranges(access).into_iter().flatten().map(move |r| (b, r))
+            })
         })
     };
     // Per slot, the bytes written anywhere, which hold every piece, and
@@ -992,16 +1049,25 @@ fn promote_pieces_once(func: &mut FunctionSsa) -> bool {
     if n == 0 {
         return false;
     }
-    let ctx = slot_ctx(func, true);
-    if ctx.addrs.is_empty() {
+    let SlotCtx {
+        addrs: mut tracked,
+        opaque,
+    } = slot_ctx(func, true);
+    if tracked.is_empty() {
         return false;
     }
-    let escaped = escaped_slots(func, &ctx.addrs);
+    let escaped = escaped_slots(func, &tracked);
+    tracked.retain(|slot| !escaped.contains(&slot) && !opaque.contains(&slot));
+    // Without a write nothing is there for a read, and nothing to drop.
+    let accesses = Accesses::of_function(func, &tracked);
+    if !accesses.has_writes() {
+        return false;
+    }
     let nb = func.blocks.len();
     let graph = SuccGraph::current(func);
     let preds = graph.preds();
     let rpo: Vec<BlockId> = graph.postorder().into_iter().rev().collect();
-    let live = live_slots(func, &ctx, &escaped, &preds, &rpo);
+    let live = live_slots(&accesses, &preds, &rpo);
     // Per-block exit state, iterated to its fixed point. `None` is the
     // optimistic start (and the final state of an unreachable block,
     // which contributes nothing to a meet since control never comes
@@ -1009,22 +1075,17 @@ fn promote_pieces_once(func: &mut FunctionSsa) -> bool {
     // them would compute the same exit, so only a `stale` one is scanned.
     let mut exit: Vec<Option<PieceMap>> = alloc::vec![None; nb];
     let mut stale = alloc::vec![true; nb];
-    let mut settled = false;
-    for _ in 0..MAX_AVAIL_ROUNDS {
+    // Where no block reads a piece of another, none needs their exits.
+    let mut settled = live.iter().all(Vec::is_empty);
+    let rounds = if settled { 0 } else { MAX_AVAIL_ROUNDS };
+    for _ in 0..rounds {
         let mut changed = false;
         for &b in &rpo {
             if !core::mem::take(&mut stale[b as usize]) {
                 continue;
             }
             let mut pieces = meet(&preds[b as usize], &exit, &live[b as usize]);
-            scan_block(
-                func,
-                &ctx,
-                &escaped,
-                &func.blocks[b as usize],
-                &mut pieces,
-                None,
-            );
+            scan_block(accesses.of(b), &mut pieces, None);
             if exit[b as usize].as_ref() != Some(&pieces) {
                 exit[b as usize] = Some(pieces);
                 changed = true;
@@ -1045,9 +1106,9 @@ fn promote_pieces_once(func: &mut FunctionSsa) -> bool {
     }
 
     let mut acc: BTreeMap<i64, PieceAcc> = BTreeMap::new();
-    for (b, block) in func.blocks.iter().enumerate() {
+    for b in (0..nb).filter(|&b| !accesses.of_block[b].is_empty()) {
         let mut pieces = meet(&preds[b], &exit, &live[b]);
-        scan_block(func, &ctx, &escaped, block, &mut pieces, Some(&mut acc));
+        scan_block(accesses.of(b as BlockId), &mut pieces, Some(&mut acc));
     }
 
     let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; n];
@@ -1077,7 +1138,9 @@ fn promote_pieces_once(func: &mut FunctionSsa) -> bool {
     for (idx, inst) in rewrites {
         func.insts[idx] = inst;
     }
-    any |= apply_redirect(func, &redirect);
+    if redirect.iter().any(Option::is_some) {
+        any |= apply_redirect(func, &redirect);
+    }
     any
 }
 

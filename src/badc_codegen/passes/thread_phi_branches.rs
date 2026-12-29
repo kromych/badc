@@ -38,9 +38,14 @@ use crate::badc_codegen::ir::{
 };
 use crate::badc_codegen::ssa::mem2reg::{SuccGraph, predecessors};
 use crate::badc_codegen::ssa::repair;
+use crate::badc_codegen::ssa::tape::{self, Insertion};
 
 /// The blocks in a row through which a reader is followed back to the branch.
 const MOST_STEPS: usize = 8;
+
+/// The frame slots whose lifetimes ended in a line that an edge was moved past,
+/// each with the block at whose end it ends now.
+type Ends = BTreeSet<(BlockId, i64)>;
 
 /// A branch decided per predecessor of the block whose phis it reads.
 struct Site {
@@ -67,14 +72,26 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
     #[cfg(test)]
     crate::badc_codegen::ssa::thread_state::count(|w| w.thread_phi_runs += 1);
     let mut pending = repair::Pending::new(func);
-    let changed = thread_all(func, &mut pending);
+    let mut ends = Ends::new();
+    let changed = thread_all(func, &mut pending, &mut ends);
     repair::settle(func, pending);
+    let ends: Vec<Insertion> = (ends.into_iter())
+        .map(|(b, slot)| Insertion {
+            at: tape::at_end(func, b),
+            inst: Inst::LifetimeEnd(slot),
+            is_f32: false,
+            copy_of: None,
+        })
+        .collect();
+    if !ends.is_empty() {
+        tape::insert(func, &ends);
+    }
     changed
 }
 
 /// [`run_one`] with the phis its repairs place held in `pending`, past the
 /// tape's end, so no rethread renumbers the values.
-fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
+fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending, ends: &mut Ends) -> bool {
     // Without a two-way branch nothing moves, and no site appears.
     if !func.blocks.iter().any(|blk| {
         matches!(
@@ -174,7 +191,14 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
         for (p, succ) in decided {
             let free = escaping.as_ref().filter(|e| !e.held.contains(&succ));
             if free.is_some_and(|e| e.phis.is_empty()) {
-                if thread(func, pending, &block_of, &mut st.readers, &site, p, succ) {
+                if thread(
+                    func,
+                    pending,
+                    &block_of,
+                    &mut st.readers,
+                    (&site, p, succ),
+                    ends,
+                ) {
                     st.cut
                         .extend(st.reach.moved((&preds, &st.succs), (p, site.head, succ)));
                     move_edge(&mut preds, &mut st.succs, p, site.head, succ);
@@ -204,7 +228,14 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
                     (p, succ),
                     (&st.reach.live, &dying),
                 )
-                && thread(func, pending, &block_of, &mut st.readers, &site, p, succ)
+                && thread(
+                    func,
+                    pending,
+                    &block_of,
+                    &mut st.readers,
+                    (&site, p, succ),
+                    ends,
+                )
             {
                 forward(func, &mut st.readers, &to);
                 move_edge(&mut preds, &mut st.succs, p, site.head, succ);
@@ -227,7 +258,7 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
                     &mut st.reach,
                     &site,
                     (p, succ, all_decided),
-                    phis,
+                    (phis, ends),
                 )
             {
                 st.cut.extend(died);
@@ -257,7 +288,7 @@ fn rethread(
     reach: &mut Reach,
     site: &Site,
     (p, succ, all_decided): (BlockId, BlockId, bool),
-    phis: &BTreeSet<ValueId>,
+    (phis, ends): (&BTreeSet<ValueId>, &mut Ends),
 ) -> Option<Vec<BlockId>> {
     // A second edge from `p` would give `succ`'s phis two values from it.
     if preds[succ as usize].contains(&p) {
@@ -295,7 +326,8 @@ fn rethread(
     let head_preds = preds[site.head as usize].clone();
     move_edge(preds, succs, p, site.head, succ);
     let plans = repair::plan(func, (preds, &reach.live), (readers, block_of), &items);
-    let Some(plans) = plans.filter(|_| thread(func, pending, block_of, readers, site, p, succ))
+    let Some(plans) =
+        plans.filter(|_| thread(func, pending, block_of, readers, (site, p, succ), ends))
     else {
         move_edge(preds, succs, p, succ, site.head);
         preds[site.head as usize] = head_preds;
@@ -834,7 +866,7 @@ fn takes_constant(
 }
 
 /// Whether the chain holds only phis (in `head`), pure values and lifetime
-/// markers, which a threaded edge skips: their objects stay reserved on it.
+/// markers, which a threaded edge takes along ([`Ends`]).
 fn chain_is_pure(func: &FunctionSsa, pending: &repair::Pending, site: &Site) -> bool {
     site.chain.iter().all(|&c| {
         pending
@@ -1119,9 +1151,8 @@ fn thread(
     pending: &repair::Pending,
     block_of: &[BlockId],
     readers: &mut repair::Readers,
-    site: &Site,
-    p: BlockId,
-    succ: BlockId,
+    (site, p, succ): (&Site, BlockId, BlockId),
+    ends: &mut Ends,
 ) -> bool {
     let incoming_from = |func: &FunctionSsa, phi: ValueId, pred: BlockId| -> Option<ValueId> {
         let Inst::Phi { incoming, .. } = &func.insts[phi as usize] else {
@@ -1185,6 +1216,19 @@ fn thread(
         if let Inst::Phi { incoming, .. } = &mut func.insts[i as usize] {
             incoming.retain(|&(q, _)| q != p);
         }
+    }
+    // Where `p` has another way out, the objects stay reserved.
+    if let Terminator::Jmp(_) = func.blocks[p as usize].terminator {
+        let insts = |&c: &BlockId| func.blocks[c as usize].inst_range.clone();
+        let of_line = (site.chain.iter().flat_map(insts)).filter_map(|i| {
+            let Inst::LifetimeEnd(slot) = func.insts[i as usize] else {
+                return None;
+            };
+            Some((p, slot))
+        });
+        let moved = ends.iter().filter(|(b, _)| site.chain.contains(b));
+        let of_line: Vec<_> = of_line.chain(moved.map(|&(_, slot)| (p, slot))).collect();
+        ends.extend(of_line);
     }
     true
 }
@@ -1386,18 +1430,51 @@ mod tests {
         }
     }
 
-    /// An inlined callee's lifetime marker in the chain does not stop it.
+    /// An inlined callee's lifetime marker in the chain does not stop it. The
+    /// lifetime ends with a block that goes nowhere else; the edge of a branch
+    /// has no place for the marker.
     #[test]
-    fn a_lifetime_marker_in_the_chain_is_passed() {
-        let mut f = inlined_check(Inst::LifetimeEnd(-1));
-        f.blocks[4].terminator = Terminator::Bnz {
-            cond: 2,
-            target: 6,
-            fall_through: 5,
+    fn a_lifetime_marker_in_the_chain_goes_along() {
+        let ends = |f: &FunctionSsa, b: usize| {
+            let mut insts = f.blocks[b].inst_range.clone();
+            insts.any(|v| matches!(f.insts[v as usize], Inst::LifetimeEnd(-1)))
         };
-        assert!(run_one(&mut f));
-        assert_eq!(f.blocks[1].terminator, Terminator::Jmp(5));
-        assert_eq!(f.blocks[3].terminator, Terminator::Jmp(6));
+        for from_branch in [false, true] {
+            let mut f = inlined_check(Inst::LifetimeEnd(-1));
+            f.blocks[4].terminator = Terminator::Bnz {
+                cond: 2,
+                target: 6,
+                fall_through: 5,
+            };
+            if from_branch {
+                // b0 goes to the merge itself, with the constant of b1.
+                f.insts[2] = phi(vec![(0, 1), (3, 3)]);
+                f.blocks[0].inst_range = 0..2;
+                f.blocks[0].terminator = Terminator::Bnz {
+                    cond: 0,
+                    target: 3,
+                    fall_through: 2,
+                };
+                f.blocks[1].inst_range = 2..2;
+                f.blocks[1].terminator = Terminator::Unreachable;
+            }
+            assert!(run_one(&mut f));
+            let (first, end) = match from_branch {
+                false => (1, Terminator::Jmp(5)),
+                true => (
+                    0,
+                    Terminator::Bnz {
+                        cond: 0,
+                        target: 3,
+                        fall_through: 5,
+                    },
+                ),
+            };
+            assert_eq!(f.blocks[first].terminator, end);
+            assert_eq!(ends(&f, first), !from_branch);
+            assert_eq!(f.blocks[3].terminator, Terminator::Jmp(6));
+            assert!(ends(&f, 3));
+        }
     }
 
     #[test]

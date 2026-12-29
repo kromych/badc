@@ -941,22 +941,24 @@ functions, and lets locals whose lifetimes do not overlap share a stack slot.
 
 `-O` (`--optimize`) adds the SSA passes: promotion of locals to registers,
 scalar replacement of aggregates, inlining, constant folding and propagation,
-passing by value what an internal function only reads through a pointer,
-branch simplification, loop rotation, unrolling of constant-trip loops,
-vectorization of loops and of like operations on neighboring elements,
+also from one function to another, passing by value what an internal function
+only reads through a pointer, branch simplification, loop rotation, unrolling
+of constant-trip loops, vectorization of loops and of like operations on
+neighboring elements, computing ahead of a loop what does not change in it,
 common-subexpression elimination, store-to-load forwarding, division by
 constants, rotates and byte reversals spelled with shifts and masks as one
-instruction, tail-call and tail-recursion elimination, and block layout. On
-x86-64 targets a function keeps no frame pointer unless it needs one
-(`-fomit-frame-pointer` in
-[command-line compatibility](std-conformance.md#command-line-compatibility)),
-and the jumps, calls and returns inside loops and in functions that call
-themselves keep off 32-byte boundaries
+instruction, selects in place of short branches, tail-call and tail-recursion
+elimination, and block layout. On x86-64 targets a function keeps no frame
+pointer unless it needs one (`-fomit-frame-pointer` in [command-line
+compatibility](std-conformance.md#command-line-compatibility)), and the jumps,
+calls and returns inside loops and in functions that call themselves keep off
+32-byte boundaries
 ([`-mbranches-within-32B-boundaries`](#hardening-and-code-model-knobs)).
-`-fno-unroll-loops` keeps the constant-trip loops rolled. It
-predefines `__OPTIMIZE__=1` and leaves `NDEBUG`, which removes `assert`, to
-`-D`. `-O1`, `-O2`, `-O3`, `-Os`, `-Oz`, `-Ofast`, and `-Og` select the same
-single level; `-O0` turns it off.
+`-fno-unroll-loops` keeps the constant-trip loops rolled, and
+`-fno-tree-vectorize` turns vectorization off. `-O` predefines `__OPTIMIZE__=1`
+and leaves `NDEBUG`, which removes `assert`, to `-D`. `-O1`, `-O2`, `-O3`,
+`-Os`, `-Oz`, `-Ofast`, and `-Og` select the same single level; `-O0` turns it
+off.
 
 Under `-O`, `a*b+c` becomes one fused multiply-add on both architectures, an
 instruction of the [baseline](#instruction-set-baseline). `-ffp-contract=`

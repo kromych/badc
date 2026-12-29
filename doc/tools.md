@@ -44,6 +44,7 @@ The scripts used most:
 | `snapshots.py` | regenerates `tests/snapshots/`; `--check` fails on any difference |
 | `coverage.py` | line and function coverage of `src/` under the test suite |
 | `csmith_fuzz.py`, `c_reduce.py` | differential fuzzing with csmith, and reduction of a failing case |
+| `zig_fuzz.py` | Zig programs by topics, each function compared with the official compiler |
 | `run_demos.py` | runs demo smoke tests concurrently |
 | `compile_throughput.py` | checks compile-time ratios against ceilings and reports peak compiler memory per source byte on generated inputs |
 | `diagnostics_doc.py` | writes [diagnostics](diagnostics.md) from the diagnostic catalog |

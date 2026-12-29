@@ -1,0 +1,1013 @@
+#!/usr/bin/env python3
+"""Random Zig programs, compiled by `badc` and by the official Zig compiler.
+
+Each topic writes programs of one kind from a seed. A program is a list of
+functions, each of which runs once at run time and once at comptime and
+returns the bytes of its state. The reference compiler builds it, `badc -O0`
+and `badc -O` do the same, and the tool compares which functions the
+compilers reject and what the program prints.
+
+The topics:
+
+%(topics)s
+
+A program with a difference is saved under `--keep`, and fails the run.
+`--reduce` leaves out functions and statements first, while a difference stays.
+The differences that badc has on purpose are in `ACCEPTED`, each with the issue
+that records it.
+
+The reference is `--zig`, else `BADC_ZIG_REFERENCE`, else zig on PATH, and has to be
+0.17.1, the version badc's frontend follows. badc compiles against the standard
+library of the reference. The run and all its processes have 16 GiB of memory and
+one hour at most (`capped.py`).
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import dataclasses
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+
+import capped
+
+VERSION = "0.17.1"
+COMPILE_SECONDS, RUN_SECONDS = 300, 60
+
+
+@dataclasses.dataclass
+class Program:
+    """Functions on lines of their own, each with the line of `main` that calls it."""
+
+    head: str
+    items: list[str]
+    calls: list[str]
+
+    def __post_init__(self) -> None:
+        self.items = [" ".join(item.split("\n")) for item in self.items]
+
+    @property
+    def text(self) -> str:
+        return "\n".join([self.head, *self.items, "pub fn main() void {", *self.calls, "}", ""])
+
+    def of(self, kept: list[int]) -> Program:
+        return Program(self.head, [self.items[i] for i in kept], [self.calls[i] for i in kept])
+
+    def item_at(self, line: int) -> int | None:
+        """The index of the function in this line, or whose call is in it."""
+        first = self.head.count("\n") + 2
+        i, call = line - first, line - first - len(self.items) - 1
+        found = i if i < len(self.items) else call
+        return found if 0 <= found < len(self.items) else None
+
+
+@dataclasses.dataclass
+class Topic:
+    make: Callable[[random.Random], Program]
+
+
+TOPICS: dict[str, Topic] = {}
+# A part of a function, and the issue that records why badc and Zig may differ on it.
+ACCEPTED: list[tuple[str, str]] = []
+
+
+def topic(name: str) -> Callable:
+    """Adds the function that writes the programs of a topic. Its docstring describes them."""
+
+    def add(make):
+        TOPICS[name] = Topic(make)
+        return make
+
+    return add
+
+
+class Skipped(Exception):
+    """The reference cannot take part."""
+
+
+@dataclasses.dataclass
+class Difference:
+    what: str
+    program: Program
+
+
+class Compilers:
+    def __init__(self, args: argparse.Namespace, work: Path):
+        self.badc, self.zig, self.work = args.badc, args.zig, work
+        found = self.run([self.zig, "version"], RUN_SECONDS).stdout.strip()
+        if found != VERSION:
+            sys.exit(f"zig_fuzz.py: {self.zig} is {found or 'no Zig compiler'}, not {VERSION}")
+        env = self.run([self.zig, "env"], RUN_SECONDS).stdout
+        self.std = re.search(r'\.std_dir = "([^"]*)"', env)[1]
+
+    def run(self, command: list[str], seconds: int) -> subprocess.CompletedProcess:
+        caches = {f"ZIG_{k}_CACHE_DIR": str(self.work / "cache") for k in ("LOCAL", "GLOBAL")}
+        try:
+            return subprocess.run(
+                command, capture_output=True, text=True, errors="replace", timeout=seconds,
+                env={**os.environ, **caches}, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(command, 124, "", "error: it does not end")
+
+    def reference(self, source: Path, *output: str) -> subprocess.CompletedProcess:
+        return self.run([self.zig, "build-exe", *output, str(source)], COMPILE_SECONDS)
+
+    def ours(self, source: Path, *options: str) -> subprocess.CompletedProcess:
+        mode = ["-q", "--verify-ssa", "--zig-mode=debug", f"--zig-std={self.std}"]
+        return self.run([self.badc, *mode, *options, str(source)], COMPILE_SECONDS)
+
+    def output(self, program: Path) -> tuple[int, list[str]]:
+        result = self.run([str(program)], RUN_SECONDS)
+        program.unlink(missing_ok=True)
+        return result.returncode, result.stderr.split("\n")
+
+
+def errors_at(messages: str, source: Path, first: int) -> dict[int, str]:
+    """The errors by lines from `first` on: both compilers write `path:1:2: error: message`. An
+    error in a line before belongs to the first such line in the notes and the trace below it."""
+    path = rf"(?:\S*[/\\])?{re.escape(source.name)}"
+    starts = [m.start() for m in re.finditer(r"^\S[^\n]*: error: ", messages, re.M)]
+    found: dict[int, str] = {}
+    for a, b in zip(starts, [*starts[1:], len(messages)]):
+        block = messages[a:b]
+        lines = [int(n) for n in re.findall(rf"^\s*(?:\S+: )?{path}:(\d+):\d+", block, re.M)]
+        at = next((n for n in lines if n >= first), None)
+        if at is not None:
+            found.setdefault(at, re.search(r": error: ([^\n]*)", block)[1][:200])
+    return found
+
+
+def first_message(result: subprocess.CompletedProcess) -> str:
+    lines = (result.stderr + result.stdout).split("\n")
+    found = [line for line in lines if re.search(r"error|panic", line)]
+    return (found or lines)[0][:300]
+
+
+class Check:
+    """The comparison of one program."""
+
+    def __init__(self, compilers: Compilers, source: Path):
+        self.compilers, self.source = compilers, source
+        self.program = source.with_suffix(".exe")
+
+    def difference(self, program: Program) -> Difference | None:
+        """What the functions do that both compilers accept, then which ones only one accepts."""
+        kept, why = self.accepted(program, lambda: self.compilers.reference(self.source, "-fno-emit-bin"))
+        ours, why_not = self.accepted(program, lambda: self.compilers.ours(self.source, "-fsyntax-only"))
+        both = program.of([i for i in kept if i in ours])
+        if both.items and (found := self.compare_runs(both)):
+            return found
+        for i in sorted(set(kept) ^ set(ours)):
+            if any(re.search(part, program.items[i]) for part, _ in ACCEPTED):
+                continue
+            what = (f"badc rejects this, and Zig does not: {why_not[i]}" if i in kept else
+                    f"Zig rejects this, and badc does not: {why[i]}")
+            return Difference(f"{what}\n  {program.items[i][:900]}", program.of([i]))
+        return None
+
+    def compare_runs(self, program: Program) -> Difference | None:
+        self.source.write_text(program.text)
+        result = self.compilers.reference(self.source, f"-femit-bin={self.program}")
+        if result.returncode:
+            raise Skipped(first_message(result))
+        want = self.compilers.output(self.program)
+        for level in ("-O0", "-O"):
+            result = self.compilers.ours(self.source, level, "-o", str(self.program))
+            if result.returncode:
+                return Difference(f"{level}: badc: {first_message(result)}", program)
+            status, got = self.compilers.output(self.program)
+            for theirs, mine in zip(want[1], got):
+                if theirs != mine:
+                    i = int(theirs.split()[0]) if theirs.split() else 0
+                    names = [int(re.search(r"\d+", item)[0]) for item in program.items]
+                    alone = program.of([names.index(i)]) if i in names else program
+                    what = f"{level}:\n  zig:  {theirs[:300]}\n  badc: {mine[:300]}"
+                    return Difference(f"{what}\n  {alone.items[0][:900]}", alone)
+            if (status, len(got)) != (want[0], len(want[1])):
+                what = f"{level}: it ends with {status} after {len(got)} lines, and Zig's with "
+                return Difference(what + f"{want[0]} after {len(want[1])}", program)
+        return None
+
+    def accepted(self, program: Program, compiler: Callable) -> tuple[list[int], dict[int, str]]:
+        """The functions that a compiler accepts together, and the messages for the others."""
+        kept, why = list(range(len(program.items))), {}
+        while kept:
+            present = program.of(kept)
+            self.source.write_text(present.text)
+            result = compiler()
+            if result.returncode == 0:
+                break
+            errors = errors_at(result.stderr + result.stdout, self.source, program.head.count("\n") + 2)
+            rejected = {present.item_at(line): text for line, text in errors.items()}
+            rejected.pop(None, None)
+            if not rejected:
+                raise Skipped(first_message(result))
+            why |= {kept[i]: text for i, text in rejected.items()}
+            kept = [n for i, n in enumerate(kept) if i not in rejected]
+        return kept, why
+
+
+def smaller(text: str) -> list[str]:
+    """The function without one of its statements or blocks, the largest first."""
+    opened, spans, start = [], set(), 0
+    for i, c in enumerate(text):
+        if c == "{":
+            opened.append((start, i))
+            start = i + 1
+        elif c == "}" and opened:
+            before, bracket = opened.pop()
+            start = i + 1
+            spans |= {(before, i + 1), (bracket + 1, i)}
+        elif c == ";":
+            spans.add((start, i + 1))
+            start = i + 1
+    spans = sorted((s for s in spans if text[s[0] : s[1]].strip()), key=lambda s: s[0] - s[1])
+    return [text[:a] + text[b:] for a, b in spans]
+
+
+def reduced(check: Check, found: Difference, jobs: int) -> Difference:
+    """A smaller program with a difference, as far as leaving out parts of it leads."""
+
+    def tried(job: tuple[int, Program]) -> Difference | None:
+        i, program = job
+        own = Check(check.compilers, check.source.with_stem(f"{check.source.stem}_{i}"))
+        try:
+            return own.difference(program)
+        except Skipped:
+            return None
+        finally:
+            own.source.unlink(missing_ok=True)
+            own.program.unlink(missing_ok=True)
+
+    def programs(p: Program) -> list[Program]:
+        fewer = [p.of([k for k in range(len(p.items)) if k != i]) for i in range(len(p.items)) if len(p.items) > 1]
+        return fewer + [Program(p.head, [*p.items[:i], text, *p.items[i + 1:]], p.calls)
+                        for i, item in enumerate(p.items) for text in smaller(item)]
+
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        start = 0
+        while True:
+            left = programs(found.program)
+            if start >= len(left):
+                return found
+            differences = [d for d in pool.map(tried, enumerate(left[start : start + jobs])) if d]
+            if differences:
+                found, start = min(differences, key=lambda d: len(d.program.text)), 0
+            else:
+                start += jobs
+
+
+STATE = """\
+const std = @import("std");
+const Bad = error{ Gone, Other };
+const C = struct {
+    n: u8 = 1,
+    a: [3]u8 = .{ 1, 2, 3 },
+    o: ?u8 = 5,
+    fn inc(c: *C) void { c.n +%= 1; }
+    fn add(c: *C, k: u8) *C { c.n +%= k; return c; }
+    fn get(c: *const C) u8 { return c.n; }
+    fn val(c: C) u8 { return c.n +% c.a[1]; }
+    fn any(c: anytype) void { if (!@typeInfo(@TypeOf(c)).pointer.is_const) c.n +%= 3; }
+    fn new(n: u8) C { return .{ .n = n }; }
+    fn maybe(n: u8) ?C { return if (n % 2 == 0) null else .{ .n = n }; }
+    fn made(n: u8) Bad!C { return if (n % 2 == 0) error.Gone else .{ .n = n }; }
+};
+const U = union(enum) { c: C, b: u8, v };
+const N = union(enum) { x: u8, y: u16, z: u32, s: []const u8, p: *const [3]u8, o: ?u8, v };
+const W = struct {
+    c: C = .{},
+    e: [2]C = .{ .{ .n = 10 }, .{ .n = 20 } },
+    o: ?C = .{ .n = 30 },
+    r: Bad!C = .{ .n = 40 },
+    u: U = .{ .c = .{ .n = 50 } },
+    ou: ?U = .{ .b = 60 },
+    oo: ??C = @as(?C, .{ .n = 70 }),
+    n: N = .{ .z = 0x01020304 },
+    b: u8 = 80,
+};
+const State = [48]u8;
+const Dump = struct {
+    s: State = @splat(0),
+    at: usize = 0,
+    fn byte(d: *Dump, b: u8) void { d.s[d.at] = b; d.at += 1; }
+    fn c(d: *Dump, v: C) void { d.byte(v.n); d.byte(v.a[0] +% 3 *% v.a[1] +% 7 *% v.a[2]); d.byte(v.o orelse 99); }
+    fn u(d: *Dump, v: U) void { switch (v) { .c => |x| d.c(x), .b => |x| d.byte(x), .v => d.byte(98) } }
+    fn n(d: *Dump, v: N) void {
+        switch (v) {
+            inline .x, .y, .z => |x| { d.byte(@truncate(x)); d.byte(@truncate(@as(u32, x) >> 8)); },
+            .s => |x| { d.byte(x[0]); d.byte(@truncate(x.len)); },
+            .p => |x| d.byte(x[1]),
+            .o => |x| d.byte(x orelse 92),
+            .v => d.byte(91),
+        }
+    }
+    fn w(d: *Dump, v: W) void {
+        d.c(v.c);
+        for (v.e) |x| d.c(x);
+        if (v.o) |x| d.c(x) else d.byte(97);
+        if (v.r) |x| d.c(x) else |_| d.byte(96);
+        d.u(v.u);
+        if (v.ou) |x| d.u(x) else d.byte(95);
+        if (v.oo) |x| { if (x) |y| d.c(y) else d.byte(94); } else d.byte(93);
+        d.n(v.n);
+        d.byte(v.b);
+    }
+};
+fn show(id: u32, when: []const u8, r: anyerror!State) void {
+    if (r) |s| std.debug.print("{d} {s} {any}\\n", .{ id, when, s }) else |e| std.debug.print("{d} {s} {t}\\n", .{ id, when, e });
+}
+var yes = true;
+var one: usize = 1;"""
+
+
+class Places:
+    """Statements that reach the parts of a `W` through unwraps and branches."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd = rnd
+        self.fresh = 0
+
+    def name(self, prefix: str) -> str:
+        self.fresh += 1
+        return f"{prefix}{self.fresh}"
+
+    def pick(self, *weighted: tuple[int, Callable[[], str] | str]) -> str:
+        found = self.rnd.choices([f for _, f in weighted], [n for n, _ in weighted])[0]
+        return found if isinstance(found, str) else found()
+
+    def leave(self) -> str:
+        return self.pick((3, "return error.Left"), (1, "unreachable"), (2, "return done(&w)"))
+
+    def number(self) -> str:
+        return self.pick((3, str(self.rnd.randrange(1, 9))), (1, "w.b"), (1, "@intCast(i)"), (1, "w.c.get()"))
+
+    def index(self, count: int) -> str:
+        return self.pick((2, str(self.rnd.randrange(count))), (1, "i"))
+
+    def condition(self) -> str:
+        return self.pick((3, "t"), (2, "!t"), (1, "w.b > 9"), (1, "i == 1"))
+
+    def branches(self, place: Callable[[], str]) -> str:
+        """One of two places, in parentheses."""
+        label = self.name("l")
+        a, b = place(), place()
+        return self.pick(
+            (3, f"(if ({self.condition()}) {a} else {b})"),
+            (2, f"(switch (i) {{ 0 => {a}, else => {b} }})"),
+            (2, f"({label}: {{ if ({self.condition()}) break :{label} {a}; break :{label} {b}; }})"),
+        )
+
+    def struct(self, depth: int = 2) -> str:
+        """A place of type `C`."""
+        plain = [(4, "w.c"), (3, lambda: f"w.e[{self.index(2)}]"), (2, "k"), (2, "x"), (1, "p.*")]
+        if depth == 0:
+            return self.pick(*plain)
+        less = lambda: self.struct(depth - 1)  # noqa: E731
+        return self.pick(
+            *plain, (2, "w.o.?"), (4, lambda: f"(w.o orelse {self.leave()})"),
+            (3, "(try w.r)"), (3, lambda: f"(w.r catch {self.leave()})"),
+            (2, lambda: f"({self.pick((1, 'w.o orelse'), (1, 'w.r catch'))} {less()})"),
+            (2, lambda: f"(w.r catch |e{self.name('')}| switch (e{self.fresh}) {{ error.Gone, error.Other => {self.leave()} }})"),
+            (2, "w.oo.?.?"), (2, lambda: f"((w.oo orelse {self.leave()}) orelse {self.leave()})"),
+            (2, "w.u.c"), (3, lambda: self.branches(less)), (1, lambda: f"(&{less()}).*"),
+            (1, lambda: f"C.new({self.number()})"), (1, lambda: f"(C.maybe({self.number()}) orelse {self.leave()})"),
+            (1, lambda: f"(C.made({self.number()}) catch {less()})"),
+            (1, lambda: f"@as(C, {less()})"), (1, "c"),
+        )
+
+    def union(self) -> str:
+        """A place of type `U`."""
+        return self.pick(
+            (4, "w.u"), (2, "w.ou.?"), (4, lambda: f"(w.ou orelse {self.leave()})"),
+            (3, lambda: self.branches(lambda: self.pick((1, "w.u"), (1, "w.ou.?")))), (1, "ku"))
+
+    def numbers(self) -> str:
+        """A `switch` on a place of type `N`, with captures of several fields."""
+        q = self.name("q")
+        items = self.rnd.sample([".x", ".y", ".z"], self.rnd.randrange(1, 4))
+        texts = self.rnd.sample([".s", ".p"], self.rnd.randrange(1, 3))
+        by_pointer = self.rnd.randrange(5) == 0
+        inline = "inline " if self.rnd.randrange(4) == 0 else ""
+        place = self.pick((4, "w.n"), (1, "@as(N, w.n)"), (1, lambda: self.branches(lambda: "w.n")))
+        number = f"|*{q}| {q}.* +%= 1" if by_pointer else f"|{q}| w.b +%= @truncate({q} ^ ({q} >> 7))"
+        return (f"switch ({place}) {{ {inline}{', '.join(items)} => {number}, "
+                f"{', '.join(texts)} => |{q}| w.b +%= {q}[{q}.len - 1], .o{', .x' if '.x' not in items else ''} => |{q}| "
+                f"w.b +%= {q} orelse 9, else => {{}} }}")
+
+    def optional(self) -> tuple[str, str]:
+        """A place that is an optional, and the type of its payload."""
+        return self.rnd.choice([
+            ("w.o", "C"), (f"(w.oo orelse {self.leave()})", "C"), ("w.oo.?", "C"),
+            (f"{self.struct()}.o", "u8"), (f"{self.struct()}.o", "u8"),
+            (self.branches(lambda: "w.o"), "C"), (f"C.maybe({self.number()})", "C"), ("w.ou", "U")])
+
+    def change(self, place: str, ty: str) -> str:
+        """A statement that changes the value of a type at a place."""
+        if ty == "u8":
+            return f"{place} +%= {self.number()};"
+        if ty == "U":
+            return f"{place} = .{{ .b = {self.rnd.randrange(9)} }};"
+        return self.pick((3, f"{place}.inc();"), (2, f"{place}.n +%= 2;"), (1, f"{place}.a[1] = 9;"))
+
+    def receiver(self) -> str:
+        c = self.struct()
+        return self.pick(
+            (6, f"{c}.inc();"), (3, f"_ = {c}.add({self.number()});"), (2, f"{c}.add(1).inc();"),
+            (2, f"{c}.any();"), (2, f"w.b = {c}.get();"), (2, f"w.b = {c}.val();"),
+            (1, f"C.inc(&{c});"), (1, f"C.any(&{c});"))
+
+    def store(self) -> str:
+        c, other = self.struct(), self.struct()
+        q = self.name("q")
+        return self.pick(
+            (4, f"{c}.n = {self.number()};"), (3, f"{c}.n +%= {self.number()};"), (3, f"{c} = {other};"),
+            (2, f"{c} = .{{ .n = {self.number()} }};"), (3, f"{c}.a[{self.index(3)}] = {self.number()};"),
+            (2, f"{c}.a[1..][{self.index(2)}] = {self.number()};"),
+            (2, f"const {q} = {c}.a[i..]; {q}[0] = {self.number()};"),
+            (2, f"const {q} = &{c}; {q}.n = {self.number()};"), (2, f"{self.union()} = .{{ .c = {other} }};"),
+            (2, f"for (&{c}.a) |*{q}| {q}.* +%= {self.number()};"),
+            (2, f"const {q} = &@as(C, {c}); {self.change(c, 'C')} w.b +%= {q}.n;"),
+            (1, f"std.mem.swap(u8, &{c}.n, &{other}.n);"), (1, f"{c}.o = null;"))
+
+    def capture(self) -> str:
+        q = self.name("q")
+        by = self.pick((3, "*"), (1, ""))
+        value = f"{q}.*" if by else q
+
+        def body(ty: str) -> str:
+            if by:
+                return self.change(q if ty == "C" else value, ty)
+            return {"C": f"w.b = {q}.n;", "u8": f"w.b +%= {q};", "U": f"w.u = {q};"}[ty]
+
+        kind = self.rnd.randrange(11)
+        if kind > 7:
+            return self.numbers()
+        if kind < 3:
+            place, ty = self.optional()
+            tail = self.pick((2, ""), (1, f" else {{ w.b = {self.number()}; }}"))
+            return f"if ({place}) |{by}{q}| {{ {body(ty)} }}{tail}"
+        if kind == 3:
+            place, ty = self.optional()
+            return f"while ({place}) |{by}{q}| {{ {body(ty)} break; }}"
+        if kind == 4:
+            place = self.pick((2, "w.r"), (1, f"C.made({self.number()})"), (1, lambda: self.branches(lambda: "w.r")))
+            tail = f"else |e{q}| {{ if (e{q} == error.Gone) return e{q}; }}"
+            if self.rnd.randrange(3) == 0:
+                return f"while ({place}) |{by}{q}| {{ {body('C')} break; }} {tail}"
+            return f"if ({place}) |{by}{q}| {{ {body('C')} }} {tail}"
+        if kind == 5:
+            place = self.pick((1, "w.e"), (1, f"{self.struct()}.a"))
+            ty = "C" if place == "w.e" else "u8"
+            return f"for ({'&' if by else ''}{place}, 0..) |{by}{q}, n{q}| {{ if (n{q} == i) continue; {body(ty)} }}"
+        other = self.pick((2, f".b => |{by}{q}| {{ {body('u8')} }}, .v => {{}}"), (1, "else => {}"))
+        return f"switch ({self.union()}) {{ .c => |{by}{q}| {{ {body('C')} }}, {other} }}"
+
+
+def places(rnd: random.Random, kinds: tuple[tuple[int, str], ...], count: int = 30) -> Program:
+    items, calls = [], []
+    for i in range(count):
+        g = Places(rnd)
+        body = " ".join(
+            getattr(g, rnd.choices([k for _, k in kinds], [n for n, _ in kinds])[0])()
+            for _ in range(rnd.randrange(1, 5)))
+        start = rnd.choice(["", "", "", "w.o = null; ", "w.r = error.Gone; ", "w.ou = null; ", "w.oo = @as(?C, null); "])
+        start += rnd.choice(["", "w.n = .{ .x = 5 }; ", "w.n = .{ .y = 300 }; ", 'w.n = .{ .s = "text" }; ', 'w.n = .{ .p = "ptr" }; '])
+        items.append(
+            f"fn t{i}(i: usize, t: bool, c: C) anyerror!State {{ var w: W = .{{}}; var x: C = .{{ .n = 90 }}; "
+            f"const k: C = .{{ .n = 91 }}; const ku: U = .{{ .b = 92 }}; const p = &w.e[1]; _ = .{{ i, t, c, k, ku, p, &x, &w }}; "
+            f"const done = struct {{ fn f(v: *const W) State {{ var d: Dump = .{{}}; d.w(v.*); return d.s; }} }}.f; "
+            f"{start}{body} w.b +%= x.n; return done(&w); }}")
+        arguments = rnd.choice(["one, yes", "one - 1, yes", "one, !yes"])
+        known = arguments.replace("one", "1").replace("!yes", "false").replace("yes", "true")
+        calls.append(f'show({i}, "run", t{i}({arguments}, .{{ .n = 93 }})); show({i}, "comptime", comptime t{i}({known}, .{{ .n = 93 }}));')
+    return Program(STATE, items, calls)
+
+
+@topic("receivers")
+def receivers(rnd: random.Random) -> Program:
+    """Method calls whose receiver is a variable, a constant, a temporary, or a part of one, reached
+    through `orelse`, `catch`, `try`, `.?`, and branches. Calls that change a constant are errors."""
+    return places(rnd, ((5, "receiver"), (1, "store")))
+
+
+@topic("captures")
+def captures(rnd: random.Random) -> Program:
+    """`if`, `while`, `for`, and `switch` whose captures point into their operand or copy it."""
+    return places(rnd, ((5, "capture"), (1, "receiver")))
+
+
+@topic("stores")
+def stores(rnd: random.Random) -> Program:
+    """Stores, compound assignments, slices, and addresses of the same places."""
+    return places(rnd, ((5, "store"), (1, "capture")))
+
+
+ORDER = """\
+const std = @import("std");
+const State = struct { s: [96]u8 = @splat(0), n: usize = 0, r: usize = 0 };
+const Trace = struct {
+    s: State = .{},
+    fn at(t: *Trace, k: u8, v: usize) usize { t.s.s[t.s.n] = k; t.s.n += 1; return v; }
+    fn opt(t: *Trace, k: u8, v: ?usize) ?usize { _ = t.at(k, 0); return v; }
+    fn err(t: *Trace, k: u8, v: usize) error{Zero}!usize { _ = t.at(k, 0); return if (v == 0) error.Zero else v; }
+    fn pick(t: *Trace, k: u8) []const S { _ = t.at(k, 0); return &table; }
+    fn end(t: *Trace, r: usize) State { t.s.r = r; return t.s; }
+};
+const S = struct {
+    a: [2]usize = .{ 1, 2 },
+    b: [2][2]usize = .{ .{ 3, 4 }, .{ 5, 6 } },
+    n: usize = 7,
+    fn get(s: S, i: usize) usize { return s.a[i & 1]; }
+    fn sum(s: *const S, i: usize, k: usize) usize { return s.b[i & 1][k & 1]; }
+    fn part(s: *S, t: *Trace, k: u8) *S { _ = t.at(k, 0); return s; }
+    fn set(s: *S, i: usize, v: usize) *S { s.a[i & 1] = v; return s; }
+};
+const table = [2]S{ .{}, .{ .a = .{ 8, 9 } } };
+fn three(a: usize, b: usize, c: usize) usize { return a +% 3 *% b +% 5 *% c; }
+fn show(id: u32, when: []const u8, r: anyerror!State) void {
+    const s = r catch unreachable;
+    std.debug.print("{d} {s} {any} {d}\\n", .{ id, when, s.s[0..s.n], s.r });
+}"""
+
+
+class Order:
+    """Expressions whose operands each leave a mark when they are evaluated."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd = rnd
+        self.marks = 0
+
+    def pick(self, *weighted: tuple[int, Callable[[], str]]) -> str:
+        return self.rnd.choices([f for _, f in weighted], [n for n, _ in weighted])[0]()
+
+    def mark(self) -> str:
+        self.marks += 1
+        return str(self.marks)
+
+    def leaf(self) -> str:
+        return f"t.at({self.mark()}, {self.rnd.randrange(4)})"
+
+    def index(self, depth: int) -> str:
+        """0 or 1."""
+        if depth <= 0 or self.rnd.randrange(3):
+            return f"t.at({self.mark()}, {self.rnd.randrange(2)})"
+        return f"{self.number(depth - 1)} & 1"
+
+    def struct(self, depth: int) -> str:
+        """An `S`, as a place or a value."""
+        i = lambda: self.index(depth - 1)  # noqa: E731
+        return self.pick(
+            (3, lambda: f"local[{i()}]"), (3, lambda: f"table[{i()}]"), (2, lambda: f"slice[{i()}]"),
+            (1, lambda: f"many[{i()}]"), (2, lambda: f"t.pick({self.mark()})[{i()}]"),
+            (1, lambda: f"local[{i()}].part(t, {self.mark()})"), (1, lambda: f"slice[{i()}..][0]"),
+            (1, lambda: f"local[{i()}].set({i()}, {self.number(depth - 1)})"),
+            (1, lambda: f"S{{ .n = {self.number(depth - 1)}, .a = .{{ {self.number(depth - 1)}, {self.leaf()} }} }}"),
+            (1, lambda: f"(if ({self.number(depth - 1)} > {self.leaf()}) table[{i()}] else local[{i()}])"))
+
+    def array(self, depth: int) -> str:
+        """Two numbers."""
+        less = depth - 1
+        return self.pick(
+            (4, lambda: f"{self.struct(less)}.a"), (3, lambda: f"{self.struct(less)}.b[{self.index(less)}]"),
+            (1, lambda: f"[2]usize{{ {self.number(less)}, {self.number(less)} }}"),
+            (1, lambda: f"@as([2]usize, @splat({self.number(less)}))"),
+            (1, lambda: f"@as(@Vector(2, usize), {self.struct(less)}.a)"))
+
+    def number(self, depth: int = 3) -> str:
+        if depth <= 0:
+            return self.leaf()
+        less = depth - 1
+        n = lambda: self.number(less)  # noqa: E731
+        return self.pick(
+            (2, self.leaf), (2, lambda: f"({n()} {self.rnd.choice(['+%', '*%', '-%', '|', '^'])} {n()})"),
+            (5, lambda: f"{self.array(less)}[{self.index(less)}]"), (1, lambda: f"{self.struct(less)}.n"),
+            (1, lambda: f"three({n()}, {n()}, {n()})"), (1, lambda: f"{self.struct(less)}.get({n()})"),
+            (1, lambda: f"{self.struct(less)}.sum({n()}, {n()})"),
+            (1, lambda: f"@{self.rnd.choice(['max', 'min'])}({n()}, {n()}, {n()})"),
+            (1, lambda: f"@as(usize, @intFromBool({n()} {self.rnd.choice(['==', '<', '>='])} {n()}))"),
+            (1, lambda: f"(t.opt({self.mark()}, {self.rnd.choice(['null', '1'])}) orelse {n()})"),
+            (1, lambda: f"(t.err({self.mark()}, {self.rnd.randrange(2)}) catch {n()})"),
+            (1, lambda: f"(if ({n()} == {n()}) {n()} else {n()})"),
+            (1, lambda: f"(switch ({n()}) {{ 0 => {n()}, 1, 2 => |v| v +% {n()}, else => |v| {n()} +% v }})"),
+            (1, lambda: self.block(less)),
+            (1, lambda: f"@shlWithOverflow({n()}, 1)[{self.index(less)}]"),
+            (1, lambda: f".{{ {n()}, {n()} }}[{self.rnd.randrange(2)}]"))
+
+    def block(self, depth: int) -> str:
+        label = f"b{self.mark()}"
+        return f"({label}: {{ {self.statement(depth)} break :{label} {self.number(depth)}; }})"
+
+    def statement(self, depth: int = 3) -> str:
+        less = depth - 1
+        i, n = (lambda: self.index(less)), (lambda: self.number(less))
+        place = lambda: self.pick(  # noqa: E731
+            (2, lambda: f"local[{i()}].a[{i()}]"), (1, lambda: f"slice[{i()}].b[{i()}][{i()}]"),
+            (1, lambda: f"local[{i()}].part(t, {self.mark()}).n"), (1, lambda: f"many[{i()}].n"))
+        return self.pick(
+            (4, lambda: f"r = r *% 3 +% {self.number(depth)};"), (3, lambda: f"{place()} = {n()};"),
+            (2, lambda: f"{place()} {self.rnd.choice(['+%=', '^=', '*%='])} {n()};"),
+            (1, lambda: f"{{ const x, const y = .{{ {n()}, {n()} }}; r +%= x -% y; }}"),
+            (1, lambda: f"for ({self.struct(less)}.a[{i()}..], {n()}..) |x, k| r +%= x *% k;"),
+            (1, lambda: f"@memcpy(local[{i()}].a[{i()}..][0..1], table[{i()}].a[{i()}..][0..1]);"),
+            (1, lambda: f"{{ defer _ = {self.leaf()}; r +%= {n()}; }}"),
+            (1, lambda: f"if ({n()} < {n()}) {{ r +%= {n()}; }} else {{ r ^= {n()}; }}"))
+
+
+@topic("order")
+def order(rnd: random.Random) -> Program:
+    """Operands that leave marks: the order in which they are evaluated, each of them once."""
+    items, calls = [], []
+    while len(items) < 30:
+        g = Order(rnd)
+        body = " ".join(g.statement(rnd.randrange(1, 4)) for _ in range(rnd.randrange(1, 4)))
+        if g.marks > 90:
+            continue
+        i = len(items)
+        items.append(
+            f"fn t{i}() State {{ var trace: Trace = .{{}}; const t = &trace; var local = [2]S{{ .{{}}, .{{ .n = 11 }} }}; "
+            f"var r: usize = 0; const slice: []S = &local; const many: [*]S = &local; _ = .{{ t, &r, slice, many }}; "
+            f"{body} return t.end(r +% local[0].a[0] +% local[1].n); }}")
+        calls.append(f'show({i}, "run", t{i}()); show({i}, "comptime", comptime t{i}());')
+    return Program(ORDER, items, calls)
+
+
+PEERS = """\
+const std = @import("std");
+const Bad = error{ Gone, Other };
+const Worse = error{ Other, Third };
+const En = enum { a, b };
+const Un = union(En) { a: u8, b: u16 };
+const S = struct { n: u8 = 1 };
+fn show(id: u32, when: []const u8, name: []const u8) void {
+    std.debug.print("{d} {s} {s}\\n", .{ id, when, name });
+}
+var yes = true;"""
+
+
+class Peers:
+    """Values of types that Zig joins, with their value known or not."""
+
+    INTEGERS = ["u8", "i8", "u16", "i16", "u24", "u25", "i32", "u32", "u64", "i64", "usize", "u53", "i54", "u1"]
+    FLOATS = ["f16", "f32", "f64", "f80", "f128"]
+
+    def __init__(self, rnd: random.Random):
+        self.rnd = rnd
+
+    def variable(self, ty: str, value: str) -> str:
+        """A value that is not known at comptime."""
+        return f"(run: {{ var v: {ty} = {value}; _ = &v; break :run v; }})"
+
+    def number(self) -> str:
+        ty = self.rnd.choice(self.INTEGERS * 2 + self.FLOATS)
+        value = "1" if ty == "u1" else str(self.rnd.randrange(1, 100))
+        return self.rnd.choice([f"@as({ty}, {value})", self.variable(ty, value), self.variable(ty, value), value, f"{value}.5"])
+
+    def pointer(self) -> str:
+        n, ty = self.rnd.randrange(3), self.rnd.choice(["u8", "u8", "u16", "S"])
+        value = "S{}" if ty == "S" else "7"
+        elements = ", ".join([value.replace("S{}", ".{}")] * n)
+        const, sentinel = self.rnd.choice(["const ", ""]), self.rnd.choice(["", "", ":0"]) if ty != "S" else ""
+        array = f"[{n}{sentinel}]{ty}{{ {elements} }}" if n else f"[0{sentinel}]{ty}{{}}"
+        slice_ = f"@as([{sentinel}]const {ty}, &{array})"
+        return self.rnd.choice([
+            f"&{array}", self.variable(f"*const [{n}{sentinel}]{ty}", f"&{array}"), slice_,
+            self.variable(f"[{sentinel}]const {ty}", f"&{array}"), f'"{"ab"[:n]}"',
+            f"@as([*{sentinel}]const {ty}, &{array})", f"@as([*c]const {ty}, &{array})",
+            f"@as(*{const}{ty}, @ptrFromInt(64))", f"@as(*align(1) {const}{ty}, @ptrFromInt(64))",
+            "&.{}", f"&.{{ {elements} }}", "@as(*allowzero u8, @ptrFromInt(8))"])
+
+    def other(self) -> str:
+        return self.rnd.choice([
+            "null", "undefined", "error.Gone", "error.Third", "@as(Bad, error.Gone)", "@as(Worse, error.Other)",
+            ".a", ".b", "En.a", "Un{ .a = 1 }", "true", "S{}", "{}", "u8", ".{ 1, 2 }", ".{ @as(u8, 1), 2 }",
+            self.variable("struct { u8, i16 }", ".{ 1, 2 }"), "@as([2]u8, .{ 1, 2 })", "@as([2]u16, .{ 1, 2 })",
+            "@as(@Vector(2, u8), .{ 1, 2 })", self.variable("@Vector(2, u16)", ".{ 1, 2 }"), "@as([2:0]u8, .{ 1, 2 })"])
+
+    def value(self, depth: int = 2) -> str:
+        if depth and self.rnd.randrange(4) == 0:
+            inner = self.value(depth - 1)
+            return self.rnd.choice([
+                f"@as(?@TypeOf({inner}), {inner})", f"@as(Bad!@TypeOf({inner}), {inner})",
+                f"@as(?@TypeOf({inner}), null)", f"@as(Worse!@TypeOf({inner}), error.Other)"])
+        return self.rnd.choice([self.number, self.number, self.pointer, self.other])()
+
+    def group(self) -> list[str]:
+        """Peers that often join: mostly of one kind."""
+        kind = self.rnd.choice([self.number, self.number, self.pointer, self.pointer, self.value])
+        peers = [kind() for _ in range(self.rnd.choice([2, 2, 2, 3, 3, 4]))]
+        if self.rnd.randrange(3) == 0:
+            peers[self.rnd.randrange(len(peers))] = self.value()
+        return peers
+
+
+@topic("peers")
+def peers(rnd: random.Random) -> Program:
+    """The type that `@TypeOf`, `if`, `switch`, and `break` give to values of several types, some
+    of which are known at comptime, and the conflicts between them."""
+    items, calls = [], []
+    for i in range(40):
+        values = Peers(rnd).group()
+        form = rnd.randrange(4)
+        if form == 0 and len(values) == 2:
+            merged = f"@TypeOf(if (yes) {values[0]} else {values[1]})"
+        elif form == 1:
+            prongs = ", ".join(f"{n} => {v}" for n, v in enumerate(values[:-1]))
+            merged = f"@TypeOf(switch (@as(u8, @intFromBool(yes))) {{ {prongs}, else => {values[-1]} }})"
+        else:
+            merged = f"@TypeOf({', '.join(values)})"
+        items.append(f"fn t{i}() []const u8 {{ return @typeName({merged}); }}")
+        calls.append(f'show({i}, "run", t{i}());')
+    return Program(PEERS, items, calls)
+
+
+POINTERS = """\
+const std = @import("std");
+const Bad = error{ Gone, Other };
+const U = union(enum) { x: u8, y: u64 };
+const P = packed struct { a: u3 = 1, b: u5 = 2, c: u16 = 3 };
+const X = extern struct { a: u8 = 1, b: u32 align(1) = 2, c: u16 = 3 };
+const C = struct {
+    n: u8 = 1,
+    m: u32 = 2,
+    a: [3]u16 = .{ 1, 2, 3 },
+    o: ?u32 = 4,
+    r: Bad!u32 = 5,
+    u: U = .{ .y = 6 },
+    q: P = .{},
+    x: X = .{},
+};
+var v: C align(16) = .{};
+var w: C = .{};
+const k: C = .{};
+var ov: ?C align(32) = .{};
+var rv: Bad!C align(32) = .{};
+const ok: ?C align(32) = .{};
+var list: [4]C align(16) = @splat(.{});
+fn some() ?C { return .{}; }
+fn made() Bad!C { return .{}; }
+fn new() C { return .{}; }
+fn show(id: u32, name: anyerror![]const u8) void {
+    std.debug.print("{d} run {s}\\n", .{ id, name catch "error" });
+}
+var one: usize = 1;"""
+
+
+class Pointers:
+    """Places with the types of their values, and what takes their addresses."""
+
+    PARTS = {"n": "u8", "m": "u32", "a": "[3]u16", "o": "?u32", "r": "Bad!u32", "u": "U", "q": "P", "x": "X"}
+
+    def __init__(self, rnd: random.Random):
+        self.rnd = rnd
+
+    def struct(self) -> str:
+        """A place or a value of type `C`."""
+        return self.rnd.choice([
+            "v", "w", "k", "l", "lk", "c", "s[1]", "s[i]", "m[2]", "m[i]", "ck[1]", "p.*", "ap.*", "list[i]", "list[2]", "ov.?", "ok.?",
+            "(ov orelse return error.Left)", "(rv catch return error.Left)", "(try rv)", "(some() orelse unreachable)",
+            "(try made())", "new()", "(if (i == 1) v else w)", "(if (i == 1) v else k)", "(ov orelse w)", "(ov orelse k)",
+            "(rv catch v)", "(ov orelse C{})", "(blk: { if (i == 1) break :blk list[1]; break :blk p.*; })"])
+
+    def place(self) -> tuple[str, str]:
+        c = self.struct()
+        if self.rnd.randrange(4) == 0:
+            return c, "C"
+        part = self.rnd.choice(list(self.PARTS))
+        expr, ty = f"{c}.{part}", self.PARTS[part]
+        inner = {
+            "[3]u16": [(f"{expr}[1]", "u16"), (f"{expr}[i]", "u16"), (expr, ty)],
+            "?u32": [(f"{expr}.?", "u32"), (f"({expr} orelse unreachable)", "u32"), (expr, ty)],
+            "Bad!u32": [(f"(try {expr})", "u32"), (f"({expr} catch unreachable)", "u32"), (expr, ty)],
+            "U": [(f"{expr}.y", "u64"), (expr, ty)],
+            "P": [(f"{expr}.a", "u3"), (f"{expr}.c", "u16"), (expr, ty)],
+            "X": [(f"{expr}.b", "u32"), (f"{expr}.c", "u16"), (expr, ty)],
+        }
+        return self.rnd.choice(inner.get(ty, [(expr, ty)]))
+
+    def captured(self) -> tuple[str, str]:
+        """An expression of a pointer that a capture binds, and the code that returns its type."""
+        c, name = self.struct(), "@typeName(@TypeOf(q))"
+        optional = self.rnd.choice([f"{c}.o", "ov", "ok", "some()", "lo", "(if (i == 1) ov else lo)"])
+        failing = self.rnd.choice([f"{c}.r", "rv", "made()", "lr"])
+        return self.rnd.choice([
+            (f"if ({optional}) |*q| q else unreachable", f"if ({optional}) |*q| return {name};"),
+            (f"if ({failing}) |*q| q else |_| unreachable", f"if ({failing}) |*q| return {name} else |_| {{}}"),
+            (f"while ({optional}) |*q| {{ break q; }} else unreachable", f"while ({optional}) |*q| return {name};"),
+            (f"while ({failing}) |*q| {{ break q; }} else |_| unreachable", f"while ({failing}) |*q| return {name} else |_| {{}}"),
+            (f"switch ({c}.u) {{ .x => unreachable, .y => |*q| q }}", f"switch ({c}.u) {{ .x => {{}}, .y => |*q| return {name} }}"),
+            (f"for (&{c}.a) |*q| {{ break q; }} else unreachable", f"for (&{c}.a) |*q| return {name};"),
+        ])
+
+
+@topic("pointers")
+def pointers(rnd: random.Random) -> Program:
+    """The types of addresses, and of the pointers that captures bind, for places with alignments,
+    constants, temporaries, and parts of them: as `@TypeOf` gives them and as code has them."""
+    items, calls = [], []
+    for i in range(40):
+        g = Pointers(rnd)
+        if rnd.randrange(3) == 0:
+            operand, code = g.captured()
+        else:
+            operand = f"&{g.place()[0]}"
+            code = f"const q = {operand}; return @typeName(@TypeOf(q));"
+        body = f"return @typeName(@TypeOf({operand}));" if rnd.randrange(2) else f'{code} return "none";' if "const q" not in code else code
+        items.append(
+            f"fn t{i}(i: usize, c: C) anyerror![]const u8 {{ var l: C align(8) = .{{}}; const lk: C align(8) = .{{}}; var lo: ?C = .{{}}; "
+            f"var lr: Bad!C = .{{}}; const s: []align(8) C = &list; const m: [*]const C = &list; const ck: [2]C = .{{ .{{}}, .{{}} }}; const p = &w; "
+            f"const ap: *align(16) C = &v; _ = .{{ i, &l, &lk, &lo, &lr, s, m, &ck, p, ap }}; _ = &c; {body} }}")
+        calls.append(f"show({i}, t{i}(one, .{{}}));")
+    return Program(POINTERS, items, calls)
+
+
+LAYOUTS = """\
+const std = @import("std");
+const En = enum { a, b, c };
+const Row = struct {
+    v: [40]usize = @splat(0),
+    n: usize = 0,
+    fn add(r: *Row, x: usize) void { r.v[r.n] = x; r.n += 1; }
+    fn of(r: *Row, comptime T: type) void {
+        inline for (.{ T, ?T, anyerror!T, [2]T, struct { a: u8, b: T, c: u8 } }) |X| {
+            r.add(@sizeOf(X));
+            r.add(@alignOf(X));
+        }
+    }
+};
+fn apart(base: anytype, part: anytype) usize {
+    return if (@inComptime()) 0 else @intFromPtr(part) - @intFromPtr(base);
+}
+fn show(id: u32, when: []const u8, r: Row) void {
+    std.debug.print("{d} {s} {any}\\n", .{ id, when, r.v[0..r.n] });
+}"""
+
+
+class Layouts:
+    """Types of random fields."""
+
+    INTEGERS = ["u8", "u16", "u32", "u64", "u128", "i7", "u24", "u40", "u65", "usize"]
+    PLAIN = [*INTEGERS, "f16", "f32", "f64", "f80", "f128", "bool", "void", "*u8", "[]u8", "En", "anyerror"]
+    EXTERN = ["u8", "u16", "u32", "u64", "f32", "f64", "bool", "*u8", "?*u8", "[3]u8", "[5]u16"]
+
+    def __init__(self, rnd: random.Random):
+        self.rnd = rnd
+
+    def part(self, depth: int) -> str:
+        """The type of a field."""
+        if not depth or self.rnd.randrange(3):
+            return self.rnd.choice(self.PLAIN)
+        inner = self.part(depth - 1)
+        scalar = self.rnd.choice(self.INTEGERS[:8])
+        return self.rnd.choice([
+            f"[{self.rnd.choice([0, 1, 3, 5, 9])}]{inner}", f"[3:0]{scalar}", f"?{inner}", f"anyerror!{inner}",
+            f"@Vector({self.rnd.choice([2, 3, 4])}, {scalar})", self.type(depth - 1)[0], self.type(depth - 1)[0]])
+
+    def type(self, depth: int = 2) -> tuple[str, int, bool]:
+        """A type, the number of its fields f0, f1, ..., and whether it is a union."""
+        n = self.rnd.randrange(1, 5)
+        kind = self.rnd.choice(["struct"] * 3 + ["union(enum)"] * 3 + ["union(enum(u16))", "union(enum(u64))", "union",
+                                "extern struct", "extern union", "packed struct"])
+        if kind == "packed struct":
+            fields = [f"f{i}: {self.rnd.choice(self.INTEGERS + ['bool', 'f32'])}" for i in range(n)]
+        elif kind.startswith("extern"):
+            fields = [f"f{i}: {self.rnd.choice(self.EXTERN)}{self.aligned()}" for i in range(n)]
+        else:
+            fields = [f"f{i}: {self.part(depth)}{self.aligned()}" for i in range(n)]
+        return f"{kind} {{ {', '.join(fields)} }}", n, "union" in kind
+
+    def aligned(self) -> str:
+        return f" align({self.rnd.choice([1, 2, 4, 8, 16, 32])})" if self.rnd.randrange(8) == 0 else ""
+
+
+@topic("layouts")
+def layouts(rnd: random.Random) -> Program:
+    """Sizes, alignments, and offsets of structs and unions, alone and in an optional, an error
+    union, an array, and a struct."""
+    items, calls = [], []
+    for i in range(30):
+        text, n, is_union = Layouts(rnd).type()
+        body = [f"fn t{i}() Row {{ const T = {text}; var r: Row = .{{}}; r.of(T); var v: T = undefined; _ = &v;"]
+        for k in range(n):
+            if is_union:
+                body.append(f"v = .{{ .f{k} = undefined }}; r.add(apart(&v, &v.f{k}));")
+            else:
+                body.append(f'r.add(@bitOffsetOf(T, "f{k}"));')
+        items.append(" ".join([*body, "return r; }"]))
+        calls.append(f'show({i}, "run", t{i}()); show({i}, "comptime", comptime t{i}());')
+    return Program(LAYOUTS, items, calls)
+
+
+def self_test() -> None:
+    """Without a compiler: each topic gives the same program for the same seed, and the parts of
+    the tool that read messages and leave out statements."""
+    for name, t in TOPICS.items():
+        first, second, other = (t.make(random.Random(s)).text for s in ("1", "1", "2"))
+        assert first == second and first != other, name
+        assert t.make.__doc__, name
+    source = Path("work") / "p1.zig"
+    messages = "work/p1.zig:7:9: error: no\nwork/p1.zig:7:12: error: more\nwork/p1.zig:3:1: note: x\n"
+    assert errors_at(messages, source, 1) == {7: "no"}, errors_at(messages, source, 1)
+    assert errors_at("p1.zig:5:1: error: a [B2021]\nxp1.zig:6:1: error: b\n", source, 1) == {5: "a [B2021]"}
+    messages = "lib/x.zig:2:3: error: in\nreferenced by:\n    t4: p1.zig:9:2\np1.zig:3:1: error: y\n"
+    assert errors_at(messages, source, 5) == {9: "in"}, errors_at(messages, source, 5)
+    program = Program("a\nb", ["fn t0() void {}", "fn t1() void {}"], ["t0();", "t1();"])
+    lines = program.text.split("\n")
+    assert [program.item_at(lines.index(s) + 1) for s in ("b", "fn t1() void {}", "t0();")] == [None, 1, 0]
+    texts = [" ".join(t.split()) for t in smaller("fn f() { a(); if (b) { c(); } }")]
+    assert "fn f() { if (b) { c(); } }" in texts and "fn f() { a(); }" in texts, texts
+    print("zig_fuzz.py self-test ok")
+
+
+def described() -> str:
+    lines = []
+    for name, t in TOPICS.items():
+        words = " ".join((t.make.__doc__ or "").split())
+        first = f"  {name:10} "
+        while words:
+            cut = words if len(words) <= 63 else words[: words.rindex(" ", 0, 64)]
+            lines.append(first + cut)
+            words, first = words[len(cut):].strip(), " " * 13
+    return "\n".join(lines)
+
+
+def seeds_of(args: argparse.Namespace) -> list[tuple[str, int]]:
+    seeds = range(args.start, args.start + args.count)
+    return [(name, seed) for name in args.topics or TOPICS for seed in seeds]
+
+
+def fuzz(args: argparse.Namespace, compilers: Compilers) -> int:
+    keep = Path(args.keep)
+    found: dict[str, int] = {}
+    skipped = 0
+
+    def tried(job: tuple[str, int]) -> tuple[str, int, Difference | str | None]:
+        name, seed = job
+        check = Check(compilers, compilers.work / f"{name}_{seed}.zig")
+        try:
+            difference = check.difference(TOPICS[name].make(random.Random(f"{name}-{seed}")))
+            if difference and args.reduce:
+                difference = reduced(check, difference, args.jobs)
+            return name, seed, difference
+        except Skipped as why:
+            return name, seed, str(why)
+        finally:
+            check.source.unlink(missing_ok=True)
+            check.program.unlink(missing_ok=True)
+
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        for name, seed, result in pool.map(tried, seeds_of(args)):
+            if isinstance(result, str):
+                skipped += 1
+                print(f"{name} {seed}: skipped: {result}", flush=True)
+            elif result:
+                keep.mkdir(parents=True, exist_ok=True)
+                path = keep / f"{name}_{seed}.zig"
+                path.write_text(result.program.text)
+                found[name] = found.get(name, 0) + 1
+                if found[name] <= args.show:
+                    print(f"{name} {seed}: {path}: {result.what}", flush=True)
+    total = len(seeds_of(args))
+    print(f"zig_fuzz.py: {total} programs, {sum(found.values())} with a difference, {skipped} skipped")
+    return 1 if found else 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=(__doc__ or "") % {"topics": described()}, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("topics", nargs="*", metavar="topic", help="all without one")
+    parser.add_argument("--badc", default="target/release/badc")
+    parser.add_argument("--zig", default=os.environ.get("BADC_ZIG_REFERENCE", "zig"))
+    parser.add_argument("--start", type=int, default=0, help="the first seed")
+    parser.add_argument("--count", type=int, default=20, help="programs of each topic")
+    parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    parser.add_argument("--keep", default="target/zig_fuzz", help="for the programs that differ")
+    parser.add_argument("--show", type=int, default=3, help="differences to print for each topic")
+    parser.add_argument("--reduce", action="store_true")
+    parser.add_argument("--print", action="store_true", help="only write the programs to stdout")
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+    unknown = [name for name in args.topics if name not in TOPICS]
+    if unknown:
+        parser.error(f"no topic {', '.join(unknown)}")
+    if args.self_test:
+        self_test()
+        return 0
+    if args.print:
+        for name, seed in seeds_of(args):
+            print(TOPICS[name].make(random.Random(f"{name}-{seed}")).text)
+        return 0
+    if not os.environ.get(capped.INSIDE):
+        return capped.run([sys.executable, *sys.argv], capped.MAX_GIB, capped.MAX_SECONDS)
+    with tempfile.TemporaryDirectory(prefix="zig_fuzz") as work:
+        return fuzz(args, Compilers(args, Path(work).resolve()))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

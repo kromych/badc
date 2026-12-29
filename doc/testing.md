@@ -354,6 +354,32 @@ when the library or the version that it follows changes. The test
 `the_whole_library_passes_the_checks_for_each_target` has every function of the
 library checked, used or not.
 
+### Zig programs
+
+```sh
+python3 scripts/zig_fuzz.py --zig <zig 0.17.1> --badc target/release/badc --count 50 --keep cases
+```
+
+`scripts/zig_fuzz.py` has the generators of Zig programs, by topics; `--help`
+lists them. A program is a list of functions, each of which returns the bytes
+of its state. The official compiler and badc are compared by what every
+function does at run time and at comptime, with badc at `-O0` and at `-O`, and
+by which functions they reject.
+
+| option | effect |
+|---|---|
+| `<topic>...` | the topics to run; without one, all |
+| `--start N`, `--count N` | the first seed and the seeds per topic |
+| `--zig <path>` | the official Zig 0.17.1; by default `BADC_ZIG_REFERENCE`, else `zig` |
+| `--reduce` | leave out functions and statements while the programs still differ |
+| `--keep <dir>` | save the programs that differ |
+
+badc compiles the programs with the reference's standard library. The
+`zig-bin-*` archives on the vendor-deps release hold the reference for macOS on
+ARM64 and for Linux. A difference that badc has on purpose is in the tool's
+list, with its issue. The lanes of the local gate have no official Zig, so they
+run the tool's self-test alone.
+
 ### Reducing a case
 
 ```sh

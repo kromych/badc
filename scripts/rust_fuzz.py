@@ -1797,6 +1797,128 @@ def contexts(rnd: random.Random) -> Program:
     return Parts(CONTEXTS, [item(n) for n in range(120)], is_strict=True)
 
 
+ITERATORS = """\
+#![allow(warnings)]
+use std::cell::Cell;
+use std::collections::*;
+use std::iter::*;
+use std::ops::ControlFlow::*;
+thread_local!(static ALIVE: Cell<i64> = const { Cell::new(0) });
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct D(u32);
+fn mk(n: u32) -> D { ALIVE.set(ALIVE.get() + 1); D(n) }
+impl Clone for D { fn clone(&self) -> D { mk(self.0) } }
+impl Drop for D { fn drop(&mut self) { ALIVE.set(ALIVE.get() - 1); } }
+fn all(n: u32) -> Vec<D> { (0..n).map(|i| mk(i * 7 % 10)).collect() }
+fn even(d: &D) -> bool { d.0 % 2 == 0 }
+fn low(d: &D) -> bool { d.0 < 6 }
+fn up(d: D) -> D { mk(d.0 + 1) }
+fn show(at: &str, x: impl std::fmt::Debug) { println!("{at} {x:?}"); }
+fn end(at: &str) { println!("{at} left {}", ALIVE.replace(0)); }"""
+
+
+class Iterators:
+    """Writes functions with a chain of iterators. What the last one can do is in `can`: `d` to go from
+    the back, `e` to tell its length, `c` to be cloned, and `p` to look at the next item."""
+
+    # A source, and what it can do. A vector that becomes one again can keep its memory.
+    SOURCES = [("all({n}).into_iter()", "dec")] * 6 + [
+        ("all({n}).iter().cloned().collect::<Vec<_>>().into_iter()", "dec"),
+        ("[mk(3), mk(1), mk(4), mk(1), mk(5)].into_iter()", "dec"),
+        ("all({n}).into_boxed_slice().into_vec().into_iter()", "dec"),
+        ("VecDeque::from(all({n})).into_iter()", "dec"),
+        ("all({n}).into_iter().collect::<LinkedList<_>>().into_iter()", "dec"),
+        ("all({n}).into_iter().collect::<BTreeSet<_>>().into_iter()", "de"), ("(0..{n}).map(mk)", "dec"),
+        ("(1..={n}).rev().map(mk)", "dc"), ("once(mk(9))", "dec"), ("repeat_n(mk(2), {k})", "dec"),
+        ("empty::<D>()", "dec"), ("successors(Some(mk(1)), |d| (d.0 < 30).then(|| mk(d.0 * 2)))", "c"),
+        ("Some(mk(8)).into_iter()", "dec"),
+        ("all({n}).into_iter().collect::<BinaryHeap<_>>().into_sorted_vec().into_iter()", "dec"),
+        ("(0..{n}).step_by({s}).map(mk)", "dec"),
+        ("from_fn({{ let mut n = {n}; move || (n > 0).then(|| {{ n -= 1; mk(n) }}) }})", "c"),
+    ]
+    # An adapter, what the iterator has to be able to do for it, and what is left of that.
+    ADAPTERS = [
+        (".map(up)", "", "dec"), (".filter(even)", "", "dc"), (".skip({k})", "", "dec"), (".take({n})", "", "ec"),
+        (".step_by({s})", "", "ec"), (".chain({source})", "", "c"), (".rev()", "d", "dec"),
+        *[(".peekable()", "", "decp")] * 2, (".fuse()", "", "dec"), (".inspect(|d| {{ low(d); }})", "", "dec"),
+        (".take_while(low)", "", "c"), (".skip_while(low)", "", "c"),
+        (".map_while(|d| (d.0 < 9).then(|| up(d)))", "", "c"),
+        (".scan(0, |s, d| {{ *s += d.0; Some(mk(*s)) }})", "", "c"), (".flat_map(|d| vec![d; {k}])", "", "dc"),
+        (".map(|d| [d.clone(), d]).flatten()", "", "dc"), (".map(Some).flatten()", "", "dc"),
+        (".enumerate().map(|(n, d)| mk(n as u32 * 3 + d.0))", "", "ec"),
+        (".zip({source}).map(|(a, b)| mk(a.0 * 2 + b.0))", "", "c"), (".cycle().take({n})", "c", "c"),
+        (".filter_map(|d| (d.0 != 3).then_some(d))", "", "dc"), (".skip({k}).take({n})", "", "ec"),
+    ]
+    STEPS = [
+        ('show("next", {i}.next());', ""), ('show("nth", {i}.nth({k}));', ""),
+        ('show("least", {i}.size_hint().0);', ""), ('show("back", {i}.next_back());', "d"),
+        ('show("nth back", {i}.nth_back({k}));', "d"), ('show("len", {i}.len());', "e"),
+        *[('show("peek", {i}.peek());', "p")] * 4, ('show("next if", {i}.next_if(even));', "p"),
+        ('show("taken", {i}.by_ref().take({k}).collect::<Vec<_>>());', ""), ('show("find", {i}.find(even));', ""),
+        *[('show("copy", {i}.clone().collect::<Vec<_>>());', "c")] * 3,
+        ('show("copy", {i}.clone().filter(even).collect::<Vec<_>>());', "c"),
+        ('show("copy", {i}.clone().map(up).last());', "c"), ('show("position", {i}.position(|d| d.0 == 4));', ""),
+        ('let mut c = {i}.clone(); show("copy", c.next()); {i} = c;', "c"),
+        ('show("any", {i}.any(|d| d.0 > 7));', ""),
+    ]
+    ENDS = [('let v = {i}.collect::<Vec<_>>(); show("vec", (v.len() <= v.capacity(), &v));', "")] * 5 + [
+        ('show("deque", {i}.collect::<VecDeque<_>>());', ""), ('show("box", {i}.collect::<Box<[_]>>());', ""),
+        ('show("set", {i}.collect::<BTreeSet<_>>());', ""), ('show("list", {i}.collect::<LinkedList<_>>());', ""),
+        ('show("heap", {i}.collect::<BinaryHeap<_>>().into_sorted_vec());', ""),
+        ('show("fold", {i}.fold(1, |a, d| a * 3 % 1009 + d.0));', ""),
+        ('show("rfold", {i}.rfold(1, |a, d| a * 3 % 1009 + d.0));', "d"), ('show("max", {i}.max());', ""),
+        ('show("min", {i}.min_by_key(|d| d.0 % 4));', ""), ('show("last", {i}.last());', ""),
+        ('show("count", {i}.count());', ""), ('show("parts", {i}.partition::<Vec<_>, _>(even));', ""),
+        ('show("reduce", {i}.reduce(|a, b| if even(&a) {{ a }} else {{ b }}));', ""),
+        ('show("pairs", {i}.map(|d| (d.0, d)).unzip::<_, _, Vec<_>, VecDeque<_>>());', ""), ("drop({i});", ""),
+        ('show("try", {i}.map(|d| if d.0 < 12 {{ Ok(d) }} else {{ Err(d.0) }}).collect::<Result<Vec<_>, _>>());', ""),
+        ('show("option", {i}.map(|d| (d.0 != 5).then_some(d)).collect::<Option<Vec<_>>>());', ""),
+        ('show("sorted", {i}.is_sorted());', ""),
+        ('show("flow", {i}.try_fold(0, |a, d| if d.0 == 6 {{ Break(a) }} else {{ Continue(a + d.0) }}));', ""),
+        ('let mut v = all({k}); v.extend({i}); show("extended", (v.len() <= v.capacity(), &v));', ""),
+        ('show("eq", {i}.eq(all({n})));', ""),
+        ('let mut v = all({n}); show("out", v.splice(..{k}.min(v.len()), {i}).collect::<Vec<_>>()); show("", v);', ""),
+        ('for d in {i} {{ if d.0 == 2 {{ show("left at", &d); break; }} }}', ""),
+        ('show("cmp", {i}.cmp(all({k})));', ""),
+        ('show("names", {i}.map(|d| d.0.to_string()).collect::<String>());', ""),
+        ('show("sum", {i}.map(|d| d.0).sum::<u32>());', ""),
+    ]
+
+    def __init__(self, rnd: random.Random):
+        self.rnd = rnd
+
+    def filled(self, text: str, i: str = "") -> str:
+        def numbers() -> dict[str, int]:
+            return {"n": self.rnd.randrange(1, 9), "k": self.rnd.randrange(4), "s": self.rnd.randrange(1, 4)}
+
+        source = self.rnd.choice(self.SOURCES)[0].format(**numbers())
+        return text.format(i=i, source=source, **numbers())
+
+    def function(self, n: int) -> str:
+        source, can = self.rnd.choice(self.SOURCES)
+        lines, name = [f"let mut i0 = {self.filled(source)};"], "i0"
+
+        def some(kinds: list[tuple[str, str]]) -> str:
+            return self.filled(self.rnd.choice([text for text, needs in kinds if set(needs) <= set(can)]), name)
+
+        for step in range(1, self.rnd.randrange(1, 5)):
+            lines += [some(self.STEPS) for _ in range(self.rnd.randrange(4))]
+            text, needs, left = self.rnd.choice([a for a in self.ADAPTERS if set(a[1]) <= set(can)])
+            lines.append(f"let mut i{step} = {name}{self.filled(text)};")
+            name, can = f"i{step}", "".join(c for c in left if c in can or c == "p")
+        lines += [some(self.STEPS) for _ in range(self.rnd.randrange(4))] + [some(self.ENDS)]
+        return f"fn t{n}() {{ {' '.join(lines)} }}"
+
+
+@topic("iterators")
+def iterators(rnd: random.Random) -> Program:
+    """chains of iterators over collections, with steps from both ends and copies between the
+    adapters, and what takes the rest: the items, the sizes, and whether all are dropped"""
+    writer = Iterators(rnd)
+    return Parts(ITERATORS, [writer.function(n) for n in range(60)],
+                 [f't{n}(); end("t{n}");' for n in range(60)])
+
+
 BINDINGS = """\
 #![allow(warnings)]
 #[derive(Debug)] struct Loud(u8);

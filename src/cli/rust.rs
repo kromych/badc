@@ -199,6 +199,8 @@ fn build_compile_options(cli: &Cli) -> CompileOptions {
 
 struct RustCompileResult {
     program: badc::Program,
+    /// See [`HirProgram::lacks_main`].
+    lacks_main: Option<String>,
     native_links: Vec<std::rc::Rc<NativeLink>>,
     /// The DLLs that only the program describes.
     raw_dylibs: Vec<badc::SharedLibrary>,
@@ -206,6 +208,16 @@ struct RustCompileResult {
 
 fn compile_rust_sources(cli: &Cli, rust_sources: &[String], stdin: &StdinSource) -> badc::Program {
     compile_rust_sources_with_links(cli, rust_sources, stdin).program
+}
+
+/// Ends the compilation if nothing starts the program (Reference, `crate.main.executable`).
+fn expect_main(compiled: &RustCompileResult) {
+    if let Some(name) = &compiled.lacks_main {
+        eprint_diagnostic(format!(
+            "badc: error: `main` function not found in crate `{name}`"
+        ));
+        std::process::exit(1);
+    }
 }
 
 fn rust_stats_enabled() -> bool {
@@ -226,6 +238,7 @@ fn compile_rust_sources_with_links(
     let prune_ms = t_prune.map(|t| t.elapsed().as_secs_f64() * 1000.0);
     let prune_rss = stats.then(badc::rust::process::memory_mib);
     let native_links = hir.native_links.clone();
+    let lacks_main = hir.lacks_main.take();
     let raw_dylibs = match opts.target.binary_format() {
         badc::BinaryFormat::Pe => raw_dylibs(&hir, opts.target),
         _ => Vec::new(),
@@ -245,6 +258,7 @@ fn compile_rust_sources_with_links(
     }
     RustCompileResult {
         program,
+        lacks_main,
         native_links,
         raw_dylibs,
     }
@@ -347,7 +361,9 @@ fn run_rust_in_process(
         std::process::exit(1);
     }
     super::native_link::refuse_in_process_wasm_target(cli);
-    let program = compile_rust_sources(cli, rust_sources, stdin);
+    let compiled = compile_rust_sources_with_links(cli, rust_sources, stdin);
+    expect_main(&compiled);
+    let program = compiled.program;
     let mut prog_args: Vec<String> = vec![rust_sources[0].clone()];
     if inputs.prog_args_start < cli.positional.len() {
         prog_args.extend(cli.positional[inputs.prog_args_start..].iter().cloned());
@@ -552,6 +568,16 @@ fn build_rust_archive(cli: &Cli, rust_sources: &[String], inputs: &Inputs, stdin
 
 fn link_rust_image(cli: &Cli, rust_sources: &[String], mut inputs: Inputs, stdin: &StdinSource) {
     let compiled = compile_rust_sources_with_links(cli, rust_sources, stdin);
+    // Another input can have `main`, or the program another entry.
+    let others = [&inputs.sources, &inputs.objects, &inputs.archives];
+    let is_whole = others.iter().all(|inputs| inputs.is_empty());
+    let starts_with_main = cli.link.entry.is_none()
+        && !cli.link.no_entry
+        && !cli.freestanding
+        && cli.link.script_path.is_none();
+    if cli.mode == Mode::NativeExecutable && is_whole && starts_with_main {
+        expect_main(&compiled);
+    }
     ingest_rust_native_links(
         &mut inputs,
         cli,

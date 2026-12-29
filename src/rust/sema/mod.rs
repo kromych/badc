@@ -566,6 +566,9 @@ impl Sema {
             })
             .map(|f| f.id)
             .collect();
+        let own = self.crates.get(&0).filter(|own| !own.is_no_main);
+        let lacks_main = own.filter(|_| self.entry_fn.is_none());
+        let lacks_main = lacks_main.map(|own| own.name.clone());
         Ok(HirProgram {
             types: self.types,
             fns: hir_fns,
@@ -573,6 +576,7 @@ impl Sema {
             globals: self.globals,
             vtables: self.vtables,
             entry_fn: self.entry_fn,
+            lacks_main,
             panic_handler: self.panic_handler,
             file_asm: self.file_asm,
             sources: self.sources,

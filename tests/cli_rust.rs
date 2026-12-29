@@ -3280,6 +3280,31 @@ fn main() {
 
 /// `--install` writes the Rust library under `lib/rust`, and a build that names the tree reads
 /// each file from there.
+/// A program without `main` is an error of its crate in each mode that starts it.
+#[test]
+fn rust_program_without_main() {
+    let dir = TempDir::new("badc-cli-rust-no-main");
+    let missing = dir.join("missing.rs");
+    std::fs::write(&missing, "mod inner { fn main() {} }\nfn start() {}\n").unwrap();
+    let out = exe_path(&dir, "out");
+    let link: &[&str] = &["-o", out.to_str().unwrap()];
+    let named = [&["--crate-name", "other"], link].concat();
+    for (args, name) in [
+        (link, "missing"),
+        (&named, "other"),
+        (&["--jit"], "missing"),
+        (&["--interp"], "missing"),
+    ] {
+        let run = badc().args(args).arg(&missing).output().unwrap();
+        let text = String::from_utf8_lossy(&run.stderr);
+        let message = format!("`main` function not found in crate `{name}`");
+        assert_eq!(run.status.code(), Some(1), "{args:?}: {text}");
+        assert!(text.contains(&message), "{args:?}: {text}");
+    }
+    let checked = badc().arg("-fsyntax-only").arg(&missing).status();
+    assert!(checked.unwrap().success());
+}
+
 #[test]
 fn rust_library_files_are_read_from_an_installed_tree() {
     let dir = TempDir::new("badc-cli-rust-library");

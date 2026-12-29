@@ -77,6 +77,8 @@ pub struct HirProgram {
     pub globals: Vec<HirGlobal>,
     pub vtables: Vec<HirVtable>,
     pub entry_fn: Option<FnId>,
+    /// The name of the crate if it has no function `main`, and no attribute `no_main`.
+    pub lacks_main: Option<String>,
     pub panic_handler: Option<FnId>,
     pub file_asm: Vec<HirNakedAsm>,
     pub sources: Rc<SourceMap>,

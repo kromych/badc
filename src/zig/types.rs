@@ -1381,19 +1381,6 @@ impl TypeTable {
         }
     }
 
-    /// The type a `.{ ... }` initializer builds for result type `t`: `t`
-    /// with every optional and error union around it removed, as Zig's
-    /// `optEuBaseType`.
-    pub fn init_result_type(&self, mut t: TypeId) -> TypeId {
-        loop {
-            t = match self.get(t) {
-                TypeKind::Optional(c) => *c,
-                TypeKind::ErrorUnion { payload, .. } => *payload,
-                _ => return t,
-            };
-        }
-    }
-
     /// Whether values of `id` exist only at comptime: `type` and the other
     /// comptime types, and an aggregate, optional or error union that holds
     /// one. By Zig 0.17.1's rules (its `Type.zig` `classify`) every pointer is

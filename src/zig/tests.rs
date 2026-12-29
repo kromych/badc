@@ -16478,6 +16478,122 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// The values of an initializer run in the order of the source, also those of
+/// parts without a size.
+#[test]
+fn initializers_run_in_source_order() {
+    let src = r#"
+const S = struct { a: u8 = 0, b: u8 = 0, c: u8 = 50, v: void = {}, z: [0]u8 = .{} };
+const U = union(enum) { v: void, a: u8 };
+fn next(n: *u8) u8 {
+    n.* += 1;
+    return n.*;
+}
+fn effect(n: *u8) void {
+    n.* += 10;
+}
+fn none(n: *u8) [0]u8 {
+    n.* += 20;
+    return .{};
+}
+fn typed() S {
+    var n: u8 = 0;
+    return S{ .b = next(&n), .a = next(&n) };
+}
+fn untyped() S {
+    var n: u8 = 0;
+    return .{ .c = next(&n), .b = next(&n), .a = next(&n) };
+}
+fn counted() S {
+    comptime var n: u8 = 0;
+    return .{ .b = comptime next(&n), .a = comptime next(&n) };
+}
+fn empty() S {
+    var n: u8 = 0;
+    var s = S{ .v = effect(&n), .a = next(&n), .z = none(&n) };
+    s.b = n;
+    const u: U = .{ .v = effect(&n) };
+    const list = [_]void{ effect(&n), effect(&n) };
+    s.c = n + @as(u8, list.len);
+    return if (u == .v) s else .{};
+}
+fn check(comptime f: anytype, a: u8, b: u8, c: u8) !void {
+    const known = comptime f();
+    for ([_]S{ f(), known }) |s| {
+        if (s.a != a or s.b != b or s.c != c) return error.Wrong;
+    }
+}
+pub fn main() u8 {
+    check(typed, 2, 1, 50) catch return 1;
+    check(untyped, 3, 2, 1) catch return 2;
+    check(counted, 2, 1, 50) catch return 3;
+    check(empty, 11, 31, 63) catch return 4;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
+/// Zig's `zirStructInit`, `zirArrayInit`, and `validateArrayInitTy`: an
+/// initializer has the parts of its type.
+#[test]
+fn an_initializer_has_the_parts_of_its_type() {
+    let types =
+        "const S = struct { x: u8, y: u8 };\nconst C = struct { comptime x: u8 = 3, y: u8 = 1 };\n";
+    for (ty, init, message) in [
+        ("[3]u8", "{ 1, 2 }", "expected 3 array elements; found 2"),
+        ("[2]u8", "{ 1, 2, 3 }", "expected 2 array elements; found 3"),
+        (
+            "@Vector(3, u8)",
+            "{ 1, 2 }",
+            "expected 3 vector elements; found 2",
+        ),
+        (
+            "struct { u8, u8 }",
+            "{ 1, 2, 3 }",
+            "index `2` out of bounds of tuple `struct { u8, u8 }`",
+        ),
+        (
+            "struct { u8, u8 }",
+            "{1}",
+            "missing tuple field with index 1",
+        ),
+        (
+            "S",
+            "{ 1, 2 }",
+            "type `root.S` does not support array initialization syntax",
+        ),
+        (
+            "[2]u8",
+            "{ .x = 1, .y = 2 }",
+            "type `[2]u8` does not support struct initialization syntax",
+        ),
+        (
+            "C",
+            "{ .x = 4 }",
+            "value stored in comptime field does not match the default value of the field",
+        ),
+    ] {
+        for body in [
+            format!("const a: {ty} = .{init}; _ = a;"),
+            format!("const a = {ty}{init}; _ = a;"),
+            format!("var a: {ty} = undefined; a = .{init};"),
+        ] {
+            for src in [
+                format!("{types}pub fn main() void {{ {body} }}\n"),
+                format!("{types}comptime {{ {body} }}\npub fn main() void {{}}\n"),
+            ] {
+                let errs = compile_errors(&src);
+                assert!(
+                    errs.iter().any(|e| e.message == message),
+                    "{src}{}",
+                    format_errors(&src, &errs)
+                );
+            }
+        }
+    }
+}
+
 /// The bits of a known operand are known, so a run-time operand of another
 /// type gives the result type of the operation.
 #[test]

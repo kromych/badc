@@ -15,6 +15,7 @@ mod float_routines;
 mod functions;
 mod in_memory;
 mod inferred;
+mod initializer;
 mod layout;
 mod options;
 mod panic;

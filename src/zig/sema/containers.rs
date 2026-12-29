@@ -53,23 +53,6 @@ impl Sema {
         true
     }
 
-    /// Whether every name the initializer `fields` gives is a field of the
-    /// struct `ty`, as Zig's `zirStructInit` requires; the first that is not
-    /// is reported.
-    pub(crate) fn struct_init_names(
-        &mut self,
-        file: FileId,
-        ty: TypeId,
-        fields: &[InitField],
-    ) -> bool {
-        fields.iter().all(|f| match f {
-            InitField::Named { name, span, .. } => {
-                !self.report_missing_field(file, *span, ty, name)
-            }
-            InitField::Positional(_) => true,
-        })
-    }
-
     /// The field index and value of the initializer `fields` of the union
     /// `ty`, which must name exactly one of its fields, as Zig's
     /// `zirStructInit` and `zirStructInitEmpty` require; else reported.

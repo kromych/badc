@@ -13,12 +13,12 @@ use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::comptime_val::*;
-use super::layout::LayoutReason;
 use super::{CallSite, ComptimeExit, DeclBinding, EvalSite, ResultLoc, Sema};
 use crate::badc_codegen::bigint::BigInt;
 
 mod calls;
 mod control;
+mod init;
 mod operators;
 mod place;
 mod referent;
@@ -1719,166 +1719,13 @@ impl Sema {
             let env = frame.env();
             self.eval_type_expr(file, cid, &env, te)
         } else {
-            target_ty.map(|t| self.types.init_result_type(t))
+            target_ty.map(|t| self.types.opt_eu_base(t))
         };
 
         if let Some(ty) = explicit_ty {
-            // Zig asks for the layout with the first initializer's field type.
-            let first = fields.first().map(|f| match f {
-                InitField::Named { value, .. } | InitField::Positional(value) => *value,
-            });
-            let at = first.map_or(span, |v| self.expr_span(file, v));
-            if !self.ensure_layout_resolved(file, at, ty, LayoutReason::Init)
-                || !self.ensure_struct_defaults(file, span, ty)
-            {
-                return EvalFlow::Err;
-            }
-            match self.types.get(ty).clone() {
-                TypeKind::Struct(s) => {
-                    if !self.struct_init_names(file, ty, fields) {
-                        return EvalFlow::Err;
-                    }
-                    let mut vals = Vec::with_capacity(s.fields.len());
-                    let mut missing = Vec::new();
-                    let is_named = fields.iter().any(|f| matches!(f, InitField::Named { .. }));
-                    if is_named || fields.is_empty() {
-                        for (i, f) in s.fields.iter().enumerate() {
-                            if let Some(InitField::Named { value, .. }) = fields.iter().find(
-                                |fi| matches!(fi, InitField::Named { name, .. } if name == &f.name),
-                            ) {
-                                let v =
-                                    match self.eval_expr_flow(file, cid, frame, *value, Some(f.ty))
-                                    {
-                                        EvalFlow::Value(v) => {
-                                            self.coerce_comptime(file, span, v, f.ty).val
-                                        }
-                                        other => return other,
-                                    };
-                                vals.push(v);
-                            } else if let Some(ci) = f.comptime_val_idx {
-                                vals.push(self.comptime_defaults[ci].val.clone());
-                            } else {
-                                if f.default_expr.is_none() {
-                                    missing.push((i, f.name.clone()));
-                                }
-                                vals.push(default_undef_val(&self.types, f.ty));
-                            }
-                        }
-                    } else {
-                        for (i, f) in s.fields.iter().enumerate() {
-                            if let Some(InitField::Positional(ve)) = fields.get(i) {
-                                let v = match self.eval_expr_flow(file, cid, frame, *ve, Some(f.ty))
-                                {
-                                    EvalFlow::Value(v) => {
-                                        self.coerce_comptime(file, span, v, f.ty).val
-                                    }
-                                    other => return other,
-                                };
-                                vals.push(v);
-                            } else if let Some(ci) = f.comptime_val_idx {
-                                vals.push(self.comptime_defaults[ci].val.clone());
-                            } else {
-                                if f.default_expr.is_none() {
-                                    missing.push((i, f.name.clone()));
-                                }
-                                vals.push(default_undef_val(&self.types, f.ty));
-                            }
-                        }
-                    }
-                    if !missing.is_empty() {
-                        self.report_missing_fields(file, span, s.is_tuple, &missing);
-                        return EvalFlow::Err;
-                    }
-                    return EvalFlow::Value(TypedComptime::new(
-                        ty,
-                        ComptimeVal::Struct(vals.into()),
-                    ));
-                }
-                TypeKind::Union(u) => {
-                    let Some((idx, value)) = self.union_init_field(file, span, ty, fields) else {
-                        return EvalFlow::Err;
-                    };
-                    let f = &u.fields[idx];
-                    let pv = match self.eval_expr_flow(file, cid, frame, value, Some(f.ty)) {
-                        EvalFlow::Value(v) => self.coerce_comptime(file, span, v, f.ty).val,
-                        other => return other,
-                    };
-                    return EvalFlow::Value(TypedComptime::new(
-                        ty,
-                        ComptimeVal::Union {
-                            field_idx: idx,
-                            payload: Box::new(pv),
-                        },
-                    ));
-                }
-                TypeKind::Array(a) => {
-                    let mut elems = Vec::with_capacity(fields.len());
-                    for f in fields {
-                        if let InitField::Positional(ve) = f {
-                            let v = match self.eval_expr_flow(file, cid, frame, *ve, Some(a.child))
-                            {
-                                EvalFlow::Value(v) => {
-                                    self.coerce_comptime(file, span, v, a.child).val
-                                }
-                                other => return other,
-                            };
-                            elems.push(v);
-                        }
-                    }
-                    return EvalFlow::Value(TypedComptime::new(
-                        ty,
-                        ComptimeVal::Array(elems.into()),
-                    ));
-                }
-                TypeKind::Vector(vinfo) => {
-                    let mut elems = Vec::with_capacity(fields.len());
-                    for f in fields {
-                        if let InitField::Positional(ve) = f {
-                            let v =
-                                match self.eval_expr_flow(file, cid, frame, *ve, Some(vinfo.child))
-                                {
-                                    EvalFlow::Value(v) => {
-                                        self.coerce_comptime(file, span, v, vinfo.child).val
-                                    }
-                                    other => return other,
-                                };
-                            elems.push(v);
-                        }
-                    }
-                    return EvalFlow::Value(TypedComptime::new(
-                        ty,
-                        ComptimeVal::Vector(elems.into()),
-                    ));
-                }
-                TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
-                    // Coerce `.{ e0, e1 }` to slice `[]const T` if targeted directly
-                    let mut elems = Vec::with_capacity(fields.len());
-                    for f in fields {
-                        if let InitField::Positional(ve) = f {
-                            let v = match self.eval_expr_flow(file, cid, frame, *ve, Some(p.child))
-                            {
-                                EvalFlow::Value(v) => {
-                                    self.coerce_comptime(file, span, v, p.child).val
-                                }
-                                other => return other,
-                            };
-                            elems.push(v);
-                        }
-                    }
-                    let len = elems.len();
-                    let arr_ty = self.types.intern_array(len as u64, p.child, p.sentinel);
-                    return EvalFlow::Value(TypedComptime::new(
-                        ty,
-                        ComptimeVal::Slice {
-                            ptr: ComptimePtr::Const {
-                                val: Box::new(ComptimeVal::Array(elems.into())),
-                                ty: arr_ty,
-                            },
-                            len,
-                        },
-                    ));
-                }
-                _ => {}
+            match self.eval_init_steps(site, ty, fields) {
+                Ok(steps) => return self.eval_whole_init(site, frame, ty, &steps),
+                Err(()) => return EvalFlow::Err,
             }
         }
 

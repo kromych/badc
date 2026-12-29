@@ -977,6 +977,7 @@ mod tests {
                 pack: false,
                 must_tail: false,
                 on_panic: Default::default(),
+                cells_around: 0,
             }
             .into(),
         }

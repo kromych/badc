@@ -553,6 +553,7 @@ fn own_frames(trace: &Backtrace) -> Vec<String> {
 }
 struct Checked;
 impl Drop for Checked {
+    #[inline(never)]
     fn drop(&mut self) {
         let trace = Backtrace::force_capture();
         assert!(trace.to_string().contains("drop"));

@@ -1751,6 +1751,7 @@ fn aggregate_return_temp_not_split() {
                 ret_type_tag: None,
                 must_tail: false,
                 on_panic: Default::default(),
+                cells_around: 0,
             }
             .into()
         }, // v0
@@ -2027,6 +2028,7 @@ fn call_to(target_pc: usize, args: Vec<ValueId>) -> Inst {
             ret_type_tag: None,
             must_tail: false,
             on_panic: Default::default(),
+            cells_around: 0,
         }
         .into(),
     }

@@ -55,6 +55,13 @@ fn keep_panics(inst: &mut Inst, on_panic: OnPanic) {
     }
 }
 
+/// A call of a body spliced where bodies around it hold `around` cells.
+fn nest(inst: &mut Inst, around: i64) {
+    if let Some(call) = inst.call_operands_mut() {
+        call.cells_around += around;
+    }
+}
+
 /// How the result of an aggregate-returning callee gets from the address it
 /// returns to the caller's return slot.
 enum ResultCopy {
@@ -572,6 +579,8 @@ struct Site<'a> {
     ret_slot: i64,
     region_base: i64,
     on_panic: OnPanic,
+    /// Cells around the callee's own calls ([`CallOperands::cells_around`]).
+    around: i64,
 }
 
 /// What a site's splice derives before the emission, and the ids the
@@ -607,6 +616,7 @@ struct SitePlan<'a> {
     agg_join_phi: ValueId,
     callee_remap: Vec<ValueId>,
     on_panic: OnPanic,
+    around: i64,
 }
 
 impl<'a> SitePlan<'a> {
@@ -761,6 +771,7 @@ impl<'a> SitePlan<'a> {
             agg_join_phi: NO_VALUE,
             callee_remap: vec![NO_VALUE; callee.insts.len()],
             on_panic: site.on_panic,
+            around: site.around,
         }
     }
 
@@ -1092,6 +1103,7 @@ fn emit_callee_body(
                             let result = (callee.indirect_result_slot, p.ret_slot);
                             shift_ret_slot(&mut translated, p.region_base, result);
                             keep_panics(&mut translated, p.on_panic);
+                            nest(&mut translated, p.around);
                             out.push(translated, f32)
                         }
                         None => continue,
@@ -2265,6 +2277,7 @@ pub(super) fn inline_caller(
                                 &pack,
                             ) {
                                 keep_panics(&mut translated, call.on_panic);
+                                nest(&mut translated, call.cells_around);
                                 let f32 = callee.f32_values.get(ce_pc as usize).copied();
                                 callee_remap[ce_pc as usize] =
                                     tape.add(translated, src_pos, f32.unwrap_or(false));
@@ -2472,14 +2485,27 @@ fn splice_multi_block(
                         args,
                         &caller.insts,
                     );
+                    let mut takes = SpliceFrame {
+                        key,
+                        needed,
+                        around: call.cells_around,
+                        body: f.all,
+                        ends_sharing: placement.regions.fresh && f.ends_sharing,
+                        is_mandatory: c.is_always_inline,
+                    };
                     let pooled = placement.regions.pooled_locals(locals);
-                    let charge = cost.min(placement.regions.growth(key, needed, pooled));
-                    let grown = pooled - placement.orig_locals + charge;
-                    let frame = placement.own_cells + grown;
+                    let growth = placement.regions.growth(&takes, pooled);
+                    let charge = match takes.ends_sharing {
+                        true => growth,
+                        false => cost.min(growth),
+                    };
+                    let requested = placement.regions.requested;
+                    let grown = pooled - placement.orig_locals - requested + charge;
+                    let own = placement.own_cells + requested;
                     if !c.is_always_inline
                         && charge > 0
                         && (grown > CALLER_FRAME_ABS_SLOTS
-                            || placement.stack.exceeded(frame, placement.own_cells))
+                            || placement.stack.exceeded(own + grown, own))
                     {
                         unaffordable.insert(*target_pc);
                         continue;
@@ -2501,7 +2527,7 @@ fn splice_multi_block(
                         }
                     }
                     let region_base = if needed > 0 {
-                        let key = splice_region_key(
+                        takes.key = splice_region_key(
                             caller.ent_pc,
                             c,
                             placement.cyclic,
@@ -2509,7 +2535,7 @@ fn splice_multi_block(
                             &bound,
                             &caller.insts,
                         );
-                        placement.regions.place(key, needed, locals)
+                        placement.regions.place(&takes, locals)
                     } else {
                         locals
                     };
@@ -2539,6 +2565,7 @@ fn splice_multi_block(
                         ret_slot: *ret_slot_local,
                         region_base,
                         on_panic: call.on_panic,
+                        around: call.cells_around + f.own.chain,
                     });
                 }
             }

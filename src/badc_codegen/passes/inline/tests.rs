@@ -22,6 +22,7 @@ fn call_to(target_pc: usize) -> Inst {
             ret_type_tag: None,
             must_tail: false,
             on_panic: Default::default(),
+            cells_around: 0,
         }
         .into(),
     }
@@ -352,6 +353,7 @@ fn indirect_call_callee_shares_region_across_sites() {
                 ret_type_tag: None,
                 must_tail: false,
                 on_panic: Default::default(),
+                cells_around: 0,
             }
             .into()
         },
@@ -804,15 +806,177 @@ fn region_growth_matches_placement() {
             pool,
             ..Default::default()
         };
-        let grows = r.growth(Some(RegionKey::Pool), needed, locals);
-        let base = r.place(Some(RegionKey::Pool), needed, locals);
+        let splice = splice_of(Some(RegionKey::Pool), needed);
+        let grows = r.growth(&splice, locals);
+        let base = r.place(&splice, locals);
         assert_eq!(
             grows,
             (base + needed).max(locals) - locals,
             "{pool:?} {needed} {locals}"
         );
     }
-    assert_eq!(CallerRegions::default().growth(None, 5, 20), 5);
+    let alone = splice_of(None, 5);
+    assert_eq!(CallerRegions::default().growth(&alone, 20), 5);
+}
+
+fn splice_of(key: Option<RegionKey>, needed: i64) -> SpliceFrame {
+    SpliceFrame {
+        key,
+        needed,
+        around: 0,
+        body: FrameUse {
+            chain: needed,
+            apart: 0,
+        },
+        ends_sharing: false,
+        is_mandatory: false,
+    }
+}
+
+/// In a repacked frame the bodies of sibling calls take the same storage. A
+/// body inside another's and volatile objects are counted on top.
+#[test]
+fn a_repacked_frame_is_charged_its_deepest_chain() {
+    let abi = Target::LinuxX64.abi();
+    let half = CALLER_FRAME_ABS_SLOTS / 2 + 44;
+    for (second, inner, is_volatile, repacked, left) in [
+        (501, 600, false, true, 0),
+        (501, 600, false, false, 1),
+        (501, 600, true, true, 1),
+        (600, 501, false, true, 1),
+    ] {
+        let wide = |pc: usize, calls: usize| {
+            let mut c = calling_callee(pc, half, calls);
+            c.multi_cell_slots = alloc::vec![(-half, half)];
+            if let Inst::StoreLocal { volatile, .. } = &mut c.insts[1] {
+                *volatile = is_volatile;
+            }
+            c
+        };
+        let mut caller = multi_call_caller(1, 0, 500, 2);
+        caller.insts[1] = call_to(second);
+        let factor = 1 + StackGrowth::DEFAULT.growth / 100;
+        let caller = with_own_object(caller, 2 * half / factor + 1);
+        let mut funcs = alloc::vec![caller, wide(500, inner), wide(501, 600), leaf(600)];
+        run_repacked(&mut funcs, 32, abi, &BTreeMap::new(), repacked);
+        assert_eq!(
+            calls_to(&funcs[0], 500) + calls_to(&funcs[0], 501),
+            left,
+            "second={second} inner={inner} volatile={is_volatile} repacked={repacked}"
+        );
+    }
+}
+
+/// A body that brings assembly on the stack pointer into the frame is charged
+/// the storage of all others. One that only calls such a function is not.
+#[test]
+fn the_body_that_ends_the_sharing_is_charged_for_all() {
+    let abi = Target::LinuxX64.abi();
+    let half = CALLER_FRAME_ABS_SLOTS / 2 + 44;
+    let switch = |pc| asm_callee_with_template(pc, 1, b"mov %%rsp, (%0)");
+    for (wide_bodies, left) in [(1, 0), (2, 1)] {
+        let wide = |pc: usize| {
+            let mut c = calling_callee(pc, half, 700);
+            c.multi_cell_slots = alloc::vec![(-half, half)];
+            c
+        };
+        let mut caller = multi_call_caller(1, 0, 502, wide_bodies + 1);
+        for (i, pc) in (500..500 + wide_bodies).enumerate() {
+            caller.insts[i] = call_to(pc);
+        }
+        let caller = with_own_object(caller, half / 5);
+        let mut outside = switch(700);
+        outside.is_noinline = true;
+        let mut funcs = alloc::vec![caller, wide(500), wide(501), switch(502), outside];
+        run_repacked(&mut funcs, 32, abi, &BTreeMap::new(), true);
+        assert_eq!(calls_to(&funcs[0], 500) + calls_to(&funcs[0], 501), 0);
+        assert_eq!(calls_to(&funcs[0], 502), left, "{wide_bodies} wide bodies");
+    }
+}
+
+/// The bounds hold for what the optional splices add to a repacked frame: the
+/// cells of a mandatory one are the caller's own.
+#[test]
+fn a_mandatory_body_is_the_callers_own_to_the_bounds() {
+    let abi = Target::LinuxX64.abi();
+    for (always, repacked, left) in [(true, true, 0), (false, true, 1), (true, false, 1)] {
+        let object = |pc: usize, cells: i64| {
+            let mut c = calling_callee(pc, cells, 600);
+            c.multi_cell_slots = alloc::vec![(-cells, cells)];
+            c
+        };
+        let mut caller = multi_call_caller(1, 0, 500, 2);
+        caller.insts[1] = call_to(501);
+        let mut first = object(500, 40);
+        first.is_always_inline = always;
+        let mut funcs = alloc::vec![
+            with_own_object(caller, 1),
+            first,
+            object(501, 300),
+            leaf(600)
+        ];
+        run_repacked(&mut funcs, 32, abi, &BTreeMap::new(), repacked);
+        assert_eq!(calls_to(&funcs[0], 500), usize::from(!always));
+        assert_eq!(
+            calls_to(&funcs[0], 501),
+            left,
+            "always={always} repacked={repacked}"
+        );
+    }
+}
+
+/// A function passed to itself is the target of a call in its own spliced
+/// body. That call stays indirect, so the recursion is not unrolled.
+#[test]
+fn a_body_is_not_spliced_into_itself_through_a_pointer() {
+    let abi = Target::LinuxX64.abi();
+    let pass_first = |inst: &mut Inst| {
+        let call = inst.call_operands_mut().expect("a call");
+        (call.args, call.fixed_args) = (alloc::vec![0], 1);
+    };
+    let taking = |pc: usize, target: usize| {
+        let mut c = calling_callee(pc, 1, target);
+        c.n_params = 1;
+        c.insts[0] = Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64,
+        };
+        pass_first(&mut c.insts[2]);
+        c
+    };
+    for repacked in [false, true] {
+        let mut caller = multi_call_caller(1, 0, 500, 1);
+        caller.insts.insert(0, Inst::ImmCode(500));
+        caller.inst_src.push(Default::default());
+        caller.f32_values.push(false);
+        caller.blocks[0].inst_range = 0..3;
+        caller.blocks[0].terminator = Terminator::Return(Some(1));
+        pass_first(&mut caller.insts[1]);
+        let mut applies = taking(501, 0);
+        let Inst::Call { call, .. } = core::mem::replace(&mut applies.insts[2], Inst::Imm(0))
+        else {
+            unreachable!("built as a call");
+        };
+        applies.insts[2] = Inst::CallIndirect { target: 0, call };
+        let mut funcs = alloc::vec![caller, taking(500, 501), applies];
+        run_repacked(&mut funcs, 32, abi, &BTreeMap::new(), repacked);
+        let count = |is: fn(&Inst) -> bool| funcs[0].insts.iter().filter(|i| is(i)).count();
+        assert_eq!(
+            count(|i| matches!(i, Inst::Call { .. })),
+            0,
+            "repacked={repacked}"
+        );
+        assert_eq!(
+            count(|i| matches!(i, Inst::CallIndirect { .. })),
+            1,
+            "repacked={repacked}"
+        );
+        assert_eq!(
+            count(|i| matches!(i, Inst::StoreLocal { .. })),
+            2,
+            "repacked={repacked}"
+        );
+    }
 }
 
 /// The absolute frame bound: a callee whose relocated slots would
@@ -981,6 +1145,7 @@ fn self_recursive_callee_is_rejected() {
             ret_type_tag: None,
             must_tail: false,
             on_panic: Default::default(),
+            cells_around: 0,
         }
         .into(),
     };
@@ -2047,6 +2212,7 @@ fn unhonoured_flags_only_called_callees() {
                 ret_type_tag: None,
                 must_tail: false,
                 on_panic: Default::default(),
+                cells_around: 0,
             }
             .into(),
         }]
@@ -2148,6 +2314,7 @@ fn unhonoured_names_the_intrinsic() {
             ret_type_tag: None,
             must_tail: false,
             on_panic: Default::default(),
+            cells_around: 0,
         }
         .into(),
     };
@@ -2451,6 +2618,7 @@ fn assigned_stack_passed_parameter_cell_is_materialized() {
             ret_type_tag: None,
             must_tail: false,
             on_panic: Default::default(),
+            cells_around: 0,
         }
         .into(),
     };
@@ -2695,6 +2863,7 @@ fn indirect_pair_caller(ent_pc: usize, k: usize, callee_variadic: bool) -> Funct
                 ret_type_tag: None,
                 must_tail: false,
                 on_panic: Default::default(),
+                cells_around: 0,
             }
             .into()
         },

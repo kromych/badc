@@ -2943,6 +2943,7 @@ fn indirect_call_target_is_read_once() {
             ret_type_tag: None,
             must_tail: false,
             on_panic: Default::default(),
+            cells_around: 0,
         }
         .into(),
     };
@@ -3487,6 +3488,7 @@ fn a_read_by_a_skipped_instruction_crosses_no_call() {
                     ret_type_tag: None,
                     must_tail: false,
                     on_panic: Default::default(),
+                    cells_around: 0,
                 }
                 .into(),
             },
@@ -3706,6 +3708,7 @@ fn a_result_register_stays_free_until_its_part() {
                 ret_type_tag: None,
                 must_tail: false,
                 on_panic: Default::default(),
+                cells_around: 0,
             }
             .into(),
         };
@@ -3831,6 +3834,7 @@ fn a_value_saved_around_a_call_stays_off_its_result_registers() {
             ret_type_tag: None,
             must_tail: false,
             on_panic: Default::default(),
+            cells_around: 0,
         }
         .into(),
     };

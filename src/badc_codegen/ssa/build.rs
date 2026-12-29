@@ -2051,6 +2051,7 @@ impl SsaBuilder {
                 pack,
                 must_tail: false,
                 on_panic: Default::default(),
+                cells_around: 0,
             }
             .into(),
         })
@@ -2091,6 +2092,7 @@ impl SsaBuilder {
                 pack,
                 must_tail: false,
                 on_panic: Default::default(),
+                cells_around: 0,
             }
             .into(),
         });
@@ -2132,6 +2134,7 @@ impl SsaBuilder {
                 pack,
                 must_tail: false,
                 on_panic: Default::default(),
+                cells_around: 0,
             }
             .into(),
         })

@@ -1327,6 +1327,7 @@ fn store_local_does_not_forward_across_call() {
                     ret_type_tag: None,
                     must_tail: false,
                     on_panic: Default::default(),
+                    cells_around: 0,
                 }
                 .into()
             },
@@ -1550,6 +1551,7 @@ fn call_ret_slot_does_not_forward() {
                     ret_type_tag: None,
                     must_tail: false,
                     on_panic: Default::default(),
+                    cells_around: 0,
                 }
                 .into()
             },

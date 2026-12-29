@@ -1211,6 +1211,12 @@ pub(crate) static O: &[Pass] = &[
         run: |cx, funcs| {
             let moves = super::slot_coalesce::run(funcs, true, cx.native.stack_protect);
             cx.coalesced_slot_remap.extend(moves);
+            #[cfg(feature = "codegen_test")]
+            if std::env::var("BADC_LOG_INLINE").is_ok() {
+                for f in funcs.iter() {
+                    eprintln!("[inline] packed frame of {}: {} cells", f.name, f.locals);
+                }
+            }
         },
     },
     Pass {

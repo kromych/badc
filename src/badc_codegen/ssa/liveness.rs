@@ -2123,6 +2123,7 @@ mod tests {
                 ret_type_tag: None,
                 must_tail: false,
                 on_panic: Default::default(),
+                cells_around: 0,
             }
             .into(),
         }

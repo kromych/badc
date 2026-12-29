@@ -2602,6 +2602,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("zero_fill_narrow_member_guard.c", 0).skip(CLI, NEEDS_O),
     row("zero_fill_sizes.c", 0),
     row("zero_literal_assign.c", 0),
+    row("sibling_bodies_share_a_small_stack.c", 0),
     no_status("zero_size_static_distinct.c", NO_ONE_STATUS),
 ];
 

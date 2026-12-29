@@ -170,6 +170,7 @@ fn accum_add_long() -> FunctionSsa {
                     ret_type_tag: None,
                     must_tail: false,
                     on_panic: Default::default(),
+                    cells_around: 0,
                 }
                 .into(),
             },
@@ -441,6 +442,7 @@ fn const_void_tail() -> FunctionSsa {
                     ret_type_tag: None,
                     must_tail: false,
                     on_panic: Default::default(),
+                    cells_around: 0,
                 }
                 .into(),
             },
@@ -647,6 +649,7 @@ fn pure_value_tail_is_left_to_emit_conversion() {
                     ret_type_tag: None,
                     must_tail: false,
                     on_panic: Default::default(),
+                    cells_around: 0,
                 }
                 .into(),
             },

@@ -221,11 +221,11 @@ enum RegionKey {
 /// appending a fresh one per call site, so N sites cost one region.
 ///
 /// Where slot coalescing repacks the frame after the pass and may share its
-/// storage (`slot_coalesce::shares_storage`), the records size the frame
-/// budget alone and every splice appends slots of its own: a slot is one
-/// object to `mem2reg` and `sroa`, so splices sharing it would each keep the
-/// others' objects in memory whenever one escapes, and the repack shares
-/// the storage of splices whose lifetimes are disjoint anyway.
+/// storage (`slot_coalesce::shares_storage`), every splice appends slots of
+/// its own, and [`FrameUse`] sizes the frame budget: a slot is one object to
+/// `mem2reg` and `sroa`, so splices sharing it would each keep the others'
+/// objects in memory whenever one escapes, and the repack shares the storage
+/// of splices whose lifetimes are disjoint anyway.
 ///
 /// A region may back at most one live activation: the spliced objects'
 /// lifetimes end when the inlined body exits (C99 6.2.4p2), so a non-UB
@@ -283,6 +283,39 @@ impl SlotPlacement<'_> {
     }
 }
 
+/// Cells of a frame whose slots are repacked by lifetime. As gcc estimates
+/// a frame for `large-stack-frame` and `large-stack-frame-growth`, a body
+/// spliced at one call is on the stack with those spliced around the call
+/// and not with those at its sibling calls, which take the same storage.
+#[derive(Default, Clone, Copy)]
+struct FrameUse {
+    /// The cells of the deepest chain of bodies.
+    chain: i64,
+    /// Cells with storage of their own throughout.
+    apart: i64,
+}
+
+impl FrameUse {
+    fn cells(self) -> i64 {
+        self.chain + self.apart
+    }
+}
+
+/// The slots that one splice takes in its caller's frame.
+#[derive(Clone, Copy)]
+struct SpliceFrame {
+    key: Option<RegionKey>,
+    /// Slots that the splice relocates.
+    needed: i64,
+    /// [`CallOperands::cells_around`] of the call.
+    around: i64,
+    body: FrameUse,
+    /// The repack shares no storage in a frame that has the body
+    /// (`slot_coalesce::shares_storage`).
+    ends_sharing: bool,
+    is_mandatory: bool,
+}
+
 #[derive(Default, Clone)]
 struct CallerRegions {
     /// Shared region for call-free bodies: `(base, size)` slot-magnitude
@@ -290,11 +323,18 @@ struct CallerRegions {
     pool: Option<(i64, i64)>,
     /// One region per call-bearing off-cycle callee, keyed by ent_pc.
     per_callee: BTreeMap<usize, Option<(i64, i64)>>,
-    /// Splices append slots of their own, the records describing the
-    /// frame as shared regions would lay it out.
+    /// Splices append slots of their own, and `spliced` has the cells that
+    /// they hold once the frame is repacked.
     fresh: bool,
-    /// Cells the splices hold past that layout.
+    /// Cells the splices hold past that.
     appended: i64,
+    /// The spliced bodies in a repacked frame, without the caller's own cells.
+    spliced: FrameUse,
+    /// A spliced body has ended the sharing: each splice counts in full.
+    unshared: bool,
+    /// Cells that mandatory splices added. They are the caller's own to the
+    /// bounds, as in gcc, which measures a function with these bodies in it.
+    requested: i64,
 }
 
 /// Which region record backs a splice of `callee` into the caller at
@@ -397,8 +437,18 @@ impl CallerRegions {
     /// other or the caller's own slots because every record is carved at
     /// the top of the locals region current at its creation.
     /// Slots `place` adds to a frame of `locals` for the same request.
-    fn growth(&self, key: Option<RegionKey>, needed: i64, locals: i64) -> i64 {
-        let rec = match key {
+    fn growth(&self, splice: &SpliceFrame, locals: i64) -> i64 {
+        if self.unshared {
+            return splice.needed;
+        }
+        if self.fresh {
+            return match splice.ends_sharing {
+                true => splice.needed + self.appended,
+                false => self.after(splice).cells() - self.spliced.cells(),
+            };
+        }
+        let needed = splice.needed;
+        let rec = match splice.key {
             None => None,
             Some(RegionKey::Pool) => self.pool,
             Some(RegionKey::Callee(pc)) => self.per_callee.get(&pc).copied().flatten(),
@@ -417,6 +467,14 @@ impl CallerRegions {
         }
     }
 
+    /// The bodies in a repacked frame with that of `splice`.
+    fn after(&self, splice: &SpliceFrame) -> FrameUse {
+        FrameUse {
+            chain: (self.spliced.chain).max(splice.around + splice.body.chain),
+            apart: self.spliced.apart + splice.body.apart,
+        }
+    }
+
     /// The caller's frame of `locals` cells as the records lay it out.
     fn pooled_locals(&self, locals: i64) -> i64 {
         locals - self.appended
@@ -424,14 +482,21 @@ impl CallerRegions {
 
     /// Slot-magnitude base of the splice's `needed` slots in a frame of
     /// `locals`: the record's region, or fresh slots on top of the frame.
-    fn place(&mut self, key: Option<RegionKey>, needed: i64, locals: i64) -> i64 {
-        if !self.fresh || key.is_none() {
-            return self.place_pooled(key, needed, locals);
+    fn place(&mut self, splice: &SpliceFrame, locals: i64) -> i64 {
+        if !self.fresh {
+            return self.place_pooled(splice.key, splice.needed, locals);
         }
-        let pooled = self.pooled_locals(locals);
-        let grows = self.growth(key, needed, pooled);
-        self.place_pooled(key, needed, pooled);
-        self.appended += needed - grows;
+        // A call that is devirtualized leads back to no body with this record.
+        if let Some(RegionKey::Callee(pc)) = splice.key {
+            self.per_callee.entry(pc).or_default();
+        }
+        let grows = self.growth(splice, locals);
+        if splice.is_mandatory {
+            self.requested += grows;
+        }
+        self.appended += splice.needed - grows;
+        self.spliced = self.after(splice);
+        self.unshared |= splice.ends_sharing;
         locals
     }
 
@@ -902,6 +967,12 @@ struct CalleeFacts {
     frame_cost: i64,
     /// `frame_cost` as [`lasting_cells`] counts it.
     lasting_cost: i64,
+    /// What a splice adds to a frame that is repacked: the callee's own
+    /// cells, and those with the bodies spliced into it.
+    own: FrameUse,
+    all: FrameUse,
+    /// [`SpliceFrame::ends_sharing`].
+    ends_sharing: bool,
     /// Routed to the relocating splice (`needs_reloc_splice`).
     needs_reloc: bool,
     /// Values the splice reproduces ([`live_inst_mask`]); the rest are
@@ -1030,10 +1101,32 @@ fn callee_facts(callee: &FunctionSsa) -> CalleeFacts {
         forwarded,
         frame_cost,
         lasting_cost,
+        own: FrameUse::default(),
+        all: FrameUse::default(),
+        ends_sharing: !crate::badc_codegen::ssa::slot_coalesce::shares_storage(callee),
         needs_reloc,
         emitted: emitted_over(callee, &live),
         live,
         pack: arg_pack::reads(callee),
+    }
+}
+
+impl CalleeFacts {
+    /// With the body's own cells, from before any splice into it, and those of
+    /// the bodies `spliced` into it, if its frame is repacked.
+    fn with_frame(mut self, own: FrameUse, spliced: Option<FrameUse>) -> CalleeFacts {
+        self.own = own;
+        self.own.chain += self.relocated.len() as i64;
+        let bodies = spliced.unwrap_or(FrameUse {
+            chain: self.lasting_cost,
+            apart: 0,
+        });
+        let apart = (self.own.apart + bodies.apart).min(self.lasting_cost);
+        self.all = FrameUse {
+            chain: (self.own.chain + bodies.chain).min(self.lasting_cost - apart),
+            apart,
+        };
+        self
     }
 }
 
@@ -1068,18 +1161,39 @@ fn result_read_without_value(reads: &[bool], call_pc: u32, callee: &FunctionSsa)
 /// Cells `callee`'s live instructions name, less its bound aggregate
 /// parameters and vector slots, plus its relocated parameter cells.
 fn lasting_cells(callee: &FunctionSsa, live: &[bool], param_copy: bool, relocated: usize) -> i64 {
+    lasting_use(callee, live, param_copy).cells() + relocated as i64
+}
+
+/// The cells that `callee`'s live instructions name, less its bound aggregate
+/// parameters and vector slots. The repack gives volatile and over-aligned
+/// objects storage of their own.
+fn lasting_use(callee: &FunctionSsa, live: &[bool], param_copy: bool) -> FrameUse {
     let vectors = crate::badc_codegen::ssa::vector_slots::spliced_slots(callee);
     let params = param_agg_slots(callee);
     let objects = crate::badc_codegen::ir::ObjectCells::new(&callee.multi_cell_slots);
-    let mut kept: BTreeMap<i64, i64> = BTreeMap::new();
+    let mut kept: BTreeMap<i64, (i64, bool)> = BTreeMap::new();
     for (v, inst) in callee.insts.iter().enumerate() {
-        let off = match *inst {
-            Inst::LocalAddr(off) | Inst::LoadLocal { off, .. } | Inst::StoreLocal { off, .. } => {
-                off
+        let (off, apart) = match *inst {
+            Inst::LocalAddr(off) => (off, false),
+            Inst::LoadLocal { off, volatile, .. } | Inst::StoreLocal { off, volatile, .. } => {
+                (off, volatile)
             }
+            Inst::Load {
+                addr,
+                volatile: true,
+                ..
+            }
+            | Inst::Store {
+                addr,
+                volatile: true,
+                ..
+            } => match frame_slot(callee, addr, 8) {
+                Some(off) => (off, true),
+                None => continue,
+            },
             Inst::Call { ref call, .. }
             | Inst::CallIndirect { ref call, .. }
-            | Inst::CallExt { ref call, .. } => call.ret_slot_local,
+            | Inst::CallExt { ref call, .. } => (call.ret_slot_local, false),
             _ => continue,
         };
         if !live[v] || off >= 0 {
@@ -1087,10 +1201,43 @@ fn lasting_cells(callee: &FunctionSsa, live: &[bool], param_copy: bool, relocate
         }
         let (base, cells) = objects.of(off);
         if !vectors.contains(&base) && (param_copy || !params.contains(&base)) {
-            kept.insert(base, cells);
+            kept.entry(base).or_insert((cells, false)).1 |= apart;
         }
     }
-    kept.values().sum::<i64>() + relocated as i64
+    for member in &callee.over_aligned {
+        if let Some(object) = kept.get_mut(&objects.of(member.slot).0) {
+            object.1 = true;
+        }
+    }
+    let cells = |of: bool| kept.values().filter(|o| o.1 == of).map(|o| o.0).sum();
+    FrameUse {
+        chain: cells(false),
+        apart: cells(true),
+    }
+}
+
+/// The slot of the object that the address `v` is in, a few steps of
+/// address arithmetic away.
+fn frame_slot(func: &FunctionSsa, v: ValueId, steps: u32) -> Option<i64> {
+    let slot = |v| frame_slot(func, v, steps.checked_sub(1)?);
+    match *func.insts.get(v as usize)? {
+        Inst::LocalAddr(slot) => Some(slot),
+        Inst::Copy {
+            value,
+            is_fp: false,
+        } => slot(value),
+        Inst::BinopI {
+            op: BinOp::Add | BinOp::Sub,
+            lhs,
+            ..
+        } => slot(lhs),
+        Inst::Binop {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => slot(lhs).or_else(|| slot(rhs)),
+        _ => None,
+    }
 }
 
 /// Per-value "referenced by an operand" mask: instruction operands,
@@ -1397,10 +1544,10 @@ pub(crate) fn run(
         crate::badc_codegen::ssa::pool::map_mut(funcs, |f| {
             let live = live_inst_mask(f);
             let emitted = (!baseline.contains_key(&f.ent_pc)).then(|| emitted_over(f, &live));
-            (lasting_cells(f, &live, true, 0), emitted)
+            (lasting_use(f, &live, true), emitted)
         })
     };
-    let own_cells: Vec<i64> = sizes.iter().map(|&(cells, _)| cells).collect();
+    let own: Vec<FrameUse> = sizes.iter().map(|&(own, _)| own).collect();
     let orig_insts: Vec<usize> = (funcs.iter().zip(&sizes))
         .map(|(f, &(_, emitted))| {
             *baseline
@@ -1550,6 +1697,12 @@ pub(crate) fn run(
             let copies = crate::badc_codegen::ssa::pool::map_mut(&mut copied, |f| f.clone());
             let mut bodies: Vec<&FunctionSsa> = copies.iter().collect();
             let mut callers: Vec<Caller<'_>> = Vec::new();
+            let spliced: Vec<Option<FrameUse>> = (regions.iter())
+                .map(|r| match r {
+                    Some(r) => (r.fresh && !r.unshared).then_some(r.spliced),
+                    None => Some(FrameUse::default()),
+                })
+                .collect();
             let states = regions.iter_mut().zip(&mut cycle_budgets);
             for (fi, (func, (regions, cycle_budget))) in funcs.iter_mut().zip(states).enumerate() {
                 if is_caller[fi] {
@@ -1566,7 +1719,11 @@ pub(crate) fn run(
             // The candidate bodies are fixed for this iteration, so their
             // splice facts are derived once here rather than per caller and
             // per call site.
-            let found = crate::badc_codegen::ssa::pool::map_mut(&mut bodies, |c| callee_facts(c));
+            let found = crate::badc_codegen::ssa::pool::map_mut(&mut bodies, |c| {
+                let i = indices.get(c.ent_pc);
+                let (own, spliced) = i.map_or_else(Default::default, |i| (own[i], spliced[i]));
+                callee_facts(c).with_frame(own, spliced)
+            });
             let facts: FactsMap = (bodies.iter().map(|c| c.ent_pc)).zip(found).collect();
             // The two caller gates below are predicates over the candidate
             // body alone, so each combination they select is one shared pool
@@ -1633,8 +1790,9 @@ pub(crate) fn run(
                 // The absolute bound is enforced per splice (see
                 // `inline_caller_multi_block`), where the growth is known
                 // exactly.
+                let before = orig_locals[fi] + c.regions.as_ref().map_or(0, |r| r.requested);
                 let only_frame_free = locals > CALLER_FRAME_SLOTS
-                    && locals > orig_locals[fi].saturating_mul(FRAME_GROWTH_FACTOR);
+                    && locals > before.saturating_mul(FRAME_GROWTH_FACTOR);
                 // Splicing a self-recursive call would expand indefinitely,
                 // so the caller's own entry is excluded from its view.
                 let local = pools[usize::from(only_marked) | (usize::from(only_frame_free) << 1)]
@@ -1669,7 +1827,7 @@ pub(crate) fn run(
                         cyclic,
                         sp_tainted: &sp_tainted,
                         orig_locals: orig_locals[fi],
-                        own_cells: own_cells[fi],
+                        own_cells: own[fi].cells(),
                         stack,
                         cycle_of: &cycle_of,
                         cycle_budget: c.cycle_budget,
@@ -1711,6 +1869,23 @@ pub(crate) fn run(
                 break;
             }
             let _ = iter;
+        }
+    }
+    #[cfg(feature = "codegen_test")]
+    if trace {
+        let bodies = funcs.iter().zip(&own).zip(&orig_locals).zip(&regions);
+        for (((f, own), before), r) in bodies {
+            if let Some(r) = r {
+                let bodies = r.pooled_locals(f.locals) - before;
+                let (own, name) = (own.cells(), &f.name);
+                eprintln!("[inline] frame of {name}: {own} cells of its own, {bodies} of bodies");
+            }
+        }
+    }
+    // To the next run, the bodies of this one are the function's own.
+    for (f, _) in funcs.iter_mut().zip(&regions).filter(|(_, r)| r.is_some()) {
+        for call in f.insts.iter_mut().filter_map(Inst::call_operands_mut) {
+            call.cells_around = 0;
         }
     }
     // Pairs the final round's splices created have had no sweep yet.
@@ -1855,10 +2030,12 @@ pub(crate) fn inline_self(
         }
         let body = f.clone();
         let bodies = [&body];
-        let facts: FactsMap = [(body.ent_pc, callee_facts(&body))].into_iter().collect();
+        let own = lasting_use(&body, &live_inst_mask(&body), true);
+        let found = callee_facts(&body).with_frame(own, Some(FrameUse::default()));
+        let facts: FactsMap = [(body.ent_pc, found)].into_iter().collect();
         let pool = CandidatePool::build(&bodies, |_| true);
         let orig_locals = f.locals;
-        let own_cells = lasting_cells(f, &live_inst_mask(f), true, 0);
+        let own_cells = own.cells();
         let mut regions = CallerRegions::new(
             repacked && crate::badc_codegen::ssa::slot_coalesce::shares_storage(f),
         );

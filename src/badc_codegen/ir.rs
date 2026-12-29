@@ -146,6 +146,9 @@ pub struct CallOperands {
     /// argument slots can hold the callee's arguments.
     pub must_tail: bool,
     pub on_panic: OnPanic,
+    /// Cells of the frame that the bodies spliced around the call hold while
+    /// it runs, as the inliner counts them: 0 for a call of the function's own.
+    pub cells_around: i64,
 }
 
 impl CallOperands {

@@ -3518,6 +3518,29 @@ fn x86_asm_register_operands_bind_to_their_values() {
     m.finish();
 }
 
+/// An input in the vector register that it names (`Yz`, xmm0) leaves the other
+/// operands in their values' registers: of four statements whose results feed
+/// each other, each is the load of that input and its template. Staged, each
+/// took two or three moves more.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
+#[test]
+fn an_asm_input_in_a_named_vector_register_moves_alone() {
+    const SRC: &str = "typedef long long v2di __attribute__((vector_size(16)));\n\
+static inline v2di step(v2di a, v2di b, v2di k) {\n\
+    __asm__(\"sha256rnds2 %2, %1, %0\" : \"+x\"(a) : \"x\"(b), \"Yz\"(k));\n\
+    return a;\n\
+}\n\
+void rounds(v2di *s, const v2di *k) {\n\
+    v2di a = s[0], b = s[1];\n\
+    a = step(a, b, k[0]); b = step(b, a, k[1]);\n\
+    a = step(a, b, k[2]); b = step(b, a, k[3]);\n\
+    s[0] = a; s[1] = b;\n\
+}\n";
+    let insns = x64(SRC, "rounds");
+    let moves = (insns.iter()).filter(|i| i.reg_form() && i.op != 0x38CB);
+    assert_eq!((insns.len(), moves.count()), (13, 0), "{insns:x?}");
+}
+
 /// A non-volatile asm with one register output and no memory operand or
 /// clobber writes no memory, so a load past it of the location just stored
 /// takes the stored value: the store is the function's only memory access.

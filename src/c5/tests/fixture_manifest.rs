@@ -2082,6 +2082,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("inline_asm_x64_cmov.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_bound_operands.c", 42).skip(A64 | CLI_A64, X64_ASM).skip(PE_X64, WIN_ASM),
     row("inline_asm_x64_bound_scratch_pressure.c", 42).skip(A64 | CLI_A64, X64_ASM),
+    row("inline_asm_x64_named_vector_inputs.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_cdqe.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_movnti.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_raid6_syndrome.c", 0).skip(A64 | CLI_A64, X64_ASM),

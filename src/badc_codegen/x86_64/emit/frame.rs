@@ -660,7 +660,7 @@ pub(crate) fn asm_site_write_masks(
     if let Some(shape) = bound_shape(func, asm, args, fixed, target) {
         return (
             (asm.clobber_regs | bound_scratch_reserved(&shape, asm, fixed, full).0) & !fixed.gpr,
-            asm.clobber_fp_regs & !fixed.fpr,
+            (asm.clobber_fp_regs | shape.fp_named) & !fixed.fpr,
         );
     }
     let Ok(op_reg) = asm_operand_regs(func, asm, args, fixed, target) else {
@@ -717,6 +717,8 @@ pub(super) struct BoundShape {
     fp_out: usize,
     /// The read-write value output, `Some(true)` for an `x` one.
     rw: Option<bool>,
+    /// The vector registers that inputs name, each for itself.
+    fp_named: u32,
 }
 
 impl BoundShape {
@@ -738,10 +740,11 @@ impl BoundShape {
 
 /// The shape of a statement whose register operands bind to their values'
 /// registers, as an instruction's do, or `None`: each operand is an
-/// immediate, an `r` or `x` input value, or a value output, one of them at
-/// most read-write, none `&` or segment-qualified; the clobbers spare rsp,
-/// rbp and the frame's own register; and the scratch outside them can hold
-/// every operand that has no register.
+/// immediate, an `r` or `x` input value, an input in the vector register that
+/// it alone names, or a value output, one of them at most read-write, none `&`
+/// or segment-qualified; the clobbers spare rsp, rbp and the frame's own
+/// register; and the scratch outside them can hold every operand that has no
+/// register.
 pub(super) fn bound_shape(
     func: &FunctionSsa,
     asm: &super::super::ir::AsmBlock,
@@ -760,11 +763,20 @@ pub(super) fn bound_shape(
         gp_out: 0,
         fp_out: 0,
         rw: None,
+        fp_named: 0,
     };
     for (i, op) in asm.operands.iter().enumerate() {
-        // A segment-qualified operand, or one restricted to a register.
-        if op.seg != AsmSeg::None || op.fp_regs != 0 {
+        if op.seg != AsmSeg::None {
             return None;
+        }
+        if op.fp_regs != 0 {
+            let is_input = !op.is_output && op.value && op.width >= 16 && !op.static_arg;
+            let taken = asm.clobber_fp_regs | fixed.fpr | shape.fp_named;
+            if !is_input || op.fp_regs.count_ones() != 1 || taken & op.fp_regs != 0 {
+                return None;
+            }
+            shape.fp_named |= op.fp_regs;
+            continue;
         }
         if op.is_output {
             if !op.value || op.early_clobber || (op.is_rw && shape.rw.is_some()) {
@@ -796,8 +808,10 @@ pub(super) fn bound_shape(
         }
     }
     let gp = bound_gp_scratch(asm, fixed, shape.gp_need()).len();
-    let fp = bound_fp_scratch(asm, fixed, target).len();
-    (gp >= shape.gp_need() && fp >= shape.fp_need()).then_some(shape)
+    let fp = bound_fp_scratch(asm, fixed, target);
+    let is_named = |r: &u8| shape.fp_named & (1 << r) != 0;
+    (gp >= shape.gp_need() && fp.len() >= shape.fp_need() && !fp.iter().any(is_named))
+        .then_some(shape)
 }
 
 /// The first `need` of [`BOUND_SCRATCH`] the statement neither clobbers
@@ -846,7 +860,8 @@ pub(crate) fn asm_binds_directly(
 /// avoids ([`bound_scratch_reserved`]): an input the clobbers and the
 /// reserved scratch; the read-write output the same, and its input, read
 /// by the move ahead of the template, the reserved scratch; a `=` output,
-/// written once the inputs are read, the clobbers and the outputs' part.
+/// written once the inputs are read, the clobbers and the outputs' part. A
+/// vector register that an input names is for no other operand.
 pub(crate) fn asm_site_bound_values(
     func: &FunctionSsa,
     asm: &super::super::ir::AsmBlock,
@@ -871,11 +886,11 @@ pub(crate) fn asm_site_bound_values(
     let (scratch, outputs) = (scratch & !fixed.gpr, outputs & !fixed.gpr);
     let (gpr, fpr) = (
         asm.clobber_regs & !fixed.gpr,
-        asm.clobber_fp_regs & !fixed.fpr,
+        (asm.clobber_fp_regs | shape.fp_named) & !fixed.fpr,
     );
     for (op, &a) in asm.operands.iter().zip(args) {
         if !op.is_output && !op.static_arg && !matches!(op.constraint, C::Imm) {
-            out.push((a, gpr | scratch, fpr));
+            out.push((a, gpr | scratch, fpr & !op.fp_regs));
         } else if op.is_output && op.is_rw {
             out.push((a, scratch, 0));
         }
@@ -899,10 +914,10 @@ pub(super) struct BoundPlan {
     pub(super) stores: alloc::vec::Vec<(usize, u8)>,
 }
 
-/// Bind each input to its value's register or a scratch it is loaded into,
-/// and each value output to its value's register or a scratch no other
-/// output holds, which a non-`&` output may share with an input (the GNU C
-/// extended asm operand model). The scratch is [`BOUND_SCRATCH`] less the
+/// Bind each input to the register it names, its value's, or a scratch it is
+/// loaded into, and each value output to its value's register or a scratch no
+/// other output holds, which a non-`&` output may share with an input (the GNU
+/// C extended asm operand model). The scratch is [`BOUND_SCRATCH`] less the
 /// clobbers, the `fixed` registers, `live_gp` (the registers of values live
 /// across the statement) and, for an input, every operand's. `None` when it
 /// runs out.
@@ -981,7 +996,15 @@ pub(super) fn plan_bound_operands(
         });
     }
     for &i in &inputs {
+        let named = asm.operands[i].fp_regs;
         op_reg[i] = Some(match at(i) {
+            r if named != 0 => {
+                let own = named.trailing_zeros() as u8;
+                if r != Some(own) {
+                    loads.push((i, own));
+                }
+                own
+            }
             Some(r) => r,
             None => {
                 let s = take(&mut pool[bank(i)])?;
@@ -1048,8 +1071,9 @@ pub(crate) fn asm_bound_scratch_suffices(
         || plan_bound_operands(func, asm, args, places, outs, live_gp, fixed, target).is_some()
 }
 
-/// `reg_alloc::asm_operand_hints` over a staged statement's registers.
-pub(crate) fn asm_staged_hints(
+/// `reg_alloc::asm_operand_hints` over a staged statement's registers, or
+/// those that the operands of a bound one name.
+pub(crate) fn asm_hints(
     func: &FunctionSsa,
     asm: &super::super::ir::AsmBlock,
     args: &[u32],
@@ -1060,12 +1084,17 @@ pub(crate) fn asm_staged_hints(
     if crate::badc_codegen::asm::asm_statement_is_noop(
         asm,
         crate::badc_codegen::asm::AsmComments::X86,
-    ) || asm_binds_directly(func, asm, args, fixed, target)
-    {
+    ) {
         return alloc::vec::Vec::new();
     }
-    let Ok(op_reg) = asm_operand_regs(func, asm, args, fixed, target) else {
-        return alloc::vec::Vec::new();
+    let op_reg = if asm_binds_directly(func, asm, args, fixed, target) {
+        let named = |regs: u32| (regs != 0).then_some(regs.trailing_zeros() as u8);
+        asm.operands.iter().map(|op| named(op.fp_regs)).collect()
+    } else {
+        match asm_operand_regs(func, asm, args, fixed, target) {
+            Ok(regs) => regs,
+            Err(_) => return alloc::vec::Vec::new(),
+        }
     };
     super::super::ssa::reg_alloc::asm_operand_hints(func, asm, args, site, &op_reg)
 }

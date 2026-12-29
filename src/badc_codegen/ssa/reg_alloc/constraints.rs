@@ -590,7 +590,7 @@ pub(crate) fn asm_operand_hints(
         .collect()
 }
 
-/// Hint staged asm operands to their registers ([`asm_operand_hints`]).
+/// Hint asm operands to the registers of their statement ([`asm_operand_hints`]).
 pub(super) fn populate_asm_operand_hints(
     func: &FunctionSsa,
     target: Target,
@@ -605,9 +605,7 @@ pub(super) fn populate_asm_operand_hints(
         let outs = if target.is_aarch64() {
             crate::badc_codegen::aarch64::emit::asm_staged_hints(func, asm, args, site, fixed)
         } else {
-            crate::badc_codegen::x86_64::emit::asm_staged_hints(
-                func, asm, args, site, fixed, target,
-            )
+            crate::badc_codegen::x86_64::emit::asm_hints(func, asm, args, site, fixed, target)
         };
         for (v, r) in outs {
             hints[v as usize].get_or_insert(r);

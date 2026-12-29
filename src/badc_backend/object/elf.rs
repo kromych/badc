@@ -8,14 +8,14 @@
 use crate::badc_backend::object::elf_abi::{
     DT_BIND_NOW, DT_DEBUG, DT_FINI_ARRAY, DT_FINI_ARRAYSZ, DT_FLAGS, DT_FLAGS_1, DT_HASH,
     DT_INIT_ARRAY, DT_INIT_ARRAYSZ, DT_NEEDED, DT_NULL, DT_RELA, DT_RELAENT, DT_RELASZ, DT_RELR,
-    DT_RELRENT, DT_RELRSZ, DT_STRSZ, DT_STRTAB, DT_SYMBOLIC, DT_SYMENT, DT_SYMTAB, DT_VERSYM,
-    ELF64_DYN_SIZE, ELFOSABI_GNU, EM_AARCH64, EM_X86_64, ET_DYN, ET_EXEC, EV_CURRENT, PF_R, PF_W,
-    PF_X, PT_DYNAMIC, PT_GNU_EH_FRAME, PT_GNU_RELRO, PT_GNU_STACK, PT_INTERP, PT_LOAD, PT_NOTE,
-    PT_PHDR, PT_TLS, SHF_ALLOC, SHF_EXECINSTR, SHF_INFO_LINK, SHF_MERGE, SHF_STRINGS, SHF_TLS,
-    SHF_WRITE, SHN_ABS, SHN_UNDEF, SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERNEED, SHT_GNU_VERSYM,
-    SHT_HASH, SHT_NOBITS, SHT_NOTE, SHT_PROGBITS, SHT_RELA, SHT_RELR, SHT_STRTAB, SHT_SYMTAB,
-    STB_GLOBAL, STB_GNU_UNIQUE, STB_LOCAL, STB_WEAK, STT_FUNC, STT_OBJECT, STT_SECTION, STT_TLS,
-    STV_PROTECTED, VER_NDX_GLOBAL,
+    DT_RELRENT, DT_RELRSZ, DT_RUNPATH, DT_STRSZ, DT_STRTAB, DT_SYMBOLIC, DT_SYMENT, DT_SYMTAB,
+    DT_VERSYM, ELF64_DYN_SIZE, ELFOSABI_GNU, EM_AARCH64, EM_X86_64, ET_DYN, ET_EXEC, EV_CURRENT,
+    PF_R, PF_W, PF_X, PT_DYNAMIC, PT_GNU_EH_FRAME, PT_GNU_RELRO, PT_GNU_STACK, PT_INTERP, PT_LOAD,
+    PT_NOTE, PT_PHDR, PT_TLS, SHF_ALLOC, SHF_EXECINSTR, SHF_INFO_LINK, SHF_MERGE, SHF_STRINGS,
+    SHF_TLS, SHF_WRITE, SHN_ABS, SHN_UNDEF, SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERNEED,
+    SHT_GNU_VERSYM, SHT_HASH, SHT_NOBITS, SHT_NOTE, SHT_PROGBITS, SHT_RELA, SHT_RELR, SHT_STRTAB,
+    SHT_SYMTAB, STB_GLOBAL, STB_GNU_UNIQUE, STB_LOCAL, STB_WEAK, STT_FUNC, STT_OBJECT, STT_SECTION,
+    STT_TLS, STV_PROTECTED, VER_NDX_GLOBAL,
 };
 
 use crate::badc_codegen::diag::Code;
@@ -622,12 +622,13 @@ fn emit_start_stub(
 }
 
 /// Build .dynstr -- the dynamic string table.
-type DynstrTables = (Vec<u8>, Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>);
+type DynstrTables = (Vec<u8>, Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>, Option<u32>);
 
 fn build_dynstr(
     imports: &super::ResolvedImports,
     export_names: &[&str],
     copy_relocs: &[super::CopyRelocReq],
+    rpath: &str,
 ) -> DynstrTables {
     let mut bytes = Vec::new();
     bytes.push(0); // index 0 is conventionally the empty string
@@ -660,6 +661,12 @@ fn build_dynstr(
         bytes.push(0);
     }
 
+    let rpath_offset = (!rpath.is_empty()).then_some(bytes.len() as u32);
+    if rpath_offset.is_some() {
+        bytes.extend_from_slice(rpath.as_bytes());
+        bytes.push(0);
+    }
+
     // Pad to 8 so the next section starts aligned.
     while !bytes.len().is_multiple_of(8) {
         bytes.push(0);
@@ -671,6 +678,7 @@ fn build_dynstr(
         lib_offsets,
         export_offsets,
         copy_offsets,
+        rpath_offset,
     )
 }
 
@@ -1025,13 +1033,15 @@ fn build_dynamic(lib_strtab_offsets: &[u32], info: DynamicInfo) -> Vec<u8> {
             },
         );
     }
-    let mut entries: Vec<(u64, u64)> = alloc::vec![
+    let mut entries: Vec<(u64, u64)> = Vec::new();
+    entries.extend(info.runpath.map(|at| (DT_RUNPATH, at)));
+    entries.extend([
         (DT_HASH, info.hash_vmaddr),
         (DT_STRTAB, info.strtab_vmaddr),
         (DT_SYMTAB, info.symtab_vmaddr),
         (DT_STRSZ, info.strtab_size),
         (DT_SYMENT, ELF64_SYM_SIZE),
-    ];
+    ]);
     if info.executable {
         entries.push((DT_DEBUG, 0));
     }
@@ -1091,6 +1101,9 @@ struct DynamicInfo {
     rela_vmaddr: u64,
     rela_size: u64,
     strtab_size: u64,
+    /// The offset in `.dynstr` of the search path that `-rpath` gives, which
+    /// GNU ld and lld record as `DT_RUNPATH` by default.
+    runpath: Option<u64>,
     versions: Option<VersionInfo>,
     init_array: Option<(u64, u64)>,
     fini_array: Option<(u64, u64)>,
@@ -1237,6 +1250,7 @@ struct DynTables {
     lib_strtab_offsets: Vec<u32>,
     export_name_offsets: Vec<u32>,
     copy_name_offsets: Vec<u32>,
+    rpath_offset: Option<u32>,
     import_kinds: Vec<ImportKind>,
     copy_sizes: Vec<u64>,
     copy_is_bss: Vec<bool>,

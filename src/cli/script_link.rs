@@ -266,6 +266,8 @@ pub(crate) fn run_script_link(cli: &Cli, script: &std::path::Path, inputs: Vec<L
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
         undefined: cli.link.required.clone(),
+        rpath: cli.link.rpath.clone(),
+        new_dtags: true,
         shared_libs: libs,
         ..Default::default()
     };

@@ -267,6 +267,8 @@ pub struct MergedNative {
     /// across units. Holds only the libraries an import binds through and,
     /// for a Mach-O image, those that a command names.
     pub dylibs: Vec<String>,
+    /// See [`LinkOptions::rpath`].
+    pub rpath: Vec<String>,
     /// The entry of [`Self::dylibs`] that is the executable a bundle
     /// loads into, always the last.
     pub main_executable: Option<u32>,
@@ -1379,6 +1381,9 @@ pub struct LinkOptions {
     /// `-dead_strip_dylibs`: a Mach-O image loads none of the libraries that a
     /// command names if no import binds to it, as an ELF or a PE image does.
     pub dead_strip_dylibs: bool,
+    /// `-rpath`: where the loader looks for the libraries of an image, in
+    /// order: `LC_RPATH` commands or `DT_RUNPATH`.
+    pub rpath: Vec<String>,
 }
 
 /// [`link_native_objects_with_shared_libs`] under `opts`.
@@ -1610,6 +1615,7 @@ struct Link<'a> {
     comdats: super::comdat::CoffSelection,
     preemptible: crate::hash::HashSet<&'a str>,
     shared_libs: &'a [SharedLibrary],
+    rpath: Vec<String>,
     /// Union of every shared library's exports: an undefined global
     /// reference whose name appears here is a load-time import, not a
     /// link error.
@@ -1805,6 +1811,7 @@ impl<'a> Link<'a> {
             comdats: super::comdat::select_coff(objs)?,
             preemptible: crate::hash::HashSet::default(),
             shared_libs,
+            rpath: opts.rpath.clone(),
             shlib_exports: shared_libs
                 .iter()
                 .flat_map(|l| l.exports.iter().map(String::as_str))
@@ -2189,6 +2196,7 @@ impl<'a> Link<'a> {
             data_import_rva_refs: self.data_import_rva_refs,
             machine: self.machine,
             dylibs: merged_dylibs.dylibs,
+            rpath: self.rpath,
             main_executable: merged_dylibs.main_executable,
             import_dylib_map: merged_dylibs.import_dylib_map,
             import_symbols: merged_dylibs.import_symbols,

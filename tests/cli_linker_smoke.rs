@@ -12545,7 +12545,7 @@ fn linker_arguments_pass_through_wl_and_xlinker() {
     let text = std::fs::read_to_string(&map).expect("the map is written");
     assert!(text.contains(".text"), "{text}");
     let out = Command::new(badc())
-        .args(["-q", "--target=linux-x64", "-Wl,-rpath,/opt/lib"])
+        .args(["-q", "--target=linux-x64", "-Wl,--no-such-option"])
         .arg(&src)
         .arg("-o")
         .arg(dir.join("m"))
@@ -12553,7 +12553,7 @@ fn linker_arguments_pass_through_wl_and_xlinker() {
         .expect("run badc");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !out.status.success() && err.contains("unsupported linker option `-rpath`"),
+        !out.status.success() && err.contains("unsupported linker option `--no-such-option`"),
         "{err}"
     );
 }
@@ -15425,6 +15425,96 @@ fn elf_needed(bytes: &[u8]) -> Vec<String> {
             String::from_utf8_lossy(&bytes[n..end]).into_owned()
         })
         .collect()
+}
+
+/// The directories in which the loader of an ELF64 or Mach-O image looks for
+/// its libraries, with the tags of the ELF entries that name them.
+fn loader_search_path(bytes: &[u8]) -> (Vec<String>, Vec<u64>) {
+    let text = |at: usize| text_at(bytes, at);
+    if bytes.starts_with(b"\x7fELF") {
+        let (tags, str_off) = elf_dynamic_tags(bytes);
+        let paths = tags.iter().filter(|(tag, _)| matches!(tag, 15 | 29));
+        let paths: Vec<_> = paths
+            .map(|&(tag, at)| (tag, text(str_off + at as usize)))
+            .collect();
+        let dirs = paths.iter().flat_map(|(_, path)| path.split(':'));
+        return (
+            dirs.map(String::from).collect(),
+            paths.iter().map(|p| p.0).collect(),
+        );
+    }
+    let commands = macho_commands(bytes);
+    let paths = commands.iter().filter(|c| c.0 == 0x8000_001c);
+    (paths.map(|&(_, at)| text(at + 12)).collect(), Vec::new())
+}
+
+/// `-rpath` names the directories in which the loader looks for the libraries
+/// of an image: one `LC_RPATH` for each, and `DT_RUNPATH`, the tag that GNU ld
+/// and lld use by default, for all. A directory given twice is there once. The
+/// library is not where the link found it, so the program starts by this path.
+#[test]
+fn an_image_names_the_directories_of_rpath_to_its_loader() {
+    let dir = tempdir("rpath");
+    write_source(&dir, "dep.c", "int dep(void) { return 42; }\n");
+    write_source(
+        &dir,
+        "main.c",
+        "int dep(void);\nint main(void) { return dep(); }\n",
+    );
+    const DT_RUNPATH: u64 = 29;
+    let host = match cfg!(target_os = "macos") {
+        true => "macos-aarch64",
+        false => host_linux_target(),
+    };
+    for (target, library, own, tag) in [
+        ("linux-x64", "libdep.so", "$ORIGIN", Some(DT_RUNPATH)),
+        ("linux-aarch64", "libdep.so", "$ORIGIN", Some(DT_RUNPATH)),
+        ("macos-aarch64", "libdep.dylib", "@loader_path", None),
+    ] {
+        let badc_for = || {
+            let mut c = Command::new(badc());
+            c.arg(format!("--target={target}")).current_dir(&dir);
+            c
+        };
+        for d in ["link", "libs"] {
+            std::fs::create_dir_all(dir.join(d)).expect("create the directory");
+        }
+        let built = format!("link/{library}");
+        run(
+            badc_for().args(["--shared", "--export-all", "dep.c", "-o", &built]),
+            "library",
+        );
+        let own = format!("{own}/libs");
+        run(
+            badc_for()
+                .args([
+                    "main.c",
+                    "-Llink",
+                    "-ldep",
+                    "-o",
+                    "prog",
+                    "-Wl,-rpath,/first",
+                ])
+                .arg(format!("-Wl,-rpath={own}"))
+                .args(["-Xlinker", "-rpath", "-Xlinker", "/first"]),
+            "link with a search path",
+        );
+        let (dirs, tags) = loader_search_path(&std::fs::read(dir.join("prog")).unwrap());
+        assert_eq!(dirs, ["/first", &own], "{target}");
+        assert_eq!(tags, Vec::from_iter(tag), "{target}");
+        std::fs::rename(dir.join(&built), dir.join("libs").join(library)).unwrap();
+        if target == host {
+            let status = Command::new(dir.join("prog")).status().expect("run prog");
+            assert_eq!(status.code(), Some(42), "{target}");
+        }
+    }
+    let out = Command::new(badc())
+        .args(["--target=windows-x64", "main.c", "-Wl,-rpath,/first"])
+        .current_dir(&dir)
+        .output()
+        .expect("run badc");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("-rpath"), "{err}");
 }
 
 /// Program headers of an ELF64 image as

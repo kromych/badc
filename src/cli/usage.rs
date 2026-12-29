@@ -169,6 +169,11 @@ Multi-TU knobs:
   -dead_strip_dylibs       ld64's: a Mach-O image loads only the
                            libraries that a reference needs, not each
                            one that the command names.
+  -rpath <dir>, -rpath=<dir>
+                           Name <dir> to the loader of the image, which
+                           looks there for its libraries: DT_RUNPATH in
+                           an ELF image, and LC_RPATH, which stands for
+                           `@rpath`, in a Mach-O one. Repeatable.
   -u <symbol>, -u<symbol>, --undefined=<symbol>
                            Treat <symbol> as referenced, so the archive
                            member defining it joins the link.

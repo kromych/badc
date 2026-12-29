@@ -553,6 +553,7 @@ fn synth_program_and_build(
         } else {
             None
         },
+        rpath: merged.rpath.clone(),
         dllmain_pc: dll_entry(merged, output_kind, target),
         // Empty merged blobs mean no input unit carried DWARF; the
         // writers then skip the section emit entirely instead of
@@ -2169,6 +2170,7 @@ mod tests {
             static_tls: false,
             tls_defined: Default::default(),
             dylibs: alloc::vec![],
+            rpath: alloc::vec![],
             main_executable: None,
             debug_info: alloc::vec![],
             debug_abbrev: alloc::vec![],

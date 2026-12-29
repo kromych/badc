@@ -653,6 +653,8 @@ pub struct Build {
     /// `LC_ID_DYLIB` install name). `None` falls back to the
     /// per-format default. Set to the `-o` basename for `--shared`.
     pub shared_lib_name: Option<alloc::string::String>,
+    /// The directories the image names to its loader, in order (`-rpath`).
+    pub rpath: Vec<alloc::string::String>,
     /// Bytecode PC of a user-defined `DllMain`. Mirror of
     /// [`Program::dllmain_pc`]; only the PE writer reads it,
     /// and only for [`OutputKind::SharedLibrary`] output.

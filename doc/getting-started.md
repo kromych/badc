@@ -174,6 +174,7 @@ that run the program.
 | `-I <dir>`, `-iquote <dir>`, `-isystem <dir>`, `-include <file>` | header search and forced includes |
 | `-L <dir>`, `-l <name>` | library search path and library |
 | `-F <dir>`, `-framework <name>` | Search `<dir>/Name.framework/Headers` then `PrivateHeaders` for `#include <Name/Header.h>` after `-I`. The linker uses the same framework roots for `-framework`. |
+| `-Wl,-rpath,<dir>` | name `<dir>` to the loader of an ELF or a Mach-O image, which looks there for the libraries |
 | `-M`, `-MM`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP` | make dependency rules; also `-Wp,-MD,<file>` and `-Wp,-MMD,<file>` |
 | `-H`, `--show-includes` | print the path of every included header to stderr |
 | `--gnu` | define the GNU C identity macros (`__GNUC__` and the rest); off by default |

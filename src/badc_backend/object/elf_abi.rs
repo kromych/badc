@@ -119,6 +119,7 @@ pub const DT_RELASZ: u64 = 8;
 pub const DT_RELR: u64 = 36;
 pub const DT_RELRENT: u64 = 37;
 pub const DT_RELRSZ: u64 = 35;
+pub const DT_RUNPATH: u64 = 29;
 pub const DT_STRSZ: u64 = 10;
 pub const DT_STRTAB: u64 = 5;
 pub const DT_SYMBOLIC: u64 = 16;

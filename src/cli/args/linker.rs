@@ -205,6 +205,14 @@ impl Parser {
             s if s.starts_with("-F") && s.len() > 2 => {
                 link.framework_paths.push(s[2..].to_string())
             }
+            "-rpath" | "--rpath" => {
+                let dir = operand(iter, "badc: error: -rpath requires a directory")?;
+                link.add_rpath(dir);
+            }
+            s if s.starts_with("-rpath=") || s.starts_with("--rpath=") => {
+                let dir = s.split_once('=').map_or("", |(_, dir)| dir);
+                link.add_rpath(dir.to_string());
+            }
             "-framework" => {
                 let name = operand(iter, "badc: error: -framework requires a framework name")?;
                 link.markers

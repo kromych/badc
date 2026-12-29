@@ -26,7 +26,7 @@ use super::object::ElfClass;
 pub const SHT_GNU_HASH: u32 = 0x6fff_fff6;
 
 pub const DT_RPATH: u64 = 15;
-pub const DT_RUNPATH: u64 = 29;
+pub use crate::badc_backend::object::elf_abi::DT_RUNPATH;
 pub const DT_REL: u64 = 17;
 pub const DT_RELSZ: u64 = 18;
 pub const DT_RELENT: u64 = 19;

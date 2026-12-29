@@ -2004,8 +2004,8 @@ fn linker_arguments_reach_the_link_options() {
             "badc: error: unsupported linker option `--version-script=v.map`",
         ),
         (
-            &[X64, "-Wl,-rpath,/opt/lib", "a.c"][..],
-            "badc: error: unsupported linker option `-rpath`",
+            &[X64, "a.c", "-Wl,-rpath"][..],
+            "badc: error: -rpath requires a directory",
         ),
         (
             &[X64, "a.c", "-Wl,-z"][..],

@@ -1370,6 +1370,7 @@ mod tests {
             data_import_rva_refs: alloc::vec![],
             machine: NativeMachine::X86_64,
             dylibs: alloc::vec![],
+            rpath: alloc::vec![],
             main_executable: None,
             import_dylib_map: alloc::collections::BTreeMap::new(),
             import_symbols: alloc::collections::BTreeMap::new(),

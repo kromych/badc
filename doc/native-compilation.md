@@ -447,9 +447,12 @@ the options can have the form of link.exe, as in `-Wl,/STACK:8388608`: `/DEF:`,
 `/DELAYLOAD:`, `/ENTRY:`, `/GUARD:`, `/IMPLIB:`, `/INCLUDE:`, `/INTEGRITYCHECK`,
 `/LIBPATH:`, `/OPT:`, `/STACK:`, `/SUBSYSTEM:`, and `/WX`, in any case. For an ELF
 target `-z stack-size=` is the size `PT_GNU_STACK` records (`p_memsz`), read
-as GNU ld reads it. `-Wl,-v` prints the linker's version line. `--help`
-lists the image options. A link option badc does not implement is refused by
-name.
+as GNU ld reads it. `-rpath <dir>` (also `-rpath=<dir>`) names a directory in
+which the loader looks for the libraries of an ELF or Mach-O image. An ELF
+image has all of them in `DT_RUNPATH`, the tag that GNU ld and lld write by
+default; a Mach-O image has an `LC_RPATH` for each, which stands for `@rpath`.
+`-Wl,-v` prints the linker's version line. `--help` lists the image options. A
+link option badc does not implement is refused by name.
 
 A Mach-O image ends in the ad-hoc code signature ld64 writes (`adhoc,
 linker-signed`): a SHA-256 hash of each 4 KiB page, with the file name of a

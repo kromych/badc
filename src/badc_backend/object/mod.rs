@@ -1226,6 +1226,7 @@ pub(crate) mod test_support {
             image_symbols: Vec::new(),
             output_kind: OutputKind::Relocatable,
             shared_lib_name: None,
+            rpath: Vec::new(),
             dllmain_pc: None,
             macho_tlv_fixups: Vec::new(),
             macho_tlv_descriptors: Vec::new(),

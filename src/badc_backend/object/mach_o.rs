@@ -52,6 +52,7 @@ const LC_ID_DYLIB: u32 = 0xD;
 const LC_DYLD_INFO_ONLY: u32 = 0x22 | LC_REQ_DYLD;
 const LC_MAIN: u32 = 0x28 | LC_REQ_DYLD;
 const LC_BUILD_VERSION: u32 = 0x32;
+const LC_RPATH: u32 = 0x1c | LC_REQ_DYLD;
 const LC_UUID: u32 = 0x1b;
 const LC_CODE_SIGNATURE: u32 = 0x1d;
 /// `linkedit_data_command`: cmd, cmdsize, dataoff, datasize.
@@ -330,17 +331,18 @@ struct BuildVersionCommand {
 const BUILD_VERSION_COMMAND_SIZE: usize = 24;
 const _: () = assert!(core::mem::size_of::<BuildVersionCommand>() == BUILD_VERSION_COMMAND_SIZE);
 
-/// `dylinker_command` header (without the trailing NUL-padded path).
+/// `dylinker_command` and `rpath_command` header (without the trailing
+/// NUL-padded path).
 #[repr(C)]
 #[derive(Copy, Clone)]
-struct DylinkerCommandHead {
+struct PathCommandHead {
     cmd: u32,
     cmdsize: u32,
     name_offset: u32,
 }
 
-const DYLINKER_COMMAND_HEAD_SIZE: usize = 12;
-const _: () = assert!(core::mem::size_of::<DylinkerCommandHead>() == DYLINKER_COMMAND_HEAD_SIZE);
+const PATH_COMMAND_HEAD_SIZE: usize = 12;
+const _: () = assert!(core::mem::size_of::<PathCommandHead>() == PATH_COMMAND_HEAD_SIZE);
 
 /// `dylib_command` header (without the trailing NUL-padded name).
 #[repr(C)]
@@ -850,14 +852,24 @@ fn variable_lc_cmdsize(head_size: usize, path: &str) -> u32 {
 
 /// `LC_LOAD_DYLINKER` -- tells dyld it is the dynamic linker.
 fn load_dylinker(path: &str) -> Vec<u8> {
-    let cmdsize = variable_lc_cmdsize(DYLINKER_COMMAND_HEAD_SIZE, path);
+    path_command(LC_LOAD_DYLINKER, path)
+}
+
+/// `LC_RPATH` -- a directory that dyld puts in the place of `@rpath`.
+fn rpath(path: &str) -> Vec<u8> {
+    path_command(LC_RPATH, path)
+}
+
+/// A load command that is one path.
+fn path_command(cmd: u32, path: &str) -> Vec<u8> {
+    let cmdsize = variable_lc_cmdsize(PATH_COMMAND_HEAD_SIZE, path);
     let mut out = Vec::with_capacity(cmdsize as usize);
     write_struct(
         &mut out,
-        &DylinkerCommandHead {
-            cmd: LC_LOAD_DYLINKER,
+        &PathCommandHead {
+            cmd,
             cmdsize,
-            name_offset: DYLINKER_COMMAND_HEAD_SIZE as u32,
+            name_offset: PATH_COMMAND_HEAD_SIZE as u32,
         },
     );
     out.extend_from_slice(path.as_bytes());
@@ -1559,6 +1571,7 @@ const MAX_PATH_LEN: u64 = 1024;
 struct Commands {
     dylinker: Vec<u8>,
     dylib_lcs: Vec<Vec<u8>>,
+    rpath_lcs: Vec<Vec<u8>>,
     build_version: Vec<u8>,
     uuid: Vec<u8>,
     /// `LC_ID_DYLIB` for a shared library; an executable takes `LC_MAIN`

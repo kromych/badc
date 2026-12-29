@@ -6,7 +6,7 @@ use super::{
     MAX_PATH_LEN, MIN_MACOS, MIN_MACOS_INIT_OFFSETS, MachOWriter, NamedCounts, NamedFamily,
     NamedOut, PAGE_SIZE, SDK_MACOS, SECTION_64_SIZE, SEGMENT_COMMAND_64_SIZE, SYMTAB_COMMAND_SIZE,
     TLV_DESCRIPTOR_SIZE, Vec, build_version, format, id_dylib, load_dylib, load_dylinker, round_up,
-    tlv_storage_present, tlv_storage_sizes, uuid_command,
+    rpath, tlv_storage_present, tlv_storage_sizes, uuid_command,
 };
 use crate::badc_codegen::DylibLoad;
 
@@ -171,7 +171,8 @@ impl<'a> MachOWriter<'a> {
             };
             id_dylib(&install_name)
         });
-        let dylibs_total: u64 = c.dylib_lcs.iter().map(|lc| lc.len() as u64).sum();
+        c.rpath_lcs = build.rpath.iter().map(|path| rpath(path)).collect();
+        let size = |lcs: &[Vec<u8>]| lcs.iter().map(|lc| lc.len() as u64).sum::<u64>();
         let paths = c.dylib_lcs.len() as u64 + u64::from(c.id_dylib.is_some());
         c.header_pad = CODESIGN_LC_PAD.max(build.mach_o.header_pad).max(
             match build.mach_o.header_pad_max_install_names {
@@ -193,7 +194,8 @@ impl<'a> MachOWriter<'a> {
             + SYMTAB_COMMAND_SIZE as u64
             + DYSYMTAB_COMMAND_SIZE as u64
             + c.dylinker.len() as u64
-            + dylibs_total
+            + size(&c.dylib_lcs)
+            + size(&c.rpath_lcs)
             + c.build_version.len() as u64
             + c.uuid.len() as u64
             + entry_lc_size

@@ -431,6 +431,8 @@ pub(crate) struct Link {
     pub(crate) framework_paths: Vec<String>,
     /// `-dead_strip_dylibs`: no load command for a library that nothing refers to.
     pub(crate) dead_strip_dylibs: bool,
+    /// `-rpath`: the directories an ELF or Mach-O image names to its loader.
+    pub(crate) rpath: Vec<String>,
     /// `-T` / `--script`: switches to the per-input-section engine.
     pub(crate) script_path: Option<PathBuf>,
     pub(crate) orphan_handling: badc::OrphanHandling,
@@ -525,6 +527,14 @@ impl Undefined {
 }
 
 impl Link {
+    /// Take a directory for the loader. One that is there keeps its place, as
+    /// under GNU ld and ld64.
+    fn add_rpath(&mut self, dir: String) {
+        if !self.rpath.contains(&dir) {
+            self.rpath.push(dir);
+        }
+    }
+
     /// The `-l` names, in command-line order.
     pub(crate) fn lib_names(&self) -> impl Iterator<Item = &str> {
         self.markers.iter().filter_map(|(_, m)| match m {
@@ -575,6 +585,7 @@ impl Default for Link {
             library_paths: Vec::new(),
             framework_paths: Vec::new(),
             dead_strip_dylibs: false,
+            rpath: Vec::new(),
             script_path: None,
             orphan_handling: badc::OrphanHandling::Place,
             build_id: badc::BuildId::None,
@@ -823,6 +834,11 @@ impl Cli {
             (
                 String::from("-bundle / -bundle_loader / -flat_namespace"),
                 "they are ld64's, for a Mach-O image",
+            )
+        } else if !elf && !mach_o && !link.rpath.is_empty() {
+            (
+                String::from("-rpath"),
+                "only the loader of an ELF or Mach-O image has a search path",
             )
         } else if link.bundle_loader.is_some() && !link.mach_o.bundle {
             (

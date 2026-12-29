@@ -16388,6 +16388,57 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// Zig's `zirArithmetic` and `zirBitwise` coerce the operands to the type of
+/// both before they compute, also when both are known.
+#[test]
+fn known_operands_fit_their_common_type() {
+    let consts = "const b: u2 = 3;\nconst s: i8 = 5;\nconst f: f16 = 1;\n";
+    for (expr, message) in [
+        ("b & 4", "type `u2` cannot represent integer value `4`"),
+        ("4 | b", "type `u2` cannot represent integer value `4`"),
+        ("b + 4", "type `u2` cannot represent integer value `4`"),
+        ("b +% 4", "type `u2` cannot represent integer value `4`"),
+        ("b * 300", "type `u2` cannot represent integer value `300`"),
+        ("-1 ^ b", "type `u2` cannot represent integer value `-1`"),
+        ("s & 200", "type `i8` cannot represent integer value `200`"),
+        (
+            "@divTrunc(b, 4)",
+            "type `u2` cannot represent integer value `4`",
+        ),
+        (
+            "f + 65537",
+            "type `f16` cannot represent integer value `65537`",
+        ),
+    ] {
+        for src in [
+            format!("{consts}comptime {{ _ = {expr}; }}\npub fn main() void {{}}\n"),
+            format!("{consts}pub fn main() void {{ _ = {expr}; }}\n"),
+        ] {
+            let errs = compile_errors(&src);
+            assert!(
+                errs.iter().any(|e| e.message == message),
+                "{src}{}",
+                format_errors(&src, &errs)
+            );
+        }
+    }
+    let src = r#"
+const b: u2 = 3;
+const s: i8 = 5;
+const w: u16 = 300;
+fn check() u8 {
+    if (@TypeOf(b | 1) != u2 or b + 0 != 3 or b == 4 or b > 4 or 4 < b) return 1;
+    if (s + w != 305 or @as(u8, 200) + b != 203) return 2;
+    if (@as(f32, 1.5) + 2 != 3.5 or 1 + 0.5 != 1.5) return 3;
+    return 0;
+}
+pub fn main() u8 {
+    return check() + comptime check();
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// Zig's `analyzeArithmetic`, `zirBitwise`, `zirCmpEq`, and `analyzeCmp`: the
 /// operands that binary operators take, in code and in an `@TypeOf` operand.
 #[test]

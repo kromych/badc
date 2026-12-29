@@ -291,27 +291,8 @@ impl Sema {
             EvalFlow::Value(v) => v,
             other => return other,
         };
-        let unknown = |v: &TypedComptime| matches!(v.val, ComptimeVal::RuntimeValue);
-        let typed = (unknown(&lv) || unknown(&rv)).then(|| (lv.clone(), rv.clone()));
-        let flow = self.eval_binary_values(file, span, op, lv, rv);
-        // Arithmetic on a run-time operand coerces both to the type of both.
-        if let (Some((l, r)), EvalFlow::Value(result)) = (typed, &flow)
-            && !shift
-            && op != BinaryOp::ShlSat
-            && let ty = result.ty
-            && let scalar = self.types.scalar_type(ty)
-            && (self.types.is_int(scalar) || self.types.is_float(scalar))
-            && ![&l, &r].iter().any(|v| self.is_non_slice_ptr(v.ty))
-        {
-            let cp = self.checkpoint();
-            for (v, e) in [(l, lhs_expr), (r, rhs_expr)] {
-                self.coerce_comptime(file, self.expr_span(file, e), v, ty);
-            }
-            if self.reported_since(cp) {
-                return EvalFlow::Err;
-            }
-        }
-        flow
+        let at = [lhs_expr, rhs_expr].map(|e| self.expr_span(file, e));
+        self.eval_binary_at(file, (span, at), op, lv, rv)
     }
 
     /// The comparison of a run-time integer with an integer constant that
@@ -577,8 +558,57 @@ impl Sema {
         lv: TypedComptime,
         rv: TypedComptime,
     ) -> EvalFlow {
+        self.eval_binary_at(file, (span, [span; 2]), op, lv, rv)
+    }
+
+    /// The numbers `l` and `r` at `at` coerced to the type of both, as Zig
+    /// does before it computes anything. `None` when one does not fit, which
+    /// is reported.
+    pub(in crate::zig::sema) fn coerce_operands(
+        &mut self,
+        file: FileId,
+        at: [Span; 2],
+        l: TypedComptime,
+        r: TypedComptime,
+    ) -> Option<(TypedComptime, TypedComptime)> {
+        let number = |ty| {
+            let t = self.types.scalar_type(ty);
+            self.types.is_int(t) || self.types.is_float(t)
+        };
+        if l.ty == r.ty || !(number(l.ty) && number(r.ty)) {
+            return Some((l, r));
+        }
+        let cp = self.checkpoint();
+        let peers = (Peer::valued(&l, Some(at[0])), Peer::valued(&r, Some(at[1])));
+        let ty = self.peer_type_at(file, at[1], peers.0, peers.1);
+        let l = self.coerce_comptime(file, at[0], l, ty);
+        let r = self.coerce_comptime(file, at[1], r, ty);
+        (!self.reported_since(cp)).then_some((l, r))
+    }
+
+    /// `eval_binary_values` for the operator at `span` with operands at `at`.
+    fn eval_binary_at(
+        &mut self,
+        file: FileId,
+        (span, at): (Span, [Span; 2]),
+        op: BinaryOp,
+        lv: TypedComptime,
+        rv: TypedComptime,
+    ) -> EvalFlow {
         if !self.check_operands(file, span, op, &lv, &rv) {
             return EvalFlow::Err;
+        }
+        let (mut lv, mut rv) = (lv, rv);
+        if op.is_arithmetic() || matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor)
+        {
+            let Some((l, r)) = self.coerce_operands(file, at, lv.clone(), rv.clone()) else {
+                return EvalFlow::Err;
+            };
+            // The rules for a division look at the types that run-time operands have.
+            let unknown = |v: &TypedComptime| matches!(v.val, ComptimeVal::RuntimeValue);
+            if !(unknown(&lv) || unknown(&rv)) {
+                (lv, rv) = (l, r);
+            }
         }
         let (mut lv, mut rv) = match op {
             BinaryOp::Eq | BinaryOp::Ne => (self.null_tested(lv), self.null_tested(rv)),

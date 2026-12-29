@@ -1291,7 +1291,8 @@ impl Sema {
                 // Zig gives the operands no result type: they resolve as peers.
                 let a = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let b = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                self.comptime_div_builtin(file, span, name, a, b)
+                let at = [args[0], args[1]].map(|e| self.expr_span(file, e));
+                self.comptime_div_builtin(file, (span, at), name, a, b)
             }
             "popCount" | "clz" | "ctz" | "bitReverse" | "byteSwap" => {
                 let v = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -2421,13 +2422,14 @@ impl Sema {
     pub(crate) fn comptime_div_builtin(
         &mut self,
         file: FileId,
-        span: Span,
+        (span, at): (Span, [Span; 2]),
         name: &str,
         a: TypedComptime,
         b: TypedComptime,
     ) -> Option<TypedComptime> {
         let (pa, pb) = (Peer::valued(&a, None), Peer::valued(&b, None));
         let pty = self.division_builtin_type(file, span, pa, pb)?;
+        let (a, b) = self.coerce_operands(file, at, a, b)?;
         if matches!(a.val, ComptimeVal::RuntimeValue) || matches!(b.val, ComptimeVal::RuntimeValue)
         {
             return Some(TypedComptime::new(pty, ComptimeVal::RuntimeValue));
@@ -2445,7 +2447,7 @@ impl Sema {
             let (xs, ys) = (lanes(self, &a)?, lanes(self, &b)?);
             let mut out = Vec::with_capacity(xs.len());
             for (x, y) in xs.into_iter().zip(ys) {
-                out.push(self.comptime_div_builtin(file, span, name, x, y)?.val);
+                out.push(self.comptime_div_builtin(file, (span, at), name, x, y)?.val);
             }
             return Some(TypedComptime::new(pty, ComptimeVal::Vector(out.into())));
         }

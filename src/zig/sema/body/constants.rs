@@ -483,7 +483,7 @@ impl<'a> FnAnalyzer<'a> {
         let reports = self.sema.reports;
         let folded = match name {
             "shlExact" | "shrExact" => self.sema.comptime_exact_shift(self.file, span, name, x, y),
-            _ => self.sema.comptime_div_builtin(self.file, span, name, x, y),
+            _ => (self.sema).comptime_div_builtin(self.file, (span, [a.span, b.span]), name, x, y),
         };
         match folded {
             Some(cv) => Some(self.comptime_to_hir(cv, None, span)),

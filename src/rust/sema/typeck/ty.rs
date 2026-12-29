@@ -341,6 +341,8 @@ pub(crate) struct TyTable {
     name_ids: HashMap<Rc<str>, Symbol>,
     /// It is complete before the first type with something of it is made.
     pub hidden: Hidden,
+    /// The defaults of the parameters of types, by their indices.
+    pub defaults: HashMap<(AdtId, usize), Arg>,
     pub unit: Ty,
     pub never: Ty,
     pub bool: Ty,
@@ -526,6 +528,7 @@ impl TyTable {
             names: Vec::new(),
             name_ids: HashMap::default(),
             hidden: Hidden::default(),
+            defaults: HashMap::default(),
             unit: none,
             never: none,
             bool: none,
@@ -1023,7 +1026,10 @@ impl TyTable {
                 let ret = (f.ret != self.unit).then(|| self.show_to(f.ret, names, levels));
                 f.call.show(list(&f.params), ret)
             }
-            TyKind::Adt(id, a) => names(Name::Adt(*id)) + &self.show_args(a, names, levels),
+            TyKind::Adt(id, a) => {
+                let shown = self.shown_args(*id, a);
+                names(Name::Adt(*id)) + &self.show_args(&a[..shown], names, levels)
+            }
             TyKind::Param(_, n) => String::from(self.name(*n)),
             TyKind::Proj(t, n, a) => {
                 let of = a[0]
@@ -1071,6 +1077,45 @@ impl TyTable {
             Const::Param(_, n) => String::from(self.name(n)),
             Const::Var(_) | Const::Expr(_) => String::from("_"),
             Const::Error => String::from("{error}"),
+        }
+    }
+
+    /// How many of `args` a text shows for the type `id`: not the last ones that are defaults.
+    pub fn shown_args(&self, id: AdtId, args: &[Arg]) -> usize {
+        let is_shown = |&i: &usize| match self.defaults.get(&(id, i)) {
+            Some(&default) => !self.is_default(default, args, args[i]),
+            None => true,
+        };
+        (0..args.len()).rfind(is_shown).map_or(0, |i| i + 1)
+    }
+
+    /// Whether `arg` is what `default` is for the arguments `args`. That is not found for all types.
+    fn is_default(&self, default: Arg, args: &[Arg], arg: Arg) -> bool {
+        let is_same = |a: Ty, b: Ty| self.is_default(Arg::Ty(a), args, Arg::Ty(b));
+        let (default, ty) = match (default, arg) {
+            (Arg::Const(Const::Param(i, _)), _) => return args.get(i as usize) == Some(&arg),
+            (Arg::Ty(default), Arg::Ty(ty)) if self.has(default, HAS_PARAM) => (default, ty),
+            _ => return default == arg,
+        };
+        match (self.kind(default), self.kind(ty)) {
+            (TyKind::Param(i, _), _) => args.get(*i as usize) == Some(&arg),
+            (TyKind::Adt(a, x), TyKind::Adt(b, y)) => {
+                a == b
+                    && x.iter()
+                        .zip(&y[..])
+                        .all(|(&x, &y)| self.is_default(x, args, y))
+            }
+            (TyKind::Ref(a, x), TyKind::Ref(b, y)) | (TyKind::Ptr(a, x), TyKind::Ptr(b, y)) => {
+                a == b && is_same(*x, *y)
+            }
+            (TyKind::Slice(x), TyKind::Slice(y)) => is_same(*x, *y),
+            (TyKind::Array(x, n), TyKind::Array(y, m)) => {
+                is_same(*x, *y) && self.is_default(Arg::Const(*n), args, Arg::Const(*m))
+            }
+            (TyKind::Tuple(x), TyKind::Tuple(y)) => {
+                x.len() == y.len() && x.iter().zip(&y[..]).all(|(&x, &y)| is_same(x, y))
+            }
+            _ => false,
         }
     }
 

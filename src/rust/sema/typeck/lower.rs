@@ -192,9 +192,18 @@ struct Fixed {
     lts: Vec<Lt>,
 }
 
+/// An item whose generic parameters can have defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Defaulted {
+    Type(GenericTypeId),
+    Trait(TraitId),
+}
+
 /// The declared parameters of an item.
 #[derive(Clone, Copy)]
 pub(super) struct Declared<'a> {
+    /// The item, or for an associated type its trait.
+    pub item: Defaulted,
     pub generics: &'a GenericParams,
     pub clause: &'a [WherePredicate],
     /// The module of the item.
@@ -770,26 +779,23 @@ impl<'a> Lower<'a> {
             name: &decl.name,
         };
         let params = Declared {
+            item: Defaulted::Trait(tid),
             generics: &decl.generics,
             clause: &decl.where_clause,
             mod_id: self.sema.traits[tid.0 as usize].mod_id,
         };
         self.note(lts);
         let parents = (alloc::vec![Arg::Ty(self_ty)], alloc::vec![lts.to_vec()]);
-        let args = self.args((of, params), given, parents, |s| {
-            Ok(Rc::clone(&s.trait_info(tid)?.scope))
-        })?;
-        Ok(args.into())
+        Ok(self.args((of, params), given, parents)?.into())
     }
 
     /// Completes `args`, those of what encloses the item, with `given` for its parameters
-    /// `params`. An omitted argument is the default, lowered in `scope`, or a variable.
+    /// `params`. An omitted argument is the default or a variable.
     pub(super) fn args(
         &mut self,
         (of, declared): (Generic<'_>, Declared<'_>),
         written: Given<'_>,
         (mut args, mut lts): (Vec<Arg>, Vec<Vec<Lt>>),
-        scope: impl Fn(&mut Sema) -> Res<Rc<Scope>>,
     ) -> Res<Vec<Arg>> {
         let (params, given) = (&declared.generics.params, written.args);
         let lifetimes = self.lifetime_args(of, &declared.generics.lifetimes, written);
@@ -818,19 +824,12 @@ impl<'a> Lower<'a> {
                     Arg::Const(self.const_arg(ga, ty)?)
                 }
                 (GenericParam::Type(p), _) if let Some(te) = &p.default => {
-                    let scope = scope(self.sema)?;
-                    let given = (&args[..], &lifetimes[..], &lts[..]);
-                    let ty = self.of_param((&p.name, p.span), |s| {
-                        s.default(te, &scope, declared, given)
-                    })?;
-                    Arg::Ty(self.sema.tys.subst(ty, &args))
+                    let default = self.default((i, p, te), declared)?;
+                    self.note_default(&default, (&args, &lifetimes, &lts))?;
+                    Arg::Ty(self.sema.tys.subst(default.ty, &args))
                 }
                 (GenericParam::Const(p), None) if let Some(e) = &p.default => {
-                    let ty = self.const_param_ty(p, declared.mod_id)?;
-                    let scope = scope(self.sema)?;
-                    let c = self.of_param((&p.name, p.span), |s| {
-                        Lower::new(s.sema, &scope).konst(e, ty)
-                    })?;
+                    let c = self.default_const((i, p, e), declared)?;
                     let c: Args = self.sema.tys.subst_args(&[Arg::Const(c)], &args);
                     c[0]
                 }
@@ -840,7 +839,43 @@ impl<'a> Lower<'a> {
             args.push(arg);
             lts.push(self.noted_copy(mark));
         }
+        // Messages leave out an argument that is the default, also if the source has it.
+        for (i, gp) in params.iter().enumerate().take(given.len()) {
+            let _ = match gp {
+                GenericParam::Type(p) if let Some(te) = &p.default => {
+                    self.default((i, p, te), declared).map(|_| ())
+                }
+                GenericParam::Const(p) if let Some(e) = &p.default => {
+                    self.default_const((i, p, e), declared).map(|_| ())
+                }
+                _ => Ok(()),
+            };
+        }
         Ok(args)
+    }
+
+    /// The default `e` of the const parameter `p`, which has the index `i` in `declared`.
+    fn default_const(
+        &mut self,
+        (i, p, e): (usize, &ConstGenericParam, &Expr),
+        declared: Declared<'_>,
+    ) -> Res<Const> {
+        let key = match declared.item {
+            Defaulted::Type(gid) => Some((AdtId::Generic(gid), i)),
+            Defaulted::Trait(_) => None,
+        };
+        if let Some(Arg::Const(known)) = key.and_then(|k| self.sema.tys.defaults.get(&k)) {
+            return Ok(*known);
+        }
+        let ty = self.const_param_ty(p, declared.mod_id)?;
+        let scope = self.sema.scope_of_defaults(declared.item)?;
+        let c = self.of_param((&p.name, p.span), |s| {
+            Lower::new(s.sema, &scope).konst(e, ty)
+        })?;
+        if let Some(key) = key {
+            self.sema.tys.defaults.insert(key, Arg::Const(c));
+        }
+        Ok(c)
     }
 
     fn hole(&mut self) -> Res<Ty> {
@@ -887,7 +922,7 @@ impl<'a> Lower<'a> {
     }
 
     /// Runs `lower` on a part of the declaration of a generic parameter, which cannot need itself.
-    fn of_param<T>(
+    pub(super) fn of_param<T>(
         &mut self,
         (name, at): (&str, Span),
         lower: impl FnOnce(&mut Self) -> Res<T>,
@@ -1098,6 +1133,7 @@ impl<'a> Lower<'a> {
         let name = &tpl.name;
         let of = Generic { kind, name };
         let params = Declared {
+            item: Defaulted::Type(gid),
             generics: &tpl.generics,
             clause: match &tpl.kind {
                 GenericTypeKind::Adt { where_clause, .. } => where_clause,
@@ -1105,9 +1141,7 @@ impl<'a> Lower<'a> {
             },
             mod_id: tpl.mod_id,
         };
-        let args = self.args((of, params), given, Default::default(), |s| {
-            s.type_scope(gid)
-        })?;
+        let args = self.args((of, params), given, Default::default())?;
         match &tpl.kind {
             GenericTypeKind::Alias { .. } => {
                 let ty = self.sema.alias(gid)?;
@@ -1385,6 +1419,7 @@ impl<'a> Lower<'a> {
                     name: &alloc::format!("{trait_name}::{name}"),
                 };
                 let params = Declared {
+                    item: Defaulted::Trait(tid),
                     generics,
                     clause: &[],
                     mod_id: owner,
@@ -1397,8 +1432,7 @@ impl<'a> Lower<'a> {
                 };
                 let given = Given::new(given, at);
                 let lts = alloc::vec![Vec::new(); args.len()];
-                let scope = |s: &mut Sema| Ok(Rc::clone(&s.trait_info(tid)?.scope));
-                self.args((of, params), given, (args, lts), scope)?.into()
+                self.args((of, params), given, (args, lts))?.into()
             }
             _ => Rc::clone(&tr.args),
         };

@@ -18,8 +18,8 @@ use super::dropped::DropTable;
 use super::dyn_traits::Dispatch;
 use super::implied::{AdtRelations, Relations};
 use super::instance::Instances;
-use super::lifetimes::{Lt, Notes};
-use super::lower::{Given, Lower, NotAllowed};
+use super::lifetimes::{Lt, LtTy, Notes};
+use super::lower::{Defaulted, Given, Lower, NotAllowed};
 use super::opaque::Definers;
 use super::positions::Shapes;
 use super::select::Lang;
@@ -420,6 +420,7 @@ pub(crate) struct DefTable {
     pub(super) hidden: HashMap<DefId, Rc<[Ty]>>,
     /// The generic parameters whose types or defaults are being read.
     pub(super) open_params: Vec<Span>,
+    pub(super) defaults: HashMap<(Defaulted, usize), LtTy>,
     pub(super) definers: Option<Rc<Definers>>,
     pub(super) lang: Option<Rc<Lang>>,
     /// Whether a type has no values, from a module.
@@ -1531,6 +1532,14 @@ impl Sema {
     pub(crate) fn alias(&mut self, gid: GenericTypeId) -> Res<Ty> {
         let def = self.def_id(Def::Alias(gid));
         Ok(self.def_info(def)?.sig.ret)
+    }
+
+    /// Where the defaults of the parameters of the item mean something.
+    pub(super) fn scope_of_defaults(&mut self, item: Defaulted) -> Res<Rc<Scope>> {
+        match item {
+            Defaulted::Type(gid) => self.type_scope(gid),
+            Defaulted::Trait(tid) => Ok(Rc::clone(&self.trait_info(tid)?.scope)),
+        }
     }
 
     pub(super) fn type_scope(&mut self, gid: GenericTypeId) -> Res<Rc<Scope>> {

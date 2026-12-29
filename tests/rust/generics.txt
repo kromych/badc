@@ -471,3 +471,55 @@ impl S {
 fn main() {}
 -- error
 4:19 cannot use `Self` in const parameter type
+== the name of a type leaves out arguments that are the defaults
+use std::any::type_name;
+use std::collections::{HashMap, HashSet};
+
+struct Pair<A, B = A, C = Vec<B>>(A, B, C);
+struct Counted<T, const N: usize = 3>([T; N]);
+
+fn show<T>(_: &T) {
+    println!("{}", type_name::<T>().replace("alloc::", "").replace(module_path!(), "own"));
+}
+
+fn main() {
+    show(&HashMap::<u8, u8>::new().len());
+    println!("{}", type_name::<HashMap<u8, u8>>().ends_with("HashMap<u8, u8>"));
+    println!("{}", type_name::<HashSet<u8>>().ends_with("HashSet<u8>"));
+    show(&Pair(1u8, 2u8, vec![3u8]));
+    show(&Pair(1u8, 2u16, vec![3u16]));
+    show(&Pair(1u8, 2u8, 'c'));
+    show(&Counted([1u8; 3]));
+    show(&Counted([1u8; 4]));
+}
+-- prints
+usize
+true
+true
+own::Pair<u8>
+own::Pair<u8, u16>
+own::Pair<u8, u8, char>
+own::Counted<u8>
+own::Counted<u8, 4>
+== a message leaves out arguments that are the defaults
+use std::collections::HashMap;
+
+struct Pair<A, B = A, C = Vec<B>>(A, B, C);
+
+fn main() {
+    let _: HashMap<u8, u8> = 1u8;
+    let _: Pair<u8> = 2u8;
+    let _: Pair<u8, u8, char> = 3u8;
+    let _: Pair<u8, u16> = 4u8;
+    let _: Box<[u8]> = 5u8;
+    let x: u8 = vec![6u16];
+    let y: u8 = Some(HashMap::<u8, Vec<u8>>::new());
+}
+-- errors
+6:30 mismatched types: expected `HashMap<u8, u8>`, found `u8`
+7:23 mismatched types: expected `Pair<u8>`, found `u8`
+8:33 mismatched types: expected `Pair<u8, u8, char>`, found `u8`
+9:28 mismatched types: expected `Pair<u8, u16>`, found `u8`
+10:24 mismatched types: expected `Box<[u8]>`, found `u8`
+11:17 mismatched types: expected `u8`, found `Vec<u16>`
+12:17 mismatched types: expected `u8`, found `Option<HashMap<u8, Vec<u8>>>`

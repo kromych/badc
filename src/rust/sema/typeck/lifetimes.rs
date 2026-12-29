@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use super::super::TraitId;
 use super::super::generics::GenericTypeId;
 use super::defs::{BoundDecls, Def, DefId, Res, Scope};
-use super::lower::{Declared, Generic, Given, Lower};
+use super::lower::{Declared, Defaulted, Generic, Given, Lower};
 use super::positions::nested;
 use super::ty::*;
 use crate::rust::ast::*;
@@ -996,31 +996,49 @@ impl Lower<'_> {
         found
     }
 
-    /// The default `te` of a type parameter, which the declaration `declared` has. Its other
-    /// parameters are replaced in the lifetimes: by `lifetimes`, and by the `types` with the
-    /// lifetimes `args`.
+    /// The default `te` of the type parameter `p`, which has the index `i` in `declared`.
     pub(super) fn default(
         &mut self,
-        te: &TypeExpr,
-        scope: &Rc<Scope>,
+        (i, p, te): (usize, &TypeGenericParam, &TypeExpr),
         declared: Declared<'_>,
+    ) -> Res<LtTy> {
+        let key = (declared.item, i);
+        if let Some(known) = self.sema.defs.defaults.get(&key) {
+            return Ok(known.clone());
+        }
+        let default = self.of_param((&p.name, p.span), |s| {
+            let scope = s.sema.scope_of_defaults(declared.item)?;
+            let mut lower = Lower::new(s.sema, &scope);
+            let mut notes = Notes::new(Elided::Never(Never::Bound));
+            notes.declare(&declared.generics.lifetimes, &mut lower.sema.tys);
+            lower.notes = Some(Box::new(notes));
+            let ty = lower.ty(te)?;
+            let lts = lower.notes.map_or_else(Vec::new, |n| n.list).into();
+            Ok(LtTy { ty, lts })
+        })?;
+        if let Defaulted::Type(gid) = declared.item {
+            let id = AdtId::Generic(gid);
+            self.sema.tys.defaults.insert((id, i), Arg::Ty(default.ty));
+        }
+        self.sema.defs.defaults.insert(key, default.clone());
+        Ok(default)
+    }
+
+    /// Notes the lifetimes of a default: `lifetimes`, and in the `types` those in `args`.
+    pub(super) fn note_default(
+        &mut self,
+        default: &LtTy,
         (types, lifetimes, args): (&[Arg], &[Found], &[Vec<Lt>]),
-    ) -> Res<Ty> {
-        let mut lower = Lower::new(self.sema, scope);
-        if self.notes.is_some() {
-            let mut n = Notes::new(Elided::Never(Never::Bound));
-            n.declare(&declared.generics.lifetimes, &mut lower.sema.tys);
-            lower.notes = Some(Box::new(n));
-        }
-        let ty = lower.ty(te)?;
-        if let (Some(of_default), Some(n)) = (lower.notes, &mut self.notes) {
-            let lifetimes: Vec<Lt> = lifetimes.iter().map(|f| n.here(*f)).collect();
-            let shape = self.sema.places(ty)?;
-            let depths = |i: u32| self.sema.depths_of(types[i as usize]);
-            let filled = shape.fill(&of_default.list, &lifetimes, args, depths, |lt| lt);
-            n.list.extend(filled);
-        }
-        Ok(ty)
+    ) -> Res<()> {
+        let Some(n) = &mut self.notes else {
+            return Ok(());
+        };
+        let lifetimes: Vec<Lt> = lifetimes.iter().map(|f| n.here(*f)).collect();
+        let shape = self.sema.places(default.ty)?;
+        let depths = |i: u32| self.sema.depths_of(types[i as usize]);
+        let filled = shape.fill(&default.lts, &lifetimes, args, depths, |lt| lt);
+        n.list.extend(filled);
+        Ok(())
     }
 
     /// Replaces the noted lifetimes of the arguments of an alias, which begin at `mark`, by those

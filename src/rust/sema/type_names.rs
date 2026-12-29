@@ -139,15 +139,21 @@ impl Sema {
     ) -> Res<String> {
         let mut shown = declared.params.len().min(args.len() - parents);
         while let Some(last) = shown.checked_sub(1) {
+            let mut lower = Lower::new(self, scope);
             let default = match &declared.params[last] {
-                GenericParam::Type(p) => p.default.as_ref(),
-                GenericParam::Const(_) => None,
+                GenericParam::Type(p) if let Some(te) = &p.default => {
+                    let ty = lower.ty(te)?;
+                    // One that depends on parameters can have no value yet.
+                    self.instance_ty(ty, args).ok().map(Arg::Ty)
+                }
+                GenericParam::Const(p) if let Some(e) = &p.default => {
+                    let c = lower.const_default(p, e)?;
+                    let c: Args = self.tys.subst_args(&[Arg::Const(c)], args);
+                    Some(c[0])
+                }
+                _ => None,
             };
-            let Some(default) = default else { break };
-            let default = Lower::new(self, scope).ty(default)?;
-            // One that depends on parameters can have no value yet.
-            let default = self.instance_ty(default, args).ok();
-            if default.is_none() || args[parents + last].ty() != default {
+            if default != Some(args[parents + last]) {
                 break;
             }
             shown = last;

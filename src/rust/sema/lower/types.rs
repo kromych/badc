@@ -32,10 +32,11 @@ impl Sema {
             return Ok(id);
         }
         let ty_args: Args = self.args_of(&key.1).into();
+        let shown = self.tys.shown_args(AdtId::Generic(gid), &ty_args);
         let ty = self.tys.mk(TyKind::Adt(AdtId::Generic(gid), ty_args));
         self.check_nesting(ty)?;
         let decl = &self.generic_types[gid.0 as usize];
-        let mut name = self.format_mono_name(&decl.name, &key.1);
+        let mut name = self.format_mono_name(&decl.name, &key.1[..shown]);
         if name.len() > MAX_NAME {
             // The number tells it from others with the same beginning.
             name = format!("{}<#{}>", decl.name, self.types.len());

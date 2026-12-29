@@ -2059,6 +2059,8 @@ impl HirBlock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HirAsmReg {
     Reg,
+    /// One of the registers of x86-64 whose second byte has a name.
+    Abcd,
     Fp,
     FpLimit(u8),
     FixedGp(u8),

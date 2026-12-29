@@ -2013,8 +2013,8 @@ impl Compiler {
             operand_exprs.push(e);
             operand_names.push(op_name);
             let early_clobber = asm::asm_early_clobber(cstr);
-            let fp_regs = simd_reg.map_or_else(
-                || asm::asm_fp_regs(self.target, constraint, cstr),
+            let regs = simd_reg.map_or_else(
+                || asm::asm_register_mask(self.target, constraint, cstr),
                 |r| 1 << r,
             );
             operands.push(AsmOperand {
@@ -2028,7 +2028,7 @@ impl Compiler {
                 value: scalar_fp && !stores_back,
                 volatile_object,
                 early_clobber,
-                fp_regs,
+                regs,
             });
             if is_output {
                 n_outputs += 1;

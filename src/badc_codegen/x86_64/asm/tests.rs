@@ -1333,7 +1333,7 @@ fn assign_fp_operands_to_xmm() {
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs: 0,
+        regs: 0,
     };
     // `x` operands take xmm0, xmm1, ... from a file independent of the GPRs,
     // so a mixed GP + xmm operand list assigns each from its own pool.
@@ -1369,7 +1369,7 @@ fn clobbered_gp_registers_are_excluded_from_the_operand_pool() {
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs: 0,
+        regs: 0,
     };
     // SysV pool order is rax(0) rcx(1) rdx(2) rsi(6) rdi(7) r8(8) r9(9)
     // r10(10) r11(11) rbx(3) r12(12) r13(13) r14(14) r15(15). With
@@ -1422,7 +1422,7 @@ fn register_or_immediate_operands_take_a_register_only_without_a_constant() {
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs: 0,
+        regs: 0,
     };
     let any = C::RegOrImm {
         reg: None,
@@ -1462,7 +1462,7 @@ fn direct_memory_operands_take_no_register() {
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs: 0,
+        regs: 0,
     };
     let ops = [op(C::Mem), op(C::Mem), op(C::Reg)];
     let t = crate::badc_codegen::target::Target::LinuxX64;
@@ -2095,7 +2095,7 @@ fn an_input_can_have_a_register_that_is_overwritten_late() {
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs: 0,
+        regs: 0,
     };
     let t = crate::badc_codegen::target::Target::LinuxX64;
     let assign = |ops: &[AsmOperand], late| {
@@ -2113,4 +2113,58 @@ fn an_input_can_have_a_register_that_is_overwritten_late() {
     seven[6] = op(C::Fixed(11), false);
     let got = assign(&seven, all).unwrap();
     assert_eq!(got, [3, 12, 13, 14, 15, 10, 11].map(Some));
+}
+
+/// `Q` is one of the registers whose second byte has a name.
+#[test]
+fn an_operand_can_need_a_register_with_a_named_second_byte() {
+    use crate::badc_codegen::asm::{X86_ABCD, asm_register_mask, parse_asm_constraint};
+    use crate::badc_codegen::ir::{AsmConstraint as C, AsmOperand};
+    use crate::badc_codegen::target::Target;
+    let t = Target::LinuxX64;
+    let of = |cstr: &str| {
+        let (constraint, _) = parse_asm_constraint(cstr, cstr.starts_with('='), 0, true).unwrap();
+        (constraint, asm_register_mask(t, constraint, cstr))
+    };
+    assert_eq!(of("Q"), (C::Reg, X86_ABCD));
+    assert_eq!(of("=&Q"), (C::Reg, X86_ABCD));
+    assert_eq!(of("Qm"), (C::Reg, X86_ABCD));
+    assert_eq!(
+        of("Qi"),
+        (
+            C::RegOrImm {
+                reg: None,
+                imm: 'i'
+            },
+            X86_ABCD
+        )
+    );
+    assert_eq!(of("Qr"), (C::Reg, 0));
+    assert_eq!(of("q"), (C::Reg, 0));
+    let op = |constraint, regs| AsmOperand {
+        constraint,
+        is_output: false,
+        is_rw: false,
+        width: 4,
+        seg: crate::badc_codegen::ir::AsmSeg::None,
+        static_arg: false,
+        value: false,
+        volatile_object: false,
+        early_clobber: false,
+        regs,
+    };
+    let assign = |ops: &[AsmOperand], clobbered| {
+        assign_operand_regs(ops, clobbered, 0, (0, 0), &|_| None, &|_| false, t)
+    };
+    // It chooses first, and any other operand takes what is left.
+    let ops = [
+        op(C::Reg, 0),
+        op(C::Fixed(0), 0),
+        op(C::Reg, X86_ABCD),
+        op(C::Reg, 0),
+    ];
+    let got = assign(&ops, 0).unwrap();
+    assert_eq!(got, [2, 0, 1, 6].map(Some));
+    assert_eq!(assign(&ops[2..3], 0b0111).unwrap(), [Some(3)]);
+    assert!(assign(&ops[2..3], 0b1111).is_err());
 }

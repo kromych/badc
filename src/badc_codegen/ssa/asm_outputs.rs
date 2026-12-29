@@ -276,7 +276,7 @@ mod tests {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_regs: 0,
+            regs: 0,
         }
     }
 

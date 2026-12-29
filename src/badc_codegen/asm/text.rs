@@ -1072,7 +1072,7 @@ mod asm_noop_tests {
                     value: false,
                     volatile_object: false,
                     early_clobber: false,
-                    fp_regs: 0,
+                    regs: 0,
                 })
                 .collect(),
             clobber_regs: 0x8,

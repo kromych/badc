@@ -284,6 +284,7 @@ impl Asm {
     ) -> Res<Option<Reg>> {
         let general = match register.number {
             Some(n) => HirAsmReg::FixedGp(n),
+            None if register.class == Class::RegAbcd => HirAsmReg::Abcd,
             None => HirAsmReg::Reg,
         };
         let vector = match register.number {
@@ -292,7 +293,6 @@ impl Asm {
             None => HirAsmReg::Fp,
         };
         let (reg, mask) = match register.class {
-            // TODO(#3542): `reg_abcd` has four registers.
             Class::Reg | Class::RegAbcd | Class::RegByte => (general, None),
             Class::Xmm | Class::Ymm | Class::Zmm | Class::Vreg | Class::VregLow16 => (vector, None),
             Class::Kreg if bytes.is_none() && register.number.is_some() => return Ok(None),
@@ -314,7 +314,7 @@ impl Asm {
 
 fn whole_register(reg: HirAsmReg) -> TypeId {
     match reg {
-        HirAsmReg::Reg | HirAsmReg::FixedGp(_) => TY_U64,
+        HirAsmReg::Reg | HirAsmReg::Abcd | HirAsmReg::FixedGp(_) => TY_U64,
         HirAsmReg::Fp | HirAsmReg::FpLimit(_) | HirAsmReg::FixedFp(_) => TY_U128,
     }
 }

@@ -44,11 +44,11 @@ pub(crate) fn constraint_class(
 }
 
 /// The SIMD registers an `Fp` operand of constraint `cstr` may take, as
-/// [`crate::badc_codegen::ir::AsmOperand::fp_regs`] holds them.
-pub(crate) fn fp_regs(target: Target, constraint: AsmConstraint, cstr: &str) -> u32 {
+/// [`crate::badc_codegen::ir::AsmOperand::regs`] holds them.
+pub(crate) fn regs(target: Target, constraint: AsmConstraint, cstr: &str) -> u32 {
     match named_register(target, cstr) {
         Some(Some((0, fpr))) if constraint == AsmConstraint::Fp => fpr,
-        _ => crate::badc_codegen::asm::asm_fp_regs(target, constraint, cstr),
+        _ => crate::badc_codegen::asm::asm_register_mask(target, constraint, cstr),
     }
 }
 

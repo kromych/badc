@@ -956,23 +956,26 @@ pub fn assign_operand_regs(
         &SYSV_POOL
     };
     let pool_mask = pool.iter().fold(0, |mask, r| mask | 1 << r);
-    for (i, op) in operands.iter().enumerate() {
-        let pooled = match op.constraint {
-            C::Reg | C::Flags(_) => true,
-            C::Mem => !mem_direct(i),
-            C::RegOrImm { reg: None, imm } => !takes_imm(i, imm),
-            _ => false,
-        };
-        if pooled {
-            let r = pool
-                .iter()
-                .copied()
-                .find(|&r| !used[r as usize])
-                .or_else(|| take_late_register(op, &mut late.0, pool_mask))
-                .ok_or_else(|| String::from("inline asm: out of registers for operands"))?;
-            used[r as usize] = true;
-            assigned[i] = Some(r);
-        }
+    let allowed = |i: usize| match operands[i].regs {
+        0 => pool_mask,
+        some => some & pool_mask,
+    };
+    let is_pooled = |i: &usize| match operands[*i].constraint {
+        C::Reg | C::Flags(_) => true,
+        C::Mem => !mem_direct(*i),
+        C::RegOrImm { reg: None, imm } => !takes_imm(*i, imm),
+        _ => false,
+    };
+    let mut pooled: Vec<usize> = (0..operands.len()).filter(is_pooled).collect();
+    // Those with few registers to choose from choose first.
+    pooled.sort_by_key(|&i| allowed(i).count_ones());
+    for i in pooled {
+        let is_free = |r: &u8| !used[*r as usize] && allowed(i) & (1 << r) != 0;
+        let r = (pool.iter().copied().find(is_free))
+            .or_else(|| take_late_register(&operands[i], &mut late.0, allowed(i)))
+            .ok_or_else(|| String::from("inline asm: out of registers for operands"))?;
+        used[r as usize] = true;
+        assigned[i] = Some(r);
     }
     // `x` operands take an XMM register (xmm0..15), `Yz` and a named register
     // theirs. The GP and XMM files are independent, so a number here does not

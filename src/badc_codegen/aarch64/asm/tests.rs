@@ -167,7 +167,7 @@ fn clobber_names_and_avoidance() {
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs: 0,
+        regs: 0,
     };
     // With x0 and x2 clobbered, three GP operands take x1, x3, x4.
     let gp = [op(C::Reg), op(C::Reg), op(C::Reg)];
@@ -1523,7 +1523,7 @@ fn assign_mem_base_operands() {
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs: 0,
+        regs: 0,
     };
     // The LL/SC operand shape `=&r, =&r, +Q, r`: the `Q` operand takes a
     // pool register for its address, like `m`.
@@ -1552,7 +1552,7 @@ fn assign_honors_fixed_registers() {
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs: 0,
+        regs: 0,
     };
     // A register-asm operand keeps its register; the pool operand
     // avoids it.
@@ -1583,7 +1583,7 @@ fn assign_honors_fixed_registers() {
 #[test]
 fn assign_simd_operands_honor_their_class() {
     use crate::badc_codegen::ir::{AsmConstraint, AsmOperand};
-    let op = |fp_regs| AsmOperand {
+    let op = |regs| AsmOperand {
         constraint: AsmConstraint::Fp,
         is_output: false,
         is_rw: false,
@@ -1593,7 +1593,7 @@ fn assign_simd_operands_honor_their_class() {
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs,
+        regs,
     };
     let nine = [op(0xffff); 9];
     let got = assign_operand_regs(&nine, 0, 0, (0, 0), 0xffff, &|_| None).unwrap();
@@ -1616,7 +1616,7 @@ fn assign_simd_operands_honor_their_class() {
 #[test]
 fn an_input_can_have_a_register_that_is_overwritten_late() {
     use crate::badc_codegen::ir::{AsmConstraint as C, AsmOperand};
-    let op = |constraint, is_output, fp_regs| AsmOperand {
+    let op = |constraint, is_output, regs| AsmOperand {
         constraint,
         is_output,
         is_rw: false,
@@ -1626,7 +1626,7 @@ fn an_input_can_have_a_register_that_is_overwritten_late() {
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs,
+        regs,
     };
     let assign = |ops: &[AsmOperand], late| {
         assign_operand_regs(ops, 0x4003_ffff, u32::MAX, late, 0xffff, &|_| None)

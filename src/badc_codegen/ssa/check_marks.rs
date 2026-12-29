@@ -88,7 +88,7 @@ fn comparison(value: ValueId, kind: LoadKind, arch: &str) -> Option<Inst> {
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs: 0,
+        regs: 0,
     };
     Some(Inst::InlineAsm {
         asm: Box::new(AsmBlock {

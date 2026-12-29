@@ -126,10 +126,10 @@ pub struct AsmOperand {
     /// `&` output: the template writes it before it has read every input,
     /// so it may not share a register with one.
     pub early_clobber: bool,
-    /// The SIMD registers an `Fp` operand may take, as a mask over the FP
-    /// register file: AArch64 `x` / `y` the first 16 / 8, x86 `Yz` and a
-    /// named register one; 0 for any.
-    pub fp_regs: u32,
+    /// The registers of its file that an operand may take, as a mask: for an
+    /// `Fp` one AArch64 `x` / `y` the first 16 / 8, x86 `Yz` and a named
+    /// register one; for a general one x86 `Q` four; 0 for any.
+    pub regs: u32,
 }
 
 /// A parsed GNU C extended-asm statement (`asm(template : outputs :

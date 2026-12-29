@@ -1,6 +1,7 @@
 //! Control flow, aggregate initializers, binary/cast ops, and inline asm lowering.
 
 use super::*;
+use crate::badc_codegen::asm::X86_ABCD;
 use crate::badc_codegen::op::VaArgDesc;
 use crate::rust::irgen::CSig;
 
@@ -1261,9 +1262,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     (*reg, *ty)
                 }
             };
-            // The mask of `AsmOperand::fp_regs`.
-            let (constraint, fp_regs) = match reg {
+            // `AsmOperand::regs`.
+            let (constraint, regs) = match reg {
                 HirAsmReg::Reg => (AsmConstraint::Reg, 0),
+                HirAsmReg::Abcd => (AsmConstraint::Reg, X86_ABCD),
                 // The code around the template uses these two.
                 HirAsmReg::FixedGp(16 | 17) if is_a64 => (AsmConstraint::Reg, 0),
                 HirAsmReg::FixedGp(r) => (AsmConstraint::Fixed(r), 0),
@@ -1352,7 +1354,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 value: false,
                 volatile_object: false,
                 early_clobber: !late,
-                fp_regs,
+                regs,
             });
         }
 

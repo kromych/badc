@@ -795,7 +795,7 @@ mod tests {
                     value: false,
                     volatile_object: false,
                     early_clobber: false,
-                    fp_regs: 0,
+                    regs: 0,
                 }],
                 clobber_regs: 0,
                 clobber_fp_regs: 0,
@@ -1044,7 +1044,7 @@ mod tests {
                     value: false,
                     volatile_object: false,
                     early_clobber: false,
-                    fp_regs: 0,
+                    regs: 0,
                 })
                 .collect()
         };

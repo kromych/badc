@@ -327,7 +327,7 @@ fn sp_block(template: &str) -> crate::badc_codegen::ir::AsmBlock {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_regs: 0,
+            regs: 0,
         })
         .collect(),
         clobber_regs: 0,
@@ -722,11 +722,11 @@ fn aarch64_q_memory_constraint_covers_the_offsettable_forms() {
             "`{c}` on aarch64"
         );
     }
-    // The x86 `Q` is the legacy high-byte register class, not memory; the
-    // `Qo` spelling has no x86 meaning and stays unrecognized.
+    // On x86 `Q` is a class of registers, and one of them is taken although
+    // `Qo` admits memory too.
     assert_eq!(
         crate::badc_codegen::asm::parse_asm_constraint("Qo", false, 0, true).map(|(k, _)| k),
-        None,
+        Some(AsmConstraint::Reg),
     );
 }
 

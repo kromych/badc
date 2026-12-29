@@ -766,3 +766,25 @@ fn main() {
 -- wasm lacks aarch64 and x86-64
 -- prints
 (2.5, 36)
+== a register whose second byte has a name
+#[cfg(target_arch = "x86_64")]
+fn second_byte(x: u32, a: u32, c: u32, d: u32) -> u32 {
+    let r: u32;
+    unsafe {
+        std::arch::asm!(
+            // No register of an instruction with such a byte is one of r8 to r15.
+            "movzx edi, {x:h}", "add edi, eax", "add edi, ecx",
+            out("edi") r, x = in(reg_abcd) x, in("eax") a, in("ecx") c, options(pure, nomem, nostack),
+        );
+    }
+    r + d
+}
+#[cfg(not(target_arch = "x86_64"))]
+fn second_byte(x: u32, a: u32, c: u32, d: u32) -> u32 {
+    (x >> 8 & 255) + a + c + d
+}
+fn main() {
+    println!("{:#x}", second_byte(0x123456, 0x100, 0x2000, 0x30000));
+}
+-- prints
+0x32134

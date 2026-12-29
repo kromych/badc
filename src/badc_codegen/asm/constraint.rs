@@ -198,8 +198,7 @@ pub fn parse_asm_constraint(
     // AArch64 `Q`: a base-register-only memory operand. `Qo` / `Qm` broaden
     // it with the offsettable / any-memory classes; the operand's address is
     // captured into the base register and rendered `[xN]` for every form, so
-    // all map alike. The x86 `Q` (the legacy high-byte register class) is
-    // not modeled.
+    // all map alike.
     if !is_x86 && body.contains('Q') && body.bytes().all(|c| matches!(c, b'Q' | b'o' | b'm')) {
         return Some((AsmConstraint::MemBase, is_rw));
     }
@@ -266,8 +265,12 @@ pub fn parse_asm_constraint(
     // A memory-only constraint (`m`, `=m`, `+m`): the operand is accessed
     // through a memory reference. `g` / `rm` also permit memory but prefer a
     // register, which the register path below handles.
+    // A general-register alternative subsumes any specific-register or FP
+    // letter alongside it: `"rax"` is the multi-alternative r|a|x, not a
+    // register name, and any GP register may satisfy it.
+    let has_general = body.contains(['r', 'q', 'g']) || is_x86 && body.contains('Q');
     if body.contains('m')
-        && !body.contains(['r', 'q', 'g'])
+        && !has_general
         && !has_imm
         && !body
             .chars()
@@ -275,10 +278,6 @@ pub fn parse_asm_constraint(
     {
         return Some((AsmConstraint::Mem, is_rw));
     }
-    // A general-register alternative subsumes any specific-register or FP
-    // letter alongside it: `"rax"` is the multi-alternative r|a|x, not a
-    // register name, and any GP register may satisfy it.
-    let has_general = body.contains(['r', 'q', 'g']);
     let has_reg = has_general || body.contains('m');
     // A specific-register letter (possibly combined with `i` as in `ci`: the
     // value takes that register, or an immediate). Only an input can be an
@@ -464,11 +463,17 @@ pub fn asm_early_clobber(cstr: &str) -> bool {
         .any(|c| c == '&')
 }
 
-/// The SIMD registers an `Fp` operand of constraint `cstr` may take, as
-/// [`AsmOperand::fp_regs`] holds them: AArch64 `x` / `y` v0-v15 / v0-v7, x86
-/// `Yz` xmm0; 0 for any, as `w` beside the AArch64 classes takes.
-pub fn asm_fp_regs(target: Target, constraint: AsmConstraint, cstr: &str) -> u32 {
+/// The registers an operand of constraint `cstr` may take, as
+/// [`AsmOperand::regs`] holds them: AArch64 `x` / `y` v0-v15 / v0-v7, x86
+/// `Yz` xmm0 and `Q` a, b, c, and d; 0 for any, as `w` beside the AArch64
+/// classes takes, and `r` beside `Q`.
+pub fn asm_register_mask(target: Target, constraint: AsmConstraint, cstr: &str) -> u32 {
     match constraint {
+        AsmConstraint::Reg | AsmConstraint::RegOrImm { reg: None, .. }
+            if !target.is_aarch64() && cstr.contains('Q') && !cstr.contains(['r', 'q', 'g']) =>
+        {
+            X86_ABCD
+        }
         AsmConstraint::Fp if !target.is_aarch64() => u32::from(cstr.contains("Yz")),
         AsmConstraint::Fp if !cstr.contains('w') => {
             if cstr.contains('x') {
@@ -513,6 +518,9 @@ impl AsmClobbers {
     }
 }
 
+/// rax, rcx, rdx, and rbx, the second byte of which has a name.
+pub const X86_ABCD: u32 = 0b1111;
+
 /// One of the registers `allowed` for an input for which no other one is free, out of `late`:
 /// those that the template overwrites only after it has read its inputs and that no operand has.
 /// The last ones come first, as templates name the first ones.
@@ -527,7 +535,7 @@ pub(crate) fn take_late_register(operand: &AsmOperand, late: &mut u32, allowed: 
 }
 
 /// Give each `Fp` operand a SIMD register of `file` that its
-/// [`AsmOperand::fp_regs`] admits and `used` leaves free, the most restricted
+/// [`AsmOperand::regs`] admits and `used` leaves free, the most restricted
 /// operands first; `file` is the registers the backend gives operands. An
 /// input can have one of `late` ([`take_late_register`]).
 pub(crate) fn assign_fp_operands(
@@ -537,7 +545,7 @@ pub(crate) fn assign_fp_operands(
     mut late: u32,
     assigned: &mut [Option<u8>],
 ) -> Result<(), String> {
-    let allowed = |i: usize| match operands[i].fp_regs {
+    let allowed = |i: usize| match operands[i].regs {
         0 => file,
         m => m,
     };
@@ -550,8 +558,8 @@ pub(crate) fn assign_fp_operands(
         let found = (0..32u8).find(free);
         let shared = || take_late_register(&operands[i], &mut late, allowed(i) & file);
         let Some(r) = found.or_else(shared) else {
-            let named = operands[i].fp_regs.count_ones() == 1;
-            return Err(match operands[i].fp_regs.trailing_zeros() {
+            let named = operands[i].regs.count_ones() == 1;
+            return Err(match operands[i].regs.trailing_zeros() {
                 r if named && file & (1 << r) == 0 => {
                     alloc::format!("inline asm: SIMD register {r} cannot hold an operand")
                 }

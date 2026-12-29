@@ -766,16 +766,17 @@ pub(super) fn bound_shape(
         fp_named: 0,
     };
     for (i, op) in asm.operands.iter().enumerate() {
-        if op.seg != AsmSeg::None {
+        // A segment-qualified operand, or one that needs one of some general registers.
+        if op.seg != AsmSeg::None || op.regs != 0 && op.constraint != C::Fp {
             return None;
         }
-        if op.fp_regs != 0 {
+        if op.regs != 0 {
             let is_input = !op.is_output && op.value && op.width >= 16 && !op.static_arg;
             let taken = asm.clobber_fp_regs | fixed.fpr | shape.fp_named;
-            if !is_input || op.fp_regs.count_ones() != 1 || taken & op.fp_regs != 0 {
+            if !is_input || op.regs.count_ones() != 1 || taken & op.regs != 0 {
                 return None;
             }
-            shape.fp_named |= op.fp_regs;
+            shape.fp_named |= op.regs;
             continue;
         }
         if op.is_output {
@@ -890,7 +891,7 @@ pub(crate) fn asm_site_bound_values(
     );
     for (op, &a) in asm.operands.iter().zip(args) {
         if !op.is_output && !op.static_arg && !matches!(op.constraint, C::Imm) {
-            out.push((a, gpr | scratch, fpr & !op.fp_regs));
+            out.push((a, gpr | scratch, fpr & !op.regs));
         } else if op.is_output && op.is_rw {
             out.push((a, scratch, 0));
         }
@@ -996,7 +997,7 @@ pub(super) fn plan_bound_operands(
         });
     }
     for &i in &inputs {
-        let named = asm.operands[i].fp_regs;
+        let named = asm.operands[i].regs;
         op_reg[i] = Some(match at(i) {
             r if named != 0 => {
                 let own = named.trailing_zeros() as u8;
@@ -1089,7 +1090,7 @@ pub(crate) fn asm_hints(
     }
     let op_reg = if asm_binds_directly(func, asm, args, fixed, target) {
         let named = |regs: u32| (regs != 0).then_some(regs.trailing_zeros() as u8);
-        asm.operands.iter().map(|op| named(op.fp_regs)).collect()
+        asm.operands.iter().map(|op| named(op.regs)).collect()
     } else {
         match asm_operand_regs(func, asm, args, fixed, target) {
             Ok(regs) => regs,

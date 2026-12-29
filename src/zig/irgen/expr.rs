@@ -1631,7 +1631,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let early_clobber = crate::badc_codegen::asm::asm_early_clobber(&out.constraint);
             let constraint = crate::zig::asm::constraint_class(target, &out.constraint, true, idx)
                 .unwrap_or(AsmConstraint::Reg);
-            let fp_regs = crate::zig::asm::fp_regs(target, constraint, &out.constraint);
+            let regs = crate::zig::asm::regs(target, constraint, &out.constraint);
             let addr = if let Some(tgt) = &out.target {
                 self.lower_lvalue(tgt)
             } else {
@@ -1655,7 +1655,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 value: false,
                 volatile_object: false,
                 early_clobber,
-                fp_regs,
+                regs,
             });
             args.push(addr);
         }
@@ -1665,7 +1665,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let constraint =
                 crate::zig::asm::constraint_class(target, &inp.constraint, false, outputs.len())
                     .unwrap_or(AsmConstraint::Reg);
-            let fp_regs = crate::zig::asm::fp_regs(target, constraint, &inp.constraint);
+            let regs = crate::zig::asm::regs(target, constraint, &inp.constraint);
             let class = crate::badc_codegen::asm::asm_constraint_class(&operands, constraint);
             let (width, scalar_fp) = self.asm_operand_width(&inp.constraint, class, inp.expr.ty);
             let val = if matches!(constraint, AsmConstraint::Mem | AsmConstraint::MemBase) {
@@ -1691,7 +1691,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 value: scalar_fp,
                 volatile_object: false,
                 early_clobber: false,
-                fp_regs,
+                regs,
             });
             args.push(val);
         }

@@ -262,6 +262,7 @@ pub fn analyze_graph(mut graph: CrateGraph, opts: &CompileOptions) -> Result<Hir
         freestanding: opts.freestanding,
         overflow_checks: opts.debug_assertions,
         unwinds: opts.unwinds(),
+        features: available(opts.target, &opts.extensions, opts.no_fp_regs),
     };
     let sources = Rc::clone(&graph.sources);
     graph.drop_unused();

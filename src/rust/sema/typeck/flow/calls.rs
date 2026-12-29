@@ -266,7 +266,13 @@ impl Builder<'_, '_> {
                     self.leave();
                     self.join(&[start, self.at]);
                 }
-                AsmOperandKind::Const(_) | AsmOperandKind::Sym(_) => {}
+                AsmOperandKind::Sym(e) => {
+                    // The code gets the address of a static, not its value.
+                    if let Some(Value::Fn(..)) = self.out.values.get(&expr_key(e)) {
+                        self.consume(e)?;
+                    }
+                }
+                AsmOperandKind::Const(_) => {}
             }
         }
         let mut written = written.into_iter();

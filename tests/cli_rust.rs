@@ -1260,6 +1260,42 @@ fn status() -> i32 {
 }
 
 #[test]
+fn rust_test_of_a_function_that_is_none() {
+    let dir = TempDir::new("badc-cli-rust-no-test");
+    let src = dir.join("prog.rs");
+    let cases = [
+        (
+            "fn a(_: u8) {}",
+            "functions used as tests can not have any arguments",
+        ),
+        (
+            "fn a<T>() {}",
+            "can not have any non-lifetime generic parameters",
+        ),
+        (
+            "#[should_panic] fn a() -> Result<(), u8> { Ok(()) }",
+            "functions using `#[should_panic]` must return `()`",
+        ),
+        (
+            "#[unsafe(naked)] extern \"C\" fn a() { std::arch::naked_asm!(\"ret\") }",
+            "cannot use `#[unsafe(naked)]` with testing attributes",
+        ),
+    ];
+    for (function, message) in cases {
+        std::fs::write(&src, format!("#[test] {function}\n")).unwrap();
+        let mut cmd = badc();
+        cmd.args(["--edition", "2024", "--rust-test", "-o"]);
+        let out = cmd.arg(exe_path(&dir, "prog")).arg(&src).output();
+        let out = out.expect("badc");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(message),
+            "{function}: {err}"
+        );
+    }
+}
+
+#[test]
 fn rust_test_should_panic_ignore_and_result() {
     let dir = TempDir::new("badc-cli-rust-test-attrs");
     let src = dir.join("attrs.rs");

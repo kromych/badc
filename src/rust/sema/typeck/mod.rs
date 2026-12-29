@@ -1,6 +1,7 @@
 //! Type checking of function bodies. A body is checked once, with the type parameters of the
 //! function abstract, and lowered for each instance with the types found here.
 
+mod assembly;
 pub(crate) mod body;
 mod borrows;
 pub(crate) mod capture;

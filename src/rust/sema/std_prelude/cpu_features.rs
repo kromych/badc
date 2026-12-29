@@ -146,12 +146,14 @@ mod __cpu_features {
     /// EAX, EBX, ECX, and EDX of CPUID.
     #[cfg(target_arch = "x86_64")]
     fn cpuid(leaf: u32, part: u32) -> [u32; 4] {
-        let (eax, ebx, ecx, edx);
+        let (eax, ebx, ecx, edx): (u32, u64, u32, u32);
         unsafe {
-            crate::arch::asm!("cpuid", inout("eax") leaf => eax, out("ebx") ebx,
-                inout("ecx") part => ecx, out("edx") edx, options(nostack, preserves_flags));
+            // No operand can be in rbx.
+            crate::arch::asm!("mov {ebx}, rbx", "cpuid", "xchg {ebx}, rbx", ebx = out(reg) ebx,
+                inout("eax") leaf => eax, inout("ecx") part => ecx, out("edx") edx,
+                options(nostack, preserves_flags));
         }
-        [eax, ebx, ecx, edx]
+        [eax, ebx as u32, ecx, edx]
     }
 
     /// The parts of the state that the system saves, as XCR0 says.

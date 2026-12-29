@@ -1,6 +1,7 @@
 //! End-to-end tests of the Rust frontend, organized by feature domain.
 
 mod arithmetic;
+mod assembly;
 mod core_lang;
 mod debugging;
 mod detection;

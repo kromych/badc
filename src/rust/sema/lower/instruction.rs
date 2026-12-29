@@ -14,6 +14,7 @@
 //! `1..=8`, or one of the names in [`Constant::check`]. `{4 * N:0..=3}` is four times `N`.
 
 use super::super::asm::Asm;
+use super::super::registers::Class;
 use super::super::typeck::ty::{Arg, Const};
 use super::*;
 use crate::badc_codegen::simd;
@@ -64,13 +65,13 @@ impl Constant<'_> {
     fn text(&self) -> String {
         match (self.kind, self.value) {
             ("rounding" | "sae" | "wide_sae", 4) => String::new(),
-            ("sae" | "wide_sae", _) => ", {{sae}}".into(),
+            ("sae" | "wide_sae", _) => ", {sae}".into(),
             ("rounding", n) => {
                 let mode = ["rn", "rd", "ru", "rz"][n as usize & 3];
-                alloc::format!(", {{{{{mode}-sae}}}}")
+                alloc::format!(", {{{mode}-sae}}")
             }
             // The conversion to half precision has its mode in the immediate.
-            ("half", n @ 8..) => alloc::format!(", {{{{sae}}}}, {}", n & 7),
+            ("half", n @ 8..) => alloc::format!(", {{sae}}, {}", n & 7),
             ("half", n) => alloc::format!(", {n}"),
             // A count beyond the width is like any other one.
             ("count", n) => alloc::format!("{}", n.min(255)),
@@ -101,18 +102,18 @@ impl Names {
 }
 
 /// The class of the registers for the operand `name` of the template, whose type has the name `ty`.
-fn register_of(template: &str, name: &str, ty: &str, is_arm: bool) -> &'static str {
+fn register_of(template: &str, name: &str, ty: &str, is_arm: bool) -> Class {
     let is_float = matches!(ty, "f32" | "f64");
     match ty {
-        _ if is_arm && !is_float && !ty.ends_with("_t") => "reg",
+        _ if is_arm && !is_float && !ty.ends_with("_t") => Class::Reg,
         // An instruction takes a lane of 16 bits from the first sixteen registers.
-        _ if is_arm && template.contains(&alloc::format!("{{{name}:v}}.h[")) => "vreg_low16",
-        _ if is_arm => "vreg",
-        _ if ty.starts_with("__mmask") => "kreg",
-        _ if ty.starts_with("__m256") => "ymm_reg",
-        _ if ty.starts_with("__m512") => "zmm_reg",
-        _ if ty.starts_with("__m128") || is_float => "xmm_reg",
-        _ => "reg",
+        _ if is_arm && template.contains(&alloc::format!("{{{name}:v}}.h[")) => Class::VregLow16,
+        _ if is_arm => Class::Vreg,
+        _ if ty.starts_with("__mmask") => Class::Kreg,
+        _ if ty.starts_with("__m256") => Class::Ymm,
+        _ if ty.starts_with("__m512") => Class::Zmm,
+        _ if ty.starts_with("__m128") || is_float => Class::Xmm,
+        _ => Class::Reg,
     }
 }
 
@@ -270,11 +271,12 @@ impl Lowerer<'_> {
         }
         // The first operand that is a register, and whether it is one of its own.
         let mut first: Option<(&str, bool)> = None;
-        let (mut code, mut rest) = (String::new(), template);
-        while let Some((before, after)) = rest.split_once('{') {
-            code.push_str(before);
-            if let Some(after) = after.strip_prefix('{') {
-                code.push_str("{{");
+        let (mut pieces, mut code, mut rest) = (Vec::new(), String::new(), template);
+        while let Some(at) = rest.find(['{', '}']) {
+            code.push_str(&rest[..at]);
+            let (brace, after) = rest[at..].split_at(1);
+            if let Some(after) = after.strip_prefix(brace) {
+                code.push_str(brace);
                 rest = after;
                 continue;
             }
@@ -288,11 +290,22 @@ impl Lowerer<'_> {
                 continue;
             }
             let register = operand.trim_start_matches('&');
-            let name = register.split(':').next().unwrap_or(register);
+            let (name, modifier) = register.split_once(':').unwrap_or((register, ""));
             first = first.or(Some((name, operand.starts_with('&'))));
-            code.push_str(&alloc::format!("{{{register}}}"));
+            let index = match names.params.iter().position(|(n, _)| n == name) {
+                Some(index) => index,
+                None if name == "r" => names.params.len(),
+                None => return self.err(span, alloc::format!("`{name}` is no operand")),
+            };
+            pieces.push(AsmPiece::Text(core::mem::take(&mut code)));
+            pieces.push(AsmPiece::Operand {
+                index,
+                modifier: modifier.chars().next(),
+                span,
+            });
         }
         code.push_str(rest);
+        pieces.push(AsmPiece::Text(code));
         let (first, is_own) = first.unwrap_or(("", false));
 
         let mut stmts = self.settled(&mut values);
@@ -305,16 +318,15 @@ impl Lowerer<'_> {
         let place = result.map(|id| local(id, ret, span));
         let is_pointer = |v: &HirExpr| self.sema.types.deref_inner(v.ty).is_some();
         let in_memory = values.iter().any(is_pointer);
-        let mut asm = Asm::new(self.sema.config.target);
+        let mut asm = Asm::new(self.sema.config.target, core::iter::empty());
         for ((name, ty), value) in names.params.iter().zip(values) {
-            let size = self.sema.types.size_of(value.ty);
-            let class = register_of(template, name, ty, is_arm);
-            let reg = asm.register(class, span)?.holding(size);
+            let bytes = self.sema.types.size_of(value.ty);
+            let reg = asm.any(register_of(template, name, ty, is_arm), bytes, span)?;
             match place.clone().filter(|_| name == first) {
                 Some(place) => {
-                    asm.in_out(&Some(name.clone()), reg, !is_own, value, Some(place));
+                    asm.in_out(reg, !is_own, value, Some(place));
                 }
-                None => asm.input(&Some(name.clone()), reg, value),
+                None => asm.input(reg, value),
             }
         }
         let is_tied = names.params.iter().any(|(name, _)| name == first);
@@ -322,9 +334,8 @@ impl Lowerer<'_> {
             let decl = self.sema.fn_decl(self.sema.def(def));
             let ty = decl.and_then(|d| d.ret.as_ref()?.as_ident());
             let class = register_of(template, "r", ty.unwrap_or_default(), is_arm);
-            let reg = asm.register(class, span)?;
-            let reg = reg.holding(self.sema.types.size_of(ret));
-            asm.output(&Some("r".into()), reg, !is_own, place.clone());
+            let reg = asm.any(class, self.sema.types.size_of(ret), span)?;
+            asm.output(reg, !is_own, place.clone());
         }
         let options = AsmOptions {
             pure_asm: place.is_some(),
@@ -334,7 +345,7 @@ impl Lowerer<'_> {
             nostack: true,
             ..AsmOptions::default()
         };
-        let asm = asm.inline(&[code], &[], &options, span)?;
+        let asm = asm.inline(&pieces, &[], &options, span)?;
         let asm = hir(HirExprKind::InlineAsm(Box::new(asm)), TY_UNIT, span);
         let Some(place) = place else {
             stmts.push(stmt(asm));

@@ -15,6 +15,7 @@ pub(crate) mod generics;
 mod interpret;
 mod lower;
 mod reach;
+mod registers;
 mod requests;
 mod resolve;
 pub(crate) mod scope;
@@ -59,6 +60,8 @@ pub struct SemaConfig {
     pub overflow_checks: bool,
     /// A panic runs the destructors of the frames that it leaves; else it ends the program.
     pub unwinds: bool,
+    /// The target features that all code has.
+    pub features: BTreeSet<&'static str>,
 }
 
 impl Default for SemaConfig {
@@ -69,6 +72,7 @@ impl Default for SemaConfig {
             freestanding: false,
             overflow_checks: true,
             unwinds: true,
+            features: BTreeSet::new(),
         }
     }
 }

@@ -12,9 +12,9 @@ use crate::hash::{HashMap, HashSet};
 use super::super::GlobalId;
 use super::super::scope::ValueName;
 use super::super::{Sema, TraitId};
+use super::assembly::InRegister;
 use super::coerce::Join;
 use super::defs::*;
-use super::expr::Direction;
 use super::infer::Hidden;
 use super::lints::Doubts;
 use super::lower::Lower;
@@ -375,8 +375,8 @@ pub(crate) struct Checker<'a> {
     pub(super) negated: Vec<(Ty, Span)>,
     /// The array expressions that repeat a value which is no constant.
     pub(super) repeats: Vec<Repeat>,
-    /// The types of the operands of assembly, and which way each goes.
-    pub(super) registers: Vec<(Ty, Span, Direction)>,
+    /// The values in registers before and after assembly.
+    pub(super) registers: Vec<InRegister>,
     /// The types of the variable arguments of calls.
     pub(super) variable_args: Vec<(Ty, Span)>,
     pub(super) out: BodyTypes,
@@ -660,7 +660,7 @@ impl Checker<'_> {
                 Ok(ty)
             }
             Body::Asm(asm) => {
-                self.asm_operands(&asm.operands)?;
+                self.asm_operands(&asm.operands, &asm.template)?;
                 Ok(self.sema.tys.never)
             }
         }

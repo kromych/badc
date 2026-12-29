@@ -99,6 +99,9 @@ impl Sema {
                 let what = "functions used as tests can not have any non-lifetime generic";
                 return error(&format!("{what} parameters"));
             }
+            if let Some(FnBody::Asm(_)) = decl.body {
+                return error("cannot use `#[unsafe(naked)]` with testing attributes");
+            }
             if !matches!(test.should_panic, Mark::No) && decl.ret.is_some() {
                 return error("functions using `#[should_panic]` must return `()`");
             }

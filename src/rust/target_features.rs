@@ -219,6 +219,10 @@ impl TargetFeatures {
         self.0.as_deref().unwrap_or_default()
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.names().binary_search(&name).is_ok()
+    }
+
     /// Whether all features of `other` are among these.
     pub fn include(&self, other: &Self) -> bool {
         let has = |name: &&'static str| self.names().binary_search(name).is_ok();

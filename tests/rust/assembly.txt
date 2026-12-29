@@ -625,3 +625,102 @@ fn reference(_: &(dyn T + ('static))) {}
 fn main() {}
 -- errors
 2:27 lifetime bounds may not be parenthesized
+== assembly without an end has no outputs
+use std::arch::asm;
+#[allow(unused)]
+unsafe fn f(mut x: u64) { asm!("{}", inout(reg) x, options(noreturn)); }
+fn main() {}
+-- errors
+3:38 asm outputs are not allowed with the `noreturn` option
+== registers and classes that there are not
+#![allow(unused)]
+use std::arch::asm;
+unsafe fn f(x: usize) { asm!("", in("sp") x); }
+unsafe fn g(x: usize) { asm!("", in("foo") x); }
+unsafe fn h(x: usize) { asm!("{}", in(foo) x); }
+unsafe fn i(x: usize) { asm!("{:q}", in(reg) x); }
+unsafe fn j(x: bool) { asm!("{}", in(reg) x); }
+unsafe fn k(x: &[u8]) { asm!("{}", in(reg) x); }
+unsafe fn l(x: (u8, u8)) { asm!("{}", in(reg) x); }
+unsafe fn m(x: u128) { asm!("{}", in(reg) x); }
+unsafe fn n(x: u64) { let y: u32; asm!("{}", inout(reg) x => y); }
+unsafe fn o(x: u64) { let y: f64; asm!("{}", inout(reg) x => y); }
+fn main() {}
+-- errors
+3:34 invalid register `sp`: the stack pointer cannot be used as an operand for inline asm
+4:34 invalid register `foo`: unknown register
+5:36 invalid register class `foo`: unknown register class
+6:31 invalid asm template modifier `q` for this register class
+7:43 cannot use value of type `bool` for inline assembly
+8:44 cannot use value of unsized pointer type `*const [u8]` for inline assembly
+9:47 cannot use value of type `(u8, u8)` for inline assembly
+10:43 type `u128` cannot be used with this register class
+11:* incompatible types for asm inout argument
+12:* incompatible types for asm inout argument
+== a function in assembly has to be well formed
+use std::arch::asm;
+fn dep<'a, T: 'a>() {}
+unsafe fn f<'a: 'a, T>() { unsafe { asm!("/* {} */", sym dep::<'a, T>) } }
+fn main() { unsafe { f::<u8>() } }
+-- errors
+3:* the parameter type `T` may not live long enough
+== keywords as names, and disabled arguments
+use std::arch::asm;
+
+fn double(x: u64) -> u64 {
+    let r: u64;
+    unsafe {
+        asm!(
+            #[cfg(false)] "this is no instruction",
+            #[cfg(target_arch = "x86_64")] "lea {fn}, [{type} + {type}]",
+            #[cfg(target_arch = "aarch64")] "add {fn}, {type}, {type}",
+            fn = lateout(reg) r,
+            type = in(reg) x,
+            #[cfg(false)] nothing = in(reg) x,
+            options(pure, nomem),
+            #[cfg(false)] options(nomem),
+            options(nostack),
+        );
+    }
+    r
+}
+
+/// The registers have no operands, or parts of one register have different ones at different times.
+fn low(x: u64) -> u8 {
+    let r: u8;
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("add cl, 1", "mov al, cl", in("rcx") x, lateout("cl") _, lateout("al") r, out("st(0)") _, out("st(7)") _,
+            out("mm3") _, out("xmm15") _);
+    }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("add w1, w1, 1", "and w0, w1, 255", in("x1") x, lateout("w1") _, lateout("w0") r, out("v3") _, out("lr") _);
+    }
+    r
+}
+
+fn main() {
+    println!("{} {}", double(21), low(0x1234));
+}
+-- wasm lacks aarch64 and x86-64
+-- prints
+42 53
+== a name in the second string of a template
+use std::arch::asm;
+#[allow(unused)]
+unsafe fn f(x: usize) {
+    unsafe { asm!("/* {x} */", "nop // {y}", x = in(reg) x) }
+}
+fn main() {}
+-- errors
+4:41 there is no argument named `y`
+== an option for assembly that is given twice
+use std::arch::asm;
+#[allow(unused)]
+unsafe fn f() {
+    unsafe { asm!("nop", options(nomem, nostack), options(raw, nostack)) }
+}
+fn main() {}
+-- errors
+4:64 the `nostack` option was already provided

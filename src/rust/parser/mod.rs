@@ -5,6 +5,7 @@
 //! resolves each macro name in complete tables and gives one syntax tree with all modules.
 
 mod asm;
+mod asm_args;
 mod attr;
 mod bridge;
 mod builtin_macros;

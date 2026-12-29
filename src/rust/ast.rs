@@ -1992,7 +1992,7 @@ pub struct TryBlockExpr {
 /// The arguments of `naked_asm!` or `global_asm!`.
 #[derive(Debug, Clone)]
 pub struct NakedAsmExpr {
-    pub templates: Vec<String>,
+    pub template: Vec<AsmPiece>,
     pub operands: Vec<AsmOperandSpec>,
     pub options: AsmOptions,
     /// The invocation.
@@ -2004,9 +2004,21 @@ impl NakedAsmExpr {
                                  `#[unsafe(naked)]`";
 }
 
-#[derive(Debug, Clone, Default)]
+/// A part of the template of inline assembly.
+#[derive(Debug, Clone)]
+pub enum AsmPiece {
+    Text(String),
+    /// The operand with the number `index`.
+    Operand {
+        index: usize,
+        modifier: Option<char>,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub struct InlineAsmExpr {
-    pub templates: Vec<String>,
+    pub template: Vec<AsmPiece>,
     pub operands: Vec<AsmOperandSpec>,
     pub clobber_abis: Vec<String>,
     pub options: AsmOptions,
@@ -2325,19 +2337,26 @@ pub struct AsmOperandSpec {
     pub span: Span,
 }
 
+/// Where an operand is: `reg` or `"eax"`.
+#[derive(Debug, Clone)]
+pub enum AsmReg {
+    Class(String),
+    Named(String),
+}
+
 #[derive(Debug, Clone)]
 pub enum AsmOperandKind {
     In {
-        reg: String,
+        reg: AsmReg,
         expr: Box<Expr>,
     },
     Out {
-        reg: String,
+        reg: AsmReg,
         late: bool,
         expr: Option<Box<Expr>>,
     },
     InOut {
-        reg: String,
+        reg: AsmReg,
         late: bool,
         in_expr: Box<Expr>,
         output: AsmOutput,
@@ -2346,6 +2365,15 @@ pub enum AsmOperandKind {
     /// The path of a function or static.
     Sym(Box<Expr>),
     Label(Block),
+}
+
+impl AsmOperandKind {
+    pub fn reg(&self) -> Option<&AsmReg> {
+        match self {
+            Self::In { reg, .. } | Self::Out { reg, .. } | Self::InOut { reg, .. } => Some(reg),
+            Self::Const(_) | Self::Sym(_) | Self::Label(_) => None,
+        }
+    }
 }
 
 /// Where the value of a register goes that an operand has also set.

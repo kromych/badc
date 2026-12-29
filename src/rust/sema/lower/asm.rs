@@ -2,6 +2,7 @@
 
 use super::super::PendingGlobalAsm;
 use super::super::asm::Asm;
+use super::super::registers;
 use super::super::typeck::body::{BodyDecl, Value};
 use super::super::typeck::defs::{Scope, Sig};
 use super::super::typeck::ty::TyKind;
@@ -15,7 +16,7 @@ impl Lowerer<'_> {
     pub(super) fn inline_asm(&mut self, a: &InlineAsmExpr, span: Span) -> Res<HirExpr> {
         let mut stmts = Vec::new();
         let asm = self.asm_operands(&a.operands, &mut stmts)?;
-        let asm = asm.inline(&a.templates, &a.clobber_abis, &a.options, span)?;
+        let asm = asm.inline(&a.template, &a.clobber_abis, &a.options, span)?;
         let reaches_end = asm.labels.iter().any(|b| b.ty != TY_NEVER);
         let ty = match asm.noreturn && !reaches_end {
             true => TY_NEVER,
@@ -30,7 +31,7 @@ impl Lowerer<'_> {
 
     pub(super) fn naked_asm(&mut self, a: &NakedAsmExpr) -> Res<HirNakedAsm> {
         let asm = self.asm_operands(&a.operands, &mut Vec::new())?;
-        asm.naked(&a.templates, &a.options, a.span)
+        asm.naked(&a.template, &a.options, a.span)
     }
 
     /// The operands. `stmts` computes those that must be evaluated before the code runs and in
@@ -93,41 +94,47 @@ impl Lowerer<'_> {
                 }
             }
         }
-        let mut asm = Asm::new(self.sema.config.target);
-        for (o, (value, place)) in operands.iter().zip(parts) {
+        let target = self.sema.config.target;
+        let mut registers = Vec::with_capacity(operands.len());
+        for o in operands {
+            let register = o.kind.reg().map(|reg| registers::find(target, reg));
+            let register = register.transpose();
+            registers.push(register.or_else(|message| self.err(o.span, message))?);
+        }
+        let mut asm = Asm::new(target, registers.iter().flatten().copied());
+        for ((o, (value, place)), register) in operands.iter().zip(parts).zip(registers) {
             for e in value.iter().chain(&place) {
                 self.check_asm_type(e.ty, o.span)?;
             }
-            match (&o.kind, value) {
-                (AsmOperandKind::In { reg, .. }, Some(value)) => {
-                    let size = self.sema.types.size_of(value.ty);
-                    let reg = asm.register(reg, o.span)?.holding(size);
-                    asm.input(&o.name, reg, value);
+            let held = value.as_ref().or(place.as_ref());
+            let bytes = held.map(|e| self.sema.types.size_of(e.ty));
+            let reg = register.map(|register| asm.place(register, bytes, o.span));
+            let reg = reg.transpose()?.flatten();
+            match (&o.kind, value, reg) {
+                (AsmOperandKind::In { .. }, Some(value), Some(reg)) => {
+                    asm.input(reg, value);
                 }
-                (AsmOperandKind::Out { reg, late, .. }, _) => {
-                    let size = place.as_ref().map(|p| self.sema.types.size_of(p.ty));
-                    let reg = asm.register(reg, o.span)?.holding(size.unwrap_or(8));
-                    asm.output(&o.name, reg, *late, place);
+                (AsmOperandKind::Out { .. }, None, None) => asm.clobber(),
+                (AsmOperandKind::Out { late, .. }, _, Some(reg)) => {
+                    asm.output(reg, *late, place);
                 }
-                (AsmOperandKind::InOut { reg, late, .. }, value) => {
+                (AsmOperandKind::InOut { late, .. }, value, Some(reg)) => {
                     let Some(value) = value.or_else(|| place.clone()) else {
                         return self.err(o.span, "the operand has no value");
                     };
-                    let size = self.sema.types.size_of(value.ty);
-                    let reg = asm.register(reg, o.span)?.holding(size);
-                    asm.in_out(&o.name, reg, *late, value, place);
+                    asm.in_out(reg, *late, value, place);
                 }
-                (AsmOperandKind::Const(e), _) => {
+                (AsmOperandKind::Const(e), ..) => {
                     let value = self.expr(e)?;
                     let ConstVal::Int(v) = self.sema.interpret(&[], &value, value.span)? else {
                         return self.err(o.span, "a `const` operand must be an integer constant");
                     };
-                    asm.constant(&o.name, v);
+                    asm.constant(v);
                 }
-                (AsmOperandKind::Sym(e), _) => self.asm_symbol(&o.name, e, &mut asm)?,
-                (AsmOperandKind::Label(b), _) => {
+                (AsmOperandKind::Sym(e), ..) => self.asm_symbol(e, &mut asm)?,
+                (AsmOperandKind::Label(b), ..) => {
                     let block = self.block(b, TY_UNIT)?;
-                    asm.label(&o.name, block);
+                    asm.label(block);
                 }
                 _ => return self.err(o.span, "the operand has no value"),
             }
@@ -185,7 +192,7 @@ impl Lowerer<'_> {
         }
     }
 
-    fn asm_symbol(&mut self, name: &Option<String>, e: &Expr, asm: &mut Asm) -> Res<()> {
+    fn asm_symbol(&mut self, e: &Expr, asm: &mut Asm) -> Res<()> {
         let types = Rc::clone(&self.types);
         let (item, link_name) = match types.values.get(&expr_key(e)) {
             Some(Value::Static(id)) => {
@@ -206,7 +213,7 @@ impl Lowerer<'_> {
             }
             _ => return self.err(e.span, "the path was not checked"),
         };
-        asm.symbol(name, &item, &link_name);
+        asm.symbol(&item, &link_name);
         Ok(())
     }
 }

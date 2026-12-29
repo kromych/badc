@@ -1214,8 +1214,10 @@ pub struct TraitDecl {
     /// An impl has to be `unsafe` as well.
     pub is_unsafe: bool,
     pub implementers: Implementers,
-    /// The message of `on_unimplemented`, in which `{Self}` and `{T}` are the arguments.
+    /// The message and the notes of `on_unimplemented`, in which `{Self}` and `{T}` are the
+    /// arguments.
     pub message: Option<String>,
+    pub notes: Vec<String>,
     pub span: Span,
 }
 
@@ -1248,6 +1250,15 @@ pub enum TraitItem {
         default: Option<alloc::rc::Rc<Expr>>,
         span: Span,
     },
+}
+
+impl TraitItem {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Fn(decl) => decl.span,
+            Self::Type { span, .. } | Self::Const { span, .. } => *span,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -168,7 +168,12 @@ impl Builder<'_, '_> {
                 self.as_wanted(unit, to, b.span)
             }
         };
+        let last = self.at.0;
         self.leave();
+        if self.at.0 != last {
+            let ends = last + 1..self.at.0 + 1;
+            self.flow.block_ends.push((ends, b.span.end_of(1)));
+        }
         self.leave_items(outside);
         Ok(value)
     }

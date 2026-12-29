@@ -3,7 +3,8 @@
 //! A case is `== name`, the program, and `-- prints` with the output, or `-- error` with the
 //! line, the column, and the start of the message of the first error, or `*` for any place.
 //! `-- errors` lists all lines with errors, each with one of its errors; the column and the
-//! message can be `*`.
+//! message can be `*`. The lines that begin with `note` have the notes of badc in their order,
+//! with their places if they have any, or without a line for them none of the notes count.
 //! `-- prints unlike rustc` and `-- errors unlike rustc` are for programs for which the
 //! reference compiler has another result, against the Reference or against soundness.
 //! `-- tests` and arguments stand before the output of the program that runs the tests of the
@@ -34,7 +35,8 @@ const TIME_LIMIT: Duration = Duration::from_secs(300);
 enum Expected {
     Prints(String),
     Error(String),
-    Errors(Vec<String>),
+    /// The errors, and the notes.
+    Errors(Vec<String>, Vec<String>),
     /// The arguments, and the output.
     Tests(String, String),
 }
@@ -110,8 +112,11 @@ fn case(text: &str) -> Case {
             ("wasm", lacks) if lacks.starts_with("lacks ") => wasm = Wasm::Lacks,
             ("error", _) => expected = Some(Expected::Error(text.trim_end().to_string())),
             ("errors", unlike) => {
-                let lines = text.trim_end().lines().map(String::from);
-                expected = Some(Expected::Errors(lines.collect()));
+                let lines = text.trim_end().lines();
+                let is_note = |l: &&str| l.starts_with("note ");
+                let (notes, errors): (Vec<&str>, Vec<&str>) = lines.partition(is_note);
+                let owned = |lines: Vec<&str>| lines.into_iter().map(String::from).collect();
+                expected = Some(Expected::Errors(owned(errors), owned(notes)));
                 differs = unlike == UNLIKE;
             }
             ("tests", args) => {
@@ -242,6 +247,19 @@ fn all_errors(messages: &str, source: &Path) -> Vec<String> {
     found
 }
 
+/// The notes, in the form `note 1:2 message`, or `note message` without a place.
+fn all_notes(messages: &str, source: &Path) -> Vec<String> {
+    let source = format!("{}:", source.display());
+    let notes = messages.lines().filter_map(|line| {
+        if let Some(message) = line.strip_prefix("note: ") {
+            return Some(format!("note {message}"));
+        }
+        let (place, message) = line.strip_prefix(&source)?.split_once(": note: ")?;
+        Some(format!("note {place} {message}"))
+    });
+    notes.collect()
+}
+
 /// The line, the column, and the message.
 fn parts(error: &str) -> (&str, &str, &str) {
     let (place, message) = error.split_once(' ').unwrap_or((error, "*"));
@@ -347,7 +365,7 @@ wasi.start(new WebAssembly.Instance(module, wasi.getImportObject()));
 /// the number of the case is even.
 fn check_wasm(case: &Case, source: &Path, crates: &[String], number: usize) -> Result<(), String> {
     let (args, want) = match (&case.wasm, &case.expected) {
-        (Wasm::Lacks, _) | (_, Expected::Error(_) | Expected::Errors(_)) => return Ok(()),
+        (Wasm::Lacks, _) | (_, Expected::Error(_) | Expected::Errors(..)) => return Ok(()),
         (Wasm::Prints(want), Expected::Tests(args, _)) => (args.as_str(), want),
         (_, Expected::Tests(args, want)) => (args.as_str(), want),
         (Wasm::Prints(want), _) | (_, Expected::Prints(want)) => ("", want),
@@ -436,9 +454,14 @@ fn check(case: &Case, dir: &Path, number: usize) -> Result<(), String> {
                     return Err(format!("expected the error\n  {want}\nfound\n  {found}"));
                 }
             }
-            Expected::Errors(want) => {
+            Expected::Errors(want, notes) => {
                 let errors = compare_errors(want, &all_errors(&messages, &source));
                 errors.map_err(|e| format!("the errors differ\n{e}"))?;
+                let found = all_notes(&messages, &source);
+                if !notes.is_empty() && reference().is_none() && found != *notes {
+                    let (want, found) = (notes.join("\n  "), found.join("\n  "));
+                    return Err(format!("expected\n  {want}\nfound\n  {found}"));
+                }
             }
             Expected::Prints(_) | Expected::Tests(..) if !ok => return Err(messages),
             Expected::Tests(args, want) => {
@@ -526,5 +549,5 @@ fn every_file_is_a_topic() {
 
 topics!(assembly auto_traits borrows bounds closures constants crates declarations drops
     expressions function_types futures generics impls imports inference layouts library
-    lifetimes limits macros moves names opaque_types panics patterns rules syntax testing threads
+    lifetimes limits macros moves names notes opaque_types panics patterns rules syntax testing threads
     tokens trait_objects unions unlike_rustc unsafety unwinding variadic well_formed);

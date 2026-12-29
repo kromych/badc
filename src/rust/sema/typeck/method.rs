@@ -1,8 +1,11 @@
 //! Lookup of methods and associated items.
 
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::super::scope::TypeName;
+use super::super::scope::hints::nearest;
 use super::super::{BlockOwner, Sema, TraitId};
 use super::body::*;
 use super::coerce::Derefs;
@@ -430,8 +433,49 @@ impl Checker<'_> {
         name: &str,
         all: bool,
     ) -> Res<Option<(Candidate, Adjust)>> {
+        let extension = self.extension(name);
+        self.search_among(recv, name, extension, all)
+    }
+
+    /// What could be meant by the method `name`, which `recv` does not have.
+    pub(super) fn method_hint(&mut self, recv: Ty, name: &str) -> Option<String> {
+        self.sema.sync_trait_item_indices();
+        let traits = self.sema.traits_by_item.get(name).cloned();
+        let traits = traits.into_iter().flatten();
+        let all = traits.filter_map(|t| Some(Candidate::Trait(t, self.sema.trait_item(t, name)?)));
+        let all: Vec<Candidate> = all.collect();
+        let found = self.probe(|s| s.search_among(recv, name, all, false));
+        if let Ok(Some((Candidate::Trait(id, _), _))) = found {
+            let of = self.sema.traits[id.0 as usize].decl.name.clone();
+            let is_it = |to: TypeName| to == TypeName::Trait(id);
+            let imports = self.sema.imports_of(&of, self.mod_id(), is_it);
+            let (_, path) = imports.first()?;
+            return Some(alloc::format!(
+                "the trait `{of}`, which has the method, is not in scope: `use {path};`"
+            ));
+        }
+        let all = self
+            .sema
+            .traits_by_item
+            .keys()
+            .chain(self.sema.defs.by_item.keys());
+        let near = all.filter(|n| nearest(name, [String::from(*n)]).is_some());
+        let mut near: Vec<String> = near.cloned().collect();
+        near.retain(|n| matches!(self.probe(|s| s.search_method(recv, n, false)), Ok(Some(_))));
+        let near = nearest(name, near)?;
+        Some(alloc::format!(
+            "there is a method with a similar name: `{near}`"
+        ))
+    }
+
+    fn search_among(
+        &mut self,
+        recv: Ty,
+        name: &str,
+        mut extension: Vec<Candidate>,
+        all: bool,
+    ) -> Res<Option<(Candidate, Adjust)>> {
         let (steps, is_array, mut inherent) = self.probe(|s| s.receivers(recv, name))?;
-        let mut extension = self.extension(name);
         if !all {
             inherent.retain(|c| self.missing_feature(c.def()).is_none());
             extension.retain(|c| self.missing_feature(c.def()).is_none());

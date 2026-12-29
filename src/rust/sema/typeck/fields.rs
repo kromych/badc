@@ -4,7 +4,9 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use super::super::scope::hints::nearest;
 use super::body::*;
+use super::coerce::Derefs;
 use super::defs::*;
 use super::ty::*;
 use crate::rust::ast::FieldName;
@@ -78,9 +80,47 @@ impl Checker<'_> {
     }
 
     pub(super) fn no_field<T>(&mut self, ty: Ty, field: &FieldName, at: Span) -> Res<T> {
-        let ty = self.show(ty);
-        let message = format!("no field `{field}` on type `{ty}`");
-        Err(RustError::new(Phase::Sema, at, message))
+        let (name, shown) = (field.to_string(), self.show(ty));
+        if let Ok(Some(_)) = self.probe(|s| s.find_method(ty, &name)) {
+            let message = format!("attempted to take value of method `{name}` on type `{shown}`");
+            let error = RustError::new(Phase::Sema, at, message);
+            return Err(error.with_note(Span::DUMMY, format!("`{name}()` calls the method")));
+        }
+        let message = format!("no field `{name}` on type `{shown}`");
+        let error = RustError::new(Phase::Sema, at, message);
+        Err(match nearest(&name, self.usable_fields(ty)) {
+            Some(near) => {
+                error.with_note(Span::DUMMY, format!("there is a similar name: `{near}`"))
+            }
+            None => error,
+        })
+    }
+
+    /// The names of the fields that `x.name` can mean for an `x` of the type `ty`.
+    fn usable_fields(&mut self, ty: Ty) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut derefs = Derefs::new(ty);
+        while let Some((_, ty)) = derefs.next(self) {
+            let TyKind::Adt(id, _) = self.kind(ty) else {
+                continue;
+            };
+            let Ok(info) = self.sema.adt_info(id) else {
+                continue;
+            };
+            let is_enum = info.kind == AdtKind::Enum;
+            for f in info
+                .variants
+                .iter()
+                .take(1)
+                .filter(|_| !is_enum)
+                .flat_map(|v| &v.fields)
+            {
+                if !self.is_private(&info, f) {
+                    names.push(self.sema.tys.name(f.name).into());
+                }
+            }
+        }
+        names
     }
 
     /// The indices of the fields that `offset_of!` names, each in the type of the one before.

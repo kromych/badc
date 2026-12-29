@@ -6,6 +6,10 @@ mod __index {
     use crate::range;
     use crate::result::Result::{self, Err, Ok};
 
+    #[diagnostic::on_unimplemented(
+        message = "the type `{T}` cannot be indexed by `{Self}`",
+        note = "a slice has elements at a `usize` and parts at ranges of `usize`, and a string only parts",
+    )]
     pub impl(crate) trait SliceIndex<T: ?Sized> {
         type Output: ?Sized;
         fn get(self, slice: &T) -> Option<&Self::Output>;

@@ -13,7 +13,7 @@ use super::Borrows;
 use super::items::Blame;
 use super::lives::{Cause, Life, Origin, Why};
 use super::loans::Loan;
-use super::solve::{Conflict, Solver};
+use super::solve::{Conflict, Later, Solver};
 use crate::rust::ast::FnKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::names;
@@ -21,7 +21,10 @@ use crate::rust::span::Span;
 
 impl Borrows<'_, '_> {
     pub(super) fn error(&mut self, span: Span, message: String) {
-        let error = RustError::new(Phase::Sema, span, message);
+        self.add(RustError::new(Phase::Sema, span, message));
+    }
+
+    fn add(&mut self, error: RustError) {
         let is_same = |e: &RustError| e.span == error.span && e.message == error.message;
         if !self.errors.iter().any(is_same) {
             self.errors.push(error);
@@ -33,33 +36,103 @@ impl Borrows<'_, '_> {
             let loan = self.loans[c.loan.0 as usize].clone();
             if c.is_after {
                 let place = Place::new(loan.place.root, loan.place.of);
-                self.ended_while_lent(solver, &place, &loan);
+                self.ended_while_lent(solver, &place, &loan, c.point);
                 continue;
             }
             let node = super::node(solver.flow, c.point);
-            match &node.event {
+            let used = match &node.event {
                 Event::Use(place, access) => {
                     let access = taken(self.cx, *access, place.ty());
-                    self.used_while_lent(place, access, &loan, node.span);
+                    Some(self.used_while_lent(place, access, &loan, node.span))
                 }
                 Event::Activate(other) => {
                     let other = self.loans[other.0 as usize].clone();
-                    self.used_while_lent(&other.place, Access::BorrowMut, &loan, other.span);
+                    let (place, access) = (&other.place, Access::BorrowMut);
+                    Some(self.used_while_lent(place, access, &loan, other.span))
                 }
                 Event::Drop(place) => {
-                    self.used_while_lent(place, Access::Assign, &loan, node.span);
+                    Some(self.used_while_lent(place, Access::Assign, &loan, node.span))
                 }
-                Event::End(place) => self.ended_while_lent(solver, place, &loan),
+                Event::End(place) => {
+                    self.ended_while_lent(solver, place, &loan, c.point);
+                    None
+                }
                 Event::Relocate(_) => {
                     let message = "borrow may still be in use when `gen` block yields";
                     self.error(loan.span, message.into());
+                    None
                 }
-                _ => {}
+                _ => None,
+            };
+            if let Some(error) = used {
+                let error = self.with_borrow(error, &loan);
+                let error = self.with_later(solver, error, &loan, c.point);
+                self.add(error);
             }
         }
     }
 
-    fn used_while_lent(&mut self, place: &Place, access: Access, loan: &Loan, span: Span) {
+    /// Adds where the borrow is that is in the way.
+    fn with_borrow(&mut self, error: RustError, loan: &Loan) -> RustError {
+        if loan.examined.is_some() {
+            return error;
+        }
+        let name = loan.place.describe(self.cx, self.out);
+        let name = name.map_or_else(|| "the value".into(), |n| format!("`{n}`"));
+        let how = if loan.mutable { "mutably " } else { "" };
+        let (span, by) = match loan.captured_by {
+            None => (loan.span, String::new()),
+            Some(id) => {
+                let span = self.use_of_captured(loan).unwrap_or(loan.span);
+                (
+                    span,
+                    format!(" by the {}", self.cx.sema.kind_of_unnamed(id)),
+                )
+            }
+        };
+        let when = match span == error.span {
+            true => ", in the previous iteration of the loop",
+            false => "",
+        };
+        error.with_note(span, format!("{name} is {how}borrowed{by} here{when}"))
+    }
+
+    /// Adds what still needs `loan` after the point `at`.
+    fn with_later(
+        &mut self,
+        solver: &mut Solver<'_>,
+        error: RustError,
+        loan: &Loan,
+        at: u32,
+    ) -> RustError {
+        match self.later(solver, loan.life, at) {
+            Some(Later::Use(span)) if span != error.span => {
+                error.with_note(span, "the borrow is later used here")
+            }
+            Some(Later::Use(_)) => error,
+            Some(Later::Drop(place)) => {
+                let Root::Local(id) = place.root else {
+                    return error;
+                };
+                let local = &self.out.locals[id.0 as usize];
+                let name = names::written(&local.name);
+                let message = format!("the destructor of `{name}` can still use the borrow");
+                error.with_note(local.span, message)
+            }
+            None => match self.returned_at(solver, loan.life) {
+                Some(span) => error.with_note(span, "the borrow is returned here"),
+                None => error,
+            },
+        }
+    }
+
+    fn used_while_lent(
+        &mut self,
+        place: &Place,
+        access: Access,
+        loan: &Loan,
+        span: Span,
+    ) -> RustError {
         let name = place.describe(self.cx, self.out);
         let name = name.map_or_else(|| "value".into(), |n| format!("`{n}`"));
         let during = loan.examined.map(|(_, during)| match during {
@@ -73,7 +146,7 @@ impl Borrows<'_, '_> {
             }
             _ => self.conflict(access, loan, &name),
         };
-        self.error(span, message);
+        RustError::new(Phase::Sema, span, message)
     }
 
     fn conflict(&self, access: Access, loan: &Loan, name: &str) -> String {
@@ -99,8 +172,8 @@ impl Borrows<'_, '_> {
         }
     }
 
-    /// The variable or the temporary `place` ends although it is lent.
-    fn ended_while_lent(&mut self, solver: &mut Solver<'_>, place: &Place, loan: &Loan) {
+    /// The variable or the temporary `place` ends at the point `at` although it is lent.
+    fn ended_while_lent(&mut self, solver: &mut Solver<'_>, place: &Place, loan: &Loan, at: u32) {
         if let Some(id) = loan.captured_by
             && self.is_always_needed(solver, loan.life)
         {
@@ -110,7 +183,11 @@ impl Borrows<'_, '_> {
                 "{what} may outlive the current function, but it borrows `{name}`, which is \
                  owned by the current function"
             );
-            return self.error(loan.span, message);
+            let help = format!(
+                "to force the {what} to take ownership of `{name}`, use the `move` keyword"
+            );
+            let error = RustError::new(Phase::Sema, loan.span, message);
+            return self.add(error.with_note(Span::DUMMY, help));
         }
         let is_temporary = matches!(place.root, Root::Slot(_));
         if let Some(at) = self.returned_at(solver, loan.life) {
@@ -136,11 +213,24 @@ impl Borrows<'_, '_> {
                 Root::Slot(n) => self.slots[n as usize].1,
                 _ => loan.span,
             };
-            return self.error(span, "temporary value dropped while borrowed".into());
+            let message = "temporary value dropped while borrowed";
+            let error = RustError::new(Phase::Sema, span, message);
+            let error = self.with_later(solver, error, loan, at);
+            let help = "consider binding the value to a variable with `let`, which keeps it longer";
+            return self.add(error.with_note(Span::DUMMY, help));
         }
         let name = loan.place.describe(self.cx, self.out).unwrap_or_default();
         let span = self.use_of_captured(loan).unwrap_or(loan.span);
-        self.error(span, format!("`{name}` does not live long enough"));
+        let message = format!("`{name}` does not live long enough");
+        let mut error = RustError::new(Phase::Sema, span, message);
+        let mut ends = solver.flow.block_ends.iter();
+        if let Some((_, end)) = ends.find(|(points, _)| points.contains(&at)) {
+            let whole = Place::new(place.root, place.of);
+            let whole = whole.describe(self.cx, self.out).unwrap_or_default();
+            error = error.with_note(*end, format!("`{whole}` is dropped here, still borrowed"));
+        }
+        let error = self.with_later(solver, error, loan, at);
+        self.add(error);
     }
 
     /// Where the closure uses the place that `loan` is of, if it captures the reference.

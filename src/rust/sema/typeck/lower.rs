@@ -753,10 +753,21 @@ impl<'a> Lower<'a> {
                     alloc::format!("expected trait, found {kind} `{}`", shown()),
                 )
             }
-            None => self.err(
-                span,
-                alloc::format!("cannot find trait `{}` in this scope", shown()),
-            ),
+            None => {
+                let message = alloc::format!("cannot find trait `{}` in this scope", shown());
+                Err(self.with_type_hint(RustError::new(Phase::Sema, span, message), path))
+            }
+        }
+    }
+
+    /// Adds to `error`, that `path` is not found, what could be meant if that is a plain name.
+    fn with_type_hint(&self, error: RustError, path: &[String]) -> RustError {
+        match path {
+            [name] => {
+                let from = self.scope.mod_id;
+                (self.sema).with_hint::<TypeName>(error, name, from, Vec::new())
+            }
+            _ => error,
         }
     }
 
@@ -1116,10 +1127,9 @@ impl<'a> Lower<'a> {
             Some(TypeName::Variant(..)) => "expected type, found variant",
             None => {
                 let path = names::path(segs);
-                return self.err(
-                    span,
-                    alloc::format!("cannot find type `{path}` in this scope"),
-                );
+                let message = alloc::format!("cannot find type `{path}` in this scope");
+                let error = RustError::new(Phase::Sema, span, message);
+                return Err(self.with_type_hint(error, segs));
             }
         };
         self.err(span, alloc::format!("{what} `{}`", names::path(segs)))

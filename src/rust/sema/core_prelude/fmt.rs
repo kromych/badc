@@ -438,13 +438,23 @@ pub mod fmt {
     }
 
     macro_rules! traits {
-        ($($trait:ident)*) => { $(
+        ($($(#[$attr:meta])* $trait:ident)*) => { $(
+            $(#[$attr])*
             pub trait $trait: crate::marker::PointeeSized {
                 fn fmt(&self, f: &mut Formatter<'_>) -> Result;
             }
         )* };
     }
-    traits!(Debug Display Octal LowerHex UpperHex Pointer Binary LowerExp UpperExp);
+    traits! {
+        #[diagnostic::on_unimplemented(message = "`{Self}` doesn't implement `{this}`")]
+        Debug
+        #[diagnostic::on_unimplemented(
+            message = "`{Self}` doesn't implement `{this}`",
+            note = "in format strings, `{{:?}}` may be possible instead",
+        )]
+        Display
+        Octal LowerHex UpperHex Pointer Binary LowerExp UpperExp
+    }
 
     /// A piece of a number.
     #[derive(Copy, Clone)]

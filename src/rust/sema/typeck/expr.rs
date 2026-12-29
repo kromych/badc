@@ -17,6 +17,7 @@ use super::select::{Answer, Callable, ClosureSig};
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::span::Span;
 use crate::rust::types::{FloatKind, IntKind};
 
 /// Whether `e` is `..` without parentheses.
@@ -549,12 +550,37 @@ impl Checker<'_> {
                 None => {
                     if let Some(target) = exp.only_has() {
                         s.span = b.span;
-                        s.coerce_unit(target)?;
+                        let fits = s.coerce_unit(target);
+                        fits.map_err(|e| s.with_lost_value(e, b, target))?;
                     }
                     Ok(s.sema.tys.unit)
                 }
             }
         })
+    }
+
+    /// Adds to `error`, that the block `b` has no value of the type `target`, that its last
+    /// statement would have one without the semicolon.
+    fn with_lost_value(&mut self, error: RustError, b: &Block, target: Ty) -> RustError {
+        let Some(last) = b.stmts.last() else {
+            return error;
+        };
+        let StmtKind::Expr {
+            expr,
+            has_semi: true,
+        } = &last.kind
+        else {
+            return error;
+        };
+        let ty = self.out.exprs.get(&expr_key(expr)).copied();
+        let fits = ty.is_some_and(|ty| self.probe(|s| s.unify(ty, target)));
+        match fits {
+            true => {
+                let message = "remove this semicolon to return the value";
+                error.with_note(last.span.end_of(1), message)
+            }
+            false => error,
+        }
     }
 
     fn labeled_block(&mut self, label: &str, b: &Block, exp: Expect) -> Res<Ty> {
@@ -968,7 +994,12 @@ impl Checker<'_> {
         let recv = self.expr(&m.receiver, Expect::None)?;
         self.span = m.span;
         let Some((found, adjust, _)) = self.find_method(recv, &m.method)? else {
-            return self.not_found("method", &m.method, recv);
+            let error = self.not_found::<Ty>("method", &m.method, recv);
+            let hint = self.method_hint(recv, &m.method);
+            return error.map_err(|e| match hint {
+                Some(hint) => e.with_note(Span::DUMMY, hint),
+                None => e,
+            });
         };
         let def = found.def;
         self.check_feature(def)?;
@@ -1143,7 +1174,17 @@ impl Checker<'_> {
         }
         let at = e.span.end_of(field.to_string().len());
         match private {
-            Some(message) => Err(RustError::new(Phase::Sema, at, message)),
+            Some(message) => {
+                let error = RustError::new(Phase::Sema, at, message);
+                let name = field.to_string();
+                Err(match self.probe(|s| s.find_method(ty, &name)) {
+                    Ok(Some(_)) => {
+                        let help = alloc::format!("a method `{name}` also exists: `{name}()`");
+                        error.with_note(Span::DUMMY, help)
+                    }
+                    _ => error,
+                })
+            }
             None => self.no_field(ty, field, at),
         }
     }
@@ -1247,7 +1288,12 @@ impl Checker<'_> {
         let residual = self.assoc_type(trait_id, "Residual", alloc::vec![ty]);
         let to = self.failure_target()?;
         if to.has_type {
+            let whole = self.span;
+            self.span = whole.end_of(1);
+            let body = self.name_of_body();
+            self.cx.questions.push((self.cx.span, body));
             self.require_from_residual(to.target, residual)?;
+            self.span = whole;
         } else {
             let of = self.core_trait("ops", "Residual")?;
             let args = alloc::vec![residual, self.fresh()];
@@ -1263,6 +1309,26 @@ impl Checker<'_> {
         self.join(&mut join, output, Some(x))?;
         self.join(&mut join, never, None)?;
         self.joined(join, false)
+    }
+
+    /// What messages call the body that `?` leaves.
+    fn name_of_body(&self) -> &'static str {
+        let Some(frame) = self.frames.last() else {
+            return "a function";
+        };
+        if !frame.tries.is_empty() {
+            return "a `try` block";
+        }
+        let kind = frame.of.unnamed().map(|id| self.sema.kind_of_unnamed(id));
+        match (frame.of, kind) {
+            (BodyOf::Constant, _) => "a constant",
+            (_, Some("async fn body")) => "an async function",
+            (_, Some("async block")) => "an async block",
+            (_, Some("async closure" | "async closure body")) => "an async closure",
+            (_, Some("closure")) => "a closure",
+            (_, Some(_)) => "a block",
+            (_, None) => "a function",
+        }
     }
 
     /// What `?` and `do yeet` leave: the innermost `try` block or the function.

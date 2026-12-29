@@ -14,6 +14,8 @@ use crate::rust::expansions::ExpansionId;
 use crate::rust::span::Edition;
 use crate::rust::{names, unstable};
 
+pub(crate) mod hints;
+
 /// What a name means in the type namespace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TypeName {

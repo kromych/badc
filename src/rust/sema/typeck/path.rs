@@ -12,6 +12,7 @@ use super::lower::{Given, Lower};
 use super::method::Assoc;
 use super::ty::*;
 use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::GlobalId;
 use crate::rust::names;
 use crate::rust::span::Span;
@@ -95,7 +96,10 @@ impl Checker<'_> {
                         return self.err(super::lower::MISPLACED_HOLE);
                     }
                     let (what, name) = (self.sought(name), names::written(name));
-                    return self.err(alloc::format!("cannot find {what} `{name}` in this scope"));
+                    let message = alloc::format!("cannot find {what} `{name}` in this scope");
+                    let error = RustError::new(Phase::Sema, self.span, message);
+                    let (from, locals) = (self.scope.mod_id, self.visible_locals());
+                    return Err(self.sema.with_hint::<ValueName>(error, name, from, locals));
                 }
                 self.assoc_path(owner, args.parent_ty_args(), name, args.ty_args(), span)
             }

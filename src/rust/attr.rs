@@ -276,13 +276,19 @@ pub fn legacy_const_positions(attrs: &[Attr]) -> Vec<usize> {
     positions.filter_map(|n| usize::try_from(n).ok()).collect()
 }
 
-/// The message of `diagnostic::on_unimplemented` for a type that has no impl of the trait.
-pub fn unimplemented_message(attrs: &[Attr]) -> Option<String> {
+/// The message of `diagnostic::on_unimplemented` for a type that has no impl of the trait, and the
+/// notes, of which there can be several.
+pub fn unimplemented(attrs: &[Attr]) -> (Option<String>, Vec<String>) {
     let is_it = |a: &&Attr| {
         a.path == ["diagnostic", "on_unimplemented"] || a.path == ["rustc_on_unimplemented"]
     };
-    let mut attrs = attrs.iter().filter(is_it);
-    attrs.find_map(|a| a.args.value_of("message"))
+    let mut texts = attrs.iter().filter(is_it);
+    let message = texts.clone().find_map(|a| a.args.value_of("message"));
+    let notes = texts
+        .by_ref()
+        .flat_map(|a| a.args.metas().filter(|m| m.path == ["note"]));
+    let notes = notes.filter_map(|m| m.args.text().map(String::from));
+    (message, notes.collect())
 }
 
 /// Whether one of the attributes is `name`.

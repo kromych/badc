@@ -349,6 +349,8 @@ pub(super) struct Flow {
     pub evaluated: Vec<Point>,
     /// Where something gets a value there that has nothing to drop, such as `None`.
     pub empty: Vec<Point>,
+    /// The points at which the variables of a block end, and the brace that ends the block.
+    pub block_ends: Vec<(core::ops::Range<u32>, Span)>,
 }
 
 impl Flow {

@@ -445,6 +445,7 @@ pub mod ops {
     }
 
     #[unstable(feature = "try_trait_v2")]
+    #[diagnostic::on_unimplemented(message = "the `?` operator can only be applied to values that implement `{this}`")]
     pub trait Try: FromResidual {
         type Output;
         type Residual;

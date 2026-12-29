@@ -1,0 +1,430 @@
+== a value that has moved
+fn take(v: Vec<i32>) -> usize {
+    v.len()
+}
+
+fn main() {
+    let v = vec![1];
+    let n = take(v);
+    println!("{n} {:?}", v);
+}
+-- errors
+8:26 borrow of moved value: `v`
+note 7:18 `v` moved here, as its type `Vec<i32>` does not implement `Copy`
+== a value that moves in each turn of a loop
+fn main() {
+    let s = String::from("a");
+    for _ in 0..2 {
+        drop(s);
+    }
+}
+-- errors
+4:14 use of moved value: `s`
+note 4:14 `s` moved here, in the previous iteration of the loop, as its type `String` does not implement `Copy`
+== a value that a closure takes
+fn main() {
+    let s = String::from("a");
+    let f = move || s.len();
+    println!("{} {s}", f());
+}
+-- errors
+4:19 borrow of moved value: `s`
+note 3:13 `s` moved into the closure here, as its type `String` does not implement `Copy`
+== a part of a value that has moved
+struct Pair {
+    first: String,
+    second: String,
+}
+
+fn main() {
+    let p = Pair { first: String::new(), second: String::new() };
+    let first = p.first;
+    let q = p;
+    println!("{first}{}", q.second);
+}
+-- errors
+9:13 use of partially moved value: `p`
+note 8:17 `p.first` moved here, as its type `String` does not implement `Copy`
+== a value that moves on one of two ways
+fn main() {
+    let s = String::from("a");
+    if std::env::args().count() > 5 {
+        drop(s);
+    } else {
+        println!("few");
+    }
+    println!("{s}");
+}
+-- errors
+8:16 borrow of moved value: `s`
+note 4:14 `s` moved here, as its type `String` does not implement `Copy`
+== a value that gets a new one after it has moved
+fn main() {
+    let mut s = String::from("a");
+    drop(s);
+    s = String::from("b");
+    let t = s;
+    println!("{s}{t}");
+}
+-- errors
+6:16 borrow of moved value: `s`
+note 5:13 `s` moved here, as its type `String` does not implement `Copy`
+== a vector that grows while an element is borrowed
+fn main() {
+    let mut v = vec![1, 2];
+    let first = &v[0];
+    v.push(3);
+    println!("{first}");
+}
+-- errors
+4:5 cannot borrow `v` as mutable because it is also borrowed as immutable
+note 3:18 `v` is borrowed here
+note 5:16 the borrow is later used here
+== two mutable borrows
+fn main() {
+    let mut s = String::from("a");
+    let a = &mut s;
+    let b = &mut s;
+    a.push('x');
+    b.push('y');
+}
+-- errors
+4:13 cannot borrow `s` as mutable more than once at a time
+note 3:13 `s` is mutably borrowed here
+note 5:5 the borrow is later used here
+== a borrow that a loop collects
+fn main() {
+    let mut n = 1;
+    let mut all: Vec<&mut i32> = Vec::new();
+    for _ in 0..2 {
+        all.push(&mut n);
+    }
+}
+-- errors
+5:18 cannot borrow `n` as mutable more than once at a time
+note 5:18 `n` is mutably borrowed here, in the previous iteration of the loop
+note 5:9 the borrow is later used here
+== a borrow that a closure holds
+fn main() {
+    let mut n = 1;
+    let mut add = || n += 1;
+    println!("{n}");
+    add();
+}
+-- errors
+4:16 cannot borrow `n` as immutable because it is also borrowed as mutable
+note 3:22 `n` is mutably borrowed by the closure here
+note 5:5 the borrow is later used here
+== a borrow that a destructor can use
+struct Guard<'a>(&'a mut i32);
+
+impl Drop for Guard<'_> {
+    fn drop(&mut self) {
+        *self.0 += 1;
+    }
+}
+
+fn main() {
+    let mut n = 1;
+    let guard = Guard(&mut n);
+    println!("{n}");
+}
+-- errors
+12:16 cannot borrow `n` as immutable because it is also borrowed as mutable
+note 11:23 `n` is mutably borrowed here
+note 11:9 the destructor of `guard` can still use the borrow
+== a borrow that the function returns
+fn first(v: &mut Vec<i32>) -> &i32 {
+    let first = &v[0];
+    v.push(1);
+    first
+}
+
+fn main() {
+    println!("{}", first(&mut vec![1]));
+}
+-- errors
+3:5 cannot borrow `*v` as mutable because it is also borrowed as immutable
+note 2:18 `*v` is borrowed here
+note 4:5 the borrow is later used here
+== a variable that ends too early
+fn main() {
+    let r: &String;
+    {
+        let s = String::from("a");
+        r = &s;
+    }
+    println!("{r}");
+}
+-- errors
+5:13 `s` does not live long enough
+note 6:5 `s` is dropped here, still borrowed
+note 7:16 the borrow is later used here
+== a temporary that ends too early
+fn main() {
+    let r: &String;
+    r = &String::from("a");
+    println!("{r}");
+}
+-- errors
+3:10 temporary value dropped while borrowed
+note 4:16 the borrow is later used here
+note consider binding the value to a variable with `let`, which keeps it longer
+== a thread that borrows
+use std::thread;
+
+fn main() {
+    let v = vec![1];
+    let h = thread::spawn(|| println!("{v:?}"));
+    h.join().unwrap();
+}
+-- errors
+5:27 closure may outlive the current function, but it borrows `v`, which is owned by the current function
+note to force the closure to take ownership of `v`, use the `move` keyword
+== a variable without mut
+fn main() {
+    let v = Vec::new();
+    v.push(1);
+    let x = 5;
+    x = 6;
+    println!("{x}{v:?}");
+}
+-- errors
+3:5 cannot borrow `v` as mutable, as it is not declared as mutable
+5:5 cannot assign twice to immutable variable `x`
+note 2:9 consider changing this to be mutable: `mut v`
+note 4:9 consider changing this to be mutable: `mut x`
+== a change through a shared reference
+struct Counter {
+    n: i32,
+}
+
+impl Counter {
+    fn add(&self) {
+        self.n += 1;
+    }
+}
+
+fn main() {
+    Counter { n: 1 }.add();
+}
+-- errors
+7:9 cannot assign to `self.n`, which is behind a `&` reference
+note 6:12 consider making `self` a mutable reference: `&mut`
+== a type that is not imported
+fn main() {
+    let mut m = HashMap::new();
+    m.insert(1, 2);
+}
+-- errors
+2:17 cannot find type `HashMap` in this scope
+note consider importing the struct: `use std::collections::HashMap;`
+== a type of another module
+mod shapes {
+    pub mod round {
+        pub struct Circle;
+    }
+}
+
+fn main() {
+    let _c: Circle;
+}
+-- errors
+8:13 cannot find type `Circle` in this scope
+note consider importing the struct: `use crate::shapes::round::Circle;`
+== a trait that is not in scope
+use std::io;
+
+fn main() {
+    io::stdout().flush().unwrap();
+}
+-- errors
+4:18 no method named `flush` found for struct `Stdout` in the current scope
+note the trait `Write`, which has the method, is not in scope: `use std::io::Write;`
+== a name with a slip
+struct P {
+    width: i32,
+}
+
+fn main() {
+    let count = 3;
+    let p = P { width: cuont };
+    println!("{}", p.widht);
+    println!("{:?}", [1, 2].iter().colect::<Vec<_>>());
+}
+-- errors
+7:24 cannot find value `cuont` in this scope
+8:22 no field `widht` on type `P`
+9:36 *
+note there is a similar name: `count`
+note there is a similar name: `width`
+note there is a method with a similar name: `collect`
+== a method without its parentheses
+struct P {
+    x: i32,
+}
+
+impl P {
+    fn size(&self) -> i32 {
+        self.x
+    }
+}
+
+fn main() {
+    println!("{}", P { x: 1 }.size);
+}
+-- errors
+12:31 attempted to take value of method `size` on type `P`
+note `size()` calls the method
+== a semicolon after the result
+fn add(a: i32, b: i32) -> i32 {
+    a + b;
+}
+
+fn main() {
+    add(1, 2);
+}
+-- errors
+1:* mismatched types
+note 2:9 remove this semicolon to return the value
+== the question mark in a function without a result
+fn main() {
+    let n: i32 = "5".parse()?;
+    println!("{n}");
+}
+-- errors
+2:29 the `?` operator can only be used in a function that returns `Result` or `Option` (or another type that implements `FromResidual`)
+note this one returns `()`, and could return `Result<(), Box<dyn std::error::Error>>`
+== the question mark for the other type
+fn parsed() -> Option<i32> {
+    let n: i32 = "5".parse()?;
+    Some(n)
+}
+
+fn first() -> Result<char, String> {
+    Ok("a".chars().next()?)
+}
+
+fn main() {
+    println!("{:?}{:?}", parsed(), first());
+}
+-- errors
+2:29 the `?` operator can only be used on `Option`s, not `Result`s, in a function that returns `Option`
+7:26 the `?` operator can only be used on `Result`s, not `Option`s, in a function that returns `Result`
+note `.ok()?` makes `None` of each error
+note `.ok_or(...)?` makes an error of `None`
+== the question mark for an error that does not convert
+#[derive(Debug)]
+struct Wrong;
+
+fn read() -> Result<String, Wrong> {
+    let text = std::fs::read_to_string("a")?;
+    Ok(text)
+}
+
+fn main() {
+    println!("{:?}", read());
+}
+-- errors
+5:44 `?` couldn't convert the error to `Wrong`
+note the trait `From<Error>` is not implemented for `Wrong`
+== a type without the trait for an output
+struct P;
+
+fn show<T>(t: T) {
+    println!("{t}");
+}
+
+fn main() {
+    println!("{}", P);
+    println!("{:?}", P);
+    show(1);
+}
+-- errors
+4
+8:20 *
+9:22 `P` doesn't implement `Debug`
+note in format strings, `{:?}` may be possible instead
+note consider restricting the type parameter: `T: Display`
+note in format strings, `{:?}` may be possible instead
+note 1:1 consider annotating `P` with `#[derive(Debug)]`
+== a type that the program does not tell
+use std::collections::HashMap;
+
+fn main() {
+    let m = HashMap::new();
+    println!("{}", m.len());
+}
+-- errors
+4:9 type annotations needed for `HashMap<_, _>`
+note consider giving `m` a type: `m: HashMap<_, _>`
+== a type that a bound does not tell
+fn main() {
+    let x = "5".parse().unwrap();
+}
+-- errors
+2:9 type annotations needed
+note 2:17 type annotations needed: cannot satisfy `<_ as FromStr>::Err == _`
+note consider giving `x` a type: `x: ...`
+== a result that borrows from one of two
+fn longest(a: &str, b: &str) -> &str {
+    if a.len() > b.len() { a } else { b }
+}
+
+fn main() {
+    println!("{}", longest("a", "bc"));
+}
+-- errors
+1:33 missing lifetime specifier
+note the signature does not say which of the parameters the result borrows from; a lifetime parameter `'a` at both, as in `&'a str`, does
+== a match that leaves values out
+fn main() {
+    let x = std::env::args().count();
+    match x {
+        1 => println!("one"),
+    }
+    let Some(y) = Some(x);
+}
+-- errors
+3:11 non-exhaustive patterns: `0_usize` and `2_usize..` not covered
+6:9 refutable pattern in local binding
+note an arm with the pattern `_` takes what the others leave
+note `let ... else` says what happens with the other values
+== a method that the trait has and the impl lacks
+trait Shape {
+    fn area(&self) -> f64;
+}
+
+struct Square(f64);
+
+impl Shape for Square {}
+
+fn main() {}
+-- errors
+7:1 not all trait items implemented, missing: `area`
+note 2:5 `area` is declared here
+== an error that follows from another one
+fn main() {
+    for x in 5 {
+        println!("{x}");
+    }
+}
+-- errors
+2:14 `{integer}` is not an iterator
+== the message and the notes of a trait
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no {T}",
+    note = "first: {{}} {Self}",
+    note = "second"
+)]
+trait Kind<T> {}
+
+fn check<K: Kind<u8>>(_: K) {}
+
+fn main() {
+    check(1i32);
+}
+-- errors
+11:11 `i32` is no u8
+note first: {} i32
+note second

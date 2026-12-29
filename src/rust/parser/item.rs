@@ -896,7 +896,7 @@ impl<'a> Parser<'a> {
                 decl.unstable_in_constants = feature_of(&attrs, "rustc_const_unstable");
             }
             ItemKind::Trait(decl) => {
-                decl.message = unimplemented_message(&attrs);
+                (decl.message, decl.notes) = unimplemented(&attrs);
                 if has_attr(&attrs, "rustc_deny_explicit_impl") {
                     decl.implementers = Implementers::Compiler;
                 }
@@ -2028,6 +2028,7 @@ impl<'a> Parser<'a> {
             item_attrs,
             is_alias,
             message: None,
+            notes: Vec::new(),
             is_auto: false,
             is_unsafe: false,
             implementers: Implementers::Anyone,

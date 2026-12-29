@@ -200,9 +200,18 @@ impl Sema {
         if errors.is_empty() && !block.is_negative && !block.is_default {
             let missing = self.missing_items(idx, trait_id);
             if !missing.is_empty() {
-                let missing = missing.join("`, `");
-                let message = format!("not all trait items implemented, missing: `{missing}`");
-                errors.push(error(block.span, message));
+                let names = missing.join("`, `");
+                let message = format!("not all trait items implemented, missing: `{names}`");
+                let mut error = error(block.span, message);
+                let items = decl
+                    .items
+                    .iter()
+                    .filter(|t| missing.contains(&in_trait(t).1.into()));
+                for item in items.take(3) {
+                    let help = format!("`{}` is declared here", in_trait(item).1);
+                    error = error.with_note(item.span(), help);
+                }
+                errors.push(error);
             }
         }
         errors.extend(self.check_replaced(idx));

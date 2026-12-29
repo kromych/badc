@@ -26,6 +26,7 @@ pub mod iter {
         }
     }
 
+    #[diagnostic::on_unimplemented(message = "`{Self}` is not an iterator")]
     pub trait Iterator {
         type Item;
 
@@ -929,6 +930,7 @@ pub mod iter {
 
     impl<I: FusedIterator + ?Sized> FusedIterator for &mut I {}
 
+    #[diagnostic::on_unimplemented(message = "`{Self}` is not an iterator")]
     pub trait IntoIterator {
         type Item;
         type IntoIter: Iterator<Item = Self::Item>;
@@ -944,6 +946,7 @@ pub mod iter {
         }
     }
 
+    #[diagnostic::on_unimplemented(message = "a value of type `{Self}` cannot be built from an iterator over elements of type `{A}`")]
     pub trait FromIterator<A>: Sized {
         fn from_iter<T: IntoIterator<Item = A>>(iter: T) -> Self;
     }
@@ -1076,10 +1079,12 @@ pub mod iter {
         }
     }
 
+    #[diagnostic::on_unimplemented(message = "a value of type `{Self}` cannot be made by summing an iterator over elements of type `{A}`")]
     pub trait Sum<A = Self>: Sized {
         fn sum<I: Iterator<Item = A>>(iter: I) -> Self;
     }
 
+    #[diagnostic::on_unimplemented(message = "a value of type `{Self}` cannot be made by multiplying all elements of type `{A}` from an iterator")]
     pub trait Product<A = Self>: Sized {
         fn product<I: Iterator<Item = A>>(iter: I) -> Self;
     }

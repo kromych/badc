@@ -23,7 +23,8 @@ use super::repr::OTHER_SIZE;
 use super::select::Cx;
 use super::ty::*;
 use crate::rust::ast::*;
-use crate::rust::diag::{Phase, RustError};
+use crate::rust::diag::{Note, Phase, RustError};
+use crate::rust::names;
 use crate::rust::span::Span;
 
 /// The address of a node of the syntax tree, which the results are recorded by.
@@ -646,6 +647,9 @@ impl Checker<'_> {
     fn end_of_errors(&mut self, decl: &BodyDecl<'_>, checked: Res<()>) -> Res<()> {
         let mut errors = self.cx.errors.take().unwrap_or_default();
         errors.extend(checked.err());
+        if errors.iter().any(|e| !e.may_follow) {
+            errors.retain(|e| !e.may_follow);
+        }
         let is_own = self.is_own(decl);
         self.report(errors, is_own)
     }
@@ -824,6 +828,31 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// The message about the first variable whose type is not known at the end of the body, and
+    /// what helps.
+    fn open_local(&mut self) -> Option<(String, Note)> {
+        for i in 0..self.out.locals.len() {
+            let (ty, span) = (self.out.locals[i].ty, self.out.locals[i].span);
+            let ty = self.resolve(ty);
+            if !self.sema.tys.has(ty, HAS_VAR) || span == Span::DUMMY {
+                continue;
+            }
+            let shown = self.show(ty);
+            let name = names::written(&self.out.locals[i].name);
+            let (what, wanted) = match self.is_var(ty) {
+                true => (String::new(), String::from("...")),
+                false => (alloc::format!(" for `{shown}`"), shown),
+            };
+            let help = alloc::format!("consider giving `{name}` a type: `{name}: {wanted}`");
+            let note = Note {
+                span,
+                message: help,
+            };
+            return Some((alloc::format!("type annotations needed{what}"), note));
+        }
+        None
+    }
+
     fn finish(&mut self, decl: &BodyDecl<'_>, opaques: Vec<Ty>) -> Res<BodyTypes> {
         self.cx.errors = Some(Vec::new());
         let concluded = self.conclude(&opaques);
@@ -833,8 +862,19 @@ impl Checker<'_> {
             let message = String::from("cannot resolve opaque type");
             return Err(RustError::new(Phase::Sema, span, message));
         }
+        let open = self.open_local();
         if let Some(o) = self.pending.first().cloned() {
-            return Err(self.cx.cannot_decide(&o));
+            let unmet = self.cx.cannot_decide(&o);
+            return Err(match open {
+                Some((message, note)) => RustError::new(Phase::Sema, note.span, message)
+                    .with_note(unmet.span, unmet.message)
+                    .with_note(Span::DUMMY, note.message),
+                None => unmet,
+            });
+        }
+        if let Some((message, note)) = open {
+            let error = RustError::new(Phase::Sema, note.span, message);
+            return Err(error.with_note(Span::DUMMY, note.message));
         }
         let mut out = core::mem::take(&mut self.out);
         out.opaques = opaques;
@@ -1020,6 +1060,17 @@ impl Checker<'_> {
             }
         }
         None
+    }
+
+    /// The names of the variables in scope.
+    pub(super) fn visible_locals(&self) -> Vec<String> {
+        let inner = self.names.iter().rev();
+        let inner = inner.take_while(|n| !matches!(n, InScope::Barrier));
+        let locals = inner.filter_map(|n| match n {
+            InScope::Local(name, _) => Some(names::written(name).into()),
+            _ => None,
+        });
+        locals.collect()
     }
 
     /// Runs `f` with the scope of `block`, and drops the names that it declares.

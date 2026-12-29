@@ -117,6 +117,8 @@ struct Check<'u, 'a> {
     /// The paths of whole variables and temporaries.
     variables: HashMap<Root, Path>,
     errors: Vec<RustError>,
+    /// The errors about values that have moved, by their numbers, each with the point and the path.
+    moved: Vec<(usize, u32, Path)>,
 }
 
 /// The uses that the events of a body make.
@@ -176,12 +178,12 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, flow: &Flow) -> Vec<RustEr
         if let Some(state) = state {
             let mut state = state.clone();
             match &flow.nodes[i].event {
-                Event::Capture(id) => c.check_named(*id, &state),
+                Event::Capture(id) => c.check_named(*id, i as u32, &state),
                 // To find the place takes the last pointer that leads there, which takes those
                 // before it.
                 Event::Name(place) => {
                     if let Some(pointer) = place.pointer() {
-                        c.check_pointer(&pointer, flow.nodes[i].span, &state);
+                        c.check_pointer(&pointer, i as u32, &state);
                     }
                 }
                 Event::Call(_) => {
@@ -202,6 +204,7 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, flow: &Flow) -> Vec<RustEr
     for (place, span) in &flow.packed {
         c.check_alignment(place, *span);
     }
+    c.explain_moves(&uses, &states);
     c.errors.sort_by_key(|e| e.span);
     c.errors
 }
@@ -215,6 +218,7 @@ impl<'u, 'a> Check<'u, 'a> {
             paths: Vec::new(),
             variables: HashMap::default(),
             errors: Vec::new(),
+            moved: Vec::new(),
         }
     }
 
@@ -289,7 +293,7 @@ impl Check<'_, '_> {
 
     /// What the patterns of a closure name has a value where the closure is made (Reference,
     /// `type.closure.capture.precision.wildcard.initialized`).
-    fn check_named(&mut self, id: u32, state: &State) {
+    fn check_named(&mut self, id: u32, at: u32, state: &State) {
         let Some(region) = self.flow.regions.iter().find(|r| r.id == id) else {
             return;
         };
@@ -300,7 +304,7 @@ impl Check<'_, '_> {
                 && let Root::Local(local) = place.root
                 && !own.contains(&local.0)
             {
-                self.check_value(place, Access::Inspect, node.span, state);
+                self.check_value(place, Access::Inspect, node.span, at, state);
             }
         }
     }
@@ -537,10 +541,96 @@ impl Check<'_, '_> {
     }
 
     fn error(&mut self, span: Span, message: String) {
-        let is_new = |e: &RustError| e.span != span;
-        if self.errors.iter().all(is_new) {
-            self.errors.push(RustError::new(Phase::Sema, span, message));
+        self.add(RustError::new(Phase::Sema, span, message));
+    }
+
+    /// Adds the error unless there is one at the same place. The result is whether it did.
+    fn add(&mut self, error: RustError) -> bool {
+        let is_new = self.errors.iter().all(|e| e.span != error.span);
+        if is_new {
+            self.errors.push(error);
         }
+        is_new
+    }
+
+    /// Adds to the errors about values that have moved where that was.
+    fn explain_moves(&mut self, uses: &Uses<'_>, states: &[Option<State>]) {
+        let moved = core::mem::take(&mut self.moved);
+        if moved.is_empty() {
+            return;
+        }
+        let mut before = alloc::vec![Vec::new(); self.flow.nodes.len()];
+        for (from, to) in &self.flow.edges {
+            before[to.0 as usize].push(from.0);
+        }
+        for (number, at, path) in moved {
+            let moves = self.moves_before(path, at, &before, uses, states);
+            let nodes = moves
+                .iter()
+                .map(|&i| (&self.flow.nodes[i as usize], i == at));
+            let Some((node, is_same)) = nodes.min_by_key(|(node, _)| node.span) else {
+                continue;
+            };
+            let into = match node.event {
+                Event::Capture(id) => format!(" into the {}", self.cx.sema.kind_of_unnamed(id)),
+                _ => String::new(),
+            };
+            let when = match is_same {
+                true => ", in the previous iteration of the loop",
+                false => "",
+            };
+            let ty = self.paths[path.0 as usize].place.ty();
+            let ty = self.cx.sema.show_ty(ty);
+            let name = self.name_of(path);
+            let message = format!(
+                "`{name}` moved{into} here{when}, as its type `{ty}` does not implement `Copy`"
+            );
+            let span = node.span;
+            let error = self.errors[number].clone().with_note(span, message);
+            self.errors[number] = error;
+        }
+    }
+
+    /// The points from which the value of `path` can have been missing up to the point `at`,
+    /// because it moved there.
+    fn moves_before(
+        &self,
+        path: Path,
+        at: u32,
+        before: &[Vec<u32>],
+        uses: &Uses<'_>,
+        states: &[Option<State>],
+    ) -> Vec<u32> {
+        let mut seen = alloc::vec![false; before.len()];
+        let mut open = alloc::vec![at];
+        let mut found = Vec::new();
+        while let Some(p) = open.pop() {
+            for &i in &before[p as usize] {
+                if core::mem::replace(&mut seen[i as usize], true) {
+                    continue;
+                }
+                let Some(state) = &states[i as usize] else {
+                    continue;
+                };
+                // Whether the value is missing after the point if it was missing before it or not.
+                let is_moved_after = |was: bool| {
+                    let mut state = state.clone();
+                    state.moved.put(path, was);
+                    for (place, access) in uses.at(i as usize) {
+                        self.apply(place, *access, &mut state);
+                    }
+                    state.moved.has(path)
+                };
+                let is_new = matches!(self.flow.nodes[i as usize].event, Event::Declare(id)
+                    if self.variables.get(&Root::Local(id)) == Some(&path));
+                if is_moved_after(false) {
+                    found.push(i);
+                } else if !is_new && is_moved_after(true) {
+                    open.push(i);
+                }
+            }
+        }
+        found
     }
 
     fn check(&mut self, place: &Place, access: Access, at: u32, state: &State) {
@@ -554,12 +644,12 @@ impl Check<'_, '_> {
                 if place.steps.is_empty() && matches!(place.root, Root::Local(_)) {
                     self.check_assigned(place, span, at, state);
                 } else {
-                    self.check_base(place, span, state);
+                    self.check_base(place, at, state);
                     self.check_mutable(place, true, span, at);
                 }
             }
             _ => {
-                if self.check_value(place, access, span, state) {
+                if self.check_value(place, access, span, at, state) {
                     return;
                 }
                 match access {
@@ -576,7 +666,14 @@ impl Check<'_, '_> {
     }
 
     /// Checks that `place` and its parts have values. The result is whether there is an error.
-    fn check_value(&mut self, place: &Place, access: Access, span: Span, state: &State) -> bool {
+    fn check_value(
+        &mut self,
+        place: &Place,
+        access: Access,
+        span: Span,
+        at: u32,
+        state: &State,
+    ) -> bool {
         let Some((path, steps)) = self.find(place) else {
             return false;
         };
@@ -590,7 +687,8 @@ impl Check<'_, '_> {
             return false;
         };
         let name = self.name_of(path);
-        let message = if state.moved.has(found) {
+        let has_moved = state.moved.has(found);
+        let message = if has_moved {
             let action = match access {
                 Access::Borrow | Access::BorrowMut => "borrow",
                 _ => "use",
@@ -609,7 +707,9 @@ impl Check<'_, '_> {
         } else {
             format!("used binding `{name}` isn't initialized")
         };
-        self.error(span, message);
+        if self.add(RustError::new(Phase::Sema, span, message)) && has_moved {
+            self.moved.push((self.errors.len() - 1, at, found));
+        }
         true
     }
 
@@ -627,25 +727,36 @@ impl Check<'_, '_> {
             let is_set = self.find(place).is_some_and(|(p, _)| state.set.has(p));
             if is_set {
                 let message = format!("cannot assign twice to immutable variable `{name}`");
-                self.error(span, message);
+                self.not_mutable(id, span, message);
             }
             return;
         }
         let message = format!("cannot assign to `{name}`, as it is not declared as mutable");
-        self.error(span, message);
+        self.not_mutable(id, span, message);
+    }
+
+    /// Reports `message` about the variable, whose declaration lacks `mut`.
+    fn not_mutable(&mut self, id: LocalId, span: Span, message: String) {
+        let local = &self.out.locals[id.0 as usize];
+        let name = names::written(&local.name);
+        let error = RustError::new(Phase::Sema, span, message);
+        let help = format!("consider changing this to be mutable: `mut {name}`");
+        self.add(error.with_note(local.span, help));
     }
 
     /// Checks that `place`, through which something looks for a part, has a value. Other parts of
     /// it can have moved.
-    fn check_pointer(&mut self, place: &Place, span: Span, state: &State) {
+    fn check_pointer(&mut self, place: &Place, at: u32, state: &State) {
         let found = self.find(place);
         if !found.is_some_and(|(path, steps)| steps.is_empty() && state.has_value(path)) {
-            self.check_value(place, Access::Read, span, state);
+            let span = self.flow.nodes[at as usize].span;
+            self.check_value(place, Access::Read, span, at, state);
         }
     }
 
     /// Checks that what the assigned place is a part of has a value.
-    fn check_base(&mut self, place: &Place, span: Span, state: &State) {
+    fn check_base(&mut self, place: &Place, at: u32, state: &State) {
+        let span = self.flow.nodes[at as usize].span;
         for i in (0..place.steps.len()).rev() {
             let mut base = place.clone();
             base.steps.truncate(i);
@@ -657,7 +768,7 @@ impl Check<'_, '_> {
                 }
             };
             if needs_value {
-                return self.check_pointer(&base, span, state);
+                return self.check_pointer(&base, at, state);
             }
             let Some((path, _)) = self.find(&base) else {
                 continue;
@@ -738,7 +849,20 @@ impl Check<'_, '_> {
                 }
                 (None, _) => action(&format!("data in {pointer}"), ""),
             };
-            return self.error(span, message);
+            let error = RustError::new(Phase::Sema, span, message);
+            let error = match place.root {
+                Root::Local(id)
+                    if i == 0 && !matches!(self.cx.kind(place.before(0)), TyKind::Ptr(..)) =>
+                {
+                    let local = &self.out.locals[id.0 as usize];
+                    let of = names::written(&local.name);
+                    let help = format!("consider making `{of}` a mutable reference: `&mut`");
+                    error.with_note(local.span, help)
+                }
+                _ => error,
+            };
+            self.add(error);
+            return;
         }
         let name = name.unwrap_or_default();
         let is_part = !place.steps.is_empty();
@@ -756,7 +880,8 @@ impl Check<'_, '_> {
                         true => format!(", as `{of}` is not declared as mutable"),
                         false => String::from(", as it is not declared as mutable"),
                     };
-                    return self.error(span, action(&format!("`{name}`"), &why));
+                    let message = action(&format!("`{name}`"), &why);
+                    return self.not_mutable(id, span, message);
                 }
                 self.check_captured_mut(place, is_write, span, at);
             }

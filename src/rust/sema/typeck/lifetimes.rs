@@ -637,7 +637,15 @@ impl Notes {
     /// Ends a function signature.
     pub(super) fn end(&mut self, outer: Outer) {
         if let Some((span, count)) = self.missing.take() {
-            self.error(span, missing_specifiers(count as usize).into());
+            let error = RustError::new(Phase::Sema, span, missing_specifiers(count as usize));
+            let help = match self.used.len() {
+                0 => "no parameter has a lifetime that the result could have",
+                _ => {
+                    "the signature does not say which of the parameters the result borrows from; \
+                     a lifetime parameter `'a` at both, as in `&'a str`, does"
+                }
+            };
+            self.errors.push(error.with_note(Span::DUMMY, help));
         }
         (self.rules, self.used, self.missing) = (outer.rules, outer.used, outer.missing);
     }

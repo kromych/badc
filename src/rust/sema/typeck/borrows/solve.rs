@@ -11,13 +11,14 @@ use core::ops::Range;
 use crate::hash::HashMap;
 
 use super::super::capture::taken;
-use super::super::flow::{Access, Event, Flow, List, Place, Root, Step, Typed, Wait};
+use super::super::flow::{Access, Event, Flow, List, Place, Point, Root, Step, Typed, Wait};
 use super::super::ty::{Ty, TyKind, TyTable};
 use super::Borrows;
 use super::closures::{Deferred, Demand, End};
 use super::graph::{Graph, Links, Marks, Points};
 use super::lives::{Cause, Life, Origin, Slot, Why};
 use super::loans::{Active, Effect, Held, Loan, LoanId, Reach};
+use crate::rust::span::Span;
 
 /// What happens to a variable at a point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +75,14 @@ pub(super) struct Conflict {
     pub point: u32,
     /// What is lent ends after the point, by a panic.
     pub is_after: bool,
+}
+
+/// What needs a loan later.
+pub(super) enum Later {
+    /// Something at the place uses the reference, or a value that can have it.
+    Use(Span),
+    /// The destructor of the variable can use it.
+    Drop(Place),
 }
 
 /// What can have a reference from a loan, and where it is still needed for that.
@@ -533,6 +542,35 @@ impl Solver<'_> {
             out.extend(own.map(|&(_, p)| (p, i)));
         }
         out
+    }
+
+    /// What happens first at the point `p` with one of `holders`, or with the values that are used
+    /// where they are made at `instants`.
+    fn use_at(&self, p: u32, holders: &[Holder], instants: &[(u32, usize)]) -> Option<Later> {
+        let span = self.flow.nodes[(p + self.graph.start) as usize].span;
+        let happens = |v: u32| {
+            let happens = &self.variables[v as usize].happens;
+            let first = happens.partition_point(|h| h.0 < p);
+            let here = happens[first..].iter().take_while(|h| h.0 == p);
+            here.map(|h| h.1)
+        };
+        let is_use = |h: Happens| matches!(h, Happens::Use | Happens::Move);
+        let is_end = |h: Happens| matches!(h, Happens::Drop | Happens::End);
+        let is_used = |holder: &Holder| match *holder {
+            Holder::Used(v) => happens(v).any(is_use),
+            Holder::Dropped(_) => false,
+            Holder::Held(i) => {
+                let to = self.held[i as usize].to;
+                to.contains(&Point(p + self.graph.start))
+            }
+        };
+        if holders.iter().any(is_used) || instants.iter().any(|i| i.0 == p) {
+            return Some(Later::Use(span));
+        }
+        holders.iter().find_map(|holder| match *holder {
+            Holder::Dropped(v) if happens(v).any(is_end) => self.flow_root(v).map(Later::Drop),
+            _ => None,
+        })
     }
 
     /// Those whose types name `life`, and who do not need it.
@@ -1000,6 +1038,30 @@ impl Borrows<'_, '_> {
             points,
             droppers,
         }
+    }
+
+    /// What needs a loan with the lifetime `life` first after the point `at`.
+    pub(super) fn later(&mut self, solver: &mut Solver<'_>, life: Life, at: u32) -> Option<Later> {
+        let needed = self.needed(solver, life);
+        let holders = solver.holders_of(&needed.reached);
+        let instants = solver.instants(&needed.reached);
+        solver.marks.clear();
+        let mut open = alloc::vec![at - solver.graph.start];
+        let mut next = 0;
+        while let Some(&p) = open.get(next) {
+            next += 1;
+            for &q in solver.graph.next.of(p) {
+                if !needed.is_at(q) || !solver.marks.mark(q) {
+                    continue;
+                }
+                let found = solver.use_at(q, &holders, &instants);
+                if found.is_some() {
+                    return found;
+                }
+                open.push(q);
+            }
+        }
+        None
     }
 
     /// The points at which only the type of a value names one of the lifetimes `reached`, and

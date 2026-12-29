@@ -14,11 +14,11 @@ use super::defs::*;
 use super::infer::{Hidden, Infer, OpenVar, Snapshot, VarKind, all_parts, is_instance, parts};
 use super::opaque::Defining;
 use super::ty::*;
-use crate::rust::ast::{AdtBody, Family, FnKind, GenericParam};
+use crate::rust::ast::{AdtBody, Family, FnKind, GenericParam, TraitDecl};
 use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::limit::RecursionLimit;
-use crate::rust::span::Span;
+use crate::rust::span::{self, Span};
 use crate::rust::types::{BoundLifetimes, IntKind};
 
 /// Stand for the traits in `<F as AsyncFnMut<Args>>::CallRefFuture` and
@@ -210,6 +210,8 @@ pub(crate) struct Cx<'a> {
     pub sized: Vec<(Ty, Span)>,
     /// The closures that become function pointers, and where. They must not capture anything.
     pub pointers: Vec<(u32, Span)>,
+    /// The places of the operators `?`, each with what messages call the body that it leaves.
+    pub questions: Vec<(Span, &'static str)>,
     pub lang: Rc<Lang>,
     /// The crate whose code is checked. Only the impls of its dependencies count there; for a
     /// type of an instance, all do.
@@ -342,6 +344,7 @@ impl<'a> Cx<'a> {
             waiting: Vec::new(),
             sized: Vec::new(),
             pointers: Vec::new(),
+            questions: Vec::new(),
             lang,
             krate: None,
             item: None,
@@ -1359,8 +1362,7 @@ impl<'a> Cx<'a> {
 
     pub(super) fn unsatisfied(&mut self, tr: &TraitRef) -> RustError {
         let (goal, is_held) = self.unmet_part(Pred::Trait(tr.clone()));
-        let msg = self.unmet(&goal, is_held);
-        RustError::new(Phase::Sema, self.span, msg)
+        self.unmet(&goal, is_held, self.span)
     }
 
     /// The error if `p` is a bound at `span` for a closure that only implements a less general
@@ -1397,44 +1399,177 @@ impl<'a> Cx<'a> {
         Some(RustError::new(Phase::Sema, at, message))
     }
 
-    /// The message for a bound that does not hold.
-    fn unmet(&mut self, p: &Pred, is_held: bool) -> String {
+    /// The error if `p` is what the operator `?` at `span` asks of the body that it leaves.
+    fn unmet_question(&mut self, p: &Pred, span: Span) -> Option<RustError> {
+        let (_, body) = *self.questions.iter().find(|q| q.0 == span)?;
+        let Pred::Trait(tr) = self.infer.resolve_pred(&mut self.sema.tys, p) else {
+            return None;
+        };
+        let (target, from) = (tr.self_ty(), tr.args.get(1)?.ty()?);
+        let core = |s: &Self, module, name| s.sema.core_trait_id(module, name);
+        if Some(tr.trait_id) == core(self, "convert", "From") {
+            let (target, from) = (self.show(target), self.show(from));
+            let message = alloc::format!("`?` couldn't convert the error to `{target}`");
+            let help = alloc::format!("the trait `From<{from}>` is not implemented for `{target}`");
+            let error = RustError::new(Phase::Sema, span, message);
+            return Some(error.with_note(Span::DUMMY, help));
+        }
+        if Some(tr.trait_id) != core(self, "ops", "FromResidual") {
+            return None;
+        }
+        let is_one = |s: &Self, ty: Ty, module, name| {
+            let id = s.sema.core_adt(module, name);
+            matches!(s.kind(ty), TyKind::Adt(of, _) if Some(of) == id)
+        };
+        let kind = |s: &Self, ty: Ty| match () {
+            _ if is_one(s, ty, "result", "Result") => "Result",
+            _ if is_one(s, ty, "option", "Option") => "Option",
+            _ => "",
+        };
+        let only = "the `?` operator can only be used";
+        let (message, help) = match (kind(self, target), kind(self, from)) {
+            ("Result", "Option") => (
+                alloc::format!(
+                    "{only} on `Result`s, not `Option`s, in {body} that returns `Result`"
+                ),
+                String::from("`.ok_or(...)?` makes an error of `None`"),
+            ),
+            ("Option", "Result") => (
+                alloc::format!(
+                    "{only} on `Option`s, not `Result`s, in {body} that returns `Option`"
+                ),
+                String::from("`.ok()?` makes `None` of each error"),
+            ),
+            _ => {
+                let message = alloc::format!(
+                    "{only} in {body} that returns `Result` or `Option` (or another type that \
+                     implements `FromResidual`)"
+                );
+                let unit = self.sema.tys.unit;
+                let other = match target == unit && body == "a function" {
+                    true => ", and could return `Result<(), Box<dyn std::error::Error>>`",
+                    false => "",
+                };
+                let target = self.show(target);
+                (
+                    message,
+                    alloc::format!("this one returns `{target}`{other}"),
+                )
+            }
+        };
+        let error = RustError::new(Phase::Sema, span, message);
+        Some(error.with_note(Span::DUMMY, help))
+    }
+
+    /// What makes `tr` hold: an attribute at the declaration of the type, or a bound at that of
+    /// the type parameter.
+    fn missing_impl(&mut self, tr: &TraitRef) -> Option<(Span, String)> {
+        let name = self.sema.traits[tr.trait_id.0 as usize].decl.name.clone();
+        let ty = tr.self_ty();
+        let shown = self.show(ty);
+        match self.kind(ty) {
+            TyKind::Param(..) => {
+                let bound = self.sema.show_trait(tr);
+                let help =
+                    alloc::format!("consider restricting the type parameter: `{shown}: {bound}`");
+                Some((Span::DUMMY, help))
+            }
+            TyKind::Adt(id, _) => {
+                let of = [
+                    ("clone", "Clone"),
+                    ("cmp", "Eq"),
+                    ("cmp", "Ord"),
+                    ("cmp", "PartialEq"),
+                    ("cmp", "PartialOrd"),
+                    ("default", "Default"),
+                    ("fmt", "Debug"),
+                    ("hash", "Hash"),
+                    ("marker", "Copy"),
+                ];
+                let mut of = of.into_iter();
+                of.find(|(m, n)| self.sema.core_trait_id(m, n) == Some(tr.trait_id))?;
+                let decl = self.sema.adt_decl(id).ok()?;
+                let is_library = self.sema.sources.origin(decl.span) == span::Origin::Library;
+                let help = alloc::format!("consider annotating `{shown}` with `#[derive({name})]`");
+                (!is_library).then_some((decl.span, help))
+            }
+            _ => None,
+        }
+    }
+
+    /// The error for a bound at `span` that does not hold.
+    fn unmet(&mut self, p: &Pred, is_held: bool, span: Span) -> RustError {
+        let error = |message: String| RustError::new(Phase::Sema, span, message);
         let p = self.infer.resolve_pred(&mut self.sema.tys, p);
         let tr = match &p {
             Pred::Trait(tr) => tr.clone(),
             Pred::Proj(..) => {
-                return alloc::format!("type mismatch resolving `{}`", self.show_pred(&p));
+                let goal = self.show_pred(&p);
+                return error(alloc::format!("type mismatch resolving `{goal}`"));
             }
             Pred::Fn(f) => {
                 let params: Vec<String> = f.params.iter().map(|&p| self.sema.show_ty(p)).collect();
                 let (params, of) = (params.join(", "), self.sema.show_ty(f.callee));
                 let kind = f.family.trait_name(f.kind);
-                return alloc::format!("expected an `{kind}({params})` closure, found `{of}`");
+                let message =
+                    alloc::format!("expected an `{kind}({params})` closure, found `{of}`");
+                return error(message);
             }
         };
         let decl = Rc::clone(&self.sema.traits[tr.trait_id.0 as usize].decl);
-        let Some(message) = &decl.message else {
-            let goal = self.show_pred(&Pred::Trait(tr));
-            return alloc::format!("the trait bound `{goal}` is not satisfied");
+        let message = match (&decl.message, is_held) {
+            (None, _) => {
+                let goal = self.show_pred(&Pred::Trait(tr.clone()));
+                alloc::format!("the trait bound `{goal}` is not satisfied")
+            }
+            (Some(message), false) => self.about(message, &decl, &tr),
+            (Some(message), true) => {
+                let message = message.replace("`{Self}`", "future");
+                self.about(&(message + ": it holds `{Self}`"), &decl, &tr)
+            }
         };
-        let mut text = match is_held {
-            false => message.clone(),
-            true => alloc::format!(
-                "{}: it holds `{{Self}}`",
-                message.replace("`{Self}`", "future")
-            ),
-        };
-        text = text
+        let mut error = error(message);
+        error.may_follow = tr
+            .args
+            .iter()
+            .any(|a| a.ty().is_some_and(|t| self.lacks_origin(t)));
+        for note in &decl.notes {
+            error = error.with_note(Span::DUMMY, self.about(note, &decl, &tr));
+        }
+        match self.missing_impl(&tr) {
+            Some((span, help)) => error.with_note(span, help),
+            None => error,
+        }
+    }
+
+    /// Whether `ty` names an associated type of a type that does not have the trait.
+    fn lacks_origin(&mut self, ty: Ty) -> bool {
+        let kind = self.kind(ty);
+        if let TyKind::Proj(trait_id, _, args) = &kind {
+            let (trait_id, args) = (*trait_id, Rc::clone(args));
+            let of = Pred::Trait(TraitRef { trait_id, args });
+            if self.holds(&of, 0) == Holds::No {
+                return true;
+            }
+        }
+        let mut inner = Vec::new();
+        parts(&kind, &mut |t| inner.push(t));
+        inner.into_iter().any(|t| self.lacks_origin(t))
+    }
+
+    /// The `text` of the attribute `on_unimplemented` at the trait `decl`, about `tr`.
+    fn about(&mut self, text: &str, decl: &TraitDecl, tr: &TraitRef) -> String {
+        let mut text = text
             .replace("{this}", &decl.name)
-            .replace("{this:resolved}", &self.sema.show_trait(&tr))
-            .replace("{Self}", &self.sema.show_ty(tr.self_ty()));
+            .replace("{this:resolved}", &self.sema.show_trait(tr))
+            .replace("{Self}", &self.show(tr.self_ty()));
         for (param, arg) in decl.generics.iter().zip(&tr.args[1..]) {
             if let (GenericParam::Type(p), Some(t)) = (param, arg.ty()) {
                 let name = alloc::format!("{{{}}}", p.name);
-                text = text.replace(&name, &self.sema.show_ty(t));
+                text = text.replace(&name, &self.show(t));
             }
         }
-        text
+        text.replace("{{", "{").replace("}}", "}")
     }
 
     /// The innermost goal that `goal` needs and that does not hold. If that is an auto trait of a
@@ -2928,8 +3063,10 @@ impl<'a> Cx<'a> {
                         if let Some(e) = self.unmet_kind(&pred, o.span) {
                             return Err(e);
                         }
-                        let msg = self.unmet(&pred, is_held);
-                        return Err(RustError::new(Phase::Sema, o.span, msg));
+                        if let Some(e) = self.unmet_question(&pred, o.span) {
+                            return Err(e);
+                        }
+                        return Err(self.unmet(&pred, is_held, o.span));
                     }
                 }
             }

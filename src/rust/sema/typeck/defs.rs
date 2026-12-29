@@ -407,7 +407,7 @@ pub(crate) struct DefTable {
     by_trait: HashMap<TraitId, TraitImpls>,
     by_trait_len: usize,
     /// The inherent impls with a function or constant of this name.
-    by_item: HashMap<String, NamedItems>,
+    pub(super) by_item: HashMap<String, NamedItems>,
     by_item_len: usize,
     pub(crate) from_ids: HashMap<TypeId, Ty>,
     pub(crate) to_ids: HashMap<Exact<Ty>, TypeId>,

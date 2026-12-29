@@ -368,7 +368,12 @@ impl Check<'_, '_> {
                 if let (Some(&ty), true) = (self.out.exprs.get(&expr_key(lhs)), is_pattern) {
                     let to = self.target(lhs);
                     let missing = to.and_then(|d| self.missing(vec![&d], ty, true));
-                    self.report(missing, lhs.span, |names| refutable("assignment", names));
+                    self.report(
+                        missing,
+                        lhs.span,
+                        |names| refutable("assignment", names),
+                        "",
+                    );
                 }
             }
             ExprKind::For(f) => self.binding(&f.pat, None, "`for` loop binding"),
@@ -388,7 +393,7 @@ impl Check<'_, '_> {
             return;
         }
         let read = self.decon(p).map(|_| Missing::default());
-        self.report(read, p.span, |_| String::new());
+        self.report(read, p.span, |_| String::new(), "");
     }
 
     fn binding(&mut self, p: &Pat, from: Option<&Expr>, what: &str) {
@@ -405,7 +410,11 @@ impl Check<'_, '_> {
             let is_valid = from.is_none_or(|e| self.is_valid(e));
             self.missing(vec![&d], ty, is_valid)
         });
-        self.report(missing, p.span, |names| refutable(what, names));
+        let help = match what {
+            "local binding" => "`let ... else` says what happens with the other values",
+            _ => "",
+        };
+        self.report(missing, p.span, |names| refutable(what, names), help);
     }
 
     /// The left side of an assignment that takes a value apart.
@@ -492,12 +501,19 @@ impl Check<'_, '_> {
             }
             Ok(missing)
         });
-        self.report(missing, scrutinee.span, |names| {
-            format!("non-exhaustive patterns: {names} not covered")
-        });
+        let message = |names: &str| format!("non-exhaustive patterns: {names} not covered");
+        let help = "an arm with the pattern `_` takes what the others leave";
+        self.report(missing, scrutinee.span, message, help);
     }
 
-    fn report(&mut self, missing: Res<Missing>, at: Span, msg: impl Fn(&str) -> String) {
+    /// Reports what is `missing` with the message `msg`, and `help` if there is any.
+    fn report(
+        &mut self,
+        missing: Res<Missing>,
+        at: Span,
+        msg: impl Fn(&str) -> String,
+        help: &str,
+    ) {
         let found = missing.map_err(|e| e.or_at(at)).and_then(|missing| {
             let shown = missing.first.iter().map(|p| format!("`{}`", p.join("")));
             let shown: Vec<String> = shown.collect();
@@ -510,7 +526,11 @@ impl Check<'_, '_> {
                 Some((one, [])) => one.clone(),
                 Some((last, others)) => format!("{} and {last}", others.join(", ")),
             };
-            Err(RustError::new(Phase::Sema, at, msg(&list)))
+            let error = RustError::new(Phase::Sema, at, msg(&list));
+            Err(match help {
+                "" => error,
+                help => error.with_note(Span::DUMMY, help),
+            })
         });
         self.found.extend(found.err());
     }

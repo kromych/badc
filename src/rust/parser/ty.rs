@@ -10,6 +10,7 @@ use super::expand::{CallSite, Invoked, misplaced_macro};
 use super::path::PathStyle;
 use super::{GenericArgList, Parser, is_segment};
 use crate::rust::ast::*;
+use crate::rust::attr::feature_of;
 use crate::rust::builtin_attrs::Form;
 use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
@@ -404,8 +405,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_generic_param(&mut self, may_dangle: bool) -> Result<AnyParam, RustError> {
+    fn parse_generic_param(&mut self, attrs: &[Attr]) -> Result<AnyParam, RustError> {
         let start = self.cur().span;
+        let may_dangle = attrs.iter().any(|a| a.path == ["may_dangle"]);
         if let Some(lifetime) = self.parse_lifetime() {
             let bounds = match self.eat(&TokenKind::Colon) {
                 true => self.parse_lifetimes(),
@@ -450,6 +452,7 @@ impl<'a> Parser<'a> {
             bounds,
             default,
             may_dangle,
+            unstable: feature_of(attrs, "unstable"),
             span,
         };
         Ok(AnyParam::Other(GenericParam::Type(Box::new(param))))
@@ -467,9 +470,8 @@ impl<'a> Parser<'a> {
         };
         let mut has_others = false;
         let params = self.parse_forms(&TokenKind::Gt, form, |p, attrs| {
-            let may_dangle = attrs.iter().any(|a| a.path == ["may_dangle"]);
             let start = p.cur().span;
-            let param = p.parse_generic_param(may_dangle)?;
+            let param = p.parse_generic_param(&attrs)?;
             match &param {
                 _ if p.is_dry() => {}
                 AnyParam::Lifetime(_) if has_others => {

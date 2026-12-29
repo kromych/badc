@@ -243,10 +243,20 @@ fn value(cursor: &mut Cursor<'_>) -> Result<MetaValue, Span> {
     found.ok_or(cursor.cur().span)
 }
 
+/// The features that others turn on as well, by the marks `implied_by` in std.
+const IMPLIED: [(&str, &str); 2] = [
+    ("allocator_api", "allocator_ext"),
+    ("c_variadic", "c_variadic_va_arg_safe"),
+];
+
 /// The unstable features that the attributes of a crate turn on.
 pub fn features_of(attrs: &[Attr]) -> BTreeSet<String> {
     let attrs = attrs.iter().filter(|a| a.path == ["feature"]);
-    attrs.flat_map(|a| a.args.words()).collect()
+    let mut features: BTreeSet<String> = attrs.flat_map(|a| a.args.words()).collect();
+    let implied = IMPLIED.iter().filter(|(by, _)| features.contains(*by));
+    let implied: Vec<String> = implied.map(|(_, name)| (*name).into()).collect();
+    features.extend(implied);
+    features
 }
 
 /// The feature in the attribute `name`, as in `#[unstable(feature = "name")]`.

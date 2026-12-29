@@ -914,7 +914,7 @@ pub mod vec {
     }
 
     /// The buffer of a vector, of which the elements from `start` to `end` are left.
-    pub struct IntoIter<T, A: Allocator = Global> {
+    pub struct IntoIter<T, #[unstable(feature = "allocator_ext")] A: Allocator = Global> {
         buf: RawVec<T, A>,
         start: usize,
         end: usize,
@@ -1006,7 +1006,7 @@ pub mod vec {
 
     /// The elements of a range that leave a vector. The elements after them follow the rest when
     /// this is dropped.
-    pub struct Drain<'a, T, A: Allocator + 'a = Global> {
+    pub struct Drain<'a, T, #[unstable(feature = "allocator_ext")] A: Allocator + 'a = Global> {
         tail_start: usize,
         tail_len: usize,
         iter: slice::Iter<'a, T>,
@@ -1111,7 +1111,11 @@ pub mod vec {
 
     /// The elements of a range that leave a vector. Others take their place when this is dropped.
     #[derive(Debug)]
-    pub struct Splice<'a, I: Iterator + 'a, A: Allocator + 'a = Global> {
+    pub struct Splice<
+        'a,
+        I: Iterator + 'a,
+        #[unstable(feature = "allocator_ext")] A: Allocator + 'a = Global,
+    > {
         drain: Drain<'a, I::Item, A>,
         replace_with: I,
     }
@@ -1154,7 +1158,7 @@ pub mod vec {
     }
 
     /// The elements of a range for which `pred` holds. They leave the vector as they are taken.
-    pub struct ExtractIf<'a, T, F, A: Allocator = Global> {
+    pub struct ExtractIf<'a, T, F, #[unstable(feature = "allocator_ext")] A: Allocator = Global> {
         vec: &'a mut Vec<T, A>,
         /// The next element to look at, and the end of the range.
         idx: usize,
@@ -1213,7 +1217,7 @@ pub mod vec {
 
     /// The last element of a vector, which can be taken.
     #[unstable(feature = "vec_peek_mut")]
-    pub struct PeekMut<'a, T, A: Allocator = Global> {
+    pub struct PeekMut<'a, T, #[unstable(feature = "allocator_ext")] A: Allocator = Global> {
         vec: &'a mut Vec<T, A>,
     }
     impl<T, A: Allocator> PeekMut<'_, T, A> {

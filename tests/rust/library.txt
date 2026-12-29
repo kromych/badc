@@ -2631,6 +2631,54 @@ fn main() {
 50:5 the type `T` may not be safely transferred across an unwind boundary
 68:15 `{async fn body of paused()}` cannot be unpinned
 69:15 `{async fn body of paused()}` cannot be unpinned
+== an argument for an unstable parameter needs its feature
+#![allow(unused)]
+use std::alloc::{Allocator, Global};
+fn a(x: std::rc::Rc<u8, Global>) {}
+fn b(x: std::collections::VecDeque<u8, Global>) {}
+fn c<A: Allocator>(x: std::rc::Rc<u8, A>) {}
+fn d(x: std::vec::Drain<'static, u8, Global>) {}
+fn e(x: std::collections::BTreeMap<u8, u8, Global>) {}
+struct S<A: Allocator>(std::rc::Rc<u8, A>);
+impl<A: Allocator> S<A> { fn f(self) -> std::rc::Rc<u8, A> { self.0 } }
+fn g() { let x: std::rc::Rc<u8, _> = std::rc::Rc::new(1); let y = std::rc::Rc::<u8, Global>::new(1); let z = <std::rc::Rc<u8, Global>>::new(1); }
+type T = std::rc::Rc<u8, Global>;
+fn h(x: std::vec::Splice<'static, std::vec::IntoIter<u8>, Global>) {}
+fn main() {}
+-- errors
+3:25 use of unstable library feature `allocator_ext`
+4:40 use of unstable library feature `allocator_ext`
+5:39 use of unstable library feature `allocator_ext`
+6:38 use of unstable library feature `allocator_ext`
+7:44 use of unstable library feature `allocator_ext`
+8:40 use of unstable library feature `allocator_ext`
+9:57 use of unstable library feature `allocator_ext`
+10:33 use of unstable library feature `allocator_ext`
+11:26 use of unstable library feature `allocator_ext`
+12:59 use of unstable library feature `allocator_ext`
+== unstable parameters with their feature
+#![feature(allocator_api)]
+use std::alloc::{Allocator, AllocatorClone, Global};
+use std::rc::Rc;
+
+fn length<A: Allocator>(x: std::vec::Drain<'_, u8, A>) -> usize {
+    x.len()
+}
+
+fn shared<A: AllocatorClone>(x: Rc<u8, A>) -> u8 {
+    *x
+}
+
+fn main() {
+    let mut v = vec![1, 2, 3];
+    println!("{}", length(v.drain(..)));
+    println!("{}", shared(Rc::new(4)));
+    println!("{:?}", Box::try_new_in(5, Global));
+}
+-- prints
+3
+4
+Ok(5)
 == what a vector asks of its allocator
 use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::cell::Cell;

@@ -1062,6 +1062,7 @@ impl Sema {
                     bounds: vec![trait_bound(path("hash", "Hasher"))],
                     default: None,
                     may_dangle: false,
+                    unstable: None,
                     span: D,
                 })));
             }

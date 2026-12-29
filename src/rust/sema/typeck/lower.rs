@@ -814,6 +814,7 @@ impl<'a> Lower<'a> {
                 (GenericParam::Type(_), None) if all_open => Arg::Ty(self.hole()?),
                 (GenericParam::Const(_), None) if all_open => Arg::Const(self.const_hole()?),
                 (GenericParam::Type(p), Some(GenericArg::Type(te))) => {
+                    self.needs_feature(p.unstable.as_deref(), declared.mod_id, te.span)?;
                     let outside = self.enter_argument(p, declared, &lifetimes);
                     let ty = self.ty(te)?;
                     self.restore(outside);
@@ -876,6 +877,19 @@ impl<'a> Lower<'a> {
             self.sema.tys.defaults.insert(key, Arg::Const(c));
         }
         Ok(c)
+    }
+
+    /// Checks that code at `span` can use what the module `owner` marks with `feature`.
+    fn needs_feature(&self, feature: Option<&str>, owner: usize, span: Span) -> Res<()> {
+        let krate = self.sema.crate_of(self.scope.mod_id);
+        let is_missing = |f: &&str| {
+            !krate.can_use(f, self.sema.crate_of(owner))
+                && self.sema.sources.origin(span) != Origin::Library
+        };
+        match feature.filter(is_missing) {
+            Some(feature) => self.err(span, unstable::use_of(feature)),
+            None => Ok(()),
+        }
     }
 
     fn hole(&mut self) -> Res<Ty> {
@@ -1124,6 +1138,7 @@ impl<'a> Lower<'a> {
             && rest.len() == tpl.generics.len()
             && self.sema.allocating.contains(&gid)
         {
+            self.needs_feature(Some("allocator_ext"), tpl.mod_id, allocator.span)?;
             let allocator = self.ty(allocator)?;
             self.noted(mark);
             self.allocators.push(allocator);
@@ -1402,12 +1417,8 @@ impl<'a> Lower<'a> {
             _ => None,
         });
         let owner = self.sema.traits[tr.trait_id.0 as usize].mod_id;
-        if let Some(feature) = declared.and_then(|(_, attrs)| feature_of(attrs, "unstable"))
-            && !(self.sema.crate_of(self.scope.mod_id)).can_use(&feature, self.sema.crate_of(owner))
-            && self.sema.sources.origin(span) != Origin::Library
-        {
-            return self.err(span, unstable::use_of(&feature));
-        }
+        let feature = declared.and_then(|(_, attrs)| feature_of(attrs, "unstable"));
+        self.needs_feature(feature.as_deref(), owner, span)?;
         let generics = declared.map(|(generics, _)| generics);
         let args = match generics {
             Some(generics) if !generics.is_absent() => {

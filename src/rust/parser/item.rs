@@ -212,6 +212,7 @@ fn hide_impl(t: &mut TypeExpr, generics: &mut Vec<GenericParam>) {
         bounds,
         default: None,
         may_dangle: false,
+        unstable: None,
         span: t.span,
     })));
 }

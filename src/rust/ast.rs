@@ -855,6 +855,8 @@ pub struct TypeGenericParam {
     pub default: Option<TypeExpr>,
     /// `#[may_dangle]`: the destructor that the impl declares does not use values of the type.
     pub may_dangle: bool,
+    /// The feature that a crate needs to give an argument for it.
+    pub unstable: Option<alloc::rc::Rc<str>>,
     pub span: Span,
 }
 

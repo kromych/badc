@@ -3557,3 +3557,29 @@ fn main() {
 ([2, 3], [ffffffffffffffff, fffffffffffffffe])
 ([ffffffffffffffff, fffffffffffffffe], [2, 3])
 [4, 5, 6] [1, 2, 3]
+== the text of a pointer has its metadata
+use std::fmt::Debug;
+
+// The text of a pointer has its metadata: a length, or the address of a table.
+fn main() {
+    let at = std::ptr::without_provenance::<u8>(0x10);
+    let slice = std::ptr::slice_from_raw_parts(at, 3);
+    println!("{at:?} {slice:?} {:?}", slice as *const str);
+    println!("{}", format!("{slice:#?}") == format!("Pointer {{\n    addr: {at:#?},\n    metadata: 3,\n}}"));
+    let object: *const dyn Debug = &1u8;
+    let texts = [format!("{object:?}"), format!("{:p}", unsafe { &*object }), format!("{object:#?}")];
+    for text in texts {
+        let of_table = text.split_once("metadata: ").unwrap().1;
+        println!("{:?}", of_table.split("0x").next().unwrap());
+        println!("{}", of_table.trim_end().ends_with("}") && text.starts_with("Pointer {"));
+    }
+}
+-- prints
+0x10 Pointer { addr: 0x10, metadata: 3 } Pointer { addr: 0x10, metadata: 3 }
+true
+"DynMetadata("
+true
+"DynMetadata("
+true
+"DynMetadata(\n        "
+true

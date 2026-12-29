@@ -1753,11 +1753,9 @@ pub mod fmt {
                     if mem::size_of::<*const T>() == mem::size_of::<usize>() {
                         return write_address(f, addr);
                     }
-                    // TODO: the metadata of an object is a `DynMetadata`.
-                    let metadata = unsafe { *(&raw const ptr as *const usize).add(1) };
                     f.debug_struct("Pointer")
                         .field_with("addr", |f| write_address(f, addr))
-                        .field("metadata", &metadata)
+                        .field("metadata", &crate::ptr::metadata(ptr))
                         .finish()
                 }
             }

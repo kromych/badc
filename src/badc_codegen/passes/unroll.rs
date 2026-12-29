@@ -902,7 +902,7 @@ impl Counter {
     fn trips(&self, func: &FunctionSsa) -> Option<usize> {
         Steps::start(func, self, &BTreeMap::new())
             .count()
-            .or_else(|| way(func, self)?.trips())
+            .or_else(|| way(func, self)?.trips(|_| None))
     }
 }
 
@@ -977,11 +977,11 @@ impl Way {
         })
     }
 
-    /// The trips, if the length is a number and a whole number of steps.
-    fn trips(&self) -> Option<usize> {
-        let (None, distance) = self.length else {
-            return None;
-        };
+    /// The trips, if the length is a whole number of steps, where `value` has
+    /// the number of the function's value.
+    fn trips(&self, value: impl FnOnce(ValueId) -> Option<i64>) -> Option<usize> {
+        let (by, distance) = self.length;
+        let distance = by.map_or(Some(0), value)?.wrapping_add(distance);
         // The lowest distance by -1 has no result.
         let is_whole = distance.checked_rem(self.step) == Some(0);
         let trips = is_whole.then(|| distance / self.step)?;

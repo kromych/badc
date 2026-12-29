@@ -161,7 +161,7 @@ fn can_copy(func: &FunctionSsa, l: &NaturalLoop) -> bool {
 }
 
 /// What a value of the loop is in a copy, where the counters are constants.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum InCopy {
     Constant,
     /// A constant and an address from outside of the loop, which the accesses
@@ -171,7 +171,8 @@ enum InCopy {
 }
 
 /// What each value of the blocks `body` is in a copy. Which input one of the
-/// `phis` takes is known there, so that it is a constant if all of them are.
+/// `phis` takes is known there, so that it is a constant if all of them are,
+/// and an address in the same way.
 fn in_copies(
     func: &FunctionSsa,
     body: &[BlockId],
@@ -195,11 +196,10 @@ fn in_copies(
                 Inst::Imm(_) => Constant,
                 Inst::LocalAddr(_) | Inst::ImmData(_) => Displaced,
                 Inst::Phi { ref incoming, .. } if phis.contains(&v) => {
-                    match incoming.iter().all(|&(_, v)| of(v) == Constant) {
-                        true => Constant,
-                        false => Formed,
-                    }
+                    let inputs = incoming.iter().map(|&(_, v)| of(v));
+                    inputs.max().unwrap_or(Formed)
                 }
+                Inst::NonZero(value) => of(value),
                 Inst::Extend { value, .. } if of(value) == Constant => Constant,
                 Inst::BinopI { op, lhs, .. } if !is_fp_arith_op(op) => match (op, of(lhs)) {
                     (_, Constant) => Constant,
@@ -237,7 +237,8 @@ fn trips(
     for k in 1..=count {
         size += around;
         for l in inner {
-            let trips = Steps::start(func, &l.counter, &steps.state).count()?;
+            let trips = Steps::start(func, &l.counter, &steps.state).count();
+            let trips = trips.or_else(|| way(func, &l.counter)?.trips(|v| steps.value(v)))?;
             size += trips * l.all + l.header;
         }
         if size > MAX_REGION_INSTS || k * inner.len() > max_loops {
@@ -442,6 +443,23 @@ mod tests {
                }
                return s;
              }",
+            // The inner loop steps an address, up to an end that depends on
+            // the outer one.
+            "void f(double *p) {
+               for (unsigned long n = 5; n != 0;) {
+                 double *a = p++;
+                 n--;
+                 for (double *b = p; b != p + n; b++) *a += *b;
+               }
+             }",
+            // The outer one steps an address, too.
+            "void f(double *p) {
+               long i = 1;
+               for (double *a = p; a != p + 5; a++, i++) {
+                 double *b = p + i;
+                 for (double *e = b + (5 - i); b != e; b++) *a += *b;
+               }
+             }",
             // Two inner loops, and values that change places.
             "long f(long *p, long a, long b) {
                for (int i = 0; i < 3; i++) {
@@ -503,24 +521,35 @@ mod tests {
     }
 
     /// 10 copies of 60 instructions, of which 16 form the addresses of two
-    /// elements: a displacement in each copy. The end of an object's lifetime
-    /// is no code either.
+    /// elements: a displacement in each copy, also of an address that is
+    /// stepped. The end of an object's lifetime is no code either.
     #[test]
     fn the_addresses_of_the_elements_of_a_pair_have_no_size() {
         let objects = "{ double t[2]; (void)t; }".repeat(16);
-        let src = "struct b { double x, y, z, u, v, w, m; };
-             void f(struct b *p, double t) {
-               for (int i = 0; i < 5; i++)
-                 for (int j = i + 1; j < 5; j++) {
-                   OBJECTS
-                   double x = p[i].x - p[j].x, y = p[i].y - p[j].y, z = p[i].z - p[j].z;
-                   double d = x * x + y * y + z * z, g = t / (d * __builtin_sqrt(d));
-                   double a = p[i].m * g, c = p[j].m * g;
-                   p[i].u -= x * c, p[i].v -= y * c, p[i].w -= z * c;
-                   p[j].u += x * a, p[j].v += y * a, p[j].w += z * a;
-                 }
-             }";
-        assert_eq!(loops_left(&src.replace("OBJECTS", &objects)), 0);
+        for pairs in [
+            "for (int i = 0; i < 5; i++)
+               for (int j = i + 1; j < 5; j++) { struct b *a = p + i, *b = p + j;",
+            "for (unsigned long n = 5; n != 0;) {
+               struct b *a = p++;
+               n--;
+               for (struct b *b = p; b != p + n; b++) {",
+        ] {
+            let ends = "}".repeat(pairs.matches('{').count());
+            let src = format!(
+                "struct b {{ double x, y, z, u, v, w, m; }};
+                 void f(struct b *p, double t) {{
+                   {pairs}
+                     {objects}
+                     double x = a->x - b->x, y = a->y - b->y, z = a->z - b->z;
+                     double d = x * x + y * y + z * z, g = t / (d * __builtin_sqrt(d));
+                     double k = a->m * g, c = b->m * g;
+                     a->u -= x * c, a->v -= y * c, a->w -= z * c;
+                     b->u += x * k, b->v += y * k, b->w += z * k;
+                   {ends}
+                 }}"
+            );
+            assert_eq!(loops_left(&src), 0, "{src}");
+        }
     }
 
     #[test]

@@ -16,6 +16,16 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+/// The receiver of a method call.
+#[derive(Clone)]
+pub(super) struct Receiver {
+    value: HirExpr,
+    known: Option<TypedComptime>,
+    /// The expression, where it names a constant: the address that a method
+    /// takes is the constant's, not that of a copy of its value.
+    constant: Option<ExprId>,
+}
+
 impl<'a> FnAnalyzer<'a> {
     /// The function a decl literal callee `.name` names in `target_ty`.
     pub(super) fn decl_literal_fn(
@@ -111,22 +121,21 @@ impl<'a> FnAnalyzer<'a> {
                 },
                 false => recv_hir,
             };
+            let recv = Receiver {
+                constant: (recv_ct.is_some() && self.is_place_syntax(base)).then_some(base),
+                value: recv_hir,
+                known: recv_ct,
+            };
             if let Some(key) = method
                 .as_ref()
                 .and_then(|b| b.fn_template(&self.sema.types).cloned())
             {
-                return self.call_fn_template(
-                    &key,
-                    Some((recv_hir, recv_ct)),
-                    arg_exprs,
-                    target_ty,
-                    pos,
-                );
+                return self.call_fn_template(&key, Some(recv), arg_exprs, target_ty, pos);
             }
             if let Some((id, ty)) = method.as_ref().and_then(DeclBinding::extern_fn) {
-                return self.call_extern_fn(id, ty, Some(recv_hir), arg_exprs, pos);
+                return self.call_extern_fn(id, ty, Some(recv), arg_exprs, pos);
             }
-            return match self.receiver_field(recv_hir, recv_ct, (&name, name_at), span) {
+            return match self.receiver_field(recv.value, recv.known, (&name, name_at), span) {
                 super::access::Place::Fixed(v) => {
                     self.call_binding(DeclBinding::Comptime(v), arg_exprs, target_ty, pos)
                 }
@@ -176,7 +185,7 @@ impl<'a> FnAnalyzer<'a> {
     pub(super) fn call_fn_template(
         &mut self,
         key: &FnTemplateKey,
-        receiver: Option<(HirExpr, Option<TypedComptime>)>,
+        receiver: Option<Receiver>,
         arg_exprs: &[ExprId],
         target_ty: Option<TypeId>,
         pos: CallPos,
@@ -222,9 +231,9 @@ impl<'a> FnAnalyzer<'a> {
                 p.is_comptime || p_expected.is_some_and(|t| self.sema.comptime_only(t));
 
             if pi == 0 && has_recv {
-                let (mut recv, recv_ct) = receiver.clone().unwrap();
-                if (p_is_comptime || inline && p_expected == Some(recv.ty))
-                    && let Some(cv) = recv_ct
+                let recv = receiver.clone().unwrap();
+                if (p_is_comptime || inline && p_expected == Some(recv.value.ty))
+                    && let Some(cv) = recv.known
                 {
                     let coerced = if let Some(et) = p_expected {
                         self.sema.coerce_comptime(self.file, span, cv, et)
@@ -235,7 +244,7 @@ impl<'a> FnAnalyzer<'a> {
                     arg_specs.push((coerced.ty, Some(coerced)));
                     continue;
                 }
-                recv = match p_expected {
+                let recv = match p_expected {
                     Some(et) => self.method_receiver(recv, et, span),
                     None => self.receiver_address(recv),
                 };
@@ -615,22 +624,25 @@ impl<'a> FnAnalyzer<'a> {
     /// The receiver of a method call as its first parameter, of type `et`,
     /// takes it: by address (`val` -> `&val`), which is constant where the
     /// place is, or through the pointer (`*T` -> `T`) as that parameter needs.
-    fn method_receiver(&mut self, recv: HirExpr, et: TypeId, span: Span) -> HirExpr {
+    fn method_receiver(&mut self, recv: Receiver, et: TypeId, span: Span) -> HirExpr {
         let inner = self.sema.receiver_type(et);
-        let recv = match (self.sema.types.get(inner), self.sema.types.get(recv.ty)) {
+        let recv = match (
+            self.sema.types.get(inner),
+            self.sema.types.get(recv.value.ty),
+        ) {
             (TypeKind::Pointer(ep), r) if ep.size == PtrSize::One => {
                 match matches!(r, TypeKind::Pointer(_)) {
-                    true => recv,
+                    true => recv.value,
                     false => self.receiver_address(recv),
                 }
             }
-            (TypeKind::Pointer(_), _) => recv,
+            (TypeKind::Pointer(_), _) => recv.value,
             (_, TypeKind::Pointer(rp)) if rp.size == PtrSize::One && rp.child == inner => HirExpr {
-                kind: HirExprKind::Deref(Box::new(recv)),
+                kind: HirExprKind::Deref(Box::new(recv.value)),
                 ty: inner,
                 span,
             },
-            _ => recv,
+            _ => recv.value,
         };
         self.coerce_hir(recv, et)
     }
@@ -652,26 +664,28 @@ impl<'a> FnAnalyzer<'a> {
     /// The receiver of a method call as an `anytype` first parameter: Zig's
     /// `fieldCallBind` passes its address, or the receiver itself when it is
     /// a single-item pointer.
-    fn receiver_address(&mut self, recv: HirExpr) -> HirExpr {
-        let single_ptr = matches!(self.sema.types.get(recv.ty),
+    fn receiver_address(&mut self, recv: Receiver) -> HirExpr {
+        let single_ptr = matches!(self.sema.types.get(recv.value.ty),
             TypeKind::Pointer(p) if p.size == PtrSize::One);
-        if single_ptr || self.sema.comptime_only(recv.ty) {
-            return recv;
+        if single_ptr || self.sema.comptime_only(recv.value.ty) {
+            return recv.value;
         }
-        let (child, span) = (recv.ty, recv.span);
-        let ty = self.place_ptr_ty(&recv, child, false);
-        HirExpr {
-            kind: HirExprKind::AddrOf(Box::new(recv)),
-            ty,
-            span,
-        }
+        let span = recv.value.span;
+        let place = match recv.constant {
+            Some(e) => HirExpr {
+                span,
+                ..self.check_place_expr(e, None)
+            },
+            None => recv.value,
+        };
+        self.addr_of(place, span)
     }
 
     fn call_extern_fn(
         &mut self,
         id: ExternFnId,
         fn_ty: TypeId,
-        receiver: Option<HirExpr>,
+        receiver: Option<Receiver>,
         arg_exprs: &[ExprId],
         pos: CallPos,
     ) -> HirExpr {
@@ -685,7 +699,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut args = Vec::with_capacity(arg_exprs.len() + 1);
         let mut rest = &param_tys[..];
         if let Some(recv) = receiver {
-            let et = param_tys.first().copied().unwrap_or(recv.ty);
+            let et = param_tys.first().copied().unwrap_or(recv.value.ty);
             args.push(self.method_receiver(recv, et, span));
             rest = param_tys.get(1..).unwrap_or(&[]);
         }

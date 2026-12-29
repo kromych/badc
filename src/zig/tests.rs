@@ -15958,6 +15958,36 @@ pub fn main() u8 {
     }
 }
 
+/// `x.method()` takes the address of the constant or the element that `x`
+/// names, as `&x` does, at run time and at comptime.
+#[test]
+fn a_method_takes_the_address_of_the_constant_it_is_called_on() {
+    let src = r#"
+const C = struct {
+    n: u8 = 1,
+    a: [2]u8 = .{ 4, 5 },
+    fn ptr(c: *const C) *const C { return c; }
+    fn elem(c: *const C) *const u8 { return &c.a[1]; }
+};
+const known: C = .{};
+const list = [2]C{ .{ .n = 3 }, .{ .n = 3 } };
+fn same() u8 {
+    var bad: u8 = 0;
+    if (known.ptr() != &known) bad |= 1;
+    if (list[1].ptr() != &list[1]) bad |= 2;
+    if (known.elem() != &known.a[1]) bad |= 4;
+    const local: C = .{ .n = 9 };
+    if (local.ptr() != &local) bad |= 8;
+    return bad;
+}
+pub fn main() u8 {
+    const at_comptime = comptime same();
+    return at_comptime << 4 | same();
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// The operand of a `break` takes the result type of the loop it leaves, at
 /// comptime, too.
 #[test]

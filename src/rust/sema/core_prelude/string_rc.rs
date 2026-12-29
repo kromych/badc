@@ -31,26 +31,26 @@ pub mod borrow {
         #[inline]
         fn borrow(&self) -> &str { self.as_str() }
     }
-    impl<T> Borrow<[T]> for crate::vec::Vec<T> {
+    impl<T, A: crate::alloc::Allocator> Borrow<[T]> for crate::vec::Vec<T, A> {
         #[inline]
         fn borrow(&self) -> &[T] { self.as_slice() }
     }
-    impl<T: ?Sized> Borrow<T> for crate::boxed::Box<T> {
+    impl<T: ?Sized, A: crate::alloc::Allocator> Borrow<T> for crate::boxed::Box<T, A> {
         #[inline]
-        fn borrow(&self) -> &T { unsafe { &*self.__ptr } }
+        fn borrow(&self) -> &T { &**self }
     }
 
     impl BorrowMut<str> for crate::string::String {
         #[inline]
         fn borrow_mut(&mut self) -> &mut str { self.as_mut_str() }
     }
-    impl<T> BorrowMut<[T]> for crate::vec::Vec<T> {
+    impl<T, A: crate::alloc::Allocator> BorrowMut<[T]> for crate::vec::Vec<T, A> {
         #[inline]
         fn borrow_mut(&mut self) -> &mut [T] { self.as_mut_slice() }
     }
-    impl<T: ?Sized> BorrowMut<T> for crate::boxed::Box<T> {
+    impl<T: ?Sized, A: crate::alloc::Allocator> BorrowMut<T> for crate::boxed::Box<T, A> {
         #[inline]
-        fn borrow_mut(&mut self) -> &mut T { unsafe { &mut *self.__ptr } }
+        fn borrow_mut(&mut self) -> &mut T { &mut **self }
     }
 
     pub trait ToOwned {
@@ -664,21 +664,21 @@ pub mod string {
 
     /// The items of which an iterator makes a string, and how one is added.
     macro_rules! collected {
-        ($($item:ty, $push:expr;)*) => { $(
-            impl<'a> crate::iter::Extend<$item> for String {
+        ($([$($params:tt)*] $item:ty, $push:expr;)*) => { $(
+            impl<$($params)*> crate::iter::Extend<$item> for String {
                 fn extend<I: crate::iter::IntoIterator<Item = $item>>(&mut self, iter: I) {
                     let push: fn(&mut String, $item) = $push;
                     iter.into_iter().for_each(|item| push(self, item));
                 }
             }
-            impl<'a> crate::iter::FromIterator<$item> for String {
+            impl<$($params)*> crate::iter::FromIterator<$item> for String {
                 fn from_iter<I: crate::iter::IntoIterator<Item = $item>>(iter: I) -> String {
                     let mut text = String::new();
                     text.extend(iter);
                     text
                 }
             }
-            impl<'a> crate::iter::FromIterator<$item> for crate::boxed::Box<str> {
+            impl<$($params)*> crate::iter::FromIterator<$item> for crate::boxed::Box<str> {
                 fn from_iter<I: crate::iter::IntoIterator<Item = $item>>(iter: I) -> Self {
                     String::from_iter(iter).into_boxed_str()
                 }
@@ -686,12 +686,12 @@ pub mod string {
         )* };
     }
     collected! {
-        char, |to, c| to.push(c);
-        &'a char, |to, c| to.push(*c);
-        &'a str, |to, s| to.push_str(s);
-        String, |to, s| to.push_str(&s);
-        crate::boxed::Box<str>, |to, s| to.push_str(&s);
-        crate::borrow::Cow<'a, str>, |to, s| to.push_str(&s);
+        [] char, |to, c| to.push(c);
+        ['a] &'a char, |to, c| to.push(*c);
+        ['a] &'a str, |to, s| to.push_str(s);
+        [] String, |to, s| to.push_str(&s);
+        [A: crate::alloc::Allocator] crate::boxed::Box<str, A>, |to, s| to.push_str(&s);
+        ['a] crate::borrow::Cow<'a, str>, |to, s| to.push_str(&s);
     }
 
     impl crate::convert::From<&str> for String {

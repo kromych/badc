@@ -90,7 +90,9 @@ pub mod marker {
 }
 
 pub mod cmp {
+    use crate::alloc::Allocator;
     use crate::borrow::Cow;
+    use crate::boxed::Box;
     use crate::option::Option;
     use crate::vec::Vec;
 
@@ -389,17 +391,17 @@ pub mod cmp {
     __tuple_cmp!(A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10);
     __tuple_cmp!(A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10 L 11);
 
-    impl<T: PartialEq + ?Sized> PartialEq for crate::boxed::Box<T> {
-        fn eq(&self, other: &crate::boxed::Box<T>) -> bool { **self == **other }
+    impl<T: PartialEq + ?Sized, A: Allocator> PartialEq for Box<T, A> {
+        fn eq(&self, other: &Box<T, A>) -> bool { **self == **other }
     }
-    impl<T: Eq + ?Sized> Eq for crate::boxed::Box<T> {}
-    impl<T: PartialOrd + ?Sized> PartialOrd for crate::boxed::Box<T> {
-        fn partial_cmp(&self, other: &crate::boxed::Box<T>) -> Option<Ordering> {
+    impl<T: Eq + ?Sized, A: Allocator> Eq for Box<T, A> {}
+    impl<T: PartialOrd + ?Sized, A: Allocator> PartialOrd for Box<T, A> {
+        fn partial_cmp(&self, other: &Box<T, A>) -> Option<Ordering> {
             PartialOrd::partial_cmp(&**self, &**other)
         }
     }
-    impl<T: Ord + ?Sized> Ord for crate::boxed::Box<T> {
-        fn cmp(&self, other: &crate::boxed::Box<T>) -> Ordering { Ord::cmp(&**self, &**other) }
+    impl<T: Ord + ?Sized, A: Allocator> Ord for Box<T, A> {
+        fn cmp(&self, other: &Box<T, A>) -> Ordering { Ord::cmp(&**self, &**other) }
     }
 
     const impl<T: PartialEq<U>, U> PartialEq<[U]> for [T] {
@@ -468,36 +470,43 @@ pub mod cmp {
         [const N: usize] &[T], [U; N];
         [const N: usize] [T; N], &mut [U];
         [const N: usize] &mut [T], [U; N];
-        [] Vec<T>, Vec<U>;
-        [] Vec<T>, &[U];
-        [] Vec<T>, &mut [U];
-        [] &[T], Vec<U>;
-        [] &mut [T], Vec<U>;
-        [] Vec<T>, [U];
-        [] [T], Vec<U>;
-        [const N: usize] Vec<T>, [U; N];
-        [const N: usize] Vec<T>, &[U; N];
-        [] Cow<'_, [T]>, Vec<U> where T: Clone;
+        [A: Allocator, B: Allocator] Vec<T, A>, Vec<U, B>;
+        [A: Allocator] Vec<T, A>, &[U];
+        [A: Allocator] Vec<T, A>, &mut [U];
+        [A: Allocator] &[T], Vec<U, A>;
+        [A: Allocator] &mut [T], Vec<U, A>;
+        [A: Allocator] Vec<T, A>, [U];
+        [A: Allocator] [T], Vec<U, A>;
+        [A: Allocator, const N: usize] Vec<T, A>, [U; N];
+        [A: Allocator, const N: usize] Vec<T, A>, &[U; N];
+        [A: Allocator] Cow<'_, [T]>, Vec<U, A> where T: Clone;
         [] Cow<'_, [T]>, &[U] where T: Clone;
         [] Cow<'_, [T]>, &mut [U] where T: Clone;
-        [] Vec<T>, Cow<'_, [U]> where U: Clone;
+        [A: Allocator] Vec<T, A>, Cow<'_, [U]> where U: Clone;
         [] &[T], Cow<'_, [U]> where U: Clone;
         [] &mut [T], Cow<'_, [U]> where U: Clone;
     }
     macro_rules! __sequence_ord {
-        ($([$($g:tt)*] $a:ty;)*) => { $(
+        ($([$($g:tt)*] $a:ty $(, [$($h:tt)*] $b:ty)?;)*) => { $(
             impl<T: Eq, $($g)*> Eq for $a {}
-            impl<T: PartialOrd, $($g)*> PartialOrd for $a {
-                fn partial_cmp(&self, other: &$a) -> Option<Ordering> {
-                    PartialOrd::partial_cmp(&self[..], &other[..])
-                }
-            }
+            __sequence_ord! { @partial [$($g)*] $a $(, [$($h)*] $b)? }
             impl<T: Ord, $($g)*> Ord for $a {
                 fn cmp(&self, other: &$a) -> Ordering { Ord::cmp(&self[..], &other[..]) }
             }
         )* };
+        (@partial [$($g:tt)*] $a:ty) => { __sequence_ord! { @partial [$($g)*] $a, [] $a } };
+        (@partial [$($g:tt)*] $a:ty, [$($h:tt)*] $b:ty) => {
+            impl<T: PartialOrd, $($g)* $($h)*> PartialOrd<$b> for $a {
+                fn partial_cmp(&self, other: &$b) -> Option<Ordering> {
+                    PartialOrd::partial_cmp(&self[..], &other[..])
+                }
+            }
+        };
     }
-    __sequence_ord! { [const N: usize] [T; N]; [] Vec<T>; }
+    __sequence_ord! {
+        [const N: usize] [T; N];
+        [A: Allocator] Vec<T, A>, [, B: Allocator] Vec<T, B>;
+    }
 
     const impl PartialEq for str {
         #[inline]

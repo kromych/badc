@@ -63,11 +63,11 @@ pub mod future {
         }
     }
 
-    impl<F: Future + Unpin + ?Sized> Future for crate::boxed::Box<F> {
+    impl<F: Future + Unpin + ?Sized, A: crate::alloc::Allocator> Future for crate::boxed::Box<F, A> {
         type Output = F::Output;
         #[inline]
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-            unsafe { Pin::new_unchecked(&mut *self.pointer.__ptr) }.poll(cx)
+            unsafe { Pin::new_unchecked(&mut **self.pointer) }.poll(cx)
         }
     }
 

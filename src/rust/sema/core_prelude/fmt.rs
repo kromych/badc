@@ -1901,7 +1901,9 @@ mod __fmt_impls {
     }
     macro_rules! boxes {
         ($($trait:ident)*) => { $(
-            impl<T: crate::fmt::$trait + ?Sized> crate::fmt::$trait for crate::boxed::Box<T> {
+            impl<T: crate::fmt::$trait + ?Sized, A: crate::alloc::Allocator> crate::fmt::$trait
+                for crate::boxed::Box<T, A>
+            {
                 fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
                     crate::fmt::$trait::fmt(&**self, f)
                 }

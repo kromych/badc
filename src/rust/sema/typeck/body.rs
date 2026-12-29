@@ -102,7 +102,7 @@ pub(crate) struct Variant {
 }
 
 /// What calls a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum CallBy {
     /// The async closure that is the value.
     Closure,

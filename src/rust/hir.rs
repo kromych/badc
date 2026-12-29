@@ -1455,6 +1455,7 @@ pub struct HirCallIndirect {
 #[derive(Debug, Clone)]
 pub struct HirDynMethodCall {
     pub abi: Abi,
+    /// The pointer to the object, or before the drops stage the object, if the call takes it.
     pub receiver: Box<HirExpr>,
     pub slot: usize,
     pub args: Vec<HirExpr>,

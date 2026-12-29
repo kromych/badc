@@ -301,10 +301,10 @@ pub mod convert {
     const impl<T> AsMut<[T]> for [T] {
         fn as_mut(&mut self) -> &mut [T] { self }
     }
-    impl<T> AsRef<[T]> for crate::vec::Vec<T> {
+    impl<T, A: crate::alloc::Allocator> AsRef<[T]> for crate::vec::Vec<T, A> {
         fn as_ref(&self) -> &[T] { self.as_slice() }
     }
-    impl<T> AsMut<[T]> for crate::vec::Vec<T> {
+    impl<T, A: crate::alloc::Allocator> AsMut<[T]> for crate::vec::Vec<T, A> {
         fn as_mut(&mut self) -> &mut [T] { self.as_mut_slice() }
     }
     const impl<T, const N: usize> AsRef<[T]> for [T; N] {

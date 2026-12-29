@@ -167,18 +167,15 @@ impl Drops<'_> {
     }
 
     fn steps(&mut self, v: &Value, place: &HirExpr) -> Res<Vec<Action>> {
-        let own = self.sema.resolve_drop_impl_fn(v.ty)?.map(Action::Own);
+        let mut steps = Vec::new();
         if self.sema.box_inner_ty(v.ty).is_some() {
-            // The destructor of a box frees its memory.
+            // The destructor of a box frees the memory of its value.
             let content = self.sema.part_of(place.clone(), Part::Deref)?;
-            let mut steps = Vec::with_capacity(2);
             if self.needs_drop(content.ty) {
                 steps.push(Action::Part(content, v.part(Step::Boxed).cloned()));
             }
-            steps.extend(own);
-            return Ok(steps);
         }
-        let mut steps: Vec<Action> = own.into_iter().collect();
+        steps.extend(self.sema.resolve_drop_impl_fn(v.ty)?.map(Action::Own));
         match *self.sema.types.get(v.ty) {
             // The destructor of a coroutine drops what its state has.
             _ if self.sema.types.is_state(v.ty) => {}

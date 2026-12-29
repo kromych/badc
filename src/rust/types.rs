@@ -30,6 +30,7 @@ pub struct Repr {
     /// The default representation is written out.
     pub is_rust: bool,
     pub is_c: bool,
+    /// A value is passed as that of the only field with a size, if there is one alone.
     pub is_transparent: bool,
     pub packed: Option<u32>,
     pub align: Option<u32>,
@@ -39,8 +40,8 @@ pub struct Repr {
     pub is_cell: bool,
     /// A vector, which has the alignment of its size.
     pub is_simd: bool,
-    /// The first and the last value of the scalar at the start of the type, if they are not
-    /// those of its own type.
+    /// The first and the last value of the scalar in the first field that has a size, if they
+    /// are not those of its type.
     pub first_value: Option<u128>,
     pub last_value: Option<u128>,
     /// The last two arguments of the type are these values.

@@ -2,6 +2,7 @@
 /// Slices.
 pub mod slice {
     use crate::__slice_sort as sort;
+    use crate::alloc::{Allocator, Global};
     use crate::borrow::Borrow;
     use crate::cmp::Ordering::{self, Equal, Greater, Less};
     use crate::mem::{self, MaybeUninit};
@@ -1088,7 +1089,15 @@ pub mod slice {
         where
             T: Clone,
         {
-            let mut all = Vec::with_capacity(self.len());
+            self.to_vec_in(Global)
+        }
+
+        #[unstable(feature = "allocator_ext")]
+        pub fn to_vec_in<A: Allocator>(&self, alloc: A) -> Vec<T, A>
+        where
+            T: Clone,
+        {
+            let mut all = Vec::with_capacity_in(self.len(), alloc);
             if mem::__clones_trivially::<T>() {
                 unsafe {
                     ptr::copy_nonoverlapping(self.as_ptr(), all.as_mut_ptr(), self.len());
@@ -1103,10 +1112,11 @@ pub mod slice {
         }
 
         /// The vector takes the allocation.
-        pub fn into_vec(self: Box<Self>) -> Vec<T> {
-            let raw = Box::into_raw(self);
+        #[rustc_const_unstable(feature = "const_heap")]
+        pub const fn into_vec<A: Allocator>(self: Box<Self, A>) -> Vec<T, A> {
+            let (raw, alloc) = Box::into_raw_with_allocator(self);
             let len = raw.len();
-            unsafe { Vec::from_raw_parts(raw.cast(), len, len) }
+            unsafe { Vec::from_raw_parts_in(raw.cast(), len, len, alloc) }
         }
 
         pub fn repeat(&self, n: usize) -> Vec<T>

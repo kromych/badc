@@ -41,7 +41,10 @@ mod __try_reserve {
 
 pub mod alloc {
     use crate::__try_reserve::{TryReserveError, TryReserveErrorKind};
+    use crate::boxed::Box;
     use crate::ptr::{self, NonNull};
+    use crate::rc::Rc;
+    use crate::sync::Arc;
 
     unsafe extern "C" {
         pub(crate) fn malloc(size: usize) -> *mut u8;
@@ -134,6 +137,7 @@ pub mod alloc {
     }
 
     impl Layout {
+        #[inline(always)]
         pub const fn new<T>() -> Layout {
             Layout {
                 size_: crate::mem::size_of::<T>(),
@@ -146,6 +150,7 @@ pub mod alloc {
                 align_: crate::mem::align_of_val(t),
             }
         }
+        #[inline(always)]
         pub const unsafe fn for_value_raw<T: ?Sized>(t: *const T) -> Layout {
             Layout {
                 size_: unsafe { crate::mem::size_of_val_raw(t) },
@@ -182,7 +187,9 @@ pub mod alloc {
                 crate::option::Option::None => crate::result::Result::Err(LayoutError),
             }
         }
+        #[inline(always)]
         pub const fn size(&self) -> usize { self.size_ }
+        #[inline(always)]
         pub const fn align(&self) -> usize { self.align_ }
         pub const fn pad_to_align(&self) -> Layout {
             let rem = self.size_ % self.align_;
@@ -265,7 +272,7 @@ pub mod alloc {
     pub unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         unsafe { __global_realloc(ptr, layout, new_size) }
     }
-    #[inline]
+    #[inline(always)]
     pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
         unsafe { __global_dealloc(ptr, layout) }
     }
@@ -352,22 +359,28 @@ pub mod alloc {
     }
 
     /// Memory for a value that is not there yet. It is freed unless it is kept.
-    pub(crate) struct __Memory {
+    pub(crate) struct __Memory<A: Allocator> {
         pub ptr: *mut u8,
         layout: Layout,
+        alloc: A,
     }
-    impl __Memory {
-        pub fn new(layout: Layout) -> Self {
-            __Memory { ptr: __allocate(layout), layout }
+    impl<A: Allocator> __Memory<A> {
+        pub fn new(layout: Layout, alloc: A) -> Result<Self, AllocError> {
+            let ptr = match layout.size() {
+                0 => layout.dangling_ptr(),
+                _ => alloc.allocate(layout)?.cast(),
+            };
+            Ok(__Memory { ptr: ptr.as_ptr(), layout, alloc })
         }
-        pub fn keep(self) -> *mut u8 {
-            crate::mem::ManuallyDrop::new(self).ptr
+        pub fn keep(self) -> (*mut u8, A) {
+            let this = crate::mem::ManuallyDrop::new(self);
+            (this.ptr, unsafe { ptr::read(&this.alloc) })
         }
     }
-    impl crate::ops::Drop for __Memory {
+    impl<A: Allocator> crate::ops::Drop for __Memory<A> {
         fn drop(&mut self) {
             if self.layout.size() > 0 {
-                unsafe { dealloc(self.ptr, self.layout) }
+                unsafe { self.alloc.deallocate(NonNull::new_unchecked(self.ptr), self.layout) }
             }
         }
     }
@@ -458,13 +471,6 @@ pub mod alloc {
             let block = self.allocate(new_layout)?;
             unsafe { __move_block(self, (ptr, old_layout), block, new_layout.size()) }
         }
-        #[inline]
-        fn by_ref(&self) -> &Self
-        where
-            Self: Sized,
-        {
-            self
-        }
     }
 
     /// Moves the first `count` bytes of the block `old` to `new`.
@@ -475,7 +481,7 @@ pub mod alloc {
         count: usize,
     ) -> Result<NonNull<[u8]>, AllocError> {
         unsafe {
-            new.cast::<u8>().copy_from_nonoverlapping(old.0, count);
+            memcpy(new.as_ptr() as *mut u8, old.0.as_ptr(), count);
             of.deallocate(old.0, old.1);
         }
         Ok(new)
@@ -484,132 +490,32 @@ pub mod alloc {
     /// An allocator whose clones can free what it allocated.
     #[unstable(feature = "allocator_ext")]
     pub unsafe trait AllocatorClone: Allocator + Clone {}
+    /// An allocator whose memory stays there until it is freed, also after the allocator has ended.
+    #[unstable(feature = "allocator_ext")]
+    pub unsafe trait StaticAllocator: Allocator {}
+    /// An allocator for functions that only take the global one in a stable program.
+    #[unstable(feature = "allocator_ext")]
+    pub trait AllocatorNightly: Allocator {}
+
     unsafe impl<A: Allocator + ?Sized> AllocatorClone for &A {}
-    unsafe impl AllocatorClone for Global {}
-    unsafe impl AllocatorClone for System {}
+    unsafe impl<T: Allocator + ?Sized> AllocatorClone for Rc<T> {}
+    unsafe impl<T: Allocator + ?Sized> AllocatorClone for Arc<T> {}
+    unsafe impl<A: StaticAllocator + ?Sized> StaticAllocator for &A {}
+    unsafe impl<A: StaticAllocator + ?Sized> StaticAllocator for &mut A {}
 
-    const unsafe impl<A: Allocator + ?Sized> Allocator for &A {
-        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-            (**self).allocate(layout)
-        }
-        fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-            (**self).allocate_zeroed(layout)
-        }
-        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
-            unsafe { (**self).deallocate(ptr, layout) }
-        }
-        unsafe fn grow(
-            &self,
-            ptr: NonNull<u8>,
-            old_layout: Layout,
-            new_layout: Layout,
-        ) -> Result<NonNull<[u8]>, AllocError> {
-            unsafe { (**self).grow(ptr, old_layout, new_layout) }
-        }
-        unsafe fn grow_zeroed(
-            &self,
-            ptr: NonNull<u8>,
-            old_layout: Layout,
-            new_layout: Layout,
-        ) -> Result<NonNull<[u8]>, AllocError> {
-            unsafe { (**self).grow_zeroed(ptr, old_layout, new_layout) }
-        }
-        unsafe fn shrink(
-            &self,
-            ptr: NonNull<u8>,
-            old_layout: Layout,
-            new_layout: Layout,
-        ) -> Result<NonNull<[u8]>, AllocError> {
-            unsafe { (**self).shrink(ptr, old_layout, new_layout) }
-        }
-    }
-
-    #[derive(Copy, Clone, Default, Debug)]
-    pub struct Global;
-
-    /// The allocator of the program.
-    struct __Program;
-
-    unsafe impl GlobalAlloc for __Program {
-        #[inline]
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            unsafe { alloc(layout) }
-        }
-        #[inline]
-        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            unsafe { dealloc(ptr, layout) }
-        }
-        #[inline]
-        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            unsafe { alloc_zeroed(layout) }
-        }
-        #[inline]
-        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            unsafe { realloc(ptr, layout, new_size) }
-        }
-    }
-
-    /// `size` bytes at `ptr`, which is null if there is no memory.
-    fn __block(ptr: *mut u8, size: usize) -> Result<NonNull<[u8]>, AllocError> {
-        let ptr = NonNull::new(ptr).ok_or(AllocError)?;
-        Ok(NonNull::slice_from_raw_parts(ptr, size))
-    }
-
-    // Blocks of size 0 have no memory of the functions `of`.
-
-    #[inline]
-    fn __new_block<A: GlobalAlloc>(
-        of: &A,
-        layout: Layout,
-        is_zeroed: bool,
-    ) -> Result<NonNull<[u8]>, AllocError> {
-        let ptr = match (layout.size(), is_zeroed) {
-            (0, _) => layout.dangling_ptr().as_ptr(),
-            (_, false) => unsafe { of.alloc(layout) },
-            (_, true) => unsafe { of.alloc_zeroed(layout) },
-        };
-        __block(ptr, layout.size())
-    }
-
-    #[inline]
-    unsafe fn __free_block<A: GlobalAlloc>(of: &A, ptr: NonNull<u8>, layout: Layout) {
-        if layout.size() > 0 {
-            unsafe { of.dealloc(ptr.as_ptr(), layout) };
-        }
-    }
-
-    unsafe fn __resized_block<A: GlobalAlloc>(
-        of: &A,
-        ptr: NonNull<u8>,
-        old: Layout,
-        new: Layout,
-    ) -> Result<NonNull<[u8]>, AllocError> {
-        unsafe {
-            if old.size() > 0 && new.size() > 0 && old.align() == new.align() {
-                return __block(of.realloc(ptr.as_ptr(), old, new.size()), new.size());
-            }
-            let block = __new_block(of, new, false)?;
-            let count = old.size().min(new.size());
-            block.cast::<u8>().copy_from_nonoverlapping(ptr, count);
-            __free_block(of, ptr, old);
-            Ok(block)
-        }
-    }
-
-    macro_rules! allocates {
-        ($($ty:ty: $functions:expr,)+) => {$(
-            const unsafe impl Allocator for $ty {
-                #[inline]
+    /// Lets the pointer use the allocator that it points to.
+    macro_rules! points_to_allocator {
+        ($([$($params:tt)*] $pointer:ty, $($qualifiers:ident)+;)+) => {$(
+            impl<$($params)*> AllocatorNightly for $pointer {}
+            $($qualifiers)+ impl<$($params)*> Allocator for $pointer {
                 fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-                    __new_block(&$functions, layout, false)
+                    (**self).allocate(layout)
                 }
-                #[inline]
                 fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-                    __new_block(&$functions, layout, true)
+                    (**self).allocate_zeroed(layout)
                 }
-                #[inline]
                 unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
-                    unsafe { __free_block(&$functions, ptr, layout) }
+                    unsafe { (**self).deallocate(ptr, layout) }
                 }
                 unsafe fn grow(
                     &self,
@@ -617,7 +523,7 @@ pub mod alloc {
                     old_layout: Layout,
                     new_layout: Layout,
                 ) -> Result<NonNull<[u8]>, AllocError> {
-                    unsafe { __resized_block(&$functions, ptr, old_layout, new_layout) }
+                    unsafe { (**self).grow(ptr, old_layout, new_layout) }
                 }
                 unsafe fn grow_zeroed(
                     &self,
@@ -625,12 +531,7 @@ pub mod alloc {
                     old_layout: Layout,
                     new_layout: Layout,
                 ) -> Result<NonNull<[u8]>, AllocError> {
-                    unsafe {
-                        let block = __resized_block(&$functions, ptr, old_layout, new_layout)?;
-                        let (start, end) = (old_layout.size(), new_layout.size());
-                        block.cast::<u8>().add(start).write_bytes(0, end - start);
-                        Ok(block)
-                    }
+                    unsafe { (**self).grow_zeroed(ptr, old_layout, new_layout) }
                 }
                 unsafe fn shrink(
                     &self,
@@ -638,534 +539,640 @@ pub mod alloc {
                     old_layout: Layout,
                     new_layout: Layout,
                 ) -> Result<NonNull<[u8]>, AllocError> {
-                    unsafe { __resized_block(&$functions, ptr, old_layout, new_layout) }
+                    unsafe { (**self).shrink(ptr, old_layout, new_layout) }
+                }
+            }
+        )+};
+    }
+    points_to_allocator! {
+        [A: Allocator + ?Sized] &A, const unsafe;
+        [A: Allocator + ?Sized] &mut A, const unsafe;
+        [T: Allocator + ?Sized, A: Allocator] Box<T, A>, unsafe;
+        [T: Allocator + ?Sized] Rc<T>, unsafe;
+        [T: Allocator + ?Sized] Arc<T>, unsafe;
+    }
+
+    #[derive(Copy, Clone, Default, Debug)]
+    pub struct Global;
+
+    /// The `size` bytes at `ptr`, which is null if there is no memory.
+    #[inline]
+    fn __block(ptr: *mut u8, size: usize) -> Result<NonNull<[u8]>, AllocError> {
+        if ptr.is_null() {
+            return Err(AllocError);
+        }
+        Ok(unsafe { NonNull::new_unchecked(ptr::slice_from_raw_parts_mut(ptr, size)) })
+    }
+
+    /// Allocates with four functions, which never get a layout of size 0.
+    macro_rules! allocates {
+        ($($ty:ty: $alloc:path, $alloc_zeroed:path, $realloc:path, $dealloc:path;)+) => {$(
+            unsafe impl AllocatorClone for $ty {}
+            unsafe impl StaticAllocator for $ty {}
+            impl AllocatorNightly for $ty {}
+            impl $ty {
+                /// Resizes the block at `ptr`, whose first `count` bytes stay.
+                unsafe fn __resize(
+                    &self,
+                    ptr: NonNull<u8>,
+                    old: Layout,
+                    new: Layout,
+                    count: usize,
+                ) -> Result<NonNull<[u8]>, AllocError> {
+                    if count != 0 && old.align() == new.align() {
+                        let ptr = unsafe { $realloc(ptr.as_ptr(), old, new.size()) };
+                        return __block(ptr, new.size());
+                    }
+                    let block = self.allocate(new)?;
+                    unsafe { __move_block(self, (ptr, old), block, count) }
+                }
+            }
+            const unsafe impl Allocator for $ty {
+                #[inline]
+                fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+                    let ptr = match layout.size() {
+                        0 => layout.align() as *mut u8,
+                        _ => unsafe { $alloc(layout) },
+                    };
+                    __block(ptr, layout.size())
+                }
+                #[inline]
+                fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+                    let ptr = match layout.size() {
+                        0 => layout.align() as *mut u8,
+                        _ => unsafe { $alloc_zeroed(layout) },
+                    };
+                    __block(ptr, layout.size())
+                }
+                #[inline]
+                unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+                    if layout.size() != 0 {
+                        unsafe { $dealloc(ptr.as_ptr(), layout) };
+                    }
+                }
+                unsafe fn grow(
+                    &self,
+                    ptr: NonNull<u8>,
+                    old_layout: Layout,
+                    new_layout: Layout,
+                ) -> Result<NonNull<[u8]>, AllocError> {
+                    unsafe { self.__resize(ptr, old_layout, new_layout, old_layout.size()) }
+                }
+                unsafe fn grow_zeroed(
+                    &self,
+                    ptr: NonNull<u8>,
+                    old_layout: Layout,
+                    new_layout: Layout,
+                ) -> Result<NonNull<[u8]>, AllocError> {
+                    let (old, new) = (old_layout.size(), new_layout.size());
+                    let block = unsafe { self.grow(ptr, old_layout, new_layout)? };
+                    unsafe { block.cast::<u8>().add(old).write_bytes(0, new - old) };
+                    Ok(block)
+                }
+                unsafe fn shrink(
+                    &self,
+                    ptr: NonNull<u8>,
+                    old_layout: Layout,
+                    new_layout: Layout,
+                ) -> Result<NonNull<[u8]>, AllocError> {
+                    unsafe { self.__resize(ptr, old_layout, new_layout, new_layout.size()) }
                 }
             }
         )+};
     }
     allocates! {
-        Global: __Program,
-        System: System,
+        Global: alloc, alloc_zeroed, realloc, dealloc;
+        System: __system_alloc, __system_alloc_zeroed, __system_realloc, __system_dealloc;
     }
 }
 
 pub mod boxed {
     pub use crate::__impls::BoxedArrayIntoIter;
 
-    #[repr(transparent)]
+    use crate::__try_reserve::TryReserveErrorKind;
+    use crate::alloc::{
+        self, __Memory, AllocError, Allocator, Global, Layout, StaticAllocator, handle_alloc_error,
+    };
+    use crate::borrow::Cow;
+    use crate::clone::CloneToUninit;
+    use crate::error::Error;
+    use crate::fmt;
+    use crate::iter::FusedIterator;
+    use crate::marker::Unsize;
+    use crate::mem::{self, ManuallyDrop, MaybeUninit};
+    use crate::ops::{CoerceUnsized, Deref, DerefMut, DerefPure, LegacyReceiver};
+    use crate::pin::Pin;
+    use crate::ptr::{self, NonNull};
+    use crate::slice;
+    use crate::string::String;
+    use crate::vec::{self, Vec};
+
+    /// The value is behind the first field: the compiler drops it before the box, and lets
+    /// programs move out of it.
+    #[badc_transparent]
     #[rustc_layout_scalar_valid_range_start(1)]
-    #[badc_allocator_parameter]
     #[fundamental]
-    pub struct Box<T: ?Sized> {
-        pub __ptr: *mut T,
+    pub struct Box<T: ?Sized, A: Allocator = Global> {
+        ptr: *mut T,
+        alloc: A,
     }
 
-    impl<T: ?Sized + crate::marker::Unsize<U>, U: ?Sized> crate::ops::CoerceUnsized<Box<U>>
-        for Box<T>
-    {
-    }
+    impl<T: ?Sized + Unsize<U>, U: ?Sized, A: Allocator> CoerceUnsized<Box<U, A>> for Box<T, A> {}
 
     impl<T> Box<T> {
         pub fn new(x: T) -> Box<T> {
-            let p = crate::alloc::__allocate(crate::alloc::Layout::new::<T>()) as *mut T;
-            unsafe { crate::ptr::write(p, x) };
-            Box { __ptr: p }
+            let ptr = alloc::__allocate(Layout::new::<T>()) as *mut T;
+            unsafe { ptr::write(ptr, x) };
+            Box { ptr, alloc: Global }
         }
-
-        pub fn pin(x: T) -> crate::pin::Pin<Box<T>> {
-            unsafe { crate::pin::Pin::new_unchecked(Box::new(x)) }
-        }
-
+        pub fn pin(x: T) -> Pin<Box<T>> { Box::into_pin(Box::new(x)) }
         #[rustc_const_unstable(feature = "const_heap")]
-        pub const fn new_uninit() -> Box<crate::mem::MaybeUninit<T>> {
-            let layout = crate::alloc::Layout::new::<T>();
-            Box { __ptr: crate::alloc::__allocate(layout) as *mut crate::mem::MaybeUninit<T> }
+        pub const fn new_uninit() -> Box<MaybeUninit<T>> {
+            let ptr = alloc::__allocate(Layout::new::<T>()) as *mut MaybeUninit<T>;
+            Box { ptr, alloc: Global }
         }
-
-        pub fn new_zeroed() -> Box<crate::mem::MaybeUninit<T>> {
-            let mut b = Box::<T>::new_uninit();
-            unsafe { crate::ptr::write_bytes(b.__ptr, 0, 1) };
+        pub fn new_zeroed() -> Box<MaybeUninit<T>> {
+            let b = Box::<T>::new_uninit();
+            unsafe { ptr::write_bytes(b.ptr, 0, 1) };
             b
         }
-
         #[unstable(feature = "allocator_ext")]
-        pub fn try_new(x: T) -> crate::result::Result<Box<T>, crate::alloc::AllocError> {
-            let mut b = Box::<T>::try_new_uninit()?;
-            crate::result::Result::Ok(Box::write(b, x))
+        pub fn try_new(x: T) -> Result<Box<T>, AllocError> { Box::try_new_in(x, Global) }
+        #[unstable(feature = "allocator_ext")]
+        pub fn try_new_uninit() -> Result<Box<MaybeUninit<T>>, AllocError> {
+            Box::try_new_uninit_in(Global)
         }
-
         #[unstable(feature = "allocator_ext")]
-        pub fn try_new_uninit() -> crate::result::Result<Box<crate::mem::MaybeUninit<T>>, crate::alloc::AllocError> {
-            let ptr = crate::alloc::__try_allocate(crate::alloc::Layout::new::<T>())?;
-            crate::result::Result::Ok(Box { __ptr: ptr as *mut crate::mem::MaybeUninit<T> })
+        pub fn try_new_zeroed() -> Result<Box<MaybeUninit<T>>, AllocError> {
+            Box::try_new_zeroed_in(Global)
         }
+    }
 
+    /// Memory of `alloc` for `layout`; for a layout of size 0, a dangling pointer.
+    fn memory<A: Allocator>(
+        alloc: &A,
+        layout: Layout,
+        is_zeroed: bool,
+    ) -> Result<*mut u8, AllocError> {
+        Ok(match (layout.size(), is_zeroed) {
+            (0, _) => layout.dangling_ptr(),
+            (_, false) => alloc.allocate(layout)?.cast(),
+            (_, true) => alloc.allocate_zeroed(layout)?.cast(),
+        }
+        .as_ptr())
+    }
+
+    impl<T, A: Allocator> Box<T, A> {
+        pub fn new_in(x: T, alloc: A) -> Box<T, A> { Box::write(Box::new_uninit_in(alloc), x) }
         #[unstable(feature = "allocator_ext")]
-        pub fn try_new_zeroed() -> crate::result::Result<Box<crate::mem::MaybeUninit<T>>, crate::alloc::AllocError> {
-            let mut b = Box::<T>::try_new_uninit()?;
-            unsafe { crate::ptr::write_bytes(b.__ptr, 0, 1) };
-            crate::result::Result::Ok(b)
+        pub fn try_new_in(x: T, alloc: A) -> Result<Box<T, A>, AllocError> {
+            Ok(Box::write(Box::try_new_uninit_in(alloc)?, x))
+        }
+        #[unstable(feature = "allocator_ext")]
+        pub fn new_uninit_in(alloc: A) -> Box<MaybeUninit<T>, A> {
+            match Box::try_new_uninit_in(alloc) {
+                Ok(b) => b,
+                Err(_) => handle_alloc_error(Layout::new::<T>()),
+            }
+        }
+        #[unstable(feature = "allocator_ext")]
+        pub fn try_new_uninit_in(alloc: A) -> Result<Box<MaybeUninit<T>, A>, AllocError> {
+            let ptr = memory(&alloc, Layout::new::<T>(), false)?.cast();
+            Ok(Box { ptr, alloc })
+        }
+        #[unstable(feature = "allocator_ext")]
+        pub fn new_zeroed_in(alloc: A) -> Box<MaybeUninit<T>, A> {
+            match Box::try_new_zeroed_in(alloc) {
+                Ok(b) => b,
+                Err(_) => handle_alloc_error(Layout::new::<T>()),
+            }
+        }
+        #[unstable(feature = "allocator_ext")]
+        pub fn try_new_zeroed_in(alloc: A) -> Result<Box<MaybeUninit<T>, A>, AllocError> {
+            let ptr = memory(&alloc, Layout::new::<T>(), true)?.cast();
+            Ok(Box { ptr, alloc })
+        }
+        #[unstable(feature = "allocator_ext")]
+        pub fn pin_in(x: T, alloc: A) -> Pin<Box<T, A>>
+        where
+            A: StaticAllocator,
+        {
+            Box::into_pin(Box::new_in(x, alloc))
         }
 
         #[unstable(feature = "box_into_inner")]
-        pub fn into_inner(boxed: Box<T>) -> T {
-            *boxed
+        pub fn into_inner(boxed: Box<T, A>) -> T { *boxed }
+        #[unstable(feature = "box_into_boxed_slice")]
+        pub fn into_boxed_slice(boxed: Self) -> Box<[T], A> {
+            let ptr = boxed.ptr as *mut [T; 1];
+            boxed.with(ptr)
+        }
+        pub fn take(boxed: Self) -> (T, Box<MaybeUninit<T>, A>) {
+            let ptr = boxed.ptr;
+            (unsafe { ptr.read() }, boxed.with(ptr.cast()))
+        }
+        /// The result takes the allocation of the argument if its value fits.
+        pub fn map<U>(this: Self, f: impl FnOnce(T) -> U) -> Box<U, A> {
+            let (value, room) = Box::take(this);
+            if Layout::new::<T>() == Layout::new::<U>() {
+                let ptr = room.ptr;
+                let room: Box<MaybeUninit<U>, A> = room.with(ptr.cast());
+                return Box::write(room, f(value));
+            }
+            let (ptr, alloc) = Box::into_non_null_with_allocator(room);
+            if size_of::<T>() != 0 {
+                unsafe { alloc.deallocate(ptr.cast(), Layout::new::<T>()) };
+            }
+            Box::new_in(f(value), alloc)
         }
     }
 
     impl<T> Box<[T]> {
-        pub fn new_uninit_slice(len: usize) -> Box<[crate::mem::MaybeUninit<T>]> {
-            match crate::alloc::Layout::array::<T>(len) {
-                crate::result::Result::Ok(layout) => {
-                    let data = crate::alloc::__allocate(layout) as *mut crate::mem::MaybeUninit<T>;
-                    Box { __ptr: crate::ptr::slice_from_raw_parts_mut(data, len) }
-                }
-                crate::result::Result::Err(_) => crate::alloc::__reserve_failed(
-                    crate::__try_reserve::TryReserveErrorKind::CapacityOverflow.into(),
-                ),
-            }
+        pub fn new_uninit_slice(len: usize) -> Box<[MaybeUninit<T>]> {
+            Box::new_uninit_slice_in(len, Global)
         }
-
-        pub fn new_zeroed_slice(len: usize) -> Box<[crate::mem::MaybeUninit<T>]> {
-            let mut b = Box::<[T]>::new_uninit_slice(len);
-            unsafe { crate::ptr::write_bytes(b.as_mut_ptr(), 0, len) };
-            b
+        pub fn new_zeroed_slice(len: usize) -> Box<[MaybeUninit<T>]> {
+            Box::new_zeroed_slice_in(len, Global)
         }
-
         #[unstable(feature = "allocator_ext")]
-        pub fn try_new_uninit_slice(
-            len: usize,
-        ) -> crate::result::Result<Box<[crate::mem::MaybeUninit<T>]>, crate::alloc::AllocError> {
-            let crate::result::Result::Ok(layout) = crate::alloc::Layout::array::<T>(len) else {
-                return crate::result::Result::Err(crate::alloc::AllocError);
+        pub fn try_new_uninit_slice(len: usize) -> Result<Box<[MaybeUninit<T>]>, AllocError> {
+            Box::try_new_uninit_slice_in(len, Global)
+        }
+        #[unstable(feature = "allocator_ext")]
+        pub fn try_new_zeroed_slice(len: usize) -> Result<Box<[MaybeUninit<T>]>, AllocError> {
+            Box::try_new_zeroed_slice_in(len, Global)
+        }
+    }
+    impl<T, A: Allocator> Box<[T], A> {
+        fn room(len: usize, alloc: A, is_zeroed: bool) -> Box<[MaybeUninit<T>], A> {
+            let Ok(layout) = Layout::array::<T>(len) else {
+                alloc::__reserve_failed(TryReserveErrorKind::CapacityOverflow.into())
             };
-            let data = crate::alloc::__try_allocate(layout)? as *mut crate::mem::MaybeUninit<T>;
-            crate::result::Result::Ok(Box { __ptr: crate::ptr::slice_from_raw_parts_mut(data, len) })
+            match memory(&alloc, layout, is_zeroed) {
+                Ok(ptr) => Box { ptr: ptr::slice_from_raw_parts_mut(ptr.cast(), len), alloc },
+                Err(_) => handle_alloc_error(layout),
+            }
         }
-
-        #[unstable(feature = "allocator_ext")]
-        pub fn try_new_zeroed_slice(
+        fn try_room(
             len: usize,
-        ) -> crate::result::Result<Box<[crate::mem::MaybeUninit<T>]>, crate::alloc::AllocError> {
-            let mut b = Box::<[T]>::try_new_uninit_slice(len)?;
-            unsafe { crate::ptr::write_bytes(b.as_mut_ptr(), 0, len) };
-            crate::result::Result::Ok(b)
+            alloc: A,
+            is_zeroed: bool,
+        ) -> Result<Box<[MaybeUninit<T>], A>, AllocError> {
+            let layout = Layout::array::<T>(len).map_err(|_| AllocError)?;
+            let ptr = memory(&alloc, layout, is_zeroed)?;
+            Ok(Box { ptr: ptr::slice_from_raw_parts_mut(ptr.cast(), len), alloc })
         }
+        #[unstable(feature = "allocator_ext")]
+        pub fn new_uninit_slice_in(len: usize, alloc: A) -> Box<[MaybeUninit<T>], A> {
+            Self::room(len, alloc, false)
+        }
+        #[unstable(feature = "allocator_ext")]
+        pub fn new_zeroed_slice_in(len: usize, alloc: A) -> Box<[MaybeUninit<T>], A> {
+            Self::room(len, alloc, true)
+        }
+        #[unstable(feature = "allocator_ext")]
+        pub fn try_new_uninit_slice_in(
+            len: usize,
+            alloc: A,
+        ) -> Result<Box<[MaybeUninit<T>], A>, AllocError> {
+            Self::try_room(len, alloc, false)
+        }
+        #[unstable(feature = "allocator_ext")]
+        pub fn try_new_zeroed_slice_in(
+            len: usize,
+            alloc: A,
+        ) -> Result<Box<[MaybeUninit<T>], A>, AllocError> {
+            Self::try_room(len, alloc, true)
+        }
+        #[unstable(feature = "alloc_slice_into_array")]
+        pub fn into_array<const N: usize>(self) -> Result<Box<[T; N], A>, Self> { self.try_into() }
     }
 
-    impl<T> Box<crate::mem::MaybeUninit<T>> {
-        pub fn write(mut boxed: Box<crate::mem::MaybeUninit<T>>, value: T) -> Box<T> {
+    impl<T, A: Allocator> Box<MaybeUninit<T>, A> {
+        pub fn write(boxed: Self, value: T) -> Box<T, A> {
             unsafe {
-                let raw = Box::into_raw(boxed) as *mut T;
-                crate::ptr::write(raw, value);
-                Box::from_raw(raw)
+                boxed.ptr.cast::<T>().write(value);
+                boxed.assume_init()
             }
         }
-
-        pub unsafe fn assume_init(self) -> Box<T> {
-            let raw = Box::into_raw(self) as *mut T;
-            unsafe { Box::from_raw(raw) }
+        #[rustc_const_unstable(feature = "const_heap")]
+        pub const unsafe fn assume_init(self) -> Box<T, A> {
+            let ptr = self.ptr as *mut T;
+            self.with(ptr)
+        }
+    }
+    impl<T, A: Allocator> Box<[MaybeUninit<T>], A> {
+        pub unsafe fn assume_init(self) -> Box<[T], A> {
+            let ptr = self.ptr as *mut [T];
+            self.with(ptr)
         }
     }
 
-    impl<T> Box<[crate::mem::MaybeUninit<T>]> {
-        pub unsafe fn assume_init(self) -> Box<[T]> {
-            let raw = Box::into_raw(self) as *mut [T];
-            unsafe { Box::from_raw(raw) }
-        }
-    }
-
-    /// Frees the allocation of a box whose value is gone.
-    #[inline]
-    pub unsafe fn __free<T: ?Sized>(ptr: *mut T) {
-        unsafe {
-            let layout = crate::alloc::Layout::for_value_raw(ptr);
-            if layout.size() > 0 {
-                crate::alloc::dealloc(ptr as *mut u8, layout);
-            }
-        }
-    }
-
-    impl<T: ?Sized + crate::clone::CloneToUninit> Box<T> {
+    impl<T: ?Sized + CloneToUninit> Box<T> {
         #[unstable(feature = "clone_from_ref")]
-        pub fn clone_from_ref(value: &T) -> Box<T> {
-            let memory = crate::alloc::__Memory::new(crate::alloc::Layout::for_value(value));
-            unsafe {
-                value.clone_to_uninit(memory.ptr);
-                Box { __ptr: crate::ptr::__with_metadata_of(memory.keep(), value as *const T) }
+        pub fn clone_from_ref(value: &T) -> Box<T> { Box::clone_from_ref_in(value, Global) }
+        #[unstable(feature = "clone_from_ref")]
+        pub fn try_clone_from_ref(value: &T) -> Result<Box<T>, AllocError> {
+            Box::try_clone_from_ref_in(value, Global)
+        }
+    }
+    impl<T: ?Sized + CloneToUninit, A: Allocator> Box<T, A> {
+        #[unstable(feature = "clone_from_ref")]
+        pub fn clone_from_ref_in(value: &T, alloc: A) -> Box<T, A> {
+            match Box::try_clone_from_ref_in(value, alloc) {
+                Ok(b) => b,
+                Err(_) => handle_alloc_error(Layout::for_value(value)),
             }
+        }
+        #[unstable(feature = "clone_from_ref")]
+        pub fn try_clone_from_ref_in(value: &T, alloc: A) -> Result<Box<T, A>, AllocError> {
+            let memory = __Memory::new(Layout::for_value(value), alloc)?;
+            unsafe { value.clone_to_uninit(memory.ptr) };
+            let (data, alloc) = memory.keep();
+            Ok(Box { ptr: unsafe { ptr::__with_metadata_of(data, value) }, alloc })
         }
     }
 
     impl<T: ?Sized> Box<T> {
+        pub unsafe fn from_raw(raw: *mut T) -> Box<T> { Box { ptr: raw, alloc: Global } }
+        pub unsafe fn from_non_null(ptr: NonNull<T>) -> Box<T> {
+            Box { ptr: ptr.as_ptr(), alloc: Global }
+        }
         pub fn into_raw(b: Box<T>) -> *mut T {
-            let p = b.__ptr;
-            crate::mem::forget(b);
-            p
+            let ptr = b.ptr;
+            mem::forget(b);
+            ptr
         }
-
-        pub fn into_non_null(b: Box<T>) -> crate::ptr::NonNull<T> {
-            unsafe { crate::ptr::NonNull::new_unchecked(Box::into_raw(b)) }
-        }
-
-        pub unsafe fn from_non_null(ptr: crate::ptr::NonNull<T>) -> Box<T> {
-            unsafe { Box::from_raw(ptr.as_ptr()) }
-        }
-
-        pub unsafe fn from_raw(raw: *mut T) -> Box<T> {
-            Box { __ptr: raw }
-        }
-
-        pub fn leak<'a>(b: Box<T>) -> &'a mut T
-        where
-            T: 'a,
-        {
-            unsafe { &mut *Box::into_raw(b) }
-        }
-
-        pub fn into_pin(boxed: Box<T>) -> crate::pin::Pin<Box<T>> {
-            unsafe { crate::pin::Pin::new_unchecked(boxed) }
+        pub fn into_non_null(b: Box<T>) -> NonNull<T> {
+            unsafe { NonNull::new_unchecked(Box::into_raw(b)) }
         }
     }
-
-    impl<T> Box<T> {
-        #[unstable(feature = "box_into_boxed_slice")]
-        pub fn into_boxed_slice(boxed: Self) -> Box<[T]> {
-            unsafe { Box::from_raw(Box::into_raw(boxed) as *mut [T; 1]) }
-        }
-        pub fn take(boxed: Self) -> (T, Box<crate::mem::MaybeUninit<T>>) {
-            let raw = Box::into_non_null(boxed);
-            unsafe { (raw.read(), Box::from_non_null(raw.cast_uninit())) }
-        }
-        /// The result takes the allocation of the argument if its value fits.
-        pub fn map<U>(this: Self, f: impl FnOnce(T) -> U) -> Box<U> {
-            let layout = crate::alloc::Layout::new::<T>();
-            if layout != crate::alloc::Layout::new::<U>() {
-                return Box::new(f(*this));
-            }
-            let (value, allocation) = Box::take(this);
-            let raw = Box::into_non_null(allocation);
-            Box::write(unsafe { Box::from_non_null(raw.cast()) }, f(value))
-        }
-    }
-
-    impl<T: ?Sized> Box<T> {
+    impl<T: ?Sized, A: Allocator> Box<T, A> {
+        /// The same box with another pointer to its memory.
         #[inline]
-        pub fn as_ptr(b: &Self) -> *const T {
-            b.__ptr
+        const fn with<U: ?Sized>(self, ptr: *mut U) -> Box<U, A> {
+            let this = ManuallyDrop::new(self);
+            Box { ptr, alloc: unsafe { ptr::read(&this.alloc) } }
+        }
+        pub unsafe fn from_raw_in(raw: *mut T, alloc: A) -> Self { Box { ptr: raw, alloc } }
+        pub unsafe fn from_non_null_in(raw: NonNull<T>, alloc: A) -> Self {
+            Box { ptr: raw.as_ptr(), alloc }
+        }
+        #[rustc_const_unstable(feature = "const_heap")]
+        pub const fn into_raw_with_allocator(b: Self) -> (*mut T, A) {
+            let this = ManuallyDrop::new(b);
+            (this.ptr, unsafe { ptr::read(&this.alloc) })
+        }
+        pub fn into_non_null_with_allocator(b: Self) -> (NonNull<T>, A) {
+            let (ptr, alloc) = Box::into_raw_with_allocator(b);
+            (unsafe { NonNull::new_unchecked(ptr) }, alloc)
         }
         #[inline]
-        pub fn as_mut_ptr(b: &mut Self) -> *mut T {
-            b.__ptr
-        }
+        pub fn allocator(b: &Self) -> &A { &b.alloc }
+        #[inline]
+        pub fn as_ptr(b: &Self) -> *const T { b.ptr }
+        #[inline]
+        pub fn as_mut_ptr(b: &mut Self) -> *mut T { b.ptr }
         #[inline]
         #[unstable(feature = "box_as_non_null")]
-        pub fn as_non_null(b: &mut Self) -> crate::ptr::NonNull<T> {
-            unsafe { crate::ptr::NonNull::new_unchecked(b.__ptr) }
+        pub fn as_non_null(b: &mut Self) -> NonNull<T> { unsafe { NonNull::new_unchecked(b.ptr) } }
+        pub fn leak<'a>(b: Self) -> &'a mut T
+        where
+            A: 'a,
+        {
+            unsafe { &mut *ManuallyDrop::new(b).ptr }
+        }
+        pub fn into_pin(boxed: Self) -> Pin<Self>
+        where
+            A: StaticAllocator,
+        {
+            unsafe { Pin::new_unchecked(boxed) }
         }
     }
 
     impl str {
         #[inline]
-        pub fn into_boxed_bytes(self: Box<str>) -> Box<[u8]> {
-            let raw = Box::into_raw(self) as *mut [u8];
-            unsafe { Box::from_raw(raw) }
-        }
+        pub fn into_boxed_bytes(self: Box<str>) -> Box<[u8]> { self.into() }
         #[inline]
-        pub fn into_string(self: Box<str>) -> crate::string::String {
-            <crate::string::String as crate::convert::From<Box<str>>>::from(self)
-        }
+        pub fn into_string(self: Box<str>) -> String { self.into() }
     }
 
-    impl<T: ?Sized> crate::convert::From<Box<T>> for crate::pin::Pin<Box<T>> {
-        fn from(boxed: Box<T>) -> crate::pin::Pin<Box<T>> {
-            Box::into_pin(boxed)
-        }
-    }
-
-    impl<T: crate::clone::Clone> crate::convert::From<&[T]> for Box<[T]> {
-        fn from(s: &[T]) -> Box<[T]> { Box::clone_from_ref(s) }
-    }
-
-    impl<T: crate::clone::Clone> crate::convert::From<&mut [T]> for Box<[T]> {
-        fn from(s: &mut [T]) -> Box<[T]> { Box::clone_from_ref(s) }
-    }
-
-    impl<T, const N: usize> crate::convert::From<[T; N]> for Box<[T]> {
-        fn from(array: [T; N]) -> Box<[T]> {
-            let b: Box<[T; N]> = Box::new(array);
-            b
-        }
-    }
-
-
-
-    impl<T> crate::iter::IntoIterator for Box<[T]> {
-        type Item = T;
-        type IntoIter = crate::vec::IntoIter<T>;
-        fn into_iter(self) -> crate::vec::IntoIter<T> {
-            self.into_vec().into_iter()
-        }
-    }
-
-    impl<'a, T> crate::iter::IntoIterator for &'a Box<[T]> {
-        type Item = &'a T;
-        type IntoIter = crate::slice::Iter<'a, T>;
-        fn into_iter(self) -> crate::slice::Iter<'a, T> {
-            (**self).iter()
-        }
-    }
-
-    impl<'a, T> crate::iter::IntoIterator for &'a mut Box<[T]> {
-        type Item = &'a mut T;
-        type IntoIter = crate::slice::IterMut<'a, T>;
-        fn into_iter(self) -> crate::slice::IterMut<'a, T> {
-            (**self).iter_mut()
-        }
-    }
-
-    impl<T> crate::convert::From<Box<[T]>> for crate::vec::Vec<T> {
-        fn from(b: Box<[T]>) -> crate::vec::Vec<T> {
-            b.into_vec()
-        }
-    }
-
-    impl<T> crate::convert::From<crate::vec::Vec<T>> for Box<[T]> {
-        fn from(v: crate::vec::Vec<T>) -> Box<[T]> {
-            v.into_boxed_slice()
-        }
-    }
-
-    impl<T: crate::clone::Clone> crate::convert::From<crate::borrow::Cow<'_, [T]>> for Box<[T]> {
-        fn from(c: crate::borrow::Cow<'_, [T]>) -> Box<[T]> {
-            match c {
-                crate::borrow::Cow::Borrowed(s) => <Box<[T]> as crate::convert::From<&[T]>>::from(s),
-                crate::borrow::Cow::Owned(v) => v.into_boxed_slice(),
-            }
-        }
-    }
-
-    impl crate::convert::From<crate::borrow::Cow<'_, str>> for Box<str> {
-        fn from(c: crate::borrow::Cow<'_, str>) -> Box<str> {
-            match c {
-                crate::borrow::Cow::Borrowed(s) => <Box<str> as crate::convert::From<&str>>::from(s),
-                crate::borrow::Cow::Owned(s) => s.into_boxed_str(),
-            }
-        }
-    }
-
-    impl<T, const N: usize> crate::convert::TryFrom<Box<[T]>> for Box<[T; N]> {
-        type Error = Box<[T]>;
-        fn try_from(boxed_slice: Box<[T]>) -> crate::result::Result<Box<[T; N]>, Box<[T]>> {
-            if boxed_slice.len() == N {
-                let raw = Box::into_raw(boxed_slice) as *mut [T; N];
-                crate::result::Result::Ok(unsafe { Box::from_raw(raw) })
-            } else {
-                crate::result::Result::Err(boxed_slice)
-            }
-        }
-    }
-
-    impl crate::convert::From<&str> for Box<str> {
-        fn from(s: &str) -> Box<str> { Box::clone_from_ref(s) }
-    }
-
-    impl crate::convert::From<&mut str> for Box<str> {
-        fn from(s: &mut str) -> Box<str> { Box::clone_from_ref(s) }
-    }
-
-    impl crate::convert::From<Box<str>> for Box<[u8]> {
-        fn from(s: Box<str>) -> Box<[u8]> { s.into_boxed_bytes() }
-    }
-
-    impl crate::convert::From<crate::string::String> for Box<str> {
-        fn from(s: crate::string::String) -> Box<str> {
-            s.into_boxed_str()
-        }
-    }
-
-
-
-    impl<T> crate::convert::From<T> for Box<T> {
-        fn from(x: T) -> Box<T> {
-            Box::new(x)
-        }
-    }
-
-    unsafe impl<#[may_dangle] T: ?Sized> crate::ops::Drop for Box<T> {
-        /// The compiler drops the value before this, unless that is moved out.
+    unsafe impl<#[may_dangle] T: ?Sized, A: Allocator> Drop for Box<T, A> {
+        /// The compiler drops the value before this, unless that is moved out, and the allocator
+        /// after it.
         #[inline]
         fn drop(&mut self) {
-            unsafe { __free(self.__ptr) }
-        }
-    }
-
-    impl<T: crate::clone::Clone> crate::clone::Clone for Box<T> {
-        fn clone(&self) -> Box<T> {
-            let mut room = Box::<T>::new_uninit();
             unsafe {
-                crate::ptr::__construct(room.__ptr as *mut T, T::clone(&**self));
-                room.assume_init()
+                let layout = Layout::for_value_raw(self.ptr);
+                if layout.size() != 0 {
+                    // No call here can panic, so that a type without destructors needs no cleanup.
+                    self.alloc.deallocate(NonNull::from_mut(&mut *(self.ptr as *mut u8)), layout);
+                }
             }
         }
     }
 
-    impl<T: crate::clone::Clone> crate::clone::Clone for Box<[T]> {
-        fn clone(&self) -> Box<[T]> { Box::clone_from_ref(&**self) }
-    }
-
-    impl crate::clone::Clone for Box<str> {
-        fn clone(&self) -> Box<str> { Box::clone_from_ref(&**self) }
-    }
-
-    impl crate::default::Default for Box<str> {
-        fn default() -> Box<str> {
-            <Box<str> as crate::convert::From<&str>>::from("")
-        }
-    }
-
-    impl<T> crate::default::Default for Box<[T]> {
-        fn default() -> Box<[T]> {
-            crate::vec::Vec::<T>::new().into_boxed_slice()
-        }
-    }
-
-    impl<T: crate::default::Default> crate::default::Default for Box<T> {
-        fn default() -> Box<T> {
-            let mut room = Box::<T>::new_uninit();
-            unsafe {
-                crate::ptr::__construct(room.__ptr as *mut T, crate::default::Default::default());
-                room.assume_init()
-            }
-        }
-    }
-
-
-
-    impl<T: ?Sized> crate::fmt::Pointer for Box<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Pointer::fmt(&(self.__ptr as *const ()), f)
-        }
-    }
-
-    impl<T: crate::error::Error> crate::error::Error for Box<T> {
-        fn source(&self) -> crate::option::Option<&(dyn crate::error::Error + 'static)> {
-            (**self).source()
-        }
-        fn cause(&self) -> crate::option::Option<&dyn crate::error::Error> {
-            (**self).cause()
-        }
-    }
-
-    impl<I: crate::iter::Iterator + ?Sized> crate::iter::Iterator for Box<I> {
-        type Item = I::Item;
-        #[inline]
-        fn next(&mut self) -> crate::option::Option<I::Item> {
-            unsafe { (&mut *self.__ptr).next() }
-        }
-        #[inline]
-        fn size_hint(&self) -> (usize, crate::option::Option<usize>) {
-            unsafe { (&*self.__ptr).size_hint() }
-        }
-        #[inline]
-        fn nth(&mut self, n: usize) -> crate::option::Option<I::Item> {
-            unsafe { (&mut *self.__ptr).nth(n) }
-        }
-    }
-
-    impl<I: crate::iter::DoubleEndedIterator + ?Sized> crate::iter::DoubleEndedIterator for Box<I> {
-        #[inline]
-        fn next_back(&mut self) -> crate::option::Option<I::Item> {
-            unsafe { (&mut *self.__ptr).next_back() }
-        }
-        #[inline]
-        fn nth_back(&mut self, n: usize) -> crate::option::Option<I::Item> {
-            unsafe { (&mut *self.__ptr).nth_back(n) }
-        }
-    }
-
-    impl<I: crate::iter::FusedIterator + ?Sized> crate::iter::FusedIterator for Box<I> {}
-    impl<I: crate::iter::ExactSizeIterator + ?Sized> crate::iter::ExactSizeIterator for Box<I> {
-        #[inline]
-        fn len(&self) -> usize {
-            unsafe { (&*self.__ptr).len() }
-        }
-    }
-
-    impl<T: ?Sized> crate::ops::LegacyReceiver for Box<T> {}
-    unsafe impl<T: ?Sized> crate::ops::DerefPure for Box<T> {}
-    impl<T: ?Sized> crate::ops::Deref for Box<T> {
+    impl<T: ?Sized, A: Allocator> LegacyReceiver for Box<T, A> {}
+    unsafe impl<T: ?Sized, A: Allocator> DerefPure for Box<T, A> {}
+    impl<T: ?Sized, A: Allocator> Deref for Box<T, A> {
         type Target = T;
         #[inline]
-        fn deref(&self) -> &T {
-            unsafe { &*self.__ptr }
+        fn deref(&self) -> &T { unsafe { &*self.ptr } }
+    }
+    impl<T: ?Sized, A: Allocator> DerefMut for Box<T, A> {
+        #[inline]
+        fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.ptr } }
+    }
+    impl<T: ?Sized, A: Allocator> AsRef<T> for Box<T, A> {
+        #[inline]
+        fn as_ref(&self) -> &T { unsafe { &*self.ptr } }
+    }
+    impl<T: ?Sized, A: Allocator> AsMut<T> for Box<T, A> {
+        #[inline]
+        fn as_mut(&mut self) -> &mut T { unsafe { &mut *self.ptr } }
+    }
+
+    impl<T: Clone, A: Allocator + Clone> Clone for Box<T, A> {
+        fn clone(&self) -> Self {
+            let room: Box<MaybeUninit<T>, A> = Box::new_uninit_in(self.alloc.clone());
+            unsafe {
+                ptr::__construct(room.ptr as *mut T, T::clone(&**self));
+                room.assume_init()
+            }
+        }
+        fn clone_from(&mut self, source: &Self) { (**self).clone_from(&**source); }
+    }
+    impl<T: Clone, A: Allocator + Clone> Clone for Box<[T], A> {
+        fn clone(&self) -> Self { Box::clone_from_ref_in(&**self, self.alloc.clone()) }
+        fn clone_from(&mut self, source: &Self) {
+            if self.len() == source.len() {
+                self.clone_from_slice(source);
+            } else {
+                *self = source.clone();
+            }
+        }
+    }
+    impl<A: Allocator + Clone> Clone for Box<str, A> {
+        fn clone(&self) -> Self { Box::clone_from_ref_in(&**self, self.alloc.clone()) }
+    }
+
+    impl<T: Default> Default for Box<T> {
+        fn default() -> Box<T> {
+            let room = Box::<T>::new_uninit();
+            unsafe {
+                ptr::__construct(room.ptr as *mut T, T::default());
+                room.assume_init()
+            }
+        }
+    }
+    impl<T> Default for Box<[T]> {
+        fn default() -> Box<[T]> { Vec::new().into_boxed_slice() }
+    }
+    impl Default for Box<str> {
+        fn default() -> Box<str> { Box::from("") }
+    }
+
+    impl<T> From<T> for Box<T> {
+        fn from(x: T) -> Box<T> { Box::new(x) }
+    }
+    impl<T: ?Sized, A: StaticAllocator> From<Box<T, A>> for Pin<Box<T, A>> {
+        fn from(boxed: Box<T, A>) -> Self { Box::into_pin(boxed) }
+    }
+    impl<T: Clone> From<&[T]> for Box<[T]> {
+        fn from(s: &[T]) -> Box<[T]> { Box::clone_from_ref(s) }
+    }
+    impl<T: Clone> From<&mut [T]> for Box<[T]> {
+        fn from(s: &mut [T]) -> Box<[T]> { Box::clone_from_ref(s) }
+    }
+    impl<T, const N: usize> From<[T; N]> for Box<[T]> {
+        fn from(array: [T; N]) -> Box<[T]> { Box::new(array) }
+    }
+    impl<T, A: Allocator> From<Vec<T, A>> for Box<[T], A> {
+        fn from(v: Vec<T, A>) -> Self { v.into_boxed_slice() }
+    }
+    impl<T, A: Allocator> From<Box<[T], A>> for Vec<T, A> {
+        fn from(b: Box<[T], A>) -> Self { b.into_vec() }
+    }
+    impl<T: Clone> From<Cow<'_, [T]>> for Box<[T]> {
+        fn from(c: Cow<'_, [T]>) -> Box<[T]> {
+            match c {
+                Cow::Borrowed(s) => s.into(),
+                Cow::Owned(v) => v.into_boxed_slice(),
+            }
+        }
+    }
+    impl From<Cow<'_, str>> for Box<str> {
+        fn from(c: Cow<'_, str>) -> Box<str> {
+            match c {
+                Cow::Borrowed(s) => s.into(),
+                Cow::Owned(s) => s.into_boxed_str(),
+            }
+        }
+    }
+    impl<T, const N: usize, A: Allocator> TryFrom<Box<[T], A>> for Box<[T; N], A> {
+        type Error = Box<[T], A>;
+        fn try_from(boxed: Box<[T], A>) -> Result<Self, Box<[T], A>> {
+            if boxed.len() != N {
+                return Err(boxed);
+            }
+            let ptr = boxed.ptr as *mut [T; N];
+            Ok(boxed.with(ptr))
+        }
+    }
+    impl From<&str> for Box<str> {
+        fn from(s: &str) -> Box<str> { Box::clone_from_ref(s) }
+    }
+    impl From<&mut str> for Box<str> {
+        fn from(s: &mut str) -> Box<str> { Box::clone_from_ref(s) }
+    }
+    impl<A: Allocator> From<Box<str, A>> for Box<[u8], A> {
+        fn from(s: Box<str, A>) -> Self {
+            let ptr = s.ptr as *mut [u8];
+            s.with(ptr)
+        }
+    }
+    impl From<String> for Box<str> {
+        fn from(s: String) -> Box<str> { s.into_boxed_str() }
+    }
+
+    impl<T, A: Allocator> IntoIterator for Box<[T], A> {
+        type Item = T;
+        type IntoIter = vec::IntoIter<T, A>;
+        fn into_iter(self) -> vec::IntoIter<T, A> { self.into_vec().into_iter() }
+    }
+    impl<'a, T, A: Allocator> IntoIterator for &'a Box<[T], A> {
+        type Item = &'a T;
+        type IntoIter = slice::Iter<'a, T>;
+        fn into_iter(self) -> slice::Iter<'a, T> { self.iter() }
+    }
+    impl<'a, T, A: Allocator> IntoIterator for &'a mut Box<[T], A> {
+        type Item = &'a mut T;
+        type IntoIter = slice::IterMut<'a, T>;
+        fn into_iter(self) -> slice::IterMut<'a, T> { self.iter_mut() }
+    }
+
+    impl<I: Iterator + ?Sized, A: Allocator> Iterator for Box<I, A> {
+        type Item = I::Item;
+        #[inline]
+        fn next(&mut self) -> Option<I::Item> { (**self).next() }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) { (**self).size_hint() }
+        #[inline]
+        fn nth(&mut self, n: usize) -> Option<I::Item> { (**self).nth(n) }
+    }
+    impl<I: DoubleEndedIterator + ?Sized, A: Allocator> DoubleEndedIterator for Box<I, A> {
+        #[inline]
+        fn next_back(&mut self) -> Option<I::Item> { (**self).next_back() }
+        #[inline]
+        fn nth_back(&mut self, n: usize) -> Option<I::Item> { (**self).nth_back(n) }
+    }
+    impl<I: ExactSizeIterator + ?Sized, A: Allocator> ExactSizeIterator for Box<I, A> {
+        #[inline]
+        fn len(&self) -> usize { (**self).len() }
+    }
+    impl<I: FusedIterator + ?Sized, A: Allocator> FusedIterator for Box<I, A> {}
+
+    impl<T: ?Sized, A: Allocator> fmt::Pointer for Box<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Pointer::fmt(&(self.ptr as *const ()), f)
         }
     }
 
-    impl<T: ?Sized> crate::ops::DerefMut for Box<T> {
-        #[inline]
-        fn deref_mut(&mut self) -> &mut T {
-            unsafe { &mut *self.__ptr }
-        }
-    }
-
-    impl<T: ?Sized> crate::convert::AsRef<T> for Box<T> {
-        #[inline]
-        fn as_ref(&self) -> &T {
-            unsafe { &*self.__ptr }
-        }
-    }
-
-    impl<T: ?Sized> crate::convert::AsMut<T> for Box<T> {
-        #[inline]
-        fn as_mut(&mut self) -> &mut T {
-            unsafe { &mut *self.__ptr }
-        }
+    impl<E: Error, A: Allocator> Error for Box<E, A> {
+        fn source(&self) -> Option<&(dyn Error + 'static)> { (**self).source() }
+        fn cause(&self) -> Option<&dyn Error> { (**self).cause() }
     }
 
     #[derive(Clone)]
-    pub struct __StringError(pub crate::string::String);
-    impl crate::fmt::Debug for __StringError {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Debug::fmt(&self.0, f)
-        }
+    pub struct __StringError(pub String);
+    impl fmt::Debug for __StringError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(&self.0, f) }
     }
-    impl crate::fmt::Display for __StringError {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Write::write_str(f, self.0.as_str())
-        }
+    impl fmt::Display for __StringError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(&self.0) }
     }
-    impl crate::error::Error for __StringError {}
+    impl Error for __StringError {}
 
     /// The conversions to the objects of `Error`, whose types differ in their auto traits.
     macro_rules! __error_objects {
         ($($object:ty, ($($auto:tt)*);)*) => { $(
-            impl<'a, E: crate::error::Error $($auto)* + 'a> From<E> for Box<$object> {
-                fn from(err: E) -> Box<$object> {
-                    Box::new(err)
-                }
+            impl<'a, E: Error $($auto)* + 'a> From<E> for Box<$object> {
+                fn from(err: E) -> Box<$object> { Box::new(err) }
             }
-            impl<'a> From<crate::string::String> for Box<$object> {
-                fn from(err: crate::string::String) -> Box<$object> {
-                    Box::new(__StringError(err))
-                }
+            impl<'a> From<String> for Box<$object> {
+                fn from(err: String) -> Box<$object> { Box::new(__StringError(err)) }
             }
             impl<'a> From<&str> for Box<$object> {
-                fn from(err: &str) -> Box<$object> {
-                    From::from(crate::string::String::from(err))
-                }
+                fn from(err: &str) -> Box<$object> { From::from(String::from(err)) }
             }
-            impl<'a, 'b> From<crate::borrow::Cow<'b, str>> for Box<$object> {
-                fn from(err: crate::borrow::Cow<'b, str>) -> Box<$object> {
-                    From::from(err.into_owned())
-                }
+            impl<'a, 'b> From<Cow<'b, str>> for Box<$object> {
+                fn from(err: Cow<'b, str>) -> Box<$object> { From::from(err.into_owned()) }
             }
         )* };
     }
 
     __error_objects! {
-        dyn crate::error::Error + 'a, ();
-        dyn crate::error::Error + Send + Sync + 'a, (+ Send + Sync);
+        dyn Error + 'a, ();
+        dyn Error + Send + Sync + 'a, (+ Send + Sync);
     }
-
 }

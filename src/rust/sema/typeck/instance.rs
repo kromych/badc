@@ -113,8 +113,8 @@ pub(crate) struct Instances {
     pub(crate) objects: HashMap<TypeId, Rc<ObjectLayout>>,
     /// The call operators in vtables, by whether they consume the callee.
     pub(crate) call_slots: HashMap<Exact<(Ty, bool)>, FnId>,
-    /// The functions that call the object in a box and then drop the box, by the type of the box.
-    pub(crate) boxes_once: HashMap<TypeId, FnId>,
+    /// The functions that take a box, call its value, and drop the box, by their parameters.
+    pub(crate) boxes_once: HashMap<(CallBy, Vec<TypeId>), FnId>,
 }
 
 impl Sema {

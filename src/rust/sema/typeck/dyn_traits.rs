@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::{Sema, TraitId};
-use super::defs::{Def, DefInfo, Res, Scope};
+use super::defs::{Def, DefInfo, Head, Res, Scope};
 use super::select::Cx;
 use super::ty::{
     AdtId, Arg, Args, DynTy, Folder, HAS_ERROR, HAS_PARAM, Memo, Pred, Principal, Symbol, TraitRef,
@@ -177,7 +177,11 @@ impl Sema {
                     return false;
                 };
                 let is = |module, name| self.core_adt(module, name) == Some(*id);
-                let is_pointer = is("boxed", "Box") || is("rc", "Rc") || is("sync", "Arc");
+                // The function in the vtable takes a pointer, and no other allocator.
+                let global = self.core_adt("alloc", "Global").map(Head::Adt);
+                let is_global = |a: &Arg| a.ty().is_some_and(|t| self.head_of(t) == global);
+                let is_box = is("boxed", "Box") && args.last().is_some_and(is_global);
+                let is_pointer = is_box || is("rc", "Rc") || is("sync", "Arc");
                 is_pointer && self.is_own_type(inner)
                     || is("pin", "Pin") && self.is_dyn_receiver(inner)
             }

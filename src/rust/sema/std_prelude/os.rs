@@ -8,6 +8,10 @@ pub mod os {
 
     #[cfg(has_descriptors)]
     pub mod fd {
+        use crate::alloc::Allocator;
+        use crate::rc::Rc;
+        use crate::sync::Arc;
+
         unsafe extern "C" {
             fn close(fd: i32) -> i32;
             #[cfg(unix)]
@@ -133,25 +137,23 @@ pub mod os {
             }
         }
         macro_rules! descriptor_of_target {
-            ($([$($at:tt)*])*) => { $(
-                impl<T: AsFd + ?Sized> AsFd for $($at)* {
+            ($([$($allocator:tt)*] $at:ty;)*) => { $(
+                impl<T: AsFd + ?Sized $($allocator)*> AsFd for $at {
                     fn as_fd(&self) -> BorrowedFd<'_> { (**self).as_fd() }
                 }
             )* };
         }
         descriptor_of_target! {
-            [&T] [&mut T] [crate::boxed::Box<T>] [crate::rc::Rc<T>] [crate::sync::Arc<T>]
+            [] &T; [] &mut T; [, A: Allocator] Box<T, A>; [] Rc<T>; [] Arc<T>;
         }
         macro_rules! raw_descriptor_of_target {
-            ($([$($at:tt)*])*) => { $(
-                impl<T: AsRawFd> AsRawFd for $($at)* {
+            ($([$($allocator:tt)*] $at:ty;)*) => { $(
+                impl<T: AsRawFd $($allocator)*> AsRawFd for $at {
                     fn as_raw_fd(&self) -> RawFd { (**self).as_raw_fd() }
                 }
             )* };
         }
-        raw_descriptor_of_target! {
-            [crate::boxed::Box<T>] [crate::rc::Rc<T>] [crate::sync::Arc<T>]
-        }
+        raw_descriptor_of_target! { [, A: Allocator] Box<T, A>; [] Rc<T>; [] Arc<T>; }
     }
 
     /// The bytes of the strings of systems that do not say what these mean.
@@ -645,6 +647,10 @@ pub mod os {
         }
 
         pub mod io {
+            use crate::alloc::Allocator;
+            use crate::rc::Rc;
+            use crate::sync::Arc;
+
             pub type RawHandle = *mut crate::ffi::c_void;
             pub type RawSocket = usize;
 
@@ -911,17 +917,17 @@ pub mod os {
             }
 
             macro_rules! handle_of_target {
-                ($([$($at:tt)*])*) => { $(
-                    impl<T: AsHandle + ?Sized> AsHandle for $($at)* {
+                ($([$($allocator:tt)*] $at:ty;)*) => { $(
+                    impl<T: AsHandle + ?Sized $($allocator)*> AsHandle for $at {
                         fn as_handle(&self) -> BorrowedHandle<'_> { (**self).as_handle() }
                     }
-                    impl<T: AsSocket> AsSocket for $($at)* {
+                    impl<T: AsSocket $($allocator)*> AsSocket for $at {
                         fn as_socket(&self) -> BorrowedSocket<'_> { (**self).as_socket() }
                     }
                 )* };
             }
             handle_of_target! {
-                [&T] [&mut T] [crate::boxed::Box<T>] [crate::rc::Rc<T>] [crate::sync::Arc<T>]
+                [] &T; [] &mut T; [, A: Allocator] Box<T, A>; [] Rc<T>; [] Arc<T>;
             }
 
         }

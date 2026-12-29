@@ -1,4 +1,7 @@
 pub mod any {
+    use crate::alloc::Allocator;
+    use crate::boxed::Box;
+
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct TypeId {
         pub __id: u64,
@@ -61,8 +64,8 @@ pub mod any {
                 }
             }
 
-            impl crate::boxed::Box<$object> {
-                pub fn downcast<T: Any>(self) -> Result<crate::boxed::Box<T>, Self> {
+            impl<A: Allocator> Box<$object, A> {
+                pub fn downcast<T: Any>(self) -> Result<Box<T, A>, Self> {
                     match self.is::<T>() {
                         true => Ok(unsafe { self.downcast_unchecked() }),
                         false => Err(self),
@@ -70,9 +73,9 @@ pub mod any {
                 }
                 /// The value must have the type `T`.
                 #[unstable(feature = "downcast_unchecked")]
-                pub unsafe fn downcast_unchecked<T: Any>(self) -> crate::boxed::Box<T> {
-                    let raw = crate::boxed::Box::into_raw(self);
-                    unsafe { crate::boxed::Box::from_raw(raw as *mut T) }
+                pub unsafe fn downcast_unchecked<T: Any>(self) -> Box<T, A> {
+                    let (raw, alloc) = Box::into_raw_with_allocator(self);
+                    unsafe { Box::from_raw_in(raw as *mut T, alloc) }
                 }
             }
         )* };

@@ -379,31 +379,53 @@ def leaks(before: list[str], theirs: str, ours: str) -> bool:
     return bool(is_loud) and " left 0 " in ours and "TWICE" not in ours and " left 0 " not in theirs
 
 
+# A program in which the functions and the destructor of an allocator panic has no defined behavior.
 MOVES = LOUD + """\
+use std::alloc::{AllocError, Allocator, Global, Layout}; use std::ptr::NonNull;
 thread_local!(static ALIVE: RefCell<Vec<u32>> = RefCell::new(Vec::new());
     static AT: Cell<u32> = Cell::new(0); static LAST: Cell<u32> = Cell::new(0);
-    static NEXT: Cell<u32> = Cell::new(0); static LOUD: Cell<bool> = Cell::new(false));
+    static NEXT: Cell<u32> = Cell::new(0); static LOUD: Cell<bool> = Cell::new(false);
+    static BLOCKS: Cell<usize> = Cell::new(0));
 fn tick() {
     AT.with(|a| a.set(a.get() + 1));
     if AT.with(|a| a.get()) == LAST.with(|l| l.get()) { log("!"); panic!(); }
+}
+fn begin() -> u32 {
+    let id = NEXT.with(|x| { x.set(x.get() + 1); x.get() });
+    ALIVE.with(|a| a.borrow_mut().push(id));
+    id
+}
+fn end(id: u32) {
+    ALIVE.with(|a| {
+        let mut a = a.borrow_mut();
+        match a.iter().position(|x| *x == id) { Some(i) => { a.swap_remove(i); } None => log("TWICE") }
+    });
 }
 struct D(u32, u32);
 impl Drop for D {
     fn drop(&mut self) {
         log(&format!(" {}", self.0));
-        ALIVE.with(|a| {
-            let mut a = a.borrow_mut();
-            match a.iter().position(|x| *x == self.1) { Some(i) => { a.swap_remove(i); } None => log("TWICE") }
-        });
+        end(self.1);
         if LOUD.with(|l| l.get()) && !std::thread::panicking() { tick(); }
     }
 }
-#[inline(never)] fn mk(n: u32) -> D {
-    tick();
-    let id = NEXT.with(|x| { x.set(x.get() + 1); x.get() });
-    ALIVE.with(|a| a.borrow_mut().push(id));
-    D(n, id)
+struct A(u32, u32);
+impl Drop for A { fn drop(&mut self) { log(&format!(" A{}", self.0)); end(self.1); } }
+unsafe impl Allocator for A {
+    fn allocate(&self, l: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        log(&format!(" +{}", l.size()));
+        BLOCKS.with(|b| b.set(b.get() + 1));
+        Global.allocate(l)
+    }
+    unsafe fn deallocate(&self, p: NonNull<u8>, l: Layout) {
+        log(&format!(" -{}", l.size()));
+        BLOCKS.with(|b| b.set(b.get() - 1));
+        unsafe { Global.deallocate(p, l) }
+    }
 }
+#[inline(never)] fn mk(n: u32) -> D { tick(); D(n, begin()) }
+#[inline(never)] fn al(n: u32) -> A { tick(); A(n, begin()) }
+#[inline(never)] fn vc(a: D, b: D, of: A) -> Vec<D, A> { let mut v = Vec::new_in(of); v.push(a); tick(); v.push(b); v }
 #[inline(never)] fn eat<T>(t: T) -> bool { tick(); let _t = t; tick(); true }
 #[inline(never)] fn see(d: &D) -> bool { tick(); d.0 % 3 != 0 }
 #[inline(never)] fn id<T>(t: T) -> T { tick(); t }
@@ -415,9 +437,9 @@ struct P { a: D, b: D }
 struct Q { p: P, o: Option<D>, n: u32 }
 fn run(f: fn(u32), x: u32, last: u32, loud: bool) -> (u32, String) {
     AT.with(|a| a.set(0)); LAST.with(|a| a.set(last)); LOUD.with(|l| l.set(loud));
-    ALIVE.with(|a| a.borrow_mut().clear());
+    ALIVE.with(|a| a.borrow_mut().clear()); BLOCKS.with(|b| b.set(0));
     let ok = std::panic::catch_unwind(|| f(x)).is_ok();
-    let left = ALIVE.with(|a| a.borrow().len());
+    let left = ALIVE.with(|a| a.borrow().len()) + BLOCKS.with(|b| b.get());
     (AT.with(|a| a.get()), format!("{} left {left} ok {ok}", logged()))
 }
 fn all(name: &str, f: fn(u32)) {
@@ -435,9 +457,10 @@ class Moves:
     """Writes functions, and knows which variables have a value: `yes`, `no`, or `maybe`."""
 
     # The parts of each type that can move on their own, and the type as it is written.
-    PARTS = {"D": [""], "P": [".a", ".b"], "T": [".0", ".1"], "B": [".a", ".b"], "O": [""],
-             "Q": [".p.a", ".p.b", ".o"]}
-    TYPES = {"D": "D", "P": "P", "T": "(D, D)", "B": "Box<P>", "O": "Option<D>", "Q": "Q"}
+    PARTS = {"D": [""], "P": [".a", ".b"], "T": [".0", ".1"], "B": [".a", ".b"], "C": [".a", ".b"],
+             "O": [""], "V": [""], "Q": [".p.a", ".p.b", ".o"]}
+    TYPES = {"D": "D", "P": "P", "T": "(D, D)", "B": "Box<P>", "C": "Box<P, A>", "O": "Option<D>",
+             "V": "Vec<D, A>", "Q": "Q"}
 
     def __init__(self, rnd: random.Random):
         self.rnd, self.count, self.depth = rnd, 0, 0
@@ -474,7 +497,7 @@ class Moves:
         """The places of the type D with a value."""
         return [name + part for name, (kind, parts) in env.items() if self.is_free(name)
                 for part, state in parts.items()
-                if state == "yes" and kind != "O" and part != ".o"]
+                if state == "yes" and kind not in "OV" and part != ".o"]
 
     @staticmethod
     def take(env: dict, place: str) -> str:
@@ -499,6 +522,9 @@ class Moves:
             return f"see(&{self.rnd.choice(places)})"
         return f"c(x, {self.rnd.randrange(9)})"
 
+    def allocator(self) -> str:
+        return f"al({self.rnd.randrange(1, 90)})"
+
     def value(self, env: dict, kind: str) -> str:
         whole = self.whole(env, kind)
         if kind != "D" and whole and self.rnd.random() < 0.4:
@@ -506,12 +532,18 @@ class Moves:
         match kind:
             case "D":
                 return self.single(env)
+            case "P" if (boxes := self.whole(env, "BC")) and self.rnd.random() < 0.4:
+                return f"*{self.take(env, self.rnd.choice(boxes))}"
             case "P":
                 return f"P {{ a: {self.single(env)}, b: {self.single(env)} }}"
             case "T":
                 return f"({self.single(env)}, {self.single(env)})"
             case "B":
                 return f"Box::new({self.value(env, 'P')})"
+            case "C":
+                return f"Box::new_in({self.value(env, 'P')}, {self.allocator()})"
+            case "V":
+                return f"vc({self.single(env)}, {self.single(env)}, {self.allocator()})"
             case "O":
                 return f"some(x + {self.rnd.randrange(2)}, {self.single(env)})"
             case _:
@@ -574,8 +606,8 @@ class Moves:
         return name
 
     def statement(self, env: dict) -> tuple[str, dict | None]:
-        rnd, kind = self.rnd, self.rnd.choice("DDDPTBOQ")
-        way = rnd.randrange(27)
+        rnd, kind = self.rnd, self.rnd.choice("DDDPTBCCOVQ")
+        way = rnd.randrange(29)
         is_deep = self.depth >= 3
         singles, records = self.whole(env, "D"), self.whole(env, "PT")
         if way <= 4:
@@ -593,7 +625,7 @@ class Moves:
             return self.assign(env)
         if way == 9:
             return self.assign_part(env)
-        if way <= 11 and (places := self.places(env) + self.whole(env, "PTBOQ")):
+        if way <= 11 and (places := self.places(env) + self.whole(env, "PTBCOVQ")):
             return f"eat({self.take(env, rnd.choice(places))});", env
         if way == 12:
             return f"two({self.single(env)}, {self.single(env)});", env
@@ -649,6 +681,8 @@ class Moves:
             return "return;", None
         if way == 24 and (options := self.whole(env, "O")):
             return self.filled(env, rnd.choice(options)), env
+        if way >= 27 and (vectors := self.whole(env, "V")):
+            return self.changed(env, rnd.choice(vectors)), env
         if way >= 25:
             return self.borrowed(env)
         if is_deep:
@@ -660,12 +694,31 @@ class Moves:
         """A call that consumes a boxed object, which owns the variable `name`."""
         rnd, family = self.rnd, self.rnd.choice(["Fn", "FnMut", "FnOnce"])
         use = f"eat({name})" if family == "FnOnce" and rnd.random() < 0.5 else f"see(&{name})"
-        once = "Box<dyn FnOnce(u32) -> bool>"
-        of = f"Box<dyn {family}(u32) -> bool{rnd.choice(['', ' + Send'])}>"
-        value = f"Box::new(move |n: u32| {use} == (n > 1)) as {of}"
+
+        def boxed(value: str, traits: str) -> str:
+            if rnd.random() < 0.5:
+                return f"Box::new({value}) as Box<dyn {traits}>"
+            return f"Box::new_in({value}, {self.allocator()}) as Box<dyn {traits}, A>"
+
+        send = rnd.choice(["", " + Send"])
+        value = boxed(f"move |n: u32| {use} == (n > 1)", f"{family}(u32) -> bool{send}")
         return rnd.choice([
-            f"call({value}, x);", f"Some(x).map({value});", f"call(Box::new({value}) as {once}, x);",
-            f"let mut {call} = {value};\n{call}(x);"])
+            f"call({value}, x);", f"Some(x).map({value});",
+            f"call({boxed(value, 'FnOnce(u32) -> bool')}, x);", f"let mut {call} = {value};\n{call}(x);"])
+
+    def changed(self, env: dict, name: str) -> str:
+        """Lets elements come to a vector or leave it."""
+        i, element = self.name("i"), self.name()
+        ways = [
+            f"{name}.push({self.rnd.choice(['mk(7)', 'mk(8)'])});", f"eat({name}.pop());", f"{name}.truncate(1);",
+            f"{name}.retain(see);", f"{name}.shrink_to_fit();", f"{name}.swap_remove(0);",
+            f"for {i} in &{name} {{ see({i}); }}", f"{name}.resize_with(4, || mk(9));",
+            f"{name} = vc(mk(1), mk(2), al(3));", f"{name}.insert(1, mk(3));",
+        ]
+        if self.rnd.random() < 0.6:
+            return self.rnd.choice(ways)
+        end = self.rnd.choice(["", f"\nif c(x, {i} as u32) {{ break; }}"])
+        return f"for ({i}, {element}) in {self.take(env, name)}.into_iter().enumerate() {{\neat({element});{end}\n}}"
 
     def assign(self, env: dict) -> tuple[str, dict]:
         names = [name for name in env if self.is_free(name)]
@@ -3111,9 +3164,11 @@ def auto_traits(rnd: random.Random) -> Program:
 
 TEMPORARIES = """\
 #![allow(warnings)]
+use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
+use std::ptr::NonNull;
 use std::task::{Context, Poll, Waker};
 thread_local! { static LOG: RefCell<String> = const { RefCell::new(String::new()) };
     static NEXT: Cell<u32> = const { Cell::new(0) }; static BITS: Cell<u64> = const {
@@ -3130,6 +3185,10 @@ struct P { a: D, b: D, n: u32 }
 enum E { A(D, D), B(D), C }
 struct W { d: D }
 impl std::ops::Deref for W { type Target = D; fn deref(&self) -> &D { &self.d } }
+struct A(D);
+unsafe impl Allocator for A {
+    fn allocate(&self, l: Layout) -> Result<NonNull<[u8]>, AllocError> { log("new "); Global.allocate(l) }
+    unsafe fn deallocate(&self, p: NonNull<u8>, l: Layout) { log("free "); unsafe { Global.deallocate(p, l) } } }
 fn two(a: D, b: D) -> D { log("two "); if bit() { a } else { b } }
 fn num(a: &D, n: u32) -> u32 { log("num "); a.0 + n }
 fn opt() -> Option<D> { if bit() { Some(mk()) } else { None } }
@@ -3197,7 +3256,9 @@ class Temporaries:
         if c < 0.88:
             return self.block(n, self.loud)
         if c < 0.93:
-            return f'*Box::new({self.loud(n - 1)})'
+            if rnd.random() < 0.5:
+                return f'*Box::new({self.loud(n - 1)})'
+            return f'*Box::new_in({self.loud(n - 1)}, A({self.loud(n - 1)}))'
         if c < 0.97:
             return f'opt().unwrap_or_else(|| mk())'
         return f'match en() {{ E::A(x, _) => x, E::B(x) => x, E::C => {self.loud(n - 1)} }}'
@@ -3248,7 +3309,7 @@ class Temporaries:
         return self.rnd.choice(
             [
                 f'&{self.loud(n)}', f'{self.loud(n)}.id()', f'&({self.loud(n)}, 1).0',
-                f'&W {{ d: {self.loud(n)} }}',
+                f'&W {{ d: {self.loud(n)} }}', f'&*Box::new_in({self.loud(n)}, A(mk()))',
             ]
         )
 

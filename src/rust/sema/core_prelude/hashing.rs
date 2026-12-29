@@ -1,5 +1,6 @@
 // Hashing: the traits, SipHash, and the impls for the types of the language and of `alloc`.
 pub mod hash {
+    use crate::alloc::Allocator;
     use crate::boxed::Box;
     use crate::cell::Cell;
     use crate::fmt;
@@ -71,8 +72,8 @@ pub mod hash {
     }
 
     macro_rules! __forwarding_hasher {
-        ($([$($bounds:tt)*] $pointer:ty: $($method:ident($arg:ty))*;)*) => { $(
-            impl<H: $($bounds)*> Hasher for $pointer {
+        ($([$($params:tt)*] $pointer:ty: $($method:ident($arg:ty))*;)*) => { $(
+            impl<$($params)*> Hasher for $pointer {
                 fn finish(&self) -> u64 {
                     (**self).finish()
                 }
@@ -81,8 +82,8 @@ pub mod hash {
                 })*
             }
         )* };
-        ($([$($bounds:tt)*] $pointer:ty;)*) => {
-            __forwarding_hasher! { $([$($bounds)*] $pointer:
+        ($([$($params:tt)*] $pointer:ty;)*) => {
+            __forwarding_hasher! { $([$($params)*] $pointer:
                 write(&[u8]) write_u8(u8) write_u16(u16) write_u32(u32) write_u64(u64)
                 write_u128(u128) write_usize(usize) write_i8(i8) write_i16(i16) write_i32(i32)
                 write_i64(i64) write_i128(i128) write_isize(isize) write_length_prefix(usize)
@@ -91,8 +92,8 @@ pub mod hash {
         };
     }
     __forwarding_hasher! {
-        [Hasher + ?Sized] &mut H;
-        [Hasher + ?Sized] Box<H>;
+        [H: Hasher + ?Sized] &mut H;
+        [H: Hasher + ?Sized, A: Allocator] Box<H, A>;
     }
 
     pub trait BuildHasher {
@@ -364,8 +365,8 @@ pub mod hash {
     __hashed_by_target! {
         [T: ?Sized + Hash] &T, |v| &**v;
         [T: ?Sized + Hash] &mut T, |v| &**v;
-        [T: ?Sized + Hash] Box<T>, |v| &**v;
-        [T: Hash] Vec<T>, |v| &**v;
+        [T: ?Sized + Hash, A: Allocator] Box<T, A>, |v| &**v;
+        [T: Hash, A: Allocator] Vec<T, A>, |v| &**v;
         [] String, |v| &**v;
         [T: Hash, const N: usize] [T; N], |v| &v[..];
     }

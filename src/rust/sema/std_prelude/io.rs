@@ -208,6 +208,7 @@ pub mod io {
     #[cfg(has_descriptors)]
     pub(crate) use crate::__io_error::{__cvt, __cvt_r, __errno};
     use crate::__std_streams::{self, Stream};
+    use crate::alloc::Allocator;
     use crate::cell::{Cell, RefCell};
     use crate::collections::VecDeque;
     use crate::fmt;
@@ -563,7 +564,7 @@ pub mod io {
             SizeHint::upper_bound(&**self)
         }
     }
-    impl<T> SizeHint for Box<T> {
+    impl<T, A: Allocator> SizeHint for Box<T, A> {
         fn lower_bound(&self) -> usize {
             SizeHint::lower_bound(&**self)
         }
@@ -871,7 +872,7 @@ pub mod io {
     }
     forwarded! {
         (T) &mut T;
-        (T) Box<T>;
+        (A: Allocator, T) Box<T, A>;
     }
 
     impl Read for &[u8] {
@@ -966,8 +967,8 @@ pub mod io {
     }
 
     macro_rules! growing_writers {
-        ($($t:ty: $buf:ident => $extend:expr;)*) => { $(
-            impl Write for $t {
+        ($(($($generic:tt)*) $t:ty: $buf:ident => $extend:expr;)*) => { $(
+            impl<$($generic)*> Write for $t {
                 fn write(&mut self, $buf: &[u8]) -> Result<usize> {
                     let extend: fn(&mut $t, &[u8]) = $extend;
                     extend(self, $buf);
@@ -993,8 +994,8 @@ pub mod io {
         )* };
     }
     growing_writers! {
-        Vec<u8>: buf => |to, buf| to.extend_from_slice(buf);
-        VecDeque<u8>: buf => |to, buf| to.extend(buf);
+        (A: Allocator) Vec<u8, A>: buf => |to, buf| to.extend_from_slice(buf);
+        () VecDeque<u8>: buf => |to, buf| to.extend(buf);
     }
 
     impl Write for BorrowedCursor<'_, u8> {
@@ -1459,9 +1460,9 @@ pub mod io {
     }
     cursor_writers! {
         () &mut [u8]: write_to_slice;
-        () &mut Vec<u8>: write_to_vec;
-        () Vec<u8>: write_to_vec;
-        () Box<[u8]>: write_to_slice;
+        (A: Allocator) &mut Vec<u8, A>: write_to_vec;
+        (A: Allocator) Vec<u8, A>: write_to_vec;
+        (A: Allocator) Box<[u8], A>: write_to_slice;
         (const N: usize) [u8; N]: write_to_slice;
     }
     fn write_to_slice(pos: &mut u64, slice: &mut [u8], bufs: &[IoSlice<'_>]) -> Result<usize> {
@@ -1470,7 +1471,11 @@ pub mod io {
         *pos += written as u64;
         Ok(written)
     }
-    fn write_to_vec(pos: &mut u64, vec: &mut Vec<u8>, bufs: &[IoSlice<'_>]) -> Result<usize> {
+    fn write_to_vec<A: Allocator>(
+        pos: &mut u64,
+        vec: &mut Vec<u8, A>,
+        bufs: &[IoSlice<'_>],
+    ) -> Result<usize> {
         let message = "cursor position exceeds maximum possible vector length";
         let invalid = Error::__const(ErrorKind::InvalidInput, message);
         let start = usize::try_from(*pos).map_err(|_| invalid)?;

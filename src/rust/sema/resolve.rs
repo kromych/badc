@@ -110,6 +110,8 @@ pub(super) fn parse_repr_attrs(attrs: &[Attr]) -> (Repr, Vec<RustError>) {
             "rustc_layout_scalar_valid_range_start" => repr.first_value = value(),
             "rustc_layout_scalar_valid_range_end" => repr.last_value = value(),
             "badc_range_arguments" => repr.has_range_arguments = true,
+            // Without the rule that all other fields have no size for any arguments.
+            "badc_transparent" => repr.is_transparent = true,
             "badc_pass_by_address" => repr.is_passed_by_address = true,
             _ => {}
         }

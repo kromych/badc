@@ -1,5 +1,6 @@
 /// Impls that connect types of different modules.
 mod __impls {
+    use crate::alloc::{Allocator, Global};
     use crate::borrow::{Cow, ToOwned};
     use crate::boxed::Box;
     use crate::cell::{Cell, LazyCell};
@@ -39,11 +40,11 @@ mod __impls {
             Self::from(s.as_slice())
         }
     }
-    impl<T, const N: usize> TryFrom<Vec<T>> for Box<[T; N]> {
-        type Error = Vec<T>;
-        fn try_from(vec: Vec<T>) -> Result<Self, Vec<T>> {
+    impl<T, const N: usize, A: Allocator> TryFrom<Vec<T, A>> for Box<[T; N], A> {
+        type Error = Vec<T, A>;
+        fn try_from(vec: Vec<T, A>) -> Result<Self, Vec<T, A>> {
             match vec.len() == N {
-                true => Ok(unsafe { Box::from_raw(Box::into_raw(vec.into_boxed_slice()).cast()) }),
+                true => Self::try_from(vec.into_boxed_slice()).map_err(Vec::from),
                 false => Err(vec),
             }
         }
@@ -143,10 +144,10 @@ mod __impls {
     }
 
     /// The elements of an array in a box.
-    pub struct BoxedArrayIntoIter<T, const N: usize> {
-        inner: crate::vec::IntoIter<T>,
+    pub struct BoxedArrayIntoIter<T, const N: usize, A: Allocator = Global> {
+        inner: crate::vec::IntoIter<T, A>,
     }
-    impl<T, const N: usize> BoxedArrayIntoIter<T, N> {
+    impl<T, const N: usize, A: Allocator> BoxedArrayIntoIter<T, N, A> {
         pub fn as_slice(&self) -> &[T] {
             self.inner.as_slice()
         }
@@ -154,7 +155,7 @@ mod __impls {
             self.inner.as_mut_slice()
         }
     }
-    impl<T, const N: usize> Iterator for BoxedArrayIntoIter<T, N> {
+    impl<T, const N: usize, A: Allocator> Iterator for BoxedArrayIntoIter<T, N, A> {
         type Item = T;
         fn next(&mut self) -> Option<T> {
             self.inner.next()
@@ -169,46 +170,46 @@ mod __impls {
             self.next_back()
         }
     }
-    impl<T, const N: usize> DoubleEndedIterator for BoxedArrayIntoIter<T, N> {
+    impl<T, const N: usize, A: Allocator> DoubleEndedIterator for BoxedArrayIntoIter<T, N, A> {
         fn next_back(&mut self) -> Option<T> {
             self.inner.next_back()
         }
     }
-    impl<T, const N: usize> ExactSizeIterator for BoxedArrayIntoIter<T, N> {
+    impl<T, const N: usize, A: Allocator> ExactSizeIterator for BoxedArrayIntoIter<T, N, A> {
         fn len(&self) -> usize {
             self.inner.len()
         }
     }
-    impl<T, const N: usize> FusedIterator for BoxedArrayIntoIter<T, N> {}
-    unsafe impl<T, const N: usize> TrustedLen for BoxedArrayIntoIter<T, N> {}
-    impl<T: Clone, const N: usize> Clone for BoxedArrayIntoIter<T, N> {
+    impl<T, const N: usize, A: Allocator> FusedIterator for BoxedArrayIntoIter<T, N, A> {}
+    unsafe impl<T, const N: usize, A: Allocator> TrustedLen for BoxedArrayIntoIter<T, N, A> {}
+    impl<T: Clone, const N: usize, A: Allocator + Clone> Clone for BoxedArrayIntoIter<T, N, A> {
         fn clone(&self) -> Self {
             Self { inner: self.inner.clone() }
         }
     }
-    impl<T: fmt::Debug, const N: usize> fmt::Debug for BoxedArrayIntoIter<T, N> {
+    impl<T: fmt::Debug, const N: usize, A: Allocator> fmt::Debug for BoxedArrayIntoIter<T, N, A> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.debug_tuple("BoxedArrayIntoIter").field(&self.as_slice()).finish()
         }
     }
-    impl<T, const N: usize> !Iterator for Box<[T; N]> {}
-    impl<'a, T, const N: usize> !Iterator for &'a Box<[T; N]> {}
-    impl<'a, T, const N: usize> !Iterator for &'a mut Box<[T; N]> {}
-    impl<T, const N: usize> IntoIterator for Box<[T; N]> {
+    impl<T, const N: usize, A: Allocator> !Iterator for Box<[T; N], A> {}
+    impl<'a, T, const N: usize, A: Allocator> !Iterator for &'a Box<[T; N], A> {}
+    impl<'a, T, const N: usize, A: Allocator> !Iterator for &'a mut Box<[T; N], A> {}
+    impl<T, const N: usize, A: Allocator> IntoIterator for Box<[T; N], A> {
         type Item = T;
-        type IntoIter = BoxedArrayIntoIter<T, N>;
-        fn into_iter(self) -> BoxedArrayIntoIter<T, N> {
-            BoxedArrayIntoIter { inner: (self as Box<[T]>).into_vec().into_iter() }
+        type IntoIter = BoxedArrayIntoIter<T, N, A>;
+        fn into_iter(self) -> BoxedArrayIntoIter<T, N, A> {
+            BoxedArrayIntoIter { inner: (self as Box<[T], A>).into_vec().into_iter() }
         }
     }
-    impl<'a, T, const N: usize> IntoIterator for &'a Box<[T; N]> {
+    impl<'a, T, const N: usize, A: Allocator> IntoIterator for &'a Box<[T; N], A> {
         type Item = &'a T;
         type IntoIter = crate::slice::Iter<'a, T>;
         fn into_iter(self) -> crate::slice::Iter<'a, T> {
             self.iter()
         }
     }
-    impl<'a, T, const N: usize> IntoIterator for &'a mut Box<[T; N]> {
+    impl<'a, T, const N: usize, A: Allocator> IntoIterator for &'a mut Box<[T; N], A> {
         type Item = &'a mut T;
         type IntoIter = crate::slice::IterMut<'a, T>;
         fn into_iter(self) -> crate::slice::IterMut<'a, T> {

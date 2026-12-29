@@ -695,16 +695,17 @@ impl Sema {
             out.params = alloc::vec![target(Some(id) == lang.unsafe_cell)];
             return Ok(out);
         }
-        // A box owns what its pointer points to.
-        if matches!(id, AdtId::Generic(g) if Some(g) == lang.boxed) {
-            out.params = alloc::vec![target(false); out.params.len()];
-            return Ok(out);
-        }
         if self.adt_info(id)?.kind == AdtKind::Foreign {
             return Ok(out);
         }
+        // A box owns what its pointer, the first field, points to.
+        let is_box = matches!(id, AdtId::Generic(g) if Some(g) == lang.boxed);
+        if is_box {
+            out.params[0] = target(false);
+        }
         let declared = self.adt_lifetimes(id)?;
-        for field in declared.fields.iter().flatten() {
+        let fields = declared.fields.iter().flatten();
+        for field in fields.skip(usize::from(is_box)) {
             let shape = self.walk_type(field.ty, Need::Uses)?;
             for (p, lt) in shape.positions.iter().zip(field.lts.iter()) {
                 if let Lt::Param(i) = lt {

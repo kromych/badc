@@ -249,11 +249,16 @@ impl Machine<'_> {
                 Ok(())
             }
             TypeKind::Struct(s) => {
-                if let Some(inner) = self.sema.box_inner_ty(ty) {
-                    return self.note_pointer(walk, part, inner, PointerKind::Box);
-                }
+                let boxed = self.sema.box_inner_ty(ty);
                 for (i, f) in s.fields.iter().enumerate() {
-                    self.check_field(walk, part, Step::Field(ty, i), f.ty, f.offset)?;
+                    match boxed {
+                        // The first field of a box points to its value.
+                        Some(inner) if i == 0 => {
+                            let at = at + f.offset as usize;
+                            self.note_pointer(walk, Part { at, ..part }, inner, PointerKind::Box)?;
+                        }
+                        _ => self.check_field(walk, part, Step::Field(ty, i), f.ty, f.offset)?,
+                    }
                 }
                 self.check_range(walk, part)
             }

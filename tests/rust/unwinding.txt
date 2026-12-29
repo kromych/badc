@@ -1248,3 +1248,432 @@ turns 1 2: false after y, x, x, y, x
 turns 2 0: true after y, x, y, x, x
 turns 2 1: false after y, x, y, x, x
 turns 2 2: true after y, x, y, x, x
+== boxes and vectors with an allocator after a panic
+use std::alloc::{AllocError, Allocator, Global, Layout};
+use std::cell::Cell;
+use std::ptr::NonNull;
+
+thread_local! {
+    static LEFT: Cell<isize> = const { Cell::new(0) };
+    static ROOM: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+/// Logs what it does, and its own end. It has no memory for more than `ROOM` bytes. A name with
+/// `*` is that of one for pointers, whose sizes are left out.
+struct Logging(&'static str);
+
+impl Logging {
+    fn note(&self, what: &str, layout: Layout) {
+        match self.0.contains('*') {
+            true => println!("    {}: {what}", self.0),
+            false => println!("    {}: {what} {}/{}", self.0, layout.size(), layout.align()),
+        }
+    }
+}
+
+impl Clone for Logging {
+    fn clone(&self) -> Self {
+        println!("    {}: cloned", self.0);
+        Logging("clone")
+    }
+}
+
+impl Default for Logging {
+    fn default() -> Self {
+        Logging("default")
+    }
+}
+
+impl Drop for Logging {
+    fn drop(&mut self) {
+        println!("    {}: dropped", self.0);
+    }
+}
+
+unsafe impl Allocator for Logging {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("allocate", layout);
+        if layout.size() > ROOM.get() {
+            return Err(AllocError);
+        }
+        LEFT.set(LEFT.get() + 1);
+        Global.allocate(layout)
+    }
+    fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("allocate zeroed", layout);
+        LEFT.set(LEFT.get() + 1);
+        Global.allocate_zeroed(layout)
+    }
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        self.note("deallocate", layout);
+        LEFT.set(LEFT.get() - 1);
+        unsafe { Global.deallocate(ptr, layout) }
+    }
+    unsafe fn grow(
+        &self,
+        ptr: NonNull<u8>,
+        old: Layout,
+        new: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("grow from", old);
+        self.note("grow to", new);
+        if new.size() > ROOM.get() {
+            return Err(AllocError);
+        }
+        unsafe { Global.grow(ptr, old, new) }
+    }
+    unsafe fn shrink(
+        &self,
+        ptr: NonNull<u8>,
+        old: Layout,
+        new: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("shrink from", old);
+        self.note("shrink to", new);
+        unsafe { Global.shrink(ptr, old, new) }
+    }
+}
+
+/// Logs its end.
+#[derive(Debug)]
+struct Loud(u32);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("    drop {}", self.0);
+    }
+}
+
+impl Clone for Loud {
+    fn clone(&self) -> Self {
+        println!("    clone {}", self.0);
+        Loud(self.0 + 100)
+    }
+}
+
+fn show(name: &str, f: impl FnOnce()) {
+    println!("{name}");
+    f();
+    println!("  left: {}", LEFT.replace(0));
+}
+
+/// Panics at its end, unless a panic is on its way.
+struct Bomb(u32);
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        println!("    bomb {}, panicking: {}", self.0, std::thread::panicking());
+        if !std::thread::panicking() {
+            panic!("bomb");
+        }
+    }
+}
+
+fn id<T>(x: &T) -> *const T {
+    x
+}
+
+fn call<R>(f: impl FnOnce(bool) -> R, fails: bool) -> R {
+    let result = f(fails);
+    println!("  returned");
+    result
+}
+
+fn caught(name: &str, f: impl FnOnce()) {
+    show(name, || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        let message = result.err().and_then(|e| e.downcast::<&str>().ok());
+        println!("  {message:?}");
+    });
+}
+
+fn fails() -> Loud {
+    panic!("no value")
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    caught("a panic in the destructor of the value", || {
+        let _b = Box::new_in((Loud(1), Bomb(2), Loud(3)), Logging("a"));
+        println!("  end");
+    });
+    caught("a panic while a box is there", || {
+        let _b = Box::new_in((Loud(1), Bomb(2)), Logging("a"));
+        fails();
+    });
+    caught("a panic after a part has moved", || {
+        let b = Box::new_in((Loud(1), Loud(2)), Logging("a"));
+        let _part = b.0;
+        fails();
+    });
+    caught("a panic after the value has moved", || {
+        let b = Box::new_in(Loud(1), Logging("a"));
+        let _value = *b;
+        fails();
+    });
+    for (kind, is_boxed) in [("called", false), ("failing", true)] {
+        caught(&format!("a {kind} function that is called once"), || {
+            let (x, y) = (Loud(1), Loud(2));
+            let f: Box<dyn FnOnce(bool) -> Loud, _> = Box::new_in(
+                move |fails: bool| {
+                    id(&x);
+                    if fails { self::fails() } else { y }
+                },
+                Logging("once"),
+            );
+            call(f, is_boxed);
+        });
+        caught(&format!("a {kind} function"), || {
+            let x = Loud(1);
+            let f: Box<dyn Fn(bool) -> Loud, _> = Box::new_in(
+                move |fails| {
+                    id(&x);
+                    if fails { self::fails() } else { Loud(2) }
+                },
+                Logging("shared"),
+            );
+            call(f, is_boxed);
+        });
+        caught(&format!("a {kind} closure"), || {
+            let x = Loud(1);
+            let f = Box::new_in(
+                move |fails: bool| {
+                    id(&x);
+                    if fails { self::fails() } else { Loud(2) }
+                },
+                Logging("plain"),
+            );
+            call(f, is_boxed);
+        });
+    }
+    caught("a function whose own value fails to end", || {
+        let x = Bomb(1);
+        let f: Box<dyn FnOnce(bool), _> = Box::new_in(
+            move |_| {
+                id(&x);
+            },
+            Logging("once"),
+        );
+        call(f, false);
+    });
+    caught("a conversion that fails", || {
+        let b = Box::new_in(Loud(1), Logging("a"));
+        let _ = Box::map(b, |_x| -> u32 { panic!("no value") });
+    });
+    caught("a conversion to another size that fails", || {
+        let b = Box::new_in(Loud(1), Logging("a"));
+        let _ = Box::map(b, |_x| -> u64 { panic!("no value") });
+    });
+    caught("a clone that fails", || {
+        struct Once(Cell<u32>, Loud);
+        impl Clone for Once {
+            fn clone(&self) -> Self {
+                self.0.set(self.0.get() + 1);
+                assert!(self.0.get() < 2);
+                Once(Cell::new(1), self.1.clone())
+            }
+        }
+        let mut v = Vec::new_in(Logging("a"));
+        v.push(Once(Cell::new(0), Loud(1)));
+        v.push(Once(Cell::new(1), Loud(2)));
+        let _ = v.clone();
+    });
+    caught("a clone in a box that fails", || {
+        struct Never;
+        impl Clone for Never {
+            fn clone(&self) -> Self {
+                panic!("no value")
+            }
+        }
+        let b = Box::new_in(Never, Logging("a"));
+        let _ = b.clone();
+    });
+    caught("elements that fail to end", || {
+        let mut v = Vec::with_capacity_in(3, Logging("a"));
+        v.push(Ok(Loud(1)));
+        v.push(Err(Bomb(2)));
+        v.push(Ok(Loud(3)));
+        println!("  {}", v.len());
+    });
+    caught("an iterator over elements that fail to end", || {
+        let mut v = Vec::with_capacity_in(4, Logging("a"));
+        v.push(Ok(Loud(0)));
+        v.push(Ok(Loud(1)));
+        v.push(Err(Bomb(2)));
+        v.push(Ok(Loud(3)));
+        let mut i = v.into_iter();
+        println!("  {}", i.next().is_some());
+    });
+    caught("a filter that fails", || {
+        let mut v = Vec::new_in(Logging("a"));
+        v.extend((0..5).map(Loud));
+        v.retain(|x| {
+            assert!(x.0 != 3);
+            x.0 % 2 == 0
+        });
+    });
+    caught("too many elements", || {
+        let _: Vec<u64, _> = Vec::with_capacity_in(usize::MAX / 2, Logging("a"));
+    });
+}
+-- wasm lacks unwinding
+-- prints
+a panic in the destructor of the value
+    a: allocate 12/4
+  end
+    drop 1
+    bomb 2, panicking: false
+    drop 3
+    a: deallocate 12/4
+    a: dropped
+  Some("bomb")
+  left: 0
+a panic while a box is there
+    a: allocate 8/4
+    drop 1
+    bomb 2, panicking: true
+    a: deallocate 8/4
+    a: dropped
+  Some("no value")
+  left: 0
+a panic after a part has moved
+    a: allocate 8/4
+    drop 1
+    drop 2
+    a: deallocate 8/4
+    a: dropped
+  Some("no value")
+  left: 0
+a panic after the value has moved
+    a: allocate 4/4
+    drop 1
+    a: deallocate 4/4
+    a: dropped
+  Some("no value")
+  left: 0
+a called function that is called once
+    once: allocate 8/4
+    drop 1
+    once: deallocate 8/4
+    once: dropped
+  returned
+    drop 2
+  None
+  left: 0
+a called function
+    shared: allocate 4/4
+    drop 1
+    shared: deallocate 4/4
+    shared: dropped
+  returned
+    drop 2
+  None
+  left: 0
+a called closure
+    plain: allocate 4/4
+    drop 1
+    plain: deallocate 4/4
+    plain: dropped
+  returned
+    drop 2
+  None
+  left: 0
+a failing function that is called once
+    once: allocate 8/4
+    drop 1
+    drop 2
+    once: deallocate 8/4
+    once: dropped
+  Some("no value")
+  left: 0
+a failing function
+    shared: allocate 4/4
+    drop 1
+    shared: deallocate 4/4
+    shared: dropped
+  Some("no value")
+  left: 0
+a failing closure
+    plain: allocate 4/4
+    drop 1
+    plain: deallocate 4/4
+    plain: dropped
+  Some("no value")
+  left: 0
+a function whose own value fails to end
+    once: allocate 4/4
+    bomb 1, panicking: false
+    once: deallocate 4/4
+    once: dropped
+  Some("bomb")
+  left: 0
+a conversion that fails
+    a: allocate 4/4
+    drop 1
+    a: deallocate 4/4
+    a: dropped
+  Some("no value")
+  left: 0
+a conversion to another size that fails
+    a: allocate 4/4
+    a: deallocate 4/4
+    drop 1
+    a: dropped
+  Some("no value")
+  left: 0
+a clone that fails
+    a: allocate 32/4
+    a: cloned
+    clone: allocate 16/4
+    clone 1
+    drop 101
+    clone: deallocate 16/4
+    clone: dropped
+    drop 1
+    drop 2
+    a: deallocate 32/4
+    a: dropped
+  Some("assertion failed: self.0.get() < 2")
+  left: 0
+a clone in a box that fails
+    a: cloned
+    clone: dropped
+    a: dropped
+  Some("no value")
+  left: 0
+elements that fail to end
+    a: allocate 24/4
+  3
+    drop 1
+    bomb 2, panicking: false
+    drop 3
+    a: deallocate 24/4
+    a: dropped
+  Some("bomb")
+  left: 0
+an iterator over elements that fail to end
+    a: allocate 32/4
+  true
+    drop 0
+    drop 1
+    bomb 2, panicking: false
+    drop 3
+    a: deallocate 32/4
+    a: dropped
+  Some("bomb")
+  left: 0
+a filter that fails
+    a: allocate 20/4
+    drop 1
+    drop 0
+    drop 2
+    drop 3
+    drop 4
+    a: deallocate 20/4
+    a: dropped
+  Some("assertion failed: x.0 != 3")
+  left: 0
+too many elements
+    a: dropped
+  Some("capacity overflow")
+  left: 0

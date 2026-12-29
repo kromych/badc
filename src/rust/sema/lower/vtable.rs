@@ -4,7 +4,6 @@ use super::super::typeck::body::CallBy;
 use super::super::typeck::defs::{Def, DefId};
 use super::super::typeck::ty::{Arg, Args, DynTy, OwnLifetimes, Pred, Principal, TraitRef, TyKind};
 use super::*;
-use crate::rust::types::MonoArg;
 
 #[derive(Clone)]
 pub(crate) enum Slot {
@@ -128,8 +127,7 @@ impl Sema {
         self.can_hold(&preds, args)
     }
 
-    /// The function that calls a value of type `ty` through a pointer to it, or through the
-    /// box of a value that the call consumes.
+    /// The function that calls a value of type `ty` through a pointer, and leaves its memory.
     fn call_slot(&mut self, ty: Ty, kind: FnKind, params: &[Ty], ret: Ty) -> Res<FnId> {
         let consumes = kind == FnKind::FnOnce;
         let key = Exact((ty, consumes));
@@ -137,18 +135,18 @@ impl Sema {
             return Ok(id);
         }
         let concrete = self.type_id_of(ty)?;
-        let first = match (consumes, self.core_box_gid()) {
-            (true, Some(gid)) => self.adt_instance(gid, alloc::vec![MonoArg::Type(concrete)])?,
-            _ => self.types.intern_ptr(true, concrete),
-        };
-        let mut types = alloc::vec![first];
+        let mut types = alloc::vec![self.types.intern_ptr(true, concrete)];
         for &p in params {
             types.push(self.type_id_of(p)?);
         }
         let ret = self.type_id_of(ret)?;
         let id = self.shim("call_object", types, ret, |l, mut values| {
             let args = values.split_off(1);
-            let callee = l.hir_step(values.remove(0), Step::Deref)?;
+            let mut callee = l.hir_step(values.remove(0), Step::Deref)?;
+            if consumes {
+                let (ty, span) = (callee.ty, callee.span);
+                callee = hir(HirExprKind::Move(Box::new(callee)), ty, span);
+            }
             l.call_value(callee, (CallBy::Trait(Family::Plain), kind), args, ret)
         })?;
         let slots = &mut self.defs.instances.call_slots;

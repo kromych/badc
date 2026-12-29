@@ -2,7 +2,7 @@
 /// `$Any` the bounds of the objects of `Any` that a pointer can be made of.
 macro_rules! __shared_pointer {
     ($Rc:ident, $Inner:ident, $ptr:ident, $Count:ident, $($Any:tt)+) => {
-        use crate::alloc::Layout;
+        use crate::alloc::{Allocator, Global, Layout};
         use crate::borrow::{Borrow, Cow, ToOwned};
         use crate::boxed::Box;
         use crate::clone::CloneToUninit;
@@ -366,7 +366,8 @@ macro_rules! __shared_pointer {
                 unsafe {
                     let ptr = Box::into_raw(value);
                     let shared = $Rc::__move_from(ptr);
-                    crate::boxed::__free(ptr);
+                    let memory = crate::ptr::NonNull::new_unchecked(ptr.cast());
+                    Global.deallocate(memory, Layout::for_value_raw(ptr));
                     shared
                 }
             }

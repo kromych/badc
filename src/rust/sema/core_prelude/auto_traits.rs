@@ -1,21 +1,13 @@
 /// The impls of the auto traits for types with raw pointers, cells, and parts that do not tell
 /// whether the traits hold.
 mod __auto_traits {
+    use crate::alloc::Allocator;
+    use crate::boxed::Box;
     use crate::cell::{Cell, OnceCell, RefCell, UnsafeCell};
     use crate::marker::{PhantomPinned, Send, Sync, Unpin};
     use crate::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe};
     use crate::ptr::NonNull;
     use crate::sync::atomic;
-
-    /// `Send` and `Sync` for types that own values, and `Unpin` and `UnwindSafe` as for the values.
-    macro_rules! owners {
-        ($($name:path, <$($t:ident),*>;)*) => { $(
-            unsafe impl<$($t: Send),*> Send for $name<$($t),*> {}
-            unsafe impl<$($t: Sync),*> Sync for $name<$($t),*> {}
-            impl<$($t: Unpin),*> Unpin for $name<$($t),*> {}
-            impl<$($t: UnwindSafe),*> UnwindSafe for $name<$($t),*> {}
-        )* };
-    }
 
     /// Traits that hold for all arguments, and those that hold for none.
     macro_rules! always {
@@ -59,13 +51,9 @@ mod __auto_traits {
     impl<T: ?Sized> !Sync for RefCell<T> {}
     impl<T> !Sync for OnceCell<T> {}
 
-    unsafe impl<T: ?Sized + Send> Send for crate::boxed::Box<T> {}
-    unsafe impl<T: ?Sized + Sync> Sync for crate::boxed::Box<T> {}
-    impl<T: ?Sized> Unpin for crate::boxed::Box<T> {}
-    owners! {
-        crate::vec::Vec, <T>;
-        crate::vec::IntoIter, <T>;
-    }
+    unsafe impl<T: ?Sized + Send, A: Allocator + Send> Send for Box<T, A> {}
+    unsafe impl<T: ?Sized + Sync, A: Allocator + Sync> Sync for Box<T, A> {}
+    impl<T: ?Sized, A: Allocator> Unpin for Box<T, A> {}
 
     // These hold mutable references.
     unsafe impl<T: Send> Send for crate::collections::vec_deque::Drain<'_, T> {}
@@ -80,7 +68,7 @@ mod __auto_traits {
     impl<T: ?Sized> !Sync for crate::rc::Weak<T> {}
     unsafe impl<T: ?Sized + Sync + Send> Send for crate::sync::Arc<T> {}
     unsafe impl<T: ?Sized + Sync + Send> Sync for crate::sync::Arc<T> {}
-    impl<T: ?Sized + UnwindSafe> UnwindSafe for crate::boxed::Box<T> {}
+    impl<T: ?Sized + UnwindSafe, A: Allocator + UnwindSafe> UnwindSafe for Box<T, A> {}
     impl<T: ?Sized + RefUnwindSafe> UnwindSafe for crate::sync::Arc<T> {}
     unsafe impl<T: ?Sized + Sync + Send> Send for crate::sync::Weak<T> {}
     unsafe impl<T: ?Sized + Sync + Send> Sync for crate::sync::Weak<T> {}

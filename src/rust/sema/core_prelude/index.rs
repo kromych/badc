@@ -1,5 +1,6 @@
 /// Indexing of slices and strings.
 mod __index {
+    use crate::alloc::Allocator;
     use crate::ops::{self, Bound};
     use crate::option::Option::{self, None, Some};
     use crate::range;
@@ -293,8 +294,8 @@ mod __index {
     }
 
     macro_rules! containers {
-        ($($container:ty, $slice:ty $(, $t:ident)?;)*) => { $(
-            impl<$($t,)? I: SliceIndex<$slice>> ops::Index<I> for $container {
+        ($([$($params:tt)*] $container:ty, $slice:ty;)*) => { $(
+            impl<$($params)* I: SliceIndex<$slice>> ops::Index<I> for $container {
                 type Output = I::Output;
                 #[inline(always)]
                 #[track_caller]
@@ -303,7 +304,7 @@ mod __index {
                     SliceIndex::index(index, slice)
                 }
             }
-            impl<$($t,)? I: SliceIndex<$slice>> ops::IndexMut<I> for $container {
+            impl<$($params)* I: SliceIndex<$slice>> ops::IndexMut<I> for $container {
                 #[inline(always)]
                 #[track_caller]
                 fn index_mut(&mut self, index: I) -> &mut I::Output {
@@ -314,10 +315,10 @@ mod __index {
         )* };
     }
     containers! {
-        [T], [T], T;
-        crate::vec::Vec<T>, [T], T;
-        str, str;
-        crate::string::String, str;
+        [T,] [T], [T];
+        [T, A: Allocator,] crate::vec::Vec<T, A>, [T];
+        [] str, str;
+        [] crate::string::String, str;
     }
 
     const impl<T, I, const N: usize> ops::Index<I> for [T; N]

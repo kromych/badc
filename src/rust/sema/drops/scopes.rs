@@ -1301,6 +1301,10 @@ impl<'a> Drops<'a> {
         }
     }
 
+    fn is_object(&self, ty: TypeId) -> bool {
+        matches!(self.sema.types.get(ty), TypeKind::DynTrait(_))
+    }
+
     fn value(&mut self, e: HirExpr) -> Res<HirExpr> {
         use HirExprKind as K;
         if e.is_place() {
@@ -1403,6 +1407,16 @@ impl<'a> Drops<'a> {
             }
             K::Await(a) => return self.wait(*a, ty, span),
             K::InlineAsm(a) => K::InlineAsm(Box::new(self.asm(*a, &mut out)?)),
+            K::DynMethodCall(mut c) if self.is_object(c.receiver.ty) => {
+                self.operands(c.args.iter_mut().collect(), &mut out)?;
+                let object = core::mem::replace(&mut *c.receiver, unit(span));
+                let place = self.place(object, Use::by_value(Moved::whole()), &mut out)?;
+                if let Some(path) = path(self.sema, &place) {
+                    self.mark(&path, false, &mut out);
+                }
+                *c.receiver = self.pointer_to(place);
+                K::DynMethodCall(c)
+            }
             kind => {
                 let mut e = HirExpr { kind, ty, span };
                 let mut slots = Vec::new();

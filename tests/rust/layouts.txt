@@ -796,3 +796,107 @@ fn generic<T, U: ?Sized>() {
 19:* the size for values of type `[i32]` cannot be known at compilation time
 24:* the size for values of type `dyn Fn()
 25:* the size for values of type `U` cannot be known at compilation time
+== boxes and vectors with an allocator
+use std::alloc::{AllocError, Allocator, Global, Layout};
+use std::num::NonZero;
+use std::ptr::NonNull;
+
+macro_rules! allocators {
+    ($($(#[$a:meta])* $name:ident($($field:ty),*);)*) => {$(
+        $(#[$a])*
+        #[allow(dead_code)]
+        struct $name($($field),*);
+        unsafe impl Allocator for $name {
+            fn allocate(&self, _: Layout) -> Result<NonNull<[u8]>, AllocError> {
+                Err(AllocError)
+            }
+            unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+        }
+    )*};
+}
+
+allocators! {
+    Nothing();
+    Byte(u8);
+    Flag(bool);
+    Word(usize);
+    Reference(&'static u8);
+    Counted(NonZero<u16>, u8);
+    Wide(u128);
+    #[repr(align(64))]
+    Aligned();
+    #[repr(align(32))]
+    AlignedByte(u8);
+    Array([u32; 5]);
+    Never(std::convert::Infallible);
+}
+
+trait Object {}
+
+/// The size and the alignment of a type, and the sizes of enums with it.
+macro_rules! sizes {
+    ($($a:ty),*) => {$(
+        print!("{}:", stringify!($a));
+        sizes! { @of Box<u8, $a>, Box<[u16], $a>, Box<dyn Object, $a>, Vec<u32, $a> }
+        println!();
+    )*};
+    (@of $($t:ty),*) => {$(
+        print!(
+            " {} {} {} {} {},",
+            size_of::<$t>(),
+            align_of::<$t>(),
+            size_of::<Option<$t>>(),
+            size_of::<Option<Option<$t>>>(),
+            size_of::<Result<$t, u8>>(),
+        );
+    )*};
+}
+
+fn main() {
+    sizes!(Global, Nothing, Byte, Flag, Word, Reference, Counted, Wide, Aligned, AlignedByte);
+    sizes!(Array, Never, &Nothing, Box<Nothing>, &'static dyn Allocator);
+    println!("{}", std::any::type_name::<Box<u8>>());
+    println!("{}", std::any::type_name::<Box<u8, &Global>>());
+    println!("{}", std::any::type_name::<Vec<Vec<u8>, &Global>>());
+    println!("{}", std::any::type_name::<Option<Box<dyn Fn(Box<str>)>>>());
+}
+-- prints
+Global: 8 8 8 16 16, 16 8 16 24 16, 16 8 16 24 16, 24 8 24 24 24,
+Nothing: 8 8 8 16 16, 16 8 16 24 16, 16 8 16 24 16, 24 8 24 24 24,
+Byte: 16 8 16 24 16, 24 8 24 32 24, 24 8 24 32 24, 32 8 32 32 32,
+Flag: 16 8 16 16 16, 24 8 24 24 24, 24 8 24 24 24, 32 8 32 32 32,
+Word: 16 8 16 24 16, 24 8 24 32 24, 24 8 24 32 24, 32 8 32 32 32,
+Reference: 16 8 16 24 16, 24 8 24 32 24, 24 8 24 32 24, 32 8 32 32 32,
+Counted: 16 8 16 24 16, 24 8 24 32 24, 24 8 24 32 24, 32 8 32 32 32,
+Wide: 32 16 32 48 32, 32 16 32 48 32, 32 16 32 48 32, 48 16 48 48 48,
+Aligned: 64 64 64 128 64, 64 64 64 128 64, 64 64 64 128 64, 128 64 128 128 128,
+AlignedByte: 64 32 64 96 64, 64 32 64 96 64, 64 32 64 96 64, 96 32 96 96 96,
+Array: 32 8 32 40 32, 40 8 40 48 40, 40 8 40 48 40, 48 8 48 48 48,
+Never: 8 8 8 16 16, 16 8 16 24 16, 16 8 16 24 16, 24 8 24 24 24,
+&Nothing: 16 8 16 24 16, 24 8 24 32 24, 24 8 24 32 24, 32 8 32 32 32,
+Box<Nothing>: 16 8 16 24 16, 24 8 24 32 24, 24 8 24 32 24, 32 8 32 32 32,
+&'static dyn Allocator: 24 8 24 32 24, 32 8 32 40 32, 32 8 32 40 32, 40 8 40 40 40,
+alloc::boxed::Box<u8>
+alloc::boxed::Box<u8, &alloc::alloc::Global>
+alloc::vec::Vec<alloc::vec::Vec<u8>, &alloc::alloc::Global>
+core::option::Option<alloc::boxed::Box<dyn core::ops::function::Fn(alloc::boxed::Box<str>)>>
+-- wasm prints
+Global: 4 4 4 8 8, 8 4 8 12 8, 8 4 8 12 8, 12 4 12 12 12,
+Nothing: 4 4 4 8 8, 8 4 8 12 8, 8 4 8 12 8, 12 4 12 12 12,
+Byte: 8 4 8 12 8, 12 4 12 16 12, 12 4 12 16 12, 16 4 16 16 16,
+Flag: 8 4 8 8 8, 12 4 12 12 12, 12 4 12 12 12, 16 4 16 16 16,
+Word: 8 4 8 12 8, 12 4 12 16 12, 12 4 12 16 12, 16 4 16 16 16,
+Reference: 8 4 8 12 8, 12 4 12 16 12, 12 4 12 16 12, 16 4 16 16 16,
+Counted: 8 4 8 12 8, 12 4 12 16 12, 12 4 12 16 12, 16 4 16 16 16,
+Wide: 32 16 32 48 32, 32 16 32 48 32, 32 16 32 48 32, 48 16 48 48 48,
+Aligned: 64 64 64 128 64, 64 64 64 128 64, 64 64 64 128 64, 128 64 128 128 128,
+AlignedByte: 64 32 64 96 64, 64 32 64 96 64, 64 32 64 96 64, 96 32 96 96 96,
+Array: 24 4 24 28 24, 28 4 28 32 28, 28 4 28 32 28, 32 4 32 32 32,
+Never: 4 4 4 8 8, 8 4 8 12 8, 8 4 8 12 8, 12 4 12 12 12,
+&Nothing: 8 4 8 12 8, 12 4 12 16 12, 12 4 12 16 12, 16 4 16 16 16,
+Box<Nothing>: 8 4 8 12 8, 12 4 12 16 12, 12 4 12 16 12, 16 4 16 16 16,
+&'static dyn Allocator: 12 4 12 16 12, 16 4 16 20 16, 16 4 16 20 16, 20 4 20 20 20,
+alloc::boxed::Box<u8>
+alloc::boxed::Box<u8, &alloc::alloc::Global>
+alloc::vec::Vec<alloc::vec::Vec<u8>, &alloc::alloc::Global>
+core::option::Option<alloc::boxed::Box<dyn core::ops::function::Fn(alloc::boxed::Box<str>)>>

@@ -1535,3 +1535,577 @@ labeled: ("x", 1) after y kept x
 labeled: ("new", 2) after y x kept new
 labeled: ("kept", 3) after y x kept
 labeled: ("x", 4) after y kept x
+== a box drops its value, frees the memory, and drops its allocator
+use std::alloc::{AllocError, Allocator, Global, Layout};
+use std::cell::Cell;
+use std::ptr::NonNull;
+
+thread_local! {
+    static LEFT: Cell<isize> = const { Cell::new(0) };
+    static ROOM: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+/// Logs what it does, and its own end. It has no memory for more than `ROOM` bytes. A name with
+/// `*` is that of one for pointers, whose sizes are left out.
+struct Logging(&'static str);
+
+impl Logging {
+    fn note(&self, what: &str, layout: Layout) {
+        match self.0.contains('*') {
+            true => println!("    {}: {what}", self.0),
+            false => println!("    {}: {what} {}/{}", self.0, layout.size(), layout.align()),
+        }
+    }
+}
+
+impl Clone for Logging {
+    fn clone(&self) -> Self {
+        println!("    {}: cloned", self.0);
+        Logging("clone")
+    }
+}
+
+impl Default for Logging {
+    fn default() -> Self {
+        Logging("default")
+    }
+}
+
+impl Drop for Logging {
+    fn drop(&mut self) {
+        println!("    {}: dropped", self.0);
+    }
+}
+
+unsafe impl Allocator for Logging {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("allocate", layout);
+        if layout.size() > ROOM.get() {
+            return Err(AllocError);
+        }
+        LEFT.set(LEFT.get() + 1);
+        Global.allocate(layout)
+    }
+    fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("allocate zeroed", layout);
+        LEFT.set(LEFT.get() + 1);
+        Global.allocate_zeroed(layout)
+    }
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        self.note("deallocate", layout);
+        LEFT.set(LEFT.get() - 1);
+        unsafe { Global.deallocate(ptr, layout) }
+    }
+    unsafe fn grow(
+        &self,
+        ptr: NonNull<u8>,
+        old: Layout,
+        new: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("grow from", old);
+        self.note("grow to", new);
+        if new.size() > ROOM.get() {
+            return Err(AllocError);
+        }
+        unsafe { Global.grow(ptr, old, new) }
+    }
+    unsafe fn shrink(
+        &self,
+        ptr: NonNull<u8>,
+        old: Layout,
+        new: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("shrink from", old);
+        self.note("shrink to", new);
+        unsafe { Global.shrink(ptr, old, new) }
+    }
+}
+
+/// Logs its end.
+#[derive(Debug)]
+struct Loud(u32);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("    drop {}", self.0);
+    }
+}
+
+impl Clone for Loud {
+    fn clone(&self) -> Self {
+        println!("    clone {}", self.0);
+        Loud(self.0 + 100)
+    }
+}
+
+fn show(name: &str, f: impl FnOnce()) {
+    println!("{name}");
+    f();
+    println!("  left: {}", LEFT.replace(0));
+}
+
+struct Pair {
+    a: Loud,
+    b: Loud,
+}
+
+trait Name {
+    fn name(&self) -> String;
+}
+
+impl Name for Pair {
+    fn name(&self) -> String {
+        format!("{} {}", self.a.0, self.b.0)
+    }
+}
+
+impl Name for Loud {
+    fn name(&self) -> String {
+        self.0.to_string()
+    }
+}
+
+fn id(x: &Loud) -> u32 {
+    x.0
+}
+
+fn pair() -> Pair {
+    Pair { a: Loud(1), b: Loud(2) }
+}
+
+fn owned() -> Box<impl FnOnce(u32) -> Loud, Logging> {
+    let x = Loud(5);
+    Box::new_in(move |_| x, Logging("owned"))
+}
+
+fn call<R>(f: impl FnOnce(u32) -> R) -> R {
+    let result = f(5);
+    println!("  returned");
+    result
+}
+
+fn main() {
+    show("value, memory, allocator", || {
+        let b = Box::new_in(Loud(1), Logging("a"));
+        println!("  {b:?} {}", Box::allocator(&b).0);
+        let _c = Box::new_in(pair(), Logging("b"));
+    });
+    show("moves", || {
+        let b = Box::new_in(Loud(1), Logging("a"));
+        let x = *b;
+        println!("  {x:?}");
+    });
+    show("moves in parts", || {
+        let b = Box::new_in(pair(), Logging("a"));
+        let x = b.b;
+        println!("  {x:?} {:?}", b.a);
+    });
+    show("moves of all parts", || {
+        let b = Box::new_in(pair(), Logging("a"));
+        drop(b.a);
+        println!("  one");
+        drop(b.b);
+        println!("  both");
+    });
+    show("moves by a pattern", || {
+        let b = Box::new_in((Loud(1), Loud(2), 3), Logging("a"));
+        let (x, _, n) = *b;
+        println!("  {x:?} {n}");
+    });
+    show("a new value in the place of a moved one", || {
+        let mut b = Box::new_in(Loud(1), Logging("a"));
+        drop(*b);
+        println!("  moved");
+        *b = Loud(2);
+        println!("  {b:?}");
+        *b = Loud(3);
+        b = Box::new_in(Loud(4), Logging("b"));
+        println!("  {b:?}");
+    });
+    show("moves on one path", || {
+        for i in 0..2 {
+            let b = Box::new_in(Loud(i), Logging("a"));
+            if i == 1 {
+                drop(*b);
+            }
+            println!("  end of {i}");
+        }
+    });
+    show("objects and slices", || {
+        let b: Box<dyn Name, _> = Box::new_in(pair(), Logging("a"));
+        println!("  {}", b.name());
+        let b: Box<[Loud], _> = Box::new_in([Loud(3), Loud(4)], Logging("b"));
+        println!("  {b:?} {}", b.len());
+        let b: Box<dyn std::any::Any, _> = Box::new_in(Loud(5), Logging("c"));
+        let b = b.downcast::<u8>().unwrap_err();
+        println!("  {}", b.is::<Loud>());
+        println!("  {:?}", b.downcast::<Loud>());
+    });
+    show("functions", || {
+        let x = Loud(1);
+        let once: Box<dyn FnOnce(u32) -> Loud, _> =
+            Box::new_in(move |n| Loud(id(&x) + n), Logging("once"));
+        println!("  {:?}", call(once));
+        let x = Loud(2);
+        let shared: Box<dyn Fn(u32) -> u32, _> = Box::new_in(move |n| id(&x) + n, Logging("shared"));
+        println!("  {} {}", shared(1), shared(2));
+        println!("  {}", call(shared));
+        let x = Loud(3);
+        let mut changing: Box<dyn FnMut(u32) -> u32, _> = Box::new_in(
+            {
+                let mut sum = 0;
+                move |n| {
+                    sum += n + id(&x);
+                    sum
+                }
+            },
+            Logging("changing"),
+        );
+        println!("  {} {}", changing(1), changing(2));
+        println!("  {}", call(changing));
+        let x = Loud(4);
+        let plain = Box::new_in(move |n| id(&x) + n, Logging("plain"));
+        println!("  {}", plain(1));
+        println!("  {}", call(plain));
+        let result = owned()(1);
+        println!("  {result:?}");
+    });
+    show("conversions", || {
+        let b = Box::new_in(Loud(1), Logging("a"));
+        let b = Box::map(b, |x| {
+            println!("  same size");
+            Loud(x.0 + 1)
+        });
+        let b = Box::map(b, |x| {
+            println!("  other size");
+            (x.0, x)
+        });
+        println!("  {b:?}");
+        let (x, room) = Box::take(b);
+        println!("  {x:?}");
+        let b = Box::write(room, (7, Loud(7)));
+        println!("  {b:?}");
+        let (ptr, alloc) = Box::into_raw_with_allocator(b);
+        println!("  {}", alloc.0);
+        let b = unsafe { Box::from_raw_in(ptr, alloc) };
+        let (ptr, alloc) = Box::into_non_null_with_allocator(b);
+        let b = unsafe { Box::from_non_null_in(ptr, alloc) };
+        println!("  {b:?}");
+        let x = Box::leak(b);
+        x.0 += 1;
+        println!("  {x:?}");
+    });
+    show("clones and comparisons", || {
+        let mut b = Box::new_in(Loud(1), Logging("a"));
+        let c = b.clone();
+        println!("  {c:?}");
+        b.clone_from(&c);
+        println!("  {b:?}");
+        let mut b: Box<[Loud], _> = Box::new_in([Loud(1), Loud(2)], Logging("b"));
+        let c = b.clone();
+        b.clone_from(&c);
+        println!("  {b:?}");
+        let (x, y) = (Box::new_in(1, Logging("c")), Box::new_in(2, Logging("d")));
+        println!("  {} {} {:?}", x == y, x < y, x.cmp(&y));
+    });
+    show("no size", || {
+        let b = Box::new_in((), Logging("a"));
+        println!("  {b:?}");
+        let b: Box<[Loud], _> = Box::new_in([], Logging("b"));
+        println!("  {b:?}");
+        struct Empty;
+        impl Drop for Empty {
+            fn drop(&mut self) {
+                println!("    drop empty");
+            }
+        }
+        let _b = Box::new_in(Empty, Logging("c"));
+    });
+    show("allocators behind pointers", || {
+        let alloc = Logging("shared");
+        let a = Box::new_in(Loud(1), &alloc);
+        let b: Box<dyn Name, &dyn Allocator> = Box::new_in(Loud(2), &alloc);
+        println!("  {a:?} {}", b.name());
+        let c: Box<Loud, Box<dyn Allocator>> = Box::new_in(Loud(3), Box::new(Logging("boxed")));
+        println!("  {c:?}");
+        let rc = std::rc::Rc::new(Logging("counted"));
+        let d = Box::new_in(Loud(4), std::rc::Rc::clone(&rc));
+        let e = d.clone();
+        println!("  {}", std::rc::Rc::strong_count(&rc));
+        drop((d, rc));
+        println!("  {e:?}");
+        let mut own = Logging("lent");
+        let f = Box::new_in(Loud(5), &mut own);
+        println!("  {f:?}");
+    });
+    show("boxes in boxes", || {
+        let b = Box::new_in(Box::new_in(pair(), Logging("inner")), Logging("outer*"));
+        let x = b.a;
+        println!("  {x:?}");
+        let b = Box::new_in(Some(Box::new_in(Loud(3), Logging("inner"))), Logging("outer*"));
+        if let Some(x) = *b {
+            println!("  {x:?}");
+        }
+        println!("  end");
+    });
+    show("iterators and readers", || {
+        let mut b: Box<dyn Iterator<Item = u32>, _> = Box::new_in(1..5, Logging("a"));
+        println!("  {:?} {:?} {:?}", b.next(), b.nth(1), b.size_hint());
+        println!("  {}", b.sum::<u32>());
+        let mut b: Box<dyn std::io::Read, _> = Box::new_in(&b"text"[..], Logging("b*"));
+        let mut text = String::new();
+        println!("  {:?} {text}", std::io::Read::read_to_string(&mut b, &mut text).unwrap());
+    });
+}
+-- prints
+value, memory, allocator
+    a: allocate 4/4
+  Loud(1) a
+    b: allocate 8/4
+    drop 1
+    drop 2
+    b: deallocate 8/4
+    b: dropped
+    drop 1
+    a: deallocate 4/4
+    a: dropped
+  left: 0
+moves
+    a: allocate 4/4
+  Loud(1)
+    drop 1
+    a: deallocate 4/4
+    a: dropped
+  left: 0
+moves in parts
+    a: allocate 8/4
+  Loud(2) Loud(1)
+    drop 2
+    drop 1
+    a: deallocate 8/4
+    a: dropped
+  left: 0
+moves of all parts
+    a: allocate 8/4
+    drop 1
+  one
+    drop 2
+  both
+    a: deallocate 8/4
+    a: dropped
+  left: 0
+moves by a pattern
+    a: allocate 12/4
+  Loud(1) 3
+    drop 1
+    drop 2
+    a: deallocate 12/4
+    a: dropped
+  left: 0
+a new value in the place of a moved one
+    a: allocate 4/4
+    drop 1
+  moved
+  Loud(2)
+    drop 2
+    b: allocate 4/4
+    drop 3
+    a: deallocate 4/4
+    a: dropped
+  Loud(4)
+    drop 4
+    b: deallocate 4/4
+    b: dropped
+  left: 0
+moves on one path
+    a: allocate 4/4
+  end of 0
+    drop 0
+    a: deallocate 4/4
+    a: dropped
+    a: allocate 4/4
+    drop 1
+  end of 1
+    a: deallocate 4/4
+    a: dropped
+  left: 0
+objects and slices
+    a: allocate 8/4
+  1 2
+    b: allocate 8/4
+  [Loud(3), Loud(4)] 2
+    c: allocate 4/4
+  true
+  Ok(Loud(5))
+    drop 5
+    c: deallocate 4/4
+    c: dropped
+    drop 3
+    drop 4
+    b: deallocate 8/4
+    b: dropped
+    drop 1
+    drop 2
+    a: deallocate 8/4
+    a: dropped
+  left: 0
+functions
+    once: allocate 4/4
+    drop 1
+    once: deallocate 4/4
+    once: dropped
+  returned
+  Loud(6)
+    drop 6
+    shared: allocate 4/4
+  3 4
+    drop 2
+    shared: deallocate 4/4
+    shared: dropped
+  returned
+  7
+    changing: allocate 8/4
+  4 9
+    drop 3
+    changing: deallocate 8/4
+    changing: dropped
+  returned
+  17
+    plain: allocate 4/4
+  5
+    drop 4
+    plain: deallocate 4/4
+    plain: dropped
+  returned
+  9
+    owned: allocate 4/4
+    owned: deallocate 4/4
+    owned: dropped
+  Loud(5)
+    drop 5
+  left: 0
+conversions
+    a: allocate 4/4
+  same size
+    drop 1
+    a: deallocate 4/4
+  other size
+    a: allocate 8/4
+  (2, Loud(2))
+  (2, Loud(2))
+  (7, Loud(7))
+  a
+  (7, Loud(7))
+  (8, Loud(7))
+    drop 2
+  left: 1
+clones and comparisons
+    a: allocate 4/4
+    a: cloned
+    clone: allocate 4/4
+    clone 1
+  Loud(101)
+    clone 101
+    drop 1
+  Loud(201)
+    b: allocate 8/4
+    b: cloned
+    clone: allocate 8/4
+    clone 1
+    clone 2
+    clone 101
+    drop 1
+    clone 102
+    drop 2
+  [Loud(201), Loud(202)]
+    c: allocate 4/4
+    d: allocate 4/4
+  false true Less
+    d: deallocate 4/4
+    d: dropped
+    c: deallocate 4/4
+    c: dropped
+    drop 101
+    drop 102
+    clone: deallocate 8/4
+    clone: dropped
+    drop 201
+    drop 202
+    b: deallocate 8/4
+    b: dropped
+    drop 101
+    clone: deallocate 4/4
+    clone: dropped
+    drop 201
+    a: deallocate 4/4
+    a: dropped
+  left: 0
+no size
+  ()
+  []
+    drop empty
+    c: dropped
+    b: dropped
+    a: dropped
+  left: 0
+allocators behind pointers
+    shared: allocate 4/4
+    shared: allocate 4/4
+  Loud(1) 2
+    boxed: allocate 4/4
+  Loud(3)
+    counted: allocate 4/4
+    counted: allocate 4/4
+    clone 4
+  3
+    drop 4
+    counted: deallocate 4/4
+  Loud(104)
+    lent: allocate 4/4
+  Loud(5)
+    drop 5
+    lent: deallocate 4/4
+    lent: dropped
+    drop 104
+    counted: deallocate 4/4
+    counted: dropped
+    drop 3
+    boxed: deallocate 4/4
+    boxed: dropped
+    drop 2
+    shared: deallocate 4/4
+    drop 1
+    shared: deallocate 4/4
+    shared: dropped
+  left: 0
+boxes in boxes
+    inner: allocate 8/4
+    outer*: allocate
+  Loud(1)
+    inner: allocate 4/4
+    outer*: allocate
+  Loud(3)
+    drop 3
+    inner: deallocate 4/4
+    inner: dropped
+  end
+    outer*: deallocate
+    outer*: dropped
+    drop 1
+    drop 2
+    inner: deallocate 8/4
+    inner: dropped
+    outer*: deallocate
+    outer*: dropped
+  left: 0
+iterators and readers
+    a: allocate 8/4
+  Some(1) Some(3) (1, Some(1))
+    a: deallocate 8/4
+    a: dropped
+  4
+    b*: allocate
+  4 text
+    b*: deallocate
+    b*: dropped
+  left: 0

@@ -53,6 +53,10 @@ AROUND = [
 OTHERS = [
     "str", "[u8]", "dyn std::any::Any", "dyn std::fmt::Debug + Send + Sync", "fn(u8) -> u8",
     'unsafe extern "C" fn(u8)', "&'static str", "Box<dyn Fn()>", "Box<dyn std::error::Error>",
+    "&'static dyn std::alloc::Allocator", "Vec<u8, std::alloc::System>",
+    "Vec<std::cell::Cell<u8>, &'static std::alloc::Global>", "Box<u8, std::alloc::System>",
+    "Box<[u8], std::alloc::System>", "Box<str, &'static dyn std::alloc::Allocator>",
+    "Box<dyn Fn(), std::alloc::System>", "std::vec::IntoIter<u8, std::alloc::System>",
 ]
 INTEGERS = ["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "isize", "u128", "i128"]
 NUMBERS = [
@@ -77,6 +81,8 @@ VALUES = [
     "std::fs::File", "std::process::Stdio", "std::process::ExitCode", "std::num::ParseIntError",
     "std::num::TryFromIntError", "std::convert::Infallible", "Box<dyn std::error::Error + Send + Sync>",
     "std::path::Component<'static>", "std::ptr::NonNull<u8>", "*const u8", "*mut u8", "std::task::Waker",
+    "Vec<u8, std::alloc::System>", "Vec<u8, &'static std::alloc::Global>", "Box<u8, std::alloc::System>",
+    "Box<[u8], std::alloc::System>", "Box<[u8; 4], std::alloc::System>", "Box<str, std::alloc::System>",
 ]
 CONVERSIONS = [
     "std::convert::From", "std::convert::TryFrom", "std::iter::FromIterator", "std::iter::Extend",
@@ -127,6 +133,20 @@ def bracketed(text: str) -> list[str]:
 
 def name_of(parameter: str) -> str:
     return re.split(r"[:=]", parameter.removeprefix("const "))[0].strip()
+
+
+def without_allocators(lists: list[list[str]]) -> tuple[list[list[str]], Callable[[str], str]]:
+    """The lists of parameters and bounds without those of allocators, and what removes these from
+    the arguments of types, which have the global allocator then."""
+    declared = r":.*\b\w*Allocator(?:Clone|Nightly)?\b"
+    names = {name_of(x) for list_ in lists for x in list_ if re.search(declared, x)}
+
+    def remove(text: str) -> str:
+        for name in names:
+            text = re.sub(rf"<{name}>", "", re.sub(rf", {name}\b(?=[,>])", "", text))
+        return text
+
+    return [[remove(x) for x in list_ if name_of(x) not in names] for list_ in lists], remove
 
 
 def plain(markup: str) -> str:
@@ -184,34 +204,28 @@ class Impl:
     where: list[str]
 
     @staticmethod
-    def parse(header: str) -> Impl | None:
+    def parse(header: str) -> list[Impl]:
         """Reads `impl<..> Trait for Type where ..`. An impl of a type itself is none, and neither is
-        one that only the compiler can state."""
+        one that only the compiler can state. Most types have the global allocator in a stable
+        program, so an impl for all allocators is one for this as well."""
         if any(text in header for text in ("{", "\u2026", "std::simd", "F: FnPtr")):
-            return None
+            return []
         text = re.sub(r"^(unsafe )?impl", "impl", header).replace("impl const ", "impl ").replace("[const] ", "")
         text = re.sub(r"core::core_arch::(\w+)::(?:\w+::)*", r"std::arch::\1::", text)
         text, *where = split(text.replace("impl<", "impl <", 1), " where ")
         head, *of = split(text.removeprefix("impl"), " for ")
         if not of or head.startswith("!") or " !" in head:
-            return None
+            return []
         generics = bracketed(head) if head.startswith("<") else []
         trait = split(head, " ")[-1]
         self = Impl(header, generics, trait, " for ".join(of), split(where[0]) if where else [])
-        return self.without_allocators().with_named_lifetimes()
+        lists, remove = without_allocators([self.generics, self.where])
+        plain_ = Impl(f"{header} (global allocator)", lists[0], remove(trait), remove(self.type), lists[1])
+        return [x.with_named_lifetimes() for x in ([self, plain_] if lists[0] != generics else [self])]
 
     def map(self, change) -> Impl:
         lists = ([change(x) for x in self.generics], [change(x) for x in self.where])
         return Impl(self.header, lists[0], change(self.trait), change(self.type), lists[1])
-
-    def without_allocators(self) -> Impl:
-        """The global allocator is the only one that a stable program can name."""
-        found = {name_of(x) for x in [*self.generics, *self.where] if re.search(r":.*\bAllocator\b", x)}
-        self.generics = [x for x in self.generics if name_of(x) not in found]
-        self.where = [x for x in self.where if name_of(x) not in found]
-        for name in found:
-            self = self.map(lambda x, a=name: re.sub(rf"<{a}>", "", re.sub(rf", {a}\b(?=[,>])", "", x)))
-        return self
 
     def with_named_lifetimes(self) -> Impl:
         text = " ".join([self.trait, self.type, *self.where, *self.generics])
@@ -252,7 +266,7 @@ def documented_impls(docs: Path) -> list[Impl]:
             found = re.search(r'<h3 class="code-header">(.*?)</h3>', section, re.S)
             if found:
                 headers.add(plain(found[1]))
-    return [found for found in map(Impl.parse, sorted(headers)) if found and found.trait != NO_INTERFACE]
+    return [found for header in sorted(headers) for found in Impl.parse(header) if found.trait != NO_INTERFACE]
 
 
 def documented_types(docs: Path) -> tuple[list[str], list[str]]:
@@ -481,12 +495,14 @@ class Function:
     parameters: list[str]
     result: str
     around: Around | None
+    note: str = ""
 
     @staticmethod
-    def parse(path: str, header: str, around: Around | None = None) -> Function | None:
+    def parse(path: str, header: str, around: Around | None = None) -> list[Function]:
+        """Reads the header. A function for all allocators is one for the global allocator as well."""
         head = re.match(r'(?:pub )?(const )?(unsafe )?(?:extern "[^"]*" )?fn (\w+)', header)
         if not head or "\u2026" in header:
-            return None
+            return []
         rest = header[head.end() :]
         generics = bracketed(rest) if rest.startswith("<") else []
         rest = rest[closing(rest, 0) :] if generics else rest
@@ -498,25 +514,23 @@ class Function:
             parameters.append(own[2] or f"{own[1] or ''}Self" if own else parameter.split(": ", 1)[-1])
         found = Function(path, head[3], bool(head[1]), bool(head[2]), generics, clauses(where), parameters,
                          result.strip().removeprefix("->").strip(), around)
-        return found.without_allocators()
+        of = around or Around([], [], "")
+        lists, remove = without_allocators([generics, found.where, of.generics, of.where])
+        if lists[0] == generics and lists[2] == of.generics:
+            return [found]
+        around = around and Around(lists[2], lists[3], remove(of.type), of.trait)
+        plain_ = dataclasses.replace(found, generics=lists[0], where=lists[1], around=around,
+                                     parameters=[remove(x) for x in parameters], result=remove(found.result),
+                                     note=" of the global allocator")
+        return [found, plain_]
 
     def map(self, change: Callable[[str], str]) -> Function:
         lists = [[change(x) for x in list_] for list_ in (self.generics, self.where, self.parameters)]
         around = self.around and Around(
             [change(x) for x in self.around.generics], [change(x) for x in self.around.where],
             change(self.around.type), self.around.trait)
-        return Function(self.path, self.name, self.is_const, self.is_unsafe, *lists, change(self.result), around)
-
-    def without_allocators(self) -> Function:
-        """The global allocator is the only one that a stable program can name."""
-        self = self.map(lambda x: x)
-        lists = [self.generics, self.where] + ([self.around.generics, self.around.where] if self.around else [])
-        found = {name_of(x) for list_ in lists for x in list_ if re.search(r":.*\bAllocator\b", x)}
-        for list_ in lists:
-            list_[:] = [x for x in list_ if name_of(x) not in found]
-        for name in found:
-            self = self.map(lambda x, a=name: re.sub(rf"<{a}>", "", re.sub(rf", {a}\b(?=[,>])", "", x)))
-        return self
+        return dataclasses.replace(self, generics=lists[0], where=lists[1], parameters=lists[2],
+                                   result=change(self.result), around=around)
 
     def with_named_lifetimes(self) -> tuple[Function, list[str]]:
         """The function with names for the lifetimes that are left out."""
@@ -583,13 +597,13 @@ METHODS = re.compile(
 
 
 def documented_functions(docs: Path) -> list[Function]:
-    found = []
+    found: list[Function] = []
     for module, kind, name, text in pages(docs, "fn", "struct", "enum", "union", "trait", "primitive"):
         path = f"{module}::{name}"
         if {"arch", "simd", "intrinsics"} & set(module.split("::")):
             continue
         if kind == "fn":
-            found.append(Function.parse(path, declaration(text)))
+            found += Function.parse(path, declaration(text))
             continue
         around = Around.of_trait(path, declaration(text)) if kind == "trait" else None
         for section, impl, method, header in METHODS.findall(text):
@@ -598,8 +612,8 @@ def documented_functions(docs: Path) -> list[Function]:
             elif impl:
                 around = Around.of_impl(plain(impl)) if kind != "trait" else None
             elif method and around:
-                found.append(Function.parse(f"{path}::{method}", plain(header), around))
-    return [function for function in found if function]
+                found += Function.parse(f"{path}::{method}", plain(header), around)
+    return found
 
 
 def compared(compilers: Compilers, name: str, tests: list[tuple[str, str]]) -> list[str]:
@@ -636,7 +650,8 @@ def check_signatures(compilers: Compilers, docs: Path) -> list[str]:
     variants = [list(function.variants()) for function in functions]
     kept = without_errors(compilers, [wrappers[0][1] for wrappers in variants])
     print(f"signatures: {len(functions)} functions, {len(kept)} with the reference")
-    tests = [(f"{functions[i].path} {about}", text) for i in sorted(kept) for about, text in variants[i]]
+    tests = [(f"{functions[i].path}{functions[i].note} {about}", text)
+             for i in sorted(kept) for about, text in variants[i]]
     return compared(compilers, "signatures", tests)
 
 
@@ -645,16 +660,21 @@ BORROWING = [
     "&{} u8", "fn(&{} u8)", "std::vec::IntoIter<&{} u8>", "fn() -> &{} u8", "std::io::Cursor<&{} [u8]>",
     "Vec<&{} u8>", "fn(&u8) -> &{} u8", "&{} str",
 ]
+BORROWING_ALLOCATORS = ["&{} std::alloc::Global", "Box<&{} std::alloc::Global>", "&{} dyn std::alloc::Allocator"]
 OTHER_ARGUMENTS = ["u8", "std::vec::IntoIter<u8>", "fn(&'static u8) -> bool"]
 
 
-def uses_of_lifetimes(path: str, parameters: list[str]) -> Iterator[tuple[str, str]]:
-    """Whether the lifetime `'a` in each parameter can get shorter, get longer, and end before a drop."""
-    for i, parameter in enumerate(parameters):
+def uses_of_lifetimes(path: str, all_: list[str], allocators: set[str]) -> Iterator[tuple[str, str]]:
+    """Whether the lifetime `'a` in each parameter can get shorter, get longer, and end before a drop.
+    The parameters `allocators` are the last ones."""
+    for i, parameter in enumerate(all_):
         if parameter.startswith("const "):
             continue
+        is_allocator = name_of(parameter) in allocators
+        parameters = all_ if is_allocator else [x for x in all_ if name_of(x) not in allocators]
         has_others = any(not x.startswith(("'", "const ")) for x in parameters[:i] + parameters[i + 1 :])
-        for borrowing in ["{}"] if parameter.startswith("'") else BORROWING:
+        borrowed = ["{}"] if parameter.startswith("'") else BORROWING_ALLOCATORS if is_allocator else BORROWING
+        for borrowing in borrowed:
             for other in OTHER_ARGUMENTS[: None if has_others else 1]:
 
                 def of(lifetime: str, around: str = "'s") -> str:
@@ -677,8 +697,7 @@ def check_variance(compilers: Compilers, docs: Path) -> list[str]:
         found = re.search(rf"\b{kind} {name}(<.*)?", declared)
         allocators = set(re.findall(r"(\w+)(?: = std::alloc::Global|: std::alloc::Allocator)", declared))
         parameters = [split(x, " = ")[0] for x in bracketed(found[1])] if found and found[1] else []
-        parameters = [x for x in parameters if name_of(x) not in allocators]
-        tests += uses_of_lifetimes(f"{module}::{name}", parameters)
+        tests += uses_of_lifetimes(f"{module}::{name}", parameters, allocators)
     kept = without_errors(compilers, [text for _, text in tests], lambda why: "live long enough" in why)
     # The first of the arguments that a parameter can have is enough to show a difference.
     seen, differences = set(), []
@@ -728,17 +747,17 @@ def self_test() -> None:
     assert plain(markup) == "std::os::fd::AsFd for &T where T: X", plain(markup)
     markup = 'impl From&lt;std::vec::<a class="struct" href="x" title="struct std::vec::Drain">Drain</a>&gt;'
     assert plain(markup) == "impl From<std::vec::Drain>", plain(markup)
-    found = Impl.parse("impl<T: Fd + ?Sized, A: Allocator> Fd for Box<T, A>")
-    assert found and (found.generics, found.trait, found.type) == (["T: Fd + ?Sized"], "Fd", "Box<T>"), found
+    found = [(x.generics, x.type) for x in Impl.parse("impl<T: Fd + ?Sized, A: Allocator> Fd for Box<T, A>")]
+    assert found == [(["T: Fd + ?Sized", "A: Allocator"], "Box<T, A>"), (["T: Fd + ?Sized"], "Box<T>")], found
     assert bracketed("<A, F: Fn() -> B>(F)") == ["A", "F: Fn() -> B"]
-    assert Impl.parse("impl<T> Box<T>") is None and Impl.parse("impl<T> !Send for *const T") is None
-    found = Impl.parse("impl<T, F: Fn(T) -> T> Own<F> for &T where T: Copy,")
-    assert found and found.check(True) == (
+    assert not Impl.parse("impl<T> Box<T>") and not Impl.parse("impl<T> !Send for *const T")
+    [found] = Impl.parse("impl<T, F: Fn(T) -> T> Own<F> for &T where T: Copy,")
+    assert found.check(True) == (
         "fn is<'z, X, T, F: Fn(T) -> T>() where T: Copy, T: 'z, F: 'z, X: Own<F> {} "
         "pub fn f<'z, T, F: Fn(T) -> T>() where T: Copy, T: 'z, F: 'z { is::<&'z T, T, F>() }"
     ), found.check(True)
-    found = Impl.parse("impl<T: Copy + X, U: ?Sized> Own<U> for T where U: Y")
-    assert found and list(found.variants(True)) == [
+    [found] = Impl.parse("impl<T: Copy + X, U: ?Sized> Own<U> for T where U: Y")
+    assert list(found.variants(True)) == [
         ("without `T: Copy`", "fn is<X, T: X, U: ?Sized>() where U: Y, X: Own<U> {} "
                               "pub fn f<T: X, U: ?Sized>() where U: Y { is::<T, T, U>() }"),
         ("without `T: X`", "fn is<X, T: Copy, U: ?Sized>() where U: Y, X: Own<U> {} "
@@ -751,8 +770,11 @@ def self_test() -> None:
     source = "pub struct P<T: Fn(u8) -> u8> { a: u8, #[x] pub b: Vec<(T, T)>, pub(crate) c: T, pub __d: T }"
     assert public_fields(source + "pub struct Q(u8, pub ::a::B); pub struct R;") == {"P": {"b"}, "Q": {"1"}}
     around = Around.of_impl("impl<T: Clone, A: Allocator> Own<T, A>")
-    found = Function.parse("m::Own::f", "pub const unsafe fn f(&mut self, x: impl Fn(&T)) -> &Self", around)
-    assert found and list(found.variants()) == [
+    of_all, found = Function.parse("m::Own::f", "pub const unsafe fn f(&mut self, x: impl Fn(&T)) -> &Self", around)
+    assert next(of_all.variants())[1] == (
+        "pub unsafe fn f<'l0, T: Clone, A: Allocator>(a0: &'l0 mut Own<T, A>, a1: impl Fn(&T)) -> &'l0 Own<T, A> "
+        "{ unsafe { <Own<T, A>>::f(a0, a1) } }"), next(of_all.variants())
+    assert list(found.variants()) == [
         ("as documented", "pub unsafe fn f<'l0, T: Clone>(a0: &'l0 mut Own<T>, a1: impl Fn(&T)) -> &'l0 Own<T> "
                           "{ unsafe { <Own<T>>::f(a0, a1) } }"),
         ("in a constant", "pub const unsafe fn f<'l0, T: Clone>(a0: &'l0 mut Own<T>, a1: impl Fn(&T)) -> &'l0 Own<T> "
@@ -766,11 +788,15 @@ def self_test() -> None:
         ("without `T: Sized`", "pub unsafe fn f<'l0, T: Clone + ?Sized>(a0: &'l0 mut Own<T>, a1: impl Fn(&T)) "
                                "-> &'l0 Own<T> { unsafe { <Own<T>>::f(a0, a1) } }"),
     ], list(found.variants())
-    found = Function.parse("m::Tr::g", "fn g<B>(self) -> Self::Item where B: Copy", Around.of_trait("m::Tr", "pub trait Tr"))
-    assert found and next(found.variants())[1] == (
+    [found] = Function.parse("m::Tr::g", "fn g<B>(self) -> Self::Item where B: Copy",
+                             Around.of_trait("m::Tr", "pub trait Tr"))
+    assert next(found.variants())[1] == (
         "pub fn f<S_: m::Tr, B>(a0: S_) -> S_::Item where B: Copy { <S_ as m::Tr>::g::<B>(a0) }"
     ), next(found.variants())
-    uses = list(uses_of_lifetimes("m::P", ["'x", "const N: usize"]))
+    uses = list(uses_of_lifetimes("m::P", ["T", "A"], {"A"}))
+    assert uses[-3][1].startswith("pub fn f<'s, 'a: 's>(x: m::P<fn(&'static u8) -> bool, &'static dyn"), uses[-3]
+    assert not any("Allocator" in text for about, text in uses if ": T = " in about), uses
+    uses = list(uses_of_lifetimes("m::P", ["'x", "const N: usize"], set()))
     assert len(uses) == 3 and uses[0] == (
         "m::P: 'x = 'a, shorter", "pub fn f<'s, 'a: 's>(x: m::P<'static, 3>) -> m::P<'a, 3> { x }"), uses
     program = table(["u8", "str"], ["Copy"])

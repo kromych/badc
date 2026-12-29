@@ -10,8 +10,10 @@ macro_rules! __owner_conversions {
                 unsafe { crate::ptr::copy_nonoverlapping(src, dest, size) }
             }
         }
-        impl Clone for Box<$slice> {
-            fn clone(&self) -> Box<$slice> { Box::clone_from_ref(&**self) }
+        impl<A: $crate::alloc::Allocator + Clone> Clone for Box<$slice, A> {
+            fn clone(&self) -> Self {
+                Box::clone_from_ref_in(&**self, Box::allocator(self).clone())
+            }
         }
         __owner_conversions!(@pointers $slice $owned Box Rc Arc);
         impl From<$crate::borrow::Cow<'_, $slice>> for Box<$slice> {

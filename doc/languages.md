@@ -199,8 +199,7 @@ compiled that way with `--tests`.
   type-bound procedures), parameterized derived types and coarrays are not
   implemented; `REAL(16)` and `INTEGER(16)` are not supported.
 
-* Rust: no lints, and only some of the unstable features; collections have no
-  allocator parameters. For WebAssembly, a panic ends the program, and `std` has no
-  threads, processes, and sockets.
+* Rust: no lints, and only some of the unstable features. For WebAssembly, a panic
+  ends the program, and `std` has no threads, processes, and sockets.
 
 Each README lists its frontend's limits in full.

@@ -363,10 +363,9 @@ impl Sema {
             out.params = alloc::vec![Use::Promised];
             return Ok(out);
         }
+        // A box owns what its pointer, the first field, points to.
         if matches!(id, AdtId::Generic(g) if Some(g) == lang.boxed) {
-            out.has_destructor = true;
-            out.params = alloc::vec![Use::Dropped; out.params.len()];
-            return Ok(out);
+            out.params[0] = Use::Dropped;
         }
         let info = self.adt_info(id)?;
         if Some(id) == lang.manually_drop || info.kind == AdtKind::Foreign {

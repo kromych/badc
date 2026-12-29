@@ -543,8 +543,7 @@ impl TypeTable {
         }
     }
 
-    /// The scalar at the start of the type if the rest has no size: its type, and the first and
-    /// the last value.
+    /// The scalar of which the type consists: its type, and the first and the last value.
     fn scalar(&self, id: TypeId) -> Option<(FixedInt, u128, u128)> {
         let all_from = |first, kind: FixedInt| (kind, first, kind.mask());
         let address = |first| all_from(first, self.word.unsigned());
@@ -556,16 +555,24 @@ impl TypeTable {
             TypeKind::Ref { .. } | TypeKind::FnPtr(_) => address(1),
             TypeKind::Struct(s) => {
                 let mut sized = s.fields.iter().filter(|f| !self.is_zero_sized(f.ty));
-                let (kind, first, last) = self.scalar(sized.next()?.ty)?;
-                let own = |value: Option<u128>| value.map(|bits| bits & kind.mask());
-                let (own_first, own_last) = (own(s.repr.first_value), own(s.repr.last_value));
-                (kind, own_first.unwrap_or(first), own_last.unwrap_or(last))
+                match (sized.next(), sized.next()) {
+                    (Some(f), None) => self.scalar_in(f.ty, s.repr)?,
+                    _ => return None,
+                }
             }
             _ => return None,
         })
     }
 
-    /// The type, the first, and the last value of the scalar at the start of a struct that has
+    /// The scalar in the first field, of the type `ty`, of a type with `repr`.
+    fn scalar_in(&self, ty: TypeId, repr: Repr) -> Option<(FixedInt, u128, u128)> {
+        let (kind, first, last) = self.scalar(ty)?;
+        let own = |value: Option<u128>| value.map(|bits| bits & kind.mask());
+        let first = own(repr.first_value).unwrap_or(first);
+        Some((kind, first, own(repr.last_value).unwrap_or(last)))
+    }
+
+    /// The type, the first, and the last value of the scalar of which a struct consists that has
     /// not all the values of the scalar.
     pub fn own_range(&self, id: TypeId) -> Option<(FixedInt, u128, u128)> {
         match self.get(id) {
@@ -601,14 +608,7 @@ impl TypeTable {
                     false => Around::Nothing,
                 };
                 let mut p = self.place(&types_of(&s.fields), s.repr, around);
-                niche = match s.repr.first_value.or(s.repr.last_value) {
-                    _ if s.repr.is_cell => None,
-                    None => p.niche,
-                    Some(_) => {
-                        let scalar = self.scalar(id);
-                        scalar.and_then(|(kind, first, last)| Niche::new(kind, first, last))
-                    }
-                };
+                niche = p.niche.filter(|_| !s.repr.is_cell);
                 if let Some(mut frame) = self.frames.get_mut(&id).and_then(Option::take) {
                     self.place_frame(&types_of(&s.fields), &mut p, &mut frame);
                     self.frames.insert(id, Some(frame));
@@ -674,7 +674,13 @@ impl TypeTable {
 
     fn place_with(&self, tys: &[TypeId], repr: Repr, around: Around, to: NicheTo) -> Placed {
         let cap = cap(repr.packed);
-        let niches: Vec<Option<Niche>> = tys.iter().map(|&ty| self.niche(ty)).collect();
+        let mut niches: Vec<Option<Niche>> = tys.iter().map(|&ty| self.niche(ty)).collect();
+        if repr.first_value.or(repr.last_value).is_some()
+            && let Some(k) = tys.iter().position(|&ty| !self.is_zero_sized(ty))
+        {
+            let scalar = self.scalar_in(tys[k], repr);
+            niches[k] = scalar.and_then(|(kind, first, last)| Niche::new(kind, first, last));
+        }
         let free = |k: usize| niches[k].map_or(0, |n| n.available());
         let align = |k: usize| self.align_of(tys[k]).max(1);
         let mut order: Vec<usize> = (0..tys.len()).collect();

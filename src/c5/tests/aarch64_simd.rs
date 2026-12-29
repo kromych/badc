@@ -1319,8 +1319,8 @@ fn the_magnitude_compares_and_high_narrowing_forms_are_rows() {
 /// The structure loads and stores move the bytes the instructions move,
 /// on every element type at both widths: over seeded bytes the
 /// interpreter's results hash to the hardware's. Two and four vectors
-/// deinterleave by the permutes: `vld2q_u8` is two loads and `uzp1` /
-/// `uzp2` under -O.
+/// deinterleave by the permutes: `vld2q_u8` is the load of a pair and
+/// `uzp1` / `uzp2` under -O.
 #[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_structure_loads_and_stores_move_the_instructions_bytes() {
@@ -1337,13 +1337,7 @@ fn the_structure_loads_and_stores_move_the_instructions_bytes() {
     );
     assert_eq!(
         words,
-        [
-            0x3DC0_0001u32,
-            0x3DC0_0402,
-            0x4E02_1820,
-            0x4E02_5821,
-            0xD65F_03C0
-        ],
+        [0xAD40_0801u32, 0x4E02_1820, 0x4E02_5821, 0xD65F_03C0],
         "{words:08x?}"
     );
 }

@@ -1318,6 +1318,13 @@ pub(crate) static O: &[Pass] = &[
             }
         },
     },
+    // The objects have their slots now. To the passes below, the end of a
+    // lifetime would be an effect between two stores or in the arm of a branch.
+    Pass {
+        name: "ssa::slot_coalesce::drop_markers",
+        when: always,
+        run: |_, funcs| super::pool::for_each_mut(funcs, super::slot_coalesce::drop_markers),
+    },
     Pass {
         name: "passes::split_crit_edges::run",
         when: always,

@@ -13415,6 +13415,34 @@ fn a_constant_in_a_register_of_an_aggregate_reaches_the_function() {
     }
 }
 
+/// The end of a block-scope object's lifetime is no effect once the objects
+/// have their slots: of two stores around it the first one goes, and an arm
+/// that it ends becomes a select.
+#[cfg(feature = "optimizer")]
+#[test]
+fn the_end_of_a_lifetime_keeps_no_store_and_no_branch() {
+    let src = "struct p { long a, b; };
+        void twice(struct p *p, long k) {
+            p->a = k;
+            { long t[2]; (void)t; }
+            p->b = k + 1;
+            { long t[2]; (void)t; }
+            p->a = k + 2;
+        }
+        long pick(long a, long b) {
+            long r = a;
+            if (a < b) { long t[2]; (void)t; r = b + 1; }
+            return r;
+        }";
+    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+        let (body, insts) = optimized_function(src, "twice", target);
+        let stores = insts.iter().filter(|(_, i)| i.starts_with("Store {"));
+        assert_eq!(stores.count(), 2, "{target:?}: {body}");
+        let (body, _) = optimized_function(src, "pick", target);
+        assert!(body.contains("Select {"), "{target:?}: {body}");
+    }
+}
+
 /// A `long double` member is copied as its image, 16 bytes wide, and
 /// never converted through the F80 / F128 load and store kinds.
 #[cfg(feature = "optimizer")]

@@ -84,6 +84,15 @@ pub fn debug_slot(
         .unwrap_or(Some(slot))
 }
 
+/// Drops the ends of lifetimes. The coalescing is the last to read them.
+pub(crate) fn drop_markers(func: &mut FunctionSsa) {
+    for v in 0..func.insts.len() {
+        if func.insts[v].is_lifetime_marker() {
+            func.blank(v);
+        }
+    }
+}
+
 /// `compact` (the -O post-inline mode) repacks the frame even when fewer
 /// than two slots can share: slots whose every access mem2reg promoted or
 /// the branch folds pruned are dropped and the survivors are renumbered

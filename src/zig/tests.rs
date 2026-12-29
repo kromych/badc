@@ -27302,6 +27302,78 @@ pub fn main() u8 {{
     }
 }
 
+/// `callconv(.c)` on UEFI is the convention of `export` and `extern`
+/// functions, which takes the registers that it takes on Windows.
+#[test]
+#[cfg(all(
+    feature = "linker",
+    feature = "optimizer",
+    feature = "target-aarch64",
+    feature = "target-x86_64"
+))]
+fn the_c_calling_convention_of_uefi_takes_the_registers_of_windows() {
+    const CALLS: &str = r#"
+export fn plain(a: usize, b: usize) usize {
+    return a - b;
+}
+export fn marked(a: usize, b: usize) callconv(.c) usize {
+    return a - b;
+}
+export fn through(p: *const fn (usize, usize) callconv(.c) usize, a: usize) usize {
+    return p(a, 7) + 1;
+}
+comptime {
+    if (@TypeOf(plain) != @TypeOf(marked)) @compileError("two conventions");
+}
+"#;
+    // The list of variable arguments has another type on ARM64 than on Windows.
+    const RUN: &str = r#"
+fn sum(n: c_int, ...) callconv(.c) c_int {
+    var ap = @cVaStart();
+    defer @cVaEnd(&ap);
+    var s: c_int = 0;
+    var i: c_int = 0;
+    while (i < n) : (i += 1) s += @cVaArg(&ap, c_int);
+    return s;
+}
+pub fn main() u8 {
+    const s = sum(3, @as(c_int, 1), @as(c_int, 2), @as(c_int, 3));
+    return @intCast(through(&marked, 40) + through(&plain, 9) + @as(usize, @intCast(s)));
+}
+"#;
+    let compile = |src: &str, target: Target| {
+        // Without the safety checks, whose messages each system writes in its own way.
+        let opts = CompileOptions {
+            build_mode: BuildMode::ReleaseFast,
+            ..CompileOptions::default().with_target(target)
+        };
+        compile_source_with_options(src, &opts)
+            .unwrap_or_else(|errs| panic!("{target:?}: {}", format_errors(src, &errs)))
+    };
+    let code = |target: Target| {
+        let prog = compile(&format!("{CALLS}pub fn main() void {{}}\n"), target);
+        let nopts = crate::NativeOptions {
+            output_kind: crate::OutputKind::Relocatable,
+            optimize: true,
+            ..crate::NativeOptions::default()
+        };
+        let bytes = crate::emit_native_with_options(&prog, target, nopts).expect("emit");
+        crate::parse_native_object(&bytes).expect("object").text
+    };
+    for (uefi, windows, tag) in [
+        (Target::UefiX64, Target::WindowsX64, "x86_64_win"),
+        (Target::UefiAarch64, Target::WindowsAarch64, "aarch64_aapcs"),
+    ] {
+        assert_eq!(code(uefi), code(windows), "{uefi:?}");
+        let tag = format!(
+            "const CC = @import(\"std\").builtin.CallingConvention;\n\
+             comptime {{ if (!CC.eql(CC.c, .{{ .{tag} = .{{}} }})) @compileError(\"tag\"); }}\n"
+        );
+        let prog = compile(&format!("{CALLS}{RUN}{tag}"), uefi);
+        assert_eq!(Vm::new(prog).run().expect("VM failed"), 43, "{uefi:?}");
+    }
+}
+
 /// An initializer names fields of its type, at comptime and at runtime:
 /// an unknown name, a union initializer of other than one field, and a
 /// positional one of a union are errors, as Zig's `zirStructInit` reports

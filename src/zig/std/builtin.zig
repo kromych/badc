@@ -332,7 +332,10 @@ pub const builtin = struct {
         wasm_mvp: CommonOptions,
 
         pub const c: CallingConvention = switch (_builtin.cpu.arch) {
-            .x86_64 => if (_builtin.os.tag == .windows) .{ .x86_64_win = .{} } else .{ .x86_64_sysv = .{} },
+            .x86_64 => switch (_builtin.os.tag) {
+                .windows, .uefi => .{ .x86_64_win = .{} },
+                else => .{ .x86_64_sysv = .{} },
+            },
             .wasm32, .wasm64 => .{ .wasm_mvp = .{} },
             else => switch (_builtin.os.tag) {
                 .windows => .{ .aarch64_aapcs_win = .{} },

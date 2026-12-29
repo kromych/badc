@@ -6,7 +6,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::badc_codegen::target::{LongDoubleKind, Target};
+use crate::badc_codegen::target::{LongDoubleKind, PeSystem, Target};
 
 use super::ast::{ContainerLayout, ExprId, PtrSize};
 use super::sema::comptime_val::{ComptimeKey, ComptimeVal, int_eq, no_possible_value};
@@ -101,8 +101,8 @@ impl CallConvKind {
             Self::X86_64Sysv => "x86_64_sysv",
             Self::C => match target {
                 Target::MacOSAarch64 => "aarch64_aapcs_darwin",
-                Target::ElfAarch64(_) => "aarch64_aapcs",
-                Target::PeAarch64(_) => "aarch64_aapcs_win",
+                Target::ElfAarch64(_) | Target::PeAarch64(PeSystem::Uefi) => "aarch64_aapcs",
+                Target::PeAarch64(PeSystem::Windows) => "aarch64_aapcs_win",
                 Target::ElfX64(_) => "x86_64_sysv",
                 Target::PeX64(_) => "x86_64_win",
                 Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
@@ -121,6 +121,7 @@ impl CallConvKind {
             "inline" | "Inline" => Self::Inline,
             "naked" | "Naked" => Self::Naked,
             _ if name == Self::C.zig_name(target) => Self::C,
+            "aarch64_aapcs_win" if matches!(target, Target::PeAarch64(_)) => Self::C,
             "x86_64_win" if matches!(target, Target::ElfX64(_)) => Self::X86_64Win,
             "x86_64_sysv" if matches!(target, Target::PeX64(_)) => Self::X86_64Sysv,
             _ => return None,

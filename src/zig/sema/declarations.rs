@@ -303,6 +303,7 @@ impl Sema {
                             callconv,
                         });
                         self.extern_fn_by_link.insert(fname, id);
+                        self.extern_fn_decls.insert(id, (file, fdecl.proto.span));
                         id
                     };
                     Some(DeclBinding::ExternFn { id, ty: fn_ty })

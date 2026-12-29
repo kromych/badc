@@ -237,15 +237,43 @@ impl CallSite {
     }
 }
 
-/// A call expression's span, the source offset of its `(`, and whether a
-/// `@call` modifier requires (true) or forbids (false) inlining it.
+/// A call expression's span, that of its callee, the source offset of its `(`,
+/// and whether a `@call` modifier requires (true) or forbids (false) inlining it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CallPos {
     pub span: Span,
+    pub callee: Span,
     pub lparen: u32,
     pub inline: Option<bool>,
     /// A consumer will use the returned pointer before lowering to runtime.
     pub pointer_operand: bool,
+}
+
+/// How many arguments a function takes, a receiver included, and where it is
+/// declared, when that is known.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Arity {
+    pub params: usize,
+    pub is_varargs: bool,
+    pub declared: Option<(FileId, Span)>,
+}
+
+impl Arity {
+    pub fn of_decl(file: FileId, proto: &FnProto) -> Self {
+        Self {
+            params: proto.params.len(),
+            is_varargs: proto.is_varargs,
+            declared: Some((file, proto.span)),
+        }
+    }
+
+    pub fn of_type(sig: &FnTypeInfo, declared: Option<(FileId, Span)>) -> Self {
+        Self {
+            params: sig.params.len(),
+            is_varargs: sig.is_varargs,
+            declared,
+        }
+    }
 }
 
 /// The value of a `std.builtin.CallModifier`.
@@ -452,6 +480,8 @@ pub struct Sema {
     pub hir_fns: Vec<HirFn>,
     pub hir_tests: Vec<HirTest>,
     pub extern_fn_by_link: BTreeMap<String, ExternFnId>,
+    /// Where an external function is declared first.
+    extern_fn_decls: BTreeMap<ExternFnId, (FileId, Span)>,
     /// The variables `@extern` names, by name, type, and thread-locality.
     extern_globals: BTreeMap<(String, TypeId, bool), GlobalId>,
     pub const_slice_globals: BTreeMap<(TypeId, ComptimeKey), GlobalId>,
@@ -593,6 +623,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         hir_fns: Vec::new(),
         hir_tests: Vec::new(),
         extern_fn_by_link: BTreeMap::new(),
+        extern_fn_decls: BTreeMap::new(),
         extern_globals: BTreeMap::new(),
         const_slice_globals: BTreeMap::new(),
         decl_const_slots: BTreeMap::new(),

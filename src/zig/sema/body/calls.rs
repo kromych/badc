@@ -3,7 +3,7 @@
 use super::super::comptime_val::*;
 use super::super::eval::const_env;
 use super::super::options::{self, BuiltinOption};
-use super::super::{CALL_ARGS, CallModifier, CallPos, DeclBinding};
+use super::super::{Arity, CALL_ARGS, CallModifier, CallPos, DeclBinding};
 use super::{CallerState, FnAnalyzer, InlineFrame, LocalEntry, ResultLoc, Scope, Scopes};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
@@ -113,10 +113,7 @@ impl<'a> FnAnalyzer<'a> {
             // Zig reports a receiver at the `.` of the call.
             let recv_hir = match method.is_some() {
                 true => HirExpr {
-                    span: Span {
-                        start: name_at.start.saturating_sub(1),
-                        end: name_at.end,
-                    },
+                    span: pos.callee,
                     ..recv_hir
                 },
                 false => recv_hir,
@@ -199,6 +196,11 @@ impl<'a> FnAnalyzer<'a> {
             return self.void_expr(span);
         };
         let proto = &fdecl.proto;
+        let has_recv = receiver.is_some();
+        let arity = Arity::of_decl(key.file, proto);
+        if !(self.sema).takes_args((self.file, pos.callee), arity, arg_exprs.len(), has_recv) {
+            return self.void_expr(span);
+        }
 
         let inline = self.sema.is_inline_fn(key);
         if self.sema.fn_failed(key) {
@@ -221,7 +223,6 @@ impl<'a> FnAnalyzer<'a> {
         let mut runtime_args: Vec<HirExpr> = Vec::new();
         let mut ct_env: BTreeMap<String, TypedComptime> = BTreeMap::new();
 
-        let has_recv = receiver.is_some();
         for (pi, p) in proto.params.iter().enumerate() {
             let pname = p.name.clone().unwrap_or_else(|| format!("__p{pi}"));
             let Ok(p_expected) = self.sema.declared_param_type(key, proto, pi, &ct_env) else {
@@ -691,20 +692,23 @@ impl<'a> FnAnalyzer<'a> {
         pos: CallPos,
     ) -> HirExpr {
         let span = pos.span;
+        let TypeKind::Fn(sig) = self.sema.types.get(fn_ty).clone() else {
+            return self.void_expr(span);
+        };
+        let arity = Arity::of_type(&sig, self.sema.extern_fn_decls.get(&id).copied());
+        let has_recv = receiver.is_some();
+        if !(self.sema).takes_args((self.file, pos.callee), arity, arg_exprs.len(), has_recv) {
+            return self.void_expr(span);
+        }
         self.check_callable(self.fn_callconv(fn_ty), span, None);
         self.naked_runtime("call", span);
-        let (param_tys, ret_ty, is_varargs) = match self.sema.types.get(fn_ty).clone() {
-            TypeKind::Fn(fi) => (fi.params, fi.ret, fi.is_varargs),
-            _ => (Vec::new(), TypeId::VOID, false),
-        };
         let mut args = Vec::with_capacity(arg_exprs.len() + 1);
-        let mut rest = &param_tys[..];
-        if let Some(recv) = receiver {
-            let et = param_tys.first().copied().unwrap_or(recv.value.ty);
-            args.push(self.method_receiver(recv, et, span));
-            rest = param_tys.get(1..).unwrap_or(&[]);
+        let mut rest = &sig.params[..];
+        if let (Some(recv), [first, others @ ..]) = (receiver, rest) {
+            args.push(self.method_receiver(recv, *first, span));
+            rest = others;
         }
-        args.extend(self.check_call_args(rest, is_varargs, arg_exprs));
+        args.extend(self.check_call_args(rest, sig.is_varargs, arg_exprs));
         HirExpr {
             kind: HirExprKind::CallExtern {
                 must_tail: false,
@@ -712,7 +716,7 @@ impl<'a> FnAnalyzer<'a> {
                 args,
                 at: pos.lparen,
             },
-            ty: ret_ty,
+            ty: sig.ret,
             span,
         }
     }
@@ -736,23 +740,27 @@ impl<'a> FnAnalyzer<'a> {
                 return self.void_expr(span);
             }
         };
-        let (param_tys, ret_ty, is_varargs) = match self.sema.types.get(fn_ty).clone() {
-            TypeKind::Fn(fi) if fi.is_generic(&self.sema.types) => {
-                let note = "generic function being called must be comptime-known";
-                self.sema.err_with_notes(
-                    self.file,
-                    callee.span,
-                    "unable to resolve comptime value",
-                    vec![(callee.span, note.into())],
-                );
-                return self.void_expr(span);
-            }
-            TypeKind::Fn(fi) => (fi.params, fi.ret, fi.is_varargs),
-            _ => (Vec::new(), TypeId::VOID, false),
+        let TypeKind::Fn(sig) = self.sema.types.get(fn_ty).clone() else {
+            return self.void_expr(span);
         };
+        if sig.is_generic(&self.sema.types) {
+            let note = "generic function being called must be comptime-known";
+            self.sema.err_with_notes(
+                self.file,
+                callee.span,
+                "unable to resolve comptime value",
+                vec![(callee.span, note.into())],
+            );
+            return self.void_expr(span);
+        }
+        let known = self.known_operand(&callee);
+        let arity = Arity::of_type(&sig, known.and_then(|cv| self.sema.fn_declared_at(&cv)));
+        if !(self.sema).takes_args((self.file, pos.callee), arity, arg_exprs.len(), false) {
+            return self.void_expr(span);
+        }
         self.check_callable(self.fn_callconv(fn_ty), span, None);
         self.naked_runtime("call", span);
-        let args = self.check_call_args(&param_tys, is_varargs, arg_exprs);
+        let args = self.check_call_args(&sig.params, sig.is_varargs, arg_exprs);
         HirExpr {
             kind: HirExprKind::CallIndirect {
                 must_tail: false,
@@ -761,7 +769,7 @@ impl<'a> FnAnalyzer<'a> {
                 fn_ty,
                 at: pos.lparen,
             },
-            ty: ret_ty,
+            ty: sig.ret,
             span,
         }
     }

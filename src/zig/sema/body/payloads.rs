@@ -175,12 +175,14 @@ impl<'a> FnAnalyzer<'a> {
         };
         let diags = self.sema.reports;
         let decl_call = decl_call.and_then(|(c, args, lparen)| {
-            Some((self.decl_literal_fn(c, target_ty)?, args, lparen))
+            let callee = self.sema.callee_span(self.file, c);
+            Some((self.decl_literal_fn(c, target_ty)?, args, (callee, lparen)))
         });
         let inner = match decl_call {
-            Some((key, args, lparen)) => {
+            Some((key, args, (callee, lparen))) => {
                 let pos = CallPos {
                     span,
+                    callee,
                     lparen,
                     inline: None,
                     pointer_operand: false,

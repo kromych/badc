@@ -4,11 +4,11 @@ use super::super::ast::*;
 use super::super::hir::*;
 use super::super::span::Span;
 use super::super::types::*;
-use super::comptime_val::{ComptimeKey, ComptimeVal, FnTemplateKey, TypedComptime};
+use super::comptime_val::{ComptimeKey, ComptimePtr, ComptimeVal, FnTemplateKey, TypedComptime};
 use super::eval::{EvalEnv, const_env};
 use super::{
-    COMPTIME_DEPTH, CallSite, DEFAULT_EVAL_QUOTA, DeclBinding, InstanceParams, PendingFnBody, Sema,
-    body,
+    Arity, COMPTIME_DEPTH, CallSite, DEFAULT_EVAL_QUOTA, DeclBinding, InstanceParams,
+    PendingFnBody, Sema, body,
 };
 use crate::badc_codegen::target::Target;
 use alloc::collections::BTreeMap;
@@ -545,6 +545,72 @@ impl Sema {
             self.fail_transitively();
         }
         failed
+    }
+
+    /// Where an error of `callee`, the function of a call, is reported: at the
+    /// `.` of a field access, and at the name of a decl literal.
+    pub(super) fn callee_span(&self, file: FileId, callee: ExprId) -> Span {
+        let e = self.files[file.0 as usize].ast.expr(callee);
+        match &e.kind {
+            ExprKind::Field { name_at, .. } => Span {
+                start: name_at.start.saturating_sub(1),
+                end: name_at.end,
+            },
+            ExprKind::EnumLiteral(_) => Span {
+                start: e.span.start + 1,
+                end: e.span.end,
+            },
+            _ => e.span,
+        }
+    }
+
+    /// Where the function that `callee` is, or points to, is declared.
+    pub(super) fn fn_declared_at(&self, callee: &TypedComptime) -> Option<(FileId, Span)> {
+        match &callee.val {
+            ComptimeVal::FnConcrete(id) | ComptimeVal::Ptr(ComptimePtr::Fn(id)) => {
+                let f = &self.hir_fns[id.0 as usize];
+                Some((f.file, f.span))
+            }
+            ComptimeVal::ExternFn(id) | ComptimeVal::Ptr(ComptimePtr::ExternFn(id)) => {
+                self.extern_fn_decls.get(id).copied()
+            }
+            _ => {
+                let key = callee.fn_template(&self.types)?;
+                let decl = self.files[key.file.0 as usize].ast.decl(key.decl);
+                match &decl.kind {
+                    DeclKind::Fn(f) => Some((key.file, f.proto.span)),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// Whether a function takes the `given` arguments of a call, and the
+    /// receiver of a `member` function. Else reported at `at`, the callee, as
+    /// by Zig's `checkCallArgumentCount`.
+    pub(super) fn takes_args(
+        &mut self,
+        (file, at): (FileId, Span),
+        arity: Arity,
+        given: usize,
+        member: bool,
+    ) -> bool {
+        let Arity {
+            params,
+            is_varargs,
+            declared,
+        } = arity;
+        let total = given + usize::from(member);
+        if total == params || is_varargs && total > params {
+            return true;
+        }
+        let member_text = if member { "member function " } else { "" };
+        let least = if is_varargs { "at least " } else { "" };
+        let expected = params.saturating_sub(usize::from(member));
+        let msg = format!("{member_text}expected {least}{expected} argument(s), found {given}");
+        let note = |(file, span)| (file, span, String::from("function declared here"));
+        self.err_with_notes_in(file, at, &msg, declared.map(note).into_iter().collect());
+        false
     }
 
     /// The comptime bindings, the run-time parameters and the memo key of the

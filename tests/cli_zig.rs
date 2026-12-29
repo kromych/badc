@@ -74,6 +74,177 @@ fn zig_ends_for_a_jump_out_of_a_deferred_expression() {
     }
 }
 
+/// A call has as many arguments as the function has parameters, and at least so
+/// many when the function is variadic. Those of a method are counted without
+/// the receiver. The error is at the callee, for a field access at its `.`.
+#[test]
+fn zig_calls_have_the_number_of_arguments_that_the_function_takes() {
+    let dir = TempDir::new("badc-cli-zig-argument-count");
+    let src = dir.join("call.zig");
+    let head = r#"fn plain(x: u32) u32 { return x; }
+inline fn inlined(x: u32) u32 { return x; }
+fn generic(comptime T: type, x: T, y: anytype) T { return x + y; }
+fn none() u32 { return 1; }
+extern fn puts(s: [*:0]const u8) c_int;
+extern fn printf(s: [*:0]const u8, ...) c_int;
+const S = struct {
+    fn method(s: S, x: u8) u8 { _ = s; return x; }
+    fn reads(s: *const S) u8 { _ = s; return 1; }
+    fn make(x: u8) S { _ = x; return .{}; }
+};
+const one: S = .{};
+const known: *const fn (u32) u32 = &plain;
+var held: *const fn (u32) u32 = &plain;
+"#;
+    // Each call with the column of the callee in it, and the place of the
+    // function's declaration, when the call has a known function.
+    let calls = [
+        (
+            "plain(1, 2)",
+            1,
+            "expected 1 argument(s), found 2",
+            Some("1:1"),
+        ),
+        ("plain()", 1, "expected 1 argument(s), found 0", Some("1:1")),
+        ("none(1)", 1, "expected 0 argument(s), found 1", Some("4:1")),
+        (
+            "inlined(1, 2)",
+            1,
+            "expected 1 argument(s), found 2",
+            Some("2:8"),
+        ),
+        (
+            "inlined()",
+            1,
+            "expected 1 argument(s), found 0",
+            Some("2:8"),
+        ),
+        (
+            "generic(u32, 1)",
+            1,
+            "expected 3 argument(s), found 2",
+            Some("3:1"),
+        ),
+        (
+            "generic(u32, 1, 2, 3)",
+            1,
+            "expected 3 argument(s), found 4",
+            Some("3:1"),
+        ),
+        ("puts()", 1, "expected 1 argument(s), found 0", Some("5:8")),
+        (
+            "puts(\"a\", 1)",
+            1,
+            "expected 1 argument(s), found 2",
+            Some("5:8"),
+        ),
+        (
+            "printf()",
+            1,
+            "expected at least 1 argument(s), found 0",
+            Some("6:8"),
+        ),
+        (
+            "one.method()",
+            4,
+            "member function expected 1 argument(s), found 0",
+            Some("8:5"),
+        ),
+        (
+            "one.method(1, 2)",
+            4,
+            "member function expected 1 argument(s), found 2",
+            Some("8:5"),
+        ),
+        (
+            "one.reads(1)",
+            4,
+            "member function expected 0 argument(s), found 1",
+            Some("9:5"),
+        ),
+        (
+            "S.method(.{})",
+            2,
+            "expected 2 argument(s), found 1",
+            Some("8:5"),
+        ),
+        (
+            "known(1, 2)",
+            1,
+            "expected 1 argument(s), found 2",
+            Some("1:1"),
+        ),
+        ("held()", 1, "expected 1 argument(s), found 0", None),
+        (
+            "@call(.auto, plain, .{ 1, 2 })",
+            14,
+            "expected 1 argument(s), found 2",
+            Some("1:1"),
+        ),
+        (
+            "@call(.auto, plain, .{})",
+            14,
+            "expected 1 argument(s), found 0",
+            Some("1:1"),
+        ),
+        (
+            "@call(.auto, S.method, .{ one, 1, 2 })",
+            15,
+            "expected 2 argument(s), found 3",
+            Some("8:5"),
+        ),
+    ];
+    let check = |stmt: &str, line: &str, want: Option<(usize, &str, Option<&str>)>| {
+        std::fs::write(&src, format!("{head}{line}\n")).unwrap();
+        let out = (badc().arg("-fsyntax-only").arg(&src).output()).expect("run badc");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), want.is_none(), "{stmt}: {err}");
+        if let Some((column, message, declared)) = want {
+            let first = err.lines().next().unwrap_or_default();
+            let at = format!("call.zig:15:{column}: error: {message}");
+            assert!(first.contains(&at), "{stmt}: {err}");
+            let note = declared.map(|at| format!("call.zig:{at}: note: function declared here"));
+            assert_eq!(
+                err.contains("function declared here"),
+                note.is_some(),
+                "{stmt}: {err}"
+            );
+            assert!(note.is_none_or(|n| err.contains(&n)), "{stmt}: {err}");
+        }
+    };
+    for (call, column, message, declared) in calls {
+        // `puts` and `printf` have no value at comptime, and `held` is a variable.
+        let run_time_only = (["puts", "printf", "held"].iter()).any(|f| call.starts_with(f));
+        let forms = [("_ = ", ""), ("_ = comptime ", ""), ("_ = @TypeOf(", ")")];
+        for (before, after) in &forms[..if run_time_only { 1 } else { 3 }] {
+            let line = format!("pub fn main() void {{ {before}{call}{after}; }}");
+            let at = line.find(call).unwrap() + column;
+            check(call, &line, Some((at, message, declared)));
+        }
+    }
+    check(
+        "a decl literal",
+        "pub fn main() void { const x: S = .make(1, 2); _ = x; }",
+        Some((36, "expected 1 argument(s), found 2", Some("10:5"))),
+    );
+    for taken in [
+        "plain(1)",
+        "generic(u8, 1, @as(u8, 2))",
+        "printf(\"a\")",
+        "printf(\"%d %d\", @as(c_int, 1), @as(c_int, 2))",
+        "one.method(1)",
+        "S.method(one, 1)",
+        "@call(.auto, plain, .{1})",
+        "plain(return)",
+    ] {
+        check(
+            taken,
+            &format!("pub fn main() void {{ _ = {taken}; }}"),
+            None,
+        );
+    }
+}
+
 #[test]
 fn zig_native_exe_o0_and_opt() {
     let dir = TempDir::new("badc-cli-zig-native");

@@ -1150,6 +1150,88 @@ def peers(rnd: random.Random) -> Program:
     return Program(PEERS, items, calls)
 
 
+CALLS = """\
+const std = @import("std");
+fn zero() u32 { return 1; }
+fn one(a: u32) u32 { return a +% 2; }
+fn two(a: u32, b: u8) u32 { return a *% 3 +% b; }
+fn typed(comptime T: type, a: T, b: anytype) u32 { return @as(u32, @intCast(a & 0xff)) +% @as(u32, b) *% 5; }
+fn known(comptime a: u8, b: u32) u32 { return b << (a & 7); }
+inline fn in_one(a: anytype) u32 { return @as(u32, a) +% 7; }
+inline fn in_two(comptime a: u32, b: u32) u32 { return a -% b; }
+const S = struct {
+    n: u32 = 3,
+    fn make(n: u32) S { return .{ .n = n }; }
+    fn get(s: S) u32 { return s.n; }
+    fn add(s: *const S, a: u32) u32 { return s.n +% a; }
+    fn mixed(s: anytype, comptime a: u8, b: u32) u32 { return s.n *% a +% b; }
+    inline fn times(s: S, a: u32) u32 { return s.n *% a; }
+};
+const Table = struct { call: *const fn (u32, u8) u32 = &two, s: S = .{} };
+const table: Table = .{};
+var moved: Table = .{};
+const fixed: *const fn (u32) u32 = &one;
+var held: *const fn (u32) u32 = &one;
+var seed: u32 = 11;
+fn show(id: u32, when: []const u8, x: u32) void {
+    std.debug.print("{d} {s} {d}\\n", .{ id, when, x });
+}"""
+
+
+class Calls:
+    """Calls in the arguments of calls, some with an argument too many or too few."""
+
+    # A function and its parameters: a number, a byte, a known number, a type, or the struct.
+    FUNCTIONS = [("zero", ""), ("one", "n"), ("two", "nb"), ("typed", "tnn"), ("known", "kn"), ("in_one", "n"), ("in_two", "kn"),
+                 ("S.get", "s"), ("S.add", "pn"), ("S.mixed", "skn"), ("S.mixed", "pkn"), ("S.times", "sn"), ("fixed", "n"),
+                 ("table.call", "nb"), ("held", "n"), ("moved.call", "nb")]
+    MEMBERS = [("get", ""), ("add", "n"), ("mixed", "kn"), ("times", "n")]
+
+    def __init__(self, rnd: random.Random):
+        self.rnd = rnd
+
+    def number(self, depth: int) -> str:
+        if depth <= 0 or self.rnd.randrange(4) == 0:
+            return self.rnd.choice(["x", "x", "s.n", str(self.rnd.randrange(200))])
+        return self.call(depth) if self.rnd.randrange(5) else f"({self.number(depth - 1)} +% {self.number(depth - 1)})"
+
+    def struct(self, depth: int) -> str:
+        return self.rnd.choice(["s", "p", "p.*", "table.s", "(S{})", f"S.make({self.number(depth - 1)})"])
+
+    def given(self, params: str, depth: int) -> str:
+        values = {"n": lambda: self.number(depth - 1), "b": lambda: self.rnd.choice(["7", f"@truncate({self.number(depth - 1)})"]),
+                  "k": lambda: str(self.rnd.randrange(8)), "t": lambda: "u32", "s": lambda: "s", "p": lambda: self.rnd.choice(["p", "&s"])}
+        given = [values[p]() for p in params]
+        if self.rnd.randrange(25) == 0:
+            at = self.rnd.randrange(len(given) + 1)
+            given[at:at + self.rnd.randrange(2)] = self.rnd.choice([[], ["1"]])
+        return ", ".join(given)
+
+    def call(self, depth: int) -> str:
+        if self.rnd.randrange(3) == 0:
+            name, params = self.rnd.choice(self.MEMBERS)
+            return f"{self.struct(depth)}.{name}({self.given(params, depth)})"
+        name, params = self.rnd.choice(self.FUNCTIONS)
+        if self.rnd.randrange(4):
+            return f"{name}({self.given(params, depth)})"
+        how = self.rnd.choice([".auto", ".auto", ".never_inline", ".always_inline"])
+        return f"@call({how}, {name}, .{{{self.given(params, depth)}}})"
+
+
+@topic("calls")
+def calls(rnd: random.Random) -> Program:
+    """Calls of functions, methods, and pointers to functions, and by `@call`, with known, generic,
+    and other parameters, some with a wrong number of arguments."""
+    items, calls = [], []
+    for i in range(40):
+        g = Calls(rnd)
+        value = g.call(rnd.randrange(1, 4))
+        items.append(f"fn t{i}(x: u32) u32 {{ const s: S = .{{ .n = x +% 4 }}; const p = &s; _ = .{{p}}; return {value}; }}")
+        known = "" if re.search(r"\b(held|moved)\b", value) else f' show({i}, "comptime", comptime t{i}(5));'
+        calls.append(f'show({i}, "run", t{i}(seed));{known}')
+    return Program(CALLS, items, calls)
+
+
 POINTERS = """\
 const std = @import("std");
 const Bad = error{ Gone, Other };

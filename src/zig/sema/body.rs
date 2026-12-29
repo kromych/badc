@@ -929,6 +929,7 @@ impl<'a> FnAnalyzer<'a> {
             let inline = self.sema.call_inline.get(&(self.file, expr)).copied();
             let pos = CallPos {
                 span,
+                callee: self.sema.callee_span(self.file, callee),
                 lparen,
                 inline,
                 pointer_operand: true,
@@ -1645,6 +1646,7 @@ impl<'a> FnAnalyzer<'a> {
                 let inline = self.sema.call_inline.get(&(self.file, expr_id)).copied();
                 let pos = CallPos {
                     span,
+                    callee: self.sema.callee_span(self.file, callee),
                     lparen,
                     inline,
                     pointer_operand: false,

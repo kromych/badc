@@ -2,7 +2,7 @@
 """The interface of badc's Rust library, compared with that of std.
 
   impls    a function for each impl in the documentation of std whose body needs that impl
-           as it is stated; badc has to accept those that rustc accepts
+           as it is stated, and functions that lack one of the bounds of the impl
   traits   whether each documented type has each documented trait, as a table of constants that
            both compilers evaluate
   params   the same for a list of types and the traits that have one of them as a parameter
@@ -131,7 +131,7 @@ def name_of(parameter: str) -> str:
 
 def plain(markup: str) -> str:
     """The text of a declaration, with the names of the items as paths."""
-    linked = r'<a class="(?:struct|enum|trait|union|type|constant|fn)"[^>]*title="[a-z]+ ([\w:]+)"[^>]*>[^<]*</a>'
+    linked = r'(?:\w+::)*<a class="(?:struct|enum|trait|union|type|constant|fn)"[^>]*title="[a-z]+ ([\w:]+)"[^>]*>[^<]*</a>'
     markup = re.sub(r'<a href="#" class="tooltip".*?</a>', "", markup).replace('<div class="where">', " ")
     markup = re.sub(linked, r"\1", markup)
     return " ".join(html.unescape(re.sub(r"<[^>]*>", "", markup)).split())
@@ -149,6 +149,30 @@ def pages(docs: Path, *kinds: str):
 def declaration(page: str) -> str:
     found = re.search(r'<pre class="rust item-decl"><code>(.*?)</code></pre>', page, re.S)
     return plain(found[1]) if found else ""
+
+
+def bounds_of(declared: str) -> tuple[str, list[str]]:
+    """What the bounds in `T: A + B` are for, and the bounds."""
+    of, *bounds = split(declared, ": ")
+    if of.startswith("const ") or not bounds:
+        return declared, []
+    return of, split(": ".join(bounds), " + ")
+
+
+def with_less(generics: list[str], where: list[str]) -> Iterator[tuple[str, list[str], list[str]]]:
+    """The parameters and the predicates without one of their bounds, after the text of this bound."""
+    may_be_unsized = {of for of, bounds in map(bounds_of, [*generics, *where]) if any("?" in x for x in bounds)}
+    for list_ in (generics, where):
+        for i, (declared, bounds) in enumerate(map(bounds_of, list_)):
+            for bound in (x for x in bounds if "?" not in x):
+                rest = [x for x in bounds if x != bound]
+                less = [f"{declared}: {' + '.join(rest)}"] if rest else [declared] if list_ is generics else []
+                lists = [[*x[:i], *less, *x[i + 1 :]] if x is list_ else x for x in (generics, where)]
+                yield f"{declared}: {bound}", *lists
+    for i, (declared, bounds) in enumerate(map(bounds_of, generics)):
+        if not declared.startswith(("'", "const ")) and declared not in may_be_unsized:
+            less = f"{declared}: {' + '.join([*bounds, '?Sized'])}"
+            yield f"{declared}: Sized", [*generics[:i], less, *generics[i + 1 :]], where
 
 
 @dataclasses.dataclass
@@ -200,7 +224,7 @@ class Impl:
         self.where += [f"{t}: {l}" for t in types for l in lifetimes]
         return self
 
-    def check(self, n: int, is_sized: bool) -> str:
+    def check(self, is_sized: bool) -> str:
         """A function that needs the impl, on one line."""
         lifetimes = [x for x in self.generics if x.startswith("'")]
         others = [x.split(" = ")[0] for x in self.generics if not x.startswith("'")]
@@ -209,9 +233,16 @@ class Impl:
         has = f" where {', '.join(self.where)}" if self.where else ""
         arguments = ", ".join([self.type, *map(name_of, others)])
         return (
-            f"mod m{n} {{ fn is<{', '.join([*lifetimes, of, *others])}>() where {needs} {{}} "
-            f"pub fn f<{', '.join([*lifetimes, *others])}>(){has} {{ is::<{arguments}>() }} }}"
+            f"fn is<{', '.join([*lifetimes, of, *others])}>() where {needs} {{}} "
+            f"pub fn f<{', '.join([*lifetimes, *others])}>(){has} {{ is::<{arguments}>() }}"
         )
+
+
+    def variants(self, is_sized: bool) -> Iterator[tuple[str, str]]:
+        """What sets each function apart that lacks a bound of the impl, and its text."""
+        for bound, generics, where in with_less(self.generics, self.where):
+            has_size = is_sized and bound != f"{self.type}: Sized"
+            yield f"without `{bound}`", dataclasses.replace(self, generics=generics, where=where).check(has_size)
 
 
 def documented_impls(docs: Path) -> list[Impl]:
@@ -275,17 +306,18 @@ class Compilers:
         return self.run([self.badc, "--edition", "2024", *target, "-fsyntax-only", str(source)])
 
 
+def modules(functions: list[str]) -> str:
+    """The function number `n` is on the line `n + 2`."""
+    lines = [f"mod m{i} {{ {text} }}" for i, text in enumerate(functions)]
+    return "\n".join(["#![allow(warnings)]", *lines, "fn main() {}", ""])
+
+
 def check_impls(compilers: Compilers, docs: Path) -> list[str]:
     impls = documented_impls(docs)
     source, is_sized = compilers.work / "impls.rs", [True] * len(impls)
     kept = list(range(len(impls)))
-
-    def write() -> None:
-        lines = ["#![allow(warnings)]", *(impls[i].check(i, is_sized[i]) for i in kept), "fn main() {}", ""]
-        source.write_text("\n".join(lines))
-
     while True:
-        write()
+        source.write_text(modules([impls[i].check(is_sized[i]) for i in kept]))
         result = compilers.reference(source)
         if not result.returncode:
             break
@@ -299,12 +331,10 @@ def check_impls(compilers: Compilers, docs: Path) -> list[str]:
         if not dropped and all(is_sized):
             sys.exit(f"rust_library.py: {result.stderr[:600]}")
         kept = [i for i in kept if i not in dropped]
-    result = compilers.ours(source)
-    missing = errors_at(result.stderr, source)
-    print(f"impls: {len(impls)} in the documentation, {len(kept)} with the reference, {len(missing)} not with badc")
-    if result.returncode and not missing:
-        return [result.stderr[:600]]
-    return [f"{impls[kept[line - 2]].header}\n    {message}" for line, message in sorted(missing.items())]
+    print(f"impls: {len(impls)} in the documentation, {len(kept)} with the reference")
+    tests = [(impls[i].header, impls[i].check(is_sized[i])) for i in kept]
+    tests += [(f"{impls[i].header} {about}", text) for i in kept for about, text in impls[i].variants(is_sized[i])]
+    return compared(compilers, "impls", tests)
 
 
 def table(types: list[str], traits: list[str]) -> str:
@@ -408,14 +438,6 @@ def outside_functions(text: str, change: Callable[[str], str]) -> str:
     end = closing(text, found.end() - 1)
     end += re.match(r"(?: -> [^,+>)]*)?", text[end:]).end()
     return change(text[: found.start()]) + text[found.start() : end] + outside_functions(text[end:], change)
-
-
-def bounds_of(declared: str) -> tuple[str, list[str]]:
-    """What the bounds in `T: A + B` are for, and the bounds."""
-    of, *bounds = split(declared, ": ")
-    if of.startswith("const ") or not bounds:
-        return declared, []
-    return of, split(": ".join(bounds), " + ")
 
 
 def clauses(text: str) -> list[str]:
@@ -535,15 +557,9 @@ class Function:
         for lifetime in sorted(set(re.findall(r"'(?!static\b)\w+", result))):
             longer = re.sub(rf"{lifetime}\b", "'static", result)
             yield f"with `{lifetime}` static in the result", self.wrapper(named, generics, where, longer)
-        for list_ in (generics, where):
-            for i, (declared, bounds) in enumerate(map(bounds_of, list_)):
-                for bound in bounds:
-                    rest = [x for x in bounds if x != bound]
-                    less = f"{declared}: {' + '.join(rest)}" if rest else declared if list_ is generics else ""
-                    lists = [[*x[:i], *([less] if less else []), *x[i + 1 :]] if x is list_ else x
-                             for x in (generics, where)]
-                    if bound != around.trait:
-                        yield f"without `{declared}: {bound}`", self.wrapper(named, *lists, result)
+        for bound, *lists in with_less(generics, where):
+            if bound != f"S_: {around.trait}":
+                yield f"without `{bound}`", self.wrapper(named, *lists, result)
 
     def wrapper(self, named: Function, generics: list[str], where: list[str], result: str,
                 start: str = "", is_safe: bool = False) -> str:
@@ -589,8 +605,7 @@ def documented_functions(docs: Path) -> list[Function]:
 def compared(compilers: Compilers, name: str, tests: list[tuple[str, str]]) -> list[str]:
     """The tests on which the compilers do not agree. Each is what it is about and a function."""
     source = compilers.work / f"{name}.rs"
-    lines = [f"mod m{i} {{ {text} }}" for i, (_, text) in enumerate(tests)]
-    source.write_text("\n".join(["#![allow(warnings)]", *lines, "fn main() {}", ""]))
+    source.write_text(modules([text for _, text in tests]))
     wanted, found = (errors_at(run(source).stderr, source) for run in (compilers.reference, compilers.ours))
     print(f"{name}: {len(tests)} tests, {len(wanted)} rejected by the reference, {len(found)} by badc")
     differences = []
@@ -605,8 +620,7 @@ def without_errors(compilers: Compilers, tests: list[str], is_expected: Callable
     """Those of the functions that the reference accepts, or rejects as expected. Some errors hide others."""
     source, kept = compilers.work / "kept.rs", list(range(len(tests)))
     while True:
-        lines = [f"mod m{i} {{ {tests[i]} }}" for i in kept]
-        source.write_text("\n".join(["#![allow(warnings)]", *lines, "fn main() {}", ""]))
+        source.write_text(modules([tests[i] for i in kept]))
         result = compilers.reference(source)
         errors = errors_at(result.stderr, source)
         wrong = {line for line, why in errors.items() if not is_expected(why)}
@@ -712,15 +726,28 @@ def self_test() -> None:
     assert split("a<b, c>, fn() -> d, (e, f)") == ["a<b, c>", "fn() -> d", "(e, f)"]
     markup = '<a class="trait" href="x" title="trait std::os::fd::AsFd">AsFd</a> for &amp;T<div class="where">where\n T: X</div>'
     assert plain(markup) == "std::os::fd::AsFd for &T where T: X", plain(markup)
+    markup = 'impl From&lt;std::vec::<a class="struct" href="x" title="struct std::vec::Drain">Drain</a>&gt;'
+    assert plain(markup) == "impl From<std::vec::Drain>", plain(markup)
     found = Impl.parse("impl<T: Fd + ?Sized, A: Allocator> Fd for Box<T, A>")
     assert found and (found.generics, found.trait, found.type) == (["T: Fd + ?Sized"], "Fd", "Box<T>"), found
     assert bracketed("<A, F: Fn() -> B>(F)") == ["A", "F: Fn() -> B"]
     assert Impl.parse("impl<T> Box<T>") is None and Impl.parse("impl<T> !Send for *const T") is None
     found = Impl.parse("impl<T, F: Fn(T) -> T> Own<F> for &T where T: Copy,")
-    assert found and found.check(3, True) == (
-        "mod m3 { fn is<'z, X, T, F: Fn(T) -> T>() where T: Copy, T: 'z, F: 'z, X: Own<F> {} "
-        "pub fn f<'z, T, F: Fn(T) -> T>() where T: Copy, T: 'z, F: 'z { is::<&'z T, T, F>() } }"
-    ), found.check(3, True)
+    assert found and found.check(True) == (
+        "fn is<'z, X, T, F: Fn(T) -> T>() where T: Copy, T: 'z, F: 'z, X: Own<F> {} "
+        "pub fn f<'z, T, F: Fn(T) -> T>() where T: Copy, T: 'z, F: 'z { is::<&'z T, T, F>() }"
+    ), found.check(True)
+    found = Impl.parse("impl<T: Copy + X, U: ?Sized> Own<U> for T where U: Y")
+    assert found and list(found.variants(True)) == [
+        ("without `T: Copy`", "fn is<X, T: X, U: ?Sized>() where U: Y, X: Own<U> {} "
+                              "pub fn f<T: X, U: ?Sized>() where U: Y { is::<T, T, U>() }"),
+        ("without `T: X`", "fn is<X, T: Copy, U: ?Sized>() where U: Y, X: Own<U> {} "
+                           "pub fn f<T: Copy, U: ?Sized>() where U: Y { is::<T, T, U>() }"),
+        ("without `U: Y`", "fn is<X, T: Copy + X, U: ?Sized>() where X: Own<U> {} "
+                           "pub fn f<T: Copy + X, U: ?Sized>() { is::<T, T, U>() }"),
+        ("without `T: Sized`", "fn is<X: ?Sized, T: Copy + X + ?Sized, U: ?Sized>() where U: Y, X: Own<U> {} "
+                               "pub fn f<T: Copy + X + ?Sized, U: ?Sized>() where U: Y { is::<T, T, U>() }"),
+    ], list(found.variants(True))
     source = "pub struct P<T: Fn(u8) -> u8> { a: u8, #[x] pub b: Vec<(T, T)>, pub(crate) c: T, pub __d: T }"
     assert public_fields(source + "pub struct Q(u8, pub ::a::B); pub struct R;") == {"P": {"b"}, "Q": {"1"}}
     around = Around.of_impl("impl<T: Clone, A: Allocator> Own<T, A>")
@@ -736,6 +763,8 @@ def self_test() -> None:
                                             "-> &'static Own<T> { unsafe { <Own<T>>::f(a0, a1) } }"),
         ("without `T: Clone`", "pub unsafe fn f<'l0, T>(a0: &'l0 mut Own<T>, a1: impl Fn(&T)) -> &'l0 Own<T> "
                                "{ unsafe { <Own<T>>::f(a0, a1) } }"),
+        ("without `T: Sized`", "pub unsafe fn f<'l0, T: Clone + ?Sized>(a0: &'l0 mut Own<T>, a1: impl Fn(&T)) "
+                               "-> &'l0 Own<T> { unsafe { <Own<T>>::f(a0, a1) } }"),
     ], list(found.variants())
     found = Function.parse("m::Tr::g", "fn g<B>(self) -> Self::Item where B: Copy", Around.of_trait("m::Tr", "pub trait Tr"))
     assert found and next(found.variants())[1] == (

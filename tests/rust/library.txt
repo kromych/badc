@@ -2502,3 +2502,86 @@ fn main() {}
 3:77 `T` cannot be sent between threads safely
 3:77 `T` cannot be shared between threads safely
 4:93 no method named `get_mut` found for mutable reference `&mut LineWriter<W>` in the current scope
+== impls that need what those of std need
+use std::collections::{HashMap, hash_map};
+use std::future::Future;
+use std::iter::{FlatMap, IntoIterator};
+use std::panic::AssertUnwindSafe;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+use std::thread::ScopedJoinHandle;
+
+/// A future that is suspended once, with a reference to a value of its own.
+async fn paused() {
+    let text = String::from("own");
+    let part = &text[..2];
+    let mut is_first = true;
+    std::future::poll_fn(move |_| match std::mem::take(&mut is_first) {
+        true => Poll::Pending,
+        false => Poll::Ready(()),
+    })
+    .await;
+    println!("{part}");
+}
+
+fn a_box_that_is_not_pinned(cx: &mut Context) {
+    let mut future = Box::new(paused());
+    let _ = Pin::new(&mut future).poll(cx);
+    let moved = *future;
+    let _ = Box::pin(moved).as_mut().poll(cx);
+}
+
+fn a_reference_that_is_not_pinned(cx: &mut Context) {
+    let mut future = paused();
+    let _ = Pin::new(&mut &mut future).poll(cx);
+    let _ = Box::pin(future).as_mut().poll(cx);
+}
+
+fn is_future<F: Future>(_: F) {}
+fn is_send<T: Send>() {}
+fn is_sync<T: Sync>() {}
+fn is_clone<T: Clone>() {}
+
+fn handle_of_a_thread<T>() {
+    is_send::<ScopedJoinHandle<T>>();
+    is_sync::<ScopedJoinHandle<T>>();
+}
+
+fn flat_map<I: Clone, U: IntoIterator<IntoIter: Clone>, F: Clone>() {
+    is_clone::<FlatMap<I, U, F>>();
+}
+
+fn assertion<T>(value: T) -> AssertUnwindSafe<T> {
+    AssertUnwindSafe::from(value)
+}
+
+struct Taken<'a, K, V>(hash_map::Drain<'a, K, V>);
+fn outlives<'a, T: 'a>() {}
+fn implied<'a, K, V>(_: &Taken<'a, K, V>) {
+    outlives::<'a, K>();
+    outlives::<'a, V>();
+}
+
+fn main() {
+    let cx = &mut Context::from_waker(Waker::noop());
+    a_box_that_is_not_pinned(cx);
+    a_reference_that_is_not_pinned(cx);
+    is_future(Box::new(std::future::ready(1)));
+    is_future(&mut std::future::ready(1));
+    is_future(Box::pin(paused()));
+    is_future(std::pin::pin!(paused()));
+    is_future(Box::new(paused()));
+    is_future(&mut paused());
+    is_send::<ScopedJoinHandle<u8>>();
+    is_send::<std::thread::JoinHandle<*const u8>>();
+    implied(&Taken(HashMap::<u8, u8>::new().drain()));
+}
+-- errors
+24:35 *
+31:40 *
+41:15 `T` cannot be sent between threads safely
+42:15 `T` cannot be sent between threads safely
+46:16 the trait bound `U: Clone` is not satisfied
+50:5 the type `T` may not be safely transferred across an unwind boundary
+68:15 `{async fn body of paused()}` cannot be unpinned
+69:15 `{async fn body of paused()}` cannot be unpinned

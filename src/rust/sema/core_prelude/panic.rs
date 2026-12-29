@@ -38,7 +38,7 @@ pub mod panic {
             f.debug_tuple("AssertUnwindSafe").field(&self.0).finish()
         }
     }
-    impl<T> From<T> for AssertUnwindSafe<T> {
+    impl<T: UnwindSafe> From<T> for AssertUnwindSafe<T> {
         fn from(value: T) -> Self {
             Self(value)
         }

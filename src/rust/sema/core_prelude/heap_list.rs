@@ -879,7 +879,7 @@ pub mod __linked_list {
         }
     }
 
-    pub struct ExtractIf<'a, T, F> {
+    pub struct ExtractIf<'a, T, F: 'a> {
         list: &'a mut LinkedList<T>,
         next: Link<T>,
         pred: F,

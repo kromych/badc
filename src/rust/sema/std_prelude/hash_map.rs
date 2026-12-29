@@ -410,7 +410,7 @@ mod __hash_table {
     }
 
     /// The items that were in a table, which keeps its memory.
-    pub(super) struct Drain<'a, T> {
+    pub(super) struct Drain<'a, T: 'a> {
         items: ManuallyDrop<vec::IntoIter<Entry<T>>>,
         table: PhantomData<&'a ()>,
     }

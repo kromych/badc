@@ -2782,7 +2782,7 @@ mod __iter_adapters {
         }
     }
 
-    impl<I: Clone, U: IntoIterator<IntoIter: Clone>, F: Clone> Clone for FlatMap<I, U, F> {
+    impl<I: Clone, U: Clone + IntoIterator<IntoIter: Clone>, F: Clone> Clone for FlatMap<I, U, F> {
         fn clone(&self) -> Self {
             FlatMap { inner: self.inner.clone() }
         }
@@ -2816,9 +2816,10 @@ mod __iter_adapters {
         }
     }
 
-    impl<I> fmt::Debug for Flatten<I>
+    impl<I, U> fmt::Debug for Flatten<I>
     where
-        I: fmt::Debug + Iterator<Item: IntoIterator<IntoIter: fmt::Debug>>,
+        I: fmt::Debug + Iterator<Item: IntoIterator<IntoIter = U, Item = U::Item>>,
+        U: fmt::Debug + Iterator,
     {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.debug_struct("Flatten").field("inner", &self.inner).finish()

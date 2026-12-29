@@ -55,7 +55,7 @@ pub mod future {
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output>;
     }
 
-    impl<F: Future + ?Sized> Future for &mut F {
+    impl<F: Future + Unpin + ?Sized> Future for &mut F {
         type Output = F::Output;
         #[inline]
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -63,7 +63,7 @@ pub mod future {
         }
     }
 
-    impl<F: Future + ?Sized> Future for crate::boxed::Box<F> {
+    impl<F: Future + Unpin + ?Sized> Future for crate::boxed::Box<F> {
         type Output = F::Output;
         #[inline]
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {

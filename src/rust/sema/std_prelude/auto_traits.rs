@@ -72,8 +72,6 @@ mod __std_auto_traits {
     unsafe impl<T> Sync for crate::thread::JoinHandle<T> {}
     impl<T> !UnwindSafe for crate::thread::JoinHandle<T> {}
     impl<T> !RefUnwindSafe for crate::thread::JoinHandle<T> {}
-    unsafe impl<T> Send for crate::thread::ScopedJoinHandle<'_, T> {}
-    unsafe impl<T> Sync for crate::thread::ScopedJoinHandle<'_, T> {}
     impl<T> !UnwindSafe for crate::thread::ScopedJoinHandle<'_, T> {}
     impl<T> !RefUnwindSafe for crate::thread::ScopedJoinHandle<'_, T> {}
     send_and_sync! { crate::thread::Scope<'_, '_> }

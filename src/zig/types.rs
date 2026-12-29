@@ -428,45 +428,43 @@ pub struct TypeTable {
     unresolved: BTreeSet<TypeId>,
 }
 
+/// The types that have a name of their own.
+const NAMED: [(&str, TypeId); 25] = [
+    ("anyerror", TypeId::ANYERROR),
+    ("anyopaque", TypeId::ANYOPAQUE),
+    ("bool", TypeId::BOOL),
+    ("c_char", TypeId::C_CHAR),
+    ("c_int", TypeId::C_INT),
+    ("c_long", TypeId::C_LONG),
+    ("c_longdouble", TypeId::C_LONGDOUBLE),
+    ("c_longlong", TypeId::C_LONGLONG),
+    ("c_short", TypeId::C_SHORT),
+    ("c_uint", TypeId::C_UINT),
+    ("c_ulong", TypeId::C_ULONG),
+    ("c_ulonglong", TypeId::C_ULONGLONG),
+    ("c_ushort", TypeId::C_USHORT),
+    ("comptime_float", TypeId::COMPTIME_FLOAT),
+    ("comptime_int", TypeId::COMPTIME_INT),
+    ("f128", TypeId::F128),
+    ("f16", TypeId::F16),
+    ("f32", TypeId::F32),
+    ("f64", TypeId::F64),
+    ("f80", TypeId::F80),
+    ("isize", TypeId::ISIZE),
+    ("noreturn", TypeId::NORETURN),
+    ("type", TypeId::TYPE),
+    ("usize", TypeId::USIZE),
+    ("void", TypeId::VOID),
+];
+
 /// Whether `name` is a primitive's, which a declaration may take only as
 /// `@"name"`: the names `std.zig.primitives` lists, and `i` or `u` followed
 /// by digits.
 pub fn is_primitive_name(name: &str) -> bool {
-    const NAMES: &[&str] = &[
-        "anyerror",
-        "anyframe",
-        "anyopaque",
-        "bool",
-        "c_char",
-        "c_int",
-        "c_long",
-        "c_longdouble",
-        "c_longlong",
-        "c_short",
-        "c_uint",
-        "c_ulong",
-        "c_ulonglong",
-        "c_ushort",
-        "comptime_float",
-        "comptime_int",
-        "f128",
-        "f16",
-        "f32",
-        "f64",
-        "f80",
-        "false",
-        "isize",
-        "noreturn",
-        "null",
-        "true",
-        "type",
-        "undefined",
-        "usize",
-        "void",
-    ];
     let int = name.strip_prefix(['i', 'u']);
     int.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-        || NAMES.contains(&name)
+        || NAMED.iter().any(|(n, _)| *n == name)
+        || matches!(name, "anyframe" | "false" | "null" | "true" | "undefined")
 }
 
 /// Zig's error for a name of the form of an integer type that names none:
@@ -1243,45 +1241,14 @@ impl TypeTable {
     }
 
     pub fn parse_primitive_name(&mut self, name: &str) -> Option<TypeId> {
-        match name {
-            "void" => Some(TypeId::VOID),
-            "noreturn" => Some(TypeId::NORETURN),
-            "bool" => Some(TypeId::BOOL),
-            "type" => Some(TypeId::TYPE),
-            "comptime_int" => Some(TypeId::COMPTIME_INT),
-            "comptime_float" => Some(TypeId::COMPTIME_FLOAT),
-            "anyerror" => Some(TypeId::ANYERROR),
-            "anyopaque" => Some(TypeId::ANYOPAQUE),
-            "usize" => Some(TypeId::USIZE),
-            "isize" => Some(TypeId::ISIZE),
-            "f16" => Some(TypeId::F16),
-            "f32" => Some(TypeId::F32),
-            "f64" => Some(TypeId::F64),
-            "f80" => Some(TypeId::F80),
-            "f128" => Some(TypeId::F128),
-            "c_char" => Some(TypeId::C_CHAR),
-            "c_short" => Some(TypeId::C_SHORT),
-            "c_ushort" => Some(TypeId::C_USHORT),
-            "c_int" => Some(TypeId::C_INT),
-            "c_uint" => Some(TypeId::C_UINT),
-            "c_long" => Some(TypeId::C_LONG),
-            "c_ulong" => Some(TypeId::C_ULONG),
-            "c_longlong" => Some(TypeId::C_LONGLONG),
-            "c_ulonglong" => Some(TypeId::C_ULONGLONG),
-            "c_longdouble" => Some(TypeId::C_LONGDOUBLE),
-            _ => {
-                let bytes = name.as_bytes();
-                if bytes.len() >= 2 && (bytes[0] == b'u' || bytes[0] == b'i') {
-                    let rest = &name[1..];
-                    if int_type_name_error(name).is_none()
-                        && let Ok(bits) = rest.parse::<u16>()
-                    {
-                        return Some(self.intern_int(bytes[0] == b'i', bits));
-                    }
-                }
-                None
-            }
+        if let Some((_, id)) = NAMED.iter().find(|(n, _)| *n == name) {
+            return Some(*id);
         }
+        let bits = name.strip_prefix(['i', 'u'])?;
+        if int_type_name_error(name).is_some() {
+            return None;
+        }
+        Some(self.intern_int(name.starts_with('i'), bits.parse().ok()?))
     }
 
     pub fn is_int(&self, id: TypeId) -> bool {
@@ -1813,27 +1780,14 @@ impl TypeTable {
         if let Some(name) = self.inferred_names.get(&id) {
             return name.clone();
         }
+        if let Some((name, _)) = NAMED.iter().find(|(_, t)| *t == id) {
+            return String::from(*name);
+        }
         match id {
-            TypeId::VOID => return String::from("void"),
-            TypeId::NORETURN => return String::from("noreturn"),
-            TypeId::BOOL => return String::from("bool"),
-            TypeId::TYPE => return String::from("type"),
-            TypeId::COMPTIME_INT => return String::from("comptime_int"),
-            TypeId::COMPTIME_FLOAT => return String::from("comptime_float"),
             TypeId::NULL => return String::from("@TypeOf(null)"),
             TypeId::UNDEFINED => return String::from("@TypeOf(undefined)"),
             TypeId::ENUM_LITERAL => return String::from("@EnumLiteral()"),
-            TypeId::ANYERROR => return String::from("anyerror"),
-            TypeId::ANYOPAQUE => return String::from("anyopaque"),
             TypeId::GENERIC => return String::from("anytype"),
-            TypeId::USIZE => return String::from("usize"),
-            TypeId::ISIZE => return String::from("isize"),
-            TypeId::C_CHAR => return String::from("c_char"),
-            TypeId::C_INT => return String::from("c_int"),
-            TypeId::C_UINT => return String::from("c_uint"),
-            TypeId::C_LONG => return String::from("c_long"),
-            TypeId::C_ULONG => return String::from("c_ulong"),
-            TypeId::C_LONGDOUBLE => return String::from("c_longdouble"),
             _ => {}
         }
         match self.get(id) {

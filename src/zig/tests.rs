@@ -27334,6 +27334,34 @@ pub fn main() u8 {{
     }
 }
 
+/// A primitive type has the name that it is written with, in types that are made
+/// of it as well.
+#[test]
+fn a_primitive_type_has_its_name() {
+    run_zig_both(
+        r#"
+const eql = @import("std").mem.eql;
+pub fn main() u8 {
+    inline for (.{
+        "c_char",    "c_short",    "c_ushort",    "c_int",        "c_uint", "c_long", "c_ulong",
+        "c_longlong", "c_ulonglong", "c_longdouble", "usize", "isize", "f16", "f80", "f128", "bool",
+        "void", "noreturn", "anyopaque", "anyerror", "type", "comptime_int", "comptime_float",
+    }, .{
+        c_char,     c_short,     c_ushort,     c_int, c_uint, c_long, c_ulong,
+        c_longlong, c_ulonglong, c_longdouble, usize, isize,  f16,    f80, f128, bool,
+        void, noreturn, anyopaque, anyerror, type, comptime_int, comptime_float,
+    }) |name, T| {
+        if (!eql(u8, @typeName(T), name)) return 1;
+        if (T == noreturn) continue;
+        if (!eql(u8, @typeName(*const T), "*const " ++ name)) return 2;
+    }
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
 /// `callconv(.c)` on UEFI is the convention of `export` and `extern`
 /// functions, which takes the registers that it takes on Windows.
 #[test]

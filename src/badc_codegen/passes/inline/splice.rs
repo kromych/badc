@@ -1941,89 +1941,83 @@ pub(super) fn needs_reloc_splice(c: &FunctionSsa, used: &[bool]) -> bool {
     })
 }
 
-/// Splice eligible call sites in `caller` with the bodies named by
-/// `callees`. Modifies `caller` in place. Reports whether any site was
-/// spliced: a body the same size as the call it replaces leaves the
-/// instruction count alone, so the count does not answer it.
-/// Whether a call in a block of `caller` names one of `callees`.
-pub(super) fn calls_a_candidate(caller: &FunctionSsa, callees: &CandidateSet<'_, '_>) -> bool {
-    caller.blocks.iter().any(|b| {
-        (b.inst_range.start..b.inst_range.end).any(|pc| {
-            matches!(&caller.insts[pc as usize],
-                Inst::Call { target_pc, .. } if callees.get(target_pc).is_some())
-        })
-    })
+/// A call that names a candidate: its block and its instruction, and the
+/// candidate.
+#[derive(Clone, Copy)]
+pub(super) struct CandidateCall<'a> {
+    block: usize,
+    pc: u32,
+    callee: Callee<'a>,
 }
 
+/// The calls in the blocks of `caller` that name one of `callees`.
+pub(super) fn candidate_calls<'a>(
+    caller: &FunctionSsa,
+    callees: &CandidateSet<'_, 'a>,
+) -> Vec<CandidateCall<'a>> {
+    let mut calls = Vec::new();
+    for (block, b) in caller.blocks.iter().enumerate() {
+        for pc in b.inst_range.clone() {
+            if let Inst::Call { target_pc, .. } = &caller.insts[pc as usize]
+                && let Some(callee) = callees.get(target_pc)
+            {
+                calls.push(CandidateCall { block, pc, callee });
+            }
+        }
+    }
+    calls
+}
+
+/// Splice eligible call sites in `caller` with the bodies named by
+/// `callees`, where `calls` are the [`candidate_calls`]. Modifies `caller` in
+/// place. Reports whether any site was
+/// spliced: a body the same size as the call it replaces leaves the
+/// instruction count alone, so the count does not answer it.
 pub(super) fn inline_caller(
     caller: &mut FunctionSsa,
     callees: &CandidateSet<'_, '_>,
-    facts: &FactsMap,
+    calls: &[CandidateCall<'_>],
     placement: &mut SlotPlacement<'_>,
 ) -> bool {
-    // Without a call naming a candidate neither splice path can fire.
-    if !calls_a_candidate(caller, callees) {
-        return false;
-    }
     let reads = operand_read_mask(caller);
     // A spliced call's `arg_aggs` names its own function's layouts, so
     // each candidate's table merges into the caller's once -- before the
     // fixpoint walk below, which re-emits the body every pass.
-    let called: BTreeSet<usize> = caller
-        .insts
-        .iter()
-        .filter_map(|i| match i {
-            Inst::Call { target_pc, .. } if callees.get(target_pc).is_some() => Some(*target_pc),
-            _ => None,
-        })
+    let called: BTreeMap<usize, &FunctionSsa> = (calls.iter())
+        .map(|c| (c.callee.body.ent_pc, c.callee.body))
         .collect();
     let agg_maps: BTreeMap<usize, Vec<u32>> = called
         .into_iter()
-        .map(|pc| {
-            let descs = callees.get(&pc).map_or(&[][..], |c| &c.agg_descs);
-            (pc, merge_agg_descs(&mut caller.agg_descs, descs))
-        })
+        .map(|(pc, body)| (pc, merge_agg_descs(&mut caller.agg_descs, &body.agg_descs)))
         .collect();
     // The flat sites of a cycle member past the caller's budget, fixed
     // before the walk so that every pass of it splices the same sites.
     let mut budget = placement.cycle_budget.clone();
     let mut over_budget: BTreeSet<u32> = BTreeSet::new();
-    for block in &caller.blocks {
-        for pc in block.inst_range.clone() {
-            if let Inst::Call { target_pc, .. } = &caller.insts[pc as usize]
-                && let Some(c) = callees.get(target_pc)
-                && !c.is_always_inline
-                && c.blocks.len() == 1
-                && !facts[target_pc].needs_reloc
-                && let Some(&k) = placement.cycle_of.get(target_pc)
-            {
-                let n = budget.entry(k).or_default();
-                if *n == 0 {
-                    over_budget.insert(pc);
-                } else {
-                    *n -= 1;
-                }
+    let optional = || {
+        let flat = calls.iter().filter(|c| c.callee.is_flat());
+        flat.filter(|c| !c.callee.body.is_always_inline)
+    };
+    for call in optional() {
+        if let Some(&k) = placement.cycle_of.get(&call.callee.body.ent_pc) {
+            let n = budget.entry(k).or_default();
+            if *n == 0 {
+                over_budget.insert(call.pc);
+            } else {
+                *n -= 1;
             }
         }
     }
     // A site whose callee no longer fits the caller's room stays a call.
     if let Some(room) = placement.room.as_mut() {
-        for block in &caller.blocks {
-            for pc in block.inst_range.clone() {
-                if let Inst::Call { target_pc, .. } = &caller.insts[pc as usize]
-                    && let Some(c) = callees.get(target_pc)
-                    && !c.is_always_inline
-                    && c.blocks.len() == 1
-                    && !facts[target_pc].needs_reloc
-                    && !over_budget.contains(&pc)
-                {
-                    let size = facts[target_pc].emitted;
-                    match room.checked_sub(size) {
-                        Some(left) => *room = left,
-                        None => {
-                            over_budget.insert(pc);
-                        }
-                    }
+        for call in optional() {
+            if over_budget.contains(&call.pc) {
+                continue;
+            }
+            match room.checked_sub(call.callee.facts.emitted) {
+                Some(left) => *room = left,
+                None => {
+                    over_budget.insert(call.pc);
                 }
             }
         }
@@ -2039,13 +2033,14 @@ pub(super) fn inline_caller(
     let mut any_change = false;
 
     // The block array is not ordered definitions-before-uses: a value
-    // can be defined in a block positioned after one that uses it, so
-    // resolving an operand needs `remap` populated for that definition.
-    // The walk runs to a fixed point -- each pass reads the prior pass's
-    // `remap` and recomputes it. Emission is structurally identical
-    // across passes, so every old inst keeps the same new id and the map
-    // converges (one forward-reference level per pass).
+    // can be defined in a block positioned after one that uses it. Emission
+    // does not depend on the operands, so a pass over the blocks gives every
+    // old inst its new id, and those that read a later value are mapped once
+    // more behind it. Where an argument of a spliced call is such a value, the
+    // walk runs to a fixed point -- each pass reads the prior pass's `remap`,
+    // and one forward-reference level converges per pass.
     let mut guard = caller.insts.len() + 2;
+    let mut late: Vec<(ValueId, ValueId)> = Vec::new();
     // Cross-TU symbol references carried from spliced callee insts onto
     // their new caller value-ids. The symbol index is a translation-unit
     // parser symbol, valid in the caller because the callee is in the
@@ -2070,40 +2065,40 @@ pub(super) fn inline_caller(
         } = &**call;
         callees
             .get(target_pc)
-            .filter(|c| ArgPack::admits(facts[&c.ent_pc].pack, call))
+            .filter(|c| ArgPack::admits(c.facts.pack, call))
             // A call passing fewer arguments than the callee has
             // parameters (an argument-count mismatch, e.g. via a
             // macro) would leave a callee `ParamRef` with no
             // matching argument; inlining it resolves that ref to
             // NO_VALUE. Leave such a call un-inlined so the IR
             // stays well-formed.
-            .filter(|c| args.len() >= c.n_params)
+            .filter(|c| args.len() >= c.body.n_params)
             // A required tail call stays a call.
             .filter(|_| !call.must_tail)
             // A read of the call's result needs a value to map to.
-            .filter(|c| !result_read_without_value(&reads, pc, c))
+            .filter(|c| !result_read_without_value(&reads, pc, c.body))
             // An aggregate-returning callee's result slot
             // redirects to the site's return slot; without one
             // the redirect has no destination.
-            .filter(|c| c.ret_agg.is_none() || *ret_slot_local != 0)
+            .filter(|c| c.body.ret_agg.is_none() || *ret_slot_local != 0)
             // Multi-block callees, and single-block callees whose asm /
             // own-local accesses need relocation, are spliced by
             // `splice_sites` once the walk is done; the call survives
             // the walk.
-            .filter(|c| c.blocks.len() == 1 && !facts[&c.ent_pc].needs_reloc)
+            .filter(Callee::is_flat)
             .filter(|_| !over_budget.contains(&pc))
             .and_then(|c| {
-                splice_arg_addresses(&caller.insts, args, arg_aggs, c)
-                    .map(|a| (*c, a, *ret_slot_local, *target_pc))
+                splice_arg_addresses(&caller.insts, args, arg_aggs, c.body)
+                    .map(|a| (c, a, *ret_slot_local, *target_pc))
             })
     };
     // Without a site the walk would rebuild the body to change nothing.
     // A site puts at most one instruction per callee instruction in place
     // of its call, so a tape of this room never grows in the walk.
     let (mut sites, mut room) = (0usize, caller.insts.len());
-    for pc in caller.blocks.iter().flat_map(|b| b.inst_range.clone()) {
-        if let Some((callee, ..)) = flat_site(pc) {
-            (sites, room) = (sites + 1, room + callee.insts.len());
+    for call in calls {
+        if let Some((callee, ..)) = flat_site(call.pc) {
+            (sites, room) = (sites + 1, room + callee.body.insts.len());
         }
     }
     if sites > 0 {
@@ -2116,6 +2111,8 @@ pub(super) fn inline_caller(
             spliced_tls_refs.clear();
             spliced_optional.clear();
             bodies.clear();
+            late.clear();
+            let mut has_late_argument = false;
             let before = remap.clone();
             for (b, block) in caller.blocks.iter().enumerate() {
                 new_block_starts.push(tape.next());
@@ -2127,6 +2124,10 @@ pub(super) fn inline_caller(
                         .unwrap_or_default();
                     let inst = &caller.insts[old_pc as usize];
                     if let Some((callee, call_args, ret_slot, callee_pc)) = flat_site(old_pc) {
+                        let Callee {
+                            body: callee,
+                            facts,
+                        } = callee;
                         if !callee.is_always_inline {
                             spliced_optional.push(callee_pc);
                         }
@@ -2140,6 +2141,7 @@ pub(super) fn inline_caller(
                         }
                         let remapped_args: Vec<ValueId> =
                             call_args.iter().map(|&a| map_v(a, &remap)).collect();
+                        has_late_argument |= remapped_args.contains(&NO_VALUE);
                         let Inst::Call { call, .. } = inst else {
                             unreachable!("a flat site is a direct call")
                         };
@@ -2188,8 +2190,7 @@ pub(super) fn inline_caller(
                         // Parameter cells whose reads resolve to the call-site
                         // argument rather than being dropped with the rest of
                         // the cell traffic.
-                        let forwarded = &facts[&callee.ent_pc].forwarded;
-                        let live = &facts[&callee.ent_pc].live;
+                        let (forwarded, live) = (&facts.forwarded, &facts.live);
                         for ce_pc in callee_block.inst_range.start..callee_block.inst_range.end {
                             // Superseded arena entry; see the multi-block splice.
                             if !live[ce_pc as usize] {
@@ -2319,14 +2320,31 @@ pub(super) fn inline_caller(
                         };
                     } else {
                         let mut mapped = inst.clone();
-                        remap_inst_operands(&mut mapped, &remap);
-                        remap[old_pc as usize] = tape.keep(caller, old_pc, mapped);
+                        let mut is_late = false;
+                        mapped.for_each_operand_mut(|v| {
+                            let to = map_v(*v, &remap);
+                            is_late |= to == NO_VALUE && *v != NO_VALUE;
+                            *v = to;
+                        });
+                        let id = tape.keep(caller, old_pc, mapped);
+                        if is_late {
+                            late.push((id, old_pc));
+                        }
+                        remap[old_pc as usize] = id;
                     }
                 }
             }
             // No candidate matched: `remap` is the identity and the caller
             // is left unchanged below.
             if !any_change {
+                break;
+            }
+            if !has_late_argument {
+                for &(id, old) in &late {
+                    let mut mapped = caller.insts[old as usize].clone();
+                    remap_inst_operands(&mut mapped, &remap);
+                    tape.insts_mut()[id as usize] = mapped;
+                }
                 break;
             }
             // Converged once a full pass leaves `remap` unchanged; the
@@ -2341,16 +2359,15 @@ pub(super) fn inline_caller(
         }
     }
 
-    let has_multiblock_call = caller.blocks.iter().any(|b| {
-        (b.inst_range.start..b.inst_range.end).any(|pc| {
-            matches!(&caller.insts[pc as usize],
-                Inst::Call { target_pc, call: cop, .. }
-                if callees.get(target_pc).is_some_and(|c| (c.blocks.len() > 1
-                    || facts[target_pc].needs_reloc)
-                    && cop.args.len() >= c.n_params
-                    && !result_read_without_value(&reads, pc, c)
-                    && (c.ret_agg.is_none() || cop.ret_slot_local != 0)))
-        })
+    let has_multiblock_call = calls.iter().any(|call| {
+        let c = &call.callee;
+        let cop = caller.insts[call.pc as usize].call_operands();
+        !c.is_flat()
+            && !result_read_without_value(&reads, call.pc, c.body)
+            && cop.is_some_and(|cop| {
+                cop.args.len() >= c.body.n_params
+                    && (c.body.ret_agg.is_none() || cop.ret_slot_local != 0)
+            })
     });
     if !any_change && !has_multiblock_call {
         return false;
@@ -2404,7 +2421,7 @@ pub(super) fn inline_caller(
         }
     }
 
-    let spliced = splice_multi_block(caller, callees, facts, placement);
+    let spliced = splice_multi_block(caller, callees, placement);
     any_change || spliced
 }
 
@@ -2413,7 +2430,6 @@ pub(super) fn inline_caller(
 fn splice_multi_block(
     caller: &mut FunctionSsa,
     callees: &CandidateSet<'_, '_>,
-    facts: &FactsMap,
     placement: &mut SlotPlacement<'_>,
 ) -> bool {
     // The multi-block inlinable Call sites, bounded by a generous step cap to
@@ -2439,6 +2455,10 @@ fn splice_multi_block(
     // are the next round's. A site is judged on the frame the sites ahead
     // of it leave, so the rounds take the sites one rescan per splice would.
     loop {
+        let calls = candidate_calls(caller, callees);
+        if calls.iter().all(|c| c.callee.is_flat()) {
+            break;
+        }
         let reads = operand_read_mask(caller);
         // Only a caller the vector promotion runs in sheds a splice's vector
         // slots; a body bringing stack-pointer asm ends the promotion.
@@ -2446,15 +2466,14 @@ fn splice_multi_block(
             && !placement.sp_tainted.contains(&caller.ent_pc);
         let mut locals = caller.locals;
         let mut round: Vec<Site<'_>> = Vec::new();
-        for (b_idx, block) in caller.blocks.iter().enumerate() {
-            for pc in block.inst_range.start..block.inst_range.end {
-                let optional_open = steps < MAX_MULTI_BLOCK_SPLICE_STEPS;
-                if let Inst::Call { target_pc, call, .. } = &caller.insts[pc as usize]
-                    && let Some(c) = callees.get(target_pc)
+        for CandidateCall { block, pc, callee } in calls {
+            let optional_open = steps < MAX_MULTI_BLOCK_SPLICE_STEPS;
+            let Callee { body: c, facts: f } = callee;
+            if let Inst::Call { target_pc, call, .. } = &caller.insts[pc as usize]
                     && (optional_open || c.is_always_inline)
                     && (c.is_always_inline || placement.cycle_open(*target_pc))
                     && !unaffordable.contains(target_pc)
-                    && (c.blocks.len() > 1 || facts[target_pc].needs_reloc)
+                    && !callee.is_flat()
                     // The guards of the single-block path; an
                     // aggregate-returning callee also needs the site's
                     // return slot for the postfix copy.
@@ -2462,129 +2481,127 @@ fn splice_multi_block(
                     && !call.must_tail
                     && !result_read_without_value(&reads, pc, c)
                     && (c.ret_agg.is_none() || call.ret_slot_local != 0)
-                    && ArgPack::admits(facts[target_pc].pack, call)
+                    && ArgPack::admits(f.pack, call)
+            {
+                let CallOperands {
+                    arg_aggs,
+                    args,
+                    ret_slot_local,
+                    ..
+                } = &**call;
+                let cost = if promotes {
+                    f.lasting_cost
+                } else {
+                    f.frame_cost
+                };
+                // What the splice adds to the frame: nothing when its
+                // region is already large enough.
+                let needed = c.locals + f.relocated.len() as i64;
+                let key = splice_region_key(
+                    caller.ent_pc,
+                    c,
+                    placement.cyclic,
+                    placement.sp_tainted,
+                    args,
+                    &caller.insts,
+                );
+                let mut takes = SpliceFrame {
+                    key,
+                    needed,
+                    around: call.cells_around,
+                    body: f.all,
+                    ends_sharing: placement.regions.fresh && f.ends_sharing,
+                    is_mandatory: c.is_always_inline,
+                };
+                let pooled = placement.regions.pooled_locals(locals);
+                let growth = placement.regions.growth(&takes, pooled);
+                let charge = match takes.ends_sharing {
+                    true => growth,
+                    false => cost.min(growth),
+                };
+                let requested = placement.regions.requested;
+                let grown = pooled - placement.orig_locals - requested + charge;
+                let own = placement.own_cells + requested;
+                let refused = |why: &str| {
+                    #[cfg(feature = "codegen_test")]
+                    if std::env::var("BADC_LOG_INLINE").is_ok() {
+                        eprintln!(
+                            "[inline] refused callee={} in caller={}: {why}",
+                            c.name, caller.name
+                        );
+                    }
+                    #[cfg(not(feature = "codegen_test"))]
+                    let _ = why;
+                };
+                if !c.is_always_inline
+                    && charge > 0
+                    && (grown > CALLER_FRAME_ABS_SLOTS
+                        || placement.stack.exceeded(own + grown, own))
                 {
-                    let CallOperands {
-                        arg_aggs,
-                        args,
-                        ret_slot_local,
-                        ..
-                    } = &**call;
-                    let f = &facts[target_pc];
-                    let cost = if promotes {
-                        f.lasting_cost
-                    } else {
-                        f.frame_cost
-                    };
-                    // What the splice adds to the frame: nothing when its
-                    // region is already large enough.
-                    let needed = c.locals + f.relocated.len() as i64;
-                    let key = splice_region_key(
+                    refused("its frame");
+                    unaffordable.insert(*target_pc);
+                    continue;
+                }
+                // A value-form aggregate argument the splice cannot
+                // resolve to an address leaves the site out of line.
+                let Some(bound) = splice_arg_addresses(&caller.insts, args, arg_aggs, c) else {
+                    continue;
+                };
+                // The region backing the callee's relocated slots,
+                // shared across call sites when sound (see
+                // `CallerRegions`).
+                if !c.is_always_inline
+                    && let Some(room) = placement.room.as_mut()
+                {
+                    match room.checked_sub(f.emitted) {
+                        Some(left) => *room = left,
+                        None => {
+                            refused("the caller's size");
+                            continue;
+                        }
+                    }
+                }
+                let region_base = if needed > 0 {
+                    takes.key = splice_region_key(
                         caller.ent_pc,
                         c,
                         placement.cyclic,
                         placement.sp_tainted,
-                        args,
+                        &bound,
                         &caller.insts,
                     );
-                    let mut takes = SpliceFrame {
-                        key,
-                        needed,
-                        around: call.cells_around,
-                        body: f.all,
-                        ends_sharing: placement.regions.fresh && f.ends_sharing,
-                        is_mandatory: c.is_always_inline,
-                    };
-                    let pooled = placement.regions.pooled_locals(locals);
-                    let growth = placement.regions.growth(&takes, pooled);
-                    let charge = match takes.ends_sharing {
-                        true => growth,
-                        false => cost.min(growth),
-                    };
-                    let requested = placement.regions.requested;
-                    let grown = pooled - placement.orig_locals - requested + charge;
-                    let own = placement.own_cells + requested;
-                    let refused = |why: &str| {
-                        #[cfg(feature = "codegen_test")]
-                        if std::env::var("BADC_LOG_INLINE").is_ok() {
-                            eprintln!(
-                                "[inline] refused callee={} in caller={}: {why}",
-                                c.name, caller.name
-                            );
-                        }
-                        #[cfg(not(feature = "codegen_test"))]
-                        let _ = why;
-                    };
-                    if !c.is_always_inline
-                        && charge > 0
-                        && (grown > CALLER_FRAME_ABS_SLOTS
-                            || placement.stack.exceeded(own + grown, own))
-                    {
-                        refused("its frame");
-                        unaffordable.insert(*target_pc);
-                        continue;
-                    }
-                    // A value-form aggregate argument the splice cannot
-                    // resolve to an address leaves the site out of line.
-                    let Some(bound) = splice_arg_addresses(&caller.insts, args, arg_aggs, c) else {
-                        continue;
-                    };
-                    // The region backing the callee's relocated slots,
-                    // shared across call sites when sound (see
-                    // `CallerRegions`).
-                    if !c.is_always_inline
-                        && let Some(room) = placement.room.as_mut()
-                    {
-                        match room.checked_sub(f.emitted) {
-                            Some(left) => *room = left,
-                            None => {
-                                refused("the caller's size");
-                                continue;
-                            }
-                        }
-                    }
-                    let region_base = if needed > 0 {
-                        takes.key = splice_region_key(
-                            caller.ent_pc,
-                            c,
-                            placement.cyclic,
-                            placement.sp_tainted,
-                            &bound,
-                            &caller.insts,
-                        );
-                        placement.regions.place(&takes, locals)
-                    } else {
-                        locals
-                    };
-                    locals = locals.max(region_base + needed);
-                    if !c.is_always_inline {
-                        steps += 1;
-                        placement.spend_cycle(c.ent_pc);
-                    }
-                    promotes &= !(c.insts.iter().enumerate()).any(|(v, i)| {
-                        f.live[v] && matches!(i, Inst::InlineAsm { asm, .. } if asm.references_sp())
-                    });
-                    #[cfg(feature = "codegen_test")]
-                    if std::env::var("BADC_LOG_INLINE").is_ok() {
-                        eprintln!(
-                            "[inline] MULTIBLOCK splice callee={cn} ({cb} blks) into caller={n}",
-                            cn = c.name,
-                            cb = c.blocks.len(),
-                            n = caller.name
-                        );
-                    }
-                    round.push(Site {
-                        block: b_idx,
-                        call_pc: pc,
-                        callee: Callee { body: c, facts: f },
-                        args: bound,
-                        pack: ArgPack::at(call),
-                        ret_slot: *ret_slot_local,
-                        region_base,
-                        on_panic: call.on_panic,
-                        around: call.cells_around + f.own.chain,
-                    });
+                    placement.regions.place(&takes, locals)
+                } else {
+                    locals
+                };
+                locals = locals.max(region_base + needed);
+                if !c.is_always_inline {
+                    steps += 1;
+                    placement.spend_cycle(c.ent_pc);
                 }
+                promotes &= !(c.insts.iter().enumerate()).any(|(v, i)| {
+                    f.live[v] && matches!(i, Inst::InlineAsm { asm, .. } if asm.references_sp())
+                });
+                #[cfg(feature = "codegen_test")]
+                if std::env::var("BADC_LOG_INLINE").is_ok() {
+                    eprintln!(
+                        "[inline] MULTIBLOCK splice callee={cn} ({cb} blks) into caller={n}",
+                        cn = c.name,
+                        cb = c.blocks.len(),
+                        n = caller.name
+                    );
+                }
+                round.push(Site {
+                    block,
+                    call_pc: pc,
+                    callee,
+                    args: bound,
+                    pack: ArgPack::at(call),
+                    ret_slot: *ret_slot_local,
+                    region_base,
+                    on_panic: call.on_panic,
+                    around: call.cells_around + f.own.chain,
+                });
             }
         }
         if round.is_empty() {

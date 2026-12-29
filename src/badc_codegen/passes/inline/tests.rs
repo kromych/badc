@@ -3685,6 +3685,87 @@ fn a_spliced_block_takes_over_the_cleanup_of_a_call_with_unused_parts() {
     assert!(matches!(last, Some(Inst::Call { target_pc: 30, .. })));
 }
 
+/// The records of functions that call `calls`, of the components `comps`. All
+/// but the first are internal.
+fn records(calls: &[&[usize]], comps: &[usize]) -> Vec<Record> {
+    let record = |((i, calls), &comp): ((usize, &&[usize]), &usize)| Record {
+        origin: Origin {
+            has_all_sites: i != 0,
+            locals: 0,
+            own: FrameUse::default(),
+            insts: 1,
+            comp,
+        },
+        state: CallerState::default(),
+        known: Known {
+            targets: Some(calls.to_vec()),
+            ..Default::default()
+        },
+        offer: None,
+    };
+    calls.iter().enumerate().zip(comps).map(record).collect()
+}
+
+/// A caller reads the bodies of what it calls and of what these call. A change
+/// of a function on a cycle is one for all on it, and an edge against the order
+/// of the components tells nothing.
+#[test]
+fn a_body_is_new_to_the_callers_of_its_callers() {
+    let calls: [&[usize]; 9] = [
+        &[11],
+        &[12, 13],
+        &[13],
+        &[],
+        &[15],
+        &[14],
+        &[13, 17],
+        &[13],
+        &[10],
+    ];
+    let mut funcs: Vec<FunctionSsa> = (10..19).map(leaf).collect();
+    let mut records = records(&calls, &[7, 6, 5, 4, 3, 3, 2, 1, 0]);
+    for (record, (f, since)) in
+        (records.iter_mut()).zip(funcs.iter_mut().zip([1, 1, 3, 2, 1, 4, 1, 1, 1]))
+    {
+        let (body, facts) = (f.body_key(), callee_facts(f));
+        record.offer = Some(Offer { body, facts, since });
+    }
+    let indices = Indices::new(&funcs);
+    let last = |admitted: [bool; 9]| {
+        let candidates = Candidates {
+            indices: &indices,
+            admitted: &admitted,
+        };
+        candidates.last_changes(9, &records)
+    };
+    assert_eq!(last([true; 9])[..6], [3, 3, 3, 2, 4, 4]);
+    assert_eq!(last([true; 9])[6..], [9, 9, 9]);
+    // Nothing goes on in the calls of a function that is no candidate.
+    let mut admitted = [true; 9];
+    admitted[2] = false;
+    assert_eq!(last(admitted)[..2], [2, 2]);
+}
+
+/// A function in a section of its own is not spliced into one outside of it.
+/// The next round, which another function needs, has nothing new for that one.
+#[test]
+fn a_round_leaves_a_caller_alone_that_it_has_nothing_new_for() {
+    let calls = |f: &FunctionSsa| f.insts.iter().any(|i| matches!(i, Inst::Call { .. }));
+    let entries = |callers: usize| {
+        let placed = FunctionSsa {
+            section: Some("placed".into()),
+            ..leaf_callee(1)
+        };
+        let mut funcs = alloc::vec![placed, leaf_callee(2), driver(3, &[2])];
+        funcs.extend((0..callers).map(|i| driver(4 + i, &[1])));
+        crate::badc_codegen::ssa::thread_state::count(|w| w.inline_candidate_entries = 0);
+        run(&mut funcs, 64, Target::LinuxX64.abi(), &BTreeMap::new());
+        assert!(!calls(&funcs[2]) && funcs[3..].iter().all(calls));
+        crate::badc_codegen::ssa::thread_state::work().inline_candidate_entries
+    };
+    assert_eq!((entries(0), entries(1)), (1, 2));
+}
+
 /// A round goes from the callers to what they call. A caller reads the bodies
 /// of its callees, and of theirs. A callee that it leaves without a site goes
 /// instead of being rewritten, and so does what only that one called. Callers
@@ -3693,28 +3774,20 @@ fn a_spliced_block_takes_over_the_cleanup_of_a_call_with_unused_parts() {
 fn a_round_goes_from_the_callers_to_what_they_call() {
     let calls: [&[usize]; 6] = [&[11], &[12], &[13], &[], &[15], &[14, 13]];
     let mut funcs: Vec<FunctionSsa> = (10..16).map(leaf).collect();
-    let mut records: Vec<Record> = (calls.iter().enumerate())
-        .map(|(i, calls)| Record {
-            origin: Origin {
-                has_all_sites: i != 0,
-                locals: 0,
-                own: FrameUse::default(),
-                insts: 1,
-                comp: 0,
-            },
-            state: CallerState::default(),
-            known: Known {
-                targets: Some(calls.to_vec()),
-                ..Default::default()
-            },
-        })
-        .collect();
+    let mut records = records(&calls, &[0; 6]);
     let indices = Indices::new(&funcs);
     let waits = calls.iter().map(|calls| !calls.is_empty()).collect();
     let sites = alloc::vec![0, 1, 1, 2, 1, 1];
-    let mut schedule = Schedule::new(&records, waits, sites, &[true; 6], &indices);
+    let candidates = Candidates {
+        indices: &indices,
+        admitted: &[true; 6],
+    };
+    let mut schedule = Schedule::new(&records, waits, sites, candidates);
     assert_eq!(schedule.next(), [0]);
-    assert_eq!(schedule.read_in(&[0], &records), BTreeSet::from([1, 2, 3]));
+    assert_eq!(
+        candidates.read_by(&[0], &records),
+        BTreeSet::from([1, 2, 3])
+    );
     // 10 takes the bodies of 11 and 12, and is left with the call of 13.
     schedule.done(0, &[11]);
     assert_eq!(schedule.replace(&[11], &[13]), [1]);

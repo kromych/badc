@@ -468,16 +468,10 @@ impl<'a> FnAnalyzer<'a> {
                 if self.sema.reported_since(cp) {
                     return self.void_expr(span);
                 }
-                // A later integer coercion depends on the value *after*
-                // the sign bit has been reinterpreted at the given width.
-                if matches!(
-                    self.sema.types.get(v.ty),
-                    TypeKind::Int { .. } | TypeKind::Float { .. }
-                ) && matches!(
-                    self.sema.types.get(dst),
-                    TypeKind::Int { .. } | TypeKind::Float { .. }
-                ) && let Some(value) = self.known_operand(&v)
-                    && !matches!(value.val, ComptimeVal::Undef)
+                // The bits of a known operand are known, and a later coercion
+                // depends on their value.
+                if let Some(value) = self.known_operand(&v)
+                    && !value.val.holds_undef()
                 {
                     let result = self.sema.comptime_bitcast(value, dst);
                     return Self::after_operand(v, self.folded_operand(result, span));

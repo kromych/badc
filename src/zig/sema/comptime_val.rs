@@ -271,20 +271,31 @@ impl ComptimeVal {
     /// Whether the value holds a run-time value, directly or through a
     /// constant pointer or an aggregate.
     pub fn holds_runtime(&self) -> bool {
-        match self {
-            ComptimeVal::RuntimeValue => true,
-            ComptimeVal::Ptr(ComptimePtr::Const { val, .. })
-            | ComptimeVal::Slice {
-                ptr: ComptimePtr::Const { val, .. },
-                ..
-            } => val.holds_runtime(),
-            ComptimeVal::Array(vs) | ComptimeVal::Vector(vs) | ComptimeVal::Struct(vs) => {
-                vs.iter().any(Self::holds_runtime)
+        self.holds(|v| matches!(v, ComptimeVal::RuntimeValue))
+    }
+
+    /// Whether the value or a part of it is undefined.
+    pub fn holds_undef(&self) -> bool {
+        self.holds(|v| matches!(v, ComptimeVal::Undef))
+    }
+
+    /// Whether `test` is true of the value, of a part of it, or of what a
+    /// constant pointer in it points to.
+    fn holds(&self, test: fn(&Self) -> bool) -> bool {
+        test(self)
+            || match self {
+                ComptimeVal::Ptr(ComptimePtr::Const { val, .. })
+                | ComptimeVal::Slice {
+                    ptr: ComptimePtr::Const { val, .. },
+                    ..
+                } => val.holds(test),
+                ComptimeVal::Array(vs) | ComptimeVal::Vector(vs) | ComptimeVal::Struct(vs) => {
+                    vs.iter().any(|v| v.holds(test))
+                }
+                ComptimeVal::Optional(Some(v)) | ComptimeVal::ErrorUnion(Ok(v)) => v.holds(test),
+                ComptimeVal::Union { payload, .. } => payload.holds(test),
+                _ => false,
             }
-            ComptimeVal::Optional(Some(v)) | ComptimeVal::ErrorUnion(Ok(v)) => v.holds_runtime(),
-            ComptimeVal::Union { payload, .. } => payload.holds_runtime(),
-            _ => false,
-        }
     }
 
     pub fn to_key(&self) -> ComptimeKey {

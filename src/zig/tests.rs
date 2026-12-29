@@ -16185,6 +16185,29 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// The bits of a known operand are known, so a run-time operand of another
+/// type gives the result type of the operation.
+#[test]
+fn a_bit_cast_of_a_known_operand_is_known() {
+    let src = r#"
+const P = packed struct(u32) { a: bool = false, b: bool = false, c: u30 = 0 };
+const std = @import("std");
+var i: i32 = 5;
+pub fn main() u8 {
+    const flags = i | @as(u32, @bitCast(P{ .b = true }));
+    if (@TypeOf(flags) != i32 or flags != 7) return 1;
+    const bytes = i + @as(u32, @bitCast([4]u8{ 1, 1, 0, 0 }));
+    if (@TypeOf(bytes) != i32 or bytes != 262) return 2;
+    const p: P = @bitCast(@as(u32, 6));
+    if (!p.b or p.a or p.c != 1) return 3;
+    const q: [2]u16 = @bitCast(P{ .a = true, .c = 1 << 14 });
+    if (q[0] != 1 or q[1] != 1) return 4;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// A packed struct has the size and alignment of its integer, also past 128
 /// bits. An `f80` or `f128` without a C type (`compilerRtFloatAbi`) has the
 /// alignment of its 64-bit halves.

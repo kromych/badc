@@ -809,78 +809,44 @@ pub mod os {
                 }
             }
 
-            #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-            pub struct InvalidHandleError;
-            impl crate::fmt::Display for InvalidHandleError {
-                fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-                    f.write_str("invalid handle")
-                }
-            }
-            impl crate::error::Error for InvalidHandleError {}
-
-            #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-            pub struct NullHandleError;
-            impl crate::fmt::Display for NullHandleError {
-                fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-                    f.write_str("null handle")
-                }
-            }
-            impl crate::error::Error for NullHandleError {}
-
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct HandleOrInvalid {
-                handle: RawHandle,
-            }
-            impl FromRawHandle for HandleOrInvalid {
-                unsafe fn from_raw_handle(handle: RawHandle) -> HandleOrInvalid {
-                    HandleOrInvalid { handle }
-                }
-            }
-            impl crate::convert::TryFrom<HandleOrInvalid> for OwnedHandle {
-                type Error = InvalidHandleError;
-                fn try_from(h: HandleOrInvalid) -> crate::result::Result<OwnedHandle, InvalidHandleError> {
-                    let raw = h.handle;
-                    crate::mem::forget(h);
-                    if (raw as isize) == -1 {
-                        crate::result::Result::Err(InvalidHandleError)
-                    } else {
-                        crate::result::Result::Ok(OwnedHandle { handle: raw })
+            // Results of functions of Windows, some of which have another value than others for "none".
+            macro_rules! results {
+                ($($name:ident, $error:ident, $none:expr, $message:literal;)*) => { $(
+                    #[derive(Debug)]
+                    #[repr(transparent)]
+                    pub struct $name(RawHandle);
+                    impl $name {
+                        pub unsafe fn from_raw_handle(handle: RawHandle) -> Self { Self(handle) }
                     }
-                }
-            }
-            impl crate::convert::From<OwnedHandle> for HandleOrInvalid {
-                fn from(h: OwnedHandle) -> HandleOrInvalid {
-                    HandleOrInvalid { handle: h.into_raw_handle() }
-                }
-            }
-
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct HandleOrNull {
-                handle: RawHandle,
-            }
-            impl FromRawHandle for HandleOrNull {
-                unsafe fn from_raw_handle(handle: RawHandle) -> HandleOrNull {
-                    HandleOrNull { handle }
-                }
-            }
-            impl crate::convert::TryFrom<HandleOrNull> for OwnedHandle {
-                type Error = NullHandleError;
-                fn try_from(h: HandleOrNull) -> crate::result::Result<OwnedHandle, NullHandleError> {
-                    let raw = h.handle;
-                    crate::mem::forget(h);
-                    if (raw as usize) == 0 {
-                        crate::result::Result::Err(NullHandleError)
-                    } else {
-                        crate::result::Result::Ok(OwnedHandle { handle: raw })
+                    impl TryFrom<$name> for OwnedHandle {
+                        type Error = $error;
+                        fn try_from(result: $name) -> Result<Self, $error> {
+                            let handle = crate::mem::ManuallyDrop::new(result).0;
+                            if handle.addr() == $none { Err($error(())) } else { Ok(Self { handle }) }
+                        }
                     }
-                }
+                    impl Drop for $name {
+                        fn drop(&mut self) {
+                            if self.0.addr() != $none {
+                                unsafe { __win_close_handle(self.0) };
+                            }
+                        }
+                    }
+                    #[derive(Debug, Clone, PartialEq, Eq)]
+                    pub struct $error(());
+                    impl crate::fmt::Display for $error {
+                        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+                            f.pad($message)
+                        }
+                    }
+                    impl crate::error::Error for $error {}
+                )* };
             }
-            impl crate::convert::From<OwnedHandle> for HandleOrNull {
-                fn from(h: OwnedHandle) -> HandleOrNull {
-                    HandleOrNull { handle: h.into_raw_handle() }
-                }
+            results! {
+                HandleOrNull, NullHandleError, 0,
+                    "A HandleOrNull could not be converted to a handle because it was null";
+                HandleOrInvalid, InvalidHandleError, usize::MAX,
+                    "A HandleOrInvalid could not be converted to a handle because it was INVALID_HANDLE_VALUE";
             }
 
             pub trait AsHandle {

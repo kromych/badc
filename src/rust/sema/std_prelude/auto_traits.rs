@@ -83,7 +83,16 @@ mod __std_auto_traits {
         crate::os::windows::io::HandleOrNull, crate::os::windows::io::HandleOrInvalid,
     }
     never! {
-        UnwindSafe for crate::sync::Barrier, crate::thread::Scope<'_, '_>;
+        UnwindSafe for crate::thread::Scope<'_, '_>;
+    }
+    // The reference has another condition variable there.
+    #[cfg(target_os = "macos")]
+    never! {
+        UnwindSafe for crate::sync::Barrier;
+    }
+    #[cfg(not(target_os = "macos"))]
+    always! {
+        UnwindSafe for crate::sync::Barrier;
     }
     always! {
         UnwindSafe for crate::sync::Condvar, crate::sync::Once;

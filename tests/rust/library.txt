@@ -2229,3 +2229,57 @@ true 0 "" Some("")
 EncodeWide([0xD83D, 0xDE00, '\'', '\n']) (2, Some(12))
 Some(55357) (2, Some(5))
 true
+== handles of Windows own what a function returns
+#[cfg(windows)]
+fn main() {
+    use std::ffi::c_void;
+    use std::os::windows::io::{
+        AsHandle, AsRawHandle, FromRawHandle, HandleOrInvalid, HandleOrNull, OwnedHandle,
+    };
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateEventW(a: *const c_void, manual: i32, set: i32, name: *const u16) -> HandleOrNull;
+        fn GetHandleInformation(handle: *mut c_void, flags: *mut u32) -> i32;
+        fn GetExitCodeThread(thread: *mut c_void, code: *mut u32) -> i32;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+    }
+    let is_open = |handle| unsafe { GetHandleInformation(handle, &mut 0) != 0 };
+    let event = || unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+    let owned = OwnedHandle::try_from(event()).unwrap();
+    let raw = owned.as_raw_handle();
+    print!("{} ", is_open(raw));
+    drop(owned);
+    println!("{}", is_open(raw));
+    // A result that nothing takes closes its handle, too.
+    let raw = std::mem::ManuallyDrop::new(OwnedHandle::try_from(event()).unwrap()).as_raw_handle();
+    let result = unsafe { HandleOrInvalid::from_raw_handle(raw) };
+    print!("{} ", is_open(raw));
+    drop(result);
+    println!("{}", is_open(raw));
+
+    let none = unsafe { HandleOrNull::from_raw_handle(std::ptr::null_mut()) };
+    println!("{}", OwnedHandle::try_from(none).unwrap_err());
+    let none = unsafe { HandleOrInvalid::from_raw_handle(-1_isize as *mut c_void) };
+    println!("{:?}", OwnedHandle::try_from(none).unwrap_err());
+
+    let thread = std::thread::spawn(|| 5);
+    println!("{}", thread.as_handle().as_raw_handle() == thread.as_raw_handle());
+    let thread = OwnedHandle::from(thread);
+    let mut code = 7;
+    let ended = unsafe { WaitForSingleObject(thread.as_raw_handle(), 60_000) };
+    let known = unsafe { GetExitCodeThread(thread.as_raw_handle(), &mut code) };
+    println!("{ended} {known} {code}");
+}
+#[cfg(not(windows))]
+fn main() {
+    println!("true false\ntrue false");
+    println!("A HandleOrNull could not be converted to a handle because it was null");
+    println!("InvalidHandleError(())\ntrue\n0 1 0");
+}
+-- prints
+true false
+true false
+A HandleOrNull could not be converted to a handle because it was null
+InvalidHandleError(())
+true
+0 1 0

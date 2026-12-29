@@ -435,6 +435,19 @@ pub mod thread {
             self.__into_id().cast()
         }
     }
+    #[cfg(windows)]
+    impl<T> crate::os::windows::io::AsHandle for JoinHandle<T> {
+        fn as_handle(&self) -> crate::os::windows::io::BorrowedHandle<'_> {
+            unsafe { crate::os::windows::io::BorrowedHandle::borrow_raw(self.__id().cast()) }
+        }
+    }
+    #[cfg(windows)]
+    impl<T> From<JoinHandle<T>> for crate::os::windows::io::OwnedHandle {
+        fn from(thread: JoinHandle<T>) -> Self {
+            use crate::os::windows::io::{FromRawHandle, IntoRawHandle};
+            unsafe { Self::from_raw_handle(thread.into_raw_handle()) }
+        }
+    }
     impl<T> fmt::Debug for JoinHandle<T> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.debug_struct("JoinHandle").finish_non_exhaustive()

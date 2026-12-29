@@ -51,6 +51,7 @@ CHECKS = [
     ["scripts/shape_fuzz.py", "--self-test"],
     ["scripts/rust_fuzz.py", "--self-test"],
     ["scripts/rust_library.py", "--self-test"],
+    ["scripts/rust_std_tests.py", "--self-test"],
     ["scripts/zig_fuzz.py", "--self-test"],
     ["scripts/c_reduce.py", "--self-test"],
     ["scripts/fortran_format_diff.py", "--self-test"],

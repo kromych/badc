@@ -355,6 +355,22 @@ when the library or the version that it follows changes. The test
 `the_whole_library_passes_the_checks_for_each_target` has every function of the
 library checked, used or not.
 
+### The tests and the examples of std
+
+```sh
+python3 scripts/rust_std_tests.py --badc target/release/badc --rustc "rustc +1.100.1"
+```
+
+`scripts/rust_std_tests.py` runs what std has to test itself with the bundled library.
+`tests` makes a program of each file of the crates `alloctests` and `coretests`, which are
+in the sources of std. Many of these tests need a nightly compiler, so an item with an error
+is taken out, until the rest compiles. `examples` compiles the examples in std's
+documentation that need no feature, and runs those that std runs. The tool reports a
+test that fails, an example that does not do what the documentation says, and an item
+that was taken out though std has what it lacks without a feature. `KNOWN` in the tool
+has what fails for another reason than an error of badc. The script needs the components
+`rust-src` and `rust-docs`, and takes about six minutes. Run it when the library changes.
+
 ### Zig programs
 
 ```sh

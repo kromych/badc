@@ -456,6 +456,40 @@ fn an_argument_read_again_is_weighed_as_one_read() {
     assert_eq!(calls_left(5, true), 0);
 }
 
+/// The inliner runs again for a callee whose size is now within its bound as
+/// the inliner weighs it, though more instructions than that are left.
+#[test]
+fn a_callee_that_shrank_is_weighed_as_its_calls_would_be() {
+    let shrank = |prev: usize, apart: bool| {
+        let access = |disp| Inst::Load {
+            addr: 1,
+            disp,
+            kind: LoadKind::I64,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        };
+        // The sum of 20 reads, of one place or of places apart.
+        let mut body = alloc::vec![param(0), plus(0, 0)];
+        let mut sum = 0;
+        for i in 0..20 {
+            let at = body.len() as ValueId;
+            body.extend([access(if apart { 8 * i } else { 0 }), plus(sum, at)]);
+            sum = at + 1;
+        }
+        let end = body.len() as u32;
+        let callee = function(100, 1, body, &[(0..end, Terminator::Return(Some(sum)))]);
+        let insts = alloc::vec![param(0), call_with(100, &[0])];
+        let caller = function(1, 1, insts, &[(0..2, Terminator::Return(Some(1)))]);
+        let sizes = BTreeMap::from([(1, 3), (100, prev)]);
+        direct_call_participant_shrank(&[caller, callee], &sizes, &BTreeMap::new(), 32)
+    };
+    assert!(shrank(90, false));
+    // It had that size before, or has it still.
+    assert!(!shrank(30, false));
+    assert!(!shrank(90, true));
+}
+
 /// A call-free (pooled) callee spliced at 8 sites grows the caller's
 /// frame by one region, not one per site.
 #[test]

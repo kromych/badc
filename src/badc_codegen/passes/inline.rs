@@ -1312,8 +1312,9 @@ pub(crate) fn emitted_inst_count(func: &FunctionSsa) -> usize {
     emitted_over(func, &live_inst_mask(func))
 }
 
-/// Whether folding shrank a direct callee into its [`body_cap`] or brought an
-/// over-budget direct caller back inside [`CALLER_INST_BUDGET`].
+/// Whether folding shrank a direct callee into its [`body_cap`], as
+/// [`emitted_after_cleanup`] counts it, or brought an over-budget direct caller
+/// back inside [`CALLER_INST_BUDGET`].
 pub(crate) fn direct_call_participant_shrank(
     funcs: &[FunctionSsa],
     prev_sizes: &BTreeMap<usize, usize>,
@@ -1345,7 +1346,7 @@ pub(crate) fn direct_call_participant_shrank(
         };
         let callee_crossed = callees.contains(&f.ent_pc) && {
             let bound = body_cap(f, cap);
-            prev > bound && emitted_inst_count(f) <= bound
+            prev > bound && emitted_after_cleanup(f, emitted_inst_count(f), bound) <= bound
         };
         let caller_crossed = callers.contains(&f.ent_pc) && {
             let limit = baseline

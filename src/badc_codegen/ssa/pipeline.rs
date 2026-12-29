@@ -1649,13 +1649,15 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
         );
     }
     if cx.native.inline_cap > 0 {
-        let shrank = inline::direct_call_participant_shrank(
-            funcs,
-            &cx.post_inline_sizes,
-            &cx.inline_baseline,
-            cx.native.inline_cap,
-        );
-        if !touched.is_empty() || cx.devirtualized || shrank {
+        let shrank = || {
+            inline::direct_call_participant_shrank(
+                funcs,
+                &cx.post_inline_sizes,
+                &cx.inline_baseline,
+                cx.native.inline_cap,
+            )
+        };
+        if !touched.is_empty() || cx.devirtualized || shrank() {
             let before: BTreeMap<usize, crate::badc_codegen::ir::BodyKey> =
                 funcs.iter().map(|f| (f.ent_pc, f.body_key())).collect();
             cx.inline(funcs, false);

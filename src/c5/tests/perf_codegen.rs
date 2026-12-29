@@ -13717,6 +13717,28 @@ fn slp_weighs_what_a_wide_vector_of_values_costs() {
     assert!(!dump.contains("bytes=32"), "{dump}");
 }
 
+/// Of two writes to one place in a block, each pairs with the write beside it that
+/// is nearest. The read through `q` keeps both, as it may be of `a`.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn slp_pairs_each_of_two_writes_to_a_place() {
+    const SRC: &str = "double twice(double *a, const double *restrict d, const double *q, double m) {\n\
+    a[0] += d[0] * m; a[1] += d[1] * m;\n\
+    double s = *q;\n\
+    a[0] += d[2] * m; a[1] += d[3] * m;\n\
+    return s;\n\
+}\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let dump = ssa_dump_for(SRC, "twice", target, true);
+        let stores = |kind: &str| {
+            let is_store = |l: &&str| l.contains("Store {") && l.contains(kind);
+            dump.lines().filter(is_store).count()
+        };
+        assert_eq!(stores("kind=V128"), 2, "{target:?}\n{dump}");
+        assert_eq!(stores("kind=F64"), 0, "{target:?}\n{dump}");
+    }
+}
+
 /// End-to-end execution check for SLP across `double`, `float`, `int`,
 /// narrow `short` C integer promotion (`(a + b) >> 3`), and intervening
 /// aliasing stores.

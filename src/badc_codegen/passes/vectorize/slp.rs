@@ -576,6 +576,15 @@ fn collect_store_seeds(ctx: &mut BlockCtx<'_, '_>) -> Vec<StoreSeed> {
         });
     }
 
+    // The free store at `off` that is nearest to the store `to`: a block can write
+    // one location more than once.
+    let nearest = |list: &[ScalarStore], used: &[bool], off: i64, to: ValueId| {
+        let at = list.partition_point(|s| (s.off, s.id) < (off, to));
+        let is_near = |&i: &usize| list[i].off == off && list[i].id.abs_diff(to) <= MAX_STORE_SPAN;
+        let ahead = (0..at).rev().take_while(is_near).find(|&i| !used[i]);
+        let behind = (at..list.len()).take_while(is_near).find(|&i| !used[i]);
+        (ahead.into_iter().chain(behind)).min_by_key(|&i| list[i].id.abs_diff(to))
+    };
     let mut seeds = Vec::new();
     for ((base, lane), mut list) in groups {
         let elem_w = i64::from(lane.bytes());
@@ -590,49 +599,41 @@ fn collect_store_seeds(ctx: &mut BlockCtx<'_, '_>) -> Vec<StoreSeed> {
             if vf < 2 || list.len() < vf {
                 continue;
             }
-            let mut i = 0;
-            while i + vf <= list.len() {
-                if (i..i + vf).any(|k| used[k]) {
-                    i += 1;
-                    continue;
-                }
-                let base_off = list[i].off;
-                let Ok(disp32) = i32::try_from(base_off) else {
-                    i += 1;
+            for i in 0..list.len() {
+                let first = list[i];
+                let Ok(disp32) = i32::try_from(first.off) else {
                     continue;
                 };
-                if !(0..vf).all(|k| list[i + k].off == base_off + (k as i64) * elem_w) {
-                    i += 1;
+                let lanes = (0..vf as i64).map(|k| match k {
+                    0 => Some(i).filter(|&i| !used[i]),
+                    _ => nearest(&list, &used, first.off.checked_add(k * elem_w)?, first.id),
+                });
+                let Some(lanes) = lanes.collect::<Option<Vec<usize>>>() else {
                     continue;
-                }
-                let min_id = (0..vf).map(|k| list[i + k].id).min().unwrap();
-                let max_id = (0..vf).map(|k| list[i + k].id).max().unwrap();
+                };
+                let stores: Vec<ValueId> = lanes.iter().map(|&k| list[k].id).collect();
+                let values: Vec<ValueId> = lanes.iter().map(|&k| list[k].value).collect();
+                let min_id = stores.iter().copied().min().unwrap_or(first.id);
+                let max_id = stores.iter().copied().max().unwrap_or(first.id);
                 if max_id - min_id > MAX_STORE_SPAN {
-                    i += 1;
                     continue;
                 }
-                let a0 = if list[i].align == 0 {
-                    lane.bytes()
-                } else {
-                    list[i].align
+                let a0 = match first.align {
+                    0 => lane.bytes(),
+                    align => align,
                 };
                 if ctx.opts.strict_align && a0 < vec_bytes {
-                    i += 1;
                     continue;
                 }
                 if vf == 2 && has_unaligned_elem_stride(ctx.func, base, vec_bytes) {
-                    i += 1;
                     continue;
                 }
                 let align = if a0 >= vec_bytes { 0 } else { a0 };
-                let stores: Vec<ValueId> = (0..vf).map(|k| list[i + k].id).collect();
-                let values: Vec<ValueId> = (0..vf).map(|k| list[i + k].value).collect();
                 if ctx.avail_pos(base) > max_id || !ctx.can_sink_stores(&stores, max_id) {
-                    i += 1;
                     continue;
                 }
-                for u in &mut used[i..i + vf] {
-                    *u = true;
+                for k in lanes {
+                    used[k] = true;
                 }
                 seeds.push(StoreSeed {
                     stores,
@@ -644,7 +645,6 @@ fn collect_store_seeds(ctx: &mut BlockCtx<'_, '_>) -> Vec<StoreSeed> {
                     align,
                     pos_store: max_id,
                 });
-                i += vf;
             }
         }
     }

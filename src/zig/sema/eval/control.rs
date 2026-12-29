@@ -783,13 +783,14 @@ impl Sema {
     }
 
     /// The type of a `switch` in an `@TypeOf` operand, on an operand `cond`
-    /// that only the run time knows: the peer type of its prongs.
+    /// that only the run time knows and that `held` holds: the peer type of
+    /// its prongs.
     fn typeof_prongs(
         &mut self,
         EvalSite { file, cid, span }: EvalSite,
         frame: &mut EvalFrame,
         (prongs, checked): (&[SwitchProng], &[CheckedProng]),
-        cond: &TypedComptime,
+        (cond, held): (&TypedComptime, &HeldOperand),
         rl: &ResultLoc,
     ) -> EvalFlow {
         let mut results = Vec::new();
@@ -800,8 +801,7 @@ impl Sema {
                 let mut captured = Vec::new();
                 if let Some(cap) = prong.capture.as_ref().filter(named) {
                     let at = (checked, index);
-                    let held = HeldOperand::TEMPORARY;
-                    let v = self.switch_payload(file, held, at, prong, &operand);
+                    let v = self.switch_payload(file, held.clone(), at, prong, &operand);
                     captured.push((cap.name.clone(), v));
                 }
                 if let Some(cap) = prong.tag_capture.as_ref().filter(named) {
@@ -1150,7 +1150,7 @@ impl Sema {
         if frame.mode.type_only && matches!(cur_cond.val, ComptimeVal::RuntimeValue) {
             frame.enter(label, false);
             let arms = (prongs, checked.as_slice());
-            let flow = self.typeof_prongs(site, frame, arms, &cur_cond, rl);
+            let flow = self.typeof_prongs(site, frame, arms, (&cur_cond, &held), rl);
             return self.with_breaks(file, frame, cond_expr, flow, rl);
         }
         let arms = (prongs, checked.as_slice());

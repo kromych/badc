@@ -16135,6 +16135,37 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// The base of an unwrapped part is taken in place, too, and a `|*x|` capture
+/// of a `switch` in an `@TypeOf` operand has the attributes of its operand.
+#[test]
+fn a_part_of_an_unwrapped_operand_is_taken_in_place() {
+    let src = r#"
+const E = error{Gone};
+const U = union(enum) { x: u8, y: u64 };
+const C = struct { o: ?u32 = 4, r: E!u32 = 5, u: U = .{ .y = 6 } };
+var v: C align(16) = .{};
+var w: C = .{};
+var rv: E!C = .{};
+var i: usize = 1;
+const k: C = .{};
+fn run() E!u8 {
+    const a = &((try rv).o orelse unreachable);
+    const b = &((if (i == 1) v else w).r catch unreachable);
+    const c = &((rv catch k).u);
+    if (@TypeOf(a) != *u32 or @TypeOf(b) != *u32 or @TypeOf(c) != *const U) return 1;
+    a.* += 1;
+    b.* += 1;
+    if ((rv catch k).o.? != 5 or (v.r catch 0) != 6 or (w.r catch 0) != 5) return 2;
+    if (@TypeOf(switch (w.u) { .x => unreachable, .y => |*q| q }) != *u64) return 3;
+    if (@TypeOf(switch ((rv catch v).u) { .x => unreachable, .y => |*q| q }) != *u64) return 4;
+    if (@TypeOf(switch (k.u) { .x => unreachable, .y => |*q| q }) != *const u64) return 5;
+    return 0;
+}
+pub fn main() u8 { return run() catch 9; }
+"#;
+    run_zig_both(src, 0);
+}
+
 /// The safe modes check a C pointer for null where it coerces to `*T`, also when
 /// `T` is used through pointers only and nothing else has resolved its layout.
 #[test]

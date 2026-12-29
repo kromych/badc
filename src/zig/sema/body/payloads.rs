@@ -304,23 +304,6 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// The place an unwrap under `&` reads: `place_expr` itself, or what the
-    /// pointer of a nested unwrap points to.
-    fn check_unwrap_place(&mut self, place_expr: ExprId, span: Span) -> HirExpr {
-        let Some(ptr) = self.check_addr_of_unwrap(place_expr, span) else {
-            return self.check_expr(place_expr, None);
-        };
-        let ty = match self.sema.types.get(ptr.ty) {
-            TypeKind::Pointer(p) => p.child,
-            _ => return ptr,
-        };
-        HirExpr {
-            kind: HirExprKind::Deref(Box::new(ptr)),
-            ty,
-            span,
-        }
-    }
-
     /// `&(place catch |capture| rhs)` or `&(place orelse rhs)`: a pointer into
     /// the payload at `place` while it holds one, else to the handler's value,
     /// as Zig takes the operand of `catch` and `orelse` by reference under `&`.
@@ -331,7 +314,7 @@ impl<'a> FnAnalyzer<'a> {
         rhs_expr: ExprId,
         span: Span,
     ) -> Option<HirExpr> {
-        let place = self.check_unwrap_place(place_expr, span);
+        let place = self.check_captured(place_expr, true);
         let (payload_ty, is_eu, err_ty) = match self.sema.types.get(place.ty) {
             TypeKind::ErrorUnion { err, payload } => (*payload, true, *err),
             TypeKind::Optional(c) => (*c, false, TypeId::ANYERROR),
@@ -470,7 +453,7 @@ impl<'a> FnAnalyzer<'a> {
     /// `&(try place)`: the address of the payload of the error union at `place`,
     /// which the check reads through a pointer rather than a copy.
     fn check_addr_of_try_place(&mut self, place_expr: ExprId, span: Span) -> Option<HirExpr> {
-        let place = self.check_unwrap_place(place_expr, span);
+        let place = self.check_captured(place_expr, true);
         if !matches!(self.sema.types.get(place.ty), TypeKind::ErrorUnion { .. }) {
             return None;
         }

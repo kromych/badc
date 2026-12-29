@@ -1248,6 +1248,23 @@ impl Loaded {
     pub(super) fn stop(&self) {
         drain_jit_atexit_chain();
     }
+
+    /// Unmap a program that has ended. One that can go on in a thread or in a
+    /// call by the system ([`GOES_ON`]) keeps its memory, and its libraries
+    /// stay loaded: nothing says when its last thread has left it.
+    fn end(self) {
+        if !self.bound.iter().any(|unit| unit.got.goes_on.get()) {
+            return;
+        }
+        for unit in self.bound {
+            core::mem::forget(unit.got);
+        }
+        for PlacedUnit { code, data, .. } in self.placed {
+            #[cfg(target_os = "windows")]
+            handlers::release(code.ptr as usize, code.ptr as usize + code.len);
+            core::mem::forget((code, data));
+        }
+    }
 }
 
 fn jit_run_inner(
@@ -1286,14 +1303,16 @@ fn jit_run_inner(
     // native binary would. Windows keeps the in-thread call: it
     // has no concurrent native-fixture parity harness pressuring
     // the same thread.
-    run_main_threaded(
+    let status = run_main_threaded(
         loaded.entry as *const u8,
         args.len() as c_int,
         argv_ptrs.as_ptr(),
         argv_cstrings,
         loaded.init.clone(),
         loaded.fini.clone(),
-    )
+    );
+    loaded.end();
+    status
 }
 
 /// Lower `program` for the host, join the units it needs, and map and
@@ -2569,7 +2588,45 @@ struct Got {
     /// whatever another program's region releases. Both bind and
     /// resolve search the full set.
     lib_handles: Vec<*mut c_void>,
+    /// The unit has the address of a function of [`GOES_ON`].
+    goes_on: core::cell::Cell<bool>,
 }
+
+/// Functions that start a thread, or that give the system a function to call
+/// later: what they start can go on in a program after `main` has returned.
+/// The last two find any other function by its name.
+const GOES_ON: [&str; 30] = [
+    "pthread_create",
+    "thrd_create",
+    "timer_create",
+    "signal",
+    "sigaction",
+    "CreateThread",
+    "CreateRemoteThread",
+    "CreateRemoteThreadEx",
+    "_beginthread",
+    "_beginthreadex",
+    "FlsAlloc",
+    "QueueUserAPC",
+    "QueueUserWorkItem",
+    "RegisterWaitForSingleObject",
+    "CreateTimerQueueTimer",
+    "CreateThreadpoolIo",
+    "CreateThreadpoolTimer",
+    "CreateThreadpoolWait",
+    "CreateThreadpoolWork",
+    "TrySubmitThreadpoolCallback",
+    "SetTimer",
+    "timeSetEvent",
+    "SetConsoleCtrlHandler",
+    "SetWindowsHookExA",
+    "SetWindowsHookExW",
+    "RegisterClassA",
+    "RegisterClassW",
+    "_set_invalid_parameter_handler",
+    "dlsym",
+    "GetProcAddress",
+];
 
 impl Got {
     fn new(n_slots: usize) -> Self {
@@ -2577,7 +2634,14 @@ impl Got {
             slots: alloc::vec![0; n_slots],
             offset: 0,
             lib_handles: Vec::new(),
+            goes_on: core::cell::Cell::new(false),
         }
+    }
+
+    /// Note that the unit gets the address of the C library's `name`.
+    fn note(&self, name: &str) {
+        self.goes_on
+            .set(self.goes_on.get() || GOES_ON.contains(&name));
     }
 
     /// Append the slots to `data`, 8-byte aligned.
@@ -2647,6 +2711,7 @@ impl Got {
             } else {
                 imp.real_symbol.as_str()
             };
+            self.note(lookup_name);
             let mut addr: u64 = atexit_thunk_addr(lookup_name, owned);
             if addr == 0 {
                 addr = image_handle_addr(&imp.real_symbol);
@@ -2711,7 +2776,8 @@ impl Got {
             self.lib_handles.push(h);
         }
         for (i, imp) in imports.imports.iter().enumerate() {
-            let mut addr = atexit_thunk_addr(imp.real_symbol.as_str(), owned);
+            self.note(&imp.real_symbol);
+            let mut addr = atexit_thunk_addr(&imp.real_symbol, owned);
             if addr == 0 {
                 let cs = match CString::new(imp.real_symbol.as_str()) {
                     Ok(cs) => cs,
@@ -2752,6 +2818,7 @@ impl Got {
         } else {
             name
         };
+        self.note(lookup);
         let addr = image_handle_addr(name);
         if addr != 0 {
             return addr;
@@ -2775,6 +2842,7 @@ impl Got {
     /// means unresolved and the caller errors.
     #[cfg(target_os = "windows")]
     fn resolve_symbol(&self, name: &str) -> u64 {
+        self.note(name);
         let cs = match CString::new(name) {
             Ok(cs) => cs,
             Err(_) => return 0,

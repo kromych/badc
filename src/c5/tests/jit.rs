@@ -76,8 +76,7 @@ const ASM_SECTION: &str = "an asm section's data reference needs a load-time rel
 const PROCESS_WIDE: &str = "a vectored handler is the process's, so it sees the exceptions \
     of the programs that run beside it";
 #[cfg(windows)]
-const THREADS: &str = "the JIT unmaps a program once its main returns, while a detached \
-    thread may still run its code, and runs main on a thread whose exit runs the \
+const THREADS: &str = "an in-process run calls main on a thread whose exit runs the \
     destructors main's keys leave set";
 /// `badc --jit` runs these as the process's own (`cli_fixture_smoke`).
 #[cfg(not(windows))]
@@ -865,6 +864,39 @@ fn a_programs_code_outlasts_a_call_to_its_handler() {
     drop(alone);
     for event in [added, entered, go] {
         unsafe { CloseHandle(event) };
+    }
+}
+
+/// A detached thread goes on in the program's code after `main` has returned.
+/// The code and the data live until it has ended.
+#[cfg(feature = "headers")]
+#[test]
+fn a_programs_code_outlasts_its_threads() {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    static STEPS: AtomicU64 = AtomicU64::new(0);
+    let src = format!(
+        "#include <pthread.h>\n#include <sched.h>\n#include <unistd.h>\n\
+        static volatile int started;\n\
+        static void *late(void *arg) {{\n\
+            volatile long long *steps = (volatile long long *){:p};\n\
+            started = 1;\n\
+            for (int i = 0; i < 20; i++) {{ usleep(5000); ++*steps; }}\n\
+            return arg;\n\
+        }}\n\
+        int main(void) {{\n\
+            pthread_t t;\n\
+            if (pthread_create(&t, 0, late, 0) || pthread_detach(t)) return 1;\n\
+            while (!started) sched_yield();\n\
+            return 0;\n\
+        }}\n",
+        STEPS.as_ptr()
+    );
+    assert_eq!(jit_exit(&src, &["jit-late-thread"]), 0);
+    assert!(STEPS.load(SeqCst) < 20, "the run waited for the thread");
+    let start = std::time::Instant::now();
+    while STEPS.load(SeqCst) < 20 {
+        assert!(start.elapsed().as_secs() < 60, "the thread did not go on");
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 

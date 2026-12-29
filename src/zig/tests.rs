@@ -16185,6 +16185,34 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// Zig's `fieldVal`: a field of a tagged union type names its tag, also when it
+/// has no payload, and the tag coerces to the union.
+#[test]
+fn a_field_of_a_union_type_is_its_tag() {
+    let src = r#"
+const S = union(enum) { one, two: u32, three: void };
+const E = enum(u8) { a = 3, b };
+const T = union(E) { a: void, b: u8 };
+var s: S = S.one;
+fn make() S {
+    return S.three;
+}
+pub fn main() u8 {
+    const Tag = @typeInfo(S).@"union".tag_type.?;
+    if (@TypeOf(S.one) != Tag or @TypeOf(S.three) != Tag or @TypeOf(S.two) != Tag) return 1;
+    if (@TypeOf(T.a) != E or @backingInt(T.a) != 3) return 2;
+    if (s != S.one or make() != S.three or S.one != S.one) return 3;
+    s = S.three;
+    if (s != .three or make() == S.two) return 4;
+    const t: T = T.a;
+    const list = [_]S{ S.one, .{ .two = 7 }, S.three };
+    if (t != E.a or list[0] != S.one or list[1].two != 7) return 5;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// The bits of a known operand are known, so a run-time operand of another
 /// type gives the result type of the operation.
 #[test]

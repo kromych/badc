@@ -48,7 +48,7 @@ use target_features::available;
 pub use diag::{Errors, Phase, RustError};
 pub use hir::HirProgram;
 pub use irgen::{LowerOptions, lower_to_program};
-pub use macro_names::{MacroImports, MacroKind, MacroNames, ProcMacro};
+pub use macro_names::{MacroImports, MacroKind, MacroNames, ProcMacro, is_macro_crate};
 pub use parser::{CfgContext, NESTED_REQUEST, Next, ParseEnv, ParseHost, cfg_name};
 pub use sema::{SemaConfig, analyze};
 pub use span::{LineCol, Origin, Source, SourceMap, Span};
@@ -69,7 +69,7 @@ pub struct CompileOptions {
     pub debug_info: bool,
     pub library: LibrarySources,
     pub cfg_flags: BTreeSet<String>,
-    pub cfg_kvs: BTreeMap<String, Vec<String>>,
+    pub cfg_kvs: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Default for CompileOptions {
@@ -144,7 +144,8 @@ impl CompileOptions {
     }
 
     pub fn with_cfg_kv(mut self, key: impl Into<String>, val: impl Into<String>) -> Self {
-        self.cfg_kvs.entry(key.into()).or_default().push(val.into());
+        let values = self.cfg_kvs.entry(key.into()).or_default();
+        values.insert(val.into());
         self
     }
 

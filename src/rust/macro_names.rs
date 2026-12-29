@@ -12,13 +12,17 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use super::ast::{Attr, Binds, Decl, SpannedName, UsePath, UseTree, Vis};
+use super::attr::{Meta, MetaItem};
 use super::builtin_attrs::{self, Builtin};
+use super::cursor::Cursor;
 use super::diag::RustError;
 use super::expansions::{ExpansionId, Expansions};
 use super::hygiene::{Context, Contexts, MacroId};
+use super::lexer::lex_text;
 use super::macros::{MacroDef, RuleKind, parse_macro_items};
 use super::names;
 use super::span::{Edition, SourceMap, Span};
+use super::token::{Delim, Token, TokenKind};
 
 /// The macros of the standard prelude.
 const PRELUDE: &[&str] = &[
@@ -161,13 +165,91 @@ pub enum MacroKind {
 impl MacroKind {
     /// The kind of macro of which `attr` marks the function.
     pub fn of_function(attr: &Attr) -> Option<Self> {
-        match attr.path.last()?.as_str() {
+        Self::by_path(&attr.path)
+    }
+
+    fn by_path(path: &[String]) -> Option<Self> {
+        match path.last()?.as_str() {
             "proc_macro" => Some(Self::Bang),
             "proc_macro_attribute" => Some(Self::Attr),
             "proc_macro_derive" => Some(Self::Derive),
             _ => None,
         }
     }
+}
+
+/// Whether `text` is the root file of a procedural macro crate. Only there an attribute can make a
+/// macro of a function (Reference, `macro.proc`), also by a `cfg_attr` or in what a macro of the
+/// crate makes; such a crate exports no `macro_rules!`. This decides no `cfg`: those of a macro
+/// crate are about the host, those of others about the target.
+pub fn is_macro_crate(text: &str, edition: Edition) -> bool {
+    let has_sign = text.contains("proc_macro") || text.contains("proc-macro");
+    let Some(tokens) = has_sign.then(|| lex_text(text, edition).ok()).flatten() else {
+        return false;
+    };
+    let mut cursor = Cursor::over(&tokens);
+    let mut is_exported = false;
+    while !cursor.is_at_end() {
+        if let Some(meta) = eat_attribute(&mut cursor) {
+            if makes_macro(&meta) {
+                return true;
+            }
+            is_exported |= meta.path == ["macro_export"];
+            continue;
+        }
+        let is_rules =
+            matches!(&cursor.cur().kind, TokenKind::Ident(name) if name == "macro_rules");
+        if is_rules && cursor.peek(1).kind == TokenKind::Bang {
+            // The name follows, and then the rules.
+            cursor.skip(3);
+            let start = cursor.mark();
+            cursor.skip_tree();
+            if !is_exported && has_macro_function(&cursor.since(start)) {
+                return true;
+            }
+        } else {
+            cursor.skip_tree();
+        }
+        is_exported = false;
+    }
+    false
+}
+
+/// Moves past an attribute, if one starts here.
+fn eat_attribute(cursor: &mut Cursor<'_>) -> Option<Meta> {
+    let start = cursor.mark();
+    if cursor.eat_first(&TokenKind::Pound) {
+        cursor.eat_first(&TokenKind::Bang);
+        let attr = cursor.eat_group(Delim::Bracket);
+        let item = attr.map(|attr| MetaItem::parse(&mut Cursor::over(attr)));
+        if let Some(Ok(MetaItem::Path(meta))) = item {
+            return Some(meta);
+        }
+    }
+    cursor.reset(start);
+    None
+}
+
+/// Whether the rules of a macro have a function with an attribute that makes it a macro.
+fn has_macro_function(rules: &[Token]) -> bool {
+    let is_start = |i: &usize| rules[*i].kind == TokenKind::Pound;
+    let attributes = (0..rules.len()).filter(is_start);
+    let mut found = attributes.filter_map(|i| eat_attribute(&mut Cursor::over(&rules[i..])));
+    found.any(|meta| makes_macro(&meta))
+}
+
+/// Whether the attribute makes a macro of a function, or states the type of a macro crate. In a
+/// `cfg_attr` the predicate comes first.
+fn makes_macro(meta: &Meta) -> bool {
+    if meta.path == ["cfg_attr"] {
+        let items = meta.args.items().unwrap_or_default();
+        return items.iter().skip(1).any(|item| match item {
+            MetaItem::Path(meta) => makes_macro(meta),
+            MetaItem::Literal(..) => false,
+        });
+    }
+    let is_type = meta.path == ["crate_type"] && meta.args.text() == Some("proc-macro");
+    is_type || MacroKind::by_path(&meta.path).is_some()
 }
 
 #[derive(Debug, Clone)]
@@ -1560,11 +1642,43 @@ mod tests {
     use alloc::string::String;
     use alloc::vec::Vec;
 
-    use super::{MacroKind, MacroNames, MacroRef, ModId, ProcMacro, TextScope};
+    use super::{MacroKind, MacroNames, MacroRef, ModId, ProcMacro, TextScope, is_macro_crate};
     use crate::rust::ast::{Decl, SpannedName, UseTree, Vis};
     use crate::rust::macros::{MacroDef, parse_macro_rules_body};
     use crate::rust::span::{Edition, Span};
     use crate::rust::token::TokenKind;
+
+    #[test]
+    fn a_macro_crate_has_functions_that_are_macros_in_its_root_file() {
+        let is_one = |text: &str| is_macro_crate(text, Edition::E2021);
+        assert!(is_one(
+            "extern crate proc_macro; #[doc = \"a\"] #[proc_macro] pub fn a() {}"
+        ));
+        assert!(is_one(
+            "#[proc_macro_derive(A, attributes(b))] pub fn a() {}"
+        ));
+        assert!(is_one(
+            "#[cfg(any())] #[proc_macro_attribute] pub fn a() {}"
+        ));
+        assert!(is_one(
+            "#[cfg_attr(true, inline, cfg_attr(b, proc_macro))] pub fn a() {}"
+        ));
+        assert!(is_one("#![crate_type = \"proc-macro\"]"));
+        let rules =
+            "macro_rules! m { ($a:ident) => { $(#[$b])* #[proc_macro] pub fn $a() {} } } m!(a);";
+        assert!(is_one(rules));
+        // One that exports such a macro is none, nor is one that only names the crate.
+        assert!(!is_one(
+            &["#[macro_export] #[doc(hidden)] ", rules].concat()
+        ));
+        assert!(!is_one(
+            "use proc_macro::TokenStream; #[cfg_attr(proc_macro, inline)] fn a() {}"
+        ));
+        assert!(!is_one(
+            "fn a() -> T { quote! { #[proc_macro] pub fn a() {} } } // #[proc_macro]"
+        ));
+        assert!(!is_one("#[proc_macro"));
+    }
 
     fn def(name: &str) -> Rc<MacroDef> {
         let rules = lex_text("() => {}", Edition::E2024).unwrap();

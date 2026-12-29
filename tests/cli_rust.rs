@@ -2299,6 +2299,68 @@ fn main() {
     }
 }
 
+/// Procedural macros run in the compiler. The `cfg`s of their crate and of the crates that only it
+/// uses are about the host, also in a program for another target, and a change of a file that only
+/// the host reads makes another macro.
+#[test]
+fn macro_crates_have_the_configuration_of_the_host() {
+    let dir = TempDir::new("badc-cli-rust-macros-of-the-host");
+    let (host, target, other) = match std::env::consts::OS {
+        "linux" => ("linux", "--target=windows-x64", "windows"),
+        host => (host, "--target=linux-x64", "linux"),
+    };
+    let write = |name: &str, text: &str| {
+        let text = text.replace("HOST", host).replace("OTHER", other);
+        std::fs::write(dir.join(name), text).unwrap();
+    };
+    write(
+        "mac.rs",
+        r#"extern crate proc_macro;
+#[cfg(target_os = "HOST")] #[path = "on_host.rs"] mod system;
+#[cfg(target_os = "OTHER")] #[path = "on_target.rs"] mod system;
+macro_rules! number { ($name:ident, $value:expr) => {
+    #[proc_macro]
+    pub fn $name(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
+        ($value).to_string().parse().unwrap()
+    }
+} }
+used::for_host!(number!(number, system::N + used::N););
+#[cfg(target_os = "HOST")] number!(only_host, 7);
+#[cfg(target_os = "OTHER")] number!(only_target, 8);
+"#,
+    );
+    write("on_target.rs", "pub const N: u32 = 3;");
+    write(
+        "used.rs",
+        r#"#[cfg(target_os = "HOST")] #[macro_export]
+macro_rules! for_host { ($($item:tt)*) => { $($item)* } }
+pub const N: u32 = if cfg!(target_os = "HOST") { 10 } else { 20 };
+"#,
+    );
+    let build = |main: &str| {
+        write("main.rs", main);
+        let mut command = badc();
+        command.args(["-fsyntax-only", target]);
+        command.args(["--extern", "used=used.rs", "--extern", "mac=mac.rs"]);
+        command.args(["--extern-deps", ":mac", "--extern-deps", "mac:used"]);
+        command.env("BADC_PROC_MACRO_CACHE", dir.join("cache"));
+        let out = command.arg("main.rs").current_dir(&dir).output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), errors)
+    };
+    for n in [1, 2] {
+        write("on_host.rs", &format!("pub const N: u32 = {n};"));
+        let sum = n + 10;
+        let main =
+            "const _: () = assert!(mac::number!() == SUM && mac::only_host!() == 7); fn main() {}";
+        let (is_right, errors) = build(&main.replace("SUM", &sum.to_string()));
+        assert!(is_right, "{sum}: {errors}");
+    }
+    let (is_found, errors) = build("fn main() { mac::only_target!(); }");
+    let message = "cannot find macro `mac::only_target`";
+    assert!(!is_found && errors.contains(message), "{errors}");
+}
+
 /// The tokens that a procedural macro gets and gives keep their positions, their spacing, and the
 /// contexts of their names.
 #[test]

@@ -7,7 +7,7 @@ use alloc::string::{String, ToString};
 /// Which native binary to produce. Adding a target is a structural
 /// change (new variant, new match arm in `badc::emit_native`) rather than
 /// a silent string parse, and gives `--target=...` somewhere to grow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Target {
     /// macOS on Apple Silicon. Mach-O / arm64e-not-required, links
     /// against `libSystem.B.dylib` for libc, signed ad hoc by the
@@ -40,7 +40,7 @@ pub enum Target {
 /// The system that runs an ELF image. The code generator does not ask for it:
 /// what a system decides is the C library and its headers, the names a
 /// program tests for, and the start and the layout of an image.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ElfSystem {
     Linux,
     /// A microkernel without a C library. An image is a static PIE that
@@ -50,7 +50,7 @@ pub enum ElfSystem {
 
 /// The system that runs a PE image. The code generator does not ask for it,
 /// as for that of an ELF image ([`ElfSystem`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PeSystem {
     Windows,
     /// The firmware of a machine (UEFI). An image is an application or a

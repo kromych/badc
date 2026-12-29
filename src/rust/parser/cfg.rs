@@ -14,7 +14,7 @@ use crate::rust::target_features::available;
 use crate::rust::token::TokenKind;
 
 /// Target and feature configuration used to evaluate `#[cfg(...)]` and `cfg!(...)`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CfgContext {
     pub target: Target,
     pub debug_assertions: bool,
@@ -24,7 +24,7 @@ pub struct CfgContext {
     pub features: BTreeSet<&'static str>,
     pub test_mode: bool,
     pub flags: BTreeSet<String>,
-    pub key_values: BTreeMap<String, Vec<String>>,
+    pub key_values: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// The name of the option that `text`, which is no part of a source, gives. A predicate cannot ask
@@ -145,6 +145,12 @@ impl CfgContext {
         }
     }
 
+    /// Whether an option of the command gives `key` the value `val`.
+    fn is_given(&self, key: &str, val: &str) -> bool {
+        let values = self.key_values.get(key);
+        values.is_some_and(|values| values.contains(val))
+    }
+
     /// Whether the option `key` has the value `val`, perhaps beside others.
     fn has(&self, key: &str, val: &str) -> bool {
         match key {
@@ -161,16 +167,10 @@ impl CfgContext {
             "target_feature" => {
                 (val == "crt-static" && self.target.is_wasi())
                     || self.features.contains(val)
-                    || self
-                        .key_values
-                        .get("target_feature")
-                        .is_some_and(|vals| vals.iter().any(|v| v == val))
+                    || self.is_given(key, val)
             }
             "target_abi" => val.is_empty(),
-            other => self
-                .key_values
-                .get(other)
-                .is_some_and(|vals| vals.iter().any(|v| v == val)),
+            _ => self.is_given(key, val),
         }
     }
 

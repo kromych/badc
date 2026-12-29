@@ -83,6 +83,10 @@ pub(super) struct LoadStats {
 pub(super) struct Loader<'a> {
     cli: &'a Cli,
     cfg: CfgContext,
+    /// For the crates of `--extern` options in the program.
+    program_cfg: CfgContext,
+    /// For those that run in the compiler, by name.
+    compiler_cfg: (CfgContext, BTreeSet<&'a str>),
     sources: Rc<SourceMap>,
     names: RefCell<MacroNames>,
     macros: ProcMacros<'a>,
@@ -103,9 +107,28 @@ impl<'a> Loader<'a> {
         for source in sources.all() {
             library.add(source.text.as_bytes());
         }
+        let cfg = opts.cfg_context();
+        // All code of the program is for the same processor and treats a panic in the same way.
+        let program_cfg = CfgContext {
+            test_mode: false,
+            flags: BTreeSet::new(),
+            key_values: BTreeMap::new(),
+            ..cfg.clone()
+        };
+        // The command that compiles procedural macros has no options for either.
+        let compiler_cfg = CfgContext {
+            debug_assertions: cfg.debug_assertions,
+            ..CfgContext::for_target(badc::Target::host())
+        };
+        let in_compiler = match program_cfg == compiler_cfg {
+            true => BTreeSet::new(),
+            false => crates_in_compiler(cli),
+        };
         Ok(Self {
             cli,
-            cfg: opts.cfg_context(),
+            cfg,
+            program_cfg,
+            compiler_cfg: (compiler_cfg, in_compiler),
             sources,
             names: RefCell::new(names),
             macros: ProcMacros::new(cli, library),
@@ -129,7 +152,7 @@ impl<'a> Loader<'a> {
         let mut loaded: BTreeMap<Ingredients, (usize, &str)> = BTreeMap::new();
         let mut externs = Vec::new();
         for (name, path) in &front.rust.externs {
-            let made_of = Ingredients::new(self.cli, name, path, &extern_crates);
+            let made_of = Ingredients::new(self.cli, name, path, self.cfg_of(name), &extern_crates);
             if let Some(&(index, key)) = loaded.get(&made_of) {
                 self.names.borrow_mut().name_crate(name, key);
                 self.macros.name_crate(name, key);
@@ -141,7 +164,8 @@ impl<'a> Loader<'a> {
                 edition: made_of.edition,
             };
             let source = self.root_source(path, text, stdin).map_err(fail)?;
-            externs.push(self.parse(&source, Some(name)).map_err(fail)?);
+            let parsed = self.parse(&source, Some(name), &made_of.cfg);
+            externs.push(parsed.map_err(fail)?);
             loaded.insert(made_of, (externs.len(), name));
             extern_crates.insert(name.clone(), externs.len());
         }
@@ -150,7 +174,7 @@ impl<'a> Loader<'a> {
             edition: front.rust.edition,
         };
         let source = self.root_source(root, text, stdin).map_err(fail)?;
-        let mut crates = vec![self.parse(&source, None).map_err(fail)?];
+        let mut crates = vec![self.parse(&source, None, &self.cfg).map_err(fail)?];
         crates.append(&mut externs);
         if let Some(name) = &front.rust.crate_name {
             extern_crates.entry(name.clone()).or_insert(0);
@@ -200,9 +224,9 @@ impl<'a> Loader<'a> {
         &self,
         source: &Source,
         name: Option<&str>,
+        cfg: &CfgContext,
     ) -> Result<badc::rust::ast::Crate, Vec<RustError>> {
         let front = &self.cli.front;
-        let cfg = self.cfg_of(name);
         let given = front.rust.extern_envs.iter();
         let given = given.filter(|(owner, ..)| Some(owner.as_str()) == name);
         let env: Vec<_> = given.map(|(_, k, v)| (k.as_str(), v.as_str())).collect();
@@ -213,7 +237,7 @@ impl<'a> Loader<'a> {
         };
         host.note(&[source.name.as_bytes(), source.text.as_bytes()]);
 
-        let mut parse = ParseEnv::new(&self.sources, &self.names, &cfg);
+        let mut parse = ParseEnv::new(&self.sources, &self.names, cfg);
         parse.host = Some(&host);
         parse.part = CrateText {
             origin: source.origin,
@@ -278,17 +302,12 @@ impl<'a> Loader<'a> {
         krate
     }
 
-    /// The configuration of a crate of an `--extern` option, or of the one to compile. The code of
-    /// both is for the same processor and treats a panic in the same way.
-    fn cfg_of(&self, name: Option<&str>) -> CfgContext {
-        let Some(name) = name else {
-            return self.cfg.clone();
-        };
-        let mut cfg = CfgContext {
-            test_mode: false,
-            flags: BTreeSet::new(),
-            key_values: BTreeMap::new(),
-            ..self.cfg.clone()
+    /// The configuration of a crate of an `--extern` option.
+    fn cfg_of(&self, name: &str) -> CfgContext {
+        let (compiler_cfg, in_compiler) = &self.compiler_cfg;
+        let mut cfg = match in_compiler.contains(name) {
+            true => compiler_cfg.clone(),
+            false => self.program_cfg.clone(),
         };
         for (owner, (key, value)) in &self.cli.front.rust.extern_cfgs {
             if owner != name {
@@ -297,7 +316,7 @@ impl<'a> Loader<'a> {
             match value {
                 Some(value) => {
                     let values = cfg.key_values.entry(key.clone()).or_default();
-                    values.push(value.clone());
+                    values.insert(value.clone());
                 }
                 None => {
                     cfg.flags.insert(key.clone());
@@ -308,14 +327,49 @@ impl<'a> Loader<'a> {
     }
 }
 
+/// The crates of `--extern` options that run in the compiler: those of procedural macros, and
+/// those that the program does not use itself. A crate that has no list of the names that it knows
+/// can use each other one.
+fn crates_in_compiler(cli: &Cli) -> BTreeSet<&str> {
+    let externs = &cli.front.rust.externs;
+    let is_macro_crate = |(name, path): &&(String, String)| {
+        let text = std::fs::read_to_string(path);
+        text.is_ok_and(|text| badc::rust::is_macro_crate(&text, edition_of(cli, name)))
+    };
+    let macros = externs.iter().filter(is_macro_crate);
+    let macros: BTreeSet<&str> = macros.map(|(name, _)| name.as_str()).collect();
+    let mut in_program = BTreeSet::new();
+    let mut open = vec![String::new()];
+    while let Some(name) = open.pop() {
+        let names = crate_names(cli, &name);
+        if macros.is_empty() || !names.is_complete {
+            return macros;
+        }
+        for used in names.known.into_values() {
+            if !macros.contains(used.as_str()) && in_program.insert(used.clone()) {
+                open.push(used);
+            }
+        }
+    }
+    let externs = externs.iter().map(|(name, _)| name.as_str());
+    externs.filter(|name| !in_program.contains(*name)).collect()
+}
+
+/// The edition of the crate `name` of an `--extern` option.
+fn edition_of(cli: &Cli, name: &str) -> Edition {
+    let mut editions = cli.front.rust.extern_editions.iter();
+    let edition = editions.rfind(|(of, _)| of == name);
+    edition.map(|e| e.1).unwrap_or_default()
+}
+
 /// What a crate is made of. Two names with the same ingredients, such as a renamed dependency
-/// has, are one crate. A package that Cargo builds for this machine and for the target, with
-/// other features, is two.
+/// has, are one crate. A package that Cargo builds for this machine and for the target is two if
+/// it has other features, or if the machine has another configuration.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Ingredients<'a> {
     file: PathBuf,
     edition: Edition,
-    cfgs: BTreeSet<&'a (String, Option<String>)>,
+    cfg: CfgContext,
     env: Vec<(&'a str, &'a str)>,
     links: Vec<&'a str>,
     /// The names that it has for others, with the numbers of those, and whether these are all.
@@ -324,18 +378,22 @@ struct Ingredients<'a> {
 
 impl<'a> Ingredients<'a> {
     /// Those of the crate `name`. `known` has the numbers of the crates before it.
-    fn new(cli: &'a Cli, name: &str, path: &str, known: &BTreeMap<String, usize>) -> Self {
+    fn new(
+        cli: &'a Cli,
+        name: &str,
+        path: &str,
+        cfg: CfgContext,
+        known: &BTreeMap<String, usize>,
+    ) -> Self {
         let rust = &cli.front.rust;
-        let edition = rust.extern_editions.iter().rfind(|(of, _)| of == name);
-        let cfgs = rust.extern_cfgs.iter().filter(|(of, _)| of == name);
         let env = rust.extern_envs.iter().filter(|(of, ..)| of == name);
         let links = rust.extern_links.iter().filter(|(of, _)| of == name);
         let names = crate_names(cli, name);
         let numbers = (names.known.into_iter()).map(|(name, of)| (name, known.get(&of).copied()));
         Self {
             file: canonical(Path::new(path)),
-            edition: edition.map(|e| e.1).unwrap_or_default(),
-            cfgs: cfgs.map(|(_, cfg)| cfg).collect(),
+            edition: edition_of(cli, name),
+            cfg,
             env: env.map(|(_, k, v)| (k.as_str(), v.as_str())).collect(),
             links: links.map(|(_, library)| library.as_str()).collect(),
             names: (numbers.collect(), names.is_complete),

@@ -64,8 +64,9 @@ memory, which lowers the peak by a third for large programs.
 
 The files are in `src/rust`. The driver's part is in `src/cli/rust*.rs`: files, the environment, and
 procedural macros. The macros of a crate are compiled into a program that runs
-on the host and answers the parser through a pipe. The programs stay in the
-cache until a source or an option changes.
+on the host and answers the parser through a pipe. The `cfg`s in that crate,
+and in the crates that only macros use, are about the host. The programs stay
+in the cache until a source or an option changes.
 
 ## The borrow checker
 

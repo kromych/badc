@@ -1,5 +1,6 @@
 //! Direct, extern, and indirect call lowering plus `printf`-style format printing.
 
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use crate::badc_codegen::ir::{ArgWidths, FpMask, ValueId};
@@ -10,7 +11,7 @@ use crate::rust::hir::*;
 use crate::rust::types::*;
 
 use super::expr::{AggDst, FnIrGen, IrVal};
-use super::{AbiSig, CSig, VTABLE_HEAD, compute_abi_sig, load_kind_for, store_kind_for};
+use super::{AbiSig, CSig, VTABLE_HEAD, load_kind_for, store_kind_for};
 
 pub(super) enum CallTarget {
     Direct(usize),
@@ -21,8 +22,7 @@ pub(super) enum CallTarget {
 /// What a call needs to know of the function.
 pub(super) struct Callee {
     target: CallTarget,
-    abi: AbiSig,
-    params: Vec<TypeId>,
+    abi: Rc<AbiSig>,
     /// The value of the first parameter, if that is a pointer without an expression.
     pub first: Option<ValueId>,
     is_variadic: bool,
@@ -59,11 +59,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return Some(IrVal::Void);
                 }
                 let function = self.as_scalar(function, call.callee.ty);
-                let abi = f.call.abi;
+                let params = f.params.iter().copied();
                 let callee = Callee {
                     target: CallTarget::Indirect(function),
-                    abi: compute_abi_sig(self.types(), self.m.target, abi, &f.params, f.ret),
-                    params: f.params.to_vec(),
+                    abi: self.m.signature(f.call.abi, params, f.ret),
                     first: None,
                     is_variadic: f.call.is_variadic,
                     can_panic: f.call.abi.unwinds(),
@@ -76,8 +75,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return Some(IrVal::Void);
                 }
                 let object = self.materialize_addr(object, call.receiver.ty);
-                let mut params = alloc::vec![call.self_param_ty];
-                params.extend_from_slice(&call.param_tys);
+                let params = call.param_tys.iter().copied();
+                let params = core::iter::once(call.self_param_ty).chain(params);
                 let callee = self.slot_callee(object, call.slot, call.abi, params, call.ret_ty);
                 (callee, &call.args)
             }
@@ -91,9 +90,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let f = &self.m.hir.fns[id.0 as usize];
         let is_variadic = f.head.call.is_variadic;
         Callee {
-            params: f.params.iter().map(|&(_, ty)| ty).collect(),
             target: CallTarget::Direct(self.m.entry_of(id)),
-            abi: self.m.fn_abis[&id].clone(),
+            abi: self.m.signature_of(f),
             first: None,
             is_variadic,
             can_panic: self.m.panicking[id.0 as usize],
@@ -111,8 +109,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         };
         Callee {
             target,
-            abi: self.m.extern_fn_abis[&id].clone(),
-            params: f.params.clone(),
+            abi: self.m.signature(f.call.abi, f.params.iter().copied(), f.ret),
             first: None,
             is_variadic: f.call.is_variadic,
             can_panic: f.call.abi.unwinds(),
@@ -126,15 +123,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         object: ValueId,
         slot: usize,
         abi: Abi,
-        params: Vec<TypeId>,
+        params: impl Iterator<Item = TypeId>,
         ret: TypeId,
     ) -> Callee {
         let (data, vtable) = self.load_wide(object);
         let function = self.vtable_word(vtable, VTABLE_HEAD + slot as u64);
         Callee {
             target: CallTarget::Indirect(function),
-            abi: compute_abi_sig(self.types(), self.m.target, abi, &params, ret),
-            params,
+            abi: self.m.signature(abi, params, ret),
             first: Some(data),
             is_variadic: false,
             can_panic: abi.unwinds(),
@@ -180,11 +176,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let Callee {
             target,
             abi,
-            params: param_tys,
             first: first_raw_ptr,
             is_variadic,
             can_panic,
         } = callee;
+        let param_tys = &abi.param_tys;
         let conv = abi.conv;
         let mut call_args = Vec::new();
         let mut arg_aggs: Vec<Option<u32>> = Vec::new();

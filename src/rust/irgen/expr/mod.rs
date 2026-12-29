@@ -1,6 +1,7 @@
 //! Per-function Rust HIR -> SSA lowering onto `badc`'s `SsaBuilder`.
 
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -26,7 +27,7 @@ use super::abi::RustReturnAbi;
 use super::int128::*;
 use super::unwind::Landings;
 use super::{
-    CSig, ModuleIrGen, VTABLE_ALIGN, load_int, load_kind_for, register_int, store_int,
+    AbiSig, CSig, ModuleIrGen, VTABLE_ALIGN, load_int, load_kind_for, register_int, store_int,
     store_kind_for,
 };
 
@@ -89,7 +90,7 @@ pub(super) struct FnIrGen<'a, 'b> {
     pub(super) ret_out_slot: Option<i64>,
     /// That of `result_memory`.
     result_slot: Option<i64>,
-    pub(super) ret_abi: RustReturnAbi,
+    abi: Rc<AbiSig>,
     pub(super) ret_ty: TypeId,
     targets: BTreeMap<LabelId, ControlTarget>,
     returns: Returns,
@@ -119,7 +120,7 @@ fn code_of_naked(f: &HirFn) -> Option<&str> {
 
 pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     let ent_pc = m.fn_ent_pcs[&f.id];
-    let abi = m.fn_abis[&f.id].clone();
+    let abi = m.signature_of(f);
 
     if let Some(asm_text) = code_of_naked(f) {
         let mut b =
@@ -365,7 +366,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         state,
         ret_out_slot,
         result_slot: None,
-        ret_abi: abi.ret_abi,
+        abi,
         ret_ty: f.ret,
         targets: BTreeMap::new(),
         returns: Returns::default(),
@@ -965,7 +966,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.terminated = true;
             return;
         }
-        match &self.ret_abi {
+        match &self.abi.ret_abi {
             RustReturnAbi::Scalar => {
                 let abi_ret = self.types().unwrap_transparent_abi(self.ret_ty);
                 let s = self.as_scalar(val, abi_ret);
@@ -1267,7 +1268,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// returns use the same, which `result_in_place` puts where the caller wants it.
     fn result_memory(&mut self) -> Option<AggDst> {
         if !matches!(
-            self.ret_abi,
+            self.abi.ret_abi,
             RustReturnAbi::OutPtr | RustReturnAbi::Indirect(_)
         ) {
             return None;

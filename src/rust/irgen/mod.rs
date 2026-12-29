@@ -180,8 +180,11 @@ impl AbiParam {
     }
 }
 
+/// How a target passes the values of the functions with one signature.
 #[derive(Debug, Clone)]
 pub(crate) struct AbiSig {
+    /// The types of all parameters. Values without a size are not passed.
+    pub param_tys: Vec<TypeId>,
     pub conv: CallConv,
     pub params: Vec<AbiParam>,
     pub param_agg_descs: Vec<Option<AggDesc>>,
@@ -190,6 +193,14 @@ pub(crate) struct AbiSig {
     pub ret_abi: RustReturnAbi,
     pub ret_is_fp: bool,
     pub ret_c5_tag: Option<i64>,
+}
+
+/// The signatures by the ABI and the types of the parameters and the result, each classified once.
+#[derive(Default)]
+struct Signatures {
+    known: crate::hash::HashMap<(Abi, Vec<TypeId>), Rc<AbiSig>>,
+    /// The key of the last lookup, whose memory the next one uses.
+    key: (Abi, Vec<TypeId>),
 }
 
 /// A symbol that a shared library exports, and the name and the path of the library.
@@ -268,10 +279,9 @@ pub(crate) struct ModuleIrGen<'a> {
     root_file: u32,
     pub(crate) symbols: Vec<Symbol>,
     pub(crate) fn_ent_pcs: BTreeMap<FnId, usize>,
-    pub(crate) fn_abis: BTreeMap<FnId, AbiSig>,
+    signatures: Signatures,
     pub(crate) extern_fn_bindings: BTreeMap<ExternFnId, i64>,
     pub(crate) extern_fn_pcs: BTreeMap<ExternFnId, usize>,
-    pub(crate) extern_fn_abis: BTreeMap<ExternFnId, AbiSig>,
     pub(crate) extern_sym_pcs: BTreeMap<String, usize>,
     pub(crate) extern_function_imports: Vec<(usize, String)>,
     pub(crate) next_ent_pc: usize,
@@ -354,10 +364,9 @@ impl<'a> ModuleIrGen<'a> {
             root_file: root_file(&hir.sources),
             symbols: Vec::new(),
             fn_ent_pcs: BTreeMap::new(),
-            fn_abis: BTreeMap::new(),
+            signatures: Signatures::default(),
             extern_fn_bindings: BTreeMap::new(),
             extern_fn_pcs: BTreeMap::new(),
-            extern_fn_abis: BTreeMap::new(),
             extern_sym_pcs: BTreeMap::new(),
             extern_function_imports: Vec::new(),
             next_ent_pc: 1,
@@ -443,9 +452,8 @@ impl<'a> ModuleIrGen<'a> {
 
     /// The types of C with the parameters and the result that a function of WebAssembly has for
     /// the signature.
-    fn wasm_signature(&self, sig: CSig<'_>) -> (Vec<i64>, i64) {
-        let types = &self.hir.types;
-        let abi = compute_abi_sig(types, self.target, Abi::C, sig.params, sig.ret);
+    fn wasm_signature(&mut self, sig: CSig<'_>) -> (Vec<i64>, i64) {
+        let abi = self.signature(Abi::C, sig.params.iter().copied(), sig.ret);
         let scalar = |field: &FlatField| match (field.kind, field.size) {
             (ScalarKind::F32, _) => vec![Ty::Float as i64],
             (ScalarKind::F64, _) => vec![Ty::Double as i64],
@@ -789,6 +797,33 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
+    /// How the target passes the values of functions with this signature.
+    pub(crate) fn signature(
+        &mut self,
+        abi: Abi,
+        params: impl Iterator<Item = TypeId>,
+        ret: TypeId,
+    ) -> Rc<AbiSig> {
+        let Signatures { known, key } = &mut self.signatures;
+        key.0 = abi;
+        key.1.clear();
+        key.1.extend(params);
+        let count = key.1.len();
+        key.1.push(ret);
+        if let Some(signature) = known.get(&*key) {
+            return Rc::clone(signature);
+        }
+        let params = &key.1[..count];
+        let signature = compute_abi_sig(&self.hir.types, self.target, abi, params, ret);
+        let signature = Rc::new(signature);
+        known.insert(key.clone(), Rc::clone(&signature));
+        signature
+    }
+
+    pub(crate) fn signature_of(&mut self, f: &HirFn) -> Rc<AbiSig> {
+        self.signature(f.head.call.abi, f.params.iter().map(|&(_, ty)| ty), f.ret)
+    }
+
     fn predeclare_fns(&mut self) {
         let mut exported_fn_pcs: BTreeMap<String, usize> = BTreeMap::new();
         // Large units have hundreds of thousands, and lists that double need three times as much.
@@ -801,15 +836,6 @@ impl<'a> ModuleIrGen<'a> {
             }
             let pc = self.alloc_ent_pc();
             self.fn_ent_pcs.insert(f.id, pc);
-            let param_tys: Vec<TypeId> = f.params.iter().map(|&(_, t)| t).collect();
-            let abi = compute_abi_sig(
-                &self.hir.types,
-                self.target,
-                f.head.call.abi,
-                &param_tys,
-                f.ret,
-            );
-            self.fn_abis.insert(f.id, abi);
 
             let mut sym = Symbol::named(f.symbol());
             sym.class = SymbolClass::Fun as i64;
@@ -843,14 +869,6 @@ impl<'a> ModuleIrGen<'a> {
             if !self.reachable_externs[ef.id.0 as usize] {
                 continue;
             }
-            let abi = compute_abi_sig(
-                &self.hir.types,
-                self.target,
-                ef.call.abi,
-                &ef.params,
-                ef.ret,
-            );
-            self.extern_fn_abis.insert(ef.id, abi);
             let sig = CSig {
                 params: &ef.params,
                 ret: ef.ret,
@@ -1070,7 +1088,6 @@ impl<'a> ModuleIrGen<'a> {
         };
         let entry_f = &self.hir.fns[entry_fid.0 as usize];
         let target_pc = self.fn_ent_pcs[&entry_fid];
-        let abi = self.fn_abis[&entry_fid].clone();
 
         // If user already exported `main` via `#[no_mangle]`, point directly at it.
         if entry_f.head.link_name == LinkName::Exported("main".into()) {
@@ -1101,7 +1118,7 @@ impl<'a> ModuleIrGen<'a> {
             Vec::new(),
             0,
             false,
-            abi.fp_mask,
+            FpMask::EMPTY,
             CallConv::Target,
         );
         b.return_(exit_code);
@@ -1321,7 +1338,7 @@ impl<'a> ModuleIrGen<'a> {
     }
 }
 
-pub(crate) fn compute_abi_sig(
+fn compute_abi_sig(
     types: &TypeTable,
     target: Target,
     abi: Abi,
@@ -1380,6 +1397,7 @@ pub(crate) fn compute_abi_sig(
         };
 
     AbiSig {
+        param_tys: param_tys.to_vec(),
         conv,
         params,
         param_agg_descs,

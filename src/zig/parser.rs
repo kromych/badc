@@ -17,6 +17,15 @@ use super::types::is_primitive_name;
 const MAX_DEPTH: usize = 256;
 
 pub fn parse(source: &str) -> Result<AstFile, Vec<ZigError>> {
+    let mut ast = parse_own_module(source)?;
+    let mut errors = super::locals::check(&ast);
+    ast.astgen_errors.append(&mut errors);
+    Ok(ast)
+}
+
+/// Parses a module of the compiler's own, whose locals and labels its unit
+/// tests check, and not each program that imports it.
+pub(super) fn parse_own_module(source: &str) -> Result<AstFile, Vec<ZigError>> {
     let tokens = lex(source)?;
     let mut p = Parser::new(tokens);
     p.parse_file()
@@ -276,8 +285,6 @@ impl Parser {
         self.check_member_names(&members);
         self.ast.root_members = members;
         if self.errors.is_empty() {
-            let mut errors = super::locals::check(&self.ast);
-            self.ast.astgen_errors.append(&mut errors);
             Ok(core::mem::take(&mut self.ast))
         } else {
             Err(core::mem::take(&mut self.errors))

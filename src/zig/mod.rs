@@ -39,6 +39,7 @@ pub use diag::{Phase, SourceRef, ZigError, ZigNote};
 pub use graph::{FilePaths, GraphBuilder, GraphError, Loaded, LoadedGraph, Loader};
 pub use hir::HirProgram;
 pub use irgen::{LowerOptions, lower_to_program};
+use parser::parse_own_module;
 pub use parser::{parse, parse_zon};
 pub use sema::{BuildMode, SemaConfig, SourceFile, analyze, fit_comptime_depth_to_stack};
 pub use span::{LineCol, LineMap, Span};
@@ -216,7 +217,8 @@ pub fn analyze_graph(
         if !graph.named_modules.contains_key(name)
             && let Some((path, source)) = added_module(name, opts)
         {
-            add_module(&mut graph, name, path, &source)?;
+            let ast = parse_own_module(&source)?;
+            add_module(&mut graph, name, path, &source, ast);
         }
     }
     let config = SemaConfig {
@@ -258,27 +260,28 @@ pub fn added_module(
     }
 }
 
-/// Adds the module `name` rooted at `source`. Every file imports `root`,
-/// `std` and `builtin`; another module is imported by the modules that
-/// bind it as a dependency.
+/// Adds the module `name` rooted at `source`, which was parsed to `ast`.
+/// Every file imports `root`, `std` and `builtin`; another module is imported
+/// by the modules that bind it as a dependency.
 fn add_module(
     graph: &mut ModuleGraph,
     name: &str,
     path: &str,
     source: &str,
-) -> Result<FileId, Vec<ZigError>> {
+    ast: ast::AstFile,
+) -> FileId {
     let id = FileId(graph.files.len() as u32);
     graph.files.push(SourceFile {
         name: String::from(name),
         path: String::from(path),
         sub_path: format!("{name}.zig"),
-        ast: parse(source)?,
+        ast,
         line_map: LineMap::new(source),
     });
     if is_global_module(name) {
         graph.named_modules.insert(String::from(name), id);
     }
-    Ok(id)
+    id
 }
 
 /// Lets the files of the module rooted at `module` import the module rooted

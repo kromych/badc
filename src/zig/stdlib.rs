@@ -317,11 +317,21 @@ mod tests {
         root_graph,
     };
 
-    /// The bundled `std` and each target's and mode's `builtin` parse.
+    /// The bundled `std` and each target's and mode's `builtin` parse and pass
+    /// the checks of locals and labels, which a program that imports them
+    /// leaves out.
     #[test]
-    fn the_bundled_modules_parse() {
-        let std = parse(BUNDLED_STD_SOURCE).expect("bundled std");
-        assert!(!std.root_members.is_empty());
+    fn the_bundled_modules_parse_and_pass_the_checks() {
+        let check = |name: &str, source: &str| {
+            let ast = parse(source).expect(name);
+            assert!(!ast.root_members.is_empty(), "{name}");
+            let errors: Vec<_> = (ast.astgen_errors.iter())
+                .map(|e| (source[..e.span.start as usize].lines().count(), &e.message))
+                .collect();
+            assert!(errors.is_empty(), "{name}: {errors:?}");
+        };
+        check("std", BUNDLED_STD_SOURCE);
+        check("compiler_rt", COMPILER_RT_SOURCE);
         for target in Target::ALL {
             for mode in [BuildMode::Debug, BuildMode::ReleaseFast] {
                 for test_mode in [false, true] {
@@ -329,14 +339,10 @@ mod tests {
                         .with_target(target)
                         .with_test_mode(test_mode)
                         .with_build_mode(mode);
-                    parse(&builtin_source(&base)).expect("builtin");
+                    check("builtin", &builtin_source(&base));
                     for output in [OutputMode::Exe, OutputMode::Obj, OutputMode::DynamicLib] {
-                        let opts = CompileOptions::default()
-                            .with_target(target)
-                            .with_test_mode(test_mode)
-                            .with_build_mode(mode)
-                            .with_output_mode(output);
-                        parse(&upstream_builtin_source(&opts)).expect("upstream builtin");
+                        let opts = base.clone().with_output_mode(output);
+                        check("upstream builtin", &upstream_builtin_source(&opts));
                     }
                 }
             }

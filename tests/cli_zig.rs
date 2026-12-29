@@ -1783,6 +1783,36 @@ fn zig_std_reports_an_older_library_at_the_supplied_path() {
     );
 }
 
+/// The locals of a library that `--zig-std` gives are checked as those of a
+/// program are.
+#[test]
+fn zig_std_checks_the_supplied_library() {
+    let dir = TempDir::new("badc-zig-checked-std");
+    let std_dir = dir.join("std");
+    std::fs::create_dir(&std_dir).unwrap();
+    std::fs::write(std_dir.join("lang.zig"), "").unwrap();
+    std::fs::write(
+        std_dir.join("std.zig"),
+        "pub fn f() void {\n    const unused = 1;\n}\n",
+    )
+    .unwrap();
+    let root = dir.join("root.zig");
+    std::fs::write(&root, "export fn demo() void {}\n").unwrap();
+    let out = badc()
+        .arg("--zig-std")
+        .arg(&std_dir)
+        .arg("-fsyntax-only")
+        .arg(&root)
+        .output()
+        .unwrap();
+    let msg = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{msg}");
+    assert!(
+        msg.contains("std.zig:2:11: error: unused local constant"),
+        "{msg}"
+    );
+}
+
 #[test]
 fn zig_driver_rules() {
     let dir = TempDir::new("badc-cli-zig-rules");

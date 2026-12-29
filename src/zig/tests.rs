@@ -6791,7 +6791,7 @@ pub fn main() void {
 fn std_is_analyzed_when_the_program_does_not_refer_to_it() {
     let mut graph = root_graph("pub fn main() u8 {\n    return 0;\n}\n").unwrap();
     let std_src = "comptime {\n    @compileError(\"std analyzed\");\n}\n";
-    add_module(&mut graph, "std", "<std>", std_src).unwrap();
+    add_module(&mut graph, "std", "<std>", std_src, parse(std_src).unwrap());
     let errs = match compile_graph(graph, &CompileOptions::default()) {
         Ok(_) => panic!("std was not analyzed"),
         Err(errs) => errs,
@@ -20377,13 +20377,8 @@ fn a_dependency_cycle_is_reported_at_the_declaration() {
     let root =
         "const b = @import(\"b\");\npub const Y: u8 = b.X;\npub fn main() u8 {\n    return Y;\n}\n";
     let mut graph = root_graph(root).expect("parse the root");
-    let b = add_module(
-        &mut graph,
-        "b",
-        "b.zig",
-        "pub const X: u8 = @import(\"root\").Y;\n",
-    )
-    .expect("parse b");
+    let src = "pub const X: u8 = @import(\"root\").Y;\n";
+    let b = add_module(&mut graph, "b", "b.zig", src, parse(src).expect("parse b"));
     add_dep(&mut graph, FileId(0), "b", b);
     let errs = compile_graph(graph, &CompileOptions::default()).expect_err("a cycle");
     let e = (errs.iter())
@@ -20426,15 +20421,10 @@ fn a_file_struct_field_may_name_its_importer_declaration() {
     let mut graph =
         root_graph("const m = @import(\"b\");\npub fn main() u8 {\n    return m.B.x;\n}\n")
             .expect("parse the root");
-    let b =
-        add_module(&mut graph, "b", "b.zig", "pub const B = @import(\"c\");\n").expect("parse b");
-    let c = add_module(
-        &mut graph,
-        "c",
-        "c.zig",
-        "const B = @import(\"b\").B;\nf: ?*B,\npub const x: u8 = 42;\n",
-    )
-    .expect("parse c");
+    let src = "pub const B = @import(\"c\");\n";
+    let b = add_module(&mut graph, "b", "b.zig", src, parse(src).expect("parse b"));
+    let src = "const B = @import(\"b\").B;\nf: ?*B,\npub const x: u8 = 42;\n";
+    let c = add_module(&mut graph, "c", "c.zig", src, parse(src).expect("parse c"));
     for (from, name, to) in [(FileId(0), "b", b), (b, "c", c), (c, "b", b)] {
         add_dep(&mut graph, from, name, to);
     }
@@ -20556,7 +20546,8 @@ fn the_upstream_builtin_gives_the_output_and_link_modes() {
         (OutputMode::DynamicLib, 11),
     ] {
         let mut graph = root_graph(root).expect("parse the root");
-        add_module(&mut graph, "std", "std.zig", std).expect("parse std");
+        let ast = parse(std).expect("parse std");
+        add_module(&mut graph, "std", "std.zig", std, ast);
         let opts = CompileOptions::default()
             .with_stdlib(false)
             .with_upstream_std(true)
@@ -20638,7 +20629,8 @@ fn the_upstream_std_panic_handles_a_root_without_one() {
     ] {
         let root = format!("pub fn main() u8 {{\n{body}\n}}\n");
         let mut graph = root_graph(&root).expect("parse the root");
-        add_module(&mut graph, "std", "std.zig", &std).expect("parse std");
+        let ast = parse(&std).expect("parse std");
+        add_module(&mut graph, "std", "std.zig", &std, ast);
         let opts = CompileOptions::default()
             .with_stdlib(false)
             .with_upstream_std(true)

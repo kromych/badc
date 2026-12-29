@@ -649,3 +649,46 @@ fn main() {
 }
 -- prints
 u8 u16
+== an object of a trait with a clause about references to `Self` as its second parent
+trait Mark {}
+impl<'a> Mark for &'a Thing {}
+trait One<T> {
+    fn one(&self, t: T) -> &'static str;
+}
+trait Two<T, U> {
+    fn two(&self, t: T) -> &'static str;
+    fn three(&self) -> &'static str {
+        "three"
+    }
+}
+trait Both<T, U>: One<T> + Two<T, U>
+where
+    for<'a> &'a Self: Mark,
+{
+}
+struct Thing;
+impl<T> One<T> for Thing {
+    fn one(&self, _: T) -> &'static str {
+        "one"
+    }
+}
+impl<T, U> Two<T, U> for Thing {
+    fn two(&self, _: T) -> &'static str {
+        "two"
+    }
+}
+impl<T, U> Both<T, U> for Thing {}
+#[inline(never)]
+fn second<T, U>(x: &dyn Both<T, U>) -> &dyn Two<T, U> {
+    x
+}
+#[inline(never)]
+fn first<T, U>(x: &dyn Both<T, U>) -> &dyn One<T> {
+    x
+}
+fn main() {
+    let two = second::<u8, u16>(&Thing);
+    println!("{} {} {}", two.two(1), two.three(), first::<u8, u16>(&Thing).one(1));
+}
+-- prints unlike rustc
+two three one

@@ -866,7 +866,12 @@ impl<'a> Parser<'a> {
                 decl.unstable = feature_of(&attrs, "unstable");
                 decl.unstable_in_constants = feature_of(&attrs, "rustc_const_unstable");
             }
-            ItemKind::Trait(decl) => decl.message = unimplemented_message(&attrs),
+            ItemKind::Trait(decl) => {
+                decl.message = unimplemented_message(&attrs);
+                if has_attr(&attrs, "rustc_deny_explicit_impl") {
+                    decl.implementers = Implementers::Compiler;
+                }
+            }
             _ => {}
         }
         if let ItemKind::Impl(decl) = &mut kind {
@@ -956,7 +961,10 @@ impl<'a> Parser<'a> {
             };
             return Ok(Some((ItemKind::Const(Box::new(decl)), item.span)));
         }
-        let is_trait_start = self.at_kw(Kw::Trait)
+        let implementers = self.parse_implementers()?;
+        let is_const_trait = is_const_trait || self.at_kw(Kw::Const) && implementers.is_some();
+        let is_trait_start = implementers.is_some()
+            || self.at_kw(Kw::Trait)
             || is_const_trait
             || (self.at_word("auto") && self.peek(1).kind == TokenKind::Kw(Kw::Trait))
             || (self.at_kw(Kw::Unsafe)
@@ -982,6 +990,13 @@ impl<'a> Parser<'a> {
             let mut decl = self.parse_trait_decl(attrs, start)?;
             decl.is_auto = is_auto;
             decl.is_unsafe = is_unsafe;
+            if let Some((by, span)) = implementers {
+                if decl.is_alias {
+                    let message = "trait aliases cannot be `impl`-restricted";
+                    return Err(RustError::new(Phase::Parse, span, message));
+                }
+                decl.implementers = by;
+            }
             let span = decl.span;
             return Ok(Some((ItemKind::Trait(Box::new(decl)), span)));
         }
@@ -1984,8 +1999,37 @@ impl<'a> Parser<'a> {
             message: None,
             is_auto: false,
             is_unsafe: false,
+            implementers: Implementers::Anyone,
             span: start.merge(end),
         })
+    }
+
+    /// The modules that can implement a trait, if `impl(path)` before one starts here.
+    fn parse_implementers(&mut self) -> Result<Option<(Implementers, Span)>, RustError> {
+        if !self.at_kw(Kw::Impl) || self.peek(1).kind != TokenKind::LParen {
+            return Ok(None);
+        }
+        // The type of an impl can be in parentheses.
+        let start = self.cursor.mark();
+        self.cursor.skip(1);
+        self.cursor.skip_group();
+        while self.at_kw(Kw::Const) || self.at_kw(Kw::Unsafe) || self.at_word("auto") {
+            self.cursor.skip(1);
+        }
+        let is_trait = self.at_kw(Kw::Trait);
+        self.cursor.reset(start);
+        if !is_trait {
+            return Ok(None);
+        }
+        self.gate(Unstable::ImplRestriction)?;
+        let first = self.advance();
+        if !self.at_scope() {
+            let (at, message) = (self.peek(1).span, "incorrect `impl` restriction");
+            return Err(RustError::new(Phase::Parse, at, message));
+        }
+        let vis = self.parse_scope("trait implementation")?;
+        let span = first.merge(self.prev_span());
+        Ok(Some((Implementers::Within(vis), span)))
     }
 
     fn parse_trait_item(

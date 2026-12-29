@@ -10,7 +10,7 @@ use super::defs::Head;
 use super::select::{Binders, Cx, Holds};
 use super::ty::{AdtId, Arg, Args, Principal, Symbol, TraitRef, Ty, TyKind};
 use crate::hash::HashMap;
-use crate::rust::ast::{GenericParam, ImplBlock, ItemKind};
+use crate::rust::ast::{GenericParam, ImplBlock, Implementers, ItemKind};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
 
@@ -169,10 +169,20 @@ impl Sema {
         let root = self.modules[self.trait_impls[idx].mod_id].crate_root;
         let error = |message| Some(RustError::new(Phase::Sema, block.trait_span, message));
         let name = self.traits[tr.trait_id.0 as usize].decl.name.clone();
-        if Some(tr.trait_id) == self.lang().sized {
-            return error(alloc::format!(
+        let of = &self.traits[tr.trait_id.0 as usize];
+        let why = match of.decl.implementers {
+            Implementers::Anyone => None,
+            Implementers::Within(vis) => {
+                let place =
+                    self.outside_of(self.reach_of(of.mod_id, vis), self.trait_impls[idx].mod_id);
+                place.map(|place| alloc::format!("trait cannot be implemented outside `{place}`"))
+            }
+            Implementers::Compiler => Some(alloc::format!(
                 "explicit impls for the `{name}` trait are not permitted"
-            ));
+            )),
+        };
+        if let Some(why) = why {
+            return Some(RustError::new(Phase::Sema, block.span, why));
         }
         if self.declares_trait(root, tr.trait_id) {
             return None;

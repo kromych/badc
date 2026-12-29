@@ -8,7 +8,7 @@ pub(crate) mod __nonzero {
 
     /// The types with a value that `NonZero` leaves out.
     #[unstable(feature = "nonzero_internals")]
-    pub unsafe const trait ZeroablePrimitive: Copy {
+    pub impl(crate) const unsafe trait ZeroablePrimitive: Copy {
         fn __is_zero(self) -> bool;
     }
 

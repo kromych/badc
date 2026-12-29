@@ -157,7 +157,7 @@ pub mod os {
     /// The bytes of the strings of systems that do not say what these mean.
     #[cfg(has_descriptors)]
     pub mod __bytes {
-        pub trait OsStrExt {
+        pub impl(crate) trait OsStrExt {
             fn from_bytes(slice: &[u8]) -> &Self;
             fn as_bytes(&self) -> &[u8];
         }
@@ -172,7 +172,7 @@ pub mod os {
                 self.as_encoded_bytes()
             }
         }
-        pub trait OsStringExt {
+        pub impl(crate) trait OsStringExt {
             fn from_vec(vec: crate::vec::Vec<u8>) -> Self;
             fn into_vec(self) -> crate::vec::Vec<u8>;
         }
@@ -340,7 +340,7 @@ pub mod os {
 
             pub use crate::__process_unix::parent_id;
 
-            pub trait CommandExt {
+            pub impl(crate) trait CommandExt {
                 fn uid(&mut self, id: u32) -> &mut Command;
                 fn gid(&mut self, id: u32) -> &mut Command;
                 #[unstable(feature = "setgroups")]
@@ -364,7 +364,7 @@ pub mod os {
                 #[unstable(feature = "process_setsid")]
                 fn setsid(&mut self, setsid: bool) -> &mut Command;
             }
-            pub trait ExitStatusExt {
+            pub impl(crate) trait ExitStatusExt {
                 fn from_raw(raw: i32) -> Self;
                 fn signal(&self) -> Option<i32>;
                 fn core_dumped(&self) -> bool;
@@ -373,7 +373,7 @@ pub mod os {
                 fn into_raw(self) -> i32;
             }
             #[unstable(feature = "unix_send_signal")]
-            pub trait ChildExt {
+            pub impl(crate) trait ChildExt {
                 #[unstable(feature = "unix_send_signal")]
                 fn send_signal(&self, signal: i32) -> io::Result<()>;
             }
@@ -486,7 +486,7 @@ pub mod os {
                 fn st_flags(&self) -> u32;
                 fn st_gen(&self) -> u32;
             }
-            pub trait FileTimesExt {
+            pub impl(crate) trait FileTimesExt {
                 fn set_created(self, t: crate::time::SystemTime) -> Self;
             }
         }
@@ -589,13 +589,13 @@ pub mod os {
             }
         }
         pub mod net {
-            pub trait SocketAddrExt {
+            pub impl(crate) trait SocketAddrExt {
                 fn from_abstract_name<N: crate::convert::AsRef<[u8]>>(
                     name: N,
                 ) -> crate::io::Result<crate::os::unix::net::SocketAddr>;
                 fn as_abstract_name(&self) -> crate::option::Option<&[u8]>;
             }
-            pub trait TcpStreamExt {
+            pub impl(crate) trait TcpStreamExt {
                 fn set_quickack(&self, quickack: bool) -> crate::io::Result<()>;
                 fn quickack(&self) -> crate::io::Result<bool>;
                 #[unstable(feature = "tcp_deferaccept")]
@@ -625,7 +625,7 @@ pub mod os {
             use crate::__os_str::__wtf8;
             use crate::ffi::{OsStr, OsString};
 
-            pub trait OsStrExt {
+            pub impl(crate) trait OsStrExt {
                 fn encode_wide(&self) -> EncodeWide<'_>;
             }
             impl OsStrExt for OsStr {
@@ -634,7 +634,7 @@ pub mod os {
                 }
             }
 
-            pub trait OsStringExt {
+            pub impl(crate) trait OsStringExt {
                 fn from_wide(wide: &[u16]) -> Self;
             }
             impl OsStringExt for OsString {
@@ -955,11 +955,11 @@ pub mod os {
                 #[unstable(feature = "windows_by_handle")]
                 fn file_index(&self) -> Option<u64>;
             }
-            pub trait FileTypeExt {
+            pub impl(crate) trait FileTypeExt {
                 fn is_symlink_dir(&self) -> bool;
                 fn is_symlink_file(&self) -> bool;
             }
-            pub trait FileTimesExt {
+            pub impl(crate) trait FileTimesExt {
                 fn set_created(self, t: crate::time::SystemTime) -> Self;
             }
 
@@ -976,7 +976,7 @@ pub mod os {
             use crate::os::windows::io::BorrowedHandle;
             use crate::process::Command;
 
-            pub trait CommandExt {
+            pub impl(crate) trait CommandExt {
                 fn creation_flags(&mut self, flags: u32) -> &mut Command;
                 fn show_window(&mut self, cmd_show: u16) -> &mut Command;
                 #[unstable(feature = "windows_process_extensions_force_quotes")]
@@ -987,13 +987,13 @@ pub mod os {
                 #[unstable(feature = "windows_process_extensions_inherit_handles")]
                 fn inherit_handles(&mut self, inherit_handles: bool) -> &mut Command;
             }
-            pub trait ChildExt {
+            pub impl(crate) trait ChildExt {
                 fn main_thread_handle(&self) -> BorrowedHandle<'_>;
             }
-            pub trait ExitStatusExt {
+            pub impl(crate) trait ExitStatusExt {
                 fn from_raw(raw: u32) -> Self;
             }
-            pub trait ExitCodeExt {
+            pub impl(crate) trait ExitCodeExt {
                 #[unstable(feature = "windows_process_exit_code_from")]
                 fn from_raw(raw: u32) -> Self;
             }

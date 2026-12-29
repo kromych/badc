@@ -19,6 +19,7 @@ pub enum Unstable {
     ExternType,
     FinalFn,
     GenBlock,
+    ImplRestriction,
     LinkCfg,
     LlvmIntrinsic,
     MacroAttr,
@@ -89,6 +90,10 @@ impl Unstable {
             FinalFn => (
                 &["final_associated_functions"],
                 "`final` on trait functions is experimental",
+            ),
+            ImplRestriction => (
+                &["impl_restriction"],
+                "`impl` restrictions are experimental",
             ),
             LinkCfg => (&["link_cfg"], "link cfg is unstable"),
             LlvmIntrinsic => (
@@ -166,7 +171,14 @@ impl Unstable {
     pub fn is_never_syntax(self) -> bool {
         matches!(
             self,
-            ConstTrait | DefaultFieldValue | FinalFn | GenBlock | SuperLet | TryBikeshed | Yeet
+            ConstTrait
+                | DefaultFieldValue
+                | FinalFn
+                | GenBlock
+                | ImplRestriction
+                | SuperLet
+                | TryBikeshed
+                | Yeet
         )
     }
 

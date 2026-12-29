@@ -6,6 +6,7 @@ pub mod marker {
     pub trait MetaSized: PointeeSized {}
     impl<T: ?Sized> MetaSized for T {}
     #[diagnostic::on_unimplemented(message = "the size for values of type `{Self}` cannot be known at compilation time")]
+    #[rustc_deny_explicit_impl]
     pub trait Sized: MetaSized {}
     /// Holds for the types that a pointer to `Self` can be made to point to by adding metadata.
     /// The compiler decides it.

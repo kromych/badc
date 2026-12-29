@@ -383,15 +383,25 @@ impl Parser<'_> {
             return Ok(Vis::PRIVATE);
         }
         // In a field of a tuple struct, the parentheses can be those of a type.
+        match self.at_scope() {
+            true => self.parse_scope("visibilities"),
+            false => Ok(Vis::Pub),
+        }
+    }
+
+    /// Whether `(crate)`, `(self)`, `(super)`, or `(in path)` starts here.
+    pub(super) fn at_scope(&self) -> bool {
         let is_path = self.peek(1).kind == TokenKind::Kw(Kw::In);
         let is_name = self.peek(2).kind == TokenKind::RParen
             && matches!(
                 self.peek(1).kind,
                 TokenKind::Kw(Kw::Crate | Kw::Super | Kw::SelfLower)
             );
-        if !self.at(&TokenKind::LParen) || !is_path && !is_name {
-            return Ok(Vis::Pub);
-        }
+        self.at(&TokenKind::LParen) && (is_path || is_name)
+    }
+
+    /// The scope that starts here, for something that messages call `what`.
+    pub(super) fn parse_scope(&mut self, what: &str) -> Result<Vis, RustError> {
         self.advance();
         let _ = self.eat_kw(Kw::In);
         let edition = self.cur().span.edition();
@@ -400,13 +410,13 @@ impl Parser<'_> {
         if self.is_dry() {
             return Ok(Vis::PRIVATE);
         }
-        let found = self.vis_within(&path, edition);
+        let found = self.vis_within(&path, edition, what);
         found.map_err(|message| RustError::new(Phase::Parse, span, message))
     }
 
     /// The visibility within the module `path`, which is one around the item, and whose names
     /// are those of modules (Reference, `vis.scoped.in`).
-    fn vis_within(&self, path: &[String], edition: Edition) -> Result<Vis, &'static str> {
+    fn vis_within(&self, path: &[String], edition: Edition, what: &str) -> Result<Vis, String> {
         let around = self.env.names.borrow().path(self.place.module);
         let (mut at, names) = match path[0].as_str() {
             "crate" => (0, &path[1..]),
@@ -415,18 +425,20 @@ impl Parser<'_> {
             names::ROOT => (0, &path[1..]),
             _ if edition == Edition::E2015 => (0, path),
             _ => {
-                return Err(
-                    "relative paths are not supported in visibilities of 2018 edition or later",
-                );
+                return Err(format!(
+                    "relative paths are not supported in {what} of 2018 edition or later"
+                ));
             }
         };
         for name in names {
             at = match name.as_str() {
-                "super" if at == 0 => return Err("there are too many leading `super` keywords"),
+                "super" if at == 0 => {
+                    return Err("there are too many leading `super` keywords".into());
+                }
                 "super" => at - 1,
                 "self" => at,
                 name if around.get(at).is_some_and(|m| m == name) => at + 1,
-                _ => return Err("visibilities can only be restricted to ancestor modules"),
+                _ => return Err(format!("{what} can only be restricted to ancestor modules")),
             };
         }
         Ok(match at {

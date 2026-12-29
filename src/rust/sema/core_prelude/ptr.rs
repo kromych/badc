@@ -289,6 +289,7 @@ pub mod ptr {
         /// What pointers to `Self` hold besides the address. The compiler implements it for
         /// every type.
         #[unstable(feature = "ptr_metadata")]
+        #[rustc_deny_explicit_impl]
         pub trait Pointee: PointeeSized {
             type Metadata: fmt::Debug + Copy + Send + Sync + Ord + Hash + Unpin;
         }

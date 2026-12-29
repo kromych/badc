@@ -1187,6 +1187,16 @@ pub enum ForeignKind {
     Type(String),
 }
 
+/// Who can implement a trait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Implementers {
+    Anyone,
+    /// `impl(path) trait`
+    Within(Vis),
+    /// Only the compiler: `#[rustc_deny_explicit_impl]`.
+    Compiler,
+}
+
 #[derive(Debug, Clone)]
 pub struct TraitDecl {
     pub name: String,
@@ -1201,6 +1211,7 @@ pub struct TraitDecl {
     pub is_auto: bool,
     /// An impl has to be `unsafe` as well.
     pub is_unsafe: bool,
+    pub implementers: Implementers,
     /// The message of `on_unimplemented`, in which `{Self}` and `{T}` are the arguments.
     pub message: Option<String>,
     pub span: Span,

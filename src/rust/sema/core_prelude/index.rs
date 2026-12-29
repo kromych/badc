@@ -5,7 +5,7 @@ mod __index {
     use crate::range;
     use crate::result::Result::{self, Err, Ok};
 
-    pub trait SliceIndex<T: ?Sized> {
+    pub impl(crate) trait SliceIndex<T: ?Sized> {
         type Output: ?Sized;
         fn get(self, slice: &T) -> Option<&Self::Output>;
         fn get_mut(self, slice: &mut T) -> Option<&mut Self::Output>;

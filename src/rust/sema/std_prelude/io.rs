@@ -2495,7 +2495,7 @@ pub mod io {
         }
     }
 
-    pub trait IsTerminal {
+    pub impl(crate) trait IsTerminal {
         fn is_terminal(&self) -> bool;
     }
     macro_rules! terminals {

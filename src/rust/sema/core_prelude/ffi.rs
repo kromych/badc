@@ -95,18 +95,14 @@ pub mod ffi {
 
     /// The types that C passes as they are among variable arguments.
     #[unstable(feature = "c_variadic_va_arg_safe")]
-    pub unsafe trait VaArgSafe: __Sealed {}
-    trait __Sealed {}
+    pub impl(crate) unsafe trait VaArgSafe {}
     macro_rules! __va_arg_safe {
         ($($t:ty)*) => { $(
-            impl __Sealed for $t {}
             unsafe impl VaArgSafe for $t {}
         )* };
     }
     __va_arg_safe! { i32 i64 isize u32 u64 usize f64 }
-    impl<T> __Sealed for *mut T {}
     unsafe impl<T> VaArgSafe for *mut T {}
-    impl<T> __Sealed for *const T {}
     unsafe impl<T> VaArgSafe for *const T {}
 
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]

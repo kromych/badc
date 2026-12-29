@@ -940,3 +940,58 @@ impl<T: Copy + PartialOrd> PartialEq<Near<T>> for T {
 fn main() {}
 -- error
 2:6 type parameter `T` must be covered by another type when it appears before the first local type (`Near<_>`)
+== a trait that only some modules can implement
+#![feature(impl_restriction)]
+pub mod outer {
+    pub mod inner {
+        pub impl(self) trait Here {}
+        pub impl(super) trait Outer {}
+        pub impl(crate) trait Anywhere {}
+        pub impl(in crate::outer) unsafe trait Path {}
+        impl Here for u8 {}
+        impl Outer for u8 {}
+        impl Anywhere for u8 {}
+        unsafe impl Path for u8 {}
+    }
+    impl inner::Here for u16 {}
+    impl inner::Outer for u16 {}
+    impl inner::Anywhere for u16 {}
+    unsafe impl inner::Path for u16 {}
+}
+impl outer::inner::Here for u32 {}
+impl outer::inner::Outer for u32 {}
+impl outer::inner::Anywhere for u32 {}
+unsafe impl outer::inner::Path for u32 {}
+struct Pair(u8, u8);
+impl (Pair) {
+    fn first(&self) -> u8 { self.0 }
+}
+fn main() {}
+-- errors
+13:5 trait cannot be implemented outside `crate::outer::inner`
+18:1 trait cannot be implemented outside `crate::outer::inner`
+19:1 trait cannot be implemented outside `crate::outer`
+21:1 trait cannot be implemented outside `crate::outer`
+== a restriction of impls needs its feature
+pub impl(crate) trait Closed {}
+fn main() {}
+-- errors
+1:5 `impl` restrictions are experimental
+== the traits of the library that programs cannot implement
+#![feature(unsize, ptr_metadata, discriminant_kind, fn_static)]
+#[derive(Clone, Copy)]
+struct S;
+impl Sized for S {}
+impl std::marker::Unsize<dyn Send> for S {}
+impl std::ptr::Pointee for S { type Metadata = (); }
+impl std::marker::DiscriminantKind for S { type Discriminant = u8; }
+impl std::ops::FnPtr for S { fn addr(self) -> usize { 0 } }
+impl std::io::IsTerminal for S { fn is_terminal(&self) -> bool { true } }
+fn main() {}
+-- errors
+4:1 explicit impls for the `Sized` trait are not permitted
+5:1 explicit impls for the `Unsize` trait are not permitted
+6:1 explicit impls for the `Pointee` trait are not permitted
+7:1 explicit impls for the `DiscriminantKind` trait are not permitted
+8:1 explicit impls for the `FnPtr` trait are not permitted
+9:1 trait cannot be implemented outside `std`

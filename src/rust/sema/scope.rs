@@ -381,6 +381,25 @@ impl Sema {
         }
     }
 
+    /// The place that `reach` is limited to, if the module `from` is outside of it.
+    pub(super) fn outside_of(&self, reach: Reach, from: usize) -> Option<String> {
+        let Reach::Module(m) = reach else { return None };
+        if self.is_inside(from, m) {
+            return None;
+        }
+        let of = &self.modules[m];
+        if Some(of.crate_root) == self.core_mod_id {
+            return Some(String::from("std"));
+        }
+        if of.crate_root != self.modules[from].crate_root {
+            return Some(self.crates.get(&of.crate_root)?.name.clone());
+        }
+        Some(match of.path_prefix.as_str() {
+            "" => String::from("crate"),
+            path => format!("crate::{path}"),
+        })
+    }
+
     /// Whether all of `inner` is in `outer`.
     pub(super) fn is_within(&self, inner: Reach, outer: Reach) -> bool {
         match (inner, outer) {

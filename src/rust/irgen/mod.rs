@@ -8,6 +8,7 @@ pub mod dwarf;
 pub mod expr;
 pub mod int128;
 mod matching;
+mod merge;
 mod switch;
 mod unwind;
 
@@ -105,6 +106,7 @@ pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) ->
     ctx.emit_frame_tables();
     ctx.lower_all_fns();
     ctx.emit_entry_wrapper();
+    ctx.merge_functions();
     ctx.finish()
 }
 
@@ -142,6 +144,7 @@ pub fn lower_to_program_consuming(
     ctx.emit_frame_tables();
     fns.into_iter().for_each(|f| ctx.lower_fn(&f));
     ctx.emit_entry_wrapper();
+    ctx.merge_functions();
     ctx.finish()
 }
 

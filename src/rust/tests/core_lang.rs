@@ -704,6 +704,49 @@ fn main() {}
     });
 }
 
+/// Instances of a function with the same code are one, unless a debugger shows their types. A
+/// function with a symbol of its own stays.
+#[test]
+fn instances_with_the_same_code_are_one_function() {
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
+    let src = r#"
+use std::hint::black_box;
+struct Name<'a>(&'a str);
+#[inline(never)]
+fn pass<T>(x: T) -> T { black_box(x) }
+#[inline(never)]
+fn twice<T>(x: T) -> T { pass(pass(x)) }
+#[unsafe(no_mangle)]
+pub extern "C" fn one_symbol(x: u32) -> u32 { x }
+#[unsafe(no_mangle)]
+pub extern "C" fn other_symbol(x: u32) -> u32 { x }
+fn main() {
+    let (byte, text, name) = (1u8, String::new(), Name(""));
+    twice(&byte);
+    twice(&text);
+    twice(&name);
+    twice(Some(&name));
+    twice(1.5f64);
+}
+"#;
+    if reference::requested() {
+        return;
+    }
+    with_large_stack(move || {
+        for (has_debug_info, instances) in [(false, 2), (true, 5)] {
+            let opts = CompileOptions {
+                debug_info: has_debug_info,
+                ..Default::default()
+            };
+            let prog = compile_source_with_options(src, &opts).expect("compiles");
+            let funcs = produce_ssa_funcs(&prog, opts.target, false, true).expect("ssa");
+            let named = |part: &str| funcs.iter().filter(|f| f.name.contains(part)).count();
+            assert_eq!(named("twice"), instances);
+            assert_eq!(named("_symbol"), 2);
+        }
+    });
+}
+
 #[test]
 fn features_that_a_target_does_not_have() {
     if reference::requested() {

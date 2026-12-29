@@ -32,7 +32,7 @@ pub type BlockId = u32;
 
 /// What a naked function does with the frames of the program. The interpreter, whose frames are
 /// its own, does this itself in place of the body.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum OnFrames {
     #[default]
     Nothing,
@@ -46,7 +46,7 @@ pub enum OnFrames {
 }
 
 /// What a panic does at a call.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum OnPanic {
     /// None leaves the call for this function or its caller.
     #[default]
@@ -62,7 +62,7 @@ pub enum OnPanic {
 /// The operands of a call, which few instructions carry: boxed in
 /// [`Inst::Call`], [`Inst::CallIndirect`] and [`Inst::CallExt`] so every
 /// instruction stays small.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct CallOperands {
     pub args: Vec<ValueId>,
     /// Count of named (fixed) parameters the callee declares.
@@ -187,7 +187,7 @@ impl CallOperands {
 /// A single SSA instruction. Each variant carries enough operand
 /// metadata for the per-arch lowering to emit native code
 /// directly.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Inst {
     /// Plain integer immediate with no data / code segment
     /// provenance. Lowering uses `load_imm64`.
@@ -1605,7 +1605,7 @@ pub enum IndexExt {
     Uxtw,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StoreKind {
     /// 8-byte integer.
     I64,
@@ -2124,7 +2124,7 @@ pub fn fp_to_int_sat(x: f64, signed: bool) -> i64 {
 
 /// A basic block's terminator. Drives the block's control-flow
 /// successor edges.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Terminator {
     /// Unconditional branch to `target_block`.
     Jmp(BlockId),
@@ -2233,7 +2233,7 @@ impl Terminator {
 }
 
 /// A single basic block of SSA instructions plus its terminator.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Block {
     /// PC identifier of the block's first instruction. Useful
     /// for debug output and for the `pc_to_native` map the
@@ -2256,7 +2256,7 @@ pub struct Block {
 /// `target` with the exception code ([`Inst::ExceptionCode`]) and the
 /// frame's registers restored, sp aside; one that unwinds the region runs
 /// its `__finally` funclet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SehScope {
     pub parent: Option<u32>,
     /// The `__except` body's entry, `None` for a `__finally`.
@@ -2265,7 +2265,7 @@ pub struct SehScope {
 }
 
 /// What a region's scope-table row names as its HandlerAddress.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScopeHandler {
     /// The constant filter `EXCEPTION_EXECUTE_HANDLER`: every exception.
     ExecuteHandler,
@@ -2291,7 +2291,7 @@ impl ScopeHandler {
 /// bytes: where a convention places stack arguments at their own size and
 /// alignment (Apple arm64), this is the size. Two bits per position below
 /// 64, 0 for 8 bytes and 1, 2, 3 for 1, 2, 4.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct ArgWidths(u128);
 
 impl ArgWidths {
@@ -2321,7 +2321,7 @@ impl ArgWidths {
 /// hold a floating-point scalar, for any argument count: positions below 64
 /// in `low`, the rest by 64-bit word in `high`, which ends at the word of the
 /// highest position set.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct FpMask {
     low: u64,
     high: Vec<u64>,
@@ -2399,7 +2399,7 @@ impl core::fmt::LowerHex for FpMask {
 
 /// What the value of an [`AggDesc`] is, where a calling convention tells a
 /// scalar or a vector of that size from a composite holding one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AggKind {
     Composite,
     /// A GNU vector.
@@ -2415,7 +2415,7 @@ pub enum AggKind {
 /// `param_aggs` / `ret_agg`. The layout records how the calling
 /// convention classifies the aggregate.
 /// Each target passes it to `abi_classify::classify_aggregate`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AggDesc {
     pub size: u32,
     pub align: u32,
@@ -2458,7 +2458,7 @@ impl AggDesc {
 /// code location in this function (GNU C `&&label`). The label's address
 /// is a link-time constant, so the slot is filled by a relocation
 /// rather than by stores at the declaration point.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LabelDataReloc {
     /// Byte offset in the program's data image of the 8-byte slot.
     pub data_offset: u64,
@@ -2470,7 +2470,7 @@ pub struct LabelDataReloc {
 /// column (0 where the frontend records none), the index of its file in
 /// `Program::source_files`, and the unit offset the diagnostic pragmas
 /// resolve at.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct InstSrc {
     pub line: u32,
     pub col: u32,
@@ -2481,7 +2481,7 @@ pub struct InstSrc {
 /// A parameter object at the address argument cell `cell` holds, copied on
 /// entry into the `cells` frame slots from `base`; `align` is its
 /// [`Inst::Load`] alignment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OwnedParam {
     pub base: i64,
     pub cells: i64,
@@ -2490,7 +2490,7 @@ pub struct OwnedParam {
 }
 
 /// An arm of a conditional branch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Arm {
     Target,
     FallThrough,
@@ -2877,7 +2877,7 @@ pub struct FunctionSsa {
 /// An automatic object of the over-aligned region (`FunctionSsa::over_aligned`):
 /// the frame slot that names it, its byte offset in the region, and the
 /// alignment and size its placement needs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RegionMember {
     pub slot: i64,
     pub off: i64,
@@ -2910,7 +2910,7 @@ pub(crate) fn place_region(mut blocks: Vec<Vec<RegionMember>>) -> (Vec<RegionMem
 /// a stack buffer overflow. The facts are source-level, so a function keeps
 /// the protection its declarations ask for whatever the optimizer later
 /// does with the storage.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct SspFacts {
     /// Bytes in the largest character array reachable from a declared
     /// automatic object, directly or through an aggregate member.

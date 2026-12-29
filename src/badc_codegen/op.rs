@@ -293,7 +293,7 @@ pub(crate) const FUNCTION_BOUNDS_SIGNATURE: u32 = FUNCTION_PREFIX_SIGNATURE | 1;
 
 /// The first hash compares compatible shapes. A second compares bounds
 /// where both units supplied them (C17 6.7.6.2p6).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct FunctionTypeHash {
     pub class: u32,
     pub bounds: Option<u32>,

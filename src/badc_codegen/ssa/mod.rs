@@ -31,6 +31,7 @@ pub(crate) mod pressure_order;
 pub(crate) mod reg_alloc;
 pub(crate) mod remat;
 pub(crate) mod repair;
+pub mod same_code;
 pub(crate) mod selection;
 pub(crate) mod settled;
 pub mod shadow;

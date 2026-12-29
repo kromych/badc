@@ -18,7 +18,7 @@ use crate::badc_codegen::target::{Arch, Target};
 
 /// Leaf kind, after flattening nested structs / arrays / bitfields.
 /// Width is carried separately in [`FlatField`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScalarKind {
     Int,
     F32,
@@ -49,7 +49,7 @@ impl ScalarKind {
 /// One flattened leaf field of an aggregate: its byte offset from
 /// the aggregate's start, its byte width, and its scalar kind.
 /// Produced by [`super::aggregate::flatten_struct_fields`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FlatField {
     pub offset: u32,
     pub size: u32,
@@ -69,7 +69,7 @@ pub struct FlatField {
 /// A homogeneous aggregate (AAPCS64 5.9.5): one to four elements of one
 /// base type, element `k` at `k * width` -- a floating-point type (HFA) or
 /// a 64- or 128-bit short vector, vectors of one width being one type (HVA).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HomogeneousAggregate {
     kind: ScalarKind,
     width: u8,

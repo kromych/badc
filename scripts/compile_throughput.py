@@ -380,9 +380,7 @@ COUNTED_PAIRS = [
     Pair(
         name, 1500, partial(shape_source, name), ("-O",), False, None,
         "Look for a pass that goes over the function once for each of these parts.",
-        # TODO(#3508): the loop vectorizer reads the function for each loop. That is 2.72 on
-        # macos-aarch64, and 2.83 on linux-x64.
-        3.0 if name == "loops that sum" else COUNTED,
+        COUNTED,
     )
     for name in SHAPES
 ]

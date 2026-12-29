@@ -7105,6 +7105,46 @@ mod scaling {
         }
     }
 
+    /// The vectorizer looks up what reads the sum of a loop behind it. Eight
+    /// times the loops take under 24 times the thread CPU time to plan, where
+    /// a walk over the function for each loop took about 64.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
+    fn loops_in_sequence_cost_the_vectorizer_the_same_each() {
+        use crate::badc_codegen::passes::{constfold, drop_redundant_extend, vectorize};
+        use crate::badc_codegen::{X86Features, ssa::mem2reg};
+        let source = |n: usize| {
+            let loops = (0..n).map(|i| format!("for (int i = 0; i < n; i++) s += p[i] ^ {i};\n"));
+            let loops: String = loops.collect();
+            format!("int f(int *p, int n) {{ int s = 0;\n{loops}return s; }}\n")
+        };
+        let opts = vectorize::Options {
+            target: Target::LinuxX64,
+            x86_features: X86Features::NONE,
+            wasm_simd128: false,
+            fixed_regs: crate::FixedRegs::NONE,
+            strict_align: false,
+            no_fp_regs: false,
+            loops: true,
+            slp: true,
+        };
+        let growth = pass_growth(
+            ("f", &source),
+            true,
+            (250, 2000),
+            |f| {
+                mem2reg::run(f);
+                constfold::run_one(f);
+                drop_redundant_extend::run(core::slice::from_mut(f));
+            },
+            |f| {
+                let planned = vectorize::loop_vec::planned_headers(f, &opts, &[]);
+                assert!(planned.len() >= 250, "{} loops", planned.len());
+            },
+        );
+        assert!(growth < 24.0, "8x the loops took {growth:.1}x the CPU time");
+    }
+
     /// A chain of loads from a constant table, each indexed by the one
     /// before, folds in one sweep: a load whose index a folded load gives
     /// folds in the same sweep, so eight times the chain takes under 24 times

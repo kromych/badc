@@ -154,7 +154,7 @@ impl Nest {
             return None;
         }
         // Only the outer induction variables may carry state past the pair.
-        let uses = build_use_blocks(f);
+        let readers = Readers::of_function(f);
         let inner = [p.header, p.body_blocks[0]];
         for &b in &inner {
             for id in f.blocks[b as usize].inst_range.clone() {
@@ -163,8 +163,8 @@ impl Nest {
                     || (b != p.header
                         && !plain(inst)
                         && !p.accesses.iter().any(|m| m.inst == id)
-                        && !(uses[id as usize].is_empty() && is_ignorable_dead_inst(f, inst)))
-                    || uses[id as usize].iter().any(|u| !inner.contains(u))
+                        && !(readers.of(id).is_empty() && is_ignorable_dead_inst(f, inst)))
+                    || (readers.of(id).iter()).any(|(b, _)| !inner.contains(b))
                 {
                     return None;
                 }

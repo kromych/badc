@@ -449,9 +449,9 @@ fn planned_loops(
         else {
             continue;
         };
-        let (use_blocks, alias) =
-            read.get_or_insert_with(|| (build_use_blocks(func), Alias::new(func, objects)));
-        if let Some(plan) = plan_loop(func, opts, &cand, &idom, &dom, &holder, use_blocks, alias) {
+        let (readers, alias) =
+            read.get_or_insert_with(|| (Readers::of_function(func), Alias::new(func, objects)));
+        if let Some(plan) = plan_loop(func, opts, &cand, &idom, &dom, &holder, readers, alias) {
             out.push(plan);
             if first {
                 break;
@@ -471,35 +471,48 @@ fn build_inst_holders(func: &FunctionSsa) -> Vec<BlockId> {
     holder
 }
 
-fn build_use_blocks(func: &FunctionSsa) -> Vec<Vec<BlockId>> {
-    let counts = operands::compute_use_counts(func);
-    let mut uses: Vec<Vec<BlockId>> = vec![Vec::new(); func.insts.len()];
-    for (b, blk) in func.blocks.iter().enumerate() {
-        let bid = b as BlockId;
-        for pc in blk.inst_range.clone() {
-            let inst = &func.insts[pc as usize];
-            if !operands::reads_operands(func, &counts, pc as usize) {
-                continue;
-            }
-            inst.for_each_operand(|op| {
-                if op != NO_VALUE && (op as usize) < uses.len() {
-                    let list = &mut uses[op as usize];
-                    if list.last() != Some(&bid) {
-                        list.push(bid);
-                    }
+/// What reads each value, in the order of the code: the instructions with an
+/// effect or a reader of their own, and terminators, which are `NO_VALUE` here.
+struct Readers {
+    start: Vec<u32>,
+    by: Vec<(BlockId, ValueId)>,
+}
+
+impl Readers {
+    fn of_function(func: &FunctionSsa) -> Self {
+        let n = func.insts.len();
+        let counts = operands::compute_use_counts(func);
+        let mut reads: Vec<(ValueId, (BlockId, ValueId))> = Vec::new();
+        for (b, block) in func.blocks.iter().enumerate() {
+            let b = b as BlockId;
+            for pc in block.inst_range.clone() {
+                if operands::reads_operands(func, &counts, pc as usize) {
+                    func.insts[pc as usize].for_each_operand(|v| reads.push((v, (b, pc))));
                 }
-            });
+            }
+            (block.terminator).for_each_operand(|v| reads.push((v, (b, NO_VALUE))));
         }
-        blk.terminator.for_each_operand(|op| {
-            if op != NO_VALUE && (op as usize) < uses.len() {
-                let list = &mut uses[op as usize];
-                if list.last() != Some(&bid) {
-                    list.push(bid);
-                }
-            }
-        });
+        reads.retain(|&(v, _)| (v as usize) < n);
+        let mut start = vec![0u32; n + 1];
+        for &(v, _) in &reads {
+            start[v as usize + 1] += 1;
+        }
+        for v in 0..n {
+            start[v + 1] += start[v];
+        }
+        let mut next = start.clone();
+        let mut by = vec![(0, NO_VALUE); reads.len()];
+        for (v, reader) in reads {
+            by[next[v as usize] as usize] = reader;
+            next[v as usize] += 1;
+        }
+        Readers { start, by }
     }
-    uses
+
+    fn of(&self, v: ValueId) -> &[(BlockId, ValueId)] {
+        let v = v as usize;
+        &self.by[self.start[v] as usize..self.start[v + 1] as usize]
+    }
 }
 
 fn is_available_at_pre(
@@ -1645,7 +1658,7 @@ fn analyze_reduction(
     hr: &HeaderReduction,
     cand: &LoopCandidate,
     body_insts: &[ValueId],
-    use_blocks: &[Vec<BlockId>],
+    readers: &Readers,
     main_lane_hint: Option<VecLane>,
 ) -> Option<(VecLane, ReductionKind)> {
     let mut live_in_loop_users: Vec<ValueId> = Vec::new();
@@ -1654,9 +1667,7 @@ fn analyze_reduction(
             if pc == hr.phi {
                 continue;
             }
-            if use_blocks[pc as usize].is_empty()
-                && is_ignorable_dead_inst(func, &func.insts[pc as usize])
-            {
+            if readers.of(pc).is_empty() && is_ignorable_dead_inst(func, &func.insts[pc as usize]) {
                 continue;
             }
             let mut reads = false;
@@ -1732,9 +1743,7 @@ fn analyze_reduction(
             && live_in_loop_users.contains(&core)
             && live_in_loop_users.contains(&cur)
             && chain.iter().all(|&cv| {
-                use_blocks[cv as usize]
-                    .iter()
-                    .all(|&ub| cand.contains_block(ub))
+                (readers.of(cv).iter()).all(|&(b, _)| cand.contains_block(b))
                     && core::iter::once(cand.header)
                         .chain(cand.body_blocks.iter().copied())
                         .all(|b| {
@@ -1746,7 +1755,7 @@ fn analyze_reduction(
                                 }
                             });
                             for pc in blk.inst_range.clone() {
-                                if use_blocks[pc as usize].is_empty()
+                                if readers.of(pc).is_empty()
                                     && is_ignorable_dead_inst(func, &func.insts[pc as usize])
                                 {
                                     continue;
@@ -1870,7 +1879,7 @@ fn analyze_reduction(
             if target_lane == VecLane::I8
                 && op == BinOp::Add
                 && is_unsigned_at_lane(func, feed, VecLane::I8, cand)
-                && !external_readers_truncate_to(func, hr.phi, cand, use_blocks, 1)
+                && !external_readers_truncate_to(func, hr.phi, cand, readers, 1)
             {
                 return Some((
                     VecLane::I8,
@@ -1899,7 +1908,7 @@ fn analyze_reduction(
                         })
                 {
                     k
-                } else if external_readers_truncate_to(func, hr.phi, cand, use_blocks, want_w) {
+                } else if external_readers_truncate_to(func, hr.phi, cand, readers, want_w) {
                     target_lane.load_kind()
                 } else {
                     return None;
@@ -1911,74 +1920,41 @@ fn analyze_reduction(
     }
 }
 
+/// Whether what reads `phi` outside of the loop reads its low `bytes` alone.
 fn external_readers_truncate_to(
     func: &FunctionSsa,
     phi: ValueId,
     cand: &LoopCandidate,
-    use_blocks: &[Vec<BlockId>],
+    readers: &Readers,
     bytes: u8,
 ) -> bool {
     let max_mask = u64::MAX >> (64 - 8 * u32::from(bytes));
-    for (b, blk) in func.blocks.iter().enumerate() {
-        if cand.contains_block(b as BlockId) {
-            continue;
-        }
-        for pc in blk.inst_range.clone() {
-            let inst = &func.insts[pc as usize];
-            if use_blocks[pc as usize].is_empty() && func.is_pure(inst) {
-                continue;
-            }
-            let mut reads = false;
-            inst.for_each_operand(|op| {
-                if op == phi {
-                    reads = true;
-                }
-            });
-            if !reads {
-                continue;
-            }
-            let ok = match *inst {
-                Inst::Extend { value, kind, .. } => value == phi && kind.bytes() <= bytes,
-                Inst::BinopI {
-                    op: BinOp::And,
-                    lhs,
-                    rhs_imm,
-                } => lhs == phi && rhs_imm >= 0 && (rhs_imm as u64) <= max_mask,
-                Inst::Store {
-                    value, kind, addr, ..
-                } => value == phi && addr != phi && kind.bytes() <= bytes,
-                Inst::StoreLocal { value, kind, .. } => value == phi && kind.bytes() <= bytes,
-                Inst::StoreIndexed {
-                    value,
-                    kind,
-                    base,
-                    index,
-                    ..
-                } => value == phi && base != phi && index != phi && kind.bytes() <= bytes,
-                _ => false,
-            };
-            if !ok {
-                return false;
-            }
-        }
-        let mut term_ok = true;
-        match blk.terminator {
-            Terminator::Return(Some(rv)) if rv == phi => {
-                if !(func.ret_low_word && bytes == 4) {
-                    term_ok = false;
-                }
-            }
-            ref other => other.for_each_operand(|op| {
-                if op == phi {
-                    term_ok = false;
-                }
-            }),
-        }
-        if !term_ok {
-            return false;
-        }
-    }
-    true
+    let truncates = |reader: ValueId| match func.insts[reader as usize] {
+        Inst::Extend { value, kind, .. } => value == phi && kind.bytes() <= bytes,
+        Inst::BinopI {
+            op: BinOp::And,
+            lhs,
+            rhs_imm,
+        } => lhs == phi && rhs_imm >= 0 && (rhs_imm as u64) <= max_mask,
+        Inst::Store {
+            value, kind, addr, ..
+        } => value == phi && addr != phi && kind.bytes() <= bytes,
+        Inst::StoreLocal { value, kind, .. } => value == phi && kind.bytes() <= bytes,
+        Inst::StoreIndexed {
+            value,
+            kind,
+            base,
+            index,
+            ..
+        } => value == phi && base != phi && index != phi && kind.bytes() <= bytes,
+        _ => false,
+    };
+    let mut outside = (readers.of(phi).iter()).filter(|(b, _)| !cand.contains_block(*b));
+    outside.all(|&(b, reader)| match func.blocks[b as usize].terminator {
+        _ if reader != NO_VALUE => truncates(reader),
+        Terminator::Return(_) => func.ret_low_word && bytes == 4,
+        _ => false,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1989,7 +1965,7 @@ fn plan_loop(
     idom: &[BlockId],
     dom: &DomOrder,
     holder: &[BlockId],
-    use_blocks: &[Vec<BlockId>],
+    readers: &Readers,
     alias: &mut Alias<'_>,
 ) -> Option<LoopPlan> {
     let mut loop_inv = compute_loop_invariants(func, cand, idom, dom, holder);
@@ -2002,16 +1978,16 @@ fn plan_loop(
     let mut n_stores = 0usize;
 
     // The scalar loop that limits keep computes what they leave the loop with.
-    let is_left = |uses: &[BlockId]| uses.iter().any(|&b| !cand.contains_block(b));
+    let is_left = |v| (readers.of(v).iter()).any(|&(b, _)| !cand.contains_block(b));
     for &b in &cand.body_blocks {
         for pc in func.blocks[b as usize].inst_range.clone() {
-            if cand.limits.is_empty() && is_left(&use_blocks[pc as usize]) {
+            if cand.limits.is_empty() && is_left(pc) {
                 return None;
             }
             let inst = &func.insts[pc as usize];
             if inst.is_lifetime_marker()
                 || matches!(inst, Inst::Undef)
-                || (use_blocks[pc as usize].is_empty() && is_ignorable_dead_inst(func, inst))
+                || (readers.of(pc).is_empty() && is_ignorable_dead_inst(func, inst))
             {
                 continue;
             }
@@ -2115,12 +2091,11 @@ fn plan_loop(
     let mut red_lane_opt = mem_lane_opt;
     let mut dead_phis = Vec::new();
     for hr in &cand.header_reds {
-        if use_blocks[hr.phi as usize].is_empty() {
+        if readers.of(hr.phi).is_empty() {
             dead_phis.push((hr.phi, hr.init));
             continue;
         }
-        let (rlane, rkind) =
-            analyze_reduction(func, hr, cand, &body_insts, use_blocks, red_lane_opt)?;
+        let (rlane, rkind) = analyze_reduction(func, hr, cand, &body_insts, readers, red_lane_opt)?;
         if let Some(existing) = red_lane_opt {
             if existing != rlane {
                 return None;

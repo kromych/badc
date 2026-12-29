@@ -52,17 +52,20 @@ use crate::badc_codegen::ir::{
 };
 use crate::badc_codegen::simd;
 use crate::badc_codegen::ssa::emit_common::ExternFnTarget;
+use crate::badc_codegen::ssa::mem2reg::{SuccGraph, successors_into};
 use crate::badc_codegen::ssa::operands::for_each_operand;
 use crate::badc_codegen::ssa::tape::Rebuild;
 
 mod arg_pack;
 mod eligibility;
+mod likely;
 mod splice;
 
 use eligibility::{
     candidacy, forwarded_param_cells, in_block_mask, is_inline_candidate, materialized_param_cells,
     relocated_param_cells,
 };
+use likely::{Likely, has_loop, likely};
 pub(super) use splice::*;
 
 /// Whether `func` holds an argument pack, which only an inlined copy resolves.
@@ -1038,7 +1041,9 @@ impl Callee<'_> {
     }
 }
 
-fn callee_facts(callee: &FunctionSsa) -> CalleeFacts {
+/// `likely` tells what the later passes leave of a body that they have yet to
+/// split.
+fn callee_facts(callee: &FunctionSsa, likely: Option<Likely>) -> CalleeFacts {
     let used = value_use_mask(callee);
     let materialized = materialized_param_cells(callee, &used);
     let relocated = relocated_param_cells(callee, &used, &materialized);
@@ -1055,10 +1060,10 @@ fn callee_facts(callee: &FunctionSsa) -> CalleeFacts {
         callee.locals + relocated.len() as i64
     };
     let live = live_inst_mask(callee);
-    let lasting_cost = if frame_cost == 0 {
-        0
-    } else {
-        lasting_cells(callee, &live, needs_param_agg_copy(callee), relocated.len())
+    let lasting_cost = match likely {
+        _ if frame_cost == 0 => 0,
+        Some(likely) => likely.cells + relocated.len() as i64,
+        None => lasting_cells(callee, &live, needs_param_agg_copy(callee), relocated.len()),
     };
     CalleeFacts {
         relocated,
@@ -1070,7 +1075,7 @@ fn callee_facts(callee: &FunctionSsa) -> CalleeFacts {
         all: FrameUse::default(),
         ends_sharing: !crate::badc_codegen::ssa::slot_coalesce::shares_storage(callee),
         needs_reloc,
-        emitted: emitted_over(callee, &live),
+        emitted: likely.map_or_else(|| emitted_over(callee, &live), |likely| likely.insts),
         live,
         pack: arg_pack::reads(callee),
     }
@@ -1261,7 +1266,7 @@ pub(super) fn live_inst_mask(func: &FunctionSsa) -> Vec<bool> {
     }
     let mut live = in_block;
     let dead = |live: &[bool], uses: &[u32], i: usize| {
-        live[i] && func.is_pure(&func.insts[i]) && uses[i] == 0
+        uses[i] == 0 && live[i] && func.is_pure(&func.insts[i])
     };
     let mut work: Vec<usize> = (0..func.insts.len())
         .filter(|&i| dead(&live, &uses, i))
@@ -1283,6 +1288,21 @@ pub(super) fn live_inst_mask(func: &FunctionSsa) -> Vec<bool> {
         });
     }
     live
+}
+
+/// Whether the instructions of `func` that are emitted in any case, those with
+/// an effect, and its blocks are more than `limit`. For a large body that takes
+/// a look at its start.
+fn is_past(func: &FunctionSsa, limit: usize) -> bool {
+    let mut n = func.blocks.len();
+    for pc in func.blocks.iter().flat_map(|b| b.inst_range.clone()) {
+        if n > limit {
+            break;
+        }
+        let inst = &func.insts[pc as usize];
+        n += usize::from(!func.is_pure(inst) && !inst.is_lifetime_marker());
+    }
+    n > limit
 }
 
 /// Code the emit issues for `func`: the values of [`live_inst_mask`]
@@ -1397,12 +1417,14 @@ fn emitted_after_cleanup(func: &FunctionSsa, n: usize, bound: usize) -> usize {
 /// One past it that calls keeps the calls, and has none without an aggregate to
 /// split. Nor has one that a request splices whatever its size, one past four
 /// times its bound, or one with over-aligned objects, which the packing names
-/// past the cells that a splice makes room for.
+/// past the cells that a splice makes room for. `likely` tells whether an
+/// aggregate splits.
 fn settled_form(
     func: &FunctionSsa,
     whole: usize,
     cap: u32,
     split: super::sroa::Budget,
+    likely: Option<Likely>,
 ) -> Option<FunctionSsa> {
     let bound = body_cap(func, cap);
     let is_plain = func.blocks.len() == 1 && func.multi_cell_slots.is_empty();
@@ -1412,7 +1434,7 @@ fn settled_form(
         || func.has_seh()
         || is_plain && whole <= bound
         || whole > bound.saturating_mul(4)
-        || whole > bound && func.multi_cell_slots.is_empty() && calls(func)
+        || likely.is_none_or(|l| !l.splits) && (whole <= bound || calls(func))
     {
         return None;
     }
@@ -1493,30 +1515,48 @@ struct Verdict {
     size: Option<usize>,
     /// The [`settled_form`] that it is on, if that is not the body.
     form: Option<FunctionSsa>,
+    /// What is left of the body, where a site takes it before it is split.
+    likely: Option<Likely>,
 }
 
-/// What `func`, of `whole` instructions, is as a callee under `cap`. `passed`
+/// The bound for the estimate of a body whose copy is folded for the exact one,
+/// in percent of the bound that this is held against.
+const ESTIMATE_PERCENT: usize = 150;
+
+/// What `func` is as a callee under `cap`. `passed`
 /// has the constants of each of its sites, if the phase may take a body for
-/// what they leave of it.
+/// what they leave of it. `once` is for one that a single site takes.
 fn judge_callee(
     func: &FunctionSsa,
-    whole: usize,
     cap: u32,
     abi: Abi,
     split: Option<super::sroa::Budget>,
     passed: Option<&Vec<Vec<Option<Inst>>>>,
+    once: bool,
 ) -> Verdict {
     let verdict = |bound, size, form| Verdict {
         cap,
         bound,
         size,
         form,
+        likely: None,
     };
     let size = |body: &FunctionSsa, n: usize, bound: u32| {
         let limit = body_cap(body, bound);
         let n = emitted_after_cleanup(body, n, limit);
         (n <= limit && is_inline_candidate(body, u32::MAX, abi, None)).then_some(n)
     };
+    // A body past four times its bound is not folded into it.
+    let limit = body_cap(func, cap);
+    let most = limit.saturating_mul(4);
+    if is_past(func, most) {
+        return verdict(cap, None, None);
+    }
+    let live = live_inst_mask(func);
+    let whole = emitted_over(func, &live);
+    if whole > most {
+        return verdict(cap, None, None);
+    }
     // The passes after this one fold a copy as they would the form. The form
     // is for a body that is no candidate without the folds, and for one with
     // aggregates, whose cells a caller would get.
@@ -1524,7 +1564,24 @@ fn judge_callee(
     if !has_aggregates && let Some(n) = size(func, whole, cap) {
         return verdict(cap, Some(n), None);
     }
-    let form = split.and_then(|split| settled_form(func, whole, cap, split));
+    let likely = (split.is_some() && has_aggregates).then(|| likely(func, &live));
+    if let Some(left) = likely
+        && !func.is_always_inline
+    {
+        // The passes run on the only copy in any case. A loop is folded ahead of
+        // that, so that they find it as one block with its bounds.
+        if once && left.splits && !has_loop(func) {
+            let is_taken = left.insts <= limit && is_inline_candidate(func, u32::MAX, abi, None);
+            return Verdict {
+                likely,
+                ..verdict(cap, is_taken.then_some(left.insts), None)
+            };
+        }
+        if whole > limit && passed.is_none() && left.insts > limit * ESTIMATE_PERCENT / 100 {
+            return verdict(cap, None, None);
+        }
+    }
+    let form = split.and_then(|split| settled_form(func, whole, cap, split, likely));
     let read = form.as_ref().unwrap_or(func);
     let n = form.as_ref().map_or(whole, emitted_inst_count);
     let is_near = n > cap as usize && n <= 4 * cap as usize;
@@ -1549,8 +1606,6 @@ fn judge_callee(
 /// What the rounds keep of a function until they change its body.
 #[derive(Default)]
 struct Known {
-    /// Its [`emitted_inst_count`].
-    size: Option<usize>,
     /// The entry PCs that it calls, one for each site.
     targets: Option<Vec<usize>>,
     verdict: Option<Verdict>,
@@ -1815,7 +1870,7 @@ impl<'r> Schedule<'r> {
             }
             *state = CallerState::default();
             let targets = known.targets.replace(Vec::new()).unwrap_or_default();
-            (known.size, known.verdict, *offer) = (None, None, None);
+            (known.verdict, *offer) = (None, None);
             let ent_pc = funcs[i].ent_pc;
             funcs[i] = FunctionSsa {
                 ent_pc,
@@ -1930,10 +1985,7 @@ pub(crate) fn run(
                 cycle_budget,
                 folded: size,
             },
-            known: Known {
-                size: Some(size),
-                ..Default::default()
-            },
+            known: Known::default(),
             offer: None,
         })
         .collect();
@@ -2020,9 +2072,9 @@ pub(crate) fn run(
                 .map(|(f, known, _)| (f, known))
                 .collect();
             crate::badc_codegen::ssa::pool::for_each_mut(&mut judged, |(f, known)| {
-                let whole = *known.size.get_or_insert_with(|| emitted_inst_count(f));
                 let passed = passed.get(&f.ent_pc);
-                known.verdict = Some(judge_callee(f, whole, cap, abi, split, passed));
+                let once = phase == Phase::CalledOnce;
+                known.verdict = Some(judge_callee(f, cap, abi, split, passed, once));
             });
             let own: Vec<Option<usize>> = (phase_ok.iter().zip(&records))
                 .map(|(&ok, r)| r.known.verdict.as_ref().filter(|_| ok)?.size)
@@ -2051,10 +2103,11 @@ pub(crate) fn run(
             }
             crate::badc_codegen::ssa::pool::for_each_mut(&mut new, |(f, record)| {
                 let body = record.offered(f);
+                let likely = record.known.verdict.as_ref().and_then(|v| v.likely);
                 let (own, spliced) = (record.origin.own, record.state.spliced());
                 record.offer = Some(Offer {
                     body: body.body_key(),
-                    facts: callee_facts(body).with_frame(own, spliced),
+                    facts: callee_facts(body, likely).with_frame(own, spliced),
                     since: round,
                 });
             });
@@ -2454,7 +2507,7 @@ pub(crate) fn inline_self(
         let own = lasting_use(&body, &live_inst_mask(&body), true);
         let callee = Callee {
             body: &body,
-            facts: &callee_facts(&body).with_frame(own, Some(FrameUse::default())),
+            facts: &callee_facts(&body, None).with_frame(own, Some(FrameUse::default())),
         };
         let bodies: Bodies<'_> = BTreeMap::from([(body.ent_pc, callee)]);
         let orig_locals = f.locals;

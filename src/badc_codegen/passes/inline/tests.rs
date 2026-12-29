@@ -827,9 +827,12 @@ fn a_size_neutral_splice_marks_the_caller() {
 /// it declares, the relocated slot count for one the reloc path takes.
 #[test]
 fn frame_cost_follows_the_splice_path() {
-    assert_eq!(callee_facts(&flat_leaf(600, 4)).frame_cost, 0);
-    assert_eq!(callee_facts(&asm_callee(600, 4)).frame_cost, 4);
-    assert_eq!(callee_facts(&calling_callee(500, 6, 600)).frame_cost, 6);
+    assert_eq!(callee_facts(&flat_leaf(600, 4), None).frame_cost, 0);
+    assert_eq!(callee_facts(&asm_callee(600, 4), None).frame_cost, 4);
+    assert_eq!(
+        callee_facts(&calling_callee(500, 6, 600), None).frame_cost,
+        6
+    );
 }
 
 fn calls_to(f: &FunctionSsa, pc: usize) -> usize {
@@ -3727,7 +3730,7 @@ fn a_body_is_new_to_the_callers_of_its_callers() {
     for (record, (f, since)) in
         (records.iter_mut()).zip(funcs.iter_mut().zip([1, 1, 3, 2, 1, 4, 1, 1, 1]))
     {
-        let (body, facts) = (f.body_key(), callee_facts(f));
+        let (body, facts) = (f.body_key(), callee_facts(f, None));
         record.offer = Some(Offer { body, facts, since });
     }
     let indices = Indices::new(&funcs);
@@ -3984,7 +3987,91 @@ fn sum_through_object(n: u32, leaves: Option<Inst>) -> FunctionSsa {
 
 /// The [`settled_form`] of `f` as the judgement of a callee asks for it.
 fn form_of(f: &FunctionSsa, cap: u32, split: super::super::sroa::Budget) -> Option<FunctionSsa> {
-    settled_form(f, emitted_inst_count(f), cap, split)
+    let likely = likely(f, &live_inst_mask(f));
+    settled_form(f, emitted_inst_count(f), cap, split, Some(likely))
+}
+
+/// Where nothing folds, the estimate of a body is what its form counts. An object
+/// stays whose address leaves the body, that a volatile access reads, or that has
+/// more fields than the split takes.
+#[test]
+fn a_body_is_weighed_as_if_its_objects_were_split_and_its_blocks_merged() {
+    let split = super::super::sroa::Budget {
+        usable: 12,
+        fields: 12,
+        caller: 8,
+        unaligned: true,
+    };
+    let estimate = |f: &FunctionSsa| {
+        let Likely {
+            insts,
+            cells,
+            splits,
+        } = likely(f, &live_inst_mask(f));
+        (insts, cells, splits)
+    };
+    let body = sum_through_object(4, None);
+    let settled = form_of(&body, 16, split).expect("holds an object");
+    assert_eq!(estimate(&body), (emitted_inst_count(&settled), 0, true));
+
+    let store = |value| Inst::Store {
+        addr: 1,
+        disp: 0,
+        value,
+        kind: StoreKind::I64,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    };
+    let mut passed = call_to(900);
+    if let Inst::Call { call, .. } = &mut passed {
+        call.args = alloc::vec![0];
+    }
+    let mut read = body.clone();
+    let last = read
+        .insts
+        .iter()
+        .rposition(|i| matches!(i, Inst::Load { .. }));
+    if let Inst::Load { volatile, .. } = &mut read.insts[last.expect("loads")] {
+        *volatile = true;
+    }
+    for f in [
+        sum_through_object(4, Some(store(0))),
+        sum_through_object(4, Some(passed)),
+        read,
+    ] {
+        assert_eq!(estimate(&f), (emitted_inst_count(&f), 4, false));
+    }
+    let most = super::super::sroa::MAX_FIELDS as u32;
+    assert!(estimate(&sum_through_object(most, None)).2);
+    assert!(!estimate(&sum_through_object(most + 1, None)).2);
+}
+
+#[test]
+fn a_loop_is_told_by_the_paths_and_not_by_the_order_of_the_blocks() {
+    let body = |ends: &[Terminator]| {
+        let block = |&terminator: &Terminator| Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 0..0,
+            terminator,
+        };
+        FunctionSsa {
+            blocks: ends.iter().map(block).collect::<Vec<_>>().into(),
+            ..Default::default()
+        }
+    };
+    let (jump, end) = (Terminator::Jmp, Terminator::Return(None));
+    let either = |target, fall_through| Terminator::Bnz {
+        cond: 0,
+        target,
+        fall_through,
+    };
+    assert!(!has_loop(&body(&[jump(3), end, jump(1), either(1, 2)])));
+    assert!(has_loop(&body(&[jump(1), either(1, 2), end])));
+    assert!(has_loop(&body(&[jump(2), either(2, 3), jump(1), end])));
+    // Nothing leads to the cycle.
+    assert!(!has_loop(&body(&[end, jump(2), jump(1)])));
 }
 
 /// The parts of an object that two calls fill are values. The cleanup stays with the second call
@@ -4065,8 +4152,8 @@ fn a_callee_is_read_with_its_aggregates_in_registers() {
     assert!((settled.insts.iter()).all(|i| !matches!(i, Inst::Load { .. } | Inst::Store { .. })));
     assert_eq!((settled.locals, settled.multi_cell_slots.len()), (0, 0));
     assert_eq!(emitted_inst_count(&settled), 4 + 3 + 1);
-    assert_eq!(callee_facts(&settled).frame_cost, 0);
-    assert_eq!(callee_facts(&body).frame_cost, 6);
+    assert_eq!(callee_facts(&settled, None).frame_cost, 0);
+    assert_eq!(callee_facts(&body, None).frame_cost, 6);
 
     let stored = Inst::Store {
         addr: 1,

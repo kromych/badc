@@ -69,6 +69,8 @@ pub(crate) mod mach_o_shared;
 #[cfg(feature = "std")]
 pub(crate) mod map;
 #[cfg(feature = "std")]
+mod objc_info;
+#[cfg(feature = "std")]
 pub(crate) mod object;
 #[cfg(feature = "std")]
 pub mod on_demand;

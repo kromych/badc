@@ -4001,6 +4001,57 @@ fn a_mach_o_link_makes_the_stubs_of_objective_c_messages() {
     }
 }
 
+/// A Mach-O image has one `__objc_imageinfo`, aligned as its integers, with the
+/// flags of all objects merged. Objects of two ABIs of Swift do not link.
+#[test]
+fn an_image_has_one_objc_image_info() {
+    let dir = tempdir("macho-objc-info");
+    write_source(
+        &dir,
+        "main.c",
+        "char odd = 1;\nint main(void) { return odd; }\n",
+    );
+    for (name, flags) in [
+        ("a.c", "0x40"),
+        ("b.c", "0x05000740"),
+        ("c.c", "0x05000640"),
+    ] {
+        let source = format!(
+            "__attribute__((used, aligned(1),\n\
+                 section(\"__DATA,__objc_imageinfo,regular,no_dead_strip\")))\n\
+             static int info[2] = {{0, {flags}}};\n"
+        );
+        write_source(&dir, name, &source);
+    }
+    let link = |sources: &[&str]| {
+        let mut c = Command::new(badc());
+        c.args(["--target=macos-aarch64", "main.c", "-o", "img"]);
+        c.args(sources)
+            .current_dir(&dir)
+            .output()
+            .expect("run badc")
+    };
+    let out = link(&["a.c", "b.c"]);
+    assert!(out.status.success(), "{out:?}");
+    let image = std::fs::read(dir.join("img")).expect("read img");
+    let name = b"__objc_imageinfo";
+    let at = image
+        .windows(16)
+        .position(|w| w == name)
+        .expect("the section");
+    let field = |o: usize| u64::from_le_bytes(image[at + o..at + o + 8].try_into().unwrap());
+    let (addr, size, offset) = (field(32), field(40), field(48) as u32 as usize);
+    assert_eq!((addr % 4, size), (0, 8));
+    let info = [0u32, 0x0500_0740].map(u32::to_le_bytes).concat();
+    assert_eq!(image[offset..offset + 8], info);
+    let out = link(&["a.c", "b.c", "c.c"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("Swift's ABI"),
+        "{err}"
+    );
+}
+
 /// ld64's `-ObjC` takes the archive members that the runtimes of Objective-C
 /// and Swift look for by their sections: a class or a category in its list, and
 /// any section of Swift. A member that only uses classes joins the link by a

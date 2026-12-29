@@ -987,7 +987,7 @@ fn named_group_aligns<'o>(
     let mut widest: BTreeMap<&'o str, u64> = BTreeMap::new();
     for (_, s) in order {
         let w = widest.entry(groups.output(&s.name)).or_insert(1);
-        *w = (*w).max(s.align.max(1));
+        *w = (*w).max(s.align.max(super::objc_info::least_align(s)));
     }
     widest
 }
@@ -1063,6 +1063,17 @@ fn group_named_bytes(
             false => open_align,
         };
         prev = Some(out);
+        let src = blob(&objs[i], s.family);
+        let content = &src[s.offset as usize..(s.offset + s.size) as usize];
+        if super::objc_info::is_image_info(s)
+            && let Some(e) = extents.iter().find(|e| e.name == out)
+        {
+            super::objc_info::merge(&mut data[e.start as usize..e.end as usize], content);
+            maps.of(s.family)[i]
+                .moved
+                .push(moved_section(&objs[i], s, e.start));
+            continue;
+        }
         let unpadded = data.len();
         let align = if opens {
             widest[out].max(open_align)
@@ -1077,8 +1088,7 @@ fn group_named_bytes(
             crate::badc_backend::object::eh_frame::absorb_padding(data, start, end, pad);
         }
         let at = data.len() as u64;
-        let src = blob(&objs[i], s.family);
-        data.extend_from_slice(&src[s.offset as usize..(s.offset + s.size) as usize]);
+        data.extend_from_slice(content);
         if s.name == EH_FRAME {
             last_eh = Some((at as usize, data.len()));
             let gone: Vec<usize> = (displaced_fdes(&objs[i], i, s, comdats).iter())
@@ -1101,7 +1111,7 @@ fn group_named_bytes(
                 sec,
                 start: at,
                 end: at + s.size,
-                align: s.align.max(1),
+                align: s.align.max(super::objc_info::least_align(s)),
                 bss: false,
                 write,
                 literals: s.literals,
@@ -1397,6 +1407,7 @@ pub fn link_native_objects_with<'a>(
     opts: &LinkOptions,
 ) -> Result<MergedNative, C5Error> {
     check_mismatch_keys(objs)?;
+    super::objc_info::check_swift_abi(objs)?;
     let delayed = match opts.delay_load.is_empty() {
         true => None,
         false if opts.format != BinaryFormat::Pe => {

@@ -58,6 +58,33 @@ fn the_held_dominator_tree_follows_the_blocks() {
     assert_eq!(check_held_cfg(&f), Ok(()));
 }
 
+/// The loops and the depths in them are held under that key as well.
+#[test]
+fn the_held_loops_follow_the_blocks() {
+    use crate::badc_codegen::passes::layout::{loop_depths, natural_loops};
+    let mut f = FunctionSsa {
+        blocks: alloc::vec![
+            empty_block(Terminator::Jmp(1)),
+            empty_block(Terminator::Bnz {
+                cond: 0,
+                target: 1,
+                fall_through: 2,
+            }),
+            empty_block(Terminator::Return(None)),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    let first = natural_loops(&f);
+    assert!(alloc::sync::Arc::ptr_eq(&first, &natural_loops(&f)));
+    assert_eq!((first.len(), &first[0].body[..]), (1, &[1][..]));
+    assert_eq!(*loop_depths(&f), [0, 1, 0]);
+    f.blocks[1].terminator = Terminator::Jmp(2);
+    assert!(natural_loops(&f).is_empty());
+    assert_eq!(*loop_depths(&f), [0, 0, 0]);
+    assert_eq!(check_held_cfg(&f), Ok(()));
+}
+
 /// Give every `LocalAddr` a reader, a store through it at the end of
 /// the last block, so its slot escapes.
 fn with_read_addresses(mut insts: Vec<Inst>, mut blocks: Vec<Block>) -> (Vec<Inst>, Vec<Block>) {

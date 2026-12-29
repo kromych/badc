@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use crate::badc_codegen::ir::{Derived, FunctionSsa, Inst, ValueId};
+use crate::badc_codegen::ir::{FunctionSsa, Inst, ValueId};
 
 /// More bytes than any object has. Sums of a few numbers up to it do not
 /// overflow.
@@ -24,19 +24,22 @@ pub(crate) fn accessed(offset: i64, disp: i64, width: i64) -> Option<Range<i64>>
 
 /// A rewrite can need all reader edges, including dead ones. Allocation
 /// needs only the reads that will lower. Only the latter depend on the
-/// floating-point environment. Keep one revision of each and share the
-/// immutable vectors across readers and cloned functions.
-#[derive(Clone, Debug, Default)]
-pub struct HeldCounts {
-    raw: Derived<(u64, u64), Arc<Vec<u32>>>,
-    live: Derived<(u64, u64, bool), Arc<Vec<u32>>>,
+/// floating-point environment. One revision of both is kept, and the
+/// immutable vectors are shared across readers and cloned functions.
+#[derive(Clone, Default)]
+pub struct UseCounts {
+    raw: Option<Arc<Vec<u32>>>,
+    live: Option<Arc<Vec<u32>>>,
 }
 
+/// The state of the arrays that the counts are taken over.
+pub type CountsKey = (u64, u64, bool);
+
 #[cfg(feature = "codegen_test")]
-impl HeldCounts {
+impl UseCounts {
     pub(crate) fn bytes(&self) -> usize {
-        let of = |c: Option<&Arc<Vec<u32>>>| c.map_or(0, |c| c.capacity() * 4 + 40);
-        self.raw.peek(of) + self.live.peek(of)
+        let of = |c: &Option<Arc<Vec<u32>>>| c.as_ref().map_or(0, |c| c.capacity() * 4 + 40);
+        of(&self.raw) + of(&self.live)
     }
 }
 
@@ -61,8 +64,9 @@ pub(crate) fn report(label: &str, funcs: &[FunctionSsa]) {
         let mut raw = 0;
         let mut live = 0;
         for f in funcs {
-            raw += f.use_counts.raw.retained(|v| v.capacity());
-            live += f.use_counts.live.retained(|v| v.capacity());
+            let rows = |c: &Option<Arc<Vec<u32>>>| c.as_ref().map_or(0, |c| c.capacity());
+            raw += f.use_counts.size(|c| rows(&c.raw));
+            live += f.use_counts.size(|c| rows(&c.live));
         }
         std::eprintln!("operand-bytes {} {} {label}", 4 * raw, 4 * live);
     }
@@ -91,7 +95,7 @@ pub(crate) fn owned_counts(counts: Arc<Vec<u32>>) -> Vec<u32> {
 #[cfg_attr(feature = "codegen_test", track_caller)]
 pub(crate) fn compute_use_counts(func: &FunctionSsa) -> Arc<Vec<u32>> {
     let key = use_counts_key(func);
-    if let Some(held) = func.use_counts.live.held(&key) {
+    if let Some(held) = func.use_counts.held(key, |c| c.live.clone()) {
         debug_assert!(
             *held == count_uses(func),
             "use counts held past a write to the body"
@@ -103,26 +107,24 @@ pub(crate) fn compute_use_counts(func: &FunctionSsa) -> Arc<Vec<u32>> {
     #[cfg(feature = "codegen_test")]
     record("live-miss", func.insts.len());
     let counts = Arc::new(count_uses(func));
-    func.use_counts.live.hold(key, counts.clone());
+    (func.use_counts).hold(key, |c| c.live = Some(counts.clone()));
     counts
 }
 
-fn use_counts_key(func: &FunctionSsa) -> (u64, u64, bool) {
+fn use_counts_key(func: &FunctionSsa) -> CountsKey {
     (func.insts.stamp(), func.blocks.stamp(), func.fenv_access)
 }
 
 /// Under the SSA checks: the use counts `func` holds for its body as it
 /// stands are the ones it counts afresh.
 pub(crate) fn check_held_use_counts(func: &FunctionSsa) -> Result<(), alloc::string::String> {
-    let (insts, blocks, fenv) = use_counts_key(func);
-    if let Some(live) = func.use_counts.live.held(&(insts, blocks, fenv))
-        && *live != count_uses(func)
-    {
+    let key = use_counts_key(func);
+    let held = func.use_counts.held(key, |c| Some(c.clone()));
+    let UseCounts { raw, live } = held.unwrap_or_default();
+    if live.is_some_and(|live| *live != count_uses(func)) {
         return Err("live use counts held past a write to the body".into());
     }
-    if let Some(raw) = func.use_counts.raw.held(&(insts, blocks))
-        && *raw != count_operands(func)
-    {
+    if raw.is_some_and(|raw| *raw != count_operands(func)) {
         return Err("raw operand counts held past a write to the body".into());
     }
     Ok(())
@@ -186,8 +188,8 @@ pub(crate) fn operands_read(func: &FunctionSsa, use_counts: &[u32]) -> Vec<bool>
 /// the blocks' terminators, over the walk [`for_each_operand`] defines.
 #[cfg_attr(feature = "codegen_test", track_caller)]
 pub(crate) fn operand_reads(func: &FunctionSsa) -> Arc<Vec<u32>> {
-    let key = (func.insts.stamp(), func.blocks.stamp());
-    if let Some(raw) = func.use_counts.raw.held(&key) {
+    let key = use_counts_key(func);
+    if let Some(raw) = func.use_counts.held(key, |c| c.raw.clone()) {
         debug_assert_eq!(*raw, count_operands(func));
         #[cfg(feature = "codegen_test")]
         record("raw-hit", raw.len());
@@ -196,7 +198,7 @@ pub(crate) fn operand_reads(func: &FunctionSsa) -> Arc<Vec<u32>> {
     #[cfg(feature = "codegen_test")]
     record("raw-miss", func.insts.len());
     let raw = Arc::new(count_operands(func));
-    func.use_counts.raw.hold(key, raw.clone());
+    (func.use_counts).hold(key, |c| c.raw = Some(raw.clone()));
     raw
 }
 
@@ -468,7 +470,7 @@ mod tests {
         assert!(Arc::ptr_eq(&raw, &operand_reads(&f)));
         assert!(Arc::ptr_eq(&live, &compute_use_counts(&f)));
         f.fenv_access = true;
-        assert!(Arc::ptr_eq(&raw, &operand_reads(&f)));
+        assert_eq!(operand_reads(&f), raw);
         assert!(!Arc::ptr_eq(&live, &compute_use_counts(&f)));
         f.insts[2] = Inst::Neg(1);
         assert_eq!(*operand_reads(&f), [1, 1, 0]);
@@ -493,15 +495,15 @@ mod tests {
         assert!(Arc::ptr_eq(&live, &compute_use_counts(&other)));
         assert!(Arc::ptr_eq(&raw, &operand_reads(&other)));
         other.blocks[0].terminator = Terminator::Return(None);
-        let (a, b, fp) = super::use_counts_key(&other);
-        other.use_counts.live.hold((a, b, fp), live);
+        let key = super::use_counts_key(&other);
+        other.use_counts.hold(key, |c| c.live = Some(live));
         assert!(
             check_held_use_counts(&other)
                 .unwrap_err()
                 .starts_with("live")
         );
-        other.use_counts.live.hold((a, b, fp), Arc::new(vec![0; 3]));
-        other.use_counts.raw.hold((a, b), raw);
+        (other.use_counts).hold(key, |c| c.live = Some(Arc::new(vec![0; 3])));
+        other.use_counts.hold(key, |c| c.raw = Some(raw));
         assert!(
             check_held_use_counts(&other)
                 .unwrap_err()
@@ -514,12 +516,8 @@ mod tests {
     fn held_use_counts_follow_the_body() {
         let mut f = add_of_two();
         assert_eq!(*compute_use_counts(&f), [1, 1, 1]);
-        assert!(
-            f.use_counts
-                .live
-                .held(&(f.insts.stamp(), f.blocks.stamp(), false))
-                .is_some()
-        );
+        let held = (f.use_counts).held(super::use_counts_key(&f), |c| c.live.clone());
+        assert!(held.is_some());
         f.insts[2] = Inst::Binop {
             op: BinOp::Add,
             lhs: 0,

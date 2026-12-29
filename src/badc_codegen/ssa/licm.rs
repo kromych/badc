@@ -77,7 +77,7 @@ use super::tape::{At, Insertion, Undo};
 use crate::badc_codegen::passes::drop_redundant_extend::{
     compute_high_clear, compute_high_observed,
 };
-use crate::badc_codegen::passes::layout::{natural_loops, on_cycles, rpo_numbers};
+use crate::badc_codegen::passes::layout::{natural_loops, on_cycles};
 use crate::badc_codegen::target::Target;
 
 const NO_BLOCK: BlockId = BlockId::MAX;
@@ -250,7 +250,7 @@ struct CfgInfo {
     graph: alloc::sync::Arc<SuccGraph>,
     idom: alloc::sync::Arc<Vec<BlockId>>,
     preds: Preds,
-    loops: Vec<crate::badc_codegen::passes::layout::NaturalLoop>,
+    loops: alloc::sync::Arc<Vec<crate::badc_codegen::passes::layout::NaturalLoop>>,
     nests: Vec<Vec<usize>>,
     dest: Vec<BlockId>,
 }
@@ -260,8 +260,7 @@ impl CfgInfo {
         let graph = SuccGraph::current(func);
         let idom = dominators(func);
         let preds = graph.preds();
-        let rpo = rpo_numbers(func);
-        let loops = natural_loops(func, &idom, &preds, &rpo);
+        let loops = natural_loops(func);
         let nests = loop_nests(&loops, func.blocks.len());
         let dest = destinations_from(func, cyclic, &idom);
         CfgInfo {

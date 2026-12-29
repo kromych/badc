@@ -332,7 +332,7 @@ fn regions<'a>(
     let graph = SuccGraph::current(func);
     let idom = dominators(func);
     let preds = graph.preds();
-    let loops = natural_loops(func, &idom, &preds, &rpo);
+    let loops = natural_loops(func);
     let shapes = loop_shapes(&loops, &preds, &graph);
     let forest = LoopForest::build(nb, &loops);
     let nest = Nesting::build(&idom, &rpo, &forest);
@@ -980,7 +980,7 @@ mod tests {
             if is_irreducible(&f, &idom, &rpo) {
                 continue;
             }
-            let loops = natural_loops(&f, &idom, &preds, &rpo);
+            let loops = natural_loops(&f);
             let forest = LoopForest::build(nb as usize, &loops);
             let nest = Nesting::build(&idom, &rpo, &forest);
             let mut of_arm = alloc::vec![NO_REGION; nb as usize];

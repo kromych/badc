@@ -29,10 +29,12 @@
 //! dominate its source) is placed without loop units.
 
 use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::super::ssa::mem2reg::{
-    DomOrder, Preds, SuccGraph, dominators, postorder, predecessors, successors,
+    DomOrder, Preds, SuccGraph, dominators, held_depths, held_loops, postorder, predecessors,
+    successors, successors_into,
 };
 use crate::badc_codegen::ir::{Arm, BlockId, FunctionSsa, Inst, Terminator};
 
@@ -75,15 +77,12 @@ fn run_one_with(func: &mut FunctionSsa, chains: &mut JumpChains, reorder: bool) 
     if !reorder {
         return;
     }
-    let rpo = rpo_numbers(func);
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
     // A multiple-entry loop has no header to lay its body out from: the
     // function is placed without loop units.
-    let loops = if is_irreducible(func, &idom, &rpo) {
-        Vec::new()
+    let loops = if is_irreducible(func, &dominators(func), &rpo_numbers(func)) {
+        Arc::default()
     } else {
-        natural_loops(func, &idom, &graph.preds(), &rpo)
+        natural_loops(func)
     };
     let forest = LoopForest::build(func.blocks.len(), &loops);
     let order = layout_order(func, &loops, &forest);
@@ -367,6 +366,7 @@ pub(crate) fn is_irreducible(func: &FunctionSsa, idom: &[BlockId], rpo: &[usize]
 
 /// A natural loop: the header plus every block that can reach a back
 /// edge's source without passing through the header.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NaturalLoop {
     pub(crate) header: BlockId,
     /// Member blocks, ascending.
@@ -379,29 +379,55 @@ impl NaturalLoop {
     }
 }
 
+/// Whether an edge of `func` goes to a block that is not behind the one it
+/// leaves. Each loop has one, in whatever order the blocks are.
+fn may_loop(func: &FunctionSsa) -> bool {
+    let mut to: Vec<BlockId> = Vec::new();
+    func.blocks.iter().enumerate().any(|(b, block)| {
+        to.clear();
+        successors_into(
+            &block.terminator,
+            &func.computed_goto_targets,
+            &func.jump_tables,
+            &mut to,
+        );
+        to.iter().any(|&s| s as usize <= b)
+    })
+}
+
+/// The [`find_loops`] of `func`, found once per state of its blocks.
+pub(crate) fn natural_loops(func: &FunctionSsa) -> Arc<Vec<NaturalLoop>> {
+    held_loops(func, find_loops)
+}
+
 /// Natural loops keyed by header, merging the bodies of multiple back
 /// edges that target the same header. Back edges from unreachable
 /// blocks are ignored.
-pub(crate) fn natural_loops(
-    func: &FunctionSsa,
-    idom: &[BlockId],
-    preds: &Preds,
-    rpo: &[usize],
-) -> Vec<NaturalLoop> {
+pub(crate) fn find_loops(func: &FunctionSsa) -> Vec<NaturalLoop> {
+    if !may_loop(func) {
+        return Vec::new();
+    }
+    let idom = &dominators(func)[..];
+    let preds = &SuccGraph::current(func).preds();
+    let rpo = rpo_numbers(func);
     // Back-edge sources grouped by header, so one header's bodies merge
     // in a single traversal.
     let mut back_srcs: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
     let dom = DomOrder::build(idom);
+    let mut to: Vec<BlockId> = Vec::new();
     for (b, block) in func.blocks.iter().enumerate() {
         if rpo[b] == usize::MAX {
             continue;
         }
         let b = b as BlockId;
-        for s in successors(
+        to.clear();
+        successors_into(
             &block.terminator,
             &func.computed_goto_targets,
             &func.jump_tables,
-        ) {
+            &mut to,
+        );
+        for &s in &to {
             // `b -> s` is a back edge iff the header `s` dominates `b`.
             if dom.dominates(s, b, idom) {
                 back_srcs.entry(s).or_default().push(b);
@@ -460,24 +486,25 @@ fn collect_loop_body(
     }
 }
 
+/// The [`find_depths`] of `func`, found once per state of its blocks.
+pub(crate) fn loop_depths(func: &FunctionSsa) -> Arc<Vec<u32>> {
+    held_depths(func, find_depths)
+}
+
 /// Per-block loop nesting depth: the number of natural loops whose body
 /// contains the block. Nested loop bodies are subsets, so a block inside
 /// `k` enclosing loops is counted `k` times. An irreducible CFG, which has
 /// no natural loops to count, counts its cycles ([`cycle_depths`]).
-pub(crate) fn loop_depths(func: &FunctionSsa) -> Vec<u32> {
-    let n = func.blocks.len();
-    let mut depth = alloc::vec![0u32; n];
-    if n < 2 {
+pub(crate) fn find_depths(func: &FunctionSsa) -> Vec<u32> {
+    let mut depth = alloc::vec![0u32; func.blocks.len()];
+    if !may_loop(func) {
         return depth;
     }
     let rpo = rpo_numbers(func);
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
-    if is_irreducible(func, &idom, &rpo) {
+    if is_irreducible(func, &dominators(func), &rpo) {
         return cycle_depths(func, &rpo);
     }
-    let preds = graph.preds();
-    for l in natural_loops(func, &idom, &preds, &rpo) {
+    for l in natural_loops(func).iter() {
         for &b in &l.body {
             depth[b as usize] = depth[b as usize].saturating_add(1);
         }
@@ -1053,13 +1080,8 @@ mod tests {
     /// on any unconditional chain inside a loop that ends at the
     /// loop's header.
     fn max_backedge_uncond_branches(func: &FunctionSsa) -> usize {
-        let rpo = rpo_numbers(func);
-        let graph = SuccGraph::current(func);
-        let idom = dominators(func);
-        let preds = graph.preds();
-        let loops = natural_loops(func, &idom, &preds, &rpo);
         let mut worst = 0;
-        for l in &loops {
+        for l in natural_loops(func).iter() {
             for &b in &l.body {
                 let mut cur = b;
                 let mut count = 0usize;
@@ -1350,7 +1372,7 @@ mod tests {
     #[test]
     fn blocks_an_indirect_branch_loops_through_weigh_as_a_loop() {
         let f = dispatch_loop();
-        assert_eq!(loop_depths(&f), vec![0, 1, 0, 1, 1]);
+        assert_eq!(*loop_depths(&f), vec![0, 1, 0, 1, 1]);
     }
 
     /// The label b1 branches indirectly to itself or to the label b2.
@@ -1365,7 +1387,7 @@ mod tests {
             ],
         );
         f.computed_goto_targets = vec![1, 2].into();
-        assert_eq!(loop_depths(&f), vec![0, 1, 0]);
+        assert_eq!(*loop_depths(&f), vec![0, 1, 0]);
     }
 
     /// b0 enters both the label b1 and b2; b1 jumps to b2, which branches
@@ -1391,7 +1413,7 @@ mod tests {
         f.computed_goto_targets = vec![1].into();
         let (rpo, idom) = (rpo_numbers(&f), dominators(&f));
         assert!(is_irreducible(&f, &idom, &rpo));
-        assert_eq!(loop_depths(&f), vec![0, 1, 1]);
+        assert_eq!(*loop_depths(&f), vec![0, 1, 1]);
     }
 
     /// The arm a branch is predicted not to take, and what only it reaches,
@@ -1574,10 +1596,7 @@ mod tests {
         assert_eq!(max_backedge_uncond_branches(&f), 0);
         // Recover the inner loop on the permuted function and check
         // its blocks are adjacent in layout.
-        let rpo = rpo_numbers(&f);
-        let idom = dominators(&f);
-        let preds = predecessors(&f);
-        let loops = natural_loops(&f, &idom, &preds, &rpo);
+        let loops = natural_loops(&f);
         assert_eq!(loops.len(), 2);
         let inner = loops.iter().min_by_key(|l| l.body.len()).unwrap();
         let ids: Vec<u32> = inner.body.to_vec();

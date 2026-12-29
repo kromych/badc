@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use super::super::super::ssa::alias::{Alias, Base, SweepRel};
 use super::super::super::ssa::mem2reg::{DomOrder, Preds, SuccGraph, dominators};
 use super::super::super::ssa::operands;
-use super::super::layout::{natural_loops, rpo_numbers};
+use super::super::layout::natural_loops;
 use super::super::narrow::is_cmp32;
 use super::Options;
 use super::target_ops::{
@@ -395,18 +395,17 @@ pub(crate) fn planned_headers(
 /// The bodies, ascending, of the loops that this pass can take as far as
 /// their blocks tell: innermost, of a few blocks, and without a call.
 pub(crate) fn candidate_bodies(func: &FunctionSsa) -> Vec<Vec<BlockId>> {
-    let graph = SuccGraph::current(func);
-    let loops = natural_loops(func, &dominators(func), &graph.preds(), &rpo_numbers(func));
+    let loops = natural_loops(func);
     let headers: BTreeSet<BlockId> = loops.iter().map(|lp| lp.header).collect();
     let calls = |b: BlockId| {
         let mut insts = func.blocks[b as usize].inst_range.clone();
         insts.any(|v| func.insts[v as usize].call_operands().is_some())
     };
     let fits = |b: BlockId, header: BlockId| (b == header || !headers.contains(&b)) && !calls(b);
-    (loops.into_iter())
+    (loops.iter())
         .filter(|lp| lp.body.len() <= MAX_BODY_BLOCKS + 1)
         .filter(|lp| lp.body.iter().all(|&b| fits(b, lp.header)))
-        .map(|lp| lp.body)
+        .map(|lp| lp.body.clone())
         .collect()
 }
 
@@ -420,25 +419,22 @@ fn planned_loops(
     first: bool,
 ) -> Vec<LoopPlan> {
     let mut out = Vec::new();
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
-    let preds = graph.preds();
-    let dom = DomOrder::build(&idom);
-    let rpo = rpo_numbers(func);
-    let loops = natural_loops(func, &idom, &preds, &rpo);
+    let loops = natural_loops(func);
     if loops.is_empty() {
         return out;
     }
-
+    let idom = dominators(func);
+    let preds = SuccGraph::current(func).preds();
+    let dom = DomOrder::build(&idom);
     let holder = build_inst_holders(func);
     let use_blocks = build_use_blocks(func);
     let mut alias = Alias::new(func, objects);
 
     let mut header = vec![false; func.blocks.len()];
-    for lp in &loops {
+    for lp in loops.iter() {
         header[lp.header as usize] = true;
     }
-    for lp in &loops {
+    for lp in loops.iter() {
         if skip_headers.contains(&lp.header) {
             continue;
         }

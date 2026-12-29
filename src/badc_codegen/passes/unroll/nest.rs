@@ -18,26 +18,21 @@ use crate::badc_codegen::ir::is_fp_arith_op;
 use crate::hash::HashMap;
 
 /// A loop to copy: its blocks in ascending order, and how often it runs.
-struct Nest {
+pub(super) struct Nest {
     header: BlockId,
     counter: Counter,
     body: Vec<BlockId>,
     trips: usize,
 }
 
-/// Copies the first loop of `func` that qualifies and whose copies hold at most
-/// `loops` inner loops; `false` if none does.
-pub(super) fn expand(func: &mut FunctionSsa, loops: usize) -> bool {
-    let Some(nest) = find(func, loops) else {
-        return false;
-    };
+/// Copies the body of `nest` for each iteration.
+pub(super) fn expand(func: &mut FunctionSsa, nest: &Nest) {
     #[cfg(feature = "codegen_test")]
     if std::env::var("BADC_LOG_UNROLL").is_ok() {
         let (name, h, trips) = (&func.name, nest.header, nest.trips);
         eprintln!("[unroll] {name}: nest header=b{h} trip={trips}");
     }
-    copy(func, &nest);
-    true
+    copy(func, nest);
 }
 
 /// A loop inside of the one to copy, with the size of its header and of all of
@@ -48,11 +43,13 @@ struct Inner {
     all: usize,
 }
 
-fn find(func: &FunctionSsa, max_loops: usize) -> Option<Nest> {
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
-    let preds = graph.preds();
-    let loops = natural_loops(func, &idom, &preds, &rpo_numbers(func));
+/// The first loop of `func` that qualifies and whose copies hold at most
+/// `max_loops` inner loops.
+pub(super) fn find(
+    func: &FunctionSsa,
+    Loops { preds, all: loops }: &Loops,
+    max_loops: usize,
+) -> Option<Nest> {
     let mut live: Option<Vec<bool>> = None;
     loops.iter().find_map(|outer| {
         // The loops are in the order of their headers.
@@ -68,7 +65,7 @@ fn find(func: &FunctionSsa, max_loops: usize) -> Option<Nest> {
         if is_kept || !can_copy(func, outer) {
             return None;
         }
-        let counter = Counter::of(func, outer.header, &outer.body, &preds)?;
+        let counter = Counter::of(func, outer.header, &outer.body, preds)?;
         let is_outside = |v: ValueId| {
             let holds = |&b: &BlockId| func.blocks[b as usize].inst_range.contains(&v);
             !outer.body.iter().any(holds)
@@ -80,11 +77,11 @@ fn find(func: &FunctionSsa, max_loops: usize) -> Option<Nest> {
         // count that the outer loop decides.
         let mut counters: Vec<Counter> = Vec::new();
         for l in &inner {
-            let shape = try_shape(func, l.header, &l.body, &preds, |_| Some(0))?;
+            let shape = try_shape(func, l.header, &l.body, preds, |_| Some(0))?;
             if shape.chain_exits.iter().any(Option::is_some) {
                 return None;
             }
-            counters.push(Counter::of(func, l.header, &l.body, &preds)?);
+            counters.push(Counter::of(func, l.header, &l.body, preds)?);
         }
         if !inner.is_empty() && counters.iter().all(|c| c.trips(func).is_some()) {
             return None;
@@ -409,8 +406,7 @@ mod tests {
         constfold::run_one(f);
         run_one(f);
         crate::badc_codegen::ssa::verify::after_pass(core::slice::from_ref(f), src);
-        let preds = SuccGraph::current(f).preds();
-        natural_loops(f, &dominators(f), &preds, &rpo_numbers(f)).len()
+        natural_loops(f).len()
     }
 
     /// The inner loop has a constant trip count in each iteration of the outer

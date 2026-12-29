@@ -476,8 +476,10 @@ fn report_sizes(funcs: &[FunctionSsa], label: &str) {
         let marks = f.f32_values.len() + f.cmp32.len() + f.div32.len() + f.low_word_tests.len();
         let held = f.f32_values.capacity() + f.cmp32.capacity() + f.div32.capacity();
         add("marks", marks, held + f.low_word_tests.capacity());
-        add("held counts", f.use_counts.bytes(), f.use_counts.bytes());
-        add("held graphs", f.cfg.bytes(), f.cfg.bytes());
+        let counts = f.use_counts.size(|c| c.bytes());
+        add("held counts", counts, counts);
+        let graphs = f.cfg.size(|t| t.bytes());
+        add("held graphs", graphs, graphs);
         add("settled", f.settled.bytes(), f.settled.bytes());
         let descs = core::mem::size_of::<crate::badc_codegen::ir::AggDesc>();
         add(

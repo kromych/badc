@@ -26,6 +26,7 @@ use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 use super::tape::{At, Insertion};
+use crate::badc_codegen::passes::layout::{NaturalLoop, find_depths, find_loops};
 
 use super::super::ir::{
     BinOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, Terminator,
@@ -283,65 +284,106 @@ pub(crate) struct SuccGraph {
 }
 
 /// The state of the arrays a successor graph is built from.
-type CfgKey = (u64, u64, u64);
+pub type CfgKey = (u64, u64, u64);
 
 fn cfg_key(func: &FunctionSsa) -> CfgKey {
     let (b, j, c) = (&func.blocks, &func.jump_tables, &func.computed_goto_targets);
     (b.stamp(), j.stamp(), c.stamp())
 }
 
-/// A body's successor graph and dominator tree, each held with the state
-/// of the arrays it was derived from.
-#[derive(Clone, Debug, Default)]
-pub struct HeldCfg {
-    graph: crate::badc_codegen::ir::Derived<CfgKey, alloc::sync::Arc<SuccGraph>>,
-    idom: crate::badc_codegen::ir::Derived<CfgKey, alloc::sync::Arc<Vec<BlockId>>>,
+/// A table that is there once something asked for it.
+type Table<T> = Option<alloc::sync::Arc<T>>;
+
+/// A body's successor graph, dominator tree, loops, and the depth of each of
+/// its blocks in them.
+#[derive(Clone, Default)]
+pub struct CfgTables {
+    graph: Table<SuccGraph>,
+    idom: Table<Vec<BlockId>>,
+    loops: Table<Vec<NaturalLoop>>,
+    depths: Table<Vec<u32>>,
 }
 
 #[cfg(feature = "codegen_test")]
-impl HeldCfg {
+impl CfgTables {
     pub(crate) fn bytes(&self) -> usize {
-        let graph = self.graph.peek(|g| {
-            g.map_or(0, |g| {
-                let words = g.offsets.capacity() + g.targets.capacity();
-                (words + g.preds.capacity() + g.pred_offsets.capacity()) * 4 + 112
-            })
+        let graph = self.graph.as_ref().map_or(0, |g| {
+            let words = g.offsets.capacity() + g.targets.capacity();
+            (words + g.preds.capacity() + g.pred_offsets.capacity()) * 4 + 112
         });
-        graph + self.idom.peek(|d| d.map_or(0, |d| d.capacity() * 4 + 40))
+        let loops = self.loops.as_ref().map_or(0, |l| {
+            l.iter().map(|l| l.body.capacity() * 4 + 32).sum::<usize>() + 40
+        });
+        let words = |d: &Table<Vec<u32>>| d.as_ref().map_or(0, |d| d.capacity() * 4 + 40);
+        graph + loops + words(&self.idom) + words(&self.depths)
     }
 }
 
-/// Whether the successor graph and the dominator tree `func` holds, if
-/// any, are the ones its body gives.
-pub(crate) fn check_held_cfg(func: &FunctionSsa) -> Result<(), alloc::string::String> {
+/// The table of `func` that is held for its blocks as they are, or the one that
+/// `derive` gives.
+fn held_or<T>(
+    func: &FunctionSsa,
+    table: fn(&mut CfgTables) -> &mut Table<T>,
+    derive: impl FnOnce(&FunctionSsa) -> T,
+) -> alloc::sync::Arc<T> {
     let key = cfg_key(func);
+    let held = func.cfg.held(key, |t| table(t).clone());
+    held.unwrap_or_else(|| {
+        let new = alloc::sync::Arc::new(derive(func));
+        func.cfg.hold(key, |t| *table(t) = Some(new.clone()));
+        new
+    })
+}
+
+/// The loops of `func`, held or found by `find`.
+pub(crate) fn held_loops(
+    func: &FunctionSsa,
+    find: fn(&FunctionSsa) -> Vec<NaturalLoop>,
+) -> alloc::sync::Arc<Vec<NaturalLoop>> {
+    held_or(func, |t| &mut t.loops, find)
+}
+
+/// The depth in loops of each block of `func`, held or found by `find`.
+pub(crate) fn held_depths(
+    func: &FunctionSsa,
+    find: fn(&FunctionSsa) -> Vec<u32>,
+) -> alloc::sync::Arc<Vec<u32>> {
+    held_or(func, |t| &mut t.depths, find)
+}
+
+/// Whether the tables that `func` holds ([`CfgTables`]), if any, are the ones
+/// its body gives.
+pub(crate) fn check_held_cfg(func: &FunctionSsa) -> Result<(), alloc::string::String> {
+    let held = func.cfg.held(cfg_key(func), |t| Some(t.clone()));
+    let held = held.unwrap_or_default();
     let fresh = SuccGraph::new(func);
-    let graph = func.cfg.graph.held(&key).is_some_and(|g| *g != fresh);
-    let idom = (func.cfg.idom.held(&key)).is_some_and(|d| *d != dominators_of(&fresh));
-    match (graph, idom) {
-        (false, false) => Ok(()),
-        (true, _) => Err(alloc::format!(
-            "{}: the held successor graph is not the body's",
-            func.name
-        )),
-        (_, true) => Err(alloc::format!(
-            "{}: the held dominator tree is not the body's",
-            func.name
-        )),
-    }
+    let graph = held.graph.is_some_and(|g| *g != fresh);
+    let idom = (held.idom).is_some_and(|d| *d != dominators_of(&fresh));
+    // These are found from the two above.
+    let loops = || (held.loops).is_some_and(|l| *l != find_loops(func));
+    let depths = || (held.depths).is_some_and(|d| *d != find_depths(func));
+    let stale = if graph {
+        "successor graph is"
+    } else if idom {
+        "dominator tree is"
+    } else if loops() {
+        "loops are"
+    } else if depths() {
+        "loop depths are"
+    } else {
+        return Ok(());
+    };
+    Err(alloc::format!(
+        "{}: the held {stale} not the body's",
+        func.name
+    ))
 }
 
 impl SuccGraph {
     /// The graph of `func` as it stands, built once per state of its block
     /// list and jump tables.
     pub(crate) fn current(func: &FunctionSsa) -> alloc::sync::Arc<Self> {
-        let key = cfg_key(func);
-        if let Some(held) = func.cfg.graph.held(&key) {
-            return held;
-        }
-        let graph = alloc::sync::Arc::new(Self::new(func));
-        func.cfg.graph.hold(key, graph.clone());
-        graph
+        held_or(func, |t| &mut t.graph, Self::new)
     }
 
     pub(crate) fn new(func: &FunctionSsa) -> Self {
@@ -579,13 +621,8 @@ pub(crate) fn postorder(func: &FunctionSsa) -> Vec<BlockId> {
 /// Held with the successor graph's key, so a body unchanged since the last
 /// call shares its tree.
 pub(crate) fn dominators(func: &FunctionSsa) -> alloc::sync::Arc<Vec<BlockId>> {
-    let key = cfg_key(func);
-    if let Some(held) = func.cfg.idom.held(&key) {
-        return held;
-    }
-    let idom = alloc::sync::Arc::new(dominators_of(&SuccGraph::current(func)));
-    func.cfg.idom.hold(key, idom.clone());
-    idom
+    let derive = |func: &_| dominators_of(&SuccGraph::current(func));
+    held_or(func, |t| &mut t.idom, derive)
 }
 
 /// [`post_dominators_of`]' entry for a block post-dominated by the exit alone.

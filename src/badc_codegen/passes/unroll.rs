@@ -72,11 +72,11 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::ssa::mem2reg::{self, Preds, SuccGraph, dominators};
+use super::super::ssa::mem2reg::{self, Preds, SuccGraph};
 use super::super::ssa::reg_alloc::produces_fp_result;
 use super::super::ssa::tape::Rebuild;
 use super::inline::{map_v, remap_inst_operands};
-use super::layout::{natural_loops, rpo_numbers};
+use super::layout::{NaturalLoop, natural_loops};
 use crate::badc_codegen::ir::eval;
 use crate::badc_codegen::ir::{
     BinOp, Block, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId,
@@ -155,24 +155,35 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
     let mut implied = false;
     let mut expanded = false;
     for left in (0..MAX_LOOPS_PER_FUNC).rev() {
-        if emitted_insts(func) > MAX_FUNC_INSTS && live_insts(func) > MAX_FUNC_INSTS {
+        let Some(loops) = Loops::of(func) else {
+            return expanded;
+        };
+        let mut found = find_unrollable(func, &loops);
+        if matches!(found, Found::None) || implied && matches!(found, Found::Branching) {
+            found = nest::find(func, &loops, left).map_or(Found::None, Found::Nest);
+        }
+        // The function is walked for its size where there is a loop to expand.
+        if matches!(found, Found::None)
+            || emitted_insts(func) > MAX_FUNC_INSTS && live_insts(func) > MAX_FUNC_INSTS
+        {
             return expanded;
         }
-        let plan = match find_unrollable(func) {
+        let plan = match found {
             Found::Loop(plan) => plan,
             // A test the loop's own condition answers is a branch inside
             // the body until the ranges fold it.
-            Found::Branching if !implied => {
+            Found::Branching => {
                 implied = true;
                 super::simplify_branches::run_implied(func);
                 continue;
             }
-            _ if nest::expand(func, left) => {
+            Found::Nest(nest) => {
+                nest::expand(func, &nest);
                 expanded = true;
                 super::constfold::run_one(func);
                 continue;
             }
-            _ => return expanded,
+            Found::None => return expanded,
         };
         #[cfg(feature = "codegen_test")]
         if std::env::var("BADC_LOG_UNROLL").is_ok() {
@@ -324,15 +335,8 @@ fn find_partial_unrollable(
     factor: usize,
     max_body_insts: usize,
 ) -> Option<(BlockId, Vec<BlockId>, Vec<HeaderPhi>)> {
-    if func.blocks.len() < 2 {
-        return None;
-    }
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
-    let preds = graph.preds();
-    let rpo = rpo_numbers(func);
-    let loops = natural_loops(func, &idom, &preds, &rpo);
-    for l in &loops {
+    let Loops { preds, all: loops } = Loops::of(func)?;
+    for l in loops.iter() {
         if done_headers.contains(&l.header) || l.body.len() < 2 || l.body.len() > MAX_LOOP_BLOCKS {
             continue;
         }
@@ -610,27 +614,37 @@ impl LoopShape {
     }
 }
 
-/// What [`find_unrollable`] found.
+/// What [`find_unrollable`] or [`nest::find`] found.
 enum Found {
     Loop(Box<Expansion>),
+    Nest(nest::Nest),
     /// No loop to expand, and one that counts to a trip that unrolls while
     /// a block of its body branches to two blocks of it.
     Branching,
     None,
 }
 
-fn find_unrollable(func: &FunctionSsa) -> Found {
-    if func.blocks.len() < 3 {
-        return Found::None;
+/// The loops of a function that has some.
+struct Loops {
+    preds: Preds,
+    all: alloc::sync::Arc<Vec<NaturalLoop>>,
+}
+
+impl Loops {
+    fn of(func: &FunctionSsa) -> Option<Loops> {
+        let all = natural_loops(func);
+        let preds = || SuccGraph::current(func).preds();
+        (!all.is_empty()).then(|| Loops {
+            preds: preds(),
+            all,
+        })
     }
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
-    let preds = graph.preds();
-    let rpo = rpo_numbers(func);
-    let loops = natural_loops(func, &idom, &preds, &rpo);
+}
+
+fn find_unrollable(func: &FunctionSsa, Loops { preds, all: loops }: &Loops) -> Found {
     let mut live: Option<Vec<bool>> = None;
     let plan = loops.iter().find_map(|l| {
-        let shape = try_shape(func, l.header, &l.body, &preds, |c| c.trips(func))
+        let shape = try_shape(func, l.header, &l.body, preds, |c| c.trips(func))
             .filter(|s| s.trip <= MAX_TRIP && s.region_blocks() <= MAX_REGION_BLOCKS)?;
         let cap = if shape.chain_exits.iter().any(Option::is_some) {
             MAX_EXIT_REGION_INSTS
@@ -649,14 +663,14 @@ fn find_unrollable(func: &FunctionSsa) -> Found {
             }
             Some(taken(func, &l.body, live.clone()))
         };
-        Expansion::build(func, shape, &preds, only)
+        Expansion::build(func, shape, preds, only)
     });
     if let Some(plan) = plan {
         return Found::Loop(Box::new(plan));
     }
     let branching = loops.iter().any(|l| {
         nest::is_forked(func, l)
-            && Counter::of(func, l.header, &l.body, &preds)
+            && Counter::of(func, l.header, &l.body, preds)
                 .and_then(|c| c.trips(func))
                 .is_some_and(|trip| trip <= MAX_TRIP)
     });

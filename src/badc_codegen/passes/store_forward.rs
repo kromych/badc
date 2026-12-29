@@ -67,7 +67,7 @@
 //! its own slot: slot coalescing gives a dead slot's cells to a later
 //! object, whose writes an address-free slot's entries survive.
 
-use super::layout::{natural_loops, rpo_numbers};
+use super::layout::natural_loops;
 use super::value_range;
 use crate::badc_codegen::ir::{
     BinOp, Block, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, StoreKind,
@@ -75,7 +75,7 @@ use crate::badc_codegen::ir::{
 };
 use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::ssa::alias::{Access, Alias, CallSummaries, Effect, Storage, Term};
-use crate::badc_codegen::ssa::mem2reg::{Preds, address_free_slots, dominators};
+use crate::badc_codegen::ssa::mem2reg::{Preds, address_free_slots};
 use crate::badc_codegen::ssa::operands::{accessed, compute_use_counts, operands_read};
 use crate::badc_codegen::ssa::pressure::{Pressure, Regions, pressure};
 use crate::badc_codegen::ssa::reg_alloc::{BankCapacity, produces_fp_result};
@@ -226,7 +226,7 @@ impl<S: Fn(u32, usize) -> u32> Reach<'_, S> {
         let Some(banks) = self.banks else {
             return false;
         };
-        let (p, depth) = (self.measured).get_or_init(|| measure(func, self.preds));
+        let (p, depth) = (self.measured).get_or_init(|| measure(func));
         let regions = (self.regions).get_or_insert_with(|| Regions::new(p, self.preds, depth));
         let start = self.block_of[*until as usize];
         let Some(cost) = regions.region_cost(func, start, b as BlockId, *until, idx) else {
@@ -716,9 +716,9 @@ pub(crate) fn run_with_summaries(
 }
 
 /// What is live at each point of `func`, and the loops around each block.
-fn measure(func: &FunctionSsa, preds: &Preds) -> (Pressure, Vec<u32>) {
+fn measure(func: &FunctionSsa) -> (Pressure, Vec<u32>) {
     let reads = operands_read(func, &compute_use_counts(func));
-    let loops = natural_loops(func, &dominators(func), preds, &rpo_numbers(func));
+    let loops = natural_loops(func);
     let depth = |b| loops.iter().filter(|l| l.contains(b)).count() as u32;
     let depths = (0..func.blocks.len() as BlockId).map(depth).collect();
     (pressure(func, &reads), depths)

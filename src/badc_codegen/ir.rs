@@ -21,7 +21,8 @@ pub use inline_asm::*;
 
 pub mod eval;
 mod stamped;
-pub(crate) use stamped::{Derived, Stamped};
+pub use stamped::Derived;
+pub(crate) use stamped::Stamped;
 
 /// Index into a function's instruction list.
 pub type ValueId = u32;
@@ -2663,12 +2664,18 @@ pub struct FunctionSsa {
     /// entry block.
     pub blocks: Stamped<Block>,
     /// Operand counts keyed by the body revision they were measured on.
-    pub use_counts: crate::badc_codegen::ssa::operands::HeldCounts,
+    pub use_counts: Derived<
+        crate::badc_codegen::ssa::operands::CountsKey,
+        crate::badc_codegen::ssa::operands::UseCounts,
+    >,
     /// The states at which passes found nothing to change.
     pub settled: crate::badc_codegen::ssa::settled::Settled,
     /// The successor graph and dominator tree, held with the state of
     /// `blocks`, `jump_tables` and `computed_goto_targets` they were derived at.
-    pub cfg: crate::badc_codegen::ssa::mem2reg::HeldCfg,
+    pub cfg: Derived<
+        crate::badc_codegen::ssa::mem2reg::CfgKey,
+        crate::badc_codegen::ssa::mem2reg::CfgTables,
+    >,
     /// Per-Inst extern symbol references: `(inst_idx, sym_idx)`
     /// pairs where `sym_idx` indexes the unit's
     /// [`crate::badc_codegen::program::Program::symbols`] for an `Inst::Call::target_pc`

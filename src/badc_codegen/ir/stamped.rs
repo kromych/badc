@@ -2,6 +2,7 @@
 //! since the table was made, and the holder of such a table. Both may be
 //! read from several threads at once.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::fmt;
@@ -109,11 +110,11 @@ impl<'a, T> IntoIterator for &'a mut Stamped<T> {
     }
 }
 
-/// A table derived from a body, held with the key of the body state it was
-/// derived from. Each access holds a lock for a key comparison and a clone.
-pub(crate) struct Derived<K, T> {
+/// The tables derived from one state of a body, held with the key of that state.
+/// Each access holds a lock for a key comparison and a clone.
+pub struct Derived<K, T> {
     locked: AtomicBool,
-    slot: UnsafeCell<Option<(K, T)>>,
+    slot: UnsafeCell<Option<Box<(K, T)>>>,
 }
 
 // SAFETY: `slot` is reached only through `with`, which holds `locked`, so
@@ -121,12 +122,16 @@ pub(crate) struct Derived<K, T> {
 unsafe impl<K: Send, T: Send> Sync for Derived<K, T> {}
 
 impl<K, T> Derived<K, T> {
+    /// The size that `of` finds of the tables held.
     #[cfg(feature = "codegen_test")]
-    pub(crate) fn peek<R>(&self, f: impl FnOnce(Option<&T>) -> R) -> R {
-        self.with(|slot| f(slot.as_ref().map(|(_, t)| t)))
+    pub(crate) fn size(&self, of: impl FnOnce(&T) -> usize) -> usize {
+        self.with(|slot| {
+            slot.as_deref()
+                .map_or(0, |(_, t)| of(t) + core::mem::size_of::<(K, T)>())
+        })
     }
 
-    fn with<R>(&self, f: impl FnOnce(&mut Option<(K, T)>) -> R) -> R {
+    fn with<R>(&self, f: impl FnOnce(&mut Option<Box<(K, T)>>) -> R) -> R {
         let mut spins = 0u32;
         while (self.locked)
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -155,23 +160,25 @@ impl<K, T> Derived<K, T> {
     }
 }
 
-impl<K: PartialEq, T: Clone> Derived<K, T> {
-    /// The held table, if it was derived at `key`.
-    pub(crate) fn held(&self, key: &K) -> Option<T> {
-        self.with(|slot| match slot {
-            Some((k, t)) if k == key => Some(t.clone()),
+impl<K: Copy + PartialEq, T: Default> Derived<K, T> {
+    /// What `read` finds in the tables, if they were derived at `key`.
+    pub(crate) fn held<R>(&self, key: K, read: impl FnOnce(&mut T) -> Option<R>) -> Option<R> {
+        self.with(|slot| match slot.as_deref_mut() {
+            Some((k, tables)) if *k == key => read(tables),
             _ => None,
         })
     }
 
-    #[cfg(feature = "codegen_test")]
-    pub(crate) fn retained(&self, size: impl FnOnce(&T) -> usize) -> usize {
-        self.with(|slot| slot.as_ref().map_or(0, |(_, t)| size(t)))
-    }
-
-    pub(crate) fn hold(&self, key: K, table: T) {
-        // The old table is freed once the lock is released.
-        let old = self.with(|slot| slot.replace((key, table)));
+    /// Adds a table derived at `key`. Those of another state go.
+    pub(crate) fn hold(&self, key: K, add: impl FnOnce(&mut T)) {
+        // They are freed once the lock is released.
+        let old = self.with(|slot| {
+            let (held, tables) = &mut **slot.get_or_insert_with(|| Box::new((key, T::default())));
+            let old = (*held != key).then(|| core::mem::take(tables));
+            *held = key;
+            add(tables);
+            old
+        });
         drop(old);
     }
 }
@@ -251,7 +258,7 @@ mod tests {
     /// their own; a query answers only with the table held for its key.
     #[test]
     fn a_derived_slot_shared_by_threads_answers_for_its_key() {
-        let slot: Derived<u64, Arc<Vec<u64>>> = Derived::default();
+        let slot: Derived<u64, Option<Arc<Vec<u64>>>> = Derived::default();
         let table = |k: u64| Arc::new((0..64).map(|i| k * 1000 + i).collect::<Vec<_>>());
         let (hits, misses) = std::thread::scope(|s| {
             let threads: Vec<_> = (0..8u64)
@@ -261,13 +268,13 @@ mod tests {
                         let (mut hits, mut misses) = (0, 0);
                         for i in 0..20_000u64 {
                             let k = (t + i) % 3;
-                            match slot.held(&k) {
+                            match slot.held(k, |t| t.clone()) {
                                 Some(held) => {
                                     assert_eq!(*held, *table(k));
                                     hits += 1;
                                 }
                                 None => {
-                                    slot.hold(k, table(k));
+                                    slot.hold(k, |t| *t = Some(table(k)));
                                     misses += 1;
                                 }
                             }
@@ -281,7 +288,8 @@ mod tests {
         });
         assert!(hits > 0 && misses > 0, "{hits} hits, {misses} misses");
         let copy = slot.clone();
-        assert_eq!((0..3).filter(|k| slot.held(k).is_some()).count(), 1);
-        assert!((0..3).all(|k| copy.held(&k) == slot.held(&k)));
+        let held = |slot: &Derived<_, Option<_>>, k| slot.held(k, |t| t.clone());
+        assert_eq!((0..3).filter(|&k| held(&slot, k).is_some()).count(), 1);
+        assert!((0..3).all(|k| held(&copy, k) == held(&slot, k)));
     }
 }

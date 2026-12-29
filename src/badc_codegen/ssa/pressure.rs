@@ -3,7 +3,7 @@ use super::liveness::BlockLiveness;
 use super::operands::for_each_operand;
 use super::reg_alloc::{produces_fp_result, produces_pred_result, produces_value};
 use crate::badc_codegen::ir::{BlockId, FunctionSsa, Inst, NO_VALUE, ValueId};
-use crate::badc_codegen::passes::layout::{LoopForest, natural_loops, rpo_numbers};
+use crate::badc_codegen::passes::layout::{LoopForest, natural_loops};
 use alloc::vec::Vec;
 
 pub(crate) const GPR: usize = 0;
@@ -86,9 +86,7 @@ fn idle_in_loops(
     live: &BlockLiveness,
     bank: &[u8],
 ) -> Vec<[u32; 2]> {
-    let idom = super::mem2reg::dominators(func);
-    let preds = super::mem2reg::predecessors(func);
-    let loops = natural_loops(func, &idom, &preds, &rpo_numbers(func));
+    let loops = natural_loops(func);
     if loops.is_empty() {
         return alloc::vec![[0; 2]; func.blocks.len()];
     }

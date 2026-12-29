@@ -513,9 +513,8 @@ fn repeated_blocks(func: &FunctionSsa) -> Vec<bool> {
 /// 256-bit instruction (`inst_wide`) and reads or writes no narrower value
 /// in the FP file. A clear in an outer loop serves the loops it holds.
 fn dirty_loops(func: &FunctionSsa, alloc: &Allocation, inst_wide: &[bool]) -> Vec<bool> {
-    use super::ssa::mem2reg::{SuccGraph, dominators};
     use super::ssa::reg_alloc::VecWidth;
-    use crate::badc_codegen::passes::layout::{LoopForest, natural_loops, rpo_numbers};
+    use crate::badc_codegen::passes::layout::{LoopForest, natural_loops};
     let n = func.blocks.len();
     let narrow = |v: u32| {
         let inst = &func.insts[v as usize];
@@ -526,9 +525,7 @@ fn dirty_loops(func: &FunctionSsa, alloc: &Allocation, inst_wide: &[bool]) -> Ve
         func.insts[i as usize].for_each_operand(|o| any |= narrow(o));
         any
     };
-    let rpo = rpo_numbers(func);
-    let idom = dominators(func);
-    let loops = natural_loops(func, &idom, &SuccGraph::current(func).preds(), &rpo);
+    let loops = natural_loops(func);
     let forest = LoopForest::build(n, &loops);
     let mut own_wide = alloc::vec![false; loops.len()];
     for (b, l) in forest.innermost.iter().enumerate() {

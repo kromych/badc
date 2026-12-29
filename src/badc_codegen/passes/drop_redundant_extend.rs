@@ -1617,8 +1617,7 @@ fn normalize_loop_entries(
     func: &mut FunctionSsa,
     assumed: &mut Vec<Option<LoadKind>>,
 ) -> Option<Ranges> {
-    use crate::badc_codegen::passes::layout::{natural_loops, rpo_numbers};
-    use crate::badc_codegen::ssa::mem2reg::{SuccGraph, dominators};
+    use crate::badc_codegen::passes::layout::natural_loops;
     use crate::badc_codegen::ssa::tape::{At, Insertion};
     let n = func.insts.len();
     let mut block_of = alloc::vec![BlockId::MAX; n];
@@ -1645,13 +1644,11 @@ fn normalize_loop_entries(
     if norm_of.iter().all(Option::is_none) {
         return None;
     }
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
-    let loops = natural_loops(func, &idom, &graph.preds(), &rpo_numbers(func));
+    let loops = natural_loops(func);
     let high = compute_high_observed(func);
     let ranges = Ranges::compute(func, &[]);
     let mut plans: Vec<EntryPlan> = Vec::new();
-    for l in &loops {
+    for l in loops.iter() {
         for p in func.blocks[l.header as usize].inst_range.clone() {
             let (Some((norm, at)), Some(Inst::Phi { incoming, kind })) =
                 (&norm_of[p as usize], func.insts.get(p as usize))

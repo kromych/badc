@@ -66,14 +66,8 @@ fn rotates(back: ValueId, h_insts: Vec<Inst>, body_insts: Vec<Inst>) -> bool {
             block(body_end..body_end, Terminator::Return(None)),
         ],
     );
-    let idom = dominators(&func);
     let preds = SuccGraph::current(&func).preds();
-    let loops = crate::badc_codegen::passes::layout::natural_loops(
-        &func,
-        &idom,
-        &preds,
-        &crate::badc_codegen::passes::layout::rpo_numbers(&func),
-    );
+    let loops = crate::badc_codegen::passes::layout::natural_loops(&func);
     can_rotate_top_header(&func, &loops[0], 1, 0, 2, 2, 3, &preds)
 }
 

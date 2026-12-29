@@ -55,11 +55,13 @@ pub(super) fn counted(
     func: &FunctionSsa,
     only: Option<&BTreeSet<BlockId>>,
 ) -> Option<(FunctionSsa, BTreeSet<BlockId>)> {
-    let graph = SuccGraph::current(func);
+    let loops = natural_loops(func);
+    if loops.is_empty() {
+        return None;
+    }
     let idom = dominators(func);
-    let preds = graph.preds();
+    let preds = SuccGraph::current(func).preds();
     let dom = DomOrder::build(&idom);
-    let loops = natural_loops(func, &idom, &preds, &rpo_numbers(func));
     let holder = build_inst_holders(func);
     let mut is_header = vec![false; func.blocks.len()];
     for l in loops.iter() {

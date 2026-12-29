@@ -3509,3 +3509,51 @@ fn main() {
 92:16 borrow of moved value: `b`
 94:16 borrow of moved value: `c`
 98:11 use of partially moved value: `b`
+== a swap of memory swaps all bytes
+// All bytes go to the other place, those between the fields, too.
+use std::mem::MaybeUninit;
+use std::ptr;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Padded(u64, u8);
+#[repr(C, align(16))]
+struct Aligned(u8, u16);
+
+// What is in the memory of `a` and `b` after a swap of the values of type `T` in them.
+const fn swapped<T, const N: usize>(mut a: [u64; N], mut b: [u64; N], count: usize) -> ([u64; N], [u64; N]) {
+    assert!(size_of::<T>() * count <= size_of::<[u64; N]>());
+    #[repr(align(16))]
+    struct Place<const N: usize>([u64; N]);
+    let (mut x, mut y) = (Place(a), Place(b));
+    unsafe { ptr::swap_nonoverlapping((&raw mut x.0).cast::<T>(), (&raw mut y.0).cast::<T>(), count) };
+    (a, b) = (x.0, y.0);
+    (a, b)
+}
+
+const PADDED: ([u64; 4], [u64; 4]) = swapped::<Padded, 4>([1, 0x1122334455667788, 3, 0x99aabbccddeeff00], [5, 6, 7, 8], 2);
+
+#[inline(never)]
+fn words(a: &mut [u64], b: &mut [u64]) {
+    a.swap_with_slice(b);
+}
+
+fn main() {
+    println!("{:x?}", PADDED);
+    println!("{:x?}", swapped::<Padded, 4>([1, 0x1122334455667788, 3, 0x99aabbccddeeff00], [5, 6, 7, 8], 2));
+    println!("{:x?}", swapped::<Padded, 4>([1, 0x1122334455667788, 3, 0x99aabbccddeeff00], [5, 6, 7, 8], 1));
+    println!("{:x?}", swapped::<Aligned, 4>([1, 0x1122334455667788, 3, 0x99aabbccddeeff00], [5, 6, 7, 8], 2));
+    println!("{:x?}", swapped::<MaybeUninit<Padded>, 2>([!0, !1], [2, 3], 1));
+    println!("{:x?}", swapped::<(), 2>([!0, !1], [2, 3], usize::MAX));
+    let (mut a, mut b) = ([1, 2, 3], [4, 5, 6]);
+    words(&mut a, &mut b);
+    println!("{a:?} {b:?}");
+}
+-- prints
+([5, 6, 7, 8], [1, 1122334455667788, 3, 99aabbccddeeff00])
+([5, 6, 7, 8], [1, 1122334455667788, 3, 99aabbccddeeff00])
+([5, 6, 3, 99aabbccddeeff00], [1, 1122334455667788, 7, 8])
+([5, 6, 7, 8], [1, 1122334455667788, 3, 99aabbccddeeff00])
+([2, 3], [ffffffffffffffff, fffffffffffffffe])
+([ffffffffffffffff, fffffffffffffffe], [2, 3])
+[4, 5, 6] [1, 2, 3]

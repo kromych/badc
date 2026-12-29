@@ -195,14 +195,10 @@ pub mod ptr {
             "ptr::swap_nonoverlapping requires that both pointer arguments are aligned and \
              non-null and the specified memory ranges do not overlap",
         );
+        let count = if mem::size_of::<T>() == 0 { 0 } else { count };
         let mut i = 0;
         while i < count {
-            unsafe {
-                let (x, y) = (x.add(i), y.add(i));
-                let old = ManuallyDrop::new(read(x));
-                copy_nonoverlapping(y, x, 1);
-                write(y, ManuallyDrop::into_inner(old));
-            }
+            unsafe { swap(x.add(i), y.add(i)) };
             i += 1;
         }
     }

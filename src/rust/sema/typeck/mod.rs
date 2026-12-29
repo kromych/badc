@@ -7,6 +7,7 @@ mod borrows;
 pub(crate) mod capture;
 mod coerce;
 mod coherence;
+mod conversions;
 mod declared;
 pub(crate) mod defs;
 mod destructors;

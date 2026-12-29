@@ -175,7 +175,7 @@ impl<'a> Cursor<'a> {
     }
 
     pub fn is_at_end(&self) -> bool {
-        self.cur().kind == TokenKind::Eof
+        matches!(self.cur().kind, TokenKind::Eof)
     }
 
     /// Moves past `n` tokens.
@@ -190,7 +190,7 @@ impl<'a> Cursor<'a> {
 
     /// Moves past `kind`, which can be the first character of an operator.
     pub fn eat_first(&mut self, kind: &TokenKind) -> bool {
-        if self.cur().kind == *kind {
+        if self.cur().kind.is(kind) {
             self.skip(1);
             return true;
         }

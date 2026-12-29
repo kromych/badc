@@ -27,7 +27,7 @@ impl Parser<'_> {
         let mut forms = Vec::new();
         while !self.at_first(close) && !self.at_eof() {
             forms.extend(self.parse_form(&form, &mut parse)?);
-            if !self.eat(&TokenKind::Comma) {
+            if !self.eat_separator(close)? {
                 break;
             }
         }

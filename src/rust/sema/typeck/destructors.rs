@@ -7,6 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::Sema;
+use super::super::generics::GenericTypeKind;
 use super::declared::{ImplId, ImplLifetimes};
 use super::defs::{Head, Res};
 use super::lifetimes::{Longer, Lt, LtPred, LtTy, Outlives};
@@ -193,9 +194,10 @@ impl Sema {
             return Ok(Vec::new());
         };
         // An impl of `derive` has only the place of the attribute.
-        let span = match block.span == Span::DUMMY {
-            true => block.trait_span,
-            false => block.target.span,
+        let span = match (block.span == Span::DUMMY, &self.adt_decl(id)?.kind) {
+            (true, GenericTypeKind::Adt { name_span, .. }) => *name_span,
+            (true, _) => block.trait_span,
+            (false, _) => block.target.span,
         };
         let error = |message: &str| {
             let error = RustError::new(Phase::Sema, span, String::from(message));
@@ -214,14 +216,26 @@ impl Sema {
         let variants = self.adt_info(id)?;
         let fields = variants.variants.iter().flat_map(|v| &v.fields);
         let fields: Vec<Ty> = fields.map(|f| f.ty).collect();
-        for ty in fields {
+        let places = match &self.adt_decl(id)?.kind {
+            GenericTypeKind::Adt { body, .. } => body.types(),
+            GenericTypeKind::Alias { .. } | GenericTypeKind::Foreign => Vec::new(),
+        };
+        let places = places.into_iter().map(Some).chain(core::iter::repeat(None));
+        for (ty, place) in fields.into_iter().zip(places) {
             let ty = self.tys.subst(ty, &args);
             let mut cx = Cx::new(self, &info.preds);
             let ty = cx.normalize(ty);
             let args: Args = Rc::new([Arg::Ty(ty)]);
             let goal = Pred::Trait(TraitRef { trait_id, args });
             if cx.holds(&goal, 0) == Holds::No {
-                return error("the trait `Copy` cannot be implemented for this type");
+                let of = cx.show(ty);
+                let mut errors = error("the trait `Copy` cannot be implemented for this type")?;
+                let note = format!("this field has the type `{of}`, which is not `Copy`");
+                errors = errors
+                    .into_iter()
+                    .map(|e| e.with_note(place.unwrap_or_default(), note.clone()))
+                    .collect();
+                return Ok(errors);
             }
         }
         self.copies_beyond((id, &args), i, span)

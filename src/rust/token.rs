@@ -458,6 +458,67 @@ impl TokenKind {
         }
     }
 
+    /// Whether it is `other`. The kinds tell most tokens apart without a call.
+    #[inline]
+    pub fn is(&self, other: &Self) -> bool {
+        core::mem::discriminant(self) == core::mem::discriminant(other) && self == other
+    }
+
+    /// Whether an expression can begin with it.
+    pub fn starts_operand(&self) -> bool {
+        matches!(
+            self,
+            Self::IntLit { .. }
+                | Self::FloatLit { .. }
+                | Self::CharLit(_)
+                | Self::ByteLit(_)
+                | Self::StrLit(_)
+                | Self::RawStrLit(_, _)
+                | Self::ByteStrLit(_)
+                | Self::CStrLit(_)
+                | Self::InvalidLit { .. }
+                | Self::Ident(_)
+                | Self::Lifetime(_)
+                | Self::ColonColon
+                | Self::Lt
+                | Self::Shl
+                | Self::Pound
+                | Self::LParen
+                | Self::LBracket
+                | Self::LBrace
+                | Self::Minus
+                | Self::Bang
+                | Self::Star
+                | Self::And
+                | Self::AndAnd
+                | Self::Or
+                | Self::OrOr
+                | Self::DotDot
+                | Self::DotDotEq
+                | Self::FragOpen(FragGroup::Expr | FragGroup::Ty)
+                | Self::Kw(
+                    Kw::True
+                        | Kw::False
+                        | Kw::Move
+                        | Kw::SelfLower
+                        | Kw::SelfUpper
+                        | Kw::Super
+                        | Kw::Crate
+                        | Kw::DollarCrate
+                        | Kw::If
+                        | Kw::Match
+                        | Kw::Loop
+                        | Kw::While
+                        | Kw::For
+                        | Kw::Break
+                        | Kw::Continue
+                        | Kw::Return
+                        | Kw::Unsafe
+                        | Kw::Const
+                )
+        )
+    }
+
     pub fn is_literal(&self) -> bool {
         matches!(
             self,

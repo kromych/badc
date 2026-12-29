@@ -434,7 +434,14 @@ impl Checker<'_> {
         let ty = self.lower_with(|l| {
             l.in_expr = true;
             l.ty(&TypeExpr { kind, span })
-        })?;
+        });
+        let ty = match (ty, segs) {
+            (Err(error), [name]) if self.visible_locals().contains(name) => {
+                let help = alloc::format!("`{name}` is a variable: `{name}.` calls its methods");
+                return Err(error.with_note(Span::DUMMY, help));
+            }
+            (ty, _) => ty?,
+        };
         if !args.is_empty() {
             self.well_formed(ty)?;
         }
@@ -516,6 +523,16 @@ impl Checker<'_> {
     pub(super) fn not_found<T>(&mut self, what: &str, name: &str, ty: Ty) -> Res<T> {
         // A bound that does not hold can be the reason.
         self.meet_goals()?;
+        if let Some(default) = self.default_of_literal(ty)
+            && matches!(self.find_method(default, name), Ok(Some(_)))
+        {
+            let (ty, default) = (self.show(ty), self.show(default));
+            let message =
+                alloc::format!("can't call method `{name}` on ambiguous numeric type `{ty}`");
+            let error = RustError::new(Phase::Sema, self.span, message);
+            let help = alloc::format!("give the number a type, such as `{default}`");
+            return Err(error.with_note(Span::DUMMY, help));
+        }
         let kind = self.kind_of_ty(ty)?;
         let ty = self.show(ty);
         self.err(alloc::format!(

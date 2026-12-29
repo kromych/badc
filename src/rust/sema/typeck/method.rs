@@ -438,7 +438,32 @@ impl Checker<'_> {
     }
 
     /// What could be meant by the method `name`, which `recv` does not have.
-    pub(super) fn method_hint(&mut self, recv: Ty, name: &str) -> Option<String> {
+    pub(super) fn method_hint(&mut self, recv: Ty, name: &str) -> Option<(Span, String)> {
+        let hint = |text: String| Some((Span::DUMMY, text));
+        let of_path = self.probe(|s| {
+            let (steps, _, inherent) = s.receivers(recv, name).ok()?;
+            let mut steps = steps.into_iter();
+            steps.find_map(|t| Some((t, s.pick(&inherent, t, Mode::Path).ok()??)))
+        });
+        if let Some((t, found)) = of_path
+            && let Some(f) = self.sema.fn_decl(found.def()).filter(|f| !f.has_self())
+        {
+            let (span, of) = (f.name_span, self.show(t));
+            let text = alloc::format!(
+                "`{name}` has no `self` parameter and is called as `{of}::{name}(...)`"
+            );
+            return Some((span, text));
+        }
+        if let Some((of, inner)) = self.wrapped(recv)
+            && matches!(
+                self.probe(|s| s.search_method(inner, name, false)),
+                Ok(Some(_))
+            )
+        {
+            return hint(alloc::format!(
+                "the value in the `{of}` has this method: `?`, `unwrap()`, or a pattern gets it"
+            ));
+        }
         self.sema.sync_trait_item_indices();
         let traits = self.sema.traits_by_item.get(name).cloned();
         let traits = traits.into_iter().flatten();
@@ -450,7 +475,7 @@ impl Checker<'_> {
             let is_it = |to: TypeName| to == TypeName::Trait(id);
             let imports = self.sema.imports_of(&of, self.mod_id(), is_it);
             let (_, path) = imports.first()?;
-            return Some(alloc::format!(
+            return hint(alloc::format!(
                 "the trait `{of}`, which has the method, is not in scope: `use {path};`"
             ));
         }
@@ -463,7 +488,7 @@ impl Checker<'_> {
         let mut near: Vec<String> = near.cloned().collect();
         near.retain(|n| matches!(self.probe(|s| s.search_method(recv, n, false)), Ok(Some(_))));
         let near = nearest(name, near)?;
-        Some(alloc::format!(
+        hint(alloc::format!(
             "there is a method with a similar name: `{near}`"
         ))
     }

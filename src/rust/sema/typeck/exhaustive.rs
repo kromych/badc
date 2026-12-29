@@ -206,7 +206,10 @@ fn constant(cx: &mut Cx<'_>, v: &Value, span: Span) -> Res<Constant> {
         _ => None,
     };
     let Some((def, args)) = known else {
-        let msg = "constant pattern cannot depend on generic parameters";
+        let msg = match v {
+            Value::Local(_) => "runtime values cannot be referenced in patterns",
+            _ => "constant pattern cannot depend on generic parameters",
+        };
         return Err(RustError::new(Phase::Sema, span, msg));
     };
     cx.sema.const_value(def, &args)

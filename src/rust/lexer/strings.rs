@@ -128,12 +128,14 @@ impl Text<'_> {
             Some((_, c)) => Unit::Char(c),
         };
         if chars.next().is_some() {
-            let of = if self.kind.is_bytes() {
-                "byte"
-            } else {
-                "codepoint"
+            let (of, open) = match self.kind.is_bytes() {
+                true => ("byte", 2),
+                false => ("codepoint", 1),
             };
-            return self.fail(0, format!("{name} literal may only contain one {of}"));
+            let (start, end) = (self.span.start() - open, self.span.end() + 1);
+            let message = format!("{name} literal may only contain one {of}");
+            let error = RustError::new(Phase::Lex, self.span.with(start, end), message);
+            return Err(error.with_note(Span::DUMMY, "a string has double quotes"));
         }
         Ok(match unit {
             Unit::Char(c) => c,

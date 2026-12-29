@@ -125,7 +125,7 @@ impl<'a> Parser<'a> {
         let mut has_names = false;
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let at = self.cursor.mark();
-            if self.at(&TokenKind::Pound) && self.peek(1).kind == TokenKind::LBracket {
+            if self.at(&TokenKind::Pound) && matches!(self.peek(1).kind, TokenKind::LBracket) {
                 attrs.get_or_insert(at);
                 self.cursor.skip(1);
                 self.cursor.skip_group();
@@ -201,6 +201,7 @@ impl<'a> Parser<'a> {
             body.push(stmt.kind, stmt.span);
             return Ok(Some(()));
         }
+        self.no_other_let()?;
         if self.at_macro_call() && self.parse_macro_stmt(body)? {
             return Ok(Some(()));
         }
@@ -209,14 +210,7 @@ impl<'a> Parser<'a> {
         let has_semi = self.eat(&TokenKind::Semi);
         let is_last = self.at(&TokenKind::RBrace) || self.at_eof();
         if !has_semi && !is_last && ends_by == EndsBy::Separator {
-            return Err(RustError::new(
-                Phase::Parse,
-                self.cur().span,
-                format!(
-                    "expected `;` or `}}` after expression, found {}",
-                    self.cur().description()
-                ),
-            ));
+            return Err(self.missing_semi());
         }
         if !self.is_enabled(expr.inner_attrs())? {
             self.blocks.borrow_mut().truncate(outer);
@@ -287,6 +281,25 @@ impl<'a> Parser<'a> {
             self.parse_stmt_expr()?;
         }
         Ok(())
+    }
+
+    /// Reports statements that declare a variable as other languages do.
+    fn no_other_let(&self) -> Result<(), RustError> {
+        let (first, next) = (self.cur(), self.peek(1));
+        let is_name = matches!(next.kind, TokenKind::Ident(_));
+        let (span, help) = match first.kind {
+            TokenKind::Kw(Kw::Mut) if next.kind == TokenKind::Kw(Kw::Let) => (
+                first.span.merge(next.span),
+                "switch the order of `mut` and `let`",
+            ),
+            TokenKind::Kw(Kw::Mut) if is_name => (first.span, "write `let mut`"),
+            _ if is_name && (first.is_word("var") || first.is_word("auto")) => {
+                (first.span, "write `let` to declare a variable")
+            }
+            _ => return Ok(()),
+        };
+        let error = RustError::new(Phase::Parse, span, "invalid variable declaration");
+        Err(error.with_note(Span::DUMMY, help))
     }
 
     fn at_super_let(&self) -> bool {
@@ -664,6 +677,7 @@ impl<'a> Parser<'a> {
             }
 
             let Some((op, prec)) = self.peek_binop() else {
+                self.no_word_as_operator()?;
                 break;
             };
             if prec < min_prec || last.is_some_and(|(last, _)| last < prec) {
@@ -677,6 +691,7 @@ impl<'a> Parser<'a> {
             }
             let op_span = self.advance();
             last = Some((prec, op_span));
+            self.no_increment(op_span, false)?;
             if op == BinOpKind::LogOr && self.at_kw(Kw::Let) {
                 return Err(RustError::new(Phase::Parse, op_span, OR_IN_CHAIN));
             }
@@ -979,7 +994,7 @@ impl<'a> Parser<'a> {
         let mut list = Vec::new();
         while !self.at(close) && !self.at_eof() {
             list.extend(self.parse_elem_expr()?);
-            if !self.eat(&TokenKind::Comma) {
+            if !self.eat_separator(close)? {
                 break;
             }
         }
@@ -1473,12 +1488,52 @@ impl<'a> Parser<'a> {
                 self.parse_closure_expr(start, true, allow_struct)
             }
             _ if self.is_path_start() => self.parse_path_or_struct_or_macro(allow_struct),
+            TokenKind::Plus => {
+                let span = self.advance();
+                self.no_increment(span, true)?;
+                let message = "leading `+` is not supported";
+                Err(RustError::new(Phase::Parse, span, message))
+            }
             _ => Err(RustError::new(
                 Phase::Parse,
                 self.cur().span,
                 format!("expected expression, found {}", self.cur().description()),
             )),
         }
+    }
+
+    /// Reports `and` and `or` between two operands.
+    fn no_word_as_operator(&self) -> Result<(), RustError> {
+        let words = [("and", "&&"), ("or", "||")];
+        let word = words.into_iter().find(|(word, _)| self.at_word(word));
+        match word {
+            Some((word, op)) if !self.is_dry() && self.peek(1).kind.starts_operand() => {
+                let message = format!("`{word}` is not a logical operator");
+                let error = RustError::new(Phase::Parse, self.cur().span, message);
+                Err(error.with_note(Span::DUMMY, format!("the operator is `{op}`")))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Reports `++` and `--`, of which the first character was just read. `a--b` is `a - (-b)`.
+    fn no_increment(&self, first: Span, is_prefix: bool) -> Result<(), RustError> {
+        let next = self.cur();
+        let (name, op) = match next.kind {
+            _ if next.span.start() != first.end() => return Ok(()),
+            TokenKind::Plus if self.cursor.is_after(&TokenKind::Plus) => ("increment", '+'),
+            TokenKind::Minus
+                if self.cursor.is_after(&TokenKind::Minus)
+                    && !self.peek(1).kind.starts_operand() =>
+            {
+                ("decrement", '-')
+            }
+            _ => return Ok(()),
+        };
+        let place = if is_prefix { "prefix" } else { "postfix" };
+        let message = format!("Rust has no {place} {name} operator");
+        let error = RustError::new(Phase::Parse, first.merge(next.span), message);
+        Err(error.with_note(Span::DUMMY, format!("use `{op}= 1` instead")))
     }
 
     /// The label after `break` or `continue`.
@@ -1664,11 +1719,19 @@ impl<'a> Parser<'a> {
                 },
             );
             self.place.text = outer;
-            arms.extend(arm?);
+            let arm = arm?;
+            let body = arm.as_ref().map(|a| a.body.span);
+            arms.extend(arm);
             let is_last = self.at(&TokenKind::RBrace);
             if !self.eat(&TokenKind::Comma) && !is_last && ends_by == EndsBy::Separator {
-                let message = "expected `,` following `match` arm";
-                return Err(RustError::new(Phase::Parse, self.cur().span, message));
+                if let (Some(body), true) = (body, self.at(&TokenKind::Semi)) {
+                    let message = "`match` arm body without braces";
+                    let error = RustError::new(Phase::Parse, body, message);
+                    return Err(error.with_note(Span::DUMMY, "statements need `{ ... }` around"));
+                }
+                let mut error = self.missing("`,`");
+                error.message = String::from("expected `,` following `match` arm");
+                return Err(error);
             }
         }
         let end = self.expect(&TokenKind::RBrace)?;
@@ -1788,6 +1851,17 @@ impl<'a> Parser<'a> {
         if allow_struct && self.at(&TokenKind::LBrace) && self.looks_like_struct_lit() {
             return self.parse_struct_lit_after_path(segs, args, pspan);
         }
+        // No block begins with a name and `:` or `,`.
+        if self.at(&TokenKind::LBrace)
+            && matches!(self.peek(1).kind, TokenKind::Ident(_))
+            && matches!(self.peek(2).kind, TokenKind::Colon | TokenKind::Comma)
+        {
+            let literal = self.parse_struct_lit_after_path(segs, args, pspan)?;
+            let message = "struct literals are not allowed here";
+            let error = RustError::new(Phase::Parse, literal.span, message);
+            let help = "surround the struct literal with parentheses";
+            return Err(error.with_note(Span::DUMMY, help));
+        }
 
         if let [name] = &mut segs[..] {
             *name = self.variable(name, context);
@@ -1844,7 +1918,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             fields.extend(self.parse_form(|_| Form::FieldValue, |p, _| p.parse_field_value())?);
-            if !self.eat(&TokenKind::Comma) {
+            if !self.eat_separator(&TokenKind::RBrace)? {
                 break;
             }
         }
@@ -1891,57 +1965,7 @@ impl<'a> Parser<'a> {
     }
 
     fn can_start_expr(&self) -> bool {
-        matches!(
-            self.cur().kind,
-            TokenKind::IntLit { .. }
-                | TokenKind::FloatLit { .. }
-                | TokenKind::CharLit(_)
-                | TokenKind::ByteLit(_)
-                | TokenKind::StrLit(_)
-                | TokenKind::RawStrLit(_, _)
-                | TokenKind::ByteStrLit(_)
-                | TokenKind::CStrLit(_)
-                | TokenKind::InvalidLit { .. }
-                | TokenKind::Ident(_)
-                | TokenKind::Lifetime(_)
-                | TokenKind::ColonColon
-                | TokenKind::Lt
-                | TokenKind::Shl
-                | TokenKind::Pound
-                | TokenKind::LParen
-                | TokenKind::LBracket
-                | TokenKind::LBrace
-                | TokenKind::Minus
-                | TokenKind::Bang
-                | TokenKind::Star
-                | TokenKind::And
-                | TokenKind::AndAnd
-                | TokenKind::Or
-                | TokenKind::OrOr
-                | TokenKind::DotDot
-                | TokenKind::DotDotEq
-                | TokenKind::FragOpen(FragGroup::Expr | FragGroup::Ty)
-                | TokenKind::Kw(
-                    Kw::True
-                        | Kw::False
-                        | Kw::Move
-                        | Kw::SelfLower
-                        | Kw::SelfUpper
-                        | Kw::Super
-                        | Kw::Crate
-                        | Kw::DollarCrate
-                        | Kw::If
-                        | Kw::Match
-                        | Kw::Loop
-                        | Kw::While
-                        | Kw::For
-                        | Kw::Break
-                        | Kw::Continue
-                        | Kw::Return
-                        | Kw::Unsafe
-                        | Kw::Const
-                )
-        )
+        self.cur().kind.starts_operand()
     }
 
     fn at_gen_block(&self) -> bool {

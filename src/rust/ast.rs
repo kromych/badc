@@ -1054,6 +1054,22 @@ pub enum AdtBody {
 }
 
 impl AdtBody {
+    /// The places of the types of all fields.
+    pub fn types(&self) -> Vec<Span> {
+        let of = |kind: &StructKind| -> Vec<Span> {
+            match kind {
+                StructKind::Unit => Vec::new(),
+                StructKind::Tuple(fields) => fields.iter().map(|f| f.ty.span).collect(),
+                StructKind::Named(fields) => fields.iter().map(|f| f.ty.span).collect(),
+            }
+        };
+        match self {
+            Self::Struct(kind) => of(kind),
+            Self::Enum(variants) => variants.iter().flat_map(|v| of(&v.kind)).collect(),
+            Self::Union(fields) => fields.iter().map(|f| f.ty.span).collect(),
+        }
+    }
+
     /// What messages call such a type.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -1835,6 +1851,30 @@ pub enum BinOpKind {
 }
 
 impl BinOpKind {
+    /// How it is written.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Div => "/",
+            Self::Rem => "%",
+            Self::BitAnd => "&",
+            Self::BitOr => "|",
+            Self::BitXor => "^",
+            Self::Shl => "<<",
+            Self::Shr => ">>",
+            Self::Eq => "==",
+            Self::Ne => "!=",
+            Self::Lt => "<",
+            Self::Le => "<=",
+            Self::Gt => ">",
+            Self::Ge => ">=",
+            Self::LogAnd => "&&",
+            Self::LogOr => "||",
+        }
+    }
+
     /// Whether the result of integers can be none of their type.
     pub fn is_arithmetic(self) -> bool {
         use BinOpKind::*;

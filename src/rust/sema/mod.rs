@@ -361,6 +361,7 @@ pub fn analyze(graph: CrateGraph, config: SemaConfig) -> Result<HirProgram, Vec<
     sema.run(graph).map_err(|mut errors| {
         let mut seen = HashSet::default();
         errors.retain(|e| seen.insert(e.clone()));
+        errors.sort_by_key(|e| (e.is_consequence, e.span.start()));
         errors
     })
 }

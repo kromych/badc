@@ -5,11 +5,14 @@ use alloc::vec::Vec;
 use super::super::TraitId;
 use super::body::*;
 use super::coerce::Derefs;
+use super::conversions::OF_FUTURE;
 use super::defs::*;
 use super::infer::VarKind;
 use super::select::Holds;
 use super::ty::*;
 use crate::rust::ast::*;
+use crate::rust::diag::RustError;
+use crate::rust::span::Span;
 
 /// The trait of `core::ops` or `core::cmp` for a binary operator, and its method.
 pub(crate) fn binary_trait(
@@ -111,7 +114,16 @@ impl Checker<'_> {
         }
         let l = self.expr(lhs, Expect::None)?;
         let r = self.fresh();
-        let ret = self.operator(op, l, r, is_assign)?;
+        let whole = self.span;
+        self.span = self.sema.sources.operator(whole, lhs.span, rhs.span);
+        let ret = match self.operator(op, l, r, is_assign)? {
+            Some(ret) => ret,
+            None => {
+                let r = self.expr(rhs, Expect::None)?;
+                return Err(self.no_operator(op, l, r, is_assign));
+            }
+        };
+        self.span = whole;
         let (module, name, method) = binary_trait(op, is_assign);
         let trait_id = self.core_trait(module, name)?;
         self.call_method(key, trait_id, method, &[l, r])?;
@@ -121,15 +133,46 @@ impl Checker<'_> {
         Ok(ret)
     }
 
-    /// The result type of `l op r` by the trait of the operator. `r` can be a variable.
-    pub(super) fn operator(&mut self, op: BinOpKind, l: Ty, r: Ty, is_assign: bool) -> Res<Ty> {
+    /// The error for an operator that no implementation has for `l` on the left side.
+    fn no_operator(&mut self, op: BinOpKind, l: Ty, r: Ty, is_assign: bool) -> RustError {
+        let (module, name, _) = binary_trait(op, is_assign);
+        let goal = match self.core_trait(module, name) {
+            Ok(id) => self.trait_goal(id, alloc::vec![l, r]),
+            Err(error) => return error,
+        };
+        let span = self.span;
+        let whole = self.cx.unmet(&goal, false, span).message;
+        let (part, _) = self.cx.unmet_part(goal);
+        let mut error = self.cx.unmet(&part, false, span);
+        let (shown, op_text) = (self.show(l), op.text());
+        error.message = if is_assign {
+            alloc::format!(
+                "binary assignment operation `{op_text}=` cannot be applied to type `{shown}`"
+            )
+        } else if op.is_comparison() {
+            alloc::format!("binary operation `{op_text}` cannot be applied to type `{shown}`")
+        } else {
+            whole
+        };
+        if self.cx.is_future(l) || self.cx.is_future(r) {
+            return error.with_note(Span::DUMMY, OF_FUTURE);
+        }
+        let is_text = op == BinOpKind::Add && self.is_text(l);
+        match is_text {
+            true => error.with_note(Span::DUMMY, "`+` adds to a `String`: `a.to_string() + b`"),
+            false => error,
+        }
+    }
+
+    /// The result type of `l op r` by the trait of the operator, unless no implementation has it
+    /// for `l`. `r` can be a variable.
+    fn operator(&mut self, op: BinOpKind, l: Ty, r: Ty, is_assign: bool) -> Res<Option<Ty>> {
         let l = self.structural(l)?;
         let (module, name, _) = binary_trait(op, is_assign);
         let trait_id = self.core_trait(module, name)?;
         let goal = self.trait_goal(trait_id, alloc::vec![l, r]);
         if self.holds(&goal, 0) == Holds::No {
-            let l = self.show(l);
-            return self.err(alloc::format!("no implementation of `{name}` for `{l}`"));
+            return Ok(None);
         }
         self.require(goal, 0);
         let ret = if module == "cmp" {
@@ -142,7 +185,7 @@ impl Checker<'_> {
         if self.is_var(r) {
             self.meet_goals()?;
         }
-        Ok(ret)
+        Ok(Some(ret))
     }
 
     /// Applies the rules for operands of builtin types, which determine open literal types.
@@ -321,9 +364,11 @@ impl Checker<'_> {
                 if self.holds(&goal, 0) == Holds::No {
                     continue;
                 }
+                self.span = index.span;
                 self.require(goal, 0);
                 self.meet_goals()?;
                 self.coerce(index, i, arg)?;
+                self.span = e.span;
                 self.out.fields.insert(expr_key(e), (1, n));
                 self.call_method(expr_key(e), trait_id, "index", &[t, arg])?;
                 let out = self.assoc_type(trait_id, "Output", alloc::vec![t, arg]);
@@ -331,6 +376,7 @@ impl Checker<'_> {
             }
         }
         let b = self.show(b);
+        self.span = e.span.behind(base.span);
         self.err(alloc::format!("cannot index into a value of type `{b}`"))
     }
 }

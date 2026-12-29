@@ -1349,8 +1349,15 @@ fn read_args(p: &mut Parser, argv: Vec<String>) -> Result<Option<Parsed>, ParseE
         // positionals and is classified by extension, becoming a phantom
         // input path. `-` alone is the stdin source.
         if arg.starts_with('-') && arg != "-" {
+            #[cfg(feature = "rust")]
+            let help = rust::own_name_of(&arg, iter.peek().map(String::as_str));
+            #[cfg(not(feature = "rust"))]
+            let help: Option<&str> = None;
+            let help = help.map_or(String::new(), |own| {
+                format!("; rustc's option is {own} here")
+            });
             return Err(ParseError::diag(format!(
-                "badc: error: unknown option `{arg}`"
+                "badc: error: unknown option `{arg}`{help}"
             )));
         }
         if let Some(kind) = p.language {

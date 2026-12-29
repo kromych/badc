@@ -570,13 +570,15 @@ fn arguments(template: Template, args: Vec<Arg>, span: Span) -> Expr {
         let value = |&(arg, new): &(usize, _)| argument(new, borrow(args[arg].value.clone()));
         elements.map(value).collect()
     } else {
+        // An error about an argument is at its place.
+        let places: Vec<Span> = args.iter().map(|a| a.value.span).collect();
         let values = args.into_iter().map(|a| borrow(a.value)).collect();
         stmts.push(super_let_args(expr(ExprKind::Tuple(values), span)));
         let elements = template.elements.iter();
         let value = |&(arg, new): &(usize, _)| {
             let base = Box::new(path(vec!["args".into()], span));
             let field = FieldName::Index(arg as u32);
-            argument(new, expr(ExprKind::Field { base, field }, span))
+            argument(new, expr(ExprKind::Field { base, field }, places[arg]))
         };
         elements.map(value).collect()
     };

@@ -56,6 +56,39 @@ fn cfg(spec: &str) -> Option<Cfg> {
     Some((badc::rust::cfg_name(key)?, value))
 }
 
+/// What has the meaning of rustc's option `arg` here. `next` is the argument behind it.
+pub(super) fn own_name_of(arg: &str, next: Option<&str>) -> Option<&'static str> {
+    let codegen = match arg.strip_prefix("-C") {
+        Some("") => next,
+        Some(joined) => Some(joined),
+        None => match arg.strip_prefix("--codegen") {
+            Some("") => next,
+            rest => rest.and_then(|r| r.strip_prefix('=')),
+        },
+    };
+    if let Some(codegen) = codegen {
+        return match codegen.split_once('=').unwrap_or((codegen, "")) {
+            ("opt-level", "0") => Some("`-O0`"),
+            ("opt-level", _) => Some("`-O`"),
+            ("debuginfo", _) => Some("`-g`"),
+            ("panic", "unwind") => Some("`--rust-panic=unwind`"),
+            ("panic", _) => Some("`--rust-panic=abort`"),
+            ("debug-assertions", _) => Some("`--rust-debug-assertions`"),
+            ("target-cpu", _) => Some("`-march=<cpu>`"),
+            ("link-arg" | "link-args", _) => Some("`-Wl,<option>`"),
+            _ => None,
+        };
+    }
+    match arg.split_once('=').unwrap_or((arg, "")).0 {
+        "--test" => Some("`--rust-test`"),
+        "-V" => Some("`--version`"),
+        "--out-dir" => Some("`-o <file>`"),
+        "--crate-type" => Some("`-c` for an object, and `-shared` for a library"),
+        "--emit" => Some("`-S` for assembly, `-c` for an object, and `-fsyntax-only` for a check"),
+        _ => None,
+    }
+}
+
 impl Parser {
     pub(super) fn rust_option(
         &mut self,

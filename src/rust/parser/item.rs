@@ -1452,6 +1452,9 @@ impl<'a> Parser<'a> {
         }
         let ret = if self.eat(&TokenKind::Arrow) {
             Some(self.parse_type()?)
+        } else if self.at(&TokenKind::Colon) {
+            let message = "return types are denoted using `->`";
+            return Err(RustError::new(Phase::Parse, self.cur().span, message));
         } else {
             None
         };
@@ -1769,8 +1772,8 @@ impl<'a> Parser<'a> {
 
     fn parse_const(&mut self, start: Span) -> Result<ConstItem, RustError> {
         self.expect_kw(Kw::Const)?;
-        let (name, _) = self.expect_ident_or_underscore()?;
-        self.expect(&TokenKind::Colon)?;
+        let (name, at) = self.expect_ident_or_underscore()?;
+        self.colon_of_type("const", at)?;
         let ty = self.parse_type()?;
         let value = match self.eat(&TokenKind::Eq) {
             true => Some(Rc::new(self.parse_expr()?)),
@@ -1824,6 +1827,15 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Takes the `:` before the type of an item of the kind `what`, whose name is at `name`.
+    fn colon_of_type(&mut self, what: &str, name: Span) -> Result<(), RustError> {
+        if self.at(&TokenKind::Eq) {
+            let message = format!("missing type for `{what}` item");
+            return Err(RustError::new(Phase::Parse, name.end_of(0), message));
+        }
+        self.expect(&TokenKind::Colon).map(drop)
+    }
+
     pub(super) fn parse_static_decl(
         &mut self,
         is_extern_item: bool,
@@ -1831,8 +1843,8 @@ impl<'a> Parser<'a> {
     ) -> Result<StaticDecl, RustError> {
         self.expect_kw(Kw::Static)?;
         let is_mut = self.eat_kw(Kw::Mut);
-        let (name, _) = self.expect_ident()?;
-        self.expect(&TokenKind::Colon)?;
+        let (name, at) = self.expect_ident()?;
+        self.colon_of_type("static", at)?;
         let ty = self.parse_type()?;
         let init = if is_extern_item || self.at(&TokenKind::Semi) {
             None
@@ -2691,7 +2703,8 @@ fn nested_macros(c: &mut Cursor<'_>, end: Mark) -> Vec<Mark> {
     c.skip(1);
     while c.mark() < end && !c.is_at_end() {
         let at = c.mark();
-        if c.cur().kind == TokenKind::Pound && c.peek(1).kind == TokenKind::LBracket {
+        if matches!(c.cur().kind, TokenKind::Pound) && matches!(c.peek(1).kind, TokenKind::LBracket)
+        {
             attrs.get_or_insert(at);
             c.skip(1);
             c.eat_group(Delim::Bracket);

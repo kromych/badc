@@ -10,6 +10,7 @@ mod attr;
 mod bridge;
 mod builtin_macros;
 mod cfg;
+mod delimiters;
 mod expand;
 mod expr;
 mod files;
@@ -351,10 +352,44 @@ impl<'a> ParseEnv<'a> {
             Ok(_) => {}
             Err(e) => errors.push(e),
         }
+        self.explain_delimiters(&mut errors);
         errors.sort_by_key(|e| e.span);
         // Tokens that were parsed twice have their errors twice.
         errors.dedup_by(|a, b| (a.span, &a.message) == (b.span, &b.message));
         Err(errors)
+    }
+}
+
+impl ParseEnv<'_> {
+    /// Replaces the errors in each file with delimiters that do not match by the one that says so.
+    fn explain_delimiters(&self, errors: &mut Vec<RustError>) {
+        let mut done: Vec<usize> = Vec::new();
+        for at in errors.iter().map(|e| e.span.start()).collect::<Vec<_>>() {
+            let Some((file, source)) = self.sources.find(at) else {
+                continue;
+            };
+            if done.contains(&file) {
+                continue;
+            }
+            done.push(file);
+            let Ok(tokens) = super::lexer::lex(&source) else {
+                continue;
+            };
+            let Err(wrong) = delimiters::check(&tokens) else {
+                continue;
+            };
+            let error = wrong.error(|span| {
+                let line = source.line_of(span.start());
+                let text = source.line(line);
+                (line, text.len() - text.trim_start().len())
+            });
+            errors.retain(|e| {
+                self.sources
+                    .find(e.span.start())
+                    .is_none_or(|f| f.0 != file)
+            });
+            errors.push(error);
+        }
     }
 }
 
@@ -589,7 +624,7 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn at(&self, kind: &TokenKind) -> bool {
-        &self.cur().kind == kind
+        self.cur().kind.is(kind)
     }
 
     /// Whether `word` comes next, which is a keyword in some places only.
@@ -598,11 +633,11 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn at_kw(&self, kw: Kw) -> bool {
-        self.cur().kind == TokenKind::Kw(kw)
+        matches!(self.cur().kind, TokenKind::Kw(k) if k == kw)
     }
 
     pub(crate) fn at_eof(&self) -> bool {
-        self.cur().kind == TokenKind::Eof
+        matches!(self.cur().kind, TokenKind::Eof)
     }
 
     /// The current token, past which it moves.
@@ -664,6 +699,8 @@ impl<'a> Parser<'a> {
     pub(crate) fn expect(&mut self, kind: &TokenKind) -> Result<Span, RustError> {
         if self.at(kind) {
             Ok(self.advance())
+        } else if *kind == TokenKind::Semi {
+            Err(self.missing_semi())
         } else {
             Err(RustError::new(
                 Phase::Parse,
@@ -675,6 +712,50 @@ impl<'a> Parser<'a> {
                 ),
             ))
         }
+    }
+
+    /// The error if the current token should be `;`.
+    fn missing_semi(&self) -> RustError {
+        let is_ternary = || {
+            let mut rest = self.at_mark(self.cursor.mark());
+            rest.mode = Mode::Removed;
+            rest.parse_expr().is_ok() && rest.at(&TokenKind::Colon)
+        };
+        if self.cursor.is_after(&TokenKind::Question) && is_ternary() {
+            let message = "Rust has no ternary operator";
+            let error = RustError::new(Phase::Parse, self.prev_span(), message);
+            return error.with_note(Span::DUMMY, "use `if ... { ... } else { ... }` instead");
+        }
+        self.missing("`;`")
+    }
+
+    /// The error if `what` should come next, which separates or ends something. If the current
+    /// token is in another line than the last one, the place is behind the last one.
+    fn missing(&self, what: &str) -> RustError {
+        let (last, token) = (self.prev_span(), self.cur());
+        let line = |span: Span| {
+            let at = self.env.sources.file(span.start());
+            at.map(|(file, at)| (file, at.line))
+        };
+        let span = match line(last.end_of(1)) == line(token.span) {
+            true => token.span,
+            false => last.end_of(0),
+        };
+        let message = format!("expected {what}, found {}", token.description());
+        RustError::new(Phase::Parse, span, message)
+    }
+
+    /// Takes the comma between two elements of a list that `close` ends. Returns whether there is
+    /// one.
+    fn eat_separator(&mut self, close: &TokenKind) -> Result<bool, RustError> {
+        if self.eat(&TokenKind::Comma) {
+            return Ok(true);
+        }
+        if self.at_first(close) || self.at_eof() {
+            return Ok(false);
+        }
+        let close = close.to_source_string();
+        Err(self.missing(&format!("`,` or `{close}`")))
     }
 
     pub(crate) fn expect_kw(&mut self, kw: Kw) -> Result<Span, RustError> {

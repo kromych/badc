@@ -105,6 +105,19 @@ impl Span {
         self.with(start.max(self.start()), self.end())
     }
 
+    /// Whether `other` is a part.
+    fn contains(self, other: Span) -> bool {
+        self.start() <= other.start() && other.end() <= self.end()
+    }
+
+    /// What comes behind the part `other`, or all if it is no part.
+    pub fn behind(self, other: Span) -> Span {
+        match self.contains(other) {
+            true => self.with(other.end(), self.end()),
+            false => self,
+        }
+    }
+
     /// The place of the part from `start` to `end`, both counted from the start of this one.
     pub fn part(self, start: usize, end: usize) -> Span {
         let start = self.start() + start as u32;
@@ -504,6 +517,23 @@ impl SourceMap {
     /// The place of the name before a list of generic arguments with the first one at `first`.
     pub fn name_of_args(&self, first: Span) -> Span {
         self.name_before(first).unwrap_or(first)
+    }
+
+    /// The place of the operator between two operands of the expression at `whole`, or `whole` if
+    /// they are not written side by side.
+    pub fn operator(&self, whole: Span, lhs: Span, rhs: Span) -> Span {
+        let operator = || {
+            let is_whole = whole.contains(lhs) && lhs.end() <= rhs.start() && whole.contains(rhs);
+            let (_, source) = self.find(lhs.start()).filter(|_| is_whole)?;
+            let at = |pos: u32| (pos - source.start) as usize;
+            let text = source.text.get(at(lhs.end())..at(rhs.start()))?;
+            let is_outside = |c: char| c.is_whitespace() || matches!(c, '(' | ')');
+            let rest = text.trim_start_matches(is_outside);
+            let len = rest.find(is_outside).unwrap_or(rest.len());
+            let start = lhs.end() + (text.len() - rest.len()) as u32;
+            (len > 0).then(|| whole.with(start, start + len as u32))
+        };
+        operator().unwrap_or(whole)
     }
 
     /// The place of the `<` before the generic argument `first`.

@@ -665,6 +665,33 @@ fn explain_takes_a_name_an_alias_or_a_code() {
     assert!(catalog(&["--explain=B7001"]).starts_with("B7001 unknown-argument\n"));
 }
 
+/// The error for an option of rustc names the one of badc.
+#[cfg(feature = "rust")]
+#[test]
+fn options_of_rustc_get_a_hint() {
+    let hint = |args: &[&str]| {
+        let (message, _) = reject(args);
+        let hint = message.split_once("; rustc's option is ");
+        hint.map(|(_, hint)| String::from(hint))
+    };
+    let cases: &[(&[&str], &str)] = &[
+        (&["-C", "opt-level=3", "a.rs"], "`-O`"),
+        (&["-Copt-level=0", "a.rs"], "`-O0`"),
+        (&["--codegen=debuginfo=2", "a.rs"], "`-g`"),
+        (
+            &["--codegen", "panic=abort", "a.rs"],
+            "`--rust-panic=abort`",
+        ),
+        (&["--test", "a.rs"], "`--rust-test`"),
+        (&["-V"], "`--version`"),
+    ];
+    for (args, want) in cases {
+        assert_eq!(hint(args), Some(format!("{want} here")), "{args:?}");
+    }
+    assert_eq!(hint(&["-C", "lto", "a.rs"]), None);
+    assert_eq!(hint(&["--no-such-option", "a.rs"]), None);
+}
+
 #[test]
 fn an_unknown_diagnostic_selector_is_refused() {
     assert_eq!(

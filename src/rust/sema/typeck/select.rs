@@ -662,11 +662,13 @@ impl<'a> Cx<'a> {
     pub fn check_sized(&mut self) -> Res<()> {
         for (ty, span) in core::mem::take(&mut self.sized) {
             if let Some(ty) = self.unsized_part(ty) {
-                let ty = self.show(ty);
+                let shown = self.show(ty);
                 let message = alloc::format!(
-                    "the size for values of type `{ty}` cannot be known at compilation time"
+                    "the size for values of type `{shown}` cannot be known at compilation time"
                 );
-                self.note(RustError::new(Phase::Sema, span, message))?;
+                let mut error = RustError::new(Phase::Sema, span, message);
+                error.is_consequence = self.lacks_origin(ty);
+                self.note(error)?;
             }
         }
         Ok(())
@@ -1469,43 +1471,72 @@ impl<'a> Cx<'a> {
         let shown = self.show(ty);
         match self.kind(ty) {
             TyKind::Param(..) => {
-                let bound = self.sema.show_trait(tr);
+                let is_own = tr.args.len() > 1 && tr.args[1..].iter().all(|a| a.ty() == Some(ty));
+                let is_operator = self.sema.core_trait_id("ops", &name) == Some(tr.trait_id);
+                let bound = match (is_own, is_operator) {
+                    (true, true) => alloc::format!("std::ops::{name}<Output = {shown}>"),
+                    (true, false) => name,
+                    _ => self.sema.show_trait(tr),
+                };
                 let help =
                     alloc::format!("consider restricting the type parameter: `{shown}: {bound}`");
                 Some((Span::DUMMY, help))
             }
             TyKind::Adt(id, _) => {
-                let of = [
-                    ("clone", "Clone"),
-                    ("cmp", "Eq"),
-                    ("cmp", "Ord"),
-                    ("cmp", "PartialEq"),
-                    ("cmp", "PartialOrd"),
-                    ("default", "Default"),
-                    ("fmt", "Debug"),
-                    ("hash", "Hash"),
-                    ("marker", "Copy"),
+                // Each with those that it needs.
+                let of: [&[(&str, &str)]; 9] = [
+                    &[("clone", "Clone")],
+                    &[("cmp", "PartialEq")],
+                    &[("cmp", "PartialEq"), ("cmp", "Eq")],
+                    &[("cmp", "PartialEq"), ("cmp", "PartialOrd")],
+                    &[
+                        ("cmp", "PartialEq"),
+                        ("cmp", "Eq"),
+                        ("cmp", "PartialOrd"),
+                        ("cmp", "Ord"),
+                    ],
+                    &[("default", "Default")],
+                    &[("fmt", "Debug")],
+                    &[("hash", "Hash")],
+                    &[("clone", "Clone"), ("marker", "Copy")],
                 ];
-                let mut of = of.into_iter();
-                of.find(|(m, n)| self.sema.core_trait_id(m, n) == Some(tr.trait_id))?;
+                let id_of = |s: &Self, (module, name)| s.sema.core_trait_id(module, name);
+                let is_it = |of: &&[_]| id_of(self, of[of.len() - 1]) == Some(tr.trait_id);
+                let needed = of.into_iter().find(is_it)?;
                 let decl = self.sema.adt_decl(id).ok()?;
-                let is_library = self.sema.sources.origin(decl.span) == span::Origin::Library;
-                let help = alloc::format!("consider annotating `{shown}` with `#[derive({name})]`");
-                (!is_library).then_some((decl.span, help))
+                if self.sema.sources.origin(decl.span) == span::Origin::Library {
+                    return None;
+                }
+                let mut missing = Vec::new();
+                for &(module, name) in needed {
+                    let trait_id = id_of(self, (module, name))?;
+                    let args = (0..self.sema.traits[trait_id.0 as usize].decl.generics.len() + 1)
+                        .map(|_| Arg::Ty(ty))
+                        .collect();
+                    if self.holds(&Pred::Trait(TraitRef { trait_id, args }), 0) == Holds::No {
+                        missing.push(name);
+                    }
+                }
+                let missing = missing.join(", ");
+                let help =
+                    alloc::format!("consider annotating `{shown}` with `#[derive({missing})]`");
+                Some((decl.span, help))
             }
             _ => None,
         }
     }
 
     /// The error for a bound at `span` that does not hold.
-    fn unmet(&mut self, p: &Pred, is_held: bool, span: Span) -> RustError {
+    pub fn unmet(&mut self, p: &Pred, is_held: bool, span: Span) -> RustError {
         let error = |message: String| RustError::new(Phase::Sema, span, message);
         let p = self.infer.resolve_pred(&mut self.sema.tys, p);
         let tr = match &p {
             Pred::Trait(tr) => tr.clone(),
-            Pred::Proj(..) => {
+            Pred::Proj(of, _) => {
                 let goal = self.show_pred(&p);
-                return error(alloc::format!("type mismatch resolving `{goal}`"));
+                let mut error = error(alloc::format!("type mismatch resolving `{goal}`"));
+                error.is_consequence = self.lacks_origin(*of);
+                return error;
             }
             Pred::Fn(f) => {
                 let params: Vec<String> = f.params.iter().map(|&p| self.sema.show_ty(p)).collect();
@@ -1536,10 +1567,42 @@ impl<'a> Cx<'a> {
         for note in &decl.notes {
             error = error.with_note(Span::DUMMY, self.about(note, &decl, &tr));
         }
+        let is_number = |s: &Self, ty: Ty| match s.kind(ty) {
+            TyKind::Int(_) | TyKind::Float(_) => true,
+            TyKind::Var(_) => s.infer.var_kind(&s.sema.tys, ty).is_some(),
+            _ => false,
+        };
+        if let [l, r] = tr.args[..]
+            && let (Some(l), Some(r)) = (l.ty(), r.ty())
+            && self.sema.core_trait_id("ops", &decl.name) == Some(tr.trait_id)
+            && is_number(self, l)
+            && is_number(self, r)
+        {
+            let help = "`as` converts one of the numbers to the type of the other";
+            error = error.with_note(Span::DUMMY, help);
+        }
         match self.missing_impl(&tr) {
             Some((span, help)) => error.with_note(span, help),
             None => error,
         }
+    }
+
+    /// Whether the present work is a trial, whose errors the program does not see.
+    pub fn is_trial(&self) -> bool {
+        self.trials > 0
+    }
+
+    /// Whether `ty` is a type that `.await` takes and that programs do not name.
+    pub fn is_future(&mut self, ty: Ty) -> bool {
+        let ty = self.shallow(ty);
+        if !matches!(self.kind(ty), TyKind::Coroutine(..) | TyKind::Opaque(..)) {
+            return false;
+        }
+        let args = Rc::new([Arg::Ty(ty)]);
+        let id = self.sema.core_trait_id("future", "Future");
+        id.is_some_and(|trait_id| {
+            self.holds(&Pred::Trait(TraitRef { trait_id, args }), 0) == Holds::Yes
+        })
     }
 
     /// Whether `ty` names an associated type of a type that does not have the trait.
@@ -1574,7 +1637,7 @@ impl<'a> Cx<'a> {
 
     /// The innermost goal that `goal` needs and that does not hold. If that is an auto trait of a
     /// future, it is about what the innermost one holds, and the second result is true.
-    fn unmet_part(&mut self, mut goal: Pred) -> (Pred, bool) {
+    pub fn unmet_part(&mut self, mut goal: Pred) -> (Pred, bool) {
         let mut held = None;
         let limit = self.limit();
         for _ in (0..).take_while(|&depth| limit.allows(depth)) {

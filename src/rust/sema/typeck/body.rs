@@ -616,8 +616,8 @@ impl Checker<'_> {
             }
         }
         let declared = decl.def.and_then(|d| self.sema.fn_decl(self.sema.def(d)));
-        if let Some(te) = declared.and_then(|f| f.ret.as_ref()) {
-            let span = te.span;
+        let result = declared.and_then(|f| f.ret.as_ref()).map(|te| te.span);
+        if let Some(span) = result {
             self.cx.sized.push((ret, span));
         }
         self.frames.push(Frame {
@@ -638,7 +638,21 @@ impl Checker<'_> {
         let checked = self
             .value(decl.body, ret)
             .and_then(|ty| self.returns(ty, e));
-        let checked = checked.and_then(|()| self.meet_goals());
+        let checked = checked.map_err(|mut error| {
+            // The declared type asks for the value that the block does not have.
+            if let (Body::Block(b), Some(result)) = (decl.body, result)
+                && error.span == b.span
+            {
+                error.span = result;
+            }
+            error
+        });
+        let mut checked = checked.and_then(|()| self.meet_goals());
+        let noted = self.cx.errors.as_ref();
+        if checked.is_err() || noted.is_some_and(|noted| !noted.is_empty()) {
+            let sized = self.check_sized();
+            checked = checked.and(sized);
+        }
         self.end_of_errors(decl, checked)?;
         self.finish(decl, vars)
     }

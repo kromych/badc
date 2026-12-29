@@ -7,6 +7,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::delimiters;
 use super::stringify::stringify;
 use super::{CallSite, Next, Parser};
 use crate::rust::ast::{Expr, ExprKind, UnaryOp};
@@ -15,7 +16,7 @@ use crate::rust::hygiene::{Context, Expansion, MacroId};
 use crate::rust::lexer;
 use crate::rust::lexer::in_nfc;
 use crate::rust::span::{Edition, Span};
-use crate::rust::token::{Delim, FragGroup, Kw, Token, TokenKind};
+use crate::rust::token::{FragGroup, Kw, Token, TokenKind};
 
 /// The messages of the program, in the order of their numbers.
 const MESSAGES: [(&str, Message); 21] = [
@@ -477,24 +478,8 @@ fn lex(text: &str, edition: Edition) -> Res<Vec<Token>> {
     let first = |mut errors: Vec<RustError>| errors.swap_remove(0).message;
     let mut tokens = lexer::lex_text(text, edition).map_err(first)?;
     tokens.retain(|t| t.kind != TokenKind::Eof);
-    let mut open: Vec<Delim> = Vec::new();
-    for token in &tokens {
-        if let Some(delim) = token.kind.is_open_delim() {
-            open.push(delim);
-        } else if let Some(delim) = token.kind.is_close_delim() {
-            let what = match open.pop() {
-                Some(expected) if expected == delim => continue,
-                Some(_) => "mismatched",
-                None => "unexpected",
-            };
-            let close = token.kind.to_source_string();
-            return Err(format!("{what} closing delimiter: `{close}`"));
-        }
-    }
-    match open.is_empty() {
-        true => Ok(tokens),
-        false => Err("this file contains an unclosed delimiter".into()),
-    }
+    delimiters::check(&tokens).map_err(|wrong| wrong.message())?;
+    Ok(tokens)
 }
 
 /// Checks that a text is a literal, or a number after `-`, and nothing else.

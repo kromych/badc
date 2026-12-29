@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use core::borrow::Borrow;
 
 use super::body::*;
-use super::coerce::{Derefs, Join};
+use super::coerce::{Derefs, Join, Meet};
 use super::defs::*;
 use super::extend::binds_a_reference;
 use super::fields::{FieldUse, OwnField, Rest};
@@ -65,7 +65,8 @@ impl Checker<'_> {
             Err(error) => {
                 self.close(&open);
                 // The error is the reason if something that it needs itself does not hold.
-                self.cx.pending.retain(|goal| goal.span != e.span);
+                let places = [e.span, self.place_of_goals(e)];
+                self.cx.pending.retain(|goal| !places.contains(&goal.span));
                 self.note(error)?;
                 self.other_operands(e)?;
                 match e.kind {
@@ -87,6 +88,17 @@ impl Checker<'_> {
         self.out.exprs.insert(expr_key(e), ty);
         self.cx.span = span;
         Ok(ty)
+    }
+
+    /// The part of `e` that needs a trait.
+    fn place_of_goals(&self, e: &Expr) -> Span {
+        match &e.kind {
+            ExprKind::Binary { lhs, rhs, .. } | ExprKind::CompoundAssign { lhs, rhs, .. } => {
+                self.sema.sources.operator(e.span, lhs.span, rhs.span)
+            }
+            ExprKind::Index { index, .. } => index.span,
+            _ => e.span,
+        }
     }
 
     /// Nothing reads the value in the place `e`, so its type does not end the code.
@@ -201,19 +213,12 @@ impl Checker<'_> {
             } => {
                 let names = self.names.len();
                 self.condition(cond)?;
-                self.if_arms(
-                    names,
-                    exp,
-                    (|s, x| s.block(then_blk, x), then_blk.tail.as_deref()),
-                    else_expr.as_deref(),
-                )
+                self.if_arms(e.span, names, exp, (then_blk, else_expr.as_deref()))
             }
             ExprKind::IfLet(i) => {
                 let names = self.names.len();
                 self.let_condition(&i.pat, &i.scrutinee)?;
-                let then = |s: &mut Self, x| s.block(&i.then_blk, x);
-                let then = (then, i.then_blk.tail.as_deref());
-                self.if_arms(names, exp, then, i.else_expr.as_deref())
+                self.if_arms(e.span, names, exp, (&i.then_blk, i.else_expr.as_deref()))
             }
             ExprKind::Let { pat, scrutinee } => {
                 self.let_condition(pat, scrutinee)?;
@@ -691,28 +696,34 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// The arms of an `if` whose condition declared the names after `names`.
+    /// The arms of the `if` at `span`, whose condition declared the names after `names`.
     fn if_arms(
         &mut self,
+        span: Span,
         names: usize,
         exp: Expect,
-        (then, tail): (impl FnOnce(&mut Self, Expect) -> Res<Ty>, Option<&Expr>),
-        otherwise: Option<&Expr>,
+        (then, otherwise): (&Block, Option<&Expr>),
     ) -> Res<Ty> {
         let cond_diverges = core::mem::replace(&mut self.diverges, false);
         let hint = self.branch(exp)?;
-        let ty = then(self, hint)?;
+        let ty = self.block(then, hint)?;
         self.names.truncate(names);
         let then_diverges = core::mem::replace(&mut self.diverges, false);
-        let mut join = Join::new(self.target_of(hint));
+        let target = self.target_of(hint);
         let Some(otherwise) = otherwise else {
+            self.span = span;
+            let mut join = Join::of(Meet::OnlyThen, target);
             self.join_unit(&mut join)?;
             self.join(&mut join, ty, None)?;
             self.diverges = cond_diverges;
             return Ok(self.sema.tys.unit);
         };
+        let mut join = Join::of(Meet::Branches, target);
+        let tail = then.tail.as_deref();
+        self.span = tail.map_or(then.span, value_place);
         self.join(&mut join, ty, tail)?;
         let ty = self.expr(otherwise, hint)?;
+        self.span = value_place(otherwise);
         self.join_expr(&mut join, otherwise, ty)?;
         self.diverges = cond_diverges || then_diverges && self.diverges;
         self.joined(join, self.diverges)
@@ -751,7 +762,7 @@ impl Checker<'_> {
             bindings.push(self.pattern(&arm.pat, ty, PatternOf::Match)?);
         }
         let (hint, target) = self.arm_target(exp)?;
-        let mut join = Join::new(target);
+        let mut join = Join::of(Meet::Arms, target);
         let mut all_diverge = true;
         for (arm, bindings) in arms.iter().zip(bindings) {
             let names = self.names.len();
@@ -762,7 +773,7 @@ impl Checker<'_> {
             self.diverges = false;
             let ty = self.expr(&arm.body, hint)?;
             all_diverge &= self.diverges;
-            self.span = arm.body.span;
+            self.span = value_place(&arm.body);
             self.join_expr(&mut join, &arm.body, ty)?;
             self.names.truncate(names);
         }
@@ -997,7 +1008,7 @@ impl Checker<'_> {
             let error = self.not_found::<Ty>("method", &m.method, recv);
             let hint = self.method_hint(recv, &m.method);
             return error.map_err(|e| match hint {
-                Some(hint) => e.with_note(Span::DUMMY, hint),
+                Some((span, hint)) => e.with_note(span, hint),
                 None => e,
             });
         };
@@ -1784,5 +1795,13 @@ impl Checker<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// The place of what gives the value of `e`: the last expression in a block.
+fn value_place(e: &Expr) -> Span {
+    match &e.kind {
+        ExprKind::Block { block, .. } => block.tail.as_deref().map_or(e.span, value_place),
+        _ => e.span,
     }
 }

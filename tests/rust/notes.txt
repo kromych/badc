@@ -285,7 +285,7 @@ fn main() {
     add(1, 2);
 }
 -- errors
-1:* mismatched types
+1:27 mismatched types
 note 2:9 remove this semicolon to return the value
 == the question mark in a function without a result
 fn main() {
@@ -428,3 +428,548 @@ fn main() {
 11:11 `i32` is no u8
 note first: {} i32
 note second
+== branches with other types
+fn main() {
+    let few = std::env::args().count() < 5;
+    let a = if few { 5 } else { "six" };
+    let b = match few {
+        true => 'x',
+        false => {
+            println!("many");
+            1.5
+        }
+    };
+    let c = if few { "few" };
+}
+-- errors
+3:33 `if` and `else` have incompatible types
+8:13 `match` arms have incompatible types
+11:13 `if` may be missing an `else` clause
+note 3:22 this has the type `{integer}`
+note 5:17 this has the type `char`
+note without an `else`, the value of an `if` is `()`
+== an if that ends a function
+fn sign(n: i32) -> i32 {
+    if n < 0 {
+        -1
+    }
+}
+
+fn main() {
+    println!("{}", sign(1));
+}
+-- errors
+2:5 `if` may be missing an `else` clause
+note without an `else`, the value of an `if` is `()`
+== operators that a type does not have
+struct Meters(f64);
+
+fn largest<T>(items: &[T]) -> &T {
+    let mut largest = &items[0];
+    for item in items {
+        if item > largest {
+            largest = item;
+        }
+    }
+    largest
+}
+
+fn sum<T>(a: T, b: T) -> T {
+    a + b
+}
+
+fn main() {
+    let mut m = Meters(1.0);
+    m += Meters(2.0);
+    println!("{}", m < Meters(3.0));
+    println!("{}", (m) - Meters(1.0));
+    println!("{}{}", largest(&[1, 2]), sum(1, 2));
+}
+-- errors
+6:17 binary operation `>` cannot be applied to type `&T`
+14:7 cannot add `T` to `T`
+19:* binary assignment operation `+=` cannot be applied to type `Meters`
+20:22 binary operation `<` cannot be applied to type `Meters`
+21:24 cannot subtract `Meters` from `Meters`
+note consider restricting the type parameter: `T: PartialOrd`
+note consider restricting the type parameter: `T: std::ops::Add<Output = T>`
+note 1:1 consider annotating `Meters` with `#[derive(PartialEq, PartialOrd)]`
+== a number and one of another type
+fn main() {
+    let (count, average) = (3, 2.5);
+    let total = count * average;
+    let n: i32 = 1;
+    let m: i64 = 2;
+    println!("{total}{}", n + m);
+}
+-- errors
+3:23 cannot multiply `{integer}` by `{float}`
+6:31 mismatched types
+note `as` converts one of the numbers to the type of the other
+note `as i32` converts the number
+== a future without await
+async fn number() -> i32 {
+    1
+}
+
+async fn sum() -> i32 {
+    let n: i32 = number();
+    number() + n
+}
+
+fn main() {
+    let _ = sum();
+}
+-- errors
+6:18 mismatched types
+7:14 *
+note `.await` gives the value of a future
+note `.await` gives the value of a future
+== an index of another type
+fn main() {
+    let v = vec![1, 2, 3];
+    let i: i32 = 1;
+    println!("{}", v[i]);
+    let s = String::from("abc");
+    let first = s[0];
+    let unit = ();
+    unit[0];
+}
+-- errors
+4:22 the type `[{integer}]` cannot be indexed by `i32`
+6:19 the type `str` cannot be indexed by `{integer}`
+8:9 cannot index into a value of type `()`
+note a slice has elements at a `usize` and parts at ranges of `usize`, and a string only parts
+note a slice has elements at a `usize` and parts at ranges of `usize`, and a string only parts
+== a semicolon that is missing before the next line
+fn main() {
+    let x = 5
+    let y = 6;
+}
+-- errors
+2:14 expected `;`, found keyword `let`
+== a semicolon that is missing after a call
+fn main() {
+    println!("a")
+    println!("b");
+}
+-- errors
+2:18 expected `;`, found `println`
+== a constant without a type
+const MAX = 10;
+
+fn main() {
+    println!("{MAX}");
+}
+-- errors
+1:10 missing type for `const` item
+== an increment
+fn main() {
+    let mut i = 0;
+    i++;
+}
+-- errors
+3:6 Rust has no postfix increment operator
+note use `+= 1` instead
+== a decrement
+fn main() {
+    let mut i = 3;
+    while i > 0 {
+        i--;
+    }
+}
+-- errors
+4:10 Rust has no postfix decrement operator
+note use `-= 1` instead
+== an increment before the operand
+fn main() {
+    let mut i = 0;
+    ++i;
+}
+-- errors
+3:5 Rust has no prefix increment operator
+note use `+= 1` instead
+== two signs that belong to two operators
+fn main() {
+    let (a, b) = (5, 3);
+    println!("{} {}", a--b, a- -b);
+}
+-- prints
+8 8
+== a ternary operator
+fn main() {
+    let x = 5;
+    let size = x > 3 ? "big" : "small";
+}
+-- errors
+3:22 Rust has no ternary operator
+note use `if ... { ... } else { ... }` instead
+== a semicolon that is missing after a question mark
+fn read() -> Option<i32> {
+    let a = Some(1)?
+    Some(a)
+}
+
+fn main() {
+    read();
+}
+-- errors
+2:21 expected `;`, found `Some`
+== a block that is not closed
+fn main() {
+    let x = 5;
+    if x > 3 {
+        println!("big");
+    for i in 0..x {
+        println!("{i}");
+    }
+}
+-- errors
+8:* this file contains an unclosed delimiter
+note 1:11 unclosed delimiter
+note 3:14 this delimiter might not be closed
+note 8:1 its partner is in a line with another indentation
+== a delimiter with the wrong partner
+fn main() {
+    let v = vec![1, 2, 3);
+    println!("{v:?}");
+}
+-- errors
+2:* mismatched closing delimiter: `)`
+note 2:17 unclosed delimiter
+== a delimiter without a partner
+fn main() {
+    println!("a");
+}
+}
+-- errors
+4:1 unexpected closing delimiter: `}`
+== a function of the type called as a method
+struct Rectangle {
+    width: u32,
+}
+
+impl Rectangle {
+    fn new(width: u32) -> Self {
+        Self { width }
+    }
+
+    fn area() -> u32 {
+        self.width
+    }
+}
+
+fn main() {
+    let r = Rectangle::new(3);
+    println!("{}", r.area());
+}
+-- errors
+11:9 cannot find value `self` in this scope
+17:22 no method named `area` found for struct `Rectangle` in the current scope
+note 10:8 `area` has no `self` parameter and is called as `Rectangle::area(...)`
+== a method of the value in an option
+fn main() {
+    let names = ["a", "bc"];
+    println!("{}", names.first().len());
+    let n: Result<String, i32> = Ok(String::new());
+    println!("{}", n.is_empty());
+}
+-- errors
+3:34 *
+5:22 *
+note the value in the `Option` has this method: `?`, `unwrap()`, or a pattern gets it
+note the value in the `Result` has this method: `?`, `unwrap()`, or a pattern gets it
+== a copy of a type that owns something
+#[derive(Clone, Copy)]
+struct Person {
+    age: u32,
+    name: String,
+}
+
+fn main() {}
+-- errors
+2:8 the trait `Copy` cannot be implemented for this type
+note 4:11 this field has the type `String`, which is not `Copy`
+== two calls that change the same value
+struct Cache(Vec<u32>);
+
+impl Cache {
+    fn get(&mut self, n: u32) -> &u32 {
+        self.0.push(n);
+        &self.0[0]
+    }
+}
+
+fn main() {
+    let mut cache = Cache(Vec::new());
+    println!("{} {}", cache.get(1), cache.get(2));
+}
+-- errors
+12:37 cannot borrow `cache` as mutable more than once at a time
+note 12:23 `cache` is mutably borrowed here
+note 12:37 the borrow is later used here
+== the order of the errors
+fn main() {
+    let a: i32 = "first";
+    helper();
+}
+
+fn helper() {
+    let b: i32 = "second";
+}
+
+mod last {
+    fn third() {
+        let c: i32 = "third";
+    }
+}
+-- errors
+2:18 mismatched types
+7:18 mismatched types
+12:22 mismatched types
+note `parse()` reads a number from a string
+note `parse()` reads a number from a string
+note `parse()` reads a number from a string
+== a value of a related type
+fn length(text: &str) -> usize {
+    text.len()
+}
+
+fn main() {
+    let name = String::from("a");
+    length(name);
+    let owned: String = "a";
+    let real: f64 = 1;
+    let count: usize = 5i32;
+    let number: i32 = "5";
+    let letter: char = "a";
+    let maybe: Option<i32> = 5;
+    let boxed: Box<dyn Fn() -> i32> = || 5;
+    let sure: i32 = Some(5);
+    let values = [1, 2];
+    let first: i32 = values.first().unwrap();
+    let names = [name];
+    let one: String = names.iter().next().unwrap();
+    let all: &[i32] = Vec::new();
+}
+-- errors
+7:12 mismatched types
+8:25 mismatched types
+9:21 mismatched types
+10:24 mismatched types
+11:23 mismatched types
+12:24 mismatched types
+13:30 mismatched types
+14:39 mismatched types
+15:21 mismatched types
+17:22 mismatched types
+19:23 mismatched types
+20:23 mismatched types
+note consider borrowing the value: `&...`
+note `to_string()` makes a `String` of the value
+note a floating-point number has a point: `1.0`
+note `as usize` converts the number
+note `parse()` reads a number from a string
+note a `char` has single quotes: `'a'`
+note consider wrapping the value: `Some(...)`
+note consider wrapping the value: `Box::new(...)`
+note `?`, `unwrap()`, or a pattern gets the value in the `Option`
+note consider dereferencing the value: `*...`
+note `clone()` makes a value from the reference
+note consider borrowing the value: `&...`
+== a result that has to be wrapped
+fn half(n: i32) -> Result<i32, String> {
+    if n % 2 == 1 {
+        return Err("odd");
+    }
+    n / 2
+}
+
+fn main() {
+    let _ = half(4);
+}
+-- errors
+3:20 mismatched types
+5:5 mismatched types
+note `to_string()` makes a `String` of the value
+note consider wrapping the value: `Ok(...)`
+== a method of a number whose type nothing tells
+fn main() {
+    let x = 2.0;
+    println!("{}", x.powi(2));
+    println!("{}", 5.max(3).pow(2));
+}
+-- errors
+3:22 can't call method `powi` on ambiguous numeric type `{float}`
+4:29 can't call method `pow` on ambiguous numeric type `{integer}`
+note give the number a type, such as `f64`
+note give the number a type, such as `i32`
+== a variable in a range pattern
+fn main() {
+    let limit = 5;
+    match 7 {
+        limit.. => println!("large"),
+        _ => println!("small"),
+    }
+}
+-- errors
+4:9 runtime values cannot be referenced in patterns
+== a variable as if it were a type
+fn main() {
+    let s = String::from("a");
+    println!("{}", s::len());
+}
+-- errors
+3:20 *
+note `s` is a variable: `s.` calls its methods
+== two strings with a plus
+fn main() {
+    let greeting = "Hello, " + "world";
+}
+-- errors
+2:30 cannot add `&str` to `&str`
+note `+` adds to a `String`: `a.to_string() + b`
+== a struct literal in a condition
+#[derive(PartialEq)]
+struct P {
+    x: i32,
+}
+
+fn main() {
+    let p = P { x: 1 };
+    if p == P { x: 1 } {
+        println!("same");
+    }
+}
+-- errors
+8:13 struct literals are not allowed here
+note surround the struct literal with parentheses
+== an arm that is a statement
+fn main() {
+    match 1 {
+        1 => println!("one");
+        _ => println!("other"),
+    }
+}
+-- errors
+3:14 `match` arm body without braces
+note statements need `{ ... }` around
+== a comma that is missing after an arm
+fn main() {
+    match 1 {
+        1 => println!("one")
+        _ => println!("other"),
+    }
+}
+-- errors
+3:29 expected `,` following `match` arm
+== a comma that is missing after a field
+struct P {
+    x: i32
+    y: i32,
+}
+
+fn main() {}
+-- errors
+2:11 *
+== a comma that is missing in a call
+fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+fn main() {
+    add(1 2);
+}
+-- errors
+6:11 *
+== a result type after a colon
+fn square(x: i32): i32 {
+    x * x
+}
+
+fn main() {
+    square(2);
+}
+-- errors
+1:18 return types are denoted using `->`
+== a word for an operator
+fn main() {
+    let (a, b) = (true, false);
+    if a and b {
+        println!("both");
+    }
+}
+-- errors
+3:10 `and` is not a logical operator
+note the operator is `&&`
+== a variable that begins with mut let
+fn main() {
+    mut let x = 5;
+}
+-- errors
+2:5 invalid variable declaration
+note switch the order of `mut` and `let`
+== a variable that begins with mut
+fn main() {
+    mut x = 5;
+}
+-- errors
+2:5 invalid variable declaration
+note write `let mut`
+== a variable that begins with var
+fn main() {
+    var x = 5;
+}
+-- errors
+2:5 invalid variable declaration
+note write `let` to declare a variable
+== names that are words of other languages
+fn or(and: bool, var: bool) -> bool {
+    let auto = and || var;
+    auto
+}
+
+fn main() {
+    let (and, or_else) = (true, 1);
+    println!("{} {}", or(and, false), or_else);
+}
+-- prints
+true 1
+== a character with two letters
+fn main() {
+    let c = 'ab';
+}
+-- errors
+2:13 character literal may only contain one codepoint
+note a string has double quotes
+== a type without a size among other errors
+trait Shape {
+    fn area(&self) -> f64;
+}
+
+struct Square(f64);
+
+impl Shape for Square {
+    fn area(&self) -> f64 {
+        self.0 * self.0
+    }
+}
+
+fn main() {
+    let shapes: Vec<dyn Shape> = missing;
+}
+-- errors
+14:17 the size for values of type `dyn Shape` cannot be known at compilation time
+14:34 cannot find value `missing` in this scope
+== a type without the trait in a string with other values
+struct P {
+    x: i32,
+}
+
+fn main() {
+    let p = P { x: 1 };
+    println!("{p:?} {}", p.x + 1);
+}
+-- errors
+7:* `P` doesn't implement `Debug`
+note 1:1 consider annotating `P` with `#[derive(Debug)]`

@@ -17,6 +17,7 @@ use super::ty::*;
 use crate::rust::ast::Expr;
 use crate::rust::call_kind::{Abi, CallKind};
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::span::Span;
 use crate::rust::types::{FloatKind, IntKind, Metadata};
 
 /// What a type ends in. That decides whether the type is `Sized`, and the metadata of pointers
@@ -34,10 +35,26 @@ enum Tail {
     Open,
 }
 
+/// Where the values of a `Join` come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Meet {
+    /// Expressions that are no branches, such as the elements of an array.
+    Values,
+    /// The branches of an `if` that has an `else`.
+    Branches,
+    /// The branch of an `if` without `else`, and `()`.
+    OnlyThen,
+    /// The arms of a `match`.
+    Arms,
+}
+
 /// The common type of the expressions whose values meet in one place.
 #[derive(Debug, Clone)]
 pub(crate) struct Join {
     pub target: Ty,
+    of: Meet,
+    /// The place of the first value.
+    first: Span,
     merged: Option<Ty>,
     /// The expressions that a later one can still give another type.
     values: Vec<Key>,
@@ -47,8 +64,14 @@ pub(crate) struct Join {
 
 impl Join {
     pub fn new(target: Ty) -> Self {
+        Self::of(Meet::Values, target)
+    }
+
+    pub fn of(of: Meet, target: Ty) -> Self {
         Self {
             target,
+            of,
+            first: Span::DUMMY,
             merged: None,
             values: Vec::new(),
             is_exact: true,
@@ -595,10 +618,18 @@ impl TyTable {
 
 impl Checker<'_> {
     pub(super) fn mismatch<T>(&mut self, expected: Ty, found: Ty) -> Res<T> {
+        // Only what the program needs in any case is worth a note.
+        let help = match self.cx.is_trial() {
+            true => None,
+            false => self.conversion(expected, found),
+        };
         let (expected, found) = (self.show(expected), self.show(found));
-        self.err(format!(
-            "mismatched types: expected `{expected}`, found `{found}`"
-        ))
+        let message = format!("mismatched types: expected `{expected}`, found `{found}`");
+        let error = RustError::new(Phase::Sema, self.span, message);
+        Err(match help {
+            Some(help) => error.with_note(Span::DUMMY, help),
+            None => error,
+        })
     }
 
     fn fit(&mut self, from: Ty, to: Ty) -> Res<Fit> {
@@ -691,9 +722,15 @@ impl Checker<'_> {
         let new = self.structural(ty)?;
         let never = self.sema.tys.never;
         let Some(prev) = join.merged.filter(|&t| t != error) else {
-            let fit = self.fit(new, join.target)?;
+            let fit = match self.fit(new, join.target) {
+                Err(_) if join.of == Meet::OnlyThen => {
+                    return self.no_common(join, join.target, new);
+                }
+                fit => fit?,
+            };
             join.is_exact = new == never || self.same(new, join.target);
             join.merged = Some(join.target);
+            join.first = self.span;
             return Ok(fit);
         };
         let prev = self.structural(prev)?;
@@ -740,7 +777,27 @@ impl Checker<'_> {
             join.is_exact = false;
             return Ok(Fit::Direct);
         }
-        self.mismatch(prev, new)
+        self.no_common(join, prev, new)
+    }
+
+    /// The error for a value of the type `found` where the others at `join` are `expected`.
+    fn no_common<T>(&mut self, join: &Join, expected: Ty, found: Ty) -> Res<T> {
+        let what = match join.of {
+            Meet::Values => return self.mismatch(expected, found),
+            Meet::Branches => "`if` and `else` have incompatible types",
+            Meet::OnlyThen => "`if` may be missing an `else` clause",
+            Meet::Arms => "`match` arms have incompatible types",
+        };
+        let (expected, found) = (self.show(expected), self.show(found));
+        let message = format!("{what}: expected `{expected}`, found `{found}`");
+        let error = RustError::new(Phase::Sema, self.span, message);
+        Err(match join.of {
+            Meet::OnlyThen => error.with_note(
+                Span::DUMMY,
+                "without an `else`, the value of an `if` is `()`",
+            ),
+            _ => error.with_note(join.first, format!("this has the type `{expected}`")),
+        })
     }
 
     pub(super) fn join_unit(&mut self, join: &mut Join) -> Res<()> {

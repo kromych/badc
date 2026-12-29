@@ -1326,6 +1326,52 @@ static NOTHING: Nothing = Nothing;
 fn main() {}
 -- error
 3:17 the trait bound `Nothing: GlobalAlloc` is not satisfied
+== layouts of several values, with and without padding
+use std::alloc::{Layout, LayoutError};
+type Pair = (usize, usize);
+const fn of(size: usize, align: usize) -> Layout {
+    match Layout::from_size_align(size, align) { Ok(l) => l, Err(_) => panic!() }
+}
+fn show(l: Result<Layout, LayoutError>) -> Option<Pair> { l.ok().map(|l| (l.size(), l.align())) }
+const THREE: Pair = match of(6, 4).repeat(3) { Ok((l, stride)) => (l.size(), stride), Err(_) => panic!() };
+const PACKED: Pair = match of(3, 1).extend_packed(of(8, 8)) { Ok(l) => (l.size(), l.align()), Err(_) => panic!() };
+
+fn main() {
+    // No padding follows the last value.
+    println!("{THREE:?} {PACKED:?}");
+    for (size, align) in [(12, 4), (6, 4), (1, 8), (0, 8), (5, 1)] {
+        let l = of(size, align);
+        let all = [0, 1, 2, 4].map(|n| l.repeat(n).ok().map(|(l, stride)| (l.size(), l.align(), stride)));
+        println!("{size}/{align} {all:?} {:?}", [0, 1, 3].map(|n| show(l.repeat_packed(n))));
+        // The alignment of the second value only counts if there is padding for it.
+        println!("  {:?} {:?}", l.extend(of(2, 2)).map(|(l, at)| (l.size(), l.align(), at)), show(l.extend_packed(of(2, 2))));
+    }
+    let max = isize::MAX as usize;
+    let left = |l: Result<Layout, LayoutError>| l.ok().map(|l| (max - l.size(), l.align()));
+    let repeat = |l: Layout, n| left(l.repeat(n).map(|(l, _)| l));
+    println!("{:?} {:?}", repeat(of(max - 7, 8), 1), repeat(of(max - 7, 8), 2));
+    println!("{:?} {:?}", repeat(of(max - 10, 8), 1), repeat(of(max - 10, 8), 2));
+    println!("{:?} {:?}", repeat(of(5, 4), max / 8), repeat(of(5, 4), usize::MAX));
+    println!("{:?} {:?}", left(of(8, 4).repeat_packed(max / 8)), left(of(8, 4).repeat_packed(max)));
+    println!("{:?} {:?}", left(of(max, 1).extend_packed(of(1, 1))), left(of(max - 4, 1).extend_packed(of(4, 4))));
+}
+-- prints
+(22, 8) (11, 1)
+12/4 [Some((0, 4, 12)), Some((12, 4, 12)), Some((24, 4, 12)), Some((48, 4, 12))] [Some((0, 4)), Some((12, 4)), Some((36, 4))]
+  Ok((14, 4, 12)) Some((14, 4))
+6/4 [Some((0, 4, 8)), Some((6, 4, 8)), Some((14, 4, 8)), Some((30, 4, 8))] [Some((0, 4)), Some((6, 4)), Some((18, 4))]
+  Ok((8, 4, 6)) Some((8, 4))
+1/8 [Some((0, 8, 8)), Some((1, 8, 8)), Some((9, 8, 8)), Some((25, 8, 8))] [Some((0, 8)), Some((1, 8)), Some((3, 8))]
+  Ok((4, 8, 2)) Some((3, 8))
+0/8 [Some((0, 8, 0)), Some((0, 8, 0)), Some((0, 8, 0)), Some((0, 8, 0))] [Some((0, 8)), Some((0, 8)), Some((0, 8))]
+  Ok((2, 8, 0)) Some((2, 8))
+5/1 [Some((0, 1, 5)), Some((5, 1, 5)), Some((10, 1, 5)), Some((20, 1, 5))] [Some((0, 1)), Some((5, 1)), Some((15, 1))]
+  Ok((8, 2, 6)) Some((7, 1))
+Some((7, 8)) None
+Some((10, 8)) None
+Some((10, 4)) None
+Some((7, 4)) None
+None Some((0, 1))
 == names of types
 use std::any::{type_name, type_name_of_val};
 use std::collections::{BTreeMap, HashMap, hash_map};

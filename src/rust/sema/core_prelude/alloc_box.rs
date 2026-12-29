@@ -210,23 +210,26 @@ pub mod alloc {
                 crate::result::Result::Err(e) => crate::result::Result::Err(e),
             }
         }
+        /// The alignment of `next` has no effect, as there is no padding before it.
         pub const fn extend_packed(&self, next: Layout) -> crate::result::Result<Layout, LayoutError> {
-            let new_align = if self.align_ > next.align_ { self.align_ } else { next.align_ };
-            let new_size = match self.size_.checked_add(next.size_) {
-                crate::option::Option::Some(v) => v,
-                crate::option::Option::None => return crate::result::Result::Err(LayoutError),
-            };
-            Layout::from_size_align(new_size, new_align)
+            match self.size_.checked_add(next.size_) {
+                crate::option::Option::Some(size) => Layout::from_size_align(size, self.align_),
+                crate::option::Option::None => crate::result::Result::Err(LayoutError),
+            }
         }
+        /// There is padding between the values, and none behind the last one.
         pub const fn repeat(&self, n: usize) -> crate::result::Result<(Layout, usize), LayoutError> {
             let padded = self.pad_to_align();
-            let stride = padded.size_;
-            match stride.checked_mul(n) {
-                crate::option::Option::Some(sz) => match Layout::from_size_align(sz, self.align_) {
-                    crate::result::Result::Ok(l) => crate::result::Result::Ok((l, stride)),
-                    crate::result::Result::Err(e) => crate::result::Result::Err(e),
+            let all = match n.checked_sub(1) {
+                crate::option::Option::Some(before) => match padded.repeat_packed(before) {
+                    crate::result::Result::Ok(before) => before.extend_packed(*self),
+                    e => e,
                 },
-                crate::option::Option::None => crate::result::Result::Err(LayoutError),
+                crate::option::Option::None => self.repeat_packed(0),
+            };
+            match all {
+                crate::result::Result::Ok(all) => crate::result::Result::Ok((all, padded.size_)),
+                crate::result::Result::Err(e) => crate::result::Result::Err(e),
             }
         }
         pub const fn dangling_ptr(&self) -> crate::ptr::NonNull<u8> {

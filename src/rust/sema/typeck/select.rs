@@ -794,7 +794,11 @@ impl<'a> Cx<'a> {
     }
 
     /// The bound among `bounds` that makes `tr` hold, if one can.
-    fn select_bound(&mut self, bounds: &[Pred], tr: &TraitRef) -> Option<Answer<Selection>> {
+    pub(super) fn select_bound(
+        &mut self,
+        bounds: &[Pred],
+        tr: &TraitRef,
+    ) -> Option<Answer<Selection>> {
         let args = self.infer.resolve_args(&mut self.sema.tys, &tr.args);
         if !self.sema.tys.args_have(&args, HAS_VAR) {
             // The arguments of the others can need this bound to be normalized.
@@ -1470,7 +1474,7 @@ impl<'a> Cx<'a> {
         self.unify(of_bound, proj)
     }
 
-    fn unify_trait(&mut self, a: &TraitRef, b: &TraitRef) -> bool {
+    pub(super) fn unify_trait(&mut self, a: &TraitRef, b: &TraitRef) -> bool {
         a.trait_id == b.trait_id && self.infer.unify_args(&mut self.sema.tys, &a.args, &b.args)
     }
 

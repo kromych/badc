@@ -12,7 +12,7 @@ use super::body::Cast;
 use super::body::{Checker, Expect, Key, expr_key};
 use super::defs::*;
 use super::infer::VarKind;
-use super::select::{Answer, Cx, Holds, Projected};
+use super::select::{Answer, Cx, Holds, Projected, Selection};
 use super::ty::*;
 use crate::rust::ast::Expr;
 use crate::rust::call_kind::{Abi, CallKind};
@@ -322,31 +322,7 @@ impl Cx<'_> {
         match (self.kind(from), self.kind(to)) {
             (TyKind::Array(a, _), TyKind::Slice(b)) => self.infer.unify(&mut self.sema.tys, a, b),
             (TyKind::Slice(_) | TyKind::Str, TyKind::Dyn(_)) => false,
-            (TyKind::Dyn(a), TyKind::Dyn(b)) => {
-                let bounds = self.bounds_of(from);
-                let holds = match &b.principal {
-                    Principal::None => true,
-                    Principal::Trait(t, _) => bounds
-                        .iter()
-                        .any(|p| matches!(p, Pred::Trait(tr) if tr.trait_id == *t)),
-                    Principal::Fn(kind, ..) => bounds
-                        .iter()
-                        .any(|p| matches!(p, Pred::Fn(f) if f.kind <= *kind)),
-                };
-                // The auto traits are those of the object or of its traits.
-                let has = |t: &TraitId| {
-                    let is_it = |p: &Pred| matches!(p, Pred::Trait(tr) if tr.trait_id == *t);
-                    bounds.iter().any(is_it)
-                };
-                if !holds || !b.autos.iter().all(has) {
-                    return false;
-                }
-                if a.principal == b.principal && a.assocs == b.assocs {
-                    return true;
-                }
-                self.require_object(from, &b);
-                true
-            }
+            (TyKind::Dyn(a), TyKind::Dyn(b)) => self.unsize_object(from, &a, &b),
             (_, TyKind::Dyn(d)) => {
                 if self.is_unsized(from) {
                     return false;
@@ -357,6 +333,46 @@ impl Cx<'_> {
             (TyKind::Adt(i, x), TyKind::Adt(j, y)) if i == j => self.unsize_tail(i, &x, &y),
             _ => false,
         }
+    }
+
+    /// The same for the object type `a`, which is `from`, and the object type `b`. An object has
+    /// the supertraits of its trait and their auto traits; no impl adds to them (Reference,
+    /// `coerce.unsized.trait-upcast`). One of them has to fit.
+    fn unsize_object(&mut self, from: Ty, a: &DynTy, b: &DynTy) -> bool {
+        let bounds = self.bounds_of(from);
+        let has = |t: &TraitId| {
+            let is_it = |p: &Pred| matches!(p, Pred::Trait(tr) if tr.trait_id == *t);
+            bounds.iter().any(is_it)
+        };
+        if !b.autos.iter().all(has) {
+            return false;
+        }
+        if a.principal == b.principal && a.assocs == b.assocs {
+            return true;
+        }
+        let is_known = match &b.principal {
+            Principal::None => true,
+            Principal::Trait(trait_id, args) => {
+                let args = core::iter::once(Arg::Ty(from)).chain(args.iter().copied());
+                let (trait_id, args) = (*trait_id, args.collect());
+                let goal = TraitRef { trait_id, args };
+                match self.select_bound(&bounds, &goal) {
+                    Some(Answer::Yes(Selection::Bound(bound))) => {
+                        let bound = self.normalize_pred(&Pred::Trait(bound));
+                        matches!(&bound, Pred::Trait(bound) if self.unify_trait(bound, &goal))
+                    }
+                    _ => false,
+                }
+            }
+            Principal::Fn(kind, ..) => {
+                let is_it = |p: &Pred| matches!(p, Pred::Fn(f) if f.kind <= *kind);
+                bounds.iter().any(is_it)
+            }
+        };
+        if is_known {
+            self.require_object(from, b);
+        }
+        is_known
     }
 
     fn require_object(&mut self, ty: Ty, d: &DynTy) {

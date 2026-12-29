@@ -553,3 +553,67 @@ fn main() {}
 26:1 *
 31:1 *
 32:1 *
+== only supertraits make another object of an object
+trait All<T> { fn number(&self) -> u32; }
+impl<T, U: ?Sized> All<T> for U { fn number(&self) -> u32 { 7 } }
+trait Up<T> { fn up(&self) -> T; }
+trait Sub: Up<u8> + Up<u16> {}
+impl<U: ?Sized + Sub> Up<u32> for U { fn up(&self) -> u32 { 3 } }
+fn same(x: &dyn All<u8>) -> &dyn All<()> { x }
+fn others(x: &dyn Sub) -> &dyn Up<u32> { x }
+fn boxed(x: Box<dyn Sub + Send>) -> Box<dyn Up<u32>> { x }
+fn main() {}
+-- errors
+6:44 mismatched types
+7:42 mismatched types
+8:56 mismatched types
+== an object with several supertraits that fit does not become one of them
+trait Up<T> { fn up(&self) -> T; }
+trait Sub: Up<u8> + Up<u16> {}
+struct S;
+impl Up<u8> for S { fn up(&self) -> u8 { 1 } }
+impl Up<u16> for S { fn up(&self) -> u16 { 2 } }
+impl Sub for S {}
+trait One: Up<u8> {}
+impl One for S {}
+fn main() {
+    let s: &dyn Sub = &S;
+    let later: &dyn Up<_> = s;
+    let number: u16 = later.up();
+    let one: &dyn One = &S;
+    let up: &dyn Up<_> = one;
+    println!("{number} {}", up.up());
+    let many: Box<dyn Sub> = Box::new(S);
+    let one_of: Box<dyn Up<_>> = many;
+    let byte: u8 = one_of.up();
+    println!("{byte}");
+}
+-- errors
+11:29 mismatched types
+17:34 mismatched types
+== the arguments of the one supertrait that fits are inferred
+trait Up<T> { fn up(&self) -> T; }
+trait All<T> { fn number(&self) -> u32; }
+impl<T, U: ?Sized> All<T> for U { fn number(&self) -> u32 { 7 } }
+struct S;
+impl Up<u8> for S { fn up(&self) -> u8 { 1 } }
+trait One: Up<u8> {}
+impl One for S {}
+fn hidden() -> &'static dyn All<impl Sized> {
+    if false {
+        let own = hidden();
+        let _: &'static dyn All<u16> = own;
+    }
+    &1
+}
+fn main() {
+    let one: &dyn One = &S;
+    let up: &dyn Up<_> = one;
+    println!("{}", up.up());
+    let boxed: Box<dyn One + Send> = Box::new(S);
+    let up: Box<dyn Up<_>> = boxed;
+    println!("{} {}", up.up() + 1, hidden().number());
+}
+-- prints
+1
+2 7

@@ -96,6 +96,23 @@ pub mod cmp {
     use crate::option::Option;
     use crate::vec::Vec;
 
+    /// Whether a value of the type is equal to itself, as `Eq` promises.
+    trait IsReflexive {
+        const IS_REFLEXIVE: bool;
+    }
+    impl<T: ?Sized> IsReflexive for T {
+        default const IS_REFLEXIVE: bool = false;
+    }
+    impl<T: Eq + ?Sized> IsReflexive for T {
+        const IS_REFLEXIVE: bool = true;
+    }
+
+    /// Whether `a` and `b` are the same value, and therefore equal.
+    #[inline]
+    pub(crate) fn is_itself<T: ?Sized>(a: &T, b: &T) -> bool {
+        T::IS_REFLEXIVE && crate::ptr::eq(a, b)
+    }
+
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
     #[repr(i8)]
     pub enum Ordering {

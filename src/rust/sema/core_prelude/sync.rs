@@ -316,7 +316,12 @@ macro_rules! __shared_pointer {
             fn hash<H: crate::hash::Hasher>(&self, state: &mut H) { (**self).hash(state) }
         }
         impl<T: PartialEq + ?Sized> PartialEq for $Rc<T> {
-            fn eq(&self, other: &$Rc<T>) -> bool { **self == **other }
+            fn eq(&self, other: &$Rc<T>) -> bool {
+                crate::cmp::is_itself(&**self, &**other) || **self == **other
+            }
+            fn ne(&self, other: &$Rc<T>) -> bool {
+                !crate::cmp::is_itself(&**self, &**other) && **self != **other
+            }
         }
         impl<T: Eq + ?Sized> Eq for $Rc<T> {}
         impl<T: PartialOrd + ?Sized> PartialOrd for $Rc<T> {

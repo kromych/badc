@@ -2076,6 +2076,54 @@ third second 1
 -pair 6
 [0, 2, 4]
 -third -second 
+== a shared pointer is equal to itself if its value has `Eq`
+use std::cell::Cell;
+use std::fmt::Debug;
+use std::rc::Rc;
+use std::sync::Arc;
+
+thread_local!(static ASKED: Cell<u32> = const { Cell::new(0) });
+fn asked() -> u32 { ASKED.replace(0) }
+
+// It has `Eq`, so a value is equal to itself.
+#[derive(Debug, Eq)]
+struct Whole<T: ?Sized>(u8, T);
+impl<T: ?Sized> PartialEq for Whole<T> {
+    fn eq(&self, other: &Self) -> bool { ASKED.set(ASKED.get() + 1); self.0 == other.0 }
+}
+#[derive(Debug)]
+struct Part(f64);
+impl PartialEq for Part {
+    fn eq(&self, other: &Self) -> bool { ASKED.set(ASKED.get() + 1); self.0 == other.0 }
+    fn ne(&self, other: &Self) -> bool { ASKED.set(ASKED.get() + 10); self.0 != other.0 }
+}
+
+fn main() {
+    let (a, b) = (Rc::new(Whole(1, ())), Rc::new(Whole(1, ())));
+    println!("{} {} {}", a == a.clone(), a != a, asked());
+    println!("{} {} {}", a == b, a != b, asked());
+    let c: Arc<Whole<[u8]>> = Arc::new(Whole(2, [1, 2, 3]));
+    println!("{} {} {}", c == c.clone(), c != c, asked());
+    let n = Rc::new(Part(f64::NAN));
+    println!("{} {} {}", n == n, n != n, asked());
+    let s: Rc<str> = "same".into();
+    let t: Rc<[Rc<str>]> = Rc::new([s.clone(), s]);
+    println!("{} {}", t == t, t[0] == t[1]);
+    // The same address, but not the same value.
+    let units: Rc<[()]> = Rc::new([(); 3]);
+    let more: Rc<[()]> = unsafe { Rc::from_raw(std::ptr::slice_from_raw_parts(Rc::into_raw(units.clone()).cast(), 5)) };
+    println!("{} {} {}", units == units, units == more, Rc::ptr_eq(&units, &more));
+    fn both<T: PartialEq + Debug>(x: &Rc<T>) -> (bool, bool) { (x == x, x != x) }
+    println!("{:?} {:?} {}", both(&Rc::new(Whole(3, 4))), both(&Rc::new(Part(1.0))), asked());
+}
+-- prints
+true false 0
+true false 2
+true false 0
+false true 11
+true true
+true false true
+(true, false) (true, false) 11
 == impls for unsized values, and what a box forwards
 #![allow(drop_bounds)]
 use std::cell::Cell;

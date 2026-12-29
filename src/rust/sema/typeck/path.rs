@@ -14,6 +14,7 @@ use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::GlobalId;
+use crate::rust::macro_names::is_in_prelude;
 use crate::rust::names;
 use crate::rust::span::Span;
 
@@ -98,12 +99,35 @@ impl Checker<'_> {
                     let (what, name) = (self.sought(name), names::written(name));
                     let message = alloc::format!("cannot find {what} `{name}` in this scope");
                     let error = RustError::new(Phase::Sema, self.span, message);
+                    if let Some(help) = self.name_hint(name) {
+                        return Err(error.with_note(Span::DUMMY, help));
+                    }
                     let (from, locals) = (self.scope.mod_id, self.visible_locals());
-                    return Err(self.sema.with_hint::<ValueName>(error, name, from, locals));
+                    let all: fn(ValueName) -> bool = |_| true;
+                    return Err(self.sema.with_hint(error, name, from, (all, locals)));
                 }
                 self.assoc_path(owner, args.parent_ty_args(), name, args.ty_args(), span)
             }
         }
+    }
+
+    /// What the name `name`, which is not in scope, could be without an import: a macro, or a
+    /// field or a method of `self`.
+    fn name_hint(&mut self, name: &str) -> Option<String> {
+        let is_call = self.call.is_some();
+        if is_call && is_in_prelude(name) {
+            return Some(alloc::format!("a macro is called with `!`: `{name}!(...)`"));
+        }
+        let this = self.find_local("self")?;
+        let this = self.out.locals[this.0 as usize].ty;
+        if is_call && matches!(self.probe(|s| s.find_method(this, name)), Ok(Some(_))) {
+            return Some(alloc::format!(
+                "`self` has a method with this name: `self.{name}(...)`"
+            ));
+        }
+        let fields = self.usable_fields(this);
+        let has_field = fields.iter().any(|field| field == name);
+        has_field.then(|| alloc::format!("`self` has a field with this name: `self.{name}`"))
     }
 
     /// The error if the path of `item` has arguments where nothing takes them.

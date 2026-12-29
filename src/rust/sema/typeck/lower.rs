@@ -6,6 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::generics::{GenericTypeId, GenericTypeKind};
+use super::super::scope::hints::type_for;
 use super::super::scope::{Space, TypeName};
 use super::super::{Sema, TraitId};
 use super::defs::*;
@@ -762,13 +763,19 @@ impl<'a> Lower<'a> {
 
     /// Adds to `error`, that `path` is not found, what could be meant if that is a plain name.
     fn with_type_hint(&self, error: RustError, path: &[String]) -> RustError {
-        match path {
-            [name] => {
-                let from = self.scope.mod_id;
-                (self.sema).with_hint::<TypeName>(error, name, from, Vec::new())
-            }
-            _ => error,
+        let [name] = path else {
+            return error;
+        };
+        if let Some(own) = type_for(name).filter(|_| !self.in_expr) {
+            let help = alloc::format!("perhaps you intended to use this type: `{own}`");
+            return error.with_note(Span::DUMMY, help);
         }
+        let is_type: fn(TypeName) -> bool =
+            |to| !matches!(to, TypeName::Module(_) | TypeName::Trait(_));
+        // Before `::`, a path can name a module or a trait, too.
+        let fits = if self.in_expr { |_| true } else { is_type };
+        let from = self.scope.mod_id;
+        (self.sema).with_hint::<TypeName>(error, name, from, (fits, Vec::new()))
     }
 
     /// The arguments that the bound writes.
@@ -1127,7 +1134,12 @@ impl<'a> Lower<'a> {
             Some(TypeName::Variant(..)) => "expected type, found variant",
             None => {
                 let path = names::path(segs);
-                let message = alloc::format!("cannot find type `{path}` in this scope");
+                // By convention, only types begin with a capital letter.
+                let is_module = self.in_expr
+                    && segs.len() == 1
+                    && !path.starts_with(|c: char| c.is_ascii_uppercase());
+                let what = if is_module { "module or crate" } else { "type" };
+                let message = alloc::format!("cannot find {what} `{path}` in this scope");
                 let error = RustError::new(Phase::Sema, span, message);
                 return Err(self.with_type_hint(error, segs));
             }

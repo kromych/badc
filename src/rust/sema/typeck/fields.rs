@@ -97,7 +97,7 @@ impl Checker<'_> {
     }
 
     /// The names of the fields that `x.name` can mean for an `x` of the type `ty`.
-    fn usable_fields(&mut self, ty: Ty) -> Vec<String> {
+    pub(super) fn usable_fields(&mut self, ty: Ty) -> Vec<String> {
         let mut names = Vec::new();
         let mut derefs = Derefs::new(ty);
         while let Some((_, ty)) = derefs.next(self) {

@@ -628,6 +628,14 @@ impl SourceMap {
         Some(place)
     }
 
+    /// Whether the text at `span` begins with `c`.
+    pub fn begins_with(&self, span: Span, c: char) -> bool {
+        self.find(span.start()).is_some_and(|(_, source)| {
+            let at = (span.start() - source.start) as usize;
+            source.text[at..].starts_with(c)
+        })
+    }
+
     /// The line in which `span` starts.
     pub fn line(&self, span: Span) -> Option<String> {
         let (_, source) = self.find(span.start())?;

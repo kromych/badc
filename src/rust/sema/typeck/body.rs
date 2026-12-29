@@ -360,6 +360,9 @@ pub(crate) struct Checker<'a> {
     pub(super) names: Vec<InScope>,
     /// What the pattern that is being checked is a part of.
     pub(super) pattern_of: PatternOf,
+    pub(super) wanted: Wanted,
+    /// The places of the expressions that give the result of the function.
+    pub(super) results: Vec<Span>,
     pub(super) frames: Vec<Frame>,
     pub(super) diverges: bool,
     /// The place of type `!` that was checked last, if nothing before it diverges.
@@ -413,6 +416,44 @@ pub(crate) struct BodyDecl<'a> {
     pub body: &'a Body,
 }
 
+/// What a type is expected for, where that decides what helps against another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Wanted {
+    Value,
+    /// The new value of a place.
+    Assigned,
+    /// The type of a pattern.
+    Pattern,
+}
+
+/// Adds the places of the expressions that give the value of the block `b`, or its own if it has
+/// none.
+fn results_of(b: &Block, out: &mut Vec<Span>) {
+    fn value(e: &Expr, out: &mut Vec<Span>) {
+        match &e.kind {
+            ExprKind::Block { block, .. } => results_of(block, out),
+            ExprKind::If {
+                then_blk,
+                else_expr,
+                ..
+            } => {
+                results_of(then_blk, out);
+                else_expr.iter().for_each(|e| value(e, out));
+            }
+            ExprKind::IfLet(i) => {
+                results_of(&i.then_blk, out);
+                i.else_expr.iter().for_each(|e| value(e, out));
+            }
+            ExprKind::Match { arms, .. } => arms.iter().for_each(|a| value(&a.body, out)),
+            _ => out.push(e.span),
+        }
+    }
+    match &b.tail {
+        Some(tail) => value(tail, out),
+        None => out.push(b.span),
+    }
+}
+
 /// The body of a function, or the expression that gives a constant its value. The types of the
 /// expressions in it are found by their addresses.
 #[derive(Debug, Clone)]
@@ -444,6 +485,8 @@ impl Sema {
             scope: Rc::clone(&decl.scope),
             names: Vec::new(),
             pattern_of: PatternOf::Let,
+            wanted: Wanted::Value,
+            results: Vec::new(),
             frames: Vec::new(),
             diverges: false,
             never_place: None,
@@ -635,6 +678,9 @@ impl Checker<'_> {
             Body::Value(e) => Some(&**e),
             Body::Block(_) | Body::Asm(_) => None,
         };
+        if let Body::Block(b) = decl.body {
+            results_of(b, &mut self.results);
+        }
         let checked = self
             .value(decl.body, ret)
             .and_then(|ty| self.returns(ty, e));

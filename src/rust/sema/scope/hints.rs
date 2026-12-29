@@ -43,24 +43,47 @@ pub(crate) fn nearest(name: &str, names: impl IntoIterator<Item = String>) -> Op
     near.min().map(|(_, other)| other)
 }
 
+/// The names of types in other languages, and those of Rust.
+const TYPES: [(&str, &str); 9] = [
+    ("boolean", "bool"),
+    ("byte", "u8"),
+    ("double", "f64"),
+    ("float", "f32"),
+    ("int", "i32"),
+    ("long", "i64"),
+    ("short", "i16"),
+    ("string", "String"),
+    ("uint", "u32"),
+];
+
+/// The type of Rust for one that another language calls `name`.
+pub(crate) fn type_for(name: &str) -> Option<&'static str> {
+    let mut all = TYPES.into_iter();
+    all.find(|(other, _)| *other == name).map(|(_, own)| own)
+}
+
 impl Sema {
     /// Adds to `error`, that `name` is not in scope in the module `from`, what could be meant:
     /// the items with this name that can be imported, or one of the names in scope or of `more`.
+    /// Only what `fits` holds for can be meant.
     pub(crate) fn with_hint<T: Space>(
         &self,
         error: RustError,
         name: &str,
         from: usize,
-        more: Vec<String>,
+        (fits, more): (fn(T) -> bool, Vec<String>),
     ) -> RustError {
-        let imports = self.imports_of(name, from, |_: T| true);
+        let imports = self.imports_of(name, from, fits);
         if let Some((kind, _)) = imports.first() {
             let paths = imports.iter().map(|(_, path)| format!("`use {path};`"));
             let paths: Vec<String> = paths.collect();
             let message = format!("consider importing the {kind}: {}", paths.join(" or "));
             return error.with_note(Span::DUMMY, message);
         }
-        let known = self.names_seen_from::<T>(from).into_iter().chain(more);
+        let known = self
+            .names_seen_from::<T>(from, fits)
+            .into_iter()
+            .chain(more);
         match nearest(name, known) {
             Some(other) => {
                 error.with_note(Span::DUMMY, format!("there is a similar name: `{other}`"))
@@ -70,7 +93,7 @@ impl Sema {
     }
 
     /// The names that a plain path in the module `from` can begin with.
-    fn names_seen_from<T: Space>(&self, from: usize) -> Vec<String> {
+    fn names_seen_from<T: Space>(&self, from: usize, fits: fn(T) -> bool) -> Vec<String> {
         let mut modules = alloc::vec![from];
         let mut m = from;
         while let (true, Some(parent)) =
@@ -83,6 +106,7 @@ impl Sema {
         let names = modules.into_iter();
         names
             .flat_map(|m| self.usable::<T>(m, from))
+            .filter(|(_, to)| fits(*to))
             .map(|(name, _)| name)
             .collect()
     }

@@ -270,6 +270,7 @@ impl Checker<'_> {
                 let ret = f.ret.target;
                 let ty = match value {
                     Some(v) => {
+                        self.results.push(v.span);
                         let ty = self.expr(v, Expect::Has(ret))?;
                         self.reborrow(v, ty, ret);
                         ty
@@ -298,7 +299,11 @@ impl Checker<'_> {
                     self.is_not_read(lhs);
                     self.check_target(lhs, true)?;
                     self.cx.sized.push((ty, lhs.span));
-                    self.expr_to(rhs, ty)?;
+                    let t = self.expr(rhs, Expect::Has(ty))?;
+                    self.wanted = Wanted::Assigned;
+                    let fits = self.coerce_expr(rhs, t, ty);
+                    self.wanted = Wanted::Value;
+                    self.or_note(fits)?;
                 }
                 Ok(self.sema.tys.unit)
             }

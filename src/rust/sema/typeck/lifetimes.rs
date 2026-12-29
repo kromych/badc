@@ -279,6 +279,8 @@ pub(crate) struct Notes {
     used: Vec<Found>,
     /// Those in the type of `self` if it is not a reference to `Self`.
     of_receiver: Vec<Found>,
+    /// Whether the parameters of the signature have a lifetime.
+    has_input: bool,
     /// The lifetimes that the source has in the bounds of the `impl Trait` types around the place.
     in_bounds: Vec<Found>,
     /// In the result of a function signature, the first missing lifetime and their number.
@@ -346,6 +348,7 @@ impl Notes {
             rules,
             used: Vec::new(),
             of_receiver: Vec::new(),
+            has_input: false,
             in_bounds: Vec::new(),
             missing: None,
             demands: Demands::default(),
@@ -601,6 +604,7 @@ impl Notes {
     pub(super) fn begin_output(&mut self, Used(mut used): Used, receiver: Receiver) {
         let binders = self.binders.len() as u32;
         self.used.clear();
+        self.has_input = !used.is_empty();
         used.retain(|f| match f {
             Found::Bound { binder, .. } => *binder < binders,
             Found::Error => false,
@@ -638,9 +642,12 @@ impl Notes {
     pub(super) fn end(&mut self, outer: Outer) {
         if let Some((span, count)) = self.missing.take() {
             let error = RustError::new(Phase::Sema, span, missing_specifiers(count as usize));
-            let help = match self.used.len() {
-                0 => "no parameter has a lifetime that the result could have",
-                _ => {
+            let help = match self.has_input {
+                false => {
+                    "there is no parameter that the result could borrow from; a function can \
+                     return a value of its own, such as a `String`"
+                }
+                true => {
                     "the signature does not say which of the parameters the result borrows from; \
                      a lifetime parameter `'a` at both, as in `&'a str`, does"
                 }

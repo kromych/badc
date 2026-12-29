@@ -4,8 +4,9 @@
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::vec::Vec;
 
-use super::body::Checker;
+use super::body::{Checker, Wanted};
 use super::capture::is_copy;
 use super::infer::VarKind;
 use super::select::Holds;
@@ -86,36 +87,63 @@ impl Checker<'_> {
         self.probe(|s| s.try_coerce(from, to).is_some())
     }
 
+    /// How to make a number of the type `to` of one of the type `from`, which is another one.
+    fn number_conversion(&mut self, to: Ty, from: Ty) -> String {
+        let shown = self.show(to);
+        let trait_id = self.sema.core_trait_id("convert", "From");
+        let goal = trait_id.map(|id| self.trait_goal(id, alloc::vec![to, from]));
+        if goal.is_some_and(|goal| self.holds(&goal, 0) == Holds::Yes) {
+            return format!("`{shown}::from(...)` converts the number");
+        }
+        match (self.class(to), self.class(from)) {
+            (Class::Float, _) => format!("`as {shown}` converts to the nearest number"),
+            (_, Class::Float) => format!("`as {shown}` converts the number without its fraction"),
+            _ => format!(
+                "`try_into()` converts a number that fits, and `as {shown}` drops what does not fit"
+            ),
+        }
+    }
+
     /// How to get a value of the type `expected` from one of the type `found`.
     pub(super) fn conversion(&mut self, expected: Ty, found: Ty) -> Option<String> {
         let (expected, found) = (self.resolve(expected), self.resolve(found));
         let say = |text: &str| Some(String::from(text));
+        let is_string = matches!(self.kind(expected), TyKind::Adt(..));
+        if self.wanted == Wanted::Pattern {
+            let is_text = self.is_text(expected) && self.is_text(found);
+            return say("`as_str()` gives the text of a `String` to match")
+                .filter(|_| is_text && is_string);
+        }
         if self.cx.is_future(found) {
             return say(OF_FUTURE);
         }
-        let is_string = matches!(self.kind(expected), TyKind::Adt(..));
+        let is_literal = self.sema.sources.begins_with(self.span, '"');
         match (self.class(expected), self.class(found)) {
             (Class::Float, Class::IntLiteral) => {
                 return say("a floating-point number has a point: `1.0`");
             }
-            (Class::Int | Class::Float, Class::Int | Class::Float | Class::FloatLiteral) => {
-                let to = self.show(expected);
-                return Some(format!("`as {to}` converts the number"));
+            (Class::Int | Class::Float, Class::Int | Class::Float) => {
+                return Some(self.number_conversion(expected, found));
             }
             (Class::Int | Class::Float | Class::IntLiteral | Class::FloatLiteral, Class::Text) => {
-                return say("`parse()` reads a number from a string");
+                return say("`parse()` reads a number from a string").filter(|_| !is_literal);
             }
             (Class::Text, Class::Text | Class::Char | Class::Int | Class::Float) if is_string => {
                 return say("`to_string()` makes a `String` of the value");
             }
             (Class::Char, Class::Text) => {
-                return say("a `char` has single quotes: `'a'`");
+                return say("a `char` has single quotes: `'a'`").filter(|_| is_literal);
             }
             _ => {}
         }
-        if let TyKind::Ref(mutable, _) = self.kind(expected) {
+        let is_result = self.results.contains(&self.span);
+        if let TyKind::Ref(mutable, inner) = self.kind(expected) {
+            if self.wanted == Wanted::Assigned && mutable && self.becomes(found, inner) {
+                return say("`*... = ...` changes the value that the reference points to");
+            }
             let borrowed = self.sema.tys.mk(TyKind::Ref(mutable, found));
-            if self.becomes(borrowed, expected) {
+            // A result cannot borrow from what ends with the function.
+            if !is_result && self.wanted == Wanted::Value && self.becomes(borrowed, expected) {
                 let how = if mutable { "&mut " } else { "&" };
                 return Some(format!("consider borrowing the value: `{how}...`"));
             }
@@ -138,26 +166,45 @@ impl Checker<'_> {
                 "`?`, `unwrap()`, or a pattern gets the value in the `{name}`"
             ));
         }
-        let (name, args) = self.library_type(expected)?;
-        let inner = args.first()?.ty()?;
-        let maker = match &*name {
-            "Option" => "Some",
-            "Result" => "Ok",
-            "Box" => "Box::new",
-            _ => return None,
-        };
-        let fits = match name == "Box" {
-            true => {
-                let TyKind::Adt(id, _) = self.kind(expected) else {
-                    return None;
-                };
-                let mut args = args.to_vec();
-                args[0] = Arg::Ty(found);
-                let boxed = self.sema.tys.mk(TyKind::Adt(id, args.into()));
-                self.becomes(boxed, expected)
+        let makers = self.makers(expected, found);
+        let is_unit = found == self.sema.tys.unit;
+        match (&makers[..], is_result && is_unit) {
+            ([], _) => None,
+            (&[maker], true) => Some(format!("the function can end with `{maker}(())`")),
+            (&[maker], false) => Some(format!("consider wrapping the value: `{maker}(...)`")),
+            (makers, _) => {
+                let makers = makers.iter().map(|m| format!("`{m}(...)`"));
+                let makers: Vec<String> = makers.collect();
+                Some(format!(
+                    "consider wrapping the value: {}",
+                    makers.join(" or ")
+                ))
             }
-            false => self.becomes(found, inner),
+        }
+    }
+
+    /// The functions that make a value of the type `expected` around one of the type `found`.
+    fn makers(&mut self, expected: Ty, found: Ty) -> Vec<&'static str> {
+        let Some((name, args)) = self.library_type(expected) else {
+            return Vec::new();
         };
-        fits.then(|| format!("consider wrapping the value: `{maker}(...)`"))
+        let of: &[&'static str] = match &*name {
+            "Option" => &["Some"],
+            "Result" => &["Ok", "Err"],
+            "Box" => &["Box::new"],
+            _ => return Vec::new(),
+        };
+        if let (["Box::new"], TyKind::Adt(id, _)) = (of, self.kind(expected)) {
+            let mut args = args.to_vec();
+            args[0] = Arg::Ty(found);
+            let boxed = self.sema.tys.mk(TyKind::Adt(id, args.into()));
+            return Vec::from(of)
+                .into_iter()
+                .filter(|_| self.becomes(boxed, expected))
+                .collect();
+        }
+        let of = of.iter().zip(args.iter());
+        let fits = of.filter(|(_, arg)| arg.ty().is_some_and(|t| self.becomes(found, t)));
+        fits.map(|(maker, _)| *maker).collect()
     }
 }

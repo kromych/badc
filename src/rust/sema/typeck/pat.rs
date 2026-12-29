@@ -64,8 +64,10 @@ impl Checker<'_> {
         let mut out = Vec::new();
         self.pattern_of = of;
         self.out.pats.insert(pat_key(pat), ty);
-        self.pat(pat, ty, None, &mut out)?;
-        Ok(out)
+        let outer = core::mem::replace(&mut self.wanted, Wanted::Pattern);
+        let checked = self.pat(pat, ty, None, &mut out);
+        self.wanted = outer;
+        checked.map(|()| out)
     }
 
     /// Brings the variables of a pattern into scope.

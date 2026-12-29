@@ -506,7 +506,7 @@ fn main() {
 3:23 cannot multiply `{integer}` by `{float}`
 6:31 mismatched types
 note `as` converts one of the numbers to the type of the other
-note `as i32` converts the number
+note `try_into()` converts a number that fits, and `as i32` drops what does not fit
 == a future without await
 async fn number() -> i32 {
     1
@@ -727,9 +727,6 @@ mod last {
 2:18 mismatched types
 7:18 mismatched types
 12:22 mismatched types
-note `parse()` reads a number from a string
-note `parse()` reads a number from a string
-note `parse()` reads a number from a string
 == a value of a related type
 fn length(text: &str) -> usize {
     text.len()
@@ -768,8 +765,7 @@ fn main() {
 note consider borrowing the value: `&...`
 note `to_string()` makes a `String` of the value
 note a floating-point number has a point: `1.0`
-note `as usize` converts the number
-note `parse()` reads a number from a string
+note `try_into()` converts a number that fits, and `as usize` drops what does not fit
 note a `char` has single quotes: `'a'`
 note consider wrapping the value: `Some(...)`
 note consider wrapping the value: `Box::new(...)`
@@ -820,7 +816,7 @@ fn main() {
     println!("{}", s::len());
 }
 -- errors
-3:20 *
+3:20 cannot find module or crate `s` in this scope
 note `s` is a variable: `s.` calls its methods
 == two strings with a plus
 fn main() {
@@ -973,3 +969,172 @@ fn main() {
 -- errors
 7:* `P` doesn't implement `Debug`
 note 1:1 consider annotating `P` with `#[derive(Debug)]`
+== a new value through a mutable reference
+fn reset(n: &mut i32, names: &mut Vec<i32>) {
+    n = 0;
+    names = Vec::new();
+}
+
+fn main() {
+    let (mut n, mut names) = (1, Vec::new());
+    reset(&mut n, &mut names);
+}
+-- errors
+2:9 mismatched types
+3:13 mismatched types
+note `*... = ...` changes the value that the reference points to
+note `*... = ...` changes the value that the reference points to
+== patterns for values of another type
+fn main() {
+    let s = String::from("a");
+    match s {
+        "a" => println!("a"),
+        _ => println!("other"),
+    }
+    if let Some(n) = 5 {
+        println!("{n}");
+    }
+    match 5 {
+        "5" => println!("five"),
+        _ => println!("other"),
+    }
+}
+-- errors
+4:9 mismatched types
+7:12 mismatched types
+11:9 mismatched types
+note `as_str()` gives the text of a `String` to match
+== macros without the exclamation mark
+fn main() {
+    println("{}", 1);
+    let s = format("{}", 2);
+    let v = vec(3);
+    assert(true);
+    panic("over");
+}
+-- errors
+2:5 cannot find function `println` in this scope
+3:13 cannot find function `format` in this scope
+4:13 cannot find function `vec` in this scope
+5:5 cannot find function `assert` in this scope
+6:5 cannot find function `panic` in this scope
+note a macro is called with `!`: `println!(...)`
+note a macro is called with `!`: `format!(...)`
+note a macro is called with `!`: `vec!(...)`
+note a macro is called with `!`: `assert!(...)`
+note a macro is called with `!`: `panic!(...)`
+== types of other languages
+fn show(name: string, count: int, size: double) {}
+
+fn main() {
+    let ok: boolean = true;
+}
+-- errors
+1:15 cannot find type `string` in this scope
+4:13 cannot find type `boolean` in this scope
+note perhaps you intended to use this type: `String`
+note perhaps you intended to use this type: `bool`
+== a reference that has nothing to borrow from
+fn name() -> &String {
+    let s = String::from("a");
+    &s
+}
+
+fn first(names: Vec<String>) -> &String {
+    &names[0]
+}
+
+fn main() {}
+-- errors
+1:14 missing lifetime specifier
+6:33 missing lifetime specifier
+note there is no parameter that the result could borrow from; a function can return a value of its own, such as a `String`
+note there is no parameter that the result could borrow from; a function can return a value of its own, such as a `String`
+== a result of another type
+fn name() -> &'static str {
+    let s = String::from("a");
+    s
+}
+
+fn read() -> Result<(), String> {
+    println!("read");
+}
+
+fn sign(n: i32) -> Result<String, String> {
+    if n < 0 {
+        return String::from("negative");
+    }
+    Ok(String::from("positive"))
+}
+
+fn main() {}
+-- errors
+3:5 mismatched types
+6:14 mismatched types
+12:* mismatched types
+note the function can end with `Ok(())`
+note consider wrapping the value: `Ok(...)` or `Err(...)`
+== numbers of other types
+fn main() {
+    let (small, large, real) = (1u8, 2u64, 2.5f64);
+    let a: u32 = small;
+    let b: u32 = large;
+    let c: i32 = real;
+    let d: f32 = real;
+    let e: f64 = small;
+    let f: usize = b;
+}
+-- errors
+3:18 mismatched types
+4:18 mismatched types
+5:18 mismatched types
+6:18 mismatched types
+7:18 mismatched types
+8:20 mismatched types
+note `u32::from(...)` converts the number
+note `try_into()` converts a number that fits, and `as u32` drops what does not fit
+note `as i32` converts the number without its fraction
+note `as f32` converts to the nearest number
+note `f64::from(...)` converts the number
+note `try_into()` converts a number that fits, and `as usize` drops what does not fit
+== text that is no literal
+fn main() {
+    let input = String::from("a");
+    let c: char = input.trim();
+    let numbers = vec![1, "two"];
+}
+-- errors
+3:19 mismatched types
+4:27 mismatched types
+== a field and a method without self
+struct Counter {
+    count: u32,
+}
+
+impl Counter {
+    fn next(&mut self) -> u32 {
+        count += 1;
+        self.count
+    }
+
+    fn twice(&mut self) -> u32 {
+        next();
+        next()
+    }
+}
+
+fn main() {}
+-- errors
+7:9 cannot find value `count` in this scope
+12:9 cannot find function `next` in this scope
+13:9 cannot find function `next` in this scope
+note `self` has a field with this name: `self.count`
+note `self` has a method with this name: `self.next(...)`
+note `self` has a method with this name: `self.next(...)`
+== a module that is not imported
+fn main() {
+    let text = fs::read_to_string("a.txt");
+}
+-- errors
+2:16 cannot find module or crate `fs` in this scope
+note consider importing the module: `use std::fs;`

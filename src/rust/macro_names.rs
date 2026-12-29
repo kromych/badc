@@ -24,6 +24,11 @@ use super::names;
 use super::span::{Edition, SourceMap, Span};
 use super::token::{Delim, Token, TokenKind};
 
+/// Whether `name` is a macro that is in scope without an import.
+pub fn is_in_prelude(name: &str) -> bool {
+    PRELUDE.contains(&name) || LANGUAGE.contains(&name)
+}
+
 /// The macros of the standard prelude.
 const PRELUDE: &[&str] = &[
     "assert",

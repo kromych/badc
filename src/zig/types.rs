@@ -897,6 +897,19 @@ impl TypeTable {
         PlaceAttrs { align, ..base }
     }
 
+    /// The payload of the optional or error union `holder` in the place
+    /// `base`, by Zig's `analyzeOptionalPayloadPtr` and
+    /// `analyzeErrUnionPayloadPtr`: the latter keeps only that it is constant.
+    pub fn payload_place(&self, base: PlaceAttrs, holder: TypeId) -> PlaceAttrs {
+        match self.get(holder) {
+            TypeKind::ErrorUnion { .. } => PlaceAttrs {
+                is_const: base.is_const,
+                ..Default::default()
+            },
+            _ => base,
+        }
+    }
+
     /// Element `index` of type `elem` of the place `base`, by Zig's
     /// `elemPtrType`; an index known only at run time counts as 1.
     pub fn elem_place(&self, base: PlaceAttrs, elem: TypeId, index: Option<u64>) -> PlaceAttrs {

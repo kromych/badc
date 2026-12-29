@@ -297,6 +297,32 @@ pub struct ContainerData {
     pub backing_expr: Option<ExprId>,
 }
 
+/// A labeled block, a labeled `switch`, or a loop the evaluator is in, and
+/// where the operand of a `break` out of it goes.
+struct ComptimeExit {
+    label: Option<String>,
+    is_loop: bool,
+    rl: ResultLoc,
+}
+
+impl ComptimeExit {
+    fn of(label: Option<&str>, is_loop: bool, rl: &ResultLoc) -> Self {
+        Self {
+            label: label.map(String::from),
+            is_loop,
+            rl: rl.clone(),
+        }
+    }
+
+    /// Whether a `break` with this label leaves it: without one, a loop.
+    fn is_left_by(&self, label: Option<&str>) -> bool {
+        match label {
+            Some(_) => self.label.as_deref() == label,
+            None => self.is_loop,
+        }
+    }
+}
+
 /// A labeled `switch` the evaluator is in.
 struct ComptimeSwitch {
     label: String,
@@ -431,9 +457,8 @@ pub struct Sema {
     /// The labeled switches under comptime evaluation, innermost last, with
     /// their operand types: the result type of a `continue` operand.
     comptime_switches: Vec<ComptimeSwitch>,
-    /// The labeled blocks being evaluated, with the result type their
-    /// `break`s' operands take.
-    comptime_blocks: Vec<(String, ResultLoc)>,
+    /// What `break`s can leave under comptime evaluation, innermost last.
+    comptime_exits: Vec<ComptimeExit>,
     /// `std.lang.Type`, once `@typeInfo` has looked it up.
     pub type_info_ty: Option<TypeId>,
     pub next_label_id: u32,
@@ -550,7 +575,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         float_routines: BTreeMap::new(),
         export_aliases: Vec::new(),
         comptime_switches: Vec::new(),
-        comptime_blocks: Vec::new(),
+        comptime_exits: Vec::new(),
         type_info_ty: None,
         next_label_id: 1,
     };

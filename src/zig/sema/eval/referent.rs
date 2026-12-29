@@ -2,7 +2,7 @@
 //! `ref` takes them: each is evaluated once and gives a place or a value.
 
 use super::super::comptime_val::*;
-use super::super::{DeclBinding, EvalSite, InitAddress, ResultLoc, Sema};
+use super::super::{DeclBinding, EvalSite, InitAddress, Peer, ResultLoc, Sema};
 use super::{EvalFlow, EvalFrame, EvalMode, LocalSlot, SlotPlace};
 use crate::zig::ast::*;
 use crate::zig::hir::GlobalId;
@@ -486,12 +486,13 @@ impl Sema {
                 EvalFlow::Value(v) => TypedComptime::new(v.ty, ComptimeVal::RuntimeValue),
                 flow => return Err(flow),
             };
-            let attrs = self.run_time_attrs(&base).or(self.types.pointee_place(ty));
-            let attrs = attrs.unwrap_or(match &base {
-                Object((.., attrs)) => *attrs,
-                _ => PlaceAttrs::CONSTANT,
-            });
-            let attrs = self.types.elem_place(attrs, v.ty, None);
+            let own = match &base {
+                Object((.., attrs)) => Some(*attrs),
+                base => self.run_time_attrs(base),
+            };
+            let place = self.types.pointee_place(ty).or(own);
+            let place = place.unwrap_or(PlaceAttrs::CONSTANT);
+            let attrs = self.types.elem_place(place, v.ty, None);
             return Ok(Value(v, Some(attrs)));
         }
         let Some(i) = index.as_usize() else {
@@ -663,19 +664,17 @@ impl Sema {
             TypeKind::ErrorUnion { payload, err } => (*payload, *err),
             _ => (v.ty, v.ty),
         };
-        let within = |attrs: PlaceAttrs| PlaceAttrs {
-            align: None,
-            ..attrs
-        };
         let code = match v.val {
             ComptimeVal::Optional(Some(inner)) | ComptimeVal::ErrorUnion(Ok(inner)) => {
                 return Ok(match held {
                     Object((slot, mut path, ty, attrs)) if ty == v.ty => {
                         path.push(ComptimePathStep::Payload);
-                        Object((slot, path, payload, within(attrs)))
+                        let attrs = self.types.payload_place(attrs, ty);
+                        Object((slot, path, payload, attrs))
                     }
                     held => {
-                        let attrs = self.run_time_attrs(&held).map(within);
+                        let attrs = self.run_time_attrs(&held);
+                        let attrs = attrs.map(|a| self.types.payload_place(a, v.ty));
                         Value(TypedComptime::new(payload, *inner), attrs)
                     }
                 });
@@ -683,9 +682,17 @@ impl Sema {
             ComptimeVal::Optional(None) | ComptimeVal::Null => None,
             ComptimeVal::ErrorUnion(Err(code)) | ComptimeVal::Error(code) => Some(code),
             ComptimeVal::RuntimeValue => {
-                let attrs = self.run_time_attrs(&held).map(within);
-                let v = TypedComptime::new(payload, ComptimeVal::RuntimeValue);
-                return Ok(Value(v, attrs));
+                let is_try = matches!(
+                    self.files[file.0 as usize].ast.expr(e).kind,
+                    ExprKind::Try(_)
+                );
+                // The address that a run-time `try` gives keeps all.
+                let attrs = self.run_time_attrs(&held).map(|a| match is_try {
+                    true => a,
+                    false => self.types.payload_place(a, v.ty),
+                });
+                let found = Value(TypedComptime::new(payload, v.val), attrs);
+                return self.handled_ref(site, frame, e, (found, err), consts);
             }
             val => return Ok(Value(TypedComptime::new(v.ty, val), None)),
         };
@@ -714,6 +721,47 @@ impl Sema {
         let r = self.eval_ref((file, cid), frame, rhs, consts, None);
         frame.pop_scope();
         r
+    }
+
+    /// What `e`, a `catch` or an `orelse` on an operand that only the run time
+    /// knows, gives in an `@TypeOf` operand: the payload `found`, or what the
+    /// handler gives, by a pointer of the peer type of both addresses.
+    fn handled_ref(
+        &mut self,
+        site: EvalSite,
+        frame: &mut EvalFrame,
+        e: ExprId,
+        (found, err): (Referent, TypeId),
+        consts: bool,
+    ) -> Result<Referent, EvalFlow> {
+        let EvalSite { file, cid, span } = site;
+        let (captured, rhs) = match self.files[file.0 as usize].ast.expr(e).kind.clone() {
+            ExprKind::Catch { capture, rhs, .. } => (capture.map(|c| c.name), rhs),
+            ExprKind::Binary { rhs, .. } => (None, rhs),
+            _ => return Ok(found),
+        };
+        if !frame.mode.type_only {
+            return Ok(found);
+        }
+        frame.push_scope();
+        if let Some(name) = captured {
+            let e = TypedComptime::new(err, ComptimeVal::RuntimeValue);
+            frame.insert(name, LocalSlot::Const(e));
+        }
+        let handler = self.eval_ref((file, cid), frame, rhs, consts, None);
+        frame.pop_scope();
+        let handler = match handler {
+            Ok(r) if self.referent_ty(&r) != TypeId::NORETURN => r,
+            Err(EvalFlow::Err) => return Err(EvalFlow::Err),
+            _ => return Ok(found),
+        };
+        let [a, b] = [found, handler].map(|r| self.ref_address(r).ty);
+        let ty = match a == b {
+            true => a,
+            false => self.peer_type_at(file, span, Peer::typed(a, None), Peer::typed(b, None)),
+        };
+        let p = TypedComptime::new(ty, ComptimeVal::RuntimeValue);
+        Ok(self.pointee_ref(&p).unwrap_or(Pointee(p)))
     }
 
     /// The place in a comptime variable that a store to `lhs` writes.

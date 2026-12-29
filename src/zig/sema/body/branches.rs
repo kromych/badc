@@ -12,7 +12,6 @@ use crate::zig::hir::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
 use alloc::boxed::Box;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -132,7 +131,7 @@ impl<'a> FnAnalyzer<'a> {
             .merge_peers(&sc.break_rl, span, sc.breaks)
             .unwrap_or_else(|| else_hir.map_or(TypeId::VOID, |e| e.ty));
         if count > 1 && self.sema.comptime_only(ty) {
-            self.err_runtime_merge(ty, span, None);
+            self.sema.err_runtime_merge(self.file, ty, span, None);
         }
         ty
     }
@@ -409,18 +408,7 @@ impl<'a> FnAnalyzer<'a> {
             return;
         }
         let cond_span = self.sema.files[self.file.0 as usize].ast.expr(cond).span;
-        self.err_runtime_merge(ty, span, Some(cond_span));
-    }
-
-    /// Reports the merge at `span` of values of the comptime-only type `ty`,
-    /// which only comptime control flow may choose between.
-    pub(super) fn err_runtime_merge(&mut self, ty: TypeId, span: Span, flow: Option<Span>) {
-        let name = self.sema.types.type_name(ty);
-        let msg = format!("value with comptime-only type `{name}` depends on runtime control flow");
-        let notes = (flow.into_iter())
-            .map(|at| (at, String::from("runtime control flow here")))
-            .collect();
-        self.sema.err_with_notes(self.file, span, &msg, notes);
+        self.sema.err_runtime_merge(self.file, ty, span, Some(cond_span));
     }
 
     /// An `if` whose condition is comptime-known analyzes only the branch

@@ -15717,6 +15717,58 @@ pub fn main() u8 {
     assert_eq!(texts, ["capture group with incompatible types"]);
 }
 
+/// The operand of `@TypeOf` is analyzed as any other expression: its branches
+/// are coerced to their type, which only a comptime branch has comptime-only.
+#[test]
+fn the_branches_of_a_typeof_operand_are_coerced_to_its_type() {
+    let merged = |t| format!("value with comptime-only type `{t}` depends on runtime control flow");
+    let int = || merged("comptime_int");
+    for (operand, want) in [
+        ("if (yes) 39 else 17", int()),
+        (
+            "switch (n) { 0 => 1, else => 7.5 }",
+            merged("comptime_float"),
+        ),
+        ("if (yes) u8 else u16", merged("type")),
+        ("blk: { if (yes) break :blk 1; break :blk 2; }", int()),
+        ("while (yes) { break 1; } else 2", int()),
+        (
+            "if (yes) @as(usize, 97) else i",
+            "expected type `usize`, found `i16`".into(),
+        ),
+        (
+            "o orelse 300",
+            "type `u8` cannot represent integer value `300`".into(),
+        ),
+    ] {
+        let src = format!(
+            "var yes = true;\nvar n: u8 = 1;\nvar i: i16 = 2;\nvar o: ?u8 = 3;\n\
+             pub fn main() u8 {{ return @sizeOf(@TypeOf({operand})); }}\n"
+        );
+        let errs = compile_errors(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(&want)),
+            "{operand}: {}",
+            format_errors(&src, &errs)
+        );
+    }
+    let src = r#"
+var yes = true;
+var n: u8 = 1;
+var i: i16 = 2;
+var o: ?u8 = 3;
+pub fn main() u8 {
+    if (@TypeOf(o orelse i) != i16) return 1;
+    if (@TypeOf(@as(u8, if (yes) 1 else 2)) != u8) return 2;
+    if (@TypeOf(if (yes) @as(u8, 1) else 2) != u8) return 3;
+    if (@TypeOf(if (yes) 1 else unreachable) != comptime_int) return 4;
+    if (@TypeOf(for ([_]u8{ 1, 2 }) |x| { if (x == n) break x; } else 5) != u8) return 5;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// AstGen takes the operand of a store, `&`, a pointer capture, and a method
 /// call by reference: a comptime one, too, is evaluated once, in the order it
 /// is written, and gives the place that its branches, `try`, or `catch` select.
@@ -15810,6 +15862,30 @@ pub fn main() u8 {
     if ((comptime leaves()) != error.Left or leaves() != error.Left) return 101;
     if (comptime order() != 0) return 102;
     return @intCast(order());
+}
+"#;
+    run_zig_both(src, 0);
+}
+
+/// The operand of a `break` takes the result type of the loop it leaves, at
+/// comptime, too.
+#[test]
+fn a_break_operand_has_the_result_type_of_its_loop() {
+    let src = r#"
+const E = enum { a, b };
+const P = struct { x: u8, e: E };
+fn f(n: u32) P {
+    const x: u8 = while (true) { break @intCast(n); } else 0;
+    const p: P = for (0..3) |i| { if (i == 2) break .{ .x = x, .e = .b }; } else .{ .x = 0, .e = .a };
+    const e: E = outer: while (true) { while (true) { break :outer .b; } };
+    const q: *const [2]u16 = while (true) { break &.{ 1, 2 }; };
+    if (e != .b or q[1] != 2) return .{ .x = 99, .e = .a };
+    return p;
+}
+pub fn main() u8 {
+    const c = comptime f(3);
+    const r = f(3);
+    return @intFromBool(c.x != 3 or c.e != .b) | @as(u8, @intFromBool(r.x != 3 or r.e != .b)) << 1;
 }
 "#;
     run_zig_both(src, 0);

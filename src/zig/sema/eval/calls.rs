@@ -318,7 +318,7 @@ impl Sema {
             };
         }
         if let ExprKind::Field { base, name, .. } = ce.kind {
-            let receiver = match self.eval_ref((file, cid), frame, base, false, None) {
+            let receiver = match self.eval_ref((file, cid), frame, base, true, None) {
                 Ok(r) => r,
                 Err(flow) => return flow,
             };

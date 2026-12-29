@@ -4,8 +4,8 @@ use super::super::EvalSite;
 use super::super::comptime_val::*;
 use super::super::layout::LayoutReason;
 use super::super::switch_cover::CheckedProng;
-use super::super::{ComptimeSwitch, Peer, ResultLoc, Sema};
-use super::{DeferItem, EvalFlow, EvalFrame, HeldOperand, LocalSlot, TypedExit};
+use super::super::{ComptimeExit, ComptimeSwitch, Peer, ResultLoc, Sema};
+use super::{DeferItem, EvalFlow, EvalFrame, HeldOperand, LocalSlot, TypedExit, TypedResult};
 use crate::zig::ast::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
@@ -374,8 +374,7 @@ impl Sema {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn eval_comptime_if(
         &mut self,
-        file: FileId,
-        cid: ContainerId,
+        site: EvalSite,
         frame: &mut EvalFrame,
         cond: ExprId,
         capture: Option<&Capture>,
@@ -384,6 +383,7 @@ impl Sema {
         else_expr: Option<ExprId>,
         rl: &ResultLoc,
     ) -> EvalFlow {
+        let EvalSite { file, cid, .. } = site;
         let branch =
             |s: &mut Self, frame: &mut EvalFrame, e| s.eval_flow_in(file, cid, frame, e, rl, false);
         let by_ref = capture.is_some_and(|c| c.is_ptr);
@@ -397,7 +397,7 @@ impl Sema {
         let cv = self.capture_condition(cv, capture);
         if frame.mode.type_only && matches!(cv.val, ComptimeVal::RuntimeValue) {
             let branches = [(Some(then_expr), capture), (else_expr, else_capture)];
-            return self.typeof_branches(file, cid, frame, cv.ty, &branches, rl);
+            return self.typeof_branches(site, frame, (cond, cv.ty, &held), &branches, rl);
         }
         if self.runtime_cond(file, cond, &cv) {
             return EvalFlow::Err;
@@ -476,13 +476,12 @@ impl Sema {
 
     /// The type of an @TypeOf operand `if` on a run-time condition: the peer
     /// type of its branches, each analyzed with its capture bound to a run-time
-    /// value of the payload or error type.
+    /// value of the payload or error type. `held` is where the condition is.
     fn typeof_branches(
         &mut self,
-        file: FileId,
-        cid: ContainerId,
+        EvalSite { file, cid, span }: EvalSite,
         frame: &mut EvalFrame,
-        cond_ty: TypeId,
+        (cond, cond_ty, held): (ExprId, TypeId, &HeldOperand),
         branches: &[(Option<ExprId>, Option<&Capture>); 2],
         rl: &ResultLoc,
     ) -> EvalFlow {
@@ -491,26 +490,34 @@ impl Sema {
             TypeKind::ErrorUnion { err, payload } => (*payload, *err),
             _ => (TypeId::VOID, TypeId::VOID),
         };
-        let mut peers: Vec<Peer> = Vec::new();
+        let mut results = Vec::new();
         for (&(body, cap), cap_ty) in branches.iter().zip([then_ty, else_ty]) {
             let Some(body) = body else {
-                peers.push(Peer::typed(TypeId::VOID, None));
+                results.push((TypedComptime::new(TypeId::VOID, ComptimeVal::Void), None));
                 continue;
             };
-            let captured = self.typed_capture(cap, cap_ty);
+            let place = self.types.payload_place(held.attrs, cond_ty);
+            let captured = self.typed_capture(cap, cap_ty, place);
             let flow = self.eval_branch((file, cid), frame, captured, body, rl);
-            if let Err(stop) = self.typed_branch(file, frame, body, flow, &mut peers) {
+            if let Err(stop) = self.typed_branch(file, frame, body, flow, &mut results) {
                 return stop;
             }
         }
-        self.typed_peers(file, &peers)
+        let flow = self.expr_span(file, cond);
+        self.typed_results(file, (span, Some(flow)), results, rl)
     }
 
-    /// The binding of a capture of type `ty` whose value only the run time knows.
-    fn typed_capture(&mut self, cap: Option<&Capture>, ty: TypeId) -> Option<TypedBinding> {
+    /// The binding of a capture of type `ty`, in a place with the attributes
+    /// `attrs`, whose value only the run time knows.
+    fn typed_capture(
+        &mut self,
+        cap: Option<&Capture>,
+        ty: TypeId,
+        attrs: PlaceAttrs,
+    ) -> Option<TypedBinding> {
         let cap = cap.filter(|c| c.name != "_")?;
         let ty = match cap.is_ptr {
-            true => self.types.intern_one_ptr(ty, false),
+            true => self.types.place_ptr(ty, attrs),
             false => ty,
         };
         let value = TypedComptime::new(ty, ComptimeVal::RuntimeValue);
@@ -535,25 +542,25 @@ impl Sema {
     }
 
     /// Adds what the branch `e` of an `@TypeOf` operand gives: its value to
-    /// `peers`, or that of a `break` to the values of what it leaves.
+    /// `results`, or that of a `break` to the values of what it leaves.
     fn typed_branch(
         &mut self,
         file: FileId,
         frame: &mut EvalFrame,
         e: ExprId,
         flow: EvalFlow,
-        peers: &mut Vec<Peer>,
+        results: &mut Vec<TypedResult>,
     ) -> Result<(), EvalFlow> {
         let at = Some(self.expr_span(file, e));
         match flow {
-            EvalFlow::Value(v) => peers.push(Peer::valued(&v, at)),
+            EvalFlow::Value(v) => results.push((v, at)),
             EvalFlow::Break { label, value } => {
                 let leaves = |x: &&mut TypedExit| match &label {
                     Some(l) => x.label.as_ref() == Some(l),
                     None => x.is_loop,
                 };
                 if let Some(exit) = frame.exits.iter_mut().rev().find(leaves) {
-                    exit.peers.push(Peer::valued(&value, at));
+                    exit.results.push((value, at));
                 }
             }
             EvalFlow::Err => return Err(EvalFlow::Err),
@@ -573,20 +580,62 @@ impl Sema {
         rhs: ExprId,
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
-        let mut peers = vec![Peer::typed(payload, Some(self.expr_span(file, lhs)))];
+        let at = self.expr_span(file, lhs);
+        let payload = TypedComptime::new(payload, ComptimeVal::RuntimeValue);
+        let mut results = vec![(payload, Some(at))];
         let rl = ResultLoc::of(target_ty);
         let flow = self.eval_branch((file, cid), frame, captured, rhs, &rl);
-        match self.typed_branch(file, frame, rhs, flow, &mut peers) {
-            Ok(()) => self.typed_peers(file, &peers),
+        match self.typed_branch(file, frame, rhs, flow, &mut results) {
+            Ok(()) => self.typed_results(file, (at, None), results, &rl),
             Err(stop) => stop,
         }
     }
 
-    /// The peer type of the values that reach the end of a construct.
-    fn typed_peers(&mut self, file: FileId, peers: &[Peer]) -> EvalFlow {
-        let at = peers.iter().rev().find_map(|p| p.at).unwrap_or_default();
-        let ty = self.peer_types_at(file, at, peers);
+    /// The type of the construct at `at` whose branches give `results`, by a
+    /// choice at `flow`: its result type, else their peer type. Each result is
+    /// coerced to it.
+    fn typed_results(
+        &mut self,
+        file: FileId,
+        (at, flow): (Span, Option<Span>),
+        results: Vec<TypedResult>,
+        rl: &ResultLoc,
+    ) -> EvalFlow {
+        let ty = match rl {
+            ResultLoc::Ty(t) => *t,
+            _ => {
+                let peers = results.iter().map(|(v, at)| Peer::valued(v, *at));
+                let peers: Vec<_> = peers.collect();
+                let last = peers.iter().rev().find_map(|p| p.at);
+                self.peer_types_at(file, last.unwrap_or(at), &peers)
+            }
+        };
+        let merged = |(v, _): &&TypedResult| v.ty != TypeId::NORETURN;
+        if results.iter().filter(merged).count() > 1 && self.comptime_only(ty) {
+            self.err_runtime_merge(file, ty, at, flow);
+            return EvalFlow::Err;
+        }
+        for (v, from) in results {
+            self.coerce_comptime(file, from.unwrap_or(at), v, ty);
+        }
         EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::RuntimeValue))
+    }
+
+    /// Reports the merge at `span` of values of the comptime-only type `ty`,
+    /// which only comptime control flow may choose between.
+    pub(in crate::zig::sema) fn err_runtime_merge(
+        &mut self,
+        file: FileId,
+        ty: TypeId,
+        span: Span,
+        flow: Option<Span>,
+    ) {
+        let name = self.types.type_name(ty);
+        let msg = format!("value with comptime-only type `{name}` depends on runtime control flow");
+        let notes = (flow.into_iter())
+            .map(|at| (at, String::from("runtime control flow here")))
+            .collect();
+        self.err_with_notes(file, span, &msg, notes);
     }
 
     /// The flow of the block or `switch` `e` last entered, whose own is
@@ -597,15 +646,17 @@ impl Sema {
         frame: &mut EvalFrame,
         e: ExprId,
         flow: EvalFlow,
+        rl: &ResultLoc,
     ) -> EvalFlow {
-        let Some(TypedExit { mut peers, .. }) = frame.leave() else {
+        let Some(TypedExit { mut results, .. }) = frame.leave() else {
             return flow;
         };
-        if peers.is_empty() {
+        if results.is_empty() {
             return flow;
         }
-        match self.typed_branch(file, frame, e, flow, &mut peers) {
-            Ok(()) => self.typed_peers(file, &peers),
+        let at = self.expr_span(file, e);
+        match self.typed_branch(file, frame, e, flow, &mut results) {
+            Ok(()) => self.typed_results(file, (at, None), results, rl),
             Err(stop) => stop,
         }
     }
@@ -614,16 +665,18 @@ impl Sema {
     /// once: the peer type of the `break`s out of it and of its `else`.
     pub(super) fn typeof_while(
         &mut self,
-        (file, cid): (FileId, ContainerId),
+        site: EvalSite,
         frame: &mut EvalFrame,
         label: Option<&str>,
         (cond, capture, cont, body): (ExprId, Option<&Capture>, Option<ExprId>, ExprId),
         (else_expr, else_capture): (Option<ExprId>, Option<&Capture>),
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
-        let cv = match self.eval_expr_flow(file, cid, frame, cond, None) {
-            EvalFlow::Value(v) => self.null_tested(v),
-            other => return other,
+        let EvalSite { file, cid, .. } = site;
+        let by_ref = capture.is_some_and(|c| c.is_ptr);
+        let (cv, held) = match self.eval_operand((file, cid), frame, cond, by_ref, None) {
+            Ok((v, held)) => (self.null_tested(v), held),
+            Err(flow) => return flow,
         };
         if !self.check_condition(file, cond, cv.ty, capture, else_capture) {
             return EvalFlow::Err;
@@ -641,23 +694,25 @@ impl Sema {
             ComptimeVal::ErrorUnion(r) => Some(r.is_ok()),
             _ => None,
         };
-        let captured = self.typed_capture(capture, payload);
+        let place = self.types.payload_place(held.attrs, cv.ty);
+        let captured = self.typed_capture(capture, payload, place);
         let body = (known != Some(false)).then_some((body, cont, captured.into_iter().collect()));
-        let failed = self.typed_capture(else_capture, failure);
+        let failed = self.typed_capture(else_capture, failure, PlaceAttrs::CONSTANT);
         let end = (known != Some(true)).then_some((else_expr, failed));
-        self.typeof_loop((file, cid), frame, label, body, end, target_ty)
+        self.typeof_loop(site, frame, label, body, end, target_ty)
     }
 
     /// `typeof_while` for a `for`.
     pub(super) fn typeof_for(
         &mut self,
-        (file, cid): (FileId, ContainerId),
+        site: EvalSite,
         frame: &mut EvalFrame,
         label: Option<&str>,
         (inputs, captures, body): (&[ForInput], &[Capture], ExprId),
         else_expr: Option<ExprId>,
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
+        let EvalSite { file, cid, .. } = site;
         let mut captured = Vec::new();
         for (input, cap) in inputs.iter().zip(captures) {
             let operand = match input {
@@ -675,32 +730,19 @@ impl Sema {
                     self.list_elem_ty(v.ty).unwrap_or(TypeId::VOID)
                 }
             };
-            let binding = self.typed_capture(Some(cap), ty);
-            captured.extend(binding.map(|(name, mut elem)| {
-                if cap.is_ptr {
-                    let attrs = self.types.pointee_place(v.ty).unwrap_or_default();
-                    let place = self.types.elem_place(attrs, ty, None);
-                    elem.ty = self.types.place_ptr(ty, place);
-                }
-                (name, elem)
-            }));
+            let attrs = self.types.pointee_place(v.ty).unwrap_or_default();
+            let place = self.types.elem_place(attrs, ty, None);
+            captured.extend(self.typed_capture(Some(cap), ty, place));
         }
         let body = Some((body, None, captured));
-        self.typeof_loop(
-            (file, cid),
-            frame,
-            label,
-            body,
-            Some((else_expr, None)),
-            target_ty,
-        )
+        self.typeof_loop(site, frame, label, body, Some((else_expr, None)), target_ty)
     }
 
     /// The type of a loop: of the `break`s in its body, unless that is never
     /// entered, and of its end, unless it has none.
     fn typeof_loop(
         &mut self,
-        (file, cid): (FileId, ContainerId),
+        EvalSite { file, cid, span }: EvalSite,
         frame: &mut EvalFrame,
         label: Option<&str>,
         body: Option<(ExprId, Option<ExprId>, Vec<TypedBinding>)>,
@@ -720,35 +762,37 @@ impl Sema {
                 flows = self.typed_branch(file, frame, cont, flow, &mut unused);
             }
         }
-        let mut peers = frame.leave().map(|x| x.peers).unwrap_or_default();
+        let mut results = frame.leave().map(|x| x.results).unwrap_or_default();
         if let Err(stop) = flows {
             return stop;
         }
+        let rl = ResultLoc::of(target_ty);
         match end {
             Some((Some(e), failed)) => {
-                let rl = ResultLoc::of(target_ty);
                 let flow = self.eval_branch((file, cid), frame, failed, e, &rl);
-                if let Err(stop) = self.typed_branch(file, frame, e, flow, &mut peers) {
+                if let Err(stop) = self.typed_branch(file, frame, e, flow, &mut results) {
                     return stop;
                 }
             }
-            Some((None, _)) => peers.push(Peer::typed(TypeId::VOID, None)),
+            Some((None, _)) => {
+                results.push((TypedComptime::new(TypeId::VOID, ComptimeVal::Void), None))
+            }
             None => {}
         }
-        self.typed_peers(file, &peers)
+        self.typed_results(file, (span, Some(span)), results, &rl)
     }
 
     /// The type of a `switch` in an `@TypeOf` operand, on an operand `cond`
     /// that only the run time knows: the peer type of its prongs.
     fn typeof_prongs(
         &mut self,
-        (file, cid): (FileId, ContainerId),
+        EvalSite { file, cid, span }: EvalSite,
         frame: &mut EvalFrame,
         (prongs, checked): (&[SwitchProng], &[CheckedProng]),
         cond: &TypedComptime,
         rl: &ResultLoc,
     ) -> EvalFlow {
-        let mut peers = Vec::new();
+        let mut results = Vec::new();
         for (index, prong) in prongs.iter().enumerate() {
             let named = |c: &&Capture| c.name != "_";
             for operand in self.prong_operands(file, cond.ty, (prongs, checked), index) {
@@ -771,12 +815,12 @@ impl Sema {
                     captured.push((cap.name.clone(), tag));
                 }
                 let flow = self.eval_branch((file, cid), frame, captured, prong.body, rl);
-                if let Err(stop) = self.typed_branch(file, frame, prong.body, flow, &mut peers) {
+                if let Err(stop) = self.typed_branch(file, frame, prong.body, flow, &mut results) {
                     return stop;
                 }
             }
         }
-        self.typed_peers(file, &peers)
+        self.typed_results(file, (span, Some(span)), results, rl)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1106,8 +1150,8 @@ impl Sema {
         if frame.mode.type_only && matches!(cur_cond.val, ComptimeVal::RuntimeValue) {
             frame.enter(label, false);
             let arms = (prongs, checked.as_slice());
-            let flow = self.typeof_prongs((file, cid), frame, arms, &cur_cond, rl);
-            return self.with_breaks(file, frame, cond_expr, flow);
+            let flow = self.typeof_prongs(site, frame, arms, &cur_cond, rl);
+            return self.with_breaks(file, frame, cond_expr, flow, rl);
         }
         let arms = (prongs, checked.as_slice());
         let Some(label) = label else {
@@ -1128,7 +1172,8 @@ impl Sema {
             by_ref,
             held: None,
         });
-        self.comptime_blocks.push((String::from(label), rl.clone()));
+        self.comptime_exits
+            .push(ComptimeExit::of(Some(label), false, rl));
         let res = loop {
             let flow =
                 self.eval_switch_prongs((file, cid), frame, cond_expr, held, arms, cur_cond, rl);
@@ -1153,7 +1198,7 @@ impl Sema {
                 other => break other,
             }
         };
-        self.comptime_blocks.pop();
+        self.comptime_exits.pop();
         self.comptime_switches.pop();
         res
     }
@@ -1260,10 +1305,7 @@ impl Sema {
             (Some(ComptimePathStep::Field(i)), TypeKind::Union(_)) => {
                 self.types.field_place(held.attrs, holder, i)
             }
-            (Some(ComptimePathStep::Payload), _) => PlaceAttrs {
-                align: None,
-                ..held.attrs
-            },
+            (Some(ComptimePathStep::Payload), _) => self.types.payload_place(held.attrs, holder),
             _ => held.attrs,
         };
         let pty = self.types.place_ptr(ty, attrs);

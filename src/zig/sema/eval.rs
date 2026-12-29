@@ -14,7 +14,7 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::layout::LayoutReason;
-use super::{CallSite, DeclBinding, EvalSite, Peer, ResultLoc, Sema};
+use super::{CallSite, ComptimeExit, DeclBinding, EvalSite, ResultLoc, Sema};
 use crate::badc_codegen::bigint::BigInt;
 
 mod calls;
@@ -37,6 +37,14 @@ type SlotPlace = (u32, Vec<ComptimePathStep>, TypeId, PlaceAttrs);
 fn in_bounds(idx: usize, len: u64, sentinel: Option<Sentinel>) -> bool {
     let idx = idx as u64;
     idx < len || (idx == len && sentinel.is_some())
+}
+
+/// Where a loop's `break` operands go: a loop that is a statement has no result.
+fn loop_result(is_statement: bool, rl: &ResultLoc) -> ResultLoc {
+    match is_statement {
+        true => ResultLoc::None,
+        false => rl.clone(),
+    }
 }
 
 /// The allocation a comptime pointer points into.
@@ -158,11 +166,14 @@ pub(crate) struct EvalFrame {
     exits: Vec<TypedExit>,
 }
 
+/// A value that a branch of an `@TypeOf` operand gives, and where it does.
+type TypedResult = (TypedComptime, Option<Span>);
+
 /// What `break`s leave in an `@TypeOf` operand, and the values they give it.
 pub(super) struct TypedExit {
     pub(super) label: Option<String>,
     pub(super) is_loop: bool,
-    pub(super) peers: Vec<Peer>,
+    pub(super) results: Vec<TypedResult>,
 }
 
 impl EvalFrame {
@@ -199,7 +210,7 @@ impl EvalFrame {
             self.exits.push(TypedExit {
                 label: label.map(String::from),
                 is_loop,
-                peers: Vec::new(),
+                results: Vec::new(),
             });
         }
     }
@@ -1109,11 +1120,12 @@ impl Sema {
                 label: Some(label),
                 stmts,
             } => {
-                self.comptime_blocks.push((label.name.clone(), rl.clone()));
+                self.comptime_exits
+                    .push(ComptimeExit::of(Some(&label.name), false, rl));
                 frame.enter(Some(&label.name), false);
                 let flow = self.eval_comptime_block(file, cid, frame, Some(&label.name), &stmts);
-                self.comptime_blocks.pop();
-                self.with_breaks(file, frame, expr_id, flow)
+                self.comptime_exits.pop();
+                self.with_breaks(file, frame, expr_id, flow, rl)
             }
             ExprKind::Block { label: None, stmts } => {
                 self.eval_comptime_block(file, cid, frame, None, &stmts)
@@ -1125,8 +1137,7 @@ impl Sema {
                 else_capture,
                 else_expr,
             } => self.eval_comptime_if(
-                file,
-                cid,
+                EvalSite { file, cid, span },
                 frame,
                 cond,
                 capture.as_ref(),
@@ -1144,14 +1155,21 @@ impl Sema {
                 body,
                 else_capture,
                 else_expr,
-            } if frame.mode.type_only => self.typeof_while(
-                (file, cid),
-                frame,
-                Label::name_of(&label),
-                (cond, capture.as_ref(), cont, body),
-                (else_expr, else_capture.as_ref()),
-                target_ty.filter(|_| !is_statement),
-            ),
+            } if frame.mode.type_only => {
+                let exit =
+                    ComptimeExit::of(Label::name_of(&label), true, &loop_result(is_statement, rl));
+                self.comptime_exits.push(exit);
+                let flow = self.typeof_while(
+                    EvalSite { file, cid, span },
+                    frame,
+                    Label::name_of(&label),
+                    (cond, capture.as_ref(), cont, body),
+                    (else_expr, else_capture.as_ref()),
+                    target_ty.filter(|_| !is_statement),
+                );
+                self.comptime_exits.pop();
+                flow
+            }
             ExprKind::For {
                 label,
                 is_inline: false,
@@ -1159,14 +1177,21 @@ impl Sema {
                 captures,
                 body,
                 else_expr,
-            } if frame.mode.type_only => self.typeof_for(
-                (file, cid),
-                frame,
-                Label::name_of(&label),
-                (&inputs, &captures, body),
-                else_expr,
-                target_ty.filter(|_| !is_statement),
-            ),
+            } if frame.mode.type_only => {
+                let exit =
+                    ComptimeExit::of(Label::name_of(&label), true, &loop_result(is_statement, rl));
+                self.comptime_exits.push(exit);
+                let flow = self.typeof_for(
+                    EvalSite { file, cid, span },
+                    frame,
+                    Label::name_of(&label),
+                    (&inputs, &captures, body),
+                    else_expr,
+                    target_ty.filter(|_| !is_statement),
+                );
+                self.comptime_exits.pop();
+                flow
+            }
             ExprKind::While {
                 label,
                 cond,
@@ -1177,6 +1202,9 @@ impl Sema {
                 else_expr,
                 ..
             } => {
+                let exit =
+                    ComptimeExit::of(Label::name_of(&label), true, &loop_result(is_statement, rl));
+                self.comptime_exits.push(exit);
                 let flow = self.eval_comptime_while(
                     file,
                     cid,
@@ -1191,6 +1219,7 @@ impl Sema {
                     target_ty,
                     is_statement,
                 );
+                self.comptime_exits.pop();
                 loop_flow(flow, Label::name_of(&label))
             }
             ExprKind::For {
@@ -1201,6 +1230,9 @@ impl Sema {
                 else_expr,
                 ..
             } => {
+                let exit =
+                    ComptimeExit::of(Label::name_of(&label), true, &loop_result(is_statement, rl));
+                self.comptime_exits.push(exit);
                 let flow = self.eval_comptime_for(
                     file,
                     cid,
@@ -1213,6 +1245,7 @@ impl Sema {
                     target_ty,
                     is_statement,
                 );
+                self.comptime_exits.pop();
                 loop_flow(flow, Label::name_of(&label))
             }
             ExprKind::Switch {
@@ -1249,9 +1282,8 @@ impl Sema {
                 EvalFlow::Return(self.returned(file, at, frame, v))
             }
             ExprKind::Break { label, value } => {
-                let block = (self.comptime_blocks.iter())
-                    .rfind(|(l, _)| label.as_deref() == Some(l.as_str()));
-                let result = block.map_or(ResultLoc::None, |(_, rl)| rl.clone());
+                let left = (self.comptime_exits.iter()).rfind(|x| x.is_left_by(label.as_deref()));
+                let result = left.map_or(ResultLoc::None, |x| x.rl.clone());
                 let v = match value {
                     Some(e) => match self.eval_flow_in(file, cid, frame, e, &result, false) {
                         EvalFlow::Value(v) => v,

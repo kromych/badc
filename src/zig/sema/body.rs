@@ -2075,7 +2075,7 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
         if breaks > 1 && self.sema.comptime_only(bty) {
-            self.err_runtime_merge(bty, span, None);
+            self.sema.err_runtime_merge(self.file, bty, span, None);
         }
         if let Some(id) = lid
             && bty != TypeId::VOID

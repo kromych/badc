@@ -747,11 +747,11 @@ impl Sema {
     pub(super) fn analyze_fn_body(&mut self, pending: PendingFnBody) {
         let outer = core::mem::replace(&mut self.call_stack, pending.callers.clone());
         let switches = core::mem::take(&mut self.comptime_switches);
-        let blocks = core::mem::take(&mut self.comptime_blocks);
+        let blocks = core::mem::take(&mut self.comptime_exits);
         let inferred = self.open_inferred_set(pending.fn_id, pending.ret_ty);
         self.branch_scope(|s| s.analyze_fn_body_in(pending));
         self.close_inferred_set(inferred);
-        (self.comptime_switches, self.comptime_blocks) = (switches, blocks);
+        (self.comptime_switches, self.comptime_exits) = (switches, blocks);
         self.call_stack = outer;
     }
 

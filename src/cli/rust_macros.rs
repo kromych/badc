@@ -398,16 +398,21 @@ impl Job {
         let result = result.map_err(|e| failed("run the compiler", e))?;
         if !result.status.success() {
             let _ = std::fs::remove_file(&output);
-            let messages = String::from_utf8_lossy(&result.stderr);
-            return Err(format!(
-                "the crate does not compile:\n{}",
-                messages.trim_end()
-            ));
+            return Err(failure(&result));
         }
         match std::fs::rename(&output, &self.program) {
             Err(e) if !self.program.is_file() => Err(failed("store the program", e)),
             _ => Ok(self.program),
         }
+    }
+}
+
+/// Why the compiler did not make the program. If the system ended it, it says nothing itself.
+fn failure(compiler: &std::process::Output) -> String {
+    let messages = String::from_utf8_lossy(&compiler.stderr);
+    match messages.trim_end() {
+        "" => format!("the compiler of its crate ended with {}", compiler.status),
+        messages => format!("the crate does not compile:\n{messages}"),
     }
 }
 
@@ -673,5 +678,30 @@ impl Drop for Runner {
     fn drop(&mut self) {
         // What the macros have printed is for the user.
         let _ = std::io::stderr().write_all(&self.finish().1);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
+
+    #[test]
+    fn a_compiler_that_the_system_ended_is_named_by_its_status() {
+        let ended = |status, stderr: &str| {
+            super::failure(&Output {
+                status: ExitStatus::from_raw(status),
+                stdout: Vec::new(),
+                stderr: stderr.into(),
+            })
+        };
+        assert_eq!(
+            ended(9, ""),
+            "the compiler of its crate ended with signal: 9 (SIGKILL)"
+        );
+        assert_eq!(
+            ended(1 << 8, "a.rs:1:1: error: no\n"),
+            "the crate does not compile:\na.rs:1:1: error: no"
+        );
     }
 }

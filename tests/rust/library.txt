@@ -3583,3 +3583,11 @@ true
 true
 "DynMetadata(\n        "
 true
+== the intrinsics need a feature, but for those with a stable name of their own
+fn main() {
+    let (from, mut to) = ([1u8, 2], [0u8; 2]);
+    unsafe { std::intrinsics::copy_nonoverlapping(from.as_ptr(), to.as_mut_ptr(), 2) };
+    println!("{to:?} {}", std::intrinsics::likely(true));
+}
+-- error
+4:27 use of unstable library feature `core_intrinsics`

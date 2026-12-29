@@ -712,14 +712,14 @@ def check_variance(compilers: Compilers, docs: Path) -> list[str]:
 
 
 def documented_items(docs: Path) -> list[str]:
-    """The paths of the items of std that a path can name. Vector types and functions, which are
-    many, and macros have marks of another kind."""
+    """The paths of the items of std that a path can name. Vector functions, which are many, and
+    macros have marks of another kind."""
     kinds = {"struct", "enum", "union", "trait", "traitalias", "fn", "constant", "static", "type"}
     paths = set()
     for page in (docs / "std").rglob("*.html"):
         kind, _, name = page.name.removesuffix(".html").partition(".")
         module = page.parent.relative_to(docs).parts
-        if (kind in kinds or kind == "index") and not {"arch", "simd", "intrinsics"} & set(module):
+        if (kind in kinds or kind == "index") and "arch" not in module:
             paths.add("::".join([*module, name]).removesuffix("::"))
     return sorted(paths - {"std"})
 
@@ -736,7 +736,8 @@ def check_unstable(compilers: Compilers, docs: Path) -> list[str]:
     unstable = [items[n - 1] for n, why in sorted(refused.items()) if "unstable library feature" in why]
     imports(unstable)
     known = errors_at(compilers.ours(source).stderr, source)
-    accepted = [path for n, path in enumerate(unstable, 1) if n not in known]
+    # A module with functions that need no feature: badc takes its name, and checks those in it.
+    accepted = [path for n, path in enumerate(unstable, 1) if n not in known and path != "std::intrinsics"]
     print(f"unstable: {len(items)} items, {len(unstable)} need a feature, {len(accepted)} not with badc")
     return [f"unstable: {path}" for path in accepted]
 

@@ -1986,30 +1986,40 @@ pub mod hint {
 
 pub mod intrinsics {
     /// Whether the primary crate checks the overflow of integers.
+    #[unstable(feature = "core_intrinsics")]
     #[rustc_intrinsic]
     pub const fn overflow_checks() -> bool;
     /// Takes the next argument from the list.
+    #[unstable(feature = "core_intrinsics")]
     #[rustc_intrinsic]
     pub unsafe fn va_arg<T: crate::ffi::VaArgSafe>(ap: &mut crate::ffi::VaList<'_>) -> T;
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const fn likely(b: bool) -> bool { b }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const fn unlikely(b: bool) -> bool { b }
+    #[unstable(feature = "core_intrinsics")]
     #[cold]
     #[inline]
     pub const fn cold_path() {}
     /// The interpreter for constants reports `false`.
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const unsafe fn assume(_b: bool) {}
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const fn black_box<T>(dummy: T) -> T { dummy }
+    #[unstable(feature = "core_intrinsics")]
     #[rustc_intrinsic]
     pub fn abort() -> !;
+    #[unstable(feature = "core_intrinsics")]
     #[rustc_intrinsic]
     pub const unsafe fn unreachable() -> !;
     /// Whether the function is one that checks the demands on its caller.
     #[rustc_intrinsic]
     pub(crate) const fn __is_checked() -> bool;
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const fn select_unpredictable<T>(b: bool, true_val: T, false_val: T) -> T {
         if b { true_val } else { false_val }
@@ -2026,66 +2036,85 @@ pub mod intrinsics {
     pub unsafe fn write_bytes<T>(dst: *mut T, val: u8, count: usize) {
         unsafe { crate::ptr::write_bytes(dst, val, count) }
     }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     #[rustc_promotable]
     pub const fn size_of<T>() -> usize {
         crate::mem::size_of::<T>()
     }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     #[rustc_promotable]
     pub const fn align_of<T>() -> usize {
         crate::mem::align_of::<T>()
     }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const fn needs_drop<T: ?Sized>() -> bool {
         crate::mem::needs_drop::<T>()
     }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const fn forget<T>(arg: T) {
         crate::mem::forget(arg)
     }
     pub use crate::mem::transmute;
+    #[unstable(feature = "core_intrinsics")]
     #[rustc_intrinsic]
     pub const unsafe fn transmute_unchecked<Src, Dst>(src: Src) -> Dst {
         let dst = unsafe { crate::ptr::read(&src as *const Src as *const Dst) };
         crate::mem::forget(src);
         dst
     }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const fn type_name<T: ?Sized>() -> &'static str {
         crate::any::type_name::<T>()
     }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const fn type_id<T: ?Sized + 'static>() -> crate::any::TypeId {
         crate::any::TypeId::of::<T>()
     }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     #[track_caller]
     pub const fn caller_location() -> &'static crate::panic::Location<'static> {
         crate::panic::Location::caller()
     }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const fn ptr_guaranteed_cmp<T>(ptr: *const T, other: *const T) -> u8 {
         if (ptr as usize) == (other as usize) { 1 } else { 0 }
     }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const unsafe fn unchecked_add<T: crate::ops::Add<Output = T>>(x: T, y: T) -> T { x + y }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const unsafe fn unchecked_sub<T: crate::ops::Sub<Output = T>>(x: T, y: T) -> T { x - y }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const unsafe fn unchecked_mul<T: crate::ops::Mul<Output = T>>(x: T, y: T) -> T { x * y }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const unsafe fn unchecked_div<T: crate::ops::Div<Output = T>>(x: T, y: T) -> T { x / y }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const unsafe fn unchecked_rem<T: crate::ops::Rem<Output = T>>(x: T, y: T) -> T { x % y }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const unsafe fn exact_div<T: crate::ops::Div<Output = T>>(x: T, y: T) -> T { x / y }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const fn wrapping_add<T: crate::ops::Add<Output = T>>(x: T, y: T) -> T { x + y }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const fn wrapping_sub<T: crate::ops::Sub<Output = T>>(x: T, y: T) -> T { x - y }
+    #[unstable(feature = "core_intrinsics")]
     #[inline]
     pub const fn wrapping_mul<T: crate::ops::Mul<Output = T>>(x: T, y: T) -> T { x * y }
+    #[unstable(feature = "core_intrinsics")]
     #[rustc_intrinsic]
     pub const fn discriminant_value<T>(
         _v: &T,

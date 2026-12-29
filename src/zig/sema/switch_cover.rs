@@ -3,10 +3,12 @@
 //! `else` handles some value.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Bound;
 
 use crate::zig::ast::{ExprId, ExprKind, StmtKind, SwitchCase, SwitchProng};
 use crate::zig::span::Span;
@@ -18,6 +20,47 @@ use super::comptime_val::{
 use super::eval::EvalEnv;
 use super::{EvalSite, Peer, Sema};
 use crate::badc_codegen::bigint::BigInt;
+
+/// The values that the items of a `switch` name: ranges that do not overlap, by
+/// their first value.
+#[derive(Default)]
+struct Covered(BTreeMap<BigInt, BigInt>);
+
+impl Covered {
+    /// A range that holds one of the values from `lo` to `hi`.
+    fn overlap(&self, lo: &BigInt, hi: &BigInt) -> Option<(&BigInt, &BigInt)> {
+        let below = (Bound::Unbounded, Bound::Included(hi));
+        (self.0.range::<BigInt, _>(below).next_back()).filter(|(_, end)| lo <= *end)
+    }
+
+    /// Adds the values from `lo` to `hi`, and says whether none was there.
+    fn add(&mut self, mut lo: BigInt, mut hi: BigInt) -> bool {
+        let mut is_new = true;
+        while let Some((a, b)) = self.overlap(&lo, &hi) {
+            let (a, b) = (a.clone(), b.clone());
+            self.0.remove(&a);
+            (lo, hi, is_new) = (lo.min(a), hi.max(b), false);
+        }
+        self.0.insert(lo, hi);
+        is_new
+    }
+
+    /// Whether they are all integers from `lo` to `hi`.
+    fn span(&self, (lo, hi): &(BigInt, BigInt)) -> bool {
+        let one = BigInt::from_i128(1);
+        let mut next = lo.clone();
+        for (a, b) in &self.0 {
+            if *a > next {
+                return false;
+            }
+            if b >= hi {
+                return true;
+            }
+            next = next.max(b.add(&one));
+        }
+        false
+    }
+}
 
 /// The values a `switch` operand type takes, as the validation sees them.
 enum Domain {
@@ -71,7 +114,7 @@ impl Sema {
             return Vec::new();
         };
         let domain = check.switch_domain(ty);
-        let mut covered = Vec::new();
+        let mut covered = Covered::default();
         let checked = prongs
             .iter()
             .map(|p| {
@@ -111,12 +154,11 @@ impl Sema {
                         }
                     };
                     if let Some((lo, hi)) = range {
-                        if matches!(domain, Domain::Ints(_) | Domain::Named(..)) {
-                            if covered.iter().any(|(a, b)| lo <= *b && *a <= hi) {
-                                let at = check.sema.expr_span(file, at);
-                                check.sema.err(file, at, "duplicate switch value");
-                            }
-                            covered.push((lo.clone(), hi.clone()));
+                        if matches!(domain, Domain::Ints(_) | Domain::Named(..))
+                            && !covered.add(lo.clone(), hi.clone())
+                        {
+                            let at = check.sema.expr_span(file, at);
+                            check.sema.err(file, at, "duplicate switch value");
                         }
                         arm.ranges.push((lo, hi));
                     }
@@ -158,7 +200,11 @@ impl Sema {
         };
         let tag_ty = u.tag_ty?;
         let named = |f: &UnionFieldInfo| tag_value(&self.types, tag_ty, f.tag()) == *tag;
-        let index = u.fields.iter().position(named)?;
+        // Tags count up from 0 unless the enum gives them values.
+        let counted = (tag.to_i128())
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|&i| u.fields.get(i).is_some_and(named));
+        let index = counted.or_else(|| u.fields.iter().position(named))?;
         let ty = u.fields[index].ty;
         Some(SelectedField { index, ty, at })
     }
@@ -386,7 +432,7 @@ impl SwitchCheck<'_> {
         ty: TypeId,
         domain: Domain,
         prongs: &[SwitchProng],
-        covered: &[(BigInt, BigInt)],
+        covered: &Covered,
         span: Span,
     ) {
         let else_prong = prongs.iter().find(|p| p.is_else);
@@ -421,7 +467,7 @@ impl SwitchCheck<'_> {
                 }
                 let open = open && !union;
                 let missing: Vec<(Span, String)> = (names.iter())
-                    .filter(|(v, _)| !covered.iter().any(|(lo, hi)| lo <= v && v <= hi))
+                    .filter(|(v, _)| covered.overlap(v, v).is_none())
                     .map(|(_, n)| (span, format!("unhandled {what}: '{n}'")))
                     .collect();
                 match else_prong {
@@ -448,7 +494,7 @@ impl SwitchCheck<'_> {
                 }
             }
             Domain::Ints(bounds) => {
-                let spans = bounds.is_some_and(|b| ranges_span(covered, &b));
+                let spans = bounds.is_some_and(|b| covered.span(&b));
                 match else_prong {
                     Some(p) if spans => {
                         let msg = "unreachable else prong; all cases already handled";
@@ -538,22 +584,4 @@ impl SwitchCheck<'_> {
     fn type_name(&self, ty: TypeId) -> String {
         self.sema.types.type_name(ty)
     }
-}
-
-/// Whether `ranges` cover every integer from `lo` to `hi`.
-fn ranges_span(ranges: &[(BigInt, BigInt)], (lo, hi): &(BigInt, BigInt)) -> bool {
-    let mut sorted = ranges.to_vec();
-    sorted.sort_unstable();
-    let one = BigInt::from_i128(1);
-    let mut next = lo.clone();
-    for (a, b) in sorted {
-        if a > next {
-            return false;
-        }
-        if b >= *hi {
-            return true;
-        }
-        next = next.max(b.add(&one));
-    }
-    false
 }

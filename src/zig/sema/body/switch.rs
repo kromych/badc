@@ -492,6 +492,12 @@ impl<'a> FnAnalyzer<'a> {
         let Some(tag_ty) = u.tag_ty else {
             return false;
         };
+        if !complement && ranges.iter().all(|(lo, hi)| lo == hi) {
+            let at = Span::DUMMY;
+            let named = |(v, _): &(BigInt, BigInt)| self.sema.selected_field(cond_ty, v, at);
+            let mut fields = ranges.iter().filter_map(named).peekable();
+            return fields.peek().is_some() && fields.all(|f| no_possible_value(types, f.ty));
+        }
         let mut fields = u.fields.iter().filter(|f| {
             let v = tag_value(types, tag_ty, f.tag());
             ranges.iter().any(|(lo, hi)| *lo <= v && v <= *hi) != complement

@@ -55,7 +55,7 @@ impl Sema {
                 ComptimeVal::Undef => vec![ComptimeVal::Undef; st.fields.len()],
                 other => s.extract_val_list(other)?,
             };
-            (st.is_tuple && vals.len() == st.fields.len()).then_some((st.fields, vals))
+            (st.is_tuple && vals.len() == st.fields.len()).then_some((st.fields.clone(), vals))
         };
         let (lf, lvals) = fields_of(self, lv)?;
         let (fields, vals) = if op == BinaryOp::ArrayCat {
@@ -75,7 +75,7 @@ impl Sema {
         let ty = self.intern_tuple(fields);
         Some(EvalFlow::Value(TypedComptime::new(
             ty,
-            ComptimeVal::Struct(vals),
+            ComptimeVal::Struct(vals.into()),
         )))
     }
 
@@ -220,9 +220,9 @@ impl Sema {
         if matches!(base.val, ComptimeVal::RuntimeValue) {
             return EvalFlow::Value(TypedComptime::new(elem_ty, ComptimeVal::RuntimeValue));
         }
-        if let Some(elems) = self.extract_val_list(&base.val) {
+        if let Some(elems) = self.elems(&base.val) {
             if let Some(v) = elems.get(idx) {
-                return EvalFlow::Value(TypedComptime::new(elem_ty, v.clone()));
+                return EvalFlow::Value(TypedComptime::new(elem_ty, v));
             }
             // Sentinel access at index == len.
             if idx == elems.len() {
@@ -408,7 +408,7 @@ impl Sema {
                 _ => None,
             };
             let ptr = ComptimePtr::Bytes {
-                bytes: bytes.get(lo..stop).unwrap_or(&[]).to_vec(),
+                bytes: bytes.get(lo..stop).unwrap_or(&[]).to_vec().into(),
                 offset: 0,
                 nul_terminated: sub_sentinel == Some(Sentinel::ZERO),
                 within,
@@ -427,7 +427,7 @@ impl Sema {
                 .types
                 .intern_array(sub.len() as u64, elem_ty, sub_sentinel);
             let ptr = ComptimePtr::Const {
-                val: Box::new(ComptimeVal::Array(sub)),
+                val: Box::new(ComptimeVal::Array(sub.into())),
                 ty: arr_ty,
             };
             return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));

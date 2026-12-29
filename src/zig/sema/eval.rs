@@ -52,7 +52,7 @@ fn loop_result(is_statement: bool, rl: &ResultLoc) -> ResultLoc {
 enum ComptimeAlloc {
     Slot(u32),
     Global(GlobalId),
-    Bytes(Vec<u8>),
+    Bytes(Shared<u8>),
     /// A pointer given by its address, as `@ptrFromInt` gives one.
     Address,
 }
@@ -589,7 +589,7 @@ impl Sema {
         elems: Vec<ComptimeVal>,
         by_ptr: bool,
     ) -> TypedComptime {
-        let val = ComptimeVal::Array(elems);
+        let val = ComptimeVal::Array(elems.into());
         if !by_ptr {
             return TypedComptime::new(arr_ty, val);
         }
@@ -854,7 +854,7 @@ impl Sema {
                 TypedComptime::new(
                     ptr_ty,
                     ComptimeVal::Ptr(ComptimePtr::Bytes {
-                        bytes,
+                        bytes: bytes.into(),
                         offset: 0,
                         nul_terminated: true,
                         within: None,
@@ -1522,10 +1522,16 @@ impl Sema {
             if elem_ty == TypeId::U8
                 && let Some(bytes) = base_val.val.as_bytes(&self.heap, &self.types)
             {
-                return EvalFlow::Value(TypedComptime::new(arr_ty, ComptimeVal::Bytes(bytes)));
+                return EvalFlow::Value(TypedComptime::new(
+                    arr_ty,
+                    ComptimeVal::Bytes(bytes.into()),
+                ));
             }
             if let Some(elems) = self.extract_val_list(&base_val.val) {
-                return EvalFlow::Value(TypedComptime::new(arr_ty, ComptimeVal::Array(elems)));
+                return EvalFlow::Value(TypedComptime::new(
+                    arr_ty,
+                    ComptimeVal::Array(elems.into()),
+                ));
             }
             return EvalFlow::Err;
         }
@@ -1706,7 +1712,7 @@ impl Sema {
                 };
                 elems.push(v);
             }
-            return EvalFlow::Value(TypedComptime::new(arr_ty, ComptimeVal::Array(elems)));
+            return EvalFlow::Value(TypedComptime::new(arr_ty, ComptimeVal::Array(elems.into())));
         }
 
         let explicit_ty = if let Some(te) = ty_expr {
@@ -1783,7 +1789,10 @@ impl Sema {
                         self.report_missing_fields(file, span, s.is_tuple, &missing);
                         return EvalFlow::Err;
                     }
-                    return EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Struct(vals)));
+                    return EvalFlow::Value(TypedComptime::new(
+                        ty,
+                        ComptimeVal::Struct(vals.into()),
+                    ));
                 }
                 TypeKind::Union(u) => {
                     let Some((idx, value)) = self.union_init_field(file, span, ty, fields) else {
@@ -1816,7 +1825,10 @@ impl Sema {
                             elems.push(v);
                         }
                     }
-                    return EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Array(elems)));
+                    return EvalFlow::Value(TypedComptime::new(
+                        ty,
+                        ComptimeVal::Array(elems.into()),
+                    ));
                 }
                 TypeKind::Vector(vinfo) => {
                     let mut elems = Vec::with_capacity(fields.len());
@@ -1833,7 +1845,10 @@ impl Sema {
                             elems.push(v);
                         }
                     }
-                    return EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Vector(elems)));
+                    return EvalFlow::Value(TypedComptime::new(
+                        ty,
+                        ComptimeVal::Vector(elems.into()),
+                    ));
                 }
                 TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
                     // Coerce `.{ e0, e1 }` to slice `[]const T` if targeted directly
@@ -1856,7 +1871,7 @@ impl Sema {
                         ty,
                         ComptimeVal::Slice {
                             ptr: ComptimePtr::Const {
-                                val: Box::new(ComptimeVal::Array(elems)),
+                                val: Box::new(ComptimeVal::Array(elems.into())),
                                 ty: arr_ty,
                             },
                             len,
@@ -1907,7 +1922,7 @@ impl Sema {
         } else {
             self.intern_anon_struct(site, sfields)
         };
-        EvalFlow::Value(TypedComptime::new(sty, ComptimeVal::Struct(vals)))
+        EvalFlow::Value(TypedComptime::new(sty, ComptimeVal::Struct(vals.into())))
     }
 }
 

@@ -471,9 +471,9 @@ impl Sema {
                             return TypedComptime::new(
                                 dst_ty,
                                 ComptimeVal::Ptr(ComptimePtr::Const {
-                                    val: alloc::boxed::Box::new(ComptimeVal::Array(alloc::vec![
-                                        *val
-                                    ])),
+                                    val: alloc::boxed::Box::new(ComptimeVal::Array(
+                                        alloc::vec![*val].into(),
+                                    )),
                                     ty: dp.child,
                                 }),
                             );
@@ -582,7 +582,7 @@ impl Sema {
                             out_vals.push(comptime_val::default_undef_val(&self.types, df.ty));
                         }
                     }
-                    return TypedComptime::new(dst_ty, ComptimeVal::Struct(out_vals));
+                    return TypedComptime::new(dst_ty, ComptimeVal::Struct(out_vals.into()));
                 }
             }
             TypeKind::Array(a) => {
@@ -609,7 +609,7 @@ impl Sema {
                                 .val
                         })
                         .collect();
-                    return TypedComptime::new(dst_ty, ComptimeVal::Array(coerced));
+                    return TypedComptime::new(dst_ty, ComptimeVal::Array(coerced.into()));
                 }
             }
             TypeKind::Vector(v) => {
@@ -643,7 +643,7 @@ impl Sema {
                                 .val
                         })
                         .collect();
-                    return TypedComptime::new(dst_ty, ComptimeVal::Vector(coerced));
+                    return TypedComptime::new(dst_ty, ComptimeVal::Vector(coerced.into()));
                 }
                 return TypedComptime::new(dst_ty, src_val);
             }

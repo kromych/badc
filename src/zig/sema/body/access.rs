@@ -1300,10 +1300,11 @@ impl<'a> FnAnalyzer<'a> {
             && let Some(v) = self
                 .bound_constant(base)
                 .or_else(|| self.constant_operand(&b))
-            && (required || !v.val.refs_comptime_var(&self.sema.heap))
+            && (required || !v.val.points_to_comptime_var(&self.sema.heap))
             && let super::super::eval::EvalFlow::Value(cv) =
                 self.sema.eval_comptime_index(self.file, span, v, i)
             && !cv.val.holds_runtime()
+            && (required || !cv.val.refs_comptime_var(&self.sema.heap))
         {
             return Fixed(cv);
         }

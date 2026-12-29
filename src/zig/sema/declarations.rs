@@ -667,13 +667,13 @@ impl Sema {
                 };
                 fields.push(v);
             }
-            vals.push(ComptimeVal::Struct(fields));
+            vals.push(ComptimeVal::Struct(fields.into()));
         }
         let arr_ty = self.types.intern_array(vals.len() as u64, test_fn_ty, None);
         let val = ComptimeVal::Slice {
             len: vals.len(),
             ptr: ComptimePtr::Const {
-                val: Box::new(ComptimeVal::Array(vals)),
+                val: Box::new(ComptimeVal::Array(vals.into())),
                 ty: arr_ty,
             },
         };

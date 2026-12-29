@@ -9,6 +9,7 @@ use crate::zig::span::Span;
 use crate::zig::types::*;
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -37,7 +38,7 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The tuple type `src` and the element type of `dst`, an array or vector
     /// of as many elements as `src` has fields.
-    fn tuple_to_array(&self, src: TypeId, dst: TypeId) -> Option<(StructInfo, TypeId, bool)> {
+    fn tuple_to_array(&self, src: TypeId, dst: TypeId) -> Option<(Rc<StructInfo>, TypeId, bool)> {
         let TypeKind::Struct(s) = self.sema.types.get(src) else {
             return None;
         };
@@ -128,7 +129,7 @@ impl<'a> FnAnalyzer<'a> {
             .collect();
         let ptr = match known {
             Some(vals) => {
-                let tuple = TypedComptime::new(sp.child, ComptimeVal::Struct(vals));
+                let tuple = TypedComptime::new(sp.child, ComptimeVal::Struct(vals.into()));
                 let a = self.sema.coerce_comptime(self.file, span, tuple, arr);
                 let ptr = ComptimePtr::Const {
                     val: Box::new(a.val),
@@ -190,7 +191,7 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         expr: HirExpr,
         dst_ty: TypeId,
-        (s, elem, vector): (StructInfo, TypeId, bool),
+        (s, elem, vector): (Rc<StructInfo>, TypeId, bool),
     ) -> HirExpr {
         let (span, src_ty) = (expr.span, expr.ty);
         let tmp = self.alloc_local(String::from("__tuple"), src_ty, false, None, span);

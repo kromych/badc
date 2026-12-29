@@ -2,6 +2,7 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -392,9 +393,9 @@ pub enum TypeKind {
         payload: TypeId,
     },
     Fn(FnTypeInfo),
-    Struct(StructInfo),
-    Enum(EnumInfo),
-    Union(UnionInfo),
+    Struct(Rc<StructInfo>),
+    Enum(Rc<EnumInfo>),
+    Union(Rc<UnionInfo>),
     Opaque {
         name: String,
         container_id: Option<ContainerId>,
@@ -1217,19 +1218,19 @@ impl TypeTable {
 
     pub fn alloc_struct(&mut self, info: StructInfo) -> TypeId {
         let id = TypeId(self.types.len() as u32);
-        self.types.push(TypeKind::Struct(info));
+        self.types.push(TypeKind::Struct(Rc::new(info)));
         id
     }
 
     pub fn alloc_enum(&mut self, info: EnumInfo) -> TypeId {
         let id = TypeId(self.types.len() as u32);
-        self.types.push(TypeKind::Enum(info));
+        self.types.push(TypeKind::Enum(Rc::new(info)));
         id
     }
 
     pub fn alloc_union(&mut self, info: UnionInfo) -> TypeId {
         let id = TypeId(self.types.len() as u32);
-        self.types.push(TypeKind::Union(info));
+        self.types.push(TypeKind::Union(Rc::new(info)));
         id
     }
 

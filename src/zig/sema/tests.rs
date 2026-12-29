@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 
 use crate::badc_codegen::target::Target;
 use crate::zig::hir::HirProgram;
+use crate::zig::sema::comptime_val::{ComptimeVal, Elems, Shared};
 use crate::zig::types::TypeId;
 use crate::zig::{
     BuildMode, FileId, LineMap, OutputMode, SemaConfig, SourceFile, ZigError, analyze, parse,
@@ -39,6 +40,26 @@ fn config() -> SemaConfig {
         main_module: None,
         upstream_std: false,
     }
+}
+
+/// A copy of a constant's elements costs nothing until one of the two is
+/// written, and its elements are read without a list of them.
+#[test]
+fn copies_of_a_list_share_it_until_a_write() {
+    let list: Shared<ComptimeVal> = (0..4).map(ComptimeVal::Int).collect();
+    let mut copy = list.clone();
+    assert!(core::ptr::eq(list.as_slice(), copy.as_slice()));
+    copy[1] = ComptimeVal::Undef;
+    assert!(matches!(
+        (&list[1], &copy[1]),
+        (ComptimeVal::Int(1), ComptimeVal::Undef)
+    ));
+
+    let part = Elems::of(list).part(1, 2);
+    assert_eq!(part.len(), 2);
+    assert!(matches!(part.get(1), Some(ComptimeVal::Int(2))));
+    assert!(part.get(2).is_none());
+    assert_eq!(Elems::of(Shared::from(vec![7u8])).part(3, 9).len(), 0);
 }
 
 #[test]

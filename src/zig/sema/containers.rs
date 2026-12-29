@@ -8,6 +8,7 @@ use super::{Sema, comptime_val, layout};
 use crate::badc_codegen::bigint::BigInt;
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -155,11 +156,11 @@ impl Sema {
         self.types.set_unresolved(ty, false);
         match self.types.get(ty).clone() {
             TypeKind::Struct(mut s) => {
-                self.lay_out_struct(&mut s);
+                self.lay_out_struct(Rc::make_mut(&mut s));
                 *self.types.get_mut(ty) = TypeKind::Struct(s);
             }
             TypeKind::Union(mut u) => {
-                self.lay_out_union(&mut u);
+                self.lay_out_union(Rc::make_mut(&mut u));
                 *self.types.get_mut(ty) = TypeKind::Union(u);
             }
             _ => {}
@@ -251,11 +252,11 @@ impl Sema {
         }
         match self.types.get(ty).clone() {
             TypeKind::Struct(mut s) => {
-                self.types.layout_struct(&mut s);
+                self.types.layout_struct(Rc::make_mut(&mut s));
                 *self.types.get_mut(ty) = TypeKind::Struct(s);
             }
             TypeKind::Union(mut u) => {
-                self.types.layout_union(&mut u);
+                self.types.layout_union(Rc::make_mut(&mut u));
                 *self.types.get_mut(ty) = TypeKind::Union(u);
             }
             _ => {}
@@ -283,7 +284,8 @@ impl Sema {
         let members = self.containers[cid.0 as usize].members.clone();
 
         match self.types.get(ty).clone() {
-            TypeKind::Struct(mut sinfo) => {
+            TypeKind::Struct(s) => {
+                let mut sinfo = StructInfo::clone(&s);
                 let mut fields = Vec::new();
                 let mut is_tuple = false;
                 let mut idx = 0usize;
@@ -357,9 +359,10 @@ impl Sema {
                     sinfo.backing_ty = self.eval_type_expr(file, cid, &BTreeMap::new(), e);
                 }
                 self.types.layout_struct(&mut sinfo);
-                *self.types.get_mut(ty) = TypeKind::Struct(sinfo);
+                *self.types.get_mut(ty) = TypeKind::Struct(Rc::new(sinfo));
             }
-            TypeKind::Enum(mut einfo) => {
+            TypeKind::Enum(e) => {
+                let mut einfo = EnumInfo::clone(&e);
                 let defs: Vec<&FieldDef> = (members.iter())
                     .filter_map(|m| match m {
                         ContainerMember::Field(f) => Some(f),
@@ -376,9 +379,10 @@ impl Sema {
                     };
                 }
                 einfo.fields = fields;
-                *self.types.get_mut(ty) = TypeKind::Enum(einfo);
+                *self.types.get_mut(ty) = TypeKind::Enum(Rc::new(einfo));
             }
-            TypeKind::Union(mut uinfo) => {
+            TypeKind::Union(u) => {
+                let mut uinfo = UnionInfo::clone(&u);
                 if let Some(tt) = uinfo.tag_ty {
                     self.ensure_type_laid_out(tt);
                 }
@@ -457,7 +461,7 @@ impl Sema {
                     uinfo.backing_ty = self.eval_type_expr(file, cid, &BTreeMap::new(), e);
                 }
                 self.types.layout_union(&mut uinfo);
-                *self.types.get_mut(ty) = TypeKind::Union(uinfo);
+                *self.types.get_mut(ty) = TypeKind::Union(Rc::new(uinfo));
             }
             _ => {}
         }

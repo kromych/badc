@@ -1809,7 +1809,7 @@ impl Sema {
             return gid;
         }
         let elems = self.extract_val_list(val).unwrap_or_default();
-        let arr_val = ComptimeVal::Array(elems);
+        let arr_val = ComptimeVal::Array(elems.into());
         let (bytes, relocs) = self.serialize_value(arr_ty, &arr_val, file, span);
         let gid = GlobalId(self.hir_globals.len() as u32);
         let align = self.align_of(elem_ty).max(1);
@@ -1875,7 +1875,7 @@ impl Sema {
                     self.ensure_container_fields(cid);
                 }
                 if let TypeKind::Struct(s2) = self.types.get(ty).clone() {
-                    for f in s2.fields {
+                    for f in &s2.fields {
                         if f.ty != ty {
                             self.ensure_type_fields_deep(f.ty);
                         }

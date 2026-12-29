@@ -56,7 +56,7 @@ impl Sema {
             (self.types.get(val.ty), &val.val)
             && op != UnaryOp::AddrOf
         {
-            return self.eval_unary_lanes(file, span, op, (vt.len, vt.child), elems.clone());
+            return self.eval_unary_lanes(file, span, op, (vt.len, vt.child), elems.to_vec());
         }
         match op {
             UnaryOp::Not => match val.val.as_bool() {
@@ -137,7 +137,7 @@ impl Sema {
             }
         }
         let ty = self.types.intern_vector(len, elem_ty);
-        EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Vector(out)))
+        EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Vector(out.into())))
     }
 
     /// A known count can fit `Log2Int` and still reach the bit width of a
@@ -713,11 +713,11 @@ impl Sema {
                     .types
                     .intern_array(ba.len() as u64, TypeId::U8, sentinel);
                 return EvalFlow::Value(if !by_ptr {
-                    TypedComptime::new(arr_ty, ComptimeVal::Bytes(ba))
+                    TypedComptime::new(arr_ty, ComptimeVal::Bytes(ba.into()))
                 } else if matches!(sentinel, None | Some(Sentinel::ZERO)) {
                     let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
                     let bytes = ComptimePtr::Bytes {
-                        bytes: ba,
+                        bytes: ba.into(),
                         offset: 0,
                         nul_terminated: sentinel.is_some(),
                         within: None,
@@ -887,7 +887,7 @@ impl Sema {
         let ty = self.types.intern_vector(len, elem_ty);
         Some(EvalFlow::Value(TypedComptime::new(
             ty,
-            ComptimeVal::Vector(out),
+            ComptimeVal::Vector(out.into()),
         )))
     }
 
@@ -1082,7 +1082,7 @@ impl Sema {
             }
             return Some(TypedComptime::new(
                 int_dst.unwrap_or(v.ty),
-                ComptimeVal::Vector(out),
+                ComptimeVal::Vector(out.into()),
             ));
         }
         let rty = if self.types.is_float(v.ty) {

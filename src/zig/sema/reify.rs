@@ -3,6 +3,7 @@
 //! result type the builtin declares, and attribute arguments are read by
 //! field name.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -206,10 +207,13 @@ impl Sema {
                 if let Some(t) = tag_ty {
                     self.ensure_type_laid_out(t);
                 }
-                let tag_fields = match tag_ty.map(|t| self.types.get(t).clone()) {
-                    Some(TypeKind::Enum(e)) => e.fields,
-                    _ => Vec::new(),
+                let tag_enum = match tag_ty.map(|t| self.types.get(t)) {
+                    Some(TypeKind::Enum(e)) => Some(e.clone()),
+                    _ => None,
                 };
+                let tags: BTreeMap<&str, &ComptimeVal> = (tag_enum.iter().flat_map(|e| &e.fields))
+                    .map(|f| (f.name.as_str(), f.value()))
+                    .collect();
                 let mut fields = Vec::with_capacity(names.len());
                 for (i, (name, fty)) in names.into_iter().zip(types).enumerate() {
                     let align = attrs
@@ -218,8 +222,8 @@ impl Sema {
                         .and_then(|(a, at)| self.named_field(at, a, "align"))
                         .and_then(|v| opt_int(&v))
                         .unwrap_or(0) as u64;
-                    let tag = (tag_fields.iter().find(|f| f.name == name))
-                        .map_or(ComptimeVal::Int(i as i128), |f| f.value().clone());
+                    let tag = (tags.get(name.as_str()).copied().cloned())
+                        .unwrap_or(ComptimeVal::Int(i as i128));
                     fields.push(UnionFieldInfo::new(name, fty, align, tag));
                 }
                 let shape = fields.iter().map(|f| (f.name.clone(), f.ty, f.align));

@@ -92,3 +92,14 @@ fn main() {
 }
 -- prints
 1 2 9 [5] 3 4 7
+== a keyword in the place of an expression
+fn main() {
+    let _x = in;
+}
+-- errors
+2:14 expected expression, found keyword `in`
+== a keyword in the place of a type
+fn f(_: where) {}
+fn main() {}
+-- errors
+1:9 expected type, found keyword `where`

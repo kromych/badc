@@ -375,8 +375,8 @@ pub fn parse_macro_rules_body(
                 Phase::Macro,
                 tokens[i].span,
                 format!(
-                    "expected macro rule matcher delimiter, found `{}`",
-                    tokens[i].kind.to_source_string()
+                    "expected macro rule matcher delimiter, found {}",
+                    tokens[i].description()
                 ),
             ));
         };
@@ -420,12 +420,9 @@ pub fn parse_macro_rules_body(
 
         if i < tokens.len() {
             if tokens[i].kind != *separator {
-                let (wanted, found) = (separator, &tokens[i].kind);
-                let message = format!(
-                    "expected `{}`, found `{}`",
-                    wanted.to_source_string(),
-                    found.to_source_string()
-                );
+                let wanted = separator.to_source_string();
+                let found = tokens[i].description();
+                let message = format!("expected `{wanted}`, found {found}");
                 return Err(RustError::new(Phase::Macro, tokens[i].span, message));
             }
             i += 1;
@@ -676,8 +673,8 @@ fn parse_rep_op(
             Phase::Macro,
             tokens[*i].span,
             format!(
-                "expected `*`, `+`, or `?` in macro repetition, found `{}`",
-                tokens[*i].kind.to_source_string()
+                "expected `*`, `+`, or `?` in macro repetition, found {}",
+                tokens[*i].description()
             ),
         )
     })?;

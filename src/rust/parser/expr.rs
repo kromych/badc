@@ -212,8 +212,8 @@ impl<'a> Parser<'a> {
                 Phase::Parse,
                 self.cur().span,
                 format!(
-                    "expected `;` or `}}` after expression, found `{}`",
-                    self.cur().kind.to_source_string()
+                    "expected `;` or `}}` after expression, found {}",
+                    self.cur().description()
                 ),
             ));
         }
@@ -1475,10 +1475,7 @@ impl<'a> Parser<'a> {
             _ => Err(RustError::new(
                 Phase::Parse,
                 self.cur().span,
-                format!(
-                    "expected expression, found `{}`",
-                    self.cur().kind.to_source_string()
-                ),
+                format!("expected expression, found {}", self.cur().description()),
             )),
         }
     }

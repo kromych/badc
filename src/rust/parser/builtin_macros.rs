@@ -244,8 +244,8 @@ impl Parser<'_> {
             if !is_index {
                 let token = sub.bump();
                 let TokenKind::Ident(name) = token.kind else {
-                    let found = token.kind.to_source_string();
-                    let message = format!("expected the name of a field, found `{found}`");
+                    let found = token.description();
+                    let message = format!("expected the name of a field, found {found}");
                     return Err(RustError::new(Phase::Macro, token.span, message));
                 };
                 fields.push((FieldName::Named(name), token.span));

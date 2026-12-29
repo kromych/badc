@@ -609,9 +609,9 @@ impl<'a> Parser<'a> {
                 Phase::Parse,
                 self.cur().span,
                 format!(
-                    "expected `{}`, found `{}`",
+                    "expected `{}`, found {}",
                     kind.to_source_string(),
-                    self.cur().kind.to_source_string()
+                    self.cur().description()
                 ),
             ))
         }
@@ -625,9 +625,9 @@ impl<'a> Parser<'a> {
                 Phase::Parse,
                 self.cur().span,
                 format!(
-                    "expected `{}`, found `{}`",
+                    "expected `{}`, found {}",
                     kw.as_str(),
-                    self.cur().kind.to_source_string()
+                    self.cur().description()
                 ),
             ))
         }
@@ -651,17 +651,7 @@ impl<'a> Parser<'a> {
 
     fn expected_ident(&self) -> RustError {
         let token = self.cur();
-        let text = token.kind.to_source_string();
-        let what = match &token.kind {
-            TokenKind::Ident(name) if name == "_" => "reserved identifier ",
-            TokenKind::Ident(name) if matches!(name.as_str(), "async" | "await" | "dyn") => {
-                "keyword "
-            }
-            TokenKind::Ident(_) => "reserved keyword ",
-            TokenKind::Kw(_) => "keyword ",
-            _ => "",
-        };
-        let message = format!("expected identifier, found {what}`{text}`");
+        let message = format!("expected identifier, found {}", token.description());
         RustError::new(Phase::Parse, token.span, message)
     }
 
@@ -797,10 +787,7 @@ impl<'a> Parser<'a> {
             return Err(RustError::new(
                 Phase::Parse,
                 open.span,
-                format!(
-                    "expected `(`, `[`, or `{{`, found `{}`",
-                    open.kind.to_source_string()
-                ),
+                format!("expected `(`, `[`, or `{{`, found {}", open.description()),
             ));
         };
         let unclosed = || RustError::new(Phase::Parse, open.span, "unclosed delimiter");

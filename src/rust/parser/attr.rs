@@ -351,8 +351,8 @@ impl Parser<'_> {
     pub(crate) fn parse_meta_item(&mut self) -> Result<MetaItem, RustError> {
         let item = MetaItem::parse(&mut self.cursor);
         item.map_err(|span| {
-            let found = self.cur().kind.to_source_string();
-            let message = format!("expected a meta item, found `{found}`");
+            let found = self.cur().description();
+            let message = format!("expected a meta item, found {found}");
             RustError::new(Phase::Parse, span, message)
         })
     }

@@ -350,11 +350,11 @@ impl<'a> Parser<'a> {
             let args = self.parse_path_args(&mut segs, style)?;
             return Ok(Head::Path(segs, args));
         }
-        let found = self.cur().kind.to_source_string();
+        let found = self.cur().description();
         Err(RustError::new(
             Phase::Parse,
             self.cur().span,
-            format!("expected pattern, found `{found}`"),
+            format!("expected pattern, found {found}"),
         ))
     }
 

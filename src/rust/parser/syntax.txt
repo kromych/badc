@@ -587,7 +587,7 @@ error: expected `;` or `}` after expression, found `<-`
 error: expected `;` or `}` after expression, found `assert_eq`
   30 fn main() { assert_eq!(1, 1) assert_eq!(2, 2) }
   52 #[cfg(any())] mod m { fn main() { assert_eq!(1, 1) assert_eq!(2, 2) } }
-error: expected `;` or `}` after expression, found `async`
+error: expected `;` or `}` after expression, found keyword `async`
   22 fn main() { async {} async {} }
   44 #[cfg(any())] mod m { fn main() { async {} async {} } }
 error: expected `;` or `}` after expression, found `b`
@@ -595,9 +595,9 @@ error: expected `;` or `}` after expression, found `b`
   66 macro_rules! b { () => { if true {} else {} } } fn main() { b!() b!(); }
   73 #[cfg(any())] mod m { macro_rules! b { () => { { } } } fn main() { b!() b!() } }
   88 #[cfg(any())] mod m { macro_rules! b { () => { if true {} else {} } } fn main() { b!() b!(); } }
-error: expected `;` or `}` after expression, found `fn`
+error: expected `;` or `}` after expression, found keyword `fn`
   18 fn f() { default fn g() {} }
-error: expected `;` or `}` after expression, found `let`
+error: expected `;` or `}` after expression, found keyword `let`
   30 fn main() { assert_eq!(1, 1) let x = 1; }
   51 macro_rules! b { () => { { } } } fn main() { b![] let x = 1; }
   52 #[cfg(any())] mod m { fn main() { assert_eq!(1, 1) let x = 1; } }
@@ -621,9 +621,9 @@ error: expected `;`, found `@`
    * #[cfg(any())] fn f() { let _ @ x = 1; }
    * #[cfg(any())] mod m { fn main() { let _ @ x = 1; } }
    * #[cfg(any())] mod m { fn main() { let Some(_) @ x = Some(1) else { return }; } }
-error: expected `;`, found `const`
+error: expected `;`, found keyword `const`
   30 fn f(x: u8) { let _ = &r#raw const x; }
-error: expected `;`, found `let`
+error: expected `;`, found keyword `let`
   36 fn main() { let x = loop { break } let y = 1; }
   58 #[cfg(any())] mod m { fn main() { let x = loop { break } let y = 1; } }
 error: expected `;`, found `{`
@@ -639,7 +639,7 @@ error: expected `fn`, found `;`
 error: expected `fn`, found `A`
   41 #[cfg(any())] unsafe extern "C" { const A: u8; }
   49 #[cfg(any())] mod m { unsafe extern "C" { const A: u8; } }
-error: expected `fn`, found `safe`
+error: expected `fn`, found `r#safe`
    * unsafe extern "C" { r#safe fn f(); }
 error: expected `{`, found `#`
   29 fn main() { if true {} else #[allow(unused)] {} }
@@ -657,7 +657,7 @@ error: expected expression, found `+`
   58 #[cfg(any())] mod m { fn main() { #[allow(unused)] { 1 } + 1; } }
    * #[cfg(any())] mod m { fn main() { let mut a = 1; a++; } }
   54 #[cfg(any())] mod m { fn main() { let a = 1; let b = ++a; } }
-error: expected expression, found `else`
+error: expected expression, found keyword `else`
   41 fn main() { if true {} #[allow(unused)] else {} }
   63 #[cfg(any())] mod m { fn main() { if true {} #[allow(unused)] else {} } }
 error: expected identifier, found `!`
@@ -733,28 +733,30 @@ error: expected item, found `<eof>`
    * #[cold]
    * #[must_use]
    * #[unsafe(no_mangle)]
-error: expected item, found `async`
+error: expected item, found keyword `async`
    1 async
+error: expected item, found `r#async`
    * r#async fn f() {}
-error: expected item, found `auto`
+error: expected item, found `r#auto`
    * r#auto trait T {}
-error: expected item, found `crate`
+error: expected item, found keyword `crate`
    * crate struct S;
-error: expected item, found `default`
+error: expected item, found `r#default`
    * struct S; trait T { fn f(); } impl T for S { r#default fn f() {} }
+error: expected item, found `default`
    1 default struct S;
-error: expected item, found `extern`
+error: expected item, found keyword `extern`
    * extern "C" unsafe fn f() {}
    * extern "C"
    * extern "Rust"
    * #[cfg(any())] mod m { extern "C" unsafe fn f() {} }
-error: expected item, found `macro_rules`
+error: expected item, found `r#macro_rules`
    * r#macro_rules! m { () => {} }
-error: expected item, found `pub`
+error: expected item, found keyword `pub`
    5 pub pub fn f() {}
-error: expected item, found `union`
+error: expected item, found `r#union`
    * r#union U { a: u8 }
-error: expected item, found `unsafe`
+error: expected item, found keyword `unsafe`
    * unsafe async fn f() {}
    * unsafe const fn f() {}
    1 unsafe
@@ -784,9 +786,9 @@ error: expected type, found `>`
    * fn f(x: impl Iterator<Item = >) {}
    * #[cfg(any())] fn f() { x::<Item = >(); }
    * #[cfg(any())] mod m { fn f(x: impl Iterator<Item = >) {} }
-error: expected type, found `mut`
+error: expected type, found keyword `mut`
   27 #[cfg(false)] type F = fn(mut (a, b): u8);
-error: expected type, found `unsafe`
+error: expected type, found keyword `unsafe`
    9 fn f(x: unsafe<'a> &'a u8) {}
   31 #[cfg(any())] mod m { fn f(x: unsafe<'a> &'a u8) {} }
 error: extern block is not supported in `trait`s or `impl`s

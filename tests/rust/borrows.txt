@@ -979,8 +979,8 @@ mod p7 { fn t() -> u8 { 1 } fn f() { { &t() } as *const u8; } }
 mod p8 { fn t() -> u8 { 1 } fn f() { if true { &t() } else { &2 }; } }
 mod p9 { fn t() -> u8 { 1 } fn f() { loop { break { &t() } }; } }
 fn main() {}
--- errors
-8:47 expected expression, found `as`
+-- errors unlike rustc
+8:47 expected expression, found keyword `as`
 == values of blocks, part 2
 #![allow(warnings)]
 mod p1 { fn t() -> u8 { 1 } fn f() { &{ &t() }; } }

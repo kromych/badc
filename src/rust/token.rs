@@ -361,11 +361,19 @@ impl Token {
 
     /// The token as messages name it.
     pub fn description(&self) -> String {
-        match &self.kind {
-            TokenKind::Kw(kw) => format!("keyword `{}`", kw.as_str()),
-            TokenKind::FragOpen(group) => format!("`{group}` metavariable"),
-            _ => format!("`{}`", self.to_source_string()),
-        }
+        let what = match &self.kind {
+            TokenKind::FragOpen(group) => return format!("`{group}` metavariable"),
+            TokenKind::Kw(Kw::DollarCrate) => "reserved identifier ",
+            TokenKind::Kw(_) => "keyword ",
+            TokenKind::Ident(_) if self.name().is_some() => "",
+            TokenKind::Ident(name) => match name.as_str() {
+                "_" => "reserved identifier ",
+                "async" | "await" | "dyn" => "keyword ",
+                _ => "reserved keyword ",
+            },
+            _ => "",
+        };
+        format!("{what}`{}`", self.to_source_string())
     }
 
     pub fn to_source_string(&self) -> String {

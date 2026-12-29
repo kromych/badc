@@ -90,7 +90,7 @@ impl<'a> Parser<'a> {
             let found = self.cur().kind.to_source_string();
             let message = match self.at_dyn() || self.at_kw(Kw::Impl) {
                 true => format!("`for<...>` expected after `{found}`, not before"),
-                false => format!("expected identifier, found `{found}`"),
+                false => format!("expected identifier, found {}", self.cur().description()),
             };
             return Err(RustError::new(Phase::Parse, start, message));
         }
@@ -334,10 +334,7 @@ impl<'a> Parser<'a> {
         Err(RustError::new(
             Phase::Parse,
             self.cur().span,
-            format!(
-                "expected type, found `{}`",
-                self.cur().kind.to_source_string()
-            ),
+            format!("expected type, found {}", self.cur().description()),
         ))
     }
 
@@ -888,8 +885,9 @@ impl<'a> Parser<'a> {
                     span: start.merge(end),
                 })
             }
-            kind => {
-                let message = format!("expected a constant, found `{}`", kind.to_source_string());
+            _ => {
+                let found = self.cur().description();
+                let message = format!("expected a constant, found {found}");
                 Err(RustError::new(Phase::Parse, start, message))
             }
         }

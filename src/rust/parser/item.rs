@@ -1059,10 +1059,7 @@ impl<'a> Parser<'a> {
         Err(RustError::new(
             Phase::Parse,
             self.cur().span,
-            format!(
-                "expected item, found `{}`",
-                self.cur().kind.to_source_string()
-            ),
+            format!("expected item, found {}", self.cur().description()),
         ))
     }
 

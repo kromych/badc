@@ -319,6 +319,18 @@ pub(crate) fn splat_cost(target: Target, lane: VecLane) -> i32 {
     }
 }
 
+/// The instructions that put `lanes` values into a vector of `bytes`. x86-64 inserts
+/// a value into the lower half of a register only, so each lane of a 32-byte vector
+/// but the first also takes a half out and puts it back.
+pub(crate) fn gather_cost(target: Target, lanes: usize, bytes: u8) -> i32 {
+    let each = if target.is_x86_64() && bytes > 16 {
+        3
+    } else {
+        1
+    };
+    1 + each * (lanes as i32 - 1)
+}
+
 pub(crate) fn vec_const_cost(target: Target, lane: VecLane, imm: i64) -> i32 {
     let bits = u32::from(lane.bytes()) * 8;
     let mask = u64::MAX >> (64 - bits);

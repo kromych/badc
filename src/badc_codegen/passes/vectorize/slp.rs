@@ -10,9 +10,9 @@ use alloc::vec::Vec;
 
 use super::Options;
 use super::target_ops::{
-    BinPlan, UnaryPlan, canonical_binop, const_splat_imm, find_fp_by_scalar_elem, is_commutative,
-    lower_binop, lower_const_shift, lower_fma, lower_neg, slp_widths, splat_cost, vec_const_cost,
-    vec_load_kind, vec_store_kind,
+    BinPlan, UnaryPlan, canonical_binop, const_splat_imm, find_fp_by_scalar_elem, gather_cost,
+    is_commutative, lower_binop, lower_const_shift, lower_fma, lower_neg, slp_widths, splat_cost,
+    vec_const_cost, vec_load_kind, vec_store_kind,
 };
 use crate::badc_codegen::ir::{
     BinOp, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, ValueId, VecBits, VecLane,
@@ -1188,7 +1188,7 @@ fn analyze_forest(
                     splat_cost(ctx.opts.target, node.lane)
                 }
             }
-            NodeKind::Gather => node.lanes.len() as i32,
+            NodeKind::Gather => gather_cost(ctx.opts.target, node.lanes.len(), node.bytes),
         };
     }
     added += scratch

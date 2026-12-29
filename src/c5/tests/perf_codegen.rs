@@ -13703,6 +13703,20 @@ void add4(struct d4 *restrict r, const struct d4 *restrict x, const struct d4 *r
     );
 }
 
+/// Eight words from registers take 22 instructions to become a vector of 32 bytes on
+/// x86-64, which is more than the eight updates of memory that it would save.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn slp_weighs_what_a_wide_vector_of_values_costs() {
+    const SRC: &str = "void eight(unsigned *p, unsigned a, unsigned b, unsigned c, unsigned d) {\n\
+    p[0] ^= a; p[1] ^= b; p[2] ^= c; p[3] ^= d;\n\
+    p[4] ^= a + b; p[5] ^= b + c; p[6] ^= c + d; p[7] ^= d + a;\n\
+}\n";
+    let dump = ssa_dump_for(SRC, "eight", Target::LinuxX64, true);
+    assert!(!dump.contains("V256"), "{dump}");
+    assert!(!dump.contains("bytes=32"), "{dump}");
+}
+
 /// End-to-end execution check for SLP across `double`, `float`, `int`,
 /// narrow `short` C integer promotion (`(a + b) >> 3`), and intervening
 /// aliasing stores.

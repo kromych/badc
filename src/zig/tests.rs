@@ -15867,6 +15867,97 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// The pointer that a `|*x|` capture, `catch`, or `orelse` gives points into
+/// the operand and has the attributes of its place: all of an optional's, and
+/// of an error union's whether it is constant (`analyzeErrUnionPayloadPtr`). A
+/// temporary is constant.
+#[test]
+fn a_pointer_capture_has_the_attributes_of_its_operand() {
+    let src = r#"
+const C = struct { n: u8 = 1 };
+const E = error{Gone};
+var o: ?C = .{};
+var none: ?C = null;
+var aligned: ?u32 align(16) = 5;
+var failing: E!u32 align(16) = 5;
+const k: C = .{ .n = 7 };
+fn maybe() ?C { return .{ .n = 9 }; }
+fn made() E!C { return .{ .n = 9 }; }
+fn typed() E!u32 {
+    var bad: u32 = 0;
+    if (@TypeOf(if (aligned) |*x| x else unreachable) != *align(16) u32) bad |= 1;
+    if (@TypeOf(if (failing) |*x| x else |_| unreachable) != *u32) bad |= 2;
+    if (@TypeOf(if (maybe()) |*x| x else unreachable) != *const C) bad |= 4;
+    if (@TypeOf(while (made()) |*x| { break x; } else |_| unreachable) != *const C) bad |= 8;
+    if (@TypeOf(&(o orelse k)) != *const C) bad |= 16;
+    if (@TypeOf(&(o orelse C{})) != *const C) bad |= 32;
+    if (@TypeOf(&(aligned orelse unreachable)) != *align(16) u32) bad |= 64;
+    if (@TypeOf(&(failing catch unreachable)) != *u32) bad |= 128;
+    if (@TypeOf(&(try failing)) != *align(16) u32) bad |= 256;
+    return bad;
+}
+fn bound() E!u32 {
+    var bad: u32 = 0;
+    const held = maybe();
+    if (aligned) |*x| if (@TypeOf(x) != *align(16) u32) { bad |= 1; };
+    if (failing) |*x| { if (@TypeOf(x) != *u32) bad |= 2; } else |_| {}
+    if (maybe()) |*x| if (@TypeOf(x) != *const C) { bad |= 4; };
+    while (made()) |*x| { if (@TypeOf(x) != *const C) bad |= 8; break; } else |_| {}
+    if (held) |*x| if (@TypeOf(x) != *const C) { bad |= 16; };
+    const a = &(o orelse k);
+    const b = &(aligned orelse unreachable);
+    const c = &(failing catch unreachable);
+    const d = &(try failing);
+    if (@TypeOf(a) != *const C or @TypeOf(b) != *align(16) u32) bad |= 32;
+    if (@TypeOf(c) != *u32 or @TypeOf(d) != *align(16) u32) bad |= 64;
+    return bad;
+}
+fn changes() u32 {
+    var l: C = .{};
+    _ = &l;
+    (none orelse l).n = 4;
+    const p = &(none orelse l);
+    p.n += 1;
+    var w: E!C = .{ .n = 3 };
+    var sum: u32 = 0;
+    var steps: u8 = 0;
+    while (w) |*v| {
+        sum += v.n;
+        v.n -= 1;
+        steps += 1;
+        if (steps == 3) w = error.Gone;
+    } else |_| {}
+    (w catch l).n *= 2;
+    return sum * 100 + l.n;
+}
+pub fn main() u8 {
+    if ((typed() catch 1) != 0) return 1;
+    if ((bound() catch 1) != 0) return 2;
+    return if (changes() == 610) 0 else 3;
+}
+"#;
+    run_zig_both(src, 0);
+    for body in [
+        "const h = maybe(); if (h) |*p| p.n = 1;",
+        "if (maybe()) |*p| p.n = 1;",
+        "while (made()) |*p| { p.n = 1; } else |_| {}",
+        "(o orelse k).n = 1;",
+    ] {
+        let src = format!(
+            "const C = struct {{ n: u8 = 1 }};\nvar o: ?C = .{{}};\nconst k: C = .{{}};\n\
+             fn maybe() ?C {{ return .{{}}; }}\nfn made() error{{Gone}}!C {{ return .{{}}; }}\n\
+             pub fn main() void {{ {body} }}\n"
+        );
+        let errs = compile_errors(&src);
+        let is_const = |e: &ZigError| e.message == "cannot assign to constant";
+        assert!(
+            errs.iter().any(is_const),
+            "{body}: {}",
+            format_errors(&src, &errs)
+        );
+    }
+}
+
 /// The operand of a `break` takes the result type of the loop it leaves, at
 /// comptime, too.
 #[test]
@@ -16322,7 +16413,7 @@ fn bump() !u32 {
 pub fn main() u8 {
     var a: anyerror!u32 = 2;
     _ = &a;
-    const p = &(a catch 9);
+    const p = &(a catch @as(u32, 9));
     if (@TypeOf(p) != *const u32) return 1;
     a = 6;
     if (p.* != 6) return 2;
@@ -16332,7 +16423,7 @@ pub fn main() u8 {
     if (@TypeOf(q) != *u32) return 3;
     q.* += 1;
     if (s.o.? != 5) return 4;
-    const r = &(s.e catch |err| if (err == error.Bad) @as(u32, 11) else 12);
+    const r = &(s.e catch |err| if (err == error.Bad) @as(u32, 11) else @as(u32, 12));
     if (r.* != 11) return 5;
     if (@TypeOf(&f()) != *const u32) return 6;
     if ((bump() catch 0) != 1) return 7;

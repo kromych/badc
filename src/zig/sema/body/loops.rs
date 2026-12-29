@@ -102,7 +102,7 @@ impl<'a> FnAnalyzer<'a> {
                 // `while (opt) |val| : (cont) body` or `while (opt) |*ptr| : (cont) body`
                 let cap_is_ptr = capture.is_some_and(|c| c.is_ptr);
                 let (assign_and_test, opt_ref_expr) = if cap_is_ptr {
-                    let pty = self.sema.types.intern_one_ptr(cond_raw.ty, false);
+                    let pty = self.place_ptr_ty(&cond_raw, cond_raw.ty, false);
                     let ploc = self.alloc_local(String::from("__woptp"), pty, false, None, span);
                     let deref = HirExpr {
                         kind: HirExprKind::Deref(Box::new(HirExpr {
@@ -167,20 +167,13 @@ impl<'a> FnAnalyzer<'a> {
                     && cap.name != "_"
                     && !never_some
                 {
+                    let holder = opt_ref_expr.ty;
                     let unwrap = self.payload_hir(opt_ref_expr, inner_ty, c_ptr, span);
-                    let (cap_ty, cap_init) = if cap.is_ptr {
-                        let pty = self.sema.types.intern_one_ptr(inner_ty, false);
-                        (
-                            pty,
-                            HirExpr {
-                                kind: HirExprKind::AddrOf(Box::new(unwrap)),
-                                ty: pty,
-                                span,
-                            },
-                        )
-                    } else {
-                        (inner_ty, unwrap)
+                    let cap_init = match cap.is_ptr {
+                        true => self.payload_addr(unwrap, holder, span),
+                        false => unwrap,
                     };
+                    let cap_ty = cap_init.ty;
                     let cloc = self.alloc_local(cap.name.clone(), cap_ty, false, None, cap.span);
                     self.bind_local(
                         cap.name.clone(),
@@ -219,21 +212,35 @@ impl<'a> FnAnalyzer<'a> {
                 payload,
             } => {
                 // `while (eu) |val| : (cont) body else |err| else_body`
-                let tmp = self.alloc_local(String::from("__weu"), cond_raw.ty, false, None, span);
+                // `|*v|` points into the operand, which is held by reference.
+                let cap_is_ptr = capture.is_some_and(|c| c.is_ptr);
+                let eu_ty = cond_raw.ty;
+                let held = match cap_is_ptr {
+                    true => self.addr_of(cond_raw, span),
+                    false => cond_raw,
+                };
+                let tmp = self.alloc_local(String::from("__weu"), held.ty, false, None, span);
                 let eloc = self.alloc_local(String::from("__werr"), err_ty, false, None, span);
                 err_else_local = Some(eloc);
-                let lref = HirExpr {
+                let mut lref = HirExpr {
                     kind: HirExprKind::Local(tmp),
-                    ty: cond_raw.ty,
+                    ty: held.ty,
                     span,
                 };
+                if cap_is_ptr {
+                    lref = HirExpr {
+                        kind: HirExprKind::Deref(Box::new(lref)),
+                        ty: eu_ty,
+                        span,
+                    };
+                }
                 let assign_and_test = HirExpr {
                     kind: HirExprKind::Block(HirBlock {
                         label: None,
                         stmts: vec![
                             HirStmt::InitLocal {
                                 local: tmp,
-                                value: Some(cond_raw),
+                                value: Some(held),
                                 span,
                             },
                             HirStmt::InitLocal {
@@ -288,19 +295,11 @@ impl<'a> FnAnalyzer<'a> {
                         ty: payload,
                         span,
                     };
-                    let (cap_ty, cap_init) = if cap.is_ptr {
-                        let pty = self.sema.types.intern_one_ptr(payload, false);
-                        (
-                            pty,
-                            HirExpr {
-                                kind: HirExprKind::AddrOf(Box::new(unwrap)),
-                                ty: pty,
-                                span,
-                            },
-                        )
-                    } else {
-                        (payload, unwrap)
+                    let cap_init = match cap.is_ptr {
+                        true => self.payload_addr(unwrap, eu_ty, span),
+                        false => unwrap,
                     };
+                    let cap_ty = cap_init.ty;
                     let cloc = self.alloc_local(cap.name.clone(), cap_ty, false, None, cap.span);
                     self.bind_local(
                         cap.name.clone(),

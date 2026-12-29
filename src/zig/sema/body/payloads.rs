@@ -433,32 +433,16 @@ impl<'a> FnAnalyzer<'a> {
             let cond = self.non_null_hir(held.clone(), false, span);
             (cond, self.payload_hir(held, payload_ty, false, span))
         };
-        let handler = self.check_expr(rhs_expr, None);
+        let handler = self.check_expr_rl(rhs_expr, &ResultLoc::Ref(None));
         self.scopes.pop();
-        let then_ty = self.place_ptr_ty(&payload, payload_ty, false);
-        let then_ptr = HirExpr {
-            kind: HirExprKind::AddrOf(Box::new(payload)),
-            ty: then_ty,
-            span,
-        };
+        let then_ptr = self.payload_addr(payload, holder_ty, span);
         let (else_ptr, res_ty) = if handler.ty == TypeId::NORETURN {
-            (handler, then_ty)
+            (handler, then_ptr.ty)
         } else {
-            let hty = match self.sema.comptime_only(handler.ty) {
-                true => payload_ty,
-                false => handler.ty,
-            };
-            let handler = self.coerce_hir(handler, hty);
-            let else_ty = self.place_ptr_ty(&handler, hty, true);
-            let then_peer = Peer::typed(then_ty, Some(self.expr_span(place_expr)));
-            let else_peer = Peer::typed(else_ty, Some(self.expr_span(rhs_expr)));
+            let then_peer = Peer::typed(then_ptr.ty, Some(self.expr_span(place_expr)));
+            let else_peer = Peer::typed(handler.ty, Some(self.expr_span(rhs_expr)));
             let res_ty = self.peer(span, then_peer, else_peer);
-            let else_ptr = HirExpr {
-                kind: HirExprKind::AddrOf(Box::new(handler)),
-                ty: else_ty,
-                span,
-            };
-            (self.coerce_hir(else_ptr, res_ty), res_ty)
+            (self.coerce_hir(handler, res_ty), res_ty)
         };
         let then_ptr = self.coerce_hir(then_ptr, res_ty);
         let result = HirExpr {
@@ -740,6 +724,27 @@ impl<'a> FnAnalyzer<'a> {
         let mut attrs = self.place_attrs(place);
         attrs.is_const |= want_const;
         self.sema.types.place_ptr(child, attrs)
+    }
+
+    /// `&place`, of the type that the place gives it.
+    pub(super) fn addr_of(&mut self, place: HirExpr, span: Span) -> HirExpr {
+        HirExpr {
+            ty: self.place_ptr_ty(&place, place.ty, false),
+            kind: HirExprKind::AddrOf(Box::new(place)),
+            span,
+        }
+    }
+
+    /// The address of `payload`, which is read from an optional or an error
+    /// union of type `holder`, as a `|*x|` capture, `catch`, or `orelse` gives it.
+    pub(super) fn payload_addr(&mut self, payload: HirExpr, holder: TypeId, span: Span) -> HirExpr {
+        let attrs = self.place_attrs(&payload);
+        let attrs = self.sema.types.payload_place(attrs, holder);
+        HirExpr {
+            ty: self.sema.types.place_ptr(payload.ty, attrs),
+            kind: HirExprKind::AddrOf(Box::new(payload)),
+            span,
+        }
     }
 
     /// `lhs catch |capture| rhs` or `lhs orelse rhs` when `lhs` is

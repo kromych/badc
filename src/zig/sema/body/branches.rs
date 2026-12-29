@@ -408,7 +408,8 @@ impl<'a> FnAnalyzer<'a> {
             return;
         }
         let cond_span = self.sema.files[self.file.0 as usize].ast.expr(cond).span;
-        self.sema.err_runtime_merge(self.file, ty, span, Some(cond_span));
+        self.sema
+            .err_runtime_merge(self.file, ty, span, Some(cond_span));
     }
 
     /// An `if` whose condition is comptime-known analyzes only the branch
@@ -558,11 +559,7 @@ impl<'a> FnAnalyzer<'a> {
                 // `if (opt) |val|` or `if (opt) |*ptr|`
                 let is_ptr_cap = capture.is_some_and(|c| c.is_ptr);
                 let (cond_bool, opt_ref_expr, init_stmt) = if is_ptr_cap {
-                    let opt_addr = HirExpr {
-                        kind: HirExprKind::AddrOf(Box::new(cond.clone())),
-                        ty: self.sema.types.intern_one_ptr(cond.ty, false),
-                        span,
-                    };
+                    let opt_addr = self.addr_of(cond.clone(), span);
                     let ploc =
                         self.alloc_local(String::from("__optp"), opt_addr.ty, false, None, span);
                     let deref = HirExpr {
@@ -612,20 +609,13 @@ impl<'a> FnAnalyzer<'a> {
                     && cap.name != "_"
                     && !never_some
                 {
+                    let holder = opt_ref_expr.ty;
                     let unwrap = self.payload_hir(opt_ref_expr, inner_ty, c_ptr, span);
-                    let (cap_ty, cap_init) = if cap.is_ptr {
-                        let pty = self.sema.types.intern_one_ptr(inner_ty, false);
-                        (
-                            pty,
-                            HirExpr {
-                                kind: HirExprKind::AddrOf(Box::new(unwrap)),
-                                ty: pty,
-                                span,
-                            },
-                        )
-                    } else {
-                        (inner_ty, unwrap)
+                    let cap_init = match cap.is_ptr {
+                        true => self.payload_addr(unwrap, holder, span),
+                        false => unwrap,
                     };
+                    let cap_ty = cap_init.ty;
                     let cloc = self.alloc_local(cap.name.clone(), cap_ty, false, None, cap.span);
                     self.bind_local(
                         cap.name.clone(),
@@ -701,11 +691,7 @@ impl<'a> FnAnalyzer<'a> {
                 let is_ptr_cap = capture.is_some_and(|c| c.is_ptr);
                 let eu_ty = cond.ty;
                 let held = match is_ptr_cap {
-                    true => HirExpr {
-                        ty: self.sema.types.intern_one_ptr(eu_ty, false),
-                        kind: HirExprKind::AddrOf(Box::new(cond)),
-                        span,
-                    },
+                    true => self.addr_of(cond, span),
                     false => cond,
                 };
                 let tmp = self.alloc_local(String::from("__eu"), held.ty, false, None, span);
@@ -763,11 +749,7 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     };
                     if cap.is_ptr {
-                        value = HirExpr {
-                            ty: self.sema.types.intern_one_ptr(payload, false),
-                            kind: HirExprKind::AddrOf(Box::new(value)),
-                            span,
-                        };
+                        value = self.payload_addr(value, eu_ty, span);
                     }
                     let cty = value.ty;
                     let cloc = self.alloc_local(cap.name.clone(), cty, false, None, cap.span);

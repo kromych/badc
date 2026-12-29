@@ -520,6 +520,10 @@ impl Borrows<'_, '_> {
         let early: Vec<usize> = own.clone().filter(|&i| !of.is_late[i]).collect();
         match written.lifetimes() {
             [first, ..] if early.len() < own.len() => {
+                // They have no effect, but names have to be declared.
+                written.lifetimes().iter().for_each(|l| {
+                    self.written_lifetime(l);
+                });
                 if is_value && written.lifetimes().len() != early.len() {
                     let message = "cannot specify lifetime arguments explicitly if late bound \
                                    lifetime parameters are present";

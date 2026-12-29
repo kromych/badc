@@ -3400,3 +3400,56 @@ fn main() {}
 70:* *
 90:5 lifetime may not live long enough
 93:5 lifetime may not live long enough
+== the lifetimes that an expression names are declared
+fn late<'x>(x: &'x u8) -> &'x u8 { x }
+fn early<'x: 'x>() {}
+fn ty<T>() {}
+struct S<'x>(&'x u8);
+impl<'x> S<'x> { fn m(&self) {} fn e<'y: 'y>(&self) {} const C: u8 = 1; fn new() {} }
+trait T<'x> { fn t(&self) {} }
+impl<'x> T<'x> for u8 {}
+fn main() {
+    let _: &'a1 u8 = &1;
+    early::<'a2>();
+    ty::<&'a3 u8>();
+    0u8.clone::<'a4>();
+    let _ = &1u8 as &'a5 u8;
+    let _ = |x: &'a6 u8| ();
+    <&'a7 u8 as Clone>::clone(&&1);
+    S::<'a8>::new();
+    S(&1).e::<'a9>();
+    S(&1).m::<'b1>();
+    <u8 as T<'b2>>::t(&1);
+    let _ = S::<'b3>(&1);
+    let _ = S::<'b4> { 0: &1 };
+    let _: Box<dyn T<'b6>> = Box::new(1u8);
+    let _: Box<dyn Fn(&'b7 u8)> = Box::new(|_| ());
+    match S(&1) { S::<'b8>(_) => {} }
+    let _ = S::<'b9>::C;
+    fn inner(_: &'c1 u8) {}
+    let _: [&'c2 u8; 0] = [];
+    let _ = async { let _: &'c3 u8 = &1; };
+    let _: for<'z> fn(&'z u8, &'c4 u8) = |_, _| ();
+}
+-- errors
+9:13 use of undeclared lifetime name `'a1`
+10:13 use of undeclared lifetime name `'a2`
+11:11 use of undeclared lifetime name `'a3`
+12:17 use of undeclared lifetime name `'a4`
+13:22 use of undeclared lifetime name `'a5`
+14:18 use of undeclared lifetime name `'a6`
+15:7 use of undeclared lifetime name `'a7`
+16:9 use of undeclared lifetime name `'a8`
+17:15 use of undeclared lifetime name `'a9`
+18:15 use of undeclared lifetime name `'b1`
+19:14 use of undeclared lifetime name `'b2`
+20:17 use of undeclared lifetime name `'b3`
+21:17 use of undeclared lifetime name `'b4`
+22:22 use of undeclared lifetime name `'b6`
+23:24 use of undeclared lifetime name `'b7`
+24:23 use of undeclared lifetime name `'b8`
+25:17 use of undeclared lifetime name `'b9`
+26:18 use of undeclared lifetime name `'c1`
+27:14 use of undeclared lifetime name `'c2`
+28:29 use of undeclared lifetime name `'c3`
+29:32 use of undeclared lifetime name `'c4`

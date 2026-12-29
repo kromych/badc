@@ -715,10 +715,14 @@ fn place_frame_table<B: LowerTarget>(
     ends: &[(usize, usize)],
     traced: &Traced<'_>,
 ) {
+    let end = st.code.len();
     while !st.code.len().is_multiple_of(4) {
         st.code.push(0);
     }
     let at = st.code.len();
+    if at != end {
+        st.text_data_ranges.push((end, at - end));
+    }
     let bytes = frame_table(at, B::FRAME_AT_ENTRY, ends, &b.described(st), traced);
     st.code.extend_from_slice(&bytes);
     st.text_data_ranges.push((at, bytes.len()));

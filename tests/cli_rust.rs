@@ -3715,6 +3715,34 @@ fn main() {
     }
 }
 
+/// The table of the frames is behind the code, and a listing shows its size, not its bytes. All
+/// lines before it are of functions.
+#[test]
+fn a_listing_shows_the_size_of_the_table_of_the_frames() {
+    let dir = TempDir::new("badc-rust-listing");
+    let src = dir.join("main.rs");
+    let text = "fn main() { println!(\"{:?}\", std::env::args().nth(1)); }";
+    std::fs::write(&src, text).unwrap();
+    for (target, flag) in [("linux-x64", "-O"), ("linux-aarch64", "-g")] {
+        let mut command = badc();
+        command.args(["-S", "-o", "-", flag, &format!("--target={target}")]);
+        let out = command.arg(&src).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{target}: {errors}");
+        let table = " bytes: the frames, names, and lines of the functions, for backtraces";
+        let lines: Vec<&str> = text.lines().collect();
+        let of_table: Vec<_> = lines.iter().filter(|l| l.ends_with(table)).collect();
+        assert_eq!(of_table.len(), 1, "{target}");
+        let size = of_table[0].trim_end_matches(table).rsplit(' ').next();
+        assert!(size.unwrap().parse::<u32>().unwrap() > 1000, "{size:?}");
+        let longest = lines.iter().map(|l| l.len()).max().unwrap();
+        assert!(longest < 1000, "{target}: a line of {longest} characters");
+        assert!(lines.iter().any(|l| l.ends_with("main:")), "{target}");
+        assert!(!text.contains("# no text"), "{target}");
+    }
+}
+
 /// A thread whose stack is used up says so, also if one frame is larger than the page behind the
 /// stack, and ends the program. Another access that fails does not say that. A program without
 /// standard streams gets others in their place.

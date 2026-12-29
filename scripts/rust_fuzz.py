@@ -5896,6 +5896,438 @@ def binders(rnd: random.Random) -> Program:
     return Parts(BINDERS, items, calls, is_strict=True)
 
 
+OBJECTS = """\
+#![allow(warnings)]
+use std::any::Any;
+use std::rc::Rc;
+use std::sync::Arc;
+trait Named: 'static { const NAME: &'static str; }
+impl Named for u8 { const NAME: &'static str = "u8"; }
+impl Named for u16 { const NAME: &'static str = "u16"; }
+impl Named for String { const NAME: &'static str = "String"; }
+trait Show { fn show(&self) -> String; fn change(&mut self); }
+struct S0;
+impl Show for S0 { fn show(&self) -> String { "S0".into() } fn change(&mut self) {} }
+struct S1(u32);
+impl Show for S1 {
+    fn show(&self) -> String { format!("S1 {}", self.0) } fn change(&mut self) { self.0 += 1; }
+}
+struct S2(String, [u64; 3]);
+impl Show for S2 {
+    fn show(&self) -> String { format!("S2 {} {:?}", self.0, self.1) }
+    fn change(&mut self) { self.0.push('!'); self.1[2] += 1; }
+}
+#[repr(align(32))] struct S3(u8);
+impl Show for S3 {
+    fn show(&self) -> String { format!("S3 {} {}", self.0, &raw const *self as usize % 32) }
+    fn change(&mut self) { self.0 *= 2; }
+}
+impl Drop for S1 { fn drop(&mut self) { println!("  drop S1 {}", self.0); } }
+impl Drop for S3 { fn drop(&mut self) { println!("  drop S3 {}", self.0); } }
+"""
+
+OBJECT_VALUES = ["S0", "S1(7)", 'S2("x".into(), [1, 2, 3])', "S3(5)"]
+ARGUMENTS = ["u8", "u16", "String"]
+
+
+@dataclasses.dataclass
+class Super:
+    """A supertrait. Its argument is a type, `X`, the parameter of the trait below, or nothing."""
+
+    of: Trait
+    argument: str
+    # What its associated type has to be, if the trait below says so.
+    output: str = ""
+
+
+@dataclasses.dataclass
+class Trait:
+    """A trait of the topic `objects`."""
+
+    index: int
+    has_argument: bool
+    has_output: bool
+    # Whether an impl for all types has it.
+    is_for_all: bool
+    supers: list[Super]
+    autos: list[str]
+
+    def path(self, argument: str, *outputs: str) -> str:
+        inside = ", ".join([*([argument] if self.has_argument else []), *outputs])
+        return f"T{self.index}" + (f"<{inside}>" if inside else "")
+
+    def call(self, method: str, argument: str, value: str) -> str:
+        path = f"T{self.index}" + (f"::<{argument}>" if self.has_argument else "")
+        return f"{path}::{method}{self.index}({value})"
+
+    def above(self, argument: str) -> list[tuple[Super, str]]:
+        """All supertraits, with their arguments if this one has `argument`."""
+        found = []
+        for s in self.supers:
+            own = argument if s.argument == "X" else s.argument
+            found += [(s, own), *s.of.above(own)]
+        return found
+
+
+class Objects:
+    """Traits, the types that have them, and conversions between their object types."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd, self.traits = rnd, []
+        for i in range(rnd.randint(3, 7)):
+            self.traits.append(self.trait(i))
+
+    def trait(self, i: int) -> Trait:
+        rnd = self.rnd
+        has_argument, is_for_all = rnd.random() < 0.6, rnd.random() < 0.25
+        supers = []
+        for _ in range(rnd.choice([0, 1, 1, 2, 2, 3]) if self.traits and not is_for_all else 0):
+            of = rnd.choice(self.traits)
+            argument = rnd.choice(ARGUMENTS + ["X"] * (3 * has_argument)) if of.has_argument else ""
+            output = rnd.choice(ARGUMENTS) if of.has_output and rnd.random() < 0.3 else ""
+            if all((s.of, s.argument) != (of, argument) for s in supers):
+                supers.append(Super(of, argument, output))
+        autos = [a for a in ("Send", "Sync", "Any") if rnd.random() < 0.15 and not is_for_all]
+        has_output = not has_argument and not is_for_all and rnd.random() < 0.4
+        return Trait(i, has_argument, has_output, is_for_all, supers, autos)
+
+    @staticmethod
+    def output(t: Trait, value: int) -> str:
+        """The associated type of `t` for the type with the number `value`."""
+        return ARGUMENTS[(t.index + value) % 3]
+
+    def has(self, value: int, t: Trait) -> bool:
+        """Whether the type with this number can have the trait."""
+        fits = lambda s: not s.output or s.output == self.output(s.of, value)
+        return all(fits(s) and self.has(value, s.of) for s in t.supers)
+
+    def declaration(self, t: Trait) -> str:
+        rnd, i = self.rnd, t.index
+        above = [s.of.path(s.argument, *([f"O{s.of.index} = {s.output}"] if s.output else []))
+                 for s in t.supers]
+        above += t.autos + ["Show"] * (not t.supers or rnd.random() < 0.2)
+        rnd.shuffle(above)
+        name = "X::NAME" if t.has_argument else '"-"'
+        shown = [s.of.call("m", s.argument, "self") for s in t.supers if rnd.random() < 0.4]
+        shown = "".join(f" + &{x}" for x in ["self.show()", *shown])
+        output = f"type O{i}: Named; " if t.has_output else ""
+        output_name = f" + Self::O{i}::NAME" if t.has_output else ""
+        bounds = f": {' + '.join(above)}" if above else ""
+        parameter = "<X: Named>" if t.has_argument else ""
+        text = (
+            f"trait T{i}{parameter}{bounds} {{ {output}"
+            f'fn m{i}(&self) -> String {{ format!("m{i} {{}} ", {name}){shown}{output_name} }} '
+            f'fn r{i}(&mut self) -> String {{ self.change(); String::from("r{i} ") + &self.show() }} '
+            f'fn b{i}(self: Box<Self>) -> String {{ String::from("b{i} ") + &self.show() }} '
+            f"fn s{i}(self) -> u32 where Self: Sized {{ {i} }} }}\n"
+            f"fn g{i}<{'X: Named, ' if t.has_argument else ''}U: {t.path('X')} + ?Sized>(u: &U) "
+            f"-> String {{ u.m{i}() }}\n")
+        if t.is_for_all:
+            parameter = "X: Named, " if t.has_argument else ""
+            return text + f"impl<{parameter}U: Show + ?Sized> {t.path('X')} for U {{}}\n"
+        for value in range(len(OBJECT_VALUES)):
+            if not self.has(value, t):
+                continue
+            for argument in ARGUMENTS if t.has_argument else [""]:
+                own = f'fn m{i}(&self) -> String {{ format!("S{value} m{i} {argument} ") + &self.show() }}'
+                output = f"type O{i} = {self.output(t, value)}; " if t.has_output else ""
+                text += (f"impl {t.path(argument)} for S{value} "
+                         f"{{ {output}{own if rnd.random() < 0.5 else ''} }}\n")
+        return text
+
+    def object(self, t: Trait, argument: str, value: int, autos: list[str]) -> str:
+        """The object type of the trait that the type with the number `value` can become, with some
+        of the auto traits."""
+        outputs = {}
+        for s, _ in [(Super(t, argument), argument), *t.above(argument)]:
+            if s.of.has_output:
+                outputs.setdefault(s.of.index, [s.of, ""])[1] += s.output
+        stated = [f"O{i} = {self.output(of, value)}" for i, (of, by) in outputs.items() if not by]
+        if stated and self.rnd.random() < 0.05:
+            stated[0] = stated[0].split("=")[0] + "= " + self.rnd.choice(ARGUMENTS)
+        named = [f" + {a}" for a in autos if self.rnd.random() < 0.4]
+        return f"dyn {t.path(argument, *stated)}{''.join(named)}"
+
+    def argument(self, t: Trait) -> str:
+        return self.rnd.choice(ARGUMENTS) if t.has_argument else ""
+
+    def target(self, t: Trait, argument: str) -> tuple[Trait, str]:
+        """Another trait: mostly a supertrait of this one."""
+        above, own = t.above(argument), self.rnd.random()
+        if above and own < 0.9:
+            s, of_super = self.rnd.choice(above)
+            return s.of, of_super if own < 0.8 else self.argument(s.of)
+        t = self.rnd.choice(self.traits)
+        return t, self.argument(t)
+
+    def item(self, n: int) -> str:
+        rnd = self.rnd
+        values = [(t, v) for t in self.traits for v in range(4) if self.has(v, t)]
+        t, value = rnd.choice([(t, v) for t, v in values if t.supers and rnd.random() < 0.8] or values)
+        argument, made = self.argument(t), OBJECT_VALUES[value]
+        source = self.object(t, argument, value, ["Send", "Sync"])
+        to, to_argument = self.target(t, argument)
+        autos = [a for a in ("Send", "Sync") if a in source or rnd.random() < 0.05]
+        target = self.object(to, to_argument, value, autos)
+        if to.has_argument and rnd.random() < 0.15:
+            target = target.replace(f"T{to.index}<{to_argument}", f"T{to.index}<_")
+        k = rnd.choice(["&", "&", "&mut", "Box", "Box", "Rc", "Arc", "*", "dot", "generic", "in", "any"])
+        shown = to.call("m", to_argument, "&*y")
+        sizes = "std::mem::size_of_val(&*y), std::mem::align_of_val(&*y)"
+        show = f'println!("{n} {{}} {{}} {{}}", {shown}, {sizes});'
+        if k in ("Box", "Rc", "Arc"):
+            last = f'println!("{n} {{}}", {to.call("b", to_argument, "y")});' if k == "Box" else ""
+            body = (f"let x: {k}<{source}> = {k}::new({made}); let y: {k}<{target}> = x; {show} "
+                    f"{last if rnd.random() < 0.5 else ''}")
+        elif k == "&mut":
+            body = (f"let mut s = {made}; let x: &mut ({source}) = &mut s; "
+                    f"let y: &mut ({target}) = x; {show} "
+                    f'println!("{n} {{}}", {to.call("r", to_argument, "&mut *y")});')
+        elif k == "*":
+            body = (f"let s = {made}; let x: *const ({source}) = &s; let y: *const ({target}) = x; "
+                    f"let y = unsafe {{ &*y }}; {show}")
+        elif k == "dot":
+            body = f'let s = {made}; let x: &({source}) = &s; println!("{n} {{}}", x.m{to.index}());'
+        elif k == "generic":
+            given = f"::<{to_argument}, _>" if to.has_argument and rnd.random() < 0.7 else ""
+            body = (f"let s = {made}; let x: &({source}) = &s; "
+                    f'println!("{n} {{}}", g{to.index}{given}(x));')
+        elif k == "in" and t.has_argument:
+            inside = lambda text: text.replace(f"<{argument}", "<X", 1)
+            body = (f"fn f<X: Named>(x: &({inside(source)})) -> &({inside(target)}) {{ x }} "
+                    f"let s = {made}; let y = f::<{argument}>(&s); {show}")
+        elif k == "any":
+            asked = rnd.choice([value, rnd.randrange(4)])
+            body = (f"let s = {made}; let x: &({source}) = &s; let y: &dyn Any = x; "
+                    f'println!("{n} {{}} {{}}", y.is::<S{asked}>(), y.type_id() == '
+                    f"std::any::TypeId::of::<S{value}>());")
+        else:
+            body = f"let s = {made}; let x: &({source}) = &s; let y: &({target}) = x; {show}"
+        return f"fn i{n}() {{ {body} }}"
+
+
+@topic("objects")
+def objects(rnd: random.Random) -> Program:
+    """trait objects of random hierarchies of traits, with impls for all types beside them: which
+    object types become which others, through each kind of pointer, and what their methods do"""
+    writer = Objects(rnd)
+    head = OBJECTS + "".join(writer.declaration(t) for t in writer.traits).rstrip("\n")
+    items = [writer.item(n) for n in range(40)]
+    return Parts(head, items, [f"i{n}();" for n in range(len(items))], is_strict=True)
+
+
+TOLD = """\
+#![allow(warnings)]
+use std::marker::PhantomData;
+use std::ops::Deref;
+use std::rc::Rc;
+trait Has { type Of: ?Sized; }
+trait Mark {}
+impl Mark for u8 {}
+impl<T: ?Sized> Mark for Box<T> where T: Mark {}
+struct Good; struct Unsized; struct Local; struct Unmarked; struct Twice<T>(T); struct Boxed<T>(T);
+impl Has for Good { type Of = u8; }
+impl Has for Unsized { type Of = str; }
+impl Has for Local { type Of = Rc<u8>; }
+impl Has for Unmarked { type Of = String; }
+impl<T> Has for Twice<T> { type Of = T; }
+impl<T: Has> Has for Boxed<T> { type Of = Box<T::Of>; }
+trait Tr: Sized {
+    const C: u8 = 1; const NONE: Option<Self> = None; type A;
+    fn m(&self) {} fn s() {} fn made() -> Self { loop {} } fn eat(self) {}
+}
+impl<T: Tr> Tr for Vec<T> { type A = u8; }
+trait Sub: Tr {}
+trait As { type X: Tr; }
+trait Object {}
+impl<X: Tr> Object for X {}
+struct Needs<T: Tr>(T);
+fn make<T>() -> T { loop {} }
+fn needs<X: Tr>() {}
+fn sees<X: Tr>(_: &X) {}
+fn some<X: Tr>() -> Option<X> { None }
+fn takes<X: Tr>(_: X) {}
+fn is_send<X: Send>() {}
+fn tie<T>(_: &T, _: &T) {}
+"""
+# For each bound the type whose `Of` lacks what it asks for, and that type.
+TOLD_BOUNDS = {"": ("Unsized", "str"), "Send": ("Local", "Rc<u8>"), "Mark": ("Unmarked", "String")}
+# The uses of an impl `Tr for W<T>`, where `B` is the type for `T`.
+TOLD_USES = """\
+fn f() { needs::<W<B>>() }
+fn f() { takes(W(make::<B>())) }
+fn f() { W(make::<B>()).m() }
+fn f() { <W<B> as Tr>::m(&make()) }
+fn f() { W::<B>::m(&make()) }
+fn f() { Tr::m(&W(make::<B>())) }
+fn f() { let _ = <W<B> as Tr>::s; }
+fn f() -> u8 { <W<B> as Tr>::C }
+fn f() -> u8 { W::<B>::C }
+const F: u8 = <W<B> as Tr>::C;
+const F: [u8; <W<B> as Tr>::C as usize] = [0];
+static F: fn() = needs::<W<B>>;
+fn f() { let _: <W<B> as Tr>::A = make(); }
+fn f(_: <W<B> as Tr>::A) {}
+struct F(<W<B> as Tr>::A);
+fn f() { let _: &dyn Object = &W(make::<B>()); }
+fn f(_: Needs<W<B>>) {}
+struct F(Needs<W<B>>);
+fn f() { let _ = Needs(W(make::<B>())); }
+impl Sub for W<B> {}
+struct F; impl As for F { type X = W<B>; }
+fn f() { needs::<Vec<W<B>>>() }
+fn f() -> impl Tr { W(make::<B>()) }
+fn f() where W<B>: Tr {}
+async fn f() { takes(W(make::<B>())) }
+fn f() { let c = || takes(W(make::<B>())); c() }
+fn f() { let x = make(); sees(&x); let _: W<B> = x; }
+fn f() { let x = some(); let _: Option<W<B>> = x; }
+fn f() { let w = W(make()); w.m(); let _: W<B> = w; }
+fn f() { let w = W(make()); Tr::m(&w); let _: W<B> = w; }
+fn f() { let x = <W<_> as Tr>::NONE; let _: Option<W<B>> = x; }
+fn f() { let x = Tr::made(); let _: W<B> = x; }
+fn f() { let g = W::made; let _: fn() -> W<B> = g; }
+fn f() { let x = Needs(W(make())); let _: Needs<W<B>> = x; }
+fn f() { let c = |x: &W<_>| x.m(); c(&W(make::<B>())); }
+fn f() { let mut v = Vec::new(); v.push(W(make())); v[0].m(); let _: Vec<W<B>> = v; }
+fn f() { let x = W(make()); let _: &dyn Object = &x; let _: W<B> = x; }
+fn f() { let _: Option<W<B>> = Some(()).map(|_| Tr::made()); }
+"""
+# The same where only the bounds of a function tell something of `T`.
+TOLD_GENERIC_USES = """\
+fn f<T: Has>() where BOUND { needs::<W<T>>() }
+fn f<T: Has>(x: W<T>) where BOUND { x.m() }
+fn f<T: Has>(_: <W<T> as Tr>::A) where BOUND {}
+fn f<T: Has>(_: Needs<W<T>>) where BOUND {}
+struct Y<T>(T); impl<T: Has> Tr for Y<T> where BOUND { type A = u8; fn m(&self) { needs::<W<T>>() } }
+impl<T: Has> Sub for W<T> where BOUND {}
+struct Y<T>(T); impl<T: Has> As for Y<T> where BOUND { type X = W<T>; }
+"""
+# The uses of an impl of `W<T>` itself, of a function `free`, and of a struct `S<T, U>`.
+TOLD_OWN_USES = """\
+fn f() { W(make::<B>()).i() }
+fn f() { W::<B>::i(&make()) }
+fn f() { let _ = W::<B>::j; }
+fn f() -> u8 { W::<B>::K }
+const F: u8 = W::<B>::K;
+fn f() { let x = W::NO; let _: Option<B> = x; }
+fn f(x: Option<B>) { if let W::NO = x {} }
+const F: Option<B> = W::NO;
+fn f() { let x = W::j(); let _: Option<B> = x; }
+fn f() { let g = W::j; let _: fn() -> Option<B> = g; }
+fn f() { let w = W(make()); w.i(); let _: W<B> = w; }
+"""
+TOLD_FUNCTION_USES = """\
+fn f() { free(make::<B>()) }
+fn f() { let g = free; g(make::<B>()) }
+fn f() { let _: fn(B) = free; }
+fn f() { Some(make::<B>()).map(free); }
+fn f() { let x = make(); free(&x); let _: &B = &x; }
+"""
+TOLD_STRUCT_USES = """\
+fn f(_: S<B, U>) {}
+struct F(S<B, U>);
+fn f() { let _: S<B, U>; }
+fn f() { let _ = S(make::<B>(), PhantomData::<U>); }
+fn f() { let _ = S::<B, U>::new; }
+fn f() { let x = S(make(), PhantomData); let _: S<B, U> = x; }
+"""
+# Traits of the library that `W<T>` implements, the items of the impl, and a use of `w`.
+TOLD_OPERATORS = [
+    ("std::ops::Add<u8>", "type Output = u8; fn add(self, _: u8) -> u8 { 1 }", "let _ = w + 1;"),
+    ("std::ops::Neg", "type Output = u8; fn neg(self) -> u8 { 1 }", "let _ = -w;"),
+    ("std::ops::Index<u8>", "type Output = u8; fn index(&self, _: u8) -> &u8 { &1 }", "let _ = w[1];"),
+    ("Deref", "type Target = String; fn deref(&self) -> &String { loop {} }", "w.len();"),
+    ("Deref", "type Target = u8; fn deref(&self) -> &u8 { &1 }", "let _ = *w;"),
+    ("Iterator", "type Item = u8; fn next(&mut self) -> Option<u8> { None }", "for _ in w {}"),
+    ("Iterator", "type Item = u8; fn next(&mut self) -> Option<u8> { None }", "w.map(|x| x).count();"),
+    ("std::fmt::Display", "fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) }",
+     'println!("{w}");'),
+    ("std::fmt::Display", "fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) }",
+     "w.to_string();"),
+    ("PartialEq", "fn eq(&self, _: &Self) -> bool { true }", "let _ = w == w;"),
+    ("Clone", "fn clone(&self) -> Self { loop {} }", "let _ = vec![w; 3];"),
+]
+
+
+class Told:
+    """An item with a type parameter that is told only by a bound of another one."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd, self.bound = rnd, rnd.choice(["", "", "Send", "Mark"])
+        lacks, of = TOLD_BOUNDS[self.bound]
+        self.type, self.told = ("Good", "u8") if rnd.random() < 0.35 else (lacks, of)
+        # The bounds that lead from `T` to `U`, and whether each of them is one of `Has`.
+        names, self.has_steps = ["T", "U"], False
+        if rnd.random() < 0.25:
+            self.type, self.bounds = f"Box<{self.told}>", ["T: Deref<Target = U>"]
+        elif rnd.random() < 0.2:
+            self.type, self.bounds = f"Boxed<{self.type}>", ["T: Has<Of = Box<U>>"]
+        else:
+            for i in range(rnd.choice([0, 0, 1, 1, 2])):
+                self.type = f"Twice<{self.type}>"
+                names.insert(-1, f"V{i}")
+            self.has_steps = True
+            self.bounds = [f"{one}: Has<Of = {next_}>" for one, next_ in zip(names, names[1:])]
+        rnd.shuffle(names)
+        # A bound of `U` or of another parameter is in the list of parameters or in the clause.
+        self.clause, self.generics = [], []
+        bounds = [*self.bounds, *([f"U: {self.bound}"] if self.bound else [])]
+        for name in names:
+            own = [b.split(": ", 1)[1] for b in bounds if b.startswith(f"{name}: ")]
+            inline = bool(own) and rnd.random() < 0.5
+            self.generics.append(f"{name}: {own[0]}" if inline else name)
+            self.clause += [] if inline else [f"{name}: {b}" for b in own]
+        rnd.shuffle(self.clause)
+
+    def parts(self) -> tuple[str, str]:
+        clause = f" where {', '.join(self.clause)}" if self.clause else ""
+        return f"<{', '.join(self.generics)}>", clause
+
+    def use(self, uses: str) -> str:
+        return re.sub(r"\bB\b", self.type, self.rnd.choice(uses.splitlines())).replace("U>", f"{self.told}>")
+
+    def item(self) -> str:
+        rnd, (generics, clause) = self.rnd, self.parts()
+        kind = rnd.random()
+        if kind < 0.45:
+            impl = f"impl{generics} Tr for W<T>{clause} {{ type A = u8; }}"
+            if not self.has_steps or rnd.random() < 0.75:
+                return f"{impl} {self.use(TOLD_USES)}"
+            # The steps before the last one lead to `U`, and the last one is `U` itself.
+            steps = ["<" * n + "T" + " as Has>::Of" * n for n in range(1, len(self.bounds) + 1)]
+            bounds = [f"{step}: Has" for step in steps[:-1]]
+            if rnd.random() < 0.5:
+                bounds.append(f"{steps[-1]}: {self.bound or 'Sized'}")
+            use, clause = rnd.choice(TOLD_GENERIC_USES.splitlines()), ", ".join(bounds)
+            return f"{impl} {use.replace('BOUND', clause).replace(' where  {', ' {')}"
+        if kind < 0.6:
+            return (f"impl{generics} W<T>{clause} {{ fn i(&self) {{}} fn j() -> Option<T> {{ None }} "
+                    f"const K: u8 = 1; const NO: Option<T> = None; }} {self.use(TOLD_OWN_USES)}")
+        if kind < 0.7:
+            return f"fn free{generics}(_: T){clause} {{}} {self.use(TOLD_FUNCTION_USES)}"
+        if kind < 0.78 and len(self.bounds) == 1:
+            bounds = ", ".join([*self.bounds, *([f"U: {self.bound}"] if self.bound else [])])
+            return (f"struct S<T, U>(T, PhantomData<U>) where {bounds}; impl<T, U> S<T, U> where {bounds} "
+                    f"{{ fn new() {{}} }} {self.use(TOLD_STRUCT_USES)}")
+        if kind < 0.84:
+            return (f"struct P<T>(T, *const u8); unsafe impl{generics} Send for P<T>{clause} {{}} "
+                    f"fn f() {{ is_send::<P<{self.type}>>() }}")
+        name, items, use = rnd.choice(TOLD_OPERATORS)
+        value = f"let w = W(make::<{self.type}>());"
+        if rnd.random() < 0.5:
+            value, use = "let (w, z) = (W(make()), make()); tie(&w, &z);", f"{use} let _: W<{self.type}> = z;"
+        return f"impl{generics} {name} for W<T>{clause} {{ {items} }} fn f() {{ {value} {use} }}"
+
+
+@topic("told")
+def told(rnd: random.Random) -> Program:
+    """impls, functions, and structs with a type parameter that only a bound of another parameter
+    tells: which uses of them are rejected, also where the types become known after the use"""
+    items = [f"mod m{i} {{ use super::*; struct W<T>(T); {Told(rnd).item()} }}" for i in range(120)]
+    return Parts(TOLD, items, is_strict=True)
+
+
 POINTERS = """\
 #![allow(warnings)]
 use std::any::TypeId;

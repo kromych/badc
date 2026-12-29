@@ -680,6 +680,30 @@ fn free_from_each(
     }
 }
 
+/// Full unrolling of the functions that `is` names once their tests are
+/// folded, and the split of the objects that the copies subscript.
+fn expand_loops(
+    cx: &mut Cx<'_>,
+    funcs: &mut [FunctionSsa],
+    is: impl Fn(&FunctionSsa) -> bool + Sync,
+) {
+    let budget = cx.split_budget();
+    free_from_each(cx, funcs, |f| {
+        if !is(f) || !passes::unroll::run_folded(f) || f.has_seh() {
+            return Vec::new();
+        }
+        let copied = f.body_key();
+        let slots = passes::sroa::run(f, budget, &Default::default());
+        // Without new values, the ranges have nothing to add.
+        if f.body_key() != copied {
+            passes::simplify_branches::run_merging(f);
+        } else {
+            passes::simplify_branches::run_in_line(f);
+        }
+        slots
+    });
+}
+
 /// The data liveness after the -O passes. Inlining a static callee into
 /// its last caller, and the branch fold dropping calls in unreachable
 /// arms, can leave a static function with no remaining references.
@@ -1244,23 +1268,7 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "passes::unroll::run inlined",
         when: |cx, _| cx.walked && cx.native.unroll_loops,
-        run: |cx, funcs| {
-            let budget = cx.split_budget();
-            free_from_each(cx, funcs, |f| {
-                if !passes::unroll::run_folded(f) || f.has_seh() {
-                    return Vec::new();
-                }
-                let copied = f.body_key();
-                let slots = passes::sroa::run(f, budget, &Default::default());
-                // Without new values, the ranges have nothing to add.
-                if f.body_key() != copied {
-                    passes::simplify_branches::run_merging(f);
-                } else {
-                    passes::simplify_branches::run_in_line(f);
-                }
-                slots
-            });
-        },
+        run: |cx, funcs| expand_loops(cx, funcs, |_| true),
     },
     // Inlining and the copies of loops have made arguments constant.
     Pass {
@@ -1594,6 +1602,7 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
         core::mem::take(&mut cx.recursive_bodies),
     );
     let mut touched = res.touched;
+    let mut has_constants = res.given_constants;
     // The calls whose results it found are gone.
     super::pool::for_each_mut(funcs, |f| {
         if touched.contains(&f.ent_pc) {
@@ -1659,7 +1668,12 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
                     true,
                     |f| inlined.contains(&f.ent_pc),
                 );
+                has_constants.extend(inlined);
             }
         }
+    }
+    // What bounds a loop may be one of the constants.
+    if cx.native.unroll_loops && !has_constants.is_empty() {
+        expand_loops(cx, funcs, |f| has_constants.contains(&f.ent_pc));
     }
 }

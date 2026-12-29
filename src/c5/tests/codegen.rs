@@ -13377,6 +13377,44 @@ pub(super) fn optimized_function_with(
     (String::from(body), insts)
 }
 
+/// A register of an aggregate argument that holds one constant at every call
+/// is that constant in the function: a length bounds a loop, which is unrolled.
+/// A register that two calls fill differently is read.
+#[cfg(feature = "optimizer")]
+#[test]
+fn a_constant_in_a_register_of_an_aggregate_reaches_the_function() {
+    use crate::Target;
+    let pair = "struct s { const long *at; unsigned long long len; };
+        __attribute__((noinline)) static long sum(struct s v) {
+            long s = 0;
+            for (unsigned long long i = 0; i < v.len; i++) s = s * 3 + v.at[i];
+            return s;
+        }
+        long f(const long *p) { return sum((struct s){p, 4}); }
+        long g(const long *p, unsigned long long n) { return sum((struct s){p, LEN}); }";
+    let one = "struct s { unsigned long long len; };
+        __attribute__((noinline)) static long sum(const long *at, struct s v) {
+            long s = 0;
+            for (unsigned long long i = 0; i < v.len; i++) s = s * 3 + at[i];
+            return s;
+        }
+        long f(const long *p) { return sum(p, (struct s){4}); }
+        long g(const long *p, unsigned long long n) { return sum(p, (struct s){LEN}); }";
+    for (src, part, target) in [
+        (pair, "ParamPart(0, part=1", Target::LinuxX64),
+        (pair, "ParamPart(0, part=1", Target::LinuxAarch64),
+        (one, "ParamPart(1, part=0", Target::LinuxX64),
+        (one, "ParamPart(1, part=0", Target::LinuxAarch64),
+        (one, "ParamPart(1, part=0", Target::WindowsX64),
+    ] {
+        for (len, is_constant) in [("4", true), ("5", false), ("n", false)] {
+            let (body, _) = optimized_function(&src.replace("LEN", len), "sum", target);
+            let is_read = body.contains(part) || body.contains("Phi {");
+            assert_eq!(is_read, !is_constant, "{target:?} {len}: {body}");
+        }
+    }
+}
+
 /// A `long double` member is copied as its image, 16 bytes wide, and
 /// never converted through the F80 / F128 load and store kinds.
 #[cfg(feature = "optimizer")]

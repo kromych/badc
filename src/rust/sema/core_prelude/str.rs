@@ -1458,20 +1458,31 @@ pub mod str {
         ($($name:ident, $is_space:expr;)*) => { $(
             #[derive(Clone, Debug)]
             pub struct $name<'a> {
-                inner: Split<'a, fn(char) -> bool>,
+                /// What is left between the separators found, until there are no more.
+                rest: Option<&'a str>,
             }
             impl<'a> $name<'a> {
                 fn new(s: &'a str) -> Self {
-                    $name { inner: s.split($is_space) }
+                    $name { rest: Some(s) }
                 }
                 pub fn remainder(&self) -> Option<&'a str> {
-                    self.inner.remainder()
+                    self.rest
                 }
             }
             impl<'a> Iterator for $name<'a> {
                 type Item = &'a str;
                 fn next(&mut self) -> Option<&'a str> {
-                    self.inner.find(|s| !s.is_empty())
+                    loop {
+                        let rest = self.rest?;
+                        let (word, after) = match rest.split_once($is_space) {
+                            Some((word, after)) => (word, Some(after)),
+                            None => (rest, None),
+                        };
+                        self.rest = after;
+                        if !word.is_empty() {
+                            return Some(word);
+                        }
+                    }
                 }
                 fn last(mut self) -> Option<&'a str> {
                     self.next_back()
@@ -1479,7 +1490,17 @@ pub mod str {
             }
             impl<'a> DoubleEndedIterator for $name<'a> {
                 fn next_back(&mut self) -> Option<&'a str> {
-                    self.inner.rfind(|s| !s.is_empty())
+                    loop {
+                        let rest = self.rest?;
+                        let (before, word) = match rest.rsplit_once($is_space) {
+                            Some((before, word)) => (Some(before), word),
+                            None => (None, rest),
+                        };
+                        self.rest = before;
+                        if !word.is_empty() {
+                            return Some(word);
+                        }
+                    }
                 }
             }
             impl FusedIterator for $name<'_> {}
@@ -1487,7 +1508,7 @@ pub mod str {
     }
     words! {
         SplitWhitespace, char::is_whitespace;
-        SplitAsciiWhitespace, |c| c.is_ascii_whitespace();
+        SplitAsciiWhitespace, |c: char| c.is_ascii_whitespace();
     }
 
     #[derive(Clone)]

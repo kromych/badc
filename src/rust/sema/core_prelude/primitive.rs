@@ -165,6 +165,20 @@ mod __primitive {
                 pub const fn ceil(self) -> $t;
                 #[rustc_intrinsic]
                 pub const fn trunc(self) -> $t;
+                pub const fn round(self) -> $t {
+                    // The difference is exact, and that of an infinite number is no number.
+                    let whole = self.trunc();
+                    match (self - whole).abs() {
+                        0.5.. => whole + (1.0 as $t).copysign(self),
+                        _ => whole,
+                    }
+                }
+                pub const fn round_ties_even(self) -> $t {
+                    let whole = self.trunc();
+                    let rest = (self - whole).abs();
+                    let is_up = rest > 0.5 || rest == 0.5 && whole % 2.0 != 0.0;
+                    if is_up { whole + (1.0 as $t).copysign(self) } else { whole }
+                }
                 #[rustc_intrinsic = "transmute"]
                 pub const fn to_bits(self) -> $bits;
                 #[rustc_intrinsic = "transmute"]
@@ -375,8 +389,6 @@ mod __primitive {
     }
     floats! {
         f32 u32 i32 4, 0x8000_0000 0x7f80_0000 57.2957795130823208767981548141051703, {
-            round() = roundf;
-            round_ties_even() = rintf;
             powf(n) = powf;
             exp() = expf;
             exp2() = exp2f;
@@ -402,8 +414,6 @@ mod __primitive {
         }
         f64 u64 i64 8, 0x8000_0000_0000_0000 0x7ff0_0000_0000_0000
             57.2957795130823208767981548141051703, {
-            round() = round;
-            round_ties_even() = rint;
             powf(n) = pow;
             exp() = exp;
             exp2() = exp2;

@@ -366,10 +366,6 @@ mod __hash_table {
             self.entries().iter()
         }
 
-        #[inline]
-        pub(super) fn iter_mut(&mut self) -> slice::IterMut<'_, Entry<T>> {
-            self.entries_mut().iter_mut()
-        }
 
         pub(super) fn into_iter(self) -> vec::IntoIter<Entry<T>> {
             let this = ManuallyDrop::new(self);
@@ -383,6 +379,13 @@ mod __hash_table {
         pub(super) fn extract(&mut self) -> Extract<'_, T> {
             let left = self.len;
             Extract { table: self, left }
+        }
+    }
+
+    impl<K, V> Table<(K, V)> {
+        #[inline]
+        pub(super) fn pairs_mut(&mut self) -> PairsMut<'_, K, V> {
+            PairsMut { next: self.entries, left: self.len, pairs: PhantomData }
         }
     }
 
@@ -409,7 +412,7 @@ mod __hash_table {
     /// The items that were in a table, which keeps its memory.
     pub(super) struct Drain<'a, T> {
         items: ManuallyDrop<vec::IntoIter<Entry<T>>>,
-        table: PhantomData<&'a mut Table<T>>,
+        table: PhantomData<&'a ()>,
     }
     impl<T> Drain<'_, T> {
         pub(super) fn as_slice(&self) -> &[Entry<T>] {
@@ -431,6 +434,44 @@ mod __hash_table {
     impl<T> Drop for Drain<'_, T> {
         fn drop(&mut self) {
             unsafe { ptr::drop_in_place(self.items.as_mut_slice()) };
+        }
+    }
+
+    /// Goes over a table of pairs, whose values can be changed. Unlike `slice::IterMut` it is
+    /// covariant in the type of the keys.
+    pub(super) struct PairsMut<'a, K, V> {
+        next: NonNull<Entry<(K, V)>>,
+        left: usize,
+        pairs: PhantomData<(&'a K, &'a mut V)>,
+    }
+    unsafe impl<K: Send, V: Send> Send for PairsMut<'_, K, V> {}
+    unsafe impl<K: Sync, V: Sync> Sync for PairsMut<'_, K, V> {}
+    impl<K, V> PairsMut<'_, K, V> {
+        pub(super) fn as_slice(&self) -> &[Entry<(K, V)>] {
+            unsafe { slice::from_raw_parts(self.next.as_ptr(), self.left) }
+        }
+    }
+    impl<'a, K, V> Iterator for PairsMut<'a, K, V> {
+        type Item = (&'a K, &'a mut V);
+        #[inline]
+        fn next(&mut self) -> Option<Self::Item> {
+            self.left = self.left.checked_sub(1)?;
+            let entry = self.next;
+            unsafe {
+                self.next = entry.add(1);
+                let (key, value) = &mut (*entry.as_ptr()).item;
+                Some((key, value))
+            }
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            (self.left, Some(self.left))
+        }
+    }
+    impl<K, V> ExactSizeIterator for PairsMut<'_, K, V> {}
+    impl<K, V> Default for PairsMut<'_, K, V> {
+        fn default() -> Self {
+            Self { next: NonNull::dangling(), left: 0, pairs: PhantomData }
         }
     }
 
@@ -527,7 +568,7 @@ mod __hash_map {
 
         #[inline]
         pub fn values_mut(&mut self) -> ValuesMut<'_, K, V> {
-            let inner = self.table.iter_mut();
+            let inner = self.table.pairs_mut();
             ValuesMut { inner }
         }
 
@@ -545,7 +586,7 @@ mod __hash_map {
 
         #[inline]
         pub fn iter_mut(&mut self) -> IterMut<'_, K, V> {
-            let inner = self.table.iter_mut();
+            let inner = self.table.pairs_mut();
             IterMut { inner }
         }
 
@@ -868,18 +909,17 @@ mod __hash_map {
     }
 
     type Slice<'a, K, V> = crate::slice::Iter<'a, table::Entry<(K, V)>>;
-    type SliceMut<'a, K, V> = crate::slice::IterMut<'a, table::Entry<(K, V)>>;
     type Owned<K, V> = crate::vec::IntoIter<table::Entry<(K, V)>>;
 
     __hash_iterators! {
         Iter<'a, K, V> = Slice<'a, K, V>,
             e => (&e.item.0, &e.item.1), (&'a K, &'a V), (&e.item.0, &e.item.1), K V;
-        IterMut<'a, K, V> = SliceMut<'a, K, V>,
-            e => (&e.item.0, &mut e.item.1), (&'a K, &'a mut V), (&e.item.0, &e.item.1), K V;
+        IterMut<'a, K, V> = table::PairsMut<'a, K, V>,
+            e => e, (&'a K, &'a mut V), (&e.item.0, &e.item.1), K V;
         IntoIter<K, V> = Owned<K, V>, e => e.item, (K, V), (&e.item.0, &e.item.1), K V;
         Keys<'a, K, V> = Slice<'a, K, V>, e => &e.item.0, &'a K, &e.item.0, K;
         Values<'a, K, V> = Slice<'a, K, V>, e => &e.item.1, &'a V, &e.item.1, V;
-        ValuesMut<'a, K, V> = SliceMut<'a, K, V>, e => &mut e.item.1, &'a mut V, &e.item.1, V;
+        ValuesMut<'a, K, V> = table::PairsMut<'a, K, V>, e => e.1, &'a mut V, &e.item.1, V;
         IntoKeys<K, V> = Owned<K, V>, e => e.item.0, K, &e.item.0, K;
         IntoValues<K, V> = Owned<K, V>, e => e.item.1, V, &e.item.1, V;
         Drain<'a, K, V> = table::Drain<'a, (K, V)>,

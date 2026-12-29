@@ -335,14 +335,22 @@ from a seed that follows the run number.
 python3 scripts/rust_library.py --badc target/release/badc --rustc "rustc +1.100.1"
 ```
 
-`scripts/rust_library.py` compares the trait impls of the bundled library with those of
-std. `impls` makes a function for each impl in std's documentation, whose body needs that
-impl as it is stated: badc has to accept what rustc accepts. `traits` and `params` make
-tables of which types have which traits, so that impls that std does not have show as
-well. Both compilers only check the programs, so `--target` compares the library of
-another system, for which the reference needs its std (`rustup target add`). The script
-needs the component `rust-docs`, and takes about three minutes. Run it when the library
-or the version that it follows changes.
+`scripts/rust_library.py` compares the interface of the bundled library with that of
+std. `impls` makes a function for each impl in std's documentation, whose body needs
+that impl as it is stated: badc has to accept what rustc accepts. `traits` and `params`
+make tables of which types have which traits, so that impls that std does not have show
+as well. Both compilers only check the programs, so `--target` compares the library of
+another system, for which the reference needs its std (`rustup target add`). `fields`
+reads the sources of the library: a public field that the documentation does not have
+lets a program break what the type promises. `unstable` imports the items that rustc has
+only with a feature, which badc has to refuse as well, by the attribute `#[unstable]`.
+`signatures` calls each function of std in a wrapper that has the documented signature,
+and in others that lack a bound, a lifetime, or `unsafe` that the function demands: a
+function that asks for less than that of std can make safe code unsound. `variance` does
+the same for the lifetimes in the parameters of types. The script needs the component
+`rust-docs`, and takes about five minutes. Run it when the library or the version that
+it follows changes. The test `the_whole_library_passes_the_checks_for_each_target` has
+every function of the library checked, used or not.
 
 ### Reducing a case
 

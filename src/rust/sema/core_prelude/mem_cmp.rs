@@ -675,9 +675,9 @@ pub mod mem {
         r
     }
     #[badc_checked]
-    pub const unsafe fn transmute_copy<T, U>(src: &T) -> U {
+    pub const unsafe fn transmute_copy<T: ?Sized, U>(src: &T) -> U {
         __requires!(
-            size_of::<T>() >= size_of::<U>(),
+            size_of_val(src) >= size_of::<U>(),
             "cannot transmute_copy if Dst is larger than Src",
         );
         unsafe { crate::ptr::read_unaligned(src as *const T as *const U) }

@@ -2133,13 +2133,13 @@ pub mod io {
                 .into_inner()
                 .map_err(|IntoInnerError(inner, e)| IntoInnerError(LineWriter { inner }, e))
         }
+        pub fn get_mut(&mut self) -> &mut W {
+            self.inner.get_mut()
+        }
     }
     impl<W: ?Sized + Write> LineWriter<W> {
         pub fn get_ref(&self) -> &W {
             self.inner.get_ref()
-        }
-        pub fn get_mut(&mut self) -> &mut W {
-            self.inner.get_mut()
         }
         /// An error can have left a whole line in the buffer.
         fn flush_line(&mut self) -> Result<()> {

@@ -2363,3 +2363,86 @@ fn main() {
 -- prints
 true false
 2
+== rounding, words, drained collections, and `Any` behind pointers
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::any::Any;
+use std::sync::Arc;
+const R: [f64; 12] = [0.5f64.round(), 1.5f64.round(), 2.5f64.round(), (-0.5f64).round(), (-2.5f64).round(), 0.49999999999999994f64.round(), 4503599627370495.5f64.round(), f64::INFINITY.round(), 0.5f64.round_ties_even(), 1.5f64.round_ties_even(), 2.5f64.round_ties_even(), (-0.4f64).round_ties_even()];
+const F: [f32; 6] = [8388607.5f32.round(), 0.5f32.round_ties_even(), 8388607.5f32.round_ties_even(), (-1.5f32).round_ties_even(), 0.49999997f32.round(), f32::NAN.round()];
+fn bits(x: f64) -> u64 { std::hint::black_box(x).to_bits() }
+fn main() {
+    println!("{R:?} {F:?} {}", R[3].is_sign_negative());
+    let mut h = 0u64; let mut x = 0x9e3779b97f4a7c15u64;
+    for i in 0..200000u64 { x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        let v = match i % 4 { 0 => f64::from_bits(x), 1 => (x as i32 as f64) / 2.0, 2 => (x % 1000) as f64 / 4.0 - 100.0, _ => (x >> 11) as f64 / 2.0 };
+        h = h.rotate_left(5) ^ bits(v.round()) ^ bits(v.round_ties_even()).rotate_left(1);
+        let w = match i % 3 { 0 => f32::from_bits(x as u32), 1 => (x as i16 as f32) / 2.0, _ => ((x >> 40) as f32) / 2.0 };
+        h ^= (w.round().to_bits() as u64) << 7 ^ (w.round_ties_even().to_bits() as u64) << 20; }
+    println!("{h:x}");
+    for s in ["", " ", "a", " a b  c ", "\t\u{a0}x\u{2003}y ", "one\u{85}two\u{b}three", "  é ü  "] {
+        println!("{:?} {:?} {:?} {:?}", s.split_whitespace().collect::<Vec<_>>(), s.split_whitespace().rev().collect::<Vec<_>>(), s.split_ascii_whitespace().collect::<Vec<_>>(), s.split_ascii_whitespace().next_back());
+        let mut it = s.split_whitespace(); println!("{:?} {:?} {:?} {:?} {:?}", it.next(), it.next_back(), it.next(), it.next_back(), it.next());
+    }
+    println!("{}", b"a\n\xff\"".escape_ascii());
+    let mut m: HashMap<String, u32> = (0..5).map(|i| (i.to_string(), i)).collect();
+    for (k, v) in m.iter_mut() { if k == "3" { *v = 30; } }
+    for v in m.values_mut() { *v += 1; }
+    let mut all: Vec<_> = m.iter().map(|(k, v)| (k.clone(), *v)).collect(); all.sort(); println!("{all:?} {}", m.iter_mut().len());
+    let mut some = m.iter_mut(); some.next(); println!("{} {}", some.len(), format!("{some:?}").len() > 10); drop(some);
+    let mut d: Vec<_> = m.drain().collect(); d.sort(); println!("{d:?} {}", m.len());
+    let mut s: HashSet<u8> = [1, 2, 3].into(); let mut v: Vec<_> = s.drain().collect(); v.sort(); println!("{v:?} {}", s.is_empty());
+    let mut q: VecDeque<String> = (0..6).map(|i| i.to_string()).collect(); q.rotate_left(2);
+    println!("{:?} {q:?}", q.drain(1..4).collect::<Vec<_>>());
+    { let mut r = q.drain(..2); r.next(); } println!("{q:?}");
+    let b: Box<str> = "text".into(); println!("{}", <str>::into_string(b.clone())); println!("{:?}", b.into_boxed_bytes());
+    let a: Arc<dyn Any + Send + Sync> = Arc::new(5u8); println!("{:?} {}", a.clone().downcast::<u8>(), a.downcast::<u16>().is_err());
+    println!("{}", unsafe { std::mem::transmute_copy::<[u8], u16>(&[1, 2, 3][..]) });
+    println!("{:?}", { const { let mut a = [std::mem::MaybeUninit::<u8>::uninit(); 3]; a.write_copy_of_slice(&[7, 8, 9]); unsafe { std::mem::transmute::<_, [u8; 3]>(a) } } });
+}
+-- prints
+[1.0, 2.0, 3.0, -1.0, -3.0, 0.0, 4503599627370496.0, inf, 0.0, 2.0, 2.0, -0.0] [8388608.0, 0.0, 8388608.0, -2.0, 0.0, NaN] true
+d6c57bc29c755253
+[] [] [] None
+None None None None None
+[] [] [] None
+None None None None None
+["a"] ["a"] ["a"] Some("a")
+Some("a") None None None None
+["a", "b", "c"] ["c", "b", "a"] ["a", "b", "c"] Some("c")
+Some("a") Some("c") Some("b") None None
+["x", "y"] ["y", "x"] ["\u{a0}x\u{2003}y"] Some("\u{a0}x\u{2003}y")
+Some("x") Some("y") None None None
+["one", "two", "three"] ["three", "two", "one"] ["one\u{85}two\u{b}three"] Some("one\u{85}two\u{b}three")
+Some("one") Some("three") Some("two") None None
+["é", "ü"] ["ü", "é"] ["é", "ü"] Some("ü")
+Some("é") Some("ü") None None None
+a\n\xff\"
+[("0", 1), ("1", 2), ("2", 3), ("3", 31), ("4", 5)] 5
+4 true
+[("0", 1), ("1", 2), ("2", 3), ("3", 31), ("4", 5)] 0
+[1, 2, 3] true
+["3", "4", "5"] ["2", "0", "1"]
+["1"]
+text
+[116, 101, 120, 116]
+Ok(5) true
+513
+[7, 8, 9]
+== lifetimes in iterators of the library can get shorter
+fn shorter<'a>(x: std::collections::hash_map::IterMut<'a, &'static str, u8>) -> std::collections::hash_map::IterMut<'a, &'a str, u8> { x }
+fn drained<'a>(x: std::collections::hash_map::Drain<'a, &'static str, &'static str>) -> std::collections::hash_map::Drain<'a, &'a str, &'a str> { x }
+fn deque<'a>(x: std::collections::vec_deque::Drain<'a, &'static str>) -> std::collections::vec_deque::Drain<'a, &'a str> { x }
+fn words<'a>(x: std::str::SplitAsciiWhitespace<'static>, y: std::slice::EscapeAscii<'static>) -> (std::str::SplitAsciiWhitespace<'a>, std::slice::EscapeAscii<'a>) { (x, y) }
+fn main() {}
+-- prints
+
+== a wrapper can promise only what the function of the library does
+use std::any::Any;
+use std::sync::Arc;
+fn not_shared<T: Any>(a: Arc<dyn Any + Send + Sync>) -> bool { a.downcast::<T>().is_ok() }
+fn unsized_writer<W: std::io::Write + ?Sized>(w: &mut std::io::LineWriter<W>) -> &mut W { w.get_mut() }
+fn main() {}
+-- errors
+3:77 `T` cannot be sent between threads safely
+3:77 `T` cannot be shared between threads safely
+4:93 no method named `get_mut` found for mutable reference `&mut LineWriter<W>` in the current scope

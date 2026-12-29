@@ -923,7 +923,7 @@ pub mod rc {
         }
     }
 
-    __shared_pointer!(Rc, RcInner, __rc_ptr, __RcCount, dyn crate::any::Any);
+    __shared_pointer!(Rc, RcInner, __rc_ptr, __RcCount, crate::any::Any);
 }
 
 impl bool {

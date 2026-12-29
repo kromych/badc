@@ -317,7 +317,7 @@ pub mod slice {
     impl<T> [MaybeUninit<T>] {
         // Slices of values that may be uninitialized.
 
-        pub fn write_copy_of_slice<'a>(&'a mut self, src: &[T]) -> &'a mut [T]
+        pub const fn write_copy_of_slice<'a>(&'a mut self, src: &[T]) -> &'a mut [T]
         where
             T: Copy,
         {
@@ -2323,12 +2323,12 @@ mod __slice_iter {
 
     #[derive(Clone)]
     pub struct EscapeAscii<'a> {
-        inner: FlatMap<Iter<'a, u8>, EscapeDefault, fn(&'a u8) -> EscapeDefault>,
+        inner: FlatMap<Iter<'a, u8>, EscapeDefault, fn(&u8) -> EscapeDefault>,
     }
 
     impl<'a> EscapeAscii<'a> {
         pub(crate) fn new(bytes: &'a [u8]) -> Self {
-            let escape = |byte: &'a u8| crate::ascii::escape_default(*byte);
+            let escape = |byte: &u8| crate::ascii::escape_default(*byte);
             EscapeAscii { inner: Iter::new(bytes).flat_map(escape) }
         }
     }

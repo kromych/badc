@@ -557,8 +557,6 @@ pub mod ops {
 
 pub mod __fmath {
     unsafe extern "C" {
-        #[link_name = "round"] fn c_round(x: f64) -> f64;
-        #[link_name = "roundf"] fn c_roundf(x: f32) -> f32;
         #[link_name = "pow"] fn c_pow(x: f64, y: f64) -> f64;
         #[link_name = "powf"] fn c_powf(x: f32, y: f32) -> f32;
         #[link_name = "exp"] fn c_exp(x: f64) -> f64;
@@ -607,13 +605,7 @@ pub mod __fmath {
         #[link_name = "log1pf"] fn c_log1pf(x: f32) -> f32;
         #[link_name = "fma"] fn c_fma(x: f64, y: f64, z: f64) -> f64;
         #[link_name = "fmaf"] fn c_fmaf(x: f32, y: f32, z: f32) -> f32;
-        #[link_name = "rint"] fn c_rint(x: f64) -> f64;
-        #[link_name = "rintf"] fn c_rintf(x: f32) -> f32;
     }
-    #[inline] pub fn round(x: f64) -> f64 { unsafe { c_round(x) } }
-    #[inline] pub fn roundf(x: f32) -> f32 { unsafe { c_roundf(x) } }
-    #[inline] pub fn rint(x: f64) -> f64 { unsafe { c_rint(x) } }
-    #[inline] pub fn rintf(x: f32) -> f32 { unsafe { c_rintf(x) } }
     #[inline] pub fn pow(x: f64, y: f64) -> f64 { unsafe { c_pow(x, y) } }
     #[inline] pub fn powf(x: f32, y: f32) -> f32 { unsafe { c_powf(x, y) } }
     #[inline] pub fn exp(x: f64) -> f64 { unsafe { c_exp(x) } }

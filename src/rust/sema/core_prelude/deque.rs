@@ -443,7 +443,7 @@ pub mod __deque {
             let new_len = self.len - drained;
             self.len = start;
             Drain {
-                deque: self as *mut VecDeque<T>,
+                deque: ptr::NonNull::from_mut(self),
                 next: start,
                 left: drained,
                 drained,
@@ -626,12 +626,12 @@ pub mod __deque {
     /// The deque has only the elements before the drained range until the iterator is dropped.
     #[badc_allocator_parameter]
     pub struct Drain<'a, T> {
-        deque: *mut VecDeque<T>,
+        deque: ptr::NonNull<VecDeque<T>>,
         next: usize,
         left: usize,
         drained: usize,
         new_len: usize,
-        marker: crate::marker::PhantomData<&'a mut T>,
+        marker: crate::marker::PhantomData<&'a T>,
     }
 
     impl<T> Iterator for Drain<'_, T> {
@@ -643,7 +643,7 @@ pub mod __deque {
             let at = self.next;
             self.next += 1;
             self.left -= 1;
-            Option::Some(unsafe { ptr::read((*self.deque).slot(at)) })
+            Option::Some(unsafe { ptr::read(self.deque.as_ref().slot(at)) })
         }
         fn size_hint(&self) -> (usize, Option<usize>) {
             (self.left, Option::Some(self.left))
@@ -655,14 +655,14 @@ pub mod __deque {
                 return Option::None;
             }
             self.left -= 1;
-            Option::Some(unsafe { ptr::read((*self.deque).slot(self.next + self.left)) })
+            Option::Some(unsafe { ptr::read(self.deque.as_ref().slot(self.next + self.left)) })
         }
     }
     impl<T> ExactSizeIterator for Drain<'_, T> {}
     impl<T> FusedIterator for Drain<'_, T> {}
     impl<T: crate::fmt::Debug> crate::fmt::Debug for Drain<'_, T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
-            let head = unsafe { (*self.deque).len };
+            let head = unsafe { self.deque.as_ref().len };
             f.debug_tuple("Drain")
                 .field(&self.drained)
                 .field(&self.next)
@@ -702,11 +702,11 @@ pub mod __deque {
     impl<T> crate::ops::Drop for Drain<'_, T> {
         fn drop(&mut self) {
             let _gap = CloseGap {
-                deque: self.deque,
+                deque: self.deque.as_ptr(),
                 drained: self.drained,
                 new_len: self.new_len,
             };
-            unsafe { drop_slices((*self.deque).parts(self.next..self.next + self.left)) };
+            unsafe { drop_slices(self.deque.as_ref().parts(self.next..self.next + self.left)) };
         }
     }
 

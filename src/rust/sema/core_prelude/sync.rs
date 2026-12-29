@@ -1,7 +1,7 @@
 /// Defines the pointer `$Rc` to a shared value and its `Weak`. `$Count` is the counter type, and
-/// `$Any` the type of the objects of `Any` that a pointer can be made of.
+/// `$Any` the bounds of the objects of `Any` that a pointer can be made of.
 macro_rules! __shared_pointer {
-    ($Rc:ident, $Inner:ident, $ptr:ident, $Count:ident, $Any:ty) => {
+    ($Rc:ident, $Inner:ident, $ptr:ident, $Count:ident, $($Any:tt)+) => {
         use crate::alloc::Layout;
         use crate::borrow::{Borrow, Cow, ToOwned};
         use crate::boxed::Box;
@@ -267,8 +267,8 @@ macro_rules! __shared_pointer {
             }
         }
 
-        impl $Rc<$Any> {
-            pub fn downcast<T: crate::any::Any>(self) -> Result<$Rc<T>, $Rc<$Any>> {
+        impl $Rc<dyn $($Any)+> {
+            pub fn downcast<T: $($Any)+>(self) -> Result<$Rc<T>, $Rc<dyn $($Any)+>> {
                 if (*self).is::<T>() {
                     unsafe { Ok($Rc::from_raw($Rc::into_raw(self) as *const T)) }
                 } else {
@@ -984,7 +984,7 @@ pub mod sync {
         }
     }
 
-    __shared_pointer!(Arc, ArcInner, __arc_ptr, __ArcCount, dyn crate::any::Any + Send + Sync);
+    __shared_pointer!(Arc, ArcInner, __arc_ptr, __ArcCount, crate::any::Any + Send + Sync);
 
     impl<T: ?Sized + crate::error::Error> crate::error::Error for Arc<T> {
         fn source(&self) -> crate::option::Option<&(dyn crate::error::Error + 'static)> {

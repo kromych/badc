@@ -862,14 +862,14 @@ pub mod boxed {
         }
     }
 
-    impl Box<str> {
+    impl str {
         #[inline]
-        pub fn into_boxed_bytes(self) -> Box<[u8]> {
+        pub fn into_boxed_bytes(self: Box<str>) -> Box<[u8]> {
             let raw = Box::into_raw(self) as *mut [u8];
             unsafe { Box::from_raw(raw) }
         }
         #[inline]
-        pub fn into_string(self) -> crate::string::String {
+        pub fn into_string(self: Box<str>) -> crate::string::String {
             <crate::string::String as crate::convert::From<Box<str>>>::from(self)
         }
     }

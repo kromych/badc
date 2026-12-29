@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The trait impls of badc's Rust library, compared with those of std.
+"""The interface of badc's Rust library, compared with that of std.
 
   impls    a function for each impl in the documentation of std whose body needs that impl
            as it is stated; badc has to accept those that rustc accepts
@@ -8,6 +8,13 @@
   params   the same for a list of types and the traits that have one of them as a parameter
   fields   the public fields of the structs in the sources of the library here that the
            documentation does not have: with one, a program can break what the type promises
+  unstable the items of std that need a feature: badc has to refuse their names without it
+  signatures
+           for each function a wrapper with its documented signature, and wrappers that promise
+           less than the function needs or more than it gives: without one of the bounds, with a
+           longer lifetime in the result, or without `unsafe`
+  variance whether a lifetime in each parameter of each type can be made shorter or longer, and
+           whether it can end before the value is dropped
 
 Nothing is run, so `--target` compares the library of any target for which the reference has std.
 The documentation is the component `rust-docs` of a toolchain, by default of the active one
@@ -26,7 +33,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import capped
@@ -83,6 +90,8 @@ RELATIONS = [
 NO_INTERFACE = "std::ops::Drop"
 # What std has on some systems only.
 OF_SYSTEMS = {("std::sync::OnceState", "std::marker::Send")}
+# Types that let more be done with a lifetime here than how std makes them does, which is sound.
+MORE_GENERAL = {"std::env::SplitPaths", "std::str::SplitWhitespace", "std::thread::JoinHandle"}
 # The reference's names of the targets.
 CARGO_TARGETS = {
     "linux-x64": "x86_64-unknown-linux-gnu", "linux-aarch64": "aarch64-unknown-linux-gnu",
@@ -123,17 +132,23 @@ def name_of(parameter: str) -> str:
 def plain(markup: str) -> str:
     """The text of a declaration, with the names of the items as paths."""
     linked = r'<a class="(?:struct|enum|trait|union|type|constant|fn)"[^>]*title="[a-z]+ ([\w:]+)"[^>]*>[^<]*</a>'
-    markup = re.sub(linked, r"\1", re.sub(r'<div class="where">', " ", markup))
+    markup = re.sub(r'<a href="#" class="tooltip".*?</a>', "", markup).replace('<div class="where">', " ")
+    markup = re.sub(linked, r"\1", markup)
     return " ".join(html.unescape(re.sub(r"<[^>]*>", "", markup)).split())
 
 
-def pages(docs: Path):
+def pages(docs: Path, *kinds: str):
     """The pages of the items of std: their modules, kinds, names, and texts."""
     for page in sorted((docs / "std").rglob("*.html")):
         kind, _, name = page.name.removesuffix(".html").partition(".")
-        if kind in ("struct", "enum", "union", "trait", "primitive"):
+        if kind in (kinds or ("struct", "enum", "union", "trait", "primitive")):
             module = "::".join(page.parent.relative_to(docs).parts)
             yield module, kind, name, page.read_text(encoding="utf-8")
+
+
+def declaration(page: str) -> str:
+    found = re.search(r'<pre class="rust item-decl"><code>(.*?)</code></pre>', page, re.S)
+    return plain(found[1]) if found else ""
 
 
 @dataclasses.dataclass
@@ -148,7 +163,7 @@ class Impl:
     def parse(header: str) -> Impl | None:
         """Reads `impl<..> Trait for Type where ..`. An impl of a type itself is none, and neither is
         one that only the compiler can state."""
-        if any(text in header for text in ("{", "…", "std::simd", "F: FnPtr")):
+        if any(text in header for text in ("{", "\u2026", "std::simd", "F: FnPtr")):
             return None
         text = re.sub(r"^(unsafe )?impl", "impl", header).replace("impl const ", "impl ").replace("[const] ", "")
         text = re.sub(r"core::core_arch::(\w+)::(?:\w+::)*", r"std::arch::\1::", text)
@@ -212,11 +227,8 @@ def documented_impls(docs: Path) -> list[Impl]:
 def documented_types(docs: Path) -> tuple[list[str], list[str]]:
     """The types with arguments for their parameters, and the traits without parameters."""
     types, traits = set(), set()
-    for module, kind, name, text in pages(docs):
-        declared = re.search(r'<pre class="rust item-decl"><code>(.*?)</code></pre>', text, re.S)
-        if kind == "primitive" or not declared:
-            continue
-        found = re.search(rf"\b{kind} {name}(<.*)?", plain(declared[1]))
+    for module, kind, name, text in pages(docs, "struct", "enum", "union", "trait"):
+        found = re.search(rf"\b{kind} {name}(<.*)?", declaration(text))
         parameters = bracketed(found[1]) if found and found[1] else []
         if kind == "trait":
             if not parameters and f"{module}::{name}" != NO_INTERFACE:
@@ -388,6 +400,314 @@ def check_fields(docs: Path, library: Path) -> list[str]:
     return differences
 
 
+def outside_functions(text: str, change: Callable[[str], str]) -> str:
+    """Applies `change` to what is outside of the types of functions, whose lifetimes are their own."""
+    found = re.search(r"\b(?:Fn|FnMut|FnOnce|fn)\(", text)
+    if not found:
+        return change(text)
+    end = closing(text, found.end() - 1)
+    end += re.match(r"(?: -> [^,+>)]*)?", text[end:]).end()
+    return change(text[: found.start()]) + text[found.start() : end] + outside_functions(text[end:], change)
+
+
+def bounds_of(declared: str) -> tuple[str, list[str]]:
+    """What the bounds in `T: A + B` are for, and the bounds."""
+    of, *bounds = split(declared, ": ")
+    if of.startswith("const ") or not bounds:
+        return declared, []
+    return of, split(": ".join(bounds), " + ")
+
+
+def clauses(text: str) -> list[str]:
+    """The predicates of a where clause. The documentation has `T<'a>: for<'a> B<'a>`."""
+    return [re.sub(r"^(.*'a.*): (for<'a> )", r"\2\1: ", clause) for clause in split(text) if clause]
+
+
+@dataclasses.dataclass
+class Around:
+    """The impl or the trait that has a method."""
+    generics: list[str]
+    where: list[str]
+    type: str
+    trait: str = ""
+
+    @staticmethod
+    def of_impl(header: str) -> Around | None:
+        text = re.sub(r"^(unsafe )?impl( const)?", "", header).strip()
+        generics = bracketed(text) if text.startswith("<") else []
+        of, *where = split(text[closing(text, 0) :] if generics else text, " where ")
+        if " for " in header.split(" where ")[0] and split(of, " for ")[1:]:
+            return None
+        return Around(generics, clauses(where[0]) if where else [], of.strip())
+
+    @staticmethod
+    def of_trait(path: str, declared: str) -> Around:
+        found = re.search(rf"\btrait {path.split('::')[-1]}(<.*)?", declared)
+        generics = [split(x, " = ")[0] for x in bracketed(found[1])] if found and found[1] else []
+        trait = path + (f"<{', '.join(map(name_of, generics))}>" if generics else "")
+        return Around([*generics, f"S_: {trait} + ?Sized"], [], "S_", trait)
+
+
+@dataclasses.dataclass
+class Function:
+    path: str
+    name: str
+    is_const: bool
+    is_unsafe: bool
+    generics: list[str]
+    where: list[str]
+    parameters: list[str]
+    result: str
+    around: Around | None
+
+    @staticmethod
+    def parse(path: str, header: str, around: Around | None = None) -> Function | None:
+        head = re.match(r'(?:pub )?(const )?(unsafe )?(?:extern "[^"]*" )?fn (\w+)', header)
+        if not head or "\u2026" in header:
+            return None
+        rest = header[head.end() :]
+        generics = bracketed(rest) if rest.startswith("<") else []
+        rest = rest[closing(rest, 0) :] if generics else rest
+        end = closing(rest, 0)
+        result, _, where = f" {rest[end:].strip()}".partition(" where ")
+        parameters = []
+        for parameter in split(rest[1 : end - 1]):
+            own = re.match(r"(&(?:'\w+ )?(?:mut )?)?(?:mut )?self(?:: (.*))?$", parameter)
+            parameters.append(own[2] or f"{own[1] or ''}Self" if own else parameter.split(": ", 1)[-1])
+        found = Function(path, head[3], bool(head[1]), bool(head[2]), generics, clauses(where), parameters,
+                         result.strip().removeprefix("->").strip(), around)
+        return found.without_allocators()
+
+    def map(self, change: Callable[[str], str]) -> Function:
+        lists = [[change(x) for x in list_] for list_ in (self.generics, self.where, self.parameters)]
+        around = self.around and Around(
+            [change(x) for x in self.around.generics], [change(x) for x in self.around.where],
+            change(self.around.type), self.around.trait)
+        return Function(self.path, self.name, self.is_const, self.is_unsafe, *lists, change(self.result), around)
+
+    def without_allocators(self) -> Function:
+        """The global allocator is the only one that a stable program can name."""
+        self = self.map(lambda x: x)
+        lists = [self.generics, self.where] + ([self.around.generics, self.around.where] if self.around else [])
+        found = {name_of(x) for list_ in lists for x in list_ if re.search(r":.*\bAllocator\b", x)}
+        for list_ in lists:
+            list_[:] = [x for x in list_ if name_of(x) not in found]
+        for name in found:
+            self = self.map(lambda x, a=name: re.sub(rf"<{a}>", "", re.sub(rf", {a}\b(?=[,>])", "", x)))
+        return self
+
+    def with_named_lifetimes(self) -> tuple[Function, list[str]]:
+        """The function with names for the lifetimes that are left out."""
+        names: list[str] = []
+
+        def name(_: re.Match) -> str:
+            names.append(f"'l{len(names)}")
+            return names[-1]
+
+        def named(text: str) -> str:
+            return re.sub(r"'_\b|(?<=&)(?!')", lambda m: name(m) + " " * (not m[0]), text)
+
+        parameters = [outside_functions(x, named) for x in self.parameters]
+        first = re.search(r"'\w+", parameters[0]) if self.around and self.parameters else None
+        own = first if first and "Self" in self.parameters[0] else None
+        all_ = set(re.findall(r"'(?!static\b)\w+", " ".join(parameters)))
+        of_result = own[0] if own else all_.pop() if len(all_) == 1 else ""
+        result = re.sub(r"'_\b|(?<=&)(?!')", lambda m: of_result + " " * (not m[0]), self.result)
+        return dataclasses.replace(self, parameters=parameters, result=result), names
+
+    def variants(self) -> Iterator[tuple[str, str]]:
+        """What sets each wrapper apart, and its text."""
+        of = self.around.type if self.around else ""
+        at = f"{of}::" if self.around and self.around.trait else f"<{of}>::"
+        named, lifetimes = self.with_named_lifetimes()
+        named = named.map(lambda x: re.sub(r"\bSelf\b", of, re.sub(r"\bSelf::(?=[A-Z])", at, x)) if of else x)
+        around = named.around or Around([], [], "")
+        generics = [split(x, " = ")[0] for x in [*lifetimes, *around.generics, *named.generics]]
+        if any(re.search(r"(?<!&)(?<!mut )(?<!'\w )\bSelf\b(?!::)", x) for x in [*self.parameters, self.result]):
+            generics = [x.removesuffix(" + ?Sized") for x in generics]
+        where, result = [*around.where, *named.where], named.result
+        plain_ = (generics, where, result)
+        yield "as documented", self.wrapper(named, *plain_)
+        if self.is_const:
+            yield "in a constant", self.wrapper(named, *plain_, start="const ")
+        if self.is_unsafe:
+            yield "without `unsafe`", self.wrapper(named, *plain_, is_safe=True)
+        for lifetime in sorted(set(re.findall(r"'(?!static\b)\w+", result))):
+            longer = re.sub(rf"{lifetime}\b", "'static", result)
+            yield f"with `{lifetime}` static in the result", self.wrapper(named, generics, where, longer)
+        for list_ in (generics, where):
+            for i, (declared, bounds) in enumerate(map(bounds_of, list_)):
+                for bound in bounds:
+                    rest = [x for x in bounds if x != bound]
+                    less = f"{declared}: {' + '.join(rest)}" if rest else declared if list_ is generics else ""
+                    lists = [[*x[:i], *([less] if less else []), *x[i + 1 :]] if x is list_ else x
+                             for x in (generics, where)]
+                    if bound != around.trait:
+                        yield f"without `{declared}: {bound}`", self.wrapper(named, *lists, result)
+
+    def wrapper(self, named: Function, generics: list[str], where: list[str], result: str,
+                start: str = "", is_safe: bool = False) -> str:
+        around = self.around
+        path = f"<{around.type}{f' as {around.trait}' if around.trait else ''}>::{self.name}" if around else self.path
+        own = [name_of(x) for x in self.generics if not x.startswith("'")]
+        if own and not any("impl " in x for x in self.parameters):
+            path += f"::<{', '.join(own)}>"
+        call = f"{path}({', '.join(f'a{i}' for i in range(len(self.parameters)))})"
+        if self.is_unsafe and not is_safe:
+            start, call = f"{start}unsafe ", f"unsafe {{ {call} }}"
+        declared = sorted(generics, key=lambda x: not x.startswith("'"))
+        parameters = ", ".join(f"a{i}: {x}" for i, x in enumerate(named.parameters))
+        head = f"pub {start}fn f<{', '.join(declared)}>({parameters}){f' -> {result}' if result else ''}"
+        return f"{head}{f' where {chr(44).join(where)}' if where else ''} {{ {call} }}"
+
+
+METHODS = re.compile(
+    r'<h2 id="([^"]*)"|<section id="impl-[^"]*" class="impl">.*?<h3 class="code-header">(.*?)</h3>'
+    r'|<section id="(?:ty)?method\.([^"]*)" class="method">.*?<h4 class="code-header">(.*?)</h4>', re.S)
+
+
+def documented_functions(docs: Path) -> list[Function]:
+    found = []
+    for module, kind, name, text in pages(docs, "fn", "struct", "enum", "union", "trait", "primitive"):
+        path = f"{module}::{name}"
+        if {"arch", "simd", "intrinsics"} & set(module.split("::")):
+            continue
+        if kind == "fn":
+            found.append(Function.parse(path, declaration(text)))
+            continue
+        around = Around.of_trait(path, declaration(text)) if kind == "trait" else None
+        for section, impl, method, header in METHODS.findall(text):
+            if section.startswith(("deref-methods", "implementors", "foreign-impls")):
+                around = None
+            elif impl:
+                around = Around.of_impl(plain(impl)) if kind != "trait" else None
+            elif method and around:
+                found.append(Function.parse(f"{path}::{method}", plain(header), around))
+    return [function for function in found if function]
+
+
+def compared(compilers: Compilers, name: str, tests: list[tuple[str, str]]) -> list[str]:
+    """The tests on which the compilers do not agree. Each is what it is about and a function."""
+    source = compilers.work / f"{name}.rs"
+    lines = [f"mod m{i} {{ {text} }}" for i, (_, text) in enumerate(tests)]
+    source.write_text("\n".join(["#![allow(warnings)]", *lines, "fn main() {}", ""]))
+    wanted, found = (errors_at(run(source).stderr, source) for run in (compilers.reference, compilers.ours))
+    print(f"{name}: {len(tests)} tests, {len(wanted)} rejected by the reference, {len(found)} by badc")
+    differences = []
+    for i, (about, text) in enumerate(tests, 2):
+        if (i in wanted) != (i in found):
+            who, why = ("the reference", wanted[i]) if i in wanted else ("badc", found[i])
+            differences.append(f"{about}, only {who}: {why}\n    {text}")
+    return differences
+
+
+def without_errors(compilers: Compilers, tests: list[str], is_expected: Callable[[str], bool] = lambda _: False) -> set[int]:
+    """Those of the functions that the reference accepts, or rejects as expected. Some errors hide others."""
+    source, kept = compilers.work / "kept.rs", list(range(len(tests)))
+    while True:
+        lines = [f"mod m{i} {{ {tests[i]} }}" for i in kept]
+        source.write_text("\n".join(["#![allow(warnings)]", *lines, "fn main() {}", ""]))
+        result = compilers.reference(source)
+        errors = errors_at(result.stderr, source)
+        wrong = {line for line, why in errors.items() if not is_expected(why)}
+        if result.returncode and not errors:
+            sys.exit(f"rust_library.py: {result.stderr[:600]}")
+        if not wrong:
+            return set(kept)
+        kept = [i for line, i in enumerate(kept, 2) if line not in wrong]
+
+
+def check_signatures(compilers: Compilers, docs: Path) -> list[str]:
+    functions = documented_functions(docs)
+    variants = [list(function.variants()) for function in functions]
+    kept = without_errors(compilers, [wrappers[0][1] for wrappers in variants])
+    print(f"signatures: {len(functions)} functions, {len(kept)} with the reference")
+    tests = [(f"{functions[i].path} {about}", text) for i in sorted(kept) for about, text in variants[i]]
+    return compared(compilers, "signatures", tests)
+
+
+# What takes the place of a parameter with a lifetime in the check of variance, and of the others.
+BORROWING = [
+    "&{} u8", "fn(&{} u8)", "std::vec::IntoIter<&{} u8>", "fn() -> &{} u8", "std::io::Cursor<&{} [u8]>",
+    "Vec<&{} u8>", "fn(&u8) -> &{} u8", "&{} str",
+]
+OTHER_ARGUMENTS = ["u8", "std::vec::IntoIter<u8>", "fn(&'static u8) -> bool"]
+
+
+def uses_of_lifetimes(path: str, parameters: list[str]) -> Iterator[tuple[str, str]]:
+    """Whether the lifetime `'a` in each parameter can get shorter, get longer, and end before a drop."""
+    for i, parameter in enumerate(parameters):
+        if parameter.startswith("const "):
+            continue
+        has_others = any(not x.startswith(("'", "const ")) for x in parameters[:i] + parameters[i + 1 :])
+        for borrowing in ["{}"] if parameter.startswith("'") else BORROWING:
+            for other in OTHER_ARGUMENTS[: None if has_others else 1]:
+
+                def of(lifetime: str, around: str = "'s") -> str:
+                    arguments = [
+                        borrowing.format(lifetime) if i == k else around if x.startswith("'")
+                        else "3" if x.startswith("const ") else other for k, x in enumerate(parameters)]
+                    return f"{path}<{', '.join(arguments)}>"
+
+                about = f"{path}: {name_of(parameter)} = {borrowing.format(chr(39) + 'a')}"
+                yield f"{about}, shorter", f"pub fn f<'s, 'a: 's>(x: {of(chr(39) + 'static')}) -> {of(chr(39) + 'a')} {{ x }}"
+                yield f"{about}, longer", f"pub fn f<'s, 'a: 's>(x: {of(chr(39) + 'a')}) -> {of(chr(39) + 'static')} {{ x }}"
+                make = f"make: for<'a> fn(&'a u8) -> {of(chr(39) + 'a', chr(39) + 'a')}"
+                yield f"{about}, dropped after it", f"pub fn f({make}) {{ let c; let x = 1u8; c = make(&x); }}"
+
+
+def check_variance(compilers: Compilers, docs: Path) -> list[str]:
+    tests = []
+    for module, kind, name, text in pages(docs, "struct", "enum", "union"):
+        declared = declaration(text)
+        found = re.search(rf"\b{kind} {name}(<.*)?", declared)
+        allocators = set(re.findall(r"(\w+)(?: = std::alloc::Global|: std::alloc::Allocator)", declared))
+        parameters = [split(x, " = ")[0] for x in bracketed(found[1])] if found and found[1] else []
+        parameters = [x for x in parameters if name_of(x) not in allocators]
+        tests += uses_of_lifetimes(f"{module}::{name}", parameters)
+    kept = without_errors(compilers, [text for _, text in tests], lambda why: "live long enough" in why)
+    # The first of the arguments that a parameter can have is enough to show a difference.
+    seen, differences = set(), []
+    for difference in compared(compilers, "variance", [tests[i] for i in sorted(kept)]):
+        about, only = difference.split("\n")[0].split(", only ")
+        key = re.sub(r" = .*?, (\w+).*", r" \1", about)
+        is_general = only.startswith("the reference") and about.split(": ")[0] in MORE_GENERAL
+        if key not in seen and not is_general:
+            differences.append(difference)
+        seen.add(key)
+    return differences
+
+
+def documented_items(docs: Path) -> list[str]:
+    """The paths of the items of std that a path can name. Vector types and functions, which are
+    many, and macros have marks of another kind."""
+    kinds = {"struct", "enum", "union", "trait", "traitalias", "fn", "constant", "static", "type"}
+    paths = set()
+    for page in (docs / "std").rglob("*.html"):
+        kind, _, name = page.name.removesuffix(".html").partition(".")
+        module = page.parent.relative_to(docs).parts
+        if (kind in kinds or kind == "index") and not {"arch", "simd", "intrinsics"} & set(module):
+            paths.add("::".join([*module, name]).removesuffix("::"))
+    return sorted(paths - {"std"})
+
+
+def check_unstable(compilers: Compilers, docs: Path) -> list[str]:
+    source = compilers.work / "unstable.rs"
+
+    def imports(paths: list[str]) -> None:
+        source.write_text("".join([*(f"use {path} as _;\n" for path in paths), "fn main() {}\n"]))
+
+    items = documented_items(docs)
+    imports(items)
+    refused = errors_at(compilers.reference(source).stderr, source)
+    unstable = [items[n - 1] for n, why in sorted(refused.items()) if "unstable library feature" in why]
+    imports(unstable)
+    known = errors_at(compilers.ours(source).stderr, source)
+    accepted = [path for n, path in enumerate(unstable, 1) if n not in known]
+    print(f"unstable: {len(items)} items, {len(unstable)} need a feature, {len(accepted)} not with badc")
+    return [f"unstable: {path}" for path in accepted]
+
+
 def self_test() -> None:
     assert split("a<b, c>, fn() -> d, (e, f)") == ["a<b, c>", "fn() -> d", "(e, f)"]
     markup = '<a class="trait" href="x" title="trait std::os::fd::AsFd">AsFd</a> for &amp;T<div class="where">where\n T: X</div>'
@@ -403,6 +723,27 @@ def self_test() -> None:
     ), found.check(3, True)
     source = "pub struct P<T: Fn(u8) -> u8> { a: u8, #[x] pub b: Vec<(T, T)>, pub(crate) c: T, pub __d: T }"
     assert public_fields(source + "pub struct Q(u8, pub ::a::B); pub struct R;") == {"P": {"b"}, "Q": {"1"}}
+    around = Around.of_impl("impl<T: Clone, A: Allocator> Own<T, A>")
+    found = Function.parse("m::Own::f", "pub const unsafe fn f(&mut self, x: impl Fn(&T)) -> &Self", around)
+    assert found and list(found.variants()) == [
+        ("as documented", "pub unsafe fn f<'l0, T: Clone>(a0: &'l0 mut Own<T>, a1: impl Fn(&T)) -> &'l0 Own<T> "
+                          "{ unsafe { <Own<T>>::f(a0, a1) } }"),
+        ("in a constant", "pub const unsafe fn f<'l0, T: Clone>(a0: &'l0 mut Own<T>, a1: impl Fn(&T)) -> &'l0 Own<T> "
+                          "{ unsafe { <Own<T>>::f(a0, a1) } }"),
+        ("without `unsafe`", "pub fn f<'l0, T: Clone>(a0: &'l0 mut Own<T>, a1: impl Fn(&T)) -> &'l0 Own<T> "
+                             "{ <Own<T>>::f(a0, a1) }"),
+        ("with `'l0` static in the result", "pub unsafe fn f<'l0, T: Clone>(a0: &'l0 mut Own<T>, a1: impl Fn(&T)) "
+                                            "-> &'static Own<T> { unsafe { <Own<T>>::f(a0, a1) } }"),
+        ("without `T: Clone`", "pub unsafe fn f<'l0, T>(a0: &'l0 mut Own<T>, a1: impl Fn(&T)) -> &'l0 Own<T> "
+                               "{ unsafe { <Own<T>>::f(a0, a1) } }"),
+    ], list(found.variants())
+    found = Function.parse("m::Tr::g", "fn g<B>(self) -> Self::Item where B: Copy", Around.of_trait("m::Tr", "pub trait Tr"))
+    assert found and next(found.variants())[1] == (
+        "pub fn f<S_: m::Tr, B>(a0: S_) -> S_::Item where B: Copy { <S_ as m::Tr>::g::<B>(a0) }"
+    ), next(found.variants())
+    uses = list(uses_of_lifetimes("m::P", ["'x", "const N: usize"]))
+    assert len(uses) == 3 and uses[0] == (
+        "m::P: 'x = 'a, shorter", "pub fn f<'s, 'a: 's>(x: m::P<'static, 3>) -> m::P<'a, 3> { x }"), uses
     program = table(["u8", "str"], ["Copy"])
     assert program.count("::HAS") == 2 and program.splitlines()[3].count("P<str>") == 1, program
     print("rust_library.py self-test ok")
@@ -410,7 +751,7 @@ def self_test() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("parts", nargs="*", metavar="PART", help="impls, traits, params, or fields (default: all)")
+    parser.add_argument("parts", nargs="*", metavar="PART", help="one of those above (default: all)")
     parser.add_argument("--badc", default="badr", help="the compiler, with the Rust frontend")
     parser.add_argument("--badc-home", default="", help="the folder with its library")
     parser.add_argument("--rustc", default=os.environ.get("BADC_RUST_REFERENCE", "rustc"))
@@ -425,7 +766,7 @@ def main() -> int:
         return 0
     if not args.inside:
         return capped.run([sys.executable, __file__, "--inside", *sys.argv[1:]], args.gib, 3600)
-    all_parts = ["impls", "traits", "params", "fields"]
+    all_parts = ["impls", "traits", "params", "fields", "unstable", "signatures", "variance"]
     parts = args.parts or all_parts
     if set(parts) - set(all_parts):
         parser.error(f"the parts are {', '.join(all_parts)}")
@@ -447,6 +788,12 @@ def main() -> int:
         if "fields" in parts:
             library = Path(__file__).resolve().parent.parent / "src/rust/sema"
             differences += check_fields(docs, library)
+        if "unstable" in parts:
+            differences += check_unstable(compilers, docs)
+        if "signatures" in parts:
+            differences += check_signatures(compilers, docs)
+        if "variance" in parts:
+            differences += check_variance(compilers, docs)
     for difference in differences:
         print(difference)
     return int(bool(differences))

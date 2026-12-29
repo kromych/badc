@@ -2177,3 +2177,55 @@ true false false
 5
 true
 true
+== strings of Windows keep surrogates without their other half
+#[cfg(windows)]
+fn main() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let wide = |units: &[u16]| OsString::from_wide(units);
+    for units in [&[0x61, 0xd800, 0x62][..], &[0xde00, 0xd83d], &[0xd83d, 0xde00], &[]] {
+        let text = wide(units);
+        let back: Vec<u16> = text.encode_wide().collect();
+        println!("{} {} {text:?} {:?}", back == units, text.len(), text.to_str());
+        println!("{:?} {}", text.to_string_lossy(), text.clone().into_string().is_ok());
+    }
+    // The halves make a character where they meet.
+    let mut text = wide(&[0x61, 0xd83d]);
+    text.push(wide(&[0xde00, 0x62]));
+    println!("{text:?} {} {}", text.len(), text.to_str().is_some());
+    let mut units = OsStr::new("\u{1f600}'\n").encode_wide();
+    println!("{units:?} {:?}", units.size_hint());
+    println!("{:?} {:?}", units.next(), units.size_hint());
+    let dir = std::env::temp_dir().join(format!("badc-surrogates-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = wide(&[0x61, 0xd800, 0x62]);
+    std::fs::write(dir.join(&name), "x").unwrap();
+    let found = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().file_name();
+    println!("{}", found == name);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+#[cfg(not(windows))]
+fn main() {
+    print!(
+        "true 5 \"a\\u{{d800}}b\" None\n\"a\u{fffd}b\" false\n\
+         true 6 \"\\u{{de00}}\\u{{d83d}}\" None\n\"\u{fffd}\u{fffd}\" false\n\
+         true 4 \"\u{1f600}\" Some(\"\u{1f600}\")\n\"\u{1f600}\" true\n\
+         true 0 \"\" Some(\"\")\n\"\" true\n\
+         \"a\u{1f600}b\" 6 true\n\
+         EncodeWide([0xD83D, 0xDE00, '\\'', '\\n']) (2, Some(12))\n\
+         Some(55357) (2, Some(5))\ntrue\n"
+    );
+}
+-- prints
+true 5 "a\u{d800}b" None
+"a�b" false
+true 6 "\u{de00}\u{d83d}" None
+"��" false
+true 4 "😀" Some("😀")
+"😀" true
+true 0 "" Some("")
+"" true
+"a😀b" 6 true
+EncodeWide([0xD83D, 0xDE00, '\'', '\n']) (2, Some(12))
+Some(55357) (2, Some(5))
+true

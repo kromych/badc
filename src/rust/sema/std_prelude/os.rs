@@ -621,105 +621,25 @@ pub mod os {
         }
 
         pub mod ffi {
-            #[derive(Clone, Debug)]
-            pub struct EncodeWide<'a> {
-                units: crate::vec::Vec<u16>,
-                idx: usize,
-                end: usize,
-                _marker: crate::marker::PhantomData<&'a ()>,
-            }
-            impl<'a> crate::iter::Iterator for EncodeWide<'a> {
-                type Item = u16;
-                fn next(&mut self) -> crate::option::Option<u16> {
-                    if self.idx < self.end {
-                        let v = self.units[self.idx];
-                        self.idx += 1;
-                        crate::option::Option::Some(v)
-                    } else {
-                        crate::option::Option::None
-                    }
-                }
-                fn size_hint(&self) -> (usize, crate::option::Option<usize>) {
-                    let rem = self.end - self.idx;
-                    (rem, crate::option::Option::Some(rem))
-                }
-            }
-            impl<'a> crate::iter::DoubleEndedIterator for EncodeWide<'a> {
-                fn next_back(&mut self) -> crate::option::Option<u16> {
-                    if self.idx < self.end {
-                        self.end -= 1;
-                        crate::option::Option::Some(self.units[self.end])
-                    } else {
-                        crate::option::Option::None
-                    }
-                }
-            }
-            impl<'a> crate::iter::ExactSizeIterator for EncodeWide<'a> {
-                fn len(&self) -> usize {
-                    self.end - self.idx
-                }
-            }
-            impl<'a> crate::iter::FusedIterator for EncodeWide<'a> {}
+            pub use crate::__os_str::__wtf8::EncodeWide;
+            use crate::__os_str::__wtf8;
+            use crate::ffi::{OsStr, OsString};
 
             pub trait OsStrExt {
                 fn encode_wide(&self) -> EncodeWide<'_>;
             }
-            impl OsStrExt for crate::ffi::OsStr {
+            impl OsStrExt for OsStr {
                 fn encode_wide(&self) -> EncodeWide<'_> {
-                    let mut units = crate::vec::Vec::new();
-                    let s = self.to_string_lossy();
-                    let mut buf = [0u16; 2];
-                    for ch in s.as_ref().chars() {
-                        let enc = ch.encode_utf16(&mut buf);
-                        let mut i = 0usize;
-                        while i < enc.len() {
-                            units.push(enc[i]);
-                            i += 1;
-                        }
-                    }
-                    let end = units.len();
-                    EncodeWide {
-                        units,
-                        idx: 0,
-                        end,
-                        _marker: crate::marker::PhantomData,
-                    }
+                    EncodeWide::new(self.as_encoded_bytes())
                 }
             }
 
             pub trait OsStringExt {
                 fn from_wide(wide: &[u16]) -> Self;
             }
-            impl OsStringExt for crate::ffi::OsString {
-                fn from_wide(wide: &[u16]) -> crate::ffi::OsString {
-                    let mut out = crate::string::String::new();
-                    let mut i = 0usize;
-                    while i < wide.len() {
-                        let u = wide[i] as u32;
-                        i += 1;
-                        let cp = if u >= 0xD800 && u <= 0xDBFF {
-                            if i < wide.len() {
-                                let lo = wide[i] as u32;
-                                if lo >= 0xDC00 && lo <= 0xDFFF {
-                                    i += 1;
-                                    0x10000 + (((u - 0xD800) << 10) | (lo - 0xDC00))
-                                } else {
-                                    0xFFFD
-                                }
-                            } else {
-                                0xFFFD
-                            }
-                        } else if u >= 0xDC00 && u <= 0xDFFF {
-                            0xFFFD
-                        } else {
-                            u
-                        };
-                        match crate::char::from_u32(cp) {
-                            crate::option::Option::Some(ch) => out.push(ch),
-                            crate::option::Option::None => out.push('\u{FFFD}'),
-                        }
-                    }
-                    crate::ffi::OsString { inner: out }
+            impl OsStringExt for OsString {
+                fn from_wide(wide: &[u16]) -> Self {
+                    unsafe { OsString::from_encoded_bytes_unchecked(__wtf8::from_wide(wide)) }
                 }
             }
         }

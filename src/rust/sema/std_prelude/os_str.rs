@@ -37,6 +37,113 @@ mod __os_str {
         }
     }
 
+    /// UTF-8 in which half a pair of surrogates has three bytes, too.
+    #[cfg(windows)]
+    pub mod __wtf8 {
+        use crate::fmt;
+        use crate::vec::Vec;
+
+        const LEN: usize = 3;
+
+        fn surrogate(text: &[u8]) -> Option<u32> {
+            match text {
+                [0xed, a @ 0xa0..=0xbf, b, ..] => {
+                    Some(0xd000 | (u32::from(*a) & 0x3f) << 6 | u32::from(*b) & 0x3f)
+                }
+                _ => None,
+            }
+        }
+
+        /// The text before the first surrogate, that, and what follows it.
+        pub fn split(text: &[u8]) -> (&str, Option<(u32, &[u8])>) {
+            let at = text.windows(LEN).position(|part| surrogate(part).is_some());
+            let (valid, rest) = text.split_at(at.unwrap_or(text.len()));
+            // SAFETY: only surrogates are no UTF-8.
+            let valid = unsafe { crate::str::from_utf8_unchecked(valid) };
+            (valid, surrogate(rest).map(|unit| (unit, &rest[LEN..])))
+        }
+
+        pub fn push(text: &mut Vec<u8>, other: &[u8]) {
+            let last = text.len().saturating_sub(LEN);
+            if let Some(lead @ ..0xdc00) = surrogate(&text[last..])
+                && let Some(trail @ 0xdc00..) = surrogate(other)
+                && let Some(c) = char::from_u32(0x1_0000 + ((lead - 0xd800) << 10 | trail - 0xdc00))
+            {
+                text.truncate(last);
+                text.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                return text.extend_from_slice(&other[LEN..]);
+            }
+            text.extend_from_slice(other);
+        }
+
+        pub fn from_wide(units: &[u16]) -> Vec<u8> {
+            let mut text = Vec::with_capacity(units.len());
+            for c in char::decode_utf16(units.iter().copied()) {
+                match c {
+                    Ok(c) => text.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+                    Err(e) => {
+                        let unit = e.unpaired_surrogate();
+                        let six = |bits: u16| 0x80 | (bits & 0x3f) as u8;
+                        text.extend_from_slice(&[0xed, six(unit >> 6), six(unit)]);
+                    }
+                }
+            }
+            text
+        }
+
+        /// The code units in UTF-16.
+        #[derive(Clone)]
+        pub struct EncodeWide<'a> {
+            rest: &'a [u8],
+            /// The second half of a pair.
+            trail: Option<u16>,
+        }
+        impl<'a> EncodeWide<'a> {
+            pub(crate) fn new(rest: &'a [u8]) -> Self { Self { rest, trail: None } }
+        }
+        impl Iterator for EncodeWide<'_> {
+            type Item = u16;
+            fn next(&mut self) -> Option<u16> {
+                if let Some(trail) = self.trail.take() {
+                    return Some(trail);
+                }
+                let (first, len) = match *self.rest.first()? {
+                    first @ ..0x80 => (first, 1),
+                    first @ ..0xe0 => (first & 0x1f, 2),
+                    first @ ..0xf0 => (first & 0x0f, 3),
+                    first => (first & 0x07, 4),
+                };
+                let (c, rest) = self.rest.split_at(len);
+                self.rest = rest;
+                let add = |c: u32, byte: &u8| c << 6 | u32::from(byte & 0x3f);
+                let c = c[1..].iter().fold(u32::from(first), add);
+                if c < 0x1_0000 {
+                    return Some(c as u16);
+                }
+                self.trail = Some(0xdc00 | (c & 0x3ff) as u16);
+                Some((0xd7c0 + (c >> 10)) as u16)
+            }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                let (len, more) = (self.rest.len(), usize::from(self.trail.is_some()));
+                (len.div_ceil(4) + more, Some(2 * len + more))
+            }
+        }
+        impl crate::iter::FusedIterator for EncodeWide<'_> {}
+        impl fmt::Debug for EncodeWide<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let show = |unit: u16| {
+                    fmt::from_fn(move |f| match char::from_u32(unit.into()) {
+                        Some(c) => write!(f, "{c:?}"),
+                        None => write!(f, "0x{unit:04X}"),
+                    })
+                };
+                f.write_str("EncodeWide(")?;
+                f.debug_list().entries(self.clone().map(show)).finish()?;
+                f.write_str(")")
+            }
+        }
+    }
+
     impl OsStr {
         #[rustc_const_unstable(feature = "const_convert")]
         pub const fn new<S: AsRef<OsStr> + ?Sized>(s: &S) -> &OsStr { s.as_ref() }
@@ -60,7 +167,23 @@ mod __os_str {
             unsafe { OsStr::from_encoded_bytes_unchecked(slice) }
         }
         pub fn to_str(&self) -> Option<&str> { crate::str::from_utf8(&self.inner).ok() }
+        #[cfg(not(windows))]
         pub fn to_string_lossy(&self) -> Cow<'_, str> { String::from_utf8_lossy(&self.inner) }
+        #[cfg(windows)]
+        pub fn to_string_lossy(&self) -> Cow<'_, str> {
+            let (valid, mut rest) = __wtf8::split(&self.inner);
+            if rest.is_none() {
+                return Cow::Borrowed(valid);
+            }
+            let mut all = String::from(valid);
+            while let Some((_, text)) = rest {
+                let (valid, more) = __wtf8::split(text);
+                all.push(char::REPLACEMENT_CHARACTER);
+                all.push_str(valid);
+                rest = more;
+            }
+            Cow::Owned(all)
+        }
         pub fn display(&self) -> os_str::Display<'_> { os_str::Display { inner: self } }
         pub fn to_os_string(&self) -> OsString {
             unsafe { OsString::from_encoded_bytes_unchecked(self.inner.to_vec()) }
@@ -106,9 +229,8 @@ mod __os_str {
     }
     impl fmt::Debug for OsStr {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("\"")?;
-            for chunk in self.inner.utf8_chunks() {
-                for c in chunk.valid().chars() {
+            fn escaped(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
+                for c in text.chars() {
                     // A single quote is escaped in a character literal only.
                     if c == '\'' {
                         f.write_str("'")?;
@@ -116,8 +238,25 @@ mod __os_str {
                         write!(f, "{}", c.escape_debug())?;
                     }
                 }
+                Ok(())
+            }
+            f.write_str("\"")?;
+            #[cfg(not(windows))]
+            for chunk in self.inner.utf8_chunks() {
+                escaped(f, chunk.valid())?;
                 for byte in chunk.invalid() {
                     write!(f, "\\x{:02X}", *byte)?;
+                }
+            }
+            #[cfg(windows)]
+            {
+                let (valid, mut rest) = __wtf8::split(&self.inner);
+                escaped(f, valid)?;
+                while let Some((unit, text)) = rest {
+                    let (valid, more) = __wtf8::split(text);
+                    write!(f, "\\u{{{unit:x}}}")?;
+                    escaped(f, valid)?;
+                    rest = more;
                 }
             }
             f.write_str("\"")
@@ -164,7 +303,11 @@ mod __os_str {
             if self.to_str().is_some() { Ok(self.inner) } else { Err(self) }
         }
         pub fn push<T: AsRef<OsStr>>(&mut self, s: T) {
-            unsafe { self.inner.as_mut_vec().extend_from_slice(&s.as_ref().inner) }
+            let (text, s) = (unsafe { self.inner.as_mut_vec() }, &s.as_ref().inner);
+            #[cfg(not(windows))]
+            text.extend_from_slice(s);
+            #[cfg(windows)]
+            __wtf8::push(text, s);
         }
         pub fn with_capacity(capacity: usize) -> OsString {
             OsString { inner: String::with_capacity(capacity) }

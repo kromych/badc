@@ -2134,3 +2134,46 @@ fn main() {
 -- prints
 8 Ok(0)
 Ok(2) [8, 8, 0, 0]
+== files that Windows does not open have attributes, and links show ordinary paths
+#[cfg(windows)]
+fn main() {
+    use std::fs::{self, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = std::env::temp_dir().join(format!("badc-attributes-{}", std::process::id()));
+    fs::create_dir_all(dir.join("target")).unwrap();
+    // Nobody else can open the file.
+    let locked = dir.join("locked");
+    let mut options = OpenOptions::new();
+    let file = options.write(true).create(true).share_mode(0).open(&locked).unwrap();
+    file.set_len(5).unwrap();
+    println!("{:?}", fs::read(&locked).map_err(|e| e.raw_os_error()));
+    println!("{} {:?} {}", locked.exists(), locked.try_exists().ok(), locked.is_file());
+    for found in [fs::metadata(&locked), fs::symlink_metadata(&locked)] {
+        let found = found.unwrap();
+        println!("{} {} {}", found.is_file(), found.is_dir(), found.file_type().is_symlink());
+    }
+    drop(file);
+    println!("{}", fs::metadata(&locked).unwrap().len());
+    // A junction has the path of the kernel.
+    let link = dir.join("link");
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([&link, &dir.join("target")])
+        .output();
+    assert!(made.unwrap().status.success());
+    println!("{}", fs::read_link(&link).unwrap() == dir.join("target"));
+    println!("{}", std::path::Path::new(r"\\.\nul").try_exists().is_ok());
+    fs::remove_dir_all(&dir).unwrap();
+}
+#[cfg(not(windows))]
+fn main() {
+    println!("Err(Some(32))\ntrue Some(true) true\ntrue false false\ntrue false false\n5\ntrue\ntrue");
+}
+-- prints
+Err(Some(32))
+true Some(true) true
+true false false
+true false false
+5
+true
+true

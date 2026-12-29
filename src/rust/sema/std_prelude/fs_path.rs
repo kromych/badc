@@ -1133,8 +1133,12 @@ pub mod fs {
         DirBuilder::new().recursive(true).create(path)
     }
     pub fn exists<P: AsRef<Path>>(path: P) -> io::Result<bool> {
-        match metadata(path) {
-            Ok(_) => Ok(true),
+        #[cfg(windows)]
+        let found = sys::find(path.as_ref());
+        #[cfg(not(windows))]
+        let found = metadata(path).map(|_| ());
+        match found {
+            Ok(()) => Ok(true),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e),
         }
@@ -3234,11 +3238,52 @@ pub mod fs {
             }
         }
 
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        /// A socket, or something else that only some functions can open.
+        const ERROR_CANT_ACCESS_FILE: i32 = 1920;
+        /// Whether there is a file, which can be one that the system does not open.
+        pub fn find(path: &Path) -> io::Result<()> {
+            match open_entry(path, 0, true) {
+                Ok(_) => Ok(()),
+                Err(e) => match e.raw_os_error() {
+                    Some(ERROR_SHARING_VIOLATION | ERROR_CANT_ACCESS_FILE) => Ok(()),
+                    _ => Err(e),
+                },
+            }
+        }
         pub fn metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
-            open_entry(path.as_ref(), 0, true)?.metadata()
+            find_metadata(path.as_ref(), true)
         }
         pub fn symlink_metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
-            open_entry(path.as_ref(), 0, false)?.metadata()
+            find_metadata(path.as_ref(), false)
+        }
+        /// Of a file that the system does not open, its entry in the directory has the attributes.
+        fn find_metadata(path: &Path, follow: bool) -> io::Result<Metadata> {
+            let refused = match open_entry(path, 0, follow) {
+                Ok(file) => return file.metadata(),
+                Err(e) => e,
+            };
+            let found = match refused.raw_os_error() {
+                Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION) => listed(path),
+                Some(ERROR_CANT_ACCESS_FILE) if follow => find_metadata(path, false),
+                _ => return Err(refused),
+            };
+            match found {
+                // It says nothing about the target of a link.
+                Ok(m) if !(follow && m.file_type().is_symlink()) => Ok(m),
+                _ => Err(refused),
+            }
+        }
+        fn listed(path: &Path) -> io::Result<Metadata> {
+            let path = w_path(path)?;
+            let mut data = unsafe { crate::mem::zeroed() };
+            let handle = unsafe { FindFirstFileW(path.as_ptr(), &mut data) };
+            if !is_valid(handle) {
+                return Err(Error::last_os_error());
+            }
+            drop(Search(handle));
+            Ok(Metadata(FileAttr::found(&data)))
         }
         /// Also a file that must not be written, which the system refuses in the first way.
         pub fn remove_file<P: AsRef<Path>>(path: P) -> io::Result<()> {
@@ -3261,7 +3306,6 @@ pub mod fs {
             f: impl FnOnce(&File) -> io::Result<()>,
         ) -> io::Result<()> {
             const DELETE: u32 = 0x1_0000;
-            const ERROR_ACCESS_DENIED: i32 = 5;
             const ERROR_DIR_NOT_EMPTY: i32 = 145;
             let is = |e: &Error, code| e.raw_os_error() == Some(code);
             let Err(denied) = first else { return Ok(()) };
@@ -3390,8 +3434,24 @@ pub mod fs {
             // Absolute targets are paths of the kernel, `\??\`, which Win32 writes as `\\?\`.
             if !relative && matches!(target, [0x5c, 0x3f, 0x3f, 0x5c, ..]) {
                 target[1] = 0x5c;
+                return ordinary_path(target);
             }
             Ok(PathBuf::from(OsString::from_wide(target)))
+        }
+        /// The path that begins with `\\?\` without that, if it means the same.
+        fn ordinary_path(path: &[u16]) -> io::Result<PathBuf> {
+            const MAX_PATH: usize = 260;
+            const VERBATIM: usize = 4;
+            let own = PathBuf::from(OsString::from_wide(path));
+            let short = match &path[VERBATIM..] {
+                [_, 0x3a, 0x5c, ..] => path[VERBATIM..].to_vec(),
+                // `UNC\server` is `\\server`.
+                [0x55, 0x4e, 0x43, 0x5c, rest @ ..] => [&[0x5c, 0x5c], rest].concat(),
+                _ => return Ok(own),
+            };
+            let short = PathBuf::from(OsString::from_wide(&short));
+            let is_same = path.len() < MAX_PATH && full_path(&short)?.as_os_str() == short.as_os_str();
+            Ok(if is_same { short } else { own })
         }
         pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {
             let (from, to) = (w_path(&from)?, w_path(&to)?);

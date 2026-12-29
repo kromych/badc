@@ -36,6 +36,8 @@ pub(crate) struct TraitTemplate {
 #[derive(Debug, Clone)]
 pub(crate) struct TraitImplTemplate {
     pub mod_id: usize,
+    /// The crate with which the impl becomes part of a program.
+    pub krate: usize,
     pub trait_id: Option<TraitId>,
     pub block: Rc<ImplBlock>,
 }

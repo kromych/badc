@@ -40,6 +40,24 @@ pub fn make() -> Option<other::Le> { None }
 fn main() { let n: u16 = 5; println!("{} {}", tools::make().is_none(), n == 5u8.into()); }
 -- error
 * type annotations needed
+== an impl of `proc_macro` is no part of a program that does not name this crate
+fn main() { let v: Vec<char> = Vec::new(); assert_eq!(v.as_slice(), &[]); println!("{}", v.is_empty()); }
+-- prints
+true
+== a program that uses macros has nothing of what their crate depends on
+-- macros tools
+extern crate proc_macro; use proc_macro::TokenStream; #[proc_macro] pub fn same(t: TokenStream) -> TokenStream { t }
+-- program
+fn main() { let v: Vec<char> = Vec::new(); assert_eq!(v.as_slice(), &[]); println!("{}", tools::same!(v.is_empty())); }
+-- prints
+true
+== the impls of `proc_macro` come with a dependency that names it
+-- crate tools
+extern crate proc_macro as pm; pub fn is_there() -> bool { pm::is_available() }
+-- program
+fn main() { let v: Vec<char> = Vec::new(); assert_eq!(v.as_slice(), &[]); println!("{}", tools::is_there()); }
+-- error
+* type annotations needed
 == the constructor of a non-exhaustive tuple struct belongs to its crate
 -- crate shapes
 #[non_exhaustive]

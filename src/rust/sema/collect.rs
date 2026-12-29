@@ -325,6 +325,7 @@ impl Sema {
             let trait_id = self.resolve_trait_path(path, mod_id);
             self.trait_impls.push(TraitImplTemplate {
                 mod_id,
+                krate: self.crate_with(mod_id),
                 trait_id,
                 block: Rc::new(block),
             });

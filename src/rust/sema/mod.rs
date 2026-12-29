@@ -257,6 +257,9 @@ pub(crate) struct Sema {
     stats_start: Option<std::time::Instant>,
 
     pub(crate) core_mod_id: Option<usize>,
+    /// The module of the library that is the crate `proc_macro`. A program has `core`, `alloc`,
+    /// and `std` as one, and this only if one of its crates names it.
+    proc_macro: Option<usize>,
     /// The modules of the library whose names crates of an edition have in scope.
     preludes: HashMap<Edition, usize>,
     /// By the root modules.
@@ -385,6 +388,7 @@ impl Sema {
                 .is_some()
                 .then(std::time::Instant::now),
             core_mod_id: None,
+            proc_macro: None,
             preludes: HashMap::default(),
             crates: HashMap::default(),
             extern_crates: HashMap::default(),
@@ -590,15 +594,11 @@ impl Sema {
         let library = self.core_mod_id;
         let mut named: HashMap<usize, Vec<usize>> = HashMap::default();
         for (root, krate) in crates {
-            let found = match self.extern_names.get(root) {
-                Some(names) if names.is_complete => names.roots.values().copied().collect(),
-                _ => {
-                    let names = krate.path_roots.iter();
-                    let found = names.filter_map(|n| self.resolve_extern_crate(*root, n));
-                    found.collect::<Vec<usize>>()
-                }
-            };
-            named.insert(*root, found.into_iter().chain(library).collect());
+            let names = krate.path_roots.iter();
+            let used = names.filter_map(|n| self.resolve_extern_crate(*root, n));
+            let known = self.extern_names.get(root).filter(|n| n.is_complete);
+            let known = known.into_iter().flat_map(|n| n.roots.values().copied());
+            named.insert(*root, used.chain(known).chain(library).collect());
         }
         for (root, krate) in crates {
             let mut reached = BTreeSet::from([*root]);
@@ -630,7 +630,7 @@ impl Sema {
         if let Some(root) = library {
             let info = CrateInfo {
                 name: String::from("core"),
-                dependencies: BTreeSet::from([root]),
+                dependencies: self.proc_macro.into_iter().chain([root]).collect(),
                 features: BTreeSet::new(),
                 is_no_std: false,
                 is_no_main: true,
@@ -827,7 +827,14 @@ impl Sema {
         if let Some(m) = self.own_module(core_mod, "proc_macro") {
             let name = String::from("proc_macro");
             self.extern_crates.entry(name).or_insert(m);
+            self.proc_macro = Some(m);
         }
+    }
+
+    /// The crate with which the impls of the module `mod_id` become part of a program.
+    fn crate_with(&self, mod_id: usize) -> usize {
+        let of = self.proc_macro.filter(|&m| self.is_inside(mod_id, m));
+        of.unwrap_or(self.modules[mod_id].crate_root)
     }
 }
 

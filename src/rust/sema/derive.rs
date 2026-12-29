@@ -1106,6 +1106,7 @@ impl Sema {
         }
         self.trait_impls.push(TraitImplTemplate {
             mod_id: pd.mod_id,
+            krate: self.crate_with(pd.mod_id),
             trait_id: Some(trait_id),
             block: alloc::rc::Rc::new(ImplBlock {
                 is_unsafe: self.traits[trait_id.0 as usize].decl.is_unsafe,

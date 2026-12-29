@@ -390,7 +390,7 @@ impl Sema {
         m
     }
 
-    fn is_inside(&self, mut m: usize, outer: usize) -> bool {
+    pub(super) fn is_inside(&self, mut m: usize, outer: usize) -> bool {
         while m != outer {
             match self.modules[m].parent {
                 Some(p) => m = p,

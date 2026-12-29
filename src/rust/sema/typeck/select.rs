@@ -961,10 +961,8 @@ impl<'a> Cx<'a> {
             candidates.dedup();
         }
         candidates.retain(|&idx| {
-            let imp = &self.sema.trait_impls[idx];
-            let (mod_id, is_default) = (imp.mod_id, imp.block.is_default);
-            !is_default
-                && self.is_dependency(mod_id)
+            !self.sema.trait_impls[idx].block.is_default
+                && self.reaches_impl(idx)
                 && self.probe(|s| s.match_impl(idx, tr).is_some())
         });
         // Of impls for `fn(A)` and `fn(&A)`, one is for the type.
@@ -1174,7 +1172,7 @@ impl<'a> Cx<'a> {
         let mut found = self.sema.impls_for(tr.trait_id, head, false);
         found.retain(|&idx| {
             !self.sema.trait_impls[idx].block.has_defaults()
-                && self.is_dependency(self.sema.trait_impls[idx].mod_id)
+                && self.reaches_impl(idx)
                 && self.probe(|s| s.impl_holds(idx, tr, depth + 1)) != Holds::No
         });
         found
@@ -1290,7 +1288,7 @@ impl<'a> Cx<'a> {
     fn auto_impl(&mut self, tr: &TraitRef, ty: Ty) -> Answer<Selection> {
         let head = self.sema.head_of(ty);
         let mut impls = self.sema.impls_for(tr.trait_id, head, false);
-        impls.retain(|&idx| self.is_dependency(self.sema.trait_impls[idx].mod_id));
+        impls.retain(|&idx| self.reaches_impl(idx));
         if !impls.is_empty() {
             impls.retain(|&idx| self.probe(|s| s.match_impl(idx, tr).is_some()));
             return match impls[..] {
@@ -1350,11 +1348,11 @@ impl<'a> Cx<'a> {
         Answer::Yes(Selection::Builtin(self.each(tr.trait_id, &parts)))
     }
 
-    /// Whether the crate that is checked reaches the one with the module `mod_id`.
-    fn is_dependency(&self, mod_id: usize) -> bool {
-        let root = self.sema.modules[mod_id].crate_root;
+    /// Whether the crate that is checked reaches the one with the impl `idx`.
+    fn reaches_impl(&self, idx: usize) -> bool {
+        let of = self.sema.trait_impls[idx].krate;
         let krate = self.krate.as_ref();
-        krate.is_none_or(|k| k.dependencies.contains(&root))
+        krate.is_none_or(|k| k.dependencies.contains(&of))
     }
 
     pub(super) fn unsatisfied(&mut self, tr: &TraitRef) -> RustError {

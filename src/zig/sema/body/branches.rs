@@ -5,7 +5,7 @@ use super::super::comptime_val::*;
 use super::super::eval::HeldOperand;
 use super::{
     BreakOperandFn, FnAnalyzer, LocalEntry, ResultLoc, Scope, after_effects, comptime_number,
-    known_bool, leaves_inline_iteration, literal_val, take_constant,
+    known_bool, literal_val, take_constant,
 };
 use crate::zig::ast::*;
 use crate::zig::hir::*;
@@ -37,9 +37,9 @@ impl<'a> FnAnalyzer<'a> {
         let mut sc = Scope::new();
         sc.label = Some((String::from(name), id));
         sc.break_rl = rl.clone();
-        self.scopes.push(sc);
+        self.enter(sc);
         let h = self.check_loop_else_value(e, rl, is_statement);
-        let sc = self.scopes.pop().unwrap();
+        let sc = self.leave();
         let label = (!sc.breaks.is_empty()).then_some(id);
         scope.breaks.extend(sc.breaks);
         (h, label)
@@ -134,19 +134,6 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.err_runtime_merge(self.file, ty, span, None);
         }
         ty
-    }
-
-    /// Whether the unrolled iteration `body` leaves the loop of scope `sidx`
-    /// on every path: it ends in a jump out, and no `continue` beyond the
-    /// scope's `conts` before it reaches the next iteration at run time.
-    pub(super) fn leaves_iteration(
-        &self,
-        body: &HirExpr,
-        iter_lid: u32,
-        sidx: usize,
-        conts: u32,
-    ) -> bool {
-        self.scopes[sidx].continues == conts && leaves_inline_iteration(body, iter_lid)
     }
 
     /// The operand of the one `break` to `id` in `stmts`, taken out when
@@ -461,26 +448,26 @@ impl<'a> FnAnalyzer<'a> {
                 let Some(taken) = taken else {
                     return Some(self.void_expr(span));
                 };
-                self.scopes.push(Scope::new());
+                self.enter(Scope::new());
                 if let Some(cap) = bind {
                     let step = (cv.ty, Some(ComptimePathStep::Payload));
                     let v = self.sema.bind_payload(cap.is_ptr, held, step, ty, val);
                     self.bind_local(cap.name.clone(), LocalEntry::Comptime(v));
                 }
                 let res = self.check_expr_rl(taken, rl);
-                self.scopes.pop();
+                self.leave();
                 Some(res)
             }
             TypeKind::Optional(inner_ty) => Some(match cv.val {
                 ComptimeVal::Optional(Some(inner)) => {
-                    self.scopes.push(Scope::new());
+                    self.enter(Scope::new());
                     if let Some(cap) = capture {
                         let step = (cv.ty, Some(ComptimePathStep::Payload));
                         let v = (self.sema).bind_payload(cap.is_ptr, held, step, inner_ty, *inner);
                         self.bind_local(cap.name.clone(), LocalEntry::Comptime(v));
                     }
                     let res = self.check_expr_rl(then_expr, rl);
-                    self.scopes.pop();
+                    self.leave();
                     res
                 }
                 _ => {
@@ -548,6 +535,7 @@ impl<'a> FnAnalyzer<'a> {
             true => TypeKind::Optional(cond.ty),
             false => self.sema.types.get(cond.ty).clone(),
         };
+        let flow = self.condition(self.expr_span(cond_expr));
         match kind {
             TypeKind::Optional(inner_ty) => {
                 // `if (opt) |val|` or `if (opt) |*ptr|`
@@ -597,7 +585,8 @@ impl<'a> FnAnalyzer<'a> {
                 // As for an error union's, the branch a `?noreturn` never
                 // takes is not analyzed.
                 let never_some = inner_ty == TypeId::NORETURN;
-                self.scopes.push(Scope::new());
+                let flow = flow.filter(|_| !never_some);
+                self.enter_under(flow, Scope::new());
                 let mut then_stmts = Vec::new();
                 if let Some(cap) = capture
                     && cap.name != "_"
@@ -630,11 +619,11 @@ impl<'a> FnAnalyzer<'a> {
                     false => self.check_expr_rl(then_expr, rl),
                 };
                 let then_body = self.check_branch(then_body, target_ty);
-                self.scopes.pop();
+                self.leave();
 
                 let eb = match else_expr {
                     Some(ee) => {
-                        let eb = self.check_expr_rl(ee, rl);
+                        let eb = self.under(flow, |s| s.check_expr_rl(ee, rl));
                         self.check_branch(eb, target_ty)
                     }
                     None => self.void_expr(span),
@@ -731,7 +720,8 @@ impl<'a> FnAnalyzer<'a> {
                 // payload of a `!noreturn`, the error of an empty error set.
                 let never_ok = payload == TypeId::NORETURN;
                 let never_err = self.sema.error_set_empty(err_ty);
-                self.scopes.push(Scope::new());
+                let flow = flow.filter(|_| !never_ok && !never_err);
+                self.enter_under(flow, Scope::new());
                 let mut then_stmts = Vec::new();
                 if let Some(cap) = capture
                     && cap.name != "_"
@@ -766,13 +756,13 @@ impl<'a> FnAnalyzer<'a> {
                     false => self.check_expr_rl(then_expr, rl),
                 };
                 let then_body = self.check_branch(then_body, target_ty);
-                self.scopes.pop();
+                self.leave();
 
                 let else_body = else_expr.map(|ee| {
                     if never_err {
                         return (Vec::new(), self.unreachable_expr(span));
                     }
-                    self.scopes.push(Scope::new());
+                    self.enter_under(flow, Scope::new());
                     let mut estmts = Vec::new();
                     if let Some(ec) = else_capture
                         && ec.name != "_"
@@ -796,7 +786,7 @@ impl<'a> FnAnalyzer<'a> {
                     let name = else_capture.map(|c| c.name.as_str());
                     let eb = self.check_err_handler(ee, name, then_peer, rl);
                     let eb = self.check_branch(eb, target_ty);
-                    self.scopes.pop();
+                    self.leave();
                     (estmts, eb)
                 });
                 let (estmts, eb) = else_body.unwrap_or_else(|| (Vec::new(), self.void_expr(span)));
@@ -856,11 +846,11 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             _ => {
-                let then_b = self.check_expr_rl(then_expr, rl);
+                let then_b = self.under(flow, |s| s.check_expr_rl(then_expr, rl));
                 let then_b = self.check_branch(then_b, target_ty);
                 let eb = match else_expr {
                     Some(ee) => {
-                        let eb = self.check_expr_rl(ee, rl);
+                        let eb = self.under(flow, |s| s.check_expr_rl(ee, rl));
                         self.check_branch(eb, target_ty)
                     }
                     None => self.void_expr(span),

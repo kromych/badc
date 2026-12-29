@@ -78,7 +78,7 @@ impl<'a> FnAnalyzer<'a> {
                 sc.label = Some((String::from(name), id));
                 sc.break_rl = rl.clone();
             }
-            self.scopes.push(sc);
+            self.enter(sc);
             if let Some(ref cap) = p.capture
                 && cap.name != "_"
             {
@@ -97,7 +97,7 @@ impl<'a> FnAnalyzer<'a> {
                 self.bind_local(tname.clone(), LocalEntry::Comptime(tag_v));
             }
             let res = self.check_expr_rl(p.body, rl);
-            let popped = self.scopes.pop().unwrap();
+            let popped = self.leave();
             let result = match lid.filter(|_| !popped.breaks.is_empty()) {
                 Some(id) if res.ty == TypeId::NORETURN && popped.breaks.len() == 1 => {
                     self.finish_block(popped, Some(id), true, vec![HirStmt::Expr(res)], span)
@@ -173,12 +173,13 @@ impl<'a> FnAnalyzer<'a> {
             sc.break_rl = rl.clone();
             sc.continue_ty = Some(cond_ty);
             sc.switch_operand = Some((operand_loc, has_ptr_cap));
-            self.scopes.push(sc);
+            self.enter(sc);
         }
 
         let mut cases = Vec::new();
         let mut else_hir = None;
         let arm = SwitchArmOperand {
+            at: self.expr_span(cond_expr),
             cond_ref: &cond_ref,
             disc: &sw_disc,
             cond_ty,
@@ -266,7 +267,7 @@ impl<'a> FnAnalyzer<'a> {
             .collect();
         let mut breaks = 0;
         if label.is_some() {
-            let sc = self.scopes.pop().unwrap();
+            let sc = self.leave();
             breaks = sc.breaks.len();
             peers.extend(sc.breaks);
         }
@@ -564,7 +565,7 @@ impl<'a> FnAnalyzer<'a> {
         let tag = single.clone().filter(|_| {
             p.is_inline || matches!(self.sema.types.get(op.cond_ty), TypeKind::Enum(_))
         });
-        self.scopes.push(Scope::new());
+        self.enter_under(self.condition(op.at), Scope::new());
         let mut stmts = Vec::new();
         if let Some(ref cap) = p.capture
             && cap.name != "_"
@@ -658,7 +659,7 @@ impl<'a> FnAnalyzer<'a> {
         }
         let b = self.check_expr_rl(p.body, rl);
         let b = self.check_branch(b, rl.ty());
-        self.scopes.pop();
+        self.leave();
         if stmts.is_empty() {
             return b;
         }

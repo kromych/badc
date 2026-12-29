@@ -122,7 +122,7 @@ impl<'a> FnAnalyzer<'a> {
                 let Some(el) = err_local else {
                     return;
                 };
-                self.scopes.push(Scope::new());
+                self.enter(Scope::new());
                 if let Some(cname) = capture {
                     self.bind_local(
                         cname,
@@ -134,7 +134,7 @@ impl<'a> FnAnalyzer<'a> {
                     );
                 }
                 let e = self.check_unused(body);
-                self.scopes.pop();
+                self.leave();
                 if conditional_err {
                     out.push(HirStmt::Expr(HirExpr {
                         kind: HirExprKind::If {

@@ -142,8 +142,10 @@ impl Sema {
         }
     }
 
-    /// Stores `v` at `path` in the comptime variable `slot`. `false` when it is
-    /// not stored, which is reported.
+    /// Stores `v` at `path` in the comptime variable `slot`, which has to be
+    /// declared under the same run-time control flow as this code, as Zig's
+    /// `checkComptimeVarStore` has it. `false` when it is not stored, which is
+    /// reported.
     pub(in crate::zig::sema) fn store_slot(
         &mut self,
         (file, at): (FileId, Span),
@@ -151,15 +153,32 @@ impl Sema {
         path: &[ComptimePathStep],
         v: ComptimeVal,
     ) -> bool {
-        // An object does not hold the sentinel, which no store may change.
-        let stored = match self.sentinel_at(slot, path) {
-            Some(sentinel) => sentinel.to_key() == v.to_key(),
-            None => self.heap.write_path(&self.types, slot, path, v),
+        let flow = (self.heap.flow).filter(|f| slot < f.first_slot && !v.holds_runtime());
+        let Some(flow) = flow else {
+            // An object does not hold the sentinel, which no store may change.
+            let stored = match self.sentinel_at(slot, path) {
+                Some(sentinel) => sentinel.to_key() == v.to_key(),
+                None => self.heap.write_path(&self.types, slot, path, v),
+            };
+            if !stored {
+                self.err(file, at, "unable to evaluate comptime expression");
+            }
+            return stored;
         };
-        if !stored {
-            self.err(file, at, "unable to evaluate comptime expression");
-        }
-        stored
+        let (msg, by, note) = match flow.cause {
+            FlowCause::Condition(by, span) => (
+                "store to comptime variable depends on runtime condition",
+                by,
+                (span, "runtime condition here"),
+            ),
+            FlowCause::Loop(by, span) => (
+                "cannot store to comptime variable in non-inline loop",
+                by,
+                (span, "non-inline loop here"),
+            ),
+        };
+        self.err_with_note_in(file, at, msg, by, note);
+        false
     }
 
     fn write_dest(&mut self, at: (FileId, Span), dest: &SlotDest, v: ComptimeVal) -> bool {

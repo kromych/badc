@@ -371,7 +371,7 @@ impl<'a> FnAnalyzer<'a> {
                 }),
                 span,
             });
-            self.scopes.push(Scope::new());
+            self.enter_under(self.condition(span), Scope::new());
             if let Some(name) = capture {
                 let entry = LocalEntry::Runtime {
                     id: err,
@@ -413,12 +413,12 @@ impl<'a> FnAnalyzer<'a> {
             };
             (cond, payload)
         } else {
-            self.scopes.push(Scope::new());
+            self.enter_under(self.condition(span), Scope::new());
             let cond = self.non_null_hir(held.clone(), false, span);
             (cond, self.payload_hir(held, payload_ty, false, span))
         };
         let handler = self.check_expr_rl(rhs_expr, &ResultLoc::Ref(None));
-        self.scopes.pop();
+        self.leave();
         let then_ptr = self.payload_addr(payload, holder_ty, span);
         let (else_ptr, res_ty) = if handler.ty == TypeId::NORETURN {
             (handler, then_ptr.ty)
@@ -774,13 +774,13 @@ impl<'a> FnAnalyzer<'a> {
                 })
             }
             (TypeKind::ErrorUnion { err, .. }, ComptimeVal::ErrorUnion(Err(code))) => {
-                self.scopes.push(Scope::new());
+                self.enter(Scope::new());
                 if let Some(name) = capture {
                     let e = TypedComptime::new(err, ComptimeVal::Error(code));
                     self.bind_local(String::from(name), LocalEntry::Comptime(e));
                 }
                 let handler = self.check_expr_rl(rhs_expr, rl);
-                self.scopes.pop();
+                self.leave();
                 Some(handler)
             }
             (TypeKind::Optional(_), ComptimeVal::Optional(None)) => {
@@ -857,7 +857,7 @@ impl<'a> FnAnalyzer<'a> {
             span,
         );
 
-        self.scopes.push(Scope::new());
+        self.enter_under(self.condition(span), Scope::new());
         if let Some(cname) = capture {
             self.bind_local(
                 String::from(cname),
@@ -892,7 +892,7 @@ impl<'a> FnAnalyzer<'a> {
                 self.check_branch(r, rl.ty())
             }
         };
-        self.scopes.pop();
+        self.leave();
 
         let res_ty = if rhs.ty == TypeId::NORETURN {
             payload_ty

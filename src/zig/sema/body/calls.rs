@@ -4,7 +4,7 @@ use super::super::comptime_val::*;
 use super::super::eval::const_env;
 use super::super::options::{self, BuiltinOption};
 use super::super::{CALL_ARGS, CallModifier, CallPos, DeclBinding};
-use super::{CallerState, FnAnalyzer, InlineFrame, LocalEntry, ResultLoc, Scope};
+use super::{CallerState, FnAnalyzer, InlineFrame, LocalEntry, ResultLoc, Scope, Scopes};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
 use crate::zig::span::Span;
@@ -523,20 +523,21 @@ impl<'a> FnAnalyzer<'a> {
         let mut root = Scope::new();
         root.label = Some((String::from("return"), label));
         root.break_rl = ResultLoc::Ty(ret_ty);
+        let scopes = Scopes::of_body(root, self.scopes.flow());
         CallerState {
             file: core::mem::replace(&mut self.file, key.file),
             cid: core::mem::replace(&mut self.cid, key.container),
             ret_ty: core::mem::replace(&mut self.ret_ty, ret_ty),
-            scopes: core::mem::replace(&mut self.scopes, vec![root]),
+            scopes: core::mem::replace(&mut self.scopes, scopes),
         }
     }
 
     /// Returns to the caller's state `c`: the root scope of the body left.
     fn leave_body(&mut self, c: CallerState) -> Scope {
         (self.file, self.cid, self.ret_ty) = (c.file, c.cid, c.ret_ty);
-        let mut scopes = c.scopes;
-        core::mem::swap(&mut self.scopes, &mut scopes);
-        scopes.swap_remove(0)
+        let body = core::mem::replace(&mut self.scopes, c.scopes);
+        self.sema.heap.flow = self.scopes.flow();
+        body.into_root()
     }
 
     /// The end of a function body reached with no `return`: `return {}` of
@@ -896,7 +897,7 @@ impl<'a> FnAnalyzer<'a> {
             let node = (self.sema).call_builtin_node(self.file, (args, span.start), len, false, m);
             return self.check_modified_call(node, m, target_ty, span);
         }
-        self.scopes.push(Scope::new());
+        self.enter(Scope::new());
         let lid = self.alloc_local(String::from(CALL_ARGS), h.ty, false, None, span);
         let entry = LocalEntry::Runtime {
             id: lid,
@@ -906,7 +907,7 @@ impl<'a> FnAnalyzer<'a> {
         self.bind_local(String::from(CALL_ARGS), entry);
         let node = (self.sema).call_builtin_node(self.file, (args, span.start), len, true, m);
         let call = self.check_modified_call(node, m, target_ty, span);
-        self.scopes.pop();
+        self.leave();
         let ty = call.ty;
         let init = HirStmt::InitLocal {
             local: lid,

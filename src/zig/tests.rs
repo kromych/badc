@@ -1378,8 +1378,7 @@ fn run(skip: usize, items: []Item) i32 {
     comptime var i: usize = 0;
     var acc: i32 = 0;
     const tail = inline while (i < 5) : (i += 1) {
-        if (i == skip) continue;
-        acc += @intCast(i);
+        if (i != skip) acc += @intCast(i);
     } else @as(i32, 3);
     var p: [*]Item = items.ptr;
     p += 2;
@@ -8849,64 +8848,6 @@ pub fn main() u8 {
     if (h(&.{ 1, 2 }, 2) != 2 or h(&.{ 1, 2 }, 9) != 9) r |= 8;
     if (hw(1) != 4 or hw(7) != 7) r |= 16;
     if (ia(0) != 6 or ia(2) != 4 or ib() != 20 or ic() != 21) r |= 32;
-    return r;
-}
-"#,
-        0,
-    );
-}
-
-/// A run-time `continue` in an unrolled iteration that ends in a jump out of
-/// the loop reaches the next iteration, which is unrolled.
-#[test]
-fn a_run_time_continue_reaches_the_next_unrolled_iteration() {
-    run_zig_both(
-        r#"
-fn f(k: u8) u8 {
-    var n: u8 = 0;
-    inline for (.{ 1, 2, 3 }) |x| {
-        n += 1;
-        if (x == k) continue;
-        return n * 10 + x;
-    }
-    return 99;
-}
-fn g(k: u8) u8 {
-    var n: u8 = 0;
-    comptime var i = 0;
-    inline while (i < 3) : (i += 1) {
-        n += 1;
-        if (i == k) continue;
-        return n * 10 + i;
-    }
-    return 99;
-}
-fn h(k: u8) u8 {
-    var n: u8 = 0;
-    outer: inline for (.{ 1, 2, 3 }) |x| {
-        inline for (.{ 10, 20 }) |y| {
-            n += 1;
-            if (x + y == k) continue :outer;
-        }
-        return n * 10 + x;
-    }
-    return 99;
-}
-fn v(k: u8) u8 {
-    const res = inline for (.{ 1, 2, 3 }) |x| {
-        if (x == k) continue;
-        break @as(u8, x) * 10;
-    } else 0;
-    return res;
-}
-pub fn main() u8 {
-    var r: u8 = 0;
-    if (f(5) != 11) r |= 1;
-    if (f(1) != 22) r |= 2;
-    if (g(0) != 21) r |= 4;
-    if (g(9) != 10) r |= 8;
-    if (h(11) != 32 or h(0) != 21) r |= 16;
-    if (v(1) != 20 or v(2) != 10) r |= 32;
     return r;
 }
 "#,
@@ -16438,6 +16379,113 @@ pub fn main() u8 {
 }
 "#;
     run_zig_both(src, 0);
+}
+
+/// Whether a function with a comptime variable `x` compiles with `stmts`, or
+/// its first error with the first note.
+fn stored_in_run_time_code(stmts: &str) -> Result<(), (String, String)> {
+    let src = format!(
+        r#"
+var rt = true;
+fn g(x: u32) u32 {{
+    return x + @intFromBool(rt);
+}}
+fn opt(b: bool) ?u32 {{
+    return if (b) 1 else null;
+}}
+fn err(b: bool) error{{Bad}}!u32 {{
+    return if (b) 1 else error.Bad;
+}}
+fn f(b: bool) !u32 {{
+    comptime var x: u32 = 1;
+    x += 1;
+    _ = try err(b);
+    {stmts}
+    return x;
+}}
+pub fn main() !void {{
+    _ = try f(rt);
+}}
+"#
+    );
+    let errs = match compile_source(&src) {
+        Ok(_) => return Ok(()),
+        Err(errs) => errs,
+    };
+    let note = errs[0].notes.first().map(|n| n.message.clone());
+    Err((errs[0].message.clone(), note.unwrap_or_default()))
+}
+
+/// A store to a comptime variable is made where the code is analyzed. So it
+/// may not depend on a condition or a loop of the run time that is not
+/// around the declaration, too.
+#[test]
+fn a_store_to_a_comptime_variable_does_not_depend_on_the_run_time() {
+    const CONDITION: (&str, &str) = (
+        "store to comptime variable depends on runtime condition",
+        "runtime condition here",
+    );
+    const LOOP: (&str, &str) = (
+        "cannot store to comptime variable in non-inline loop",
+        "non-inline loop here",
+    );
+    const JUMP: (&str, &str) = (
+        "comptime control flow inside runtime block",
+        "runtime control flow here",
+    );
+    for ((message, note), all) in [
+        (
+            CONDITION,
+            &[
+                "if (b) x = 2;",
+                "if (b) {} else x = 2;",
+                "if (err(b)) |_| {} else |_| x = 2;",
+                "while (b) x = 2;",
+                "while (b) : (x = 2) {}",
+                "while (b) {} else x = 2;",
+                "for (0..2) |_| x = 2;",
+                "for (0..2) |_| {} else x = 2;",
+                "switch (g(1)) { 1 => x = 2, else => {} }",
+                "_ = opt(b) orelse blk: { x = 2; break :blk 3; };",
+                "_ = err(b) catch blk: { x = 2; break :blk 3; };",
+                "if (b and blk: { x = 2; break :blk true; }) return 3;",
+                "if (b or blk: { x = 2; break :blk true; }) return 3;",
+                "blk: { if (b) break :blk; x = 2; }",
+                "if (b) comptime { x = 2; };",
+                "if (b) { const p = &x; p.* = 2; }",
+                "defer x = 2; if (b) return 3;",
+                "errdefer x = 3; if (b) return err(b);",
+                "errdefer {} defer x = 3; if (b) return err(b);",
+                "inline for (0..3) |i| { while (b) { x += i; } }",
+                "comptime var a = [2]u32{ 1, 2 }; if (b) @memset(&a, 5); _ = &a;",
+                "comptime var a = [2]u32{ 1, 2 }; if (b) @memcpy(&a, &[2]u32{ 3, 4 }); _ = &a;",
+                "if (b) @atomicStore(u32, &x, 5, .seq_cst);",
+                "l: switch (g(1)) { 1 => { x = 3; continue :l 2; }, else => {} }",
+            ][..],
+        ),
+        (LOOP, &["while (true) { x = 2; if (b) break; }"][..]),
+        (
+            JUMP,
+            &[
+                "inline for (0..3) |i| { if (b) continue; x += i; }",
+                "inline while (x < 5) : (x += 1) { if (b) continue; }",
+            ][..],
+        ),
+    ] {
+        for stmts in all {
+            let found = stored_in_run_time_code(stmts);
+            let want = (String::from(message), String::from(note));
+            assert_eq!(found, Err(want), "{stmts}");
+        }
+    }
+    for stmts in [
+        "_ = try err(b); x = 3;",
+        "defer x = 3; _ = try err(b);",
+        "errdefer x = 3; _ = try err(b);",
+        "if (b) return 1; x = 3;",
+    ] {
+        assert_eq!(stored_in_run_time_code(stmts), Ok(()), "{stmts}");
+    }
 }
 
 /// The address of a variable or of a part of it is comptime-known, so a test

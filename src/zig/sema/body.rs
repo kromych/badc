@@ -18,6 +18,7 @@ use super::eval::{DeferItem, EvalEnv, EvalMode, EvalStop, LocalSlot};
 use super::{CallPos, DeclBinding, ElemTarget, Peer, ResultLoc, Sema};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::F128;
+use scopes::Scopes;
 
 mod access;
 mod asm;
@@ -30,6 +31,7 @@ mod constants;
 mod init;
 mod loops;
 mod payloads;
+mod scopes;
 mod statements;
 mod stores;
 mod switch;
@@ -59,6 +61,7 @@ enum LocalEntry {
 /// The switch operand an arm's captures read.
 #[derive(Clone, Copy)]
 struct SwitchArmOperand<'h> {
+    at: Span,
     cond_ref: &'h HirExpr,
     /// The operand's tag, or the operand itself when it has none.
     disc: &'h HirExpr,
@@ -89,8 +92,7 @@ struct Scope {
     /// Every operand that breaks to this scope, including implicit voids.
     /// Resolve them together when all the exits are known.
     breaks: Vec<Peer>,
-    /// The `continue`s that target this scope.
-    continues: u32,
+    flow: Option<RunTimeFlow>,
 }
 
 /// The operand of a `try`, or of a `catch` or `orelse` with its capture
@@ -110,7 +112,7 @@ impl Scope {
             is_loop: false,
             break_rl: ResultLoc::None,
             breaks: Vec::new(),
-            continues: 0,
+            flow: None,
         }
     }
 }
@@ -122,7 +124,7 @@ pub struct FnAnalyzer<'a> {
     pub cid: ContainerId,
     pub ret_ty: TypeId,
     pub locals: Vec<HirLocal>,
-    scopes: Vec<Scope>,
+    scopes: Scopes,
     /// The constant slots of `const` locals that state an alignment.
     aligned_const_slots: BTreeMap<u32, u32>,
     /// The labeled blocks one `break` leaves.
@@ -150,7 +152,7 @@ struct CallerState {
     file: FileId,
     cid: ContainerId,
     ret_ty: TypeId,
-    scopes: Vec<Scope>,
+    scopes: Scopes,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -166,6 +168,7 @@ pub fn analyze_body_expr(
     fn_span: Span,
 ) -> HirFn {
     let existing = sema.hir_fns[fn_id.0 as usize].clone();
+    let flow_around = sema.heap.flow.take();
     let mut analyzer = FnAnalyzer {
         sema,
         fn_id,
@@ -173,7 +176,7 @@ pub fn analyze_body_expr(
         cid,
         ret_ty,
         locals: Vec::new(),
-        scopes: vec![Scope::new()],
+        scopes: Scopes::of_body(Scope::new(), None),
         aligned_const_slots: BTreeMap::new(),
         sole_break_labels: BTreeSet::new(),
         inlined: Vec::new(),
@@ -241,6 +244,7 @@ pub fn analyze_body_expr(
         }));
     }
 
+    analyzer.sema.heap.flow = flow_around;
     HirFn {
         id: fn_id,
         name: existing.name,
@@ -484,7 +488,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut slots = BTreeMap::new();
         let mut runtime = Vec::new();
         let mut aligned = Vec::new();
-        for scope in &self.scopes {
+        for scope in self.scopes.iter() {
             for (k, entry) in &scope.bindings {
                 let slot = match entry {
                     LocalEntry::Comptime(cv) => LocalSlot::Const(cv.clone()),
@@ -2019,7 +2023,7 @@ impl<'a> FnAnalyzer<'a> {
             sc.label = Some((String::from(name), id));
             sc.break_rl = rl.clone();
         }
-        self.scopes.push(sc);
+        self.enter(sc);
         let mut hir_stmts = Vec::new();
         let diverged = self.check_block_stmts(stmts, &mut hir_stmts);
         let scope_idx = self.scopes.len() - 1;
@@ -2035,7 +2039,7 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             }));
         }
-        let popped = self.scopes.pop().unwrap();
+        let popped = self.leave();
         self.finish_block(popped, lid, diverged, hir_stmts, span)
     }
 

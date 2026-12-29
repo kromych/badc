@@ -13,6 +13,7 @@ use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::{F128, Format, NanRules};
 use crate::zig::ast::{ContainerLayout, DeclId, PtrSize};
 use crate::zig::hir::{ExternFnId, FnId, GlobalId, HirReloc};
+use crate::zig::span::Span;
 use crate::zig::types::{
     ContainerId, FileId, Sentinel, TypeId, TypeKind, TypeTable, UnionFieldInfo,
 };
@@ -623,6 +624,8 @@ impl TypedComptime {
 /// Mutable storage slots used by the comptime interpreter.
 #[derive(Debug, Clone, Default)]
 pub struct ComptimeHeap {
+    /// What the code that is being evaluated depends on at run time.
+    pub flow: Option<RunTimeFlow>,
     slots: Vec<(TypeId, ComptimeVal)>,
     /// The alignment a variable declares beyond its type's.
     aligns: BTreeMap<u32, u64>,
@@ -642,6 +645,24 @@ pub struct ComptimeHeap {
     const_slots: BTreeMap<(TypeId, ComptimeKey), u32>,
 }
 
+/// The run-time control flow around code, as the `runtime_index`,
+/// `runtime_cond`, and `runtime_loop` of Zig's `Block`.
+#[derive(Debug, Clone, Copy)]
+pub struct RunTimeFlow {
+    pub cause: FlowCause,
+    /// The number of conditions and loops around the code.
+    pub depth: u32,
+    /// The first slot of a variable that is declared under all of them.
+    pub first_slot: u32,
+}
+
+/// A condition of the run time, or a loop that is not `inline`.
+#[derive(Debug, Clone, Copy)]
+pub enum FlowCause {
+    Condition(FileId, Span),
+    Loop(FileId, Span),
+}
+
 /// A speculative evaluation whose writes to older slots can be undone.
 #[derive(Debug, Clone, Default)]
 struct UndoLevel {
@@ -657,6 +678,11 @@ impl ComptimeHeap {
         let id = self.slots.len() as u32;
         self.slots.push((ty, val));
         id
+    }
+
+    /// The slot that the next variable gets.
+    pub fn next_slot(&self) -> u32 {
+        self.slots.len() as u32
     }
 
     pub fn read_slot(&self, slot: u32) -> Option<&ComptimeVal> {

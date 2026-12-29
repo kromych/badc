@@ -219,7 +219,12 @@ impl<'a> FnAnalyzer<'a> {
                     } else {
                         None
                     };
-                    self.emit_cleanups_lifo(0, eloc, true, span, &mut stmts);
+                    // As AstGen's `ret`: an operand that may be an error decides
+                    // which of them run.
+                    let flow = eloc.and_then(|_| self.condition(span));
+                    self.under(flow, |s| {
+                        s.emit_cleanups_lifo(0, eloc, true, span, &mut stmts)
+                    });
                     Some(Box::new(HirExpr {
                         kind: HirExprKind::Local(rloc),
                         ty: self.ret_ty,
@@ -396,6 +401,9 @@ impl<'a> FnAnalyzer<'a> {
         };
         let mut defers = Vec::new();
         self.emit_defers_from(sidx, &mut defers);
+        if self.scopes[sidx].loop_id.is_none() {
+            self.note_break(sidx);
+        }
         let mut stmts = Vec::new();
         // The operand is evaluated before the defers the `break` runs.
         let val = match val {
@@ -509,7 +517,11 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.err(self.file, span, "continue target not found");
             return self.void_expr(span);
         };
-        self.scopes[sidx].continues += 1;
+        if self.scopes[sidx].inline_continue_label.is_some()
+            && !self.check_inline_continue(sidx, span)
+        {
+            return self.void_expr(span);
+        }
         let cont_ty = self.scopes[sidx].continue_ty;
         let operand = self.scopes[sidx].switch_operand;
         let mut stmts = Vec::new();

@@ -140,7 +140,7 @@ impl<'a> FnAnalyzer<'a> {
             let unwrapped = self.payload_hir(held.clone(), inner_ty, c_ptr, span);
             let unwrapped = self.give(unwrapped, rl);
             let inner_ty = unwrapped.ty;
-            let r = self.check_expr_rl(rhs_expr, rl);
+            let r = self.under(self.condition(span), |s| s.check_expr_rl(rhs_expr, rl));
             let r = self.check_branch(r, rl.ty());
             let res_ty = if r.ty == TypeId::NORETURN {
                 inner_ty
@@ -272,7 +272,12 @@ impl<'a> FnAnalyzer<'a> {
                 } else {
                     Some(lv.ty)
                 };
-            let mut rv = self.check_expr(rhs_expr, rhs_target);
+            let mut rv = match logical {
+                true => self.under(self.condition(self.expr_span(lhs_expr)), |s| {
+                    s.check_expr(rhs_expr, rhs_target)
+                }),
+                false => self.check_expr(rhs_expr, rhs_target),
+            };
             // A comptime-known right operand of `and` and `or` is a constant
             // operand, whose value decides the result in `binary_hir`.
             if logical

@@ -1,7 +1,10 @@
 //! Loop operands, captures, and inline iteration.
 
 use super::super::comptime_val::*;
-use super::{FnAnalyzer, ForSrc, LocalEntry, ResultLoc, Scope, followed_by, labeled_void};
+use super::{
+    FnAnalyzer, ForSrc, LocalEntry, ResultLoc, Scope, followed_by, known_bool, labeled_void,
+    leaves_inline_iteration,
+};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
 use crate::zig::span::Span;
@@ -61,6 +64,36 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             );
         }
+        self.under(Some(FlowCause::Loop(self.file, span)), |s| {
+            s.check_run_time_while(
+                label,
+                cond_expr,
+                capture,
+                cont_expr,
+                body_expr,
+                else_capture,
+                else_expr,
+                rl,
+                is_statement,
+                span,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_run_time_while(
+        &mut self,
+        label: Option<&str>,
+        cond_expr: ExprId,
+        capture: Option<&Capture>,
+        cont_expr: Option<ExprId>,
+        body_expr: ExprId,
+        else_capture: Option<&Capture>,
+        else_expr: Option<ExprId>,
+        rl: &ResultLoc,
+        is_statement: bool,
+        span: Span,
+    ) -> HirExpr {
         let lid = self.sema.fresh_label();
         let mut sc = Scope::new();
         sc.is_loop = true;
@@ -78,16 +111,20 @@ impl<'a> FnAnalyzer<'a> {
         {
             return self.void_expr(span);
         }
-        self.scopes.push(sc);
+        self.enter(sc);
         // A comptime-known false condition leaves the body and the continue
         // expression unanalyzed, as `if` does its branch not taken.
         if matches!(cond_raw.kind, HirExprKind::Bool(false)) {
-            self.scopes.pop();
+            self.leave();
             return match else_expr {
                 Some(ee) => self.check_expr_rl(ee, rl),
                 None => self.void_expr(span),
             };
         }
+        let flow = match known_bool(&cond_raw) {
+            Some(_) => None,
+            None => self.condition(self.expr_span(cond_expr)),
+        };
         let mut err_else_local: Option<LocalId> = None;
         // The continue expression sees the payload capture, so a capturing
         // arm checks it in the capture's scope.
@@ -161,7 +198,7 @@ impl<'a> FnAnalyzer<'a> {
                 // A `?noreturn` payload leaves the body and the continue
                 // expression unreachable and unanalyzed.
                 let never_some = inner_ty == TypeId::NORETURN;
-                self.scopes.push(Scope::new());
+                self.enter_under(flow, Scope::new());
                 let mut bstmts = Vec::new();
                 if let Some(cap) = capture
                     && cap.name != "_"
@@ -190,7 +227,7 @@ impl<'a> FnAnalyzer<'a> {
                     });
                 }
                 let body = self.loop_body(never_some, body_expr, cont_expr, &mut cont, span);
-                self.scopes.pop();
+                self.leave();
                 bstmts.push(HirStmt::Expr(body));
                 (
                     assign_and_test,
@@ -284,7 +321,7 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 };
                 let never_some = payload == TypeId::NORETURN;
-                self.scopes.push(Scope::new());
+                self.enter_under(flow, Scope::new());
                 let mut bstmts = Vec::new();
                 if let Some(cap) = capture
                     && cap.name != "_"
@@ -316,7 +353,7 @@ impl<'a> FnAnalyzer<'a> {
                     });
                 }
                 let body = self.loop_body(never_some, body_expr, cont_expr, &mut cont, span);
-                self.scopes.pop();
+                self.leave();
                 bstmts.push(HirStmt::Expr(body));
                 (
                     assign_and_test,
@@ -334,18 +371,21 @@ impl<'a> FnAnalyzer<'a> {
                 )
             }
             _ => {
-                let body = self.check_unused(body_expr);
+                let body = self.under(flow, |s| {
+                    let body = s.check_unused(body_expr);
+                    cont = cont_expr.map(|ce| Box::new(s.check_unused(ce)));
+                    body
+                });
                 (cond_raw, body)
             }
         };
 
-        let cont = cont.or_else(|| cont_expr.map(|ce| Box::new(self.check_unused(ce))));
-        let mut popped = self.scopes.pop().unwrap();
+        let mut popped = self.leave();
         let mut else_brk = None;
         let else_hir = else_expr.map(|ee| {
             let capture = (else_capture.zip(err_else_local)).filter(|(ec, _)| ec.name != "_");
             if let Some((ec, eloc)) = capture {
-                self.scopes.push(Scope::new());
+                self.enter(Scope::new());
                 let ty = self.locals[eloc.0 as usize].ty;
                 let entry = LocalEntry::Runtime {
                     id: eloc,
@@ -354,9 +394,11 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 self.bind_local(ec.name.clone(), entry);
             }
-            let (eb, brk) = self.check_loop_else(label, ee, is_statement, &mut popped);
+            let (eb, brk) = self.under(flow, |s| {
+                s.check_loop_else(label, ee, is_statement, &mut popped)
+            });
             if capture.is_some() {
-                self.scopes.pop();
+                self.leave();
             }
             else_brk = brk;
             Box::new(eb)
@@ -423,7 +465,7 @@ impl<'a> FnAnalyzer<'a> {
             sc.label = Some((String::from(name), lid));
         }
         let outer_scope_idx = self.scopes.len();
-        self.scopes.push(sc);
+        self.enter(sc);
         let mut stmts = Vec::new();
         let mut exited = false;
         let mut err_value = None;
@@ -483,22 +525,21 @@ impl<'a> FnAnalyzer<'a> {
             }
             let iter_lid = self.sema.fresh_label();
             self.scopes[outer_scope_idx].inline_continue_label = Some(iter_lid);
-            self.scopes.push(Scope::new());
+            self.enter(Scope::new());
             if let (Some(cap), Some(val)) = (capture, cap_val.clone())
                 && cap.name != "_"
             {
                 self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
             }
             let mut iter_stmts = Vec::new();
-            let conts = self.scopes[outer_scope_idx].continues;
             let bh = self.check_unused(body_expr);
-            exited = self.leaves_iteration(&bh, iter_lid, outer_scope_idx, conts);
+            exited = leaves_inline_iteration(&bh, iter_lid);
             if bh.ty != TypeId::VOID || !matches!(bh.kind, HirExprKind::Void) {
                 iter_stmts.push(HirStmt::Expr(bh));
             }
             let sidx = self.scopes.len() - 1;
             self.emit_defers_from(sidx, &mut iter_stmts);
-            self.scopes.pop();
+            self.leave();
             if !iter_stmts.is_empty() {
                 stmts.push(HirStmt::Expr(HirExpr {
                     kind: HirExprKind::Block(HirBlock {
@@ -516,31 +557,31 @@ impl<'a> FnAnalyzer<'a> {
                 break;
             }
             if let Some(ce) = cont_expr {
-                self.scopes.push(Scope::new());
+                self.enter(Scope::new());
                 if let (Some(cap), Some(val)) = (capture, cap_val)
                     && cap.name != "_"
                 {
                     self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
                 }
                 let ch = self.check_unused(ce);
-                self.scopes.pop();
+                self.leave();
                 if !matches!(ch.kind, HirExprKind::Void) {
                     stmts.push(HirStmt::Expr(ch));
                 }
             }
         }
-        let mut popped = self.scopes.pop().unwrap();
+        let mut popped = self.leave();
         let mut else_brk = None;
         let else_hir = else_expr.filter(|_| !exited).map(|ee| {
             let bind = else_capture.zip(err_value).filter(|(ec, _)| ec.name != "_");
             let scoped = bind.is_some();
             if let Some((ec, val)) = bind {
-                self.scopes.push(Scope::new());
+                self.enter(Scope::new());
                 self.bind_local(ec.name.clone(), LocalEntry::Comptime(val));
             }
             let (h, brk) = self.check_loop_else(label, ee, is_statement, &mut popped);
             if scoped {
-                self.scopes.pop();
+                self.leave();
             }
             else_brk = brk;
             h
@@ -955,12 +996,13 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(name) = label {
             sc.label = Some((String::from(name), lid));
         }
-        self.scopes.push(sc);
+        let flow = self.condition(span);
+        self.enter_under(flow, sc);
 
         let mut body_stmts = self.bind_for_captures(&sources, captures, idx_loc, span);
         let body = self.check_unused(body_expr);
         body_stmts.push(HirStmt::Expr(body));
-        let mut popped = self.scopes.pop().unwrap();
+        let mut popped = self.leave();
 
         let cond = HirExpr {
             kind: HirExprKind::Binary {
@@ -1016,7 +1058,9 @@ impl<'a> FnAnalyzer<'a> {
         };
         let mut else_brk = None;
         let else_hir = else_expr.map(|ee| {
-            let (h, brk) = self.check_loop_else(label, ee, is_statement, &mut popped);
+            let (h, brk) = self.under(flow, |s| {
+                s.check_loop_else(label, ee, is_statement, &mut popped)
+            });
             else_brk = brk;
             Box::new(h)
         });
@@ -1385,7 +1429,7 @@ impl<'a> FnAnalyzer<'a> {
             sc.label = Some((String::from(name), lid));
         }
         let outer_scope_idx = self.scopes.len();
-        self.scopes.push(sc);
+        self.enter(sc);
 
         let mut stmts = init_stmts;
         let mut exited = false;
@@ -1395,7 +1439,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             let iter_lid = self.sema.fresh_label();
             self.scopes[outer_scope_idx].inline_continue_label = Some(iter_lid);
-            self.scopes.push(Scope::new());
+            self.enter(Scope::new());
             let mut iter_stmts = Vec::new();
             for (src, cap) in srcs.iter().zip(captures.iter()) {
                 if cap.name == "_" {
@@ -1594,12 +1638,11 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 }
             }
-            let conts = self.scopes[outer_scope_idx].continues;
             let h = self.check_unused(body_expr);
-            exited = self.leaves_iteration(&h, iter_lid, outer_scope_idx, conts);
+            exited = leaves_inline_iteration(&h, iter_lid);
             let mut defer_stmts = Vec::new();
             self.emit_defers_from(self.scopes.len() - 1, &mut defer_stmts);
-            self.scopes.pop();
+            self.leave();
             iter_stmts.push(HirStmt::Expr(h));
             iter_stmts.extend(defer_stmts);
             stmts.push(HirStmt::Expr(HirExpr {
@@ -1614,7 +1657,7 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             }));
         }
-        let mut popped = self.scopes.pop().unwrap();
+        let mut popped = self.leave();
         let mut else_brk = None;
         let else_hir = else_expr.filter(|_| !exited).map(|ee| {
             let (h, brk) = self.check_loop_else(label, ee, is_statement, &mut popped);

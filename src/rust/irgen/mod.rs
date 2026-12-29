@@ -110,6 +110,18 @@ pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) ->
     ctx.finish()
 }
 
+/// The place of `f` in the text: the functions of the compiled crate come first, where a reader of
+/// the listing looks for them, then those of its dependencies, and at last the library's and those
+/// that the compiler makes.
+fn distance(sources: &SourceMap, f: &HirFn) -> u8 {
+    match sources.origin(f.span) {
+        _ if f.span == Span::DUMMY => 2,
+        Origin::Own => 0,
+        Origin::Extern => 1,
+        Origin::Library => 2,
+    }
+}
+
 fn set_head(ssa: &mut FunctionSsa, head: &FnHead) {
     ssa.is_inline = matches!(head.inline, Inline::Hint | Inline::Always);
     ssa.is_always_inline = head.inline == Inline::Always;
@@ -130,9 +142,10 @@ pub fn lower_to_program_consuming(
             *init = HirGlobalInit::Missing;
         }
     }
-    let fns: Vec<HirFn> = (hir.fns.iter_mut().map(HirFn::take_code))
+    let mut fns: Vec<HirFn> = (hir.fns.iter_mut().map(HirFn::take_code))
         .filter(|f| reach.fns[f.id.0 as usize])
         .collect();
+    fns.sort_by_key(|f| distance(&hir.sources, f));
     let mut ctx = ModuleIrGen::new_with_reachability(hir, target, opts, reach);
     if ctx.debug_info {
         ctx.dwarf.populate_struct_fields(&hir.types);
@@ -829,10 +842,7 @@ impl<'a> ModuleIrGen<'a> {
         let count = self.reachable_fns.iter().filter(|&&is| is).count();
         self.symbols.reserve(count + self.hir.extern_fns.len());
         self.ssa_funcs.reserve_exact(count + 1);
-        for f in &self.hir.fns {
-            if !self.reachable_fns[f.id.0 as usize] {
-                continue;
-            }
+        for f in self.in_text() {
             let pc = self.alloc_ent_pc();
             self.fn_ent_pcs.insert(f.id, pc);
 
@@ -1074,11 +1084,15 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn lower_all_fns(&mut self) {
-        for f in &self.hir.fns {
-            if self.reachable_fns[f.id.0 as usize] {
-                self.lower_fn(f);
-            }
-        }
+        self.in_text().into_iter().for_each(|f| self.lower_fn(f));
+    }
+
+    /// The functions with code, in the order of the text.
+    fn in_text(&self) -> Vec<&'a HirFn> {
+        let is_reached = |f: &&HirFn| self.reachable_fns[f.id.0 as usize];
+        let mut fns: Vec<&HirFn> = self.hir.fns.iter().filter(is_reached).collect();
+        fns.sort_by_key(|f| distance(&self.hir.sources, f));
+        fns
     }
 
     fn emit_entry_wrapper(&mut self) {

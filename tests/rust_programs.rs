@@ -386,7 +386,7 @@ static BUSY: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 
 impl Turn {
     fn take() -> Self {
-        let limit = std::thread::available_parallelism().map_or(2, |n| n.get().div_ceil(2));
+        let limit = common::threads(2);
         let busy = BUSY.0.lock().unwrap();
         *BUSY.1.wait_while(busy, |busy| *busy >= limit).unwrap() += 1;
         Self
@@ -475,7 +475,7 @@ fn check_topic(topic: &str, text: &str) {
         .map(|c| case(c.trim_start_matches("== ")))
         .collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().div_ceil(4));
+    let threads = common::threads(4);
     let failures = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|scope| {
         for _ in 0..threads {

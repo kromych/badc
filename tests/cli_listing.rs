@@ -662,7 +662,7 @@ fn corpora(tool: &str) -> Vec<(usize, Vec<String>)> {
         .collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results = std::sync::Mutex::new(vec![(0usize, Vec::new()); CORPORA.len()]);
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let workers = common::threads(1);
     std::thread::scope(|s| {
         for _ in 0..workers {
             s.spawn(|| {

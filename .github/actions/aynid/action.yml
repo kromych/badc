@@ -31,7 +31,7 @@ runs:
         cat > _aynid_check.mjs <<'EOF'
         import { EXAMPLE_SOURCES } from "./playground/site/examples.js";
         const doom = EXAMPLE_SOURCES.find((example) => example.id === "doom");
-        const missing = ["zig", "c3", "modula2", "hare"].filter((lang) => !doom?.variants[lang]);
+        const missing = ["zig", "c3", "modula2", "hare", "rust"].filter((lang) => !doom?.variants[lang]);
         if (missing.length) throw new Error(`DOOM has no version in ${missing.join(", ")}`);
         EOF
         node _aynid_check.mjs

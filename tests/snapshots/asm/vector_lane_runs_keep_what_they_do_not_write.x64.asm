@@ -112,14 +112,12 @@ Disassembly of section .text:
 <main>:
                	subq	$0x58, %rsp
                	movl	$0x7, 0x48(%rsp)
-               	leaq	(%rsp), %r9
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm14
-               	movups	%xmm14, (%r9)
+               	vmovdqu	<rip>, %xmm1
                	movl	0x48(%rsp), %edi
-               	movq	%r9, %r10
-               	movups	(%r10), %xmm0
+               	movups	%xmm1, (%rsp)
+               	movapd	%xmm1, %xmm0
                	callq	<addr>
+               	movups	(%rsp), %xmm1
                	vmovd	%xmm0, %eax
                	movslq	%eax, %rax
                	cmpq	$0xa, %rax
@@ -140,10 +138,8 @@ Disassembly of section .text:
                	addq	$0x58, %rsp
                	retq
                	movl	$0x0, 0x18(%rsp)
-               	leaq	(%rsp), %r9
                	movl	0x48(%rsp), %edi
-               	movq	%r9, %r10
-               	movups	(%r10), %xmm0
+               	movapd	%xmm1, %xmm0
                	leaq	0x18(%rsp), %rsi
                	callq	<addr>
                	cmpl	$0x1e, 0x18(%rsp)

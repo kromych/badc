@@ -6,7 +6,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(0)                                           -> -
     v2   Imm(0)                                           -> -
-    v3   Load { addr=v2, disp=0, kind=V128, align=8 }     -> -
+    v3   VecConst { low=0x706050403020100, high=0xf0e0d0c0b0a0908, bytes=16 } -> -
     v4   Imm(0)                                           -> -
     v5   Imm(0)                                           -> -
     v6   Imm(0)                                           -> -
@@ -270,7 +270,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v264 Imm(0)                                           -> -
     v265 Imm(0)                                           -> -
     v266 Imm(0)                                           -> -
-    v267 Load { addr=v266, disp=0, kind=V128, align=8 }   -> -
+    v267 VecConst { low=0x7d0000003e8, high=0xfa000000bb8, bytes=16 } -> -
     v268 Imm(0)                                           -> -
     v269 Imm(0)                                           -> -
     v270 Imm(4)                                           -> -

@@ -19,9 +19,8 @@ Disassembly of section .text:
                	sub	sp, sp, #0xb0
                	mov	x1, sp
                	mov	x0, #0x0                // =0
-               	mov	x16, #0xbeef            // =48879
-               	movk	x16, #0xdead, lsl #16
-               	dup	v0.4s, w16
+               	adrp	x16, <page>
+               	ldr	q0, [x16]
                	str	q0, [x1, x0]
                	add	x0, x0, #0x10
                	cmp	x0, #0xa0
@@ -48,9 +47,8 @@ Disassembly of section .text:
                	cmp	w0, #0x19
                	b.lt	<addr>
                	mov	x0, #0x0                // =0
-               	mov	x16, #0x5678            // =22136
-               	movk	x16, #0x1234, lsl #16
-               	dup	v0.4s, w16
+               	adrp	x16, <page>
+               	ldr	q0, [x16, #0x10]
                	str	q0, [x3, x0]
                	add	x0, x0, #0x10
                	cmp	x0, #0xa0

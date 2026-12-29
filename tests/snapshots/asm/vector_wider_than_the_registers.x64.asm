@@ -5446,10 +5446,7 @@ Disassembly of section .text:
                	vextracti128	$0x1, %ymm0, %xmm15
                	vpinsrd	$0x3, %r11d, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x80000000, %r11d      # imm = 0x80000000
-               	vmovd	%r11d, %xmm1
-               	vpbroadcastd	%xmm1, %ymm1
-               	vpxor	%ymm1, %ymm0, %ymm0
+               	vpxor	<rip>, %ymm0, %ymm0
                	vmovups	%ymm0, 0x80(%rdi)
                	vzeroupper
                	retq
@@ -5866,39 +5863,30 @@ Disassembly of section .text:
                	vmovups	%ymm14, (%rax)
                	vmovups	0x20(%rsi), %ymm14
                	vmovups	%ymm14, 0x20(%rax)
-               	leaq	0x40(%rsp), %rax
-               	vmovups	(%rdx), %ymm14
-               	vmovups	%ymm14, (%rax)
-               	vmovups	0x20(%rdx), %ymm14
-               	vmovups	%ymm14, 0x20(%rax)
-               	vmovups	(%rsp), %ymm0
-               	vaddps	(%rdx), %ymm0, %ymm0
-               	vmovups	0x20(%rsp), %ymm1
-               	vaddps	0x20(%rdx), %ymm1, %ymm1
-               	vmovups	%ymm0, (%rdi)
-               	vmovups	%ymm1, 0x20(%rdi)
-               	vmovups	(%rsp), %ymm0
-               	vmovups	0x40(%rsp), %ymm1
-               	vsubps	%ymm1, %ymm0, %ymm0
-               	vmovups	0x20(%rsp), %ymm1
-               	vmovups	0x60(%rsp), %ymm2
-               	vsubps	%ymm2, %ymm1, %ymm1
-               	vmovups	%ymm0, 0x40(%rdi)
-               	vmovups	%ymm1, 0x60(%rdi)
-               	vmovups	(%rsp), %ymm0
-               	vmovups	0x40(%rsp), %ymm1
-               	vmulps	%ymm1, %ymm0, %ymm0
-               	vmovups	0x20(%rsp), %ymm1
-               	vmovups	0x60(%rsp), %ymm2
-               	vmulps	%ymm2, %ymm1, %ymm1
-               	vmovups	%ymm0, 0x80(%rdi)
-               	vmovups	%ymm1, 0xa0(%rdi)
-               	vmovups	(%rsp), %ymm0
-               	vmovups	0x40(%rsp), %ymm1
-               	vdivps	%ymm1, %ymm0, %ymm0
-               	vmovups	0x20(%rsp), %ymm1
-               	vmovups	0x60(%rsp), %ymm2
-               	vdivps	%ymm2, %ymm1, %ymm1
+               	vmovups	(%rdx), %ymm0
+               	vmovups	0x20(%rdx), %ymm1
+               	vmovups	(%rsi), %ymm2
+               	vaddps	%ymm0, %ymm2, %ymm2
+               	vmovups	0x20(%rsi), %ymm3
+               	vaddps	%ymm1, %ymm3, %ymm3
+               	vmovups	%ymm2, (%rdi)
+               	vmovups	%ymm3, 0x20(%rdi)
+               	vmovups	(%rsp), %ymm2
+               	vsubps	%ymm0, %ymm2, %ymm2
+               	vmovups	0x20(%rsp), %ymm3
+               	vsubps	%ymm1, %ymm3, %ymm3
+               	vmovups	%ymm2, 0x40(%rdi)
+               	vmovups	%ymm3, 0x60(%rdi)
+               	vmovups	(%rsp), %ymm2
+               	vmulps	%ymm0, %ymm2, %ymm2
+               	vmovups	0x20(%rsp), %ymm3
+               	vmulps	%ymm1, %ymm3, %ymm3
+               	vmovups	%ymm2, 0x80(%rdi)
+               	vmovups	%ymm3, 0xa0(%rdi)
+               	vmovups	(%rsp), %ymm2
+               	vdivps	%ymm0, %ymm2, %ymm0
+               	vmovups	0x20(%rsp), %ymm2
+               	vdivps	%ymm1, %ymm2, %ymm1
                	vmovups	%ymm0, 0xc0(%rdi)
                	vmovups	%ymm1, 0xe0(%rdi)
                	leaq	0x100(%rdi), %rax
@@ -6961,46 +6949,37 @@ Disassembly of section .text:
 <ops_f64x8>:
                	pushq	%rbp
                	movq	%rsp, %rbp
-               	subq	$0x80, %rsp
+               	subq	$0x40, %rsp
                	andq	$-0x40, %rsp
                	leaq	(%rsp), %rax
                	vmovups	(%rsi), %ymm14
                	vmovups	%ymm14, (%rax)
                	vmovups	0x20(%rsi), %ymm14
                	vmovups	%ymm14, 0x20(%rax)
-               	leaq	0x40(%rsp), %rax
-               	vmovups	(%rdx), %ymm14
-               	vmovups	%ymm14, (%rax)
-               	vmovups	0x20(%rdx), %ymm14
-               	vmovups	%ymm14, 0x20(%rax)
-               	vmovups	(%rsp), %ymm0
-               	vaddpd	(%rdx), %ymm0, %ymm0
-               	vmovups	0x20(%rsp), %ymm1
-               	vaddpd	0x20(%rdx), %ymm1, %ymm1
-               	vmovups	%ymm0, (%rdi)
-               	vmovups	%ymm1, 0x20(%rdi)
-               	vmovups	(%rsp), %ymm0
-               	vmovups	0x40(%rsp), %ymm1
-               	vsubpd	%ymm1, %ymm0, %ymm0
-               	vmovups	0x20(%rsp), %ymm1
-               	vmovups	0x60(%rsp), %ymm2
-               	vsubpd	%ymm2, %ymm1, %ymm1
-               	vmovups	%ymm0, 0x40(%rdi)
-               	vmovups	%ymm1, 0x60(%rdi)
-               	vmovups	(%rsp), %ymm0
-               	vmovups	0x40(%rsp), %ymm1
-               	vmulpd	%ymm1, %ymm0, %ymm0
-               	vmovups	0x20(%rsp), %ymm1
-               	vmovups	0x60(%rsp), %ymm2
-               	vmulpd	%ymm2, %ymm1, %ymm1
-               	vmovups	%ymm0, 0x80(%rdi)
-               	vmovups	%ymm1, 0xa0(%rdi)
-               	vmovups	(%rsp), %ymm0
-               	vmovups	0x40(%rsp), %ymm1
-               	vdivpd	%ymm1, %ymm0, %ymm0
-               	vmovups	0x20(%rsp), %ymm1
-               	vmovups	0x60(%rsp), %ymm2
-               	vdivpd	%ymm2, %ymm1, %ymm1
+               	vmovups	(%rdx), %ymm0
+               	vmovups	0x20(%rdx), %ymm1
+               	vmovups	(%rsi), %ymm2
+               	vaddpd	%ymm0, %ymm2, %ymm2
+               	vmovups	0x20(%rsi), %ymm3
+               	vaddpd	%ymm1, %ymm3, %ymm3
+               	vmovups	%ymm2, (%rdi)
+               	vmovups	%ymm3, 0x20(%rdi)
+               	vmovups	(%rsp), %ymm2
+               	vsubpd	%ymm0, %ymm2, %ymm2
+               	vmovups	0x20(%rsp), %ymm3
+               	vsubpd	%ymm1, %ymm3, %ymm3
+               	vmovups	%ymm2, 0x40(%rdi)
+               	vmovups	%ymm3, 0x60(%rdi)
+               	vmovups	(%rsp), %ymm2
+               	vmulpd	%ymm0, %ymm2, %ymm2
+               	vmovups	0x20(%rsp), %ymm3
+               	vmulpd	%ymm1, %ymm3, %ymm3
+               	vmovups	%ymm2, 0x80(%rdi)
+               	vmovups	%ymm3, 0xa0(%rdi)
+               	vmovups	(%rsp), %ymm2
+               	vdivpd	%ymm0, %ymm2, %ymm0
+               	vmovups	0x20(%rsp), %ymm2
+               	vdivpd	%ymm1, %ymm2, %ymm1
                	vmovups	%ymm0, 0xc0(%rdi)
                	vmovups	%ymm1, 0xe0(%rdi)
                	movsd	(%rsp), %xmm0

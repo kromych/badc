@@ -1141,14 +1141,14 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v108 Imm(1440)                                        -> -
     v109 ImmData(16)                                      -> x1
     v110 Imm(0)                                           -> x0
-    v111 VecConst { imm=0, kind=I64, bytes=32 }           -> d0
+    v111 VecConst { lane=0x0, width=1, bytes=32 }         -> d0
     v112 Imm(1)                                           -> x6
     v113 VecInsert { vec=v111, value=v112, off=8, kind=I64, bytes=32 } -> d0
     v114 Imm(2)                                           -> x6
     v115 VecInsert { vec=v113, value=v114, off=16, kind=I64, bytes=32 } -> d0
     v116 Imm(3)                                           -> x6
     v117 VecInsert { vec=v115, value=v116, off=24, kind=I64, bytes=32 } -> d0
-    v118 VecConst { imm=4, kind=I64, bytes=32 }           -> d1
+    v118 VecConst { lane=0x4, width=8, bytes=32 }         -> -
     terminator Jmp(b2)
   block 2  start_pc=0
     v119 Phi { incoming=[b1:v110, b4:v124], kind=I64 }    -> x0

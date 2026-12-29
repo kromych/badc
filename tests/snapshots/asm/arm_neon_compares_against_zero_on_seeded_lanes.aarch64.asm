@@ -2016,7 +2016,7 @@ Disassembly of section .text:
                	b	<addr>
                	mov	x1, x3
                	b	<addr>
-               	ldr	q0, [sp, #0x370]
+               	ldr	d0, [sp, #0x370]
                	cmeq	v0.4h, v0.4h, #0
                	str	d0, [sp, #0x538]
                	mov	x3, #0x0                // =0
@@ -2095,7 +2095,7 @@ Disassembly of section .text:
                	b	<addr>
                	mov	x1, x3
                	b	<addr>
-               	ldr	q0, [sp, #0x3a0]
+               	ldr	d0, [sp, #0x3a0]
                	cmeq	v0.8b, v0.8b, #0
                	str	d0, [sp, #0x550]
                	mov	x3, #0x0                // =0
@@ -2121,7 +2121,7 @@ Disassembly of section .text:
                	b	<addr>
                	mov	x1, x3
                	b	<addr>
-               	ldr	q0, [sp, #0x3b0]
+               	ldr	d0, [sp, #0x3b0]
                	cmeq	d0, d0, #0
                	str	d0, [sp, #0x540]
                	mov	x3, #0x0                // =0
@@ -2147,8 +2147,7 @@ Disassembly of section .text:
                	b	<addr>
                	mov	x1, x3
                	b	<addr>
-               	ldr	q0, [sp, #0x3c0]
-               	mov	x0, v0.d[0]
+               	ldr	x0, [sp, #0x3c0]
                	fmov	d0, x0
                	cmeq	d0, d0, #0
                	mov	x0, v0.d[0]

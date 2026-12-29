@@ -28,7 +28,7 @@ Disassembly of section .text:
 <main>:
                	pushq	%rbp
                	movq	%rsp, %rbp
-               	subq	$0x60, %rsp
+               	subq	$0x90, %rsp
                	subq	$0x180, %rsp            # imm = 0x180
                	andq	$-0x20, %rsp
                	leaq	0x60(%rsp), %rcx
@@ -145,7 +145,7 @@ Disassembly of section .text:
                	cmpl	$0x10, %eax
                	jl	<addr>
                	xorl	%eax, %eax
-               	movzbq	0x40(%rsp,%rax), %rsi
+               	movzbq	%cs:0x40(%rsp,%rax), %rsi
                	movzbq	-0x10(%rbp,%rax), %rdi
                	cmpl	%edi, %esi
                	jne	<addr>
@@ -454,7 +454,7 @@ Disassembly of section .text:
                	cmpl	$0x10, %eax
                	jl	<addr>
                	xorl	%eax, %eax
-               	movzbq	%cs:0x40(%rsp,%rax), %rsi
+               	movzbq	0x40(%rsp,%rax), %rsi
                	movzbq	-0x10(%rbp,%rax), %rdi
                	cmpl	%edi, %esi
                	jne	<addr>
@@ -494,7 +494,7 @@ Disassembly of section .text:
                	cmpl	$0x10, %eax
                	jl	<addr>
                	xorl	%eax, %eax
-               	movzbq	%cs:0x40(%rsp,%rax), %rsi
+               	movzbq	0x40(%rsp,%rax), %rsi
                	movzbq	-0x10(%rbp,%rax), %rdi
                	cmpl	%edi, %esi
                	jne	<addr>
@@ -514,7 +514,7 @@ Disassembly of section .text:
                	cmpl	$0x10, %eax
                	jl	<addr>
                	xorl	%eax, %eax
-               	movzbq	%cs:0x40(%rsp,%rax), %rsi
+               	movzbq	0x40(%rsp,%rax), %rsi
                	movzbq	-0x10(%rbp,%rax), %rdi
                	cmpl	%edi, %esi
                	jne	<addr>
@@ -947,7 +947,7 @@ Disassembly of section .text:
                	movq	%rax, %r11
                	movzwq	0xae(%rsp), %rax
                	movzwq	0xbe(%rsp), %rdx
-               	movq	%r10, -0x50(%rbp)
+               	movq	%r10, -0x80(%rbp)
                	movq	%rdx, %r10
                	xorl	%edx, %edx
                	divl	%r10d
@@ -956,7 +956,7 @@ Disassembly of section .text:
                	movw	%di, 0x44(%rsp)
                	movw	%r8w, 0x46(%rsp)
                	movw	%r9w, 0x48(%rsp)
-               	movq	-0x50(%rbp), %r10
+               	movq	-0x80(%rbp), %r10
                	movw	%r10w, 0x4a(%rsp)
                	movw	%r11w, 0x4c(%rsp)
                	movw	%ax, 0x4e(%rsp)
@@ -1014,7 +1014,7 @@ Disassembly of section .text:
                	movq	%rdx, %r11
                	movzwq	0xae(%rsp), %rax
                	movzwq	0xbe(%rsp), %rdx
-               	movq	%r10, -0x50(%rbp)
+               	movq	%r10, -0x80(%rbp)
                	movq	%rdx, %r10
                	xorl	%edx, %edx
                	divl	%r10d
@@ -1023,7 +1023,7 @@ Disassembly of section .text:
                	movw	%di, 0x44(%rsp)
                	movw	%r8w, 0x46(%rsp)
                	movw	%r9w, 0x48(%rsp)
-               	movq	-0x50(%rbp), %r10
+               	movq	-0x80(%rbp), %r10
                	movw	%r10w, 0x4a(%rsp)
                	movw	%r11w, 0x4c(%rsp)
                	movw	%dx, 0x4e(%rsp)
@@ -1141,7 +1141,7 @@ Disassembly of section .text:
                	movq	%rax, %r11
                	movswq	0xce(%rsp), %rax
                	movswq	0xde(%rsp), %rdx
-               	movq	%r10, -0x50(%rbp)
+               	movq	%r10, -0x80(%rbp)
                	movq	%rdx, %r10
                	cqto
                	idivq	%r10
@@ -1150,7 +1150,7 @@ Disassembly of section .text:
                	movw	%di, 0x44(%rsp)
                	movw	%r8w, 0x46(%rsp)
                	movw	%r9w, 0x48(%rsp)
-               	movq	-0x50(%rbp), %r10
+               	movq	-0x80(%rbp), %r10
                	movw	%r10w, 0x4a(%rsp)
                	movw	%r11w, 0x4c(%rsp)
                	movw	%ax, 0x4e(%rsp)
@@ -1208,7 +1208,7 @@ Disassembly of section .text:
                	movq	%rdx, %r11
                	movswq	0xce(%rsp), %rax
                	movswq	0xde(%rsp), %rdx
-               	movq	%r10, -0x50(%rbp)
+               	movq	%r10, -0x80(%rbp)
                	movq	%rdx, %r10
                	cqto
                	idivq	%r10
@@ -1217,7 +1217,7 @@ Disassembly of section .text:
                	movw	%di, 0x44(%rsp)
                	movw	%r8w, 0x46(%rsp)
                	movw	%r9w, 0x48(%rsp)
-               	movq	-0x50(%rbp), %r10
+               	movq	-0x80(%rbp), %r10
                	movw	%r10w, 0x4a(%rsp)
                	movw	%r11w, 0x4c(%rsp)
                	movw	%dx, 0x4e(%rsp)
@@ -5133,7 +5133,7 @@ Disassembly of section .text:
                	movq	%rax, %r11
                	movswq	0xce(%rsp), %rax
                	movswq	0xde(%rsp), %rdx
-               	movq	%r10, -0x50(%rbp)
+               	movq	%r10, -0x80(%rbp)
                	movq	%rdx, %r10
                	cqto
                	idivq	%r10
@@ -5142,7 +5142,7 @@ Disassembly of section .text:
                	movw	%di, 0x24(%rsp)
                	movw	%r8w, 0x26(%rsp)
                	movw	%r9w, 0x28(%rsp)
-               	movq	-0x50(%rbp), %r10
+               	movq	-0x80(%rbp), %r10
                	movw	%r10w, 0x2a(%rsp)
                	movw	%r11w, 0x2c(%rsp)
                	movw	%ax, 0x2e(%rsp)
@@ -5187,7 +5187,7 @@ Disassembly of section .text:
                	movq	%rax, %r11
                	movswq	0xce(%rsp), %rax
                	movswq	0xde(%rsp), %rdx
-               	movq	%r10, -0x50(%rbp)
+               	movq	%r10, -0x80(%rbp)
                	movq	%rdx, %r10
                	cqto
                	idivq	%r10
@@ -5196,7 +5196,7 @@ Disassembly of section .text:
                	movw	%di, 0x44(%rsp)
                	movw	%r8w, 0x46(%rsp)
                	movw	%r9w, 0x48(%rsp)
-               	movq	-0x50(%rbp), %r10
+               	movq	-0x80(%rbp), %r10
                	movw	%r10w, 0x4a(%rsp)
                	movw	%r11w, 0x4c(%rsp)
                	movw	%ax, 0x4e(%rsp)
@@ -5653,154 +5653,156 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x10, %eax
                	jl	<addr>
-               	movups	0x60(%rsp), %xmm0
-               	vpextrb	$0x0, %xmm0, %eax
-               	movsbq	%al, %rax
+               	movzbq	0x60(%rsp), %rcx
+               	movsbq	%cl, %rax
                	sarq	$0x7, %rax
+               	movl	$0x1b, %edx
+               	andl	%edx, %eax
+               	vpinsrb	$0x0, %eax, %xmm0, %xmm0
+               	shll	%ecx
+               	vpinsrb	$0x0, %ecx, %xmm1, %xmm1
+               	movzbq	0x61(%rsp), %rax
+               	movl	%eax, %ecx
+               	shll	%ecx
+               	vpinsrb	$0x1, %ecx, %xmm1, %xmm1
+               	movzbq	0x62(%rsp), %rdx
+               	movl	%edx, %ecx
+               	shll	%ecx
+               	vpinsrb	$0x2, %ecx, %xmm1, %xmm1
+               	movzbq	0x63(%rsp), %rsi
+               	movl	%esi, %ecx
+               	shll	%ecx
+               	vpinsrb	$0x3, %ecx, %xmm1, %xmm1
+               	movzbq	0x64(%rsp), %rdi
+               	movl	%edi, %ecx
+               	shll	%ecx
+               	vpinsrb	$0x4, %ecx, %xmm1, %xmm1
+               	movzbq	0x65(%rsp), %r8
+               	movl	%r8d, %ecx
+               	shll	%ecx
+               	vpinsrb	$0x5, %ecx, %xmm1, %xmm1
+               	movzbq	0x66(%rsp), %r9
+               	movl	%r9d, %ecx
+               	shll	%ecx
+               	vpinsrb	$0x6, %ecx, %xmm1, %xmm1
+               	movzbq	0x67(%rsp), %r10
+               	movl	%r10d, %ecx
+               	shll	%ecx
+               	movq	%r10, -0x88(%rbp)
+               	vpinsrb	$0x7, %ecx, %xmm1, %xmm1
+               	movzbq	0x68(%rsp), %r11
+               	movl	%r11d, %ecx
+               	shll	%ecx
+               	movq	-0x88(%rbp), %r10
+               	movq	%r11, -0x88(%rbp)
+               	vpinsrb	$0x8, %ecx, %xmm1, %xmm1
+               	movq	%r10, -0x80(%rbp)
+               	movzbq	0x69(%rsp), %r10
+               	movq	%r10, -0x48(%rbp)
+               	movq	%r10, %rcx
+               	shll	%ecx
+               	vpinsrb	$0x9, %ecx, %xmm1, %xmm1
+               	movzbq	0x6a(%rsp), %r10
+               	movq	%r10, -0x50(%rbp)
+               	movq	%r10, %rcx
+               	shll	%ecx
+               	vpinsrb	$0xa, %ecx, %xmm1, %xmm1
+               	movzbq	0x6b(%rsp), %r10
+               	movq	%r10, -0x58(%rbp)
+               	movq	%r10, %rcx
+               	shll	%ecx
+               	vpinsrb	$0xb, %ecx, %xmm1, %xmm1
+               	movzbq	0x6c(%rsp), %r10
+               	movq	%r10, -0x60(%rbp)
+               	movq	%r10, %rcx
+               	shll	%ecx
+               	vpinsrb	$0xc, %ecx, %xmm1, %xmm1
+               	movzbq	0x6d(%rsp), %r10
+               	movq	%r10, -0x68(%rbp)
+               	movq	%r10, %rcx
+               	shll	%ecx
+               	vpinsrb	$0xd, %ecx, %xmm1, %xmm1
+               	movzbq	0x6e(%rsp), %r10
+               	movq	%r10, -0x70(%rbp)
+               	movq	%r10, %rcx
+               	shll	%ecx
+               	vpinsrb	$0xe, %ecx, %xmm1, %xmm1
+               	movzbq	0x6f(%rsp), %r10
+               	movq	%r10, -0x78(%rbp)
+               	movq	%r10, %rcx
+               	shll	%ecx
+               	vpinsrb	$0xf, %ecx, %xmm1, %xmm1
                	movsbq	%al, %rcx
+               	sarq	$0x7, %rcx
                	movl	$0x1b, %eax
                	andl	%eax, %ecx
-               	vpinsrb	$0x0, %ecx, %xmm1, %xmm1
-               	vpextrb	$0x0, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0x0, %ecx, %xmm2, %xmm2
-               	vpextrb	$0x1, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0x1, %ecx, %xmm2, %xmm2
-               	vpextrb	$0x2, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0x2, %ecx, %xmm2, %xmm2
-               	vpextrb	$0x3, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0x3, %ecx, %xmm2, %xmm2
-               	vpextrb	$0x4, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0x4, %ecx, %xmm2, %xmm2
-               	vpextrb	$0x5, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0x5, %ecx, %xmm2, %xmm2
-               	vpextrb	$0x6, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0x6, %ecx, %xmm2, %xmm2
-               	vpextrb	$0x7, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0x7, %ecx, %xmm2, %xmm2
-               	vpextrb	$0x8, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0x8, %ecx, %xmm2, %xmm2
-               	vpextrb	$0x9, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0x9, %ecx, %xmm2, %xmm2
-               	vpextrb	$0xa, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0xa, %ecx, %xmm2, %xmm2
-               	vpextrb	$0xb, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0xb, %ecx, %xmm2, %xmm2
-               	vpextrb	$0xc, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0xc, %ecx, %xmm2, %xmm2
-               	vpextrb	$0xd, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0xd, %ecx, %xmm2, %xmm2
-               	vpextrb	$0xe, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0xe, %ecx, %xmm2, %xmm2
-               	vpextrb	$0xf, %xmm0, %ecx
-               	shll	%ecx
-               	vpinsrb	$0xf, %ecx, %xmm2, %xmm2
-               	vpextrb	$0x1, %xmm0, %ecx
+               	vpinsrb	$0x1, %ecx, %xmm0, %xmm0
+               	movsbq	%dl, %rcx
+               	sarq	$0x7, %rcx
+               	andl	%eax, %ecx
+               	vpinsrb	$0x2, %ecx, %xmm0, %xmm0
+               	movsbq	%sil, %rcx
+               	sarq	$0x7, %rcx
+               	andl	%eax, %ecx
+               	vpinsrb	$0x3, %ecx, %xmm0, %xmm0
+               	movsbq	%dil, %rcx
+               	sarq	$0x7, %rcx
+               	andl	%eax, %ecx
+               	vpinsrb	$0x4, %ecx, %xmm0, %xmm0
+               	movsbq	%r8b, %rcx
+               	sarq	$0x7, %rcx
+               	andl	%eax, %ecx
+               	vpinsrb	$0x5, %ecx, %xmm0, %xmm0
+               	movsbq	%r9b, %rcx
+               	sarq	$0x7, %rcx
+               	andl	%eax, %ecx
+               	vpinsrb	$0x6, %ecx, %xmm0, %xmm0
+               	movq	-0x80(%rbp), %r10
+               	movsbq	%r10b, %rcx
+               	sarq	$0x7, %rcx
+               	andl	%eax, %ecx
+               	vpinsrb	$0x7, %ecx, %xmm0, %xmm0
+               	movq	-0x88(%rbp), %r11
+               	movsbq	%r11b, %rcx
+               	sarq	$0x7, %rcx
+               	andl	%eax, %ecx
+               	vpinsrb	$0x8, %ecx, %xmm0, %xmm0
+               	movq	-0x48(%rbp), %rcx
                	movsbq	%cl, %rcx
                	sarq	$0x7, %rcx
-               	movsbq	%cl, %rcx
                	andl	%eax, %ecx
-               	vpinsrb	$0x1, %ecx, %xmm1, %xmm1
-               	vpextrb	$0x2, %xmm0, %ecx
+               	vpinsrb	$0x9, %ecx, %xmm0, %xmm0
+               	movq	-0x50(%rbp), %rcx
                	movsbq	%cl, %rcx
                	sarq	$0x7, %rcx
-               	movsbq	%cl, %rcx
                	andl	%eax, %ecx
-               	vpinsrb	$0x2, %ecx, %xmm1, %xmm1
-               	vpextrb	$0x3, %xmm0, %ecx
+               	vpinsrb	$0xa, %ecx, %xmm0, %xmm0
+               	movq	-0x58(%rbp), %rcx
                	movsbq	%cl, %rcx
                	sarq	$0x7, %rcx
-               	movsbq	%cl, %rcx
                	andl	%eax, %ecx
-               	vpinsrb	$0x3, %ecx, %xmm1, %xmm1
-               	vpextrb	$0x4, %xmm0, %ecx
+               	vpinsrb	$0xb, %ecx, %xmm0, %xmm0
+               	movq	-0x60(%rbp), %rcx
                	movsbq	%cl, %rcx
                	sarq	$0x7, %rcx
-               	movsbq	%cl, %rcx
                	andl	%eax, %ecx
-               	vpinsrb	$0x4, %ecx, %xmm1, %xmm1
-               	vpextrb	$0x5, %xmm0, %ecx
+               	vpinsrb	$0xc, %ecx, %xmm0, %xmm0
+               	movq	-0x68(%rbp), %rcx
                	movsbq	%cl, %rcx
                	sarq	$0x7, %rcx
-               	movsbq	%cl, %rcx
                	andl	%eax, %ecx
-               	vpinsrb	$0x5, %ecx, %xmm1, %xmm1
-               	vpextrb	$0x6, %xmm0, %ecx
+               	vpinsrb	$0xd, %ecx, %xmm0, %xmm0
+               	movq	-0x70(%rbp), %rcx
                	movsbq	%cl, %rcx
                	sarq	$0x7, %rcx
-               	movsbq	%cl, %rcx
                	andl	%eax, %ecx
-               	vpinsrb	$0x6, %ecx, %xmm1, %xmm1
-               	vpextrb	$0x7, %xmm0, %ecx
+               	vpinsrb	$0xe, %ecx, %xmm0, %xmm0
+               	movq	-0x78(%rbp), %rcx
                	movsbq	%cl, %rcx
                	sarq	$0x7, %rcx
-               	movsbq	%cl, %rcx
                	andl	%eax, %ecx
-               	vpinsrb	$0x7, %ecx, %xmm1, %xmm1
-               	vpextrb	$0x8, %xmm0, %ecx
-               	movsbq	%cl, %rcx
-               	sarq	$0x7, %rcx
-               	movsbq	%cl, %rcx
-               	andl	%eax, %ecx
-               	vpinsrb	$0x8, %ecx, %xmm1, %xmm1
-               	vpextrb	$0x9, %xmm0, %ecx
-               	movsbq	%cl, %rcx
-               	sarq	$0x7, %rcx
-               	movsbq	%cl, %rcx
-               	andl	%eax, %ecx
-               	vpinsrb	$0x9, %ecx, %xmm1, %xmm1
-               	vpextrb	$0xa, %xmm0, %ecx
-               	movsbq	%cl, %rcx
-               	sarq	$0x7, %rcx
-               	movsbq	%cl, %rcx
-               	andl	%eax, %ecx
-               	vpinsrb	$0xa, %ecx, %xmm1, %xmm1
-               	vpextrb	$0xb, %xmm0, %ecx
-               	movsbq	%cl, %rcx
-               	sarq	$0x7, %rcx
-               	movsbq	%cl, %rcx
-               	andl	%eax, %ecx
-               	vpinsrb	$0xb, %ecx, %xmm1, %xmm1
-               	vpextrb	$0xc, %xmm0, %ecx
-               	movsbq	%cl, %rcx
-               	sarq	$0x7, %rcx
-               	movsbq	%cl, %rcx
-               	andl	%eax, %ecx
-               	vpinsrb	$0xc, %ecx, %xmm1, %xmm1
-               	vpextrb	$0xd, %xmm0, %ecx
-               	movsbq	%cl, %rcx
-               	sarq	$0x7, %rcx
-               	movsbq	%cl, %rcx
-               	andl	%eax, %ecx
-               	vpinsrb	$0xd, %ecx, %xmm1, %xmm1
-               	vpextrb	$0xe, %xmm0, %ecx
-               	movsbq	%cl, %rcx
-               	sarq	$0x7, %rcx
-               	movsbq	%cl, %rcx
-               	andl	%eax, %ecx
-               	vpinsrb	$0xe, %ecx, %xmm1, %xmm1
-               	vpextrb	$0xf, %xmm0, %ecx
-               	movsbq	%cl, %rcx
-               	sarq	$0x7, %rcx
-               	movsbq	%cl, %rcx
-               	andl	%eax, %ecx
-               	vmovdqa	%xmm1, %xmm0
                	vpinsrb	$0xf, %ecx, %xmm0, %xmm0
-               	vpxor	%xmm0, %xmm2, %xmm0
+               	vpxor	%xmm0, %xmm1, %xmm0
                	movups	%xmm0, 0x40(%rsp)
                	xorl	%eax, %eax
                	movzbq	0x60(%rsp,%rax), %rcx

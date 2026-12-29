@@ -191,7 +191,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=2
     v185 Imm(0)                                           -> -
     v186 Imm(0)                                           -> -
     v187 Imm(0)                                           -> -
-    v188 VecConst { imm=-1, kind=I64, bytes=16 }          -> -
+    v188 VecConst { lane=0xff, width=1, bytes=16 }        -> -
     v189 Imm(0)                                           -> -
     v190 Imm(0)                                           -> -
     v191 Imm(0)                                           -> -
@@ -307,7 +307,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=2
     v301 Imm(0)                                           -> -
     v302 Imm(0)                                           -> -
     v303 Imm(0)                                           -> -
-    v304 VecConst { imm=-1, kind=I64, bytes=16 }          -> -
+    v304 VecConst { lane=0xff, width=1, bytes=16 }        -> -
     v305 Imm(0)                                           -> -
     v306 Imm(0)                                           -> -
     v307 Imm(0)                                           -> -
@@ -475,7 +475,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=2
     v469 Imm(0)                                           -> -
     v470 Imm(0)                                           -> -
     v471 Imm(0)                                           -> -
-    v472 VecConst { imm=-1, kind=I64, bytes=16 }          -> -
+    v472 VecConst { lane=0xff, width=1, bytes=16 }        -> -
     v473 Imm(0)                                           -> -
     v474 Imm(0)                                           -> -
     v475 Imm(0)                                           -> -
@@ -664,21 +664,21 @@ fn ent_pc=1338 n_params=0 variadic=false locals=2
     v1661 Imm(0)                                           -> -
     v1662 Imm(4)                                           -> -
     v1663 Imm(0)                                           -> -
-    v1664 VecConst { imm=-6979029703437640860, kind=I64, bytes=16 } -> d1
+    v1664 VecInsert { vec=v1657, value=v1660, off=4, kind=I32, bytes=16 } -> -
     v1665 Imm(0)                                           -> -
     v1666 Imm(1179535531)                                  -> -
     v1667 Imm(1179535531)                                  -> -
     v1668 Imm(0)                                           -> -
     v1669 Imm(8)                                           -> -
     v1670 Imm(0)                                           -> -
-    v1671 VecConst { imm=-1153058474229348181, kind=I64, bytes=8 } -> d2
+    v1671 VecInsert { vec=v1664, value=v1667, off=8, kind=I32, bytes=16 } -> -
     v1672 Imm(0)                                           -> -
     v1673 Imm(4026499949)                                  -> -
     v1674 Imm(-268467347)                                  -> -
     v1675 Imm(0)                                           -> -
     v1676 Imm(12)                                          -> -
     v1677 Imm(0)                                           -> -
-    v1678 VecInsert { vec=v1664, value=v1671, off=8, kind=F64, bytes=16 } -> d1
+    v1678 VecConst { low=0x9f25817611b31b64, high=0xefff836d464e48ab, bytes=16 } -> -
     v1679 Imm(0)                                           -> -
     v1680 Imm(0)                                           -> -
     v1681 Imm(0)                                           -> -
@@ -879,21 +879,21 @@ fn ent_pc=1338 n_params=0 variadic=false locals=2
     v1842 Imm(0)                                           -> -
     v1843 Imm(4)                                           -> -
     v1844 Imm(0)                                           -> -
-    v1845 VecConst { imm=3308472283874540087, kind=I64, bytes=16 } -> d1
+    v1845 VecInsert { vec=v1838, value=v1841, off=4, kind=I32, bytes=16 } -> -
     v1846 Imm(0)                                           -> -
     v1847 Imm(172623616)                                   -> -
     v1848 Imm(172623616)                                   -> -
     v1849 Imm(0)                                           -> -
     v1850 Imm(8)                                           -> -
     v1851 Imm(0)                                           -> -
-    v1852 VecConst { imm=1812630358345778944, kind=I64, bytes=8 } -> d2
+    v1852 VecInsert { vec=v1845, value=v1848, off=8, kind=I32, bytes=16 } -> -
     v1853 Imm(0)                                           -> -
     v1854 Imm(422035893)                                   -> -
     v1855 Imm(422035893)                                   -> -
     v1856 Imm(0)                                           -> -
     v1857 Imm(12)                                          -> -
     v1858 Imm(0)                                           -> -
-    v1859 VecInsert { vec=v1845, value=v1852, off=8, kind=F64, bytes=16 } -> d1
+    v1859 VecConst { low=0x2dea0e035d913a37, high=0x1927c1b50a4a0700, bytes=16 } -> -
     v1860 Imm(0)                                           -> -
     v1861 Imm(0)                                           -> -
     v1862 Imm(0)                                           -> -
@@ -1097,21 +1097,21 @@ fn ent_pc=1338 n_params=0 variadic=false locals=2
     v2029 Imm(0)                                           -> -
     v2030 Imm(4)                                           -> -
     v2031 Imm(0)                                           -> -
-    v2032 VecConst { imm=-1308608545980974356, kind=I64, bytes=16 } -> d1
+    v2032 VecInsert { vec=v2025, value=v2028, off=4, kind=I32, bytes=16 } -> -
     v2033 Imm(0)                                           -> -
     v2034 Imm(592000918)                                   -> -
     v2035 Imm(592000918)                                   -> -
     v2036 Imm(0)                                           -> -
     v2037 Imm(8)                                           -> -
     v2038 Imm(0)                                           -> -
-    v2039 VecConst { imm=2542193608405628822, kind=I64, bytes=8 } -> d2
+    v2039 VecInsert { vec=v2032, value=v2035, off=8, kind=I32, bytes=16 } -> -
     v2040 Imm(0)                                           -> -
     v2041 Imm(591900574)                                   -> -
     v2042 Imm(591900574)                                   -> -
     v2043 Imm(0)                                           -> -
     v2044 Imm(12)                                          -> -
     v2045 Imm(0)                                           -> -
-    v2046 VecInsert { vec=v2032, value=v2039, off=8, kind=F64, bytes=16 } -> d1
+    v2046 VecConst { low=0xedd6e375f2c37aec, high=0x2347af9e23493796, bytes=16 } -> -
     v2047 Imm(0)                                           -> -
     v2048 Imm(0)                                           -> -
     v2049 Imm(0)                                           -> -
@@ -1312,21 +1312,21 @@ fn ent_pc=1338 n_params=0 variadic=false locals=2
     v2210 Imm(0)                                           -> -
     v2211 Imm(4)                                           -> -
     v2212 Imm(0)                                           -> -
-    v2213 VecConst { imm=6994922808039141316, kind=I64, bytes=16 } -> d1
+    v2213 VecInsert { vec=v2206, value=v2209, off=4, kind=I32, bytes=16 } -> -
     v2214 Imm(0)                                           -> -
     v2215 Imm(2697832462)                                  -> -
     v2216 Imm(-1597134834)                                 -> -
     v2217 Imm(0)                                           -> -
     v2218 Imm(8)                                           -> -
     v2219 Imm(0)                                           -> -
-    v2220 VecConst { imm=1090771402091243534, kind=I64, bytes=8 } -> d2
+    v2220 VecInsert { vec=v2213, value=v2216, off=8, kind=I32, bytes=16 } -> -
     v2221 Imm(0)                                           -> -
     v2222 Imm(253965007)                                   -> -
     v2223 Imm(253965007)                                   -> -
     v2224 Imm(0)                                           -> -
     v2225 Imm(12)                                          -> -
     v2226 Imm(0)                                           -> -
-    v2227 VecInsert { vec=v2213, value=v2220, off=8, kind=F64, bytes=16 } -> d1
+    v2227 VecConst { low=0x6112f53bb4736fc4, high=0xf2332cfa0cda80e, bytes=16 } -> -
     v2228 Imm(0)                                           -> -
     v2229 Imm(0)                                           -> -
     v2230 Imm(0)                                           -> -
@@ -1706,7 +1706,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=2
     v998 Imm(0)                                           -> -
     v999 Imm(0)                                           -> -
     v1000 Imm(0)                                           -> -
-    v1001 VecConst { imm=-1, kind=I64, bytes=16 }          -> -
+    v1001 VecConst { lane=0xff, width=1, bytes=16 }        -> -
     v1002 Imm(0)                                           -> -
     v1003 Imm(0)                                           -> -
     v1004 Imm(0)                                           -> -
@@ -1952,7 +1952,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=2
     v1244 Imm(0)                                           -> -
     v1245 Imm(0)                                           -> -
     v1246 Imm(0)                                           -> -
-    v1247 VecConst { imm=-1, kind=I64, bytes=16 }          -> -
+    v1247 VecConst { lane=0xff, width=1, bytes=16 }        -> -
     v1248 Imm(0)                                           -> -
     v1249 Imm(0)                                           -> -
     v1250 Imm(0)                                           -> -
@@ -2204,7 +2204,7 @@ fn ent_pc=1338 n_params=0 variadic=false locals=2
     v1496 Imm(0)                                           -> -
     v1497 Imm(0)                                           -> -
     v1498 Imm(0)                                           -> -
-    v1499 VecConst { imm=-1, kind=I64, bytes=16 }          -> -
+    v1499 VecConst { lane=0xff, width=1, bytes=16 }        -> -
     v1500 Imm(0)                                           -> -
     v1501 Imm(0)                                           -> -
     v1502 Imm(0)                                           -> -

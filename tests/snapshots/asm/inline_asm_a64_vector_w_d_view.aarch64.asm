@@ -100,10 +100,8 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldr	q0, [x0]
-               	mov	x0, #0x0                // =0
-               	mov	x1, #0xf0               // =240
-               	fmov	d1, x0
-               	mov	v1.b[15], w1
+               	adrp	x16, <page>
+               	ldr	q1, [x16, #0x40]
                	str	q0, [sp]
                	str	q1, [sp, #0x10]
                	mov	x16, sp

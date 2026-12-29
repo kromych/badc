@@ -143,8 +143,7 @@ Disassembly of section .text:
                	movups	%xmm14, (%r9)
                	movsd	<rip>, %xmm0
                	movsd	%xmm0, 0x10(%rsp)
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm0
+               	vmovdqu	<rip>, %xmm0
                	movups	%xmm0, 0x20(%rsp)
                	movq	%r9, %r10
                	movsd	(%r10), %xmm0

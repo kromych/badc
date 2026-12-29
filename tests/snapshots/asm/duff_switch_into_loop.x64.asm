@@ -87,27 +87,19 @@ Disassembly of section .text:
                	leaq	0x10(%rsp), %rdx
                	leaq	0x38(%rsp), %rsi
                	xorl	%ecx, %ecx
-               	movabsq	$0x706050403020100, %r11 # imm = 0x706050403020100
-               	vmovq	%r11, %xmm0
-               	vpbroadcastq	%xmm0, %xmm0
-               	movabsq	$0xf0e0d0c0b0a0908, %r11 # imm = 0xF0E0D0C0B0A0908
-               	vmovq	%r11, %xmm1
-               	vunpcklpd	%xmm1, %xmm0, %xmm0 # xmm0 = xmm0[0],xmm1[0]
-               	movl	$0x10, %r11d
-               	vmovd	%r11d, %xmm1
-               	vpbroadcastb	%xmm1, %xmm1
-               	vpxor	%xmm2, %xmm2, %xmm2
+               	vmovdqu	<rip>, %xmm0
+               	vpxor	%xmm1, %xmm1, %xmm1
                	leaq	(%rdx,%rcx), %rdi
                	movups	%xmm0, (%rdi)
                	leaq	(%rsi,%rcx), %rdi
-               	movups	%xmm2, (%rdi)
-               	vpaddb	%xmm1, %xmm0, %xmm0
+               	movups	%xmm1, (%rdi)
+               	vpaddb	<rip>, %xmm0, %xmm0
                	addq	$0x10, %rcx
                	cmpq	$0x20, %rcx
                	jne	<addr>
                	cmpl	$0x27, %eax
                	jge	<addr>
-               	movb	%al, %cs:0x10(%rsp,%rax)
+               	movb	%al, 0x10(%rsp,%rax)
                	movb	$0x0, 0x38(%rsp,%rax)
                	incq	%rax
                	cmpl	$0x27, %eax

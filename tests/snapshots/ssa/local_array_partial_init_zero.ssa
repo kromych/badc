@@ -12,7 +12,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=22
     v99  Imm(160)                                         -> -
     v100 LocalAddr(-22)                                   -> x1
     v101 Imm(0)                                           -> x0
-    v102 VecConst { imm=3735928559, kind=I32, bytes=32 }  -> d0
+    v102 VecConst { lane=0xdeadbeef, width=4, bytes=32 }  -> d0
     terminator Jmp(b2)
   block 2  start_pc=0
     v103 Phi { incoming=[b1:v101, b4:v106], kind=I64 }    -> x0
@@ -77,7 +77,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=22
     v108 Imm(40)                                          -> -
     v109 Imm(160)                                         -> -
     v110 Imm(0)                                           -> x0
-    v111 VecConst { imm=305419896, kind=I32, bytes=32 }   -> d0
+    v111 VecConst { lane=0x12345678, width=4, bytes=32 }  -> d0
     terminator Jmp(b12)
   block 12  start_pc=0
     v112 Phi { incoming=[b11:v110, b14:v115], kind=I64 }  -> x0

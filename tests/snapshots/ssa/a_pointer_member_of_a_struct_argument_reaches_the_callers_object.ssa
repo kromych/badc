@@ -53,20 +53,20 @@ fn ent_pc=2 n_params=1 variadic=false locals=0
     v26  BinopI { op=and, lhs=v1, rhs_imm=-4 }            -> x0
     v27  BinopI { op=shl, lhs=v26, rhs_imm=3 }            -> x2
     v28  Imm(0)                                           -> x1
-    v29  VecConst { imm=0, kind=I64, bytes=32 }           -> d0
+    v29  VecConst { lane=0x0, width=1, bytes=32 }         -> d0
     v30  Imm(1)                                           -> x8
     v31  VecInsert { vec=v29, value=v30, off=8, kind=I64, bytes=32 } -> d0
     v32  Imm(2)                                           -> x8
     v33  VecInsert { vec=v31, value=v32, off=16, kind=I64, bytes=32 } -> d0
     v34  Imm(3)                                           -> x8
     v35  VecInsert { vec=v33, value=v34, off=24, kind=I64, bytes=32 } -> d0
-    v36  VecConst { imm=4, kind=I64, bytes=32 }           -> d1
-    v37  VecConst { imm=10, kind=I64, bytes=32 }          -> d2
+    v36  VecConst { lane=0x4, width=8, bytes=32 }         -> -
+    v37  VecConst { lane=0xa, width=8, bytes=32 }         -> -
     terminator Jmp(b3)
   block 3  start_pc=0
     v38  Phi { incoming=[b2:v28, b5:v44], kind=I64 }      -> x1
     v39  Phi { incoming=[b2:v35, b5:v43], kind=V256 }     -> d0
-    v40  VecBinop { op=Add, lane=I64, bytes=32, lhs=v39, rhs=v37 } -> d3
+    v40  VecBinop { op=Add, lane=I64, bytes=32, lhs=v39, rhs=v37 } -> d1
     v41  Binop { op=add, lhs=v0, rhs=v38 }                -> x8
     v42  Store { addr=v41, disp=0, value=v40, kind=V256, align=8 } -> -
     v43  VecBinop { op=Add, lane=I64, bytes=32, lhs=v39, rhs=v36 } -> d0
@@ -126,7 +126,7 @@ fn ent_pc=3 n_params=1 variadic=false locals=0
     v31  BinopI { op=and, lhs=v1, rhs_imm=-4 }            -> x0
     v32  BinopI { op=shl, lhs=v31, rhs_imm=3 }            -> x2
     v33  Imm(0)                                           -> x1
-    v34  VecConst { imm=0, kind=I64, bytes=32 }           -> d0
+    v34  VecConst { lane=0x0, width=1, bytes=32 }         -> d0
     terminator Jmp(b3)
   block 3  start_pc=0
     v35  Phi { incoming=[b2:v33, b5:v40], kind=I64 }      -> x1

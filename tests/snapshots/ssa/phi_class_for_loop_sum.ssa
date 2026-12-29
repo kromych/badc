@@ -19,15 +19,15 @@ fn ent_pc=0 n_params=1 variadic=false locals=0
     terminator Bz { cond=v25, target=b10, fall=b2 }
   block 2  start_pc=0
     v26  BinopI { op=and, lhs=v1, rhs_imm=-4 }            -> x1
-    v27  VecConst { imm=0, kind=I64, bytes=32 }           -> d0
+    v27  VecConst { lane=0x0, width=1, bytes=32 }         -> d0
     v28  Imm(1)                                           -> x2
     v29  VecInsert { vec=v27, value=v28, off=8, kind=I64, bytes=32 } -> d0
     v30  Imm(2)                                           -> x2
     v31  VecInsert { vec=v29, value=v30, off=16, kind=I64, bytes=32 } -> d0
     v32  Imm(3)                                           -> x2
     v33  VecInsert { vec=v31, value=v32, off=24, kind=I64, bytes=32 } -> d0
-    v34  VecConst { imm=4, kind=I64, bytes=32 }           -> d2
-    v35  VecConst { imm=0, kind=I64, bytes=32 }           -> d1
+    v34  VecConst { lane=0x4, width=8, bytes=32 }         -> -
+    v35  VecConst { lane=0x0, width=1, bytes=32 }         -> d1
     terminator Jmp(b3)
   block 3  start_pc=0
     v36  Phi { incoming=[b2:v7, b5:v41], kind=I64 }       -> x0

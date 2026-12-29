@@ -247,24 +247,24 @@ Disassembly of section .text:
                	jl	<addr>
                	movabsq	$0x7ff8000000000001, %rsi # imm = 0x7FF8000000000001
                	movabsq	$-0x7fffffffffffe, %rcx # imm = 0xFFF8000000000002
-               	vmovq	%rsi, %xmm0
-               	movabsq	$0x3ff0000000000000, %rax # imm = 0x3FF0000000000000
-               	vpinsrq	$0x1, %rax, %xmm0, %xmm0
-               	vmovq	%rax, %xmm1
-               	vpinsrq	$0x1, %rcx, %xmm1, %xmm1
-               	vinserti128	$0x1, %xmm1, %ymm0, %ymm1
-               	movabsq	$0x4000000000000000, %rdx # imm = 0x4000000000000000
-               	vmovq	%rdx, %xmm0
+               	vmovq	<rip>, %xmm0
+               	movabsq	$0x3ff0000000000000, %rdx # imm = 0x3FF0000000000000
                	vpinsrq	$0x1, %rdx, %xmm0, %xmm0
-               	vmovq	%rcx, %xmm2
-               	vpinsrq	$0x1, %rdx, %xmm2, %xmm2
-               	vinserti128	$0x1, %xmm2, %ymm0, %ymm2
-               	vmovq	%rax, %xmm0
-               	vpinsrq	$0x1, %rcx, %xmm0, %xmm0
-               	vmovq	%rax, %xmm3
-               	movabsq	$0x7ff8000000000001, %rax # imm = 0x7FF8000000000001
+               	vmovdqa	%xmm0, %xmm1
+               	vmovq	<rip>, %xmm0
+               	movapd	%xmm0, %xmm2
+               	vpinsrq	$0x1, %rcx, %xmm2, %xmm2
+               	vinserti128	$0x1, %xmm2, %ymm1, %ymm1
+               	movabsq	$0x4000000000000000, %rax # imm = 0x4000000000000000
+               	vmovq	<rip>, %xmm2
+               	vpinsrq	$0x1, %rax, %xmm2, %xmm2
+               	vmovq	<rip>, %xmm3
                	vpinsrq	$0x1, %rax, %xmm3, %xmm3
-               	vinserti128	$0x1, %xmm3, %ymm0, %ymm3
+               	vinserti128	$0x1, %xmm3, %ymm2, %ymm2
+               	movapd	%xmm0, %xmm3
+               	vpinsrq	$0x1, %rcx, %xmm3, %xmm3
+               	vpinsrq	$0x1, %rsi, %xmm0, %xmm0
+               	vinserti128	$0x1, %xmm0, %ymm3, %ymm3
                	vmovaps	%ymm3, %ymm0
                	vfnmsub231pd	%ymm2, %ymm1, %ymm0 # ymm0 = -(ymm1 * ymm2) - ymm0
                	leaq	(%rsp), %rdi
@@ -292,7 +292,6 @@ Disassembly of section .text:
                	jne	<addr>
                	movsd	0x10(%rdx), %xmm0
                	movq	%xmm0, %rdx
-               	nopl	(%rax)
                	cmpq	%rcx, %rdx
                	jne	<addr>
                	leaq	(%rsp), %rdx

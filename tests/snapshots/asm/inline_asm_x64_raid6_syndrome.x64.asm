@@ -89,9 +89,7 @@ Disassembly of section .text:
                	jb	<addr>
                	leaq	<rip>, %rcx # <addr>
                	xorl	%eax, %eax
-               	movl	$0x1d, %r11d
-               	vmovd	%r11d, %xmm0
-               	vpbroadcastb	%xmm0, %ymm0
+               	vpbroadcastd	<rip>, %ymm0 # <addr>
                	leaq	(%rcx,%rax), %rdx
                	vmovups	%ymm0, (%rdx)
                	addq	$0x20, %rax
@@ -685,7 +683,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	xorl	%r8d, %r8d
                	movq	%r8, %rax
-               	movzbq	0x300(%rcx,%rax), %rsi
+               	movzbq	%cs:0x300(%rcx,%rax), %rsi
                	movzbq	0x200(%rcx,%rax), %rdi
                	xorl	%esi, %edi
                	movl	%esi, %edx

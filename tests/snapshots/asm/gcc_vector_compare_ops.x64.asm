@@ -3136,17 +3136,11 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x10, %eax
                	jl	<addr>
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm1
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm2
-               	movl	$0xffffffff, %r11d      # imm = 0xFFFFFFFF
-               	vmovq	%r11, %xmm0
-               	vpbroadcastq	%xmm0, %xmm0
-               	vpand	%xmm1, %xmm0, %xmm1
-               	vpcmpeqd	%xmm3, %xmm3, %xmm3
-               	vpxor	%xmm3, %xmm0, %xmm0
-               	vpand	%xmm2, %xmm0, %xmm0
+               	vpbroadcastq	<rip>, %xmm0
+               	vpand	<rip>, %xmm0, %xmm1
+               	vpcmpeqd	%xmm2, %xmm2, %xmm2
+               	vpxor	%xmm2, %xmm0, %xmm0
+               	vpand	<rip>, %xmm0, %xmm0
                	vpor	%xmm0, %xmm1, %xmm0
                	vmovd	%xmm0, %eax
                	movslq	%eax, %rax

@@ -737,16 +737,13 @@ Disassembly of section .text:
                	ret
 
 <run_chunk>:
-               	stp	x20, x21, [sp, #-0x160]!
+               	stp	x20, x21, [sp, #-0x130]!
                	stp	x22, x23, [sp, #0x10]
-               	stp	x24, x25, [sp, #0x20]
-               	stp	x26, x27, [sp, #0x30]
-               	str	x28, [sp, #0x40]
-               	stp	x29, x30, [sp, #0x150]
-               	add	x29, sp, #0x150
+               	stp	x29, x30, [sp, #0x120]
+               	add	x29, sp, #0x120
                	mov	x20, x0
-               	mov	x24, x2
-               	mov	x23, x1
+               	mov	x23, x2
+               	mov	x22, x1
                	ld1	{ v0.b }[0], [x20]
                	ldrb	w0, [x20, #0x1]
                	mov	v0.b[1], w0
@@ -778,244 +775,226 @@ Disassembly of section .text:
                	mov	v0.b[14], w0
                	ldrb	w0, [x20, #0xf]
                	mov	v0.b[15], w0
-               	str	q0, [sp, #0xa0]
                	ldrb	w0, [x20, #0x10]
-               	mov	v0.b[0], w0
+               	mov	v1.b[0], w0
                	ldrb	w0, [x20, #0x11]
-               	mov	v0.b[1], w0
+               	mov	v1.b[1], w0
                	ldrb	w0, [x20, #0x12]
-               	mov	v0.b[2], w0
+               	mov	v1.b[2], w0
                	ldrb	w0, [x20, #0x13]
-               	mov	v0.b[3], w0
+               	mov	v1.b[3], w0
                	ldrb	w0, [x20, #0x14]
-               	mov	v0.b[4], w0
+               	mov	v1.b[4], w0
                	ldrb	w0, [x20, #0x15]
-               	mov	v0.b[5], w0
+               	mov	v1.b[5], w0
                	ldrb	w0, [x20, #0x16]
-               	mov	v0.b[6], w0
+               	mov	v1.b[6], w0
                	ldrb	w0, [x20, #0x17]
-               	mov	v0.b[7], w0
+               	mov	v1.b[7], w0
                	ldrb	w0, [x20, #0x18]
-               	mov	v0.b[8], w0
+               	mov	v1.b[8], w0
                	ldrb	w0, [x20, #0x19]
-               	mov	v0.b[9], w0
+               	mov	v1.b[9], w0
                	ldrb	w0, [x20, #0x1a]
-               	mov	v0.b[10], w0
+               	mov	v1.b[10], w0
                	ldrb	w0, [x20, #0x1b]
-               	mov	v0.b[11], w0
+               	mov	v1.b[11], w0
                	ldrb	w0, [x20, #0x1c]
-               	mov	v0.b[12], w0
+               	mov	v1.b[12], w0
                	ldrb	w0, [x20, #0x1d]
-               	mov	v0.b[13], w0
+               	mov	v1.b[13], w0
                	ldrb	w0, [x20, #0x1e]
-               	mov	v0.b[14], w0
+               	mov	v1.b[14], w0
                	ldrb	w0, [x20, #0x1f]
-               	mov	v0.b[15], w0
-               	str	q0, [sp, #0xb0]
+               	mov	v1.b[15], w0
                	ldrb	w0, [x20, #0x20]
-               	mov	v0.b[0], w0
+               	mov	v2.b[0], w0
                	ldrb	w0, [x20, #0x21]
-               	mov	v0.b[1], w0
+               	mov	v2.b[1], w0
                	ldrb	w0, [x20, #0x22]
-               	mov	v0.b[2], w0
+               	mov	v2.b[2], w0
                	ldrb	w0, [x20, #0x23]
-               	mov	v0.b[3], w0
+               	mov	v2.b[3], w0
                	ldrb	w0, [x20, #0x24]
-               	mov	v0.b[4], w0
+               	mov	v2.b[4], w0
                	ldrb	w0, [x20, #0x25]
-               	mov	v0.b[5], w0
+               	mov	v2.b[5], w0
                	ldrb	w0, [x20, #0x26]
-               	mov	v0.b[6], w0
+               	mov	v2.b[6], w0
                	ldrb	w0, [x20, #0x27]
-               	mov	v0.b[7], w0
+               	mov	v2.b[7], w0
                	ldrb	w0, [x20, #0x28]
-               	mov	v0.b[8], w0
+               	mov	v2.b[8], w0
                	ldrb	w0, [x20, #0x29]
-               	mov	v0.b[9], w0
+               	mov	v2.b[9], w0
                	ldrb	w0, [x20, #0x2a]
-               	mov	v0.b[10], w0
+               	mov	v2.b[10], w0
                	ldrb	w0, [x20, #0x2b]
-               	mov	v0.b[11], w0
+               	mov	v2.b[11], w0
                	ldrb	w0, [x20, #0x2c]
-               	mov	v0.b[12], w0
+               	mov	v2.b[12], w0
                	ldrb	w0, [x20, #0x2d]
-               	mov	v0.b[13], w0
+               	mov	v2.b[13], w0
                	ldrb	w0, [x20, #0x2e]
-               	mov	v0.b[14], w0
+               	mov	v2.b[14], w0
                	ldrb	w0, [x20, #0x2f]
-               	mov	v0.b[15], w0
-               	str	q0, [sp, #0xc0]
+               	mov	v2.b[15], w0
                	ldrb	w0, [x20, #0x30]
-               	mov	v0.b[0], w0
+               	mov	v3.b[0], w0
                	ldrb	w0, [x20, #0x31]
-               	mov	v0.b[1], w0
+               	mov	v3.b[1], w0
                	ldrb	w0, [x20, #0x32]
-               	mov	v0.b[2], w0
+               	mov	v3.b[2], w0
                	ldrb	w0, [x20, #0x33]
-               	mov	v0.b[3], w0
+               	mov	v3.b[3], w0
                	ldrb	w0, [x20, #0x34]
-               	mov	v0.b[4], w0
+               	mov	v3.b[4], w0
                	ldrb	w0, [x20, #0x35]
-               	mov	v0.b[5], w0
+               	mov	v3.b[5], w0
                	ldrb	w0, [x20, #0x36]
-               	mov	v0.b[6], w0
+               	mov	v3.b[6], w0
                	ldrb	w0, [x20, #0x37]
-               	mov	v0.b[7], w0
+               	mov	v3.b[7], w0
                	ldrb	w0, [x20, #0x38]
-               	mov	v0.b[8], w0
+               	mov	v3.b[8], w0
                	ldrb	w0, [x20, #0x39]
-               	mov	v0.b[9], w0
+               	mov	v3.b[9], w0
                	ldrb	w0, [x20, #0x3a]
-               	mov	v0.b[10], w0
+               	mov	v3.b[10], w0
                	ldrb	w0, [x20, #0x3b]
-               	mov	v0.b[11], w0
+               	mov	v3.b[11], w0
                	ldrb	w0, [x20, #0x3c]
-               	mov	v0.b[12], w0
+               	mov	v3.b[12], w0
                	ldrb	w0, [x20, #0x3d]
-               	mov	v0.b[13], w0
+               	mov	v3.b[13], w0
                	ldrb	w0, [x20, #0x3e]
-               	mov	v0.b[14], w0
+               	mov	v3.b[14], w0
                	ldrb	w0, [x20, #0x3f]
-               	mov	v0.b[15], w0
-               	str	q0, [sp, #0xd0]
+               	mov	v3.b[15], w0
                	ldrb	w0, [x20, #0x40]
-               	mov	v0.b[0], w0
+               	mov	v4.b[0], w0
                	ldrb	w0, [x20, #0x41]
-               	mov	v0.b[1], w0
+               	mov	v4.b[1], w0
                	ldrb	w0, [x20, #0x42]
-               	mov	v0.b[2], w0
+               	mov	v4.b[2], w0
                	ldrb	w0, [x20, #0x43]
-               	mov	v0.b[3], w0
+               	mov	v4.b[3], w0
                	ldrb	w0, [x20, #0x44]
-               	mov	v0.b[4], w0
+               	mov	v4.b[4], w0
                	ldrb	w0, [x20, #0x45]
-               	mov	v0.b[5], w0
+               	mov	v4.b[5], w0
                	ldrb	w0, [x20, #0x46]
-               	mov	v0.b[6], w0
+               	mov	v4.b[6], w0
                	ldrb	w0, [x20, #0x47]
-               	mov	v0.b[7], w0
+               	mov	v4.b[7], w0
                	ldrb	w0, [x20, #0x48]
-               	mov	v0.b[8], w0
+               	mov	v4.b[8], w0
                	ldrb	w0, [x20, #0x49]
-               	mov	v0.b[9], w0
+               	mov	v4.b[9], w0
                	ldrb	w0, [x20, #0x4a]
-               	mov	v0.b[10], w0
+               	mov	v4.b[10], w0
                	ldrb	w0, [x20, #0x4b]
-               	mov	v0.b[11], w0
+               	mov	v4.b[11], w0
                	ldrb	w0, [x20, #0x4c]
-               	mov	v0.b[12], w0
+               	mov	v4.b[12], w0
                	ldrb	w0, [x20, #0x4d]
-               	mov	v0.b[13], w0
+               	mov	v4.b[13], w0
                	ldrb	w0, [x20, #0x4e]
-               	mov	v0.b[14], w0
+               	mov	v4.b[14], w0
                	ldrb	w0, [x20, #0x4f]
-               	mov	v0.b[15], w0
-               	str	q0, [sp, #0xe0]
-               	ldr	q1, [sp, #0xa0]
-               	ldr	q2, [sp, #0xb0]
-               	ldr	q3, [sp, #0xc0]
-               	ldr	q4, [sp, #0xd0]
-               	str	q1, [sp, #0x50]
-               	str	q2, [sp, #0x60]
-               	str	q3, [sp, #0x70]
-               	str	q4, [sp, #0x80]
-               	str	q0, [sp, #0x90]
+               	mov	v4.b[15], w0
+               	str	q0, [sp, #0x20]
+               	str	q1, [sp, #0x30]
+               	str	q2, [sp, #0x40]
+               	str	q3, [sp, #0x50]
+               	str	q4, [sp, #0x60]
                	mov	x21, #0x0               // =0
-               	add	x22, sp, #0xa0
-               	add	x25, x22, #0x40
-               	add	x26, x22, #0x30
-               	add	x27, x22, #0x20
-               	add	x28, x22, #0x10
-               	cmp	w21, w24
+               	cmp	w21, w23
                	b.ge	<addr>
-               	add	x0, sp, #0x50
-               	lsl	x1, x21, #4
-               	add	x3, x23, w1, sxtw
+               	lsl	x0, x21, #4
+               	add	x3, x22, w0, sxtw
                	ld1	{ v0.b }[0], [x3]
-               	ldrb	w1, [x3, #0x1]
-               	mov	v0.b[1], w1
-               	ldrb	w1, [x3, #0x2]
-               	mov	v0.b[2], w1
-               	ldrb	w1, [x3, #0x3]
-               	mov	v0.b[3], w1
-               	ldrb	w1, [x3, #0x4]
-               	mov	v0.b[4], w1
-               	ldrb	w1, [x3, #0x5]
-               	mov	v0.b[5], w1
-               	ldrb	w1, [x3, #0x6]
-               	mov	v0.b[6], w1
-               	ldrb	w1, [x3, #0x7]
-               	mov	v0.b[7], w1
-               	ldrb	w1, [x3, #0x8]
-               	mov	v0.b[8], w1
-               	ldrb	w1, [x3, #0x9]
-               	mov	v0.b[9], w1
-               	ldrb	w1, [x3, #0xa]
-               	mov	v0.b[10], w1
-               	ldrb	w1, [x3, #0xb]
-               	mov	v0.b[11], w1
-               	ldrb	w1, [x3, #0xc]
-               	mov	v0.b[12], w1
-               	ldrb	w1, [x3, #0xd]
-               	mov	v0.b[13], w1
-               	ldrb	w1, [x3, #0xe]
-               	mov	v0.b[14], w1
-               	ldrb	w1, [x3, #0xf]
+               	ldrb	w0, [x3, #0x1]
+               	mov	v0.b[1], w0
+               	ldrb	w0, [x3, #0x2]
+               	mov	v0.b[2], w0
+               	ldrb	w0, [x3, #0x3]
+               	mov	v0.b[3], w0
+               	ldrb	w0, [x3, #0x4]
+               	mov	v0.b[4], w0
+               	ldrb	w0, [x3, #0x5]
+               	mov	v0.b[5], w0
+               	ldrb	w0, [x3, #0x6]
+               	mov	v0.b[6], w0
+               	ldrb	w0, [x3, #0x7]
+               	mov	v0.b[7], w0
+               	ldrb	w0, [x3, #0x8]
+               	mov	v0.b[8], w0
+               	ldrb	w0, [x3, #0x9]
+               	mov	v0.b[9], w0
+               	ldrb	w0, [x3, #0xa]
+               	mov	v0.b[10], w0
+               	ldrb	w0, [x3, #0xb]
+               	mov	v0.b[11], w0
+               	ldrb	w0, [x3, #0xc]
+               	mov	v0.b[12], w0
+               	ldrb	w0, [x3, #0xd]
+               	mov	v0.b[13], w0
+               	ldrb	w0, [x3, #0xe]
+               	mov	v0.b[14], w0
+               	ldrb	w0, [x3, #0xf]
                	mov	v16.16b, v0.16b
-               	mov	v16.b[15], w1
-               	str	q16, [sp, #0x140]
-               	ldp	x16, x17, [x0]
-               	stp	x16, x17, [x22]
-               	ldp	x16, x17, [x0, #0x10]
-               	stp	x16, x17, [x22, #0x10]
-               	ldp	x16, x17, [x0, #0x20]
-               	stp	x16, x17, [x22, #0x20]
-               	ldp	x16, x17, [x0, #0x30]
-               	stp	x16, x17, [x22, #0x30]
-               	ldp	x16, x17, [x0, #0x40]
-               	stp	x16, x17, [x22, #0x40]
-               	ldr	q0, [x25]
-               	bl	<addr>
-               	ldr	q16, [sp, #0x140]
-               	eor	v16.16b, v16.16b, v0.16b
-               	str	q16, [sp, #0x140]
-               	ldr	q0, [x26]
-               	bl	<addr>
-               	ldr	q1, [sp, #0xe0]
-               	eor	v0.16b, v1.16b, v0.16b
-               	str	q0, [sp, #0xe0]
-               	ldr	q0, [x27]
-               	bl	<addr>
-               	ldr	q1, [sp, #0xd0]
-               	eor	v0.16b, v1.16b, v0.16b
-               	str	q0, [sp, #0xd0]
-               	ldr	q0, [x28]
-               	bl	<addr>
-               	ldr	q1, [sp, #0xc0]
-               	eor	v0.16b, v1.16b, v0.16b
+               	mov	v16.b[15], w0
+               	str	q16, [sp, #0xd0]
+               	ldr	q16, [sp, #0x20]
+               	str	q16, [sp, #0x110]
+               	ldr	q16, [sp, #0x30]
+               	str	q16, [sp, #0x100]
+               	ldr	q16, [sp, #0x40]
+               	str	q16, [sp, #0xf0]
+               	ldr	q16, [sp, #0x50]
+               	str	q16, [sp, #0xe0]
+               	ldr	q0, [sp, #0x60]
                	str	q0, [sp, #0xc0]
-               	ldr	q0, [x22]
                	bl	<addr>
-               	ldr	q1, [sp, #0xb0]
-               	eor	v0.16b, v1.16b, v0.16b
-               	str	q0, [sp, #0xb0]
-               	ldr	q1, [sp, #0xa0]
-               	ldr	q17, [sp, #0x140]
-               	eor	v1.16b, v1.16b, v17.16b
-               	str	q1, [sp, #0xa0]
-               	ldr	q2, [sp, #0xc0]
-               	ldr	q3, [sp, #0xd0]
-               	ldr	q4, [sp, #0xe0]
-               	str	q1, [sp, #0x50]
-               	str	q0, [sp, #0x60]
-               	str	q2, [sp, #0x70]
-               	str	q3, [sp, #0x80]
-               	str	q4, [sp, #0x90]
+               	ldr	q16, [sp, #0xd0]
+               	eor	v16.16b, v16.16b, v0.16b
+               	str	q16, [sp, #0xd0]
+               	ldr	q0, [sp, #0xe0]
+               	bl	<addr>
+               	ldr	q16, [sp, #0xc0]
+               	eor	v16.16b, v16.16b, v0.16b
+               	str	q16, [sp, #0xc0]
+               	ldr	q0, [sp, #0xf0]
+               	bl	<addr>
+               	ldr	q16, [sp, #0xe0]
+               	eor	v16.16b, v16.16b, v0.16b
+               	str	q16, [sp, #0xe0]
+               	ldr	q0, [sp, #0x100]
+               	bl	<addr>
+               	ldr	q16, [sp, #0xf0]
+               	eor	v16.16b, v16.16b, v0.16b
+               	str	q16, [sp, #0xf0]
+               	ldr	q0, [sp, #0x110]
+               	bl	<addr>
+               	ldr	q16, [sp, #0x100]
+               	eor	v0.16b, v16.16b, v0.16b
+               	ldr	q16, [sp, #0x110]
+               	ldr	q17, [sp, #0xd0]
+               	eor	v1.16b, v16.16b, v17.16b
+               	str	q1, [sp, #0x20]
+               	str	q0, [sp, #0x30]
+               	ldr	q16, [sp, #0xf0]
+               	str	q16, [sp, #0x40]
+               	ldr	q16, [sp, #0xe0]
+               	str	q16, [sp, #0x50]
+               	ldr	q16, [sp, #0xc0]
+               	str	q16, [sp, #0x60]
                	add	x21, x21, #0x1
-               	cmp	w21, w24
+               	cmp	w21, w23
                	b.lt	<addr>
-               	add	x1, sp, #0x50
-               	add	x0, sp, #0xf0
+               	add	x1, sp, #0x20
+               	add	x0, sp, #0x70
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x0]
                	ldp	x16, x17, [x1, #0x10]
@@ -1028,33 +1007,21 @@ Disassembly of section .text:
                	stp	x16, x17, [x0, #0x40]
                	mov	x1, x20
                	bl	<addr>
-               	ldp	x29, x30, [sp, #0x150]
-               	ldr	x28, [sp, #0x40]
-               	ldp	x26, x27, [sp, #0x30]
-               	ldp	x24, x25, [sp, #0x20]
+               	ldp	x29, x30, [sp, #0x120]
                	ldp	x22, x23, [sp, #0x10]
-               	ldp	x20, x21, [sp], #0x160
+               	ldp	x20, x21, [sp], #0x130
                	ret
 
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x340
+               	sub	sp, sp, #0x2f0
                	stp	x20, x21, [sp]
                	stp	x22, x23, [sp, #0x10]
-               	add	x1, sp, #0x128
+               	add	x1, sp, #0xd8
                	mov	x0, #0x0                // =0
-               	mov	x16, #0x100             // =256
-               	movk	x16, #0x302, lsl #16
-               	movk	x16, #0x504, lsl #32
-               	movk	x16, #0x706, lsl #48
-               	dup	v0.2d, x16
-               	mov	x16, #0x908             // =2312
-               	movk	x16, #0xb0a, lsl #16
-               	movk	x16, #0xd0c, lsl #32
-               	movk	x16, #0xf0e, lsl #48
-               	fmov	d1, x16
-               	mov	v0.d[1], v1.d[0]
+               	adrp	x16, <page>
+               	ldr	q0, [x16]
                	movi	v1.16b, #0x10
                	movi	v2.16b, #0x7
                	movi	v3.16b, #0x1
@@ -1065,19 +1032,10 @@ Disassembly of section .text:
                	add	x0, x0, #0x10
                	cmp	x0, #0x50
                	b.ne	<addr>
-               	add	x1, sp, #0x268
+               	add	x1, sp, #0x218
                	mov	x0, #0x0                // =0
-               	mov	x16, #0x100             // =256
-               	movk	x16, #0x302, lsl #16
-               	movk	x16, #0x504, lsl #32
-               	movk	x16, #0x706, lsl #48
-               	dup	v0.2d, x16
-               	mov	x16, #0x908             // =2312
-               	movk	x16, #0xb0a, lsl #16
-               	movk	x16, #0xd0c, lsl #32
-               	movk	x16, #0xf0e, lsl #48
-               	fmov	d1, x16
-               	mov	v0.d[1], v1.d[0]
+               	adrp	x16, <page>
+               	ldr	q0, [x16]
                	movi	v1.16b, #0x10
                	movi	v2.16b, #0x1f
                	movi	v3.16b, #0x9
@@ -1089,8 +1047,8 @@ Disassembly of section .text:
                	cmp	x0, #0x80
                	b.ne	<addr>
                	mov	x1, #0x0                // =0
-               	add	x0, sp, #0x128
-               	add	x3, sp, #0x178
+               	add	x0, sp, #0xd8
+               	add	x3, sp, #0x128
                	lsl	x2, x1, #4
                	ldrb	w4, [x0, x2]
                	strb	w4, [x3, x2]
@@ -1149,40 +1107,40 @@ Disassembly of section .text:
                	add	x1, x1, #0x1
                	cmp	w1, #0x5
                	b.lt	<addr>
-               	add	x0, sp, #0x178
-               	add	x1, sp, #0x268
+               	add	x0, sp, #0x128
+               	add	x1, sp, #0x218
                	bl	<addr>
-               	add	x0, sp, #0x268
+               	add	x0, sp, #0x218
                	add	x1, x0, #0x10
-               	add	x0, sp, #0x178
+               	add	x0, sp, #0x128
                	bl	<addr>
-               	add	x0, sp, #0x268
+               	add	x0, sp, #0x218
                	add	x1, x0, #0x20
-               	add	x0, sp, #0x178
+               	add	x0, sp, #0x128
                	bl	<addr>
-               	add	x0, sp, #0x268
+               	add	x0, sp, #0x218
                	add	x1, x0, #0x30
-               	add	x0, sp, #0x178
+               	add	x0, sp, #0x128
                	bl	<addr>
-               	add	x0, sp, #0x268
+               	add	x0, sp, #0x218
                	add	x1, x0, #0x40
-               	add	x0, sp, #0x178
+               	add	x0, sp, #0x128
                	bl	<addr>
-               	add	x0, sp, #0x268
+               	add	x0, sp, #0x218
                	add	x1, x0, #0x50
-               	add	x0, sp, #0x178
+               	add	x0, sp, #0x128
                	bl	<addr>
-               	add	x0, sp, #0x268
+               	add	x0, sp, #0x218
                	add	x1, x0, #0x60
-               	add	x0, sp, #0x178
+               	add	x0, sp, #0x128
                	bl	<addr>
-               	add	x21, sp, #0x178
-               	add	x0, sp, #0x268
+               	add	x21, sp, #0x128
+               	add	x0, sp, #0x218
                	add	x1, x0, #0x70
                	mov	x0, x21
                	bl	<addr>
-               	add	x3, sp, #0x128
-               	add	x4, sp, #0x1c8
+               	add	x3, sp, #0xd8
+               	add	x4, sp, #0x178
                	mov	x0, #0x10               // =16
                	ldr	q0, [x3]
                	str	q0, [x4]
@@ -1195,9 +1153,9 @@ Disassembly of section .text:
                	add	x0, x0, #0x20
                	cmp	x0, #0x50
                	b.ne	<addr>
-               	add	x20, sp, #0x1c8
+               	add	x20, sp, #0x178
                	mov	x0, x20
-               	add	x1, sp, #0x268
+               	add	x1, sp, #0x218
                	mov	x2, #0x8                // =8
                	bl	<addr>
                	mov	x5, #0x0                // =0
@@ -1216,8 +1174,8 @@ Disassembly of section .text:
                	cmp	w5, #0x5
                	b.lt	<addr>
                	mov	x22, #0x0               // =0
-               	add	x21, sp, #0x218
-               	add	x3, sp, #0x128
+               	add	x21, sp, #0x1c8
+               	add	x3, sp, #0xd8
                	mov	x0, #0x10               // =16
                	ldr	q0, [x3]
                	str	q0, [x21]
@@ -1230,7 +1188,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x20
                	cmp	x0, #0x50
                	b.ne	<addr>
-               	add	x23, sp, #0x268
+               	add	x23, sp, #0x218
                	mov	x0, x21
                	mov	x2, x22
                	mov	x1, x23
@@ -1251,268 +1209,249 @@ Disassembly of section .text:
                	add	x22, x22, #0x1
                	cmp	w22, #0x8
                	b.le	<addr>
-               	ldrb	w0, [sp, #0x128]
+               	ldrb	w0, [sp, #0xd8]
                	mov	v0.b[0], w0
-               	ldrb	w0, [sp, #0x129]
+               	ldrb	w0, [sp, #0xd9]
                	mov	v0.b[1], w0
-               	ldrb	w0, [sp, #0x12a]
+               	ldrb	w0, [sp, #0xda]
                	mov	v0.b[2], w0
-               	ldrb	w0, [sp, #0x12b]
+               	ldrb	w0, [sp, #0xdb]
                	mov	v0.b[3], w0
-               	ldrb	w0, [sp, #0x12c]
+               	ldrb	w0, [sp, #0xdc]
                	mov	v0.b[4], w0
-               	ldrb	w0, [sp, #0x12d]
+               	ldrb	w0, [sp, #0xdd]
                	mov	v0.b[5], w0
-               	ldrb	w0, [sp, #0x12e]
+               	ldrb	w0, [sp, #0xde]
                	mov	v0.b[6], w0
-               	ldrb	w0, [sp, #0x12f]
+               	ldrb	w0, [sp, #0xdf]
                	mov	v0.b[7], w0
-               	ldrb	w0, [sp, #0x130]
+               	ldrb	w0, [sp, #0xe0]
                	mov	v0.b[8], w0
-               	ldrb	w0, [sp, #0x131]
+               	ldrb	w0, [sp, #0xe1]
                	mov	v0.b[9], w0
-               	ldrb	w0, [sp, #0x132]
+               	ldrb	w0, [sp, #0xe2]
                	mov	v0.b[10], w0
-               	ldrb	w0, [sp, #0x133]
+               	ldrb	w0, [sp, #0xe3]
                	mov	v0.b[11], w0
-               	ldrb	w0, [sp, #0x134]
+               	ldrb	w0, [sp, #0xe4]
                	mov	v0.b[12], w0
-               	ldrb	w0, [sp, #0x135]
+               	ldrb	w0, [sp, #0xe5]
                	mov	v0.b[13], w0
-               	ldrb	w0, [sp, #0x136]
+               	ldrb	w0, [sp, #0xe6]
                	mov	v0.b[14], w0
-               	ldrb	w0, [sp, #0x137]
-               	mov	v0.b[15], w0
-               	ldrb	w0, [sp, #0x138]
-               	mov	v1.b[0], w0
-               	ldrb	w0, [sp, #0x139]
-               	mov	v1.b[1], w0
-               	ldrb	w0, [sp, #0x13a]
-               	mov	v1.b[2], w0
-               	ldrb	w0, [sp, #0x13b]
-               	mov	v1.b[3], w0
-               	ldrb	w0, [sp, #0x13c]
-               	mov	v1.b[4], w0
-               	ldrb	w0, [sp, #0x13d]
-               	mov	v1.b[5], w0
-               	ldrb	w0, [sp, #0x13e]
-               	mov	v1.b[6], w0
-               	ldrb	w0, [sp, #0x13f]
-               	mov	v1.b[7], w0
-               	ldrb	w0, [sp, #0x140]
-               	mov	v1.b[8], w0
-               	ldrb	w0, [sp, #0x141]
-               	mov	v1.b[9], w0
-               	ldrb	w0, [sp, #0x142]
-               	mov	v1.b[10], w0
-               	ldrb	w0, [sp, #0x143]
-               	mov	v1.b[11], w0
-               	ldrb	w0, [sp, #0x144]
-               	mov	v1.b[12], w0
-               	ldrb	w0, [sp, #0x145]
-               	mov	v1.b[13], w0
-               	ldrb	w0, [sp, #0x146]
-               	mov	v1.b[14], w0
-               	ldrb	w0, [sp, #0x147]
-               	mov	v1.b[15], w0
-               	ldrb	w0, [sp, #0x148]
-               	mov	v2.b[0], w0
-               	ldrb	w0, [sp, #0x149]
-               	mov	v2.b[1], w0
-               	ldrb	w0, [sp, #0x14a]
-               	mov	v2.b[2], w0
-               	ldrb	w0, [sp, #0x14b]
-               	mov	v2.b[3], w0
-               	ldrb	w0, [sp, #0x14c]
-               	mov	v2.b[4], w0
-               	ldrb	w0, [sp, #0x14d]
-               	mov	v2.b[5], w0
-               	ldrb	w0, [sp, #0x14e]
-               	mov	v2.b[6], w0
-               	ldrb	w0, [sp, #0x14f]
-               	mov	v2.b[7], w0
-               	ldrb	w0, [sp, #0x150]
-               	mov	v2.b[8], w0
-               	ldrb	w0, [sp, #0x151]
-               	mov	v2.b[9], w0
-               	ldrb	w0, [sp, #0x152]
-               	mov	v2.b[10], w0
-               	ldrb	w0, [sp, #0x153]
-               	mov	v2.b[11], w0
-               	ldrb	w0, [sp, #0x154]
-               	mov	v2.b[12], w0
-               	ldrb	w0, [sp, #0x155]
-               	mov	v2.b[13], w0
-               	ldrb	w0, [sp, #0x156]
-               	mov	v2.b[14], w0
-               	ldrb	w0, [sp, #0x157]
-               	mov	v2.b[15], w0
-               	ldrb	w0, [sp, #0x158]
-               	mov	v3.b[0], w0
-               	ldrb	w0, [sp, #0x159]
-               	mov	v3.b[1], w0
-               	ldrb	w0, [sp, #0x15a]
-               	mov	v3.b[2], w0
-               	ldrb	w0, [sp, #0x15b]
-               	mov	v3.b[3], w0
-               	ldrb	w0, [sp, #0x15c]
-               	mov	v3.b[4], w0
-               	ldrb	w0, [sp, #0x15d]
-               	mov	v3.b[5], w0
-               	ldrb	w0, [sp, #0x15e]
-               	mov	v3.b[6], w0
-               	ldrb	w0, [sp, #0x15f]
-               	mov	v3.b[7], w0
-               	ldrb	w0, [sp, #0x160]
-               	mov	v3.b[8], w0
-               	ldrb	w0, [sp, #0x161]
-               	mov	v3.b[9], w0
-               	ldrb	w0, [sp, #0x162]
-               	mov	v3.b[10], w0
-               	ldrb	w0, [sp, #0x163]
-               	mov	v3.b[11], w0
-               	ldrb	w0, [sp, #0x164]
-               	mov	v3.b[12], w0
-               	ldrb	w0, [sp, #0x165]
-               	mov	v3.b[13], w0
-               	ldrb	w0, [sp, #0x166]
-               	mov	v3.b[14], w0
-               	ldrb	w0, [sp, #0x167]
-               	mov	v3.b[15], w0
-               	ldrb	w0, [sp, #0x168]
-               	mov	v4.b[0], w0
-               	ldrb	w0, [sp, #0x169]
-               	mov	v4.b[1], w0
-               	ldrb	w0, [sp, #0x16a]
-               	mov	v4.b[2], w0
-               	ldrb	w0, [sp, #0x16b]
-               	mov	v4.b[3], w0
-               	ldrb	w0, [sp, #0x16c]
-               	mov	v4.b[4], w0
-               	ldrb	w0, [sp, #0x16d]
-               	mov	v4.b[5], w0
-               	ldrb	w0, [sp, #0x16e]
-               	mov	v4.b[6], w0
-               	ldrb	w0, [sp, #0x16f]
-               	mov	v4.b[7], w0
-               	ldrb	w0, [sp, #0x170]
-               	mov	v4.b[8], w0
-               	ldrb	w0, [sp, #0x171]
-               	mov	v4.b[9], w0
-               	ldrb	w0, [sp, #0x172]
-               	mov	v4.b[10], w0
-               	ldrb	w0, [sp, #0x173]
-               	mov	v4.b[11], w0
-               	ldrb	w0, [sp, #0x174]
-               	mov	v4.b[12], w0
-               	ldrb	w0, [sp, #0x175]
-               	mov	v4.b[13], w0
-               	ldrb	w0, [sp, #0x176]
-               	mov	v4.b[14], w0
-               	ldrb	w0, [sp, #0x177]
-               	mov	v4.b[15], w0
-               	add	x1, sp, #0x20
-               	str	q0, [sp, #0x20]
-               	str	q1, [sp, #0x30]
-               	str	q2, [sp, #0x40]
-               	str	q3, [sp, #0x50]
-               	str	q4, [sp, #0x60]
-               	ldrb	w0, [sp, #0x268]
-               	mov	v0.b[0], w0
-               	ldrb	w0, [sp, #0x269]
-               	mov	v0.b[1], w0
-               	ldrb	w0, [sp, #0x26a]
-               	mov	v0.b[2], w0
-               	ldrb	w0, [sp, #0x26b]
-               	mov	v0.b[3], w0
-               	ldrb	w0, [sp, #0x26c]
-               	mov	v0.b[4], w0
-               	ldrb	w0, [sp, #0x26d]
-               	mov	v0.b[5], w0
-               	ldrb	w0, [sp, #0x26e]
-               	mov	v0.b[6], w0
-               	ldrb	w0, [sp, #0x26f]
-               	mov	v0.b[7], w0
-               	ldrb	w0, [sp, #0x270]
-               	mov	v0.b[8], w0
-               	ldrb	w0, [sp, #0x271]
-               	mov	v0.b[9], w0
-               	ldrb	w0, [sp, #0x272]
-               	mov	v0.b[10], w0
-               	ldrb	w0, [sp, #0x273]
-               	mov	v0.b[11], w0
-               	ldrb	w0, [sp, #0x274]
-               	mov	v0.b[12], w0
-               	ldrb	w0, [sp, #0x275]
-               	mov	v0.b[13], w0
-               	ldrb	w0, [sp, #0x276]
-               	mov	v0.b[14], w0
-               	ldrb	w0, [sp, #0x277]
+               	ldrb	w0, [sp, #0xe7]
                	mov	v16.16b, v0.16b
                	mov	v16.b[15], w0
-               	str	q16, [sp, #0x110]
-               	add	x0, sp, #0x70
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x0]
-               	ldp	x16, x17, [x1, #0x10]
-               	stp	x16, x17, [x0, #0x10]
-               	ldp	x16, x17, [x1, #0x20]
-               	stp	x16, x17, [x0, #0x20]
-               	ldp	x16, x17, [x1, #0x30]
-               	stp	x16, x17, [x0, #0x30]
-               	ldp	x16, x17, [x1, #0x40]
-               	stp	x16, x17, [x0, #0x40]
-               	add	x7, x0, #0x40
-               	ldr	q0, [x7]
+               	str	q16, [sp, #0xc0]
+               	ldrb	w0, [sp, #0xe8]
+               	mov	v0.b[0], w0
+               	ldrb	w0, [sp, #0xe9]
+               	mov	v0.b[1], w0
+               	ldrb	w0, [sp, #0xea]
+               	mov	v0.b[2], w0
+               	ldrb	w0, [sp, #0xeb]
+               	mov	v0.b[3], w0
+               	ldrb	w0, [sp, #0xec]
+               	mov	v0.b[4], w0
+               	ldrb	w0, [sp, #0xed]
+               	mov	v0.b[5], w0
+               	ldrb	w0, [sp, #0xee]
+               	mov	v0.b[6], w0
+               	ldrb	w0, [sp, #0xef]
+               	mov	v0.b[7], w0
+               	ldrb	w0, [sp, #0xf0]
+               	mov	v0.b[8], w0
+               	ldrb	w0, [sp, #0xf1]
+               	mov	v0.b[9], w0
+               	ldrb	w0, [sp, #0xf2]
+               	mov	v0.b[10], w0
+               	ldrb	w0, [sp, #0xf3]
+               	mov	v0.b[11], w0
+               	ldrb	w0, [sp, #0xf4]
+               	mov	v0.b[12], w0
+               	ldrb	w0, [sp, #0xf5]
+               	mov	v0.b[13], w0
+               	ldrb	w0, [sp, #0xf6]
+               	mov	v0.b[14], w0
+               	ldrb	w0, [sp, #0xf7]
+               	mov	v16.16b, v0.16b
+               	mov	v16.b[15], w0
+               	str	q16, [sp, #0xb0]
+               	ldrb	w0, [sp, #0xf8]
+               	mov	v0.b[0], w0
+               	ldrb	w0, [sp, #0xf9]
+               	mov	v0.b[1], w0
+               	ldrb	w0, [sp, #0xfa]
+               	mov	v0.b[2], w0
+               	ldrb	w0, [sp, #0xfb]
+               	mov	v0.b[3], w0
+               	ldrb	w0, [sp, #0xfc]
+               	mov	v0.b[4], w0
+               	ldrb	w0, [sp, #0xfd]
+               	mov	v0.b[5], w0
+               	ldrb	w0, [sp, #0xfe]
+               	mov	v0.b[6], w0
+               	ldrb	w0, [sp, #0xff]
+               	mov	v0.b[7], w0
+               	ldrb	w0, [sp, #0x100]
+               	mov	v0.b[8], w0
+               	ldrb	w0, [sp, #0x101]
+               	mov	v0.b[9], w0
+               	ldrb	w0, [sp, #0x102]
+               	mov	v0.b[10], w0
+               	ldrb	w0, [sp, #0x103]
+               	mov	v0.b[11], w0
+               	ldrb	w0, [sp, #0x104]
+               	mov	v0.b[12], w0
+               	ldrb	w0, [sp, #0x105]
+               	mov	v0.b[13], w0
+               	ldrb	w0, [sp, #0x106]
+               	mov	v0.b[14], w0
+               	ldrb	w0, [sp, #0x107]
+               	mov	v16.16b, v0.16b
+               	mov	v16.b[15], w0
+               	str	q16, [sp, #0xa0]
+               	ldrb	w0, [sp, #0x108]
+               	mov	v0.b[0], w0
+               	ldrb	w0, [sp, #0x109]
+               	mov	v0.b[1], w0
+               	ldrb	w0, [sp, #0x10a]
+               	mov	v0.b[2], w0
+               	ldrb	w0, [sp, #0x10b]
+               	mov	v0.b[3], w0
+               	ldrb	w0, [sp, #0x10c]
+               	mov	v0.b[4], w0
+               	ldrb	w0, [sp, #0x10d]
+               	mov	v0.b[5], w0
+               	ldrb	w0, [sp, #0x10e]
+               	mov	v0.b[6], w0
+               	ldrb	w0, [sp, #0x10f]
+               	mov	v0.b[7], w0
+               	ldrb	w0, [sp, #0x110]
+               	mov	v0.b[8], w0
+               	ldrb	w0, [sp, #0x111]
+               	mov	v0.b[9], w0
+               	ldrb	w0, [sp, #0x112]
+               	mov	v0.b[10], w0
+               	ldrb	w0, [sp, #0x113]
+               	mov	v0.b[11], w0
+               	ldrb	w0, [sp, #0x114]
+               	mov	v0.b[12], w0
+               	ldrb	w0, [sp, #0x115]
+               	mov	v0.b[13], w0
+               	ldrb	w0, [sp, #0x116]
+               	mov	v0.b[14], w0
+               	ldrb	w0, [sp, #0x117]
+               	mov	v16.16b, v0.16b
+               	mov	v16.b[15], w0
+               	str	q16, [sp, #0x90]
+               	ldrb	w0, [sp, #0x118]
+               	mov	v0.b[0], w0
+               	ldrb	w0, [sp, #0x119]
+               	mov	v0.b[1], w0
+               	ldrb	w0, [sp, #0x11a]
+               	mov	v0.b[2], w0
+               	ldrb	w0, [sp, #0x11b]
+               	mov	v0.b[3], w0
+               	ldrb	w0, [sp, #0x11c]
+               	mov	v0.b[4], w0
+               	ldrb	w0, [sp, #0x11d]
+               	mov	v0.b[5], w0
+               	ldrb	w0, [sp, #0x11e]
+               	mov	v0.b[6], w0
+               	ldrb	w0, [sp, #0x11f]
+               	mov	v0.b[7], w0
+               	ldrb	w0, [sp, #0x120]
+               	mov	v0.b[8], w0
+               	ldrb	w0, [sp, #0x121]
+               	mov	v0.b[9], w0
+               	ldrb	w0, [sp, #0x122]
+               	mov	v0.b[10], w0
+               	ldrb	w0, [sp, #0x123]
+               	mov	v0.b[11], w0
+               	ldrb	w0, [sp, #0x124]
+               	mov	v0.b[12], w0
+               	ldrb	w0, [sp, #0x125]
+               	mov	v0.b[13], w0
+               	ldrb	w0, [sp, #0x126]
+               	mov	v0.b[14], w0
+               	ldrb	w0, [sp, #0x127]
+               	mov	v0.b[15], w0
+               	ldrb	w0, [sp, #0x218]
+               	mov	v1.b[0], w0
+               	ldrb	w0, [sp, #0x219]
+               	mov	v1.b[1], w0
+               	ldrb	w0, [sp, #0x21a]
+               	mov	v1.b[2], w0
+               	ldrb	w0, [sp, #0x21b]
+               	mov	v1.b[3], w0
+               	ldrb	w0, [sp, #0x21c]
+               	mov	v1.b[4], w0
+               	ldrb	w0, [sp, #0x21d]
+               	mov	v1.b[5], w0
+               	ldrb	w0, [sp, #0x21e]
+               	mov	v1.b[6], w0
+               	ldrb	w0, [sp, #0x21f]
+               	mov	v1.b[7], w0
+               	ldrb	w0, [sp, #0x220]
+               	mov	v1.b[8], w0
+               	ldrb	w0, [sp, #0x221]
+               	mov	v1.b[9], w0
+               	ldrb	w0, [sp, #0x222]
+               	mov	v1.b[10], w0
+               	ldrb	w0, [sp, #0x223]
+               	mov	v1.b[11], w0
+               	ldrb	w0, [sp, #0x224]
+               	mov	v1.b[12], w0
+               	ldrb	w0, [sp, #0x225]
+               	mov	v1.b[13], w0
+               	ldrb	w0, [sp, #0x226]
+               	mov	v1.b[14], w0
+               	ldrb	w0, [sp, #0x227]
+               	mov	v16.16b, v1.16b
+               	mov	v16.b[15], w0
+               	str	q16, [sp, #0x80]
+               	str	q0, [sp, #0x70]
                	bl	<addr>
-               	ldr	q16, [sp, #0x110]
+               	ldr	q16, [sp, #0x80]
                	eor	v16.16b, v16.16b, v0.16b
-               	str	q16, [sp, #0x110]
-               	add	x0, sp, #0x70
-               	add	x7, x0, #0x30
-               	ldr	q0, [x7]
+               	str	q16, [sp, #0x80]
+               	ldr	q0, [sp, #0x90]
                	bl	<addr>
-               	ldr	q1, [sp, #0xb0]
-               	eor	v0.16b, v1.16b, v0.16b
-               	str	q0, [sp, #0xb0]
-               	add	x0, sp, #0x70
-               	add	x7, x0, #0x20
-               	ldr	q0, [x7]
+               	ldr	q16, [sp, #0x70]
+               	eor	v16.16b, v16.16b, v0.16b
+               	str	q16, [sp, #0x70]
+               	ldr	q0, [sp, #0xa0]
                	bl	<addr>
-               	ldr	q1, [sp, #0xa0]
-               	eor	v0.16b, v1.16b, v0.16b
-               	str	q0, [sp, #0xa0]
-               	add	x0, sp, #0x70
-               	add	x7, x0, #0x10
-               	ldr	q0, [x7]
+               	ldr	q16, [sp, #0x90]
+               	eor	v16.16b, v16.16b, v0.16b
+               	str	q16, [sp, #0x90]
+               	ldr	q0, [sp, #0xb0]
                	bl	<addr>
-               	ldr	q1, [sp, #0x90]
-               	eor	v0.16b, v1.16b, v0.16b
-               	str	q0, [sp, #0x90]
-               	add	x7, sp, #0x70
-               	ldr	q0, [x7]
+               	ldr	q16, [sp, #0xa0]
+               	eor	v16.16b, v16.16b, v0.16b
+               	str	q16, [sp, #0xa0]
+               	ldr	q0, [sp, #0xc0]
                	bl	<addr>
-               	ldr	q1, [sp, #0x80]
-               	eor	v0.16b, v1.16b, v0.16b
-               	str	q0, [sp, #0x80]
-               	ldr	q1, [sp, #0x70]
-               	ldr	q17, [sp, #0x110]
-               	eor	v1.16b, v1.16b, v17.16b
-               	str	q1, [sp, #0x70]
-               	ldr	q2, [sp, #0x90]
-               	ldr	q3, [sp, #0xa0]
-               	ldr	q4, [sp, #0xb0]
-               	str	q1, [sp, #0xc0]
-               	str	q0, [sp, #0xd0]
-               	str	q2, [sp, #0xe0]
-               	str	q3, [sp, #0xf0]
-               	str	q4, [sp, #0x100]
-               	add	x0, sp, #0xc0
-               	add	x1, sp, #0x218
+               	ldr	q16, [sp, #0xb0]
+               	eor	v0.16b, v16.16b, v0.16b
+               	ldr	q16, [sp, #0xc0]
+               	ldr	q17, [sp, #0x80]
+               	eor	v1.16b, v16.16b, v17.16b
+               	str	q1, [sp, #0x20]
+               	str	q0, [sp, #0x30]
+               	ldr	q16, [sp, #0xa0]
+               	str	q16, [sp, #0x40]
+               	ldr	q16, [sp, #0x90]
+               	str	q16, [sp, #0x50]
+               	ldr	q16, [sp, #0x70]
+               	str	q16, [sp, #0x60]
+               	add	x0, sp, #0x20
+               	add	x1, sp, #0x1c8
                	bl	<addr>
                	mov	x1, #0x0                // =0
-               	add	x0, sp, #0x128
-               	add	x3, sp, #0x2f0
+               	add	x0, sp, #0xd8
+               	add	x3, sp, #0x2a0
                	lsl	x2, x1, #4
                	ldrb	w4, [x0, x2]
                	strb	w4, [x3, x2]
@@ -1571,12 +1510,12 @@ Disassembly of section .text:
                	add	x1, x1, #0x1
                	cmp	w1, #0x5
                	b.lt	<addr>
-               	add	x20, sp, #0x2f0
+               	add	x20, sp, #0x2a0
                	mov	x0, x20
-               	add	x1, sp, #0x268
+               	add	x1, sp, #0x218
                	bl	<addr>
                	mov	x6, #0x0                // =0
-               	add	x2, sp, #0x218
+               	add	x2, sp, #0x1c8
                	mov	x0, #0x0                // =0
                	lsl	x1, x6, #4
                	add	x3, x20, x1
@@ -1594,24 +1533,24 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp]
-               	add	sp, sp, #0x340
+               	add	sp, sp, #0x2f0
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x14               // =20
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp]
-               	add	sp, sp, #0x340
+               	add	sp, sp, #0x2f0
                	ldp	x29, x30, [sp], #0x10
                	ret
                	add	x0, x22, #0x2
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp]
-               	add	sp, sp, #0x340
+               	add	sp, sp, #0x2f0
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x1                // =1
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp]
-               	add	sp, sp, #0x340
+               	add	sp, sp, #0x2f0
                	ldp	x29, x30, [sp], #0x10
                	ret

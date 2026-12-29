@@ -339,811 +339,1063 @@ fn ent_pc=5 n_params=0 variadic=false locals=1
     v2   Imm(0)                                           -> -
     v3   Imm(0)                                           -> -
     v4   Imm(1)                                           -> -
-    v5   LocalAddr(-55)                                   -> -
+    v5   Imm(0)                                           -> -
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
-    v8   Imm(256)                                         -> -
-    v9   LocalAddr(-56)                                   -> -
+    v8   Imm(0)                                           -> -
+    v9   Undef                                            -> -
     v10  Imm(0)                                           -> -
-    v11  Imm(100)                                         -> -
-    v12  Imm(100)                                         -> -
-    v13  Imm(100)                                         -> -
-    v14  Imm(100)                                         -> -
-    v15  Imm(25956)                                       -> -
-    v16  Imm(0)                                           -> -
-    v17  Imm(1)                                           -> -
-    v18  Imm(1)                                           -> -
-    v19  Imm(1)                                           -> -
-    v20  Imm(1)                                           -> -
-    v21  LocalAddr(-55)                                   -> -
-    v22  Imm(1)                                           -> -
+    v11  Imm(0)                                           -> -
+    v12  Imm(0)                                           -> -
+    v13  Imm(0)                                           -> -
+    v14  Imm(0)                                           -> -
+    v15  Imm(100)                                         -> -
+    v16  Imm(100)                                         -> -
+    v17  Imm(100)                                         -> -
+    v18  Imm(100)                                         -> -
+    v19  Undef                                            -> -
+    v20  VecInsert { vec=v19, value=v18, off=0, kind=I8, bytes=16 } -> -
+    v21  Imm(0)                                           -> -
+    v22  Imm(0)                                           -> -
     v23  Imm(1)                                           -> -
-    v24  StoreLocal { off=-55, value=v8, kind=I16 }       -> -
-    v25  LocalAddr(-56)                                   -> -
+    v24  Imm(1)                                           -> -
+    v25  Imm(1)                                           -> -
     v26  Imm(1)                                           -> -
-    v27  Imm(100)                                         -> -
-    v28  Imm(101)                                         -> -
-    v29  Imm(101)                                         -> -
-    v30  Imm(101)                                         -> -
-    v31  StoreLocal { off=-56, value=v15, kind=I16 }      -> -
-    v32  Imm(1)                                           -> -
-    v33  Imm(2)                                           -> -
-    v34  Imm(2)                                           -> -
-    v35  Imm(2)                                           -> -
+    v27  Imm(0)                                           -> -
+    v28  Imm(1)                                           -> -
+    v29  Imm(1)                                           -> -
+    v30  Imm(1)                                           -> -
+    v31  Imm(0)                                           -> -
+    v32  VecInsert { vec=v10, value=v30, off=1, kind=I8, bytes=16 } -> -
+    v33  Imm(0)                                           -> -
+    v34  Imm(0)                                           -> -
+    v35  Imm(1)                                           -> -
     v36  Imm(1)                                           -> -
-    v37  LocalAddr(-55)                                   -> -
-    v38  Imm(2)                                           -> -
-    v39  Imm(2)                                           -> -
-    v40  Imm(770)                                         -> -
-    v41  LocalAddr(-56)                                   -> -
-    v42  Imm(2)                                           -> -
-    v43  Imm(100)                                         -> -
-    v44  Imm(102)                                         -> -
-    v45  Imm(102)                                         -> -
-    v46  Imm(102)                                         -> -
-    v47  Imm(26470)                                       -> -
-    v48  Imm(2)                                           -> -
-    v49  Imm(3)                                           -> -
-    v50  Imm(3)                                           -> -
-    v51  Imm(3)                                           -> -
-    v52  Imm(1)                                           -> -
-    v53  LocalAddr(-55)                                   -> -
-    v54  Imm(3)                                           -> -
-    v55  Imm(3)                                           -> -
-    v56  StoreLocal { off=-55, disp=2, value=v40, kind=I16 } -> -
-    v57  LocalAddr(-56)                                   -> -
-    v58  Imm(3)                                           -> -
+    v37  Imm(100)                                         -> -
+    v38  Imm(101)                                         -> -
+    v39  Imm(101)                                         -> -
+    v40  Imm(101)                                         -> -
+    v41  Imm(0)                                           -> -
+    v42  VecInsert { vec=v20, value=v40, off=1, kind=I8, bytes=16 } -> -
+    v43  Imm(0)                                           -> -
+    v44  Imm(1)                                           -> -
+    v45  Imm(2)                                           -> -
+    v46  Imm(2)                                           -> -
+    v47  Imm(2)                                           -> -
+    v48  Imm(1)                                           -> -
+    v49  Imm(0)                                           -> -
+    v50  Imm(2)                                           -> -
+    v51  Imm(2)                                           -> -
+    v52  Imm(2)                                           -> -
+    v53  Imm(0)                                           -> -
+    v54  VecInsert { vec=v32, value=v52, off=2, kind=I8, bytes=16 } -> -
+    v55  Imm(0)                                           -> -
+    v56  Imm(0)                                           -> -
+    v57  Imm(2)                                           -> -
+    v58  Imm(2)                                           -> -
     v59  Imm(100)                                         -> -
-    v60  Imm(103)                                         -> -
-    v61  Imm(103)                                         -> -
-    v62  Imm(103)                                         -> -
-    v63  StoreLocal { off=-56, disp=2, value=v47, kind=I16 } -> -
-    v64  Imm(3)                                           -> -
-    v65  Imm(4)                                           -> -
-    v66  Imm(4)                                           -> -
-    v67  Imm(4)                                           -> -
-    v68  Imm(1)                                           -> -
-    v69  LocalAddr(-55)                                   -> -
-    v70  Imm(4)                                           -> -
-    v71  Imm(4)                                           -> -
-    v72  Imm(1284)                                        -> -
-    v73  LocalAddr(-56)                                   -> -
-    v74  Imm(4)                                           -> -
-    v75  Imm(100)                                         -> -
-    v76  Imm(104)                                         -> -
-    v77  Imm(104)                                         -> -
-    v78  Imm(104)                                         -> -
-    v79  Imm(26984)                                       -> -
-    v80  Imm(4)                                           -> -
-    v81  Imm(5)                                           -> -
-    v82  Imm(5)                                           -> -
-    v83  Imm(5)                                           -> -
-    v84  Imm(1)                                           -> -
-    v85  LocalAddr(-55)                                   -> -
-    v86  Imm(5)                                           -> -
-    v87  Imm(5)                                           -> -
-    v88  StoreLocal { off=-55, disp=4, value=v72, kind=I16 } -> -
-    v89  LocalAddr(-56)                                   -> -
-    v90  Imm(5)                                           -> -
-    v91  Imm(100)                                         -> -
-    v92  Imm(105)                                         -> -
-    v93  Imm(105)                                         -> -
-    v94  Imm(105)                                         -> -
-    v95  StoreLocal { off=-56, disp=4, value=v79, kind=I16 } -> -
-    v96  Imm(5)                                           -> -
-    v97  Imm(6)                                           -> -
-    v98  Imm(6)                                           -> -
-    v99  Imm(6)                                           -> -
-    v100 Imm(1)                                           -> -
-    v101 LocalAddr(-55)                                   -> -
-    v102 Imm(6)                                           -> -
-    v103 Imm(6)                                           -> -
-    v104 Imm(1798)                                        -> -
-    v105 LocalAddr(-56)                                   -> -
-    v106 Imm(6)                                           -> -
-    v107 Imm(100)                                         -> -
-    v108 Imm(106)                                         -> -
-    v109 Imm(106)                                         -> -
-    v110 Imm(106)                                         -> -
-    v111 Imm(27498)                                       -> -
-    v112 Imm(6)                                           -> -
-    v113 Imm(7)                                           -> -
-    v114 Imm(7)                                           -> -
-    v115 Imm(7)                                           -> -
-    v116 Imm(1)                                           -> -
-    v117 LocalAddr(-55)                                   -> -
-    v118 Imm(7)                                           -> -
-    v119 Imm(7)                                           -> -
-    v120 StoreLocal { off=-55, disp=6, value=v104, kind=I16 } -> -
-    v121 LocalAddr(-56)                                   -> -
-    v122 Imm(7)                                           -> -
-    v123 Imm(100)                                         -> -
-    v124 Imm(107)                                         -> -
-    v125 Imm(107)                                         -> -
-    v126 Imm(107)                                         -> -
-    v127 StoreLocal { off=-56, disp=6, value=v111, kind=I16 } -> -
-    v128 Imm(7)                                           -> -
-    v129 Imm(8)                                           -> -
-    v130 Imm(8)                                           -> -
-    v131 Imm(8)                                           -> -
-    v132 Imm(1)                                           -> -
-    v133 LocalAddr(-55)                                   -> -
-    v134 Imm(8)                                           -> -
-    v135 Imm(8)                                           -> -
-    v136 Imm(2312)                                        -> -
-    v137 LocalAddr(-56)                                   -> -
-    v138 Imm(8)                                           -> -
-    v139 Imm(100)                                         -> -
-    v140 Imm(108)                                         -> -
-    v141 Imm(108)                                         -> -
-    v142 Imm(108)                                         -> -
-    v143 Imm(28012)                                       -> -
-    v144 Imm(8)                                           -> -
-    v145 Imm(9)                                           -> -
-    v146 Imm(9)                                           -> -
-    v147 Imm(9)                                           -> -
-    v148 Imm(1)                                           -> -
-    v149 LocalAddr(-55)                                   -> -
-    v150 Imm(9)                                           -> -
-    v151 Imm(9)                                           -> -
-    v152 StoreLocal { off=-55, disp=8, value=v136, kind=I16 } -> -
-    v153 LocalAddr(-56)                                   -> -
-    v154 Imm(9)                                           -> -
-    v155 Imm(100)                                         -> -
-    v156 Imm(109)                                         -> -
-    v157 Imm(109)                                         -> -
-    v158 Imm(109)                                         -> -
-    v159 StoreLocal { off=-56, disp=8, value=v143, kind=I16 } -> -
-    v160 Imm(9)                                           -> -
-    v161 Imm(10)                                          -> -
-    v162 Imm(10)                                          -> -
-    v163 Imm(10)                                          -> -
-    v164 Imm(1)                                           -> -
-    v165 LocalAddr(-55)                                   -> -
-    v166 Imm(10)                                          -> -
-    v167 Imm(10)                                          -> -
-    v168 Imm(2826)                                        -> -
-    v169 LocalAddr(-56)                                   -> -
-    v170 Imm(10)                                          -> -
-    v171 Imm(100)                                         -> -
-    v172 Imm(110)                                         -> -
-    v173 Imm(110)                                         -> -
-    v174 Imm(110)                                         -> -
-    v175 Imm(28526)                                       -> -
-    v176 Imm(10)                                          -> -
-    v177 Imm(11)                                          -> -
-    v178 Imm(11)                                          -> -
-    v179 Imm(11)                                          -> -
+    v60  Imm(102)                                         -> -
+    v61  Imm(102)                                         -> -
+    v62  Imm(102)                                         -> -
+    v63  Imm(0)                                           -> -
+    v64  VecInsert { vec=v42, value=v62, off=2, kind=I8, bytes=16 } -> -
+    v65  Imm(0)                                           -> -
+    v66  Imm(2)                                           -> -
+    v67  Imm(3)                                           -> -
+    v68  Imm(3)                                           -> -
+    v69  Imm(3)                                           -> -
+    v70  Imm(1)                                           -> -
+    v71  Imm(0)                                           -> -
+    v72  Imm(3)                                           -> -
+    v73  Imm(3)                                           -> -
+    v74  Imm(3)                                           -> -
+    v75  Imm(0)                                           -> -
+    v76  VecInsert { vec=v54, value=v74, off=3, kind=I8, bytes=16 } -> -
+    v77  Imm(0)                                           -> -
+    v78  Imm(0)                                           -> -
+    v79  Imm(3)                                           -> -
+    v80  Imm(3)                                           -> -
+    v81  Imm(100)                                         -> -
+    v82  Imm(103)                                         -> -
+    v83  Imm(103)                                         -> -
+    v84  Imm(103)                                         -> -
+    v85  Imm(0)                                           -> -
+    v86  VecInsert { vec=v64, value=v84, off=3, kind=I8, bytes=16 } -> -
+    v87  Imm(0)                                           -> -
+    v88  Imm(3)                                           -> -
+    v89  Imm(4)                                           -> -
+    v90  Imm(4)                                           -> -
+    v91  Imm(4)                                           -> -
+    v92  Imm(1)                                           -> -
+    v93  Imm(0)                                           -> -
+    v94  Imm(4)                                           -> -
+    v95  Imm(4)                                           -> -
+    v96  Imm(4)                                           -> -
+    v97  Imm(0)                                           -> -
+    v98  VecInsert { vec=v76, value=v96, off=4, kind=I8, bytes=16 } -> -
+    v99  Imm(0)                                           -> -
+    v100 Imm(0)                                           -> -
+    v101 Imm(4)                                           -> -
+    v102 Imm(4)                                           -> -
+    v103 Imm(100)                                         -> -
+    v104 Imm(104)                                         -> -
+    v105 Imm(104)                                         -> -
+    v106 Imm(104)                                         -> -
+    v107 Imm(0)                                           -> -
+    v108 VecInsert { vec=v86, value=v106, off=4, kind=I8, bytes=16 } -> -
+    v109 Imm(0)                                           -> -
+    v110 Imm(4)                                           -> -
+    v111 Imm(5)                                           -> -
+    v112 Imm(5)                                           -> -
+    v113 Imm(5)                                           -> -
+    v114 Imm(1)                                           -> -
+    v115 Imm(0)                                           -> -
+    v116 Imm(5)                                           -> -
+    v117 Imm(5)                                           -> -
+    v118 Imm(5)                                           -> -
+    v119 Imm(0)                                           -> -
+    v120 VecInsert { vec=v98, value=v118, off=5, kind=I8, bytes=16 } -> -
+    v121 Imm(0)                                           -> -
+    v122 Imm(0)                                           -> -
+    v123 Imm(5)                                           -> -
+    v124 Imm(5)                                           -> -
+    v125 Imm(100)                                         -> -
+    v126 Imm(105)                                         -> -
+    v127 Imm(105)                                         -> -
+    v128 Imm(105)                                         -> -
+    v129 Imm(0)                                           -> -
+    v130 VecInsert { vec=v108, value=v128, off=5, kind=I8, bytes=16 } -> -
+    v131 Imm(0)                                           -> -
+    v132 Imm(5)                                           -> -
+    v133 Imm(6)                                           -> -
+    v134 Imm(6)                                           -> -
+    v135 Imm(6)                                           -> -
+    v136 Imm(1)                                           -> -
+    v137 Imm(0)                                           -> -
+    v138 Imm(6)                                           -> -
+    v139 Imm(6)                                           -> -
+    v140 Imm(6)                                           -> -
+    v141 Imm(0)                                           -> -
+    v142 VecInsert { vec=v120, value=v140, off=6, kind=I8, bytes=16 } -> -
+    v143 Imm(0)                                           -> -
+    v144 Imm(0)                                           -> -
+    v145 Imm(6)                                           -> -
+    v146 Imm(6)                                           -> -
+    v147 Imm(100)                                         -> -
+    v148 Imm(106)                                         -> -
+    v149 Imm(106)                                         -> -
+    v150 Imm(106)                                         -> -
+    v151 Imm(0)                                           -> -
+    v152 VecInsert { vec=v130, value=v150, off=6, kind=I8, bytes=16 } -> -
+    v153 Imm(0)                                           -> -
+    v154 Imm(6)                                           -> -
+    v155 Imm(7)                                           -> -
+    v156 Imm(7)                                           -> -
+    v157 Imm(7)                                           -> -
+    v158 Imm(1)                                           -> -
+    v159 Imm(0)                                           -> -
+    v160 Imm(7)                                           -> -
+    v161 Imm(7)                                           -> -
+    v162 Imm(7)                                           -> -
+    v163 Imm(0)                                           -> -
+    v164 VecInsert { vec=v142, value=v162, off=7, kind=I8, bytes=16 } -> -
+    v165 Imm(0)                                           -> -
+    v166 Imm(0)                                           -> -
+    v167 Imm(7)                                           -> -
+    v168 Imm(7)                                           -> -
+    v169 Imm(100)                                         -> -
+    v170 Imm(107)                                         -> -
+    v171 Imm(107)                                         -> -
+    v172 Imm(107)                                         -> -
+    v173 Imm(0)                                           -> -
+    v174 VecInsert { vec=v152, value=v172, off=7, kind=I8, bytes=16 } -> -
+    v175 Imm(0)                                           -> -
+    v176 Imm(7)                                           -> -
+    v177 Imm(8)                                           -> -
+    v178 Imm(8)                                           -> -
+    v179 Imm(8)                                           -> -
     v180 Imm(1)                                           -> -
-    v181 LocalAddr(-55)                                   -> -
-    v182 Imm(11)                                          -> -
-    v183 Imm(11)                                          -> -
-    v184 StoreLocal { off=-55, disp=10, value=v168, kind=I16 } -> -
-    v185 LocalAddr(-56)                                   -> -
-    v186 Imm(11)                                          -> -
-    v187 Imm(100)                                         -> -
-    v188 Imm(111)                                         -> -
-    v189 Imm(111)                                         -> -
-    v190 Imm(111)                                         -> -
-    v191 StoreLocal { off=-56, disp=10, value=v175, kind=I16 } -> -
-    v192 Imm(11)                                          -> -
-    v193 Imm(12)                                          -> -
-    v194 Imm(12)                                          -> -
-    v195 Imm(12)                                          -> -
-    v196 Imm(1)                                           -> -
-    v197 LocalAddr(-55)                                   -> -
-    v198 Imm(12)                                          -> -
-    v199 Imm(12)                                          -> -
-    v200 Imm(3340)                                        -> -
-    v201 LocalAddr(-56)                                   -> -
-    v202 Imm(12)                                          -> -
-    v203 Imm(100)                                         -> -
-    v204 Imm(112)                                         -> -
-    v205 Imm(112)                                         -> -
-    v206 Imm(112)                                         -> -
-    v207 Imm(29040)                                       -> -
-    v208 Imm(12)                                          -> -
-    v209 Imm(13)                                          -> -
-    v210 Imm(13)                                          -> -
-    v211 Imm(13)                                          -> -
-    v212 Imm(1)                                           -> -
-    v213 LocalAddr(-55)                                   -> -
-    v214 Imm(13)                                          -> -
-    v215 Imm(13)                                          -> -
-    v216 StoreLocal { off=-55, disp=12, value=v200, kind=I16 } -> -
-    v217 LocalAddr(-56)                                   -> -
-    v218 Imm(13)                                          -> -
-    v219 Imm(100)                                         -> -
-    v220 Imm(113)                                         -> -
-    v221 Imm(113)                                         -> -
-    v222 Imm(113)                                         -> -
-    v223 StoreLocal { off=-56, disp=12, value=v207, kind=I16 } -> -
-    v224 Imm(13)                                          -> -
-    v225 Imm(14)                                          -> -
-    v226 Imm(14)                                          -> -
-    v227 Imm(14)                                          -> -
-    v228 Imm(1)                                           -> -
-    v229 LocalAddr(-55)                                   -> -
-    v230 Imm(14)                                          -> -
-    v231 Imm(14)                                          -> -
-    v232 Imm(3854)                                        -> -
-    v233 LocalAddr(-56)                                   -> -
-    v234 Imm(14)                                          -> -
+    v181 Imm(0)                                           -> -
+    v182 Imm(8)                                           -> -
+    v183 Imm(8)                                           -> -
+    v184 Imm(8)                                           -> -
+    v185 Imm(0)                                           -> -
+    v186 VecInsert { vec=v164, value=v184, off=8, kind=I8, bytes=16 } -> -
+    v187 Imm(0)                                           -> -
+    v188 Imm(0)                                           -> -
+    v189 Imm(8)                                           -> -
+    v190 Imm(8)                                           -> -
+    v191 Imm(100)                                         -> -
+    v192 Imm(108)                                         -> -
+    v193 Imm(108)                                         -> -
+    v194 Imm(108)                                         -> -
+    v195 Imm(0)                                           -> -
+    v196 VecInsert { vec=v174, value=v194, off=8, kind=I8, bytes=16 } -> -
+    v197 Imm(0)                                           -> -
+    v198 Imm(8)                                           -> -
+    v199 Imm(9)                                           -> -
+    v200 Imm(9)                                           -> -
+    v201 Imm(9)                                           -> -
+    v202 Imm(1)                                           -> -
+    v203 Imm(0)                                           -> -
+    v204 Imm(9)                                           -> -
+    v205 Imm(9)                                           -> -
+    v206 Imm(9)                                           -> -
+    v207 Imm(0)                                           -> -
+    v208 VecInsert { vec=v186, value=v206, off=9, kind=I8, bytes=16 } -> -
+    v209 Imm(0)                                           -> -
+    v210 Imm(0)                                           -> -
+    v211 Imm(9)                                           -> -
+    v212 Imm(9)                                           -> -
+    v213 Imm(100)                                         -> -
+    v214 Imm(109)                                         -> -
+    v215 Imm(109)                                         -> -
+    v216 Imm(109)                                         -> -
+    v217 Imm(0)                                           -> -
+    v218 VecInsert { vec=v196, value=v216, off=9, kind=I8, bytes=16 } -> -
+    v219 Imm(0)                                           -> -
+    v220 Imm(9)                                           -> -
+    v221 Imm(10)                                          -> -
+    v222 Imm(10)                                          -> -
+    v223 Imm(10)                                          -> -
+    v224 Imm(1)                                           -> -
+    v225 Imm(0)                                           -> -
+    v226 Imm(10)                                          -> -
+    v227 Imm(10)                                          -> -
+    v228 Imm(10)                                          -> -
+    v229 Imm(0)                                           -> -
+    v230 VecInsert { vec=v208, value=v228, off=10, kind=I8, bytes=16 } -> -
+    v231 Imm(0)                                           -> -
+    v232 Imm(0)                                           -> -
+    v233 Imm(10)                                          -> -
+    v234 Imm(10)                                          -> -
     v235 Imm(100)                                         -> -
-    v236 Imm(114)                                         -> -
-    v237 Imm(114)                                         -> -
-    v238 Imm(114)                                         -> -
-    v239 Imm(29554)                                       -> -
-    v240 Imm(14)                                          -> -
-    v241 Imm(15)                                          -> -
-    v242 Imm(15)                                          -> -
-    v243 Imm(15)                                          -> -
-    v244 Imm(1)                                           -> -
-    v245 LocalAddr(-55)                                   -> x9
-    v246 Imm(15)                                          -> -
-    v247 Imm(15)                                          -> -
-    v248 StoreLocal { off=-55, disp=14, value=v232, kind=I16 } -> -
-    v249 LocalAddr(-56)                                   -> x0
-    v250 Imm(15)                                          -> -
-    v251 Imm(100)                                         -> -
-    v252 Imm(115)                                         -> -
-    v253 Imm(115)                                         -> -
-    v254 Imm(115)                                         -> -
-    v255 StoreLocal { off=-56, disp=14, value=v239, kind=I16 } -> -
-    v256 Imm(15)                                          -> -
-    v257 Imm(16)                                          -> -
-    v258 Imm(16)                                          -> -
-    v259 Imm(16)                                          -> -
-    v260 Imm(0)                                           -> -
-    v261 LocalAddr(-55)                                   -> -
-    v262 LocalAddr(-56)                                   -> -
-    v263 Call { target_pc=0, args=[v245, v249], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v264 RetPart(0, kind=V128)                            -> d0
-    v265 Imm(0)                                           -> -
-    v266 Imm(0)                                           -> -
-    v267 Imm(0)                                           -> -
-    v268 Imm(0)                                           -> -
+    v236 Imm(110)                                         -> -
+    v237 Imm(110)                                         -> -
+    v238 Imm(110)                                         -> -
+    v239 Imm(0)                                           -> -
+    v240 VecInsert { vec=v218, value=v238, off=10, kind=I8, bytes=16 } -> -
+    v241 Imm(0)                                           -> -
+    v242 Imm(10)                                          -> -
+    v243 Imm(11)                                          -> -
+    v244 Imm(11)                                          -> -
+    v245 Imm(11)                                          -> -
+    v246 Imm(1)                                           -> -
+    v247 Imm(0)                                           -> -
+    v248 Imm(11)                                          -> -
+    v249 Imm(11)                                          -> -
+    v250 Imm(11)                                          -> -
+    v251 Imm(0)                                           -> -
+    v252 VecInsert { vec=v230, value=v250, off=11, kind=I8, bytes=16 } -> -
+    v253 Imm(0)                                           -> -
+    v254 Imm(0)                                           -> -
+    v255 Imm(11)                                          -> -
+    v256 Imm(11)                                          -> -
+    v257 Imm(100)                                         -> -
+    v258 Imm(111)                                         -> -
+    v259 Imm(111)                                         -> -
+    v260 Imm(111)                                         -> -
+    v261 Imm(0)                                           -> -
+    v262 VecInsert { vec=v240, value=v260, off=11, kind=I8, bytes=16 } -> -
+    v263 Imm(0)                                           -> -
+    v264 Imm(11)                                          -> -
+    v265 Imm(12)                                          -> -
+    v266 Imm(12)                                          -> -
+    v267 Imm(12)                                          -> -
+    v268 Imm(1)                                           -> -
     v269 Imm(0)                                           -> -
-    v270 Imm(0)                                           -> -
-    v271 LifetimeEnd(0)                                   -> -
-    v272 Imm(0)                                           -> -
+    v270 Imm(12)                                          -> -
+    v271 Imm(12)                                          -> -
+    v272 Imm(12)                                          -> -
     v273 Imm(0)                                           -> -
-    v274 Imm(0)                                           -> -
+    v274 VecInsert { vec=v252, value=v272, off=12, kind=I8, bytes=16 } -> -
     v275 Imm(0)                                           -> -
-    v276 Imm(1)                                           -> -
-    v277 Imm(0)                                           -> -
-    v278 Imm(0)                                           -> -
-    v279 Imm(0)                                           -> -
-    v280 Imm(0)                                           -> -
-    v281 Imm(0)                                           -> -
-    v282 Imm(0)                                           -> -
+    v276 Imm(0)                                           -> -
+    v277 Imm(12)                                          -> -
+    v278 Imm(12)                                          -> -
+    v279 Imm(100)                                         -> -
+    v280 Imm(112)                                         -> -
+    v281 Imm(112)                                         -> -
+    v282 Imm(112)                                         -> -
     v283 Imm(0)                                           -> -
-    v284 VecExtract { vec=v264, off=0, kind=U8, bytes=16 } -> x0
+    v284 VecInsert { vec=v262, value=v282, off=12, kind=I8, bytes=16 } -> -
     v285 Imm(0)                                           -> -
-    v286 Imm(0)                                           -> -
-    v287 Imm(1)                                           -> -
-    v288 Imm(1)                                           -> -
-    v289 Imm(1)                                           -> -
+    v286 Imm(12)                                          -> -
+    v287 Imm(13)                                          -> -
+    v288 Imm(13)                                          -> -
+    v289 Imm(13)                                          -> -
     v290 Imm(1)                                           -> -
-    v291 BinopI { op=mul, lhs=v284, rhs_imm=31 }          -> x0
-    v292 Imm(0)                                           -> -
-    v293 Imm(1)                                           -> -
-    v294 Imm(1)                                           -> -
+    v291 Imm(0)                                           -> -
+    v292 Imm(13)                                          -> -
+    v293 Imm(13)                                          -> -
+    v294 Imm(13)                                          -> -
     v295 Imm(0)                                           -> -
-    v296 VecExtract { vec=v264, off=1, kind=U8, bytes=16 } -> x1
-    v297 Binop { op=add, lhs=v291, rhs=v296 }             -> x0
+    v296 VecInsert { vec=v274, value=v294, off=13, kind=I8, bytes=16 } -> -
+    v297 Imm(0)                                           -> -
     v298 Imm(0)                                           -> -
-    v299 Imm(1)                                           -> -
-    v300 Imm(2)                                           -> -
-    v301 Imm(2)                                           -> -
-    v302 Imm(2)                                           -> -
-    v303 Imm(1)                                           -> -
-    v304 BinopI { op=mul, lhs=v297, rhs_imm=31 }          -> x0
+    v299 Imm(13)                                          -> -
+    v300 Imm(13)                                          -> -
+    v301 Imm(100)                                         -> -
+    v302 Imm(113)                                         -> -
+    v303 Imm(113)                                         -> -
+    v304 Imm(113)                                         -> -
     v305 Imm(0)                                           -> -
-    v306 Imm(2)                                           -> -
-    v307 Imm(2)                                           -> -
-    v308 Imm(0)                                           -> -
-    v309 VecExtract { vec=v264, off=2, kind=U8, bytes=16 } -> x1
-    v310 Binop { op=add, lhs=v304, rhs=v309 }             -> x0
-    v311 Imm(0)                                           -> -
-    v312 Imm(2)                                           -> -
-    v313 Imm(3)                                           -> -
-    v314 Imm(3)                                           -> -
-    v315 Imm(3)                                           -> -
-    v316 Imm(1)                                           -> -
-    v317 BinopI { op=mul, lhs=v310, rhs_imm=31 }          -> x0
-    v318 Imm(0)                                           -> -
-    v319 Imm(3)                                           -> -
-    v320 Imm(3)                                           -> -
-    v321 Imm(0)                                           -> -
-    v322 VecExtract { vec=v264, off=3, kind=U8, bytes=16 } -> x1
-    v323 Binop { op=add, lhs=v317, rhs=v322 }             -> x0
-    v324 Imm(0)                                           -> -
-    v325 Imm(3)                                           -> -
-    v326 Imm(4)                                           -> -
-    v327 Imm(4)                                           -> -
-    v328 Imm(4)                                           -> -
-    v329 Imm(1)                                           -> -
-    v330 BinopI { op=mul, lhs=v323, rhs_imm=31 }          -> x0
-    v331 Imm(0)                                           -> -
-    v332 Imm(4)                                           -> -
-    v333 Imm(4)                                           -> -
-    v334 Imm(0)                                           -> -
-    v335 VecExtract { vec=v264, off=4, kind=U8, bytes=16 } -> x1
-    v336 Binop { op=add, lhs=v330, rhs=v335 }             -> x0
-    v337 Imm(0)                                           -> -
-    v338 Imm(4)                                           -> -
-    v339 Imm(5)                                           -> -
-    v340 Imm(5)                                           -> -
-    v341 Imm(5)                                           -> -
-    v342 Imm(1)                                           -> -
-    v343 BinopI { op=mul, lhs=v336, rhs_imm=31 }          -> x0
-    v344 Imm(0)                                           -> -
-    v345 Imm(5)                                           -> -
-    v346 Imm(5)                                           -> -
-    v347 Imm(0)                                           -> -
-    v348 VecExtract { vec=v264, off=5, kind=U8, bytes=16 } -> x1
-    v349 Binop { op=add, lhs=v343, rhs=v348 }             -> x0
-    v350 Imm(0)                                           -> -
-    v351 Imm(5)                                           -> -
-    v352 Imm(6)                                           -> -
-    v353 Imm(6)                                           -> -
-    v354 Imm(6)                                           -> -
-    v355 Imm(1)                                           -> -
-    v356 BinopI { op=mul, lhs=v349, rhs_imm=31 }          -> x0
+    v306 VecInsert { vec=v284, value=v304, off=13, kind=I8, bytes=16 } -> -
+    v307 Imm(0)                                           -> -
+    v308 Imm(13)                                          -> -
+    v309 Imm(14)                                          -> -
+    v310 Imm(14)                                          -> -
+    v311 Imm(14)                                          -> -
+    v312 Imm(1)                                           -> -
+    v313 Imm(0)                                           -> -
+    v314 Imm(14)                                          -> -
+    v315 Imm(14)                                          -> -
+    v316 Imm(14)                                          -> -
+    v317 Imm(0)                                           -> -
+    v318 VecInsert { vec=v296, value=v316, off=14, kind=I8, bytes=16 } -> -
+    v319 Imm(0)                                           -> -
+    v320 Imm(0)                                           -> -
+    v321 Imm(14)                                          -> -
+    v322 Imm(14)                                          -> -
+    v323 Imm(100)                                         -> -
+    v324 Imm(114)                                         -> -
+    v325 Imm(114)                                         -> -
+    v326 Imm(114)                                         -> -
+    v327 Imm(0)                                           -> -
+    v328 VecInsert { vec=v306, value=v326, off=14, kind=I8, bytes=16 } -> -
+    v329 Imm(0)                                           -> -
+    v330 Imm(14)                                          -> -
+    v331 Imm(15)                                          -> -
+    v332 Imm(15)                                          -> -
+    v333 Imm(15)                                          -> -
+    v334 Imm(1)                                           -> -
+    v335 Imm(0)                                           -> -
+    v336 Imm(15)                                          -> -
+    v337 Imm(15)                                          -> -
+    v338 Imm(15)                                          -> -
+    v339 Imm(0)                                           -> -
+    v340 VecConst { low=0x706050403020100, high=0xf0e0d0c0b0a0908, bytes=16 } -> d0
+    v341 Imm(0)                                           -> -
+    v342 Imm(0)                                           -> -
+    v343 Imm(15)                                          -> -
+    v344 Imm(15)                                          -> -
+    v345 Imm(100)                                         -> -
+    v346 Imm(115)                                         -> -
+    v347 Imm(115)                                         -> -
+    v348 Imm(115)                                         -> -
+    v349 Imm(0)                                           -> -
+    v350 VecConst { low=0x6b6a696867666564, high=0x737271706f6e6d6c, bytes=16 } -> d1
+    v351 Imm(0)                                           -> -
+    v352 Imm(15)                                          -> -
+    v353 Imm(16)                                          -> -
+    v354 Imm(16)                                          -> -
+    v355 Imm(16)                                          -> -
+    v356 Imm(0)                                           -> -
     v357 Imm(0)                                           -> -
-    v358 Imm(6)                                           -> -
-    v359 Imm(6)                                           -> -
+    v358 Imm(0)                                           -> -
+    v359 Imm(0)                                           -> -
     v360 Imm(0)                                           -> -
-    v361 VecExtract { vec=v264, off=6, kind=U8, bytes=16 } -> x1
-    v362 Binop { op=add, lhs=v356, rhs=v361 }             -> x0
-    v363 Imm(0)                                           -> -
-    v364 Imm(6)                                           -> -
-    v365 Imm(7)                                           -> -
-    v366 Imm(7)                                           -> -
-    v367 Imm(7)                                           -> -
-    v368 Imm(1)                                           -> -
-    v369 BinopI { op=mul, lhs=v362, rhs_imm=31 }          -> x0
+    v361 AggParts { desc=0, parts=[v340], fp_mask=0x1 }   -> -
+    v362 AggParts { desc=0, parts=[v350], fp_mask=0x1 }   -> -
+    v363 Call { target_pc=0, args=[v361, v362], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v364 RetPart(0, kind=V128)                            -> d0
+    v365 Imm(0)                                           -> -
+    v366 Imm(0)                                           -> -
+    v367 Imm(0)                                           -> -
+    v368 Imm(0)                                           -> -
+    v369 Imm(0)                                           -> -
     v370 Imm(0)                                           -> -
-    v371 Imm(7)                                           -> -
-    v372 Imm(7)                                           -> -
+    v371 LifetimeEnd(0)                                   -> -
+    v372 Imm(0)                                           -> -
     v373 Imm(0)                                           -> -
-    v374 VecExtract { vec=v264, off=7, kind=U8, bytes=16 } -> x1
-    v375 Binop { op=add, lhs=v369, rhs=v374 }             -> x0
-    v376 Imm(0)                                           -> -
-    v377 Imm(7)                                           -> -
-    v378 Imm(8)                                           -> -
-    v379 Imm(8)                                           -> -
-    v380 Imm(8)                                           -> -
-    v381 Imm(1)                                           -> -
-    v382 BinopI { op=mul, lhs=v375, rhs_imm=31 }          -> x0
+    v374 Imm(0)                                           -> -
+    v375 Imm(0)                                           -> -
+    v376 Imm(1)                                           -> -
+    v377 Imm(0)                                           -> -
+    v378 Imm(0)                                           -> -
+    v379 Imm(0)                                           -> -
+    v380 Imm(0)                                           -> -
+    v381 Imm(0)                                           -> -
+    v382 Imm(0)                                           -> -
     v383 Imm(0)                                           -> -
-    v384 Imm(8)                                           -> -
-    v385 Imm(8)                                           -> -
-    v386 Imm(0)                                           -> -
-    v387 VecExtract { vec=v264, off=8, kind=U8, bytes=16 } -> x1
-    v388 Binop { op=add, lhs=v382, rhs=v387 }             -> x0
-    v389 Imm(0)                                           -> -
-    v390 Imm(8)                                           -> -
-    v391 Imm(9)                                           -> -
-    v392 Imm(9)                                           -> -
-    v393 Imm(9)                                           -> -
-    v394 Imm(1)                                           -> -
-    v395 BinopI { op=mul, lhs=v388, rhs_imm=31 }          -> x0
+    v384 VecExtract { vec=v364, off=0, kind=U8, bytes=16 } -> x0
+    v385 BinopI { op=add, lhs=v384, rhs_imm=0 }           -> -
+    v386 BinopI { op=and, lhs=v384, rhs_imm=4294967295 }  -> -
+    v387 Imm(0)                                           -> -
+    v388 Imm(0)                                           -> -
+    v389 Imm(1)                                           -> -
+    v390 Imm(1)                                           -> -
+    v391 Imm(1)                                           -> -
+    v392 Imm(1)                                           -> -
+    v393 BinopI { op=and, lhs=v384, rhs_imm=4294967295 }  -> -
+    v394 BinopI { op=mul, lhs=v384, rhs_imm=31 }          -> x0
+    v395 BinopI { op=and, lhs=v394, rhs_imm=4294967295 }  -> -
     v396 Imm(0)                                           -> -
-    v397 Imm(9)                                           -> -
-    v398 Imm(9)                                           -> -
+    v397 Imm(1)                                           -> -
+    v398 Imm(1)                                           -> -
     v399 Imm(0)                                           -> -
-    v400 VecExtract { vec=v264, off=9, kind=U8, bytes=16 } -> x1
-    v401 Binop { op=add, lhs=v395, rhs=v400 }             -> x0
-    v402 Imm(0)                                           -> -
-    v403 Imm(9)                                           -> -
-    v404 Imm(10)                                          -> -
-    v405 Imm(10)                                          -> -
-    v406 Imm(10)                                          -> -
-    v407 Imm(1)                                           -> -
-    v408 BinopI { op=mul, lhs=v401, rhs_imm=31 }          -> x0
-    v409 Imm(0)                                           -> -
-    v410 Imm(10)                                          -> -
-    v411 Imm(10)                                          -> -
+    v400 VecExtract { vec=v364, off=1, kind=U8, bytes=16 } -> x1
+    v401 Binop { op=add, lhs=v394, rhs=v400 }             -> x0
+    v402 BinopI { op=and, lhs=v401, rhs_imm=4294967295 }  -> -
+    v403 Imm(0)                                           -> -
+    v404 Imm(1)                                           -> -
+    v405 Imm(2)                                           -> -
+    v406 Imm(2)                                           -> -
+    v407 Imm(2)                                           -> -
+    v408 Imm(1)                                           -> -
+    v409 BinopI { op=and, lhs=v401, rhs_imm=4294967295 }  -> -
+    v410 BinopI { op=mul, lhs=v401, rhs_imm=31 }          -> x0
+    v411 BinopI { op=and, lhs=v410, rhs_imm=4294967295 }  -> -
     v412 Imm(0)                                           -> -
-    v413 VecExtract { vec=v264, off=10, kind=U8, bytes=16 } -> x1
-    v414 Binop { op=add, lhs=v408, rhs=v413 }             -> x0
+    v413 Imm(2)                                           -> -
+    v414 Imm(2)                                           -> -
     v415 Imm(0)                                           -> -
-    v416 Imm(10)                                          -> -
-    v417 Imm(11)                                          -> -
-    v418 Imm(11)                                          -> -
-    v419 Imm(11)                                          -> -
-    v420 Imm(1)                                           -> -
-    v421 BinopI { op=mul, lhs=v414, rhs_imm=31 }          -> x0
-    v422 Imm(0)                                           -> -
-    v423 Imm(11)                                          -> -
-    v424 Imm(11)                                          -> -
-    v425 Imm(0)                                           -> -
-    v426 VecExtract { vec=v264, off=11, kind=U8, bytes=16 } -> x1
-    v427 Binop { op=add, lhs=v421, rhs=v426 }             -> x0
+    v416 VecExtract { vec=v364, off=2, kind=U8, bytes=16 } -> x1
+    v417 Binop { op=add, lhs=v410, rhs=v416 }             -> x0
+    v418 BinopI { op=and, lhs=v417, rhs_imm=4294967295 }  -> -
+    v419 Imm(0)                                           -> -
+    v420 Imm(2)                                           -> -
+    v421 Imm(3)                                           -> -
+    v422 Imm(3)                                           -> -
+    v423 Imm(3)                                           -> -
+    v424 Imm(1)                                           -> -
+    v425 BinopI { op=and, lhs=v417, rhs_imm=4294967295 }  -> -
+    v426 BinopI { op=mul, lhs=v417, rhs_imm=31 }          -> x0
+    v427 BinopI { op=and, lhs=v426, rhs_imm=4294967295 }  -> -
     v428 Imm(0)                                           -> -
-    v429 Imm(11)                                          -> -
-    v430 Imm(12)                                          -> -
-    v431 Imm(12)                                          -> -
-    v432 Imm(12)                                          -> -
-    v433 Imm(1)                                           -> -
-    v434 BinopI { op=mul, lhs=v427, rhs_imm=31 }          -> x0
+    v429 Imm(3)                                           -> -
+    v430 Imm(3)                                           -> -
+    v431 Imm(0)                                           -> -
+    v432 VecExtract { vec=v364, off=3, kind=U8, bytes=16 } -> x1
+    v433 Binop { op=add, lhs=v426, rhs=v432 }             -> x0
+    v434 BinopI { op=and, lhs=v433, rhs_imm=4294967295 }  -> -
     v435 Imm(0)                                           -> -
-    v436 Imm(12)                                          -> -
-    v437 Imm(12)                                          -> -
-    v438 Imm(0)                                           -> -
-    v439 VecExtract { vec=v264, off=12, kind=U8, bytes=16 } -> x1
-    v440 Binop { op=add, lhs=v434, rhs=v439 }             -> x0
-    v441 Imm(0)                                           -> -
-    v442 Imm(12)                                          -> -
-    v443 Imm(13)                                          -> -
-    v444 Imm(13)                                          -> -
-    v445 Imm(13)                                          -> -
-    v446 Imm(1)                                           -> -
-    v447 BinopI { op=mul, lhs=v440, rhs_imm=31 }          -> x0
-    v448 Imm(0)                                           -> -
-    v449 Imm(13)                                          -> -
-    v450 Imm(13)                                          -> -
+    v436 Imm(3)                                           -> -
+    v437 Imm(4)                                           -> -
+    v438 Imm(4)                                           -> -
+    v439 Imm(4)                                           -> -
+    v440 Imm(1)                                           -> -
+    v441 BinopI { op=and, lhs=v433, rhs_imm=4294967295 }  -> -
+    v442 BinopI { op=mul, lhs=v433, rhs_imm=31 }          -> x0
+    v443 BinopI { op=and, lhs=v442, rhs_imm=4294967295 }  -> -
+    v444 Imm(0)                                           -> -
+    v445 Imm(4)                                           -> -
+    v446 Imm(4)                                           -> -
+    v447 Imm(0)                                           -> -
+    v448 VecExtract { vec=v364, off=4, kind=U8, bytes=16 } -> x1
+    v449 Binop { op=add, lhs=v442, rhs=v448 }             -> x0
+    v450 BinopI { op=and, lhs=v449, rhs_imm=4294967295 }  -> -
     v451 Imm(0)                                           -> -
-    v452 VecExtract { vec=v264, off=13, kind=U8, bytes=16 } -> x1
-    v453 Binop { op=add, lhs=v447, rhs=v452 }             -> x0
-    v454 Imm(0)                                           -> -
-    v455 Imm(13)                                          -> -
-    v456 Imm(14)                                          -> -
-    v457 Imm(14)                                          -> -
-    v458 Imm(14)                                          -> -
-    v459 Imm(1)                                           -> -
-    v460 BinopI { op=mul, lhs=v453, rhs_imm=31 }          -> x0
-    v461 Imm(0)                                           -> -
-    v462 Imm(14)                                          -> -
-    v463 Imm(14)                                          -> -
-    v464 Imm(0)                                           -> -
-    v465 VecExtract { vec=v264, off=14, kind=U8, bytes=16 } -> x1
-    v466 Binop { op=add, lhs=v460, rhs=v465 }             -> x0
+    v452 Imm(4)                                           -> -
+    v453 Imm(5)                                           -> -
+    v454 Imm(5)                                           -> -
+    v455 Imm(5)                                           -> -
+    v456 Imm(1)                                           -> -
+    v457 BinopI { op=and, lhs=v449, rhs_imm=4294967295 }  -> -
+    v458 BinopI { op=mul, lhs=v449, rhs_imm=31 }          -> x0
+    v459 BinopI { op=and, lhs=v458, rhs_imm=4294967295 }  -> -
+    v460 Imm(0)                                           -> -
+    v461 Imm(5)                                           -> -
+    v462 Imm(5)                                           -> -
+    v463 Imm(0)                                           -> -
+    v464 VecExtract { vec=v364, off=5, kind=U8, bytes=16 } -> x1
+    v465 Binop { op=add, lhs=v458, rhs=v464 }             -> x0
+    v466 BinopI { op=and, lhs=v465, rhs_imm=4294967295 }  -> -
     v467 Imm(0)                                           -> -
-    v468 Imm(14)                                          -> -
-    v469 Imm(15)                                          -> -
-    v470 Imm(15)                                          -> -
-    v471 Imm(15)                                          -> -
+    v468 Imm(5)                                           -> -
+    v469 Imm(6)                                           -> -
+    v470 Imm(6)                                           -> -
+    v471 Imm(6)                                           -> -
     v472 Imm(1)                                           -> -
-    v473 BinopI { op=mul, lhs=v466, rhs_imm=31 }          -> x0
-    v474 Imm(0)                                           -> -
-    v475 Imm(15)                                          -> -
-    v476 Imm(15)                                          -> -
-    v477 Imm(0)                                           -> -
-    v478 VecExtract { vec=v264, off=15, kind=U8, bytes=16 } -> x1
-    v479 Binop { op=add, lhs=v473, rhs=v478 }             -> x3
-    v480 Imm(0)                                           -> -
-    v481 Imm(15)                                          -> -
-    v482 Imm(16)                                          -> -
-    v483 Imm(16)                                          -> -
-    v484 Imm(16)                                          -> -
-    v485 Imm(0)                                           -> -
-    v486 LocalAddr(-57)                                   -> x9
-    v487 ImmData(8)                                       -> x0
-    v488 Mcpy { dst=v486, src=v487, size=16, align=8 }    -> -
-    v489 LocalAddr(-58)                                   -> x0
-    v490 ImmData(24)                                      -> x1
-    v491 Mcpy { dst=v489, src=v490, size=16, align=8 }    -> -
-    v492 LocalAddr(-57)                                   -> -
-    v493 Call { target_pc=1, args=[v486], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v494 RetPart(0, kind=V128)                            -> d2
+    v473 BinopI { op=and, lhs=v465, rhs_imm=4294967295 }  -> -
+    v474 BinopI { op=mul, lhs=v465, rhs_imm=31 }          -> x0
+    v475 BinopI { op=and, lhs=v474, rhs_imm=4294967295 }  -> -
+    v476 Imm(0)                                           -> -
+    v477 Imm(6)                                           -> -
+    v478 Imm(6)                                           -> -
+    v479 Imm(0)                                           -> -
+    v480 VecExtract { vec=v364, off=6, kind=U8, bytes=16 } -> x1
+    v481 Binop { op=add, lhs=v474, rhs=v480 }             -> x0
+    v482 BinopI { op=and, lhs=v481, rhs_imm=4294967295 }  -> -
+    v483 Imm(0)                                           -> -
+    v484 Imm(6)                                           -> -
+    v485 Imm(7)                                           -> -
+    v486 Imm(7)                                           -> -
+    v487 Imm(7)                                           -> -
+    v488 Imm(1)                                           -> -
+    v489 BinopI { op=and, lhs=v481, rhs_imm=4294967295 }  -> -
+    v490 BinopI { op=mul, lhs=v481, rhs_imm=31 }          -> x0
+    v491 BinopI { op=and, lhs=v490, rhs_imm=4294967295 }  -> -
+    v492 Imm(0)                                           -> -
+    v493 Imm(7)                                           -> -
+    v494 Imm(7)                                           -> -
     v495 Imm(0)                                           -> -
-    v496 Imm(0)                                           -> -
-    v497 Imm(0)                                           -> -
-    v498 Imm(0)                                           -> -
+    v496 VecExtract { vec=v364, off=7, kind=U8, bytes=16 } -> x1
+    v497 Binop { op=add, lhs=v490, rhs=v496 }             -> x0
+    v498 BinopI { op=and, lhs=v497, rhs_imm=4294967295 }  -> -
     v499 Imm(0)                                           -> -
-    v500 Imm(0)                                           -> -
-    v501 LifetimeEnd(0)                                   -> -
-    v502 LocalAddr(-57)                                   -> x9
-    v503 LocalAddr(-58)                                   -> x0
-    v504 Call { target_pc=2, args=[v502, v503], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v505 RetPart(0, kind=V256)                            -> d1
-    v506 Imm(0)                                           -> -
-    v507 Imm(0)                                           -> -
+    v500 Imm(7)                                           -> -
+    v501 Imm(8)                                           -> -
+    v502 Imm(8)                                           -> -
+    v503 Imm(8)                                           -> -
+    v504 Imm(1)                                           -> -
+    v505 BinopI { op=and, lhs=v497, rhs_imm=4294967295 }  -> -
+    v506 BinopI { op=mul, lhs=v497, rhs_imm=31 }          -> x0
+    v507 BinopI { op=and, lhs=v506, rhs_imm=4294967295 }  -> -
     v508 Imm(0)                                           -> -
-    v509 Imm(0)                                           -> -
-    v510 Imm(0)                                           -> -
+    v509 Imm(8)                                           -> -
+    v510 Imm(8)                                           -> -
     v511 Imm(0)                                           -> -
-    v512 LifetimeEnd(0)                                   -> -
-    v513 LocalAddr(-57)                                   -> x9
-    v514 LocalAddr(-58)                                   -> x0
-    v515 Call { target_pc=3, args=[v513, v514], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v516 RetPart(0, kind=F64)                             -> d0
-    v517 Imm(0)                                           -> -
-    v518 Imm(0)                                           -> -
-    v519 Imm(0)                                           -> -
-    v520 Imm(0)                                           -> -
-    v521 Imm(0)                                           -> -
-    v522 Imm(0)                                           -> -
-    v523 LifetimeEnd(0)                                   -> -
+    v512 VecExtract { vec=v364, off=8, kind=U8, bytes=16 } -> x1
+    v513 Binop { op=add, lhs=v506, rhs=v512 }             -> x0
+    v514 BinopI { op=and, lhs=v513, rhs_imm=4294967295 }  -> -
+    v515 Imm(0)                                           -> -
+    v516 Imm(8)                                           -> -
+    v517 Imm(9)                                           -> -
+    v518 Imm(9)                                           -> -
+    v519 Imm(9)                                           -> -
+    v520 Imm(1)                                           -> -
+    v521 BinopI { op=and, lhs=v513, rhs_imm=4294967295 }  -> -
+    v522 BinopI { op=mul, lhs=v513, rhs_imm=31 }          -> x0
+    v523 BinopI { op=and, lhs=v522, rhs_imm=4294967295 }  -> -
     v524 Imm(0)                                           -> -
-    v525 Imm(0)                                           -> -
-    v526 Imm(0)                                           -> -
-    v527 Imm(1)                                           -> -
-    v528 BinopI { op=mul, lhs=v479, rhs_imm=31 }          -> x0
-    v529 Imm(0)                                           -> -
-    v530 Imm(0)                                           -> -
+    v525 Imm(9)                                           -> -
+    v526 Imm(9)                                           -> -
+    v527 Imm(0)                                           -> -
+    v528 VecExtract { vec=v364, off=9, kind=U8, bytes=16 } -> x1
+    v529 Binop { op=add, lhs=v522, rhs=v528 }             -> x0
+    v530 BinopI { op=and, lhs=v529, rhs_imm=4294967295 }  -> -
     v531 Imm(0)                                           -> -
-    v532 Imm(0)                                           -> -
-    v533 Imm(0)                                           -> -
-    v534 VecExtract { vec=v494, off=0, kind=I32, bytes=16 } -> x1
-    v535 Binop { op=add, lhs=v528, rhs=v534 }             -> x0
-    v536 Imm(0)                                           -> -
-    v537 Imm(0)                                           -> -
-    v538 Imm(1)                                           -> -
-    v539 Imm(1)                                           -> -
-    v540 Imm(1)                                           -> -
-    v541 Imm(1)                                           -> -
-    v542 BinopI { op=mul, lhs=v535, rhs_imm=31 }          -> x0
+    v532 Imm(9)                                           -> -
+    v533 Imm(10)                                          -> -
+    v534 Imm(10)                                          -> -
+    v535 Imm(10)                                          -> -
+    v536 Imm(1)                                           -> -
+    v537 BinopI { op=and, lhs=v529, rhs_imm=4294967295 }  -> -
+    v538 BinopI { op=mul, lhs=v529, rhs_imm=31 }          -> x0
+    v539 BinopI { op=and, lhs=v538, rhs_imm=4294967295 }  -> -
+    v540 Imm(0)                                           -> -
+    v541 Imm(10)                                          -> -
+    v542 Imm(10)                                          -> -
     v543 Imm(0)                                           -> -
-    v544 Imm(1)                                           -> -
-    v545 Imm(4)                                           -> -
-    v546 Imm(4)                                           -> -
+    v544 VecExtract { vec=v364, off=10, kind=U8, bytes=16 } -> x1
+    v545 Binop { op=add, lhs=v538, rhs=v544 }             -> x0
+    v546 BinopI { op=and, lhs=v545, rhs_imm=4294967295 }  -> -
     v547 Imm(0)                                           -> -
-    v548 VecExtract { vec=v494, off=4, kind=I32, bytes=16 } -> x1
-    v549 Binop { op=add, lhs=v542, rhs=v548 }             -> x0
-    v550 Imm(0)                                           -> -
-    v551 Imm(1)                                           -> -
-    v552 Imm(2)                                           -> -
-    v553 Imm(2)                                           -> -
-    v554 Imm(2)                                           -> -
-    v555 Imm(1)                                           -> -
-    v556 BinopI { op=mul, lhs=v549, rhs_imm=31 }          -> x0
-    v557 Imm(0)                                           -> -
-    v558 Imm(2)                                           -> -
-    v559 Imm(8)                                           -> -
-    v560 Imm(8)                                           -> -
-    v561 Imm(0)                                           -> -
-    v562 VecExtract { vec=v494, off=8, kind=I32, bytes=16 } -> x1
-    v563 Binop { op=add, lhs=v556, rhs=v562 }             -> x0
-    v564 Imm(0)                                           -> -
-    v565 Imm(2)                                           -> -
-    v566 Imm(3)                                           -> -
-    v567 Imm(3)                                           -> -
-    v568 Imm(3)                                           -> -
-    v569 Imm(1)                                           -> -
-    v570 BinopI { op=mul, lhs=v563, rhs_imm=31 }          -> x0
-    v571 Imm(0)                                           -> -
-    v572 Imm(3)                                           -> -
+    v548 Imm(10)                                          -> -
+    v549 Imm(11)                                          -> -
+    v550 Imm(11)                                          -> -
+    v551 Imm(11)                                          -> -
+    v552 Imm(1)                                           -> -
+    v553 BinopI { op=and, lhs=v545, rhs_imm=4294967295 }  -> -
+    v554 BinopI { op=mul, lhs=v545, rhs_imm=31 }          -> x0
+    v555 BinopI { op=and, lhs=v554, rhs_imm=4294967295 }  -> -
+    v556 Imm(0)                                           -> -
+    v557 Imm(11)                                          -> -
+    v558 Imm(11)                                          -> -
+    v559 Imm(0)                                           -> -
+    v560 VecExtract { vec=v364, off=11, kind=U8, bytes=16 } -> x1
+    v561 Binop { op=add, lhs=v554, rhs=v560 }             -> x0
+    v562 BinopI { op=and, lhs=v561, rhs_imm=4294967295 }  -> -
+    v563 Imm(0)                                           -> -
+    v564 Imm(11)                                          -> -
+    v565 Imm(12)                                          -> -
+    v566 Imm(12)                                          -> -
+    v567 Imm(12)                                          -> -
+    v568 Imm(1)                                           -> -
+    v569 BinopI { op=and, lhs=v561, rhs_imm=4294967295 }  -> -
+    v570 BinopI { op=mul, lhs=v561, rhs_imm=31 }          -> x0
+    v571 BinopI { op=and, lhs=v570, rhs_imm=4294967295 }  -> -
+    v572 Imm(0)                                           -> -
     v573 Imm(12)                                          -> -
     v574 Imm(12)                                          -> -
     v575 Imm(0)                                           -> -
-    v576 VecExtract { vec=v494, off=12, kind=I32, bytes=16 } -> x1
+    v576 VecExtract { vec=v364, off=12, kind=U8, bytes=16 } -> x1
     v577 Binop { op=add, lhs=v570, rhs=v576 }             -> x0
-    v578 Imm(0)                                           -> -
-    v579 Imm(3)                                           -> -
-    v580 Imm(4)                                           -> -
-    v581 Imm(4)                                           -> -
-    v582 Imm(4)                                           -> -
-    v583 Imm(0)                                           -> -
-    v584 Imm(0)                                           -> -
-    v585 Imm(0)                                           -> -
-    v586 Imm(0)                                           -> -
-    v587 Imm(1)                                           -> -
-    v588 BinopI { op=mul, lhs=v577, rhs_imm=31 }          -> x0
-    v589 Imm(0)                                           -> -
-    v590 Imm(0)                                           -> -
+    v578 BinopI { op=and, lhs=v577, rhs_imm=4294967295 }  -> -
+    v579 Imm(0)                                           -> -
+    v580 Imm(12)                                          -> -
+    v581 Imm(13)                                          -> -
+    v582 Imm(13)                                          -> -
+    v583 Imm(13)                                          -> -
+    v584 Imm(1)                                           -> -
+    v585 BinopI { op=and, lhs=v577, rhs_imm=4294967295 }  -> -
+    v586 BinopI { op=mul, lhs=v577, rhs_imm=31 }          -> x0
+    v587 BinopI { op=and, lhs=v586, rhs_imm=4294967295 }  -> -
+    v588 Imm(0)                                           -> -
+    v589 Imm(13)                                          -> -
+    v590 Imm(13)                                          -> -
     v591 Imm(0)                                           -> -
-    v592 Imm(0)                                           -> -
-    v593 Imm(0)                                           -> -
-    v594 VecExtract { vec=v505, off=0, kind=I32, bytes=32 } -> x1
-    v595 Binop { op=add, lhs=v588, rhs=v594 }             -> x0
-    v596 Imm(0)                                           -> -
-    v597 Imm(0)                                           -> -
-    v598 Imm(1)                                           -> -
-    v599 Imm(1)                                           -> -
+    v592 VecExtract { vec=v364, off=13, kind=U8, bytes=16 } -> x1
+    v593 Binop { op=add, lhs=v586, rhs=v592 }             -> x0
+    v594 BinopI { op=and, lhs=v593, rhs_imm=4294967295 }  -> -
+    v595 Imm(0)                                           -> -
+    v596 Imm(13)                                          -> -
+    v597 Imm(14)                                          -> -
+    v598 Imm(14)                                          -> -
+    v599 Imm(14)                                          -> -
     v600 Imm(1)                                           -> -
-    v601 Imm(1)                                           -> -
-    v602 BinopI { op=mul, lhs=v595, rhs_imm=31 }          -> x0
-    v603 Imm(0)                                           -> -
-    v604 Imm(1)                                           -> -
-    v605 Imm(4)                                           -> -
-    v606 Imm(4)                                           -> -
+    v601 BinopI { op=and, lhs=v593, rhs_imm=4294967295 }  -> -
+    v602 BinopI { op=mul, lhs=v593, rhs_imm=31 }          -> x0
+    v603 BinopI { op=and, lhs=v602, rhs_imm=4294967295 }  -> -
+    v604 Imm(0)                                           -> -
+    v605 Imm(14)                                          -> -
+    v606 Imm(14)                                          -> -
     v607 Imm(0)                                           -> -
-    v608 VecExtract { vec=v505, off=4, kind=I32, bytes=32 } -> x1
+    v608 VecExtract { vec=v364, off=14, kind=U8, bytes=16 } -> x1
     v609 Binop { op=add, lhs=v602, rhs=v608 }             -> x0
-    v610 Imm(0)                                           -> -
-    v611 Imm(1)                                           -> -
-    v612 Imm(2)                                           -> -
-    v613 Imm(2)                                           -> -
-    v614 Imm(2)                                           -> -
-    v615 Imm(1)                                           -> -
-    v616 BinopI { op=mul, lhs=v609, rhs_imm=31 }          -> x0
-    v617 Imm(0)                                           -> -
-    v618 Imm(2)                                           -> -
-    v619 Imm(8)                                           -> -
-    v620 Imm(8)                                           -> -
-    v621 Imm(0)                                           -> -
-    v622 VecExtract { vec=v505, off=8, kind=I32, bytes=32 } -> x1
-    v623 Binop { op=add, lhs=v616, rhs=v622 }             -> x0
-    v624 Imm(0)                                           -> -
-    v625 Imm(2)                                           -> -
-    v626 Imm(3)                                           -> -
-    v627 Imm(3)                                           -> -
-    v628 Imm(3)                                           -> -
-    v629 Imm(1)                                           -> -
-    v630 BinopI { op=mul, lhs=v623, rhs_imm=31 }          -> x0
-    v631 Imm(0)                                           -> -
-    v632 Imm(3)                                           -> -
-    v633 Imm(12)                                          -> -
-    v634 Imm(12)                                          -> -
-    v635 Imm(0)                                           -> -
-    v636 VecExtract { vec=v505, off=12, kind=I32, bytes=32 } -> x1
-    v637 Binop { op=add, lhs=v630, rhs=v636 }             -> x0
+    v610 BinopI { op=and, lhs=v609, rhs_imm=4294967295 }  -> -
+    v611 Imm(0)                                           -> -
+    v612 Imm(14)                                          -> -
+    v613 Imm(15)                                          -> -
+    v614 Imm(15)                                          -> -
+    v615 Imm(15)                                          -> -
+    v616 Imm(1)                                           -> -
+    v617 BinopI { op=and, lhs=v609, rhs_imm=4294967295 }  -> -
+    v618 BinopI { op=mul, lhs=v609, rhs_imm=31 }          -> x0
+    v619 BinopI { op=and, lhs=v618, rhs_imm=4294967295 }  -> -
+    v620 Imm(0)                                           -> -
+    v621 Imm(15)                                          -> -
+    v622 Imm(15)                                          -> -
+    v623 Imm(0)                                           -> -
+    v624 VecExtract { vec=v364, off=15, kind=U8, bytes=16 } -> x1
+    v625 Binop { op=add, lhs=v618, rhs=v624 }             -> x3
+    v626 BinopI { op=and, lhs=v625, rhs_imm=4294967295 }  -> -
+    v627 Imm(0)                                           -> -
+    v628 Imm(15)                                          -> -
+    v629 Imm(16)                                          -> -
+    v630 Imm(16)                                          -> -
+    v631 Imm(16)                                          -> -
+    v632 Imm(0)                                           -> -
+    v633 Imm(0)                                           -> -
+    v634 Imm(0)                                           -> -
+    v635 VecConst { low=0x200000001, high=0x400000003, bytes=16 } -> d2
+    v636 Imm(0)                                           -> -
+    v637 Imm(0)                                           -> -
     v638 Imm(0)                                           -> -
-    v639 Imm(3)                                           -> -
-    v640 Imm(4)                                           -> -
-    v641 Imm(4)                                           -> -
-    v642 Imm(4)                                           -> -
-    v643 Imm(1)                                           -> -
-    v644 BinopI { op=mul, lhs=v637, rhs_imm=31 }          -> x0
-    v645 Imm(0)                                           -> -
-    v646 Imm(4)                                           -> -
-    v647 Imm(16)                                          -> -
-    v648 Imm(16)                                          -> -
+    v639 VecConst { low=0x600000005, high=0x800000007, bytes=16 } -> d3
+    v640 Imm(0)                                           -> -
+    v641 Imm(0)                                           -> -
+    v642 Imm(0)                                           -> -
+    v643 AggParts { desc=0, parts=[v635], fp_mask=0x1 }   -> -
+    v644 Call { target_pc=1, args=[v643], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v645 RetPart(0, kind=V128)                            -> d4
+    v646 Imm(0)                                           -> -
+    v647 Imm(0)                                           -> -
+    v648 Imm(0)                                           -> -
     v649 Imm(0)                                           -> -
-    v650 VecExtract { vec=v505, off=16, kind=V128, bytes=32 } -> d2
-    v651 VecExtract { vec=v650, off=0, kind=I32, bytes=16 } -> x1
-    v652 Binop { op=add, lhs=v644, rhs=v651 }             -> x0
+    v650 Imm(0)                                           -> -
+    v651 Imm(0)                                           -> -
+    v652 LifetimeEnd(0)                                   -> -
     v653 Imm(0)                                           -> -
-    v654 Imm(4)                                           -> -
-    v655 Imm(5)                                           -> -
-    v656 Imm(5)                                           -> -
-    v657 Imm(5)                                           -> -
-    v658 Imm(1)                                           -> -
-    v659 BinopI { op=mul, lhs=v652, rhs_imm=31 }          -> x0
-    v660 Imm(0)                                           -> -
-    v661 Imm(5)                                           -> -
-    v662 Imm(20)                                          -> -
-    v663 Imm(20)                                          -> -
+    v654 Imm(0)                                           -> -
+    v655 Imm(0)                                           -> -
+    v656 Imm(0)                                           -> -
+    v657 AggParts { desc=0, parts=[v635], fp_mask=0x1 }   -> -
+    v658 AggParts { desc=0, parts=[v639], fp_mask=0x1 }   -> -
+    v659 Call { target_pc=2, args=[v657, v658], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v660 RetPart(0, kind=V256)                            -> d1
+    v661 Imm(0)                                           -> -
+    v662 Imm(0)                                           -> -
+    v663 Imm(0)                                           -> -
     v664 Imm(0)                                           -> -
-    v665 VecExtract { vec=v505, off=16, kind=V128, bytes=32 } -> d2
-    v666 VecExtract { vec=v665, off=4, kind=I32, bytes=16 } -> x1
-    v667 Binop { op=add, lhs=v659, rhs=v666 }             -> x0
+    v665 Imm(0)                                           -> -
+    v666 Imm(0)                                           -> -
+    v667 LifetimeEnd(0)                                   -> -
     v668 Imm(0)                                           -> -
-    v669 Imm(5)                                           -> -
-    v670 Imm(6)                                           -> -
-    v671 Imm(6)                                           -> -
-    v672 Imm(6)                                           -> -
-    v673 Imm(1)                                           -> -
-    v674 BinopI { op=mul, lhs=v667, rhs_imm=31 }          -> x0
-    v675 Imm(0)                                           -> -
-    v676 Imm(6)                                           -> -
-    v677 Imm(24)                                          -> -
-    v678 Imm(24)                                          -> -
+    v669 Imm(0)                                           -> -
+    v670 Imm(0)                                           -> -
+    v671 Imm(0)                                           -> -
+    v672 AggParts { desc=0, parts=[v635], fp_mask=0x1 }   -> -
+    v673 AggParts { desc=0, parts=[v639], fp_mask=0x1 }   -> -
+    v674 Call { target_pc=3, args=[v672, v673], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v675 RetPart(0, kind=F64)                             -> d0
+    v676 Imm(0)                                           -> -
+    v677 Imm(0)                                           -> -
+    v678 Imm(0)                                           -> -
     v679 Imm(0)                                           -> -
-    v680 VecExtract { vec=v505, off=16, kind=V128, bytes=32 } -> d2
-    v681 VecExtract { vec=v680, off=8, kind=I32, bytes=16 } -> x1
-    v682 Binop { op=add, lhs=v674, rhs=v681 }             -> x0
+    v680 Imm(0)                                           -> -
+    v681 Imm(0)                                           -> -
+    v682 LifetimeEnd(0)                                   -> -
     v683 Imm(0)                                           -> -
-    v684 Imm(6)                                           -> -
-    v685 Imm(7)                                           -> -
-    v686 Imm(7)                                           -> -
-    v687 Imm(7)                                           -> -
-    v688 Imm(1)                                           -> -
-    v689 BinopI { op=mul, lhs=v682, rhs_imm=31 }          -> x0
+    v684 Imm(0)                                           -> -
+    v685 Imm(0)                                           -> -
+    v686 Imm(1)                                           -> -
+    v687 BinopI { op=and, lhs=v625, rhs_imm=4294967295 }  -> -
+    v688 BinopI { op=mul, lhs=v625, rhs_imm=31 }          -> x0
+    v689 BinopI { op=and, lhs=v688, rhs_imm=4294967295 }  -> -
     v690 Imm(0)                                           -> -
-    v691 Imm(7)                                           -> -
-    v692 Imm(28)                                          -> -
-    v693 Imm(28)                                          -> -
+    v691 Imm(0)                                           -> -
+    v692 Imm(0)                                           -> -
+    v693 Imm(0)                                           -> -
     v694 Imm(0)                                           -> -
-    v695 VecExtract { vec=v505, off=16, kind=V128, bytes=32 } -> d1
-    v696 VecExtract { vec=v695, off=12, kind=I32, bytes=16 } -> x1
-    v697 Binop { op=add, lhs=v689, rhs=v696 }             -> x0
-    v698 Imm(0)                                           -> -
-    v699 Imm(7)                                           -> -
-    v700 Imm(8)                                           -> -
-    v701 Imm(8)                                           -> -
-    v702 Imm(8)                                           -> -
-    v703 Imm(0)                                           -> -
-    v704 BinopI { op=mul, lhs=v697, rhs_imm=31 }          -> x0
-    v705 Imm(0)                                           -> -
-    v706 Imm(0)                                           -> -
-    v707 Imm(0)                                           -> -
-    v708 VecExtract { vec=v516, off=0, kind=I32, bytes=8 } -> x1
-    v709 Binop { op=add, lhs=v704, rhs=v708 }             -> x0
-    v710 Imm(0)                                           -> -
-    v711 BinopI { op=mul, lhs=v709, rhs_imm=31 }          -> x0
+    v695 VecExtract { vec=v645, off=0, kind=I32, bytes=16 } -> x1
+    v696 BinopI { op=and, lhs=v695, rhs_imm=4294967295 }  -> -
+    v697 Binop { op=add, lhs=v688, rhs=v695 }             -> x0
+    v698 BinopI { op=and, lhs=v697, rhs_imm=4294967295 }  -> -
+    v699 Imm(0)                                           -> -
+    v700 Imm(0)                                           -> -
+    v701 Imm(1)                                           -> -
+    v702 Imm(1)                                           -> -
+    v703 Imm(1)                                           -> -
+    v704 Imm(1)                                           -> -
+    v705 BinopI { op=and, lhs=v697, rhs_imm=4294967295 }  -> -
+    v706 BinopI { op=mul, lhs=v697, rhs_imm=31 }          -> x0
+    v707 BinopI { op=and, lhs=v706, rhs_imm=4294967295 }  -> -
+    v708 Imm(0)                                           -> -
+    v709 Imm(1)                                           -> -
+    v710 Imm(4)                                           -> -
+    v711 Imm(4)                                           -> -
     v712 Imm(0)                                           -> -
-    v713 Imm(4)                                           -> -
-    v714 Imm(4)                                           -> -
-    v715 Imm(0)                                           -> -
-    v716 VecExtract { vec=v516, off=4, kind=I32, bytes=8 } -> x1
-    v717 Binop { op=add, lhs=v711, rhs=v716 }             -> x3
-    v718 Imm(0)                                           -> -
-    v719 LocalAddr(-1)                                    -> x0
-    v720 ImmData(40)                                      -> x1
-    v721 Mcpy { dst=v719, src=v720, size=4, align=8 }     -> -
-    v722 Imm(1069547520)                                  -> - [f32]
-    v723 LocalAddr(-59)                                   -> x9
-    v724 StoreLocal { off=-59, value=v722, kind=F32 }     -> -
-    v725 LocalAddr(-1)                                    -> -
-    v726 LoadLocal { off=-1, kind=F32 }                   -> d0 [f32]
-    v727 LocalAddr(-59)                                   -> -
-    v728 StoreLocal { off=-59, disp=4, value=v726, kind=F32 } -> -
-    v729 Imm(1080033280)                                  -> - [f32]
-    v730 LocalAddr(-59)                                   -> -
-    v731 StoreLocal { off=-59, disp=8, value=v729, kind=F32 } -> -
-    v732 Imm(1083179008)                                  -> - [f32]
-    v733 LocalAddr(-59)                                   -> -
-    v734 StoreLocal { off=-59, disp=12, value=v732, kind=F32 } -> -
-    v735 LocalAddr(-1)                                    -> -
-    v736 LoadLocal { off=-1, kind=F32 }                   -> - [f32]
-    v737 LocalAddr(-60)                                   -> x0
-    v738 StoreLocal { off=-60, value=v726, kind=F32 }     -> -
-    v739 Imm(1073741824)                                  -> - [f32]
-    v740 Imm(3221225472)                                  -> - [f32]
-    v741 LocalAddr(-60)                                   -> -
-    v742 StoreLocal { off=-60, disp=4, value=v740, kind=F32 } -> -
-    v743 Imm(0)                                           -> - [f32]
-    v744 LocalAddr(-60)                                   -> -
-    v745 StoreLocal { off=-60, disp=8, value=v743, kind=F32 } -> -
-    v746 Imm(1091567616)                                  -> - [f32]
-    v747 LocalAddr(-60)                                   -> -
-    v748 StoreLocal { off=-60, disp=12, value=v746, kind=F32 } -> -
-    v749 LocalAddr(-59)                                   -> -
-    v750 LocalAddr(-60)                                   -> -
-    v751 Call { target_pc=4, args=[v723, v737], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v752 RetPart(0, kind=V128)                            -> d0
+    v713 VecExtract { vec=v645, off=4, kind=I32, bytes=16 } -> x1
+    v714 BinopI { op=and, lhs=v713, rhs_imm=4294967295 }  -> -
+    v715 Binop { op=add, lhs=v706, rhs=v713 }             -> x0
+    v716 BinopI { op=and, lhs=v715, rhs_imm=4294967295 }  -> -
+    v717 Imm(0)                                           -> -
+    v718 Imm(1)                                           -> -
+    v719 Imm(2)                                           -> -
+    v720 Imm(2)                                           -> -
+    v721 Imm(2)                                           -> -
+    v722 Imm(1)                                           -> -
+    v723 BinopI { op=and, lhs=v715, rhs_imm=4294967295 }  -> -
+    v724 BinopI { op=mul, lhs=v715, rhs_imm=31 }          -> x0
+    v725 BinopI { op=and, lhs=v724, rhs_imm=4294967295 }  -> -
+    v726 Imm(0)                                           -> -
+    v727 Imm(2)                                           -> -
+    v728 Imm(8)                                           -> -
+    v729 Imm(8)                                           -> -
+    v730 Imm(0)                                           -> -
+    v731 VecExtract { vec=v645, off=8, kind=I32, bytes=16 } -> x1
+    v732 BinopI { op=and, lhs=v731, rhs_imm=4294967295 }  -> -
+    v733 Binop { op=add, lhs=v724, rhs=v731 }             -> x0
+    v734 BinopI { op=and, lhs=v733, rhs_imm=4294967295 }  -> -
+    v735 Imm(0)                                           -> -
+    v736 Imm(2)                                           -> -
+    v737 Imm(3)                                           -> -
+    v738 Imm(3)                                           -> -
+    v739 Imm(3)                                           -> -
+    v740 Imm(1)                                           -> -
+    v741 BinopI { op=and, lhs=v733, rhs_imm=4294967295 }  -> -
+    v742 BinopI { op=mul, lhs=v733, rhs_imm=31 }          -> x0
+    v743 BinopI { op=and, lhs=v742, rhs_imm=4294967295 }  -> -
+    v744 Imm(0)                                           -> -
+    v745 Imm(3)                                           -> -
+    v746 Imm(12)                                          -> -
+    v747 Imm(12)                                          -> -
+    v748 Imm(0)                                           -> -
+    v749 VecExtract { vec=v645, off=12, kind=I32, bytes=16 } -> x1
+    v750 BinopI { op=and, lhs=v749, rhs_imm=4294967295 }  -> -
+    v751 Binop { op=add, lhs=v742, rhs=v749 }             -> x0
+    v752 BinopI { op=and, lhs=v751, rhs_imm=4294967295 }  -> -
     v753 Imm(0)                                           -> -
-    v754 Imm(0)                                           -> -
-    v755 Imm(0)                                           -> -
-    v756 Imm(0)                                           -> -
-    v757 Imm(0)                                           -> -
+    v754 Imm(3)                                           -> -
+    v755 Imm(4)                                           -> -
+    v756 Imm(4)                                           -> -
+    v757 Imm(4)                                           -> -
     v758 Imm(0)                                           -> -
-    v759 LifetimeEnd(0)                                   -> -
+    v759 Imm(0)                                           -> -
     v760 Imm(0)                                           -> -
     v761 Imm(0)                                           -> -
-    v762 Imm(0)                                           -> -
-    v763 Imm(0)                                           -> -
-    v764 BinopI { op=mul, lhs=v717, rhs_imm=31 }          -> x0
-    v765 Imm(0)                                           -> -
+    v762 Imm(1)                                           -> -
+    v763 BinopI { op=and, lhs=v751, rhs_imm=4294967295 }  -> -
+    v764 BinopI { op=mul, lhs=v751, rhs_imm=31 }          -> x0
+    v765 BinopI { op=and, lhs=v764, rhs_imm=4294967295 }  -> -
     v766 Imm(0)                                           -> -
     v767 Imm(0)                                           -> -
-    v768 VecExtract { vec=v752, off=0, kind=U32, bytes=16 } -> x1
-    v769 Binop { op=add, lhs=v764, rhs=v768 }             -> x0
+    v768 Imm(0)                                           -> -
+    v769 Imm(0)                                           -> -
     v770 Imm(0)                                           -> -
-    v771 BinopI { op=mul, lhs=v769, rhs_imm=31 }          -> x0
-    v772 Imm(0)                                           -> -
-    v773 Imm(8)                                           -> -
-    v774 Imm(8)                                           -> -
+    v771 VecExtract { vec=v660, off=0, kind=I32, bytes=32 } -> x1
+    v772 BinopI { op=and, lhs=v771, rhs_imm=4294967295 }  -> -
+    v773 Binop { op=add, lhs=v764, rhs=v771 }             -> x0
+    v774 BinopI { op=and, lhs=v773, rhs_imm=4294967295 }  -> -
     v775 Imm(0)                                           -> -
-    v776 VecExtract { vec=v752, off=8, kind=U32, bytes=16 } -> x1
-    v777 Binop { op=add, lhs=v771, rhs=v776 }             -> x0
-    v778 Imm(0)                                           -> -
-    v779 BinopI { op=mul, lhs=v777, rhs_imm=31 }          -> x0
-    v780 Imm(0)                                           -> -
-    v781 Imm(12)                                          -> -
-    v782 Imm(12)                                          -> -
-    v783 Imm(0)                                           -> -
-    v784 VecExtract { vec=v752, off=12, kind=U32, bytes=16 } -> x1
-    v785 Binop { op=add, lhs=v779, rhs=v784 }             -> x0
-    v786 Imm(0)                                           -> -
-    v787 Imm(0)                                           -> x1
-    v788 Imm(1)                                           -> x2
-    v789 BinopI { op=eq, lhs=v785, rhs_imm=3448371014 }   -> x0 [cmp32]
-    v790 Select { cond=v789, a=v787, b=v788, kind=I64 }   -> x1
+    v776 Imm(0)                                           -> -
+    v777 Imm(1)                                           -> -
+    v778 Imm(1)                                           -> -
+    v779 Imm(1)                                           -> -
+    v780 Imm(1)                                           -> -
+    v781 BinopI { op=and, lhs=v773, rhs_imm=4294967295 }  -> -
+    v782 BinopI { op=mul, lhs=v773, rhs_imm=31 }          -> x0
+    v783 BinopI { op=and, lhs=v782, rhs_imm=4294967295 }  -> -
+    v784 Imm(0)                                           -> -
+    v785 Imm(1)                                           -> -
+    v786 Imm(4)                                           -> -
+    v787 Imm(4)                                           -> -
+    v788 Imm(0)                                           -> -
+    v789 VecExtract { vec=v660, off=4, kind=I32, bytes=32 } -> x1
+    v790 BinopI { op=and, lhs=v789, rhs_imm=4294967295 }  -> -
+    v791 Binop { op=add, lhs=v782, rhs=v789 }             -> x0
+    v792 BinopI { op=and, lhs=v791, rhs_imm=4294967295 }  -> -
+    v793 Imm(0)                                           -> -
+    v794 Imm(1)                                           -> -
+    v795 Imm(2)                                           -> -
+    v796 Imm(2)                                           -> -
+    v797 Imm(2)                                           -> -
+    v798 Imm(1)                                           -> -
+    v799 BinopI { op=and, lhs=v791, rhs_imm=4294967295 }  -> -
+    v800 BinopI { op=mul, lhs=v791, rhs_imm=31 }          -> x0
+    v801 BinopI { op=and, lhs=v800, rhs_imm=4294967295 }  -> -
+    v802 Imm(0)                                           -> -
+    v803 Imm(2)                                           -> -
+    v804 Imm(8)                                           -> -
+    v805 Imm(8)                                           -> -
+    v806 Imm(0)                                           -> -
+    v807 VecExtract { vec=v660, off=8, kind=I32, bytes=32 } -> x1
+    v808 BinopI { op=and, lhs=v807, rhs_imm=4294967295 }  -> -
+    v809 Binop { op=add, lhs=v800, rhs=v807 }             -> x0
+    v810 BinopI { op=and, lhs=v809, rhs_imm=4294967295 }  -> -
+    v811 Imm(0)                                           -> -
+    v812 Imm(2)                                           -> -
+    v813 Imm(3)                                           -> -
+    v814 Imm(3)                                           -> -
+    v815 Imm(3)                                           -> -
+    v816 Imm(1)                                           -> -
+    v817 BinopI { op=and, lhs=v809, rhs_imm=4294967295 }  -> -
+    v818 BinopI { op=mul, lhs=v809, rhs_imm=31 }          -> x0
+    v819 BinopI { op=and, lhs=v818, rhs_imm=4294967295 }  -> -
+    v820 Imm(0)                                           -> -
+    v821 Imm(3)                                           -> -
+    v822 Imm(12)                                          -> -
+    v823 Imm(12)                                          -> -
+    v824 Imm(0)                                           -> -
+    v825 VecExtract { vec=v660, off=12, kind=I32, bytes=32 } -> x1
+    v826 BinopI { op=and, lhs=v825, rhs_imm=4294967295 }  -> -
+    v827 Binop { op=add, lhs=v818, rhs=v825 }             -> x0
+    v828 BinopI { op=and, lhs=v827, rhs_imm=4294967295 }  -> -
+    v829 Imm(0)                                           -> -
+    v830 Imm(3)                                           -> -
+    v831 Imm(4)                                           -> -
+    v832 Imm(4)                                           -> -
+    v833 Imm(4)                                           -> -
+    v834 Imm(1)                                           -> -
+    v835 BinopI { op=and, lhs=v827, rhs_imm=4294967295 }  -> -
+    v836 BinopI { op=mul, lhs=v827, rhs_imm=31 }          -> x0
+    v837 BinopI { op=and, lhs=v836, rhs_imm=4294967295 }  -> -
+    v838 Imm(0)                                           -> -
+    v839 Imm(4)                                           -> -
+    v840 Imm(16)                                          -> -
+    v841 Imm(16)                                          -> -
+    v842 Imm(0)                                           -> -
+    v843 VecExtract { vec=v660, off=16, kind=V128, bytes=32 } -> d2
+    v844 VecExtract { vec=v843, off=0, kind=I32, bytes=16 } -> x1
+    v845 BinopI { op=and, lhs=v844, rhs_imm=4294967295 }  -> -
+    v846 Binop { op=add, lhs=v836, rhs=v844 }             -> x0
+    v847 BinopI { op=and, lhs=v846, rhs_imm=4294967295 }  -> -
+    v848 Imm(0)                                           -> -
+    v849 Imm(4)                                           -> -
+    v850 Imm(5)                                           -> -
+    v851 Imm(5)                                           -> -
+    v852 Imm(5)                                           -> -
+    v853 Imm(1)                                           -> -
+    v854 BinopI { op=and, lhs=v846, rhs_imm=4294967295 }  -> -
+    v855 BinopI { op=mul, lhs=v846, rhs_imm=31 }          -> x0
+    v856 BinopI { op=and, lhs=v855, rhs_imm=4294967295 }  -> -
+    v857 Imm(0)                                           -> -
+    v858 Imm(5)                                           -> -
+    v859 Imm(20)                                          -> -
+    v860 Imm(20)                                          -> -
+    v861 Imm(0)                                           -> -
+    v862 VecExtract { vec=v660, off=16, kind=V128, bytes=32 } -> d2
+    v863 VecExtract { vec=v862, off=4, kind=I32, bytes=16 } -> x1
+    v864 BinopI { op=and, lhs=v863, rhs_imm=4294967295 }  -> -
+    v865 Binop { op=add, lhs=v855, rhs=v863 }             -> x0
+    v866 BinopI { op=and, lhs=v865, rhs_imm=4294967295 }  -> -
+    v867 Imm(0)                                           -> -
+    v868 Imm(5)                                           -> -
+    v869 Imm(6)                                           -> -
+    v870 Imm(6)                                           -> -
+    v871 Imm(6)                                           -> -
+    v872 Imm(1)                                           -> -
+    v873 BinopI { op=and, lhs=v865, rhs_imm=4294967295 }  -> -
+    v874 BinopI { op=mul, lhs=v865, rhs_imm=31 }          -> x0
+    v875 BinopI { op=and, lhs=v874, rhs_imm=4294967295 }  -> -
+    v876 Imm(0)                                           -> -
+    v877 Imm(6)                                           -> -
+    v878 Imm(24)                                          -> -
+    v879 Imm(24)                                          -> -
+    v880 Imm(0)                                           -> -
+    v881 VecExtract { vec=v660, off=16, kind=V128, bytes=32 } -> d2
+    v882 VecExtract { vec=v881, off=8, kind=I32, bytes=16 } -> x1
+    v883 BinopI { op=and, lhs=v882, rhs_imm=4294967295 }  -> -
+    v884 Binop { op=add, lhs=v874, rhs=v882 }             -> x0
+    v885 BinopI { op=and, lhs=v884, rhs_imm=4294967295 }  -> -
+    v886 Imm(0)                                           -> -
+    v887 Imm(6)                                           -> -
+    v888 Imm(7)                                           -> -
+    v889 Imm(7)                                           -> -
+    v890 Imm(7)                                           -> -
+    v891 Imm(1)                                           -> -
+    v892 BinopI { op=and, lhs=v884, rhs_imm=4294967295 }  -> -
+    v893 BinopI { op=mul, lhs=v884, rhs_imm=31 }          -> x0
+    v894 BinopI { op=and, lhs=v893, rhs_imm=4294967295 }  -> -
+    v895 Imm(0)                                           -> -
+    v896 Imm(7)                                           -> -
+    v897 Imm(28)                                          -> -
+    v898 Imm(28)                                          -> -
+    v899 Imm(0)                                           -> -
+    v900 VecExtract { vec=v660, off=16, kind=V128, bytes=32 } -> d1
+    v901 VecExtract { vec=v900, off=12, kind=I32, bytes=16 } -> x1
+    v902 BinopI { op=and, lhs=v901, rhs_imm=4294967295 }  -> -
+    v903 Binop { op=add, lhs=v893, rhs=v901 }             -> x0
+    v904 BinopI { op=and, lhs=v903, rhs_imm=4294967295 }  -> -
+    v905 Imm(0)                                           -> -
+    v906 Imm(7)                                           -> -
+    v907 Imm(8)                                           -> -
+    v908 Imm(8)                                           -> -
+    v909 Imm(8)                                           -> -
+    v910 Imm(0)                                           -> -
+    v911 BinopI { op=and, lhs=v903, rhs_imm=4294967295 }  -> -
+    v912 BinopI { op=mul, lhs=v903, rhs_imm=31 }          -> x0
+    v913 BinopI { op=and, lhs=v912, rhs_imm=4294967295 }  -> -
+    v914 Imm(0)                                           -> -
+    v915 Imm(0)                                           -> -
+    v916 Imm(0)                                           -> -
+    v917 VecExtract { vec=v675, off=0, kind=I32, bytes=8 } -> x1
+    v918 BinopI { op=and, lhs=v917, rhs_imm=4294967295 }  -> -
+    v919 Binop { op=add, lhs=v912, rhs=v917 }             -> x0
+    v920 BinopI { op=and, lhs=v919, rhs_imm=4294967295 }  -> -
+    v921 Imm(0)                                           -> -
+    v922 BinopI { op=and, lhs=v919, rhs_imm=4294967295 }  -> -
+    v923 BinopI { op=mul, lhs=v919, rhs_imm=31 }          -> x0
+    v924 BinopI { op=and, lhs=v923, rhs_imm=4294967295 }  -> -
+    v925 Imm(0)                                           -> -
+    v926 Imm(4)                                           -> -
+    v927 Imm(4)                                           -> -
+    v928 Imm(0)                                           -> -
+    v929 VecExtract { vec=v675, off=4, kind=I32, bytes=8 } -> x1
+    v930 BinopI { op=and, lhs=v929, rhs_imm=4294967295 }  -> -
+    v931 Binop { op=add, lhs=v923, rhs=v929 }             -> x3
+    v932 BinopI { op=and, lhs=v931, rhs_imm=4294967295 }  -> -
+    v933 Imm(0)                                           -> -
+    v934 LocalAddr(-1)                                    -> -
+    v935 ImmData(8)                                       -> -
+    v936 Imm(0)                                           -> -
+    v937 Imm(1069547520)                                  -> - [f32]
+    v938 Imm(0)                                           -> -
+    v939 Undef                                            -> -
+    v940 VecConst { low=0x3fc00000, high=0x0, bytes=16 }  -> d0
+    v941 Imm(0)                                           -> -
+    v942 LocalAddr(-1)                                    -> -
+    v943 Load { addr=v935, disp=0, kind=F32 pc_rel }      -> d1 [f32]
+    v944 Imm(0)                                           -> -
+    v945 Imm(4)                                           -> -
+    v946 Imm(0)                                           -> -
+    v947 VecInsert { vec=v940, value=v943, off=4, kind=F32, bytes=16 } -> d0
+    v948 Imm(0)                                           -> -
+    v949 Imm(1080033280)                                  -> x0 [f32]
+    v950 Imm(0)                                           -> -
+    v951 Imm(8)                                           -> -
+    v952 Imm(0)                                           -> -
+    v953 VecInsert { vec=v947, value=v949, off=8, kind=F32, bytes=16 } -> d0
+    v954 Imm(0)                                           -> -
+    v955 Imm(1083179008)                                  -> x0 [f32]
+    v956 Imm(0)                                           -> -
+    v957 Imm(12)                                          -> -
+    v958 Imm(0)                                           -> -
+    v959 VecInsert { vec=v953, value=v955, off=12, kind=F32, bytes=16 } -> d0
+    v960 Imm(0)                                           -> -
+    v961 LocalAddr(-1)                                    -> -
+    v962 Load { addr=v935, disp=0, kind=F32 pc_rel }      -> - [f32]
+    v963 Imm(0)                                           -> -
+    v964 Undef                                            -> -
+    v965 Imm(0)                                           -> x0
+    v966 Imm(0)                                           -> -
+    v967 Imm(1073741824)                                  -> - [f32]
+    v968 Imm(3221225472)                                  -> x1 [f32]
+    v969 Imm(0)                                           -> -
+    v970 Imm(4)                                           -> -
+    v971 Imm(0)                                           -> -
+    v972 VecInsert { vec=v965, value=v943, off=0, kind=F32, bytes=16 } -> d1
+    v973 Imm(0)                                           -> -
+    v974 Imm(0)                                           -> - [f32]
+    v975 Imm(0)                                           -> -
+    v976 Imm(8)                                           -> -
+    v977 Imm(0)                                           -> -
+    v978 VecInsert { vec=v972, value=v968, off=4, kind=F32, bytes=16 } -> d1
+    v979 Imm(0)                                           -> -
+    v980 Imm(1091567616)                                  -> x0 [f32]
+    v981 Imm(0)                                           -> -
+    v982 Imm(12)                                          -> -
+    v983 Imm(0)                                           -> -
+    v984 VecInsert { vec=v978, value=v980, off=12, kind=F32, bytes=16 } -> d1
+    v985 Imm(0)                                           -> -
+    v986 Imm(0)                                           -> -
+    v987 Imm(0)                                           -> -
+    v988 Imm(0)                                           -> -
+    v989 Imm(0)                                           -> -
+    v990 AggParts { desc=0, parts=[v959], fp_mask=0x1 }   -> -
+    v991 AggParts { desc=0, parts=[v984], fp_mask=0x1 }   -> -
+    v992 Call { target_pc=4, args=[v990, v991], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v993 RetPart(0, kind=V128)                            -> d0
+    v994 Imm(0)                                           -> -
+    v995 Imm(0)                                           -> -
+    v996 Imm(0)                                           -> -
+    v997 Imm(0)                                           -> -
+    v998 Imm(0)                                           -> -
+    v999 Imm(0)                                           -> -
+    v1000 LifetimeEnd(0)                                   -> -
+    v1001 Imm(0)                                           -> -
+    v1002 Imm(0)                                           -> -
+    v1003 Imm(0)                                           -> -
+    v1004 Imm(0)                                           -> -
+    v1005 BinopI { op=and, lhs=v931, rhs_imm=4294967295 }  -> -
+    v1006 BinopI { op=mul, lhs=v931, rhs_imm=31 }          -> x0
+    v1007 BinopI { op=and, lhs=v1006, rhs_imm=4294967295 } -> -
+    v1008 Imm(0)                                           -> -
+    v1009 Imm(0)                                           -> -
+    v1010 Imm(0)                                           -> -
+    v1011 VecExtract { vec=v993, off=0, kind=U32, bytes=16 } -> x1
+    v1012 Binop { op=add, lhs=v1006, rhs=v1011 }           -> x0
+    v1013 BinopI { op=and, lhs=v1012, rhs_imm=4294967295 } -> -
+    v1014 Imm(0)                                           -> -
+    v1015 BinopI { op=and, lhs=v1012, rhs_imm=4294967295 } -> -
+    v1016 BinopI { op=mul, lhs=v1012, rhs_imm=31 }         -> x0
+    v1017 BinopI { op=and, lhs=v1016, rhs_imm=4294967295 } -> -
+    v1018 Imm(0)                                           -> -
+    v1019 Imm(8)                                           -> -
+    v1020 Imm(8)                                           -> -
+    v1021 Imm(0)                                           -> -
+    v1022 VecExtract { vec=v993, off=8, kind=U32, bytes=16 } -> x1
+    v1023 Binop { op=add, lhs=v1016, rhs=v1022 }           -> x0
+    v1024 BinopI { op=and, lhs=v1023, rhs_imm=4294967295 } -> -
+    v1025 Imm(0)                                           -> -
+    v1026 BinopI { op=and, lhs=v1023, rhs_imm=4294967295 } -> -
+    v1027 BinopI { op=mul, lhs=v1023, rhs_imm=31 }         -> x0
+    v1028 BinopI { op=and, lhs=v1027, rhs_imm=4294967295 } -> -
+    v1029 Imm(0)                                           -> -
+    v1030 Imm(12)                                          -> -
+    v1031 Imm(12)                                          -> -
+    v1032 Imm(0)                                           -> -
+    v1033 VecExtract { vec=v993, off=12, kind=U32, bytes=16 } -> x1
+    v1034 Binop { op=add, lhs=v1027, rhs=v1033 }           -> x0
+    v1035 BinopI { op=and, lhs=v1034, rhs_imm=4294967295 } -> -
+    v1036 Imm(0)                                           -> -
+    v1037 BinopI { op=and, lhs=v1034, rhs_imm=4294967295 } -> -
+    v1038 BinopI { op=eq, lhs=v1034, rhs_imm=3448371014 }  -> - [cmp32]
+    v1039 Imm(0)                                           -> x1
+    v1040 Imm(1)                                           -> x2
+    v1041 BinopI { op=eq, lhs=v1034, rhs_imm=3448371014 }  -> x0 [cmp32]
+    v1042 Select { cond=v1041, a=v1039, b=v1040, kind=I64 } -> x1
     terminator Jmp(b1)
   block 1  start_pc=0
-    v795 Copy { value=v790, fp=false }                    -> -
-    v796 Imm(0)                                           -> -
-    v797 Extend { value=v790, kind=I32 }                  -> -
-    v798 LifetimeEnd(0)                                   -> -
-    v799 LifetimeEnd(0)                                   -> -
-    v800 LifetimeEnd(-60)                                 -> -
-    v801 LifetimeEnd(-59)                                 -> -
-    v802 LifetimeEnd(-1)                                  -> -
-    v803 LifetimeEnd(0)                                   -> -
-    v804 LifetimeEnd(0)                                   -> -
-    v805 LifetimeEnd(0)                                   -> -
-    v806 LifetimeEnd(-58)                                 -> -
-    v807 LifetimeEnd(-57)                                 -> -
-    v808 LifetimeEnd(0)                                   -> -
-    v809 LifetimeEnd(-56)                                 -> -
-    v810 LifetimeEnd(-55)                                 -> -
-    terminator Return(v790)
+    v1047 Copy { value=v1042, fp=false }                   -> -
+    v1048 Imm(0)                                           -> -
+    v1049 Extend { value=v1042, kind=I32 }                 -> -
+    v1050 LifetimeEnd(0)                                   -> -
+    v1051 LifetimeEnd(0)                                   -> -
+    v1052 LifetimeEnd(0)                                   -> -
+    v1053 LifetimeEnd(0)                                   -> -
+    v1054 LifetimeEnd(-1)                                  -> -
+    v1055 LifetimeEnd(0)                                   -> -
+    v1056 LifetimeEnd(0)                                   -> -
+    v1057 LifetimeEnd(0)                                   -> -
+    v1058 LifetimeEnd(0)                                   -> -
+    v1059 LifetimeEnd(0)                                   -> -
+    v1060 LifetimeEnd(0)                                   -> -
+    v1061 LifetimeEnd(0)                                   -> -
+    v1062 LifetimeEnd(0)                                   -> -
+    terminator Return(v1042)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

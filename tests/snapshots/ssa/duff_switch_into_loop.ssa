@@ -187,7 +187,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=10
     v53  LocalAddr(-10)                                   -> x2
     v54  LocalAddr(-5)                                    -> x6
     v55  Imm(0)                                           -> x1
-    v56  VecConst { imm=0, kind=I8, bytes=16 }            -> -
+    v56  VecConst { lane=0x0, width=1, bytes=16 }         -> -
     v57  Imm(1)                                           -> -
     v58  VecInsert { vec=v56, value=v57, off=1, kind=I8, bytes=16 } -> -
     v59  Imm(2)                                           -> -
@@ -213,13 +213,13 @@ fn ent_pc=1 n_params=0 variadic=false locals=10
     v79  Imm(12)                                          -> -
     v80  VecInsert { vec=v78, value=v79, off=12, kind=I8, bytes=16 } -> -
     v81  Imm(13)                                          -> -
-    v82  VecConst { imm=506097522914230528, kind=I64, bytes=16 } -> d0
+    v82  VecInsert { vec=v80, value=v81, off=13, kind=I8, bytes=16 } -> -
     v83  Imm(14)                                          -> -
-    v84  VecConst { imm=1084818905618843912, kind=I64, bytes=8 } -> d1
+    v84  VecInsert { vec=v82, value=v83, off=14, kind=I8, bytes=16 } -> -
     v85  Imm(15)                                          -> -
-    v86  VecInsert { vec=v82, value=v84, off=8, kind=F64, bytes=16 } -> d0
-    v87  VecConst { imm=16, kind=I8, bytes=16 }           -> d1
-    v88  VecConst { imm=0, kind=I8, bytes=16 }            -> d2
+    v86  VecConst { low=0x706050403020100, high=0xf0e0d0c0b0a0908, bytes=16 } -> d0
+    v87  VecConst { lane=0x10, width=1, bytes=16 }        -> -
+    v88  VecConst { lane=0x0, width=1, bytes=16 }         -> d1
     terminator Jmp(b3)
   block 3  start_pc=0
     v89  Phi { incoming=[b2:v55, b5:v96], kind=I64 }      -> x1

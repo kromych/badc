@@ -22,7 +22,7 @@ fn ent_pc=0 n_params=3 variadic=false locals=0
     v31  BinopI { op=and, lhs=v3, rhs_imm=-8 }            -> x0
     v32  BinopI { op=shl, lhs=v31, rhs_imm=2 }            -> x8
     v33  Imm(0)                                           -> x1
-    v34  VecConst { imm=0, kind=I32, bytes=32 }           -> d0
+    v34  VecConst { lane=0x0, width=1, bytes=32 }         -> d0
     terminator Jmp(b3)
   block 3  start_pc=0
     v35  Phi { incoming=[b2:v33, b5:v40], kind=I64 }      -> x1
@@ -100,7 +100,7 @@ fn ent_pc=1 n_params=3 variadic=false locals=0
     v30  BinopI { op=and, lhs=v3, rhs_imm=-8 }            -> x0
     v31  BinopI { op=shl, lhs=v30, rhs_imm=2 }            -> x8
     v32  Imm(0)                                           -> x1
-    v33  VecConst { imm=0, kind=I32, bytes=32 }           -> d0
+    v33  VecConst { lane=0x0, width=1, bytes=32 }         -> d0
     terminator Jmp(b3)
   block 3  start_pc=0
     v34  Phi { incoming=[b2:v32, b5:v39], kind=I64 }      -> x1
@@ -176,33 +176,33 @@ fn ent_pc=2 n_params=3 variadic=false locals=0
     v47  BinopI { op=and, lhs=v5, rhs_imm=-4 }            -> x0
     v48  BinopI { op=shl, lhs=v47, rhs_imm=3 }            -> x8
     v49  Imm(0)                                           -> x1
-    v50  VecConst { imm=4294967296, kind=I64, bytes=16 }  -> d0
-    v51  Imm(12884901890)                                 -> x9
-    v52  VecInsert { vec=v50, value=v51, off=8, kind=I64, bytes=16 } -> d1
-    v53  VecConst { imm=4, kind=I32, bytes=16 }           -> d6
+    v50  VecConst { lane=0x100000000, width=8, bytes=16 } -> -
+    v51  Imm(12884901890)                                 -> -
+    v52  VecConst { low=0x100000000, high=0x300000002, bytes=16 } -> d1
+    v53  VecConst { lane=0x4, width=4, bytes=16 }         -> -
     v54  VecSplat { value=v3, kind=I32, bytes=16 }        -> d3
-    v55  VecConst { imm=1, kind=I32, bytes=16 }           -> d4
+    v55  VecConst { lane=0x1, width=4, bytes=16 }         -> -
     terminator Jmp(b3)
   block 3  start_pc=0
     v56  Phi { incoming=[b2:v49, b5:v81], kind=I64 }      -> x1
     v57  Phi { incoming=[b2:v52, b5:v80], kind=V128 }     -> d1
     v58  Phi { incoming=[b2:v7, b5:v79], kind=F64 }       -> d0
     v59  Binop { op=add, lhs=v1, rhs=v56 }                -> x9
-    v60  Load { addr=v59, disp=0, kind=V256, align=8 }    -> d5
+    v60  Load { addr=v59, disp=0, kind=V256, align=8 }    -> d4
     v61  VecBinop { op=Add, lane=I32, bytes=16, lhs=v54, rhs=v57 } -> d2
-    v62  VecBinop { op=Add, lane=I32, bytes=16, lhs=v61, rhs=v55 } -> d7
+    v62  VecBinop { op=Add, lane=I32, bytes=16, lhs=v61, rhs=v55 } -> d5
     v63  SimdVal { op=__builtin_ia32_pmulld128, imm=None, args=[v61, v62] } -> d2
-    v64  SimdVal { op=__builtin_ia32_psrldi128, imm=Some(31), args=[v63] } -> d7
+    v64  SimdVal { op=__builtin_ia32_psrldi128, imm=Some(31), args=[v63] } -> d5
     v65  VecBinop { op=Add, lane=I32, bytes=16, lhs=v63, rhs=v64 } -> d2
     v66  SimdVal { op=__builtin_ia32_psradi128, imm=Some(1), args=[v65] } -> d2
     v67  VecBinop { op=Add, lane=I32, bytes=16, lhs=v66, rhs=v54 } -> d2
     v68  VecBinop { op=Add, lane=I32, bytes=16, lhs=v67, rhs=v55 } -> d2
     v69  SimdVal { op=__builtin_ia32_cvtdq2pd256, imm=None, args=[v68] } -> d2
     v70  VecBinop { op=Fdiv, lane=F64, bytes=32, lhs=v60, rhs=v69 } -> d2
-    v71  SimdVal { op=__builtin_ia32_extract128i256, imm=Some(1), args=[v70] } -> d5
-    v72  VecExtract { vec=v71, off=8, kind=F64, bytes=16 } -> d7
-    v73  VecExtract { vec=v71, off=0, kind=F64, bytes=16 } -> d5
-    v74  VecExtract { vec=v70, off=8, kind=F64, bytes=32 } -> d8
+    v71  SimdVal { op=__builtin_ia32_extract128i256, imm=Some(1), args=[v70] } -> d4
+    v72  VecExtract { vec=v71, off=8, kind=F64, bytes=16 } -> d5
+    v73  VecExtract { vec=v71, off=0, kind=F64, bytes=16 } -> d4
+    v74  VecExtract { vec=v70, off=8, kind=F64, bytes=32 } -> d6
     v75  VecExtract { vec=v70, off=0, kind=F64, bytes=32 } -> d2
     v76  Binop { op=fadd, lhs=v58, rhs=v75 }              -> d0
     v77  Binop { op=fadd, lhs=v76, rhs=v74 }              -> d0
@@ -384,22 +384,22 @@ fn ent_pc=4 n_params=6 variadic=false locals=0
     v53  BinopI { op=and, lhs=v11, rhs_imm=-8 }           -> x0
     v54  BinopI { op=shl, lhs=v53, rhs_imm=2 }            -> x11
     v55  Imm(0)                                           -> x10
-    v56  VecConst { imm=2147483648, kind=I32, bytes=32 }  -> d0
+    v56  VecConst { lane=0x80000000, width=4, bytes=32 }  -> -
     terminator Jmp(b3)
   block 3  start_pc=0
     v57  Phi { incoming=[b2:v55, b5:v72], kind=I64 }      -> x10
     v58  Binop { op=add, lhs=v7, rhs=v57 }                -> x3
-    v59  Load { addr=v58, disp=0, kind=V256, align=4 }    -> d1
+    v59  Load { addr=v58, disp=0, kind=V256, align=4 }    -> d0
     v60  Binop { op=add, lhs=v9, rhs=v57 }                -> x3
-    v61  Load { addr=v60, disp=0, kind=V256, align=4 }    -> d2
+    v61  Load { addr=v60, disp=0, kind=V256, align=4 }    -> d1
     v62  Binop { op=add, lhs=v5, rhs=v57 }                -> x3
-    v63  Load { addr=v62, disp=0, kind=V256, align=4 }    -> d3
+    v63  Load { addr=v62, disp=0, kind=V256, align=4 }    -> d2
     v64  Binop { op=add, lhs=v3, rhs=v57 }                -> x3
-    v65  Load { addr=v64, disp=0, kind=V256, align=4 }    -> d4
-    v66  VecBinop { op=Xor, lane=I32, bytes=32, lhs=v65, rhs=v56 } -> d4
-    v67  VecBinop { op=Xor, lane=I32, bytes=32, lhs=v63, rhs=v56 } -> d3
-    v68  SimdVal { op=__builtin_ia32_pcmpgtd256, imm=None, args=[v66, v67] } -> d3
-    v69  SimdVal { op=__builtin_ia32_pblendvb256, imm=None, args=[v61, v59, v68] } -> d1
+    v65  Load { addr=v64, disp=0, kind=V256, align=4 }    -> d3
+    v66  VecBinop { op=Xor, lane=I32, bytes=32, lhs=v65, rhs=v56 } -> d3
+    v67  VecBinop { op=Xor, lane=I32, bytes=32, lhs=v63, rhs=v56 } -> d2
+    v68  SimdVal { op=__builtin_ia32_pcmpgtd256, imm=None, args=[v66, v67] } -> d2
+    v69  SimdVal { op=__builtin_ia32_pblendvb256, imm=None, args=[v61, v59, v68] } -> d0
     v70  Binop { op=add, lhs=v1, rhs=v57 }                -> x3
     v71  Store { addr=v70, disp=0, value=v69, kind=V256, align=4 } -> -
     v72  BinopI { op=add, lhs=v57, rhs_imm=32 }           -> x10
@@ -481,7 +481,7 @@ fn ent_pc=5 n_params=3 variadic=false locals=0
     v34  BinopI { op=shl, lhs=v3, rhs_imm=2 }             -> -
     v35  Binop { op=add, lhs=v3, rhs=v32 }                -> x6
     v36  Imm(0)                                           -> x0
-    v37  VecConst { imm=4294967296, kind=I64, bytes=32 }  -> d0
+    v37  VecConst { lane=0x100000000, width=8, bytes=32 } -> d0
     v38  Imm(12884901890)                                 -> x9
     v39  VecInsert { vec=v37, value=v38, off=8, kind=I64, bytes=32 } -> d0
     v40  Imm(21474836484)                                 -> x9
@@ -490,15 +490,15 @@ fn ent_pc=5 n_params=3 variadic=false locals=0
     v43  VecInsert { vec=v41, value=v42, off=24, kind=I64, bytes=32 } -> d0
     v44  VecSplat { value=v3, kind=I32, bytes=32 }        -> d1
     v45  VecBinop { op=Add, lane=I32, bytes=32, lhs=v44, rhs=v43 } -> d0
-    v46  VecConst { imm=8, kind=I32, bytes=32 }           -> d1
-    v47  VecConst { imm=5, kind=I32, bytes=32 }           -> d2
-    v48  VecConst { imm=11, kind=I32, bytes=32 }          -> d3
+    v46  VecConst { lane=0x8, width=4, bytes=32 }         -> -
+    v47  VecConst { lane=0x5, width=4, bytes=32 }         -> -
+    v48  VecConst { lane=0xb, width=4, bytes=32 }         -> -
     terminator Jmp(b3)
   block 3  start_pc=0
     v49  Phi { incoming=[b2:v36, b5:v56], kind=I64 }      -> x0
     v50  Phi { incoming=[b2:v45, b5:v55], kind=V256 }     -> d0
-    v51  SimdVal { op=__builtin_ia32_pmulld256, imm=None, args=[v50, v47] } -> d4
-    v52  VecBinop { op=Add, lane=I32, bytes=32, lhs=v51, rhs=v48 } -> d4
+    v51  SimdVal { op=__builtin_ia32_pmulld256, imm=None, args=[v50, v47] } -> d1
+    v52  VecBinop { op=Add, lane=I32, bytes=32, lhs=v51, rhs=v48 } -> d1
     v53  Binop { op=add, lhs=v1, rhs=v49 }                -> x9
     v54  Store { addr=v53, disp=0, value=v52, kind=V256, align=4 } -> -
     v55  VecBinop { op=Add, lane=I32, bytes=32, lhs=v50, rhs=v46 } -> d0
@@ -558,18 +558,18 @@ fn ent_pc=6 n_params=2 variadic=false locals=0
   block 2  start_pc=0
     v32  BinopI { op=and, lhs=v3, rhs_imm=-32 }           -> x0
     v33  Imm(0)                                           -> x1
-    v34  VecConst { imm=0, kind=I8, bytes=32 }            -> d2
-    v35  VecConst { imm=1, kind=I8, bytes=32 }            -> d3
-    v36  VecConst { imm=0, kind=I64, bytes=32 }           -> d1
+    v34  VecConst { lane=0x0, width=1, bytes=32 }         -> d2
+    v35  VecConst { lane=0x1, width=1, bytes=32 }         -> -
+    v36  VecConst { lane=0x0, width=1, bytes=32 }         -> d1
     terminator Jmp(b3)
   block 3  start_pc=0
     v37  Phi { incoming=[b2:v33, b5:v45], kind=I64 }      -> x1
     v38  Phi { incoming=[b2:v36, b5:v44], kind=V256 }     -> d0
     v39  Binop { op=add, lhs=v1, rhs=v37 }                -> x2
-    v40  Load { addr=v39, disp=0, kind=V256, align=1 }    -> d4
-    v41  SimdVal { op=__builtin_ia32_pcmpeqb256, imm=None, args=[v40, v34] } -> d4
-    v42  VecBinop { op=And, lane=I8, bytes=32, lhs=v41, rhs=v35 } -> d4
-    v43  SimdVal { op=__builtin_ia32_psadbw256, imm=None, args=[v42, v36] } -> d4
+    v40  Load { addr=v39, disp=0, kind=V256, align=1 }    -> d3
+    v41  SimdVal { op=__builtin_ia32_pcmpeqb256, imm=None, args=[v40, v34] } -> d3
+    v42  VecBinop { op=And, lane=I8, bytes=32, lhs=v41, rhs=v35 } -> d3
+    v43  SimdVal { op=__builtin_ia32_psadbw256, imm=None, args=[v42, v36] } -> d3
     v44  VecBinop { op=Add, lane=I64, bytes=32, lhs=v38, rhs=v43 } -> d0
     v45  BinopI { op=add, lhs=v37, rhs_imm=32 }           -> x1
     terminator Jmp(b4)
@@ -639,7 +639,7 @@ fn ent_pc=7 n_params=3 variadic=false locals=0
   block 2  start_pc=0
     v28  BinopI { op=and, lhs=v3, rhs_imm=-32 }           -> x0
     v29  Imm(0)                                           -> x1
-    v30  VecConst { imm=0, kind=I64, bytes=32 }           -> d1
+    v30  VecConst { lane=0x0, width=1, bytes=32 }         -> d1
     terminator Jmp(b3)
   block 3  start_pc=0
     v31  Phi { incoming=[b2:v29, b5:v37], kind=I64 }      -> x1
@@ -772,28 +772,28 @@ fn ent_pc=9 n_params=0 variadic=false locals=349
     v771 LocalAddr(-111)                                  -> x2
     v772 LocalAddr(-77)                                   -> x6
     v773 Imm(0)                                           -> x1
-    v774 VecConst { imm=4294967296, kind=I64, bytes=32 }  -> d0
+    v774 VecConst { lane=0x100000000, width=8, bytes=32 } -> d0
     v775 Imm(12884901890)                                 -> x7
     v776 VecInsert { vec=v774, value=v775, off=8, kind=I64, bytes=32 } -> d0
     v777 Imm(21474836484)                                 -> x7
     v778 VecInsert { vec=v776, value=v777, off=16, kind=I64, bytes=32 } -> d0
     v779 Imm(30064771078)                                 -> x7
     v780 VecInsert { vec=v778, value=v779, off=24, kind=I64, bytes=32 } -> d0
-    v781 VecConst { imm=8, kind=I32, bytes=32 }           -> d1
-    v782 VecConst { imm=19, kind=I32, bytes=32 }          -> d2
-    v783 VecConst { imm=400, kind=I32, bytes=32 }         -> d3
-    v784 VecConst { imm=1, kind=I32, bytes=32 }           -> d4
-    v785 VecConst { imm=2654435769, kind=I32, bytes=32 }  -> d5
+    v781 VecConst { lane=0x8, width=4, bytes=32 }         -> -
+    v782 VecConst { lane=0x13, width=4, bytes=32 }        -> -
+    v783 VecConst { lane=0x190, width=4, bytes=32 }       -> -
+    v784 VecConst { lane=0x1, width=4, bytes=32 }         -> -
+    v785 VecConst { lane=0x9e3779b9, width=4, bytes=32 }  -> -
     terminator Jmp(b3)
   block 3  start_pc=0
     v786 Phi { incoming=[b2:v773, b5:v797], kind=I64 }    -> x1
     v787 Phi { incoming=[b2:v780, b5:v796], kind=V256 }   -> d0
-    v788 SimdVal { op=__builtin_ia32_pmulld256, imm=None, args=[v787, v782] } -> d6
-    v789 VecBinop { op=Sub, lane=I32, bytes=32, lhs=v788, rhs=v783 } -> d6
+    v788 SimdVal { op=__builtin_ia32_pmulld256, imm=None, args=[v787, v782] } -> d1
+    v789 VecBinop { op=Sub, lane=I32, bytes=32, lhs=v788, rhs=v783 } -> d1
     v790 Binop { op=add, lhs=v771, rhs=v786 }             -> x7
     v791 Store { addr=v790, disp=0, value=v789, kind=V256, align=4 } -> -
-    v792 VecBinop { op=Add, lane=I32, bytes=32, lhs=v787, rhs=v784 } -> d6
-    v793 SimdVal { op=__builtin_ia32_pmulld256, imm=None, args=[v792, v785] } -> d6
+    v792 VecBinop { op=Add, lane=I32, bytes=32, lhs=v787, rhs=v784 } -> d1
+    v793 SimdVal { op=__builtin_ia32_pmulld256, imm=None, args=[v792, v785] } -> d1
     v794 Binop { op=add, lhs=v772, rhs=v786 }             -> x7
     v795 Store { addr=v794, disp=0, value=v793, kind=V256, align=4 } -> -
     v796 VecBinop { op=Add, lane=I32, bytes=32, lhs=v787, rhs=v781 } -> d0
@@ -1386,20 +1386,20 @@ fn ent_pc=9 n_params=0 variadic=false locals=349
     v800 Imm(256)                                         -> -
     v801 LocalAddr(-143)                                  -> x1
     v802 Imm(0)                                           -> x0
-    v803 VecConst { imm=4294967296, kind=I64, bytes=16 }  -> d0
-    v804 Imm(12884901890)                                 -> x2
-    v805 VecInsert { vec=v803, value=v804, off=8, kind=I64, bytes=16 } -> d0
-    v806 VecConst { imm=4, kind=I32, bytes=16 }           -> d1
-    v807 Imm(-4616189618054758400)                        -> d2
-    v808 VecSplat { value=v807, kind=F64, bytes=32 }      -> d2
-    v809 Imm(4589168020290535424)                         -> d3
-    v810 VecSplat { value=v809, kind=F64, bytes=32 }      -> d3
+    v803 VecConst { lane=0x100000000, width=8, bytes=16 } -> -
+    v804 Imm(12884901890)                                 -> -
+    v805 VecConst { low=0x100000000, high=0x300000002, bytes=16 } -> d0
+    v806 VecConst { lane=0x4, width=4, bytes=16 }         -> -
+    v807 Imm(-4616189618054758400)                        -> d1
+    v808 VecSplat { value=v807, kind=F64, bytes=32 }      -> d1
+    v809 Imm(4589168020290535424)                         -> d2
+    v810 VecSplat { value=v809, kind=F64, bytes=32 }      -> d2
     terminator Jmp(b65)
   block 65  start_pc=0
     v811 Phi { incoming=[b64:v802, b67:v818], kind=I64 }  -> x0
     v812 Phi { incoming=[b64:v805, b67:v817], kind=V128 } -> d0
-    v813 SimdVal { op=__builtin_ia32_cvtdq2pd256, imm=None, args=[v812] } -> d4
-    v814 SimdVal { op=__builtin_ia32_vfmadd231pd256, imm=None, args=[v808, v813, v810] } -> d5
+    v813 SimdVal { op=__builtin_ia32_cvtdq2pd256, imm=None, args=[v812] } -> d3
+    v814 SimdVal { op=__builtin_ia32_vfmadd231pd256, imm=None, args=[v808, v813, v810] } -> d4
     v815 Binop { op=add, lhs=v801, rhs=v811 }             -> x2
     v816 Store { addr=v815, disp=0, value=v814, kind=V256, align=8 } -> -
     v817 VecBinop { op=Add, lane=I32, bytes=16, lhs=v812, rhs=v806 } -> d0

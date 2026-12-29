@@ -14,117 +14,62 @@ Disassembly of section .text:
                	brk	#0x1
 
 <ops_s8x32>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x40
-               	mov	x3, sp
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x3]
-               	ldp	x16, x17, [x1, #0x10]
-               	stp	x16, x17, [x3, #0x10]
-               	add	x1, sp, #0x20
-               	ldp	x16, x17, [x2]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x2, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldr	q0, [sp]
-               	ldr	q1, [x2]
-               	add	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [x2, #0x10]
-               	add	v1.16b, v1.16b, v2.16b
-               	str	q0, [x0]
-               	str	q1, [x0, #0x10]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	sub	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	sub	v1.16b, v1.16b, v2.16b
-               	str	q0, [x0, #0x20]
-               	str	q1, [x0, #0x30]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	mul	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	mul	v1.16b, v1.16b, v2.16b
-               	str	q0, [x0, #0x40]
-               	str	q1, [x0, #0x50]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	and	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	and	v1.16b, v1.16b, v2.16b
-               	str	q0, [x0, #0x60]
-               	str	q1, [x0, #0x70]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	orr	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	orr	v1.16b, v1.16b, v2.16b
-               	str	q0, [x0, #0x80]
-               	str	q1, [x0, #0x90]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	eor	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	eor	v1.16b, v1.16b, v2.16b
-               	str	q0, [x0, #0xa0]
-               	str	q1, [x0, #0xb0]
-               	ldr	q0, [sp]
-               	neg	v0.16b, v0.16b
-               	ldr	q1, [sp, #0x10]
-               	neg	v1.16b, v1.16b
-               	str	q0, [x0, #0xc0]
-               	str	q1, [x0, #0xd0]
-               	ldr	q0, [sp]
-               	mvn	v0.16b, v0.16b
-               	ldr	q1, [sp, #0x10]
-               	mvn	v1.16b, v1.16b
-               	str	q0, [x0, #0xe0]
-               	str	q1, [x0, #0xf0]
-               	ldr	q0, [sp]
-               	shl	v0.16b, v0.16b, #0x3
-               	ldr	q1, [sp, #0x10]
-               	shl	v1.16b, v1.16b, #0x3
-               	str	q0, [x0, #0x100]
-               	str	q1, [x0, #0x110]
-               	ldr	q0, [sp]
-               	sshr	v0.16b, v0.16b, #0x5
-               	ldr	q1, [sp, #0x10]
-               	sshr	v1.16b, v1.16b, #0x5
-               	str	q0, [x0, #0x120]
-               	str	q1, [x0, #0x130]
-               	ldr	q0, [sp, #0x20]
-               	ldr	q1, [sp]
-               	cmgt	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x30]
-               	ldr	q2, [sp, #0x10]
-               	cmgt	v1.16b, v1.16b, v2.16b
-               	str	q0, [x0, #0x140]
-               	str	q1, [x0, #0x150]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	cmge	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	cmge	v1.16b, v1.16b, v2.16b
-               	str	q0, [x0, #0x160]
-               	str	q1, [x0, #0x170]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	cmeq	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	cmeq	v1.16b, v1.16b, v2.16b
+               	ldr	q0, [x1]
+               	ldr	q1, [x1, #0x10]
+               	ldr	q2, [x2]
+               	ldr	q3, [x2, #0x10]
+               	add	v4.16b, v0.16b, v2.16b
+               	add	v5.16b, v1.16b, v3.16b
+               	str	q4, [x0]
+               	str	q5, [x0, #0x10]
+               	sub	v4.16b, v0.16b, v2.16b
+               	sub	v5.16b, v1.16b, v3.16b
+               	str	q4, [x0, #0x20]
+               	str	q5, [x0, #0x30]
+               	mul	v4.16b, v0.16b, v2.16b
+               	mul	v5.16b, v1.16b, v3.16b
+               	str	q4, [x0, #0x40]
+               	str	q5, [x0, #0x50]
+               	and	v4.16b, v0.16b, v2.16b
+               	and	v5.16b, v1.16b, v3.16b
+               	str	q4, [x0, #0x60]
+               	str	q5, [x0, #0x70]
+               	orr	v4.16b, v0.16b, v2.16b
+               	orr	v5.16b, v1.16b, v3.16b
+               	str	q4, [x0, #0x80]
+               	str	q5, [x0, #0x90]
+               	eor	v4.16b, v0.16b, v2.16b
+               	eor	v5.16b, v1.16b, v3.16b
+               	str	q4, [x0, #0xa0]
+               	str	q5, [x0, #0xb0]
+               	neg	v4.16b, v0.16b
+               	neg	v5.16b, v1.16b
+               	str	q4, [x0, #0xc0]
+               	str	q5, [x0, #0xd0]
+               	mvn	v4.16b, v0.16b
+               	mvn	v5.16b, v1.16b
+               	str	q4, [x0, #0xe0]
+               	str	q5, [x0, #0xf0]
+               	shl	v4.16b, v0.16b, #0x3
+               	shl	v5.16b, v1.16b, #0x3
+               	str	q4, [x0, #0x100]
+               	str	q5, [x0, #0x110]
+               	sshr	v4.16b, v0.16b, #0x5
+               	sshr	v5.16b, v1.16b, #0x5
+               	str	q4, [x0, #0x120]
+               	str	q5, [x0, #0x130]
+               	cmgt	v4.16b, v2.16b, v0.16b
+               	cmgt	v5.16b, v3.16b, v1.16b
+               	str	q4, [x0, #0x140]
+               	str	q5, [x0, #0x150]
+               	cmge	v4.16b, v0.16b, v2.16b
+               	cmge	v5.16b, v1.16b, v3.16b
+               	str	q4, [x0, #0x160]
+               	str	q5, [x0, #0x170]
+               	cmeq	v0.16b, v0.16b, v2.16b
+               	cmeq	v1.16b, v1.16b, v3.16b
                	str	q0, [x0, #0x180]
                	str	q1, [x0, #0x190]
-               	add	sp, sp, #0x40
-               	ldp	x29, x30, [sp], #0x10
                	ret
 
 <check_s8x32>:
@@ -326,221 +271,118 @@ Disassembly of section .text:
                	b	<addr>
 
 <ops_u8x64>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x80
-               	mov	x3, sp
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x3]
-               	ldp	x16, x17, [x1, #0x10]
-               	stp	x16, x17, [x3, #0x10]
-               	ldp	x16, x17, [x1, #0x20]
-               	stp	x16, x17, [x3, #0x20]
-               	ldp	x16, x17, [x1, #0x30]
-               	stp	x16, x17, [x3, #0x30]
-               	add	x1, sp, #0x40
-               	ldp	x16, x17, [x2]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x2, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldp	x16, x17, [x2, #0x20]
-               	stp	x16, x17, [x1, #0x20]
-               	ldp	x16, x17, [x2, #0x30]
-               	stp	x16, x17, [x1, #0x30]
-               	ldr	q0, [sp]
-               	ldr	q1, [x2]
-               	add	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [x2, #0x10]
-               	add	v1.16b, v1.16b, v2.16b
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [x2, #0x20]
-               	add	v2.16b, v2.16b, v3.16b
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [x2, #0x30]
-               	add	v3.16b, v3.16b, v4.16b
-               	str	q0, [x0]
-               	str	q1, [x0, #0x10]
-               	str	q2, [x0, #0x20]
-               	str	q3, [x0, #0x30]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	sub	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	sub	v1.16b, v1.16b, v2.16b
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	sub	v2.16b, v2.16b, v3.16b
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	sub	v3.16b, v3.16b, v4.16b
-               	str	q0, [x0, #0x40]
-               	str	q1, [x0, #0x50]
-               	str	q2, [x0, #0x60]
-               	str	q3, [x0, #0x70]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	mul	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	mul	v1.16b, v1.16b, v2.16b
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	mul	v2.16b, v2.16b, v3.16b
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	mul	v3.16b, v3.16b, v4.16b
-               	str	q0, [x0, #0x80]
-               	str	q1, [x0, #0x90]
-               	str	q2, [x0, #0xa0]
-               	str	q3, [x0, #0xb0]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	and	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	and	v1.16b, v1.16b, v2.16b
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	and	v2.16b, v2.16b, v3.16b
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	and	v3.16b, v3.16b, v4.16b
-               	str	q0, [x0, #0xc0]
-               	str	q1, [x0, #0xd0]
-               	str	q2, [x0, #0xe0]
-               	str	q3, [x0, #0xf0]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	orr	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	orr	v1.16b, v1.16b, v2.16b
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	orr	v2.16b, v2.16b, v3.16b
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	orr	v3.16b, v3.16b, v4.16b
-               	str	q0, [x0, #0x100]
-               	str	q1, [x0, #0x110]
-               	str	q2, [x0, #0x120]
-               	str	q3, [x0, #0x130]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	eor	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	eor	v1.16b, v1.16b, v2.16b
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	eor	v2.16b, v2.16b, v3.16b
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	eor	v3.16b, v3.16b, v4.16b
-               	str	q0, [x0, #0x140]
-               	str	q1, [x0, #0x150]
-               	str	q2, [x0, #0x160]
-               	str	q3, [x0, #0x170]
-               	ldr	q0, [sp]
-               	neg	v0.16b, v0.16b
-               	ldr	q1, [sp, #0x10]
-               	neg	v1.16b, v1.16b
-               	ldr	q2, [sp, #0x20]
-               	neg	v2.16b, v2.16b
-               	ldr	q3, [sp, #0x30]
-               	neg	v3.16b, v3.16b
-               	str	q0, [x0, #0x180]
-               	str	q1, [x0, #0x190]
-               	str	q2, [x0, #0x1a0]
-               	str	q3, [x0, #0x1b0]
-               	ldr	q0, [sp]
-               	mvn	v0.16b, v0.16b
-               	ldr	q1, [sp, #0x10]
-               	mvn	v1.16b, v1.16b
-               	ldr	q2, [sp, #0x20]
-               	mvn	v2.16b, v2.16b
-               	ldr	q3, [sp, #0x30]
-               	mvn	v3.16b, v3.16b
-               	str	q0, [x0, #0x1c0]
-               	str	q1, [x0, #0x1d0]
-               	str	q2, [x0, #0x1e0]
-               	str	q3, [x0, #0x1f0]
-               	ldr	q0, [sp]
-               	shl	v0.16b, v0.16b, #0x3
-               	ldr	q1, [sp, #0x10]
-               	shl	v1.16b, v1.16b, #0x3
-               	ldr	q2, [sp, #0x20]
-               	shl	v2.16b, v2.16b, #0x3
-               	ldr	q3, [sp, #0x30]
-               	shl	v3.16b, v3.16b, #0x3
-               	str	q0, [x0, #0x200]
-               	str	q1, [x0, #0x210]
-               	str	q2, [x0, #0x220]
-               	str	q3, [x0, #0x230]
-               	ldr	q0, [sp]
-               	ushr	v0.16b, v0.16b, #0x5
-               	ldr	q1, [sp, #0x10]
-               	ushr	v1.16b, v1.16b, #0x5
-               	ldr	q2, [sp, #0x20]
-               	ushr	v2.16b, v2.16b, #0x5
-               	ldr	q3, [sp, #0x30]
-               	ushr	v3.16b, v3.16b, #0x5
-               	str	q0, [x0, #0x240]
-               	str	q1, [x0, #0x250]
-               	str	q2, [x0, #0x260]
-               	str	q3, [x0, #0x270]
-               	ldr	q0, [sp, #0x40]
-               	ldr	q1, [sp]
-               	cmhi	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x50]
-               	ldr	q2, [sp, #0x10]
-               	cmhi	v1.16b, v1.16b, v2.16b
-               	ldr	q2, [sp, #0x60]
-               	ldr	q3, [sp, #0x20]
-               	cmhi	v2.16b, v2.16b, v3.16b
-               	ldr	q3, [sp, #0x70]
-               	ldr	q4, [sp, #0x30]
-               	cmhi	v3.16b, v3.16b, v4.16b
-               	str	q0, [x0, #0x280]
-               	str	q1, [x0, #0x290]
-               	str	q2, [x0, #0x2a0]
-               	str	q3, [x0, #0x2b0]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	cmhs	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	cmhs	v1.16b, v1.16b, v2.16b
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	cmhs	v2.16b, v2.16b, v3.16b
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	cmhs	v3.16b, v3.16b, v4.16b
-               	str	q0, [x0, #0x2c0]
-               	str	q1, [x0, #0x2d0]
-               	str	q2, [x0, #0x2e0]
-               	str	q3, [x0, #0x2f0]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	cmeq	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	cmeq	v1.16b, v1.16b, v2.16b
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	cmeq	v2.16b, v2.16b, v3.16b
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	cmeq	v3.16b, v3.16b, v4.16b
+               	ldr	q0, [x1]
+               	ldr	q1, [x1, #0x10]
+               	ldr	q2, [x1, #0x20]
+               	ldr	q3, [x1, #0x30]
+               	ldr	q4, [x2]
+               	ldr	q5, [x2, #0x10]
+               	ldr	q6, [x2, #0x20]
+               	ldr	q7, [x2, #0x30]
+               	add	v19.16b, v0.16b, v4.16b
+               	add	v20.16b, v1.16b, v5.16b
+               	add	v21.16b, v2.16b, v6.16b
+               	add	v22.16b, v3.16b, v7.16b
+               	str	q19, [x0]
+               	str	q20, [x0, #0x10]
+               	str	q21, [x0, #0x20]
+               	str	q22, [x0, #0x30]
+               	sub	v19.16b, v0.16b, v4.16b
+               	sub	v20.16b, v1.16b, v5.16b
+               	sub	v21.16b, v2.16b, v6.16b
+               	sub	v22.16b, v3.16b, v7.16b
+               	str	q19, [x0, #0x40]
+               	str	q20, [x0, #0x50]
+               	str	q21, [x0, #0x60]
+               	str	q22, [x0, #0x70]
+               	mul	v19.16b, v0.16b, v4.16b
+               	mul	v20.16b, v1.16b, v5.16b
+               	mul	v21.16b, v2.16b, v6.16b
+               	mul	v22.16b, v3.16b, v7.16b
+               	str	q19, [x0, #0x80]
+               	str	q20, [x0, #0x90]
+               	str	q21, [x0, #0xa0]
+               	str	q22, [x0, #0xb0]
+               	and	v19.16b, v0.16b, v4.16b
+               	and	v20.16b, v1.16b, v5.16b
+               	and	v21.16b, v2.16b, v6.16b
+               	and	v22.16b, v3.16b, v7.16b
+               	str	q19, [x0, #0xc0]
+               	str	q20, [x0, #0xd0]
+               	str	q21, [x0, #0xe0]
+               	str	q22, [x0, #0xf0]
+               	orr	v19.16b, v0.16b, v4.16b
+               	orr	v20.16b, v1.16b, v5.16b
+               	orr	v21.16b, v2.16b, v6.16b
+               	orr	v22.16b, v3.16b, v7.16b
+               	str	q19, [x0, #0x100]
+               	str	q20, [x0, #0x110]
+               	str	q21, [x0, #0x120]
+               	str	q22, [x0, #0x130]
+               	eor	v19.16b, v0.16b, v4.16b
+               	eor	v20.16b, v1.16b, v5.16b
+               	eor	v21.16b, v2.16b, v6.16b
+               	eor	v22.16b, v3.16b, v7.16b
+               	str	q19, [x0, #0x140]
+               	str	q20, [x0, #0x150]
+               	str	q21, [x0, #0x160]
+               	str	q22, [x0, #0x170]
+               	neg	v19.16b, v0.16b
+               	neg	v20.16b, v1.16b
+               	neg	v21.16b, v2.16b
+               	neg	v22.16b, v3.16b
+               	str	q19, [x0, #0x180]
+               	str	q20, [x0, #0x190]
+               	str	q21, [x0, #0x1a0]
+               	str	q22, [x0, #0x1b0]
+               	mvn	v19.16b, v0.16b
+               	mvn	v20.16b, v1.16b
+               	mvn	v21.16b, v2.16b
+               	mvn	v22.16b, v3.16b
+               	str	q19, [x0, #0x1c0]
+               	str	q20, [x0, #0x1d0]
+               	str	q21, [x0, #0x1e0]
+               	str	q22, [x0, #0x1f0]
+               	shl	v19.16b, v0.16b, #0x3
+               	shl	v20.16b, v1.16b, #0x3
+               	shl	v21.16b, v2.16b, #0x3
+               	shl	v22.16b, v3.16b, #0x3
+               	str	q19, [x0, #0x200]
+               	str	q20, [x0, #0x210]
+               	str	q21, [x0, #0x220]
+               	str	q22, [x0, #0x230]
+               	ushr	v19.16b, v0.16b, #0x5
+               	ushr	v20.16b, v1.16b, #0x5
+               	ushr	v21.16b, v2.16b, #0x5
+               	ushr	v22.16b, v3.16b, #0x5
+               	str	q19, [x0, #0x240]
+               	str	q20, [x0, #0x250]
+               	str	q21, [x0, #0x260]
+               	str	q22, [x0, #0x270]
+               	cmhi	v19.16b, v4.16b, v0.16b
+               	cmhi	v20.16b, v5.16b, v1.16b
+               	cmhi	v21.16b, v6.16b, v2.16b
+               	cmhi	v22.16b, v7.16b, v3.16b
+               	str	q19, [x0, #0x280]
+               	str	q20, [x0, #0x290]
+               	str	q21, [x0, #0x2a0]
+               	str	q22, [x0, #0x2b0]
+               	cmhs	v19.16b, v0.16b, v4.16b
+               	cmhs	v20.16b, v1.16b, v5.16b
+               	cmhs	v21.16b, v2.16b, v6.16b
+               	cmhs	v22.16b, v3.16b, v7.16b
+               	str	q19, [x0, #0x2c0]
+               	str	q20, [x0, #0x2d0]
+               	str	q21, [x0, #0x2e0]
+               	str	q22, [x0, #0x2f0]
+               	cmeq	v0.16b, v0.16b, v4.16b
+               	cmeq	v1.16b, v1.16b, v5.16b
+               	cmeq	v2.16b, v2.16b, v6.16b
+               	cmeq	v3.16b, v3.16b, v7.16b
                	str	q0, [x0, #0x300]
                	str	q1, [x0, #0x310]
                	str	q2, [x0, #0x320]
                	str	q3, [x0, #0x330]
-               	add	sp, sp, #0x80
-               	ldp	x29, x30, [sp], #0x10
                	ret
 
 <check_u8x64>:
@@ -743,117 +585,62 @@ Disassembly of section .text:
                	b	<addr>
 
 <ops_u16x16>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x40
-               	mov	x3, sp
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x3]
-               	ldp	x16, x17, [x1, #0x10]
-               	stp	x16, x17, [x3, #0x10]
-               	add	x1, sp, #0x20
-               	ldp	x16, x17, [x2]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x2, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldr	q0, [sp]
-               	ldr	q1, [x2]
-               	add	v0.8h, v0.8h, v1.8h
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [x2, #0x10]
-               	add	v1.8h, v1.8h, v2.8h
-               	str	q0, [x0]
-               	str	q1, [x0, #0x10]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	sub	v0.8h, v0.8h, v1.8h
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	sub	v1.8h, v1.8h, v2.8h
-               	str	q0, [x0, #0x20]
-               	str	q1, [x0, #0x30]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	mul	v0.8h, v0.8h, v1.8h
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	mul	v1.8h, v1.8h, v2.8h
-               	str	q0, [x0, #0x40]
-               	str	q1, [x0, #0x50]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	and	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	and	v1.16b, v1.16b, v2.16b
-               	str	q0, [x0, #0x60]
-               	str	q1, [x0, #0x70]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	orr	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	orr	v1.16b, v1.16b, v2.16b
-               	str	q0, [x0, #0x80]
-               	str	q1, [x0, #0x90]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	eor	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	eor	v1.16b, v1.16b, v2.16b
-               	str	q0, [x0, #0xa0]
-               	str	q1, [x0, #0xb0]
-               	ldr	q0, [sp]
-               	neg	v0.8h, v0.8h
-               	ldr	q1, [sp, #0x10]
-               	neg	v1.8h, v1.8h
-               	str	q0, [x0, #0xc0]
-               	str	q1, [x0, #0xd0]
-               	ldr	q0, [sp]
-               	mvn	v0.16b, v0.16b
-               	ldr	q1, [sp, #0x10]
-               	mvn	v1.16b, v1.16b
-               	str	q0, [x0, #0xe0]
-               	str	q1, [x0, #0xf0]
-               	ldr	q0, [sp]
-               	shl	v0.8h, v0.8h, #0x3
-               	ldr	q1, [sp, #0x10]
-               	shl	v1.8h, v1.8h, #0x3
-               	str	q0, [x0, #0x100]
-               	str	q1, [x0, #0x110]
-               	ldr	q0, [sp]
-               	ushr	v0.8h, v0.8h, #0x5
-               	ldr	q1, [sp, #0x10]
-               	ushr	v1.8h, v1.8h, #0x5
-               	str	q0, [x0, #0x120]
-               	str	q1, [x0, #0x130]
-               	ldr	q0, [sp, #0x20]
-               	ldr	q1, [sp]
-               	cmhi	v0.8h, v0.8h, v1.8h
-               	ldr	q1, [sp, #0x30]
-               	ldr	q2, [sp, #0x10]
-               	cmhi	v1.8h, v1.8h, v2.8h
-               	str	q0, [x0, #0x140]
-               	str	q1, [x0, #0x150]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	cmhs	v0.8h, v0.8h, v1.8h
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	cmhs	v1.8h, v1.8h, v2.8h
-               	str	q0, [x0, #0x160]
-               	str	q1, [x0, #0x170]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	cmeq	v0.8h, v0.8h, v1.8h
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	cmeq	v1.8h, v1.8h, v2.8h
+               	ldr	q0, [x1]
+               	ldr	q1, [x1, #0x10]
+               	ldr	q2, [x2]
+               	ldr	q3, [x2, #0x10]
+               	add	v4.8h, v0.8h, v2.8h
+               	add	v5.8h, v1.8h, v3.8h
+               	str	q4, [x0]
+               	str	q5, [x0, #0x10]
+               	sub	v4.8h, v0.8h, v2.8h
+               	sub	v5.8h, v1.8h, v3.8h
+               	str	q4, [x0, #0x20]
+               	str	q5, [x0, #0x30]
+               	mul	v4.8h, v0.8h, v2.8h
+               	mul	v5.8h, v1.8h, v3.8h
+               	str	q4, [x0, #0x40]
+               	str	q5, [x0, #0x50]
+               	and	v4.16b, v0.16b, v2.16b
+               	and	v5.16b, v1.16b, v3.16b
+               	str	q4, [x0, #0x60]
+               	str	q5, [x0, #0x70]
+               	orr	v4.16b, v0.16b, v2.16b
+               	orr	v5.16b, v1.16b, v3.16b
+               	str	q4, [x0, #0x80]
+               	str	q5, [x0, #0x90]
+               	eor	v4.16b, v0.16b, v2.16b
+               	eor	v5.16b, v1.16b, v3.16b
+               	str	q4, [x0, #0xa0]
+               	str	q5, [x0, #0xb0]
+               	neg	v4.8h, v0.8h
+               	neg	v5.8h, v1.8h
+               	str	q4, [x0, #0xc0]
+               	str	q5, [x0, #0xd0]
+               	mvn	v4.16b, v0.16b
+               	mvn	v5.16b, v1.16b
+               	str	q4, [x0, #0xe0]
+               	str	q5, [x0, #0xf0]
+               	shl	v4.8h, v0.8h, #0x3
+               	shl	v5.8h, v1.8h, #0x3
+               	str	q4, [x0, #0x100]
+               	str	q5, [x0, #0x110]
+               	ushr	v4.8h, v0.8h, #0x5
+               	ushr	v5.8h, v1.8h, #0x5
+               	str	q4, [x0, #0x120]
+               	str	q5, [x0, #0x130]
+               	cmhi	v4.8h, v2.8h, v0.8h
+               	cmhi	v5.8h, v3.8h, v1.8h
+               	str	q4, [x0, #0x140]
+               	str	q5, [x0, #0x150]
+               	cmhs	v4.8h, v0.8h, v2.8h
+               	cmhs	v5.8h, v1.8h, v3.8h
+               	str	q4, [x0, #0x160]
+               	str	q5, [x0, #0x170]
+               	cmeq	v0.8h, v0.8h, v2.8h
+               	cmeq	v1.8h, v1.8h, v3.8h
                	str	q0, [x0, #0x180]
                	str	q1, [x0, #0x190]
-               	add	sp, sp, #0x40
-               	ldp	x29, x30, [sp], #0x10
                	ret
 
 <check_u16x16>:
@@ -1056,221 +843,118 @@ Disassembly of section .text:
                	b	<addr>
 
 <ops_s16x32>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x80
-               	mov	x3, sp
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x3]
-               	ldp	x16, x17, [x1, #0x10]
-               	stp	x16, x17, [x3, #0x10]
-               	ldp	x16, x17, [x1, #0x20]
-               	stp	x16, x17, [x3, #0x20]
-               	ldp	x16, x17, [x1, #0x30]
-               	stp	x16, x17, [x3, #0x30]
-               	add	x1, sp, #0x40
-               	ldp	x16, x17, [x2]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x2, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldp	x16, x17, [x2, #0x20]
-               	stp	x16, x17, [x1, #0x20]
-               	ldp	x16, x17, [x2, #0x30]
-               	stp	x16, x17, [x1, #0x30]
-               	ldr	q0, [sp]
-               	ldr	q1, [x2]
-               	add	v0.8h, v0.8h, v1.8h
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [x2, #0x10]
-               	add	v1.8h, v1.8h, v2.8h
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [x2, #0x20]
-               	add	v2.8h, v2.8h, v3.8h
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [x2, #0x30]
-               	add	v3.8h, v3.8h, v4.8h
-               	str	q0, [x0]
-               	str	q1, [x0, #0x10]
-               	str	q2, [x0, #0x20]
-               	str	q3, [x0, #0x30]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	sub	v0.8h, v0.8h, v1.8h
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	sub	v1.8h, v1.8h, v2.8h
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	sub	v2.8h, v2.8h, v3.8h
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	sub	v3.8h, v3.8h, v4.8h
-               	str	q0, [x0, #0x40]
-               	str	q1, [x0, #0x50]
-               	str	q2, [x0, #0x60]
-               	str	q3, [x0, #0x70]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	mul	v0.8h, v0.8h, v1.8h
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	mul	v1.8h, v1.8h, v2.8h
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	mul	v2.8h, v2.8h, v3.8h
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	mul	v3.8h, v3.8h, v4.8h
-               	str	q0, [x0, #0x80]
-               	str	q1, [x0, #0x90]
-               	str	q2, [x0, #0xa0]
-               	str	q3, [x0, #0xb0]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	and	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	and	v1.16b, v1.16b, v2.16b
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	and	v2.16b, v2.16b, v3.16b
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	and	v3.16b, v3.16b, v4.16b
-               	str	q0, [x0, #0xc0]
-               	str	q1, [x0, #0xd0]
-               	str	q2, [x0, #0xe0]
-               	str	q3, [x0, #0xf0]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	orr	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	orr	v1.16b, v1.16b, v2.16b
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	orr	v2.16b, v2.16b, v3.16b
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	orr	v3.16b, v3.16b, v4.16b
-               	str	q0, [x0, #0x100]
-               	str	q1, [x0, #0x110]
-               	str	q2, [x0, #0x120]
-               	str	q3, [x0, #0x130]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	eor	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	eor	v1.16b, v1.16b, v2.16b
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	eor	v2.16b, v2.16b, v3.16b
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	eor	v3.16b, v3.16b, v4.16b
-               	str	q0, [x0, #0x140]
-               	str	q1, [x0, #0x150]
-               	str	q2, [x0, #0x160]
-               	str	q3, [x0, #0x170]
-               	ldr	q0, [sp]
-               	neg	v0.8h, v0.8h
-               	ldr	q1, [sp, #0x10]
-               	neg	v1.8h, v1.8h
-               	ldr	q2, [sp, #0x20]
-               	neg	v2.8h, v2.8h
-               	ldr	q3, [sp, #0x30]
-               	neg	v3.8h, v3.8h
-               	str	q0, [x0, #0x180]
-               	str	q1, [x0, #0x190]
-               	str	q2, [x0, #0x1a0]
-               	str	q3, [x0, #0x1b0]
-               	ldr	q0, [sp]
-               	mvn	v0.16b, v0.16b
-               	ldr	q1, [sp, #0x10]
-               	mvn	v1.16b, v1.16b
-               	ldr	q2, [sp, #0x20]
-               	mvn	v2.16b, v2.16b
-               	ldr	q3, [sp, #0x30]
-               	mvn	v3.16b, v3.16b
-               	str	q0, [x0, #0x1c0]
-               	str	q1, [x0, #0x1d0]
-               	str	q2, [x0, #0x1e0]
-               	str	q3, [x0, #0x1f0]
-               	ldr	q0, [sp]
-               	shl	v0.8h, v0.8h, #0x3
-               	ldr	q1, [sp, #0x10]
-               	shl	v1.8h, v1.8h, #0x3
-               	ldr	q2, [sp, #0x20]
-               	shl	v2.8h, v2.8h, #0x3
-               	ldr	q3, [sp, #0x30]
-               	shl	v3.8h, v3.8h, #0x3
-               	str	q0, [x0, #0x200]
-               	str	q1, [x0, #0x210]
-               	str	q2, [x0, #0x220]
-               	str	q3, [x0, #0x230]
-               	ldr	q0, [sp]
-               	sshr	v0.8h, v0.8h, #0x5
-               	ldr	q1, [sp, #0x10]
-               	sshr	v1.8h, v1.8h, #0x5
-               	ldr	q2, [sp, #0x20]
-               	sshr	v2.8h, v2.8h, #0x5
-               	ldr	q3, [sp, #0x30]
-               	sshr	v3.8h, v3.8h, #0x5
-               	str	q0, [x0, #0x240]
-               	str	q1, [x0, #0x250]
-               	str	q2, [x0, #0x260]
-               	str	q3, [x0, #0x270]
-               	ldr	q0, [sp, #0x40]
-               	ldr	q1, [sp]
-               	cmgt	v0.8h, v0.8h, v1.8h
-               	ldr	q1, [sp, #0x50]
-               	ldr	q2, [sp, #0x10]
-               	cmgt	v1.8h, v1.8h, v2.8h
-               	ldr	q2, [sp, #0x60]
-               	ldr	q3, [sp, #0x20]
-               	cmgt	v2.8h, v2.8h, v3.8h
-               	ldr	q3, [sp, #0x70]
-               	ldr	q4, [sp, #0x30]
-               	cmgt	v3.8h, v3.8h, v4.8h
-               	str	q0, [x0, #0x280]
-               	str	q1, [x0, #0x290]
-               	str	q2, [x0, #0x2a0]
-               	str	q3, [x0, #0x2b0]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	cmge	v0.8h, v0.8h, v1.8h
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	cmge	v1.8h, v1.8h, v2.8h
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	cmge	v2.8h, v2.8h, v3.8h
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	cmge	v3.8h, v3.8h, v4.8h
-               	str	q0, [x0, #0x2c0]
-               	str	q1, [x0, #0x2d0]
-               	str	q2, [x0, #0x2e0]
-               	str	q3, [x0, #0x2f0]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	cmeq	v0.8h, v0.8h, v1.8h
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	cmeq	v1.8h, v1.8h, v2.8h
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	cmeq	v2.8h, v2.8h, v3.8h
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	cmeq	v3.8h, v3.8h, v4.8h
+               	ldr	q0, [x1]
+               	ldr	q1, [x1, #0x10]
+               	ldr	q2, [x1, #0x20]
+               	ldr	q3, [x1, #0x30]
+               	ldr	q4, [x2]
+               	ldr	q5, [x2, #0x10]
+               	ldr	q6, [x2, #0x20]
+               	ldr	q7, [x2, #0x30]
+               	add	v19.8h, v0.8h, v4.8h
+               	add	v20.8h, v1.8h, v5.8h
+               	add	v21.8h, v2.8h, v6.8h
+               	add	v22.8h, v3.8h, v7.8h
+               	str	q19, [x0]
+               	str	q20, [x0, #0x10]
+               	str	q21, [x0, #0x20]
+               	str	q22, [x0, #0x30]
+               	sub	v19.8h, v0.8h, v4.8h
+               	sub	v20.8h, v1.8h, v5.8h
+               	sub	v21.8h, v2.8h, v6.8h
+               	sub	v22.8h, v3.8h, v7.8h
+               	str	q19, [x0, #0x40]
+               	str	q20, [x0, #0x50]
+               	str	q21, [x0, #0x60]
+               	str	q22, [x0, #0x70]
+               	mul	v19.8h, v0.8h, v4.8h
+               	mul	v20.8h, v1.8h, v5.8h
+               	mul	v21.8h, v2.8h, v6.8h
+               	mul	v22.8h, v3.8h, v7.8h
+               	str	q19, [x0, #0x80]
+               	str	q20, [x0, #0x90]
+               	str	q21, [x0, #0xa0]
+               	str	q22, [x0, #0xb0]
+               	and	v19.16b, v0.16b, v4.16b
+               	and	v20.16b, v1.16b, v5.16b
+               	and	v21.16b, v2.16b, v6.16b
+               	and	v22.16b, v3.16b, v7.16b
+               	str	q19, [x0, #0xc0]
+               	str	q20, [x0, #0xd0]
+               	str	q21, [x0, #0xe0]
+               	str	q22, [x0, #0xf0]
+               	orr	v19.16b, v0.16b, v4.16b
+               	orr	v20.16b, v1.16b, v5.16b
+               	orr	v21.16b, v2.16b, v6.16b
+               	orr	v22.16b, v3.16b, v7.16b
+               	str	q19, [x0, #0x100]
+               	str	q20, [x0, #0x110]
+               	str	q21, [x0, #0x120]
+               	str	q22, [x0, #0x130]
+               	eor	v19.16b, v0.16b, v4.16b
+               	eor	v20.16b, v1.16b, v5.16b
+               	eor	v21.16b, v2.16b, v6.16b
+               	eor	v22.16b, v3.16b, v7.16b
+               	str	q19, [x0, #0x140]
+               	str	q20, [x0, #0x150]
+               	str	q21, [x0, #0x160]
+               	str	q22, [x0, #0x170]
+               	neg	v19.8h, v0.8h
+               	neg	v20.8h, v1.8h
+               	neg	v21.8h, v2.8h
+               	neg	v22.8h, v3.8h
+               	str	q19, [x0, #0x180]
+               	str	q20, [x0, #0x190]
+               	str	q21, [x0, #0x1a0]
+               	str	q22, [x0, #0x1b0]
+               	mvn	v19.16b, v0.16b
+               	mvn	v20.16b, v1.16b
+               	mvn	v21.16b, v2.16b
+               	mvn	v22.16b, v3.16b
+               	str	q19, [x0, #0x1c0]
+               	str	q20, [x0, #0x1d0]
+               	str	q21, [x0, #0x1e0]
+               	str	q22, [x0, #0x1f0]
+               	shl	v19.8h, v0.8h, #0x3
+               	shl	v20.8h, v1.8h, #0x3
+               	shl	v21.8h, v2.8h, #0x3
+               	shl	v22.8h, v3.8h, #0x3
+               	str	q19, [x0, #0x200]
+               	str	q20, [x0, #0x210]
+               	str	q21, [x0, #0x220]
+               	str	q22, [x0, #0x230]
+               	sshr	v19.8h, v0.8h, #0x5
+               	sshr	v20.8h, v1.8h, #0x5
+               	sshr	v21.8h, v2.8h, #0x5
+               	sshr	v22.8h, v3.8h, #0x5
+               	str	q19, [x0, #0x240]
+               	str	q20, [x0, #0x250]
+               	str	q21, [x0, #0x260]
+               	str	q22, [x0, #0x270]
+               	cmgt	v19.8h, v4.8h, v0.8h
+               	cmgt	v20.8h, v5.8h, v1.8h
+               	cmgt	v21.8h, v6.8h, v2.8h
+               	cmgt	v22.8h, v7.8h, v3.8h
+               	str	q19, [x0, #0x280]
+               	str	q20, [x0, #0x290]
+               	str	q21, [x0, #0x2a0]
+               	str	q22, [x0, #0x2b0]
+               	cmge	v19.8h, v0.8h, v4.8h
+               	cmge	v20.8h, v1.8h, v5.8h
+               	cmge	v21.8h, v2.8h, v6.8h
+               	cmge	v22.8h, v3.8h, v7.8h
+               	str	q19, [x0, #0x2c0]
+               	str	q20, [x0, #0x2d0]
+               	str	q21, [x0, #0x2e0]
+               	str	q22, [x0, #0x2f0]
+               	cmeq	v0.8h, v0.8h, v4.8h
+               	cmeq	v1.8h, v1.8h, v5.8h
+               	cmeq	v2.8h, v2.8h, v6.8h
+               	cmeq	v3.8h, v3.8h, v7.8h
                	str	q0, [x0, #0x300]
                	str	q1, [x0, #0x310]
                	str	q2, [x0, #0x320]
                	str	q3, [x0, #0x330]
-               	add	sp, sp, #0x80
-               	ldp	x29, x30, [sp], #0x10
                	ret
 
 <check_s16x32>:
@@ -1472,117 +1156,62 @@ Disassembly of section .text:
                	b	<addr>
 
 <ops_s32x8>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x40
-               	mov	x3, sp
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x3]
-               	ldp	x16, x17, [x1, #0x10]
-               	stp	x16, x17, [x3, #0x10]
-               	add	x1, sp, #0x20
-               	ldp	x16, x17, [x2]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x2, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldr	q0, [sp]
-               	ldr	q1, [x2]
-               	add	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [x2, #0x10]
-               	add	v1.4s, v1.4s, v2.4s
-               	str	q0, [x0]
-               	str	q1, [x0, #0x10]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	sub	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	sub	v1.4s, v1.4s, v2.4s
-               	str	q0, [x0, #0x20]
-               	str	q1, [x0, #0x30]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	mul	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	mul	v1.4s, v1.4s, v2.4s
-               	str	q0, [x0, #0x40]
-               	str	q1, [x0, #0x50]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	and	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	and	v1.16b, v1.16b, v2.16b
-               	str	q0, [x0, #0x60]
-               	str	q1, [x0, #0x70]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	orr	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	orr	v1.16b, v1.16b, v2.16b
-               	str	q0, [x0, #0x80]
-               	str	q1, [x0, #0x90]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	eor	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	eor	v1.16b, v1.16b, v2.16b
-               	str	q0, [x0, #0xa0]
-               	str	q1, [x0, #0xb0]
-               	ldr	q0, [sp]
-               	neg	v0.4s, v0.4s
-               	ldr	q1, [sp, #0x10]
-               	neg	v1.4s, v1.4s
-               	str	q0, [x0, #0xc0]
-               	str	q1, [x0, #0xd0]
-               	ldr	q0, [sp]
-               	mvn	v0.16b, v0.16b
-               	ldr	q1, [sp, #0x10]
-               	mvn	v1.16b, v1.16b
-               	str	q0, [x0, #0xe0]
-               	str	q1, [x0, #0xf0]
-               	ldr	q0, [sp]
-               	shl	v0.4s, v0.4s, #0x3
-               	ldr	q1, [sp, #0x10]
-               	shl	v1.4s, v1.4s, #0x3
-               	str	q0, [x0, #0x100]
-               	str	q1, [x0, #0x110]
-               	ldr	q0, [sp]
-               	sshr	v0.4s, v0.4s, #0x5
-               	ldr	q1, [sp, #0x10]
-               	sshr	v1.4s, v1.4s, #0x5
-               	str	q0, [x0, #0x120]
-               	str	q1, [x0, #0x130]
-               	ldr	q0, [sp, #0x20]
-               	ldr	q1, [sp]
-               	cmgt	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x30]
-               	ldr	q2, [sp, #0x10]
-               	cmgt	v1.4s, v1.4s, v2.4s
-               	str	q0, [x0, #0x140]
-               	str	q1, [x0, #0x150]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	cmge	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	cmge	v1.4s, v1.4s, v2.4s
-               	str	q0, [x0, #0x160]
-               	str	q1, [x0, #0x170]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	cmeq	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	cmeq	v1.4s, v1.4s, v2.4s
+               	ldr	q0, [x1]
+               	ldr	q1, [x1, #0x10]
+               	ldr	q2, [x2]
+               	ldr	q3, [x2, #0x10]
+               	add	v4.4s, v0.4s, v2.4s
+               	add	v5.4s, v1.4s, v3.4s
+               	str	q4, [x0]
+               	str	q5, [x0, #0x10]
+               	sub	v4.4s, v0.4s, v2.4s
+               	sub	v5.4s, v1.4s, v3.4s
+               	str	q4, [x0, #0x20]
+               	str	q5, [x0, #0x30]
+               	mul	v4.4s, v0.4s, v2.4s
+               	mul	v5.4s, v1.4s, v3.4s
+               	str	q4, [x0, #0x40]
+               	str	q5, [x0, #0x50]
+               	and	v4.16b, v0.16b, v2.16b
+               	and	v5.16b, v1.16b, v3.16b
+               	str	q4, [x0, #0x60]
+               	str	q5, [x0, #0x70]
+               	orr	v4.16b, v0.16b, v2.16b
+               	orr	v5.16b, v1.16b, v3.16b
+               	str	q4, [x0, #0x80]
+               	str	q5, [x0, #0x90]
+               	eor	v4.16b, v0.16b, v2.16b
+               	eor	v5.16b, v1.16b, v3.16b
+               	str	q4, [x0, #0xa0]
+               	str	q5, [x0, #0xb0]
+               	neg	v4.4s, v0.4s
+               	neg	v5.4s, v1.4s
+               	str	q4, [x0, #0xc0]
+               	str	q5, [x0, #0xd0]
+               	mvn	v4.16b, v0.16b
+               	mvn	v5.16b, v1.16b
+               	str	q4, [x0, #0xe0]
+               	str	q5, [x0, #0xf0]
+               	shl	v4.4s, v0.4s, #0x3
+               	shl	v5.4s, v1.4s, #0x3
+               	str	q4, [x0, #0x100]
+               	str	q5, [x0, #0x110]
+               	sshr	v4.4s, v0.4s, #0x5
+               	sshr	v5.4s, v1.4s, #0x5
+               	str	q4, [x0, #0x120]
+               	str	q5, [x0, #0x130]
+               	cmgt	v4.4s, v2.4s, v0.4s
+               	cmgt	v5.4s, v3.4s, v1.4s
+               	str	q4, [x0, #0x140]
+               	str	q5, [x0, #0x150]
+               	cmge	v4.4s, v0.4s, v2.4s
+               	cmge	v5.4s, v1.4s, v3.4s
+               	str	q4, [x0, #0x160]
+               	str	q5, [x0, #0x170]
+               	cmeq	v0.4s, v0.4s, v2.4s
+               	cmeq	v1.4s, v1.4s, v3.4s
                	str	q0, [x0, #0x180]
                	str	q1, [x0, #0x190]
-               	add	sp, sp, #0x40
-               	ldp	x29, x30, [sp], #0x10
                	ret
 
 <check_s32x8>:
@@ -1775,221 +1404,118 @@ Disassembly of section .text:
                	b	<addr>
 
 <ops_u32x16>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x80
-               	mov	x3, sp
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x3]
-               	ldp	x16, x17, [x1, #0x10]
-               	stp	x16, x17, [x3, #0x10]
-               	ldp	x16, x17, [x1, #0x20]
-               	stp	x16, x17, [x3, #0x20]
-               	ldp	x16, x17, [x1, #0x30]
-               	stp	x16, x17, [x3, #0x30]
-               	add	x1, sp, #0x40
-               	ldp	x16, x17, [x2]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x2, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldp	x16, x17, [x2, #0x20]
-               	stp	x16, x17, [x1, #0x20]
-               	ldp	x16, x17, [x2, #0x30]
-               	stp	x16, x17, [x1, #0x30]
-               	ldr	q0, [sp]
-               	ldr	q1, [x2]
-               	add	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [x2, #0x10]
-               	add	v1.4s, v1.4s, v2.4s
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [x2, #0x20]
-               	add	v2.4s, v2.4s, v3.4s
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [x2, #0x30]
-               	add	v3.4s, v3.4s, v4.4s
-               	str	q0, [x0]
-               	str	q1, [x0, #0x10]
-               	str	q2, [x0, #0x20]
-               	str	q3, [x0, #0x30]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	sub	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	sub	v1.4s, v1.4s, v2.4s
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	sub	v2.4s, v2.4s, v3.4s
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	sub	v3.4s, v3.4s, v4.4s
-               	str	q0, [x0, #0x40]
-               	str	q1, [x0, #0x50]
-               	str	q2, [x0, #0x60]
-               	str	q3, [x0, #0x70]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	mul	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	mul	v1.4s, v1.4s, v2.4s
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	mul	v2.4s, v2.4s, v3.4s
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	mul	v3.4s, v3.4s, v4.4s
-               	str	q0, [x0, #0x80]
-               	str	q1, [x0, #0x90]
-               	str	q2, [x0, #0xa0]
-               	str	q3, [x0, #0xb0]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	and	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	and	v1.16b, v1.16b, v2.16b
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	and	v2.16b, v2.16b, v3.16b
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	and	v3.16b, v3.16b, v4.16b
-               	str	q0, [x0, #0xc0]
-               	str	q1, [x0, #0xd0]
-               	str	q2, [x0, #0xe0]
-               	str	q3, [x0, #0xf0]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	orr	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	orr	v1.16b, v1.16b, v2.16b
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	orr	v2.16b, v2.16b, v3.16b
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	orr	v3.16b, v3.16b, v4.16b
-               	str	q0, [x0, #0x100]
-               	str	q1, [x0, #0x110]
-               	str	q2, [x0, #0x120]
-               	str	q3, [x0, #0x130]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	eor	v0.16b, v0.16b, v1.16b
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	eor	v1.16b, v1.16b, v2.16b
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	eor	v2.16b, v2.16b, v3.16b
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	eor	v3.16b, v3.16b, v4.16b
-               	str	q0, [x0, #0x140]
-               	str	q1, [x0, #0x150]
-               	str	q2, [x0, #0x160]
-               	str	q3, [x0, #0x170]
-               	ldr	q0, [sp]
-               	neg	v0.4s, v0.4s
-               	ldr	q1, [sp, #0x10]
-               	neg	v1.4s, v1.4s
-               	ldr	q2, [sp, #0x20]
-               	neg	v2.4s, v2.4s
-               	ldr	q3, [sp, #0x30]
-               	neg	v3.4s, v3.4s
-               	str	q0, [x0, #0x180]
-               	str	q1, [x0, #0x190]
-               	str	q2, [x0, #0x1a0]
-               	str	q3, [x0, #0x1b0]
-               	ldr	q0, [sp]
-               	mvn	v0.16b, v0.16b
-               	ldr	q1, [sp, #0x10]
-               	mvn	v1.16b, v1.16b
-               	ldr	q2, [sp, #0x20]
-               	mvn	v2.16b, v2.16b
-               	ldr	q3, [sp, #0x30]
-               	mvn	v3.16b, v3.16b
-               	str	q0, [x0, #0x1c0]
-               	str	q1, [x0, #0x1d0]
-               	str	q2, [x0, #0x1e0]
-               	str	q3, [x0, #0x1f0]
-               	ldr	q0, [sp]
-               	shl	v0.4s, v0.4s, #0x3
-               	ldr	q1, [sp, #0x10]
-               	shl	v1.4s, v1.4s, #0x3
-               	ldr	q2, [sp, #0x20]
-               	shl	v2.4s, v2.4s, #0x3
-               	ldr	q3, [sp, #0x30]
-               	shl	v3.4s, v3.4s, #0x3
-               	str	q0, [x0, #0x200]
-               	str	q1, [x0, #0x210]
-               	str	q2, [x0, #0x220]
-               	str	q3, [x0, #0x230]
-               	ldr	q0, [sp]
-               	ushr	v0.4s, v0.4s, #0x5
-               	ldr	q1, [sp, #0x10]
-               	ushr	v1.4s, v1.4s, #0x5
-               	ldr	q2, [sp, #0x20]
-               	ushr	v2.4s, v2.4s, #0x5
-               	ldr	q3, [sp, #0x30]
-               	ushr	v3.4s, v3.4s, #0x5
-               	str	q0, [x0, #0x240]
-               	str	q1, [x0, #0x250]
-               	str	q2, [x0, #0x260]
-               	str	q3, [x0, #0x270]
-               	ldr	q0, [sp, #0x40]
-               	ldr	q1, [sp]
-               	cmhi	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x50]
-               	ldr	q2, [sp, #0x10]
-               	cmhi	v1.4s, v1.4s, v2.4s
-               	ldr	q2, [sp, #0x60]
-               	ldr	q3, [sp, #0x20]
-               	cmhi	v2.4s, v2.4s, v3.4s
-               	ldr	q3, [sp, #0x70]
-               	ldr	q4, [sp, #0x30]
-               	cmhi	v3.4s, v3.4s, v4.4s
-               	str	q0, [x0, #0x280]
-               	str	q1, [x0, #0x290]
-               	str	q2, [x0, #0x2a0]
-               	str	q3, [x0, #0x2b0]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	cmhs	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	cmhs	v1.4s, v1.4s, v2.4s
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	cmhs	v2.4s, v2.4s, v3.4s
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	cmhs	v3.4s, v3.4s, v4.4s
-               	str	q0, [x0, #0x2c0]
-               	str	q1, [x0, #0x2d0]
-               	str	q2, [x0, #0x2e0]
-               	str	q3, [x0, #0x2f0]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	cmeq	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	cmeq	v1.4s, v1.4s, v2.4s
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	cmeq	v2.4s, v2.4s, v3.4s
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	cmeq	v3.4s, v3.4s, v4.4s
+               	ldr	q0, [x1]
+               	ldr	q1, [x1, #0x10]
+               	ldr	q2, [x1, #0x20]
+               	ldr	q3, [x1, #0x30]
+               	ldr	q4, [x2]
+               	ldr	q5, [x2, #0x10]
+               	ldr	q6, [x2, #0x20]
+               	ldr	q7, [x2, #0x30]
+               	add	v19.4s, v0.4s, v4.4s
+               	add	v20.4s, v1.4s, v5.4s
+               	add	v21.4s, v2.4s, v6.4s
+               	add	v22.4s, v3.4s, v7.4s
+               	str	q19, [x0]
+               	str	q20, [x0, #0x10]
+               	str	q21, [x0, #0x20]
+               	str	q22, [x0, #0x30]
+               	sub	v19.4s, v0.4s, v4.4s
+               	sub	v20.4s, v1.4s, v5.4s
+               	sub	v21.4s, v2.4s, v6.4s
+               	sub	v22.4s, v3.4s, v7.4s
+               	str	q19, [x0, #0x40]
+               	str	q20, [x0, #0x50]
+               	str	q21, [x0, #0x60]
+               	str	q22, [x0, #0x70]
+               	mul	v19.4s, v0.4s, v4.4s
+               	mul	v20.4s, v1.4s, v5.4s
+               	mul	v21.4s, v2.4s, v6.4s
+               	mul	v22.4s, v3.4s, v7.4s
+               	str	q19, [x0, #0x80]
+               	str	q20, [x0, #0x90]
+               	str	q21, [x0, #0xa0]
+               	str	q22, [x0, #0xb0]
+               	and	v19.16b, v0.16b, v4.16b
+               	and	v20.16b, v1.16b, v5.16b
+               	and	v21.16b, v2.16b, v6.16b
+               	and	v22.16b, v3.16b, v7.16b
+               	str	q19, [x0, #0xc0]
+               	str	q20, [x0, #0xd0]
+               	str	q21, [x0, #0xe0]
+               	str	q22, [x0, #0xf0]
+               	orr	v19.16b, v0.16b, v4.16b
+               	orr	v20.16b, v1.16b, v5.16b
+               	orr	v21.16b, v2.16b, v6.16b
+               	orr	v22.16b, v3.16b, v7.16b
+               	str	q19, [x0, #0x100]
+               	str	q20, [x0, #0x110]
+               	str	q21, [x0, #0x120]
+               	str	q22, [x0, #0x130]
+               	eor	v19.16b, v0.16b, v4.16b
+               	eor	v20.16b, v1.16b, v5.16b
+               	eor	v21.16b, v2.16b, v6.16b
+               	eor	v22.16b, v3.16b, v7.16b
+               	str	q19, [x0, #0x140]
+               	str	q20, [x0, #0x150]
+               	str	q21, [x0, #0x160]
+               	str	q22, [x0, #0x170]
+               	neg	v19.4s, v0.4s
+               	neg	v20.4s, v1.4s
+               	neg	v21.4s, v2.4s
+               	neg	v22.4s, v3.4s
+               	str	q19, [x0, #0x180]
+               	str	q20, [x0, #0x190]
+               	str	q21, [x0, #0x1a0]
+               	str	q22, [x0, #0x1b0]
+               	mvn	v19.16b, v0.16b
+               	mvn	v20.16b, v1.16b
+               	mvn	v21.16b, v2.16b
+               	mvn	v22.16b, v3.16b
+               	str	q19, [x0, #0x1c0]
+               	str	q20, [x0, #0x1d0]
+               	str	q21, [x0, #0x1e0]
+               	str	q22, [x0, #0x1f0]
+               	shl	v19.4s, v0.4s, #0x3
+               	shl	v20.4s, v1.4s, #0x3
+               	shl	v21.4s, v2.4s, #0x3
+               	shl	v22.4s, v3.4s, #0x3
+               	str	q19, [x0, #0x200]
+               	str	q20, [x0, #0x210]
+               	str	q21, [x0, #0x220]
+               	str	q22, [x0, #0x230]
+               	ushr	v19.4s, v0.4s, #0x5
+               	ushr	v20.4s, v1.4s, #0x5
+               	ushr	v21.4s, v2.4s, #0x5
+               	ushr	v22.4s, v3.4s, #0x5
+               	str	q19, [x0, #0x240]
+               	str	q20, [x0, #0x250]
+               	str	q21, [x0, #0x260]
+               	str	q22, [x0, #0x270]
+               	cmhi	v19.4s, v4.4s, v0.4s
+               	cmhi	v20.4s, v5.4s, v1.4s
+               	cmhi	v21.4s, v6.4s, v2.4s
+               	cmhi	v22.4s, v7.4s, v3.4s
+               	str	q19, [x0, #0x280]
+               	str	q20, [x0, #0x290]
+               	str	q21, [x0, #0x2a0]
+               	str	q22, [x0, #0x2b0]
+               	cmhs	v19.4s, v0.4s, v4.4s
+               	cmhs	v20.4s, v1.4s, v5.4s
+               	cmhs	v21.4s, v2.4s, v6.4s
+               	cmhs	v22.4s, v3.4s, v7.4s
+               	str	q19, [x0, #0x2c0]
+               	str	q20, [x0, #0x2d0]
+               	str	q21, [x0, #0x2e0]
+               	str	q22, [x0, #0x2f0]
+               	cmeq	v0.4s, v0.4s, v4.4s
+               	cmeq	v1.4s, v1.4s, v5.4s
+               	cmeq	v2.4s, v2.4s, v6.4s
+               	cmeq	v3.4s, v3.4s, v7.4s
                	str	q0, [x0, #0x300]
                	str	q1, [x0, #0x310]
                	str	q2, [x0, #0x320]
                	str	q3, [x0, #0x330]
-               	add	sp, sp, #0x80
-               	ldp	x29, x30, [sp], #0x10
                	ret
 
 <check_u32x16>:
@@ -2912,47 +2438,36 @@ Disassembly of section .text:
 <ops_f32x8>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x40
+               	sub	sp, sp, #0x20
                	mov	x3, sp
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x3]
                	ldp	x16, x17, [x1, #0x10]
                	stp	x16, x17, [x3, #0x10]
-               	add	x1, sp, #0x20
-               	ldp	x16, x17, [x2]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x2, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldr	q0, [sp]
-               	ldr	q1, [x2]
-               	fadd	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [x2, #0x10]
-               	fadd	v1.4s, v1.4s, v2.4s
-               	str	q0, [x0]
-               	str	q1, [x0, #0x10]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	fsub	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	fsub	v1.4s, v1.4s, v2.4s
-               	str	q0, [x0, #0x20]
-               	str	q1, [x0, #0x30]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	fmul	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	fmul	v1.4s, v1.4s, v2.4s
-               	str	q0, [x0, #0x40]
-               	str	q1, [x0, #0x50]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	fdiv	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	fdiv	v1.4s, v1.4s, v2.4s
+               	ldr	q0, [x2]
+               	ldr	q1, [x2, #0x10]
+               	ldr	q2, [x1]
+               	fadd	v2.4s, v2.4s, v0.4s
+               	ldr	q3, [x1, #0x10]
+               	fadd	v3.4s, v3.4s, v1.4s
+               	str	q2, [x0]
+               	str	q3, [x0, #0x10]
+               	ldr	q2, [sp]
+               	fsub	v2.4s, v2.4s, v0.4s
+               	ldr	q3, [sp, #0x10]
+               	fsub	v3.4s, v3.4s, v1.4s
+               	str	q2, [x0, #0x20]
+               	str	q3, [x0, #0x30]
+               	ldr	q2, [sp]
+               	fmul	v2.4s, v2.4s, v0.4s
+               	ldr	q3, [sp, #0x10]
+               	fmul	v3.4s, v3.4s, v1.4s
+               	str	q2, [x0, #0x40]
+               	str	q3, [x0, #0x50]
+               	ldr	q2, [sp]
+               	fdiv	v0.4s, v2.4s, v0.4s
+               	ldr	q2, [sp, #0x10]
+               	fdiv	v1.4s, v2.4s, v1.4s
                	str	q0, [x0, #0x60]
                	str	q1, [x0, #0x70]
                	ldp	s0, s1, [sp]
@@ -2969,7 +2484,7 @@ Disassembly of section .text:
                	fneg	v1.4s, v1.4s
                	str	q0, [x0, #0x80]
                	str	q1, [x0, #0x90]
-               	add	sp, sp, #0x40
+               	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
 
@@ -3389,75 +2904,54 @@ Disassembly of section .text:
                	stp	x16, x17, [x3, #0x20]
                	ldp	x16, x17, [x1, #0x30]
                	stp	x16, x17, [x3, #0x30]
-               	add	x1, sp, #0x40
-               	ldp	x16, x17, [x2]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x2, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldp	x16, x17, [x2, #0x20]
-               	stp	x16, x17, [x1, #0x20]
-               	ldp	x16, x17, [x2, #0x30]
-               	stp	x16, x17, [x1, #0x30]
-               	ldr	q0, [sp]
-               	ldr	q1, [x2]
-               	fadd	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [x2, #0x10]
-               	fadd	v1.4s, v1.4s, v2.4s
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [x2, #0x20]
-               	fadd	v2.4s, v2.4s, v3.4s
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [x2, #0x30]
-               	fadd	v3.4s, v3.4s, v4.4s
-               	str	q0, [x0]
-               	str	q1, [x0, #0x10]
-               	str	q2, [x0, #0x20]
-               	str	q3, [x0, #0x30]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	fsub	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	fsub	v1.4s, v1.4s, v2.4s
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	fsub	v2.4s, v2.4s, v3.4s
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	fsub	v3.4s, v3.4s, v4.4s
-               	str	q0, [x0, #0x40]
-               	str	q1, [x0, #0x50]
-               	str	q2, [x0, #0x60]
-               	str	q3, [x0, #0x70]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	fmul	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	fmul	v1.4s, v1.4s, v2.4s
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	fmul	v2.4s, v2.4s, v3.4s
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	fmul	v3.4s, v3.4s, v4.4s
-               	str	q0, [x0, #0x80]
-               	str	q1, [x0, #0x90]
-               	str	q2, [x0, #0xa0]
-               	str	q3, [x0, #0xb0]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	fdiv	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	fdiv	v1.4s, v1.4s, v2.4s
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	fdiv	v2.4s, v2.4s, v3.4s
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	fdiv	v3.4s, v3.4s, v4.4s
+               	ldr	q0, [x2]
+               	ldr	q1, [x2, #0x10]
+               	ldr	q2, [x2, #0x20]
+               	ldr	q3, [x2, #0x30]
+               	ldr	q4, [x1]
+               	fadd	v4.4s, v4.4s, v0.4s
+               	ldr	q5, [x1, #0x10]
+               	fadd	v5.4s, v5.4s, v1.4s
+               	ldr	q6, [x1, #0x20]
+               	fadd	v6.4s, v6.4s, v2.4s
+               	ldr	q7, [x1, #0x30]
+               	fadd	v7.4s, v7.4s, v3.4s
+               	str	q4, [x0]
+               	str	q5, [x0, #0x10]
+               	str	q6, [x0, #0x20]
+               	str	q7, [x0, #0x30]
+               	ldr	q4, [sp]
+               	fsub	v4.4s, v4.4s, v0.4s
+               	ldr	q5, [sp, #0x10]
+               	fsub	v5.4s, v5.4s, v1.4s
+               	ldr	q6, [sp, #0x20]
+               	fsub	v6.4s, v6.4s, v2.4s
+               	ldr	q7, [sp, #0x30]
+               	fsub	v7.4s, v7.4s, v3.4s
+               	str	q4, [x0, #0x40]
+               	str	q5, [x0, #0x50]
+               	str	q6, [x0, #0x60]
+               	str	q7, [x0, #0x70]
+               	ldr	q4, [sp]
+               	fmul	v4.4s, v4.4s, v0.4s
+               	ldr	q5, [sp, #0x10]
+               	fmul	v5.4s, v5.4s, v1.4s
+               	ldr	q6, [sp, #0x20]
+               	fmul	v6.4s, v6.4s, v2.4s
+               	ldr	q7, [sp, #0x30]
+               	fmul	v7.4s, v7.4s, v3.4s
+               	str	q4, [x0, #0x80]
+               	str	q5, [x0, #0x90]
+               	str	q6, [x0, #0xa0]
+               	str	q7, [x0, #0xb0]
+               	ldr	q4, [sp]
+               	fdiv	v0.4s, v4.4s, v0.4s
+               	ldr	q4, [sp, #0x10]
+               	fdiv	v1.4s, v4.4s, v1.4s
+               	ldr	q4, [sp, #0x20]
+               	fdiv	v2.4s, v4.4s, v2.4s
+               	ldr	q4, [sp, #0x30]
+               	fdiv	v3.4s, v4.4s, v3.4s
                	str	q0, [x0, #0xc0]
                	str	q1, [x0, #0xd0]
                	str	q2, [x0, #0xe0]
@@ -4257,47 +3751,36 @@ Disassembly of section .text:
 <ops_f64x4>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x40
+               	sub	sp, sp, #0x20
                	mov	x3, sp
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x3]
                	ldp	x16, x17, [x1, #0x10]
                	stp	x16, x17, [x3, #0x10]
-               	add	x1, sp, #0x20
-               	ldp	x16, x17, [x2]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x2, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldr	q0, [sp]
-               	ldr	q1, [x2]
-               	fadd	v0.2d, v0.2d, v1.2d
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [x2, #0x10]
-               	fadd	v1.2d, v1.2d, v2.2d
-               	str	q0, [x0]
-               	str	q1, [x0, #0x10]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	fsub	v0.2d, v0.2d, v1.2d
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	fsub	v1.2d, v1.2d, v2.2d
-               	str	q0, [x0, #0x20]
-               	str	q1, [x0, #0x30]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	fmul	v0.2d, v0.2d, v1.2d
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	fmul	v1.2d, v1.2d, v2.2d
-               	str	q0, [x0, #0x40]
-               	str	q1, [x0, #0x50]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x20]
-               	fdiv	v0.2d, v0.2d, v1.2d
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x30]
-               	fdiv	v1.2d, v1.2d, v2.2d
+               	ldr	q0, [x2]
+               	ldr	q1, [x2, #0x10]
+               	ldr	q2, [x1]
+               	fadd	v2.2d, v2.2d, v0.2d
+               	ldr	q3, [x1, #0x10]
+               	fadd	v3.2d, v3.2d, v1.2d
+               	str	q2, [x0]
+               	str	q3, [x0, #0x10]
+               	ldr	q2, [sp]
+               	fsub	v2.2d, v2.2d, v0.2d
+               	ldr	q3, [sp, #0x10]
+               	fsub	v3.2d, v3.2d, v1.2d
+               	str	q2, [x0, #0x20]
+               	str	q3, [x0, #0x30]
+               	ldr	q2, [sp]
+               	fmul	v2.2d, v2.2d, v0.2d
+               	ldr	q3, [sp, #0x10]
+               	fmul	v3.2d, v3.2d, v1.2d
+               	str	q2, [x0, #0x40]
+               	str	q3, [x0, #0x50]
+               	ldr	q2, [sp]
+               	fdiv	v0.2d, v2.2d, v0.2d
+               	ldr	q2, [sp, #0x10]
+               	fdiv	v1.2d, v2.2d, v1.2d
                	str	q0, [x0, #0x60]
                	str	q1, [x0, #0x70]
                	ldr	d0, [sp]
@@ -4310,7 +3793,7 @@ Disassembly of section .text:
                	fneg	d3, d3
                	stp	d0, d1, [x0, #0x80]
                	stp	d2, d3, [x0, #0x90]
-               	add	sp, sp, #0x40
+               	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
 
@@ -4556,7 +4039,7 @@ Disassembly of section .text:
 <ops_f64x8>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x80
+               	sub	sp, sp, #0x40
                	mov	x3, sp
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x3]
@@ -4566,75 +4049,54 @@ Disassembly of section .text:
                	stp	x16, x17, [x3, #0x20]
                	ldp	x16, x17, [x1, #0x30]
                	stp	x16, x17, [x3, #0x30]
-               	add	x1, sp, #0x40
-               	ldp	x16, x17, [x2]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x2, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldp	x16, x17, [x2, #0x20]
-               	stp	x16, x17, [x1, #0x20]
-               	ldp	x16, x17, [x2, #0x30]
-               	stp	x16, x17, [x1, #0x30]
-               	ldr	q0, [sp]
-               	ldr	q1, [x2]
-               	fadd	v0.2d, v0.2d, v1.2d
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [x2, #0x10]
-               	fadd	v1.2d, v1.2d, v2.2d
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [x2, #0x20]
-               	fadd	v2.2d, v2.2d, v3.2d
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [x2, #0x30]
-               	fadd	v3.2d, v3.2d, v4.2d
-               	str	q0, [x0]
-               	str	q1, [x0, #0x10]
-               	str	q2, [x0, #0x20]
-               	str	q3, [x0, #0x30]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	fsub	v0.2d, v0.2d, v1.2d
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	fsub	v1.2d, v1.2d, v2.2d
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	fsub	v2.2d, v2.2d, v3.2d
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	fsub	v3.2d, v3.2d, v4.2d
-               	str	q0, [x0, #0x40]
-               	str	q1, [x0, #0x50]
-               	str	q2, [x0, #0x60]
-               	str	q3, [x0, #0x70]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	fmul	v0.2d, v0.2d, v1.2d
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	fmul	v1.2d, v1.2d, v2.2d
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	fmul	v2.2d, v2.2d, v3.2d
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	fmul	v3.2d, v3.2d, v4.2d
-               	str	q0, [x0, #0x80]
-               	str	q1, [x0, #0x90]
-               	str	q2, [x0, #0xa0]
-               	str	q3, [x0, #0xb0]
-               	ldr	q0, [sp]
-               	ldr	q1, [sp, #0x40]
-               	fdiv	v0.2d, v0.2d, v1.2d
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x50]
-               	fdiv	v1.2d, v1.2d, v2.2d
-               	ldr	q2, [sp, #0x20]
-               	ldr	q3, [sp, #0x60]
-               	fdiv	v2.2d, v2.2d, v3.2d
-               	ldr	q3, [sp, #0x30]
-               	ldr	q4, [sp, #0x70]
-               	fdiv	v3.2d, v3.2d, v4.2d
+               	ldr	q0, [x2]
+               	ldr	q1, [x2, #0x10]
+               	ldr	q2, [x2, #0x20]
+               	ldr	q3, [x2, #0x30]
+               	ldr	q4, [x1]
+               	fadd	v4.2d, v4.2d, v0.2d
+               	ldr	q5, [x1, #0x10]
+               	fadd	v5.2d, v5.2d, v1.2d
+               	ldr	q6, [x1, #0x20]
+               	fadd	v6.2d, v6.2d, v2.2d
+               	ldr	q7, [x1, #0x30]
+               	fadd	v7.2d, v7.2d, v3.2d
+               	str	q4, [x0]
+               	str	q5, [x0, #0x10]
+               	str	q6, [x0, #0x20]
+               	str	q7, [x0, #0x30]
+               	ldr	q4, [sp]
+               	fsub	v4.2d, v4.2d, v0.2d
+               	ldr	q5, [sp, #0x10]
+               	fsub	v5.2d, v5.2d, v1.2d
+               	ldr	q6, [sp, #0x20]
+               	fsub	v6.2d, v6.2d, v2.2d
+               	ldr	q7, [sp, #0x30]
+               	fsub	v7.2d, v7.2d, v3.2d
+               	str	q4, [x0, #0x40]
+               	str	q5, [x0, #0x50]
+               	str	q6, [x0, #0x60]
+               	str	q7, [x0, #0x70]
+               	ldr	q4, [sp]
+               	fmul	v4.2d, v4.2d, v0.2d
+               	ldr	q5, [sp, #0x10]
+               	fmul	v5.2d, v5.2d, v1.2d
+               	ldr	q6, [sp, #0x20]
+               	fmul	v6.2d, v6.2d, v2.2d
+               	ldr	q7, [sp, #0x30]
+               	fmul	v7.2d, v7.2d, v3.2d
+               	str	q4, [x0, #0x80]
+               	str	q5, [x0, #0x90]
+               	str	q6, [x0, #0xa0]
+               	str	q7, [x0, #0xb0]
+               	ldr	q4, [sp]
+               	fdiv	v0.2d, v4.2d, v0.2d
+               	ldr	q4, [sp, #0x10]
+               	fdiv	v1.2d, v4.2d, v1.2d
+               	ldr	q4, [sp, #0x20]
+               	fdiv	v2.2d, v4.2d, v2.2d
+               	ldr	q4, [sp, #0x30]
+               	fdiv	v3.2d, v4.2d, v3.2d
                	str	q0, [x0, #0xc0]
                	str	q1, [x0, #0xd0]
                	str	q2, [x0, #0xe0]
@@ -4659,7 +4121,7 @@ Disassembly of section .text:
                	stp	d2, d3, [x0, #0x110]
                	stp	d4, d5, [x0, #0x120]
                	stp	d6, d7, [x0, #0x130]
-               	add	sp, sp, #0x80
+               	add	sp, sp, #0x40
                	ldp	x29, x30, [sp], #0x10
                	ret
 

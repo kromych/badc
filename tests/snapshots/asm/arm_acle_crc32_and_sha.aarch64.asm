@@ -13,24 +13,102 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
+<sha256_abc>:
+               	stp	x29, x30, [sp, #-0x10]!
+               	mov	x29, sp
+               	sub	sp, sp, #0x1a0
+               	add	x0, sp, #0x120
+               	adrp	x1, <addr>
+               	add	x1, x1, <lo12>
+               	ldp	x16, x17, [x1]
+               	stp	x16, x17, [x0]
+               	ldp	x16, x17, [x1, #0x10]
+               	stp	x16, x17, [x0, #0x10]
+               	add	x7, sp, #0x160
+               	mov	x0, #0x0                // =0
+               	mov	x1, #0x6380             // =25472
+               	movk	x1, #0x6162, lsl #16
+               	stp	xzr, xzr, [sp, #0x168]
+               	stp	xzr, xzr, [sp, #0x178]
+               	stp	xzr, xzr, [sp, #0x188]
+               	mov	x2, #0x1800000000       // =103079215104
+               	str	x1, [sp, #0x160]
+               	str	x2, [sp, #0x198]
+               	ldr	q1, [sp, #0x120]
+               	ldr	q0, [sp, #0x130]
+               	adrp	x4, <addr>
+               	add	x4, x4, <lo12>
+               	add	x5, sp, #0x110
+               	add	x3, sp, #0x100
+               	mov	x1, sp
+               	b	<addr>
+               	ldp	x16, x17, [x6]
+               	stp	x16, x17, [x2]
+               	lsl	x6, x0, #2
+               	add	x6, x4, x6, lsl #2
+               	ldr	q2, [x6]
+               	ldr	q3, [x2]
+               	add	v2.4s, v3.4s, v2.4s
+               	mov	v3.16b, v1.16b
+               	sha256h	q3, q0, v2.4s
+               	sha256h2	q0, q1, v2.4s
+               	add	x0, x0, #0x1
+               	mov	v1.16b, v3.16b
+               	cmp	w0, #0x10
+               	b.ge	<addr>
+               	add	x2, x1, x0, lsl #4
+               	cmp	w0, #0x4
+               	b.ge	<addr>
+               	lsl	x6, x0, #2
+               	add	x6, x7, x6, lsl #2
+               	ldp	x16, x17, [x6]
+               	stp	x16, x17, [x3]
+               	mov	x6, x3
+               	b	<addr>
+               	sub	x6, x0, #0x4
+               	add	x6, x1, x6, lsl #4
+               	sub	x8, x0, #0x3
+               	add	x8, x1, x8, lsl #4
+               	ldr	q2, [x6]
+               	ldr	q3, [x8]
+               	sha256su0	v2.4s, v3.4s
+               	sub	x6, x0, #0x2
+               	add	x6, x1, x6, lsl #4
+               	sub	x8, x0, #0x1
+               	add	x8, x1, x8, lsl #4
+               	ldr	q3, [x6]
+               	ldr	q4, [x8]
+               	sha256su1	v2.4s, v3.4s, v4.4s
+               	str	q2, [sp, #0x110]
+               	mov	x6, x5
+               	b	<addr>
+               	ldr	q2, [sp, #0x120]
+               	add	v1.4s, v1.4s, v2.4s
+               	str	q1, [sp, #0x140]
+               	ldr	q1, [sp, #0x130]
+               	add	v0.4s, v0.4s, v1.4s
+               	str	q0, [sp, #0x150]
+               	add	x0, sp, #0x140
+               	adrp	x1, <addr>
+               	add	x1, x1, <lo12>
+               	mov	x2, #0x20               // =32
+               	bl	<addr>
+               	sxtw	x0, w0
+               	cmp	x0, #0x0
+               	cset	x0, eq
+               	add	sp, sp, #0x1a0
+               	ldp	x29, x30, [sp], #0x10
+               	ret
+
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x230
+               	sub	sp, sp, #0x220
                	mov	x0, #0x30               // =48
-               	add	x2, sp, #0x1b0
+               	add	x2, sp, #0x1a0
                	mov	x1, #0x0                // =0
-               	mov	x16, #0x100             // =256
-               	movk	x16, #0x302, lsl #16
-               	movk	x16, #0x504, lsl #32
-               	movk	x16, #0x706, lsl #48
-               	dup	v0.2d, x16
-               	mov	x16, #0x908             // =2312
-               	movk	x16, #0xb0a, lsl #16
-               	movk	x16, #0xd0c, lsl #32
-               	movk	x16, #0xf0e, lsl #48
-               	fmov	d1, x16
-               	mov	v0.d[1], v1.d[0]
+               	adrp	x16, <addr>
+               	ldr	q0, [x16, #0x1a0]
                	movi	v1.16b, #0x10
                	movi	v2.16b, #0x25
                	movi	v3.16b, #0xb
@@ -43,7 +121,7 @@ Disassembly of section .text:
                	b.ne	<addr>
                	cmp	w0, #0x3d
                	b.ge	<addr>
-               	add	x1, sp, #0x1b0
+               	add	x1, sp, #0x1a0
                	mov	x17, #0x25              // =37
                	mul	x2, x0, x17
                	add	x2, x2, #0xb
@@ -99,7 +177,7 @@ Disassembly of section .text:
                	cmp	w2, w17
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
-               	add	sp, sp, #0x230
+               	add	sp, sp, #0x220
                	ldp	x29, x30, [sp], #0x10
                	ret
                	adrp	x3, <addr>
@@ -150,7 +228,7 @@ Disassembly of section .text:
                	cmp	w2, w17
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
-               	add	sp, sp, #0x230
+               	add	sp, sp, #0x220
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x3, #0x0                // =0
@@ -158,7 +236,7 @@ Disassembly of section .text:
                	movk	x0, #0x82f6, lsl #16
                	mov	x1, #0x8320             // =33568
                	movk	x1, #0xedb8, lsl #16
-               	add	x4, sp, #0x1b0
+               	add	x4, sp, #0x1a0
                	mov	x5, #0xffffffff         // =4294967295
                	mov	x6, x4
                	mov	x2, x3
@@ -314,28 +392,28 @@ Disassembly of section .text:
                	cmp	w0, w17
                	b.eq	<addr>
                	mov	x0, #0x7                // =7
-               	add	sp, sp, #0x230
+               	add	sp, sp, #0x220
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	add	x0, sp, #0x178
+               	add	x0, sp, #0x170
                	adrp	x1, <addr>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x0]
                	ldr	w16, [x1, #0x10]
                	str	w16, [x0, #0x10]
-               	add	x11, sp, #0x1f0
+               	add	x11, sp, #0x1e0
                	mov	x3, #0x0                // =0
                	mov	x0, #0x6380             // =25472
                	movk	x0, #0x6162, lsl #16
+               	stp	xzr, xzr, [sp, #0x1e8]
                	str	xzr, [sp, #0x1f8]
-               	stp	xzr, xzr, [x29, #-0x30]
                	stp	xzr, xzr, [x29, #-0x20]
-               	str	xzr, [sp, #0x220]
+               	str	xzr, [sp, #0x210]
                	mov	x1, #0x1800000000       // =103079215104
-               	str	x0, [sp, #0x1f0]
-               	str	x1, [sp, #0x228]
-               	ldur	q0, [x29, #-0xb8]
+               	str	x0, [sp, #0x1e0]
+               	str	x1, [sp, #0x218]
+               	ldr	q0, [sp, #0x170]
                	mov	x2, #0xe1f0             // =57840
                	movk	x2, #0xc3d2, lsl #16
                	mov	x6, #0x3334             // =13108
@@ -411,13 +489,13 @@ Disassembly of section .text:
                	str	q1, [sp, #0x150]
                	mov	x10, x9
                	b	<addr>
-               	ldur	q1, [x29, #-0xb8]
+               	ldr	q1, [sp, #0x170]
                	add	v0.4s, v0.4s, v1.4s
                	stur	q0, [x29, #-0x98]
-               	ldr	w0, [sp, #0x188]
+               	ldr	w0, [sp, #0x180]
                	add	x0, x2, x0
-               	str	w0, [sp, #0x1a8]
-               	add	x0, sp, #0x198
+               	str	w0, [sp, #0x198]
+               	add	x0, sp, #0x188
                	adrp	x1, <addr>
                	add	x1, x1, <lo12>
                	mov	x2, #0x14               // =20
@@ -425,104 +503,27 @@ Disassembly of section .text:
                	sxtw	x0, w0
                	cbz	x0, <addr>
                	mov	x0, #0x9                // =9
-               	add	sp, sp, #0x230
+               	add	sp, sp, #0x220
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	add	x0, sp, #0x170
-               	adrp	x1, <addr>
-               	add	x1, x1, <lo12>
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x0]
-               	ldp	x16, x17, [x1, #0x10]
-               	stp	x16, x17, [x0, #0x10]
-               	add	x7, sp, #0x1f0
-               	mov	x0, #0x0                // =0
-               	mov	x1, #0x6380             // =25472
-               	movk	x1, #0x6162, lsl #16
-               	str	xzr, [sp, #0x1f8]
-               	stp	xzr, xzr, [x29, #-0x30]
-               	stp	xzr, xzr, [x29, #-0x20]
-               	str	xzr, [sp, #0x220]
-               	mov	x2, #0x1800000000       // =103079215104
-               	str	x1, [sp, #0x1f0]
-               	str	x2, [sp, #0x228]
-               	ldr	q1, [sp, #0x170]
-               	ldr	q0, [sp, #0x180]
-               	adrp	x4, <addr>
-               	add	x4, x4, <lo12>
-               	add	x5, sp, #0x150
-               	add	x3, sp, #0x140
-               	mov	x1, sp
-               	b	<addr>
-               	ldp	x16, x17, [x6]
-               	stp	x16, x17, [x2]
-               	lsl	x6, x0, #2
-               	add	x6, x4, x6, lsl #2
-               	ldr	q2, [x6]
-               	ldr	q3, [x2]
-               	add	v2.4s, v3.4s, v2.4s
-               	mov	v3.16b, v1.16b
-               	sha256h	q3, q0, v2.4s
-               	sha256h2	q0, q1, v2.4s
-               	add	x0, x0, #0x1
-               	mov	v1.16b, v3.16b
-               	cmp	w0, #0x10
-               	b.ge	<addr>
-               	add	x2, x1, x0, lsl #4
-               	cmp	w0, #0x4
-               	b.ge	<addr>
-               	lsl	x6, x0, #2
-               	add	x6, x7, x6, lsl #2
-               	ldp	x16, x17, [x6]
-               	stp	x16, x17, [x3]
-               	mov	x6, x3
-               	b	<addr>
-               	sub	x6, x0, #0x4
-               	add	x6, x1, x6, lsl #4
-               	sub	x8, x0, #0x3
-               	add	x8, x1, x8, lsl #4
-               	ldr	q2, [x6]
-               	ldr	q3, [x8]
-               	sha256su0	v2.4s, v3.4s
-               	sub	x6, x0, #0x2
-               	add	x6, x1, x6, lsl #4
-               	sub	x8, x0, #0x1
-               	add	x8, x1, x8, lsl #4
-               	ldr	q3, [x6]
-               	ldr	q4, [x8]
-               	sha256su1	v2.4s, v3.4s, v4.4s
-               	str	q2, [sp, #0x150]
-               	mov	x6, x5
-               	b	<addr>
-               	ldr	q2, [sp, #0x170]
-               	add	v1.4s, v1.4s, v2.4s
-               	str	q1, [sp, #0x190]
-               	ldr	q1, [sp, #0x180]
-               	add	v0.4s, v0.4s, v1.4s
-               	str	q0, [sp, #0x1a0]
-               	add	x0, sp, #0x190
-               	adrp	x1, <addr>
-               	add	x1, x1, <lo12>
-               	mov	x2, #0x20               // =32
                	bl	<addr>
-               	sxtw	x0, w0
-               	cbz	x0, <addr>
+               	cbnz	w0, <addr>
                	mov	x0, #0xa                // =10
-               	add	sp, sp, #0x230
+               	add	sp, sp, #0x220
                	ldp	x29, x30, [sp], #0x10
                	ret
                	dmb	ish
                	isb
                	yield
                	mov	x0, #0x2a               // =42
-               	add	sp, sp, #0x230
+               	add	sp, sp, #0x220
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x4                // =4
-               	add	sp, sp, #0x230
+               	add	sp, sp, #0x220
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x3                // =3
-               	add	sp, sp, #0x230
+               	add	sp, sp, #0x220
                	ldp	x29, x30, [sp], #0x10
                	ret

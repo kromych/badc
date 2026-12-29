@@ -25,8 +25,7 @@ Disassembly of section .text:
                	adrp	x1, <page>
                	ldr	d2, [x1, #0x10]
                	ldr	q0, [x0]
-               	mov	x16, #0x4141            // =16705
-               	dup	v1.8h, w16
+               	movi	v1.16b, #0x41
                	cmeq	v0.8h, v0.8h, v1.8h
                	shrn	v0.8b, v0.8h, #0x4
                	mov	x0, v0.d[0]
@@ -48,11 +47,8 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x16, #0x1               // =1
-               	movk	x16, #0x2, lsl #16
-               	movk	x16, #0x3, lsl #32
-               	movk	x16, #0x4, lsl #48
-               	fmov	d0, x16
+               	adrp	x16, <page>
+               	ldr	d0, [x16, #0x18]
                	dup	v0.2d, v0.d[0]
                	umov	w0, v0.h[0]
                	cmp	w0, #0x1

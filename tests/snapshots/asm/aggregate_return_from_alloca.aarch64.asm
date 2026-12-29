@@ -147,9 +147,8 @@ Disassembly of section .text:
                	and	x1, x21, #0xfffffffffffffffe
                	lsl	x0, x1, #3
                	mov	x2, #0x0                // =0
-               	movi	v0.2d, #0000000000000000
-               	mov	x3, #0x1                // =1
-               	mov	v0.d[1], x3
+               	adrp	x16, <page>
+               	ldr	q0, [x16]
                	mov	x16, #0x2               // =2
                	dup	v1.2d, x16
                	dup	v2.2d, x22

@@ -21,7 +21,7 @@ fn ent_pc=0 n_params=3 variadic=false locals=0
   block 2  start_pc=0
     v26  BinopI { op=and, lhs=v3, rhs_imm=-32 }           -> x0
     v27  Imm(0)                                           -> x1
-    v28  VecConst { imm=0, kind=I8, bytes=32 }            -> d0
+    v28  VecConst { lane=0x0, width=1, bytes=32 }         -> d0
     v29  Imm(1)                                           -> x8
     v30  VecInsert { vec=v28, value=v29, off=1, kind=I8, bytes=32 } -> d0
     v31  Imm(2)                                           -> x8
@@ -84,14 +84,14 @@ fn ent_pc=0 n_params=3 variadic=false locals=0
     v88  VecInsert { vec=v86, value=v87, off=30, kind=I8, bytes=32 } -> d0
     v89  Imm(31)                                          -> x8
     v90  VecInsert { vec=v88, value=v89, off=31, kind=I8, bytes=32 } -> d0
-    v91  VecConst { imm=32, kind=I8, bytes=32 }           -> d1
-    v92  VecSplat { value=v5, kind=I8, bytes=32 }         -> d2
-    v93  VecConst { imm=255, kind=I8, bytes=32 }          -> -
+    v91  VecConst { lane=0x20, width=1, bytes=32 }        -> -
+    v92  VecSplat { value=v5, kind=I8, bytes=32 }         -> d1
+    v93  VecConst { lane=0xff, width=1, bytes=32 }        -> -
     terminator Jmp(b3)
   block 3  start_pc=0
     v94  Phi { incoming=[b2:v27, b5:v101], kind=I64 }     -> x1
     v95  Phi { incoming=[b2:v90, b5:v100], kind=V256 }    -> d0
-    v96  VecBinop { op=Add, lane=I8, bytes=32, lhs=v92, rhs=v95 } -> d3
+    v96  VecBinop { op=Add, lane=I8, bytes=32, lhs=v92, rhs=v95 } -> d2
     v97  VecBinop { op=And, lane=I8, bytes=32, lhs=v96, rhs=v93 } -> -
     v98  Binop { op=add, lhs=v1, rhs=v94 }                -> x8
     v99  Store { addr=v98, disp=0, value=v96, kind=V256, align=1 } -> -

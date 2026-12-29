@@ -15,17 +15,8 @@ Disassembly of section .text:
 
 <fill>:
                	mov	x2, #0x0                // =0
-               	mov	x16, #0x100             // =256
-               	movk	x16, #0x302, lsl #16
-               	movk	x16, #0x504, lsl #32
-               	movk	x16, #0x706, lsl #48
-               	dup	v0.2d, x16
-               	mov	x16, #0x908             // =2312
-               	movk	x16, #0xb0a, lsl #16
-               	movk	x16, #0xd0c, lsl #32
-               	movk	x16, #0xf0e, lsl #48
-               	fmov	d1, x16
-               	mov	v0.d[1], v1.d[0]
+               	adrp	x16, <page>
+               	ldr	q0, [x16]
                	movi	v1.16b, #0x10
                	lsl	x17, x1, #5
                	sub	x3, x17, x1

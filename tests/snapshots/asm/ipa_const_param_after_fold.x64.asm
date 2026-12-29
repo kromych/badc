@@ -42,9 +42,7 @@ Disassembly of section .text:
                	pushq	%rax
                	leaq	<rip>, %rcx # <addr>
                	xorl	%eax, %eax
-               	movabsq	$0x100000000, %r11      # imm = 0x100000000
-               	vmovq	%r11, %xmm0
-               	vpbroadcastq	%xmm0, %ymm0
+               	vpbroadcastq	<rip>, %ymm0
                	movabsq	$0x300000002, %rdx      # imm = 0x300000002
                	vextracti128	$0x0, %ymm0, %xmm15
                	vpinsrq	$0x1, %rdx, %xmm15, %xmm15
@@ -57,12 +55,9 @@ Disassembly of section .text:
                	vextracti128	$0x1, %ymm0, %xmm15
                	vpinsrq	$0x1, %rdx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x8, %r11d
-               	vmovd	%r11d, %xmm1
-               	vpbroadcastd	%xmm1, %ymm1
                	leaq	(%rcx,%rax), %rdx
                	vmovups	%ymm0, (%rdx)
-               	vpaddd	%ymm1, %ymm0, %ymm0
+               	vpaddd	<rip>, %ymm0, %ymm0
                	addq	$0x20, %rax
                	cmpq	$0x100, %rax            # imm = 0x100
                	jne	<addr>

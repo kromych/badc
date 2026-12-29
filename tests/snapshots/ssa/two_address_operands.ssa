@@ -112,24 +112,24 @@ fn ent_pc=6 n_params=2 variadic=false locals=0
     terminator Bz { cond=v24, target=b10, fall=b2 }
   block 2  start_pc=0
     v25  BinopI { op=and, lhs=v3, rhs_imm=-4 }            -> x2
-    v26  VecConst { imm=0, kind=I64, bytes=32 }           -> d0
+    v26  VecConst { lane=0x0, width=1, bytes=32 }         -> d0
     v27  Imm(1)                                           -> x1
     v28  VecInsert { vec=v26, value=v27, off=8, kind=I64, bytes=32 } -> d0
     v29  Imm(2)                                           -> x1
     v30  VecInsert { vec=v28, value=v29, off=16, kind=I64, bytes=32 } -> d0
     v31  Imm(3)                                           -> x1
     v32  VecInsert { vec=v30, value=v31, off=24, kind=I64, bytes=32 } -> d0
-    v33  VecConst { imm=4, kind=I64, bytes=32 }           -> d2
-    v34  VecSplat { value=v1, kind=I64, bytes=32 }        -> d3
-    v35  VecConst { imm=1, kind=I64, bytes=32 }           -> d4
-    v36  VecConst { imm=0, kind=I64, bytes=32 }           -> d1
+    v33  VecConst { lane=0x4, width=8, bytes=32 }         -> -
+    v34  VecSplat { value=v1, kind=I64, bytes=32 }        -> d2
+    v35  VecConst { lane=0x1, width=8, bytes=32 }         -> -
+    v36  VecConst { lane=0x0, width=1, bytes=32 }         -> d1
     terminator Jmp(b3)
   block 3  start_pc=0
     v37  Phi { incoming=[b2:v5, b5:v44], kind=I64 }       -> x0
     v38  Phi { incoming=[b2:v32, b5:v43], kind=V256 }     -> d0
     v39  Phi { incoming=[b2:v36, b5:v42], kind=V256 }     -> d1
-    v40  SimdVal { op=__builtin_ia32_psrlv4di, imm=None, args=[v34, v38] } -> d5
-    v41  VecBinop { op=And, lane=I64, bytes=32, lhs=v40, rhs=v35 } -> d5
+    v40  SimdVal { op=__builtin_ia32_psrlv4di, imm=None, args=[v34, v38] } -> d3
+    v41  VecBinop { op=And, lane=I64, bytes=32, lhs=v40, rhs=v35 } -> d3
     v42  VecBinop { op=Add, lane=I64, bytes=32, lhs=v39, rhs=v41 } -> d1
     v43  VecBinop { op=Add, lane=I64, bytes=32, lhs=v38, rhs=v33 } -> d0
     v44  BinopI { op=add, lhs=v37, rhs_imm=4 }            -> x0

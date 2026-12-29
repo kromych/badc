@@ -31,8 +31,8 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v25  Imm(21474836484)                                 -> x12
     v26  BinopI { op=and, lhs=v6, rhs_imm=-8 }            -> x2
     v27  BinopI { op=shl, lhs=v26, rhs_imm=2 }            -> x14
-    v28  VecConst { imm=4294967296, kind=I64, bytes=32 }  -> d4
-    v29  VecConst { imm=8, kind=I32, bytes=32 }           -> d1
+    v28  VecConst { lane=0x100000000, width=8, bytes=32 } -> d3
+    v29  VecConst { lane=0x8, width=4, bytes=32 }         -> -
     v30  Imm(0)                                           -> -
     terminator Jmp(b12)
   block 1  start_pc=0
@@ -51,21 +51,21 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v677 Binop { op=mul, lhs=v31, rhs=v13 }               -> x0
     v678 Binop { op=add, lhs=v21, rhs=v677 }              -> x6
     v679 Imm(0)                                           -> x0
-    v680 VecConst { imm=4294967296, kind=I64, bytes=32 }  -> -
+    v680 VecConst { lane=0x100000000, width=8, bytes=32 } -> -
     v681 Imm(12884901890)                                 -> -
     v682 VecInsert { vec=v28, value=v24, off=8, kind=I64, bytes=32 } -> d0
     v683 Imm(21474836484)                                 -> -
     v684 VecInsert { vec=v682, value=v25, off=16, kind=I64, bytes=32 } -> d0
     v685 Imm(30064771078)                                 -> x10
     v686 VecInsert { vec=v684, value=v685, off=24, kind=I64, bytes=32 } -> d0
-    v687 VecConst { imm=8, kind=I32, bytes=32 }           -> -
+    v687 VecConst { lane=0x8, width=4, bytes=32 }         -> -
     v688 BinopI { op=mul, lhs=v31, rhs_imm=10 }           -> x10
-    v689 VecSplat { value=v688, kind=I32, bytes=32 }      -> d2
+    v689 VecSplat { value=v688, kind=I32, bytes=32 }      -> d1
     terminator Jmp(b4)
   block 4  start_pc=0
     v690 Phi { incoming=[b3:v679, b6:v696], kind=I64 }    -> x0
     v691 Phi { incoming=[b3:v686, b6:v695], kind=V256 }   -> d0
-    v692 VecBinop { op=Add, lane=I32, bytes=32, lhs=v689, rhs=v691 } -> d3
+    v692 VecBinop { op=Add, lane=I32, bytes=32, lhs=v689, rhs=v691 } -> d2
     v693 Binop { op=add, lhs=v678, rhs=v690 }             -> x10
     v694 Store { addr=v693, disp=0, value=v692, kind=V256, align=4 } -> -
     v695 VecBinop { op=Add, lane=I32, bytes=32, lhs=v691, rhs=v29 } -> d0
@@ -336,7 +336,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v163 Imm(0)                                           -> -
     v164 Imm(0)                                           -> x14
     v165 BinopI { op=and, lhs=v6, rhs_imm=-8 }            -> x2
-    v166 VecConst { imm=0, kind=I32, bytes=32 }           -> d0
+    v166 VecConst { lane=0x0, width=1, bytes=32 }         -> d0
     v167 Imm(0)                                           -> -
     terminator Jmp(b49)
   block 37  start_pc=0
@@ -366,7 +366,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     terminator Bz { cond=v741, target=b47, fall=b40 }
   block 40  start_pc=0
     v742 Imm(0)                                           -> x0
-    v743 VecConst { imm=0, kind=I32, bytes=32 }           -> -
+    v743 VecConst { lane=0x0, width=1, bytes=32 }         -> -
     terminator Jmp(b41)
   block 41  start_pc=0
     v744 Phi { incoming=[b40:v742, b43:v750], kind=I64 }  -> x0
@@ -428,7 +428,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
   block 50  start_pc=0
     v218 Imm(0)                                           -> x14
     v219 BinopI { op=and, lhs=v6, rhs_imm=-8 }            -> x2
-    v220 VecConst { imm=1, kind=I32, bytes=32 }           -> d0
+    v220 VecConst { lane=0x1, width=4, bytes=32 }         -> -
     v221 Imm(0)                                           -> -
     terminator Jmp(b63)
   block 51  start_pc=0
@@ -458,13 +458,13 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     terminator Bz { cond=v768, target=b61, fall=b54 }
   block 54  start_pc=0
     v769 Imm(0)                                           -> x0
-    v770 VecConst { imm=1, kind=I32, bytes=32 }           -> -
+    v770 VecConst { lane=0x1, width=4, bytes=32 }         -> -
     terminator Jmp(b55)
   block 55  start_pc=0
     v771 Phi { incoming=[b54:v769, b57:v777], kind=I64 }  -> x0
     v772 Binop { op=add, lhs=v761, rhs=v771 }             -> x1
-    v773 Load { addr=v772, disp=0, kind=V256, align=4 }   -> d1
-    v774 VecBinop { op=Add, lane=I32, bytes=32, lhs=v773, rhs=v220 } -> d1
+    v773 Load { addr=v772, disp=0, kind=V256, align=4 }   -> d0
+    v774 VecBinop { op=Add, lane=I32, bytes=32, lhs=v773, rhs=v220 } -> d0
     v775 Binop { op=add, lhs=v763, rhs=v771 }             -> x1
     v776 Store { addr=v775, disp=0, value=v774, kind=V256, align=4 } -> -
     v777 BinopI { op=add, lhs=v771, rhs_imm=32 }          -> x0

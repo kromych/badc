@@ -8,7 +8,7 @@ fn ent_pc=432 n_params=0 variadic=false locals=0
     v2   Imm(0)                                           -> -
     v3   Imm(0)                                           -> -
     v4   Imm(1)                                           -> -
-    v5   ImmData(128)                                     -> -
+    v5   ImmData(32)                                      -> -
     v6   Load { addr=v5, disp=0, kind=I64 pc_rel }        -> x1
     v7   Load { addr=v5, disp=0, kind=I64 pc_rel }        -> -
     v8   BinopI { op=shru, lhs=v6, rhs_imm=12 }           -> x0
@@ -36,7 +36,7 @@ fn ent_pc=432 n_params=0 variadic=false locals=0
     v30  Imm(1)                                           -> -
     v31  Imm(1)                                           -> -
     v32  Imm(1)                                           -> -
-    v33  ImmData(128)                                     -> -
+    v33  ImmData(32)                                      -> -
     v34  Load { addr=v5, disp=0, kind=I64 pc_rel }        -> -
     v35  Load { addr=v5, disp=0, kind=I64 pc_rel }        -> -
     v36  BinopI { op=shru, lhs=v19, rhs_imm=12 }          -> x2
@@ -4764,110 +4764,110 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
   block 15  start_pc=0
     terminator Jmp(b16)
   block 16  start_pc=0
-    v2535 Phi { incoming=[b15:v980, b122:v2534], kind=I64 } -> x1
-    v2536 Extend { value=v2535, kind=I32 }                 -> -
-    v2537 Extend { value=v2535, kind=I32 }                 -> -
-    v2538 Extend { value=v2535, kind=I16 }                 -> -
-    v2539 Undef                                            -> x2
-    v2540 VecInsert { vec=v2539, value=v2535, off=0, kind=I16, bytes=8 } -> d1
-    v2541 Imm(0)                                           -> -
-    v2542 Imm(0)                                           -> -
-    v2543 Imm(2)                                           -> -
-    v2544 Imm(0)                                           -> -
-    v2545 Imm(4)                                           -> -
+    v2539 Phi { incoming=[b15:v980, b122:v2538], kind=I64 } -> x1
+    v2540 Extend { value=v2539, kind=I32 }                 -> -
+    v2541 Extend { value=v2539, kind=I32 }                 -> -
+    v2542 Extend { value=v2539, kind=I16 }                 -> -
+    v2543 Undef                                            -> x2
+    v2544 VecInsert { vec=v2543, value=v2539, off=0, kind=I16, bytes=8 } -> d1
+    v2545 Imm(0)                                           -> -
     v2546 Imm(0)                                           -> -
-    v2547 VecExtract { vec=v964, off=4, kind=I32, bytes=16 } -> x1
-    v2548 Imm(16)                                          -> -
-    v2549 Extend { value=v2547, kind=I32 }                 -> -
-    v2550 Imm(16)                                          -> -
-    v2551 Imm(1)                                           -> -
-    v2552 Imm(15)                                          -> -
-    v2553 Imm(15)                                          -> -
-    v2554 Imm(32768)                                       -> -
-    v2555 Imm(32768)                                       -> -
-    v2556 Imm(32767)                                       -> -
-    v2557 Imm(32767)                                       -> -
-    v2558 Binop { op=gt, lhs=v2547, rhs=v980 }             -> x2 [cmp32]
-    terminator Bz { cond=v2558, target=b119, fall=b17 }
+    v2547 Imm(2)                                           -> -
+    v2548 Imm(0)                                           -> -
+    v2549 Imm(4)                                           -> -
+    v2550 Imm(0)                                           -> -
+    v2551 VecExtract { vec=v964, off=4, kind=I32, bytes=16 } -> x1
+    v2552 Imm(16)                                          -> -
+    v2553 Extend { value=v2551, kind=I32 }                 -> -
+    v2554 Imm(16)                                          -> -
+    v2555 Imm(1)                                           -> -
+    v2556 Imm(15)                                          -> -
+    v2557 Imm(15)                                          -> -
+    v2558 Imm(32768)                                       -> -
+    v2559 Imm(32768)                                       -> -
+    v2560 Imm(32767)                                       -> -
+    v2561 Imm(32767)                                       -> -
+    v2562 Binop { op=gt, lhs=v2551, rhs=v980 }             -> x2 [cmp32]
+    terminator Bz { cond=v2562, target=b119, fall=b17 }
   block 17  start_pc=0
     terminator Jmp(b18)
   block 18  start_pc=0
-    v2572 Phi { incoming=[b17:v980, b120:v2571], kind=I64 } -> x1
-    v2573 Extend { value=v2572, kind=I32 }                 -> -
-    v2574 Extend { value=v2572, kind=I32 }                 -> -
-    v2575 Extend { value=v2572, kind=I16 }                 -> -
-    v2576 Imm(0)                                           -> -
-    v2577 VecInsert { vec=v2540, value=v2572, off=2, kind=I16, bytes=8 } -> d1
-    v2578 Imm(0)                                           -> -
-    v2579 Imm(0)                                           -> -
-    v2580 Imm(4)                                           -> -
-    v2581 Imm(0)                                           -> -
-    v2582 Imm(8)                                           -> -
+    v2576 Phi { incoming=[b17:v980, b120:v2575], kind=I64 } -> x1
+    v2577 Extend { value=v2576, kind=I32 }                 -> -
+    v2578 Extend { value=v2576, kind=I32 }                 -> -
+    v2579 Extend { value=v2576, kind=I16 }                 -> -
+    v2580 Imm(0)                                           -> -
+    v2581 VecInsert { vec=v2544, value=v2576, off=2, kind=I16, bytes=8 } -> d1
+    v2582 Imm(0)                                           -> -
     v2583 Imm(0)                                           -> -
-    v2584 VecExtract { vec=v964, off=8, kind=I32, bytes=16 } -> x1
-    v2585 Imm(16)                                          -> -
-    v2586 Extend { value=v2584, kind=I32 }                 -> -
-    v2587 Imm(16)                                          -> -
-    v2588 Imm(1)                                           -> -
-    v2589 Imm(15)                                          -> -
-    v2590 Imm(15)                                          -> -
-    v2591 Imm(32768)                                       -> -
-    v2592 Imm(32768)                                       -> -
-    v2593 Imm(32767)                                       -> -
-    v2594 Imm(32767)                                       -> -
-    v2595 Binop { op=gt, lhs=v2584, rhs=v980 }             -> x2 [cmp32]
-    terminator Bz { cond=v2595, target=b117, fall=b19 }
+    v2584 Imm(4)                                           -> -
+    v2585 Imm(0)                                           -> -
+    v2586 Imm(8)                                           -> -
+    v2587 Imm(0)                                           -> -
+    v2588 VecExtract { vec=v964, off=8, kind=I32, bytes=16 } -> x1
+    v2589 Imm(16)                                          -> -
+    v2590 Extend { value=v2588, kind=I32 }                 -> -
+    v2591 Imm(16)                                          -> -
+    v2592 Imm(1)                                           -> -
+    v2593 Imm(15)                                          -> -
+    v2594 Imm(15)                                          -> -
+    v2595 Imm(32768)                                       -> -
+    v2596 Imm(32768)                                       -> -
+    v2597 Imm(32767)                                       -> -
+    v2598 Imm(32767)                                       -> -
+    v2599 Binop { op=gt, lhs=v2588, rhs=v980 }             -> x2 [cmp32]
+    terminator Bz { cond=v2599, target=b117, fall=b19 }
   block 19  start_pc=0
     terminator Jmp(b20)
   block 20  start_pc=0
-    v2609 Phi { incoming=[b19:v980, b118:v2608], kind=I64 } -> x1
-    v2610 Extend { value=v2609, kind=I32 }                 -> -
-    v2611 Extend { value=v2609, kind=I32 }                 -> -
-    v2612 Extend { value=v2609, kind=I16 }                 -> -
-    v2613 Imm(0)                                           -> -
-    v2614 VecInsert { vec=v2577, value=v2609, off=4, kind=I16, bytes=8 } -> d1
-    v2615 Imm(0)                                           -> -
-    v2616 Imm(0)                                           -> -
-    v2617 Imm(6)                                           -> -
-    v2618 Imm(0)                                           -> -
-    v2619 Imm(12)                                          -> -
+    v2613 Phi { incoming=[b19:v980, b118:v2612], kind=I64 } -> x1
+    v2614 Extend { value=v2613, kind=I32 }                 -> -
+    v2615 Extend { value=v2613, kind=I32 }                 -> -
+    v2616 Extend { value=v2613, kind=I16 }                 -> -
+    v2617 Imm(0)                                           -> -
+    v2618 VecInsert { vec=v2581, value=v2613, off=4, kind=I16, bytes=8 } -> d1
+    v2619 Imm(0)                                           -> -
     v2620 Imm(0)                                           -> -
-    v2621 VecExtract { vec=v964, off=12, kind=I32, bytes=16 } -> x1
-    v2622 Imm(16)                                          -> -
-    v2623 Extend { value=v2621, kind=I32 }                 -> -
-    v2624 Imm(16)                                          -> -
-    v2625 Imm(1)                                           -> -
-    v2626 Imm(15)                                          -> -
-    v2627 Imm(15)                                          -> -
-    v2628 Imm(32768)                                       -> -
-    v2629 Imm(32768)                                       -> -
-    v2630 Imm(32767)                                       -> -
-    v2631 Imm(32767)                                       -> -
-    v2632 Binop { op=gt, lhs=v2621, rhs=v980 }             -> x2 [cmp32]
-    terminator Bz { cond=v2632, target=b115, fall=b21 }
+    v2621 Imm(6)                                           -> -
+    v2622 Imm(0)                                           -> -
+    v2623 Imm(12)                                          -> -
+    v2624 Imm(0)                                           -> -
+    v2625 VecExtract { vec=v964, off=12, kind=I32, bytes=16 } -> x1
+    v2626 Imm(16)                                          -> -
+    v2627 Extend { value=v2625, kind=I32 }                 -> -
+    v2628 Imm(16)                                          -> -
+    v2629 Imm(1)                                           -> -
+    v2630 Imm(15)                                          -> -
+    v2631 Imm(15)                                          -> -
+    v2632 Imm(32768)                                       -> -
+    v2633 Imm(32768)                                       -> -
+    v2634 Imm(32767)                                       -> -
+    v2635 Imm(32767)                                       -> -
+    v2636 Binop { op=gt, lhs=v2625, rhs=v980 }             -> x2 [cmp32]
+    terminator Bz { cond=v2636, target=b115, fall=b21 }
   block 21  start_pc=0
     terminator Jmp(b22)
   block 22  start_pc=0
-    v2646 Phi { incoming=[b21:v980, b116:v2645], kind=I64 } -> x0
-    v2647 Extend { value=v2646, kind=I32 }                 -> -
-    v2648 Extend { value=v2646, kind=I32 }                 -> -
-    v2649 Extend { value=v2646, kind=I16 }                 -> -
-    v2650 Imm(0)                                           -> -
-    v2651 VecInsert { vec=v2614, value=v2646, off=6, kind=I16, bytes=8 } -> d0
-    v2652 Imm(0)                                           -> -
-    v2653 Imm(0)                                           -> -
-    v2654 LifetimeEnd(0)                                   -> -
-    v2655 LifetimeEnd(0)                                   -> -
+    v2650 Phi { incoming=[b21:v980, b116:v2649], kind=I64 } -> x0
+    v2651 Extend { value=v2650, kind=I32 }                 -> -
+    v2652 Extend { value=v2650, kind=I32 }                 -> -
+    v2653 Extend { value=v2650, kind=I16 }                 -> -
+    v2654 Imm(0)                                           -> -
+    v2655 VecInsert { vec=v2618, value=v2650, off=6, kind=I16, bytes=8 } -> d0
     v2656 Imm(0)                                           -> -
     v2657 Imm(0)                                           -> -
-    v2658 VecExtract { vec=v2651, off=0, kind=I64, bytes=8 } -> x0
-    v2659 Imm(0)                                           -> -
-    v2660 LifetimeEnd(0)                                   -> -
+    v2658 LifetimeEnd(0)                                   -> -
+    v2659 LifetimeEnd(0)                                   -> -
+    v2660 Imm(0)                                           -> -
     v2661 Imm(0)                                           -> -
-    v2662 Undef                                            -> -
-    v2663 BinopI { op=eq, lhs=v2658, rhs_imm=-9223231299366486014 } -> x0
-    v2664 BinopI { op=eq, lhs=v2663, rhs_imm=0 }           -> - [cmp32]
-    terminator Bnz { cond=v2663, target=b24, fall=b23 }   (low word)
+    v2662 VecExtract { vec=v2655, off=0, kind=I64, bytes=8 } -> x0
+    v2663 Imm(0)                                           -> -
+    v2664 LifetimeEnd(0)                                   -> -
+    v2665 Imm(0)                                           -> -
+    v2666 Undef                                            -> -
+    v2667 BinopI { op=eq, lhs=v2662, rhs_imm=-9223231299366486014 } -> x0
+    v2668 BinopI { op=eq, lhs=v2667, rhs_imm=0 }           -> - [cmp32]
+    terminator Bnz { cond=v2667, target=b24, fall=b23 }   (low word)
   block 23  start_pc=0
     v1127 Imm(185)                                         -> x0
     v1128 LifetimeEnd(-27)                                 -> -
@@ -5255,110 +5255,110 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
   block 29  start_pc=0
     terminator Jmp(b30)
   block 30  start_pc=0
-    v2678 Phi { incoming=[b29:v1352, b114:v2677], kind=I64 } -> x1
-    v2679 Extend { value=v2678, kind=I32 }                 -> -
-    v2680 Extend { value=v2678, kind=I32 }                 -> -
-    v2681 Extend { value=v2678, kind=I16 }                 -> -
-    v2682 Undef                                            -> x2
-    v2683 VecInsert { vec=v2682, value=v2678, off=0, kind=I16, bytes=8 } -> d1
-    v2684 Imm(0)                                           -> -
-    v2685 Imm(0)                                           -> -
-    v2686 Imm(2)                                           -> -
-    v2687 Imm(0)                                           -> -
-    v2688 Imm(4)                                           -> -
+    v2682 Phi { incoming=[b29:v1352, b114:v2681], kind=I64 } -> x1
+    v2683 Extend { value=v2682, kind=I32 }                 -> -
+    v2684 Extend { value=v2682, kind=I32 }                 -> -
+    v2685 Extend { value=v2682, kind=I16 }                 -> -
+    v2686 Undef                                            -> x2
+    v2687 VecInsert { vec=v2686, value=v2682, off=0, kind=I16, bytes=8 } -> d1
+    v2688 Imm(0)                                           -> -
     v2689 Imm(0)                                           -> -
-    v2690 VecExtract { vec=v1336, off=4, kind=I32, bytes=16 } -> x1
-    v2691 Imm(16)                                          -> -
-    v2692 Extend { value=v2690, kind=I32 }                 -> -
-    v2693 Imm(16)                                          -> -
-    v2694 Imm(1)                                           -> -
-    v2695 Imm(15)                                          -> -
-    v2696 Imm(15)                                          -> -
-    v2697 Imm(32768)                                       -> -
-    v2698 Imm(32768)                                       -> -
-    v2699 Imm(32767)                                       -> -
-    v2700 Imm(32767)                                       -> -
-    v2701 Binop { op=gt, lhs=v2690, rhs=v1352 }            -> x2 [cmp32]
-    terminator Bz { cond=v2701, target=b111, fall=b31 }
+    v2690 Imm(2)                                           -> -
+    v2691 Imm(0)                                           -> -
+    v2692 Imm(4)                                           -> -
+    v2693 Imm(0)                                           -> -
+    v2694 VecExtract { vec=v1336, off=4, kind=I32, bytes=16 } -> x1
+    v2695 Imm(16)                                          -> -
+    v2696 Extend { value=v2694, kind=I32 }                 -> -
+    v2697 Imm(16)                                          -> -
+    v2698 Imm(1)                                           -> -
+    v2699 Imm(15)                                          -> -
+    v2700 Imm(15)                                          -> -
+    v2701 Imm(32768)                                       -> -
+    v2702 Imm(32768)                                       -> -
+    v2703 Imm(32767)                                       -> -
+    v2704 Imm(32767)                                       -> -
+    v2705 Binop { op=gt, lhs=v2694, rhs=v1352 }            -> x2 [cmp32]
+    terminator Bz { cond=v2705, target=b111, fall=b31 }
   block 31  start_pc=0
     terminator Jmp(b32)
   block 32  start_pc=0
-    v2715 Phi { incoming=[b31:v1352, b112:v2714], kind=I64 } -> x1
-    v2716 Extend { value=v2715, kind=I32 }                 -> -
-    v2717 Extend { value=v2715, kind=I32 }                 -> -
-    v2718 Extend { value=v2715, kind=I16 }                 -> -
-    v2719 Imm(0)                                           -> -
-    v2720 VecInsert { vec=v2683, value=v2715, off=2, kind=I16, bytes=8 } -> d1
-    v2721 Imm(0)                                           -> -
-    v2722 Imm(0)                                           -> -
-    v2723 Imm(4)                                           -> -
-    v2724 Imm(0)                                           -> -
-    v2725 Imm(8)                                           -> -
+    v2719 Phi { incoming=[b31:v1352, b112:v2718], kind=I64 } -> x1
+    v2720 Extend { value=v2719, kind=I32 }                 -> -
+    v2721 Extend { value=v2719, kind=I32 }                 -> -
+    v2722 Extend { value=v2719, kind=I16 }                 -> -
+    v2723 Imm(0)                                           -> -
+    v2724 VecInsert { vec=v2687, value=v2719, off=2, kind=I16, bytes=8 } -> d1
+    v2725 Imm(0)                                           -> -
     v2726 Imm(0)                                           -> -
-    v2727 VecExtract { vec=v1336, off=8, kind=I32, bytes=16 } -> x1
-    v2728 Imm(16)                                          -> -
-    v2729 Extend { value=v2727, kind=I32 }                 -> -
-    v2730 Imm(16)                                          -> -
-    v2731 Imm(1)                                           -> -
-    v2732 Imm(15)                                          -> -
-    v2733 Imm(15)                                          -> -
-    v2734 Imm(32768)                                       -> -
-    v2735 Imm(32768)                                       -> -
-    v2736 Imm(32767)                                       -> -
-    v2737 Imm(32767)                                       -> -
-    v2738 Binop { op=gt, lhs=v2727, rhs=v1352 }            -> x2 [cmp32]
-    terminator Bz { cond=v2738, target=b109, fall=b33 }
+    v2727 Imm(4)                                           -> -
+    v2728 Imm(0)                                           -> -
+    v2729 Imm(8)                                           -> -
+    v2730 Imm(0)                                           -> -
+    v2731 VecExtract { vec=v1336, off=8, kind=I32, bytes=16 } -> x1
+    v2732 Imm(16)                                          -> -
+    v2733 Extend { value=v2731, kind=I32 }                 -> -
+    v2734 Imm(16)                                          -> -
+    v2735 Imm(1)                                           -> -
+    v2736 Imm(15)                                          -> -
+    v2737 Imm(15)                                          -> -
+    v2738 Imm(32768)                                       -> -
+    v2739 Imm(32768)                                       -> -
+    v2740 Imm(32767)                                       -> -
+    v2741 Imm(32767)                                       -> -
+    v2742 Binop { op=gt, lhs=v2731, rhs=v1352 }            -> x2 [cmp32]
+    terminator Bz { cond=v2742, target=b109, fall=b33 }
   block 33  start_pc=0
     terminator Jmp(b34)
   block 34  start_pc=0
-    v2752 Phi { incoming=[b33:v1352, b110:v2751], kind=I64 } -> x1
-    v2753 Extend { value=v2752, kind=I32 }                 -> -
-    v2754 Extend { value=v2752, kind=I32 }                 -> -
-    v2755 Extend { value=v2752, kind=I16 }                 -> -
-    v2756 Imm(0)                                           -> -
-    v2757 VecInsert { vec=v2720, value=v2752, off=4, kind=I16, bytes=8 } -> d1
-    v2758 Imm(0)                                           -> -
-    v2759 Imm(0)                                           -> -
-    v2760 Imm(6)                                           -> -
-    v2761 Imm(0)                                           -> -
-    v2762 Imm(12)                                          -> -
+    v2756 Phi { incoming=[b33:v1352, b110:v2755], kind=I64 } -> x1
+    v2757 Extend { value=v2756, kind=I32 }                 -> -
+    v2758 Extend { value=v2756, kind=I32 }                 -> -
+    v2759 Extend { value=v2756, kind=I16 }                 -> -
+    v2760 Imm(0)                                           -> -
+    v2761 VecInsert { vec=v2724, value=v2756, off=4, kind=I16, bytes=8 } -> d1
+    v2762 Imm(0)                                           -> -
     v2763 Imm(0)                                           -> -
-    v2764 VecExtract { vec=v1336, off=12, kind=I32, bytes=16 } -> x1
-    v2765 Imm(16)                                          -> -
-    v2766 Extend { value=v2764, kind=I32 }                 -> -
-    v2767 Imm(16)                                          -> -
-    v2768 Imm(1)                                           -> -
-    v2769 Imm(15)                                          -> -
-    v2770 Imm(15)                                          -> -
-    v2771 Imm(32768)                                       -> -
-    v2772 Imm(32768)                                       -> -
-    v2773 Imm(32767)                                       -> -
-    v2774 Imm(32767)                                       -> -
-    v2775 Binop { op=gt, lhs=v2764, rhs=v1352 }            -> x2 [cmp32]
-    terminator Bz { cond=v2775, target=b107, fall=b35 }
+    v2764 Imm(6)                                           -> -
+    v2765 Imm(0)                                           -> -
+    v2766 Imm(12)                                          -> -
+    v2767 Imm(0)                                           -> -
+    v2768 VecExtract { vec=v1336, off=12, kind=I32, bytes=16 } -> x1
+    v2769 Imm(16)                                          -> -
+    v2770 Extend { value=v2768, kind=I32 }                 -> -
+    v2771 Imm(16)                                          -> -
+    v2772 Imm(1)                                           -> -
+    v2773 Imm(15)                                          -> -
+    v2774 Imm(15)                                          -> -
+    v2775 Imm(32768)                                       -> -
+    v2776 Imm(32768)                                       -> -
+    v2777 Imm(32767)                                       -> -
+    v2778 Imm(32767)                                       -> -
+    v2779 Binop { op=gt, lhs=v2768, rhs=v1352 }            -> x2 [cmp32]
+    terminator Bz { cond=v2779, target=b107, fall=b35 }
   block 35  start_pc=0
     terminator Jmp(b36)
   block 36  start_pc=0
-    v2789 Phi { incoming=[b35:v1352, b108:v2788], kind=I64 } -> x0
-    v2790 Extend { value=v2789, kind=I32 }                 -> -
-    v2791 Extend { value=v2789, kind=I32 }                 -> -
-    v2792 Extend { value=v2789, kind=I16 }                 -> -
-    v2793 Imm(0)                                           -> -
-    v2794 VecInsert { vec=v2757, value=v2789, off=6, kind=I16, bytes=8 } -> d0
-    v2795 Imm(0)                                           -> -
-    v2796 Imm(0)                                           -> -
-    v2797 LifetimeEnd(0)                                   -> -
-    v2798 LifetimeEnd(0)                                   -> -
+    v2793 Phi { incoming=[b35:v1352, b108:v2792], kind=I64 } -> x0
+    v2794 Extend { value=v2793, kind=I32 }                 -> -
+    v2795 Extend { value=v2793, kind=I32 }                 -> -
+    v2796 Extend { value=v2793, kind=I16 }                 -> -
+    v2797 Imm(0)                                           -> -
+    v2798 VecInsert { vec=v2761, value=v2793, off=6, kind=I16, bytes=8 } -> d0
     v2799 Imm(0)                                           -> -
     v2800 Imm(0)                                           -> -
-    v2801 VecExtract { vec=v2794, off=0, kind=I64, bytes=8 } -> x0
-    v2802 Imm(0)                                           -> -
-    v2803 LifetimeEnd(0)                                   -> -
+    v2801 LifetimeEnd(0)                                   -> -
+    v2802 LifetimeEnd(0)                                   -> -
+    v2803 Imm(0)                                           -> -
     v2804 Imm(0)                                           -> -
-    v2805 Undef                                            -> -
-    v2806 BinopI { op=eq, lhs=v2801, rhs_imm=-9223231299366551550 } -> x0
-    v2807 BinopI { op=eq, lhs=v2806, rhs_imm=0 }           -> - [cmp32]
-    terminator Bnz { cond=v2806, target=b38, fall=b37 }   (low word)
+    v2805 VecExtract { vec=v2798, off=0, kind=I64, bytes=8 } -> x0
+    v2806 Imm(0)                                           -> -
+    v2807 LifetimeEnd(0)                                   -> -
+    v2808 Imm(0)                                           -> -
+    v2809 Undef                                            -> -
+    v2810 BinopI { op=eq, lhs=v2805, rhs_imm=-9223231299366551550 } -> x0
+    v2811 BinopI { op=eq, lhs=v2810, rhs_imm=0 }           -> - [cmp32]
+    terminator Bnz { cond=v2810, target=b38, fall=b37 }   (low word)
   block 37  start_pc=0
     v1444 Imm(190)                                         -> x0
     v1445 LifetimeEnd(-27)                                 -> -
@@ -5435,7 +5435,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1424 Imm(0)                                           -> -
     v1425 Imm(0)                                           -> -
     v1426 Undef                                            -> -
-    v1427 VecConst { imm=0, kind=I64, bytes=8 }            -> d1
+    v1427 VecConst { lane=0x0, width=1, bytes=8 }          -> d1
     v1428 Imm(0)                                           -> -
     v1429 Imm(0)                                           -> -
     v1430 Imm(0)                                           -> -
@@ -5456,111 +5456,111 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
   block 39  start_pc=0
     terminator Jmp(b40)
   block 40  start_pc=0
-    v2821 Phi { incoming=[b39:v1442, b106:v2820], kind=I64 } -> x1
-    v2822 Extend { value=v2821, kind=I32 }                 -> -
-    v2823 Extend { value=v2821, kind=I32 }                 -> -
-    v2824 Extend { value=v2821, kind=I8 }                  -> -
-    v2825 Imm(0)                                           -> -
-    v2826 VecInsert { vec=v1427, value=v2821, off=0, kind=I8, bytes=8 } -> d1
-    v2827 Imm(0)                                           -> -
-    v2828 Imm(0)                                           -> -
-    v2829 Imm(1)                                           -> -
-    v2830 Imm(0)                                           -> -
-    v2831 Imm(4)                                           -> -
+    v2825 Phi { incoming=[b39:v1442, b106:v2824], kind=I64 } -> x1
+    v2826 Extend { value=v2825, kind=I32 }                 -> -
+    v2827 Extend { value=v2825, kind=I32 }                 -> -
+    v2828 Extend { value=v2825, kind=I8 }                  -> -
+    v2829 Imm(0)                                           -> -
+    v2830 VecInsert { vec=v1427, value=v2825, off=0, kind=I8, bytes=8 } -> d1
+    v2831 Imm(0)                                           -> -
     v2832 Imm(0)                                           -> -
-    v2833 VecExtract { vec=v1419, off=4, kind=I32, bytes=16 } -> x1
-    v2834 Imm(8)                                           -> -
-    v2835 Extend { value=v2833, kind=I32 }                 -> -
-    v2836 Imm(8)                                           -> -
-    v2837 Imm(1)                                           -> -
-    v2838 Imm(7)                                           -> -
-    v2839 Imm(7)                                           -> -
-    v2840 Imm(128)                                         -> -
-    v2841 Imm(128)                                         -> -
-    v2842 Imm(127)                                         -> -
-    v2843 Imm(127)                                         -> -
-    v2844 BinopI { op=gt, lhs=v2833, rhs_imm=127 }         -> x2 [cmp32]
-    terminator Bz { cond=v2844, target=b103, fall=b41 }
+    v2833 Imm(1)                                           -> -
+    v2834 Imm(0)                                           -> -
+    v2835 Imm(4)                                           -> -
+    v2836 Imm(0)                                           -> -
+    v2837 VecExtract { vec=v1419, off=4, kind=I32, bytes=16 } -> x1
+    v2838 Imm(8)                                           -> -
+    v2839 Extend { value=v2837, kind=I32 }                 -> -
+    v2840 Imm(8)                                           -> -
+    v2841 Imm(1)                                           -> -
+    v2842 Imm(7)                                           -> -
+    v2843 Imm(7)                                           -> -
+    v2844 Imm(128)                                         -> -
+    v2845 Imm(128)                                         -> -
+    v2846 Imm(127)                                         -> -
+    v2847 Imm(127)                                         -> -
+    v2848 BinopI { op=gt, lhs=v2837, rhs_imm=127 }         -> x2 [cmp32]
+    terminator Bz { cond=v2848, target=b103, fall=b41 }
   block 41  start_pc=0
     terminator Jmp(b42)
   block 42  start_pc=0
-    v2858 Phi { incoming=[b41:v1442, b104:v2857], kind=I64 } -> x1
-    v2859 Extend { value=v2858, kind=I32 }                 -> -
-    v2860 Extend { value=v2858, kind=I32 }                 -> -
-    v2861 Extend { value=v2858, kind=I8 }                  -> -
-    v2862 Imm(0)                                           -> -
-    v2863 VecInsert { vec=v2826, value=v2858, off=1, kind=I8, bytes=8 } -> d1
-    v2864 Imm(0)                                           -> -
-    v2865 Imm(0)                                           -> -
-    v2866 Imm(2)                                           -> -
-    v2867 Imm(0)                                           -> -
-    v2868 Imm(8)                                           -> -
+    v2862 Phi { incoming=[b41:v1442, b104:v2861], kind=I64 } -> x1
+    v2863 Extend { value=v2862, kind=I32 }                 -> -
+    v2864 Extend { value=v2862, kind=I32 }                 -> -
+    v2865 Extend { value=v2862, kind=I8 }                  -> -
+    v2866 Imm(0)                                           -> -
+    v2867 VecInsert { vec=v2830, value=v2862, off=1, kind=I8, bytes=8 } -> d1
+    v2868 Imm(0)                                           -> -
     v2869 Imm(0)                                           -> -
-    v2870 VecExtract { vec=v1419, off=8, kind=I32, bytes=16 } -> x1
-    v2871 Imm(8)                                           -> -
-    v2872 Extend { value=v2870, kind=I32 }                 -> -
-    v2873 Imm(8)                                           -> -
-    v2874 Imm(1)                                           -> -
-    v2875 Imm(7)                                           -> -
-    v2876 Imm(7)                                           -> -
-    v2877 Imm(128)                                         -> -
-    v2878 Imm(128)                                         -> -
-    v2879 Imm(127)                                         -> -
-    v2880 Imm(127)                                         -> -
-    v2881 BinopI { op=gt, lhs=v2870, rhs_imm=127 }         -> x2 [cmp32]
-    terminator Bz { cond=v2881, target=b101, fall=b43 }
+    v2870 Imm(2)                                           -> -
+    v2871 Imm(0)                                           -> -
+    v2872 Imm(8)                                           -> -
+    v2873 Imm(0)                                           -> -
+    v2874 VecExtract { vec=v1419, off=8, kind=I32, bytes=16 } -> x1
+    v2875 Imm(8)                                           -> -
+    v2876 Extend { value=v2874, kind=I32 }                 -> -
+    v2877 Imm(8)                                           -> -
+    v2878 Imm(1)                                           -> -
+    v2879 Imm(7)                                           -> -
+    v2880 Imm(7)                                           -> -
+    v2881 Imm(128)                                         -> -
+    v2882 Imm(128)                                         -> -
+    v2883 Imm(127)                                         -> -
+    v2884 Imm(127)                                         -> -
+    v2885 BinopI { op=gt, lhs=v2874, rhs_imm=127 }         -> x2 [cmp32]
+    terminator Bz { cond=v2885, target=b101, fall=b43 }
   block 43  start_pc=0
     terminator Jmp(b44)
   block 44  start_pc=0
-    v2895 Phi { incoming=[b43:v1442, b102:v2894], kind=I64 } -> x1
-    v2896 Extend { value=v2895, kind=I32 }                 -> -
-    v2897 Extend { value=v2895, kind=I32 }                 -> -
-    v2898 Extend { value=v2895, kind=I8 }                  -> -
-    v2899 Imm(0)                                           -> -
-    v2900 VecInsert { vec=v2863, value=v2895, off=2, kind=I8, bytes=8 } -> d1
-    v2901 Imm(0)                                           -> -
-    v2902 Imm(0)                                           -> -
-    v2903 Imm(3)                                           -> -
-    v2904 Imm(0)                                           -> -
-    v2905 Imm(12)                                          -> -
+    v2899 Phi { incoming=[b43:v1442, b102:v2898], kind=I64 } -> x1
+    v2900 Extend { value=v2899, kind=I32 }                 -> -
+    v2901 Extend { value=v2899, kind=I32 }                 -> -
+    v2902 Extend { value=v2899, kind=I8 }                  -> -
+    v2903 Imm(0)                                           -> -
+    v2904 VecInsert { vec=v2867, value=v2899, off=2, kind=I8, bytes=8 } -> d1
+    v2905 Imm(0)                                           -> -
     v2906 Imm(0)                                           -> -
-    v2907 VecExtract { vec=v1419, off=12, kind=I32, bytes=16 } -> x1
-    v2908 Imm(8)                                           -> -
-    v2909 Extend { value=v2907, kind=I32 }                 -> -
-    v2910 Imm(8)                                           -> -
-    v2911 Imm(1)                                           -> -
-    v2912 Imm(7)                                           -> -
-    v2913 Imm(7)                                           -> -
-    v2914 Imm(128)                                         -> -
-    v2915 Imm(128)                                         -> -
-    v2916 Imm(127)                                         -> -
-    v2917 Imm(127)                                         -> -
-    v2918 BinopI { op=gt, lhs=v2907, rhs_imm=127 }         -> x2 [cmp32]
-    terminator Bz { cond=v2918, target=b99, fall=b45 }
+    v2907 Imm(3)                                           -> -
+    v2908 Imm(0)                                           -> -
+    v2909 Imm(12)                                          -> -
+    v2910 Imm(0)                                           -> -
+    v2911 VecExtract { vec=v1419, off=12, kind=I32, bytes=16 } -> x1
+    v2912 Imm(8)                                           -> -
+    v2913 Extend { value=v2911, kind=I32 }                 -> -
+    v2914 Imm(8)                                           -> -
+    v2915 Imm(1)                                           -> -
+    v2916 Imm(7)                                           -> -
+    v2917 Imm(7)                                           -> -
+    v2918 Imm(128)                                         -> -
+    v2919 Imm(128)                                         -> -
+    v2920 Imm(127)                                         -> -
+    v2921 Imm(127)                                         -> -
+    v2922 BinopI { op=gt, lhs=v2911, rhs_imm=127 }         -> x2 [cmp32]
+    terminator Bz { cond=v2922, target=b99, fall=b45 }
   block 45  start_pc=0
     terminator Jmp(b46)
   block 46  start_pc=0
-    v2932 Phi { incoming=[b45:v1442, b100:v2931], kind=I64 } -> x0
-    v2933 Extend { value=v2932, kind=I32 }                 -> -
-    v2934 Extend { value=v2932, kind=I32 }                 -> -
-    v2935 Extend { value=v2932, kind=I8 }                  -> -
-    v2936 Imm(0)                                           -> -
-    v2937 VecInsert { vec=v2900, value=v2932, off=3, kind=I8, bytes=8 } -> d0
-    v2938 Imm(0)                                           -> -
-    v2939 Imm(0)                                           -> -
-    v2940 LifetimeEnd(0)                                   -> -
-    v2941 LifetimeEnd(0)                                   -> -
+    v2936 Phi { incoming=[b45:v1442, b100:v2935], kind=I64 } -> x0
+    v2937 Extend { value=v2936, kind=I32 }                 -> -
+    v2938 Extend { value=v2936, kind=I32 }                 -> -
+    v2939 Extend { value=v2936, kind=I8 }                  -> -
+    v2940 Imm(0)                                           -> -
+    v2941 VecInsert { vec=v2904, value=v2936, off=3, kind=I8, bytes=8 } -> d0
     v2942 Imm(0)                                           -> -
     v2943 Imm(0)                                           -> -
-    v2944 VecExtract { vec=v2937, off=0, kind=I64, bytes=8 } -> x0
-    v2945 Imm(0)                                           -> -
-    v2946 LifetimeEnd(0)                                   -> -
-    v2947 LifetimeEnd(0)                                   -> -
-    v2948 Imm(0)                                           -> -
-    v2949 Undef                                            -> -
-    v2950 BinopI { op=eq, lhs=v2944, rhs_imm=4177559679 }  -> x0
-    v2951 BinopI { op=eq, lhs=v2950, rhs_imm=0 }           -> - [cmp32]
-    terminator Bnz { cond=v2950, target=b48, fall=b47 }   (low word)
+    v2944 LifetimeEnd(0)                                   -> -
+    v2945 LifetimeEnd(0)                                   -> -
+    v2946 Imm(0)                                           -> -
+    v2947 Imm(0)                                           -> -
+    v2948 VecExtract { vec=v2941, off=0, kind=I64, bytes=8 } -> x0
+    v2949 Imm(0)                                           -> -
+    v2950 LifetimeEnd(0)                                   -> -
+    v2951 LifetimeEnd(0)                                   -> -
+    v2952 Imm(0)                                           -> -
+    v2953 Undef                                            -> -
+    v2954 BinopI { op=eq, lhs=v2948, rhs_imm=4177559679 }  -> x0
+    v2955 BinopI { op=eq, lhs=v2954, rhs_imm=0 }           -> - [cmp32]
+    terminator Bnz { cond=v2954, target=b48, fall=b47 }   (low word)
   block 47  start_pc=0
     v1520 Imm(191)                                         -> x0
     v1521 LifetimeEnd(-27)                                 -> -
@@ -5572,8 +5572,8 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
   block 48  start_pc=0
     v1450 Imm(0)                                           -> -
     v1451 Imm(0)                                           -> -
-    v1452 ImmData(8)                                       -> x0
-    v1453 Load { addr=v1452, disp=0, kind=V128, align=8 }  -> d0
+    v1452 Imm(0)                                           -> -
+    v1453 VecConst { lane=0x41100000, width=4, bytes=16 }  -> d0
     v1454 Imm(0)                                           -> -
     v1455 Imm(0)                                           -> -
     v1456 Imm(0)                                           -> -
@@ -5600,7 +5600,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1477 Imm(0)                                           -> -
     v1478 Imm(4)                                           -> -
     v1479 Imm(0)                                           -> -
-    v1480 VecInsert { vec=v1473, value=v1476, off=4, kind=F32, bytes=16 } -> -
+    v1480 VecConst { low=0xc0a000004b800000, high=0x0, bytes=16 } -> -
     v1481 Imm(0)                                           -> -
     v1482 Imm(0)                                           -> -
     v1483 Imm(8)                                           -> -
@@ -5698,8 +5698,8 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1526 Imm(0)                                           -> -
     v1527 Imm(0)                                           -> -
     v1528 Imm(0)                                           -> -
-    v1529 ImmData(24)                                      -> x0
-    v1530 Load { addr=v1529, disp=0, kind=V128, align=8 }  -> d0
+    v1529 Imm(0)                                           -> -
+    v1530 VecConst { low=0x400000003f800000, high=0x4080000040400000, bytes=16 } -> d0
     v1531 Imm(0)                                           -> -
     v1532 Imm(0)                                           -> -
     v1533 Imm(0)                                           -> -
@@ -5726,7 +5726,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1554 Imm(0)                                           -> -
     v1555 Imm(4)                                           -> -
     v1556 Imm(0)                                           -> -
-    v1557 VecInsert { vec=v1550, value=v1553, off=4, kind=F32, bytes=16 } -> -
+    v1557 VecConst { low=0x40e0000040c00000, high=0x0, bytes=16 } -> -
     v1558 Imm(0)                                           -> -
     v1559 Imm(0)                                           -> -
     v1560 Imm(8)                                           -> -
@@ -5740,7 +5740,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1568 Imm(0)                                           -> -
     v1569 Imm(12)                                          -> -
     v1570 Imm(0)                                           -> -
-    v1571 VecExtract { vec=v1530, off=12, kind=F32, bytes=16 } -> d0 [f32]
+    v1571 VecExtract { vec=v1530, off=12, kind=F32, bytes=16 } -> d4 [f32]
     v1572 Imm(0)                                           -> -
     v1573 Imm(12)                                          -> -
     v1574 Imm(0)                                           -> -
@@ -5761,7 +5761,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1589 Imm(0)                                           -> -
     v1590 Imm(0)                                           -> -
     v1591 Imm(0)                                           -> -
-    v1592 Copy { value=v1547, fp=true }                    -> d4 [f32]
+    v1592 Copy { value=v1547, fp=true }                    -> d5 [f32]
     v1593 Imm(1086324736)                                  -> - [f32]
     v1594 Binop { op=feq, lhs=v1592, rhs=v1547 }           -> x0
     v1595 Imm(0)                                           -> -
@@ -5801,7 +5801,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1726 Imm(12)                                          -> -
     v1727 Imm(12)                                          -> -
     v1728 Imm(0)                                           -> -
-    v1729 Copy { value=v1571, fp=true }                    -> d0 [f32]
+    v1729 Copy { value=v1571, fp=true }                    -> d1 [f32]
     v1730 Imm(1082130432)                                  -> - [f32]
     v1731 Binop { op=feq, lhs=v1729, rhs=v1730 }           -> x0
     v1732 BinopI { op=ne, lhs=v1731, rhs_imm=0 }           -> -
@@ -5832,27 +5832,27 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1651 Imm(0)                                           -> -
     v1652 Imm(0)                                           -> -
     v1653 Imm(-32768)                                      -> -
-    v1654 Imm(3338665984)                                  -> d2 [f32]
+    v1654 Imm(3338665984)                                  -> d3 [f32]
     v1655 Imm(0)                                           -> -
     v1656 Undef                                            -> -
     v1657 VecInsert { vec=v1656, value=v1654, off=0, kind=F32, bytes=16 } -> -
     v1658 Imm(0)                                           -> -
     v1659 Imm(32767)                                       -> -
-    v1660 Imm(1191181824)                                  -> d0 [f32]
+    v1660 Imm(1191181824)                                  -> d1 [f32]
     v1661 Imm(0)                                           -> -
     v1662 Imm(4)                                           -> -
     v1663 Imm(0)                                           -> -
     v1664 VecInsert { vec=v1657, value=v1660, off=4, kind=F32, bytes=16 } -> -
     v1665 Imm(0)                                           -> -
     v1666 Imm(-1)                                          -> -
-    v1667 Imm(3212836864)                                  -> d3 [f32]
+    v1667 Imm(3212836864)                                  -> d4 [f32]
     v1668 Imm(0)                                           -> -
     v1669 Imm(8)                                           -> -
     v1670 Imm(0)                                           -> -
     v1671 VecInsert { vec=v1664, value=v1667, off=8, kind=F32, bytes=16 } -> -
     v1672 Imm(0)                                           -> -
     v1673 Imm(0)                                           -> -
-    v1674 Imm(0)                                           -> d1 [f32]
+    v1674 Imm(0)                                           -> d2 [f32]
     v1675 Imm(0)                                           -> -
     v1676 Imm(12)                                          -> -
     v1677 Imm(0)                                           -> -
@@ -5872,7 +5872,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1691 Imm(0)                                           -> -
     v1692 Imm(0)                                           -> -
     v1693 Imm(0)                                           -> -
-    v1694 Copy { value=v1654, fp=true }                    -> d4 [f32]
+    v1694 Copy { value=v1654, fp=true }                    -> d5 [f32]
     v1695 Imm(1191182336)                                  -> - [f32]
     v1696 Imm(3338665984)                                  -> - [f32]
     v1697 Binop { op=feq, lhs=v1694, rhs=v1654 }           -> x0
@@ -5883,7 +5883,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1801 Imm(4)                                           -> -
     v1802 Imm(4)                                           -> -
     v1803 Imm(0)                                           -> -
-    v1804 Copy { value=v1660, fp=true }                    -> d2 [f32]
+    v1804 Copy { value=v1660, fp=true }                    -> d3 [f32]
     v1805 Imm(1191181824)                                  -> - [f32]
     v1806 Binop { op=feq, lhs=v1804, rhs=v1660 }           -> x0
     v1807 BinopI { op=ne, lhs=v1806, rhs_imm=0 }           -> -
@@ -5898,7 +5898,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1814 Imm(8)                                           -> -
     v1815 Imm(8)                                           -> -
     v1816 Imm(0)                                           -> -
-    v1817 Copy { value=v1667, fp=true }                    -> d2 [f32]
+    v1817 Copy { value=v1667, fp=true }                    -> d3 [f32]
     v1818 Imm(1065353216)                                  -> - [f32]
     v1819 Imm(3212836864)                                  -> - [f32]
     v1820 Binop { op=feq, lhs=v1817, rhs=v1667 }           -> x0
@@ -5914,7 +5914,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1828 Imm(12)                                          -> -
     v1829 Imm(12)                                          -> -
     v1830 Imm(0)                                           -> -
-    v1831 Copy { value=v1674, fp=true }                    -> d2 [f32]
+    v1831 Copy { value=v1674, fp=true }                    -> d3 [f32]
     v1832 Imm(0)                                           -> - [f32]
     v1833 Binop { op=feq, lhs=v1831, rhs=v1674 }           -> x0
     v1834 BinopI { op=ne, lhs=v1833, rhs_imm=0 }           -> -
@@ -5945,7 +5945,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1753 Imm(0)                                           -> -
     v1754 Imm(0)                                           -> -
     v1755 Imm(32768)                                       -> -
-    v1756 Imm(1191182336)                                  -> d2 [f32]
+    v1756 Imm(1191182336)                                  -> d3 [f32]
     v1757 Imm(0)                                           -> -
     v1758 Undef                                            -> -
     v1759 VecInsert { vec=v1758, value=v1756, off=0, kind=F32, bytes=16 } -> -
@@ -5958,7 +5958,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1766 VecInsert { vec=v1759, value=v1660, off=4, kind=F32, bytes=16 } -> -
     v1767 Imm(0)                                           -> -
     v1768 Imm(65535)                                       -> -
-    v1769 Imm(1199570688)                                  -> d3 [f32]
+    v1769 Imm(1199570688)                                  -> d4 [f32]
     v1770 Imm(0)                                           -> -
     v1771 Imm(8)                                           -> -
     v1772 Imm(0)                                           -> -
@@ -5985,7 +5985,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1793 Imm(0)                                           -> -
     v1794 Imm(0)                                           -> -
     v1795 Imm(0)                                           -> -
-    v1796 Copy { value=v1756, fp=true }                    -> d4 [f32]
+    v1796 Copy { value=v1756, fp=true }                    -> d5 [f32]
     v1797 Imm(1191182336)                                  -> - [f32]
     v1798 Binop { op=feq, lhs=v1796, rhs=v1756 }           -> x0
     v1799 Imm(0)                                           -> -
@@ -5995,7 +5995,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1904 Imm(4)                                           -> -
     v1905 Imm(4)                                           -> -
     v1906 Imm(0)                                           -> -
-    v1907 Copy { value=v1660, fp=true }                    -> d0 [f32]
+    v1907 Copy { value=v1660, fp=true }                    -> d1 [f32]
     v1908 Imm(1191181824)                                  -> - [f32]
     v1909 Binop { op=feq, lhs=v1907, rhs=v1908 }           -> x0
     v1910 BinopI { op=ne, lhs=v1909, rhs_imm=0 }           -> -
@@ -6010,7 +6010,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1917 Imm(8)                                           -> -
     v1918 Imm(8)                                           -> -
     v1919 Imm(0)                                           -> -
-    v1920 Copy { value=v1769, fp=true }                    -> d0 [f32]
+    v1920 Copy { value=v1769, fp=true }                    -> d1 [f32]
     v1921 Imm(1199570688)                                  -> - [f32]
     v1922 Binop { op=feq, lhs=v1920, rhs=v1769 }           -> x0
     v1923 BinopI { op=ne, lhs=v1922, rhs_imm=0 }           -> -
@@ -6025,8 +6025,8 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1930 Imm(12)                                          -> -
     v1931 Imm(12)                                          -> -
     v1932 Imm(0)                                           -> -
-    v1933 Copy { value=v1674, fp=true }                    -> d0 [f32]
-    v1934 Imm(0)                                           -> d1 [f32]
+    v1933 Copy { value=v1674, fp=true }                    -> d1 [f32]
+    v1934 Imm(0)                                           -> d2 [f32]
     v1935 Binop { op=feq, lhs=v1933, rhs=v1934 }           -> x0
     v1936 BinopI { op=ne, lhs=v1935, rhs_imm=0 }           -> -
     v1937 Imm(0)                                           -> -
@@ -6056,27 +6056,27 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1855 Imm(0)                                           -> -
     v1856 Imm(0)                                           -> -
     v1857 Imm(-128)                                        -> -
-    v1858 Imm(3271557120)                                  -> d2 [f32]
+    v1858 Imm(3271557120)                                  -> d3 [f32]
     v1859 Imm(0)                                           -> -
     v1860 Undef                                            -> -
     v1861 VecInsert { vec=v1860, value=v1858, off=0, kind=F32, bytes=16 } -> -
     v1862 Imm(0)                                           -> -
     v1863 Imm(127)                                         -> -
-    v1864 Imm(1123942400)                                  -> d0 [f32]
+    v1864 Imm(1123942400)                                  -> d1 [f32]
     v1865 Imm(0)                                           -> -
     v1866 Imm(4)                                           -> -
     v1867 Imm(0)                                           -> -
     v1868 VecInsert { vec=v1861, value=v1864, off=4, kind=F32, bytes=16 } -> -
     v1869 Imm(0)                                           -> -
     v1870 Imm(-1)                                          -> -
-    v1871 Imm(3212836864)                                  -> d3 [f32]
+    v1871 Imm(3212836864)                                  -> d4 [f32]
     v1872 Imm(0)                                           -> -
     v1873 Imm(8)                                           -> -
     v1874 Imm(0)                                           -> -
     v1875 VecInsert { vec=v1868, value=v1871, off=8, kind=F32, bytes=16 } -> -
     v1876 Imm(0)                                           -> -
     v1877 Imm(5)                                           -> -
-    v1878 Imm(1084227584)                                  -> d1 [f32]
+    v1878 Imm(1084227584)                                  -> d2 [f32]
     v1879 Imm(0)                                           -> -
     v1880 Imm(12)                                          -> -
     v1881 Imm(0)                                           -> -
@@ -6096,7 +6096,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1895 Imm(0)                                           -> -
     v1896 Imm(0)                                           -> -
     v1897 Imm(0)                                           -> -
-    v1898 Copy { value=v1858, fp=true }                    -> d4 [f32]
+    v1898 Copy { value=v1858, fp=true }                    -> d5 [f32]
     v1899 Imm(1124073472)                                  -> - [f32]
     v1900 Imm(3271557120)                                  -> - [f32]
     v1901 Binop { op=feq, lhs=v1898, rhs=v1858 }           -> x0
@@ -6107,7 +6107,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2005 Imm(4)                                           -> -
     v2006 Imm(4)                                           -> -
     v2007 Imm(0)                                           -> -
-    v2008 Copy { value=v1864, fp=true }                    -> d2 [f32]
+    v2008 Copy { value=v1864, fp=true }                    -> d3 [f32]
     v2009 Imm(1123942400)                                  -> - [f32]
     v2010 Binop { op=feq, lhs=v2008, rhs=v1864 }           -> x0
     v2011 BinopI { op=ne, lhs=v2010, rhs_imm=0 }           -> -
@@ -6122,7 +6122,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2018 Imm(8)                                           -> -
     v2019 Imm(8)                                           -> -
     v2020 Imm(0)                                           -> -
-    v2021 Copy { value=v1871, fp=true }                    -> d2 [f32]
+    v2021 Copy { value=v1871, fp=true }                    -> d3 [f32]
     v2022 Imm(1065353216)                                  -> - [f32]
     v2023 Imm(3212836864)                                  -> - [f32]
     v2024 Binop { op=feq, lhs=v2021, rhs=v1871 }           -> x0
@@ -6138,7 +6138,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2032 Imm(12)                                          -> -
     v2033 Imm(12)                                          -> -
     v2034 Imm(0)                                           -> -
-    v2035 Copy { value=v1878, fp=true }                    -> d2 [f32]
+    v2035 Copy { value=v1878, fp=true }                    -> d3 [f32]
     v2036 Imm(1084227584)                                  -> - [f32]
     v2037 Binop { op=feq, lhs=v2035, rhs=v1878 }           -> x0
     v2038 BinopI { op=ne, lhs=v2037, rhs_imm=0 }           -> -
@@ -6169,7 +6169,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1957 Imm(0)                                           -> -
     v1958 Imm(0)                                           -> -
     v1959 Imm(128)                                         -> -
-    v1960 Imm(1124073472)                                  -> d2 [f32]
+    v1960 Imm(1124073472)                                  -> d3 [f32]
     v1961 Imm(0)                                           -> -
     v1962 Undef                                            -> -
     v1963 VecInsert { vec=v1962, value=v1960, off=0, kind=F32, bytes=16 } -> -
@@ -6182,7 +6182,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1970 VecInsert { vec=v1963, value=v1864, off=4, kind=F32, bytes=16 } -> -
     v1971 Imm(0)                                           -> -
     v1972 Imm(255)                                         -> -
-    v1973 Imm(1132396544)                                  -> d3 [f32]
+    v1973 Imm(1132396544)                                  -> d4 [f32]
     v1974 Imm(0)                                           -> -
     v1975 Imm(8)                                           -> -
     v1976 Imm(0)                                           -> -
@@ -6209,7 +6209,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v1997 Imm(0)                                           -> -
     v1998 Imm(0)                                           -> -
     v1999 Imm(0)                                           -> -
-    v2000 Copy { value=v1960, fp=true }                    -> d4 [f32]
+    v2000 Copy { value=v1960, fp=true }                    -> d5 [f32]
     v2001 Imm(1124073472)                                  -> - [f32]
     v2002 Binop { op=feq, lhs=v2000, rhs=v1960 }           -> x0
     v2003 Imm(0)                                           -> -
@@ -6219,7 +6219,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2119 Imm(4)                                           -> -
     v2120 Imm(4)                                           -> -
     v2121 Imm(0)                                           -> -
-    v2122 Copy { value=v1864, fp=true }                    -> d0 [f32]
+    v2122 Copy { value=v1864, fp=true }                    -> d1 [f32]
     v2123 Imm(1123942400)                                  -> - [f32]
     v2124 Binop { op=feq, lhs=v2122, rhs=v2123 }           -> x0
     v2125 BinopI { op=ne, lhs=v2124, rhs_imm=0 }           -> -
@@ -6234,7 +6234,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2132 Imm(8)                                           -> -
     v2133 Imm(8)                                           -> -
     v2134 Imm(0)                                           -> -
-    v2135 Copy { value=v1973, fp=true }                    -> d0 [f32]
+    v2135 Copy { value=v1973, fp=true }                    -> d1 [f32]
     v2136 Imm(1132396544)                                  -> - [f32]
     v2137 Binop { op=feq, lhs=v2135, rhs=v1973 }           -> x0
     v2138 BinopI { op=ne, lhs=v2137, rhs_imm=0 }           -> -
@@ -6249,7 +6249,7 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2145 Imm(12)                                          -> -
     v2146 Imm(12)                                          -> -
     v2147 Imm(0)                                           -> -
-    v2148 Copy { value=v1878, fp=true }                    -> d0 [f32]
+    v2148 Copy { value=v1878, fp=true }                    -> d1 [f32]
     v2149 Imm(1084227584)                                  -> - [f32]
     v2150 Binop { op=feq, lhs=v2148, rhs=v2149 }           -> x0
     v2151 BinopI { op=ne, lhs=v2150, rhs_imm=0 }           -> -
@@ -6290,27 +6290,27 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2069 Imm(0)                                           -> -
     v2070 Imm(0)                                           -> -
     v2071 Imm(1)                                           -> -
-    v2072 Imm(1065353216)                                  -> d0 [f32]
+    v2072 Imm(1065353216)                                  -> d1 [f32]
     v2073 Imm(0)                                           -> -
     v2074 Undef                                            -> -
     v2075 VecInsert { vec=v2074, value=v2072, off=0, kind=F32, bytes=16 } -> -
     v2076 Imm(0)                                           -> -
     v2077 Imm(2)                                           -> -
-    v2078 Imm(1073741824)                                  -> d1 [f32]
+    v2078 Imm(1073741824)                                  -> d2 [f32]
     v2079 Imm(0)                                           -> -
     v2080 Imm(4)                                           -> -
     v2081 Imm(0)                                           -> -
     v2082 VecInsert { vec=v2075, value=v2078, off=4, kind=F32, bytes=16 } -> -
     v2083 Imm(0)                                           -> -
     v2084 Imm(3)                                           -> -
-    v2085 Imm(1077936128)                                  -> d2 [f32]
+    v2085 Imm(1077936128)                                  -> d3 [f32]
     v2086 Imm(0)                                           -> -
     v2087 Imm(8)                                           -> -
     v2088 Imm(0)                                           -> -
     v2089 VecInsert { vec=v2082, value=v2085, off=8, kind=F32, bytes=16 } -> -
     v2090 Imm(0)                                           -> -
     v2091 Imm(-4)                                          -> -
-    v2092 Imm(3229614080)                                  -> d3 [f32]
+    v2092 Imm(3229614080)                                  -> d4 [f32]
     v2093 Imm(0)                                           -> -
     v2094 Imm(12)                                          -> -
     v2095 Imm(0)                                           -> -
@@ -6332,68 +6332,68 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2111 Imm(0)                                           -> -
     v2112 Imm(0)                                           -> -
     v2113 Imm(0)                                           -> -
-    v2114 Copy { value=v2072, fp=true }                    -> d4 [f32]
+    v2114 Copy { value=v2072, fp=true }                    -> d5 [f32]
     v2115 Imm(1065353216)                                  -> - [f32]
     v2116 Binop { op=feq, lhs=v2114, rhs=v2072 }           -> x0
     v2117 Imm(0)                                           -> -
     terminator Bz { cond=v2116, target=b82, fall=b79 }
   block 79  start_pc=0
-    v2228 Imm(0)                                           -> -
-    v2229 Imm(4)                                           -> -
-    v2230 Imm(4)                                           -> -
-    v2231 Imm(0)                                           -> -
-    v2232 Copy { value=v2078, fp=true }                    -> d4 [f32]
-    v2233 Imm(1073741824)                                  -> - [f32]
-    v2234 Binop { op=feq, lhs=v2232, rhs=v2078 }           -> x0
-    v2235 BinopI { op=ne, lhs=v2234, rhs_imm=0 }           -> -
-    v2236 Imm(0)                                           -> -
-    v2237 Imm(0)                                           -> -
+    v2230 Imm(0)                                           -> -
+    v2231 Imm(4)                                           -> -
+    v2232 Imm(4)                                           -> -
+    v2233 Imm(0)                                           -> -
+    v2234 Copy { value=v2078, fp=true }                    -> d5 [f32]
+    v2235 Imm(1073741824)                                  -> - [f32]
+    v2236 Binop { op=feq, lhs=v2234, rhs=v2078 }           -> x0
+    v2237 BinopI { op=ne, lhs=v2236, rhs_imm=0 }           -> -
     v2238 Imm(0)                                           -> -
     v2239 Imm(0)                                           -> -
     v2240 Imm(0)                                           -> -
-    terminator Bz { cond=v2234, target=b82, fall=b80 }
-  block 80  start_pc=0
     v2241 Imm(0)                                           -> -
-    v2242 Imm(8)                                           -> -
-    v2243 Imm(8)                                           -> -
-    v2244 Imm(0)                                           -> -
-    v2245 Copy { value=v2085, fp=true }                    -> d4 [f32]
-    v2246 Imm(1077936128)                                  -> - [f32]
-    v2247 Binop { op=feq, lhs=v2245, rhs=v2085 }           -> x0
-    v2248 BinopI { op=ne, lhs=v2247, rhs_imm=0 }           -> -
-    v2249 Imm(0)                                           -> -
-    v2250 Imm(0)                                           -> -
+    v2242 Imm(0)                                           -> -
+    terminator Bz { cond=v2236, target=b82, fall=b80 }
+  block 80  start_pc=0
+    v2243 Imm(0)                                           -> -
+    v2244 Imm(8)                                           -> -
+    v2245 Imm(8)                                           -> -
+    v2246 Imm(0)                                           -> -
+    v2247 Copy { value=v2085, fp=true }                    -> d5 [f32]
+    v2248 Imm(1077936128)                                  -> - [f32]
+    v2249 Binop { op=feq, lhs=v2247, rhs=v2085 }           -> x0
+    v2250 BinopI { op=ne, lhs=v2249, rhs_imm=0 }           -> -
     v2251 Imm(0)                                           -> -
     v2252 Imm(0)                                           -> -
     v2253 Imm(0)                                           -> -
-    terminator Bz { cond=v2247, target=b82, fall=b81 }
-  block 81  start_pc=0
     v2254 Imm(0)                                           -> -
-    v2255 Imm(12)                                          -> -
-    v2256 Imm(12)                                          -> -
-    v2257 Imm(0)                                           -> -
-    v2258 Copy { value=v2092, fp=true }                    -> d2 [f32]
-    v2259 Imm(1082130432)                                  -> - [f32]
-    v2260 Imm(3229614080)                                  -> - [f32]
-    v2261 Binop { op=feq, lhs=v2258, rhs=v2092 }           -> x0
-    v2262 BinopI { op=ne, lhs=v2261, rhs_imm=0 }           -> -
-    v2263 Imm(0)                                           -> -
-    v2264 Imm(0)                                           -> -
+    v2255 Imm(0)                                           -> -
+    terminator Bz { cond=v2249, target=b82, fall=b81 }
+  block 81  start_pc=0
+    v2256 Imm(0)                                           -> -
+    v2257 Imm(12)                                          -> -
+    v2258 Imm(12)                                          -> -
+    v2259 Imm(0)                                           -> -
+    v2260 Copy { value=v2092, fp=true }                    -> d3 [f32]
+    v2261 Imm(1082130432)                                  -> - [f32]
+    v2262 Imm(3229614080)                                  -> - [f32]
+    v2263 Binop { op=feq, lhs=v2260, rhs=v2092 }           -> x0
+    v2264 BinopI { op=ne, lhs=v2263, rhs_imm=0 }           -> -
     v2265 Imm(0)                                           -> -
-    v2266 BinopI { op=eq, lhs=v2261, rhs_imm=0 }           -> -
-    terminator Bnz { cond=v2261, target=b83, fall=b82 }
+    v2266 Imm(0)                                           -> -
+    v2267 Imm(0)                                           -> -
+    v2268 BinopI { op=eq, lhs=v2263, rhs_imm=0 }           -> -
+    terminator Bnz { cond=v2263, target=b83, fall=b82 }
   block 82  start_pc=0
-    v2267 Imm(205)                                         -> x0
-    v2268 LifetimeEnd(-27)                                 -> -
-    v2269 LifetimeEnd(-26)                                 -> -
-    v2270 LifetimeEnd(-25)                                 -> -
-    v2271 LifetimeEnd(0)                                   -> -
-    v2272 LifetimeEnd(0)                                   -> -
-    terminator Return(v2267)
+    v2269 Imm(205)                                         -> x0
+    v2270 LifetimeEnd(-27)                                 -> -
+    v2271 LifetimeEnd(-26)                                 -> -
+    v2272 LifetimeEnd(-25)                                 -> -
+    v2273 LifetimeEnd(0)                                   -> -
+    v2274 LifetimeEnd(0)                                   -> -
+    terminator Return(v2269)
   block 83  start_pc=0
     v2162 Imm(0)                                           -> -
     v2163 LocalAddr(-26)                                   -> x0
-    v2164 ImmData(40)                                      -> x1
+    v2164 ImmData(8)                                       -> x1
     v2165 Mcpy { dst=v2163, src=v2164, size=8, align=8 }   -> -
     v2166 LocalAddr(-25)                                   -> x1
     v2167 BinopI { op=add, lhs=v2166, rhs_imm=1 }          -> x1
@@ -6401,8 +6401,8 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2169 Mcpy { dst=v2167, src=v2163, size=8, align=1 }   -> -
     v2170 Imm(0)                                           -> -
     v2171 Imm(0)                                           -> -
-    v2172 ImmData(48)                                      -> x0
-    v2173 Load { addr=v2172, disp=0, kind=V128, align=8 }  -> d2
+    v2172 Imm(0)                                           -> -
+    v2173 VecConst { low=0x400000003f800000, high=0x4080000040400000, bytes=16 } -> -
     v2174 Imm(0)                                           -> -
     v2175 Imm(0)                                           -> -
     v2176 LocalAddr(-25)                                   -> -
@@ -6410,156 +6410,156 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2178 Imm(0)                                           -> -
     v2179 Imm(0)                                           -> -
     v2180 Imm(0)                                           -> -
-    v2181 LoadLocal { off=-25, disp=1, kind=F64 }          -> d3
-    v2182 Imm(0)                                           -> -
-    v2183 Imm(0)                                           -> -
-    v2184 VecExtract { vec=v2173, off=0, kind=F32, bytes=16 } -> d4 [f32]
+    v2181 LoadLocal { off=-25, disp=1, kind=F32 }          -> d3 [f32]
+    v2182 LoadLocal { off=-25, disp=5, kind=F32 }          -> d4 [f32]
+    v2183 LoadLocal { off=-25, disp=1, kind=F64 }          -> -
+    v2184 Imm(0)                                           -> -
     v2185 Imm(0)                                           -> -
-    v2186 Undef                                            -> -
-    v2187 VecInsert { vec=v2186, value=v2184, off=0, kind=F32, bytes=16 } -> -
-    v2188 Imm(0)                                           -> -
-    v2189 Imm(0)                                           -> -
-    v2190 Imm(4)                                           -> -
+    v2186 VecExtract { vec=v1530, off=0, kind=F32, bytes=16 } -> d5 [f32]
+    v2187 Imm(0)                                           -> -
+    v2188 Undef                                            -> -
+    v2189 VecInsert { vec=v2188, value=v2186, off=0, kind=F32, bytes=16 } -> -
+    v2190 Imm(0)                                           -> -
     v2191 Imm(0)                                           -> -
-    v2192 VecExtract { vec=v2173, off=4, kind=F32, bytes=16 } -> d2 [f32]
+    v2192 Imm(4)                                           -> -
     v2193 Imm(0)                                           -> -
-    v2194 Imm(4)                                           -> -
+    v2194 VecExtract { vec=v1530, off=4, kind=F32, bytes=16 } -> d0 [f32]
     v2195 Imm(0)                                           -> -
-    v2196 VecInsert { vec=v2187, value=v2192, off=4, kind=F32, bytes=16 } -> -
+    v2196 Imm(4)                                           -> -
     v2197 Imm(0)                                           -> -
-    v2198 VecExtract { vec=v2181, off=0, kind=F32, bytes=8 } -> d5 [f32]
+    v2198 VecInsert { vec=v2189, value=v2194, off=4, kind=F32, bytes=16 } -> -
     v2199 Imm(0)                                           -> -
-    v2200 Imm(8)                                           -> -
+    v2200 VecExtract { vec=v2183, off=0, kind=F32, bytes=8 } -> - [f32]
     v2201 Imm(0)                                           -> -
-    v2202 VecInsert { vec=v2196, value=v2198, off=8, kind=F32, bytes=16 } -> -
+    v2202 Imm(8)                                           -> -
     v2203 Imm(0)                                           -> -
-    v2204 VecExtract { vec=v2181, off=4, kind=F32, bytes=8 } -> d3 [f32]
+    v2204 VecInsert { vec=v2198, value=v2181, off=8, kind=F32, bytes=16 } -> -
     v2205 Imm(0)                                           -> -
-    v2206 Imm(12)                                          -> -
+    v2206 VecExtract { vec=v2183, off=4, kind=F32, bytes=8 } -> - [f32]
     v2207 Imm(0)                                           -> -
-    v2208 VecInsert { vec=v2202, value=v2204, off=12, kind=F32, bytes=16 } -> -
+    v2208 Imm(12)                                          -> -
     v2209 Imm(0)                                           -> -
-    v2210 Imm(0)                                           -> -
-    v2211 LifetimeEnd(0)                                   -> -
-    v2212 LifetimeEnd(0)                                   -> -
-    v2213 Imm(0)                                           -> -
-    v2214 Imm(0)                                           -> -
+    v2210 VecInsert { vec=v2204, value=v2182, off=12, kind=F32, bytes=16 } -> -
+    v2211 Imm(0)                                           -> -
+    v2212 Imm(0)                                           -> -
+    v2213 LifetimeEnd(0)                                   -> -
+    v2214 LifetimeEnd(0)                                   -> -
     v2215 Imm(0)                                           -> -
-    v2216 LifetimeEnd(0)                                   -> -
+    v2216 Imm(0)                                           -> -
     v2217 Imm(0)                                           -> -
-    v2218 Imm(0)                                           -> -
+    v2218 LifetimeEnd(0)                                   -> -
     v2219 Imm(0)                                           -> -
-    v2220 LifetimeEnd(0)                                   -> -
+    v2220 Imm(0)                                           -> -
     v2221 Imm(0)                                           -> -
-    v2222 Imm(0)                                           -> -
+    v2222 LifetimeEnd(0)                                   -> -
     v2223 Imm(0)                                           -> -
-    v2224 Copy { value=v2184, fp=true }                    -> d4 [f32]
-    v2225 Imm(1065353216)                                  -> - [f32]
-    v2226 Binop { op=feq, lhs=v2224, rhs=v2072 }           -> x0
-    v2227 Imm(0)                                           -> -
-    terminator Bz { cond=v2226, target=b87, fall=b84 }
+    v2224 Imm(0)                                           -> -
+    v2225 Imm(0)                                           -> -
+    v2226 Copy { value=v2186, fp=true }                    -> d5 [f32]
+    v2227 Imm(1065353216)                                  -> - [f32]
+    v2228 Binop { op=feq, lhs=v2226, rhs=v2072 }           -> x0
+    v2229 Imm(0)                                           -> -
+    terminator Bz { cond=v2228, target=b87, fall=b84 }
   block 84  start_pc=0
-    v2333 Imm(0)                                           -> -
-    v2334 Imm(4)                                           -> -
-    v2335 Imm(4)                                           -> -
-    v2336 Imm(0)                                           -> -
-    v2337 Copy { value=v2192, fp=true }                    -> d0 [f32]
-    v2338 Imm(1073741824)                                  -> - [f32]
-    v2339 Binop { op=feq, lhs=v2337, rhs=v2078 }           -> x0
-    v2340 BinopI { op=ne, lhs=v2339, rhs_imm=0 }           -> -
-    v2341 Imm(0)                                           -> -
-    v2342 Imm(0)                                           -> -
-    v2343 Imm(0)                                           -> -
-    v2344 Imm(0)                                           -> -
+    v2337 Imm(0)                                           -> -
+    v2338 Imm(4)                                           -> -
+    v2339 Imm(4)                                           -> -
+    v2340 Imm(0)                                           -> -
+    v2341 Copy { value=v2194, fp=true }                    -> d0 [f32]
+    v2342 Imm(1073741824)                                  -> - [f32]
+    v2343 Binop { op=feq, lhs=v2341, rhs=v2078 }           -> x0
+    v2344 BinopI { op=ne, lhs=v2343, rhs_imm=0 }           -> -
     v2345 Imm(0)                                           -> -
-    terminator Bz { cond=v2339, target=b87, fall=b85 }
-  block 85  start_pc=0
     v2346 Imm(0)                                           -> -
-    v2347 Imm(8)                                           -> -
-    v2348 Imm(8)                                           -> -
+    v2347 Imm(0)                                           -> -
+    v2348 Imm(0)                                           -> -
     v2349 Imm(0)                                           -> -
-    v2350 Copy { value=v2198, fp=true }                    -> d0 [f32]
-    v2351 Imm(1067450368)                                  -> - [f32]
-    v2352 Binop { op=feq, lhs=v2350, rhs=v2351 }           -> x0
-    v2353 BinopI { op=ne, lhs=v2352, rhs_imm=0 }           -> -
-    v2354 Imm(0)                                           -> -
-    v2355 Imm(0)                                           -> -
-    v2356 Imm(0)                                           -> -
-    v2357 Imm(0)                                           -> -
+    terminator Bz { cond=v2343, target=b87, fall=b85 }
+  block 85  start_pc=0
+    v2350 Imm(0)                                           -> -
+    v2351 Imm(8)                                           -> -
+    v2352 Imm(8)                                           -> -
+    v2353 Imm(0)                                           -> -
+    v2354 Copy { value=v2181, fp=true }                    -> d0 [f32]
+    v2355 Imm(1067450368)                                  -> - [f32]
+    v2356 Binop { op=feq, lhs=v2354, rhs=v2355 }           -> x0
+    v2357 BinopI { op=ne, lhs=v2356, rhs_imm=0 }           -> -
     v2358 Imm(0)                                           -> -
-    terminator Bz { cond=v2352, target=b87, fall=b86 }
-  block 86  start_pc=0
     v2359 Imm(0)                                           -> -
-    v2360 Imm(12)                                          -> -
-    v2361 Imm(12)                                          -> -
+    v2360 Imm(0)                                           -> -
+    v2361 Imm(0)                                           -> -
     v2362 Imm(0)                                           -> -
-    v2363 Copy { value=v2204, fp=true }                    -> d0 [f32]
-    v2364 Imm(1075838976)                                  -> - [f32]
-    v2365 Imm(3223322624)                                  -> - [f32]
-    v2366 Binop { op=feq, lhs=v2363, rhs=v2365 }           -> x0
-    v2367 BinopI { op=ne, lhs=v2366, rhs_imm=0 }           -> -
-    v2368 Imm(0)                                           -> -
-    v2369 Imm(0)                                           -> -
-    v2370 Imm(0)                                           -> -
-    v2371 BinopI { op=eq, lhs=v2366, rhs_imm=0 }           -> -
-    terminator Bnz { cond=v2366, target=b88, fall=b87 }
+    terminator Bz { cond=v2356, target=b87, fall=b86 }
+  block 86  start_pc=0
+    v2363 Imm(0)                                           -> -
+    v2364 Imm(12)                                          -> -
+    v2365 Imm(12)                                          -> -
+    v2366 Imm(0)                                           -> -
+    v2367 Copy { value=v2182, fp=true }                    -> d0 [f32]
+    v2368 Imm(1075838976)                                  -> - [f32]
+    v2369 Imm(3223322624)                                  -> - [f32]
+    v2370 Binop { op=feq, lhs=v2367, rhs=v2369 }           -> x0
+    v2371 BinopI { op=ne, lhs=v2370, rhs_imm=0 }           -> -
+    v2372 Imm(0)                                           -> -
+    v2373 Imm(0)                                           -> -
+    v2374 Imm(0)                                           -> -
+    v2375 BinopI { op=eq, lhs=v2370, rhs_imm=0 }           -> -
+    terminator Bnz { cond=v2370, target=b88, fall=b87 }
   block 87  start_pc=0
-    v2372 Imm(210)                                         -> x0
-    v2373 LifetimeEnd(-27)                                 -> -
-    v2374 LifetimeEnd(-26)                                 -> -
-    v2375 LifetimeEnd(-25)                                 -> -
-    v2376 LifetimeEnd(0)                                   -> -
-    v2377 LifetimeEnd(0)                                   -> -
-    terminator Return(v2372)
+    v2376 Imm(210)                                         -> x0
+    v2377 LifetimeEnd(-27)                                 -> -
+    v2378 LifetimeEnd(-26)                                 -> -
+    v2379 LifetimeEnd(-25)                                 -> -
+    v2380 LifetimeEnd(0)                                   -> -
+    v2381 LifetimeEnd(0)                                   -> -
+    terminator Return(v2376)
   block 88  start_pc=0
-    v2273 Imm(0)                                           -> -
-    v2274 Imm(0)                                           -> -
     v2275 Imm(0)                                           -> -
-    v2276 ImmData(64)                                      -> x0
-    v2277 Load { addr=v2276, disp=0, kind=V128, align=8 }  -> d0
+    v2276 Imm(0)                                           -> -
+    v2277 Imm(0)                                           -> -
     v2278 Imm(0)                                           -> -
-    v2279 Imm(0)                                           -> -
-    v2280 LocalAddr(-25)                                   -> -
-    v2281 BinopI { op=add, lhs=v2166, rhs_imm=1 }          -> -
-    v2282 Imm(0)                                           -> -
-    v2283 Imm(0)                                           -> -
+    v2279 VecConst { low=0x400000003f800000, high=0x4080000040400000, bytes=16 } -> d0
+    v2280 Imm(0)                                           -> -
+    v2281 Imm(0)                                           -> -
+    v2282 LocalAddr(-25)                                   -> -
+    v2283 BinopI { op=add, lhs=v2166, rhs_imm=1 }          -> -
     v2284 Imm(0)                                           -> -
-    v2285 LoadLocal { off=-25, disp=1, kind=F64 }          -> d1
-    v2286 VecExtract { vec=v2285, off=0, kind=F32, bytes=8 } -> d2 [f32]
-    v2287 Imm(0)                                           -> -
-    v2288 Undef                                            -> -
-    v2289 VecInsert { vec=v2288, value=v2286, off=0, kind=F32, bytes=16 } -> -
-    v2290 Imm(0)                                           -> -
-    v2291 VecExtract { vec=v2285, off=4, kind=F32, bytes=8 } -> d1 [f32]
-    v2292 Imm(0)                                           -> -
-    v2293 Imm(4)                                           -> -
+    v2285 Imm(0)                                           -> -
+    v2286 Imm(0)                                           -> -
+    v2287 LoadLocal { off=-25, disp=1, kind=F32 }          -> d1 [f32]
+    v2288 LoadLocal { off=-25, disp=5, kind=F32 }          -> d2 [f32]
+    v2289 LoadLocal { off=-25, disp=1, kind=F64 }          -> -
+    v2290 VecExtract { vec=v2289, off=0, kind=F32, bytes=8 } -> - [f32]
+    v2291 Imm(0)                                           -> -
+    v2292 Undef                                            -> -
+    v2293 VecInsert { vec=v2292, value=v2287, off=0, kind=F32, bytes=16 } -> -
     v2294 Imm(0)                                           -> -
-    v2295 VecInsert { vec=v2289, value=v2291, off=4, kind=F32, bytes=16 } -> -
+    v2295 VecExtract { vec=v2289, off=4, kind=F32, bytes=8 } -> - [f32]
     v2296 Imm(0)                                           -> -
-    v2297 Imm(0)                                           -> -
-    v2298 Imm(8)                                           -> -
-    v2299 Imm(0)                                           -> -
-    v2300 VecExtract { vec=v2277, off=8, kind=F32, bytes=16 } -> d3 [f32]
+    v2297 Imm(4)                                           -> -
+    v2298 Imm(0)                                           -> -
+    v2299 VecInsert { vec=v2293, value=v2288, off=4, kind=F32, bytes=16 } -> -
+    v2300 Imm(0)                                           -> -
     v2301 Imm(0)                                           -> -
     v2302 Imm(8)                                           -> -
     v2303 Imm(0)                                           -> -
-    v2304 VecInsert { vec=v2295, value=v2300, off=8, kind=F32, bytes=16 } -> -
+    v2304 VecExtract { vec=v2279, off=8, kind=F32, bytes=16 } -> d3 [f32]
     v2305 Imm(0)                                           -> -
-    v2306 Imm(0)                                           -> -
-    v2307 Imm(12)                                          -> -
-    v2308 Imm(0)                                           -> -
-    v2309 VecExtract { vec=v2277, off=12, kind=F32, bytes=16 } -> d0 [f32]
+    v2306 Imm(8)                                           -> -
+    v2307 Imm(0)                                           -> -
+    v2308 VecInsert { vec=v2299, value=v2304, off=8, kind=F32, bytes=16 } -> -
+    v2309 Imm(0)                                           -> -
     v2310 Imm(0)                                           -> -
     v2311 Imm(12)                                          -> -
     v2312 Imm(0)                                           -> -
-    v2313 VecInsert { vec=v2304, value=v2309, off=12, kind=F32, bytes=16 } -> -
+    v2313 VecExtract { vec=v2279, off=12, kind=F32, bytes=16 } -> d4 [f32]
     v2314 Imm(0)                                           -> -
-    v2315 Imm(0)                                           -> -
-    v2316 LifetimeEnd(0)                                   -> -
-    v2317 LifetimeEnd(0)                                   -> -
+    v2315 Imm(12)                                          -> -
+    v2316 Imm(0)                                           -> -
+    v2317 VecInsert { vec=v2308, value=v2313, off=12, kind=F32, bytes=16 } -> -
     v2318 Imm(0)                                           -> -
     v2319 Imm(0)                                           -> -
-    v2320 Imm(0)                                           -> -
+    v2320 LifetimeEnd(0)                                   -> -
     v2321 LifetimeEnd(0)                                   -> -
     v2322 Imm(0)                                           -> -
     v2323 Imm(0)                                           -> -
@@ -6568,335 +6568,339 @@ fn ent_pc=443 n_params=0 variadic=false locals=27
     v2326 Imm(0)                                           -> -
     v2327 Imm(0)                                           -> -
     v2328 Imm(0)                                           -> -
-    v2329 Copy { value=v2286, fp=true }                    -> d2 [f32]
-    v2330 Imm(1067450368)                                  -> - [f32]
-    v2331 Binop { op=feq, lhs=v2329, rhs=v2330 }           -> x0
+    v2329 LifetimeEnd(0)                                   -> -
+    v2330 Imm(0)                                           -> -
+    v2331 Imm(0)                                           -> -
     v2332 Imm(0)                                           -> -
-    terminator Bz { cond=v2331, target=b92, fall=b89 }
+    v2333 Copy { value=v2287, fp=true }                    -> d1 [f32]
+    v2334 Imm(1067450368)                                  -> - [f32]
+    v2335 Binop { op=feq, lhs=v2333, rhs=v2334 }           -> x0
+    v2336 Imm(0)                                           -> -
+    terminator Bz { cond=v2335, target=b92, fall=b89 }
   block 89  start_pc=0
-    v2434 Imm(0)                                           -> -
-    v2435 Imm(4)                                           -> -
-    v2436 Imm(4)                                           -> -
-    v2437 Imm(0)                                           -> -
-    v2438 Copy { value=v2291, fp=true }                    -> d1 [f32]
-    v2439 Imm(1075838976)                                  -> - [f32]
-    v2440 Imm(3223322624)                                  -> - [f32]
-    v2441 Binop { op=feq, lhs=v2438, rhs=v2365 }           -> x0
-    v2442 BinopI { op=ne, lhs=v2441, rhs_imm=0 }           -> -
-    v2443 Imm(0)                                           -> -
-    v2444 Imm(0)                                           -> -
-    v2445 Imm(0)                                           -> -
-    v2446 Imm(0)                                           -> -
+    v2438 Imm(0)                                           -> -
+    v2439 Imm(4)                                           -> -
+    v2440 Imm(4)                                           -> -
+    v2441 Imm(0)                                           -> -
+    v2442 Copy { value=v2288, fp=true }                    -> d1 [f32]
+    v2443 Imm(1075838976)                                  -> - [f32]
+    v2444 Imm(3223322624)                                  -> - [f32]
+    v2445 Binop { op=feq, lhs=v2442, rhs=v2369 }           -> x0
+    v2446 BinopI { op=ne, lhs=v2445, rhs_imm=0 }           -> -
     v2447 Imm(0)                                           -> -
-    terminator Bz { cond=v2441, target=b92, fall=b90 }
-  block 90  start_pc=0
     v2448 Imm(0)                                           -> -
-    v2449 Imm(8)                                           -> -
-    v2450 Imm(8)                                           -> -
+    v2449 Imm(0)                                           -> -
+    v2450 Imm(0)                                           -> -
     v2451 Imm(0)                                           -> -
-    v2452 Copy { value=v2300, fp=true }                    -> d1 [f32]
-    v2453 Imm(1077936128)                                  -> - [f32]
-    v2454 Binop { op=feq, lhs=v2452, rhs=v2453 }           -> x0
-    v2455 BinopI { op=ne, lhs=v2454, rhs_imm=0 }           -> -
-    v2456 Imm(0)                                           -> -
-    v2457 Imm(0)                                           -> -
-    v2458 Imm(0)                                           -> -
-    v2459 Imm(0)                                           -> -
+    terminator Bz { cond=v2445, target=b92, fall=b90 }
+  block 90  start_pc=0
+    v2452 Imm(0)                                           -> -
+    v2453 Imm(8)                                           -> -
+    v2454 Imm(8)                                           -> -
+    v2455 Imm(0)                                           -> -
+    v2456 Copy { value=v2304, fp=true }                    -> d1 [f32]
+    v2457 Imm(1077936128)                                  -> - [f32]
+    v2458 Binop { op=feq, lhs=v2456, rhs=v2457 }           -> x0
+    v2459 BinopI { op=ne, lhs=v2458, rhs_imm=0 }           -> -
     v2460 Imm(0)                                           -> -
-    terminator Bz { cond=v2454, target=b92, fall=b91 }
-  block 91  start_pc=0
     v2461 Imm(0)                                           -> -
-    v2462 Imm(12)                                          -> -
-    v2463 Imm(12)                                          -> -
+    v2462 Imm(0)                                           -> -
+    v2463 Imm(0)                                           -> -
     v2464 Imm(0)                                           -> -
-    v2465 Copy { value=v2309, fp=true }                    -> d0 [f32]
-    v2466 Imm(1082130432)                                  -> - [f32]
-    v2467 Binop { op=feq, lhs=v2465, rhs=v2466 }           -> x0
-    v2468 BinopI { op=ne, lhs=v2467, rhs_imm=0 }           -> -
-    v2469 Imm(0)                                           -> -
-    v2470 Imm(0)                                           -> -
-    v2471 Imm(0)                                           -> -
-    v2472 BinopI { op=eq, lhs=v2467, rhs_imm=0 }           -> -
-    terminator Bnz { cond=v2467, target=b93, fall=b92 }
+    terminator Bz { cond=v2458, target=b92, fall=b91 }
+  block 91  start_pc=0
+    v2465 Imm(0)                                           -> -
+    v2466 Imm(12)                                          -> -
+    v2467 Imm(12)                                          -> -
+    v2468 Imm(0)                                           -> -
+    v2469 Copy { value=v2313, fp=true }                    -> d1 [f32]
+    v2470 Imm(1082130432)                                  -> - [f32]
+    v2471 Binop { op=feq, lhs=v2469, rhs=v2470 }           -> x0
+    v2472 BinopI { op=ne, lhs=v2471, rhs_imm=0 }           -> -
+    v2473 Imm(0)                                           -> -
+    v2474 Imm(0)                                           -> -
+    v2475 Imm(0)                                           -> -
+    v2476 BinopI { op=eq, lhs=v2471, rhs_imm=0 }           -> -
+    terminator Bnz { cond=v2471, target=b93, fall=b92 }
   block 92  start_pc=0
-    v2473 Imm(212)                                         -> x0
-    v2474 LifetimeEnd(-27)                                 -> -
-    v2475 LifetimeEnd(-26)                                 -> -
-    v2476 LifetimeEnd(-25)                                 -> -
-    v2477 LifetimeEnd(0)                                   -> -
-    v2478 LifetimeEnd(0)                                   -> -
-    terminator Return(v2473)
+    v2477 Imm(212)                                         -> x0
+    v2478 LifetimeEnd(-27)                                 -> -
+    v2479 LifetimeEnd(-26)                                 -> -
+    v2480 LifetimeEnd(-25)                                 -> -
+    v2481 LifetimeEnd(0)                                   -> -
+    v2482 LifetimeEnd(0)                                   -> -
+    terminator Return(v2477)
   block 93  start_pc=0
-    v2378 Imm(0)                                           -> -
-    v2379 LocalAddr(-25)                                   -> -
-    v2380 BinopI { op=add, lhs=v2166, rhs_imm=1 }          -> -
-    v2381 Imm(0)                                           -> -
-    v2382 ImmData(80)                                      -> x0
-    v2383 Load { addr=v2382, disp=0, kind=V128, align=8 }  -> d0
-    v2384 Imm(0)                                           -> -
+    v2382 Imm(0)                                           -> -
+    v2383 LocalAddr(-25)                                   -> -
+    v2384 BinopI { op=add, lhs=v2166, rhs_imm=1 }          -> -
     v2385 Imm(0)                                           -> -
     v2386 Imm(0)                                           -> -
-    v2387 Imm(0)                                           -> -
+    v2387 VecConst { low=0x400000003f800000, high=0x4080000040400000, bytes=16 } -> -
     v2388 Imm(0)                                           -> -
     v2389 Imm(0)                                           -> -
-    v2390 Imm(8)                                           -> -
+    v2390 Imm(0)                                           -> -
     v2391 Imm(0)                                           -> -
-    v2392 VecExtract { vec=v2383, off=8, kind=F32, bytes=16 } -> - [f32]
-    v2393 Undef                                            -> -
-    v2394 Undef                                            -> -
+    v2392 Imm(0)                                           -> -
+    v2393 Imm(0)                                           -> -
+    v2394 Imm(8)                                           -> -
     v2395 Imm(0)                                           -> -
-    v2396 Imm(12)                                          -> -
-    v2397 Imm(0)                                           -> -
-    v2398 VecExtract { vec=v2383, off=12, kind=F32, bytes=16 } -> - [f32]
-    v2399 VecExtract { vec=v2383, off=8, kind=F64, bytes=16 } -> d0
-    v2400 StoreLocal { off=-25, disp=1, value=v2399, kind=F64 } -> -
-    v2401 LifetimeEnd(0)                                   -> -
-    v2402 LocalAddr(-25)                                   -> -
-    v2403 BinopI { op=add, lhs=v2166, rhs_imm=9 }          -> -
-    v2404 Imm(0)                                           -> -
-    v2405 ImmData(96)                                      -> x0
-    v2406 Load { addr=v2405, disp=0, kind=V128, align=8 }  -> d0
-    v2407 Imm(0)                                           -> -
+    v2396 VecExtract { vec=v2279, off=8, kind=F32, bytes=16 } -> - [f32]
+    v2397 Undef                                            -> -
+    v2398 Undef                                            -> -
+    v2399 Imm(0)                                           -> -
+    v2400 Imm(12)                                          -> -
+    v2401 Imm(0)                                           -> -
+    v2402 VecExtract { vec=v2279, off=12, kind=F32, bytes=16 } -> - [f32]
+    v2403 VecExtract { vec=v2279, off=8, kind=F64, bytes=16 } -> d0
+    v2404 StoreLocal { off=-25, disp=1, value=v2403, kind=F64 } -> -
+    v2405 LifetimeEnd(0)                                   -> -
+    v2406 LocalAddr(-25)                                   -> -
+    v2407 BinopI { op=add, lhs=v2166, rhs_imm=9 }          -> -
     v2408 Imm(0)                                           -> -
     v2409 Imm(0)                                           -> -
-    v2410 Imm(0)                                           -> -
+    v2410 VecConst { low=0x40c0000040a00000, high=0x4100000040e00000, bytes=16 } -> d0
     v2411 Imm(0)                                           -> -
     v2412 Imm(0)                                           -> -
     v2413 Imm(0)                                           -> -
-    v2414 VecExtract { vec=v2406, off=0, kind=F32, bytes=16 } -> - [f32]
-    v2415 Undef                                            -> -
-    v2416 Undef                                            -> -
+    v2414 Imm(0)                                           -> -
+    v2415 Imm(0)                                           -> -
+    v2416 Imm(0)                                           -> -
     v2417 Imm(0)                                           -> -
-    v2418 Imm(4)                                           -> -
-    v2419 Imm(0)                                           -> -
-    v2420 VecExtract { vec=v2406, off=4, kind=F32, bytes=16 } -> - [f32]
-    v2421 VecExtract { vec=v2406, off=0, kind=F64, bytes=16 } -> d0
-    v2422 StoreLocal { off=-25, disp=9, value=v2421, kind=F64 } -> -
-    v2423 LifetimeEnd(0)                                   -> -
-    v2424 LocalAddr(-27)                                   -> x0
-    v2425 LocalAddr(-25)                                   -> -
-    v2426 BinopI { op=add, lhs=v2166, rhs_imm=1 }          -> -
-    v2427 Mcpy { dst=v2424, src=v2167, size=16, align=1 }  -> -
-    v2428 LocalAddr(-27)                                   -> -
-    v2429 Imm(0)                                           -> -
-    v2430 LoadLocal { off=-27, kind=F32 }                  -> d0 [f32]
-    v2431 Imm(1077936128)                                  -> - [f32]
-    v2432 Binop { op=feq, lhs=v2430, rhs=v2431 }           -> x0
+    v2418 VecExtract { vec=v2410, off=0, kind=F32, bytes=16 } -> - [f32]
+    v2419 Undef                                            -> -
+    v2420 Undef                                            -> -
+    v2421 Imm(0)                                           -> -
+    v2422 Imm(4)                                           -> -
+    v2423 Imm(0)                                           -> -
+    v2424 VecExtract { vec=v2410, off=4, kind=F32, bytes=16 } -> - [f32]
+    v2425 VecExtract { vec=v2410, off=0, kind=F64, bytes=16 } -> d0
+    v2426 StoreLocal { off=-25, disp=9, value=v2425, kind=F64 } -> -
+    v2427 LifetimeEnd(0)                                   -> -
+    v2428 LocalAddr(-27)                                   -> x0
+    v2429 LocalAddr(-25)                                   -> -
+    v2430 BinopI { op=add, lhs=v2166, rhs_imm=1 }          -> -
+    v2431 Mcpy { dst=v2428, src=v2167, size=16, align=1 }  -> -
+    v2432 LocalAddr(-27)                                   -> -
     v2433 Imm(0)                                           -> -
-    terminator Bz { cond=v2432, target=b97, fall=b94 }
+    v2434 LoadLocal { off=-27, kind=F32 }                  -> d0 [f32]
+    v2435 Imm(1077936128)                                  -> - [f32]
+    v2436 Binop { op=feq, lhs=v2434, rhs=v2435 }           -> x0
+    v2437 Imm(0)                                           -> -
+    terminator Bz { cond=v2436, target=b97, fall=b94 }
   block 94  start_pc=0
-    v2486 LocalAddr(-27)                                   -> -
-    v2487 Imm(4)                                           -> -
-    v2488 BinopI { op=add, lhs=v2424, rhs_imm=4 }          -> -
-    v2489 LoadLocal { off=-27, disp=4, kind=F32 }          -> d0 [f32]
-    v2490 Imm(1082130432)                                  -> - [f32]
-    v2491 Binop { op=feq, lhs=v2489, rhs=v2466 }           -> x0
-    v2492 BinopI { op=ne, lhs=v2491, rhs_imm=0 }           -> -
-    v2493 Imm(0)                                           -> -
-    v2494 Imm(0)                                           -> -
-    v2495 Imm(0)                                           -> -
-    v2496 Imm(0)                                           -> -
+    v2490 LocalAddr(-27)                                   -> -
+    v2491 Imm(4)                                           -> -
+    v2492 BinopI { op=add, lhs=v2428, rhs_imm=4 }          -> -
+    v2493 LoadLocal { off=-27, disp=4, kind=F32 }          -> d0 [f32]
+    v2494 Imm(1082130432)                                  -> - [f32]
+    v2495 Binop { op=feq, lhs=v2493, rhs=v2470 }           -> x0
+    v2496 BinopI { op=ne, lhs=v2495, rhs_imm=0 }           -> -
     v2497 Imm(0)                                           -> -
-    terminator Bz { cond=v2491, target=b97, fall=b95 }
+    v2498 Imm(0)                                           -> -
+    v2499 Imm(0)                                           -> -
+    v2500 Imm(0)                                           -> -
+    v2501 Imm(0)                                           -> -
+    terminator Bz { cond=v2495, target=b97, fall=b95 }
   block 95  start_pc=0
-    v2498 LocalAddr(-27)                                   -> -
-    v2499 Imm(8)                                           -> -
-    v2500 BinopI { op=add, lhs=v2424, rhs_imm=8 }          -> -
-    v2501 LoadLocal { off=-27, disp=8, kind=F32 }          -> d0 [f32]
-    v2502 Imm(1084227584)                                  -> - [f32]
-    v2503 Binop { op=feq, lhs=v2501, rhs=v2502 }           -> x0
-    v2504 BinopI { op=ne, lhs=v2503, rhs_imm=0 }           -> -
-    v2505 Imm(0)                                           -> -
-    v2506 Imm(0)                                           -> -
-    v2507 Imm(0)                                           -> -
-    v2508 Imm(0)                                           -> -
+    v2502 LocalAddr(-27)                                   -> -
+    v2503 Imm(8)                                           -> -
+    v2504 BinopI { op=add, lhs=v2428, rhs_imm=8 }          -> -
+    v2505 LoadLocal { off=-27, disp=8, kind=F32 }          -> d0 [f32]
+    v2506 Imm(1084227584)                                  -> - [f32]
+    v2507 Binop { op=feq, lhs=v2505, rhs=v2506 }           -> x0
+    v2508 BinopI { op=ne, lhs=v2507, rhs_imm=0 }           -> -
     v2509 Imm(0)                                           -> -
-    terminator Bz { cond=v2503, target=b97, fall=b96 }
+    v2510 Imm(0)                                           -> -
+    v2511 Imm(0)                                           -> -
+    v2512 Imm(0)                                           -> -
+    v2513 Imm(0)                                           -> -
+    terminator Bz { cond=v2507, target=b97, fall=b96 }
   block 96  start_pc=0
-    v2510 LocalAddr(-27)                                   -> -
-    v2511 Imm(12)                                          -> -
-    v2512 BinopI { op=add, lhs=v2424, rhs_imm=12 }         -> -
-    v2513 LoadLocal { off=-27, disp=12, kind=F32 }         -> d0 [f32]
-    v2514 Imm(1086324736)                                  -> - [f32]
-    v2515 Binop { op=feq, lhs=v2513, rhs=v2514 }           -> x0
-    v2516 BinopI { op=ne, lhs=v2515, rhs_imm=0 }           -> -
-    v2517 Imm(0)                                           -> -
-    v2518 Imm(0)                                           -> -
-    v2519 Imm(0)                                           -> -
-    v2520 BinopI { op=eq, lhs=v2515, rhs_imm=0 }           -> -
-    terminator Bnz { cond=v2515, target=b98, fall=b97 }
+    v2514 LocalAddr(-27)                                   -> -
+    v2515 Imm(12)                                          -> -
+    v2516 BinopI { op=add, lhs=v2428, rhs_imm=12 }         -> -
+    v2517 LoadLocal { off=-27, disp=12, kind=F32 }         -> d0 [f32]
+    v2518 Imm(1086324736)                                  -> - [f32]
+    v2519 Binop { op=feq, lhs=v2517, rhs=v2518 }           -> x0
+    v2520 BinopI { op=ne, lhs=v2519, rhs_imm=0 }           -> -
+    v2521 Imm(0)                                           -> -
+    v2522 Imm(0)                                           -> -
+    v2523 Imm(0)                                           -> -
+    v2524 BinopI { op=eq, lhs=v2519, rhs_imm=0 }           -> -
+    terminator Bnz { cond=v2519, target=b98, fall=b97 }
   block 97  start_pc=0
-    v2521 Imm(217)                                         -> x0
-    v2522 LifetimeEnd(-27)                                 -> -
-    v2523 LifetimeEnd(-26)                                 -> -
-    v2524 LifetimeEnd(-25)                                 -> -
-    v2525 LifetimeEnd(0)                                   -> -
-    v2526 LifetimeEnd(0)                                   -> -
-    terminator Return(v2521)
+    v2525 Imm(217)                                         -> x0
+    v2526 LifetimeEnd(-27)                                 -> -
+    v2527 LifetimeEnd(-26)                                 -> -
+    v2528 LifetimeEnd(-25)                                 -> -
+    v2529 LifetimeEnd(0)                                   -> -
+    v2530 LifetimeEnd(0)                                   -> -
+    terminator Return(v2525)
   block 98  start_pc=0
-    v2479 Imm(0)                                           -> -
-    v2480 Imm(0)                                           -> x0
-    v2481 LifetimeEnd(-27)                                 -> -
-    v2482 LifetimeEnd(-26)                                 -> -
-    v2483 LifetimeEnd(-25)                                 -> -
-    v2484 LifetimeEnd(0)                                   -> -
-    v2485 LifetimeEnd(0)                                   -> -
-    terminator Return(v2480)
+    v2483 Imm(0)                                           -> -
+    v2484 Imm(0)                                           -> x0
+    v2485 LifetimeEnd(-27)                                 -> -
+    v2486 LifetimeEnd(-26)                                 -> -
+    v2487 LifetimeEnd(-25)                                 -> -
+    v2488 LifetimeEnd(0)                                   -> -
+    v2489 LifetimeEnd(0)                                   -> -
+    terminator Return(v2484)
   block 99  start_pc=0
-    v2924 Imm(-127)                                        -> -
-    v2925 Imm(-127)                                        -> -
-    v2926 Imm(-128)                                        -> -
-    v2927 Imm(-128)                                        -> -
-    v2928 BinopI { op=lt, lhs=v2907, rhs_imm=-128 }        -> - [cmp32]
-    v2929 Imm(-128)                                        -> x0
-    v2930 BinopI { op=lt, lhs=v2907, rhs_imm=-128 }        -> x2 [cmp32]
-    v2931 Select { cond=v2930, a=v2929, b=v2907, kind=I64 } -> x0
+    v2928 Imm(-127)                                        -> -
+    v2929 Imm(-127)                                        -> -
+    v2930 Imm(-128)                                        -> -
+    v2931 Imm(-128)                                        -> -
+    v2932 BinopI { op=lt, lhs=v2911, rhs_imm=-128 }        -> - [cmp32]
+    v2933 Imm(-128)                                        -> x0
+    v2934 BinopI { op=lt, lhs=v2911, rhs_imm=-128 }        -> x2 [cmp32]
+    v2935 Select { cond=v2934, a=v2933, b=v2911, kind=I64 } -> x0
     terminator Jmp(b100)
   block 100  start_pc=0
-    v2956 Copy { value=v2931, fp=false }                   -> -
+    v2960 Copy { value=v2935, fp=false }                   -> -
     terminator Jmp(b46)
   block 101  start_pc=0
-    v2887 Imm(-127)                                        -> -
-    v2888 Imm(-127)                                        -> -
-    v2889 Imm(-128)                                        -> -
-    v2890 Imm(-128)                                        -> -
-    v2891 BinopI { op=lt, lhs=v2870, rhs_imm=-128 }        -> - [cmp32]
-    v2892 Imm(-128)                                        -> x2
-    v2893 BinopI { op=lt, lhs=v2870, rhs_imm=-128 }        -> x6 [cmp32]
-    v2894 Select { cond=v2893, a=v2892, b=v2870, kind=I64 } -> x1
+    v2891 Imm(-127)                                        -> -
+    v2892 Imm(-127)                                        -> -
+    v2893 Imm(-128)                                        -> -
+    v2894 Imm(-128)                                        -> -
+    v2895 BinopI { op=lt, lhs=v2874, rhs_imm=-128 }        -> - [cmp32]
+    v2896 Imm(-128)                                        -> x2
+    v2897 BinopI { op=lt, lhs=v2874, rhs_imm=-128 }        -> x6 [cmp32]
+    v2898 Select { cond=v2897, a=v2896, b=v2874, kind=I64 } -> x1
     terminator Jmp(b102)
   block 102  start_pc=0
-    v2923 Copy { value=v2894, fp=false }                   -> -
+    v2927 Copy { value=v2898, fp=false }                   -> -
     terminator Jmp(b44)
   block 103  start_pc=0
-    v2850 Imm(-127)                                        -> -
-    v2851 Imm(-127)                                        -> -
-    v2852 Imm(-128)                                        -> -
-    v2853 Imm(-128)                                        -> -
-    v2854 BinopI { op=lt, lhs=v2833, rhs_imm=-128 }        -> - [cmp32]
-    v2855 Imm(-128)                                        -> x2
-    v2856 BinopI { op=lt, lhs=v2833, rhs_imm=-128 }        -> x6 [cmp32]
-    v2857 Select { cond=v2856, a=v2855, b=v2833, kind=I64 } -> x1
+    v2854 Imm(-127)                                        -> -
+    v2855 Imm(-127)                                        -> -
+    v2856 Imm(-128)                                        -> -
+    v2857 Imm(-128)                                        -> -
+    v2858 BinopI { op=lt, lhs=v2837, rhs_imm=-128 }        -> - [cmp32]
+    v2859 Imm(-128)                                        -> x2
+    v2860 BinopI { op=lt, lhs=v2837, rhs_imm=-128 }        -> x6 [cmp32]
+    v2861 Select { cond=v2860, a=v2859, b=v2837, kind=I64 } -> x1
     terminator Jmp(b104)
   block 104  start_pc=0
-    v2886 Copy { value=v2857, fp=false }                   -> -
+    v2890 Copy { value=v2861, fp=false }                   -> -
     terminator Jmp(b42)
   block 105  start_pc=0
-    v2813 Imm(-127)                                        -> -
-    v2814 Imm(-127)                                        -> -
-    v2815 Imm(-128)                                        -> -
-    v2816 Imm(-128)                                        -> -
-    v2817 BinopI { op=lt, lhs=v1432, rhs_imm=-128 }        -> - [cmp32]
-    v2818 Imm(-128)                                        -> x2
-    v2819 BinopI { op=lt, lhs=v1432, rhs_imm=-128 }        -> x6 [cmp32]
-    v2820 Select { cond=v2819, a=v2818, b=v1432, kind=I64 } -> x1
+    v2817 Imm(-127)                                        -> -
+    v2818 Imm(-127)                                        -> -
+    v2819 Imm(-128)                                        -> -
+    v2820 Imm(-128)                                        -> -
+    v2821 BinopI { op=lt, lhs=v1432, rhs_imm=-128 }        -> - [cmp32]
+    v2822 Imm(-128)                                        -> x2
+    v2823 BinopI { op=lt, lhs=v1432, rhs_imm=-128 }        -> x6 [cmp32]
+    v2824 Select { cond=v2823, a=v2822, b=v1432, kind=I64 } -> x1
     terminator Jmp(b106)
   block 106  start_pc=0
-    v2849 Copy { value=v2820, fp=false }                   -> -
+    v2853 Copy { value=v2824, fp=false }                   -> -
     terminator Jmp(b40)
   block 107  start_pc=0
-    v2781 Imm(-32767)                                      -> -
-    v2782 Imm(-32767)                                      -> -
-    v2783 Imm(-32768)                                      -> -
-    v2784 Imm(-32768)                                      -> -
-    v2785 BinopI { op=lt, lhs=v2764, rhs_imm=-32768 }      -> - [cmp32]
-    v2786 Imm(-32768)                                      -> x0
-    v2787 BinopI { op=lt, lhs=v2764, rhs_imm=-32768 }      -> x2 [cmp32]
-    v2788 Select { cond=v2787, a=v2786, b=v2764, kind=I64 } -> x0
+    v2785 Imm(-32767)                                      -> -
+    v2786 Imm(-32767)                                      -> -
+    v2787 Imm(-32768)                                      -> -
+    v2788 Imm(-32768)                                      -> -
+    v2789 BinopI { op=lt, lhs=v2768, rhs_imm=-32768 }      -> - [cmp32]
+    v2790 Imm(-32768)                                      -> x0
+    v2791 BinopI { op=lt, lhs=v2768, rhs_imm=-32768 }      -> x2 [cmp32]
+    v2792 Select { cond=v2791, a=v2790, b=v2768, kind=I64 } -> x0
     terminator Jmp(b108)
   block 108  start_pc=0
-    v2812 Copy { value=v2788, fp=false }                   -> -
+    v2816 Copy { value=v2792, fp=false }                   -> -
     terminator Jmp(b36)
   block 109  start_pc=0
-    v2744 Imm(-32767)                                      -> -
-    v2745 Imm(-32767)                                      -> -
-    v2746 Imm(-32768)                                      -> -
-    v2747 Imm(-32768)                                      -> -
-    v2748 BinopI { op=lt, lhs=v2727, rhs_imm=-32768 }      -> - [cmp32]
-    v2749 Imm(-32768)                                      -> x2
-    v2750 BinopI { op=lt, lhs=v2727, rhs_imm=-32768 }      -> x6 [cmp32]
-    v2751 Select { cond=v2750, a=v2749, b=v2727, kind=I64 } -> x1
+    v2748 Imm(-32767)                                      -> -
+    v2749 Imm(-32767)                                      -> -
+    v2750 Imm(-32768)                                      -> -
+    v2751 Imm(-32768)                                      -> -
+    v2752 BinopI { op=lt, lhs=v2731, rhs_imm=-32768 }      -> - [cmp32]
+    v2753 Imm(-32768)                                      -> x2
+    v2754 BinopI { op=lt, lhs=v2731, rhs_imm=-32768 }      -> x6 [cmp32]
+    v2755 Select { cond=v2754, a=v2753, b=v2731, kind=I64 } -> x1
     terminator Jmp(b110)
   block 110  start_pc=0
-    v2780 Copy { value=v2751, fp=false }                   -> -
+    v2784 Copy { value=v2755, fp=false }                   -> -
     terminator Jmp(b34)
   block 111  start_pc=0
-    v2707 Imm(-32767)                                      -> -
-    v2708 Imm(-32767)                                      -> -
-    v2709 Imm(-32768)                                      -> -
-    v2710 Imm(-32768)                                      -> -
-    v2711 BinopI { op=lt, lhs=v2690, rhs_imm=-32768 }      -> - [cmp32]
-    v2712 Imm(-32768)                                      -> x2
-    v2713 BinopI { op=lt, lhs=v2690, rhs_imm=-32768 }      -> x6 [cmp32]
-    v2714 Select { cond=v2713, a=v2712, b=v2690, kind=I64 } -> x1
+    v2711 Imm(-32767)                                      -> -
+    v2712 Imm(-32767)                                      -> -
+    v2713 Imm(-32768)                                      -> -
+    v2714 Imm(-32768)                                      -> -
+    v2715 BinopI { op=lt, lhs=v2694, rhs_imm=-32768 }      -> - [cmp32]
+    v2716 Imm(-32768)                                      -> x2
+    v2717 BinopI { op=lt, lhs=v2694, rhs_imm=-32768 }      -> x6 [cmp32]
+    v2718 Select { cond=v2717, a=v2716, b=v2694, kind=I64 } -> x1
     terminator Jmp(b112)
   block 112  start_pc=0
-    v2743 Copy { value=v2714, fp=false }                   -> -
+    v2747 Copy { value=v2718, fp=false }                   -> -
     terminator Jmp(b32)
   block 113  start_pc=0
-    v2670 Imm(-32767)                                      -> -
-    v2671 Imm(-32767)                                      -> -
-    v2672 Imm(-32768)                                      -> -
-    v2673 Imm(-32768)                                      -> -
-    v2674 BinopI { op=lt, lhs=v1342, rhs_imm=-32768 }      -> - [cmp32]
-    v2675 Imm(-32768)                                      -> x2
-    v2676 BinopI { op=lt, lhs=v1342, rhs_imm=-32768 }      -> x6 [cmp32]
-    v2677 Select { cond=v2676, a=v2675, b=v1342, kind=I64 } -> x1
+    v2674 Imm(-32767)                                      -> -
+    v2675 Imm(-32767)                                      -> -
+    v2676 Imm(-32768)                                      -> -
+    v2677 Imm(-32768)                                      -> -
+    v2678 BinopI { op=lt, lhs=v1342, rhs_imm=-32768 }      -> - [cmp32]
+    v2679 Imm(-32768)                                      -> x2
+    v2680 BinopI { op=lt, lhs=v1342, rhs_imm=-32768 }      -> x6 [cmp32]
+    v2681 Select { cond=v2680, a=v2679, b=v1342, kind=I64 } -> x1
     terminator Jmp(b114)
   block 114  start_pc=0
-    v2706 Copy { value=v2677, fp=false }                   -> -
+    v2710 Copy { value=v2681, fp=false }                   -> -
     terminator Jmp(b30)
   block 115  start_pc=0
-    v2638 Imm(-32767)                                      -> -
-    v2639 Imm(-32767)                                      -> -
-    v2640 Imm(-32768)                                      -> -
-    v2641 Imm(-32768)                                      -> -
-    v2642 BinopI { op=lt, lhs=v2621, rhs_imm=-32768 }      -> - [cmp32]
-    v2643 Imm(-32768)                                      -> x0
-    v2644 BinopI { op=lt, lhs=v2621, rhs_imm=-32768 }      -> x2 [cmp32]
-    v2645 Select { cond=v2644, a=v2643, b=v2621, kind=I64 } -> x0
+    v2642 Imm(-32767)                                      -> -
+    v2643 Imm(-32767)                                      -> -
+    v2644 Imm(-32768)                                      -> -
+    v2645 Imm(-32768)                                      -> -
+    v2646 BinopI { op=lt, lhs=v2625, rhs_imm=-32768 }      -> - [cmp32]
+    v2647 Imm(-32768)                                      -> x0
+    v2648 BinopI { op=lt, lhs=v2625, rhs_imm=-32768 }      -> x2 [cmp32]
+    v2649 Select { cond=v2648, a=v2647, b=v2625, kind=I64 } -> x0
     terminator Jmp(b116)
   block 116  start_pc=0
-    v2669 Copy { value=v2645, fp=false }                   -> -
+    v2673 Copy { value=v2649, fp=false }                   -> -
     terminator Jmp(b22)
   block 117  start_pc=0
-    v2601 Imm(-32767)                                      -> -
-    v2602 Imm(-32767)                                      -> -
-    v2603 Imm(-32768)                                      -> -
-    v2604 Imm(-32768)                                      -> -
-    v2605 BinopI { op=lt, lhs=v2584, rhs_imm=-32768 }      -> - [cmp32]
-    v2606 Imm(-32768)                                      -> x2
-    v2607 BinopI { op=lt, lhs=v2584, rhs_imm=-32768 }      -> x6 [cmp32]
-    v2608 Select { cond=v2607, a=v2606, b=v2584, kind=I64 } -> x1
+    v2605 Imm(-32767)                                      -> -
+    v2606 Imm(-32767)                                      -> -
+    v2607 Imm(-32768)                                      -> -
+    v2608 Imm(-32768)                                      -> -
+    v2609 BinopI { op=lt, lhs=v2588, rhs_imm=-32768 }      -> - [cmp32]
+    v2610 Imm(-32768)                                      -> x2
+    v2611 BinopI { op=lt, lhs=v2588, rhs_imm=-32768 }      -> x6 [cmp32]
+    v2612 Select { cond=v2611, a=v2610, b=v2588, kind=I64 } -> x1
     terminator Jmp(b118)
   block 118  start_pc=0
-    v2637 Copy { value=v2608, fp=false }                   -> -
+    v2641 Copy { value=v2612, fp=false }                   -> -
     terminator Jmp(b20)
   block 119  start_pc=0
-    v2564 Imm(-32767)                                      -> -
-    v2565 Imm(-32767)                                      -> -
-    v2566 Imm(-32768)                                      -> -
-    v2567 Imm(-32768)                                      -> -
-    v2568 BinopI { op=lt, lhs=v2547, rhs_imm=-32768 }      -> - [cmp32]
-    v2569 Imm(-32768)                                      -> x2
-    v2570 BinopI { op=lt, lhs=v2547, rhs_imm=-32768 }      -> x6 [cmp32]
-    v2571 Select { cond=v2570, a=v2569, b=v2547, kind=I64 } -> x1
+    v2568 Imm(-32767)                                      -> -
+    v2569 Imm(-32767)                                      -> -
+    v2570 Imm(-32768)                                      -> -
+    v2571 Imm(-32768)                                      -> -
+    v2572 BinopI { op=lt, lhs=v2551, rhs_imm=-32768 }      -> - [cmp32]
+    v2573 Imm(-32768)                                      -> x2
+    v2574 BinopI { op=lt, lhs=v2551, rhs_imm=-32768 }      -> x6 [cmp32]
+    v2575 Select { cond=v2574, a=v2573, b=v2551, kind=I64 } -> x1
     terminator Jmp(b120)
   block 120  start_pc=0
-    v2600 Copy { value=v2571, fp=false }                   -> -
+    v2604 Copy { value=v2575, fp=false }                   -> -
     terminator Jmp(b18)
   block 121  start_pc=0
-    v2527 Imm(-32767)                                      -> -
-    v2528 Imm(-32767)                                      -> -
-    v2529 Imm(-32768)                                      -> -
-    v2530 Imm(-32768)                                      -> -
-    v2531 BinopI { op=lt, lhs=v970, rhs_imm=-32768 }       -> - [cmp32]
-    v2532 Imm(-32768)                                      -> x2
-    v2533 BinopI { op=lt, lhs=v970, rhs_imm=-32768 }       -> x6 [cmp32]
-    v2534 Select { cond=v2533, a=v2532, b=v970, kind=I64 } -> x1
+    v2531 Imm(-32767)                                      -> -
+    v2532 Imm(-32767)                                      -> -
+    v2533 Imm(-32768)                                      -> -
+    v2534 Imm(-32768)                                      -> -
+    v2535 BinopI { op=lt, lhs=v970, rhs_imm=-32768 }       -> - [cmp32]
+    v2536 Imm(-32768)                                      -> x2
+    v2537 BinopI { op=lt, lhs=v970, rhs_imm=-32768 }       -> x6 [cmp32]
+    v2538 Select { cond=v2537, a=v2536, b=v970, kind=I64 } -> x1
     terminator Jmp(b122)
   block 122  start_pc=0
-    v2563 Copy { value=v2534, fp=false }                   -> -
+    v2567 Copy { value=v2538, fp=false }                   -> -
     terminator Jmp(b16)
 ; --- SSA dump (ok=true) ent_pc=444 ---
 ; name=sse2
@@ -6908,7 +6912,7 @@ fn ent_pc=444 n_params=0 variadic=false locals=13
     v2   Imm(0)                                           -> -
     v3   Imm(0)                                           -> -
     v4   Imm(0)                                           -> -
-    v5   Load { addr=v4, disp=0, kind=V128, align=8 }     -> -
+    v5   VecConst { low=0x5555666677778888, high=0x1111222233334444, bytes=16 } -> -
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
     v8   Imm(0)                                           -> -
@@ -7076,7 +7080,7 @@ fn ent_pc=444 n_params=0 variadic=false locals=13
     v170 Imm(0)                                           -> -
     v171 Imm(8)                                           -> -
     v172 Imm(0)                                           -> -
-    v173 VecConst { imm=7, kind=I64, bytes=16 }           -> -
+    v173 VecConst { lane=0x7, width=8, bytes=16 }         -> -
     v174 Imm(0)                                           -> -
     v175 Imm(0)                                           -> -
     v176 LifetimeEnd(0)                                   -> -
@@ -7739,7 +7743,7 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v30  Imm(0)                                           -> -
     terminator Jmp(b39)
   block 2  start_pc=0
-    v35  ImmData(112)                                     -> x0
+    v35  ImmData(16)                                      -> x0
     v36  Extend { value=v32, kind=I32 }                   -> -
     v37  BinopI { op=shl, lhs=v32, rhs_imm=2 }            -> -
     v38  Binop { op=add, lhs=v35, rhs=v37 }               -> -
@@ -10477,7 +10481,7 @@ fn ent_pc=445 n_params=0 variadic=false locals=0
     v1100 Imm(0)                                           -> -
     v1101 Imm(15)                                          -> -
     v1102 Imm(0)                                           -> -
-    v1103 VecConst { imm=-121, kind=I8, bytes=16 }         -> d3
+    v1103 VecConst { lane=0x87, width=1, bytes=16 }        -> -
     v1104 Imm(0)                                           -> -
     v1105 Imm(0)                                           -> -
     v1106 Imm(0)                                           -> -

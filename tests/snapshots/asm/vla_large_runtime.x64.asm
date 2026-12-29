@@ -55,9 +55,7 @@ Disassembly of section .text:
                	movq	%rax, %rdi
                	shlq	$0x2, %rdi
                	xorl	%edx, %edx
-               	movl	$0x1, %r11d
-               	vmovd	%r11d, %xmm0
-               	vpbroadcastd	%xmm0, %ymm0
+               	vpbroadcastd	<rip>, %ymm0
                	leaq	(%rsi,%rdx), %r8
                	vmovups	%ymm0, (%r8)
                	addq	$0x20, %rdx
@@ -66,7 +64,7 @@ Disassembly of section .text:
                	vzeroupper
                	cmpq	%rcx, %rax
                	jge	<addr>
-               	movl	$0x1, (%rsi,%rax,4)
+               	movl	$0x1, %cs:(%rsi,%rax,4)
                	incq	%rax
                	cmpq	%rcx, %rax
                	jl	<addr>
@@ -74,7 +72,7 @@ Disassembly of section .text:
                	movq	%rax, %rdx
                	cmpq	%rcx, %rax
                	jge	<addr>
-               	movslq	%cs:(%rsi,%rax,4), %rdi
+               	movslq	(%rsi,%rax,4), %rdi
                	addq	%rdi, %rdx
                	incq	%rax
                	cmpq	%rcx, %rax

@@ -354,16 +354,8 @@ Disassembly of section .text:
                	sxth	x1, w1
                	add	x1, x0, x1, lsl #1
                	mov	x0, #0x0                // =0
-               	mov	x16, #0x10000           // =65536
-               	movk	x16, #0x2, lsl #32
-               	movk	x16, #0x3, lsl #48
-               	dup	v0.2d, x16
-               	mov	x16, #0x4               // =4
-               	movk	x16, #0x5, lsl #16
-               	movk	x16, #0x6, lsl #32
-               	movk	x16, #0x7, lsl #48
-               	fmov	d1, x16
-               	mov	v0.d[1], v1.d[0]
+               	adrp	x16, <page>
+               	ldr	q0, [x16]
                	movi	v1.8h, #0x8
                	str	q0, [x1, x0]
                	add	v0.8h, v0.8h, v1.8h
@@ -454,11 +446,8 @@ Disassembly of section .text:
                	movk	x0, #0xffff, lsl #16
                	str	w0, [sp, #0x18]
                	mov	x0, #0x0                // =0
-               	mov	x16, #0x100000000       // =4294967296
-               	dup	v0.2d, x16
-               	mov	x2, #0x2                // =2
-               	movk	x2, #0x3, lsl #32
-               	mov	v0.d[1], x2
+               	adrp	x16, <page>
+               	ldr	q0, [x16, #0x10]
                	movi	v1.4s, #0x4
                	mov	x16, #0x3e8             // =1000
                	dup	v2.4s, w16

@@ -33,14 +33,7 @@ Disassembly of section .text:
                	movabsq	$0x300000002, %r8       # imm = 0x300000002
                	movabsq	$0x500000004, %r9       # imm = 0x500000004
                	movabsq	$0x700000006, %r10      # imm = 0x700000006
-               	movq	%r10, -0x20(%rbp)
-               	movabsq	$0x100000000, %r10      # imm = 0x100000000
-               	vmovq	%r10, %xmm2
-               	vpbroadcastq	%xmm2, %ymm2
-               	movl	$0x8, %r10d
-               	vmovd	%r10d, %xmm1
-               	vpbroadcastd	%xmm1, %ymm1
-               	movq	-0x20(%rbp), %r10
+               	vpbroadcastq	<rip>, %ymm1
                	movq	%rsi, %rdi
                	movq	%r10, -0x18(%rbp)
                	movq	%rsp, %r11
@@ -63,7 +56,7 @@ Disassembly of section .text:
                	movq	-0x20(%rbp), %r11
                	xorl	%eax, %eax
                	movq	%r11, -0x20(%rbp)
-               	vmovaps	%ymm2, %ymm0
+               	vmovaps	%ymm1, %ymm0
                	vextracti128	$0x0, %ymm0, %xmm15
                	vpinsrq	$0x1, %r8, %xmm15, %xmm15
                	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
@@ -78,7 +71,7 @@ Disassembly of section .text:
                	movq	-0x20(%rbp), %r9
                	leaq	(%rcx,%rax), %rdx
                	vmovups	%ymm0, (%rdx)
-               	vpaddd	%ymm1, %ymm0, %ymm0
+               	vpaddd	<rip>, %ymm0, %ymm0
                	addq	$0x20, %rax
                	cmpq	$0x100, %rax            # imm = 0x100
                	jne	<addr>
@@ -106,16 +99,10 @@ Disassembly of section .text:
                	vextracti128	$0x1, %ymm0, %xmm15
                	vpinsrq	$0x1, %rdx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x4, %r11d
-               	vmovq	%r11, %xmm2
-               	vpbroadcastq	%xmm2, %ymm2
-               	movl	$0x3f, %r11d
-               	vmovq	%r11, %xmm3
-               	vpbroadcastq	%xmm3, %ymm3
                	vpxor	%xmm1, %xmm1, %xmm1
-               	vpand	%ymm3, %ymm0, %ymm4
-               	vpaddq	%ymm4, %ymm1, %ymm1
-               	vpaddq	%ymm2, %ymm0, %ymm0
+               	vpand	<rip>, %ymm0, %ymm2
+               	vpaddq	%ymm2, %ymm1, %ymm1
+               	vpaddq	<rip>, %ymm0, %ymm0
                	addq	$0x4, %rax
                	cmpq	%rcx, %rax
                	jne	<addr>

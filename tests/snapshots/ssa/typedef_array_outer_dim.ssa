@@ -12,15 +12,15 @@ fn ent_pc=1 n_params=0 variadic=false locals=64
     terminator Jmp(b1)
   block 1  start_pc=0
     v216 Imm(64)                                          -> -
-    v217 VecConst { imm=0, kind=I64, bytes=32 }           -> d0
+    v217 VecConst { lane=0x0, width=1, bytes=32 }         -> d0
     v218 Imm(1)                                           -> x1
     v219 VecInsert { vec=v217, value=v218, off=8, kind=I64, bytes=32 } -> d0
     v220 Imm(2)                                           -> x1
     v221 VecInsert { vec=v219, value=v220, off=16, kind=I64, bytes=32 } -> d0
     v222 Imm(3)                                           -> x1
     v223 VecInsert { vec=v221, value=v222, off=24, kind=I64, bytes=32 } -> d0
-    v224 VecConst { imm=4, kind=I64, bytes=32 }           -> d2
-    v225 VecConst { imm=0, kind=I64, bytes=32 }           -> d1
+    v224 VecConst { lane=0x4, width=8, bytes=32 }         -> -
+    v225 VecConst { lane=0x0, width=1, bytes=32 }         -> d1
     terminator Jmp(b2)
   block 2  start_pc=0
     v226 Phi { incoming=[b1:v1, b4:v231], kind=I64 }      -> x0

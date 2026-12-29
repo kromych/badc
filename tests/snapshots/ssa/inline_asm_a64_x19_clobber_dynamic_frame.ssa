@@ -30,7 +30,7 @@ fn ent_pc=1 n_params=1 variadic=false locals=516
   block 1  start_pc=0
     v60  Imm(32)                                          -> -
     v61  Imm(0)                                           -> x0
-    v62  VecConst { imm=3, kind=I8, bytes=16 }            -> d0
+    v62  VecConst { lane=0x3, width=1, bytes=16 }         -> d0
     terminator Jmp(b2)
   block 2  start_pc=0
     v63  Phi { incoming=[b1:v61, b4:v66], kind=I64 }      -> x0
@@ -114,7 +114,7 @@ fn ent_pc=2 n_params=2 variadic=false locals=516
   block 1  start_pc=0
     v60  Imm(32)                                          -> -
     v61  Imm(0)                                           -> x0
-    v62  VecConst { imm=3, kind=I8, bytes=16 }            -> d0
+    v62  VecConst { lane=0x3, width=1, bytes=16 }         -> d0
     terminator Jmp(b2)
   block 2  start_pc=0
     v63  Phi { incoming=[b1:v61, b4:v66], kind=I64 }      -> x0

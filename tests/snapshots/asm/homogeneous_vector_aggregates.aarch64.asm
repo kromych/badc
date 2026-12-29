@@ -452,9 +452,8 @@ Disassembly of section .text:
                	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	add	x7, sp, #0x60
-               	ldr	q0, [x7]
-               	ldr	q1, [x7, #0x10]
+               	ldr	q0, [sp, #0x60]
+               	ldr	q1, [sp, #0x70]
                	bl	<addr>
                	fmov	d3, #0.50000000
                	fcmp	d0, d3

@@ -9,8 +9,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v3   Imm(12884901890)                                 -> x8
     v4   Imm(21474836484)                                 -> x9
     v5   Imm(30064771078)                                 -> x10
-    v6   VecConst { imm=4294967296, kind=I64, bytes=32 }  -> d2
-    v7   VecConst { imm=8, kind=I32, bytes=32 }           -> d1
+    v6   VecConst { lane=0x100000000, width=8, bytes=32 } -> d1
+    v7   VecConst { lane=0x8, width=4, bytes=32 }         -> -
     v8   Imm(0)                                           -> -
     terminator Jmp(b9)
   block 1  start_pc=0
@@ -30,14 +30,14 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v79  Imm(64)                                          -> -
     v80  Imm(256)                                         -> -
     v81  Imm(0)                                           -> x0
-    v82  VecConst { imm=4294967296, kind=I64, bytes=32 }  -> -
+    v82  VecConst { lane=0x100000000, width=8, bytes=32 } -> -
     v83  Imm(12884901890)                                 -> -
     v84  VecInsert { vec=v6, value=v3, off=8, kind=I64, bytes=32 } -> d0
     v85  Imm(21474836484)                                 -> -
     v86  VecInsert { vec=v84, value=v4, off=16, kind=I64, bytes=32 } -> d0
     v87  Imm(30064771078)                                 -> -
     v88  VecInsert { vec=v86, value=v5, off=24, kind=I64, bytes=32 } -> d0
-    v89  VecConst { imm=8, kind=I32, bytes=32 }           -> -
+    v89  VecConst { lane=0x8, width=4, bytes=32 }         -> -
     terminator Jmp(b3)
   block 3  start_pc=0
     v90  Phi { incoming=[b2:v81, b5:v95], kind=I64 }      -> x0
@@ -89,22 +89,22 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     terminator Jmp(b11)
   block 11  start_pc=0
     v97  Imm(100000)                                      -> x1
-    v98  VecConst { imm=0, kind=I64, bytes=32 }           -> d0
+    v98  VecConst { lane=0x0, width=1, bytes=32 }         -> d0
     v99  Imm(1)                                           -> x2
     v100 VecInsert { vec=v98, value=v99, off=8, kind=I64, bytes=32 } -> d0
     v101 Imm(2)                                           -> x2
     v102 VecInsert { vec=v100, value=v101, off=16, kind=I64, bytes=32 } -> d0
     v103 Imm(3)                                           -> x2
     v104 VecInsert { vec=v102, value=v103, off=24, kind=I64, bytes=32 } -> d0
-    v105 VecConst { imm=4, kind=I64, bytes=32 }           -> d2
-    v106 VecConst { imm=63, kind=I64, bytes=32 }          -> d3
-    v107 VecConst { imm=0, kind=I64, bytes=32 }           -> d1
+    v105 VecConst { lane=0x4, width=8, bytes=32 }         -> -
+    v106 VecConst { lane=0x3f, width=8, bytes=32 }        -> -
+    v107 VecConst { lane=0x0, width=1, bytes=32 }         -> d1
     terminator Jmp(b12)
   block 12  start_pc=0
     v108 Phi { incoming=[b11:v24, b14:v114], kind=I64 }   -> x0
     v109 Phi { incoming=[b11:v104, b14:v113], kind=V256 } -> d0
     v110 Phi { incoming=[b11:v107, b14:v112], kind=V256 } -> d1
-    v111 VecBinop { op=And, lane=I64, bytes=32, lhs=v109, rhs=v106 } -> d4
+    v111 VecBinop { op=And, lane=I64, bytes=32, lhs=v109, rhs=v106 } -> d2
     v112 VecBinop { op=Add, lane=I64, bytes=32, lhs=v110, rhs=v111 } -> d1
     v113 VecBinop { op=Add, lane=I64, bytes=32, lhs=v109, rhs=v105 } -> d0
     v114 BinopI { op=add, lhs=v108, rhs_imm=4 }           -> x0

@@ -113,39 +113,27 @@ Disassembly of section .text:
                	retq
 
 <k_byte>:
-               	movl	$0x3, %r11d
-               	vmovd	%r11d, %xmm0
-               	vpbroadcastb	%xmm0, %xmm0
+               	vpbroadcastd	<rip>, %xmm0
                	retq
 
 <k_half>:
-               	movl	$0x1200, %r11d          # imm = 0x1200
-               	vmovd	%r11d, %xmm0
-               	vpbroadcastw	%xmm0, %xmm0
+               	vpbroadcastd	<rip>, %xmm0
                	retq
 
 <k_word>:
-               	movl	$0x120000, %r11d        # imm = 0x120000
-               	vmovd	%r11d, %xmm0
-               	vpbroadcastd	%xmm0, %xmm0
+               	vpbroadcastd	<rip>, %xmm0
                	retq
 
 <k_inv>:
-               	movl	$0xffffedff, %r11d      # imm = 0xFFFFEDFF
-               	vmovd	%r11d, %xmm0
-               	vpbroadcastd	%xmm0, %xmm0
+               	vpbroadcastd	<rip>, %xmm0
                	retq
 
 <k_bytes>:
-               	movabsq	$-0xff00ffff00ff01, %r11 # imm = 0xFF00FF0000FF00FF
-               	vmovq	%r11, %xmm0
-               	vpbroadcastq	%xmm0, %xmm0
+               	vpbroadcastq	<rip>, %xmm0
                	retq
 
 <k_other>:
-               	movl	$0x12345, %r11d         # imm = 0x12345
-               	vmovd	%r11d, %xmm0
-               	vpbroadcastd	%xmm0, %xmm0
+               	vpbroadcastd	<rip>, %xmm0
                	retq
 
 <k_zero>:
@@ -157,16 +145,11 @@ Disassembly of section .text:
                	retq
 
 <k_d8>:
-               	movl	$0x12345, %r11d         # imm = 0x12345
-               	vmovd	%r11d, %xmm0
-               	vpbroadcastd	%xmm0, %xmm0
-               	vmovq	%xmm0, %xmm0            # xmm0 = xmm0[0],zero
+               	vmovq	<rip>, %xmm0
                	retq
 
 <k_y32>:
-               	movl	$0x12345, %r11d         # imm = 0x12345
-               	vmovd	%r11d, %xmm0
-               	vpbroadcastd	%xmm0, %ymm0
+               	vpbroadcastd	<rip>, %ymm0
                	retq
 
 <k_y32_ones>:
@@ -174,8 +157,7 @@ Disassembly of section .text:
                	retq
 
 <k_lanes>:
-               	movabsq	$-0xf8f9fafbfcfdff, %r11 # imm = 0xFF07060504030201
-               	vmovq	%r11, %xmm0
+               	vmovq	<rip>, %xmm0
                	retq
 
 <k_lane_read>:
@@ -668,19 +650,12 @@ Disassembly of section .text:
                	popq	%rbx
                	leave
                	retq
-               	leaq	0x40(%rsp), %r9
-               	leaq	<rip>, %rax
-               	vmovups	(%rax), %xmm14
-               	vmovups	%xmm14, (%r9)
-               	vzeroupper
-               	movq	%r9, %r10
-               	movups	(%r10), %xmm0
+               	vmovdqu	<rip>, %xmm0
                	movq	%rbx, %rdi
                	callq	<addr>
                	vmovd	%xmm0, %eax
                	movslq	%eax, %rax
-               	movl	%ebx, %ecx
-               	addl	0x40(%rsp), %ecx
+               	leal	0x1(%rbx), %ecx
                	movslq	%ecx, %rcx
                	cmpq	%rcx, %rax
                	je	<addr>
@@ -691,22 +666,19 @@ Disassembly of section .text:
                	retq
                	vpextrd	$0x1, %xmm0, %eax
                	movslq	%eax, %rax
-               	movl	%ebx, %ecx
-               	addl	0x44(%rsp), %ecx
+               	leal	-0x2(%rbx), %ecx
                	movslq	%ecx, %rcx
                	cmpq	%rcx, %rax
                	jne	<addr>
                	vpextrd	$0x2, %xmm0, %eax
                	movslq	%eax, %rax
-               	movl	%ebx, %ecx
-               	addl	0x48(%rsp), %ecx
+               	leal	0x3(%rbx), %ecx
                	movslq	%ecx, %rcx
                	cmpq	%rcx, %rax
                	jne	<addr>
                	vpextrd	$0x3, %xmm0, %eax
                	movslq	%eax, %rax
-               	movl	%ebx, %ecx
-               	addl	0x4c(%rsp), %ecx
+               	leal	-0x4(%rbx), %ecx
                	movslq	%ecx, %rcx
                	cmpq	%rcx, %rax
                	jne	<addr>
@@ -893,6 +865,7 @@ Disassembly of section .text:
                	callq	<addr>
                	movups	%xmm0, -0x30(%rbp)
                	xorl	%eax, %eax
+               	nopl	(%rax)
                	cmpl	$0x12345, -0x30(%rbp,%rax,4) # imm = 0x12345
                	jne	<addr>
                	incq	%rax

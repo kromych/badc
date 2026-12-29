@@ -1322,41 +1322,20 @@ Disassembly of section .text:
                	ret
 
 <shifts_u16x16>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x40
-               	mov	x3, sp
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x3]
-               	ldp	x16, x17, [x1, #0x10]
-               	stp	x16, x17, [x3, #0x10]
-               	add	x1, sp, #0x20
-               	ldp	x16, x17, [x2]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x2, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldr	q0, [sp]
-               	ldr	q1, [x2]
-               	ushl	v0.8h, v0.8h, v1.8h
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [x2, #0x10]
-               	ushl	v1.8h, v1.8h, v2.8h
-               	str	q0, [x0]
-               	str	q1, [x0, #0x10]
-               	ldr	q0, [sp, #0x20]
-               	neg	v0.8h, v0.8h
-               	ldr	q1, [sp, #0x30]
-               	neg	v1.8h, v1.8h
-               	str	q0, [sp, #0x20]
-               	str	q1, [sp, #0x30]
-               	ldr	q2, [sp]
-               	ushl	v0.8h, v2.8h, v0.8h
-               	ldr	q2, [sp, #0x10]
-               	ushl	v1.8h, v2.8h, v1.8h
+               	ldr	q0, [x1]
+               	ldr	q1, [x1, #0x10]
+               	ldr	q2, [x2]
+               	ldr	q3, [x2, #0x10]
+               	ushl	v4.8h, v0.8h, v2.8h
+               	ushl	v5.8h, v1.8h, v3.8h
+               	str	q4, [x0]
+               	str	q5, [x0, #0x10]
+               	neg	v2.8h, v2.8h
+               	neg	v3.8h, v3.8h
+               	ushl	v0.8h, v0.8h, v2.8h
+               	ushl	v1.8h, v1.8h, v3.8h
                	str	q0, [x0, #0x20]
                	str	q1, [x0, #0x30]
-               	add	sp, sp, #0x40
-               	ldp	x29, x30, [sp], #0x10
                	ret
 
 <check_u16x16>:
@@ -1861,41 +1840,20 @@ Disassembly of section .text:
                	ret
 
 <shifts_s32x8>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x40
-               	mov	x3, sp
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x3]
-               	ldp	x16, x17, [x1, #0x10]
-               	stp	x16, x17, [x3, #0x10]
-               	add	x1, sp, #0x20
-               	ldp	x16, x17, [x2]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x2, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldr	q0, [sp]
-               	ldr	q1, [x2]
-               	ushl	v0.4s, v0.4s, v1.4s
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [x2, #0x10]
-               	ushl	v1.4s, v1.4s, v2.4s
-               	str	q0, [x0]
-               	str	q1, [x0, #0x10]
-               	ldr	q0, [sp, #0x20]
-               	neg	v0.4s, v0.4s
-               	ldr	q1, [sp, #0x30]
-               	neg	v1.4s, v1.4s
-               	str	q0, [sp, #0x20]
-               	str	q1, [sp, #0x30]
-               	ldr	q2, [sp]
-               	sshl	v0.4s, v2.4s, v0.4s
-               	ldr	q2, [sp, #0x10]
-               	sshl	v1.4s, v2.4s, v1.4s
+               	ldr	q0, [x1]
+               	ldr	q1, [x1, #0x10]
+               	ldr	q2, [x2]
+               	ldr	q3, [x2, #0x10]
+               	ushl	v4.4s, v0.4s, v2.4s
+               	ushl	v5.4s, v1.4s, v3.4s
+               	str	q4, [x0]
+               	str	q5, [x0, #0x10]
+               	neg	v2.4s, v2.4s
+               	neg	v3.4s, v3.4s
+               	sshl	v0.4s, v0.4s, v2.4s
+               	sshl	v1.4s, v1.4s, v3.4s
                	str	q0, [x0, #0x20]
                	str	q1, [x0, #0x30]
-               	add	sp, sp, #0x40
-               	ldp	x29, x30, [sp], #0x10
                	ret
 
 <check_s32x8>:
@@ -2489,41 +2447,20 @@ Disassembly of section .text:
                	ret
 
 <shifts_u64x4>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x40
-               	mov	x3, sp
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x3]
-               	ldp	x16, x17, [x1, #0x10]
-               	stp	x16, x17, [x3, #0x10]
-               	add	x1, sp, #0x20
-               	ldp	x16, x17, [x2]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x2, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldr	q0, [sp]
-               	ldr	q1, [x2]
-               	ushl	v0.2d, v0.2d, v1.2d
-               	ldr	q1, [sp, #0x10]
-               	ldr	q2, [x2, #0x10]
-               	ushl	v1.2d, v1.2d, v2.2d
-               	str	q0, [x0]
-               	str	q1, [x0, #0x10]
-               	ldr	q0, [sp, #0x20]
-               	neg	v0.2d, v0.2d
-               	ldr	q1, [sp, #0x30]
-               	neg	v1.2d, v1.2d
-               	str	q0, [sp, #0x20]
-               	str	q1, [sp, #0x30]
-               	ldr	q2, [sp]
-               	ushl	v0.2d, v2.2d, v0.2d
-               	ldr	q2, [sp, #0x10]
-               	ushl	v1.2d, v2.2d, v1.2d
+               	ldr	q0, [x1]
+               	ldr	q1, [x1, #0x10]
+               	ldr	q2, [x2]
+               	ldr	q3, [x2, #0x10]
+               	ushl	v4.2d, v0.2d, v2.2d
+               	ushl	v5.2d, v1.2d, v3.2d
+               	str	q4, [x0]
+               	str	q5, [x0, #0x10]
+               	neg	v2.2d, v2.2d
+               	neg	v3.2d, v3.2d
+               	ushl	v0.2d, v0.2d, v2.2d
+               	ushl	v1.2d, v1.2d, v3.2d
                	str	q0, [x0, #0x20]
                	str	q1, [x0, #0x30]
-               	add	sp, sp, #0x40
-               	ldp	x29, x30, [sp], #0x10
                	ret
 
 <check_u64x4>:

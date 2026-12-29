@@ -100,29 +100,29 @@ fn ent_pc=4 n_params=0 variadic=false locals=1
   block 8  start_pc=0
     v235 Imm(20)                                          -> -
     v236 Imm(21)                                          -> -
-    v237 VecConst { imm=0, kind=I64, bytes=32 }           -> d0
+    v237 VecConst { lane=0x0, width=1, bytes=32 }         -> d0
     v238 Imm(1)                                           -> x1
     v239 VecInsert { vec=v237, value=v238, off=8, kind=I64, bytes=32 } -> d0
     v240 Imm(2)                                           -> x1
     v241 VecInsert { vec=v239, value=v240, off=16, kind=I64, bytes=32 } -> d0
     v242 Imm(3)                                           -> x1
     v243 VecInsert { vec=v241, value=v242, off=24, kind=I64, bytes=32 } -> d0
-    v244 VecConst { imm=1, kind=I64, bytes=32 }           -> d1
+    v244 VecConst { lane=0x1, width=8, bytes=32 }         -> -
     v245 VecBinop { op=Add, lane=I64, bytes=32, lhs=v244, rhs=v243 } -> d0
-    v246 VecConst { imm=4, kind=I64, bytes=32 }           -> d3
-    v247 VecConst { imm=15, kind=I64, bytes=32 }          -> d4
-    v248 VecConst { imm=1, kind=I64, bytes=32 }           -> d5
-    v249 VecConst { imm=-1, kind=I64, bytes=32 }          -> d2
-    v250 VecConst { imm=65535, kind=I64, bytes=32 }       -> d6
+    v246 VecConst { lane=0x4, width=8, bytes=32 }         -> -
+    v247 VecConst { lane=0xf, width=8, bytes=32 }         -> -
+    v248 VecConst { lane=0x1, width=8, bytes=32 }         -> d3
+    v249 VecConst { lane=0xff, width=1, bytes=32 }        -> d2
+    v250 VecConst { lane=0xffff, width=8, bytes=32 }      -> -
     terminator Jmp(b9)
   block 9  start_pc=0
     v251 Phi { incoming=[b8:v38, b11:v260], kind=I64 }    -> x0
     v252 Phi { incoming=[b8:v245, b11:v259], kind=V256 }  -> d0
     v253 Phi { incoming=[b8:v249, b11:v258], kind=V256 }  -> d1
-    v254 VecBinop { op=And, lane=I64, bytes=32, lhs=v252, rhs=v247 } -> d7
-    v255 SimdVal { op=__builtin_ia32_psllv4di, imm=None, args=[v248, v254] } -> d7
-    v256 VecBinop { op=Xor, lane=I64, bytes=32, lhs=v255, rhs=v249 } -> d7
-    v257 VecBinop { op=And, lane=I64, bytes=32, lhs=v256, rhs=v250 } -> d7
+    v254 VecBinop { op=And, lane=I64, bytes=32, lhs=v252, rhs=v247 } -> d4
+    v255 SimdVal { op=__builtin_ia32_psllv4di, imm=None, args=[v248, v254] } -> d4
+    v256 VecBinop { op=Xor, lane=I64, bytes=32, lhs=v255, rhs=v249 } -> d4
+    v257 VecBinop { op=And, lane=I64, bytes=32, lhs=v256, rhs=v250 } -> d4
     v258 VecBinop { op=And, lane=I64, bytes=32, lhs=v253, rhs=v257 } -> d1
     v259 VecBinop { op=Add, lane=I64, bytes=32, lhs=v252, rhs=v246 } -> d0
     v260 BinopI { op=add, lhs=v251, rhs_imm=4 }           -> x0

@@ -113,33 +113,25 @@ Disassembly of section .text:
                	adrp	x6, <page>
                	add	x6, x6, <lo12>
                	add	x7, sp, #0x40
-               	mov	x16, #0x100             // =256
-               	movk	x16, #0x302, lsl #16
-               	movk	x16, #0x504, lsl #32
-               	movk	x16, #0x706, lsl #48
-               	dup	v7.2d, x16
-               	mov	x16, #0x908             // =2312
-               	movk	x16, #0xb0a, lsl #16
-               	movk	x16, #0xd0c, lsl #32
-               	movk	x16, #0xf0e, lsl #48
-               	fmov	d19, x16
-               	movi	v1.16b, #0x10
-               	movi	v2.16b, #0x25
-               	movi	v3.16b, #0x5
+               	adrp	x16, <page>
+               	ldr	q1, [x16]
+               	movi	v2.16b, #0x10
+               	movi	v3.16b, #0x25
+               	movi	v4.16b, #0x5
                	madd	x1, x3, x5, x6
                	str	x1, [x7, x3, lsl #3]
                	mov	x0, #0x0                // =0
-               	zip1	v0.2d, v7.2d, v19.2d
                	add	x2, x3, #0x3
-               	dup	v4.16b, w2
-               	mul	x2, x3, x4
                	dup	v5.16b, w2
-               	mul	v6.16b, v0.16b, v4.16b
-               	mul	v6.16b, v6.16b, v2.16b
-               	add	v6.16b, v6.16b, v5.16b
-               	add	v6.16b, v6.16b, v3.16b
-               	str	q6, [x1, x0]
-               	add	v0.16b, v0.16b, v1.16b
+               	mul	x2, x3, x4
+               	dup	v6.16b, w2
+               	mov	v0.16b, v1.16b
+               	mul	v7.16b, v0.16b, v5.16b
+               	mul	v7.16b, v7.16b, v3.16b
+               	add	v7.16b, v7.16b, v6.16b
+               	add	v7.16b, v7.16b, v4.16b
+               	str	q7, [x1, x0]
+               	add	v0.16b, v0.16b, v2.16b
                	add	x0, x0, #0x10
                	cmp	x0, #0x30
                	b.ne	<addr>

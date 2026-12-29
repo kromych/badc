@@ -231,11 +231,8 @@ Disassembly of section .text:
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	mov	x0, #0x0                // =0
-               	mov	x16, #0x100000000       // =4294967296
-               	dup	v0.2d, x16
-               	mov	x2, #0x2                // =2
-               	movk	x2, #0x3, lsl #32
-               	mov	v0.d[1], x2
+               	adrp	x16, <page>
+               	ldr	q0, [x16]
                	movi	v1.4s, #0x4
                	movi	v2.4s, #0x7
                	movi	v3.4s, #0x32
@@ -250,17 +247,8 @@ Disassembly of section .text:
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
                	mov	x1, #0x0                // =0
-               	mov	x16, #0x100             // =256
-               	movk	x16, #0x302, lsl #16
-               	movk	x16, #0x504, lsl #32
-               	movk	x16, #0x706, lsl #48
-               	dup	v0.2d, x16
-               	mov	x16, #0x908             // =2312
-               	movk	x16, #0xb0a, lsl #16
-               	movk	x16, #0xd0c, lsl #32
-               	movk	x16, #0xf0e, lsl #48
-               	fmov	d1, x16
-               	mov	v0.d[1], v1.d[0]
+               	adrp	x16, <page>
+               	ldr	q0, [x16, #0x10]
                	movi	v1.16b, #0x10
                	movi	v2.16b, #0xd
                	movi	v3.16b, #0x5
@@ -420,11 +408,8 @@ Disassembly of section .text:
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	mov	x0, #0x0                // =0
-               	mov	x16, #0x100000000       // =4294967296
-               	dup	v0.2d, x16
-               	mov	x2, #0x2                // =2
-               	movk	x2, #0x3, lsl #32
-               	mov	v0.d[1], x2
+               	adrp	x16, <page>
+               	ldr	q0, [x16]
                	movi	v1.4s, #0x4
                	movi	v2.4s, #0x25
                	movi	v3.4s, #0x3f

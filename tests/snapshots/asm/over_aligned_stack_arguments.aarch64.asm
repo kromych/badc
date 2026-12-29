@@ -508,17 +508,8 @@ Disassembly of section .text:
                	b.lt	<addr>
                	and	x1, x22, #0xfffffffffffffff0
                	mov	x2, #0x0                // =0
-               	mov	x16, #0x100             // =256
-               	movk	x16, #0x302, lsl #16
-               	movk	x16, #0x504, lsl #32
-               	movk	x16, #0x706, lsl #48
-               	dup	v0.2d, x16
-               	mov	x16, #0x908             // =2312
-               	movk	x16, #0xb0a, lsl #16
-               	movk	x16, #0xd0c, lsl #32
-               	movk	x16, #0xf0e, lsl #48
-               	fmov	d1, x16
-               	mov	v0.d[1], v1.d[0]
+               	adrp	x16, <page>
+               	ldr	q0, [x16]
                	movi	v1.16b, #0x10
                	str	q0, [x21, x2]
                	add	v0.16b, v0.16b, v1.16b
@@ -970,16 +961,8 @@ Disassembly of section .text:
                	mov	x0, #0x10               // =16
                	add	x3, x2, #0x20
                	mov	x1, #0x0                // =0
-               	mov	x16, #0x10000           // =65536
-               	movk	x16, #0x2, lsl #32
-               	movk	x16, #0x3, lsl #48
-               	dup	v0.2d, x16
-               	mov	x16, #0x4               // =4
-               	movk	x16, #0x5, lsl #16
-               	movk	x16, #0x6, lsl #32
-               	movk	x16, #0x7, lsl #48
-               	fmov	d1, x16
-               	mov	v0.d[1], v1.d[0]
+               	adrp	x16, <page>
+               	ldr	q0, [x16, #0x10]
                	movi	v1.8h, #0x8
                	movi	v2.8h, #0x3
                	mul	v3.8h, v0.8h, v2.8h
@@ -1117,16 +1100,8 @@ Disassembly of section .text:
                	mov	x0, #0x10               // =16
                	add	x7, x2, #0x20
                	mov	x1, #0x0                // =0
-               	mov	x16, #0x10000           // =65536
-               	movk	x16, #0x2, lsl #32
-               	movk	x16, #0x3, lsl #48
-               	dup	v0.2d, x16
-               	mov	x16, #0x4               // =4
-               	movk	x16, #0x5, lsl #16
-               	movk	x16, #0x6, lsl #32
-               	movk	x16, #0x7, lsl #48
-               	fmov	d1, x16
-               	mov	v0.d[1], v1.d[0]
+               	adrp	x16, <page>
+               	ldr	q0, [x16, #0x10]
                	movi	v1.8h, #0x8
                	movi	v2.8h, #0x3
                	mul	v3.8h, v0.8h, v2.8h
@@ -1299,16 +1274,8 @@ Disassembly of section .text:
                	mov	x0, #0x10               // =16
                	add	x3, x2, #0x20
                	mov	x1, #0x0                // =0
-               	mov	x16, #0x10000           // =65536
-               	movk	x16, #0x2, lsl #32
-               	movk	x16, #0x3, lsl #48
-               	dup	v0.2d, x16
-               	mov	x16, #0x4               // =4
-               	movk	x16, #0x5, lsl #16
-               	movk	x16, #0x6, lsl #32
-               	movk	x16, #0x7, lsl #48
-               	fmov	d1, x16
-               	mov	v0.d[1], v1.d[0]
+               	adrp	x16, <page>
+               	ldr	q0, [x16, #0x10]
                	movi	v1.8h, #0x8
                	movi	v2.8h, #0x4
                	mul	v3.8h, v0.8h, v2.8h
@@ -1445,16 +1412,8 @@ Disassembly of section .text:
                	mov	x0, #0x10               // =16
                	add	x4, x2, #0x20
                	mov	x1, #0x0                // =0
-               	mov	x16, #0x10000           // =65536
-               	movk	x16, #0x2, lsl #32
-               	movk	x16, #0x3, lsl #48
-               	dup	v0.2d, x16
-               	mov	x16, #0x4               // =4
-               	movk	x16, #0x5, lsl #16
-               	movk	x16, #0x6, lsl #32
-               	movk	x16, #0x7, lsl #48
-               	fmov	d1, x16
-               	mov	v0.d[1], v1.d[0]
+               	adrp	x16, <page>
+               	ldr	q0, [x16, #0x10]
                	movi	v1.8h, #0x8
                	movi	v2.8h, #0x4
                	mul	v3.8h, v0.8h, v2.8h
@@ -1551,16 +1510,8 @@ Disassembly of section .text:
                	add	x1, sp, #0x5e0
                	add	x2, x1, #0x20
                	mov	x1, #0x0                // =0
-               	mov	x16, #0x10000           // =65536
-               	movk	x16, #0x2, lsl #32
-               	movk	x16, #0x3, lsl #48
-               	dup	v0.2d, x16
-               	mov	x16, #0x4               // =4
-               	movk	x16, #0x5, lsl #16
-               	movk	x16, #0x6, lsl #32
-               	movk	x16, #0x7, lsl #48
-               	fmov	d1, x16
-               	mov	v0.d[1], v1.d[0]
+               	adrp	x16, <page>
+               	ldr	q0, [x16, #0x10]
                	movi	v1.8h, #0x8
                	movi	v2.8h, #0x4
                	mul	v3.8h, v0.8h, v2.8h

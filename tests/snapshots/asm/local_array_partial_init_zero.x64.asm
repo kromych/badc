@@ -29,16 +29,14 @@ Disassembly of section .text:
                	subq	$0xb8, %rsp
                	leaq	(%rsp), %rcx
                	xorl	%eax, %eax
-               	movl	$0xdeadbeef, %r11d      # imm = 0xDEADBEEF
-               	vmovd	%r11d, %xmm0
-               	vpbroadcastd	%xmm0, %ymm0
+               	vpbroadcastd	<rip>, %ymm0
                	leaq	(%rcx,%rax), %rdx
                	vmovups	%ymm0, (%rdx)
                	addq	$0x20, %rax
                	cmpq	$0xa0, %rax
                	jne	<addr>
                	vzeroupper
-               	leaq	%cs:(%rsp), %rsi
+               	leaq	(%rsp), %rsi
                	movl	(%rsp), %eax
                	addl	0x9c(%rsp), %eax
                	movl	%eax, 0xa0(%rsp)
@@ -57,9 +55,7 @@ Disassembly of section .text:
                	cmpl	$0x19, %eax
                	jl	<addr>
                	xorl	%eax, %eax
-               	movl	$0x12345678, %r11d      # imm = 0x12345678
-               	vmovd	%r11d, %xmm0
-               	vpbroadcastd	%xmm0, %ymm0
+               	vpbroadcastd	<rip>, %ymm0
                	leaq	(%rsi,%rax), %rdx
                	vmovups	%ymm0, (%rdx)
                	addq	$0x20, %rax

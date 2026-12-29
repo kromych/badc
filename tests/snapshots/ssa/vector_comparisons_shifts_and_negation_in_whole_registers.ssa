@@ -2725,11 +2725,11 @@ fn ent_pc=0 n_params=0 variadic=false locals=9
     v2912 Imm(0)                                           -> -
     v2913 Imm(-1)                                          -> -
     v2914 Undef                                            -> -
-    v2915 Undef                                            -> -
+    v2915 VecInsert { vec=v2914, value=v2913, off=0, kind=I64, bytes=16 } -> -
     v2916 Imm(0)                                           -> -
     v2917 Imm(8)                                           -> -
     v2918 Imm(0)                                           -> -
-    v2919 VecConst { imm=-1, kind=I64, bytes=16 }          -> d1
+    v2919 VecConst { lane=0xff, width=1, bytes=16 }        -> d1
     v2920 Imm(0)                                           -> -
     v2921 LoadLocal { off=-368, kind=V128 }                -> -
     v2922 Imm(0)                                           -> -
@@ -2754,11 +2754,11 @@ fn ent_pc=0 n_params=0 variadic=false locals=9
     v2941 LocalAddr(-361)                                  -> -
     v2942 Imm(0)                                           -> -
     v2943 Undef                                            -> -
-    v2944 Undef                                            -> -
+    v2944 VecInsert { vec=v2943, value=v2913, off=0, kind=I64, bytes=16 } -> -
     v2945 Imm(0)                                           -> -
     v2946 Imm(8)                                           -> -
     v2947 Imm(0)                                           -> -
-    v2948 VecConst { imm=-1, kind=I64, bytes=16 }          -> -
+    v2948 VecConst { lane=0xff, width=1, bytes=16 }        -> -
     v2949 Imm(0)                                           -> -
     v2950 LoadLocal { off=-361, kind=V128 }                -> d2
     v2951 Imm(0)                                           -> -

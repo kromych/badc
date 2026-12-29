@@ -25,27 +25,8 @@ Disassembly of section .text:
                	int3
                	int3
 
-<_subborrow_u64>:
-               	cmpq	$0x1, %rsi
-               	setb	%al
-               	movzbq	%al, %rax
-               	leaq	-0x1(%rsi), %rdx
-               	negq	%rax
-               	andl	$0xff, %edi
-               	testl	%edi, %edi
-               	setne	%sil
-               	movzbq	%sil, %rsi
-               	cmpq	%rsi, %rdx
-               	setb	%dil
-               	movzbq	%dil, %rdi
-               	subq	%rsi, %rdx
-               	subq	%rdi, %rax
-               	movq	%rdx, (%rcx)
-               	shrq	$0x3f, %rax
-               	retq
-
 <main>:
-               	subq	$0x40, %rsp
+               	subq	$0x20, %rsp
                	pushq	%r14
                	pushq	%rbp
                	pushq	%rbx
@@ -369,45 +350,38 @@ Disassembly of section .text:
                	setb	%cl
                	movzbq	%cl, %rcx
                	addl	%esi, %ecx
-               	movq	%rdx, 0x48(%rsp)
                	cmpl	$0x1, %ecx
                	jne	<addr>
                	testq	%rdx, %rdx
                	jne	<addr>
-               	movq	%rax, 0x38(%rsp)
-               	movq	%rdi, 0x30(%rsp)
-               	movq	%r14, %rsi
-               	xorl	%edi, %edi
-               	movl	$0x1, %edx
-               	leaq	0x48(%rsp), %rcx
-               	callq	<addr>
-               	movq	%rax, %rcx
-               	movq	0x38(%rsp), %rax
-               	movq	0x30(%rsp), %rdi
-               	andl	$0xff, %ecx
+               	cmpq	$0x1, %r14
+               	setb	%cl
+               	movzbq	%cl, %rcx
+               	leaq	-0x1(%r14), %rdx
+               	negq	%rcx
+               	shrq	$0x3f, %rcx
                	cmpl	$0x1, %ecx
                	jne	<addr>
-               	cmpq	%rbx, 0x48(%rsp)
+               	cmpq	%rbx, %rdx
                	jne	<addr>
-               	movq	%rax, 0x38(%rsp)
-               	movq	%rdi, 0x30(%rsp)
-               	movq	%rax, %rsi
-               	movl	$0x1, %edi
-               	movl	$0x1, %edx
-               	leaq	0x48(%rsp), %rcx
-               	callq	<addr>
-               	movq	%rax, %rcx
-               	movq	0x38(%rsp), %rax
-               	movq	0x30(%rsp), %rdi
-               	testb	$-0x1, %cl
+               	cmpq	$0x1, %rax
+               	setb	%cl
+               	movzbq	%cl, %rcx
+               	leaq	-0x1(%rax), %rdx
+               	negq	%rcx
+               	cmpq	$0x1, %rdx
+               	setb	%sil
+               	movzbq	%sil, %rsi
+               	decq	%rdx
+               	subq	%rsi, %rcx
+               	shrq	$0x3f, %rcx
+               	testl	%ecx, %ecx
                	jne	<addr>
-               	movq	0x48(%rsp), %rcx
-               	leaq	-0x2(%rax), %rdx
-               	cmpq	%rdx, %rcx
+               	leaq	-0x2(%rax), %rcx
+               	cmpq	%rcx, %rdx
                	jne	<addr>
                	leaq	(%rax,%rax), %rcx
                	cmpq	%rax, %rcx
-               	movq	%rcx, 0x48(%rsp)
                	jb	<addr>
                	shlq	%rax
                	cmpq	%rax, %rcx
@@ -417,7 +391,7 @@ Disassembly of section .text:
                	popq	%rbx
                	popq	%rbp
                	popq	%r14
-               	addq	$0x40, %rsp
+               	addq	$0x20, %rsp
                	retq
                	orl	$0x8, %edi
                	jmp	<addr>

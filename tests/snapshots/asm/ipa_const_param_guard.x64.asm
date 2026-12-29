@@ -425,12 +425,9 @@ Disassembly of section .text:
                	vextracti128	$0x1, %ymm0, %xmm15
                	vpinsrq	$0x1, %rsi, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x4, %r11d
-               	vmovq	%r11, %xmm1
-               	vpbroadcastq	%xmm1, %ymm1
                	leaq	(%rcx,%rax), %rsi
                	vmovups	%ymm0, (%rsi)
-               	vpaddq	%ymm1, %ymm0, %ymm0
+               	vpaddq	<rip>, %ymm0, %ymm0
                	addq	$0x20, %rax
                	cmpq	$0x5a0, %rax            # imm = 0x5A0
                	jne	<addr>

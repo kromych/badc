@@ -284,20 +284,20 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v331 Imm(64)                                          -> -
     v332 ImmData(32)                                      -> x8
     v333 Imm(0)                                           -> x6
-    v334 VecConst { imm=4294967296, kind=I64, bytes=32 }  -> d0
+    v334 VecConst { lane=0x100000000, width=8, bytes=32 } -> d0
     v335 Imm(12884901890)                                 -> x9
     v336 VecInsert { vec=v334, value=v335, off=8, kind=I64, bytes=32 } -> d0
     v337 Imm(21474836484)                                 -> x9
     v338 VecInsert { vec=v336, value=v337, off=16, kind=I64, bytes=32 } -> d0
     v339 Imm(30064771078)                                 -> x9
     v340 VecInsert { vec=v338, value=v339, off=24, kind=I64, bytes=32 } -> d0
-    v341 VecConst { imm=8, kind=I32, bytes=32 }           -> d1
-    v342 VecConst { imm=3, kind=I32, bytes=32 }           -> d2
+    v341 VecConst { lane=0x8, width=4, bytes=32 }         -> -
+    v342 VecConst { lane=0x3, width=4, bytes=32 }         -> -
     terminator Jmp(b44)
   block 44  start_pc=0
     v343 Phi { incoming=[b43:v333, b46:v349], kind=I64 }  -> x6
     v344 Phi { incoming=[b43:v340, b46:v348], kind=V256 } -> d0
-    v345 SimdVal { op=__builtin_ia32_pmulld256, imm=None, args=[v344, v342] } -> d3
+    v345 SimdVal { op=__builtin_ia32_pmulld256, imm=None, args=[v344, v342] } -> d1
     v346 Binop { op=add, lhs=v332, rhs=v343 }             -> x9
     v347 Store { addr=v346, disp=0, value=v345, kind=V256, align=4 } -> -
     v348 VecBinop { op=Add, lane=I32, bytes=32, lhs=v344, rhs=v341 } -> d0

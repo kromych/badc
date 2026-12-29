@@ -41,11 +41,8 @@ Disassembly of section .text:
                	add	x2, x0, #0xb4
                	add	x3, x0, #0x158
                	mov	x0, #0x0                // =0
-               	mov	x16, #0x100000000       // =4294967296
-               	dup	v0.2d, x16
-               	mov	x4, #0x2                // =2
-               	movk	x4, #0x3, lsl #32
-               	mov	v0.d[1], x4
+               	adrp	x16, <page>
+               	ldr	q0, [x16, #0x20]
                	movi	v1.4s, #0x4
                	mov	x16, #0x3e8             // =1000
                	dup	v2.4s, w16

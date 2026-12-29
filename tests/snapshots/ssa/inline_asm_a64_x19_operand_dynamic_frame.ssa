@@ -32,7 +32,7 @@ fn ent_pc=1 n_params=2 variadic=false locals=516
   block 1  start_pc=0
     v68  Imm(32)                                          -> -
     v69  Imm(0)                                           -> x0
-    v70  VecConst { imm=3, kind=I8, bytes=16 }            -> d0
+    v70  VecConst { lane=0x3, width=1, bytes=16 }         -> d0
     terminator Jmp(b2)
   block 2  start_pc=0
     v71  Phi { incoming=[b1:v69, b4:v74], kind=I64 }      -> x0

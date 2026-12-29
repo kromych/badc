@@ -330,43 +330,36 @@ Disassembly of section .text:
                	ret
 
 <vectors>:
-               	stp	x20, x21, [sp, #-0x50]!
-               	stp	x29, x30, [sp, #0x40]
-               	add	x29, sp, #0x40
+               	stp	x20, x21, [sp, #-0x40]!
+               	stp	x29, x30, [sp, #0x30]
+               	add	x29, sp, #0x30
                	mov	x21, x0
-               	str	q0, [sp, #0x10]
                	mov	x20, #0x0               // =0
                	b	<addr>
                	add	x20, x20, #0x1
                	cmp	w20, w21
                	b.ge	<addr>
-               	add	x7, sp, #0x10
-               	fmov	s0, w20
+               	fmov	s3, w20
                	mov	x0, #0x1                // =1
-               	mov	v0.s[1], w0
+               	mov	v3.s[1], w0
                	mov	x0, #0x2                // =2
-               	mov	v0.s[2], w0
+               	mov	v3.s[2], w0
                	mov	x0, #0x3                // =3
-               	mov	v0.s[3], w0
-               	ldr	q3, [sp, #0x10]
-               	add	v0.4s, v3.4s, v0.4s
-               	str	q0, [sp, #0x10]
+               	mov	v3.s[3], w0
+               	add	v0.4s, v0.4s, v3.4s
                	eor	v1.16b, v1.16b, v0.16b
                	add	v2.4s, v2.4s, v1.4s
                	tbnz	w20, #0x0, <addr>
-               	str	q1, [sp, #0x20]
-               	str	q2, [sp, #0x30]
-               	ldr	q0, [x7]
+               	str	q1, [sp, #0x10]
+               	str	q2, [sp, #0x20]
                	bl	<addr>
-               	ldr	q1, [sp, #0x20]
-               	ldr	q2, [sp, #0x30]
-               	str	q0, [sp, #0x10]
+               	ldr	q1, [sp, #0x10]
+               	ldr	q2, [sp, #0x20]
                	b	<addr>
-               	ldr	q0, [sp, #0x10]
                	add	v0.4s, v0.4s, v1.4s
                	add	v0.4s, v0.4s, v2.4s
-               	ldp	x29, x30, [sp, #0x40]
-               	ldp	x20, x21, [sp], #0x50
+               	ldp	x29, x30, [sp, #0x30]
+               	ldp	x20, x21, [sp], #0x40
                	ret
 
 <main>:
@@ -458,25 +451,21 @@ Disassembly of section .text:
                	add	sp, sp, #0x130
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	add	x7, sp, #0x20
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldp	x16, x17, [x0]
-               	stp	x16, x17, [x7]
-               	add	x1, sp, #0x30
+               	ldr	q1, [x0]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldp	x16, x17, [x0]
-               	stp	x16, x17, [x1]
-               	add	x2, sp, #0x40
+               	ldr	q3, [x0]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldp	x16, x17, [x0]
-               	stp	x16, x17, [x2]
+               	ldr	q2, [x0]
                	ldrsw	x0, [sp, #0x128]
-               	ldr	q0, [x7]
-               	ldr	q1, [x1]
-               	ldr	q2, [x2]
+               	str	q1, [sp, #0x20]
+               	str	q3, [sp, #0x30]
+               	str	q2, [sp, #0x40]
+               	mov	v0.16b, v1.16b
+               	mov	v1.16b, v3.16b
                	bl	<addr>
                	ldr	q1, [sp, #0x20]
                	ldr	q3, [sp, #0x30]

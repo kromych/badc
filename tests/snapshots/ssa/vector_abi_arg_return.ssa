@@ -816,7 +816,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v255 Imm(1)                                           -> -
     v256 Imm(1)                                           -> -
     v257 Undef                                            -> -
-    v258 VecConst { imm=1, kind=I64, bytes=8 }            -> -
+    v258 VecConst { lane=0x1, width=8, bytes=8 }          -> -
     v259 Imm(0)                                           -> -
     v260 Imm(0)                                           -> -
     v261 Imm(0)                                           -> -
@@ -825,7 +825,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v264 Imm(40)                                          -> -
     v265 Imm(40)                                          -> -
     v266 Undef                                            -> -
-    v267 VecConst { imm=40, kind=I64, bytes=8 }           -> -
+    v267 VecConst { lane=0x28, width=8, bytes=8 }         -> -
     v268 Imm(0)                                           -> -
     v269 Imm(0)                                           -> -
     v270 Imm(1)                                           -> -
@@ -839,7 +839,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v278 Imm(2)                                           -> -
     v279 Imm(2)                                           -> -
     v280 Imm(0)                                           -> -
-    v281 VecConst { imm=513, kind=I64, bytes=8 }          -> -
+    v281 VecConst { lane=0x201, width=8, bytes=8 }        -> -
     v282 Imm(0)                                           -> -
     v283 Imm(0)                                           -> -
     v284 Imm(1)                                           -> -
@@ -848,7 +848,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v287 Imm(41)                                          -> -
     v288 Imm(41)                                          -> -
     v289 Imm(0)                                           -> -
-    v290 VecConst { imm=10536, kind=I64, bytes=8 }        -> -
+    v290 VecConst { lane=0x2928, width=8, bytes=8 }       -> -
     v291 Imm(0)                                           -> -
     v292 Imm(1)                                           -> -
     v293 Imm(2)                                           -> -
@@ -862,7 +862,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v301 Imm(3)                                           -> -
     v302 Imm(3)                                           -> -
     v303 Imm(0)                                           -> -
-    v304 VecConst { imm=197121, kind=I64, bytes=8 }       -> -
+    v304 VecConst { lane=0x30201, width=8, bytes=8 }      -> -
     v305 Imm(0)                                           -> -
     v306 Imm(0)                                           -> -
     v307 Imm(2)                                           -> -
@@ -871,7 +871,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v310 Imm(42)                                          -> -
     v311 Imm(42)                                          -> -
     v312 Imm(0)                                           -> -
-    v313 VecConst { imm=2763048, kind=I64, bytes=8 }      -> -
+    v313 VecConst { lane=0x2a2928, width=8, bytes=8 }     -> -
     v314 Imm(0)                                           -> -
     v315 Imm(2)                                           -> -
     v316 Imm(3)                                           -> -
@@ -885,7 +885,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v324 Imm(4)                                           -> -
     v325 Imm(4)                                           -> -
     v326 Imm(0)                                           -> -
-    v327 VecConst { imm=67305985, kind=I64, bytes=8 }     -> -
+    v327 VecConst { lane=0x4030201, width=8, bytes=8 }    -> -
     v328 Imm(0)                                           -> -
     v329 Imm(0)                                           -> -
     v330 Imm(3)                                           -> -
@@ -894,7 +894,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v333 Imm(43)                                          -> -
     v334 Imm(43)                                          -> -
     v335 Imm(0)                                           -> -
-    v336 VecConst { imm=724183336, kind=I64, bytes=8 }    -> -
+    v336 VecConst { lane=0x2b2a2928, width=8, bytes=8 }   -> -
     v337 Imm(0)                                           -> -
     v338 Imm(3)                                           -> -
     v339 Imm(4)                                           -> -
@@ -908,7 +908,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v347 Imm(5)                                           -> -
     v348 Imm(5)                                           -> -
     v349 Imm(0)                                           -> -
-    v350 VecConst { imm=21542142465, kind=I64, bytes=8 }  -> -
+    v350 VecConst { lane=0x504030201, width=8, bytes=8 }  -> -
     v351 Imm(0)                                           -> -
     v352 Imm(0)                                           -> -
     v353 Imm(4)                                           -> -
@@ -917,7 +917,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v356 Imm(44)                                          -> -
     v357 Imm(44)                                          -> -
     v358 Imm(0)                                           -> -
-    v359 VecConst { imm=189702744360, kind=I64, bytes=8 } -> -
+    v359 VecConst { lane=0x2c2b2a2928, width=8, bytes=8 } -> -
     v360 Imm(0)                                           -> -
     v361 Imm(4)                                           -> -
     v362 Imm(5)                                           -> -
@@ -931,7 +931,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v370 Imm(6)                                           -> -
     v371 Imm(6)                                           -> -
     v372 Imm(0)                                           -> -
-    v373 VecConst { imm=6618611909121, kind=I64, bytes=8 } -> -
+    v373 VecConst { lane=0x60504030201, width=8, bytes=8 } -> -
     v374 Imm(0)                                           -> -
     v375 Imm(0)                                           -> -
     v376 Imm(5)                                           -> -
@@ -940,7 +940,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v379 Imm(45)                                          -> -
     v380 Imm(45)                                          -> -
     v381 Imm(0)                                           -> -
-    v382 VecConst { imm=49667725994280, kind=I64, bytes=8 } -> -
+    v382 VecConst { lane=0x2d2c2b2a2928, width=8, bytes=8 } -> -
     v383 Imm(0)                                           -> -
     v384 Imm(5)                                           -> -
     v385 Imm(6)                                           -> -
@@ -954,7 +954,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v393 Imm(7)                                           -> -
     v394 Imm(7)                                           -> -
     v395 Imm(0)                                           -> -
-    v396 VecConst { imm=1976943448883713, kind=I64, bytes=8 } -> -
+    v396 VecConst { lane=0x7060504030201, width=8, bytes=8 } -> -
     v397 Imm(0)                                           -> -
     v398 Imm(0)                                           -> -
     v399 Imm(6)                                           -> -
@@ -963,7 +963,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v402 Imm(46)                                          -> -
     v403 Imm(46)                                          -> -
     v404 Imm(0)                                           -> -
-    v405 VecConst { imm=12997516654684456, kind=I64, bytes=8 } -> -
+    v405 VecConst { lane=0x2e2d2c2b2a2928, width=8, bytes=8 } -> -
     v406 Imm(0)                                           -> -
     v407 Imm(6)                                           -> -
     v408 Imm(7)                                           -> -
@@ -977,7 +977,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v416 Imm(8)                                           -> -
     v417 Imm(8)                                           -> -
     v418 Imm(0)                                           -> -
-    v419 VecConst { imm=578437695752307201, kind=I64, bytes=8 } -> d0
+    v419 VecConst { lane=0x807060504030201, width=8, bytes=8 } -> d0
     v420 Imm(0)                                           -> -
     v421 Imm(0)                                           -> -
     v422 Imm(7)                                           -> -
@@ -986,7 +986,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v425 Imm(47)                                          -> -
     v426 Imm(47)                                          -> -
     v427 Imm(0)                                           -> -
-    v428 VecConst { imm=3399704436437297448, kind=I64, bytes=8 } -> d1
+    v428 VecConst { lane=0x2f2e2d2c2b2a2928, width=8, bytes=8 } -> d1
     v429 Imm(0)                                           -> -
     v430 Imm(7)                                           -> -
     v431 Imm(8)                                           -> -
@@ -1148,12 +1148,12 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v569 Imm(8)                                           -> -
     v570 Imm(0)                                           -> -
     v571 Imm(0)                                           -> -
-    v572 ImmData(8)                                       -> x0
-    v573 Load { addr=v572, disp=0, kind=V128, align=8 }   -> d0
+    v572 Imm(0)                                           -> -
+    v573 VecConst { low=0x400000003f800000, high=0x4080000040400000, bytes=16 } -> d0
     v574 Imm(0)                                           -> -
     v575 Imm(0)                                           -> -
-    v576 ImmData(24)                                      -> x0
-    v577 Load { addr=v576, disp=0, kind=V128, align=8 }   -> d1
+    v576 Imm(0)                                           -> -
+    v577 VecConst { low=0x41a0000041200000, high=0x4220000041f00000, bytes=16 } -> -
     v578 Imm(0)                                           -> -
     v579 Imm(0)                                           -> -
     v580 Imm(0)                                           -> -
@@ -1711,7 +1711,7 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1189 LocalAddr(-88)                                   -> x1
     v1190 LocalAddr(-89)                                   -> x2
     v1191 Imm(0)                                           -> x0
-    v1192 VecConst { imm=0, kind=I8, bytes=16 }            -> -
+    v1192 VecConst { lane=0x0, width=1, bytes=16 }         -> -
     v1193 Imm(1)                                           -> -
     v1194 VecInsert { vec=v1192, value=v1193, off=1, kind=I8, bytes=16 } -> -
     v1195 Imm(2)                                           -> -
@@ -1737,22 +1737,22 @@ fn ent_pc=8 n_params=0 variadic=false locals=0
     v1215 Imm(12)                                          -> -
     v1216 VecInsert { vec=v1214, value=v1215, off=12, kind=I8, bytes=16 } -> -
     v1217 Imm(13)                                          -> -
-    v1218 VecConst { imm=506097522914230528, kind=I64, bytes=16 } -> d0
+    v1218 VecInsert { vec=v1216, value=v1217, off=13, kind=I8, bytes=16 } -> -
     v1219 Imm(14)                                          -> -
-    v1220 VecConst { imm=1084818905618843912, kind=I64, bytes=8 } -> d1
+    v1220 VecInsert { vec=v1218, value=v1219, off=14, kind=I8, bytes=16 } -> -
     v1221 Imm(15)                                          -> -
-    v1222 VecInsert { vec=v1218, value=v1220, off=8, kind=F64, bytes=16 } -> d0
-    v1223 VecConst { imm=16, kind=I8, bytes=16 }           -> d1
-    v1224 VecConst { imm=1, kind=I8, bytes=16 }            -> d2
-    v1225 VecConst { imm=70, kind=I8, bytes=16 }           -> d3
+    v1222 VecConst { low=0x706050403020100, high=0xf0e0d0c0b0a0908, bytes=16 } -> d0
+    v1223 VecConst { lane=0x10, width=1, bytes=16 }        -> -
+    v1224 VecConst { lane=0x1, width=1, bytes=16 }         -> -
+    v1225 VecConst { lane=0x46, width=1, bytes=16 }        -> -
     terminator Jmp(b56)
   block 56  start_pc=0
     v1226 Phi { incoming=[b55:v1191, b58:v1235], kind=I64 } -> x0
     v1227 Phi { incoming=[b55:v1222, b58:v1234], kind=V128 } -> d0
-    v1228 VecBinop { op=Add, lane=I8, bytes=16, lhs=v1227, rhs=v1224 } -> d4
+    v1228 VecBinop { op=Add, lane=I8, bytes=16, lhs=v1227, rhs=v1224 } -> d1
     v1229 Binop { op=add, lhs=v1189, rhs=v1226 }           -> x6
     v1230 Store { addr=v1229, disp=0, value=v1228, kind=V128, align=1 } -> -
-    v1231 VecBinop { op=Add, lane=I8, bytes=16, lhs=v1227, rhs=v1225 } -> d4
+    v1231 VecBinop { op=Add, lane=I8, bytes=16, lhs=v1227, rhs=v1225 } -> d1
     v1232 Binop { op=add, lhs=v1190, rhs=v1226 }           -> x6
     v1233 Store { addr=v1232, disp=0, value=v1231, kind=V128, align=1 } -> -
     v1234 VecBinop { op=Add, lane=I8, bytes=16, lhs=v1227, rhs=v1223 } -> d0

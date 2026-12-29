@@ -59,28 +59,28 @@ fn ent_pc=0 n_params=0 variadic=false locals=132
     v245 BinopI { op=add, lhs=v38, rhs_imm=180 }          -> x2
     v246 BinopI { op=add, lhs=v38, rhs_imm=344 }          -> x6
     v247 Imm(0)                                           -> x0
-    v248 VecConst { imm=4294967296, kind=I64, bytes=32 }  -> d0
+    v248 VecConst { lane=0x100000000, width=8, bytes=32 } -> d0
     v249 Imm(12884901890)                                 -> x7
     v250 VecInsert { vec=v248, value=v249, off=8, kind=I64, bytes=32 } -> d0
     v251 Imm(21474836484)                                 -> x7
     v252 VecInsert { vec=v250, value=v251, off=16, kind=I64, bytes=32 } -> d0
     v253 Imm(30064771078)                                 -> x7
     v254 VecInsert { vec=v252, value=v253, off=24, kind=I64, bytes=32 } -> d0
-    v255 VecConst { imm=8, kind=I32, bytes=32 }           -> d1
-    v256 VecConst { imm=1000, kind=I32, bytes=32 }        -> d2
-    v257 VecConst { imm=2000, kind=I32, bytes=32 }        -> d3
-    v258 VecConst { imm=3000, kind=I32, bytes=32 }        -> d4
+    v255 VecConst { lane=0x8, width=4, bytes=32 }         -> -
+    v256 VecConst { lane=0x3e8, width=4, bytes=32 }       -> -
+    v257 VecConst { lane=0x7d0, width=4, bytes=32 }       -> -
+    v258 VecConst { lane=0xbb8, width=4, bytes=32 }       -> -
     terminator Jmp(b2)
   block 2  start_pc=0
     v259 Phi { incoming=[b1:v247, b4:v271], kind=I64 }    -> x0
     v260 Phi { incoming=[b1:v254, b4:v270], kind=V256 }   -> d0
-    v261 VecBinop { op=Add, lane=I32, bytes=32, lhs=v260, rhs=v256 } -> d5
+    v261 VecBinop { op=Add, lane=I32, bytes=32, lhs=v260, rhs=v256 } -> d1
     v262 Binop { op=add, lhs=v244, rhs=v259 }             -> x7
     v263 Store { addr=v262, disp=0, value=v261, kind=V256, align=4 } -> -
-    v264 VecBinop { op=Add, lane=I32, bytes=32, lhs=v260, rhs=v257 } -> d5
+    v264 VecBinop { op=Add, lane=I32, bytes=32, lhs=v260, rhs=v257 } -> d1
     v265 Binop { op=add, lhs=v245, rhs=v259 }             -> x7
     v266 Store { addr=v265, disp=0, value=v264, kind=V256, align=4 } -> -
-    v267 VecBinop { op=Add, lane=I32, bytes=32, lhs=v260, rhs=v258 } -> d5
+    v267 VecBinop { op=Add, lane=I32, bytes=32, lhs=v260, rhs=v258 } -> d1
     v268 Binop { op=add, lhs=v246, rhs=v259 }             -> x7
     v269 Store { addr=v268, disp=0, value=v267, kind=V256, align=4 } -> -
     v270 VecBinop { op=Add, lane=I32, bytes=32, lhs=v260, rhs=v255 } -> d0

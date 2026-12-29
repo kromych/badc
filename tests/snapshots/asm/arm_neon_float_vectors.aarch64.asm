@@ -155,7 +155,8 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	fabs	v2.4s, v0.4s
+               	adrp	x16, <addr>
+               	ldr	q2, [x16, #0xa0]
                	fmov	s28, s2
                	fcmp	s28, s24
                	b.ne	<addr>
@@ -172,7 +173,8 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	fneg	v6.4s, v0.4s
+               	adrp	x16, <addr>
+               	ldr	q6, [x16, #0xb0]
                	fmov	s24, #-1.50000000
                	fmov	s2, #2.00000000
                	fmov	s25, s6

@@ -127,16 +127,10 @@ Disassembly of section .text:
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x16, #0x7788            // =30600
-               	movk	x16, #0x5566, lsl #16
-               	movk	x16, #0x3344, lsl #32
-               	movk	x16, #0x1122, lsl #48
-               	fmov	d0, x16
-               	mov	x16, #0xff00            // =65280
-               	movk	x16, #0xddee, lsl #16
-               	movk	x16, #0xbbcc, lsl #32
-               	movk	x16, #0x99aa, lsl #48
-               	fmov	d1, x16
+               	adrp	x16, <addr>
+               	ldr	d0, [x16, #0x30]
+               	adrp	x16, <addr>
+               	ldr	d1, [x16, #0x38]
                	mov	v0.d[1], v1.d[0]
                	mov	x0, v0.d[0]
                	mov	x17, #0x7788            // =30600

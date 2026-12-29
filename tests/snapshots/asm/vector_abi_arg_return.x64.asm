@@ -174,10 +174,8 @@ Disassembly of section .text:
                	vpextrb	$0xf, %xmm0, %eax
                	cmpl	$0x63, %eax
                	jne	<addr>
-               	movabsq	$0x807060504030201, %r11 # imm = 0x807060504030201
-               	vmovq	%r11, %xmm0
-               	movabsq	$0x2f2e2d2c2b2a2928, %r11 # imm = 0x2F2E2D2C2B2A2928
-               	vmovq	%r11, %xmm1
+               	vmovq	<rip>, %xmm0
+               	vmovq	<rip>, %xmm1
                	vpsubb	%xmm0, %xmm1, %xmm0
                	vpextrb	$0x0, %xmm0, %eax
                	cmpl	$0x27, %eax
@@ -206,11 +204,8 @@ Disassembly of section .text:
                	vpextrb	$0x7, %xmm0, %eax
                	cmpl	$0x27, %eax
                	jne	<addr>
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm0
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm1
-               	vaddps	%xmm1, %xmm0, %xmm0
+               	vmovdqu	<rip>, %xmm0
+               	vaddps	<rip>, %xmm0, %xmm0
                	vmovaps	%xmm0, %xmm1
                	ucomiss	<rip>, %xmm1
                	jp	<addr>
@@ -326,28 +321,14 @@ Disassembly of section .text:
                	leaq	(%rsp), %rcx
                	leaq	0x20(%rsp), %rdx
                	xorl	%eax, %eax
-               	movabsq	$0x706050403020100, %r11 # imm = 0x706050403020100
-               	vmovq	%r11, %xmm0
-               	vpbroadcastq	%xmm0, %xmm0
-               	movabsq	$0xf0e0d0c0b0a0908, %r11 # imm = 0xF0E0D0C0B0A0908
-               	vmovq	%r11, %xmm1
-               	vunpcklpd	%xmm1, %xmm0, %xmm0 # xmm0 = xmm0[0],xmm1[0]
-               	movl	$0x10, %r11d
-               	vmovd	%r11d, %xmm1
-               	vpbroadcastb	%xmm1, %xmm1
-               	movl	$0x1, %r11d
-               	vmovd	%r11d, %xmm2
-               	vpbroadcastb	%xmm2, %xmm2
-               	movl	$0x46, %r11d
-               	vmovd	%r11d, %xmm3
-               	vpbroadcastb	%xmm3, %xmm3
-               	vpaddb	%xmm2, %xmm0, %xmm4
+               	vmovdqu	<rip>, %xmm0
+               	vpaddb	<rip>, %xmm0, %xmm1
                	leaq	(%rcx,%rax), %rsi
-               	movups	%xmm4, (%rsi)
-               	vpaddb	%xmm3, %xmm0, %xmm4
+               	movups	%xmm1, (%rsi)
+               	vpaddb	<rip>, %xmm0, %xmm1
                	leaq	(%rdx,%rax), %rsi
-               	movups	%xmm4, (%rsi)
-               	vpaddb	%xmm1, %xmm0, %xmm0
+               	movups	%xmm1, (%rsi)
+               	vpaddb	<rip>, %xmm0, %xmm0
                	addq	$0x10, %rax
                	cmpq	$0x20, %rax
                	jne	<addr>

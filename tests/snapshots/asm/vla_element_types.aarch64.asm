@@ -44,13 +44,11 @@ Disassembly of section .text:
                	mov	sp, x11
                	mov	x7, #0x0                // =0
                	mov	x10, #0xa               // =10
-               	mov	x13, #0x2               // =2
-               	movk	x13, #0x3, lsl #32
                	and	x2, x6, #0xfffffffffffffffc
                	lsl	x8, x2, #2
-               	mov	x16, #0x100000000       // =4294967296
-               	dup	v4.2d, x16
-               	movi	v1.4s, #0x4
+               	adrp	x16, <page>
+               	ldr	q1, [x16]
+               	movi	v2.4s, #0x4
                	cmp	w7, w14
                	b.ge	<addr>
                	mov	x0, #0x0                // =0
@@ -60,13 +58,12 @@ Disassembly of section .text:
                	b.lt	<addr>
                	madd	x3, x7, x12, x11
                	mov	x0, #0x0                // =0
-               	mov	v0.16b, v4.16b
-               	mov	v0.d[1], x13
                	mul	x9, x7, x10
-               	dup	v2.4s, w9
-               	add	v3.4s, v2.4s, v0.4s
-               	str	q3, [x3, x0]
-               	add	v0.4s, v0.4s, v1.4s
+               	dup	v3.4s, w9
+               	mov	v0.16b, v1.16b
+               	add	v4.4s, v3.4s, v0.4s
+               	str	q4, [x3, x0]
+               	add	v0.4s, v0.4s, v2.4s
                	add	x0, x0, #0x10
                	cmp	x0, x8
                	b.ne	<addr>

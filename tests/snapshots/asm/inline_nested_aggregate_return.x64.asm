@@ -32,95 +32,49 @@ Disassembly of section .text:
                	addl	$0x1, <rip> # <addr>
                	retq
 
-<make_wide>:
-               	movq	%rdi, %rax
-               	movq	%rsi, (%rax)
-               	leaq	0x1(%rsi), %rcx
-               	movq	%rcx, 0x8(%rax)
-               	leaq	0x2(%rsi), %rcx
-               	movq	%rcx, 0x10(%rax)
-               	leaq	0x3(%rsi), %rcx
-               	movq	%rcx, 0x18(%rax)
-               	leaq	0x4(%rsi), %rcx
-               	movq	%rcx, 0x20(%rax)
-               	leaq	0x5(%rsi), %rcx
-               	movq	%rcx, 0x28(%rax)
-               	addl	$0x1, <rip> # <addr>
-               	retq
-
 <main>:
-               	subq	$0x40, %rsp
-               	pushq	%r14
-               	pushq	%rbp
                	pushq	%rbx
                	movl	$0x4, %edi
                	callq	<addr>
-               	movq	%rax, %rbx
-               	movq	%rdx, %rbp
-               	leaq	0x20(%rsp), %rdi
-               	movl	$0x4, %esi
-               	callq	<addr>
-               	movq	0x20(%rsp), %rax
-               	movq	0x28(%rsp), %rcx
-               	movq	0x30(%rsp), %rdx
-               	movq	0x38(%rsp), %rsi
-               	movq	0x40(%rsp), %rdi
-               	movq	0x48(%rsp), %r8
-               	leaq	(%rbx,%rbp), %r9
-               	addq	%r9, %rax
-               	addq	%rcx, %rax
+               	addl	$0x1, <rip> # <addr>
                	addq	%rdx, %rax
-               	addq	%rsi, %rax
-               	addq	%rdi, %rax
-               	addq	%r8, %rax
+               	addq	$0x4, %rax
+               	addq	$0x5, %rax
+               	addq	$0x6, %rax
+               	addq	$0x7, %rax
+               	addq	$0x8, %rax
+               	addq	$0x9, %rax
                	movl	$0x1, %ebx
                	xorl	%ecx, %ecx
                	cmpq	$0x38, %rax
                	cmoveq	%rcx, %rbx
                	xorl	%edi, %edi
                	callq	<addr>
-               	movq	%rax, %rbp
-               	movq	%rdx, %r14
-               	leaq	0x20(%rsp), %rdi
-               	xorl	%esi, %esi
-               	callq	<addr>
-               	movq	0x20(%rsp), %rax
-               	movq	0x28(%rsp), %rcx
-               	movq	0x30(%rsp), %rdx
-               	movq	0x38(%rsp), %rsi
-               	movq	0x40(%rsp), %rdi
-               	movq	0x48(%rsp), %r8
-               	leaq	(%rbp,%r14), %r9
-               	addq	%r9, %rax
-               	addq	%rcx, %rax
+               	addl	$0x1, <rip> # <addr>
                	addq	%rdx, %rax
-               	addq	%rsi, %rax
-               	addq	%rdi, %rax
-               	addq	%r8, %rax
+               	incq	%rax
+               	addq	$0x2, %rax
+               	addq	$0x3, %rax
+               	addq	$0x4, %rax
+               	addq	$0x5, %rax
                	movq	%rbx, %rcx
                	orq	$0x2, %rcx
                	cmpq	$0x10, %rax
                	cmovneq	%rcx, %rbx
                	movl	$0x4, %edi
                	callq	<addr>
-               	movq	%rdx, %rbp
-               	movq	%rax, %rsi
-               	leaq	0x20(%rsp), %rdi
-               	callq	<addr>
-               	movq	0x48(%rsp), %rax
-               	addq	%rbp, %rax
+               	addq	$0x5, %rax
+               	addl	$0x1, <rip> # <addr>
+               	addq	%rdx, %rax
                	movq	%rbx, %rcx
                	orq	$0x4, %rcx
                	cmpq	$0x16, %rax
                	cmovneq	%rcx, %rbx
                	movl	$0x5, %edi
                	callq	<addr>
-               	movq	%rdx, %rbp
-               	movq	%rax, %rsi
-               	leaq	0x20(%rsp), %rdi
-               	callq	<addr>
-               	movq	0x48(%rsp), %rax
-               	addq	%rbp, %rax
+               	addq	$0x5, %rax
+               	addl	$0x1, <rip> # <addr>
+               	addq	%rdx, %rax
                	movq	%rbx, %rcx
                	orq	$0x8, %rcx
                	cmpq	$0x1a, %rax
@@ -133,20 +87,13 @@ Disassembly of section .text:
                	orq	$0x10, %rcx
                	cmpq	$0x1a, %rax
                	cmovneq	%rcx, %rbx
-               	leaq	0x20(%rsp), %rdi
-               	movl	$0xa, %esi
-               	callq	<addr>
-               	movq	0x38(%rsp), %rax
+               	movl	<rip>, %eax # <addr>
+               	incl	%eax
+               	movl	%eax, <rip> # <addr>
                	movq	%rbx, %rcx
-               	orq	$0x40, %rcx
-               	cmpq	$0xd, %rax
-               	cmovneq	%rcx, %rbx
-               	movq	%rbx, %rax
-               	orq	$0x80, %rax
-               	cmpl	$0xa, <rip> # <addr>
-               	cmoveq	%rbx, %rax
+               	orq	$0x80, %rcx
+               	cmpl	$0xa, %eax
+               	cmoveq	%rbx, %rcx
+               	movq	%rcx, %rax
                	popq	%rbx
-               	popq	%rbp
-               	popq	%r14
-               	addq	$0x40, %rsp
                	retq

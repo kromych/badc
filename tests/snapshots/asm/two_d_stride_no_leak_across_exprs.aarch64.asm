@@ -19,11 +19,8 @@ Disassembly of section .text:
                	sub	sp, sp, #0x100
                	mov	x1, sp
                	mov	x0, #0x0                // =0
-               	mov	x16, #0x100000000       // =4294967296
-               	dup	v0.2d, x16
-               	mov	x2, #0x2                // =2
-               	movk	x2, #0x3, lsl #32
-               	mov	v0.d[1], x2
+               	adrp	x16, <page>
+               	ldr	q0, [x16]
                	movi	v1.4s, #0x4
                	fmov	s2, #0.25000000
                	scvtf	v3.4s, v0.4s

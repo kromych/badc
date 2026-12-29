@@ -37,11 +37,8 @@ Disassembly of section .text:
                	and	x1, x0, #0xfffffffffffffffc
                	lsl	x5, x1, #2
                	mov	x2, #0x0                // =0
-               	mov	x16, #0x100000000       // =4294967296
-               	dup	v0.2d, x16
-               	mov	x6, #0x2                // =2
-               	movk	x6, #0x3, lsl #32
-               	mov	v0.d[1], x6
+               	adrp	x16, <page>
+               	ldr	q0, [x16]
                	movi	v1.4s, #0x4
                	movi	v2.4s, #0xa
                	mul	v3.4s, v0.4s, v2.4s

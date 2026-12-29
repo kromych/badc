@@ -50,9 +50,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	%rcx, %rsp
                	xorl	%eax, %eax
-               	movl	$0x3, %r11d
-               	vmovd	%r11d, %xmm0
-               	vpbroadcastb	%xmm0, %xmm0
+               	vpbroadcastd	<rip>, %xmm0
                	leaq	(%rcx,%rax), %rdx
                	movups	%xmm0, (%rdx)
                	addq	$0x10, %rax
@@ -110,9 +108,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	%rcx, %rsp
                	xorl	%eax, %eax
-               	movl	$0x3, %r11d
-               	vmovd	%r11d, %xmm0
-               	vpbroadcastb	%xmm0, %xmm0
+               	vpbroadcastd	<rip>, %xmm0
                	leaq	(%rcx,%rax), %rdx
                	movups	%xmm0, (%rdx)
                	addq	$0x10, %rax

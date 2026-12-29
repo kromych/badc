@@ -29,22 +29,11 @@ Disassembly of section .text:
                	subq	$0x38, %rsp
                	leaq	(%rsp), %rcx
                	xorl	%eax, %eax
-               	movabsq	$0x3000200010000, %r11  # imm = 0x3000200010000
-               	vmovq	%r11, %xmm0
-               	vpbroadcastq	%xmm0, %xmm0
-               	movabsq	$0x7000600050004, %r11  # imm = 0x7000600050004
-               	vmovq	%r11, %xmm1
-               	vunpcklpd	%xmm1, %xmm0, %xmm0 # xmm0 = xmm0[0],xmm1[0]
-               	movl	$0x8, %r11d
-               	vmovd	%r11d, %xmm1
-               	vpbroadcastw	%xmm1, %xmm1
-               	movl	$0x3, %r11d
-               	vmovd	%r11d, %xmm2
-               	vpbroadcastw	%xmm2, %xmm2
-               	vpmullw	%xmm2, %xmm0, %xmm3
+               	vmovdqu	<rip>, %xmm0
+               	vpmullw	<rip>, %xmm0, %xmm1
                	leaq	(%rcx,%rax), %rdx
-               	movups	%xmm3, (%rdx)
-               	vpaddw	%xmm1, %xmm0, %xmm0
+               	movups	%xmm1, (%rdx)
+               	vpaddw	<rip>, %xmm0, %xmm0
                	addq	$0x10, %rax
                	cmpq	$0x30, %rax
                	jne	<addr>

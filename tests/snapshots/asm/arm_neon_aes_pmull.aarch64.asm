@@ -131,22 +131,12 @@ Disassembly of section .text:
                	strb	w0, [sp, #0xc]
                	mov	x0, #0xe6               // =230
                	strb	w0, [sp, #0xd]
-               	mov	x16, #0xaea5            // =44709
-               	movk	x16, #0x84b3, lsl #16
-               	movk	x16, #0x9289, lsl #32
-               	movk	x16, #0xe8e7, lsl #48
-               	dup	v0.2d, x16
                	mov	x0, #0xb                // =11
                	strb	w0, [sp, #0xe]
-               	mov	x16, #0xc6fd            // =50941
-               	movk	x16, #0xdccb, lsl #16
-               	movk	x16, #0x2a21, lsl #32
-               	movk	x16, #0x3f, lsl #48
-               	fmov	d1, x16
                	mov	x0, #0x30               // =48
                	strb	w0, [sp, #0xf]
-               	mov	v16.16b, v0.16b
-               	mov	v16.d[1], v1.d[0]
+               	adrp	x16, <page>
+               	ldr	q16, [x16, #0x10]
                	str	q16, [sp, #0x30]
                	mov	x0, #0xa0               // =160
                	bl	<addr>
@@ -437,16 +427,10 @@ Disassembly of section .text:
                	lsr	x5, x3, x5
                	eor	x1, x1, x5
                	b	<addr>
-               	mov	x16, #0xbeef            // =48879
-               	movk	x16, #0xdead, lsl #16
-               	movk	x16, #0xface, lsl #32
-               	movk	x16, #0xf00d, lsl #48
-               	fmov	d0, x16
-               	mov	x16, #0xdef1            // =57073
-               	movk	x16, #0x9abc, lsl #16
-               	movk	x16, #0x5678, lsl #32
-               	movk	x16, #0x1234, lsl #48
-               	fmov	d1, x16
+               	adrp	x16, <page>
+               	ldr	d0, [x16]
+               	adrp	x16, <page>
+               	ldr	d1, [x16, #0x8]
                	pmull	v0.1q, v0.1d, v1.1d
                	mov	x0, v0.d[0]
                	mov	x3, v0.d[1]

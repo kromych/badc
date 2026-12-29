@@ -60,13 +60,7 @@ Disassembly of section .text:
                	vpinsrd	$0x1, %esi, %xmm0, %xmm0
                	vpinsrd	$0x2, %ecx, %xmm0, %xmm0
                	vpinsrd	$0x3, %edi, %xmm0, %xmm0
-               	movabsq	$-0x60da7e89ee4ce49c, %r11 # imm = 0x9F25817611B31B64
-               	vmovq	%r11, %xmm1
-               	vpbroadcastq	%xmm1, %xmm1
-               	movabsq	$-0x10007c92b9b1b755, %r11 # imm = 0xEFFF836D464E48AB
-               	vmovq	%r11, %xmm2
-               	vunpcklpd	%xmm2, %xmm1, %xmm1 # xmm1 = xmm1[0],xmm2[0]
-               	vpcmpeqd	%xmm1, %xmm0, %xmm0
+               	vpcmpeqd	<rip>, %xmm0, %xmm0
                	pmovmskb	%xmm0, %eax
                	cmpl	$0xffff, %eax           # imm = 0xFFFF
                	je	<addr>
@@ -105,13 +99,7 @@ Disassembly of section .text:
                	vpinsrd	$0x1, %edx, %xmm0, %xmm0
                	vpinsrd	$0x2, %esi, %xmm0, %xmm0
                	vpinsrd	$0x3, %edi, %xmm0, %xmm0
-               	movabsq	$0x2dea0e035d913a37, %r11 # imm = 0x2DEA0E035D913A37
-               	vmovq	%r11, %xmm1
-               	vpbroadcastq	%xmm1, %xmm1
-               	movabsq	$0x1927c1b50a4a0700, %r11 # imm = 0x1927C1B50A4A0700
-               	vmovq	%r11, %xmm2
-               	vunpcklpd	%xmm2, %xmm1, %xmm1 # xmm1 = xmm1[0],xmm2[0]
-               	vpcmpeqd	%xmm1, %xmm0, %xmm0
+               	vpcmpeqd	<rip>, %xmm0, %xmm0
                	pmovmskb	%xmm0, %eax
                	cmpl	$0xffff, %eax           # imm = 0xFFFF
                	je	<addr>
@@ -155,13 +143,7 @@ Disassembly of section .text:
                	vpinsrd	$0x1, %edx, %xmm0, %xmm0
                	vpinsrd	$0x2, %esi, %xmm0, %xmm0
                	vpinsrd	$0x3, %edi, %xmm0, %xmm0
-               	movabsq	$-0x12291c8a0d3c8514, %r11 # imm = 0xEDD6E375F2C37AEC
-               	vmovq	%r11, %xmm1
-               	vpbroadcastq	%xmm1, %xmm1
-               	movabsq	$0x2347af9e23493796, %r11 # imm = 0x2347AF9E23493796
-               	vmovq	%r11, %xmm2
-               	vunpcklpd	%xmm2, %xmm1, %xmm1 # xmm1 = xmm1[0],xmm2[0]
-               	vpcmpeqd	%xmm1, %xmm0, %xmm0
+               	vpcmpeqd	<rip>, %xmm0, %xmm0
                	pmovmskb	%xmm0, %eax
                	cmpl	$0xffff, %eax           # imm = 0xFFFF
                	je	<addr>
@@ -170,7 +152,7 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	retq
                	movabsq	$-0x32e2fdfa50a5fdd5, %rax # imm = 0xCD1D0205AF5A022B
-               	movq	%rax, 0x10(%rsp)
+               	movq	%rax, %cs:0x10(%rsp)
                	movabsq	$-0x3de0216ac152a3aa, %rcx # imm = 0xC21FDE953EAD5C56
                	xorl	%eax, %eax
                	movq	%rcx, 0x18(%rsp)
@@ -200,13 +182,7 @@ Disassembly of section .text:
                	vpinsrd	$0x1, %edx, %xmm0, %xmm0
                	vpinsrd	$0x2, %esi, %xmm0, %xmm0
                	vpinsrd	$0x3, %edi, %xmm0, %xmm0
-               	movabsq	$0x6112f53bb4736fc4, %r11 # imm = 0x6112F53BB4736FC4
-               	vmovq	%r11, %xmm1
-               	vpbroadcastq	%xmm1, %xmm1
-               	movabsq	$0xf2332cfa0cda80e, %r11 # imm = 0xF2332CFA0CDA80E
-               	vmovq	%r11, %xmm2
-               	vunpcklpd	%xmm2, %xmm1, %xmm1 # xmm1 = xmm1[0],xmm2[0]
-               	vpcmpeqd	%xmm1, %xmm0, %xmm0
+               	vpcmpeqd	<rip>, %xmm0, %xmm0
                	pmovmskb	%xmm0, %eax
                	cmpl	$0xffff, %eax           # imm = 0xFFFF
                	je	<addr>

@@ -81,17 +81,16 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	q0, [x0]
-               	fmov	d1, #0.50000000
-               	fmov	s2, s0
+               	ldr	s0, [x0]
+               	ldr	s1, [x0, #0xc]
+               	fmov	d2, #0.50000000
                	mov	x16, #0x42c80000        // =1120403456
                	fmov	s3, w16
-               	mov	s0, v0.s[3]
                	fmov	s4, #10.00000000
-               	fmul	s0, s0, s4
-               	fmadd	s0, s2, s3, s0
+               	fmul	s1, s1, s4
+               	fmadd	s0, s0, s3, s1
                	fcvt	d0, s0
-               	fadd	d0, d0, d1
+               	fadd	d0, d0, d2
                	adrp	x16, <page>
                	ldr	d1, [x16, #0x40]
                	fcmp	d0, d1

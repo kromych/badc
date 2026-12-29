@@ -37,18 +37,10 @@ Disassembly of section .text:
                	movl	$0xf0e0d0c, 0x1c(%rsp)  # imm = 0xF0E0D0C
                	leaq	0x20(%rsp), %rcx
                	xorl	%eax, %eax
-               	movabsq	$0x706050403020100, %r11 # imm = 0x706050403020100
-               	vmovq	%r11, %xmm0
-               	vpbroadcastq	%xmm0, %xmm0
-               	movabsq	$0xf0e0d0c0b0a0908, %r11 # imm = 0xF0E0D0C0B0A0908
-               	vmovq	%r11, %xmm1
-               	vunpcklpd	%xmm1, %xmm0, %xmm0 # xmm0 = xmm0[0],xmm1[0]
-               	movl	$0x10, %r11d
-               	vmovd	%r11d, %xmm1
-               	vpbroadcastb	%xmm1, %xmm1
+               	vmovdqu	<rip>, %xmm0 # <addr>
                	leaq	(%rcx,%rax), %rdx
                	movups	%xmm0, (%rdx)
-               	vpaddb	%xmm1, %xmm0, %xmm0
+               	vpaddb	<rip>, %xmm0, %xmm0 # <addr>
                	addq	$0x10, %rax
                	cmpq	$0x20, %rax
                	jne	<addr>

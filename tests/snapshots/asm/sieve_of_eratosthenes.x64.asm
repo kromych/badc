@@ -48,17 +48,14 @@ Disassembly of section .text:
                	movl	$0x18682, %eax          # imm = 0x18682
                	xorl	%ecx, %ecx
                	vpxor	%xmm2, %xmm2, %xmm2
-               	movl	$0x1, %r11d
-               	vmovd	%r11d, %xmm3
-               	vpbroadcastb	%xmm3, %ymm3
                	vpxor	%xmm1, %xmm1, %xmm1
                	vmovaps	%ymm1, %ymm0
                	leaq	(%rdx,%rcx), %rsi
-               	vmovups	(%rsi), %ymm4
-               	vpcmpeqb	%ymm2, %ymm4, %ymm4
-               	vpand	%ymm3, %ymm4, %ymm4
-               	vpsadbw	%ymm1, %ymm4, %ymm4
-               	vpaddq	%ymm4, %ymm0, %ymm0
+               	vmovups	(%rsi), %ymm3
+               	vpcmpeqb	%ymm2, %ymm3, %ymm3
+               	vpand	<rip>, %ymm3, %ymm3
+               	vpsadbw	%ymm1, %ymm3, %ymm3
+               	vpaddq	%ymm3, %ymm0, %ymm0
                	addq	$0x20, %rcx
                	cmpq	$0x18680, %rcx          # imm = 0x18680
                	jne	<addr>

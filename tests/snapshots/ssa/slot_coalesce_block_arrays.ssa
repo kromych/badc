@@ -19,7 +19,7 @@ fn ent_pc=0 n_params=2 variadic=false locals=0
     v26  BinopI { op=and, lhs=v3, rhs_imm=-4 }            -> x0
     v27  BinopI { op=shl, lhs=v26, rhs_imm=3 }            -> x2
     v28  Imm(0)                                           -> x1
-    v29  VecConst { imm=0, kind=I64, bytes=32 }           -> d0
+    v29  VecConst { lane=0x0, width=1, bytes=32 }         -> d0
     terminator Jmp(b3)
   block 3  start_pc=0
     v30  Phi { incoming=[b2:v28, b5:v35], kind=I64 }      -> x1

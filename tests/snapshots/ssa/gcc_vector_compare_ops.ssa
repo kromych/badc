@@ -4961,263 +4961,263 @@ fn ent_pc=1 n_params=0 variadic=false locals=5
     v5663 Imm(0)                                           -> -
     v5664 Imm(0)                                           -> -
     v5665 Imm(0)                                           -> -
-    v5666 Load { addr=v5665, disp=0, kind=V128, align=8 }  -> -
-    v5667 Imm(0)                                           -> -
-    v5668 Imm(0)                                           -> -
-    v5669 Imm(0)                                           -> -
-    v5670 Load { addr=v5669, disp=0, kind=V128, align=8 }  -> -
+    v5666 Imm(200)                                         -> -
+    v5667 Imm(1)                                           -> -
+    v5668 Imm(3)                                           -> -
+    v5669 Imm(255)                                         -> -
+    v5670 Imm(0)                                           -> -
     v5671 Imm(0)                                           -> -
     v5672 Imm(0)                                           -> -
     v5673 Imm(0)                                           -> -
     v5674 Imm(0)                                           -> -
     v5675 Imm(0)                                           -> -
-    v5676 Imm(200)                                         -> -
+    v5676 Imm(0)                                           -> -
     v5677 Imm(0)                                           -> -
-    v5678 Imm(1)                                           -> -
-    v5679 Imm(1)                                           -> -
+    v5678 Imm(0)                                           -> -
+    v5679 Imm(0)                                           -> -
     v5680 Imm(0)                                           -> -
-    v5681 Imm(-1)                                          -> -
-    v5682 Undef                                            -> -
-    v5683 VecInsert { vec=v5682, value=v5681, off=0, kind=I8, bytes=16 } -> -
+    v5681 Imm(0)                                           -> -
+    v5682 VecConst { low=0xff0301c8, high=0x0, bytes=16 }  -> -
+    v5683 Imm(0)                                           -> -
     v5684 Imm(0)                                           -> -
-    v5685 Imm(1)                                           -> -
-    v5686 Imm(0)                                           -> -
+    v5685 Imm(0)                                           -> -
+    v5686 Imm(1)                                           -> -
     v5687 Imm(1)                                           -> -
-    v5688 Imm(1)                                           -> -
-    v5689 Imm(0)                                           -> -
-    v5690 Imm(1)                                           -> -
+    v5688 Imm(3)                                           -> -
+    v5689 Imm(254)                                         -> -
+    v5690 Imm(0)                                           -> -
     v5691 Imm(0)                                           -> -
     v5692 Imm(0)                                           -> -
-    v5693 Imm(1)                                           -> -
+    v5693 Imm(0)                                           -> -
     v5694 Imm(0)                                           -> -
-    v5695 VecInsert { vec=v5683, value=v5692, off=1, kind=I8, bytes=16 } -> -
+    v5695 Imm(0)                                           -> -
     v5696 Imm(0)                                           -> -
-    v5697 Imm(2)                                           -> -
+    v5697 Imm(0)                                           -> -
     v5698 Imm(0)                                           -> -
-    v5699 Imm(3)                                           -> -
-    v5700 Imm(2)                                           -> -
+    v5699 Imm(0)                                           -> -
+    v5700 Imm(0)                                           -> -
     v5701 Imm(0)                                           -> -
-    v5702 Imm(3)                                           -> -
+    v5702 VecConst { low=0xfe030101, high=0x0, bytes=16 }  -> -
     v5703 Imm(0)                                           -> -
     v5704 Imm(0)                                           -> -
-    v5705 Imm(2)                                           -> -
+    v5705 Imm(0)                                           -> -
     v5706 Imm(0)                                           -> -
-    v5707 VecInsert { vec=v5695, value=v5704, off=2, kind=I8, bytes=16 } -> -
-    v5708 Imm(0)                                           -> -
-    v5709 Imm(3)                                           -> -
-    v5710 Imm(0)                                           -> -
-    v5711 Imm(255)                                         -> -
-    v5712 Imm(3)                                           -> -
-    v5713 Imm(0)                                           -> -
-    v5714 Imm(254)                                         -> -
-    v5715 Imm(1)                                           -> -
-    v5716 Imm(-1)                                          -> -
-    v5717 Imm(3)                                           -> -
+    v5707 Imm(0)                                           -> -
+    v5708 Imm(200)                                         -> -
+    v5709 Imm(0)                                           -> -
+    v5710 Imm(1)                                           -> -
+    v5711 Imm(1)                                           -> -
+    v5712 Imm(0)                                           -> -
+    v5713 Imm(-1)                                          -> -
+    v5714 Undef                                            -> -
+    v5715 VecInsert { vec=v5714, value=v5713, off=0, kind=I8, bytes=16 } -> -
+    v5716 Imm(0)                                           -> -
+    v5717 Imm(1)                                           -> -
     v5718 Imm(0)                                           -> -
-    v5719 VecInsert { vec=v5707, value=v5716, off=3, kind=I8, bytes=16 } -> -
-    v5720 Imm(0)                                           -> -
-    v5721 Imm(4)                                           -> -
-    v5722 Imm(0)                                           -> -
+    v5719 Imm(1)                                           -> -
+    v5720 Imm(1)                                           -> -
+    v5721 Imm(0)                                           -> -
+    v5722 Imm(1)                                           -> -
     v5723 Imm(0)                                           -> -
-    v5724 Imm(4)                                           -> -
-    v5725 Imm(0)                                           -> -
+    v5724 Imm(0)                                           -> -
+    v5725 Imm(1)                                           -> -
     v5726 Imm(0)                                           -> -
-    v5727 Imm(0)                                           -> -
+    v5727 VecInsert { vec=v5715, value=v5724, off=1, kind=I8, bytes=16 } -> -
     v5728 Imm(0)                                           -> -
-    v5729 Imm(4)                                           -> -
+    v5729 Imm(2)                                           -> -
     v5730 Imm(0)                                           -> -
-    v5731 VecInsert { vec=v5719, value=v5728, off=4, kind=I8, bytes=16 } -> -
-    v5732 Imm(0)                                           -> -
-    v5733 Imm(5)                                           -> -
-    v5734 Imm(0)                                           -> -
+    v5731 Imm(3)                                           -> -
+    v5732 Imm(2)                                           -> -
+    v5733 Imm(0)                                           -> -
+    v5734 Imm(3)                                           -> -
     v5735 Imm(0)                                           -> -
-    v5736 Imm(5)                                           -> -
-    v5737 Imm(0)                                           -> -
+    v5736 Imm(0)                                           -> -
+    v5737 Imm(2)                                           -> -
     v5738 Imm(0)                                           -> -
-    v5739 Imm(0)                                           -> -
+    v5739 VecInsert { vec=v5727, value=v5736, off=2, kind=I8, bytes=16 } -> -
     v5740 Imm(0)                                           -> -
-    v5741 Imm(5)                                           -> -
+    v5741 Imm(3)                                           -> -
     v5742 Imm(0)                                           -> -
-    v5743 VecInsert { vec=v5731, value=v5740, off=5, kind=I8, bytes=16 } -> -
-    v5744 Imm(0)                                           -> -
-    v5745 Imm(6)                                           -> -
-    v5746 Imm(0)                                           -> -
-    v5747 Imm(0)                                           -> -
-    v5748 Imm(6)                                           -> -
-    v5749 Imm(0)                                           -> -
+    v5743 Imm(255)                                         -> -
+    v5744 Imm(3)                                           -> -
+    v5745 Imm(0)                                           -> -
+    v5746 Imm(254)                                         -> -
+    v5747 Imm(1)                                           -> -
+    v5748 Imm(-1)                                          -> -
+    v5749 Imm(3)                                           -> -
     v5750 Imm(0)                                           -> -
-    v5751 Imm(0)                                           -> -
+    v5751 VecInsert { vec=v5739, value=v5748, off=3, kind=I8, bytes=16 } -> -
     v5752 Imm(0)                                           -> -
-    v5753 Imm(6)                                           -> -
+    v5753 Imm(4)                                           -> -
     v5754 Imm(0)                                           -> -
-    v5755 VecInsert { vec=v5743, value=v5752, off=6, kind=I8, bytes=16 } -> -
-    v5756 Imm(0)                                           -> -
-    v5757 Imm(7)                                           -> -
+    v5755 Imm(0)                                           -> -
+    v5756 Imm(4)                                           -> -
+    v5757 Imm(0)                                           -> -
     v5758 Imm(0)                                           -> -
     v5759 Imm(0)                                           -> -
-    v5760 Imm(7)                                           -> -
-    v5761 Imm(0)                                           -> -
+    v5760 Imm(0)                                           -> -
+    v5761 Imm(4)                                           -> -
     v5762 Imm(0)                                           -> -
-    v5763 Imm(0)                                           -> -
+    v5763 VecInsert { vec=v5751, value=v5760, off=4, kind=I8, bytes=16 } -> -
     v5764 Imm(0)                                           -> -
-    v5765 Imm(7)                                           -> -
+    v5765 Imm(5)                                           -> -
     v5766 Imm(0)                                           -> -
-    v5767 VecInsert { vec=v5755, value=v5764, off=7, kind=I8, bytes=16 } -> -
-    v5768 Imm(0)                                           -> -
-    v5769 Imm(8)                                           -> -
+    v5767 Imm(0)                                           -> -
+    v5768 Imm(5)                                           -> -
+    v5769 Imm(0)                                           -> -
     v5770 Imm(0)                                           -> -
     v5771 Imm(0)                                           -> -
-    v5772 Imm(8)                                           -> -
-    v5773 Imm(0)                                           -> -
+    v5772 Imm(0)                                           -> -
+    v5773 Imm(5)                                           -> -
     v5774 Imm(0)                                           -> -
-    v5775 Imm(0)                                           -> -
+    v5775 VecInsert { vec=v5763, value=v5772, off=5, kind=I8, bytes=16 } -> -
     v5776 Imm(0)                                           -> -
-    v5777 Imm(8)                                           -> -
+    v5777 Imm(6)                                           -> -
     v5778 Imm(0)                                           -> -
-    v5779 VecInsert { vec=v5767, value=v5776, off=8, kind=I8, bytes=16 } -> -
-    v5780 Imm(0)                                           -> -
-    v5781 Imm(9)                                           -> -
+    v5779 Imm(0)                                           -> -
+    v5780 Imm(6)                                           -> -
+    v5781 Imm(0)                                           -> -
     v5782 Imm(0)                                           -> -
     v5783 Imm(0)                                           -> -
-    v5784 Imm(9)                                           -> -
-    v5785 Imm(0)                                           -> -
+    v5784 Imm(0)                                           -> -
+    v5785 Imm(6)                                           -> -
     v5786 Imm(0)                                           -> -
-    v5787 Imm(0)                                           -> -
+    v5787 VecInsert { vec=v5775, value=v5784, off=6, kind=I8, bytes=16 } -> -
     v5788 Imm(0)                                           -> -
-    v5789 Imm(9)                                           -> -
+    v5789 Imm(7)                                           -> -
     v5790 Imm(0)                                           -> -
-    v5791 VecInsert { vec=v5779, value=v5788, off=9, kind=I8, bytes=16 } -> -
-    v5792 Imm(0)                                           -> -
-    v5793 Imm(10)                                          -> -
+    v5791 Imm(0)                                           -> -
+    v5792 Imm(7)                                           -> -
+    v5793 Imm(0)                                           -> -
     v5794 Imm(0)                                           -> -
     v5795 Imm(0)                                           -> -
-    v5796 Imm(10)                                          -> -
-    v5797 Imm(0)                                           -> -
+    v5796 Imm(0)                                           -> -
+    v5797 Imm(7)                                           -> -
     v5798 Imm(0)                                           -> -
-    v5799 Imm(0)                                           -> -
+    v5799 VecInsert { vec=v5787, value=v5796, off=7, kind=I8, bytes=16 } -> -
     v5800 Imm(0)                                           -> -
-    v5801 Imm(10)                                          -> -
+    v5801 Imm(8)                                           -> -
     v5802 Imm(0)                                           -> -
-    v5803 VecInsert { vec=v5791, value=v5800, off=10, kind=I8, bytes=16 } -> -
-    v5804 Imm(0)                                           -> -
-    v5805 Imm(11)                                          -> -
+    v5803 Imm(0)                                           -> -
+    v5804 Imm(8)                                           -> -
+    v5805 Imm(0)                                           -> -
     v5806 Imm(0)                                           -> -
     v5807 Imm(0)                                           -> -
-    v5808 Imm(11)                                          -> -
-    v5809 Imm(0)                                           -> -
+    v5808 Imm(0)                                           -> -
+    v5809 Imm(8)                                           -> -
     v5810 Imm(0)                                           -> -
-    v5811 Imm(0)                                           -> -
+    v5811 VecInsert { vec=v5799, value=v5808, off=8, kind=I8, bytes=16 } -> -
     v5812 Imm(0)                                           -> -
-    v5813 Imm(11)                                          -> -
+    v5813 Imm(9)                                           -> -
     v5814 Imm(0)                                           -> -
-    v5815 VecInsert { vec=v5803, value=v5812, off=11, kind=I8, bytes=16 } -> -
-    v5816 Imm(0)                                           -> -
-    v5817 Imm(12)                                          -> -
+    v5815 Imm(0)                                           -> -
+    v5816 Imm(9)                                           -> -
+    v5817 Imm(0)                                           -> -
     v5818 Imm(0)                                           -> -
     v5819 Imm(0)                                           -> -
-    v5820 Imm(12)                                          -> -
-    v5821 Imm(0)                                           -> -
+    v5820 Imm(0)                                           -> -
+    v5821 Imm(9)                                           -> -
     v5822 Imm(0)                                           -> -
-    v5823 Imm(0)                                           -> -
+    v5823 VecInsert { vec=v5811, value=v5820, off=9, kind=I8, bytes=16 } -> -
     v5824 Imm(0)                                           -> -
-    v5825 Imm(12)                                          -> -
+    v5825 Imm(10)                                          -> -
     v5826 Imm(0)                                           -> -
-    v5827 VecInsert { vec=v5815, value=v5824, off=12, kind=I8, bytes=16 } -> -
-    v5828 Imm(0)                                           -> -
-    v5829 Imm(13)                                          -> -
+    v5827 Imm(0)                                           -> -
+    v5828 Imm(10)                                          -> -
+    v5829 Imm(0)                                           -> -
     v5830 Imm(0)                                           -> -
     v5831 Imm(0)                                           -> -
-    v5832 Imm(13)                                          -> -
-    v5833 Imm(0)                                           -> -
+    v5832 Imm(0)                                           -> -
+    v5833 Imm(10)                                          -> -
     v5834 Imm(0)                                           -> -
-    v5835 Imm(0)                                           -> -
+    v5835 VecInsert { vec=v5823, value=v5832, off=10, kind=I8, bytes=16 } -> -
     v5836 Imm(0)                                           -> -
-    v5837 Imm(13)                                          -> -
+    v5837 Imm(11)                                          -> -
     v5838 Imm(0)                                           -> -
-    v5839 VecInsert { vec=v5827, value=v5836, off=13, kind=I8, bytes=16 } -> -
-    v5840 Imm(0)                                           -> -
-    v5841 Imm(14)                                          -> -
+    v5839 Imm(0)                                           -> -
+    v5840 Imm(11)                                          -> -
+    v5841 Imm(0)                                           -> -
     v5842 Imm(0)                                           -> -
     v5843 Imm(0)                                           -> -
-    v5844 Imm(14)                                          -> -
-    v5845 Imm(0)                                           -> -
+    v5844 Imm(0)                                           -> -
+    v5845 Imm(11)                                          -> -
     v5846 Imm(0)                                           -> -
-    v5847 Imm(0)                                           -> -
+    v5847 VecInsert { vec=v5835, value=v5844, off=11, kind=I8, bytes=16 } -> -
     v5848 Imm(0)                                           -> -
-    v5849 Imm(14)                                          -> -
+    v5849 Imm(12)                                          -> -
     v5850 Imm(0)                                           -> -
-    v5851 VecInsert { vec=v5839, value=v5848, off=14, kind=I8, bytes=16 } -> -
-    v5852 Imm(0)                                           -> -
-    v5853 Imm(15)                                          -> -
+    v5851 Imm(0)                                           -> -
+    v5852 Imm(12)                                          -> -
+    v5853 Imm(0)                                           -> -
     v5854 Imm(0)                                           -> -
     v5855 Imm(0)                                           -> -
-    v5856 Imm(15)                                          -> -
-    v5857 Imm(0)                                           -> -
+    v5856 Imm(0)                                           -> -
+    v5857 Imm(12)                                          -> -
     v5858 Imm(0)                                           -> -
-    v5859 Imm(0)                                           -> -
+    v5859 VecInsert { vec=v5847, value=v5856, off=12, kind=I8, bytes=16 } -> -
     v5860 Imm(0)                                           -> -
-    v5861 Imm(15)                                          -> -
+    v5861 Imm(13)                                          -> -
     v5862 Imm(0)                                           -> -
-    v5863 VecInsert { vec=v5851, value=v5860, off=15, kind=I8, bytes=16 } -> -
-    v5864 Imm(0)                                           -> -
+    v5863 Imm(0)                                           -> -
+    v5864 Imm(13)                                          -> -
     v5865 Imm(0)                                           -> -
     v5866 Imm(0)                                           -> -
     v5867 Imm(0)                                           -> -
     v5868 Imm(0)                                           -> -
-    v5869 Imm(0)                                           -> -
-    v5870 Imm(-1)                                          -> -
-    v5871 Imm(0)                                           -> -
-    v5872 Imm(1)                                           -> -
-    v5873 Imm(0)                                           -> -
+    v5869 Imm(13)                                          -> -
+    v5870 Imm(0)                                           -> -
+    v5871 VecInsert { vec=v5859, value=v5868, off=13, kind=I8, bytes=16 } -> -
+    v5872 Imm(0)                                           -> -
+    v5873 Imm(14)                                          -> -
     v5874 Imm(0)                                           -> -
-    v5875 Imm(1)                                           -> -
-    v5876 Imm(1)                                           -> -
+    v5875 Imm(0)                                           -> -
+    v5876 Imm(14)                                          -> -
     v5877 Imm(0)                                           -> -
     v5878 Imm(0)                                           -> -
     v5879 Imm(0)                                           -> -
     v5880 Imm(0)                                           -> -
-    v5881 Imm(0)                                           -> -
+    v5881 Imm(14)                                          -> -
     v5882 Imm(0)                                           -> -
-    v5883 Imm(0)                                           -> -
-    v5884 Imm(1)                                           -> -
-    v5885 Imm(0)                                           -> -
+    v5883 VecInsert { vec=v5871, value=v5880, off=14, kind=I8, bytes=16 } -> -
+    v5884 Imm(0)                                           -> -
+    v5885 Imm(15)                                          -> -
     v5886 Imm(0)                                           -> -
-    v5887 Imm(2)                                           -> -
-    v5888 Imm(2)                                           -> -
+    v5887 Imm(0)                                           -> -
+    v5888 Imm(15)                                          -> -
     v5889 Imm(0)                                           -> -
     v5890 Imm(0)                                           -> -
     v5891 Imm(0)                                           -> -
     v5892 Imm(0)                                           -> -
-    v5893 Imm(0)                                           -> -
+    v5893 Imm(15)                                          -> -
     v5894 Imm(0)                                           -> -
-    v5895 Imm(0)                                           -> -
+    v5895 VecInsert { vec=v5883, value=v5892, off=15, kind=I8, bytes=16 } -> -
     v5896 Imm(0)                                           -> -
     v5897 Imm(0)                                           -> -
-    v5898 Imm(3)                                           -> -
-    v5899 Imm(3)                                           -> -
+    v5898 Imm(0)                                           -> -
+    v5899 Imm(0)                                           -> -
     v5900 Imm(0)                                           -> -
-    v5901 Imm(-1)                                          -> -
-    v5902 Imm(0)                                           -> -
+    v5901 Imm(0)                                           -> -
+    v5902 Imm(-1)                                          -> -
     v5903 Imm(0)                                           -> -
-    v5904 Imm(0)                                           -> -
+    v5904 Imm(1)                                           -> -
     v5905 Imm(0)                                           -> -
-    v5906 LifetimeEnd(0)                                   -> -
-    v5907 LifetimeEnd(0)                                   -> -
-    v5908 LifetimeEnd(0)                                   -> -
+    v5906 Imm(0)                                           -> -
+    v5907 Imm(1)                                           -> -
+    v5908 Imm(1)                                           -> -
     v5909 Imm(0)                                           -> -
-    v5910 ImmData(360)                                     -> x0
-    v5911 Load { addr=v5910, disp=0, kind=V128, align=8 }  -> d1
+    v5910 Imm(0)                                           -> -
+    v5911 Imm(0)                                           -> -
     v5912 Imm(0)                                           -> -
     v5913 Imm(0)                                           -> -
-    v5914 ImmData(376)                                     -> x0
-    v5915 Load { addr=v5914, disp=0, kind=V128, align=8 }  -> d2
-    v5916 Imm(0)                                           -> -
+    v5914 Imm(0)                                           -> -
+    v5915 Imm(0)                                           -> -
+    v5916 Imm(1)                                           -> -
     v5917 Imm(0)                                           -> -
     v5918 Imm(0)                                           -> -
-    v5919 Imm(0)                                           -> -
-    v5920 Imm(0)                                           -> -
+    v5919 Imm(2)                                           -> -
+    v5920 Imm(2)                                           -> -
     v5921 Imm(0)                                           -> -
-    v5922 VecConst { imm=4294967295, kind=I64, bytes=16 }  -> d0
+    v5922 Imm(0)                                           -> -
     v5923 Imm(0)                                           -> -
     v5924 Imm(0)                                           -> -
     v5925 Imm(0)                                           -> -
@@ -5225,53 +5225,85 @@ fn ent_pc=1 n_params=0 variadic=false locals=5
     v5927 Imm(0)                                           -> -
     v5928 Imm(0)                                           -> -
     v5929 Imm(0)                                           -> -
-    v5930 Imm(0)                                           -> -
-    v5931 VecBinop { op=And, lane=I32, bytes=16, lhs=v5922, rhs=v5911 } -> d1
+    v5930 Imm(3)                                           -> -
+    v5931 Imm(3)                                           -> -
     v5932 Imm(0)                                           -> -
-    v5933 Imm(0)                                           -> -
+    v5933 Imm(-1)                                          -> -
     v5934 Imm(0)                                           -> -
     v5935 Imm(0)                                           -> -
-    v5936 Imm(-1)                                          -> -
-    v5937 Undef                                            -> -
-    v5938 Undef                                            -> -
-    v5939 Imm(0)                                           -> -
-    v5940 Imm(8)                                           -> -
+    v5936 Imm(0)                                           -> -
+    v5937 Imm(0)                                           -> -
+    v5938 LifetimeEnd(0)                                   -> -
+    v5939 LifetimeEnd(0)                                   -> -
+    v5940 LifetimeEnd(0)                                   -> -
     v5941 Imm(0)                                           -> -
-    v5942 VecConst { imm=-1, kind=I64, bytes=16 }          -> d3
-    v5943 Imm(0)                                           -> -
+    v5942 Imm(0)                                           -> -
+    v5943 VecConst { low=0x500000001, high=0x900000003, bytes=16 } -> -
     v5944 Imm(0)                                           -> -
     v5945 Imm(0)                                           -> -
-    v5946 VecBinop { op=Xor, lane=I32, bytes=16, lhs=v5922, rhs=v5942 } -> d0
-    v5947 Imm(0)                                           -> -
+    v5946 Imm(0)                                           -> -
+    v5947 VecConst { low=0x400000002, high=0x800000006, bytes=16 } -> -
     v5948 Imm(0)                                           -> -
     v5949 Imm(0)                                           -> -
     v5950 Imm(0)                                           -> -
     v5951 Imm(0)                                           -> -
-    v5952 VecBinop { op=And, lane=I32, bytes=16, lhs=v5946, rhs=v5915 } -> d0
+    v5952 Imm(0)                                           -> -
     v5953 Imm(0)                                           -> -
-    v5954 Imm(0)                                           -> -
+    v5954 VecConst { lane=0xffffffff, width=8, bytes=16 }  -> d0
     v5955 Imm(0)                                           -> -
     v5956 Imm(0)                                           -> -
-    v5957 VecBinop { op=Or, lane=I32, bytes=16, lhs=v5931, rhs=v5952 } -> d0
+    v5957 Imm(0)                                           -> -
     v5958 Imm(0)                                           -> -
     v5959 Imm(0)                                           -> -
     v5960 Imm(0)                                           -> -
     v5961 Imm(0)                                           -> -
     v5962 Imm(0)                                           -> -
-    v5963 Imm(0)                                           -> -
+    v5963 VecBinop { op=And, lane=I32, bytes=16, lhs=v5954, rhs=v5943 } -> d1
     v5964 Imm(0)                                           -> -
     v5965 Imm(0)                                           -> -
-    v5966 VecExtract { vec=v5957, off=0, kind=I32, bytes=16 } -> x0
-    v5967 BinopI { op=ne, lhs=v5966, rhs_imm=1 }           -> x0
-    v5968 Imm(1)                                           -> -
-    v5969 Imm(0)                                           -> -
-    terminator Bnz { cond=v5967, target=b379, fall=b376 }
+    v5966 Imm(0)                                           -> -
+    v5967 Imm(0)                                           -> -
+    v5968 Imm(-1)                                          -> -
+    v5969 Undef                                            -> -
+    v5970 VecInsert { vec=v5969, value=v5968, off=0, kind=I64, bytes=16 } -> -
+    v5971 Imm(0)                                           -> -
+    v5972 Imm(8)                                           -> -
+    v5973 Imm(0)                                           -> -
+    v5974 VecConst { lane=0xff, width=1, bytes=16 }        -> d2
+    v5975 Imm(0)                                           -> -
+    v5976 Imm(0)                                           -> -
+    v5977 Imm(0)                                           -> -
+    v5978 VecBinop { op=Xor, lane=I32, bytes=16, lhs=v5954, rhs=v5974 } -> d0
+    v5979 Imm(0)                                           -> -
+    v5980 Imm(0)                                           -> -
+    v5981 Imm(0)                                           -> -
+    v5982 Imm(0)                                           -> -
+    v5983 Imm(0)                                           -> -
+    v5984 VecBinop { op=And, lane=I32, bytes=16, lhs=v5978, rhs=v5947 } -> d0
+    v5985 Imm(0)                                           -> -
+    v5986 Imm(0)                                           -> -
+    v5987 Imm(0)                                           -> -
+    v5988 Imm(0)                                           -> -
+    v5989 VecBinop { op=Or, lane=I32, bytes=16, lhs=v5963, rhs=v5984 } -> d0
+    v5990 Imm(0)                                           -> -
+    v5991 Imm(0)                                           -> -
+    v5992 Imm(0)                                           -> -
+    v5993 Imm(0)                                           -> -
+    v5994 Imm(0)                                           -> -
+    v5995 Imm(0)                                           -> -
+    v5996 Imm(0)                                           -> -
+    v5997 Imm(0)                                           -> -
+    v5998 VecExtract { vec=v5989, off=0, kind=I32, bytes=16 } -> x0
+    v5999 BinopI { op=ne, lhs=v5998, rhs_imm=1 }           -> x0
+    v6000 Imm(1)                                           -> -
+    v6001 Imm(0)                                           -> -
+    terminator Bnz { cond=v5999, target=b379, fall=b376 }
   block 376  start_pc=0
     v1621 Imm(0)                                           -> -
     v1622 Imm(4)                                           -> -
     v1623 Imm(4)                                           -> -
     v1624 Imm(0)                                           -> -
-    v1625 VecExtract { vec=v5957, off=4, kind=I32, bytes=16 } -> x0
+    v1625 VecExtract { vec=v5989, off=4, kind=I32, bytes=16 } -> x0
     v1626 BinopI { op=ne, lhs=v1625, rhs_imm=4 }           -> x0
     v1627 Imm(0)                                           -> -
     v1628 Imm(0)                                           -> -
@@ -5284,7 +5316,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=5
     v1633 Imm(8)                                           -> -
     v1634 Imm(8)                                           -> -
     v1635 Imm(0)                                           -> -
-    v1636 VecExtract { vec=v5957, off=8, kind=I32, bytes=16 } -> x0
+    v1636 VecExtract { vec=v5989, off=8, kind=I32, bytes=16 } -> x0
     v1637 BinopI { op=ne, lhs=v1636, rhs_imm=3 }           -> x0
     v1638 Imm(0)                                           -> -
     v1639 Imm(0)                                           -> -
@@ -5296,7 +5328,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=5
     v1643 Imm(12)                                          -> -
     v1644 Imm(12)                                          -> -
     v1645 Imm(0)                                           -> -
-    v1646 VecExtract { vec=v5957, off=12, kind=I32, bytes=16 } -> x0
+    v1646 VecExtract { vec=v5989, off=12, kind=I32, bytes=16 } -> x0
     v1647 BinopI { op=ne, lhs=v1646, rhs_imm=8 }           -> x0
     v1648 Imm(0)                                           -> -
     v1649 Imm(0)                                           -> -
@@ -5353,29 +5385,29 @@ fn ent_pc=1 n_params=0 variadic=false locals=5
     v1696 LifetimeEnd(-762)                                -> -
     terminator Return(v1678)
   block 381  start_pc=0
-    v5970 Imm(0)                                           -> -
-    v5971 Imm(49)                                          -> x0
-    v5972 LifetimeEnd(-827)                                -> -
-    v5973 LifetimeEnd(-2)                                  -> -
-    v5974 LifetimeEnd(-4)                                  -> -
-    v5975 LifetimeEnd(-5)                                  -> -
-    v5976 LifetimeEnd(-777)                                -> -
-    v5977 LifetimeEnd(-776)                                -> -
-    v5978 LifetimeEnd(-775)                                -> -
-    v5979 LifetimeEnd(-774)                                -> -
-    v5980 LifetimeEnd(-773)                                -> -
-    v5981 LifetimeEnd(-772)                                -> -
-    v5982 LifetimeEnd(-771)                                -> -
-    v5983 LifetimeEnd(-770)                                -> -
-    v5984 LifetimeEnd(-769)                                -> -
-    v5985 LifetimeEnd(-768)                                -> -
-    v5986 LifetimeEnd(-767)                                -> -
-    v5987 LifetimeEnd(-766)                                -> -
-    v5988 LifetimeEnd(-765)                                -> -
-    v5989 LifetimeEnd(-764)                                -> -
-    v5990 LifetimeEnd(-763)                                -> -
-    v5991 LifetimeEnd(-762)                                -> -
-    terminator Return(v5971)
+    v6002 Imm(0)                                           -> -
+    v6003 Imm(49)                                          -> x0
+    v6004 LifetimeEnd(-827)                                -> -
+    v6005 LifetimeEnd(-2)                                  -> -
+    v6006 LifetimeEnd(-4)                                  -> -
+    v6007 LifetimeEnd(-5)                                  -> -
+    v6008 LifetimeEnd(-777)                                -> -
+    v6009 LifetimeEnd(-776)                                -> -
+    v6010 LifetimeEnd(-775)                                -> -
+    v6011 LifetimeEnd(-774)                                -> -
+    v6012 LifetimeEnd(-773)                                -> -
+    v6013 LifetimeEnd(-772)                                -> -
+    v6014 LifetimeEnd(-771)                                -> -
+    v6015 LifetimeEnd(-770)                                -> -
+    v6016 LifetimeEnd(-769)                                -> -
+    v6017 LifetimeEnd(-768)                                -> -
+    v6018 LifetimeEnd(-767)                                -> -
+    v6019 LifetimeEnd(-766)                                -> -
+    v6020 LifetimeEnd(-765)                                -> -
+    v6021 LifetimeEnd(-764)                                -> -
+    v6022 LifetimeEnd(-763)                                -> -
+    v6023 LifetimeEnd(-762)                                -> -
+    terminator Return(v6003)
   block 382  start_pc=0
     v5625 Imm(0)                                           -> -
     v5626 Imm(48)                                          -> x0

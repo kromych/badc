@@ -577,7 +577,6 @@ Disassembly of section .text:
                	orl	%edx, %ecx
                	movl	%ecx, -0x8(%rbp)
                	movss	-0x8(%rbp), %xmm1
-               	vzeroupper
                	vpextrw	$0x1, %xmm0, %eax
                	movswq	%ax, %rax
                	andq	$0xffff, %rax           # imm = 0xFFFF
@@ -601,7 +600,6 @@ Disassembly of section .text:
                	movl	%ecx, -0x8(%rbp)
                	movss	-0x8(%rbp), %xmm2
                	vinsertps	$0x10, %xmm2, %xmm1, %xmm1 # xmm1 = xmm1[0],xmm2[0],xmm1[2,3]
-               	vzeroupper
                	vpextrw	$0x2, %xmm0, %eax
                	movswq	%ax, %rax
                	andq	$0xffff, %rax           # imm = 0xFFFF
@@ -625,7 +623,6 @@ Disassembly of section .text:
                	movl	%ecx, -0x8(%rbp)
                	movss	-0x8(%rbp), %xmm2
                	vinsertps	$0x20, %xmm2, %xmm1, %xmm1 # xmm1 = xmm1[0,1],xmm2[0],xmm1[3]
-               	vzeroupper
                	vpextrw	$0x3, %xmm0, %eax
                	movswq	%ax, %rax
                	andq	$0xffff, %rax           # imm = 0xFFFF
@@ -840,9 +837,9 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x8, %eax
                	jge	<addr>
-               	leaq	(%rsp), %rcx
+               	leaq	%cs:(%rsp), %rcx
                	vmovss	(%rsp,%rax,4), %xmm1
-               	leaq	0x1(%rax), %rcx
+               	leaq	%cs:0x1(%rax), %rcx
                	xorps	%xmm0, %xmm0
                	cvtsi2ss	%rcx, %xmm0
                	ucomiss	%xmm0, %xmm1

@@ -466,8 +466,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx
                	movups	(%rcx), %xmm14
                	movups	%xmm14, (%rax)
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm0
+               	vmovdqu	<rip>, %xmm0
                	movups	%xmm0, 0x40(%rsp)
                	movl	$0x1, %edi
                	movsd	0x8(%rsi), %xmm0

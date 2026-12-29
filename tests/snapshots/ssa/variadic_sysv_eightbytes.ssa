@@ -280,8 +280,8 @@ fn ent_pc=3 n_params=0 variadic=false locals=18
     v36  Mcpy { dst=v34, src=v35, size=16, align=8 }      -> -
     v37  LocalAddr(-43)                                   -> -
     v38  Imm(0)                                           -> -
-    v39  ImmData(200)                                     -> x0
-    v40  Load { addr=v39, disp=0, kind=V128, align=8 }    -> d0
+    v39  Imm(0)                                           -> -
+    v40  VecConst { low=0x0, high=0x40e0000000000000, bytes=16 } -> d0
     v41  Imm(0)                                           -> -
     v42  Imm(0)                                           -> -
     v43  Imm(0)                                           -> -

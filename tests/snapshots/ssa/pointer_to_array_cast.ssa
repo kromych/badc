@@ -14,7 +14,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=6
     v75  Imm(48)                                          -> -
     v76  LocalAddr(-6)                                    -> x1
     v77  Imm(0)                                           -> x0
-    v78  VecConst { imm=0, kind=I16, bytes=16 }           -> -
+    v78  VecConst { lane=0x0, width=1, bytes=16 }         -> -
     v79  Imm(1)                                           -> -
     v80  VecInsert { vec=v78, value=v79, off=2, kind=I16, bytes=16 } -> -
     v81  Imm(2)                                           -> -
@@ -24,18 +24,18 @@ fn ent_pc=0 n_params=0 variadic=false locals=6
     v85  Imm(4)                                           -> -
     v86  VecInsert { vec=v84, value=v85, off=8, kind=I16, bytes=16 } -> -
     v87  Imm(5)                                           -> -
-    v88  VecConst { imm=844433520132096, kind=I64, bytes=16 } -> d0
+    v88  VecInsert { vec=v86, value=v87, off=10, kind=I16, bytes=16 } -> -
     v89  Imm(6)                                           -> -
-    v90  VecConst { imm=1970350607106052, kind=I64, bytes=8 } -> d1
+    v90  VecInsert { vec=v88, value=v89, off=12, kind=I16, bytes=16 } -> -
     v91  Imm(7)                                           -> -
-    v92  VecInsert { vec=v88, value=v90, off=8, kind=F64, bytes=16 } -> d0
-    v93  VecConst { imm=8, kind=I16, bytes=16 }           -> d1
-    v94  VecConst { imm=3, kind=I16, bytes=16 }           -> d2
+    v92  VecConst { low=0x3000200010000, high=0x7000600050004, bytes=16 } -> d0
+    v93  VecConst { lane=0x8, width=2, bytes=16 }         -> -
+    v94  VecConst { lane=0x3, width=2, bytes=16 }         -> -
     terminator Jmp(b2)
   block 2  start_pc=0
     v95  Phi { incoming=[b1:v77, b4:v101], kind=I64 }     -> x0
     v96  Phi { incoming=[b1:v92, b4:v100], kind=V128 }    -> d0
-    v97  VecBinop { op=Mul, lane=I16, bytes=16, lhs=v96, rhs=v94 } -> d3
+    v97  VecBinop { op=Mul, lane=I16, bytes=16, lhs=v96, rhs=v94 } -> d1
     v98  Binop { op=add, lhs=v76, rhs=v95 }               -> x2
     v99  Store { addr=v98, disp=0, value=v97, kind=V128, align=2 } -> -
     v100 VecBinop { op=Add, lane=I16, bytes=16, lhs=v96, rhs=v93 } -> d0

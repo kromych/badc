@@ -97,14 +97,14 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v76  Imm(256)                                         -> -
     v77  ImmData(16)                                      -> x1
     v78  Imm(0)                                           -> x0
-    v79  VecConst { imm=4294967296, kind=I64, bytes=32 }  -> d0
+    v79  VecConst { lane=0x100000000, width=8, bytes=32 } -> d0
     v80  Imm(12884901890)                                 -> x2
     v81  VecInsert { vec=v79, value=v80, off=8, kind=I64, bytes=32 } -> d0
     v82  Imm(21474836484)                                 -> x2
     v83  VecInsert { vec=v81, value=v82, off=16, kind=I64, bytes=32 } -> d0
     v84  Imm(30064771078)                                 -> x2
     v85  VecInsert { vec=v83, value=v84, off=24, kind=I64, bytes=32 } -> d0
-    v86  VecConst { imm=8, kind=I32, bytes=32 }           -> d1
+    v86  VecConst { lane=0x8, width=4, bytes=32 }         -> -
     terminator Jmp(b2)
   block 2  start_pc=0
     v87  Phi { incoming=[b1:v78, b4:v92], kind=I64 }      -> x0

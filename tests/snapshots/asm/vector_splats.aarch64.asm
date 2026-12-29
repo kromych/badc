@@ -154,9 +154,8 @@ Disassembly of section .text:
                	ret
 
 <k_other>:
-               	mov	x16, #0x2345            // =9029
-               	movk	x16, #0x1, lsl #16
-               	dup	v0.4s, w16
+               	adrp	x16, <page>
+               	ldr	q0, [x16, #0x30]
                	ret
 
 <k_zero>:
@@ -168,9 +167,8 @@ Disassembly of section .text:
                	ret
 
 <k_d8>:
-               	mov	x16, #0x2345            // =9029
-               	movk	x16, #0x1, lsl #16
-               	dup	v0.2s, w16
+               	adrp	x16, <page>
+               	ldr	d0, [x16, #0x10]
                	ret
 
 <k_y32>:
@@ -207,11 +205,8 @@ Disassembly of section .text:
                	ret
 
 <k_lanes>:
-               	mov	x16, #0x201             // =513
-               	movk	x16, #0x403, lsl #16
-               	movk	x16, #0x605, lsl #32
-               	movk	x16, #0xff07, lsl #48
-               	fmov	d0, x16
+               	adrp	x16, <page>
+               	ldr	d0, [x16, #0x18]
                	ret
 
 <k_lane_read>:
@@ -256,7 +251,7 @@ Disassembly of section .text:
                	fmov	s0, #-2.75000000
                	str	s0, [sp, #0xb0]
                	adrp	x16, <page>
-               	ldr	d0, [x16, #0x10]
+               	ldr	d0, [x16, #0x20]
                	str	d0, [sp, #0xb8]
                	ldrsw	x20, [sp, #0xa0]
                	ldr	x21, [sp, #0xa8]
@@ -655,17 +650,13 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp, #0xc0]
                	ldp	x20, x21, [sp], #0xd0
                	ret
-               	add	x7, sp, #0x30
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldp	x16, x17, [x0]
-               	stp	x16, x17, [x7]
-               	ldr	q0, [x7]
+               	ldr	q0, [x0]
                	mov	x0, x20
                	bl	<addr>
                	smov	x0, v0.s[0]
-               	ldrsw	x1, [sp, #0x30]
-               	add	x1, x1, x20
+               	add	x1, x20, #0x1
                	sxtw	x1, w1
                	cmp	x0, x1
                	b.eq	<addr>
@@ -674,20 +665,17 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp], #0xd0
                	ret
                	smov	x0, v0.s[1]
-               	ldrsw	x1, [sp, #0x34]
-               	add	x1, x1, x20
+               	sub	x1, x20, #0x2
                	sxtw	x1, w1
                	cmp	x0, x1
                	b.ne	<addr>
                	smov	x0, v0.s[2]
-               	ldrsw	x1, [sp, #0x38]
-               	add	x1, x1, x20
+               	add	x1, x20, #0x3
                	sxtw	x1, w1
                	cmp	x0, x1
                	b.ne	<addr>
                	smov	x0, v0.s[3]
-               	ldrsw	x1, [sp, #0x3c]
-               	add	x1, x1, x20
+               	sub	x1, x20, #0x4
                	sxtw	x1, w1
                	cmp	x0, x1
                	b.ne	<addr>

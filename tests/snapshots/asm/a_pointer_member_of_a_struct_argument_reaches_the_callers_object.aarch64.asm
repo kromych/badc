@@ -29,9 +29,8 @@ Disassembly of section .text:
                	and	x2, x1, #0xfffffffffffffffe
                	lsl	x4, x2, #3
                	mov	x3, #0x0                // =0
-               	movi	v0.2d, #0000000000000000
-               	mov	x5, #0x1                // =1
-               	mov	v0.d[1], x5
+               	adrp	x16, <page>
+               	ldr	q0, [x16, #0x30]
                	mov	x16, #0x2               // =2
                	dup	v1.2d, x16
                	mov	x16, #0xa               // =10

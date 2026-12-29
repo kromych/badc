@@ -113,20 +113,20 @@ Disassembly of section .text:
                	jne	<addr>
                	leaq	0x140(%rsp), %rax
                	movb	%cl, 0x140(%rsp)
-               	movb	%dl, 0x80(%rsp)
+               	leaq	0x100(%rsp), %rcx
+               	movb	%dl, 0x100(%rsp)
+               	leaq	(%rsp), %rdx
                	movb	$0x3, (%rsp)
                	movq	%rax, <rip> # <addr>
                	testb	$0xf, %al
                	jne	<addr>
-               	leaq	0x80(%rsp), %rax
-               	testb	$0x1f, %al
+               	testb	$0x1f, %cl
                	jne	<addr>
-               	leaq	(%rsp), %rax
-               	testb	$0x3f, %al
+               	testb	$0x3f, %dl
                	jne	<addr>
                	cmpb	$0x1, 0x140(%rsp)
                	jne	<addr>
-               	cmpb	$0x2, 0x80(%rsp)
+               	cmpb	$0x2, 0x100(%rsp)
                	jne	<addr>
                	cmpb	$0x3, (%rsp)
                	je	<addr>
@@ -145,9 +145,9 @@ Disassembly of section .text:
                	movl	$0x6, %eax
                	leave
                	retq
-               	leaq	0xa0(%rsp), %rax
+               	leaq	0x80(%rsp), %rax
                	movq	%rax, <rip> # <addr>
-               	movw	$0x4, 0xa0(%rsp)
+               	movw	$0x4, 0x80(%rsp)
                	testb	$0x1f, %al
                	jne	<addr>
                	cmpq	$0x0, <rip> # <addr>

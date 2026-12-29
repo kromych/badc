@@ -418,12 +418,8 @@ Disassembly of section .text:
                	ldr	x16, [sp, #0xb0]
                	cmp	w16, #0x100
                	b.lt	<addr>
-               	mov	x16, #-0x8000000000000000 // =-9223372036854775808
-               	dup	v0.2d, x16
-               	mov	x16, #0x7f800000        // =2139095040
-               	movk	x16, #0xff80, lsl #48
-               	fmov	d1, x16
-               	mov	v0.d[1], v1.d[0]
+               	adrp	x16, <addr>
+               	ldr	q0, [x16, #0x90]
                	frecpe	v1.4s, v0.4s
                	frsqrte	v16.4s, v0.4s
                	str	q16, [sp, #0xb0]

@@ -314,12 +314,13 @@ pub(crate) fn optimize_unit(
         ),
         None => (
             time_pass_arch("ssa::produce_ssa_funcs", arch, || {
-                super::shadow::produce_ssa_funcs_on(
-                    graph(),
+                let options = super::bodies::BodyOptions {
                     target,
-                    native.optimizes(),
-                    native.jump_tables,
-                )
+                    optimize: native.optimizes(),
+                    jump_tables: native.jump_tables,
+                    strict_align: native.strict_align,
+                };
+                super::shadow::produce_ssa_funcs_on(graph(), options)
             })?,
             BTreeMap::new(),
             None,
@@ -1099,7 +1100,7 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "passes::copy_elide::run",
         when: walked,
-        run: |_, funcs| passes::copy_elide::run(funcs),
+        run: |cx, funcs| passes::copy_elide::run(funcs, cx.native.strict_align),
     },
     // A result that returns copy from one object is built in the
     // caller's memory. Runs after sroa, which prefers registers for the

@@ -665,7 +665,8 @@ Compile knobs:
   -mstrict-align, -mno-strict-align
                            Keep every compiler-generated memory access
                            naturally aligned for its width, as memory
-                           that faults on an unaligned access needs.
+                           that faults on an unaligned access needs. With
+                           --interp, report an access that is not aligned.
   -msimd128, -mno-simd128  WebAssembly: enable or disable 128-bit Wasm SIMD
                            (defines __wasm_simd128__ and enables vectorization).
   -mtail-call, -mno-tail-call

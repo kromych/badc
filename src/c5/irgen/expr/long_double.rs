@@ -139,8 +139,15 @@ impl<'a> Walker<'a> {
         fits.then(|| b.imm(int.to_i128().unwrap_or(0) as i64))
     }
 
-    /// Copy the value at `src` into the object at `dst`.
-    pub(in super::super) fn ld_copy(&self, b: &mut SsaBuilder, dst: ValueId, src: ValueId) {
+    /// Copy the value at `src` into the object at `dst`, whose halves have the alignment
+    /// `align` as a store records it.
+    pub(in super::super) fn ld_copy(
+        &self,
+        b: &mut SsaBuilder,
+        dst: ValueId,
+        src: ValueId,
+        align: u8,
+    ) {
         for off in [0, 8] {
             let (s, d) = match off {
                 0 => (src, dst),
@@ -150,14 +157,14 @@ impl<'a> Walker<'a> {
                 ),
             };
             let v = b.load(s, LoadKind::I64);
-            b.store(d, v, StoreKind::I64);
+            b.store_at(d, v, StoreKind::I64, false, align);
         }
     }
 
     /// A copy of the value at `v` that a later store to the source leaves.
     pub(in super::super) fn ld_snapshot(&self, b: &mut SsaBuilder, v: ValueId) -> ValueId {
         let at = self.ld_temp(b);
-        self.ld_copy(b, at, v);
+        self.ld_copy(b, at, v, 0);
         at
     }
 

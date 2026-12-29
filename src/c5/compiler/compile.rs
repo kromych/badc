@@ -1260,6 +1260,7 @@ impl Compiler {
         let zero_region = self.zero_region;
         let mut program = Program {
             target: self.target,
+            strict_align: false,
             data: self.data,
             variant_pcs,
             asm_unit: self.asm_unit,

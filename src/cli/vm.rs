@@ -128,10 +128,11 @@ pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) ->
 /// asks for, and end with its status.
 pub(super) fn interpret(
     cli: &Cli,
-    program: badc::Program,
+    mut program: badc::Program,
     sources: &OnDemandSources,
     args: Vec<String>,
 ) -> ! {
+    program.strict_align = cli.codegen.strict_align;
     let mut vm = Vm::with_sources(program, badc::StdHost::default(), sources).with_args(args);
     if cli.track_pointers {
         vm = vm.with_pointer_tracking();

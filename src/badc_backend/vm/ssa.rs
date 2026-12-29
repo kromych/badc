@@ -285,6 +285,8 @@ pub(super) struct Memory {
     /// through `check_data_access`. Off by default; opt in via
     /// `Vm::with_pointer_tracking`.
     track_pointers: bool,
+    /// As [`crate::badc_codegen::program::Program::strict_align`].
+    check_align: bool,
     /// Base of the stdio block ([`STDIO_ERRNO`]) in the data image.
     stdio: usize,
     /// The interpreted target, whose `long` and `long double` formats and
@@ -1397,8 +1399,14 @@ pub(super) fn collect_call_args(
     let mut out = alloc::vec::Vec::with_capacity(args.len());
     for (i, &a) in args.iter().enumerate() {
         let val = frame.regs[a as usize];
+        let agg = arg_aggs.get(i).copied().flatten();
+        if let Some(idx) = agg {
+            let desc = &frame.func.agg_descs[idx as usize];
+            let size = desc.size as usize;
+            mem.check_block_align(host_index(val), size, desc.align, AccessKind::Read)?;
+        }
         if i >= fixed_args
-            && let Some(Some(idx)) = arg_aggs.get(i).copied()
+            && let Some(idx) = agg
         {
             let size = frame.func.agg_descs[idx as usize].size as usize;
             let mut off = 0usize;
@@ -1437,7 +1445,11 @@ fn run_memory_inst(
             ))
         }
         Inst::Load {
-            addr, disp, kind, ..
+            addr,
+            disp,
+            kind,
+            align,
+            ..
         } => {
             let a = frame.regs[*addr as usize].wrapping_add(*disp as i64);
             if a & CODE_ADDR_MASK != 0
@@ -1451,6 +1463,7 @@ fn run_memory_inst(
                 )));
             }
             mem.check_data_access(host_index(a), load_width(*kind), AccessKind::Read)?;
+            mem.check_access_align(host_index(a), load_width(*kind), *align, AccessKind::Read)?;
             if matches!(kind, LoadKind::V128 | LoadKind::V256 | LoadKind::V512) {
                 let bytes = mem.read_bytes(host_index(a), load_width(*kind))?;
                 frame.set_vbytes(v, bytes);
@@ -1464,6 +1477,7 @@ fn run_memory_inst(
             disp,
             value,
             kind,
+            align,
             ..
         } => {
             let a = frame.regs[*addr as usize].wrapping_add(*disp as i64);
@@ -1477,7 +1491,9 @@ fn run_memory_inst(
                     "vm_ssa: Store: addr 0x{a:016x} is not a data pointer (code is not data)",
                 )));
             }
-            mem.check_data_access(host_index(a), usize::from(kind.bytes()), AccessKind::Write)?;
+            let width = usize::from(kind.bytes());
+            mem.check_data_access(host_index(a), width, AccessKind::Write)?;
+            mem.check_access_align(host_index(a), width, *align, AccessKind::Write)?;
             if matches!(kind, StoreKind::V128 | StoreKind::V256 | StoreKind::V512) {
                 let bytes = frame.vbytes(*value)?;
                 mem.write_bytes(host_index(a), &bytes[..usize::from(kind.bytes())])?;
@@ -1520,7 +1536,13 @@ fn run_memory_inst(
             frame.regs[v as usize] = stored;
             Ok(())
         }
-        Inst::Mcpy { dst, src, size, .. } => {
+        Inst::Mcpy {
+            dst,
+            src,
+            size,
+            align,
+            ..
+        } => {
             let dst_addr = frame.regs[*dst as usize];
             let src_addr = frame.regs[*src as usize];
             if dst_addr & CODE_ADDR_MASK != 0 || src_addr & CODE_ADDR_MASK != 0 {
@@ -1533,8 +1555,11 @@ fn run_memory_inst(
                     "vm_ssa: Mcpy: bad operands (dst=0x{dst_addr:x}, src=0x{src_addr:x}, size={size})",
                 )));
             }
-            mem.check_data_access(host_index(src_addr), host_index(*size), AccessKind::Read)?;
-            mem.check_data_access(host_index(dst_addr), host_index(*size), AccessKind::Write)?;
+            let bytes = host_index(*size);
+            mem.check_data_access(host_index(src_addr), bytes, AccessKind::Read)?;
+            mem.check_data_access(host_index(dst_addr), bytes, AccessKind::Write)?;
+            mem.check_block_align(host_index(src_addr), bytes, *align, AccessKind::Read)?;
+            mem.check_block_align(host_index(dst_addr), bytes, *align, AccessKind::Write)?;
             mem.copy_within(
                 host_index(dst_addr),
                 host_index(src_addr),
@@ -1544,7 +1569,9 @@ fn run_memory_inst(
             frame.regs[v as usize] = dst_addr;
             Ok(())
         }
-        Inst::Mzero { dst, size, .. } => {
+        Inst::Mzero {
+            dst, size, align, ..
+        } => {
             let dst_addr = frame.regs[*dst as usize];
             if dst_addr & CODE_ADDR_MASK != 0 {
                 return Err(C5Error::Runtime(
@@ -1556,7 +1583,9 @@ fn run_memory_inst(
                     "vm_ssa: Mzero: bad operands (dst=0x{dst_addr:x}, size={size})",
                 )));
             }
-            mem.check_data_access(host_index(dst_addr), host_index(*size), AccessKind::Write)?;
+            let bytes = host_index(*size);
+            mem.check_data_access(host_index(dst_addr), bytes, AccessKind::Write)?;
+            mem.check_block_align(host_index(dst_addr), bytes, *align, AccessKind::Write)?;
             mem.fill_bytes(host_index(dst_addr), 0, host_index(*size))?;
             Ok(())
         }

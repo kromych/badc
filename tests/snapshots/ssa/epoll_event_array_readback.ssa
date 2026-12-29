@@ -144,7 +144,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=7
     v95  Extend { value=v90, kind=I32 }                   -> -
     v96  BinopI { op=mul, lhs=v90, rhs_imm=12 }           -> x1
     v97  Binop { op=add, lhs=v94, rhs=v96 }               -> x2
-    v98  Load { addr=v97, disp=0, kind=U32, align=1 }     -> x6
+    v98  Load { addr=v97, disp=0, kind=U32 }              -> x6
     v99  BinopI { op=ne, lhs=v98, rhs_imm=1 }             -> x6 [cmp32]
     v100 BinopI { op=and, lhs=v99, rhs_imm=4294967295 }   -> -
     v101 BinopI { op=ne, lhs=v98, rhs_imm=1 }             -> - [cmp32]
@@ -155,7 +155,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=7
     v131 BinopI { op=mul, lhs=v90, rhs_imm=12 }           -> -
     v132 Binop { op=add, lhs=v94, rhs=v96 }               -> -
     v133 BinopI { op=add, lhs=v97, rhs_imm=4 }            -> -
-    v134 Load { addr=v97, disp=4, kind=I64, align=1 }     -> x2
+    v134 Load { addr=v97, disp=4, kind=I64 }              -> x2
     v135 Binop { op=eq, lhs=v134, rhs=v35 }               -> x2
     terminator Bz { cond=v135, target=b21, fall=b20 }
   block 20  start_pc=0
@@ -168,7 +168,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=7
     v144 BinopI { op=mul, lhs=v90, rhs_imm=12 }           -> -
     v145 Binop { op=add, lhs=v142, rhs=v96 }              -> x1
     v146 BinopI { op=add, lhs=v145, rhs_imm=4 }           -> -
-    v147 Load { addr=v145, disp=4, kind=I64, align=1 }    -> x1
+    v147 Load { addr=v145, disp=4, kind=I64 }             -> x1
     v148 Binop { op=eq, lhs=v147, rhs=v24 }               -> x1
     terminator Bz { cond=v148, target=b23, fall=b22 }
   block 22  start_pc=0

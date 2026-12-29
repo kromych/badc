@@ -27,8 +27,7 @@ Disassembly of section .text:
 
 <main>:
                	movq	<rip>, %rcx # <addr>
-               	movq	<rip>, %rax # <addr>
-               	testq	%rax, %rax
+               	cmpq	$0x0, <rip> # <addr>
                	je	<addr>
                	movq	<rip>, %rcx # <addr>
                	movq	<rip>, %rdx # <addr>

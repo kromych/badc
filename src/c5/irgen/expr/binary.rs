@@ -483,7 +483,7 @@ impl<'a> Walker<'a> {
         if self.wide_ld(ty) {
             let dst = self.walk_expr_lvalue(b, lhs)?;
             let src = self.walk_copy_operand(b, rhs)?;
-            self.ld_copy(b, dst, src);
+            self.ld_copy(b, dst, src, self.lvalue_align(lhs, 8));
             return Ok(dst);
         }
         // C99 6.5.16.1p1: a struct-typed assignment copies the bytes.
@@ -496,7 +496,10 @@ impl<'a> Walker<'a> {
                 None => AsmSeg::None,
             };
             let size = self.struct_size(ty);
-            let align = self.struct_align(ty);
+            let mut align = self.struct_align(ty);
+            if self.strict_align {
+                align = (align.min(self.place_align(lhs))).min(self.address_align(rhs));
+            }
             let dst = self.walk_expr_lvalue(b, lhs)?;
             // A copy to or from a volatile object reads and writes it through
             // volatile accesses (C99 6.7.3p6), never a block copy or fill.
@@ -600,8 +603,9 @@ impl<'a> Walker<'a> {
         }
         if self.wide_ld(ty) {
             let dst = self.walk_expr_lvalue(b, lhs)?;
-            let res = self.walk_fp_operation(b, op, dst, rhs, op_ty)?;
-            self.ld_copy(b, dst, res);
+            let held = self.read_wide_ld(b, lhs, dst, ty)?;
+            let res = self.walk_fp_operation(b, op, held, rhs, op_ty)?;
+            self.ld_copy(b, dst, res, self.lvalue_align(lhs, 8));
             return Ok(dst);
         }
         let RmwOpen {

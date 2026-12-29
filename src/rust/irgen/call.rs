@@ -109,7 +109,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         };
         Callee {
             target,
-            abi: self.m.signature(f.call.abi, f.params.iter().copied(), f.ret),
+            abi: self
+                .m
+                .signature(f.call.abi, f.params.iter().copied(), f.ret),
             first: None,
             is_variadic: f.call.is_variadic,
             can_panic: f.call.abi.unwinds(),

@@ -2485,6 +2485,20 @@ impl Compiler {
         Ok(ty)
     }
 
+    /// The type that the typedef-name `idx` stands for. One that lowers the
+    /// alignment has it in its tag, for the accesses through pointers to it.
+    fn typedef_type(&self, idx: usize) -> i64 {
+        let (ty, align) = (self.symbols[idx].type_, self.symbols[idx].type_align);
+        if align <= 0 || self.symbols[idx].is_function_type {
+            return ty;
+        }
+        let ty = self.quals.naturally_aligned(ty);
+        match (align as usize) < self.align_of_type(ty) {
+            true => self.quals.with_lowered_align(ty, align as u32),
+            false => ty,
+        }
+    }
+
     /// Resolve the typedef-name at the cursor to its aliased type and seed
     /// the carriers a declarator through the alias reads: the spelling for
     /// debug info, the calling convention, the fn-pointer lineage and
@@ -2496,10 +2510,8 @@ impl Compiler {
             let name = self.symbols[idx].name.clone();
             self.note_deprecated_type(&name, &m, self.site());
         }
-        let (aliased, enum_tag) = (
-            self.symbols[idx].type_,
-            self.symbols[idx].incomplete_enum_tag,
-        );
+        let enum_tag = self.symbols[idx].incomplete_enum_tag;
+        let aliased = self.typedef_type(idx);
         // The alias resolves to its underlying type here, so the spelling
         // would otherwise be lost; DWARF 4 5.3 names it with a
         // DW_TAG_typedef DIE.

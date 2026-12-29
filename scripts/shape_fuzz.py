@@ -63,6 +63,11 @@ The generators:
                 The functions that `main` calls reach an object once all are
                 summed modulo 2^64. The others access memory or name a number
                 of bytes that no object has: they are built, and never called
+  alignment     objects at addresses that are only as aligned as a packed
+                structure or a type name (`aligned(1)`) asks for: their
+                members, elements, bit-fields, and copies. Built with
+                `-mstrict-align`, and run in the interpreter, which reports
+                an access that is wider than its place is aligned for
   vector_calls  functions in two units that call one another with vectors of 8
                 to 32 bytes, floating-point numbers, integers, and structures
   mutated       another generator's program cut short or with tokens dropped,
@@ -149,8 +154,9 @@ def setup_wasm_ref(badc, cc, target, root):
 class Case:
     """One generated program: its files and how the reference builds it."""
 
-    def __init__(self, files, ref_flags=(), calls=False, mutated=False, assembly=False, flags=()):
+    def __init__(self, files, ref_flags=(), calls=False, mutated=False, assembly=False, flags=(), strict_align=False):
         self.files = files
+        self.strict_align = strict_align
         self.ref_flags = list(ref_flags)
         self.flags = list(flags)
         self.calls = calls
@@ -400,6 +406,186 @@ def gen_layout(rnd):
         )
         types.append((kw, name))
     return Case({"main.c": src + "int main(void) {\n" + body + "  return 0;\n}\n"})
+
+
+# --- alignment ------------------------------------------------------------
+
+ALIGNED_SCALARS = [
+    "signed char", "unsigned char", "short", "unsigned short", "int", "unsigned", "int", "unsigned",
+    "long long", "unsigned long long", "float", "double", "__int128", "v4",
+]
+ALIGNMENT_PRELUDE = """#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef int v4 __attribute__((vector_size(16)));
+static unsigned long long s = 7;
+static void add(const void *at, int n) {
+    const unsigned char *b = at;
+    for (int i = 0; i < n; i++) s = s * 31 + b[i];
+}
+"""
+
+
+class PlacedType:
+    """An aggregate of the `alignment` generator: its members are
+    `(name, type, dimensions)`, where a type is a scalar's name, another
+    aggregate, `"*"` for a pointer to an `int`, or a number of bits."""
+
+    def __init__(self, name, members, union):
+        self.name, self.members, self.union = name, members, union
+        self.has_pointer = any(t == "*" or isinstance(t, PlacedType) and t.has_pointer for _, t, _ in members)
+
+    def places(self, at):
+        """Each place in the object `at` with its type."""
+        for name, ty, dims in self.members:
+            for index in itertools.product(*map(range, dims)):
+                place = f"{at}.{name}" + "".join(f"[{i}]" for i in index)
+                yield from ty.places(place) if isinstance(ty, PlacedType) else [(place, ty)]
+
+
+def placed_types(rnd):
+    """Declarations of aggregates, half of them packed, and the types."""
+    src, types = "", []
+    for i in range(rnd.randint(4, 6)):
+        union = i > 0 and rnd.random() < 0.15
+        members = []
+        for m in range(rnd.randint(2, 6)):
+            inner = [t for t in types if not (union and t.has_pointer)]
+            kind = rnd.random()
+            if kind < 0.3 and inner:
+                ty = rnd.choice(inner)
+            elif kind < 0.4 and not union:
+                ty = "*"
+            elif kind < 0.5:
+                ty = rnd.randint(1, 31)
+            else:
+                ty = rnd.choice(ALIGNED_SCALARS)
+            dims = [] if isinstance(ty, int) else rnd.choice([[], [], [3], [4], [3, 3]])
+            if isinstance(ty, PlacedType) and len(dims) > 1:
+                dims = [3]
+            members.append((f"m{m}", ty, dims))
+        t = PlacedType(f"{'union' if union else 'struct'} T{i}", members, union)
+        text = ""
+        for name, ty, dims in members:
+            spelled = ty.name if isinstance(ty, PlacedType) else {"*": "int *"}.get(ty, ty)
+            text += f" unsigned {name} : {ty};" if isinstance(ty, int) else f" {spelled} {name}{''.join(f'[{d}]' for d in dims)};"
+        packed = rnd.choice(["", "", " __attribute__((packed))", " __attribute__((packed))", " __attribute__((packed, aligned(2)))",
+                             " __attribute__((packed, aligned(4)))"])
+        src += f"{t.name} {{{text} }}{packed};\n"
+        types.append(t)
+    return src, types
+
+
+def gen_alignment(rnd):
+    decls, types = placed_types(rnd)
+    src = ALIGNMENT_PRELUDE + decls
+    lowered = []
+    for i, ty in enumerate(["int", "short", "long long", "double", "v4", "__int128", rnd.choice(types), types[-1]]):
+        align = 1 if ty == "short" else rnd.choice([1, 1, 2])
+        src += f"typedef {ty.name if isinstance(ty, PlacedType) else ty} low{i} __attribute__((aligned({align})));\n"
+        lowered.append((f"low{i}", ty))
+    for i, t in enumerate(types):
+        src += f"__attribute__((noinline)) static {t.name} same{i}({t.name} v) {{ return v; }}\n"
+
+    def index(n):
+        return rnd.choice([str(rnd.randrange(n)), f"i{rnd.randrange(3)}"])
+
+    def inside(place, ty, whole=0.3):
+        """A random place in `place`, an aggregate of the type `ty`, with its type."""
+        while isinstance(ty, PlacedType) and rnd.random() > whole:
+            name, ty, dims = rnd.choice(ty.members)
+            place += f".{name}"
+            if dims and rnd.random() < 0.1:
+                place, dims = f"(*{place})", dims[1:]
+            place += "".join(f"[{index(d)}]" for d in dims)
+        return place, ty
+
+    i0_vector = "(v4){(int)s, i0, i1, 3}"
+
+    def number(ty):
+        return f"({ty})(int)(s & 1023)" if ty != "v4" else i0_vector
+
+    def statement(roots):
+        place, ty = inside(*rnd.choice(roots))
+        k = rnd.random()
+        if isinstance(ty, PlacedType):
+            i, name = types.index(ty), ty.name
+            read = "".join(f" {{ __typeof__({at}) x = {at}; add(&x, sizeof x); }}" if not isinstance(t, int) else f" s = s * 31 + {at};"
+                           for at, t in list(ty.places("t"))[:6] if t != "*")
+            some, inner = inside("t", ty, whole=0)
+            head = f"{{ {name} t = {place};"
+            if inner == "*" or isinstance(inner, PlacedType) or k < 0.2:
+                return head + read + " }"
+            change = f"{some} = {i0_vector if inner == 'v4' else rnd.randrange(1, 9)};"
+            if k < 0.35:
+                return f"{{ {name} t = same{i}({place});{read} }}"
+            if k < 0.5:
+                return head + f" {change} {place} = t; }}"
+            if k < 0.6:
+                return head + f" {change} {place} = same{i}(t); }}"
+            if k < 0.7:
+                return head + f" {change} __builtin_memcpy(&{place}, &t, sizeof t); }}"
+            if k < 0.75 and not ty.has_pointer:
+                return f"__builtin_memset(&{place}, i1 + 5, sizeof {place});"
+            if "(*" in some:
+                return head + read + " }"
+            part = some[1:]
+            value = rnd.choice([f"(c ? {place} : t)", f"({{ {place}; }})", f"({place} = t)", f"(s++, {place})"])
+            read = f"s = s * 31 + {value}{part};" if isinstance(inner, int) else f"{{ __typeof__({some}) x = {value}{part}; add(&x, sizeof x); }}"
+            return head + f" {change} {read} }}"
+        if isinstance(ty, int):
+            return rnd.choice([f"s = s * 31 + {place};", f"{place} = s;", f"{place}++;", f"{place} ^= i2;"])
+        if ty == "*":
+            return rnd.choice([f"s = s * 31 + *{place};", f"s += {place}[{index(3)}];", f"{place}[{index(3)}] ^= i1;"])
+        if k < 0.45:
+            return f"{{ {ty} x = {place}; add(&x, sizeof x); }}"
+        if k < 0.7:
+            return f"{place} = {number(ty)};"
+        if ty == "v4":
+            return rnd.choice([f"{place}[i1] = i2;", f"s = s * 31 + (unsigned){place}[i2];", f"{place} ^= (v4){{1, 2, i0, 4}};"])
+        if ty in ("float", "double"):
+            return f"{place} = {number(ty)}; {place} += 1;"
+        if k < 0.8:
+            return f"{place} ^= ({ty})s;"
+        if k < 0.9 and ty.startswith("unsigned"):
+            return f"{place}{rnd.choice(['++', '--'])};"
+        return f"s += __builtin_add_overflow(({ty})i1, ({ty})3, &{place});"
+
+    body, calls = "", ""
+    offset = 0
+    for f in range(rnd.randint(2, 3)):
+        params, args, roots, setup = [], [], [], ""
+        for n in range(rnd.randint(2, 4)):
+            if rnd.random() < 0.65:
+                ty = rnd.choice(types)
+                spelled = ty.name
+            else:
+                spelled, ty = rnd.choice(lowered)
+            at = f"p{n}[0]" if rnd.random() < 0.5 else f"(*p{n})"
+            params.append(f"{spelled} *p{n}")
+            args.append(f"q{n}")
+            place = f"_Alignof({spelled}) * {rnd.choice([1, 3, 5])}"
+            setup += f"  {spelled} *q{n} = ({spelled} *)(room + offset + {place}); offset += (sizeof *q{n} + {place} + 15) & ~15;\n"
+            whole = ty.places(f"q{n}[0]") if isinstance(ty, PlacedType) else []
+            setup += "".join(f"  {place} = store + {rnd.randrange(3)};\n" for place, t in whole if t == "*")
+            roots.append((at, ty))
+        if rnd.random() < 0.5:
+            ty = rnd.choice([t for t in types if not t.has_pointer] or [None])
+            if ty is not None:
+                body += f"static {ty.name} g{f}[3];\n"
+                roots.append((f"g{f}[i1]", ty))
+        lines = "".join(f"  {statement(roots)}\n" for _ in range(rnd.randint(8, 16)))
+        body += f"__attribute__((noinline)) static void f{f}({', '.join(params)}, int i0, int i1, int i2, int c) {{\n{lines}}}\n"
+        calls += f" {{\n{setup}  for (int k = 0; k < 3; k++) f{f}({', '.join(args)}, k, 2 - k, (k + 1) % 3, k & 1);\n"
+        calls += f'  printf("f{f} %llx\\n", s);\n }}\n'
+    src += body + (
+        "static int store[8] = {1, 2, 3, 4, 5, 6, 7, 8};\n"
+        "int main(void) {\n unsigned char *room = malloc(1 << 16); int offset = 0;\n"
+        " for (int i = 0; i < 1 << 16; i++) room[i] = (unsigned char)(i * 37 + 11);\n"
+        f"{calls} for (int i = 0; i < 8; i++) s = s * 31 + (unsigned)store[i];\n"
+        ' for (int i = 0; i < offset; i++) if (i % 16 == 0) s ^= 1;\n printf("%llx\\n", s);\n free(room);\n return 0;\n}\n'
+    )
+    return Case({"main.c": src}, ["-fno-strict-aliasing", "-fwrapv"], strict_align=True)
 
 
 # --- calls ----------------------------------------------------------------
@@ -2175,6 +2361,7 @@ GENERATORS = {
     "lanes": gen_lanes,
     "offsets": gen_offsets,
     "far": gen_far,
+    "alignment": gen_alignment,
     "vector_calls": gen_vector_calls,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
@@ -2242,6 +2429,15 @@ def check_run(case, cc, badc, cwd, target="", self_check=False, wasm_ref_inc=Non
     # A contracted multiply-add rounds once (C17 6.5p8). A bitwise
     # comparison needs the same contraction setting on both sides.
     contract = [f for f in case.ref_flags if f.startswith("-ffp-contract=")]
+    if case.strict_align:
+        contract.append("-mstrict-align")
+        if not target:
+            ran = subprocess.run([badc, "-q", "--interp", "-mstrict-align", "main.c"], cwd=cwd, capture_output=True,
+                                 text=True, errors="replace", timeout=RUN_TIMEOUT)
+            if ran.returncode != 0:
+                return "differ", "badc --interp: " + first_error(ran)
+            if ran.stdout != want:
+                return "differ", "badc --interp: " + first_difference(want, ran.stdout)
     out_name = "out.wasm" if wasm else "out"
     for opt in ([], ["-O"]):
         level = "-O" if opt else "-O0"

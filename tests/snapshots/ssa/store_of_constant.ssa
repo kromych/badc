@@ -151,11 +151,11 @@ fn ent_pc=6 n_params=1 variadic=false locals=0
     v3   Imm(0)                                           -> -
     v4   BinopI { op=add, lhs=v1, rhs_imm=1 }             -> -
     v5   Imm(-3)                                          -> -
-    v6   Store { addr=v1, disp=1, value=v5, kind=I64, align=1 } -> -
+    v6   Store { addr=v1, disp=1, value=v5, kind=I64 }    -> -
     v7   Imm(0)                                           -> -
     v8   BinopI { op=add, lhs=v1, rhs_imm=9 }             -> -
     v9   Imm(287454020)                                   -> -
-    v10  Store { addr=v1, disp=9, value=v9, kind=I32, align=1 } -> -
+    v10  Store { addr=v1, disp=9, value=v9, kind=I32 }    -> -
     terminator Return
 ; --- SSA dump (ok=true) ent_pc=7 ---
 ; name=put_float

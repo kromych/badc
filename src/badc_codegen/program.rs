@@ -265,6 +265,9 @@ pub struct Program {
     /// the SSA interpreter, which otherwise has to guess the host and
     /// would lower a cross-target unit under the wrong data model.
     pub target: crate::badc_codegen::target::Target,
+    /// For the same consumer: accesses are no wider than their places are aligned for
+    /// (`-mstrict-align`), and the interpreter checks that.
+    pub strict_align: bool,
     pub data: Vec<u8>,
     /// File-scope `asm("...")` templates in source order, parse-time
     /// validated to hold section data directives only. The native
@@ -647,6 +650,7 @@ impl Program {
     pub(crate) fn empty(target: crate::badc_codegen::Target) -> Program {
         Program {
             target,
+            strict_align: false,
             data: Vec::new(),
             file_asm: Vec::new(),
             asm_weak_names: Vec::new(),
@@ -1168,6 +1172,7 @@ impl DataOffsets for Program {
     fn remap_data_offsets(&mut self, r: &dyn DataRemap) {
         let Self {
             target: _,
+            strict_align: _,
             data: _, // the bytes the offsets index; the pass replaces them wholesale
             file_asm: _,
             asm_weak_names: _,

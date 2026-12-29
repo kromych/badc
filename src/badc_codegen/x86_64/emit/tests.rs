@@ -1674,6 +1674,11 @@ mod imm_store_tests {
     /// allocation writes from the instruction, and that allocation with
     /// room for the slots a test pins.
     fn marked_store(src: &str) -> (FunctionSsa, u32, Allocation) {
+        marked_store_for(src, false)
+    }
+
+    /// [`marked_store`] with `-mstrict-align` or without it.
+    fn marked_store_for(src: &str, strict_align: bool) -> (FunctionSsa, u32, Allocation) {
         let target = Target::LinuxX64;
         let program = crate::Compiler::with_target(
             alloc::format!("{src} int main(void){{ return 0; }}"),
@@ -1681,9 +1686,14 @@ mod imm_store_tests {
         )
         .compile()
         .expect("compile");
-        let mut funcs =
-            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
-                .expect("ssa");
+        let options = crate::badc_codegen::ssa::bodies::BodyOptions {
+            target,
+            optimize: false,
+            jump_tables: true,
+            strict_align,
+        };
+        let mut funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs_with(&program, options)
+            .expect("ssa");
         crate::badc_codegen::passes::index_fold::run(&mut funcs);
         for func in funcs {
             let mut alloc = super::super::ssa::reg_alloc::allocate(
@@ -1738,9 +1748,10 @@ mod imm_store_tests {
     /// `mov qword` at that offset.
     #[test]
     fn packed_constant_store_splits_into_its_bytes() {
-        let (func, v, mut alloc) = marked_store(
+        let (func, v, mut alloc) = marked_store_for(
             "struct __attribute__((packed)) h { char t; long v; };\n\
              void put(struct h *p){ p->v = -3; }",
+            true,
         );
         let Inst::Store { addr, disp: 1, .. } = func.insts[v as usize] else {
             panic!("{:?}", func.insts[v as usize])

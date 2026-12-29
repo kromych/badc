@@ -249,6 +249,7 @@ impl<'a> Walker<'a> {
             naked: false,
             optimize: self.optimize,
             jump_tables: self.jump_tables,
+            strict_align: self.strict_align,
             named_refs: self.named_refs,
             freestanding: self.freestanding,
             x86: self.x86,

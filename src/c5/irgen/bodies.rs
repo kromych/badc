@@ -248,11 +248,6 @@ impl FunctionBodies for CBodies {
         opts: BodyOptions,
         reachable: &BTreeSet<usize>,
     ) -> (Vec<FunctionSsa>, Vec<(usize, C5Error)>) {
-        let BodyOptions {
-            target,
-            optimize,
-            jump_tables,
-        } = opts;
         // Walker entries from AST snapshots, keyed by ent_pc.
         let mut walker_pcs: alloc::collections::BTreeSet<usize> =
             alloc::collections::BTreeSet::new();
@@ -280,9 +275,7 @@ impl FunctionBodies for CBodies {
                 &program.symbols,
                 &program.structs,
                 &program.quals,
-                target,
-                optimize,
-                jump_tables,
+                opts,
                 crate::badc_codegen::NamedRefs::of(program),
                 program.freestanding,
                 (

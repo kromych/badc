@@ -16,17 +16,14 @@ Disassembly of section .text:
 <main>:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x2, [x0]
-               	ldr	x1, [x0, #0x8]
+               	ldp	x2, x1, [x0]
                	cbz	x1, <addr>
-               	ldr	x2, [x0]
-               	ldr	x3, [x0, #0x8]
+               	ldp	x2, x3, [x0]
                	add	x1, x2, #0x1
                	cmp	x1, x2
                	cset	x2, lo
                	add	x2, x3, x2
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	cmp	w1, #0xc
                	b.ne	<addr>
                	cmp	x2, #0x3
@@ -37,8 +34,7 @@ Disassembly of section .text:
                	cmp	x3, x1
                	cset	x1, lo
                	add	x1, x2, x1
-               	str	x3, [x0]
-               	str	x1, [x0, #0x8]
+               	stp	x3, x1, [x0]
                	cmp	w3, #0xd
                	b.eq	<addr>
                	mov	x0, #0x8                // =8

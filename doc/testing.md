@@ -279,7 +279,10 @@ Two generators aim at what an optimizer takes for granted. `offsets` makes an
 `int` with each kind of operation, load, call, and parameter that leaves other
 bits above the low word of its register, and uses it as the offset, the start,
 or the bound of a loop over arrays. `lanes` writes and copies vectors by lanes,
-often with writes that nothing reads.
+often with writes that nothing reads. `alignment` puts packed structures and
+objects of types with a lowered alignment at addresses that are no better
+aligned than they ask for. Its programs also run in the interpreter with
+`-mstrict-align`, which reports an access that is wider than that.
 
 The `mutated` generator takes another generator's program and cuts it short
 or drops, repeats, swaps and replaces tokens. Nothing is compared: `badc -c`

@@ -22,6 +22,7 @@ use crate::badc_codegen::symbol::Symbol;
 use crate::badc_codegen::test_targets::*;
 
 mod aarch64_simd;
+mod alignment;
 // These modules emit / link native images (via `emit_native*` and the
 // `link_*` helpers below), which require `native-emit` -- pulled in by
 // `full`. The host-only `--features std` build gates them out.

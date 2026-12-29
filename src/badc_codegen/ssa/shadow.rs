@@ -5,6 +5,7 @@ use crate::badc_codegen::Target;
 use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::ir::FunctionSsa;
 use crate::badc_codegen::program::Program;
+use crate::badc_codegen::ssa::bodies::BodyOptions;
 use alloc::vec::Vec;
 
 /// Bodies handed to a lowering in place of the AST walk, plus the frame
@@ -104,20 +105,27 @@ pub fn produce_ssa_funcs(
     optimize: bool,
     jump_tables: bool,
 ) -> Result<Vec<FunctionSsa>, C5Error> {
-    produce_ssa_funcs_on(
-        &ReachGraph::new(program, target),
+    let options = BodyOptions {
         target,
         optimize,
         jump_tables,
-    )
+        strict_align: false,
+    };
+    produce_ssa_funcs_with(program, options)
+}
+
+/// [`produce_ssa_funcs`] with all options of a lowering.
+pub fn produce_ssa_funcs_with(
+    program: &Program,
+    options: BodyOptions,
+) -> Result<Vec<FunctionSsa>, C5Error> {
+    produce_ssa_funcs_on(&ReachGraph::new(program, options.target), options)
 }
 
 /// [`produce_ssa_funcs`] over the graph a lowering builds once.
 pub(crate) fn produce_ssa_funcs_on(
     graph: &ReachGraph,
-    target: Target,
-    optimize: bool,
-    jump_tables: bool,
+    options: BodyOptions,
 ) -> Result<Vec<FunctionSsa>, C5Error> {
     #[cfg(test)]
     super::thread_state::count(|w| w.ssa_builds += 1);
@@ -132,12 +140,7 @@ pub(crate) fn produce_ssa_funcs_on(
     // Every object stays under the knob, and so must what one names.
     let all_data = data_dce_disabled();
     let reachable = bodies.reachable(graph, all_data);
-    let opts = super::bodies::BodyOptions {
-        target,
-        optimize,
-        jump_tables,
-    };
-    let (funcs, failed) = bodies.lower(program, opts, &reachable);
+    let (funcs, failed) = bodies.lower(program, options, &reachable);
     // C99 6.2.2: a function with internal linkage that no reachable
     // code or data references is unobservable; drop it before codegen
     // so the unused `static inline` helpers headers pull into every
@@ -157,7 +160,7 @@ pub(crate) fn produce_ssa_funcs_on(
             "the AST reachability dropped functions the SSA liveness keeps: {dropped:?}"
         );
     }
-    Ok(live_funcs(funcs, &live, graph, target))
+    Ok(live_funcs(funcs, &live, graph, options.target))
 }
 
 /// The functions of `funcs` in `live`, as every lowering starts from them: the
@@ -980,7 +983,13 @@ pub(crate) fn compact_program_data(
     let graph = ReachGraph::new(program, target);
     let funcs =
         super::emit_common::time_pass("object::compact_program_data ssa build [nested]", || {
-            produce_ssa_funcs_on(&graph, target, optimize, true)
+            let options = BodyOptions {
+                target,
+                optimize,
+                jump_tables: true,
+                strict_align: false,
+            };
+            produce_ssa_funcs_on(&graph, options)
         })?;
     let live_func_pcs: alloc::collections::BTreeSet<usize> =
         funcs.iter().map(|f| f.ent_pc).collect();

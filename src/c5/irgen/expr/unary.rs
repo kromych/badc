@@ -80,12 +80,16 @@ impl<'a> Walker<'a> {
                 // struct rvalues: the dereference yields the struct's
                 // address, which the enclosing site consumes, so there
                 // is no load.
-                if is_struct_value_ty(ty) || self.wide_ld(ty) {
+                if is_struct_value_ty(ty) {
                     return Ok(addr);
+                }
+                if self.wide_ld(ty) {
+                    return self.read_wide_ld(b, id, addr, ty);
                 }
                 let kind = load_kind_for(ty, self.target);
                 let seg = self.access_seg(child, ty)?;
-                Ok(load_place(b, addr, kind, seg, is_volatile_ty(ty), 0))
+                let align = self.lvalue_align(id, u32::from(kind.bytes()));
+                Ok(load_place(b, addr, kind, seg, is_volatile_ty(ty), align))
             }
         }
     }

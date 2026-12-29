@@ -888,13 +888,16 @@ impl<'a> Walker<'a> {
         // C99 6.3.2.1p3: an array-typed field decays to a pointer to
         // its first element, so the field's address is the rvalue, as
         // it is for a struct-value field.
-        if array_size != 0 || (is_struct_ty(ty) && struct_ptr_depth(ty) == 0) || self.wide_ld(ty) {
+        if array_size != 0 || (is_struct_ty(ty) && struct_ptr_depth(ty) == 0) {
             return Ok(addr);
+        }
+        if self.wide_ld(ty) {
+            return self.read_wide_ld(b, id, addr, ty);
         }
         let kind = load_kind_for(ty, self.target);
         let vol = self.expr_is_volatile(id);
         let seg = self.access_seg(id, ty)?;
-        let align = self.member_align(obj, field_off, u32::from(kind.bytes()));
+        let align = self.lvalue_align(id, u32::from(kind.bytes()));
         Ok(load_place(b, addr, kind, seg, vol, align))
     }
 
@@ -912,12 +915,23 @@ impl<'a> Walker<'a> {
         // C99 6.5.2.1p2 with the address-as-value rule: for a
         // struct-value element `arr[i]` yields the element's address
         // and the enclosing site handles the bytes.
-        if (is_struct_ty(ty) && struct_ptr_depth(ty) == 0) || self.wide_ld(ty) {
+        if is_struct_ty(ty) && struct_ptr_depth(ty) == 0 {
             return Ok(addr);
+        }
+        if self.wide_ld(ty) {
+            return self.read_wide_ld(b, id, addr, ty);
         }
         let kind = load_kind_for(ty, self.target);
         let seg = self.access_seg(id, ty)?;
-        Ok(load_place(b, addr, kind, seg, self.expr_is_volatile(id), 0))
+        let align = self.lvalue_align(id, u32::from(kind.bytes()));
+        Ok(load_place(
+            b,
+            addr,
+            kind,
+            seg,
+            self.expr_is_volatile(id),
+            align,
+        ))
     }
 
     /// The address the subscript node `id` designates, `array` stepped by
@@ -970,9 +984,10 @@ impl<'a> Walker<'a> {
         }
         if self.wide_ld(ty) {
             let dst = self.walk_expr_lvalue(b, lvalue)?;
-            let old = self.ld_snapshot(b, dst);
+            let held = self.read_wide_ld(b, lvalue, dst, ty)?;
+            let old = self.ld_snapshot(b, held);
             let new = self.ld_step(b, old, by);
-            self.ld_copy(b, dst, new);
+            self.ld_copy(b, dst, new, self.lvalue_align(lvalue, 8));
             return Ok(match yields {
                 crate::c5::irgen::Yields::Old => old,
                 crate::c5::irgen::Yields::New => dst,

@@ -30,6 +30,8 @@ pub struct BodyOptions {
     pub target: Target,
     pub optimize: bool,
     pub jump_tables: bool,
+    /// `-mstrict-align`: each access has to be proven aligned, or is made in parts.
+    pub strict_align: bool,
 }
 
 /// A frontend's function bodies as the backend reads them.

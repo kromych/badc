@@ -85,6 +85,7 @@ pub(super) fn route_bodies(program: &mut Program, target: Target, options: &Nati
         target,
         optimize: options.optimize,
         jump_tables: options.jump_tables,
+        strict_align: options.strict_align,
     };
     let heads = program.bodies.heads(&program.symbols);
     let all = heads.iter().map(|head| head.ent_pc).collect();

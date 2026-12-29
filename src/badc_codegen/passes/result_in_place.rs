@@ -506,7 +506,7 @@ mod tests {
         let mut f = funcs.find(|f| f.name == "f").expect("the function");
         crate::badc_codegen::ssa::mem2reg::run(&mut f);
         make_copies(&mut f);
-        super::super::copy_elide::run(core::slice::from_mut(&mut f));
+        super::super::copy_elide::run(core::slice::from_mut(&mut f), false);
         let freed = run(&mut f);
         (f, freed)
     }

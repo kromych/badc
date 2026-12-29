@@ -330,6 +330,12 @@ impl Compiler {
             got_calls: false,
         };
         let mut callee_err: Option<C5Error> = None;
+        let options = crate::badc_codegen::ssa::bodies::BodyOptions {
+            target: self.target,
+            optimize: false,
+            jump_tables: false,
+            strict_align: false,
+        };
         for f in &self.finished_functions {
             if self.ctfe_ssa_cache.contains_key(&f.ent_pc) {
                 continue;
@@ -339,9 +345,7 @@ impl Compiler {
                 &self.symbols,
                 &self.structs,
                 &self.quals,
-                self.target,
-                false,
-                false,
+                options,
                 named,
                 self.freestanding,
                 (self.x86_features, self.no_fp_regs, self.wasm_simd128),

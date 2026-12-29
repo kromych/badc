@@ -769,7 +769,7 @@ impl QualifierTable {
             "volatile restrict _Atomic ",
             "const volatile restrict _Atomic ",
         ];
-        SPELLED[self.at(ty, level) as usize]
+        SPELLED[self.qualifiers_at(ty, level) as usize]
     }
 
     /// `ty` spelled over the typedef `name` of type `base_ty`: its qualifiers

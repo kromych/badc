@@ -6,11 +6,11 @@ fn ent_pc=4 n_params=0 variadic=false locals=4
     v0   AllocaInit(0)                                    -> -
     v1   ImmData(24)                                      -> -
     v2   Imm(715827882)                                   -> -
-    v3   Load { addr=v1, disp=0, kind=I64, align=1 pc_rel } -> x0
+    v3   Load { addr=v1, disp=0, kind=I64 pc_rel }        -> x0
     v4   BinopI { op=and, lhs=v3, rhs_imm=-576460751766552577 } -> x0
     v5   Imm(384307167844368384)                          -> -
     v6   BinopI { op=or, lhs=v4, rhs_imm=384307167844368384 } -> x0
-    v7   Store { addr=v1, disp=0, value=v6, kind=I64, align=1 pc_rel } -> -
+    v7   Store { addr=v1, disp=0, value=v6, kind=I64 pc_rel } -> -
     v8   ImmData(24)                                      -> -
     v9   Imm(0)                                           -> -
     v10  Load { addr=v1, disp=0, kind=I64, align=1 pc_rel } -> -
@@ -32,7 +32,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=4
     v26  Imm(0)                                           -> -
     v27  LifetimeEnd(0)                                   -> -
     v28  ImmData(16)                                      -> -
-    v29  Load { addr=v28, disp=0, kind=I64, align=1 pc_rel } -> x0
+    v29  Load { addr=v28, disp=0, kind=I64 pc_rel }       -> x0
     v30  BinopI { op=shr, lhs=v29, rhs_imm=29 }           -> x0
     v31  BinopI { op=and, lhs=v30, rhs_imm=1073741823 }   -> x0
     v32  BinopI { op=ne, lhs=v31, rhs_imm=715827882 }     -> x0 [cmp32]
@@ -45,17 +45,17 @@ fn ent_pc=4 n_params=0 variadic=false locals=4
     v38  ImmData(32)                                      -> -
     v39  Imm(-5)                                          -> -
     v40  Imm(536870907)                                   -> -
-    v41  Load { addr=v38, disp=0, kind=U32, align=1 pc_rel } -> x0
+    v41  Load { addr=v38, disp=0, kind=U32 pc_rel }       -> x0
     v42  BinopI { op=and, lhs=v41, rhs_imm=-536870912 }   -> x0
     v43  BinopI { op=or, lhs=v42, rhs_imm=536870907 }     -> x0
-    v44  Store { addr=v38, disp=0, value=v43, kind=I32, align=1 pc_rel } -> -
+    v44  Store { addr=v38, disp=0, value=v43, kind=I32 pc_rel } -> -
     v45  Imm(-171798691840)                               -> -
     v46  Imm(77)                                          -> -
-    v47  Load { addr=v38, disp=0, kind=I64, align=1 pc_rel } -> x0
+    v47  Load { addr=v38, disp=0, kind=I64 pc_rel }       -> x0
     v48  BinopI { op=and, lhs=v47, rhs_imm=-576460751766552577 } -> x0
     v49  Imm(41339060224)                                 -> -
     v50  BinopI { op=or, lhs=v48, rhs_imm=41339060224 }   -> x0
-    v51  Store { addr=v38, disp=0, value=v50, kind=I64, align=1 pc_rel } -> -
+    v51  Store { addr=v38, disp=0, value=v50, kind=I64 pc_rel } -> -
     v52  Imm(1322849927168)                               -> -
     v53  ImmData(40)                                      -> -
     v54  Imm(0)                                           -> -
@@ -68,7 +68,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=4
     v61  Store { addr=v53, disp=0, value=v50, kind=I64 pc_rel } -> -
     v62  LifetimeEnd(0)                                   -> -
     v63  ImmData(40)                                      -> -
-    v64  Load { addr=v53, disp=0, kind=U32, align=1 pc_rel } -> x1
+    v64  Load { addr=v53, disp=0, kind=U32 pc_rel }       -> x1
     v65  BinopI { op=and, lhs=v64, rhs_imm=536870911 }    -> -
     v66  BinopI { op=shl, lhs=v64, rhs_imm=35 }           -> x1
     v67  BinopI { op=shr, lhs=v66, rhs_imm=35 }           -> x1
@@ -77,7 +77,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=4
     terminator Bnz { cond=v68, target=b4, fall=b3 }
   block 3  start_pc=0
     v70  ImmData(40)                                      -> -
-    v71  Load { addr=v53, disp=0, kind=I64, align=1 pc_rel } -> -
+    v71  Load { addr=v53, disp=0, kind=I64 pc_rel }       -> -
     v72  BinopI { op=shr, lhs=v50, rhs_imm=29 }           -> x0
     v73  BinopI { op=and, lhs=v72, rhs_imm=1073741823 }   -> -
     v74  BinopI { op=shl, lhs=v72, rhs_imm=34 }           -> x0
@@ -94,23 +94,23 @@ fn ent_pc=4 n_params=0 variadic=false locals=4
   block 5  start_pc=0
     v82  ImmData(48)                                      -> x1
     v83  Imm(1048575)                                     -> -
-    v84  Load { addr=v82, disp=0, kind=U32, align=1 pc_rel } -> x0
+    v84  Load { addr=v82, disp=0, kind=U32 pc_rel }       -> x0
     v85  BinopI { op=and, lhs=v84, rhs_imm=-1048576 }     -> x0
     v86  BinopI { op=or, lhs=v85, rhs_imm=1048575 }       -> x0
-    v87  Store { addr=v82, disp=0, value=v86, kind=I32, align=1 pc_rel } -> -
+    v87  Store { addr=v82, disp=0, value=v86, kind=I32 pc_rel } -> -
     v88  BinopI { op=add, lhs=v82, rhs_imm=2 }            -> -
     v89  Imm(8796093022207)                               -> -
-    v90  Load { addr=v82, disp=2, kind=I64, align=1 pc_rel } -> x0
+    v90  Load { addr=v82, disp=2, kind=I64 pc_rel }       -> x0
     v91  BinopI { op=and, lhs=v90, rhs_imm=-281474976710641 } -> x0
     v92  Imm(140737488355312)                             -> -
     v93  BinopI { op=or, lhs=v91, rhs_imm=140737488355312 } -> x0
-    v94  Store { addr=v82, disp=2, value=v93, kind=I64, align=1 pc_rel } -> -
+    v94  Store { addr=v82, disp=2, value=v93, kind=I64 pc_rel } -> -
     v95  BinopI { op=add, lhs=v82, rhs_imm=8 }            -> -
     v96  Imm(703710)                                      -> -
-    v97  Load { addr=v82, disp=8, kind=U32, align=1 pc_rel } -> x0
+    v97  Load { addr=v82, disp=8, kind=U32 pc_rel }       -> x0
     v98  BinopI { op=and, lhs=v97, rhs_imm=-1048576 }     -> x0
     v99  BinopI { op=or, lhs=v98, rhs_imm=703710 }        -> x0
-    v100 Store { addr=v82, disp=8, value=v99, kind=I32, align=1 pc_rel } -> -
+    v100 Store { addr=v82, disp=8, value=v99, kind=I32 pc_rel } -> -
     v101 BinopI { op=add, lhs=v82, rhs_imm=11 }           -> -
     v102 Imm(9)                                           -> -
     v103 Store { addr=v82, disp=11, value=v102, kind=I8 pc_rel } -> -

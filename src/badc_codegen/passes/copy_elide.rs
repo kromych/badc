@@ -44,13 +44,15 @@
 
 use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, NO_VALUE, ValueId};
 use crate::badc_codegen::ir::CallOperands;
+use crate::badc_codegen::offset_align;
 use crate::badc_codegen::ssa::operands::accessed;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-pub(crate) fn run(funcs: &mut [FunctionSsa]) {
+/// With `strict_align`, a write that the destination is not aligned for keeps its temporary.
+pub(crate) fn run(funcs: &mut [FunctionSsa], strict_align: bool) {
     crate::badc_codegen::ssa::pool::for_each_mut(funcs, |f| {
-        run_one(f);
+        run_one(f, strict_align);
     });
 }
 
@@ -76,7 +78,7 @@ fn base_of(f: &FunctionSsa, v: ValueId) -> Option<(i64, i64)> {
     }
 }
 
-fn run_one(f: &mut FunctionSsa) {
+fn run_one(f: &mut FunctionSsa, strict_align: bool) {
     if f.synthetic_base < 0 || !f.insts.iter().any(|i| matches!(i, Inst::Mcpy { .. })) {
         return;
     }
@@ -135,7 +137,14 @@ fn run_one(f: &mut FunctionSsa) {
     for blk in &f.blocks {
         for pc in blk.inst_range.clone() {
             let i = pc as usize;
-            let Some(&Inst::Mcpy { dst, src, size, .. }) = f.insts.get(i) else {
+            let Some(&Inst::Mcpy {
+                dst,
+                src,
+                size,
+                align,
+                ..
+            }) = f.insts.get(i)
+            else {
                 continue;
             };
             let Some((slot, 0)) = base_of(f, src) else {
@@ -170,6 +179,16 @@ fn run_one(f: &mut FunctionSsa) {
                 continue;
             };
             if !covers(&plan.spans, size) {
+                continue;
+            }
+            // A frame slot is aligned for each write of up to 8 bytes.
+            let place = base_of(f, dst).map_or(align, |(_, off)| offset_align(8, off));
+            if strict_align
+                && !plan
+                    .aligns
+                    .iter()
+                    .all(|&(at, a)| offset_align(place, at) >= a)
+            {
                 continue;
             }
             let d = dst as usize;
@@ -552,6 +571,8 @@ struct Plan {
     redirects: Vec<(usize, i64)>,
     roots: Vec<usize>,
     spans: Vec<(i64, i64)>,
+    /// The offset of each write and the alignment that it needs.
+    aligns: Vec<(i64, u32)>,
 }
 
 /// Whether `spans` cover `[0, size)` with nothing outside it. A byte
@@ -604,6 +625,7 @@ fn plan_one(
     let mut redirects: Vec<(usize, i64)> = Vec::new();
     let mut roots: Vec<usize> = Vec::new();
     let mut spans: Vec<(i64, i64)> = Vec::new();
+    let mut aligns: Vec<(i64, u32)> = Vec::new();
     let mut writes: Vec<usize> = Vec::new();
     for (&a, &off) in &addrs {
         let mut reached = false;
@@ -617,15 +639,29 @@ fn plan_one(
                     disp,
                     kind,
                     volatile: false,
+                    align,
                     ..
                 }) if *addr == a as ValueId => {
                     let width = i64::from(kind.object_bytes());
-                    spans.push((accessed(off, (*disp).into(), width)?.start, width));
+                    let at = accessed(off, (*disp).into(), width)?.start;
+                    spans.push((at, width));
+                    aligns.push((
+                        at,
+                        if *align == 0 {
+                            width as u32
+                        } else {
+                            u32::from(*align)
+                        },
+                    ));
                     writes.push(u);
                     reached = true;
                 }
-                Some(Inst::Mzero { dst, size, .. }) if *dst == a as ValueId => {
-                    spans.push((accessed(off, 0, *size)?.start, *size));
+                Some(Inst::Mzero {
+                    dst, size, align, ..
+                }) if *dst == a as ValueId => {
+                    let at = accessed(off, 0, *size)?.start;
+                    spans.push((at, *size));
+                    aligns.push((at, (*align).min(8)));
                     writes.push(u);
                     reached = true;
                 }
@@ -708,6 +744,7 @@ fn plan_one(
         redirects,
         roots,
         spans,
+        aligns,
     })
 }
 
@@ -788,7 +825,7 @@ mod tests {
     #[test]
     fn a_temporary_written_before_its_copy_is_built_in_place() {
         let mut f = built_and_copied();
-        run_one(&mut f);
+        run_one(&mut f, false);
         assert!(matches!(
             f.insts[3],
             Inst::Store {
@@ -806,6 +843,24 @@ mod tests {
             }
         ));
         assert!(matches!(f.insts[6], Inst::Copy { value: 0, .. }));
+    }
+
+    /// Under `-mstrict-align` a write keeps its width only where the destination, as aligned
+    /// as the copy says, has room for it.
+    #[test]
+    fn a_destination_of_a_lower_alignment_keeps_the_temporary() {
+        for (align, kept) in [(8, false), (4, true), (1, true)] {
+            for strict_align in [false, true] {
+                let mut f = built_and_copied();
+                let Inst::Mcpy { align: a, .. } = &mut f.insts[6] else {
+                    unreachable!("the copy");
+                };
+                *a = align;
+                run_one(&mut f, strict_align);
+                let copies = matches!(f.insts[6], Inst::Mcpy { .. });
+                assert_eq!(copies, kept && strict_align, "{align} {strict_align}");
+            }
+        }
     }
 
     /// A load in the window may read the destination, which the moved
@@ -835,7 +890,7 @@ mod tests {
         f.inst_src.push(crate::badc_codegen::ir::InstSrc::default());
         f.f32_values.push(false);
         let before = shape(&f);
-        run_one(&mut f);
+        run_one(&mut f, false);
         assert_eq!(shape(&f), before, "the load bars the rewrite");
     }
 
@@ -849,7 +904,7 @@ mod tests {
         };
         *size = 8;
         let before = shape(&f);
-        run_one(&mut f);
+        run_one(&mut f, false);
         assert_eq!(shape(&f), before);
     }
 
@@ -871,7 +926,7 @@ mod tests {
         f.inst_src.push(crate::badc_codegen::ir::InstSrc::default());
         f.f32_values.push(false);
         let before = shape(&f);
-        run_one(&mut f);
+        run_one(&mut f, false);
         assert_eq!(shape(&f), before);
     }
 
@@ -913,7 +968,7 @@ mod tests {
             });
             dests.push((i, dst.unwrap_or(0)));
         }
-        run_one(&mut f);
+        run_one(&mut f, false);
         dests
             .into_iter()
             .map(
@@ -1045,7 +1100,7 @@ mod tests {
     fn a_destination_set_after_the_writes_is_named_at_the_base() {
         let mut f = filled_then_copied(Inst::ImmData(40));
         f.extern_imm_data_refs = alloc::vec![(3, 5)];
-        run_one(&mut f);
+        run_one(&mut f, false);
         assert!(matches!(f.insts[1], Inst::ImmData(40)), "{:?}", shape(&f));
         assert!(matches!(f.insts[2], Inst::Mzero { dst: 1, .. }));
         assert!(matches!(f.insts[5], Inst::Copy { value: 3, .. }));
@@ -1060,7 +1115,7 @@ mod tests {
         let mut f = filled_then_copied(Inst::LocalAddr(-4));
         f.locals = 4;
         f.multi_cell_slots.push((-4, 2));
-        run_one(&mut f);
+        run_one(&mut f, false);
         assert!(matches!(f.insts[1], Inst::LocalAddr(-4)), "{:?}", shape(&f));
         assert!(matches!(f.insts[2], Inst::Mzero { dst: 1, .. }));
         assert!(matches!(f.insts[5], Inst::Copy { value: 3, .. }));
@@ -1076,7 +1131,7 @@ mod tests {
             rhs_imm: 8,
         });
         let before = shape(&f);
-        run_one(&mut f);
+        run_one(&mut f, false);
         assert_eq!(shape(&f), before);
     }
 
@@ -1127,7 +1182,7 @@ mod tests {
             2,
             alloc::vec![(-2, 2)],
         );
-        run_one(&mut f);
+        run_one(&mut f, false);
         assert!(matches!(f.insts[3], Inst::Mzero { dst: 0, .. }));
         assert!(matches!(
             f.insts[4],
@@ -1156,7 +1211,7 @@ mod tests {
             void to_global(long v) { struct T t[1] = {{ 0, v }}; g = t[0]; }\n";
         let mut f = walked(src, "to_global");
         crate::badc_codegen::ssa::mem2reg::run(&mut f);
-        run_one(&mut f);
+        run_one(&mut f, false);
         assert!(
             !f.insts.iter().any(|i| matches!(i, Inst::Mcpy { .. })),
             "{:?}",
@@ -1218,7 +1273,7 @@ mod tests {
             4,
             alloc::vec![(-2, 2), (-4, 2)],
         );
-        run_one(&mut f);
+        run_one(&mut f, false);
         assert!(matches!(f.insts[0], Inst::LocalAddr(-4)), "{:?}", shape(&f));
         assert!(matches!(
             f.insts[1],

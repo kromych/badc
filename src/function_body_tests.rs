@@ -318,6 +318,7 @@ fn ast_reachability_keeps_what_the_unpruned_walk_keeps() {
                 target,
                 optimize,
                 jump_tables: true,
+                strict_align: false,
             };
             let (funcs, failed) = program.bodies.lower(&program, opts, &every);
             let unwalked = failed.iter().map(|&(pc, _)| pc).collect();

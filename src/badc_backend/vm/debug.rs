@@ -579,7 +579,7 @@ impl<H: Host, Runtime> VmDebugger<H, Runtime> {
         let mut dbg = Self {
             runtime: core::marker::PhantomData,
             launch: linked.launch,
-            options: RunOptions::default(),
+            options: linked.options,
             host,
             binding_names: linked.binding_names,
             ssa_funcs: linked.funcs,

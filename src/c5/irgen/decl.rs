@@ -292,7 +292,7 @@ impl<'a> Walker<'a> {
                 let v = self.walk_copy_operand(b, *init_id)?;
                 if self.wide_ld(ty) {
                     let dst = b.local_addr(slot);
-                    self.ld_copy(b, dst, v);
+                    self.ld_copy(b, dst, v, 0);
                     return Ok(());
                 }
                 // C99 6.7.8p13: a struct-value initializer copies the
@@ -483,7 +483,8 @@ impl<'a> Walker<'a> {
                     // than storing it as a scalar.
                     let vol = is_volatile_ty(elem.ty) || is_volatile_ty(ty);
                     if self.wide_ld(elem.ty) {
-                        self.ld_copy(b, addr, v);
+                        let align = access_align(offset_align(SLOT_ALIGN, elem.offset), 8);
+                        self.ld_copy(b, addr, v, align);
                         continue;
                     }
                     if is_struct_value_ty(elem.ty) {

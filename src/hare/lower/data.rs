@@ -957,6 +957,7 @@ fn table_section(target: Target, table: &str) -> String {
 fn empty_program(target: Target) -> Program {
     Program {
         target,
+        strict_align: false,
         data: Vec::new(),
         file_asm: Vec::new(),
         asm_weak_names: Vec::new(),

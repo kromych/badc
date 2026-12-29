@@ -83,7 +83,7 @@ fn ent_pc=3 n_params=3 variadic=false locals=0
     v9   Imm(0)                                           -> -
     v10  BinopI { op=add, lhs=v0, rhs_imm=1 }             -> -
     v11  Imm(0)                                           -> -
-    v12  Store { addr=v0, disp=1, value=v4, kind=I32, align=1 } -> -
+    v12  Store { addr=v0, disp=1, value=v4, kind=I32 }    -> -
     v13  Imm(0)                                           -> -
     v14  Imm(0)                                           -> -
     v15  Copy { value=v0, fp=false }                      -> -
@@ -102,11 +102,11 @@ fn ent_pc=4 n_params=3 variadic=false locals=0
     v5   Imm(0)                                           -> -
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
-    v8   Store { addr=v0, disp=0, value=v2, kind=I16, align=1 } -> -
+    v8   Store { addr=v0, disp=0, value=v2, kind=I16 }    -> -
     v9   Imm(0)                                           -> -
     v10  BinopI { op=add, lhs=v0, rhs_imm=2 }             -> -
     v11  Imm(0)                                           -> -
-    v12  Store { addr=v0, disp=2, value=v4, kind=I32, align=1 } -> -
+    v12  Store { addr=v0, disp=2, value=v4, kind=I32 }    -> -
     v13  Imm(0)                                           -> -
     v14  Imm(0)                                           -> -
     v15  Copy { value=v0, fp=false }                      -> -

@@ -56,6 +56,7 @@ impl VmUnit {
     pub(super) fn lift(
         mut program: Program,
         is_user: bool,
+        strict_align: bool,
         host_supplies: &dyn Fn(&str) -> bool,
     ) -> Result<Self, C5Error> {
         use crate::badc_codegen::ssa::shadow;
@@ -69,7 +70,13 @@ impl VmUnit {
             .filter(|(_, name)| weak.contains(name.as_str()))
             .map(|(&pc, _)| pc)
             .collect();
-        let mut funcs = shadow::produce_ssa_funcs(&program, program.target, false, true)?;
+        let options = crate::badc_codegen::ssa::bodies::BodyOptions {
+            target: program.target,
+            optimize: false,
+            jump_tables: true,
+            strict_align,
+        };
+        let mut funcs = shadow::produce_ssa_funcs_with(&program, options)?;
         // TODO: structured exception handling under the interpreter.
         if let Some(f) = funcs.iter().find(|f| f.has_seh()) {
             return Err(crate::badc_codegen::error::C5Error::hard(
@@ -289,27 +296,34 @@ pub(super) fn units(
     sources: Sources<'_>,
     host_supplies: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<VmUnit>, C5Error> {
+    let strict_align = program.strict_align;
     #[cfg(feature = "linker")]
     if let Some(sources) = sources {
         let joined = sources.joined_units(&program)?;
         let units = (joined.unwrap_or_else(|| alloc::vec![program]).into_iter())
             .enumerate()
             .map(|(i, p)| {
-                let mut unit = VmUnit::lift(p, true, host_supplies)?;
+                let mut unit = VmUnit::lift(p, true, strict_align, host_supplies)?;
                 unit.place = crate::badc_backend::joined::link_position(i, sources.ahead());
                 Ok(unit)
             })
             .collect::<Result<_, C5Error>>()?;
-        return pull_members(units, sources, host_supplies);
+        return pull_members(units, sources, strict_align, host_supplies);
     }
     let _ = sources;
-    Ok(alloc::vec![VmUnit::lift(program, true, host_supplies)?])
+    Ok(alloc::vec![VmUnit::lift(
+        program,
+        true,
+        strict_align,
+        host_supplies
+    )?])
 }
 
 #[cfg(feature = "linker")]
 fn pull_members(
     mut units: Vec<VmUnit>,
     sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,
+    strict_align: bool,
     host_supplies: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<VmUnit>, C5Error> {
     let mut defined: BTreeSet<String> = BTreeSet::new();
@@ -325,7 +339,7 @@ fn pull_members(
     }
     let members = sources.interp_members()?;
     crate::badc_backend::linker::on_demand::select(members, &mut defined, &mut undefined, |m| {
-        let mut unit = VmUnit::lift(m.program.clone(), false, host_supplies)?;
+        let mut unit = VmUnit::lift(m.program.clone(), false, strict_align, host_supplies)?;
         unit.place = units.len();
         let refs = unit.undefined(host_supplies).into_iter().collect();
         units.push(unit);

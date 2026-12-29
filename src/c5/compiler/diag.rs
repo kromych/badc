@@ -152,7 +152,7 @@ impl Compiler {
             let t = if depth == 1 {
                 self.quals.unqualified_version_ty(t)
             } else {
-                t
+                self.quals.without_aligns(t)
             };
             without_volatile_bit(t)
         };

@@ -76,6 +76,7 @@ impl Memory {
             free_blocks: alloc::collections::BTreeMap::new(),
             next_alloc_id: 1,
             track_pointers: false,
+            check_align: false,
             stdio: 0,
             target,
             fp: FpEnv::new(target),
@@ -256,6 +257,51 @@ impl Memory {
         let start = a.start;
         self.bytes[start..start + size].fill(0);
         Some(start)
+    }
+
+    /// Check the address of a load or a store of `width` bytes that records the alignment
+    /// `align`, where zero stands for all of its bytes.
+    pub(super) fn check_access_align(
+        &self,
+        addr: usize,
+        width: usize,
+        align: u8,
+        kind: AccessKind,
+    ) -> Result<(), C5Error> {
+        let unit = if align == 0 { width } else { align as usize };
+        self.check_align_of(addr, width, unit.min(16), kind)
+    }
+
+    /// Check the address of a block of `size` bytes with the alignment `align`, which a
+    /// copy reaches in units of at most 8 bytes.
+    pub(super) fn check_block_align(
+        &self,
+        addr: usize,
+        size: usize,
+        align: u32,
+        kind: AccessKind,
+    ) -> Result<(), C5Error> {
+        if size == 0 {
+            return Ok(());
+        }
+        let unit = (align.max(1) as usize).min(1 << size.ilog2()).min(8);
+        self.check_align_of(addr, size, unit, kind)
+    }
+
+    fn check_align_of(
+        &self,
+        addr: usize,
+        size: usize,
+        unit: usize,
+        kind: AccessKind,
+    ) -> Result<(), C5Error> {
+        if !self.check_align || addr.is_multiple_of(unit) {
+            return Ok(());
+        }
+        Err(C5Error::Runtime(format!(
+            "misaligned access: {} of {size} bytes at 0x{addr:x}, which is not a multiple of {unit}",
+            kind.label()
+        )))
     }
 
     /// Validate a `[addr, addr+len)` access. C99 doesn't pin

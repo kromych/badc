@@ -1138,12 +1138,24 @@ impl Compiler {
         crate::badc_codegen::types::atomic_layout(size, align, self.target, self.freestanding)
     }
 
+    /// The alignment of a member of type `ty` that nothing else asks for. A
+    /// type name lowers it in GNU's layout, and not in Microsoft's.
+    pub(super) fn member_align_of(&self, ty: i64) -> usize {
+        match self.target.ms_layout() {
+            true => self.align_of_type(self.quals.naturally_aligned(ty)),
+            false => self.align_of_type(ty),
+        }
+    }
+
     /// Natural alignment (in bytes) for a value of the given `ty`.
     /// Mirrors the C alignment rule: the value lives on a boundary
     /// equal to its size for scalars (`char` = 1, `int` = 4,
     /// `long` / pointer = 8). Struct values inherit the max
     /// alignment of their fields, capped at `MAX_STATIC_ALIGN`.
     pub(super) fn align_of_type(&self, ty: i64) -> usize {
+        if let Some(align) = self.quals.lowered_align(ty) {
+            return align as usize;
+        }
         if self.quals.is_atomic_object_ty(ty) {
             return self.atomic_layout_of(ty).align;
         }
@@ -1195,7 +1207,7 @@ impl Compiler {
                 return natural;
             }
         }
-        self.align_of_type(ty)
+        self.align_of_type(self.quals.naturally_aligned(ty))
     }
 
     /// C99 6.2.5p20 lays array elements contiguously, so an element type

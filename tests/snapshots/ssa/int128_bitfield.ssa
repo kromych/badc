@@ -2361,7 +2361,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v2313 Imm(0)                                           -> -
     v2314 ImmData(48)                                      -> -
     v2315 BinopI { op=add, lhs=v2314, rhs_imm=1 }          -> -
-    v2316 Load { addr=v2314, disp=1, kind=U32, align=1 pc_rel } -> x0
+    v2316 Load { addr=v2314, disp=1, kind=U32 pc_rel }     -> x0
     v2317 BinopI { op=add, lhs=v2314, rhs_imm=5 }          -> -
     v2318 Load { addr=v2314, disp=5, kind=U8 pc_rel }      -> x1
     v2319 BinopI { op=shl, lhs=v2318, rhs_imm=32 }         -> x1

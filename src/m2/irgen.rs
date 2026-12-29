@@ -1334,6 +1334,7 @@ impl<'a> ModuleIrGen<'a> {
         }
         let mut program = Program {
             target: self.target,
+            strict_align: false,
             data: self.data,
             file_asm: Vec::new(),
             asm_weak_names: Vec::new(),

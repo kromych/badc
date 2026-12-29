@@ -84,6 +84,15 @@ limit or allocation fails, it returns `(size_t)-1` and leaves memory intact.
 The program stops at the first report. Native images and `--jit` make none of
 these checks.
 
+### Alignment check
+
+`-mstrict-align` has the interpreter report a load, a store, or a copy at an
+address that is less aligned than the access relies on, as `misaligned access`
+with its size. With this option a native image reaches an object that is less
+aligned than its type, such as a member of a packed structure, in parts that
+its place is aligned for, so a report means either an error of badc or a
+pointer that the program has converted to a type with a higher alignment.
+
 `--trace` prints each SSA instruction the interpreter executes to stderr, one
 line each: the function, the block, the value number, and the instruction
 (`main b0 v1 Imm(0)`). The program's own output stays on stdout.

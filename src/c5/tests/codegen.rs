@@ -21261,7 +21261,7 @@ fn a_block_typedef_leaves_the_outer_convention_after_its_block() {
 
 /// A member of an aggregate nested in a packed one, or of an element of a
 /// packed one's array, is only as aligned as the packed aggregate: each such
-/// load records the one-byte bound.
+/// load records the one-byte bound under `-mstrict-align`.
 #[test]
 fn a_member_reached_through_a_packed_aggregate_records_its_alignment() {
     use crate::badc_codegen::ir::{Inst, LoadKind};
@@ -21276,13 +21276,14 @@ fn a_member_reached_through_a_packed_aggregate_records_its_alignment() {
     let program = crate::Compiler::new(src.to_string())
         .compile()
         .expect("compile");
-    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(
-        &program,
-        crate::Target::host(),
-        true,
-        true,
-    )
-    .expect("ssa");
+    let options = crate::badc_codegen::ssa::bodies::BodyOptions {
+        target: crate::Target::host(),
+        optimize: true,
+        jump_tables: true,
+        strict_align: true,
+    };
+    let funcs =
+        crate::badc_codegen::ssa::shadow::produce_ssa_funcs_with(&program, options).expect("ssa");
     let f = funcs.iter().find(|f| f.name == "f").expect("f");
     let aligns: Vec<u8> = (f.insts.iter())
         .filter_map(|i| match i {

@@ -102,20 +102,27 @@ impl<'a> Walker<'a> {
         // C99 6.3.2.1p3 with the address-as-value rule: an array
         // lvalue or a struct value is consumed as its address, so both
         // take the lvalue path and emit no load.
-        let address_only = array_size != 0 || is_struct_value_ty(ty) || self.wide_ld(ty);
-        if address_only {
-            if class == Token::Loc as i64 {
-                return Ok(b.local_addr(val));
+        let wide_ld = array_size == 0 && self.wide_ld(ty);
+        if array_size != 0 || is_struct_value_ty(ty) || wide_ld {
+            let addr = if class == Token::Loc as i64 {
+                Some(b.local_addr(val))
             } else if let Some(addr) = glo_addr {
-                return Ok(match addr {
+                Some(match addr {
                     GloAddr::Extern => b.imm_data_extern(_sym),
                     GloAddr::Resolved(off) => b.imm_data(off),
-                });
+                })
             } else if class == Token::Glo as i64 && is_thread_local {
-                return Ok(match self.live_tls_addr(id, _sym, val) {
+                Some(match self.live_tls_addr(id, _sym, val) {
                     GloAddr::Extern => b.tls_addr_extern(_sym),
                     GloAddr::Resolved(off) => b.tls_addr(off),
-                });
+                })
+            } else {
+                None
+            };
+            match addr {
+                Some(addr) if wide_ld => return self.read_wide_ld(b, id, addr, ty),
+                Some(addr) => return Ok(addr),
+                None => {}
             }
         }
         let seg = self.access_seg(id, ty)?;
@@ -137,7 +144,8 @@ impl<'a> Walker<'a> {
                 GloAddr::Resolved(off) => b.imm_data(off),
             };
             let kind = load_kind_for(ty, self.target);
-            Ok(load_place(b, addr_v, kind, seg, vol, 0))
+            let align = self.lvalue_align(id, u32::from(kind.bytes()));
+            Ok(load_place(b, addr_v, kind, seg, vol, align))
         } else if class == Token::Glo as i64 && is_thread_local {
             // Thread-local addressing names its own segment on x86, and
             // a further named address space cannot combine with it.
@@ -152,7 +160,8 @@ impl<'a> Walker<'a> {
                 GloAddr::Resolved(off) => b.tls_addr(off),
             };
             let kind = load_kind_for(ty, self.target);
-            Ok(b.load_vol(addr, kind, vol))
+            let align = self.lvalue_align(id, u32::from(kind.bytes()));
+            Ok(b.load_at(addr, kind, vol, align))
         } else if let Some(index) = bound_later(self.symbols, _sym, class) {
             Ok(b.imm_ext_code(index))
         } else if class == Token::Fun as i64 {

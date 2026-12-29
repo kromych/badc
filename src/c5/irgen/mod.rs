@@ -333,9 +333,9 @@ struct Walker<'a> {
     /// [`Self::expected_truth`] of the expressions asked so far: an operand
     /// of a chain is asked for again at each operator after it.
     truths: core::cell::RefCell<crate::hash::HashMap<ExprId, Option<bool>>>,
-    /// [`Self::object_align`] and [`Self::expr_is_volatile`] of the member
-    /// and element expressions asked so far.
-    aligns: core::cell::RefCell<crate::hash::HashMap<ExprId, Option<u32>>>,
+    /// [`Self::place_align`] and [`Self::expr_is_volatile`] of the parts of
+    /// objects asked so far.
+    aligns: core::cell::RefCell<crate::hash::HashMap<ExprId, u32>>,
     volatiles: core::cell::RefCell<crate::hash::HashMap<ExprId, bool>>,
     /// True when the declared return type is a struct returned through
     /// the c5 out-pointer convention, where `return s;` copies the
@@ -371,6 +371,8 @@ struct Walker<'a> {
     /// `-fno-jump-tables`, which leaves every switch on the compare
     /// tree so the dispatch takes no indirect branch.
     jump_tables: bool,
+    /// `-mstrict-align`: an access records an alignment that is lower than its natural one.
+    strict_align: bool,
     named_refs: NamedRefs,
     /// `-ffreestanding`: the layout of an `_Atomic` object.
     freestanding: bool,

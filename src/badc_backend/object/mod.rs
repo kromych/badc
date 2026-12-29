@@ -1038,6 +1038,7 @@ pub(crate) mod test_support {
     pub(crate) fn empty_program() -> Program {
         Program {
             target: Target::host(),
+            strict_align: false,
             data: Vec::new(),
             file_asm: Vec::new(),
             asm_weak_names: Vec::new(),

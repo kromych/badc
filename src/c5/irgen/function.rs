@@ -4,6 +4,7 @@
 use super::access::{load_kind_for, seg_copy_bytes, store_kind_for};
 use super::types::{arg_width, is_floating_scalar, sve_kind_of};
 use super::*;
+use crate::badc_codegen::ssa::bodies::BodyOptions;
 use crate::badc_codegen::target::CallConv;
 use crate::badc_codegen::types::StructDef;
 use crate::badc_codegen::{ArgAgg, CallPlan};
@@ -21,13 +22,17 @@ pub(crate) fn walk_function(
     symbols: &[Symbol],
     structs: &[StructDef],
     quals: &crate::badc_codegen::types::QualifierTable,
-    target: Target,
-    optimize: bool,
-    jump_tables: bool,
+    options: BodyOptions,
     named_refs: crate::badc_codegen::NamedRefs,
     freestanding: bool,
     (x86, no_fp_regs, wasm_simd128): (crate::badc_codegen::X86Features, bool, bool),
 ) -> Result<(FunctionSsa, alloc::vec::Vec<FunctionSsa>), WalkError> {
+    let BodyOptions {
+        target,
+        optimize,
+        jump_tables,
+        strict_align,
+    } = options;
     let ast = &fun.ast;
     // C99 6.8: the frame holds the declared locals, alloca and VLA
     // storage being carved from the stack at runtime. With alloca the
@@ -97,6 +102,7 @@ pub(crate) fn walk_function(
         naked: fun.is_naked,
         optimize,
         jump_tables,
+        strict_align,
         named_refs,
         freestanding,
         x86,

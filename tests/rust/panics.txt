@@ -740,3 +740,137 @@ fn main() {
 -- prints
 4 true true true
 true
+== the place of a panic in the library is that of the call
+#![allow(warnings)]
+use std::alloc::Layout;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::hint::black_box as bb;
+use std::num::NonZero;
+use std::panic::{self, AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+use std::sync::{Mutex, Once};
+use std::time::Duration;
+
+/// The line of the last panic, if it is in this file.
+static LAST: Mutex<Option<u32>> = Mutex::new(None);
+
+macro_rules! calls {
+    ($($call:expr;)*) => { [$(|| drop($call)),*] };
+}
+
+fn main() {
+    let file = file!();
+    panic::set_hook(Box::new(move |info| {
+        let place = info.location().unwrap();
+        *LAST.lock().unwrap() = (place.file() == file).then_some(place.line());
+    }));
+    let first = line!() + 2;
+    let calls: &[fn()] = &calls! {
+        [1u8].chunks(bb(0));
+        [1u8].chunks_exact(bb(0));
+        [1u8].chunks_mut(bb(0));
+        [1u8].chunks_exact_mut(bb(0));
+        [1u8].rchunks(bb(0));
+        [1u8].rchunks_exact(bb(0));
+        [1u8].rchunks_mut(bb(0));
+        [1u8].windows(bb(0));
+        [1u8].split_at(bb(2));
+        [1u8].split_at_mut(bb(2));
+        [1u8, 2].swap(bb(0), bb(2));
+        [1u8, 2].copy_from_slice(&[1u8; 3][..bb(3)]);
+        [1u8, 2].clone_from_slice(&[1u8; 3][..bb(3)]);
+        [1u8, 2].swap_with_slice(&mut [1u8; 3][..bb(3)]);
+        [1u8, 2].copy_within(bb(1)..bb(3), 0);
+        [1u8, 2][bb(1)..bb(3)].len();
+        [1u8, 2][bb(2)..bb(1)].len();
+        [1u8, 2][bb(3)..].len();
+        [1u8, 2][..=bb(2)].len();
+        [1u8, 2][..=bb(usize::MAX)].len();
+        [1u8, 2][bb(2)];
+        "héllo"[bb(2)..].len();
+        "abc"[bb(2)..bb(1)].len();
+        "abc"[bb(9)..].len();
+        String::from("héllo").insert(bb(2), 'x');
+        String::from("héllo").insert_str(bb(2), "x");
+        String::from("héllo").remove(bb(9));
+        String::from("héllo").truncate(bb(2));
+        String::from("héllo").split_off(bb(2));
+        String::from("héllo").drain(bb(2)..).count();
+        String::from("héllo").replace_range(bb(2).., "");
+        vec![1u8].remove(bb(1));
+        vec![1u8].insert(bb(2), 1);
+        vec![1u8].split_off(bb(2));
+        vec![1u8][bb(1)];
+        vec![1u8][bb(1)..bb(9)].len();
+        VecDeque::from([1u8])[bb(1)];
+        HashMap::<u8, u8>::new()[&1];
+        BTreeMap::<u8, u8>::new()[&1];
+        { let c = RefCell::new(1u8); let _a = c.borrow_mut(); let _ = c.borrow(); };
+        { let c = RefCell::new(1u8); let _a = c.borrow(); let _ = c.borrow_mut(); };
+        { let c = RefCell::new(1u8); let _a = c.borrow(); c.replace(2); };
+        { let c = RefCell::new(1u8); let _a = c.borrow_mut(); let _ = c.clone(); };
+        { let c = RefCell::new(1u8); let _a = c.borrow(); c.replace_with(|x| *x); };
+        Duration::MAX / bb(0);
+        { let mut d = Duration::MAX; d /= bb(0); };
+        None::<u8>.unwrap();
+        None::<u8>.expect("x");
+        Err::<u8, u8>(1).unwrap();
+        Err::<u8, u8>(1).expect("x");
+        Ok::<u8, u8>(1).unwrap_err();
+        Ok::<u8, u8>(1).expect_err("x");
+        bb(1u8).div_euclid(bb(0));
+        bb(1i8).rem_euclid(bb(0));
+        bb(i8::MIN).div_euclid(bb(-1));
+        bb(1u8).div_ceil(bb(0));
+        bb(0u8).ilog2();
+        bb(0u8).ilog10();
+        bb(1u8).ilog(bb(1));
+        bb(-1i8).isqrt();
+        bb(1u8).wrapping_div(bb(0));
+        bb(1u8).overflowing_rem(bb(0));
+        bb(1u8).saturating_div(bb(0));
+        bb(1u8).checked_div(bb(0)).unwrap();
+        bb(1u8) / bb(0);
+        bb(1i8) % bb(0);
+        bb(i32::MIN) / bb(-1);
+        bb(255u8).strict_add(bb(1));
+        bb(0u8).strict_sub(bb(1));
+        bb(128u8).strict_mul(bb(2));
+        bb(2u8).strict_pow(bb(9));
+        bb(1u8).strict_shl(bb(8));
+        bb(i8::MIN).strict_neg();
+        bb(i8::MIN).strict_abs();
+        bb(1u8).strict_div(bb(0));
+        bb(1u8).clamp(bb(2), bb(1));
+        char::from_u32(bb(0xD800)).unwrap();
+        NonZero::new(bb(0u8)).unwrap();
+        [1u8, 2].iter().map(|x| x / bb(0)).sum::<u8>();
+        Rc::new(1u8).clone().checked_sub(2).unwrap();
+        Layout::from_size_align(1, bb(3)).unwrap();
+        Box::<[u8]>::from(&[1u8][..])[bb(1)];
+        <[u8; 2]>::try_from(&[1u8, 2, 3][..bb(3)]).unwrap();
+        std::array::from_fn::<u8, 3, _>(|i| [1u8, 2][i]);
+        [[1u8; 4]].concat().chunks(bb(0)).count();
+        bb("x").parse::<u8>().unwrap();
+        std::mem::take(&mut None::<u8>).unwrap();
+    };
+    for (line, call) in (first..).zip(calls) {
+        *LAST.lock().unwrap() = None;
+        let panicked = catch_unwind(AssertUnwindSafe(call)).is_err();
+        let place = *LAST.lock().unwrap();
+        if !panicked || place != Some(line) {
+            println!("call {}: {panicked} {place:?}", line - first);
+        }
+    }
+    println!("{} calls", calls.len());
+    // The first panic makes later calls panic.
+    let once = Once::new();
+    let _ = catch_unwind(AssertUnwindSafe(|| once.call_once(|| panic!())));
+    let _ = catch_unwind(AssertUnwindSafe(|| once.call_once(|| {})));
+    println!("{}", *LAST.lock().unwrap() == Some(line!() - 1));
+}
+-- wasm lacks unwinding
+-- prints
+87 calls
+true

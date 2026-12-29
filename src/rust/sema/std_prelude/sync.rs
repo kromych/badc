@@ -646,6 +646,7 @@ pub(crate) mod __sync {
                 self.run(true, |is_poisoned| f(&state(is_poisoned)));
             }
         }
+        #[track_caller]
         fn run(&self, ignores_poison: bool, f: impl FnOnce(bool)) {
             let mut f = Some(f);
             self.0.call(ignores_poison, &mut |is_poisoned| {

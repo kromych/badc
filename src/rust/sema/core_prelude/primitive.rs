@@ -639,7 +639,6 @@ mod __primitive {
                 {
                     unsafe { crate::ptr::copy_nonoverlapping(self, dest, count) }
                 }
-                #[track_caller]
                 pub fn align_offset(self, align: usize) -> usize
                 where
                     T: Sized,

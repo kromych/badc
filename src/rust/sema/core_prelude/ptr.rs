@@ -689,7 +689,6 @@ pub mod ptr {
                 unsafe { ptr::swap(self.as_ptr(), with.as_ptr()) }
             }
             #[inline]
-            #[track_caller]
             pub fn align_offset(self, align: usize) -> usize
             where
                 T: Sized,

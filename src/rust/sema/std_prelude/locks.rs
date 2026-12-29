@@ -367,6 +367,7 @@ pub(crate) mod __lock {
         /// Calls `f` unless it is done. The argument of `f` tells whether an earlier call has
         /// panicked. If the result is `false` the state is that after a panic.
         #[cold]
+        #[track_caller]
         pub fn call(&self, ignores_poison: bool, f: &mut dyn FnMut(bool) -> bool) {
             loop {
                 let state = self.0.load(Acquire);
@@ -390,6 +391,7 @@ pub(crate) mod __lock {
     }
 
     #[cold]
+    #[track_caller]
     fn poisoned() -> ! {
         panic!("Once instance has previously been poisoned")
     }

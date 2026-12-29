@@ -1107,7 +1107,7 @@ class Peers:
     def other(self) -> str:
         return self.rnd.choice([
             "null", "undefined", "error.Gone", "error.Third", "@as(Bad, error.Gone)", "@as(Worse, error.Other)",
-            ".a", ".b", "En.a", "Un{ .a = 1 }", "true", "S{}", "{}", "u8", ".{ 1, 2 }", ".{ @as(u8, 1), 2 }",
+            ".a", ".b", "En.a", "Un{ .a = 1 }", "true", "S{}", "{}", "u8", ".{}", ".{ 1, 2 }", ".{ @as(u8, 1), 2 }",
             self.variable("struct { u8, i16 }", ".{ 1, 2 }"), "@as([2]u8, .{ 1, 2 })", "@as([2]u16, .{ 1, 2 })",
             "@as(@Vector(2, u8), .{ 1, 2 })", self.variable("@Vector(2, u16)", ".{ 1, 2 }"), "@as([2:0]u8, .{ 1, 2 })"])
 

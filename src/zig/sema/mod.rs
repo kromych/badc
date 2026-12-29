@@ -947,7 +947,7 @@ impl Sema {
             .collect();
         let mut sinfo = StructInfo {
             name: match names.is_empty() {
-                true => String::from("struct {}"),
+                true => String::from("@TypeOf(.{})"),
                 false => format!("struct {{ {} }}", names.join(", ")),
             },
             layout: ContainerLayout::Auto,

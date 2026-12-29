@@ -15835,6 +15835,63 @@ pub fn main() u8 {
     run_zig_both(src, 0);
 }
 
+/// A block, an `if`, a loop, or a `switch` that is a statement ends at its
+/// last brace: a `(` after it begins the next statement.
+#[test]
+fn a_statement_ends_at_its_last_brace() {
+    let src = r#"
+const S = struct { n: u8 = 0 };
+var a: S = .{};
+var b: S = .{};
+var o: ?S = .{};
+fn steps(k: u8) u8 {
+    var n: u8 = 0;
+    if (k == 0) { n += 1; }
+    (if (k == 1) a else b).n += 1;
+    if (k == 0) { n += 1; } else { n += 2; }
+    (o orelse return 99).n += 1;
+    if (k == 9) n += 1 else switch (k) { 0 => n += 4, else => n += 8 }
+    (a).n += 1;
+    switch (k) { 0 => {}, else => n += 1 }
+    (a).n += 1;
+    while (n < 3) { n += 1; }
+    (b).n += 1;
+    for (0..2) |_| { n += 1; }
+    (b.n) += 1;
+    for (0..2) |_| { n += 1; } else switch (k) { else => n += 1 }
+    (b).n += 1;
+    { n += 1; }
+    (b).n += 1;
+    done: { if (k == 2) break :done; n += 1; }
+    (&b).n += 1;
+    again: switch (k) { 7 => continue :again 8, else => n += 1 }
+    (&b).*.n += 1;
+    defer { n += 1; }
+    (b).n += 1;
+    inline for (0..2) |_| { n += 1; }
+    (b).n += 1;
+    const v = switch (k) { 0 => a, else => b }.n + (blk: { break :blk n; });
+    return v;
+}
+pub fn main() u8 {
+    if (comptime check()) return 1;
+    const x = steps(0);
+    const y = steps(1);
+    if (a.n != 5 or b.n != 17 or o.?.n != 2) return 2;
+    return x ^ y;
+}
+fn check() bool {
+    var c: S = .{};
+    if (c.n == 0) { c.n = 1; }
+    (c).n += 1;
+    switch (c.n) { else => {} }
+    (c).n += 1;
+    return c.n != 3;
+}
+"#;
+    run_zig_both(src, 52);
+}
+
 /// AstGen takes the operand of a store, `&`, a pointer capture, and a method
 /// call by reference: a comptime one, too, is evaluated once, in the order it
 /// is written, and gives the place that its branches, `try`, or `catch` select.

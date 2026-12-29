@@ -673,7 +673,8 @@ impl Machine<'_> {
             HirExprKind::Unary {
                 op: UnaryOp::Deref,
                 expr,
-            } => {
+            }
+            | HirExprKind::PtrRead { src: expr, .. } => {
                 let pointer = self.expr(expr)?;
                 self.behind(&pointer, e.ty, e.span)?
             }
@@ -871,6 +872,10 @@ impl Machine<'_> {
             | HirExprKind::Index { .. }
             | HirExprKind::Unary {
                 op: UnaryOp::Deref, ..
+            }
+            | HirExprKind::PtrRead {
+                how: ReadBy::Unaligned,
+                ..
             } => {
                 let place = self.place(e, false)?;
                 let value = self.load(place.address, size, e.span)?;
@@ -1107,7 +1112,10 @@ impl Machine<'_> {
             HirExprKind::Atomic { .. } | HirExprKind::CompilerFence | HirExprKind::SpinLoop => {
                 return self.unsupported("atomic operations", e.span);
             }
-            HirExprKind::VolatileRead(_) => return self.unsupported("volatile reads", e.span),
+            HirExprKind::PtrRead {
+                how: ReadBy::Volatile,
+                ..
+            } => return self.unsupported("volatile reads", e.span),
             HirExprKind::MemoryPages(_) => return self.unsupported("the size of memory", e.span),
             HirExprKind::Await(_) => return self.unsupported("`.await`", e.span),
             HirExprKind::Catch(_) => return self.unsupported("`catch_unwind`", e.span),

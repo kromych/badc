@@ -255,6 +255,15 @@ pub enum WriteBy {
     Volatile,
 }
 
+/// How a value is read through a pointer, where `*pointer` would not do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadBy {
+    /// From any address.
+    Unaligned,
+    /// By accesses that all happen as written.
+    Volatile,
+}
+
 /// The name of a local, for debug information and messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalName {
@@ -1401,6 +1410,10 @@ impl HirExpr {
             | HirExprKind::Global(_)
             | HirExprKind::Unary {
                 op: UnaryOp::Deref, ..
+            }
+            | HirExprKind::PtrRead {
+                how: ReadBy::Unaligned,
+                ..
             } => Source::Place,
             HirExprKind::Move(_) => Source::Moved,
             HirExprKind::Value(_) => Source::Constant,
@@ -1413,6 +1426,18 @@ impl HirExpr {
             | HirExprKind::Extended(expr) => expr.source(types),
             HirExprKind::Block(block) => block.source(types),
             _ => Source::Own,
+        }
+    }
+
+    /// Whether the place can have less alignment than its type needs, as a part of a packed
+    /// struct or union.
+    pub fn is_packed(&self, types: &TypeTable) -> bool {
+        match &self.kind {
+            HirExprKind::Field { base, .. } | HirExprKind::UnionField { base, .. } => {
+                types.packed_align(base.ty).is_some() || base.is_packed(types)
+            }
+            HirExprKind::Index { base, .. } => base.is_packed(types),
+            _ => false,
         }
     }
 
@@ -1450,7 +1475,7 @@ impl HirExpr {
                 Some(tail) => tail.extent(types),
                 None => Extent::Whole,
             },
-            HirExprKind::UnionField { .. } => Extent::Unknown,
+            HirExprKind::PtrRead { .. } | HirExprKind::UnionField { .. } => Extent::Unknown,
             _ => Extent::Whole,
         }
     }
@@ -1753,8 +1778,11 @@ pub enum HirExprKind {
         val: Box<HirExpr>,
         how: WriteBy,
     },
-    /// The value that the pointer points to, read by accesses that all happen as written.
-    VolatileRead(Box<HirExpr>),
+    /// The value that the pointer `src` points to.
+    PtrRead {
+        src: Box<HirExpr>,
+        how: ReadBy,
+    },
     /// Hardware atomic access, RMW, CAS, fence, or spin-loop hint.
     Atomic {
         kind: Box<HirAtomic>,
@@ -1976,7 +2004,7 @@ macro_rules! each_part {
                     | K::UnionField { base: e, .. }
                     | K::ArrayToSlice { array_ptr: e, .. }
                     | K::DropDyn(e)
-                    | K::VolatileRead(e)
+                    | K::PtrRead { src: e, .. }
                     | K::SliceLen(e)
                     | K::SlicePtr(e)
                     | K::Discriminant(e)

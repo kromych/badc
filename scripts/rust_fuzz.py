@@ -101,6 +101,8 @@ class Topic:
     never: str = ""
     # Whether badc can accept what the reference rejects, where a more precise analysis does, too.
     is_precise: bool = False
+    # Whether the interpreter runs the programs, too, and checks the alignment of each access.
+    is_interpreted: bool = False
     # The options for badc and for the reference.
     badc: tuple[str, ...] = ()
     rustc: tuple[str, ...] = ()
@@ -264,16 +266,23 @@ class Check:
         return kept, why
 
     def compare_runs(self, want: tuple[int, list[str]], program: Program) -> Difference | None:
-        for level in ((), ("-O",), ("-O", "--rust-panic=abort")):
+        levels = [(), ("-O",), ("-O", "--rust-panic=abort")]
+        if self.topic.is_interpreted:
+            levels.insert(0, ("--interp", "-mstrict-align"))
+        for level in levels:
             name = " ".join(level) or "-O0"
+            is_interpreted = "--interp" in level
+            output = () if is_interpreted else ("-o", str(self.program))
             result = self.compilers.ours(
-                self.source, program.edition, *self.topic.badc, *level, "-o", str(self.program))
-            if result.returncode:
+                self.source, program.edition, *self.topic.badc, *level, *output)
+            if result.returncode != (want[0] if is_interpreted else 0):
                 return Difference(f"{name}: badc: {first_message(result)}", program)
             if "abort" in name and "catch_unwind" in program.text:
                 self.program.unlink(missing_ok=True)
                 break
-            status, got = self.compilers.output(self.program)
+            status, got = want[0], result.stdout.split("\n")
+            if not is_interpreted:
+                status, got = self.compilers.output(self.program)
             for i, (theirs, ours) in enumerate(zip(want[1], got)):
                 accepts = self.topic.accepts
                 if theirs != ours and not (accepts and accepts(want[1][:i], theirs, ours)):
@@ -7140,6 +7149,216 @@ def overlaps(rnd: random.Random) -> Program:
     assignments, reads and writes, calls, and results that read the place they go to: the bytes"""
     steps = [overlapping_step(rnd, f"step{i}") for i in range(30)]
     return Parts(OVERLAPS, [item for item, _ in steps], [call for _, call in steps])
+
+
+PACKED = """\
+#![allow(warnings)]
+use std::{fmt::Debug, hint::black_box, mem::{self, MaybeUninit}, ptr};
+#[derive(Clone, Copy, Debug, PartialEq)] struct In { x: u32, y: u64, z: u16 }
+#[derive(Clone, Copy, Debug, PartialEq)] enum E { A, B(u32), C { v: [u16; 5], w: u64 } }
+#[derive(Clone, Copy, Debug, PartialEq)] #[repr(u32)] enum Few { One = 1, Two }
+#[derive(Clone, Copy)] union U { a: u32, b: [u16; 5], c: f64 }
+#[derive(Clone, Copy, Debug, PartialEq)] #[repr(u128)] enum Wide { A = 1, B = 1 << 100, C }
+#[derive(Clone, Copy)] #[repr(C, packed)] union Loose { a: u32, b: [u16; 5], c: In }
+#[derive(Clone, Copy)] #[repr(C, packed)] struct Inner { a: u8, b: In, c: u8 }
+#[repr(C, packed)] struct Tail { a: u8, t: [u16] }
+fn tail(bytes: &'static [u8; 7]) -> &'static Tail {
+    unsafe { &*(ptr::slice_from_raw_parts(bytes.as_ptr(), 3) as *const Tail) }
+}
+impl In { fn sum(self) -> u64 { self.x as u64 + self.y + self.z as u64 } }
+trait Look { fn look(&self) -> u64; }
+impl Look for In { fn look(&self) -> u64 { self.y } }
+impl Look for u16 { fn look(&self) -> u64 { *self as u64 } }
+static ONE: In = In { x: 1, y: 2, z: 3 };
+fn inc(x: u32) -> u32 { x + 1 }
+fn dec(x: u32) -> u32 { x - 1 }
+fn show<T: Debug>(t: T) { println!("{t:?}"); }"""
+# The types of the fields: what shows a value `$` of the type, two values, and below statements
+# for a field `@`, where `@@` stands for the `@` of a pattern.
+PACKED_TYPES = """\
+u16 | $ | 258 | 7
+  @ ^= 5; show(@ as u8);
+u32 | $ | 5 | 70000
+  @ >>= 1;
+  match @ { 5 => show(1), 6..=99 => show(2), _ => show(3) }
+  @ = @.wrapping_mul(@);
+  show([1, 2, 3][@ as usize % 3]);
+  show(@ < 9);
+  show(@ == 5 && @ != 6);
+u64 | $ | 1 << 40 | 3
+  @ += 1; @ <<= 2;
+  show(@ as f32);
+  show(!@);
+  let r = 1..@; show(r.end);
+i128 | $ | -5 | 1 << 100
+  @ -= 1; @ *= 3;
+  show(-@);
+  show(@ < 0);
+  show(@ as i16);
+f32 | $ | 1.5 | -0.25
+  @ *= 3.0;
+  show(-@);
+  show(@ as i32);
+  show(@ < 0.0);
+  show(@.abs());
+f64 | $ | 2.5 | 1e10
+  @ /= 4.0;
+  @ = -@;
+  show(@ as u64);
+  show(@.max(3.0));
+  show(@ >= 2.5);
+char | $ | 'x' | '\\u{e4}'
+  show(@ as u32);
+  match @ { 'a'..='z' => show(1), _ => show(2) }
+  show(@.is_alphabetic());
+[u32; 5] | $ | [1, 2, 3, 4, 5] | [9; 5]
+  show(@[i]);
+  @[i] = 70;
+  @[i] ^= 3; @[1] = @[i];
+  let [a, .., b] = @; show((b, a));
+  for x in @ { show(x); }
+  if let [1, x, ..] = @ { show(x); }
+  @ = { let t = @; [t[4]; 5] };
+  let [_, t @@ .., b] = @; show((t, b));
+  show({ @ }.iter().sum::<u32>());
+[u64; 9] | $ | [4; 9] | [1, 2, 3, 4, 5, 6, 7, 8, 9]
+  show(@[8]); @[i] = 1;
+  let [.., x] = @; show(x);
+[[u16; 2]; 3] | $ | [[1, 2]; 3] | [[1, 2], [3, 4], [5, 6]]
+  show(@[i][1]); @[1] = @[i];
+  @[2][1] = 9;
+(u8, u64, u16) | $ | (1, 2, 3) | (4, 5, 6)
+  show(@.1); @.1 ^= 7;
+  let (a, b, c) = @; show((c, b, a));
+  if let (1, b, _) = @ { show(b); }
+  (@.0, @.1) = (8, 9);
+  let (.., c) = @; show(c);
+In | $ | In { x: 1, y: 2, z: 3 } | In { x: 4, y: 5, z: 6 }
+  show(@.y); @.x ^= 1;
+  show(@.sum());
+  let In { x, z, .. } = @; show((z, x));
+  @ = In { y: 9, ..@ };
+  show({ @ }.look());
+  @.z = @.x as u16;
+E | $ | E::C { v: [1, 2, 3, 4, 5], w: 6 } | E::B(7)
+  match @ { E::A => show(1), E::B(n) => show(n), E::C { v, w } => show((w, v)) }
+  if let E::C { w, .. } = @ { show(w); }
+  @ = E::A;
+  show(matches!(@, E::C { v: [1, ..], .. }));
+  let E::C { v: [a, .., b], w } = @ else { return }; show((a, b, w));
+Few | $ | Few::One | Few::Two
+  show(@ as u64);
+  match @ { Few::One => show(1), Few::Two => show(2) }
+Wide | $ | Wide::B | Wide::A
+  show(@ as u128);
+  match @ { Wide::A => show(1), Wide::B => show(2), Wide::C => show(3) }
+[E; 3] | $ | [E::A; 3] | [E::B(1), E::C { v: [1; 5], w: 2 }, E::B(3)]
+  show(@[i]); @[i] = E::A;
+  match @ { [E::B(a), .., E::B(b)] => show((a, b)), [_, E::C { w, .. }, _] => show(w), _ => show(0) }
+  if let E::B(n) = @[i] { show(n); }
+Option<u64> | $ | Some(5) | None
+  if let Some(x) = @ { show(x); }
+  show(@.map(|x| x * 2));
+  show(@.unwrap_or(9));
+  match @ { Some(x) if x > 3 => show(x), Some(_) => show(1), None => show(2) }
+  while let Some(x) = @ { show(x); @ = None; }
+  let x = (|| Some(@? + 1))(); show(x);
+Option<&'static In> | $ | Some(&ONE) | None
+  if let Some(x) = @ { show(x.y); }
+  show(@.map(|x| x.z));
+  match @ { Some(In { x, .. }) => show(x), None => show(&0) }
+Option<[u16; 7]> | $ | Some([3; 7]) | None
+  if let Some([a, .., b]) = @ { show((a, b)); }
+  show(@.unwrap_or([7; 7]));
+U | unsafe { $.a } | U { b: [2, 1, 3, 4, 5] } | U { b: [9; 5] }
+  unsafe { show(@.b[0]); @.b[1] = 7; }
+  @.c = -1.5; unsafe { show(@.c); }
+  unsafe { let U { b: [x, ..] } = @; show(x); }
+Loose | unsafe { $.a } | Loose { c: ONE } | Loose { c: In { x: 4, y: 1 << 40, z: 6 } }
+  unsafe { show({ @.b[1] }); @.b[i] = 7; show({ @.b[2] }); }
+  @.c = In { x: 1, y: 2, z: 3 }; unsafe { let Loose { c: In { z, .. } } = @; show(z); }
+&'static Tail | { $.t[1] } | tail(b"1234567") | tail(b"abcdefg")
+  show({ @.t[i] }); show(mem::size_of_val(@));
+  let Tail { t: [a, .., b], .. } = *@ else { return }; show((a, b));
+Inner | { $.b } | Inner { a: 1, b: ONE, c: 2 } | Inner { a: 3, b: In { x: 7, y: 8, z: 9 }, c: 4 }
+  show({ @.b.y }); @.b.x = 6;
+  let Inner { b: In { y, .. }, c, .. } = @; show((c, y));
+  @.b = ONE;
+MaybeUninit<[u64; 3]> | unsafe { $.assume_init() } | MaybeUninit::new([1, 2, 3]) | MaybeUninit::new([4; 3])
+  @ = MaybeUninit::uninit(); @ = MaybeUninit::new([5, 6, 7]);
+&'static str | $ | "text" | "\\u{e4}bc"
+  show(@.len());
+  match @ { "text" => show(1), _ => show(2) }
+  show(@.chars().rev().collect::<String>());
+  show(@.get(2..));
+  @ = @.get(2..).unwrap_or("none");
+&'static [u32] | $ | &[1, 2, 3] | &[9]
+  show(@.first());
+  for x in @ { show(x); }
+  show(@.iter().max());
+  if let [a, _, b] = @ { show((a, b)); }
+  @ = @.get(1..).unwrap_or(&[7, 8]);
+&'static dyn Look | $.look() | &ONE | &77u16
+  show(mem::size_of_val(@));
+fn(u32) -> u32 | ($)(4) | inc | dec
+  show((@)((@)(8)));
+  show([1u32, 2].map(@));"""
+# These go for each type. `S` is the packed struct, `V` and `W` are values of the field.
+PACKED_STEPS = [
+    "SHOW(@);", "let t = @; SHOW(t);", "@ = V;", "@ = W;", "let t = @; @ = W; SHOW(t);", "@ = same(@);",
+    "let S { f, .. } = *p; SHOW(f);", "match *p { S { pad: PAD, f, .. } => SHOW(f), S { end, .. } => show(end) }",
+    "let c = || @; let t = c(); SHOW(t);", "let mut c = |t: T| @ = t; c(W);", "let t = (|| { @ = V; @ })(); SHOW(t);",
+    "let mut q = black_box(S { pad: PAD, f: W, end: 3 }); q.f = @; SHOW(q.f); @ = q.f;",
+    "@ = if i == 2 { @ } else { V };", "let q = [*p; 2]; SHOW(q[i - 1].f);",
+    "let q = S { pad: PAD, ..*p }; SHOW(q.f); show(q.end);", "SHOW(Box::new(*p).f);",
+    "let q = &raw mut @; unsafe { q.write_unaligned(W); let t = q.read_unaligned(); SHOW(t); }",
+    "let q = &raw const @; let t = [@; 3]; SHOW(t[i]); SHOW(unsafe { ptr::read_unaligned(q) });",
+    "let mut t = mem::replace(p, S { pad: PAD, f: V, end: 5 }); SHOW(t.f); t.f = @; SHOW(t.f);",
+    "let t = (@, 1u8, @); SHOW(t.2); SHOW(t.0);", "let t = Some(@); if let Some(f) = t { SHOW(f); }",
+    "fn get<T: Copy>(p: &G<T>) -> T { p.f } let g = G::<T> { pad: PAD, f: @ }; SHOW(get(&g)); SHOW(g.f);",
+    "fn set<T: Copy>(p: &mut G<T>, f: T) { p.f = f; } let mut g = G::<T> { pad: PAD, f: V }; set(&mut g, @); "
+    "SHOW(g.f);",
+    "loop { let t = @; if i > 1 { SHOW(t); break; } }", "let t; (t, @) = (@, W); SHOW(t);",
+]
+
+
+def packed_step(rnd: random.Random, name: str) -> str:
+    kind, *own = rnd.choice(re.split(r"\n(?! )", PACKED_TYPES)).split("\n  ")
+    ty, look, one, other = kind.split(" | ")
+    if rnd.random() < 0.3:
+        one, other = other, one
+    pad, value = rnd.choice([("u8", "1"), ("u8", "1"), ("u16", "1"), ("[u8; 3]", "[1, 1, 1]"), ("u32", "1")])
+    packing = f"#[repr({rnd.choice(['', 'C, '])}packed{rnd.choice(['', '', '(2)', '(4)'])})]"
+    steps = [rnd.choice(PACKED_STEPS if rnd.random() < 0.6 else own) for _ in range(rnd.randint(2, 6))]
+    body = " ".join(f"{{ let p = &mut *p; {step} }}" for step in [*steps, "SHOW(@);"])
+    # The struct is a variable, an element, a part of another one, or behind a pointer.
+    before, after = rnd.choice([
+        ("let mut s = first; let p = black_box(&mut s);", ""),
+        ("let mut s = first; let p = &mut s;", ""),
+        ("let mut s = [first; 3]; let p = &mut black_box(&mut s)[1];", ""),
+        ("#[repr(packed)] struct O { a: u8, s: S } let mut o = O { a: 1, s: first }; let mut s = o.s; let p = &mut s;",
+         "o.s = *p; SHOW(o.s.f);"),
+        ("let mut s = Box::new(first); let p = &mut *s;", ""),
+        ("let mut s = [first; 2]; let p = unsafe { &mut *black_box(&raw mut s).cast::<S>().add(1) };", ""),
+    ])
+    text = re.sub(r"SHOW\(((?:[^()]|\([^()]*\))*)\)", lambda m: f"show({look.replace('$', '{ ' + m[1] + ' }')})",
+                  f"let first = S {{ pad: PAD, f: V, end: 5 }}; {before} {body} {after}")
+    for word, meaning in {"PAD": value, "V": one, "W": other}.items():
+        text = re.sub(rf"\b{word}\b", lambda _: meaning, text)
+    text = text.replace("@@", "\0").replace("@", "p.f").replace("\0", "@")
+    inline = rnd.choice(["#[inline(never)] ", "#[inline] ", ""])
+    return (f"{inline}fn {name}(i: usize) {{ type T = {ty}; fn same(t: T) -> T {{ t }} "
+            f"{packing} #[derive(Clone, Copy)] struct S {{ pad: {pad}, f: T, end: u8 }} "
+            f"{packing} #[derive(Clone, Copy)] struct G<T: Copy> {{ pad: {pad}, f: T }} {text} }}")
+
+
+@topic("packed", is_interpreted=True)
+def packed(rnd: random.Random) -> Program:
+    """fields of packed structs with many types, which are read, written, matched, captured, and
+    called: the values, and in the interpreter the alignment that each access relies on"""
+    names = [f"step{i}" for i in range(30)]
+    items = [packed_step(rnd, name) for name in names]
+    return Parts(PACKED, items, [f'println!("{name}"); {name}(black_box(2));' for name in names], is_strict=True)
 
 
 def described() -> str:

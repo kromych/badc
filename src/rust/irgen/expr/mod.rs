@@ -45,7 +45,25 @@ pub(super) use variant::{Test, switch_key};
 pub(super) enum IrVal {
     Void,
     Scalar(ValueId),
+    /// The address of the value, which has the alignment of its type.
     Addr(ValueId),
+    /// One that can lack it.
+    Unaligned(ValueId),
+}
+
+impl IrVal {
+    /// The value at `addr`, a part of something packed or not.
+    pub(super) fn at(addr: ValueId, is_packed: bool) -> Self {
+        match is_packed {
+            true => Self::Unaligned(addr),
+            false => Self::Addr(addr),
+        }
+    }
+
+    /// The alignment that an access to a part of the value states: 0 for that of its type.
+    fn stated_align(self) -> u8 {
+        matches!(self, Self::Unaligned(_)).into()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -772,7 +790,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// evaluated later may change a place, and a function what it gets by address.
     pub(super) fn eval_operand(&mut self, e: &HirExpr, keep: bool) -> IrVal {
         let val = self.eval_expr(e);
-        let is_shared = matches!(val, IrVal::Addr(_)) && e.source(self.types()) != Source::Own;
+        let is_shared = matches!(val, IrVal::Addr(_) | IrVal::Unaligned(_))
+            && e.source(self.types()) != Source::Own;
         if keep && !self.terminated && is_shared {
             IrVal::Addr(self.materialize_fresh_temp_addr(val, e.ty))
         } else {
@@ -783,6 +802,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     pub(super) fn materialize_addr(&mut self, val: IrVal, ty: TypeId) -> ValueId {
         match val {
             IrVal::Addr(a) => a,
+            IrVal::Unaligned(_) => self.materialize_fresh_temp_addr(val, ty),
             IrVal::Scalar(v) => {
                 let slot = self.alloc_temp_slot(ty);
                 let sk = store_kind_for(self.types(), ty);
@@ -790,6 +810,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.local_addr(slot)
             }
             IrVal::Void => self.b.imm(self.types().align_of(ty).max(1) as i64),
+        }
+    }
+
+    /// The address to copy the value from, and the alignment of that.
+    fn source_addr(&mut self, val: IrVal, ty: TypeId) -> (ValueId, u32) {
+        match val {
+            IrVal::Unaligned(a) => (a, 1),
+            _ => {
+                let align = self.types().align_of(ty).max(1) as u32;
+                (self.materialize_addr(val, ty), align)
+            }
         }
     }
 
@@ -805,9 +836,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     pub(super) fn as_scalar(&mut self, val: IrVal, ty: TypeId) -> ValueId {
         match val {
             IrVal::Scalar(v) => v,
-            IrVal::Addr(a) => {
+            IrVal::Addr(a) | IrVal::Unaligned(a) => {
                 let lk = load_kind_for(self.types(), ty);
-                let v = self.b.load(a, lk);
+                let v = self.b.load_at(a, lk, false, val.stated_align());
                 if ty == TY_F32 { self.b.mark_f32(v) } else { v }
             }
             IrVal::Void => self.b.imm(0),
@@ -819,10 +850,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return;
         }
         if self.types().is_aggregate(ty) {
-            let src = self.materialize_addr(val, ty);
+            let (src, al) = self.source_addr(val, ty);
             let dst = self.b.local_addr(slot);
             let sz = self.types().size_of(ty) as i64;
-            let al = self.types().align_of(ty).max(1) as u32;
             self.b.mcpy(dst, src, sz, al);
         } else {
             let v = self.as_scalar(val, ty);
@@ -842,14 +872,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return;
         }
         if self.types().is_aggregate(ty) {
-            let src = self.materialize_addr(val, ty);
+            let (src, al) = self.source_addr(val, ty);
             let sz = self.types().size_of(ty) as i64;
-            let al = if packed {
-                1
-            } else {
-                self.types().align_of(ty).max(1) as u32
-            };
-            self.b.mcpy(dst, src, sz, al);
+            self.b.mcpy(dst, src, sz, if packed { 1 } else { al });
         } else {
             let v = self.as_scalar(val, ty);
             let sk = store_kind_for(self.types(), ty);
@@ -866,9 +891,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     fn move_to_addr(&mut self, dst: ValueId, val: IrVal, ty: TypeId, packed: bool) {
         /// So many bytes can be in registers between the reads and the writes.
         const FEW: u64 = 64;
-        let (IrVal::Addr(src), size) = (val, self.types().size_of(ty)) else {
+        let (IrVal::Addr(_) | IrVal::Unaligned(_)) = val else {
             return self.store_irval_to_addr(dst, val, ty, packed);
         };
+        let (size, (src, src_align)) = (self.types().size_of(ty), self.source_addr(val, ty));
         if size > FEW && self.m.freestanding {
             let own = IrVal::Addr(self.materialize_fresh_temp_addr(val, ty));
             return self.store_irval_to_addr(dst, own, ty, packed);
@@ -883,7 +909,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.call_c("memmove", sig, vec![dst, src, size]);
             return;
         }
-        let align = if packed { 1 } else { self.types().align_of(ty) };
+        let dst_align = if packed { 1 } else { self.types().align_of(ty) };
+        // The alignment that an access states: 0 if it has all that it can use.
+        let stated = |align: u64, width: u64| match 1 << align.trailing_zeros() {
+            align if align >= width => 0,
+            align => align as u8,
+        };
         let mut parts = Vec::new();
         let mut at = 0;
         while at < size {
@@ -893,10 +924,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 2.. => (2, LoadKind::U16, StoreKind::I16),
                 _ => (1, LoadKind::U8, StoreKind::I8),
             };
-            let known = 1 << (at | align).trailing_zeros();
-            let align = if known >= width { 0 } else { known as u8 };
             let from = self.after(src, at);
-            parts.push((at, self.b.load_at(from, load, false, align), store, align));
+            let align = stated(at | u64::from(src_align), width);
+            let part = self.b.load_at(from, load, false, align);
+            parts.push((at, part, store, stated(at | dst_align, width)));
             at += width;
         }
         for (at, part, store, align) in parts {
@@ -928,7 +959,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Void;
         }
         if self.types().is_aggregate(ty) {
-            IrVal::Addr(addr)
+            IrVal::at(addr, packed && self.types().align_of(ty) > 1)
         } else {
             let lk = load_kind_for(self.types(), ty);
             let v = if packed {
@@ -977,9 +1008,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let out_slot = self.ret_out_slot.expect("out ptr slot");
                 let address = load_int(self.types().word().unsigned());
                 let dst = self.b.load_local(out_slot, address);
-                let src = self.materialize_addr(val, self.ret_ty);
+                let (src, al) = self.source_addr(val, self.ret_ty);
                 let sz = self.types().size_of(self.ret_ty) as i64;
-                let al = self.types().align_of(self.ret_ty).max(1) as u32;
                 self.b.mcpy(dst, src, sz, al);
                 self.leave_function();
                 self.b.return_(dst);
@@ -1311,47 +1341,43 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         value
     }
 
-    pub(super) fn eval_lvalue_addr(&mut self, expr: &HirExpr) -> (ValueId, bool /*packed*/) {
+    pub(super) fn eval_lvalue_addr(&mut self, expr: &HirExpr) -> ValueId {
         self.eval_lvalue_addr_impl(expr, true)
     }
 
-    pub(super) fn eval_lvalue_addr_ro(&mut self, expr: &HirExpr) -> (ValueId, bool /*packed*/) {
+    pub(super) fn eval_lvalue_addr_ro(&mut self, expr: &HirExpr) -> ValueId {
         self.eval_lvalue_addr_impl(expr, false)
     }
 
-    fn eval_lvalue_addr_impl(
-        &mut self,
-        expr: &HirExpr,
-        mutable: bool,
-    ) -> (ValueId, bool /*packed*/) {
+    fn eval_lvalue_addr_impl(&mut self, expr: &HirExpr, mutable: bool) -> ValueId {
         self.with_src(expr.span, |ir| ir.place_addr(expr, mutable))
     }
 
-    fn place_addr(&mut self, expr: &HirExpr, mutable: bool) -> (ValueId, bool /*packed*/) {
+    fn place_addr(&mut self, expr: &HirExpr, mutable: bool) -> ValueId {
         match &expr.kind {
             HirExprKind::Value(object)
                 if !mutable && !self.types().has_interior_mutability(expr.ty) =>
             {
                 let off = self.m.place_of_object(object);
-                (self.b.imm_data(off), false)
+                self.b.imm_data(off)
             }
-            HirExprKind::Local(lid) => (self.local_addr_of(*lid), false),
+            HirExprKind::Local(lid) => self.local_addr_of(*lid),
             HirExprKind::Global(gid) => {
                 let i = gid.0 as usize;
                 let g = &self.m.hir.globals[i];
                 if g.is_extern() {
                     let sym = self.m.global_sym_indices[i].expect("extern global sym");
                     if g.is_thread_local {
-                        (self.b.tls_addr_extern(sym), false)
+                        self.b.tls_addr_extern(sym)
                     } else {
-                        (self.b.imm_data_extern(sym), false)
+                        self.b.imm_data_extern(sym)
                     }
                 } else {
                     let off = self.m.global_offsets[i].unwrap_or(0);
                     if self.m.global_is_tls[i] {
-                        (self.b.tls_addr(off), false)
+                        self.b.tls_addr(off)
                     } else {
-                        (self.b.imm_data(off), false)
+                        self.b.imm_data(off)
                     }
                 }
             }
@@ -1362,11 +1388,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let ptr = self.eval_expr(inner);
                 if self.types().is_fat_ptr(inner.ty) {
                     let a = self.materialize_addr(ptr, inner.ty);
-                    return (self.load_word(a), false);
+                    return self.load_word(a);
                 }
                 let ptr = self.as_scalar(ptr, inner.ty);
                 self.check_pointer(ptr, inner.ty);
-                (ptr, false)
+                ptr
             }
             HirExprKind::Field { base, field_idx } => {
                 let base_pack = self.types().packed_align(base.ty);
@@ -1376,11 +1402,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     && self.types().unsized_tail_is_dyn(expr.ty)
                     && let Some((data, _meta)) = self.eval_fat_place_ptr(expr)
                 {
-                    return (data, base_pack.is_some());
+                    return data;
                 }
-                let (baddr, bpacked) = self.eval_lvalue_addr_impl(base, mutable);
-                let addr = self.after(baddr, offset);
-                (addr, base_pack.is_some() || bpacked)
+                let base = self.eval_lvalue_addr_impl(base, mutable);
+                self.after(base, offset)
             }
             HirExprKind::UnionField { base, .. } => self.eval_lvalue_addr_impl(base, mutable),
             HirExprKind::Index { base, index } => {
@@ -1397,11 +1422,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 } else {
                     self.b.binop_imm(BinOp::Mul, idx, esz)
                 };
-                (self.b.binop(BinOp::Add, data_ptr, off), false)
+                self.b.binop(BinOp::Add, data_ptr, off)
             }
             _ => {
                 let val = self.eval_expr(expr);
-                (self.materialize_fresh_temp_addr(val, expr.ty), false)
+                self.materialize_fresh_temp_addr(val, expr.ty)
             }
         }
     }
@@ -1415,7 +1440,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             TypeKind::Array { len, .. } => len,
             _ => unreachable!("only arrays and slices have elements"),
         };
-        (self.eval_lvalue_addr(base).0, self.b.imm(len as i64))
+        (self.eval_lvalue_addr(base), self.b.imm(len as i64))
     }
 
     pub(super) fn eval_expr(&mut self, expr: &HirExpr) -> IrVal {
@@ -1509,7 +1534,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return self.eval_union_init(value, ty, Some(d));
                 }
                 HirExprKind::Then(t) => return self.eval_then(t, Some(d)),
-                HirExprKind::VolatileRead(ptr) => return self.read_volatile(ptr, ty, Some(d)),
+                HirExprKind::PtrRead {
+                    src,
+                    how: ReadBy::Volatile,
+                } => return self.read_volatile(src, ty, Some(d)),
                 HirExprKind::EnumInit(ei) => {
                     return self.eval_enum_init(ei, ty, Some(d));
                 }
@@ -1562,7 +1590,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::ByteStrLit(bytes) => self.eval_bytes(bytes, ty),
             HirExprKind::Local(lid) => self.load_local_val(*lid, ty),
             HirExprKind::Global(_) => {
-                let (addr, _) = self.eval_lvalue_addr(expr);
+                let addr = self.eval_lvalue_addr(expr);
                 self.load_irval_from_addr(addr, ty, false)
             }
             HirExprKind::FnRef(fid) => {
@@ -1621,7 +1649,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if self.terminated {
                     return IrVal::Void;
                 }
-                let (laddr, packed) = self.eval_lvalue_addr(lhs);
+                let (laddr, packed) = (self.eval_lvalue_addr(lhs), lhs.is_packed(self.types()));
                 let (from, to) = (rhs.extent(self.types()), lhs.extent(self.types()));
                 match is_kept || from.is_apart_from(to) {
                     true => self.store_irval_to_addr(laddr, rv, lhs.ty, packed),
@@ -1635,7 +1663,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if self.terminated {
                     return IrVal::Void;
                 }
-                let (laddr, packed) = self.eval_lvalue_addr(lhs);
+                let (laddr, packed) = (self.eval_lvalue_addr(lhs), lhs.is_packed(self.types()));
                 if self.terminated {
                     return IrVal::Void;
                 }
@@ -1678,20 +1706,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::ArrayRepeat { value, len } => {
                 self.eval_array_repeat(value, *len, ty, None, 8)
             }
-            HirExprKind::Field { base, field_idx } => {
-                let (baddr, bpacked) = self.eval_lvalue_addr(base);
-                let addr = self.after(baddr, self.types().field_offset(base.ty, *field_idx));
-                let is_packed = self.types().packed_align(base.ty).is_some();
-                self.load_irval_from_addr(addr, ty, is_packed || bpacked)
-            }
-            HirExprKind::UnionField { base, .. } => {
-                let (baddr, bpacked) = self.eval_lvalue_addr(base);
-                let is_packed = self.types().packed_align(base.ty).is_some();
-                self.load_irval_from_addr(baddr, ty, is_packed || bpacked)
-            }
-            HirExprKind::Index { .. } => {
-                let (addr, packed) = self.eval_lvalue_addr(expr);
-                self.load_irval_from_addr(addr, ty, packed)
+            HirExprKind::Field { .. }
+            | HirExprKind::UnionField { .. }
+            | HirExprKind::Index { .. } => {
+                let addr = self.eval_lvalue_addr(expr);
+                self.load_irval_from_addr(addr, ty, expr.is_packed(self.types()))
             }
             HirExprKind::MakeSlice { ptr, len } => {
                 let data = self.eval_expr(ptr);
@@ -1733,7 +1752,21 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 IrVal::Void
             }
-            HirExprKind::VolatileRead(ptr) => self.read_volatile(ptr, ty, None),
+            HirExprKind::PtrRead {
+                src,
+                how: ReadBy::Volatile,
+            } => self.read_volatile(src, ty, None),
+            HirExprKind::PtrRead {
+                src,
+                how: ReadBy::Unaligned,
+            } => {
+                let at = self.eval_expr(src);
+                if self.terminated {
+                    return IrVal::Void;
+                }
+                let at = self.as_scalar(at, src.ty);
+                self.load_irval_from_addr(at, ty, true)
+            }
             HirExprKind::Atomic { kind, order } => self.atomic(kind, *order),
             HirExprKind::CompilerFence => {
                 let fence = Intrinsic::AtomicSignalFence;
@@ -1772,7 +1805,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 let enum_ty = self.types().deref_inner(ptr.ty).unwrap_or(ptr.ty);
                 let addr = self.as_scalar(v, ptr.ty);
-                self.discriminant(IrVal::Addr(addr), Some(addr), enum_ty, ty)
+                self.discriminant(IrVal::Addr(addr), enum_ty, ty)
             }
             HirExprKind::SliceLen(slice) => {
                 let v = self.eval_expr(slice);
@@ -1940,7 +1973,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Void;
         }
         if self.overflow_checks {
-            self.check_tags(to, ty);
+            self.check_tags(IrVal::Addr(to), ty);
         }
         IrVal::Addr(to)
     }
@@ -1954,7 +1987,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.types().is_zero_sized(ty) {
             if self.overflow_checks {
                 let nothing = self.b.imm(0);
-                self.check_tags(nothing, ty);
+                self.check_tags(IrVal::Addr(nothing), ty);
             }
             return IrVal::Void;
         }
@@ -1968,7 +2001,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.b.mcpy(to, from, size, align);
         }
         if self.overflow_checks {
-            self.check_tags(to, ty);
+            self.check_tags(IrVal::Addr(to), ty);
         }
         if self.types().is_aggregate(ty) {
             return IrVal::Addr(to);

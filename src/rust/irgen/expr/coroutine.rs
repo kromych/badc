@@ -99,7 +99,7 @@ impl FnIrGen<'_, '_> {
         self.landings.live.awaited = None;
 
         // The `Poll` of the future has the same variants as that of this coroutine.
-        match self.test_variant(polled, None, aw.poll_ret_ty, pending as usize) {
+        match self.test_variant(polled, aw.poll_ret_ty, pending as usize) {
             // A future that never ends.
             Test::Always => {
                 self.emit_async_pending_return(waiting);
@@ -115,7 +115,7 @@ impl FnIrGen<'_, '_> {
                 self.b.switch_to(bb_ready);
             }
         }
-        let (output, ..) = self.variant_field(polled, None, aw.poll_ret_ty, ready as usize, 0);
+        let output = self.variant_field(polled, aw.poll_ret_ty, ready as usize, 0);
         if let Some(drop_fn) = drop_fn {
             self.emit_drop_at(at, drop_fn);
         }

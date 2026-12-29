@@ -706,7 +706,11 @@ pub mod mem {
             size_of_val(src) >= size_of::<U>(),
             "cannot transmute_copy if Dst is larger than Src",
         );
-        unsafe { crate::ptr::read_unaligned(src as *const T as *const U) }
+        let from = src as *const T as *const U;
+        match align_of::<U>() > align_of_val(src) {
+            true => unsafe { crate::ptr::read_unaligned(from) },
+            false => unsafe { crate::ptr::read(from) },
+        }
     }
 
     pub struct Discriminant<T>(<T as crate::marker::DiscriminantKind>::Discriminant);

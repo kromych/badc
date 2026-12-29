@@ -463,7 +463,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                     _ => Access::Address,
                 };
-                let (at, _) = self.for_access(access, |ir| match op {
+                let at = self.for_access(access, |ir| match op {
                     UnaryOp::AddrOf | UnaryOp::RawAddrOfConst => ir.eval_lvalue_addr_ro(inner),
                     _ => ir.eval_lvalue_addr(inner),
                 });
@@ -915,7 +915,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return v;
         }
         if matches!(self.types().get(src_ty), TypeKind::Enum(_)) {
-            return self.discriminant(v, None, src_ty, target);
+            return self.discriminant(v, src_ty, target);
         }
         // Fat pointer -> fat pointer (`&str` -> `&[u8]`, `&mut [T]` -> `&[T]`).
         if self.types().is_fat_ptr(src_ty) && self.types().is_fat_ptr(target) {
@@ -1222,12 +1222,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// Writes the registers in the slots to the places of the outputs.
     fn store_outputs(&mut self, outputs: Vec<(i64, &HirExpr, TypeId)>) {
         for (slot, place, ty) in outputs {
-            let (dst, packed) = self.eval_lvalue_addr_impl(place, true);
+            let dst = self.eval_lvalue_addr(place);
             if self.terminated {
                 return;
             }
             let value = self.load_irval_from_slot(slot, ty);
-            self.store_irval_to_addr(dst, value, ty, packed);
+            self.store_irval_to_addr(dst, value, ty, place.is_packed(self.types()));
         }
     }
 

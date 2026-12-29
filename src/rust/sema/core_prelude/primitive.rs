@@ -515,7 +515,7 @@ mod __primitive {
                 pub unsafe fn read_volatile(self) -> T
                 where
                     T: Sized;
-                #[rustc_intrinsic = "read_via_copy"]
+                #[rustc_intrinsic]
                 pub const unsafe fn read_unaligned(self) -> T
                 where
                     T: Sized;

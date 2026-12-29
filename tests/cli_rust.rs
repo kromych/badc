@@ -610,6 +610,72 @@ fn main() {}
     }
 }
 
+/// Where each access has to be aligned, a value at any address is read and written by bytes:
+/// `read_unaligned`, `write_unaligned`, and the parts of packed structs and unions.
+#[test]
+fn an_unaligned_place_is_read_by_bytes_with_strict_alignment() {
+    const PROGRAM: &str = r#"
+#[repr(C, packed)]
+pub struct Packed { first: u8, pair: [u16; 2] }
+#[unsafe(export_name = "field")]
+pub fn field(p: &Packed, to: &mut [u16; 2]) { *to = p.pair; }
+#[unsafe(export_name = "set_field")]
+pub fn set_field(p: &mut Packed, from: &[u16; 2]) { p.pair = *from; }
+#[unsafe(export_name = "element")]
+pub fn element(p: &Packed, i: usize) -> u16 { p.pair[i] }
+#[repr(C, packed)]
+pub struct Tagged { first: u8, value: Option<u32> }
+#[unsafe(export_name = "tag")]
+pub fn tag(p: &Tagged) -> bool { matches!(p.value, Some(_)) }
+#[repr(C, packed)]
+pub union Either { word: u32, float: f32 }
+#[unsafe(export_name = "set_union")]
+pub fn set_union(p: &mut Either, x: u32) { p.word = x; }
+#[unsafe(export_name = "get")]
+pub unsafe fn get(p: *const u32) -> u32 { unsafe { p.read_unaligned() } }
+#[unsafe(export_name = "pair")]
+pub unsafe fn pair(p: *const [u16; 2], to: &mut [u16; 2]) { *to = unsafe { std::ptr::read_unaligned(p) } }
+#[unsafe(export_name = "set")]
+pub unsafe fn set(p: *mut u32, x: u32) { unsafe { p.write_unaligned(x) } }
+#[unsafe(export_name = "aligned")]
+pub unsafe fn aligned(p: *const u32) -> u32 { unsafe { p.read() } }
+fn main() {}
+"#;
+    let dir = TempDir::new("badc-cli-rust-unaligned");
+    let src = dir.join("u.rs");
+    std::fs::write(&src, PROGRAM).unwrap();
+    for level in ["-O0", "-O"] {
+        let args = "--edition 2024 --target=linux-aarch64 -mstrict-align -S -o -";
+        let mut command = badc();
+        let out = command.args(args.split(' ')).arg(level).arg(&src);
+        let out = out.output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{errors}");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        for (name, instruction, count) in [
+            ("get", "ldrb", 4),
+            ("pair", "ldrb", 4),
+            ("field", "ldrb", 4),
+            ("set_field", "strb", 4),
+            ("element", "ldrb", 2),
+            ("tag", "ldrb", 4),
+            ("set_union", "strb", 4),
+            ("set", "strb", 4),
+            ("aligned", "ldrb", 0),
+        ] {
+            let label = format!("{name}:");
+            let body = text.lines().skip_while(|l| l.trim() != label).skip(1);
+            let body: Vec<&str> = (body.take_while(|l| !l.ends_with(':') || l.starts_with('.')))
+                .map(|l| l.trim())
+                .collect();
+            // Accesses to variables on the stack do not count.
+            let is_by_pointer = |l: &&&str| l.contains(instruction) && l.contains("[x");
+            let found = body.iter().filter(is_by_pointer).count();
+            assert_eq!(found, count, "{name} with {level}: {body:#?}");
+        }
+    }
+}
+
 /// Volatile accesses all happen, as often and in the order that the program states, each with
 /// the width of its type, and a loop reads again each time.
 #[test]

@@ -46,17 +46,21 @@ impl FnIrGen<'_, '_> {
         }
     }
 
-    /// The integer that tells the variant of the value `val`, which is also at `addr`.
-    fn tag(&mut self, val: IrVal, addr: Option<ValueId>, ty: TypeId, e: &EnumType) -> Option<Bits> {
+    /// The integer that tells the variant of the value `val`.
+    fn tag(&mut self, val: IrVal, ty: TypeId, e: &EnumType) -> Option<Bits> {
         let (offset, kind) = e.tag_place()?;
         if let (IrVal::Scalar(v), Some(_)) = (val, e.scalar()) {
             return Some(Bits::One(v));
         }
-        let base = addr.unwrap_or_else(|| self.materialize_addr(val, ty));
+        if let (IrVal::Unaligned(_), true) = (val, kind.bits() == 128) {
+            let own = IrVal::Addr(self.materialize_addr(val, ty));
+            return self.tag(own, ty, e);
+        }
+        let base = self.source_addr(val, ty).0;
         let at = self.after(base, offset);
         Some(if kind.bits() < 128 {
             let kind = load_kind_for(self.types(), int_type(kind));
-            Bits::One(self.b.load(at, kind))
+            Bits::One(self.b.load_at(at, kind, false, val.stated_align()))
         } else if has_low_half(e) {
             Bits::One(self.b.load(at, LoadKind::I64))
         } else {
@@ -108,16 +112,10 @@ impl FnIrGen<'_, '_> {
         }
     }
 
-    /// Whether the value `val`, which is also at `addr`, is the variant `index`.
-    pub(crate) fn test_variant(
-        &mut self,
-        val: IrVal,
-        addr: Option<ValueId>,
-        ty: TypeId,
-        index: usize,
-    ) -> Test {
+    /// Whether the value `val` is the variant `index`.
+    pub(crate) fn test_variant(&mut self, val: IrVal, ty: TypeId, index: usize) -> Test {
         let e = self.enum_type(ty);
-        let Some(tag) = self.tag(val, addr, ty, &e) else {
+        let Some(tag) = self.tag(val, ty, &e) else {
             return match *e.tag == Tag::Only(Some(index)) {
                 true => Test::Always,
                 false => Test::Never,
@@ -145,11 +143,10 @@ impl FnIrGen<'_, '_> {
     pub(crate) fn switch_value(
         &mut self,
         val: IrVal,
-        addr: Option<ValueId>,
         ty: TypeId,
     ) -> (ValueId, Option<(TagNiche, ValueId)>) {
         let e = self.enum_type(ty);
-        let tag = self.tag(val, addr, ty, &e);
+        let tag = self.tag(val, ty, &e);
         match (*e.tag, tag) {
             (Tag::Niche(n), Some(tag)) => {
                 let (distance, is_one) = self.distance(tag, n);
@@ -160,31 +157,27 @@ impl FnIrGen<'_, '_> {
         }
     }
 
-    /// The field number `field` of the variant `index`, which `val` is, its address if it is
-    /// in memory, and its type.
+    /// The field number `field` of the variant `index`, which `val` is.
     pub(crate) fn variant_field(
         &mut self,
         val: IrVal,
-        addr: Option<ValueId>,
         ty: TypeId,
         index: usize,
         field: usize,
-    ) -> (IrVal, Option<ValueId>, TypeId) {
+    ) -> IrVal {
         let e = self.enum_type(ty);
         let f = &e.variants[index].fields[field];
-        let has_size = !self.types().is_zero_sized(f.ty);
-        if !has_size && addr.is_none() {
-            return (IrVal::Void, None, f.ty);
+        if self.types().is_zero_sized(f.ty) {
+            return IrVal::Void;
         }
         if let (IrVal::Scalar(_), Some(_)) = (val, e.scalar())
-            && has_size
             && !self.types().is_aggregate(f.ty)
         {
-            return (val, addr, f.ty);
+            return val;
         }
-        let base = addr.unwrap_or_else(|| self.materialize_addr(val, ty));
+        let base = self.materialize_addr(val, ty);
         let at = self.after(base, f.offset);
-        (self.load_irval_from_addr(at, f.ty, false), Some(at), f.ty)
+        self.load_irval_from_addr(at, f.ty, false)
     }
 
     pub(super) fn eval_enum_init(
@@ -271,15 +264,15 @@ impl FnIrGen<'_, '_> {
         }
     }
 
-    /// Ends the program if an enum in the value of type `ty` at `addr`, which has the bits of
+    /// Ends the program if an enum in the value `val` of the type `ty`, which has the bits of
     /// another type, has a tag that it never has.
-    pub(super) fn check_tags(&mut self, addr: ValueId, ty: TypeId) {
+    pub(super) fn check_tags(&mut self, val: IrVal, ty: TypeId) {
         let parts: Vec<(u64, TypeId)> = match self.types().get(ty) {
             TypeKind::Enum(e) if *e.tag == Tag::Only(None) => {
                 let (bad, tag) = (self.b.imm(1), self.b.imm(0));
                 return self.trap_if(bad, Check::InvalidEnum, &[tag]);
             }
-            TypeKind::Enum(_) => return self.check_tag(addr, ty),
+            TypeKind::Enum(_) => return self.check_tag(val, ty),
             TypeKind::Struct(s) => {
                 let offsets = (0..s.fields.len()).map(|i| self.types().field_offset(ty, i));
                 offsets.zip(s.fields.iter().map(|f| f.ty)).collect()
@@ -290,13 +283,15 @@ impl FnIrGen<'_, '_> {
             }
             _ => return,
         };
+        let (addr, _) = self.source_addr(val, ty);
+        let is_packed = val.stated_align() > 0 || self.types().packed_align(ty).is_some();
         for (offset, part) in parts {
             let at = self.after(addr, offset);
-            self.check_tags(at, part);
+            self.check_tags(IrVal::at(at, is_packed), part);
         }
     }
 
-    fn check_tag(&mut self, addr: ValueId, ty: TypeId) {
+    fn check_tag(&mut self, val: IrVal, ty: TypeId) {
         let Some(niche) = self.types().niche(ty) else {
             return;
         };
@@ -307,9 +302,10 @@ impl FnIrGen<'_, '_> {
         }
         let (first, last) = niche.range();
         let mask = niche.kind.mask();
+        let (addr, _) = self.source_addr(val, ty);
         let at = self.after(addr, niche.offset);
         let kind = load_kind_for(self.types(), int_type(niche.kind));
-        let mut tag = self.b.load(at, kind);
+        let mut tag = self.b.load_at(at, kind, false, val.stated_align());
         if niche.kind.bits() < 64 {
             tag = self.b.binop_imm(BinOp::And, tag, mask as i64);
         }
@@ -334,17 +330,10 @@ impl FnIrGen<'_, '_> {
         self.trap_if(bad, Check::InvalidEnum, &[tag]);
     }
 
-    /// The discriminant of the enum `val`, which is also at `addr`, as an integer of the type
-    /// `to`.
-    pub(super) fn discriminant(
-        &mut self,
-        val: IrVal,
-        addr: Option<ValueId>,
-        ty: TypeId,
-        to: TypeId,
-    ) -> IrVal {
+    /// The discriminant of the enum `val` as an integer of the type `to`.
+    pub(super) fn discriminant(&mut self, val: IrVal, ty: TypeId, to: TypeId) -> IrVal {
         let e = self.enum_type(ty);
-        let tag = self.tag(val, addr, ty, &e);
+        let tag = self.tag(val, ty, &e);
         match (*e.tag, tag) {
             (Tag::Direct(kind), Some(Bits::Two(low, high))) => {
                 let from = int_type(kind);

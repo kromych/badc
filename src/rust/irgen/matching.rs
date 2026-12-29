@@ -373,22 +373,22 @@ impl FnIrGen<'_, '_> {
             return Some((known, false));
         }
         if e.is_place() && !self.types().is_zero_sized(e.ty) {
-            let (at, is_packed) = self.eval_lvalue_addr(e);
-            known.at = Some(at);
-            return (!self.terminated).then_some((known, is_packed));
+            known.at = Some(self.eval_lvalue_addr(e));
+            return (!self.terminated).then_some((known, e.is_packed(self.types())));
         }
         let value = self.eval_expr(e);
         if self.terminated {
             return None;
         }
         match value {
-            IrVal::Addr(_) if kept => {
+            IrVal::Addr(_) | IrVal::Unaligned(_) if kept => {
                 known.at = Some(self.materialize_fresh_temp_addr(value, e.ty));
             }
-            IrVal::Addr(at) => known.at = Some(at),
+            IrVal::Addr(at) | IrVal::Unaligned(at) => known.at = Some(at),
             IrVal::Scalar(_) | IrVal::Void => known.value = Some(value),
         }
-        Some((known, false))
+        let is_unaligned = !kept && matches!(value, IrVal::Unaligned(_));
+        Some((known, is_unaligned))
     }
 
     // Rows
@@ -975,8 +975,8 @@ impl FnIrGen<'_, '_> {
         let keys: Option<Vec<(i64, BlockId)>> = keys.collect();
         let is_long = cases.len() > MOST_IN_A_ROW + usize::from(other.is_none());
         if let Some(keys) = keys.filter(|_| is_long) {
-            let (value, at) = self.variant_source(m, part);
-            let (value, niche) = self.switch_value(value, at, ty);
+            let value = self.variant_source(m, part);
+            let (value, niche) = self.switch_value(value, ty);
             let Some((n, is_one)) = niche else {
                 let is_signed = matches!(*e.tag, Tag::Direct(kind) if kind.signed());
                 let number = Number {
@@ -1027,8 +1027,8 @@ impl FnIrGen<'_, '_> {
                     (true, Some(other)) => other,
                     _ => self.b.new_block(),
                 };
-                let (value, at) = self.variant_source(m, part);
-                match self.test_variant(value, at, ty, index) {
+                let value = self.variant_source(m, part);
+                match self.test_variant(value, ty, index) {
                     Is::Always => return self.b.jmp(to),
                     Is::Never => self.b.jmp(next),
                     Is::If(is_it) => self.b.branch_nonzero(is_it, to, next),
@@ -1049,14 +1049,13 @@ impl FnIrGen<'_, '_> {
     }
 
     /// What tells the variant of `part`: its value if that is an integer, or its address.
-    fn variant_source(&mut self, m: &mut Matcher<'_>, part: PartId) -> (IrVal, Option<ValueId>) {
+    fn variant_source(&mut self, m: &mut Matcher<'_>, part: PartId) -> IrVal {
         let is_scalar = self.enum_type(m.parts[part].ty).scalar().is_some();
         let known = m.parts[part].known;
-        if is_scalar || known.at.is_none() && known.value.is_some() {
-            return (self.value_of(m, part), known.at);
+        match is_scalar || known.at.is_none() && known.value.is_some() {
+            true => self.value_of(m, part),
+            false => self.in_memory(m, part),
         }
-        let at = self.address_of(m, part);
-        (IrVal::Addr(at), Some(at))
     }
 
     /// Goes on with the rows that are possible for a number. `ranges` tells the numbers for which
@@ -1282,7 +1281,8 @@ impl FnIrGen<'_, '_> {
                 known.at = Some(self.b.binop(BinOp::Add, first, offset));
             }
             Step::Target if self.types().is_fat_ptr(of) => {
-                known.at = Some(self.address_of(m, whole));
+                let pointer = self.in_memory(m, whole);
+                known.at = Some(self.materialize_addr(pointer, of));
             }
             Step::Target => {
                 let pointer = self.value_of(m, whole);
@@ -1350,7 +1350,8 @@ impl FnIrGen<'_, '_> {
         if let Some(pointer) = m.parts[part].known.pointer {
             return pointer;
         }
-        let at = self.address_of(m, part);
+        let pointer = self.in_memory(m, part);
+        let at = self.materialize_addr(pointer, m.parts[part].ty);
         let pointer = self.load_wide(at);
         let known = m.parts[part].known;
         m.learn(
@@ -1382,6 +1383,12 @@ impl FnIrGen<'_, '_> {
             },
         );
         at
+    }
+
+    /// The part, or for one without a size the pointer to it, where it is.
+    fn in_memory(&mut self, m: &mut Matcher<'_>, part: PartId) -> IrVal {
+        let is_packed = m.parts[part].is_packed && !self.types().is_unsized(m.parts[part].ty);
+        IrVal::at(self.address_of(m, part), is_packed)
     }
 
     fn value_of(&mut self, m: &mut Matcher<'_>, part: PartId) -> IrVal {
@@ -1455,11 +1462,8 @@ impl FnIrGen<'_, '_> {
         let first = self.after(first, before * size);
         if !name.by.is_ref() {
             let to = self.local_addr_of(local);
-            let size = self.types().size_of(ty) as i64;
-            let align = self.types().align_of(ty).max(1) as u32;
-            if size > 0 {
-                self.b.mcpy(to, first, size, align);
-            }
+            let rest = IrVal::at(first, m.parts[part].is_packed);
+            self.store_irval_to_addr(to, rest, ty, false);
         } else if self.types().is_fat_ptr(ty) {
             let len = match *self.types().get(m.parts[part].ty) {
                 TypeKind::Array { len, .. } => self.b.imm((len - others) as i64),

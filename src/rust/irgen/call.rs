@@ -343,7 +343,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let at = self.agg_dst_addr(memory);
         match (value, memory) {
             (IrVal::Addr(_), AggDst::FreshSlot(_)) | (IrVal::Void, _) => {}
-            (IrVal::Addr(_), _) => self.store_irval_to_addr(at, value, ret_ty, false),
+            (IrVal::Addr(_) | IrVal::Unaligned(_), _) => {
+                self.store_irval_to_addr(at, value, ret_ty, false);
+            }
             (IrVal::Scalar(v), _) => {
                 let abi_ret = self.types().unwrap_transparent_abi(ret_ty);
                 self.b.store(at, v, store_kind_for(self.types(), abi_ret));

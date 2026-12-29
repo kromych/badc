@@ -3591,3 +3591,33 @@ fn main() {
 }
 -- error
 4:27 use of unstable library feature `core_intrinsics`
+== reads from any address, and volatile ones
+use std::ptr;
+#[inline(never)] fn v(p: *const f32, q: *const f64) -> (f32, f64) { unsafe { (ptr::read_volatile(p) + 1.25, q.read_volatile() * 2.0) } }
+#[inline(never)] fn w(p: *mut f32) -> f32 { unsafe { p.write_volatile(p.read_volatile() * 3.0); let x = p.read_volatile(); if x > 4.0 { x } else { -x } } }
+#[inline(never)] fn u(p: *const u8) -> (f32, f64, u16, i128, [u32; 5], Option<u64>, char, bool, &'static str) {
+    unsafe { (p.add(1).cast::<f32>().read_unaligned() + 0.5, p.add(5).cast::<f64>().read_unaligned() * 0.5, p.add(13).cast::<u16>().read_unaligned(),
+        p.add(15).cast::<i128>().read_unaligned(), p.add(31).cast::<[u32; 5]>().read_unaligned(), ptr::read_unaligned(p.add(51).cast::<Option<u64>>()),
+        p.add(67).cast::<char>().read_unaligned(), p.add(71).cast::<bool>().read_unaligned(), p.add(72).cast::<&'static str>().read_unaligned()) }
+}
+const C: (u32, [u16; 2]) = unsafe {
+    let a = [1u8, 2, 3, 4, 5, 6, 7, 8, 9];
+    let p = a.as_ptr();
+    (p.add(1).cast::<u32>().read_unaligned(), ptr::read_unaligned(p.add(5).cast()))
+};
+fn main() {
+    println!("{:?} {}", v(&1.5, &2.5), { let mut x = 1.5; w(&mut x) });
+    let mut b = [0u8; 100]; let p = b.as_mut_ptr();
+    unsafe {
+        p.add(1).cast::<f32>().write_unaligned(1.25); p.add(5).cast::<f64>().write_unaligned(-3.0); p.add(13).cast::<u16>().write_unaligned(65535);
+        p.add(15).cast::<i128>().write_unaligned(-5); p.add(31).cast::<[u32; 5]>().write_unaligned([1, 2, 3, 4, u32::MAX]);
+        ptr::write_unaligned(p.add(51).cast(), Some(7u64)); p.add(67).cast::<char>().write_unaligned('\u{e4}'); p.add(71).cast::<bool>().write_unaligned(true);
+        p.add(72).cast::<&'static str>().write_unaligned("text");
+    }
+    println!("{:?}", u(b.as_ptr()));
+    println!("{C:x?}");
+}
+-- prints
+(2.75, 5.0) 4.5
+(1.75, -1.5, 65535, -5, [1, 2, 3, 4, 4294967295], Some(7), 'ä', true, "text")
+(5040302, [706, 908])

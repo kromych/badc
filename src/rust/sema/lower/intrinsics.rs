@@ -162,7 +162,13 @@ impl Lowerer<'_> {
                 let ty = self.reference(true, ret);
                 return self.hir_step(cast(ptr, ty), Step::Deref);
             }
-            "volatile_load" => HirExprKind::VolatileRead(Box::new(values.remove(0))),
+            "read_unaligned" | "volatile_load" => HirExprKind::PtrRead {
+                src: Box::new(values.remove(0)),
+                how: match name {
+                    "read_unaligned" => ReadBy::Unaligned,
+                    _ => ReadBy::Volatile,
+                },
+            },
             "write_via_move" | "write_unaligned" | "volatile_store" | "__construct" => {
                 let val = Box::new(values.remove(1));
                 let dst = Box::new(values.remove(0));

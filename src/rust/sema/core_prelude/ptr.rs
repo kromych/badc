@@ -58,7 +58,7 @@ pub mod ptr {
     #[rustc_intrinsic = "read_via_copy"]
     #[badc_checked = "__checked_read"]
     pub const unsafe fn read<T>(src: *const T) -> T;
-    #[rustc_intrinsic = "read_via_copy"]
+    #[rustc_intrinsic]
     pub const unsafe fn read_unaligned<T>(src: *const T) -> T;
     #[rustc_intrinsic = "volatile_load"]
     #[badc_checked = "__checked_read_volatile"]

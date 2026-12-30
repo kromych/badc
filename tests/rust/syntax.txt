@@ -103,3 +103,19 @@ fn f(_: where) {}
 fn main() {}
 -- errors
 1:9 expected type, found keyword `where`
+== a `;` is missing after a name that ends in a letter outside of ASCII
+fn main() {
+    let größe = 1;
+    let é = größe;
+    let last = é
+    let next = last;
+}
+-- error
+4:17 expected `;`, found keyword `let`
+== a `,` is missing after such a name
+fn main() {
+    let 値 = 1;
+    let both = [値 値];
+}
+-- errors
+3:19 *

@@ -264,10 +264,12 @@ impl Source {
         self.lines.partition_point(|&start| start <= offset) as u32
     }
 
-    /// The text between the start of the line and `pos`.
+    /// The text between the start of the line and the character at `pos`, which can be any of its
+    /// bytes.
     fn before(&self, pos: u32) -> &str {
-        let start = self.lines[self.line_of(pos) as usize - 1];
-        &self.text[start as usize..pos.saturating_sub(self.start) as usize]
+        let start = self.lines[self.line_of(pos) as usize - 1] as usize;
+        let end = pos.saturating_sub(self.start) as usize;
+        &self.text[start..self.text.floor_char_boundary(end)]
     }
 
     pub fn line_col(&self, pos: u32) -> LineCol {

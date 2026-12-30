@@ -657,6 +657,11 @@ def run_one(out: Path, pin: int | None = None) -> tuple[float, float, int] | Non
     return statistics.median(times), spread(times), len(times)
 
 
+def kept_ms(ms: float) -> float:
+    """The time with two decimals, or three digits if it is less than a millisecond."""
+    return round(ms, 2) if ms >= 1 else float(f"{ms:.3g}")
+
+
 def spread_summary(results: list[Result]) -> str:
     """How far the runs behind the table's medians spread: the median and
     the largest spread, and the rows still past SPREAD_TOLERANCE after
@@ -703,9 +708,10 @@ def render_table(fixtures: list[str], results: list[Result],
                 continue
             ratio = "-"
             if baseline is not None and baseline.median_ms > 0:
-                ratio = f"{r.median_ms / baseline.median_ms:.2f}x"
+                ratio = f"{r.median_ms / baseline.median_ms:,.2f}x"
+            shown = f"{r.median_ms:.1f}" if r.median_ms >= 1 else f"{kept_ms(r.median_ms):f}"
             out.append(
-                f"| {r.compiler} | {r.median_ms:.1f} | {r.binary_bytes:,} | {ratio} |"
+                f"| {r.compiler} | {shown} | {r.binary_bytes:,} | {ratio} |"
             )
         out.append("")
     return "\n".join(out)
@@ -837,7 +843,7 @@ def write_json(path: Path, compilers: list[Compiler], fixtures: list[str],
             {
                 "fixture": r.fixture,
                 "compiler": r.compiler,
-                "run_ms": round(r.median_ms, 2),
+                "run_ms": kept_ms(r.median_ms),
                 "compile_ms": round(r.compile_ms, 1),
                 "binary_bytes": r.binary_bytes,
             } | ({"run_spread": round(r.spread, 4), "runs": r.runs} if r.runs else {})
@@ -1061,6 +1067,12 @@ def self_test() -> int:
                 if line.startswith("| ") and "---" not in line][1:] == \
             ["badc -O", "tcc", "gcc -O2"], rows
         assert "| 0.50x |" in rows, rows
+        # A time below the table's decimals keeps its digits.
+        assert [kept_ms(ms) for ms in (103.044, 1.5, 0.0004567)] == [103.04, 1.5, 0.000457]
+        rows = render_table(["fib.c"], [
+            Result(compiler=n, fixture="fib.c", binary_bytes=1, median_ms=m, compile_ms=1.0)
+            for n, m in (("badc -O", 0.0005), ("gcc -O2", 100.0))], ["badc -O", "gcc -O2"])
+        assert "| badc -O | 0.000500 |" in rows and "| 200,000.00x |" in rows, rows
 
         # Runs go to the cores of the highest capacity only where the
         # capacities differ.

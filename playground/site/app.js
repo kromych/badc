@@ -1912,6 +1912,33 @@ function clearShareHash() {
   }
 }
 
+// Puts the link to the example that the open project holds unchanged in the
+// address. The entry names a saved project, which a reload opens again.
+function showExampleLink(exampleId, lang) {
+  const savedId = loadedFromShare ? null : projectContext.currentProject().id;
+  history.replaceState({ savedId }, "", encodeExampleHash({ exampleId, lang }));
+}
+
+// At the start of the page: when the address has the link that the page put
+// there for the active project, opens the project, and not the link beside it.
+async function openLinkedProject() {
+  const { activeProjectId } = projectStore;
+  if (!activeProjectId || history.state?.savedId !== activeProjectId) return false;
+  const link = await decodeExampleHash(window.location.hash);
+  const proj = projectContext.currentProject();
+  loadProjectIntoUI(proj, { triggerRun: false, persist: false });
+  const isExample = link?.ok && link.state.files.length === proj.files.length &&
+    link.state.files.every((f, i) => f.name === proj.files[i].name && f.content === proj.files[i].content);
+  if (!isExample) {
+    // Another tab has changed the project.
+    clearShareHash();
+    return true;
+  }
+  setLoadedExample(link.state.exampleId, proj, link.state.files);
+  examplePicker?.setValue(link.state.exampleId);
+  return true;
+}
+
 // A project shown beside the saved ones; `data` is what its example downloads.
 function makePreviewProject({ base, data, ...fields }) {
   return { ...makeDefaultProject({ ...fields, id: "__shared__" }), base, data };
@@ -2504,6 +2531,7 @@ function openExample(ex, variant, target, autoRun) {
   proj.files = nextFiles;
   proj.activeFile = nextFiles[0].name;
   setLoadedExample(ex.id, proj, nextFiles);
+  showExampleLink(ex.id, variant.lang);
   els.flagsInput.value = variant.flags;
   examplePicker?.setValue(ex.id);
   els.targetSelect.value = target;
@@ -2527,7 +2555,7 @@ function openExamplePreview(ex, variant, target, autoRun) {
     name: ex.name, files: variant.files, target, binaryKind, mode, flags, lang, data: ex.data,
     base: exampleBase(ex, variant, target),
   });
-  history.replaceState(null, "", encodeExampleHash({ exampleId: ex.id, lang }));
+  showExampleLink(ex.id, lang);
   loadProjectIntoUI(sharedPreviewProject, { triggerRun: autoRun, persist: false });
   examplePicker?.setValue(ex.id);
 }
@@ -2572,10 +2600,10 @@ function resetExample(proj) {
   Object.assign(proj, makeDefaultProject({
     ...variant, id: proj.id, name: proj.name, target: base.target,
   }));
-  clearShareHash();
   els.shareBar.classList.add("hidden");
   loadProjectIntoUI(proj, { persist: true });
   examplePicker?.setValue(base.id);
+  showExampleLink(base.id, base.lang);
   flashNotice(`Restored "${ex.name}"`);
 }
 
@@ -3262,7 +3290,10 @@ els.dbgSharedAsmBtn.addEventListener("click", inspectSharedAsm);
 
 els.shareSaveProjectBtn.addEventListener("click", () => {
   if (!loadedFromShare) return;
+  const link = hasExampleHash(window.location.hash) ? window.location.hash : null;
   if (adoptSharedPreviewAsProject(sharedPreviewProject?.name || "Shared Project")) {
+    // The project still is the example.
+    if (link) history.replaceState({ savedId: projectStore.activeProjectId }, "", link);
     els.shareBar.classList.add("hidden");
     flashNotice(`Saved as local project "${projectContext.currentProject().name}"`);
   }
@@ -4112,7 +4143,7 @@ async function boot() {
   applySettings(loadSettings(loaded.legacyTheme));
   setCliOpen(projectStore.cliOpen);
 
-  const shared = await applyShareFromHash(false);
+  const shared = (await openLinkedProject()) || (await applyShareFromHash(false));
   if (shared !== true) {
     loadProjectIntoUI(projectContext.currentProject(), { triggerRun: false, persist: false });
     // Loading the project clears the notice that rejected the link.

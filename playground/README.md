@@ -36,9 +36,11 @@ shows how to save the same program as a `.wasm` file.
   base64url) or `#v1u=` (uncompressed), with its files and the same
   settings. The example menu's link button beside an example, or Ctrl+C or
   Cmd+C on its row, copies the example's link in the current language, or
-  in the example's own when it has no version in it. A link opens a preview
-  that is not saved: an edit or *Save as project* saves it as a new project,
-  and the link stays in the address bar until then. An unknown example,
+  in the example's own when it has no version in it. An example opened from
+  the menu or in another language has its link in the address bar, too, until
+  the first edit; a reload opens the project it was loaded into. A link opens
+  a preview that is not saved: an edit or *Save as project* saves it as a new
+  project. An unknown example,
   language, key or value is reported and loads nothing. A `#v1` link
   carries someone else's code, so its program waits for *Run*; an example
   link opens only code bundled with the playground, so it runs as the

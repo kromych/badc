@@ -2597,6 +2597,39 @@ async function exampleLinks(cdp, origin) {
   assert.equal(await cdp.eval(`document.getElementById("example-menu").classList.contains("hidden")`), false, "copying keeps the menu open");
   await cdp.key("Escape", "Escape", 27);
 
+  // An example from the menu has its link in the address, which follows the
+  // language. A reload opens the project again; an edit drops the link.
+  const address = () => cdp.eval("location.hash");
+  const projectNames = () => cdp.eval(`[...document.getElementById("project-select").options].map((o) => o.textContent)`);
+  const reload = async () => {
+    await cdp.eval("window.__left = true");
+    await cdp.send("Page.reload");
+    await cdp.waitFor(`!window.__left && document.getElementById("run-btn")?.disabled === false`, "the page after a reload", 60000);
+  };
+  await pickExample(cdp, "nqueens");
+  await cdp.waitFor(`document.getElementById("example-trigger-text").textContent === "N-Queens (bit masks)"`, "the example from the menu");
+  assert.equal(await address(), "#ex=nqueens&l=zig");
+  await cdp.eval(`document.querySelector('input[name="lang"][value="hare"]').click()`);
+  await cdp.waitFor(`location.hash === "#ex=nqueens&l=hare"`, "the link in the other language");
+  const names = await projectNames();
+  await cdp.waitFor(`localStorage.getItem("badc_playground_projects_v4").includes(document.getElementById("code-editor").value.slice(0, 40).split("\n")[0])`, "the example saved");
+  await reload();
+  assert.deepEqual([await address(), await projectNames()], ["#ex=nqueens&l=hare", names], "a reload opens no second project");
+  assert.equal((await view()).example, "N-Queens (bit masks)");
+  assert.equal(await cdp.eval(`document.getElementById("share-bar").classList.contains("hidden")`), true);
+  await loadProgram(cdp, "export fn main() void = void;\n");
+  assert.equal(await address(), "", "an edit drops the link of the example");
+  await cdp.waitFor(`localStorage.getItem("badc_playground_projects_v4").includes("main() void = void")`, "the edit saved");
+  await reload();
+  assert.equal((await view()).source, "export fn main() void = void;\n");
+  // A preview that is saved unchanged keeps the link.
+  await open("#ex=nbody&l=fortran");
+  await cdp.click("#share-save-project-btn");
+  assert.equal(await address(), "#ex=nbody&l=fortran");
+  await reload();
+  assert.equal(await address(), "#ex=nbody&l=fortran");
+  assert.ok(!(await cdp.eval(`document.getElementById("project-select").value`)).startsWith("__"), "the saved project is open");
+
   // One language's own flags come with its link and with the switch to it,
   // and the example's with the switch back; neither is written in the link.
   const flags = () => cdp.eval(`document.getElementById("flags-input").value`);

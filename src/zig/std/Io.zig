@@ -8,8 +8,6 @@ const math = std.math;
 const fmt = std.fmt;
 const time = std.time;
 
-seed: u64 = 0x9e3779b97f4a7c15,
-
 pub const StdWriter = struct {
     fd: c_int,
 
@@ -89,7 +87,7 @@ pub const Threaded = struct {
 
     pub fn io(self: *Threaded) Io {
         _ = self;
-        return .{ .seed = @as(u64, @bitCast(time.milliTimestamp())) ^ 0x9e3779b97f4a7c15 };
+        return .{};
     }
 
     pub fn deinit(self: *Threaded) void {
@@ -97,19 +95,16 @@ pub const Threaded = struct {
     }
 };
 
-var global_rng_state: u64 = 0x243f6a8885a308d3;
+pub const RandomSecureError = error{EntropyUnavailable};
 
-pub fn random(self: Io, buf: []u8) void {
-    var x = global_rng_state ^ self.seed;
-    if (x == 0) x = 0x9e3779b97f4a7c15;
-    var i: usize = 0;
-    while (i < buf.len) : (i += 1) {
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        buf[i] = @truncate(x);
-    }
-    global_rng_state = x;
+/// Fills `buffer` from the generator of the system, whose bytes nobody can predict.
+pub fn randomSecure(_: Io, buffer: []u8) RandomSecureError!void {
+    try std.os.getRandomBytes(buffer);
+}
+
+/// The same for a caller that cannot go on without the bytes.
+pub fn random(io: Io, buffer: []u8) void {
+    io.randomSecure(buffer) catch @panic("the system has no random bytes");
 }
 
 pub const Writer = @import("Io/Writer.zig");

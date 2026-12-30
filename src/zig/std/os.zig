@@ -1,3 +1,4 @@
+const builtin = @import("builtin");
 const std = @import("std");
 const math = std.math;
 const unicode = std.unicode;
@@ -31,3 +32,57 @@ pub const windows = struct {
         }
     };
 };
+
+const random_calls = switch (builtin.os.tag) {
+    .macos => struct {
+        extern "c" fn CCRandomGenerateBytes(bytes: [*]u8, count: usize) c_int;
+
+        fn fill(part: []u8) ?usize {
+            return if (CCRandomGenerateBytes(part.ptr, part.len) == 0) part.len else null;
+        }
+    },
+    .linux => struct {
+        extern "c" fn syscall(number: c_long, ...) c_long;
+
+        const GETRANDOM: c_long = if (builtin.cpu.arch == .x86_64) 318 else 278;
+
+        fn fill(part: []u8) ?usize {
+            // A signal can end the call before it has any bytes.
+            for (0..64) |_| {
+                const count = syscall(GETRANDOM, part.ptr, part.len, @as(c_uint, 0));
+                if (count > 0) return @intCast(count);
+            }
+            return null;
+        }
+    },
+    .windows => struct {
+        extern "bcrypt" fn BCryptGenRandom(algorithm: ?*anyopaque, bytes: [*]u8, count: u32, flags: u32) c_int;
+
+        const USE_SYSTEM_PREFERRED_RNG = 2;
+
+        fn fill(part: []u8) ?usize {
+            const status = BCryptGenRandom(null, part.ptr, @intCast(part.len), USE_SYSTEM_PREFERRED_RNG);
+            return if (status == 0) part.len else null;
+        }
+    },
+    .wasi => struct {
+        /// The addresses of WASI have 32 bits, also on `wasm64`.
+        extern "wasi_snapshot_preview1" fn random_get(bytes: u32, count: u32) u16;
+
+        fn fill(part: []u8) ?usize {
+            return if (random_get(@intCast(@intFromPtr(part.ptr)), @intCast(part.len)) == 0) part.len else null;
+        }
+    },
+    else => @compileError("this target has no system that gives random bytes"),
+};
+
+/// Fills `buffer` with random bytes of the system.
+pub fn getRandomBytes(buffer: []u8) error{EntropyUnavailable}!void {
+    // Browsers refuse more at a time.
+    const max = 65536;
+    var done: usize = 0;
+    while (done < buffer.len) {
+        const part = buffer[done..][0..@min(buffer.len - done, max)];
+        done += random_calls.fill(part) orelse return error.EntropyUnavailable;
+    }
+}

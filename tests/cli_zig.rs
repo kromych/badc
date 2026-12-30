@@ -718,6 +718,26 @@ fn zig_main_receives_the_state_of_the_process() {
     });
 }
 
+/// `Io.random` gives bytes of the system's generator, in any number and in no
+/// two calls or runs the same.
+#[test]
+fn zig_random_bytes_are_those_of_the_system() {
+    let src = include_str!("cli_zig/random_bytes.zig");
+    let seen = std::cell::RefCell::new(std::collections::HashSet::new());
+    for _ in 0..2 {
+        in_all_modes(src, &[], &[], |mode, out| {
+            assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{mode}");
+            assert_eq!(out.status.code(), Some(0), "{mode}");
+            let text = String::from_utf8(out.stdout.clone()).unwrap();
+            assert_eq!(text.lines().count(), 3, "{mode}: {text}");
+            for line in text.lines() {
+                let is_new = seen.borrow_mut().insert(line.to_string());
+                assert!(is_new, "{mode}: {line} again");
+            }
+        });
+    }
+}
+
 /// What `main` returns is the exit status, and an error is reported on the
 /// standard error stream with status 1.
 #[test]

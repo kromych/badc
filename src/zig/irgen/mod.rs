@@ -383,6 +383,24 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
+    /// The DLL of the system that `extern "name"` names, if it has the function.
+    #[cfg(feature = "linker")]
+    fn system_dll(&self, ef: &HirExternFn) -> Option<Library> {
+        use crate::badc_backend::linker::{NativeMachine, dll_with_function};
+        let machine = match self.target {
+            Target::WindowsX64 => NativeMachine::X86_64,
+            Target::WindowsAarch64 => NativeMachine::Aarch64,
+            _ => return None,
+        };
+        dll_with_function(ef.extern_lib.as_deref()?, &ef.link_name, machine)
+    }
+
+    /// Only the linker knows the DLLs of the system.
+    #[cfg(not(feature = "linker"))]
+    fn system_dll(&self, _: &HirExternFn) -> Option<Library> {
+        None
+    }
+
     /// A binding of kernel32.dll's `name`, for a Windows target.
     pub(crate) fn ensure_kernel32_binding(
         &mut self,
@@ -660,14 +678,16 @@ impl<'a> ModuleIrGen<'a> {
             let conv = codegen_conv(ef.callconv);
             let abi = compute_abi_sig(&self.hir.types, self.target, conv, &ef.params, ef.ret);
             self.extern_fn_abis.insert(ef.id, abi);
-            if let Some(export) = self.target.c_library_binding(&ef.link_name) {
+            let export = self.target.c_library_binding(&ef.link_name);
+            let export = export.map(|e| ((e.dylib, e.path), e.symbol));
+            let export = export.or_else(|| Some((self.system_dll(ef)?, ef.link_name.as_str())));
+            if let Some((library, symbol)) = export {
                 let bidx = match self.binding_map.get(&ef.link_name) {
                     Some(&idx) => idx,
                     None => {
                         let (params, ret) = self.c_signature(&ef.params, ef.ret);
                         let sig = (ef.is_varargs, params.len(), params, ret);
-                        let library = (export.dylib, export.path);
-                        self.push_binding(library, &ef.link_name, export.symbol, sig)
+                        self.push_binding(library, &ef.link_name, symbol, sig)
                     }
                 };
                 self.extern_fn_bindings.insert(ef.id, bidx);

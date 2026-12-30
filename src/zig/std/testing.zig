@@ -8,7 +8,7 @@ const fmt = std.fmt;
 const Io = std.Io;
 
 pub const allocator = heap.c_allocator;
-pub const io = Io{ .seed = 0x243f6a8885a308d3 };
+pub const io: Io = .{};
 
 pub fn refAllDecls(comptime T: type) void {
     if (!builtin.is_test) return;

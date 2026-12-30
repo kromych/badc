@@ -196,7 +196,7 @@ pub use synth_build::{
     write_native_image_from_merged_ex,
 };
 #[cfg(feature = "std")]
-pub use system_dlls::system_dll;
+pub use system_dlls::{dll_with_function, system_dll};
 #[cfg(feature = "std")]
 #[allow(unused_imports)]
 pub use target_libc::{TargetCLibrary, c_library_part};

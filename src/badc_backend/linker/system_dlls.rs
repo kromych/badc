@@ -70,6 +70,25 @@ const ARM64: &[(&str, &str)] = &[
     dll!("arm64/ucrtbase"),
 ];
 
+/// The name and the file of the system DLL `name` if it has the function
+/// `function` on `machine`.
+pub fn dll_with_function(
+    name: &str,
+    function: &str,
+    machine: NativeMachine,
+) -> Option<(&'static str, &'static str)> {
+    let library = system_dll(name, machine)?;
+    if !library.exports.contains(function) || library.data_exports.contains(function) {
+        return None;
+    }
+    let mut all = COMMON.iter();
+    let &(name, text) = all.find(|(n, _)| library.soname.starts_with(&format!("{n}.")))?;
+    let file = text
+        .lines()
+        .find_map(|line| line.strip_prefix("LIBRARY "))?;
+    Some((name, file.trim_matches('"')))
+}
+
 /// The system DLL `name` names (`user32`, `user32.dll`, in any case) as it
 /// is on `machine`, when badc describes it.
 pub fn system_dll(name: &str, machine: NativeMachine) -> Option<SharedLibrary> {
@@ -99,6 +118,22 @@ pub fn system_dll(name: &str, machine: NativeMachine) -> Option<SharedLibrary> {
 mod tests {
     use super::{ARM64, COMMON, X64, module_definition_library, system_dll};
     use crate::badc_backend::linker::object::NativeMachine::{Aarch64, X86_64};
+
+    #[test]
+    fn a_function_is_found_in_the_dll_that_has_it() {
+        let found = |dll: &str, function: &str| super::dll_with_function(dll, function, X86_64);
+        let bcrypt = Some(("bcrypt", "bcrypt.dll"));
+        assert_eq!(found("bcrypt", "BCryptGenRandom"), bcrypt);
+        assert_eq!(found("Bcrypt.dll", "BCryptGenRandom"), bcrypt);
+        assert_eq!(found("kernel32", "BCryptGenRandom"), None);
+        assert_eq!(found("c", "BCryptGenRandom"), None);
+        for (dll, _) in COMMON {
+            let all = system_dll(dll, X86_64).unwrap();
+            let function = all.exports.difference(&all.data_exports).next();
+            let named = Some((*dll, all.soname.as_str()));
+            assert_eq!(found(dll, function.unwrap()), named, "{dll}");
+        }
+    }
 
     /// Every file parses and lists its names sorted, and a machine's own
     /// names are not among the common ones.

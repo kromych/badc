@@ -12,7 +12,7 @@ use super::super::declared::{DefLifetimes, ImplId, ImplLifetimes, TraitLifetimes
 use super::super::defs::{Def, DefId, Res, Scope};
 use super::super::destructors::Extra;
 use super::super::flow::{Event, Flow, Node};
-use super::super::lifetimes::{Longer, Lt, LtPred, LtTy, Outlives};
+use super::super::lifetimes::{Demands, Longer, Lt, LtPred, LtTy, Outlives};
 use super::super::select::Cx;
 use super::super::ty::*;
 use super::Borrows;
@@ -33,6 +33,11 @@ pub(super) enum Blame {
     /// A lifetime does not. For type parameters and associated types there is a message of its
     /// own.
     Lifetimes(&'static str),
+}
+
+impl Blame {
+    /// For a check that does not report what is missing.
+    pub const NONE: Self = Self::All("");
 }
 
 /// The trait that an impl is for, in the parameters of the impl.
@@ -65,7 +70,7 @@ impl<'u, 'a> Borrows<'u, 'a> {
     }
 
     /// Reports what `f` demands and the declaration does not say.
-    fn check_item(&mut self, span: Span, blame: Blame, f: impl FnOnce(&mut Self)) {
+    pub(super) fn check_item(&mut self, span: Span, blame: Blame, f: impl FnOnce(&mut Self)) {
         self.lives.cause = Cause::always(span);
         self.done = Default::default();
         self.blame = Some(blame);
@@ -236,6 +241,28 @@ impl<'u, 'a> Borrows<'u, 'a> {
         }
     }
 
+    /// Demands all that the trait `tid` asks of its impl with this header.
+    pub(super) fn demand_of_impl(&mut self, tid: TraitId, of: &TraitLifetimes, h: &Header) {
+        self.demand(&of.demands, &h.args, &h.given);
+        self.demand_clauses(tid, h);
+        h.types().for_each(|ty| self.demand_bounds_in(&ty));
+    }
+
+    /// What an associated type of the impl can use, which has `params` type parameters itself:
+    /// the bounds of the impl, and the clauses `clauses` that the trait has for it. The result are
+    /// the arguments of the one of the trait.
+    pub(super) fn assume_alias(
+        &mut self,
+        (header, of): (&TraitRef, &ImplLifetimes),
+        (own, clauses): (&DefLifetimes, &Demands),
+        params: usize,
+    ) -> Option<(Args, Given)> {
+        let h = self.assume_impl(header, of)?;
+        let (args, given) = self.with_own(&h, own.params.len() - own.parent, params);
+        self.assume_demands(clauses, &args, &given);
+        Some((args, given))
+    }
+
     /// Demands what the trait `tid` demands of its parameters.
     fn demand_clauses(&mut self, tid: TraitId, header: &Header) {
         let clauses = self.cx.sema.trait_clauses(tid, None);
@@ -257,7 +284,12 @@ impl<'u, 'a> Borrows<'u, 'a> {
 
     /// The arguments of an item of the trait: those of the trait, and the parameters of the item
     /// itself, which are the last ones here.
-    fn with_own(&self, header: &Header, lifetimes: usize, params: usize) -> (Args, Given) {
+    pub(super) fn with_own(
+        &self,
+        header: &Header,
+        lifetimes: usize,
+        params: usize,
+    ) -> (Args, Given) {
         let mut given = header.given.clone();
         let own = &self.own;
         given
@@ -466,9 +498,7 @@ impl Sema {
             if let Some(h) = b.assume_impl(&header, &of) {
                 let blame = Blame::Lifetimes("lifetime bound not satisfied");
                 b.check_item(block.target.span, blame, |b| {
-                    b.demand(&of_trait.demands, &h.args, &h.given);
-                    b.demand_clauses(header.trait_id, &h);
-                    h.types().for_each(|ty| b.demand_bounds_in(&ty));
+                    b.demand_of_impl(header.trait_id, &of_trait, &h);
                 });
                 b.check_bounds(&of.demands.preds);
                 b.check_longer(&of.demands.outlives);
@@ -519,14 +549,13 @@ impl Sema {
                 let name = self.tys.symbol(&a.name);
                 let like = self.assoc_lifetimes(header.trait_id, name)?;
                 let clauses = self.trait_clauses(header.trait_id, Some(name))?;
-                let mut errors = self.unconstrained_lifetimes(block, of, &own);
+                let mut errors = self.unconstrained_lifetimes(block, (header, of), &own);
                 errors.extend(self.with_item(place, own.params.len(), |b| {
-                    let Some(h) = b.assume_impl(header, of) else {
+                    let of_impl = (header, of);
+                    let Some((args, given)) = b.assume_alias(of_impl, (&own, &clauses), params)
+                    else {
                         return;
                     };
-                    let count = own.params.len() - own.parent;
-                    let (args, given) = b.with_own(&h, count, params);
-                    b.assume_demands(&clauses, &args, &given);
                     let (own_args, own_given) = (Rc::clone(&b.own_args), b.own.clone());
                     let stricter = Blame::All("impl has stricter requirements than trait");
                     b.check_item(a.ty.span, stricter, |b| {
@@ -566,7 +595,7 @@ impl Sema {
                 // What stands for an `impl Trait` type of the trait is an associated type.
                 let mut errors = match like.opaques.is_empty() {
                     true => Vec::new(),
-                    false => self.unconstrained_lifetimes(block, of, &own),
+                    false => self.unconstrained_lifetimes(block, (header, of), &own),
                 };
                 errors.extend(self.with_item(place, lifetimes, |b| {
                     if let Some(h) = b.assume_impl(header, of) {
@@ -596,22 +625,43 @@ impl Sema {
         }
     }
 
+    /// The lifetime parameters that all types and traits have that `header` with the lifetimes
+    /// `lts` stands for. An associated type or an `impl Trait` type can be the same one for others.
+    fn lifetimes_in_header(&mut self, header: &TraitRef, lts: &[Lt]) -> Res<Vec<u32>> {
+        let decl = &self.traits[header.trait_id.0 as usize].decl;
+        let own = decl.generics.lifetimes.len();
+        let (mut told, mut rest) = (Vec::new(), lts);
+        for (i, arg) in header.args.iter().enumerate() {
+            if let Some(ty) = arg.ty() {
+                let (of_type, after) = rest.split_at(self.places(ty)?.positions.len());
+                told.append(&mut self.fixed_params(ty, of_type)?);
+                rest = after;
+            }
+            if i == 0 {
+                let (of_trait, after) = rest.split_at(own);
+                told.extend(of_trait.iter().filter_map(|lt| match lt {
+                    Lt::Param(i) => Some(*i),
+                    _ => None,
+                }));
+                rest = after;
+            }
+        }
+        Ok(told)
+    }
+
     /// An associated type can only depend on lifetimes of the impl that tell which impl it is
     /// (Reference, `items.impl.generics.constrain`).
     fn unconstrained_lifetimes(
         &mut self,
         block: &ImplBlock,
-        of: &ImplLifetimes,
+        (header, of): (&TraitRef, &ImplLifetimes),
         value: &DefLifetimes,
     ) -> Vec<RustError> {
-        let told = of.self_ty.lts.iter().chain(of.of_trait.iter());
-        let told = told.filter_map(|lt| match lt {
-            Lt::Param(i) => Some(*i),
-            _ => None,
-        });
-        let mut told: Vec<u32> = told.collect();
-        let types: Vec<u32> = (0..block.generics.len() as u32).collect();
         // What cannot be known has an error of its own.
+        let Ok(mut told) = self.lifetimes_in_header(header, &of.of_trait) else {
+            return Vec::new();
+        };
+        let types: Vec<u32> = (0..block.generics.len() as u32).collect();
         let _ = self.tell_lifetimes(&of.demands, &types, &mut told);
         let declared = block.generics.lifetimes.iter().zip(0..);
         let open = declared

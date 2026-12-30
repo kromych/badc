@@ -562,6 +562,7 @@ impl Builder<'_, '_> {
         self.arrives(value);
         self.arise(span);
         let value = self.weakened(value.of);
+        self.require(("iter", "IntoIterator"), &[value]);
         let of = self.projected_to(("iter", "IntoIterator", "IntoIter"), &[value]);
         let iterator = self.made(of);
         let scope = Until::EndOf(self.scopes.innermost(Kind::Temporaries));
@@ -704,6 +705,9 @@ impl Builder<'_, '_> {
         let mut args = alloc::vec![container];
         args.extend(index.map(|v| v.of));
         self.require(by.operator(mutable), &args);
+        if let Some(&life) = self.lives_of(receiver.of.lives).first() {
+            self.demand_relied_of_operator(by.operator(mutable), &args, life);
+        }
         let to = self.projection(name, &args, target);
         self.reference_like(receiver.of, ty, to)
     }

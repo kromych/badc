@@ -73,7 +73,7 @@ impl Borrows<'_, '_> {
         }
     }
 
-    pub(super) fn lives_of(&self, list: List) -> &[Life] {
+    pub(in super::super) fn lives_of(&self, list: List) -> &[Life] {
         &self.lists[list.at as usize..(list.at + list.len) as usize]
     }
 

@@ -234,7 +234,7 @@ impl Sema {
     }
 
     /// Calls `f` with the declaration of `def` and its body.
-    fn with_body<R>(
+    pub(super) fn with_body<R>(
         &mut self,
         def: DefId,
         f: impl FnOnce(&mut Self, &BodyDecl<'_>) -> Res<R>,

@@ -128,6 +128,9 @@ pub(super) enum Origin {
     Param(u32),
     /// A lifetime that all of those in the type parameter with this index outlive.
     OfType(u32),
+    /// The same for all in the type with this index, whatever it stands for, in a check of what
+    /// the item concludes.
+    OfArgument(u32),
     /// One of the closure whose body it is.
     Slot(Slot),
     /// This one of the body around the closure. Only that body knows what it is.

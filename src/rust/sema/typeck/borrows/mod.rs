@@ -19,6 +19,7 @@ mod loans;
 mod normal;
 mod opaque;
 mod outlives;
+pub(super) mod relied;
 mod report;
 mod required;
 mod solve;
@@ -146,11 +147,23 @@ pub(super) struct Borrows<'u, 'a> {
     blame: Option<Blame>,
     /// Whether nothing has told where the lifetimes of a binder are in a type.
     is_unsure: bool,
+    /// If the check is for what the item concludes.
+    relied: Option<relied::Relied>,
+    /// Whether these types name lifetimes that they do not have to outlive themselves.
+    more: HashMap<Ty, relied::More>,
     pub errors: Vec<RustError>,
 }
 
 /// The errors in the use of references in the body of `decl`, whose types are `out`.
 pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Res<Vec<RustError>> {
+    // It needs all that other items conclude, also if something searches for that.
+    let search = cx.sema.defs.relied.pause();
+    let errors = check_body(cx, out, decl);
+    cx.sema.defs.relied.resume(search);
+    errors
+}
+
+fn check_body(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Res<Vec<RustError>> {
     if let Some(def) = decl.def
         && cx.sema.has_lifetime_errors(def)?
     {
@@ -161,28 +174,39 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Re
         }
         return Ok(Vec::new());
     }
+    follow(cx, out, decl, None, |flow, mut borrows| {
+        borrows.check_hidden();
+        borrows.check_evaluated(flow);
+        let _ = borrows.solve(flow, 0..flow.nodes.len() as u32);
+        borrows.errors.sort_by_key(|e| e.span.start());
+        borrows.errors
+    })
+}
+
+/// Calls `f` with the flow of the values in the body and with what that demands.
+fn follow<R>(
+    cx: &mut Cx<'_>,
+    out: &BodyTypes,
+    decl: &BodyDecl<'_>,
+    relied: Option<&[relied::Subject]>,
+    f: impl FnOnce(&Flow, Borrows<'_, '_>) -> R,
+) -> Res<R> {
     let mut before = HashMap::default();
     let mut turns = 0;
-    let (flow, mut borrows) = loop {
-        let mut borrows = Borrows::with_lifetimes(cx, out, decl)?;
+    loop {
+        let mut borrows = Borrows::with_lifetimes(cx, out, decl, relied)?;
         borrows.before = before;
         let (flow, mut borrows) = flow::build(borrows, out, decl)?;
         let is_new = |id: &u32| borrows.before.get(id) != borrows.schemes.get(id);
         // Each turn makes one more closure known of a row in which each uses the next one.
         if turns > out.closures.len() || !borrows.early.iter().any(is_new) {
-            break (flow, borrows);
+            return Ok(f(&flow, borrows));
         }
         turns += 1;
         // The types of closures can be used before the closures are made. What their bodies
         // demand is known now.
         before = core::mem::take(&mut borrows.schemes);
-    };
-    borrows.check_hidden();
-    borrows.check_evaluated(&flow);
-    let points = 0..flow.nodes.len() as u32;
-    let _ = borrows.solve(&flow, points);
-    borrows.errors.sort_by_key(|e| e.span.start());
-    Ok(borrows.errors)
+    }
 }
 
 /// For each position of `to`, the normal form of `from`, the binder in the type that has it, if
@@ -268,11 +292,19 @@ impl<'u, 'a> Borrows<'u, 'a> {
             checked: Vec::new(),
             blame: None,
             is_unsure: false,
+            relied: None,
+            more: HashMap::default(),
             errors: Vec::new(),
         }
     }
 
-    fn with_lifetimes(cx: &'u mut Cx<'a>, out: &'u BodyTypes, decl: &BodyDecl<'_>) -> Res<Self> {
+    /// With `relied`, the check is for what the item concludes, also about these types.
+    fn with_lifetimes(
+        cx: &'u mut Cx<'a>,
+        out: &'u BodyTypes,
+        decl: &BodyDecl<'_>,
+        relied: Option<&[relied::Subject]>,
+    ) -> Res<Self> {
         let mut b = Self::without_lifetimes(cx, out, decl);
         b.is_on = true;
         b.locals = alloc::vec![None; out.locals.len()];
@@ -282,6 +314,9 @@ impl<'u, 'a> Borrows<'u, 'a> {
         };
         let declared = b.cx.sema.def_lifetimes(def)?;
         b.add_params(declared.params.len());
+        if let Some(types) = relied {
+            b.begin_relied(types);
+        }
         b.hidden = b.lives_of_hidden();
         b.declared = Some(Rc::clone(&declared));
         b.assume_declared(def, &declared)?;
@@ -308,6 +343,12 @@ impl<'u, 'a> Borrows<'u, 'a> {
         if self.cx.sema.fn_decl(def).is_some() {
             self.assume_types_of(declared, &args, &given);
         }
+        self.assume_header_around(def)
+    }
+
+    /// If the item is in an impl, the types in the header of that are well-formed.
+    fn assume_header_around(&mut self, def: Def) -> Res<()> {
+        let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
         let id = match def {
             Def::Inherent(i, _) => ImplId::Inherent(i),
             Def::ImplItem(i, _) => ImplId::Trait(i),

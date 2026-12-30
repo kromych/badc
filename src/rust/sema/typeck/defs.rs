@@ -395,6 +395,8 @@ pub(crate) struct DefTable {
     pub(super) type_relations: HashMap<Ty, super::implied::Relations>,
     /// Whether these bounds, which have no parameters, hold for all lifetimes in their types.
     pub(super) free_bounds: HashMap<Pred, bool>,
+    /// What items conclude from what their type parameters outlive.
+    pub(super) relied: super::borrows::relied::ReliedTable,
     trait_impls: Queries<usize, Rc<ImplInfo>>,
     inherent_impls: Queries<usize, Rc<ImplInfo>>,
     impl_assocs: HashMap<(usize, Symbol), Option<Ty>>,
@@ -753,8 +755,11 @@ impl Sema {
 
     /// The type, the parameters, and the bounds of a constant in `scope`.
     fn value_info(&mut self, scope: &Rc<Scope>, ty: &TypeExpr) -> Res<DefInfo> {
+        // A constant or static has no parameters itself.
+        let params = scope.generics.params.clone();
+        let parent = params.len();
         Ok(DefInfo {
-            generics: Rc::clone(&scope.generics),
+            generics: Rc::new(Generics { params, parent }),
             sig: Sig::of_value(Lower::new(self, scope).ty(ty)?),
             preds: self.preds_of(scope)?,
             opaques: Vec::new(),

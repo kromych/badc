@@ -50,7 +50,7 @@ impl Lt {
 }
 
 /// A type with its lifetimes, one for each position.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LtTy {
     pub ty: Ty,
     pub lts: Rc<[Lt]>,
@@ -121,6 +121,16 @@ impl Demands {
             i <= outlives || !matches!(&o.longer, Longer::Type(t) if t.ty == ty)
         });
         self
+    }
+
+    /// Those of what is around the declaration.
+    pub fn around(&self) -> Self {
+        let (preds, outlives) = self.outer;
+        Self {
+            preds: self.preds[..preds].to_vec(),
+            outlives: self.outlives[..outlives].to_vec(),
+            outer: self.outer,
+        }
     }
 
     /// Those that the declaration itself states.

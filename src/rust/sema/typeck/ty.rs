@@ -927,6 +927,16 @@ impl FnPred {
 }
 
 impl Pred {
+    /// The type that the bound states for what something gives: an associated type, or the result
+    /// of a call.
+    pub fn stated(&self) -> Option<Ty> {
+        match self {
+            Pred::Trait(_) => None,
+            Pred::Proj(_, ty) => Some(*ty),
+            Pred::Fn(f) => Some(f.ret),
+        }
+    }
+
     pub fn self_ty(&self, table: &TyTable) -> Ty {
         match self {
             Pred::Trait(t) => t.self_ty(),

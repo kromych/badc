@@ -306,3 +306,68 @@ fn main() {}
 7:* type annotations needed
 11:* type annotations needed
 14:* type annotations needed
+== an `impl Trait` type and an associated type do not tell the lifetimes of an impl
+#![feature(type_alias_impl_trait)]
+
+type Opaque<X> = impl Sized + 'static;
+
+#[define_opaque(Opaque)]
+fn define<X>() -> Opaque<X> {}
+
+trait Gives {
+    type Out;
+}
+
+trait GivesPart {
+    type Out;
+}
+
+impl<'a> Gives for Opaque<&'a str> {
+    type Out = &'a str;
+}
+
+struct Pair<A, B>(A, B);
+
+impl<'a> GivesPart for Pair<Opaque<&'a str>, u8> {
+    type Out = &'a str;
+}
+
+trait Same {
+    type Own;
+}
+
+trait GivesOwn {
+    type Out;
+}
+
+impl<T> Same for T {
+    type Own = T;
+}
+
+impl<'a> GivesOwn for Pair<u8, <&'a str as Same>::Own> {
+    type Out = &'a str;
+}
+
+trait Made<T> {
+    type Out;
+}
+
+impl<'a> Made<Opaque<&'a str>> for u8 {
+    type Out = &'a str;
+}
+
+// Without a type that depends on it, the lifetime is no error, and here something tells it.
+impl<'a> Made<Opaque<&'a str>> for u16 {
+    type Out = u8;
+}
+
+impl<'a> Made<Opaque<&'a str>> for &'a u8 {
+    type Out = &'a str;
+}
+
+fn main() {}
+-- errors
+16:6 the lifetime parameter `'a` is not constrained by the impl trait, self type, or predicates
+22:6 the lifetime parameter `'a` is not constrained by the impl trait, self type, or predicates
+38:6 the lifetime parameter `'a` is not constrained by the impl trait, self type, or predicates
+46:6 the lifetime parameter `'a` is not constrained by the impl trait, self type, or predicates

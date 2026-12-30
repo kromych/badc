@@ -969,3 +969,377 @@ fn main() {
 }
 -- prints unlike rustc
 2
+== what a generic item concludes about the result of a closure, a function, or a future has to hold
+use std::fmt::Display;
+use std::future::Future;
+
+trait Gives {
+    type Gift;
+}
+
+impl<R, F: Fn() -> R> Gives for F {
+    type Gift = R;
+}
+
+fn keep<T: Gives<Gift: Display> + 'static>(_: T, gift: T::Gift) -> Box<dyn Display> {
+    Box::new(gift)
+}
+
+fn keep_by<T: Gives<Gift: Display>>(_: &'static T, gift: T::Gift) -> Box<dyn Display> {
+    Box::new(gift)
+}
+
+fn keep_output<T: Future<Output: Display> + 'static>(_: T, gift: T::Output) -> Box<dyn Display> {
+    Box::new(gift)
+}
+
+fn item<'a>() -> &'a str
+where
+    'a: 'a,
+{
+    ""
+}
+
+fn by_closure<'a>(s: &'a str) -> Box<dyn Display> {
+    keep(|| -> &'a str { "" }, s)
+}
+
+fn by_type<T: Display>(gift: T) -> Box<dyn Display> {
+    keep(|| -> T { panic!() }, gift)
+}
+
+fn by_item<'a>(s: &'a str) -> Box<dyn Display> {
+    keep(item::<'a>, s)
+}
+
+fn by_reference<'a>(s: &'a str) -> Box<dyn Display> {
+    keep_by(Box::leak(Box::new(|| -> &'a str { "" })), s)
+}
+
+fn by_future<'a>(s: &'a str) -> Box<dyn Display> {
+    let none = async {
+        let none: &'a str = "";
+        none
+    };
+    keep_output(none, s)
+}
+
+trait Keep {
+    type Gift;
+    fn keep(&self, gift: Self::Gift) -> Box<dyn Display>;
+}
+
+impl<T: Gives<Gift: Display> + 'static> Keep for T {
+    type Gift = T::Gift;
+    fn keep(&self, gift: T::Gift) -> Box<dyn Display> {
+        Box::new(gift)
+    }
+}
+
+fn by_object<'a>(s: &'a str) -> Box<dyn Display> {
+    let keeps: Box<dyn Keep<Gift = &'a str>> = Box::new(|| -> &'a str { "" });
+    keeps.keep(s)
+}
+
+fn made<'a>() -> impl Fn() -> &'a str + 'static {
+    || ""
+}
+
+fn by_impl_trait<'a>(s: &'a str) -> Box<dyn Display> {
+    keep(made::<'a>(), s)
+}
+
+// These say nothing about what `T` gives, and the first one takes it for `'static`, too.
+fn through<T: Gives<Gift: Display> + 'static>(value: T, gift: T::Gift) -> Box<dyn Display> {
+    keep(value, gift)
+}
+
+fn by_two<'a>(s: &'a str) -> Box<dyn Display> {
+    through(|| -> &'a str { "" }, s)
+}
+
+fn by_bound<'a, T: Gives<Gift = &'a str> + 'static>(value: T, s: &'a str) -> Box<dyn Display> {
+    keep(value, s)
+}
+
+fn by_pointer<'a>(s: &'a str) -> Box<dyn Display> {
+    let keep: fn(_, _) -> Box<dyn Display> = keep;
+    keep(|| -> &'a str { "" }, s)
+}
+
+fn stash<T: 'static>(_: Option<T>) {}
+
+struct Dropped<T: Gives + 'static>(T, Option<T::Gift>);
+
+impl<T: Gives + 'static> Drop for Dropped<T> {
+    fn drop(&mut self) {
+        stash(self.1.take());
+    }
+}
+
+fn by_destructor<'a>(s: &'a str) {
+    drop(Dropped(|| -> &'a str { "" }, Some(s)));
+}
+
+trait Constant {
+    type Gift;
+    const KEEP: fn(Self::Gift) -> Box<dyn Display>;
+}
+
+impl<T: Gives<Gift: Display> + 'static> Constant for T {
+    type Gift = T::Gift;
+    const KEEP: fn(T::Gift) -> Box<dyn Display> = |gift| Box::new(gift);
+}
+
+fn constant<T: Constant>(_: T, gift: T::Gift) -> Box<dyn Display> {
+    (T::KEEP)(gift)
+}
+
+fn by_constant<'a>(s: &'a str) -> Box<dyn Display> {
+    constant(|| -> &'a str { "" }, s)
+}
+
+trait Provided: Gives<Gift: Display> + Sized + 'static {
+    fn keep_self(self, gift: Self::Gift) -> Box<dyn Display> {
+        Box::new(gift)
+    }
+}
+
+impl<T: Gives<Gift: Display> + 'static> Provided for T {}
+
+fn by_default<'a>(s: &'a str) -> Box<dyn Display> {
+    (|| -> &'a str { "" }).keep_self(s)
+}
+
+// Who calls a function of a trait does not know what an impl concludes about its parameters.
+trait Sink {
+    fn put<T: Gives<Gift: Display> + 'static>(&self, value: T, gift: T::Gift) -> Box<dyn Display>;
+}
+
+fn by_any_impl<'a, S: Sink>(sink: S, s: &'a str) -> Box<dyn Display> {
+    sink.put(|| -> &'a str { "" }, s)
+}
+
+trait ForEach {
+    type Gift;
+    fn lent<'b>(&'b self, gift: Self::Gift) -> Box<dyn Display + 'b>;
+}
+
+impl<T: Gives<Gift: Display>> ForEach for T {
+    type Gift = T::Gift;
+    fn lent<'b>(&'b self, gift: T::Gift) -> Box<dyn Display + 'b> {
+        Box::new(gift)
+    }
+}
+
+fn by_each_borrow<'a>(s: &'a str) -> Box<dyn Display> {
+    let leaked: &'static _ = Box::leak(Box::new(|| -> &'a str { "" }));
+    leaked.lent(s)
+}
+
+fn main() {}
+-- errors unlike rustc
+32:5 lifetime may not live long enough
+36:5 the parameter type `T` may not live long enough
+40:5 lifetime may not live long enough
+44:5 lifetime may not live long enough
+52:5 lifetime may not live long enough
+68:48 lifetime may not live long enough
+77:5 lifetime may not live long enough
+86:5 lifetime may not live long enough
+90:5 lifetime may not live long enough
+94:46 lifetime may not live long enough
+109:10 lifetime may not live long enough
+127:5 lifetime may not live long enough
+139:5 borrowed data escapes outside of function
+148:5 borrowed data escapes outside of function
+165:5 lifetime may not live long enough
+== what an impl concludes about a value has to hold for each operator, for its supertraits, and behind a type that hides it
+use std::fmt::Display;
+use std::ops::{Deref, Index};
+
+// The type of a closure names the lifetimes of its result, and does not have to outlive them. So
+// `Held<F>` can be `'static` with a `&'a str` in it, which its impls hand out for as long.
+trait Gives {
+    type Gift;
+}
+
+impl<R, F: Fn() -> R> Gives for F {
+    type Gift = R;
+}
+
+trait Text {
+    fn text<'t>(&'t self) -> &'t str;
+}
+
+impl<'a> Text for &'a str {
+    fn text<'t>(&'t self) -> &'t str {
+        self
+    }
+}
+
+struct Held<T: Gives>(T, T::Gift);
+
+impl<T: Gives<Gift: Text>> Deref for Held<T> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.1.text()
+    }
+}
+
+impl<T: Gives<Gift: Text>> Index<u8> for Held<T> {
+    type Output = str;
+    fn index(&self, _: u8) -> &str {
+        let Held(_, gift) = self;
+        gift.text()
+    }
+}
+
+impl<'h, T: Gives<Gift: Text>> IntoIterator for &'h Held<T> {
+    type Item = &'h str;
+    type IntoIter = std::option::IntoIter<&'h str>;
+    fn into_iter(self) -> Self::IntoIter {
+        Some(self.1.text()).into_iter()
+    }
+}
+
+fn forever<T: 'static>(x: T) -> &'static T {
+    Box::leak(Box::new(x))
+}
+
+fn by_operator<'a>(s: &'a str) -> &'static str {
+    &**forever(Held(|| -> &'a str { "" }, s))
+}
+
+fn by_method<'a>(s: &'a str) -> &'static str {
+    forever(Held(|| -> &'a str { "" }, s)).trim()
+}
+
+fn by_coercion<'a>(s: &'a str) -> &'static str {
+    let text: &'static str = forever(Held(|| -> &'a str { "" }, s));
+    text
+}
+
+fn by_library<'a>(s: &'a str) -> &'static str {
+    forever(Some(Held(|| -> &'a str { "" }, s))).as_deref().unwrap()
+}
+
+fn by_index<'a>(s: &'a str) -> &'static str {
+    &forever(Held(|| -> &'a str { "" }, s))[0]
+}
+
+fn by_loop<'a>(s: &'a str) -> &'static str {
+    for text in forever(Held(|| -> &'a str { "" }, s)) {
+        return text;
+    }
+    ""
+}
+
+// Generic code calls the functions of a supertrait, and of what an associated type has.
+trait Keep {
+    fn keep(self) -> Box<dyn Display>;
+}
+
+trait Sub: Keep {}
+
+trait Has {
+    type Kept: Keep;
+    fn kept(self) -> Self::Kept;
+}
+
+struct Of<T: Gives>(Held<T>);
+
+impl<T: Gives<Gift: Display> + 'static> Keep for Held<T> {
+    fn keep(self) -> Box<dyn Display> {
+        Box::new(self.1)
+    }
+}
+
+impl<T: Gives<Gift: Display> + 'static> Sub for Held<T> {}
+
+impl<T: Gives<Gift: Display> + 'static> Has for Of<T> {
+    type Kept = Held<T>;
+    fn kept(self) -> Held<T> {
+        self.0
+    }
+}
+
+fn of_supertrait(x: impl Sub) -> Box<dyn Display> {
+    x.keep()
+}
+
+fn of_associated_type(x: impl Has) -> Box<dyn Display> {
+    x.kept().keep()
+}
+
+fn by_supertrait<'a>(s: &'a str) -> Box<dyn Display> {
+    of_supertrait(Held(|| -> &'a str { "" }, s))
+}
+
+fn by_associated_type<'a>(s: &'a str) -> Box<dyn Display> {
+    of_associated_type(Of(Held(|| -> &'a str { "" }, s)))
+}
+
+// An object does not tell the type that is in it.
+trait Lend {
+    fn lend(&self) -> Box<dyn Display + '_>;
+}
+
+impl<T: Gives<Gift: Display + Copy>> Lend for Held<T> {
+    fn lend(&self) -> Box<dyn Display + '_> {
+        Box::new(self.1)
+    }
+}
+
+fn by_object<'a>(s: &'a str) -> Box<dyn Display> {
+    let lends: &'static dyn Lend = forever(Held(|| -> &'a str { "" }, s));
+    lends.lend()
+}
+
+// Whoever has one goes by the bounds of the type.
+fn hidden<'a>(s: &'a str) -> impl Lend + 'static {
+    Held(|| -> &'a str { "" }, s)
+}
+
+trait Gets {
+    fn get(self) -> impl Keep;
+}
+
+impl<T: Gives<Gift: Display> + 'static> Gets for Of<T> {
+    fn get(self) -> impl Keep {
+        self.0
+    }
+}
+
+fn of_result(x: impl Gets) -> Box<dyn Display> {
+    x.get().keep()
+}
+
+fn by_result<'a>(s: &'a str) -> Box<dyn Display> {
+    of_result(Of(Held(|| -> &'a str { "" }, s)))
+}
+
+// All of that is possible for as long as the borrow lives.
+fn shorter<'a>(s: &'a str) -> usize {
+    let held = Held(|| -> &'a str { "" }, s);
+    let lends: &dyn Lend = &held;
+    let mut n = held.trim().len() + held[0].len() + lends.lend().to_string().len();
+    for text in &held {
+        n += text.len();
+    }
+    n + Some(held).as_deref().unwrap().len()
+}
+
+fn main() {}
+-- errors unlike rustc
+54:5 lifetime may not live long enough
+58:5 lifetime may not live long enough
+62:30 lifetime may not live long enough
+67:5 lifetime may not live long enough
+71:5 lifetime may not live long enough
+76:16 lifetime may not live long enough
+119:5 lifetime may not live long enough
+123:5 lifetime may not live long enough
+138:36 lifetime may not live long enough
+143:30 lifetime may not live long enough
+162:5 lifetime may not live long enough

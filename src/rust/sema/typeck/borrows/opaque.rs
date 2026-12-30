@@ -160,6 +160,7 @@ impl Borrows<'_, '_> {
                     }
                 }
             }
+            self.check_all_hidden(i, &of, &live);
         }
     }
 

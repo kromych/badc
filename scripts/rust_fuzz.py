@@ -63,6 +63,8 @@ class Parts:
     # Whether badc has to reject the same items.
     is_strict: bool = False
     first: str = ""
+    # The items that are unsound. badc has to reject them, whatever the reference does.
+    unsound: list[int] = dataclasses.field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.items = [" ".join(item.split("\n")) for item in self.items]
@@ -75,7 +77,8 @@ class Parts:
     def of(self, kept: list[int]) -> Parts:
         items = [self.items[i] for i in kept]
         calls = [self.calls[i] for i in kept] if self.calls else []
-        return dataclasses.replace(self, items=items, calls=calls)
+        unsound = [n for n, i in enumerate(kept) if i in self.unsound]
+        return dataclasses.replace(self, items=items, calls=calls, unsound=unsound)
 
     def item_at(self, line: int) -> int | None:
         """The index of the item in this line, or whose call is in it."""
@@ -196,8 +199,11 @@ class Check:
             kept, why = self.accepted(program, self.reference)
             if program.is_strict:
                 ours, why_not = self.accepted(program, self.ours)
-                for i in sorted(set(kept) ^ set(ours)):
-                    if i in kept:
+                wanted = set(kept) - set(program.unsound)
+                for i in sorted(wanted ^ set(ours)):
+                    if i in program.unsound:
+                        what = "badc accepts this, and it is unsound"
+                    elif i in kept:
                         what = f"badc rejects this, and rustc does not: {why_not[i]}"
                     elif self.topic.is_precise and self.is_accepted_by_precise(program, i):
                         continue
@@ -7134,6 +7140,212 @@ def inner_types(rnd: random.Random) -> Program:
     """types with an associated type inside of a binder, or with a binder in its arguments, in items
     that need them to outlive something"""
     return Parts(INNER_HEAD, [inner_type(rnd, i) for i in range(24)], is_strict=True)
+
+
+KEPT_HEAD = """\
+#![allow(warnings)]
+use std::{fmt::Display, future::Future, pin::Pin};
+type Shown = Box<dyn Display>;
+trait Gives { type Gift; }
+struct ByCall<F>(F);
+struct ByFuture<F>(F);
+struct ByIter<I>(I);
+struct Same<T>(T);
+struct Pair<T, U>(T, U);
+impl<R, F: Fn() -> R> Gives for ByCall<F> { type Gift = R; }
+impl<F: Future> Gives for ByFuture<F> { type Gift = F::Output; }
+impl<I: Iterator> Gives for ByIter<I> { type Gift = I::Item; }
+impl<T: Gives> Gives for Same<T> { type Gift = T::Gift; }
+impl<T: Gives, U> Gives for Pair<T, U> { type Gift = T::Gift; }
+impl<T: Gives> Gives for Option<T> { type Gift = T::Gift; }
+fn item<'x>() -> &'x str where 'x: 'x { "" }
+fn made<'x>() -> impl Fn() -> &'x str + 'static { || "" }
+fn stash<X: Display + 'static>(x: Option<X>) {}
+fn applied<A, B, R>(f: impl FnOnce(A, B) -> R, a: A, b: B) -> R { f(a, b) }
+trait Text { fn text<'x>(&'x self) -> &'x str; }
+impl<'s> Text for &'s str { fn text<'x>(&'x self) -> &'x str { self } }
+fn forever<T: 'static>(x: T) -> &'static T { Box::leak(Box::new(x)) }
+"""
+
+# What gives a `&'L str` without having one. `'L` is not a part of what the value has to outlive.
+KEPT_GIVERS = [
+    "ByCall(|| -> &'L str { \"\" })", "ByCall(item::<'L>)", "ByCall(made::<'L>())",
+    "ByFuture(async { let none: &'L str = \"\"; none })",
+    "ByFuture(async { std::future::ready(()).await; let none: &'L str = \"\"; none })",
+    "ByIter(std::iter::from_fn(|| None::<&'L str>))", "ByIter((0..1).map(|_| -> &'L str { \"\" }))",
+    "ByIter((0..1).map(|n| (n, n)).filter_map(|_| None::<&'L str>))",
+]
+KEPT_AROUND = ["Same({})", "Some({})", "Pair({}, 1u8)", "Pair({}, String::new())", "Same(Same({}))"]
+
+HELD_DEREF = """\
+impl<T: B2> std::ops::Deref for Held<T> { type Target = str; fn deref(&self) -> &str { \
+self.1.text() } } fn as_text(t: &'static str) -> &'static str { t } fn trimmed<T: B2>(h: &Held<T>) \
+-> &str { h.trim() }"""
+HELD_LEND = """\
+trait Lend { fn lend(&self) -> Box<dyn Display + '_>; } impl<T: Gives<Gift: Display + Copy>> Lend \
+for Held<T> { fn lend(&self) -> Box<dyn Display + '_> { Box::new(self.1) } } fn by<L: Lend + \
+'static>(l: L) -> Shown { forever(l).lend() } fn hidden<T: Gives<Gift: Display + Copy> + 'static>(\
+h: Held<T>) -> impl Lend + 'static { h }"""
+
+# The generic items that take the gift for `'static` because the giver is, and the use of them for
+# the giver `x` and the gift `s`. `B` are the bounds.
+KEPT_USES = [
+    ("fn keep<T: B>(_: T, g: T::Gift) -> Shown { Box::new(g) }", "keep(x, s)"),
+    ("fn keep<T: B>(_: T, g: T::Gift) -> Shown { let g = move || g; Box::new(g()) }", "keep(x, s)"),
+    ("fn keep<T: B>(_: T, g: T::Gift) -> Shown { let of = |g| Box::new(g) as Shown; of(g) }",
+     "keep(x, s)"),
+    ("fn keep<T: B>(_: T, g: T::Gift) -> Shown { Box::new(g) }", "applied(keep, x, s)"),
+    ("fn keep<T: B>(_: T, g: T::Gift) -> Shown { Box::new(g) }",
+     "{ let keep: fn(_, _) -> Shown = keep; keep(x, s) }"),
+    ("fn keep<T: B>(_: T) -> impl Fn(T::Gift) -> Shown { |g| Box::new(g) }", "keep(x)(s)"),
+    ("fn keep<T: B>(_: T, g: T::Gift) -> impl Display + 'static { g }", "Box::new(keep(x, s))"),
+    ("fn keep<T: B>(_: &'static T, g: T::Gift) -> Shown { Box::new(g) }",
+     "keep(Box::leak(Box::new(x)), s)"),
+    ("struct S<T>(T); impl<T: B> S<T> { fn keep(&self, g: T::Gift) -> Shown { Box::new(g) } }",
+     "S(x).keep(s)"),
+    ("trait Keep { type Gift; fn keep(&self, g: Self::Gift) -> Shown; } impl<T: B> Keep for T { "
+     "type Gift = T::Gift; fn keep(&self, g: T::Gift) -> Shown { Box::new(g) } }",
+     "{ let x: Box<dyn Keep<Gift = &'L str>> = Box::new(x); x.keep(s) }"),
+    ("trait Keep { type Gift; fn keep(&self, g: Self::Gift) -> Shown; } struct S<T>(T); impl<T: B> "
+     "Keep for S<T> { type Gift = T::Gift; fn keep(&self, g: T::Gift) -> Shown { Box::new(g) } } "
+     "fn by<K: Keep>(k: K, g: K::Gift) -> Shown { k.keep(g) }", "by(S(x), s)"),
+    ("trait Keep: Gives<Gift: Display> + Sized + 'static { fn keep(self, g: Self::Gift) -> Shown { "
+     "Box::new(g) } } impl<T: B> Keep for T {}", "x.keep(s)"),
+    ("trait Keep { type Gift; const KEEP: fn(Self::Gift) -> Shown; } impl<T: B> Keep for T { type "
+     "Gift = T::Gift; const KEEP: fn(T::Gift) -> Shown = |g| Box::new(g); } fn by<K: Keep>(_: K, "
+     "g: K::Gift) -> Shown { (K::KEEP)(g) }", "by(x, s)"),
+    ("trait Keep { fn keep<T: B>(&self, x: T, g: T::Gift) -> Shown; } struct S; impl Keep for S { "
+     "fn keep<T: B>(&self, _: T, g: T::Gift) -> Shown { Box::new(g) } }", "S.keep(x, s)"),
+    ("trait Keep { type Gift; fn keep<'k>(&'k self, g: Self::Gift) -> Box<dyn Display + 'k>; } "
+     "impl<T: Gives<Gift: Display>> Keep for T { type Gift = T::Gift; fn keep<'k>(&'k self, "
+     "g: T::Gift) -> Box<dyn Display + 'k> { Box::new(g) } }",
+     "{ let x: &'static _ = Box::leak(Box::new(x)); x.keep(s) }"),
+    ("struct D<T: B>(T, Option<T::Gift>); impl<T: B> Drop for D<T> { fn drop(&mut self) { "
+     "stash(self.1.take()) } }", "{ drop(D(x, Some(s))); Box::new(1) }"),
+    ("struct D<T: B> { x: T, g: Option<T::Gift> } impl<T: B> Drop for D<T> { fn drop(&mut self) { "
+     "stash(self.g.take()) } }", "{ let _d = D { x, g: Some(s) }; Box::new(1) }"),
+    ("fn odd<T: B>(n: u8, x: T, g: T::Gift) -> Shown { if n > 0 { even(n - 1, x, g) } else { "
+     "Box::new(1) } } fn even<T: B>(n: u8, x: T, g: T::Gift) -> Shown { if n > 0 { odd(n - 1, x, "
+     "g) } else { Box::new(g) } }", "odd(3, x, s)"),
+    ("async fn keep<T: B>(_: T, g: T::Gift) -> Shown { Box::new(g) }",
+     "{ let _ = keep(x, s); Box::new(1) }"),
+    # Generic code that knows what its parameter gives by a bound only passes that on.
+    ("fn keep<T: B>(_: T, g: T::Gift) -> Shown { Box::new(g) } fn by<R: Display, F: Fn() -> R + "
+     "'static>(f: F, r: R) -> Shown { keep(ByCall(f), r) }", "by(|| -> &'L str { \"\" }, s)"),
+    ("fn keep<T: B>(_: T, g: T::Gift) -> Shown { Box::new(g) } fn by<R: Display, F: Future<Output "
+     "= R> + 'static>(f: F, r: R) -> Shown { keep(ByFuture(f), r) }",
+     "by(async { let none: &'L str = \"\"; none }, s)"),
+    # The function itself has the bound, so only who calls it has to show that.
+    ("trait Keep: Gives<Gift: Display> + Sized { fn keep(self, g: Self::Gift) -> Shown where Self: "
+     "'static { Box::new(g) } } impl<T: Gives<Gift: Display>> Keep for T {}", "x.keep(s)"),
+    ("trait Keep: Sized { type Gift; fn keep(self, g: Self::Gift) -> Shown where Self: 'static; } "
+     "impl<T: Gives<Gift: Display>> Keep for T { type Gift = T::Gift; fn keep(self, g: T::Gift) -> "
+     "Shown where T: 'static { Box::new(g) } }", "x.keep(s)"),
+    ("trait Keep: Gives<Gift: Display> + Sized { fn keep(self, g: Self::Gift) -> Shown where Self: "
+     "'static { Box::new(g) } } impl<T: Gives<Gift: Display>> Keep for T {} fn by<K: Keep + "
+     "'static>(k: K, g: K::Gift) -> Shown { k.keep(g) }", "by(x, s)"),
+    # The gift is in a value of a type that does not have to outlive what is in it.
+    *[(HELD_DEREF, f"Box::new({use})") for use in (
+        "&**forever(Held(x, s))", "forever(Held(x, s)).trim()", "as_text(forever(Held(x, s)))",
+        "forever(Some(Held(x, s))).as_deref().unwrap()", "&*forever(vec![Held(x, s)])[0]",
+        "std::ops::Deref::deref(forever(Held(x, s)))", "&***forever(forever(Held(x, s)))",
+        "forever(Some(Held(x, s))).iter().map(trimmed).next().unwrap()")],
+    ("impl<T: B2> std::ops::Index<u8> for Held<T> { type Output = str; fn index(&self, _: u8) -> "
+     "&str { self.1.text() } }", "Box::new(&forever(Held(x, s))[1])"),
+    ("impl<'h, T: B2> IntoIterator for &'h Held<T> { type Item = &'h str; type IntoIter = "
+     "std::option::IntoIter<&'h str>; fn into_iter(self) -> Self::IntoIter { "
+     "Some(self.1.text()).into_iter() } }",
+     "{ let mut out = \"\"; for t in forever(Held(x, s)) { out = t; } Box::new(out) }"),
+    *[("impl<T: B2> AsRef<str> for Held<T> { fn as_ref(&self) -> &str { let Held(_, g) = self; "
+       "g.text() } } fn by<A: AsRef<str>>(a: &'static A) -> &'static str { "
+       "<&A as AsRef<str>>::as_ref(forever(a)) }", f"Box::new({use})") for use in (
+        "AsRef::<str>::as_ref(forever(Held(x, s)))", "by(forever(Held(x, s)))", "by(forever(Box::new(Held(x, s))))")],
+    ("trait Keep { fn keep(self) -> Shown; } trait Sub: Keep {} impl<T: B> Keep for Held<T> { fn "
+     "keep(self) -> Shown { Box::new(self.1) } } impl<T: B> Sub for Held<T> {} fn by<S: Sub>(s: S) "
+     "-> Shown { s.keep() }", "by(Held(x, s))"),
+    ("trait Keep { fn keep(self) -> Shown; } trait Has { type A: Keep; fn a(self) -> Self::A; } "
+     "impl<T: B> Keep for Held<T> { fn keep(self) -> Shown { Box::new(self.1) } } struct Of<T: "
+     "Gives>(Held<T>); impl<T: B> Has for Of<T> { type A = Held<T>; fn a(self) -> Held<T> { self.0 "
+     "} } fn by<S: Has>(s: S) -> Shown { s.a().keep() }", "by(Of(Held(x, s)))"),
+    *[(HELD_LEND, use) for use in (
+        "{ let l: &'static dyn Lend = forever(Held(x, s)); l.lend() }", "by(Held(x, s))",
+        "{ let l: Box<dyn Lend> = Box::new(Held(x, s)); Box::leak(l).lend() }",
+        "forever(Held(x, s)).lend()", "Lend::lend(forever(Held(x, s)))",
+        "forever(hidden(Held(x, s))).lend()")],
+    ("trait Keep { fn keep(self) -> Shown; } trait Gets { fn get(self) -> impl Keep; } impl<T: B> "
+     "Keep for Held<T> { fn keep(self) -> Shown { Box::new(self.1) } } struct Of<T: Gives>(Held<T>); "
+     "impl<T: B> Gets for Of<T> { fn get(self) -> impl Keep { self.0 } } fn by(x: impl Gets) -> Shown "
+     "{ x.get().keep() }", "by(Of(Held(x, s)))"),
+    ("trait Lend { type V<'v>: Keep<'v> where Self: 'v; fn view<'v>(&'v self) -> Self::V<'v>; } "
+     "trait Keep<'v> { fn keep(self) -> Box<dyn Display + 'v>; } struct View<'v, T: Gives>(&'v "
+     "Held<T>); impl<'v, T: B2> Keep<'v> for View<'v, T> { fn keep(self) -> Box<dyn Display + 'v> "
+     "{ Box::new(self.0.1.text()) } } impl<T: B2> Lend for Held<T> { type V<'v> = View<'v, T> "
+     "where T: 'v; fn view<'v>(&'v self) -> View<'v, T> { View(self) } } fn by<'l, L: Lend>(l: &'l "
+     "L) -> Box<dyn Display + 'l> { l.view().keep() }", "by(forever(Held(x, s)))"),
+]
+
+# The same givers where nothing keeps the gift for longer than it lives.
+KEPT_SOUND = [
+    ("fn keep<'l, T: Gives<Gift: Display> + 'l>(_: T, g: T::Gift) -> Box<dyn Display + 'l> { "
+     "Box::new(g) }", "Box::new(keep(x, s).to_string().len())"),
+    ("trait Keep: Gives<Gift: Display> + Sized { fn keep(self, g: Self::Gift) -> Shown where Self: "
+     "'static { Box::new(g) } fn first(&self) -> u8 { 1 } } impl<T: Gives<Gift: Display>> Keep for "
+     "T {}", "Box::new(x.first())"),
+    ("trait Keep { type Gift; fn keep<'k>(&'k self, g: Self::Gift) -> Box<dyn Display + 'k>; } "
+     "impl<T: Gives<Gift: Display>> Keep for T { type Gift = T::Gift; fn keep<'k>(&'k self, "
+     "g: T::Gift) -> Box<dyn Display + 'k> { Box::new(g) } }",
+     "{ let n = x.keep(s).to_string().len(); Box::new(n) }"),
+    ("fn run<T: 'static, R>(x: T, f: impl FnOnce(&T) -> R) -> R { f(&x) }",
+     "Box::new(run(x, |_| 2))"),
+    ("fn keep<T: Gives<Gift: Display> + 'static>(_: T, g: T::Gift) -> usize { g.to_string().len() }",
+     "Box::new(keep(x, s))"),
+    ("struct D<T: Gives + 'static>(T, Option<T::Gift>); impl<T: Gives + 'static> Drop for D<T> { fn "
+     "drop(&mut self) { self.1.take(); } }", "{ drop(D(x, Some(s))); Box::new(1) }"),
+    *[(HELD_DEREF, f"Box::new({use}.len())") for use in (
+        "Held(x, s)", "Some(Held(x, s)).as_deref().unwrap()", "(&*Held(x, s))",
+        "vec![Held(x, s)].iter().map(trimmed).collect::<String>()")],
+    *[(HELD_LEND, f"Box::new({use}.to_string().len())") for use in (
+        "Held(x, s).lend()", "{ let l: &dyn Lend = &Held(x, s); l.lend().to_string() }")],
+    ("trait Lend { fn len(&self) -> usize; } impl<T: B2> Lend for Held<T> { fn len(&self) -> usize { "
+     "self.1.text().len() } }", "{ let l: Box<dyn Lend> = Box::new(Held(x, s)); Box::new(l.len()) }"),
+]
+
+
+def kept_item(rnd: random.Random, i: int, is_unsound: bool) -> str:
+    """A function that makes a `&'a str` outlive `'static`, or the same with one that does."""
+    giver = rnd.choice(KEPT_GIVERS)
+    for _ in range(rnd.choice([0, 0, 1, 2])):
+        giver = rnd.choice(KEPT_AROUND).format(giver)
+    is_sound = not is_unsound and rnd.random() < 0.5
+    items, use = rnd.choice(KEPT_SOUND if is_sound else KEPT_USES)
+    is_plain = items.startswith("fn keep<T: B>(_: T, g: T::Gift) -> Shown") and " by<" not in items
+    if is_plain and rnd.random() < 0.6:
+        # Through functions that only pass both on.
+        depth = rnd.randint(1, 3)
+        names = ["keep", *(f"k{n}" for n in range(depth))]
+        items += "".join(f" fn {to}<T: B>(x: T, g: T::Gift) -> Shown {{ {of}(x, g) }}"
+                         for of, to in zip(names, names[1:]))
+        use = use.replace("keep;", f"{names[-1]};").replace("keep(", f"{names[-1]}(")
+        use = use.replace("applied(keep", f"applied({names[-1]}")
+        use = use.replace(f"; {names[-1]}(x, s)", "; keep(x, s)")
+    bounds = rnd.choice(["Gives<Gift: Display> + 'static", "'static + Gives<Gift: Display>"])
+    items = items.replace("T: B2", "T: Gives<Gift: Text>").replace("T: B", f"T: {bounds}")
+    if "Held<T>" in items:
+        # Each module has impls for a type of its own.
+        items = f"struct Held<T: Gives>(T, T::Gift); {items}"
+    life, params = ("'a", "<'a>") if is_unsound or is_sound else ("'static", "")
+    use, giver = use.replace("'L", life), giver.replace("'L", life)
+    body = f"pub fn f{params}(s: &{life} str) -> Shown {{ let x = {giver}; {use} }}"
+    return f"mod m{i} {{ use super::*; {items} {body} }}"
+
+
+@topic("gifts")
+def gifts(rnd: random.Random) -> Program:
+    """generic items that conclude from what a type outlives that what it gives does, for types
+    whose lifetimes do not tell that: closures, futures, and function items"""
+    unsound = [i for i in range(16) if rnd.random() < 0.6]
+    items = [kept_item(rnd, i, i in unsound) for i in range(16)]
+    return Parts(KEPT_HEAD, items, is_strict=True, unsound=unsound)
 
 
 @topic("unsizing")

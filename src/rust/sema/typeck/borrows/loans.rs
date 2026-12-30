@@ -150,6 +150,11 @@ impl Borrows<'_, '_> {
             return (List::default(), None);
         }
         let life = self.lives.open();
+        if self.relied.is_some() {
+            // Elsewhere, the types that lead to the place tell that.
+            let of = self.live(place.typed());
+            self.type_outlives(&of, life);
+        }
         let of = place.typed().lives;
         let mut all = alloc::vec![life];
         all.extend_from_slice(self.lives_of(of));

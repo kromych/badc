@@ -3580,3 +3580,437 @@ fn calls() {
 fn main() {}
 -- errors
 4:35 use of undeclared lifetime name `'gone`
+== the result of a closure or a future need not outlive it where no bound asks for that
+use std::future::Future;
+use std::pin::Pin;
+
+struct Pool<T> {
+    make: Box<dyn Fn() -> T + Send + Sync>,
+}
+
+impl<T: Default> Pool<T> {
+    fn new() -> Self {
+        Pool {
+            make: Box::new(|| T::default()),
+        }
+    }
+}
+
+fn is_static<T: 'static>(value: T) -> T {
+    value
+}
+
+fn by_closure<T: Default>() -> Box<dyn Fn() -> T> {
+    Box::new(is_static(|| T::default()))
+}
+
+fn by_future<'a>() -> Pin<Box<dyn Future<Output = Option<&'a str>>>> {
+    Box::pin(async { None })
+}
+
+fn finds<'a, F: Fn(&'a str) -> Option<&'a str> + 'static>(find: F) -> impl Fn(&'a str) -> bool {
+    move |text| find(text).is_some()
+}
+
+fn found<'a>(text: &'a str) -> [bool; 2] {
+    let named = finds(|text: &'a str| text.strip_prefix("a"))(text);
+    let left_out = finds(|text| text.get(9..))(text);
+    [named, left_out]
+}
+
+fn passed<T, F: Fn(T) -> T + 'static>(pass: F, value: T) -> T {
+    pass(value)
+}
+
+fn same<T>(value: T) -> T {
+    passed(|value| value, value)
+}
+
+fn next<I: Iterator, F: Fn(I::Item) -> Vec<I::Item> + 'static>(mut i: I, f: F) -> Vec<I::Item> {
+    i.next().map(f).unwrap_or_default()
+}
+
+fn first<I: Iterator>(items: I) -> usize {
+    next(items, |item| vec![item]).len()
+}
+
+fn main() {
+    println!("{} {}", (Pool::<u8>::new().make)(), by_closure::<u8>()());
+    drop(by_future());
+    println!("{:?} {} {}", found("ab"), same(3), first("ab".chars()));
+}
+-- prints
+0 0
+[true, false] 3 1
+== a result that is a type of its own for the generic code need not outlive the closure
+use std::fmt::Display;
+
+struct Caller<'a, T>(&'a T);
+
+trait IntoCall<T, A, R> {
+    fn call(self, value: T, argument: A) -> R;
+}
+
+impl<T, A, R, F: Fn(A) -> R + Send + 'static> IntoCall<T, A, R> for F {
+    fn call(self, value: T, argument: A) -> R {
+        (move |_: Caller<'_, T>, argument: A| self(argument))(Caller(&value), argument)
+    }
+}
+
+fn run<R, F: FnOnce() -> R + Send + 'static>(f: F) -> R {
+    f()
+}
+
+fn results<'a, T: Default>(_: &'a str) -> (Option<&'a str>, T) {
+    (run(|| None::<&'a str>), run(|| T::default()))
+}
+
+trait Itself {
+    type Same;
+    fn itself(self) -> Self::Same;
+}
+
+impl<T> Itself for T {
+    type Same = T;
+    fn itself(self) -> T {
+        self
+    }
+}
+
+fn itself<T: Itself + 'static>(value: T) -> T::Same {
+    value.itself()
+}
+
+fn shown<I: Iterator<Item: Display> + 'static>(items: I) -> String {
+    items.map(|item| item.to_string()).collect()
+}
+
+fn main() {
+    println!("{}", IntoCall::<u8, _, _>::call(|n: u8| n + 1, 0, 1));
+    println!("{:?}", results::<u8>("a"));
+    println!("{}", itself(|| 3)());
+    println!("{}", shown(itself((0..3).map(|n| n * 2))));
+}
+-- prints
+2
+(None, 0)
+3
+024
+== a type gives something that lives shorter where the generic item keeps it no longer
+use std::fmt::Display;
+use std::future::Future;
+use std::pin::Pin;
+
+trait Gives {
+    type Gift;
+}
+
+impl<R, F: Fn() -> R> Gives for F {
+    type Gift = R;
+}
+
+fn keep<'l, T: Gives<Gift: Display> + 'l>(_: T, gift: T::Gift) -> Box<dyn Display + 'l> {
+    Box::new(gift)
+}
+
+fn boxed<'l, F: Future + 'l>(future: F) -> Pin<Box<dyn Future<Output = F::Output> + 'l>> {
+    Box::pin(future)
+}
+
+// What the caller has to show is stated.
+fn stated<T: Gives<Gift: Display + 'static> + 'static>(_: T, gift: T::Gift) -> Box<dyn Display> {
+    Box::new(gift)
+}
+
+trait ForEach {
+    type Gift;
+    fn lent<'b>(&'b self, gift: Self::Gift) -> Box<dyn Display + 'b>;
+}
+
+impl<T: Gives<Gift: Display>> ForEach for T {
+    type Gift = T::Gift;
+    fn lent<'b>(&'b self, gift: T::Gift) -> Box<dyn Display + 'b> {
+        Box::new(gift)
+    }
+}
+
+fn length(s: &str) -> usize {
+    keep(|| -> &str { "" }, s).to_string().len()
+}
+
+fn kept<'a>(s: &'a str) -> Box<dyn Display + 'a> {
+    keep(|| -> &'a str { "" }, s)
+}
+
+fn none<'a>() -> Pin<Box<dyn Future<Output = Option<&'a str>>>> {
+    boxed(async { None })
+}
+
+// The closure has the borrow, so each borrow of the closure is shorter.
+fn by_capture<'a>(s: &'a str, other: &'a str) -> String {
+    let gives = move || -> &'a str { other };
+    gives.lent(s).to_string()
+}
+
+fn by_static(s: &'static str) -> Box<dyn Display> {
+    stated(|| -> &'static str { "" }, s)
+}
+
+fn by_type<T: Display + 'static>(gift: T) -> Box<dyn Display> {
+    stated(|| -> T { panic!() }, gift)
+}
+
+fn main() {
+    let text = String::from("text");
+    println!("{} {}", length(&text), kept(&text));
+    drop(none());
+    println!("{} {} {}", by_capture(&text, "b"), by_static("c"), by_type(4));
+}
+-- prints
+4 text
+text c 4
+== generic code passes on what an item concludes about its parameters
+use std::fmt::{Debug, Display};
+use std::future::{self, Future};
+use std::mem;
+use std::pin::Pin;
+
+// `F::Output: 'a` follows from `F: 'a` in the inner function, and `T: 'a` is not declared.
+struct Reused<'a, T> {
+    future: Pin<Box<dyn Future<Output = T> + 'a>>,
+}
+
+impl<'a, T> Reused<'a, T> {
+    fn set<F: Future<Output = T> + 'a>(&mut self, future: F) {
+        fn inner<'a, F: Future + 'a>(this: &mut Reused<'a, F::Output>, future: F) {
+            drop(mem::replace(&mut this.future, Box::pin(future::pending())));
+            this.future = Box::pin(future);
+        }
+        inner(self, future)
+    }
+}
+
+trait Tree {
+    type Value: Debug;
+    fn current(&self) -> Self::Value;
+}
+
+trait Strategy {
+    type Value: Debug;
+    type Tree: Tree<Value = Self::Value>;
+    fn tree(&self) -> Self::Tree;
+
+    fn map<O: Debug, F: Fn(Self::Value) -> O + Clone>(self, f: F) -> Map<Self, F>
+    where
+        Self: Sized,
+    {
+        Map(self, f)
+    }
+
+    // Only who calls it has to show that `Self::Tree` outlives `'static`.
+    fn boxed(self) -> Box<dyn Strategy<Value = Self::Value, Tree = Box<dyn Tree<Value = Self::Value>>>>
+    where
+        Self: Sized + 'static,
+    {
+        Box::new(Boxed(self))
+    }
+}
+
+impl<V: Debug> Tree for Box<dyn Tree<Value = V>> {
+    type Value = V;
+    fn current(&self) -> V {
+        (**self).current()
+    }
+}
+
+struct Boxed<S>(S);
+
+impl<S: Strategy<Tree: 'static>> Strategy for Boxed<S> {
+    type Value = S::Value;
+    type Tree = Box<dyn Tree<Value = S::Value>>;
+    fn tree(&self) -> Self::Tree {
+        Box::new(self.0.tree())
+    }
+}
+
+#[derive(Clone)]
+struct Map<S, F>(S, F);
+
+impl<S: Tree, O: Debug, F: Fn(S::Value) -> O> Tree for Map<S, F> {
+    type Value = O;
+    fn current(&self) -> O {
+        (self.1)(self.0.current())
+    }
+}
+
+impl<S: Strategy, O: Debug, F: Fn(S::Value) -> O + Clone> Strategy for Map<S, F> {
+    type Value = O;
+    type Tree = Map<S::Tree, F>;
+    fn tree(&self) -> Self::Tree {
+        Map(self.0.tree(), self.1.clone())
+    }
+}
+
+#[derive(Clone)]
+struct Just(u8);
+
+impl Tree for Just {
+    type Value = u8;
+    fn current(&self) -> u8 {
+        self.0
+    }
+}
+
+impl Strategy for Just {
+    type Value = u8;
+    type Tree = Just;
+    fn tree(&self) -> Just {
+        self.clone()
+    }
+}
+
+// The closure gives an `A`, which is not known to outlive `'static`.
+fn pairs<A: Debug, S: Strategy<Value = A> + 'static>(
+    of: S,
+) -> Box<dyn Strategy<Value = Option<A>, Tree = Box<dyn Tree<Value = Option<A>>>>> {
+    of.map(|a| Some(a)).boxed()
+}
+
+// Nothing calls `boxed` here, so the result of the closure can live shorter.
+fn unboxed<'a>(text: &'a str) -> (usize, String) {
+    let none = Just(0).map(|_| -> &'a str { "" });
+    (none.tree().current().len(), text.to_string())
+}
+
+// The function of the impl is for the borrow in the call, not for every one.
+trait Shows {
+    type Value;
+    fn show<'b>(&'b self, value: Self::Value) -> Box<dyn Display + 'b>;
+}
+
+trait Gives {
+    type Gift: Display;
+}
+
+impl<T: Display, F: Fn() -> T> Gives for F {
+    type Gift = T;
+}
+
+impl<G: Gives> Shows for G {
+    type Value = G::Gift;
+    fn show<'b>(&'b self, value: G::Gift) -> Box<dyn Display + 'b> {
+        Box::new(value)
+    }
+}
+
+fn shown<'a>(text: &'a str) -> usize {
+    let gives = || -> &'a str { "" };
+    gives.show(text).to_string().len()
+}
+
+fn main() {
+    let mut reused = Reused { future: Box::pin(future::ready(1)) };
+    reused.set(async { 2 });
+    drop(reused);
+    println!("{:?}", pairs(Just(3)).tree().current());
+    println!("{:?} {}", unboxed("b"), shown("four"));
+}
+-- prints
+Some(3)
+(0, "b") 4
+== an `impl Trait` type outlives what its bounds say, whatever it captures
+use std::sync::Arc;
+
+struct Window<'r> {
+    source: &'r [u8],
+    taken: Vec<u8>,
+}
+
+impl<'r> Window<'r> {
+    // The result captures the lifetime of `&self`, too, and does not need it.
+    fn part(&self, from: usize) -> Option<impl DoubleEndedIterator<Item = u8> + ExactSizeIterator + 'r> {
+        let source: &'r [u8] = self.source;
+        Some(source.get(from..)?.iter().copied())
+    }
+
+    fn take(&mut self, part: impl DoubleEndedIterator<Item = u8> + ExactSizeIterator + 'r) {
+        self.taken.reserve(part.len());
+        for byte in part.rev() {
+            self.taken.push(byte);
+        }
+    }
+
+    fn all(&mut self) -> Option<usize> {
+        let whole = self.part(0)?;
+        for from in 1..3 {
+            let part = self.part(from)?;
+            if part.len() < whole.len() {
+                self.take(part);
+            }
+        }
+        Some(whole.rev().count())
+    }
+}
+
+trait Source: Send + Sync + 'static {
+    fn len(&self) -> usize;
+}
+
+impl Source for Vec<u8> {
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+}
+
+struct Holder(Arc<Vec<u8>>);
+
+impl Holder {
+    fn source(&self) -> &Arc<impl Source> {
+        &self.0
+    }
+}
+
+fn erased(source: &Arc<impl Source>) -> Arc<dyn Source> {
+    source.clone()
+}
+
+struct Scope<T>(T);
+
+impl<T: 'static> Scope<T> {
+    fn listener<E>(&self, f: impl Fn(&E) -> usize + 'static) -> impl Fn(&E) -> usize + 'static {
+        move |event| f(event) + 1
+    }
+}
+
+fn boxed<E: 'static>(scope: &Scope<E>) -> Box<dyn Fn(&E) -> usize> {
+    Box::new(scope.listener(|_| 6))
+}
+
+// What the bound states as the result has to outlive nothing.
+struct Parser<F>(F);
+
+impl<F: Fn(&str) -> T, T> Parser<F> {
+    fn many<'s>(&'s self) -> Parser<impl Fn(&str) -> Vec<T> + 's> {
+        Parser(|text: &str| text.split(' ').map(&self.0).collect())
+    }
+}
+
+fn none<'s, I: Iterator + 's>(_: &'s I) -> impl Fn() -> Option<I::Item> + 's {
+    || None
+}
+
+fn main() {
+    let bytes = [1, 2, 3];
+    let mut window = Window { source: &bytes, taken: Vec::new() };
+    println!("{:?} {:?}", window.all(), window.taken);
+    let holder = Holder(Arc::new(vec![4, 5]));
+    let source = erased(holder.source());
+    drop(holder);
+    println!("{} {}", source.len(), boxed(&Scope(1))(&2));
+    let lengths = Parser(str::len);
+    println!("{:?} {:?}", (lengths.many().0)("a bc def"), none(&bytes.iter())());
+}
+-- prints
+Some(3) [3, 2, 3]
+2 7
+[1, 2, 3] None

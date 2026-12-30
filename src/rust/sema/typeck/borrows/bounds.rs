@@ -318,7 +318,7 @@ impl Borrows<'_, '_> {
         }
     }
 
-    fn give_part(&mut self, longer: Longest<Life>, shorter: Life) {
+    pub(super) fn give_part(&mut self, longer: Longest<Life>, shorter: Life) {
         let is_any = |s: &Self, l: Life| matches!(s.lives.origins[l.index()], Origin::Any(_));
         let own = match &longer {
             Longest::Lifetime(l) => *l,
@@ -816,6 +816,7 @@ impl Borrows<'_, '_> {
                         return;
                     };
                     self.demand(&of.demands, &args, &given);
+                    self.demand_relied_of_impl((idx, &args, &given), (tr, lives));
                 }
             }
             Some(Selection::Builtin(_)) if self.is_trait_alias(tr.trait_id) => {
@@ -1538,6 +1539,7 @@ impl Borrows<'_, '_> {
             let of = self.cx.sema.def_lifetimes(*def);
             if let Some(of) = self.ok(of) {
                 self.demand(&of.demands, args, given);
+                self.demand_relied(*def, args, given);
                 self.demand_arguments(args, given);
                 for t in of.inputs.iter().chain([&of.output]) {
                     if self.cx.sema.tys.has(t.ty, HAS_PROJ) {

@@ -618,7 +618,9 @@ impl Borrows<'_, '_> {
             choices,
             held,
         } = self.solve(flow, points.clone());
-        self.cx.sema.set_held(id, held.into());
+        if let Some(held) = held {
+            self.cx.sema.set_held(id, held.into());
+        }
         let params = signature.params.iter().map(|p| p.lives.len).sum::<u32>();
         let all = params + signature.ret.lives.len;
         let inside = self.inside.as_ref().expect("the body is that of a closure");

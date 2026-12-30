@@ -403,13 +403,16 @@ impl Sema {
         Ok(out)
     }
 
+    /// The impl with the destructor of the type itself.
+    pub(super) fn destructor_of(&mut self, id: AdtId) -> Option<usize> {
+        let drop = self.lang().drop?;
+        let impls = self.impls_for(drop, Some(Head::Adt(id)), false);
+        impls.first().copied()
+    }
+
     /// The destructor of the type itself uses everything but what its impl promises not to.
     fn add_destructor(&mut self, id: AdtId, out: &mut AdtDropped) -> Res<()> {
-        let Some(drop) = self.lang().drop else {
-            return Ok(());
-        };
-        let impls = self.impls_for(drop, Some(Head::Adt(id)), false);
-        let Some(&idx) = impls.first() else {
+        let Some(idx) = self.destructor_of(id) else {
             return Ok(());
         };
         out.has_destructor = true;

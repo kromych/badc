@@ -78,6 +78,7 @@ impl Borrows<'_, '_> {
             {
                 let given = self.given_to_adt(id, &args, &live.lives);
                 self.demand_all((&of.demands.preds, &[]), &args, &given);
+                self.demand_relied_of_drop(id, live, &args);
             }
             return;
         }
@@ -122,6 +123,7 @@ impl Borrows<'_, '_> {
                     depends(self, &pred)
                 });
             }
+            found = found || self.have_more(&args) && self.cx.sema.destructor_of(id).is_some();
         } else if let Some((pred, _)) = self.trait_of_projection(ty) {
             found = depends(self, &pred);
             if let TyKind::Proj(tid, name, args) = self.cx.kind(ty) {
@@ -195,6 +197,7 @@ impl Borrows<'_, '_> {
                 let given = self.open_given(of.params.len(), args);
                 self.relate_path(e, *def, args, &given);
                 self.demand(&of.demands, args, &given);
+                self.demand_relied(*def, args, &given);
                 let live = self.instance(&of.output, args, &given);
                 self.seen_as(&live, ty)
             }
@@ -235,14 +238,21 @@ impl Borrows<'_, '_> {
             return named;
         };
         let of = self.cx.sema.def_lifetimes(*def);
-        let Some(of) = self.ok(of).filter(|of| !of.demands.is_empty()) else {
+        let Some(of) = self.ok(of) else {
             return named;
         };
+        if of.demands.is_empty() && !self.have_more(args) {
+            return named;
+        }
         let lives = self.lives_of(named.lives).to_vec();
         if let Some(given) = self.given_to_function(*def, args, &lives) {
+            let demand = |s: &mut Self| {
+                s.demand(&of.demands, args, &given);
+                s.demand_relied(*def, args, &given);
+            };
             match self.has_written(e) {
-                true => self.everywhere(e.span, |s| s.demand(&of.demands, args, &given)),
-                false => self.demand(&of.demands, args, &given),
+                true => self.everywhere(e.span, demand),
+                false => demand(self),
             }
         }
         named

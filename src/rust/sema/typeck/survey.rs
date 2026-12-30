@@ -56,6 +56,9 @@ impl Sema {
             }
             let borrows = core::mem::take(&mut self.surveyed);
             self.show("BORROW", &name, borrows);
+            for relied in self.conclusions_of(id) {
+                std::eprintln!("survey: RELIED `{}`: {relied}", self.path_of(id));
+            }
         }
         self.is_surveyed = false;
     }

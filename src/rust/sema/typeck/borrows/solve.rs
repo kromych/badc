@@ -152,7 +152,7 @@ pub(super) struct Solved {
     pub demands: Vec<Demand>,
     pub choices: Vec<Deferred>,
     /// The types of what the coroutine can hold where it waits.
-    pub held: Vec<Ty>,
+    pub held: Option<Vec<Ty>>,
 }
 
 impl Solver<'_> {
@@ -874,6 +874,13 @@ impl Borrows<'_, '_> {
         #[cfg(feature = "codegen_test")]
         self.dump(&solver);
         let demands = self.check_universal(&mut solver);
+        if self.relied.is_some() {
+            return Solved {
+                demands,
+                choices: solver.deferred,
+                held: None,
+            };
+        }
         let mut conflicts = Vec::new();
         for i in 0..self.loans.len() {
             self.check_loan(&mut solver, i, &mut conflicts);
@@ -883,7 +890,7 @@ impl Borrows<'_, '_> {
         Solved {
             demands,
             choices: solver.deferred,
-            held,
+            held: Some(held),
         }
     }
 
@@ -1225,6 +1232,7 @@ impl Borrows<'_, '_> {
             Origin::Static
                 | Origin::Param(_)
                 | Origin::OfType(_)
+                | Origin::OfArgument(_)
                 | Origin::Slot(_)
                 | Origin::Outer(_)
                 | Origin::Hidden(_)
@@ -1281,7 +1289,7 @@ impl Borrows<'_, '_> {
                     (End::Outer(a), End::Outer(b))
                         if self.is_declared(life) && self.is_declared(other) =>
                     {
-                        if !self.is_known(a, b) {
+                        if !self.is_known(a, b) && !self.is_concluded(a, b) {
                             self.too_short(solver, a, b);
                         }
                     }
@@ -1408,19 +1416,25 @@ impl Borrows<'_, '_> {
 
     /// Whether the declarations tell that `longer` outlives `shorter`.
     pub(super) fn is_known(&self, longer: Life, shorter: Life) -> bool {
-        let mut open = alloc::vec![longer];
-        let mut seen: Vec<Life> = Vec::new();
-        while let Some(at) = open.pop() {
-            if at == shorter || at == Life::STATIC {
-                return true;
-            }
-            if !seen.contains(&at) {
-                seen.push(at);
-                open.extend(self.outlived.get(&at).into_iter().flatten());
-            }
-        }
-        false
+        is_told(&self.outlived, longer, shorter)
     }
+}
+
+/// Whether `outlived`, which has for each lifetime some that it outlives, tells that `longer`
+/// outlives `shorter`.
+pub(super) fn is_told(outlived: &HashMap<Life, Vec<Life>>, longer: Life, shorter: Life) -> bool {
+    let mut open = alloc::vec![longer];
+    let mut seen: Vec<Life> = Vec::new();
+    while let Some(at) = open.pop() {
+        if at == shorter || at == Life::STATIC {
+            return true;
+        }
+        if !seen.contains(&at) {
+            seen.push(at);
+            open.extend(outlived.get(&at).into_iter().flatten());
+        }
+    }
+    false
 }
 
 /// The number of the variable that `place` is a part of.

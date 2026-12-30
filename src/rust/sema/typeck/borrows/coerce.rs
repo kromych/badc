@@ -24,8 +24,8 @@ struct Crossed {
 enum Crossing {
     /// A reference, which is mutable or not.
     Reference(Life, bool),
-    /// A value whose `Deref` impl gives a reference for one to the value.
-    Smart(Live),
+    /// A value whose impl of this trait gives a reference for one to the value.
+    Smart(Live, (&'static str, &'static str)),
 }
 
 /// What the `CoerceUnsized` impl of a type asks of its parameter `T`, which becomes `U`.
@@ -266,7 +266,11 @@ impl Borrows<'_, '_> {
                     }
                     Crossing::Reference(life, true) => self.lives.outlives(life, to),
                     // The reference to it that the impl gets is well-formed.
-                    Crossing::Smart(value) => self.type_outlives(&value, to),
+                    Crossing::Smart(value, by) => {
+                        self.type_outlives(&value, to);
+                        let value = self.typed(&value);
+                        self.demand_relied_of_operator(by, &[value], to);
+                    }
                 }
             }
         }
@@ -326,8 +330,9 @@ impl Borrows<'_, '_> {
                         let what = by.describe(self.cx, true);
                         self.not_mutable(&what);
                     }
-                    self.require(by.operator(mutable && is_known), &[of]);
-                    crossed.of.push(Crossing::Smart(from));
+                    let by = by.operator(mutable && is_known);
+                    self.require(by, &[of]);
+                    crossed.of.push(Crossing::Smart(from, by));
                     self.live(target)
                 }
             };
@@ -387,10 +392,12 @@ impl Borrows<'_, '_> {
                     self.type_outlives(from, bound);
                 }
                 let of_object = &to.lives[..to.lives.len() - 1];
-                let mut goals = self.bounds_with_self(from, &d, of_object);
-                goals.extend(self.auto_bounds(from, &d));
-                for goal in goals {
-                    self.prove(&goal);
+                let of_trait = self.bounds_with_self(from, &d, of_object);
+                for goal in of_trait.iter().chain(&self.auto_bounds(from, &d)) {
+                    self.prove(goal);
+                }
+                if let Some(&bound) = to.lives.last() {
+                    self.demand_relied_of_object(from.ty, of_trait, bound);
                 }
             }
             // The last field of a struct does (Reference, `coerce.unsized.composite`).

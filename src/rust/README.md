@@ -130,6 +130,14 @@ conflicts with a borrow that is still needed is an error.
 - **Closures**: the body of a closure is checked for all lifetimes in its signature.
   What it demands of them is demanded at each use. The type of a closure names the
   lifetimes of its result, so that `F::Output` is one type.
+- **Generic items**: an item with the bound `T: 'a` takes what `T` gives, such as
+  `T::Item`, to outlive `'a`, too. The types of closures, futures, and function items
+  name lifetimes that they do not have to outlive themselves, those of what a call
+  gives. So when something uses an item with such a type, a second check of the item
+  finds what it concludes in that way (`borrows/relied.rs`), and the use has to show
+  that. Generic code passes it on to its own users. An impl brings the conclusions of
+  the impls that its supertraits and associated types take, and a value that becomes
+  an object those of all functions that the object has.
 - **Solving** (`borrows/solve.rs`): a first pass that does not look at the order of
   the flows clears most borrows. For the others, `borrows/exact.rs` finds which
   lifetimes hold the borrow at which point. That accepts a function that returns a
@@ -194,6 +202,8 @@ badc rejects:
 
 - types and borrows with which safe code can use a value after its end. The issues with the label
   [`upstream`](https://github.com/kromych/badc/issues?q=label%3Aupstream) describe them;
+- a closure, a future, or a function item as the `T` of an item with the bound `T: 'a`, if the item
+  takes what the call of `T` gives to outlive `'a`, too, and it does not;
 - an impl of a trait of another crate for an associated type of a parameter, such as `T::Part`,
   before the first type of the own crate: another crate can have an impl for the same type;
 - a place behind a pointer that has no value, such as `let _ = node.next` after a move of `node`;

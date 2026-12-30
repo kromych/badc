@@ -4,6 +4,7 @@
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
+use super::super::declared::DefLifetimes;
 use super::super::flow::Typed;
 use super::super::implied::Longest;
 use super::super::lifetimes::{Longer, Lt, Outlives};
@@ -26,10 +27,10 @@ fn both(a: &[Reason], b: &[Reason]) -> Vec<Reason> {
 }
 
 /// A lifetime that an associated type or an `impl Trait` type is declared to outlive.
-struct Declared {
-    bound: Life,
+pub(super) struct Declared {
+    pub bound: Life,
     /// The lifetimes that have to be equal for it to be declared for the type at hand.
-    equal: Vec<(Life, Life)>,
+    pub equal: Vec<(Life, Life)>,
 }
 
 impl Lives {
@@ -292,7 +293,15 @@ impl Borrows<'_, '_> {
 
     /// The same without the bounds of the type itself. The types among its arguments can have
     /// some, too.
-    fn ways_of_arguments(&mut self, live: &Live, shorter: Life, inner: &[Life]) -> Vec<Reason> {
+    pub(super) fn ways_of_arguments(
+        &mut self,
+        live: &Live,
+        shorter: Life,
+        inner: &[Life],
+    ) -> Vec<Reason> {
+        if let Some(life) = self.relied_life(live, false) {
+            return alloc::vec![alloc::vec![(life, shorter)]];
+        }
         let (shape, parts) = (self.shape(live.ty), self.cx.sema.parts(live.ty));
         let mut positions = shape.positions.iter().zip(&live.lives);
         let mut ways: Vec<Reason> = alloc::vec![Vec::new()];
@@ -327,7 +336,7 @@ impl Borrows<'_, '_> {
             let more = match self.settled(part) {
                 Longest::Lifetime(l) if inner.contains(&l) => continue,
                 Longest::Lifetime(l) => alloc::vec![alloc::vec![(l, shorter)]],
-                Longest::Param(p) => alloc::vec![alloc::vec![(self.types[p as usize], shorter)]],
+                Longest::Param(p) => alloc::vec![alloc::vec![(self.all_of(p), shorter)]],
                 Longest::Alias(ty, lives, 0) => {
                     self.ways_to_outlive(&Live { ty, lives }, shorter, inner)
                 }
@@ -339,7 +348,7 @@ impl Borrows<'_, '_> {
                         !l.is_bound_within(p.depth + inside) && !inner.contains(l)
                     });
                     let own = own.map(|(_, l)| l.outside(inside));
-                    let params = shape.holes.iter().map(|h| self.types[h.param as usize]);
+                    let params = shape.holes.iter().map(|h| self.all_of(h.param));
                     alloc::vec![own.chain(params).map(|l| (l, shorter)).collect()]
                 }
             };
@@ -460,7 +469,7 @@ impl Borrows<'_, '_> {
     }
 
     /// The lifetimes that the type outlives by its bounds and by those in scope.
-    fn declared_bounds(&mut self, live: &Live) -> Vec<Declared> {
+    pub(super) fn declared_bounds(&mut self, live: &Live) -> Vec<Declared> {
         let shape = self.shape(live.ty);
         let known = self.aliases.iter().filter(|(of, _)| of.ty == live.ty);
         let known: Vec<(Vec<Life>, Life)> = known.map(|(of, l)| (of.lives.clone(), *l)).collect();
@@ -492,6 +501,20 @@ impl Borrows<'_, '_> {
         out
     }
 
+    /// The parts of `lives`, those of an `impl Trait` type with the arguments `args`.
+    pub(super) fn given_to_opaque(
+        &mut self,
+        of: &DefLifetimes,
+        args: &[Arg],
+        lives: &[Life],
+    ) -> Given {
+        let (lifetimes, rest) = lives.split_at(of.params.len());
+        Given {
+            lifetimes: lifetimes.to_vec(),
+            args: self.split(args, rest),
+        }
+    }
+
     /// Adds what declarations state for the type `live`: those of the associated type or the
     /// `impl Trait` type itself, those of the types that it is an associated type of, and the
     /// supertraits of the traits that these have.
@@ -513,11 +536,7 @@ impl Borrows<'_, '_> {
                 TyKind::Opaque(def, i, args) => {
                     let declared = self.cx.sema.def_lifetimes(*def);
                     if let Some(declared) = self.ok(declared) {
-                        let (lifetimes, rest) = of.lives.split_at(declared.params.len());
-                        let given = Given {
-                            lifetimes: lifetimes.to_vec(),
-                            args: self.split(args, rest),
-                        };
+                        let given = self.given_to_opaque(&declared, args, &of.lives);
                         let stated = declared.opaques[*i as usize].demands.outlives.clone();
                         found.push((stated, Rc::clone(args), given));
                     }

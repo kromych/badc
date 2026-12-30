@@ -49,7 +49,7 @@ class Source:
     name: str
     ext: str
     upstream_sha: str
-    sha_kind: str  # "git", "fossil", "tarball-sha256", "file-sha256" or "zig-package"
+    sha_kind: str  # "git", "fossil", "tarball-sha256" or "file-sha256"
     version: str = ""
     url: str = ""  # empty for an asset produced here rather than downloaded
     produced_by: str = ""  # the command that produces such an asset
@@ -492,7 +492,7 @@ SOURCES = [
     ],
     # demos/ghostty: the release's tagged commit, the source of the Zig it is
     # built with, whose standard library the demo takes, and the packages of
-    # the terminal core, from the addresses in Ghostty's build.zig.zon files.
+    # the terminal core that Ghostty's build.zig.zon files name.
     *[
         Source(
             name=name,
@@ -508,13 +508,11 @@ SOURCES = [
             ("zig-0.17.1", "", "be248cc1fdc3cc654f9ec8ba68514bcb93b204fe", "git",
              "https://github.com/ziglang/zig/archive/be248cc1fdc3cc654f9ec8ba68514bcb93b204fe.tar.gz"),
             ("ghostty-uucode", "0.2.0", "ea62149739404a73c202b48a33bf6dd2af4bd9b0", "git",
-             "https://deps.files.ghostty.org/uucode-ea62149739404a73c202b48a33bf6dd2af4bd9b0.tar.gz"),
+             "https://github.com/jacobsandlund/uucode/archive/ea62149739404a73c202b48a33bf6dd2af4bd9b0.tar.gz"),
             ("ghostty-wuffs", "", "7411f488fe2e2c205c3d3b3d28638b7356522930", "git",
-             "https://deps.files.ghostty.org/wuffs-7411f488fe2e2c205c3d3b3d28638b7356522930.tar.gz"),
-            # The Zig package hash, a multihash with the prefix 1220.
-            ("ghostty-pixels", "", "7ff340169c7d40c570b4b6a97db614fe47e0d83b5801a932dcd44917424c8806", "zig-package",
-             "https://deps.files.ghostty.org/"
-             "pixels-12207ff340169c7d40c570b4b6a97db614fe47e0d83b5801a932dcd44917424c8806.tar.gz"),
+             "https://github.com/google/wuffs-mirror-release-c/archive/7411f488fe2e2c205c3d3b3d28638b7356522930.tar.gz"),
+            ("ghostty-pixels", "", "d843c2714d32e15b48b8d7eeb480295af537f877", "git",
+             "https://github.com/make-github-pseudonymous-again/pixels/archive/d843c2714d32e15b48b8d7eeb480295af537f877.tar.gz"),
         )
     ],
 ]

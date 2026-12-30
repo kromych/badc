@@ -2,11 +2,12 @@
 """Fetch Ghostty 1.4.0 and what its terminal core is built from into ``demos/ghostty/src/``.
 
 Ghostty is the GitHub archive of the release's tagged commit. The packages
-are the archives its ``build.zig.zon`` files name, and the Zig standard
-library is that of Zig 0.17.1, the version the release is built with. Each
-is checked against its sha256 before it is unpacked; the vendor-deps release
-serves them, and the upstream address while it lacks one. Idempotent: a tree
-unpacked from the pinned archive is kept. Pass ``-v`` to log every step.
+are those its ``build.zig.zon`` files name, as the GitHub archives of their
+repositories, and the Zig standard library is that of Zig 0.17.1, the version
+the release is built with. Each is checked against its sha256 before it is
+unpacked; the vendor-deps release serves them, and GitHub while it lacks one.
+Idempotent: a tree unpacked from the pinned archive is kept. Pass ``-v`` to log
+every step.
 """
 
 from __future__ import annotations
@@ -48,14 +49,13 @@ PINS: list[Pin] = [
         "7b967c32bc38d13d8452049a6d2bc46573e372e82013b9bbe941d8c171d4cc8a",
         ("lib/std", "lib/compiler")),
     Pin("uucode", "ghostty-uucode-0.2.0-ea621497.tar.gz",
-        "https://deps.files.ghostty.org/uucode-ea62149739404a73c202b48a33bf6dd2af4bd9b0.tar.gz",
+        "https://github.com/jacobsandlund/uucode/archive/ea62149739404a73c202b48a33bf6dd2af4bd9b0.tar.gz",
         "f37c4071a217853450d084cb9c12b6d4b68f887eb9cb42fe77a84f86056eacbf"),
     Pin("wuffs", "ghostty-wuffs-7411f488.tar.gz",
-        "https://deps.files.ghostty.org/wuffs-7411f488fe2e2c205c3d3b3d28638b7356522930.tar.gz",
-        "17877d346f7988651d6c62e45b2e3b05c86809a6442c5e34612374b2a9719a1c"),
-    Pin("pixels", "ghostty-pixels-7ff34016.tar.gz",
-        "https://deps.files.ghostty.org/"
-        "pixels-12207ff340169c7d40c570b4b6a97db614fe47e0d83b5801a932dcd44917424c8806.tar.gz",
+        "https://github.com/google/wuffs-mirror-release-c/archive/7411f488fe2e2c205c3d3b3d28638b7356522930.tar.gz",
+        "b997ca9d2d46ceb0047480fe9ee2aecb9a01a9664d450d7e1d087de2f102b468"),
+    Pin("pixels", "ghostty-pixels-d843c271.tar.gz",
+        "https://github.com/make-github-pseudonymous-again/pixels/archive/d843c2714d32e15b48b8d7eeb480295af537f877.tar.gz",
         "55e83b16d091082502bf149bf457f31f42092c5982650e3ffbae7b48871bf11a"),
 ]
 

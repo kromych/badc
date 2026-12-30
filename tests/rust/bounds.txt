@@ -786,3 +786,114 @@ Ok(6)
 [4] true
 true
 Ok(7)
+== an associated type inside of another one without a bound that says enough
+use std::any::Any;
+use std::fmt::Debug;
+
+trait Unit {
+    type Value: Debug;
+}
+
+trait Scale {
+    type Unit: Unit;
+}
+
+trait Lends<'a> {
+    type Unit: Unit + 'a;
+}
+
+trait By<X> {
+    type Value;
+}
+
+fn kept<T: Scale>(value: <T::Unit as Unit>::Value) -> Box<dyn Any> {
+    Box::new(value)
+}
+
+fn lent<'a, 'b, T: Lends<'a>>(value: <T::Unit as Unit>::Value) -> Box<dyn Debug + 'b> {
+    Box::new(value)
+}
+
+fn by_argument<T: Scale, B: By<T::Unit> + 'static>(value: B::Value) -> Box<dyn Any> {
+    Box::new(value)
+}
+
+fn main() {}
+-- errors
+21:5 *
+25:5 lifetime may not live long enough
+29:5 *
+== an associated type inside of another one counts by its own bounds
+use std::any::Any;
+use std::fmt::Debug;
+
+trait Unit {
+    type Value: Debug;
+}
+
+trait Scale {
+    type Unit: Unit + 'static;
+}
+
+trait Lends<'a> {
+    type Unit: Unit + 'a;
+}
+
+trait By<X> {
+    type Value: Debug;
+}
+
+struct Meters;
+
+impl Unit for Meters {
+    type Value = u32;
+}
+
+// The scale itself has a borrow.
+struct Named<'a>(&'a str);
+
+impl Scale for Named<'_> {
+    type Unit = Meters;
+}
+
+impl<'a> Lends<'a> for Named<'a> {
+    type Unit = Meters;
+}
+
+impl<X> By<X> for Meters {
+    type Value = i8;
+}
+
+fn kept<T: Scale>(_: &T, value: <T::Unit as Unit>::Value) -> Box<dyn Any> {
+    Box::new(value)
+}
+
+fn stated<T: Lends<'static, Unit: 'static>>(value: <T::Unit as Unit>::Value) -> Box<dyn Any> {
+    Box::new(value)
+}
+
+fn lent<'a, T: Lends<'a>>(_: &T, value: <T::Unit as Unit>::Value) -> Box<dyn Debug + 'a> {
+    Box::new(value)
+}
+
+fn by_argument<T: Scale, B: By<(T::Unit, Vec<T::Unit>)> + 'static>(
+    _: &T,
+    _: B,
+    value: B::Value,
+) -> Box<dyn Any> {
+    Box::new(value)
+}
+
+fn main() {
+    let name = String::from("m");
+    let named = Named(&name);
+    println!("{:?} {}", kept(&named, 1).downcast::<u32>(), named.0);
+    println!("{:?}", stated::<Named<'static>>(2).downcast::<u32>());
+    println!("{:?}", lent(&named, 3));
+    println!("{:?}", by_argument(&named, Meters, 4).downcast::<i8>());
+}
+-- prints
+Ok(1) m
+Ok(2)
+3
+Ok(4)

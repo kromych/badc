@@ -7051,6 +7051,8 @@ trait Lends { type Of<'x>; }
 trait Takes<'x> { type Of; }
 trait Gives<X> { type Of; }
 trait Stated { type Of: 'static; type For<'x>: 'x; }
+trait Holds { type In: Plain; }
+trait Keeps { type In: Plain + 'static; }
 trait Marked: 'static {}
 struct Kept<X: 'static>(X);
 struct Lent<'e, X: ?Sized>(&'e X);
@@ -7069,6 +7071,9 @@ INNER_TYPES = [
     ("for<'x> Gives<fn(&u8, &'x u8)>", "<T as Gives<fn(&u8, &'x u8)>>::Of"),
     ("Stated", "T::Of"),
     ("Stated", "T::For<'x>"),
+    ("Holds", "<T::In as Plain>::Of"),
+    ("Keeps", "<T::In as Plain>::Of"),
+    ("Keeps + Gives<<T as Keeps>::In>", "<T as Gives<<T as Keeps>::In>>::Of"),
     ("Copy", "T"),
 ]
 INNER_BINDERS = [

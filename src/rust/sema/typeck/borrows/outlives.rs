@@ -15,6 +15,16 @@ use super::bounds::{Fact, Given};
 use super::choose::Reason;
 use super::lives::{Binder, Life, Live, Lives};
 
+/// How many reasons for one demand are looked at.
+const MAX_WAYS: usize = 64;
+
+/// Each reason of `a` with each one of `b`.
+fn both(a: &[Reason], b: &[Reason]) -> Vec<Reason> {
+    let pairs = a.iter().flat_map(|a| b.iter().map(move |b| (a, b)));
+    let pairs = pairs.take(MAX_WAYS);
+    pairs.map(|(a, b)| [&a[..], &b[..]].concat()).collect()
+}
+
 /// A lifetime that an associated type or an `impl Trait` type is declared to outlive.
 struct Declared {
     bound: Life,
@@ -263,20 +273,79 @@ impl Borrows<'_, '_> {
         if !matches!(self.cx.kind(live.ty), TyKind::Proj(..) | TyKind::Opaque(..)) {
             return self.type_outlives_but(&live, shorter, inner);
         }
-        let shape = self.shape(live.ty);
-        let positions = shape.positions.iter().zip(&live.lives);
-        let positions = positions.filter(|(p, l)| {
-            p.variance != Variance::Independent && !l.is_bound_within(p.depth) && !inner.contains(l)
-        });
-        let params = shape.holes.iter().map(|h| self.types[h.param as usize]);
-        let all = positions.map(|(_, life)| *life).chain(params);
-        let mut reasons: Vec<Reason> = alloc::vec![all.map(|l| (l, shorter)).collect()];
-        for Declared { bound, equal } in self.declared_bounds(&live) {
+        let ways = self.ways_to_outlive(&live, shorter, inner);
+        self.lives.one_of(Some(live.ty), ways);
+    }
+
+    /// The reasons for which an associated type or an `impl Trait` type outlives `shorter`, but
+    /// for the lifetimes `inner`. One of them is enough: that all does on which it depends, which
+    /// comes first, or a bound that states it.
+    fn ways_to_outlive(&mut self, live: &Live, shorter: Life, inner: &[Life]) -> Vec<Reason> {
+        let mut ways = self.ways_of_arguments(live, shorter, inner);
+        for Declared { bound, equal } in self.declared_bounds(live) {
             let mut reason = alloc::vec![(bound, shorter)];
             reason.extend(equal.into_iter().flat_map(|(a, b)| [(a, b), (b, a)]));
-            reasons.push(reason);
+            ways.push(reason);
         }
-        self.lives.one_of(Some(live.ty), reasons);
+        ways
+    }
+
+    /// The same without the bounds of the type itself. The types among its arguments can have
+    /// some, too.
+    fn ways_of_arguments(&mut self, live: &Live, shorter: Life, inner: &[Life]) -> Vec<Reason> {
+        let (shape, parts) = (self.shape(live.ty), self.cx.sema.parts(live.ty));
+        let mut positions = shape.positions.iter().zip(&live.lives);
+        let mut ways: Vec<Reason> = alloc::vec![Vec::new()];
+        for part in self.ok(parts).unwrap_or_default() {
+            let more = match part {
+                Part::Lifetimes(count, _) => {
+                    let own = positions.by_ref().take(count);
+                    let own = own
+                        .filter(|(p, l)| p.variance != Variance::Independent && !inner.contains(l));
+                    alloc::vec![own.map(|(_, l)| (*l, shorter)).collect()]
+                }
+                Part::Type(ty, _) | Part::Result(ty) => {
+                    let lives = positions.by_ref().take(self.count(ty));
+                    let lives = lives.map(|(_, l)| *l).collect();
+                    self.ways_of_type(&Live { ty, lives }, shorter, inner)
+                }
+                Part::Binder | Part::EndOfBinder => continue,
+            };
+            ways = both(&ways, &more);
+        }
+        ways
+    }
+
+    /// The same for all in the type.
+    fn ways_of_type(&mut self, live: &Live, shorter: Life, inner: &[Life]) -> Vec<Reason> {
+        let mut all = Vec::new();
+        let sema = &mut self.cx.sema;
+        let found = sema.all_parts(live.ty, &live.lives, &mut |part| all.push(part));
+        self.ok(found);
+        let mut ways: Vec<Reason> = alloc::vec![Vec::new()];
+        for part in all {
+            let more = match self.settled(part) {
+                Longest::Lifetime(l) if inner.contains(&l) => continue,
+                Longest::Lifetime(l) => alloc::vec![alloc::vec![(l, shorter)]],
+                Longest::Param(p) => alloc::vec![alloc::vec![(self.types[p as usize], shorter)]],
+                Longest::Alias(ty, lives, 0) => {
+                    self.ways_to_outlive(&Live { ty, lives }, shorter, inner)
+                }
+                // Its bounds would have to hold for all lifetimes of the binders around it.
+                Longest::Alias(ty, lives, inside) => {
+                    let shape = self.shape(ty);
+                    let own = shape.positions.iter().zip(&lives);
+                    let own = own.filter(|(p, l)| {
+                        !l.is_bound_within(p.depth + inside) && !inner.contains(l)
+                    });
+                    let own = own.map(|(_, l)| l.outside(inside));
+                    let params = shape.holes.iter().map(|h| self.types[h.param as usize]);
+                    alloc::vec![own.chain(params).map(|l| (l, shorter)).collect()]
+                }
+            };
+            ways = both(&ways, &more);
+        }
+        ways
     }
 
     /// The types of which bounds can say more than their arguments, and those that can contain one.

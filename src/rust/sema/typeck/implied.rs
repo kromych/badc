@@ -489,12 +489,25 @@ impl Sema {
         f: &mut dyn FnMut(Longest<L>),
     ) -> Res<()> {
         let depth = 0;
-        self.components_at(At { ty, lives, depth }, f)
+        self.components_at(At { ty, lives, depth }, false, f)
+    }
+
+    /// The same for all in the type, also what the type of a closure, a coroutine, or a function
+    /// item names without having to outlive it.
+    pub(crate) fn all_parts<L: Nested + PartialEq>(
+        &mut self,
+        ty: Ty,
+        lives: &[L],
+        f: &mut dyn FnMut(Longest<L>),
+    ) -> Res<()> {
+        let depth = 0;
+        self.components_at(At { ty, lives, depth }, true, f)
     }
 
     fn components_at<L: Nested + PartialEq>(
         &mut self,
         at: At<'_, L>,
+        is_all: bool,
         f: &mut dyn FnMut(Longest<L>),
     ) -> Res<()> {
         let (ty, mut depth) = (at.ty, at.depth);
@@ -511,7 +524,7 @@ impl Sema {
         }
         let mut rest = at.lives;
         // As in rustc, those of a function item itself do not count.
-        let is_item = matches!(self.tys.kind(ty), TyKind::FnDef(..));
+        let is_item = !is_all && matches!(self.tys.kind(ty), TyKind::FnDef(..));
         for part in self.parts(ty)? {
             let count = match part {
                 Part::Lifetimes(count, _) => {
@@ -521,14 +534,14 @@ impl Sema {
                     own.for_each(|l| f(Longest::Lifetime(l.outside(depth))));
                     count
                 }
-                Part::Type(ty, _) => {
+                // As in rustc, a closure outlives what its captures do.
+                Part::Result(ty) if !is_all => self.places(ty)?.positions.len(),
+                Part::Type(ty, _) | Part::Result(ty) => {
                     let count = self.places(ty)?.positions.len();
                     let lives = &rest[..count];
-                    self.components_at(At { ty, lives, depth }, f)?;
+                    self.components_at(At { ty, lives, depth }, is_all, f)?;
                     count
                 }
-                // As in rustc, a closure outlives what its captures do.
-                Part::Result(ty) => self.places(ty)?.positions.len(),
                 Part::Binder => {
                     depth += 1;
                     0

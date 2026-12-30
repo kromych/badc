@@ -955,14 +955,14 @@ only reads through a pointer, branch simplification, loop rotation, unrolling
 of constant-trip loops, vectorization of loops and of like operations on
 neighboring elements, computing ahead of a loop what does not change in it,
 common-subexpression elimination, also of calls whose arguments determine their
-value, store-to-load forwarding, division by constants, rotates and byte
-reversals spelled with shifts and masks as one instruction, selects in place of
-short branches, tail-call and tail-recursion elimination, and block layout. On
-x86-64 targets a function keeps no frame pointer unless it needs one
-(`-fomit-frame-pointer` in [command-line
-compatibility](std-conformance.md#command-line-compatibility)), and the jumps,
-calls and returns inside loops and in functions that call themselves keep off
-32-byte boundaries
+value, unfolding of recursions whose calls repeat, store-to-load forwarding,
+division by constants, rotates and byte reversals spelled with shifts and masks
+as one instruction, selects in place of short branches, tail-call and
+tail-recursion elimination, and block layout. On x86-64 targets a function
+keeps no frame pointer unless it needs one (`-fomit-frame-pointer` in
+[command-line compatibility](std-conformance.md#command-line-compatibility)),
+and the jumps, calls and returns inside loops and in functions that call
+themselves keep off 32-byte boundaries
 ([`-mbranches-within-32B-boundaries`](#hardening-and-code-model-knobs)).
 `-fno-unroll-loops` keeps the constant-trip loops rolled, and
 `-fno-tree-vectorize` turns vectorization off. `-O` predefines `__OPTIMIZE__=1`

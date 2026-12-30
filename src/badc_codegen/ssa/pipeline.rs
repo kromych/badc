@@ -1022,6 +1022,18 @@ pub(crate) static O: &[Pass] = &[
             }
         },
     },
+    // Two calls that a function makes of itself, where the body of one makes an
+    // equal call to the other, and the arms of both return by themselves. Ahead of
+    // the loops that the last calls become.
+    Pass {
+        name: "passes::unfold::run",
+        when: walked,
+        run: |cx, funcs| {
+            let (limits, abi) = (cx.limits(true), cx.target.abi());
+            let is_candidate = |f: &_| inline::takes_itself(f, &limits, abi);
+            passes::unfold::run(funcs, cx.program, is_candidate);
+        },
+    },
     // Turn self-tail-recursion into a loop back edge on the
     // post-inline bodies, before the phi-sensitive passes below.
     Pass {

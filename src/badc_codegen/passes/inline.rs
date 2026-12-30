@@ -2418,6 +2418,14 @@ fn live_across_self_calls(f: &FunctionSsa) -> usize {
     .unwrap_or(0)
 }
 
+/// Whether the calls that `func` makes of itself may become copies of its body.
+pub(crate) fn takes_itself(func: &FunctionSsa, limits: &Limits, abi: Abi) -> bool {
+    limits.cap != 0
+        && !func.is_always_inline
+        && emitted_inst_count(func) <= SELF_INLINE_BODY
+        && candidacy(func, limits.cap, abi, None, true)
+}
+
 /// Splice a small self-recursive function into its own recursive call
 /// sites, a bounded number of levels deep, so each call does the work of
 /// several recursion levels and pays the call, the return and the frame

@@ -2533,8 +2533,8 @@ mod tests {
     fn pdata_entry_begins_at_the_frame_past_an_early_return_x64() {
         use crate::Compiler;
         let src = "
-            long fib(int n) { if (n < 2) return n; return fib(n - 1) + fib(n - 2); }
-            int main(int argc, char **argv) { (void)argv; return (int)fib(argc); }
+            long walk(int n) { if (n < 2) return n; return walk(n - 1) + walk(n / 2); }
+            int main(int argc, char **argv) { (void)argv; return (int)walk(argc); }
         ";
         let program = Compiler::new(crate::c5::tests::with_prelude(src))
             .compile()
@@ -2552,7 +2552,7 @@ mod tests {
                 .fn_unwind
                 .iter()
                 .find(|uw| uw.begin == early.begin)
-                .expect("fib's unwind record");
+                .expect("walk's unwind record");
             let begin = early.begin as usize;
             let (frame, exit) = (begin + early.frame as usize, begin + early.exit as usize);
             assert_eq!(
@@ -2571,7 +2571,7 @@ mod tests {
             let at = bytes
                 .windows(body.len())
                 .position(|w| w == body)
-                .expect("fib in the image");
+                .expect("walk in the image");
             let (exc_rva, exc_size) = read_data_directory(&bytes, DATA_DIRECTORY_EXCEPTION);
             let pdata_off = rva_to_file_off(&bytes, exc_rva).expect("the exception directory");
             let field = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());

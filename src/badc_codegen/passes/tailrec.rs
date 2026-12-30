@@ -630,7 +630,7 @@ fn analyze(func: &FunctionSsa) -> Option<Plan> {
 /// Whether a parameter of `kind` needs the back-edge argument
 /// re-narrowed: the entry `ParamRef` load sign-extends the signed narrow
 /// kinds; everything else arrives full width (C99 6.3.1.3).
-fn back_edge_needs_extend(kind: LoadKind) -> bool {
+pub(super) fn back_edge_needs_extend(kind: LoadKind) -> bool {
     matches!(kind, LoadKind::I8 | LoadKind::I16 | LoadKind::I32)
 }
 
@@ -640,7 +640,7 @@ fn back_edge_needs_extend(kind: LoadKind) -> bool {
 /// sign-extended low bits, so the re-extension is a no-op that would
 /// otherwise stack a redundant `movsx` / `sxtw` the same-value dedup
 /// cannot fold (it keys on the extend's operand).
-fn already_canonical(func: &FunctionSsa, v: ValueId, kind: LoadKind) -> bool {
+pub(super) fn already_canonical(func: &FunctionSsa, v: ValueId, kind: LoadKind) -> bool {
     matches!(
         func.insts.get(v as usize),
         Some(Inst::Extend { kind: k, .. } | Inst::ParamRef { kind: k, .. } | Inst::Phi { kind: k, .. })

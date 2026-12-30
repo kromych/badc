@@ -734,9 +734,10 @@ const TALLY: &str = "static _Bool same(int a, int b) {\n\
     for (int i = 0; i < n; i++) { if (same(i, i)) c++; }\n\
     return c;\n}\n";
 
-const FIB: &str = "long fib(int n) {\n\
+/// A recursion with two calls that do not repeat.
+const WALK: &str = "long walk(int n) {\n\
     if (n < 2) return (long)n;\n\
-    return fib(n - 1) + fib(n - 2);\n}\n";
+    return walk(n - 1) + walk(n / 2);\n}\n";
 
 const SUM: &str = "long sum(const int *a, int n) {\n\
     long s = 0;\n\
@@ -807,14 +808,14 @@ fn counted_loop_is_entered_through_its_guard() {
 #[test]
 fn guarded_decrement_is_not_renormalized() {
     let mut m = Misses::default();
-    let ws = a64(FIB, "fib");
+    let ws = a64(WALK, "walk");
     let body = ws
         .iter()
         .position(|&w| w == 0xD65F_03C0)
         .map_or(ws.len(), |r| r + 1);
     let n = ws[..body].iter().filter(|&&w| a64_is_sxtw(w)).count();
     m.expect(n <= 1, || format!("aarch64: {n} sxtw: {ws:08x?}"));
-    let insns = x64(FIB, "fib");
+    let insns = x64(WALK, "walk");
     let body = insns
         .iter()
         .position(|i| i.op == 0xC3)
@@ -2374,18 +2375,18 @@ fn a64_early_return(ws: &[u32]) -> Option<&[u32]> {
     frame.is_none_or(|f| guard < f).then(|| &ws[t..=r])
 }
 
-/// The base case of `fib` reaches its `ret` without building the frame: the
+/// The base case of `walk` reaches its `ret` without building the frame: the
 /// test comes ahead of the frame and the return it branches to touches no
 /// memory.
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn early_return_precedes_the_frame() {
     let mut m = Misses::default();
-    let ws = a64(FIB, "fib");
+    let ws = a64(WALK, "walk");
     m.expect(a64_early_return(&ws).is_some(), || {
         format!("aarch64: no bare return ahead of the frame: {ws:08x?}")
     });
-    let insns = x64(FIB, "fib");
+    let insns = x64(WALK, "walk");
     let guard = insns.iter().position(X64Insn::is_jcc);
     let bare =
         guard.and_then(|g| {
@@ -2581,7 +2582,7 @@ fn x64_division_saves_the_one_of_rdx_rax_a_live_value_holds() {
 #[test]
 fn parameter_entry_extension_is_one_instruction() {
     let mut m = Misses::default();
-    let ws = a64(FIB, "fib");
+    let ws = a64(WALK, "walk");
     let copy_then_extend = ws.windows(2).any(|p| {
         let mov = p[0] & 0xFFE0_FFE0 == 0xAA00_03E0;
         let rd = p[0] & 31;
@@ -2590,7 +2591,7 @@ fn parameter_entry_extension_is_one_instruction() {
     m.expect(!copy_then_extend, || {
         format!("aarch64: mov + sxtw: {ws:08x?}")
     });
-    let insns = x64(FIB, "fib");
+    let insns = x64(WALK, "walk");
     let copy_then_extend = insns.windows(2).any(|p| {
         let mov = matches!(p[0].op, 0x89 | 0x8B) && p[0].rex_w() && p[0].reg_form();
         let rd = if p[0].op == 0x89 {
@@ -2876,14 +2877,14 @@ fn macho_thread_local_access_keeps_the_frame_record() {
     assert!(a64_has_frame_record(&ws), "{ws:08x?}");
 }
 
-/// The x86-64 frame of `fib`: a 16-byte `sub` fits the imm8 form, a
+/// The x86-64 frame of `walk`: a 16-byte `sub` fits the imm8 form, a
 /// callee-saved register is saved by `push`, and zeroing a low register
 /// needs no REX.W.
 #[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_frame_takes_the_short_encodings() {
     let mut m = Misses::default();
-    let insns = x64(FIB, "fib");
+    let insns = x64(WALK, "walk");
     let long_sub =
         |i: &X64Insn| i.op == 0x81 && i.modrm == Some(0xEC) && i8::try_from(i.imm).is_ok();
     m.expect(!insns.iter().any(long_sub), || {
@@ -13611,14 +13612,14 @@ fn ipsccp_memoizes_self_calls_before_target_dependent_expansion() {
 }
 
 /// A small self-recursive function goes into its own recursive call a few
-/// levels deep, its tail calls loops by then: `fib`'s spliced levels are
+/// levels deep, its tail calls loops by then: `walk`'s spliced levels are
 /// nested loops around the one call left. One with more values live across
 /// its recursive call than the callee-saved registers hold, levels deep,
 /// keeps its call: `place` still has its one loop.
 #[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_small_recursion_goes_into_itself_while_its_values_fit_the_saved_registers() {
-    const SRC: &str = "long fib(int n) { if (n < 2) return n; return fib(n - 1) + fib(n - 2); }\n\
+    const SRC: &str = "long walk(int n) { if (n < 2) return n; return walk(n - 1) + walk(n / 2); }\n\
 long place(unsigned cols, unsigned left, unsigned right, unsigned full) {\n\
     if (cols == full) return 1;\n\
     long count = 0;\n\
@@ -13638,9 +13639,9 @@ long place(unsigned cols, unsigned left, unsigned right, unsigned full) {\n\
             .count()
     };
     assert!(
-        back("fib") >= 2,
-        "fib keeps one loop: {:x?}",
-        x64(SRC, "fib")
+        back("walk") >= 2,
+        "walk keeps one loop: {:x?}",
+        x64(SRC, "walk")
     );
     assert_eq!(back("place"), 1, "{:x?}", x64(SRC, "place"));
 }

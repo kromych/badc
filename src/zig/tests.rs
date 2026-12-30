@@ -13859,6 +13859,32 @@ pub fn main() u8 {
     );
 }
 
+/// The code points that UTF-8 has, each in its shortest form.
+#[test]
+fn std_unicode_takes_only_utf_8() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const valid = std.unicode.utf8ValidateSlice;
+pub fn main() u8 {
+    var bad: u8 = 0;
+    for ([_][]const u8{ "", "a", "\u{7ff}", "\u{800}", "\u{ffff}", "\u{10ffff}", "\xed\x9f\xbf" }) |s| {
+        if (!valid(s)) bad += 1;
+    }
+    for ([_][]const u8{
+        "\x80", "\xc0\x80", "\xc1\xbf", "\xe0\x9f\xbf", "\xed\xa0\x80", "\xf0\x8f\xbf\xbf", "\xf4\x90\x80\x80", "\xe2\x82", "\xff",
+    }) |s| {
+        if (valid(s)) bad += 1;
+    }
+    var out: [4]u8 = undefined;
+    if (std.unicode.utf8Encode(0xd800, &out)) |_| bad += 1 else |_| {}
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
 #[test]
 fn min_and_max_narrow_by_a_comptime_known_vector_operand() {
     run_zig_both(

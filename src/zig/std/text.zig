@@ -88,24 +88,36 @@ pub const unicode = struct {
         return error.CodepointTooLarge;
     }
 
-    pub fn utf8Decode(bytes: []const u8) !u21 {
-        if (bytes.len == 0) return error.InvalidUtf8;
-        if (bytes.len == 1) return @intCast(bytes[0]);
-        if (bytes.len == 2) {
-            return (@as(u21, bytes[0] & 0x1f) << 6) | @as(u21, bytes[1] & 0x3f);
+    const Utf8DecodeError = error{
+        Utf8ExpectedContinuation,
+        Utf8OverlongEncoding,
+        Utf8EncodesSurrogateHalf,
+        Utf8CodepointTooLarge,
+    };
+
+    /// The code point of `bytes`, whose length is that of its sequence.
+    pub fn utf8Decode(bytes: []const u8) Utf8DecodeError!u21 {
+        if (bytes.len == 1) return bytes[0];
+        const least: u21, const lead_mask: u8 = switch (bytes.len) {
+            2 => .{ 0x80, 0x1f },
+            3 => .{ 0x800, 0x0f },
+            4 => .{ 0x10000, 0x07 },
+            else => unreachable,
+        };
+        var cp: u21 = bytes[0] & lead_mask;
+        for (bytes[1..]) |b| {
+            if (b & 0xc0 != 0x80) return error.Utf8ExpectedContinuation;
+            cp = (cp << 6) | (b & 0x3f);
         }
-        if (bytes.len == 3) {
-            return (@as(u21, bytes[0] & 0x0f) << 12) | (@as(u21, bytes[1] & 0x3f) << 6) | @as(u21, bytes[2] & 0x3f);
-        }
-        if (bytes.len == 4) {
-            return (@as(u21, bytes[0] & 0x07) << 18) | (@as(u21, bytes[1] & 0x3f) << 12) | (@as(u21, bytes[2] & 0x3f) << 6) | @as(u21, bytes[3] & 0x3f);
-        }
-        return error.InvalidUtf8;
+        if (cp < least) return error.Utf8OverlongEncoding;
+        if (cp >= 0xd800 and cp <= 0xdfff) return error.Utf8EncodesSurrogateHalf;
+        if (cp > 0x10ffff) return error.Utf8CodepointTooLarge;
+        return cp;
     }
 
-    pub fn utf8Encode(cp: u21, out: []u8) !u3 {
+    pub fn utf8Encode(cp: u21, out: []u8) error{ Utf8CannotEncodeSurrogateHalf, CodepointTooLarge }!u3 {
         const len = try utf8CodepointSequenceLength(cp);
-        if (out.len < len) return error.NoSpaceLeft;
+        if (cp >= 0xd800 and cp <= 0xdfff) return error.Utf8CannotEncodeSurrogateHalf;
         if (len == 1) {
             out[0] = @intCast(cp);
         } else if (len == 2) {
@@ -129,10 +141,7 @@ pub const unicode = struct {
         while (i < input.len) {
             const len = utf8ByteSequenceLength(input[i]) catch return false;
             if (i + len > input.len) return false;
-            var j: usize = 1;
-            while (j < len) : (j += 1) {
-                if ((input[i + j] & 0xc0) != 0x80) return false;
-            }
+            _ = utf8Decode(input[i..][0..len]) catch return false;
             i += len;
         }
         return true;

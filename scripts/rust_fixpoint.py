@@ -40,31 +40,12 @@ def say(text: str) -> None:
     print(f"[rust_fixpoint] {text}", flush=True)
 
 
-def request(options: argparse.Namespace, action: str, **more: object) -> argparse.Namespace:
+def request(options: argparse.Namespace, action: str, *more: str) -> argparse.Namespace:
     """The arguments of `badr_cargo.py` for one build."""
-    values = {
-        "action": action,
-        "manifest_path": str(ROOT / "Cargo.toml"),
-        "package": "badc",
-        "lib": False,
-        "bin": None,
-        "test": None,
-        "example": None,
-        "features": options.features,
-        "no_default_features": False,
-        "all_features": False,
-        "profile": "release",
-        "target": None,
-        "cargo_target": None,
-        "target_dir": str(options.work / "cargo"),
-        "offline": options.offline,
-        "locked": True,
-        "keep": None,
-        "exe": [],
-        "verbose": False,
-        "badc_options": options.badc_options,
-    }
-    return argparse.Namespace(**{**values, **more})
+    args = [action, "--manifest-path", str(ROOT / "Cargo.toml"), "-p", "badc", "--profile", "release", "--locked"]
+    args += ["--features", options.features, "--target-dir", str(options.work / "cargo")]
+    args += ["--offline"] * options.offline
+    return badr_cargo.arguments([*args, *more, "--", *options.badc_options])
 
 
 def digest(path: Path) -> str:
@@ -80,14 +61,14 @@ def timed(args: argparse.Namespace, record: dict, what: str) -> bool:
 
 def stages(options: argparse.Namespace) -> Path | None:
     """The last stage, if it is the same program as the one before."""
-    record = badr_cargo.ask_cargo(request(options, "build", bin="badc"))
+    record = badr_cargo.ask_cargo(request(options, "build", "--bin", "badc"))
     compiler, hashes = options.badc, []
     for number in range(1, options.stages + 1):
         # The programs have the same name, which a platform may write into them.
         out = options.work / f"stage{number}" / f"badc{SUFFIX}"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.unlink(missing_ok=True)
-        args = request(options, "build", bin="badc", badc=str(compiler), out=str(out))
+        args = request(options, "build", "--bin", "badc", "--badc", str(compiler), "-o", str(out))
         if not timed(args, record, f"stage {number}"):
             return None
         hashes.append(digest(out))
@@ -124,10 +105,9 @@ def run_tests(options: argparse.Namespace, compiler: Path) -> list[str]:
     for name in options.only or names:
         program = options.work / "tests" / f"{name}{SUFFIX}"
         program.parent.mkdir(parents=True, exist_ok=True)
-        picked = {"lib": True} if name == "lib" else {"test": name}
-        args = request(
-            options, "test", badc=str(compiler), out=str(program), exe=[f"badc={compiler}"], **picked
-        )
+        picked = ["--lib"] if name == "lib" else ["--test", name]
+        picked += ["--badc", str(compiler), "-o", str(program), "--exe", f"badc={compiler}"]
+        args = request(options, "test", *picked)
         if not timed(args, record, f"tests of {name}"):
             failed.append(name)
             continue
@@ -153,6 +133,11 @@ def self_test() -> None:
 
     units = [unit("lib", "badc", "test"), unit("test", "cli", "test"), unit("bin", "badc", "build")]
     assert test_targets({"units": units, "roots": [0, 1, 2]}) == ["lib", "cli"]
+    options = argparse.Namespace(features="full", work=Path("w"), offline=True, badc_options=["-g"])
+    args = request(options, "build", "--bin", "badc")
+    assert (args.bin, args.features, args.badc_options) == ("badc", "full", ["-g"])
+    flags = badr_cargo.selection(args)
+    assert flags[-2:] == ["--locked", "--offline"] and "--profile" in flags
 
 
 def main() -> int:

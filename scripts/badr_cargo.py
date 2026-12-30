@@ -697,10 +697,7 @@ def self_test() -> None:
             assert Scripts.link_args(run, False, "app") == ["-x"]
 
 
-def main() -> int:
-    if sys.argv[1:] == ["--self-test"]:
-        self_test()
-        return 0
+def arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("action", choices=["build", "test", "check"])
     parser.add_argument("--badc", help="the compiler (default: badr or badx, on the PATH or beside this script)")
@@ -734,10 +731,17 @@ def main() -> int:
     )
     parser.add_argument("-o", dest="out")
     parser.add_argument("-v", "--verbose", action="store_true")
-    argv = sys.argv[1:]
     split = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:split])
     args.badc_options = argv[split + 1 :]
+    return args
+
+
+def main() -> int:
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+        return 0
+    args = arguments(sys.argv[1:])
     if not args.record and not args.list:
         args.badc = compiler(args.badc)
     if args.from_record:

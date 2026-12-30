@@ -439,7 +439,8 @@ impl<'a> ModuleIrGen<'a> {
             )),
             None => {
                 let pc = self.ensure_foreign_symbol(local_name, false);
-                CCallee::external(pc, None, return_type_tag, self.target)
+                let ret = return_type_tag.unwrap_or_else(crate::badc_codegen::types::void_ty);
+                CCallee::prototyped(pc, &param_types, ret, false, self.target)
             }
         };
         self.extern_bindings.insert(String::from(local_name), f);
@@ -1680,16 +1681,16 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         let ptr_w = self.module.target.ptr_width_bytes() as u32;
         let put = |this: &mut Self, at: ValueId, len: ValueId| {
             let fd = this.b.imm(2);
-            let call = this
+            let c = this
                 .b
-                .call_c(write, alloc::vec![fd, at, len], FpMask::EMPTY, false);
+                .c_call(write, alloc::vec![fd, at, len], FpMask::EMPTY, false);
             let mut widths = ArgWidths::default();
             widths.set(0, 4);
             widths.set(1, ptr_w);
             widths.set(2, ptr_w);
-            this.b.set_call_arg_widths(call, widths);
+            this.b.set_call_arg_widths(c.call, widths);
             let low = if ptr_w == 4 { 0b111 } else { 0b001 };
-            this.b.set_call_low_word_args(call, low);
+            this.b.set_call_low_word_args(c.call, low);
         };
         let p_off = self.module.intern_string(prefix);
         let p = self.b.imm_data(p_off);
@@ -1697,14 +1698,14 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         put(self, p, p_len);
         let len = self
             .b
-            .call_c(strlen, alloc::vec![text], FpMask::EMPTY, false);
+            .c_call(strlen, alloc::vec![text], FpMask::EMPTY, false);
         let mut sl_w = ArgWidths::default();
         sl_w.set(0, ptr_w);
-        self.b.set_call_arg_widths(len, sl_w);
+        self.b.set_call_arg_widths(len.call, sl_w);
         if ptr_w == 4 {
-            self.b.set_call_low_word_args(len, 1);
+            self.b.set_call_low_word_args(len.call, 1);
         }
-        put(self, text, len);
+        put(self, text, len.value);
         let nl_off = self.module.intern_string("\n");
         let nl = self.b.imm_data(nl_off);
         let one = self.b.imm(1);
@@ -1724,11 +1725,11 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             return self.emit_trap();
         }
         let idx = self.module.ensure_extern_binding(ExternPrim::Exit);
-        let call = self.b.call_c(idx, alloc::vec![code], FpMask::EMPTY, false);
+        let c = self.b.c_call(idx, alloc::vec![code], FpMask::EMPTY, false);
         let mut widths = ArgWidths::default();
         widths.set(0, 4);
-        self.b.set_call_arg_widths(call, widths);
-        self.b.set_call_low_word_args(call, 1);
+        self.b.set_call_arg_widths(c.call, widths);
+        self.b.set_call_low_word_args(c.call, 1);
         self.b.unreachable();
     }
 

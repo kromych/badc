@@ -7,7 +7,9 @@ use std::sync::OnceLock;
 
 use super::node::{CallResult, NodeWorker, Unsupported, WasiRunResult};
 use super::wasm32::{object_reloc_types, read_u32_leb};
-use super::{Compiler, fixture_tables, load_fixture, unique_temp_path};
+use super::{
+    Compiler, fixture_tables, link_wasm_items, link_wasm_objects, load_fixture, unique_temp_path,
+};
 use crate::badc_codegen::diag::Code;
 use crate::badc_codegen::target::Target;
 use crate::badc_codegen::{NativeOptions, OutputKind};
@@ -15,8 +17,7 @@ use crate::c5::compiler::{AutoVarInit, CompileOptions};
 use crate::runtime::embedded_runtime;
 use crate::{NativeEmit, emit_native_reporting};
 use crate::{
-    WasmIndexTypes, WasmLinkItem, WasmLinkOptions, WasmObject, link_wasm_items, link_wasm_objects,
-    parse_wasm_object, wasm_index_types,
+    WasmIndexTypes, WasmLinkItem, WasmLinkOptions, WasmObject, parse_wasm_object, wasm_index_types,
 };
 
 #[derive(Clone, Copy, Default)]

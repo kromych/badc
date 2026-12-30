@@ -2422,6 +2422,7 @@ pub(super) fn link_wasm_image(
         items.push(read_wasm_archive_file(libc_path.clone(), false));
     }
 
+    let program_entry = entry_override.clone().unwrap_or_else(|| "main".to_string());
     let link_entry = if use_wasi_start {
         Some(String::from("_start"))
     } else {
@@ -2444,6 +2445,7 @@ pub(super) fn link_wasm_image(
         strip_debug: cli.link.strip_debug,
         required: cli.link.required.clone(),
         shared_memory: cli.codegen.wasm_atomics,
+        program_entry,
         ..badc::WasmLinkOptions::default()
     };
     if let Some(sz) = cli.link.stack_size {
@@ -2464,17 +2466,18 @@ pub(super) fn link_wasm_image(
     } else {
         badc::link_wasm_items(items, &link_opts)
     };
-    let wasm_bytes = match linked {
-        Ok(b) => b,
+    let linked = match linked {
+        Ok(linked) => linked,
         Err(e) => {
             eprint_error("badc: ", &e);
             std::process::exit(1);
         }
     };
+    emit_link_warnings(cli, linked.warnings);
 
     let out_path = cli.output_path.clone().unwrap_or_else(|| {
         let base = first_input.as_deref().unwrap_or("a");
         default_output_path(base, cli.target, cli.mode)
     });
-    write_output(&out_path, &wasm_bytes, cli.target, cli.quiet, false);
+    write_output(&out_path, &linked.module, cli.target, cli.quiet, false);
 }

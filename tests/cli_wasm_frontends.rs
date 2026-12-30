@@ -37,7 +37,7 @@ fn run_badc(dir: &Path, args: &[&str]) -> std::process::Output {
 fn must_badc(dir: &Path, args: &[&str]) -> std::process::Output {
     let out = run_badc(dir, args);
     assert!(
-        out.status.success(),
+        out.status.success() && common::signatures_match(&out),
         "badc {:?} failed:\nstdout: {}\nstderr: {}",
         args,
         String::from_utf8_lossy(&out.stdout),
@@ -2677,6 +2677,140 @@ fn unsupported_mixed_modes_fail_before_emitting_objects() {
         );
         for obj in ["only.o", "one.o", "two.o"] {
             assert!(!dir.join(obj).exists(), "{args:?}: {obj}");
+        }
+    }
+}
+
+/// Each language can declare a C function with another signature than its definition has. The link
+/// of a mixed program in one command says so, with the source file of the caller.
+#[test]
+fn a_foreign_function_with_another_signature_warns_in_every_language() {
+    let dir = tempdir("foreign-signatures");
+    write_src(&dir, "twice.c", "int twice(int x) { return 2 * x; }\n");
+    write_src(
+        &dir,
+        "Wrong.def",
+        "DEFINITION MODULE Wrong;\nPROCEDURE Call(): INTEGER;\nEND Wrong.\n",
+    );
+    write_src(
+        &dir,
+        "CSide.def",
+        "<*+ CSTDLIB *>\n<*+ M2EXTENSIONS *>\nDEFINITION MODULE [\"C\"] CSide;\n\
+         PROCEDURE twice(x: LONGREAL): LONGREAL;\nEND CSide.\n",
+    );
+    let callers = [
+        (
+            "wrong.c",
+            "double twice(double); int call(void) { return (int)twice(21); }\n",
+            "call",
+        ),
+        (
+            "wrong.c3",
+            "module wrong;\nextern fn double twice(double x);\n\
+             fn int call() @export(\"call\") { return (int)twice(21); }\n",
+            "call",
+        ),
+        (
+            "wrong.zig",
+            "extern fn twice(x: f64) f64;\n\
+             export fn call() i32 { return @intFromFloat(twice(21)); }\n",
+            "call",
+        ),
+        (
+            "wrong.rs",
+            "#![no_std]\n#![no_main]\n\
+             #[panic_handler] fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }\n\
+             unsafe extern \"C\" { fn twice(x: f64) -> f64; }\n\
+             #[unsafe(no_mangle)] pub extern \"C\" fn call() -> i32 { unsafe { twice(21.0) as i32 } }\n",
+            "call",
+        ),
+        (
+            "wrong.f90",
+            "integer(c_int) function call() bind(c)\n\
+             use iso_c_binding\n\
+             interface\n\
+             real(c_double) function twice(x) bind(c)\n\
+             use iso_c_binding\n\
+             real(c_double), value :: x\n\
+             end function\n\
+             end interface\n\
+             call = int(twice(21.0d0))\n\
+             end function\n",
+            "call",
+        ),
+        (
+            "wrong.ha",
+            "@symbol(\"twice\") fn twice(x: f64) f64;\n\
+             export @symbol(\"call\") fn call() int = twice(21.0): int;\n",
+            "call",
+        ),
+        (
+            "Wrong.mod",
+            "IMPLEMENTATION MODULE Wrong;\nFROM CSide IMPORT twice;\n\
+             PROCEDURE Call(): INTEGER;\nBEGIN\n  RETURN TRUNC(twice(21.0))\nEND Call;\nEND Wrong.\n",
+            "Wrong__Call",
+        ),
+    ];
+    for (file, source, call) in callers {
+        write_src(&dir, file, source);
+        let export = format!("--export={call}");
+        let args = [
+            "-q",
+            "--target=wasm32",
+            "--no-entry",
+            &export,
+            file,
+            "twice.c",
+            "-o",
+            "wrong.wasm",
+        ];
+        let out = run_badc(&dir, &args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        let text = format!(
+            "function signature mismatch: `twice` is `(i32) -> i32` in `twice.c`, and `{file}` \
+             calls it as `(f64) -> f64`; the call traps"
+        );
+        assert!(out.status.success() && err.contains(&text), "{file}: {err}");
+        if common::requires("node", common::node_runs()) {
+            let js =
+                format!("try {{ inst.exports.{call}(); }} catch (e) {{ console.log(e.message); }}");
+            let run = run_node_js(&dir.join("wrong.wasm"), &js);
+            assert_eq!(run.stdout.trim(), "unreachable", "{file}: {}", run.stderr);
+        }
+    }
+}
+
+/// The error code of a failed test is a variadic argument of the runner's report: an `int`, of four
+/// bytes in the buffer on every target.
+#[test]
+fn zig_wasm_test_runner_reports_the_error_code() {
+    let dir = tempdir("zig-test-code");
+    write_src(
+        &dir,
+        "failing.zig",
+        "const E = error{ One, Two, Three };\ntest \"good\" {}\ntest \"bad\" { return E.Three; }\n",
+    );
+    for target in ["wasm32-wasi", "wasm64-wasi"] {
+        let target = format!("--target={target}");
+        must_badc(
+            &dir,
+            &[
+                "-q",
+                "--zig-test",
+                &target,
+                "failing.zig",
+                "-o",
+                "failing.wasm",
+            ],
+        );
+        if common::engine_runs(&dir.join("failing.wasm")) {
+            let run = run_wasi(&dir.join("failing.wasm"), &["failing"], &[], &[]);
+            assert_eq!(run.exit, 1, "{target}: {}", run.stderr);
+            assert!(
+                run.stdout.contains("[FAIL] bad (error code 3)"),
+                "{target}: {}",
+                run.stdout
+            );
         }
     }
 }

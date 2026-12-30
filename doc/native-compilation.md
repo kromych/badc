@@ -571,13 +571,23 @@ parsed library of Rust. Set
 
 Calls follow the Tool Conventions' Basic C ABI: a struct or union of one
 scalar is passed as that scalar, any other aggregate by reference, and a
-variadic call passes its arguments in a buffer. Memory holds the shadow stack
-first, which `__stack_pointer` addresses, then the read-only data, the data,
-the zero-filled data, and the heap from `__heap_base`. Slot 0 of the function
-table is empty, so a call through a null pointer traps. `memcpy`, `memmove`,
-and `memset` are `memory.copy` and `memory.fill` in the code. A link builds
-`__wasm_call_ctors` from the objects' constructors in priority order, and a
-WASI module registers the destructors with `atexit`.
+variadic call passes its arguments in a buffer.
+
+WebAssembly checks the signature of a call, and C does not: a unit can declare
+a function with other types than the unit that defines it. Like lld, the linker
+warns of a direct call whose signature is not the definition's, with both
+signatures and both files (`-Wsignature-mismatch`, an error under
+`--fatal-warnings`), and the call traps. Only the startup code's call is
+adapted: the program's entry takes as many of `argc`, `argv`, and `envp` as it
+has parameters, and one that returns no integer ends with status 0.
+
+Memory holds the shadow stack first, which `__stack_pointer` addresses, then
+the read-only data, the data, the zero-filled data, and the heap from
+`__heap_base`. Slot 0 of the function table is empty, so a call through a null
+pointer traps. `memcpy`, `memmove`, and `memset` are `memory.copy` and
+`memory.fill` in the code. A link builds `__wasm_call_ctors` from the objects'
+constructors in priority order, and a WASI module registers the destructors
+with `atexit`.
 
 The four targets use `long long` for `int64_t` and `intmax_t`, `long` for
 `intptr_t`, and `int` for `int_fast32_t`. The freestanding targets use

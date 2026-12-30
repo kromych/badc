@@ -1481,12 +1481,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let mut fp2 = FpMask::EMPTY;
                     fp2.set(0);
                     fp2.set(1);
-                    let r = self.b.call_c(na_b, alloc::vec![x, dir], fp2, true);
+                    let c = self.b.c_call(na_b, alloc::vec![x, dir], fp2, true);
                     let mut w = ArgWidths::default();
                     w.set(0, 4);
                     w.set(1, 4);
-                    self.b.set_call_arg_widths(r, w);
-                    let r = self.b.mark_f32(r);
+                    self.b.set_call_arg_widths(c.call, w);
+                    let r = self.b.mark_f32(c.value);
                     RVal::Scalar(r)
                 } else {
                     let x = self.to_f64(*v0, *bt0);

@@ -99,6 +99,13 @@ pub fn node_runs() -> bool {
     })
 }
 
+/// Whether the output of a WebAssembly link reports no call whose signature is another one
+/// than its callee's.
+#[allow(dead_code)]
+pub fn signatures_match(link: &std::process::Output) -> bool {
+    !String::from_utf8_lossy(&link.stderr).contains("signature mismatch")
+}
+
 /// Modules that declare one 64-bit memory, and one 64-bit funcref table, as
 /// wasm64 output does: limits flag 0x04 of the memory64 proposal, minimum 0.
 #[cfg(all(feature = "linker", feature = "std", feature = "target-wasm"))]

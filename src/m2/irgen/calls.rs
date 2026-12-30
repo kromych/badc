@@ -224,7 +224,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         if prim == ExternPrim::Time && arg_vals.is_empty() {
             arg_vals.push(self.b.imm(0));
         }
-        let call = self.b.call_c(idx, arg_vals, FpMask::EMPTY, false);
+        let c = self.b.c_call(idx, arg_vals, FpMask::EMPTY, false);
         let ptr_w = self.module.target.ptr_width_bytes() as u32;
         let long_w = self.module.target.long_width_bytes() as u32;
         let mut widths = ArgWidths::default();
@@ -277,9 +277,9 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             ExternPrim::GetChar => {}
             _ => unreachable!(),
         }
-        self.b.set_call_arg_widths(call, widths);
-        self.b.set_call_low_word_args(call, low_mask);
-        call
+        self.b.set_call_arg_widths(c.call, widths);
+        self.b.set_call_low_word_args(c.call, low_mask);
+        c.value
     }
 
     pub(super) fn emit_copy_cstr_bounded(

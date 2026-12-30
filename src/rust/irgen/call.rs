@@ -150,9 +150,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             widths.set(i, load_kind_for(self.types(), ty).bytes() as u32);
         }
         let is_fp = self.types().is_float(sig.ret);
-        let call = self.b.call_c(callee, args, fp_mask, is_fp);
-        self.b.set_call_arg_widths(call, widths);
-        call
+        let c = self.b.c_call(callee, args, fp_mask, is_fp);
+        self.b.set_call_arg_widths(c.call, widths);
+        c.value
     }
 
     /// Calls `function` with addresses or lengths. It has no result.

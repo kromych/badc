@@ -202,7 +202,7 @@ pub use system_dlls::system_dll;
 pub use target_libc::{TargetCLibrary, c_library_part};
 #[cfg(all(feature = "std", feature = "target-wasm"))]
 #[allow(unused_imports)]
-pub use wasm_link::{WasmArchiveMember, WasmLinkItem, WasmLinkOptions};
+pub use wasm_link::{WasmArchiveMember, WasmLinkItem, WasmLinkOptions, WasmLinked};
 #[cfg(all(feature = "std", feature = "target-wasm"))]
 #[allow(unused_imports)]
 pub use wasm_object::{

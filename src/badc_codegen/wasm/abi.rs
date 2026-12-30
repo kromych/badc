@@ -6,6 +6,7 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::fmt;
 
 use super::encode::ValType;
 use crate::badc_codegen::abi_classify::ScalarKind;
@@ -22,6 +23,32 @@ use crate::badc_codegen::types::{
 pub struct WasmFuncType {
     pub params: Vec<ValType>,
     pub results: Vec<ValType>,
+}
+
+impl WasmFuncType {
+    /// No parameters and no results.
+    pub const VOID: Self = Self {
+        params: Vec::new(),
+        results: Vec::new(),
+    };
+}
+
+impl fmt::Display for WasmFuncType {
+    /// As lld writes one: `(i32, f64) -> v128`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let list = |f: &mut fmt::Formatter<'_>, types: &[ValType]| {
+            (types.iter().enumerate()).try_for_each(|(i, ty)| {
+                write!(f, "{}{}", if i == 0 { "" } else { ", " }, ty.wat_name())
+            })
+        };
+        f.write_str("(")?;
+        list(f, &self.params)?;
+        f.write_str(") -> ")?;
+        match self.results.as_slice() {
+            [] => f.write_str("void"),
+            results => list(f, results),
+        }
+    }
 }
 
 /// How one SSA parameter index (`0..n_params`) maps to Wasm parameter index(es).

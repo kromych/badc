@@ -1121,13 +1121,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             .m
             .ensure_named_libc_binding("syscall", &[TypeId::LONG], TypeId::LONG, true);
         let n = vals.len();
-        let call = self.b.call_c(bidx, vals, FpMask::EMPTY, false);
+        let c = self.b.c_call(bidx, vals, FpMask::EMPTY, false);
         let mut widths = ArgWidths::default();
         for i in 0..n {
             widths.set(i, 8);
         }
-        self.b.set_call_arg_widths(call, widths);
-        call
+        self.b.set_call_arg_widths(c.call, widths);
+        c.value
     }
 
     /// `$$sysclock`: the processor's counter, as c3c reads it. Wasm has no

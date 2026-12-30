@@ -726,7 +726,7 @@ fn wasm32_function_address_plus_offset_survives_an_object_and_a_link() {
             exports: vec!["entry_run".to_string(), "__wasm_call_ctors".to_string()],
             ..Default::default()
         };
-        let module = crate::link_wasm_objects(vec![parsed], &options)
+        let module = super::link_wasm_objects(vec![parsed], &options)
             .unwrap_or_else(|e| panic!("optimize={optimize}: link: {e}"));
         let Some(runner) = runner.as_mut() else {
             continue;

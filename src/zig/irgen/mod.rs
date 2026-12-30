@@ -777,7 +777,7 @@ impl<'a> ModuleIrGen<'a> {
     ) -> ValueId {
         let ret_is_fp = (self.hir.types.float_bits(ret)).is_some_and(|bits| bits >= 32);
         let callee = self.ensure_c_binding_typed(name, params, ret, false);
-        let v = b.call_c(callee, args, fp_mask, ret_is_fp);
+        let c = b.c_call(callee, args, fp_mask, ret_is_fp);
         let widths = widths_override.or_else(|| {
             self.target.is_wasm().then(|| {
                 let mut w = ArgWidths::default();
@@ -788,22 +788,25 @@ impl<'a> ModuleIrGen<'a> {
             })
         });
         if let Some(w) = widths {
-            b.set_call_arg_widths(v, w);
+            b.set_call_arg_widths(c.call, w);
         }
-        v
+        c.value
     }
 
     /// A call of the C library's variadic `name` with `args`, none of them
-    /// floating-point, the first `fixed` named ([`Self::ensure_c_binding_ex`]).
+    /// floating-point, of `widths`, the first `fixed` named
+    /// ([`Self::ensure_c_binding_ex`]).
     pub(crate) fn call_libc_variadic(
         &mut self,
         b: &mut SsaBuilder,
         name: &str,
         args: Vec<u32>,
         fixed: usize,
-    ) -> u32 {
+        widths: ArgWidths,
+    ) {
         let f = self.ensure_c_binding_ex(name, true, fixed, Vec::new(), Some(Ty::Int as i64));
-        b.call_c(f, args, FpMask::EMPTY, false)
+        let c = b.c_call(f, args, FpMask::EMPTY, false);
+        b.set_call_arg_widths(c.call, widths);
     }
 
     /// The bytes and relocations of global `g`'s object, `sz` bytes long.
@@ -1233,8 +1236,7 @@ impl<'a> ModuleIrGen<'a> {
                 let mut sw = ArgWidths::default();
                 sw.set(0, ptr_w);
                 sw.set(1, ptr_w);
-                let cs = self.call_libc_variadic(&mut b, "printf", vec![s_fmt, s_name], 1);
-                b.set_call_arg_widths(cs, sw);
+                self.call_libc_variadic(&mut b, "printf", vec![s_fmt, s_name], 1, sw);
                 b.jmp(bb_next);
                 b.switch_to(bb_real_fail);
             } else {
@@ -1249,8 +1251,8 @@ impl<'a> ModuleIrGen<'a> {
             fw.set(0, ptr_w);
             fw.set(1, ptr_w);
             fw.set(2, 4);
-            let c1 = self.call_libc_variadic(&mut b, "printf", vec![f_fmt, f_name, err_code], 1);
-            b.set_call_arg_widths(c1, fw);
+            let args = vec![f_fmt, f_name, err_code];
+            self.call_libc_variadic(&mut b, "printf", args, 1, fw);
             b.jmp(bb_next);
 
             b.switch_to(bb_pass);
@@ -1259,8 +1261,7 @@ impl<'a> ModuleIrGen<'a> {
             let mut pw = ArgWidths::default();
             pw.set(0, ptr_w);
             pw.set(1, ptr_w);
-            let c2 = self.call_libc_variadic(&mut b, "printf", vec![p_fmt, p_name], 1);
-            b.set_call_arg_widths(c2, pw);
+            self.call_libc_variadic(&mut b, "printf", vec![p_fmt, p_name], 1, pw);
             b.jmp(bb_next);
 
             // The runner's lines reach `stdout` before the next test runs. A
@@ -1292,8 +1293,8 @@ impl<'a> ModuleIrGen<'a> {
         sw.set(1, 8);
         sw.set(2, 8);
         sw.set(3, 8);
-        let c3 = self.call_libc_variadic(&mut b, "printf", vec![s_fmt, passed, tot_v, skipped], 1);
-        b.set_call_arg_widths(c3, sw);
+        let args = vec![s_fmt, passed, tot_v, skipped];
+        self.call_libc_variadic(&mut b, "printf", args, 1, sw);
 
         let any_fail = b.binop_imm(BinOp::Ne, failed, 0);
         b.return_(any_fail);

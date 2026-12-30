@@ -122,6 +122,27 @@ mod wasm_ext;
 mod x64_frame;
 mod x86_simd;
 
+/// The module of [`crate::link_wasm_items`], which has nothing to warn of.
+#[cfg(all(feature = "linker", feature = "target-wasm"))]
+fn link_wasm_items(
+    items: alloc::vec::Vec<crate::WasmLinkItem>,
+    options: &crate::WasmLinkOptions,
+) -> Result<alloc::vec::Vec<u8>, crate::C5Error> {
+    let linked = crate::link_wasm_items(items, options)?;
+    assert!(linked.warnings.is_empty(), "{:?}", linked.warnings);
+    Ok(linked.module)
+}
+
+/// [`link_wasm_items`] of objects alone.
+#[cfg(all(feature = "linker", feature = "target-wasm"))]
+fn link_wasm_objects(
+    objects: alloc::vec::Vec<crate::WasmObject>,
+    options: &crate::WasmLinkOptions,
+) -> Result<alloc::vec::Vec<u8>, crate::C5Error> {
+    let object = |obj| crate::WasmLinkItem::Object(alloc::boxed::Box::new(obj));
+    link_wasm_items(objects.into_iter().map(object).collect(), options)
+}
+
 /// Records that the running test leaves checks out, and `reason`, a missing
 /// external tool or an unmet condition: the test and the reason go to stderr
 /// and to the file `$BADC_SKIP_LOG` names, which scripts/cargo_test.py lists

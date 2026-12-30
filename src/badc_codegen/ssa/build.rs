@@ -88,6 +88,14 @@ impl CCallee {
     }
 }
 
+/// A call [`SsaBuilder::c_call`] has made: the call, whose operands can be described further,
+/// and its value, which for a narrow integer result is what widens it.
+#[derive(Clone, Copy, Debug)]
+pub struct CCall {
+    pub call: ValueId,
+    pub value: ValueId,
+}
+
 /// The argument widths of a call of the C prototype whose parameters are `params`.
 pub fn prototype_arg_widths(
     params: &[i64],
@@ -924,7 +932,7 @@ impl SsaBuilder {
                 let CallOperands { arg_widths, .. } = &mut **call;
                 *arg_widths = widths
             }
-            _ => {}
+            _ => debug_assert!(false, "argument widths of a value that is no call"),
         }
     }
 
@@ -939,7 +947,7 @@ impl SsaBuilder {
             | Inst::CallExt { call, .. } => {
                 call.extra_arg_widths = extra.into();
             }
-            _ => {}
+            _ => debug_assert!(false, "argument widths of a value that is no call"),
         }
     }
 
@@ -969,7 +977,7 @@ impl SsaBuilder {
                 let CallOperands { low_word_args, .. } = &mut **call;
                 *low_word_args = mask
             }
-            _ => {}
+            _ => debug_assert!(false, "arguments of a value that is no call"),
         }
     }
 
@@ -2412,7 +2420,7 @@ impl SsaBuilder {
         base
     }
 
-    /// A call of `callee`, with the operands [`Self::call_ext`] takes.
+    /// The value of a call of `callee`, with the operands [`Self::call_ext`] takes.
     pub fn call_c(
         &mut self,
         callee: CCallee,
@@ -2420,9 +2428,23 @@ impl SsaBuilder {
         fp_arg_mask: crate::badc_codegen::ir::FpMask,
         fp_return: bool,
     ) -> ValueId {
+        self.c_call(callee, args, fp_arg_mask, fp_return).value
+    }
+
+    /// [`Self::call_c`] for a caller that describes the call further.
+    pub fn c_call(
+        &mut self,
+        callee: CCallee,
+        args: Vec<ValueId>,
+        fp_arg_mask: crate::badc_codegen::ir::FpMask,
+        fp_return: bool,
+    ) -> CCall {
         use crate::badc_codegen::ReturnExt;
         let (pc, fixed, ret, ret_tag, widths) = match callee {
-            CCallee::Binding(idx) => return self.call_ext(idx, args, fp_arg_mask, fp_return),
+            CCallee::Binding(idx) => {
+                let call = self.call_ext(idx, args, fp_arg_mask, fp_return);
+                return CCall { call, value: call };
+            }
             CCallee::External {
                 pc,
                 fixed,
@@ -2433,23 +2455,24 @@ impl SsaBuilder {
         };
         let n = args.len();
         let conv = crate::badc_codegen::target::CallConv::Target;
-        let v = self.call(pc, args, n, fp_return, fp_arg_mask, conv);
+        let call = self.call(pc, args, n, fp_return, fp_arg_mask, conv);
         if widths != crate::badc_codegen::ir::ArgWidths::default() {
-            self.set_call_arg_widths(v, widths);
+            self.set_call_arg_widths(call, widths);
         }
         if let Some(fixed) = fixed {
-            self.set_call_variadic(v, fixed);
+            self.set_call_variadic(call, fixed);
         }
-        self.set_call_ret_type_tag(v, Some(ret_tag));
-        match ret {
-            ReturnExt::None => v,
-            ReturnExt::Sign8 => self.extend(v, LoadKind::I8),
-            ReturnExt::Sign16 => self.extend(v, LoadKind::I16),
-            ReturnExt::Sign32 => self.extend(v, LoadKind::I32),
-            ReturnExt::Zero8 => self.binop_imm(BinOp::And, v, 0xff),
-            ReturnExt::Zero16 => self.binop_imm(BinOp::And, v, 0xffff),
-            ReturnExt::Zero32 => self.binop_imm(BinOp::And, v, 0xffff_ffff),
-        }
+        self.set_call_ret_type_tag(call, Some(ret_tag));
+        let value = match ret {
+            ReturnExt::None => call,
+            ReturnExt::Sign8 => self.extend(call, LoadKind::I8),
+            ReturnExt::Sign16 => self.extend(call, LoadKind::I16),
+            ReturnExt::Sign32 => self.extend(call, LoadKind::I32),
+            ReturnExt::Zero8 => self.binop_imm(BinOp::And, call, 0xff),
+            ReturnExt::Zero16 => self.binop_imm(BinOp::And, call, 0xffff),
+            ReturnExt::Zero32 => self.binop_imm(BinOp::And, call, 0xffff_ffff),
+        };
+        CCall { call, value }
     }
 
     /// `Inst::CallExt` -- libc / external call (see `cross_call`).
@@ -2740,6 +2763,29 @@ mod tests {
                     "{target:?}"
                 );
             }
+        }
+    }
+
+    /// The value of a call with a narrow result is what widens it. The operands are the call's.
+    #[test]
+    fn a_c_call_with_a_narrow_result_has_the_widths_of_the_prototype() {
+        use crate::badc_codegen::{Target, ir::FpMask, types};
+        let (int, ptr) = (types::Ty::Int as i64, types::void_ptr_ty());
+        for (target, width) in [(Target::Wasm32, 4), (Target::Wasm64, 8)] {
+            let mut b = SsaBuilder::hand_built(0, 0, false);
+            let args = alloc::vec![b.imm(1), b.imm(2), b.imm(3)];
+            let callee = CCallee::prototyped(1, &[ptr, int], int, true, target);
+            let c = b.c_call(callee, args, FpMask::EMPTY, false);
+            assert_ne!(c.call, c.value);
+            let widths = |b: &SsaBuilder| {
+                let call = b.func.insts[c.call as usize].call_operands();
+                [0, 1, 2].map(|i| call.expect("a call").arg_width_bytes(i))
+            };
+            assert_eq!(widths(&b), [width, 4, 8]);
+            let mut own = crate::badc_codegen::ir::ArgWidths::default();
+            own.set(2, 4);
+            b.set_call_arg_widths(c.call, own);
+            assert_eq!(widths(&b), [8, 8, 4]);
         }
     }
 

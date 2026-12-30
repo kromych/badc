@@ -37,7 +37,7 @@ fn run_badc(dir: &Path, args: &[&str]) -> std::process::Output {
 fn must_badc(dir: &Path, args: &[&str]) -> std::process::Output {
     let out = run_badc(dir, args);
     assert!(
-        out.status.success(),
+        out.status.success() && common::signatures_match(&out),
         "badc {:?} failed:\nstdout: {}\nstderr: {}",
         args,
         String::from_utf8_lossy(&out.stdout),
@@ -214,6 +214,18 @@ fn wasi_main_signatures_and_custom_entry() {
             &["--entry=custom_go"],
             23,
         ),
+        (
+            "pragma_entry.c",
+            "#pragma entrypoint(begin)\nint begin(void) { return 31; }\n",
+            &[],
+            31,
+        ),
+        (
+            "wide_int.c",
+            "long long main(long long argc, char **argv) { return argc == 3 && argv[2][0] == 'h' ? 29 : 4; }\n",
+            &[],
+            29,
+        ),
     ];
 
     for &(file, src, extra, want) in cases {
@@ -238,6 +250,92 @@ fn wasi_main_signatures_and_custom_entry() {
                 assert_eq!(res.stdout.trim(), "void-ok");
             }
         }
+    }
+}
+
+/// The startup code passes `argc`, `argv`, and `envp`, of which the entry takes as many as it has
+/// parameters. It has nothing to pass for a fourth parameter, and no value of another type.
+#[test]
+fn wasi_an_entry_that_the_startup_code_cannot_call_warns_and_traps() {
+    let dir = tempdir("main_unlike");
+    let cases = [
+        (
+            "four.c",
+            "int main(int c, char **v, char **e, char **a) { return a == 0; }\n",
+            "i32, i32, i32, i32",
+        ),
+        (
+            "floating.c",
+            "int main(double x) { return x == 0; }\n",
+            "f64",
+        ),
+    ];
+    for (file, src, params) in cases {
+        write_src(&dir, file, src);
+        let args = [
+            "-q",
+            "-w",
+            "--target=wasm32-wasi",
+            file,
+            "-o",
+            "unlike.wasm",
+        ];
+        let silent = run_badc(&dir, &args);
+        assert!(silent.status.success() && common::signatures_match(&silent));
+        let out = run_badc(&dir, &[&args[..1], &args[2..]].concat());
+        let err = String::from_utf8_lossy(&out.stderr);
+        let text = format!(
+            "`main` is `({params}) -> i32` in `{file}`, and `runtime/runtime.c` calls it as \
+             `(i32, i32, i32) -> i32`"
+        );
+        assert!(out.status.success() && err.contains(&text), "{err}");
+        if common::requires("node", common::node_runs()) {
+            let run = run_wasi(&dir.join("unlike.wasm"), &["prog"], &[], &[], b"");
+            assert!(
+                run.exit != 0 && run.stderr.contains("unreachable"),
+                "{}",
+                run.stderr
+            );
+        }
+    }
+}
+
+/// C17 7.1.3p1 reserves the names of the library, whose functions call one another by name. A
+/// definition of the program replaces one, and a call from the library to it is as any other.
+#[test]
+fn wasi_a_program_function_with_a_library_name_and_another_signature_warns() {
+    let dir = tempdir("reserved");
+    write_src(
+        &dir,
+        "own.c",
+        "int puts(const char *);\n\
+         double fwrite(double x) { return x * 2; }\n\
+         int main(int argc, char **argv) {\n\
+             return argc > 1 ? puts(argv[1]) : (int)fwrite(1.5);\n\
+         }\n",
+    );
+    let args = [
+        "-q",
+        "-fno-builtin",
+        "--target=wasm32-wasi",
+        "own.c",
+        "-o",
+        "own.wasm",
+    ];
+    let out = run_badc(&dir, &args);
+    let err = String::from_utf8_lossy(&out.stderr);
+    let text = "function signature mismatch: `fwrite` is `(f64) -> f64` in `own.c`";
+    assert!(out.status.success() && err.contains(text), "{err}");
+    if common::requires("node", common::node_runs()) {
+        let run = run_wasi(&dir.join("own.wasm"), &["own"], &[], &[], b"");
+        assert_eq!(run.exit, 3, "{}", run.stderr);
+        // The trace of the trap names the function.
+        let run = run_wasi(&dir.join("own.wasm"), &["own", "text"], &[], &[], b"");
+        assert!(
+            run.stderr.contains("signature_mismatch:fwrite"),
+            "{}",
+            run.stderr
+        );
     }
 }
 

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use super::node::{NodeWorker, Unsupported, WasiRunResult};
-use super::{Compiler, fixture_tables, load_fixture, unique_temp_path};
+use super::{Compiler, fixture_tables, link_wasm_items, load_fixture, unique_temp_path};
 use crate::badc_backend::object::{Machine, dwarf_read};
 use crate::badc_codegen::diag::Code;
 use crate::badc_codegen::target::Target;
@@ -15,7 +15,7 @@ use crate::badc_codegen::{NativeOptions, OutputKind};
 use crate::c5::compiler::{AutoVarInit, CompileOptions};
 use crate::emit_native_reporting;
 use crate::runtime::embedded_runtime;
-use crate::{WasmLinkItem, WasmLinkOptions, WasmObject, link_wasm_items, parse_wasm_object};
+use crate::{WasmLinkItem, WasmLinkOptions, WasmObject, parse_wasm_object};
 
 fn cached_wasi_runtime_obj() -> &'static WasmObject {
     static RT: OnceLock<WasmObject> = OnceLock::new();

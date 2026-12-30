@@ -2065,13 +2065,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
         self.emit_close_units(is_error);
         let exit_b = self.m.ensure_libc_fn("exit", &[Ty::Int as i64], 0, false);
-        let call = self
+        let c = self
             .b
-            .call_c(exit_b, alloc::vec![exit_code], FpMask::EMPTY, false);
+            .c_call(exit_b, alloc::vec![exit_code], FpMask::EMPTY, false);
         let mut w = ArgWidths::default();
         w.set(0, 4);
-        self.b.set_call_arg_widths(call, w);
-        self.b.set_call_low_word_args(call, 1);
+        self.b.set_call_arg_widths(c.call, w);
+        self.b.set_call_low_word_args(c.call, 1);
         self.b.unreachable();
         self.terminated = true;
     }

@@ -396,7 +396,7 @@ impl<'a> ModuleIrGen<'a> {
         let ret_is_fp = (self.typed.types.float_bits(ret)).is_some_and(|bits| bits >= 32);
         let nargs = args.len();
         let callee = self.ensure_named_libc_binding(name, params, ret, is_variadic);
-        let call = b.call_c(callee, args, fp_mask, ret_is_fp);
+        let c = b.c_call(callee, args, fp_mask, ret_is_fp);
         let widths = widths_override.or_else(|| {
             self.target.is_wasm().then(|| {
                 let mut w = ArgWidths::default();
@@ -410,9 +410,9 @@ impl<'a> ModuleIrGen<'a> {
             })
         });
         if let Some(w) = widths {
-            b.set_call_arg_widths(call, w);
+            b.set_call_arg_widths(c.call, w);
         }
-        call
+        c.value
     }
 
     pub(crate) fn alloc_ent_pc(&mut self) -> usize {
@@ -1007,11 +1007,14 @@ impl<'a> ModuleIrGen<'a> {
             return CCallee::Binding(idx);
         }
         let Some(export) = self.target.c_library_binding(name) else {
-            let ret_tag = c5_type_tag(&self.typed.types, ret);
-            let fixed = is_variadic.then_some(params.len());
+            let tag = |ty| c5_type_tag(&self.typed.types, ty);
+            let tags: Vec<i64> = (params.iter())
+                .map(|&ty| tag(ty).expect("a scalar of C"))
+                .collect();
+            let ret_tag = tag(ret).unwrap_or_else(void_ty);
             let noreturn = matches!(name, "exit" | "abort");
             let pc = self.extern_c_fn_pc(name, params, ret, is_variadic, noreturn);
-            return CCallee::external(pc, fixed, ret_tag, self.target);
+            return CCallee::prototyped(pc, &tags, ret_tag, is_variadic, self.target);
         };
         let info = ExternFnInfo {
             id: FnId(u32::MAX),
@@ -2058,7 +2061,7 @@ impl<'a> ModuleIrGen<'a> {
             }
             let summary_off = self.intern_bytes(b"c3 test: %lld passed, %lld failed\n", true);
             let sfmt = b.imm_data(summary_off);
-            let sum_call = b.call_c(
+            let summary = b.c_call(
                 printf_bind,
                 alloc::vec![sfmt, passed, failed],
                 FpMask::EMPTY,
@@ -2068,7 +2071,7 @@ impl<'a> ModuleIrGen<'a> {
             sw.set(0, ptr_w);
             sw.set(1, 8);
             sw.set(2, 8);
-            b.set_call_arg_widths(sum_call, sw);
+            b.set_call_arg_widths(summary.call, sw);
             let rc = b.binop_imm(BinOp::Ne, failed, 0);
             b.return_(rc);
         } else {

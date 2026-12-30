@@ -5,7 +5,9 @@ use super::OnDemandSources;
 use crate::badc_backend::linker::on_demand::{Member, RuntimeSources, select};
 use crate::badc_backend::linker::wasm_link::{self, LinkRuntime, RuntimeObjects};
 use crate::badc_codegen::wasm::Runtime;
-use crate::{C5Error, CompileOptions, Target, WasmLinkItem, WasmLinkOptions, WasmObject};
+use crate::{
+    C5Error, CompileOptions, Target, WasmLinkItem, WasmLinkOptions, WasmLinked, WasmObject,
+};
 use std::collections::BTreeSet;
 
 pub(crate) struct BundledRuntime;
@@ -67,7 +69,7 @@ impl LinkRuntime for BundledRuntime {
 pub fn link_wasm_objects(
     objects: Vec<WasmObject>,
     options: &WasmLinkOptions,
-) -> Result<Vec<u8>, C5Error> {
+) -> Result<WasmLinked, C5Error> {
     let items = objects
         .into_iter()
         .map(|obj| WasmLinkItem::Object(Box::new(obj)))
@@ -80,7 +82,7 @@ pub fn link_wasm_objects(
 pub fn link_wasm_items(
     items: Vec<WasmLinkItem>,
     options: &WasmLinkOptions,
-) -> Result<Vec<u8>, C5Error> {
+) -> Result<WasmLinked, C5Error> {
     wasm_link::link_wasm_items(items, options, &BundledRuntime, None)
 }
 
@@ -91,7 +93,7 @@ impl super::RuntimeSet {
         self,
         items: Vec<WasmLinkItem>,
         options: &WasmLinkOptions,
-    ) -> Result<Vec<u8>, C5Error> {
+    ) -> Result<WasmLinked, C5Error> {
         let members = self
             .pool
             .into_iter()

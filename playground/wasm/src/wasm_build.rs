@@ -4,10 +4,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use badc::diag::Diagnostic;
+use badc::diag::{Diagnostic, Sink};
 use badc::{
     C5Error, CompileOptions, NativeOptions, OutputKind, Target, WasmLinkItem, WasmLinkOptions,
-    WasmObject, embedded_runtime, embedded_source_label, link_wasm_items, parse_wasm_object,
+    WasmLinked, WasmObject, embedded_runtime, embedded_source_label, link_wasm_items,
+    parse_wasm_object,
 };
 
 use crate::gfx::PlaygroundGfx;
@@ -57,16 +58,14 @@ pub fn build_wasm_program(
     let UnitObjects {
         objects,
         ssa_parts,
-        diagnostics,
+        mut diagnostics,
         entry,
         ..
     } = compile_unit_objects(units, TARGET, copts, &reloc_opts, true)?;
     let entry = entry_flag.map(str::to_string).or(entry);
-    let link = || -> Result<Vec<u8>, C5Error> {
-        let mut parsed = vec![startup_object(
-            entry.as_deref().unwrap_or("main"),
-            epoch_secs,
-        )?];
+    let entry = entry.unwrap_or_else(|| "main".to_string());
+    let link = || -> Result<WasmLinked, C5Error> {
+        let mut parsed = vec![startup_object(&entry, epoch_secs)?];
         for (name, bytes) in &objects {
             parsed.push(parse_wasm_object(bytes, name)?);
         }
@@ -114,6 +113,7 @@ pub fn build_wasm_program(
             target: TARGET,
             gc_sections: true,
             entry: Some("_start".to_string()),
+            program_entry: entry.clone(),
             stack_size: WASM_STACK_BYTES as u32,
             max_memory: Some(VM_MEMORY_LIMIT as u32),
             pull_wasi_libc: true,
@@ -126,12 +126,23 @@ pub fn build_wasm_program(
             None => link_wasm_items(items, &options),
         }
     };
-    match link() {
-        Ok(image) => Ok(LinkedBuild {
-            image,
-            ssa_dump: ssa_parts.join("\n"),
-            diagnostics,
-        }),
-        Err(e) => Err((e.to_string(), [&diagnostics, e.diagnostics()].concat())),
+    let linked = match link() {
+        Ok(linked) => linked,
+        Err(e) => return Err((e.to_string(), [&diagnostics, e.diagnostics()].concat())),
+    };
+    let mut sink = Sink::new(nopts.diag.clone(), Default::default());
+    for (code, text) in linked.warnings {
+        sink.emit(code, None, text);
     }
+    let failed = sink.has_errors();
+    diagnostics.extend(sink.take());
+    if failed {
+        let msg = "badc: error: warnings treated as errors";
+        return Err((msg.to_string(), diagnostics));
+    }
+    Ok(LinkedBuild {
+        image: linked.module,
+        ssa_dump: ssa_parts.join("\n"),
+        diagnostics,
+    })
 }

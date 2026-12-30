@@ -77,7 +77,7 @@ pub use linker::{
 };
 #[cfg(all(feature = "linker", feature = "std", feature = "target-wasm"))]
 pub use linker::{
-    WasmArchiveMember, WasmIndexTypes, WasmLinkItem, WasmLinkOptions, WasmObjDataSeg,
+    WasmArchiveMember, WasmIndexTypes, WasmLinkItem, WasmLinkOptions, WasmLinked, WasmObjDataSeg,
     WasmObjExport, WasmObjFunc, WasmObjImport, WasmObject, is_wasm_binary, is_wasm_object,
     parse_wasm_object, wasm_archive_symbols, wasm_index_types,
 };

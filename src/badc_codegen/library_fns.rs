@@ -15,6 +15,8 @@ pub enum LibraryFn {
     Memcpy,
     Memmove,
     Memset,
+    Memcmp,
+    Bcmp,
     Strlen,
     Malloc,
     Calloc,
@@ -46,7 +48,7 @@ macro_rules! library_fns {
 
 impl LibraryFn {
     pub const ALL: &'static [Self] = library_fns!(
-        Memcpy Memmove Memset Strlen Malloc Calloc Free;
+        Memcpy Memmove Memset Memcmp Bcmp Strlen Malloc Calloc Free;
         "acos" "acosh" "asin" "asinh" "atan" "atan2" "atanh" "cbrt" "cos" "cosh" "erf" "erfc"
         "exp" "exp2" "expm1" "fabs" "log" "log10" "log1p" "log2" "pow" "sin" "sinh" "sqrt" "tan"
         "tanh" "tgamma"
@@ -57,6 +59,8 @@ impl LibraryFn {
             Self::Memcpy => "memcpy",
             Self::Memmove => "memmove",
             Self::Memset => "memset",
+            Self::Memcmp => "memcmp",
+            Self::Bcmp => "bcmp",
             Self::Strlen => "strlen",
             Self::Malloc => "malloc",
             Self::Calloc => "calloc",
@@ -74,7 +78,7 @@ impl LibraryFn {
     /// clang, one of another type is a call of a function that the program defines itself.
     fn has_type_of(self, call: &CallOperands) -> bool {
         let (arity, width) = match self {
-            Self::Memcpy | Self::Memmove | Self::Memset => (3, None),
+            Self::Memcpy | Self::Memmove | Self::Memset | Self::Memcmp | Self::Bcmp => (3, None),
             Self::Calloc => (2, None),
             Self::Strlen | Self::Malloc | Self::Free => (1, None),
             Self::Math(f) => (

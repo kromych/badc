@@ -1,14 +1,15 @@
-//! Calls of the C library that copy or fill a few bytes.
+//! Calls of the C library that copy, fill, or compare a few bytes.
 //!
 //! The frontends expand such a call when its size is a constant in the source. Where only
 //! inlining makes it one, this pass puts loads and stores in place of the call, within the same
 //! limits. A program without the reserved meaning of the names (C17 7.1.3; `-ffreestanding`,
 //! `-fno-builtin`) keeps its calls.
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use crate::badc_codegen::ir::{
-    BinOp, FunctionSsa, Inst, LoadKind, MAX_MEM_FILL_ACCESSES, StoreKind, ValueId,
+    BinOp, FunctionSsa, Inst, LoadKind, MAX_MEM_FILL_ACCESSES, StoreKind, Terminator, ValueId,
 };
 use crate::badc_codegen::library_fns::{LibraryCalls, LibraryFn};
 use crate::badc_codegen::op::Intrinsic;
@@ -19,6 +20,8 @@ use crate::badc_codegen::ssa::tape::{self, At, Insertion};
 const MAX_BLOCK: i64 = 256;
 /// The most values that are in registers between the loads and the stores of a move.
 const MAX_MOVE_ACCESSES: usize = 8;
+/// The most loads from each of two blocks in place of a test whether they are equal.
+const MAX_COMPARE_ACCESSES: usize = 4;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa], program: &Program) {
     let library = LibraryCalls::of(program);
@@ -144,6 +147,7 @@ fn bulk_memory(inst: &Inst) -> Option<(LibraryFn, &[ValueId])> {
 }
 
 fn run_one(func: &mut FunctionSsa, library: &LibraryCalls) {
+    compare_words(func, library);
     let mut expanded: Vec<(ValueId, ValueId)> = Vec::new();
     let mut plan = Plan {
         first: func.insts.len() as ValueId,
@@ -158,6 +162,9 @@ fn run_one(func: &mut FunctionSsa, library: &LibraryCalls) {
         let Inst::Imm(size) = func.insts[size as usize] else {
             continue;
         };
+        if !callee.fills_memory() {
+            continue;
+        }
         if plan.expand(func, At::Before(v), callee, dst, from, size) {
             expanded.push((v, dst));
         }
@@ -189,6 +196,91 @@ fn run_one(func: &mut FunctionSsa, library: &LibraryCalls) {
     super::invokes::run_one(func);
 }
 
+/// Compares words in place of the calls that compare a few bytes, if nothing asks for more than
+/// whether they are equal. No bytes are equal in any case.
+fn compare_words(func: &mut FunctionSsa, library: &LibraryCalls) {
+    let mut calls: BTreeMap<ValueId, [ValueId; 2]> = BTreeMap::new();
+    let mut sizes: Vec<(ValueId, i64)> = Vec::new();
+    for v in func.blocks.iter().flat_map(|b| b.inst_range.clone()) {
+        if let Some((LibraryFn::Memcmp | LibraryFn::Bcmp, &[a, b, size])) =
+            library.get(func, &func.insts[v as usize])
+            && let Inst::Imm(size) = func.insts[size as usize]
+            && size >= 0
+            && overlapping(size).len() <= MAX_COMPARE_ACCESSES
+        {
+            calls.insert(v, [a, b]);
+            sizes.push((v, size));
+        }
+    }
+    if calls.is_empty() {
+        return;
+    }
+    let ordered = asked_for_order(func, calls.keys().copied());
+    sizes.retain(|(call, size)| *size == 0 || !ordered.contains(call));
+    let mut plan = Plan {
+        first: func.insts.len() as ValueId,
+        ins: Vec::new(),
+    };
+    let results: Vec<(ValueId, usize)> = (sizes.iter())
+        .map(|&(call, size)| {
+            plan.differ(func, At::Before(call), calls[&call], size);
+            (call, plan.ins.len() - 1)
+        })
+        .collect();
+    if results.is_empty() {
+        return;
+    }
+    let rewrite = tape::insert(func, &plan.ins);
+    let results: BTreeMap<ValueId, ValueId> = (results.iter())
+        .map(|&(call, result)| (rewrite.remap[call as usize], rewrite.ids[result]))
+        .collect();
+    func.map_operands(|v| results.get(&v).copied().unwrap_or(v));
+    for &call in results.keys() {
+        func.blank(call as usize);
+    }
+    super::invokes::run_one(func);
+}
+
+/// Those of `calls` whose result is used for more than to test whether it is zero.
+fn asked_for_order(func: &FunctionSsa, calls: impl Iterator<Item = ValueId>) -> BTreeSet<ValueId> {
+    // An `int` that is zero stays so when it is extended, and one that is not does, too.
+    let mut results: BTreeMap<ValueId, ValueId> = calls.map(|v| (v, v)).collect();
+    let insts = || func.blocks.iter().flat_map(|b| b.inst_range.clone());
+    loop {
+        let known = results.len();
+        for v in insts() {
+            if let Inst::Extend { value, .. } = func.insts[v as usize]
+                && let Some(&call) = results.get(&value)
+            {
+                results.insert(v, call);
+            }
+        }
+        if results.len() == known {
+            break;
+        }
+    }
+    let mut ordered = BTreeSet::new();
+    let mut note = |v: ValueId| ordered.extend(results.get(&v));
+    for v in insts() {
+        match &func.insts[v as usize] {
+            Inst::Extend { .. }
+            | Inst::BinopI {
+                op: BinOp::Eq | BinOp::Ne,
+                rhs_imm: 0,
+                ..
+            } => {}
+            inst => inst.for_each_operand(&mut note),
+        }
+    }
+    for block in &func.blocks {
+        match block.terminator {
+            Terminator::Bz { .. } | Terminator::Bnz { .. } => {}
+            terminator => terminator.for_each_operand(&mut note),
+        }
+    }
+    ordered
+}
+
 /// The instructions in place of the calls.
 struct Plan {
     /// The number of the first of them.
@@ -207,6 +299,52 @@ impl Plan {
         self.first + self.ins.len() as ValueId - 1
     }
 
+    /// Whether the blocks of `size` bytes at two addresses differ. The last instruction has the
+    /// answer.
+    fn differ(&mut self, func: &FunctionSsa, at: At, blocks: [ValueId; 2], size: i64) {
+        let mut all = None;
+        let accesses = overlapping(size);
+        for &(disp, width) in &accesses {
+            let [lhs, rhs] = blocks.map(|from| {
+                let align = bound(func, (from, disp), width);
+                self.push(at, load((from, disp), width, align))
+            });
+            let op = if accesses.len() == 1 {
+                BinOp::Ne
+            } else {
+                BinOp::Xor
+            };
+            let bits = self.push(at, Inst::Binop { op, lhs, rhs });
+            all = Some(match all {
+                None => bits,
+                Some(lhs) => self.push(
+                    at,
+                    Inst::Binop {
+                        op: BinOp::Or,
+                        lhs,
+                        rhs: bits,
+                    },
+                ),
+            });
+        }
+        match all {
+            None => {
+                self.push(at, Inst::Imm(0));
+            }
+            Some(lhs) if accesses.len() > 1 => {
+                self.push(
+                    at,
+                    Inst::BinopI {
+                        op: BinOp::Ne,
+                        lhs,
+                        rhs_imm: 0,
+                    },
+                );
+            }
+            Some(_) => {}
+        }
+    }
+
     /// Puts the call before `at` in instructions, unless it is too large for that. `from` is the
     /// address of the source or the byte of a fill.
     fn expand(
@@ -220,9 +358,6 @@ impl Plan {
     ) -> bool {
         if size == 0 {
             return true;
-        }
-        if !callee.fills_memory() {
-            return false;
         }
         let pieces = pieces(size);
         if callee == LibraryFn::Memset {
@@ -412,6 +547,46 @@ mod tests {
             };
             assert_eq!(count(&insts, is_store), 1);
         }
+    }
+
+    /// A test whether a few bytes are equal compares words. The call stays if its sign is asked
+    /// for, too, or if it compares more.
+    #[test]
+    fn a_short_test_for_equality_compares_words() {
+        let compared = |size: i64, asks_order: bool| {
+            let mut b = SsaBuilder::hand_built(1, 2, false);
+            let [lhs, rhs] = [0, 1].map(|i| b.param_ref(i, LoadKind::I64));
+            let n = b.imm(size);
+            let args = alloc::vec![lhs, rhs, n];
+            let call = b.call_ext(0, args, FpMask::EMPTY, false);
+            let order = b.extend(call, LoadKind::I32);
+            let mut result = b.binop_imm(BinOp::Eq, order, 0);
+            if asks_order {
+                let is_less = b.binop_imm(BinOp::Lt, order, 0);
+                result = b.binop(BinOp::Add, result, is_less);
+            }
+            b.return_(result);
+            let insts = after(b.finish(), LibraryFn::Memcmp);
+            let calls = count(&insts, |i| matches!(i, Inst::CallExt { .. }));
+            (calls, count(&insts, |i| matches!(i, Inst::Load { .. })))
+        };
+        let loads = [
+            (1, 2),
+            (2, 2),
+            (3, 4),
+            (4, 2),
+            (7, 4),
+            (8, 2),
+            (16, 4),
+            (31, 8),
+        ];
+        for (size, loads) in loads {
+            assert_eq!(compared(size, false), (0, loads), "{size} bytes");
+            assert_eq!(compared(size, true), (1, 0), "{size} bytes");
+        }
+        assert_eq!(compared(33, false), (1, 0));
+        assert_eq!(compared(0, true), (0, 0));
+        assert_eq!(compared(-1, false), (1, 0));
     }
 
     /// Every byte is covered, by accesses that lie in the block: one that

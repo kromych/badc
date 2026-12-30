@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use super::super::Sema;
 use super::super::generics::{GenericTypeKind, GenericTypeTemplate};
-use super::defs::{AdtInfo, AdtKind};
+use super::defs::{AdtInfo, AdtKind, CtorKind};
 use super::select::Cx;
 use super::ty::*;
 use crate::hash::HashSet;
@@ -355,10 +355,10 @@ impl Sema {
             (AdtKind::Enum, _) if is_foreign && info.variants.is_empty() => {
                 return Some("unsupported representation for zero-variant enum".into());
             }
-            // Only an enum with fields can combine the two.
+            // An enum of unit variants cannot combine the two (Reference, `items.enum.unit-only`).
             (AdtKind::Enum, Some(_)) if repr.is_c => {
-                let has_fields = info.variants.iter().any(|v| !v.fields.is_empty());
-                return (!has_fields).then(|| "conflicting representation hints".into());
+                let is_unit_only = info.variants.iter().all(|v| v.ctor == CtorKind::Unit);
+                return is_unit_only.then(|| "conflicting representation hints".into());
             }
             (AdtKind::Struct | AdtKind::Union, Some(tag)) => tag.name(),
             _ => return None,

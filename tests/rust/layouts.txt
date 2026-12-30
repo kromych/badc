@@ -1087,3 +1087,34 @@ f32 [12, 24, 36, 48]
 f64 [12, 24, 36, 48, 5a, 6c, 7e, 90]
 Address { parts: [17, 34, 51, 68] } 34
 127.0.0.1
+== an enum with a tuple or struct variant can combine two representations, also without fields
+#[repr(C, u8)]
+enum Named {
+    V {},
+}
+#[repr(C, u16)]
+enum Tuple {
+    A,
+    B(),
+}
+#[repr(C, u8)]
+enum Field {
+    A(u32),
+}
+
+fn main() {
+    let sizes = [size_of::<Named>(), size_of::<Tuple>(), size_of::<Field>()];
+    println!("{sizes:?} {}", align_of::<Tuple>());
+}
+-- prints
+[1, 2, 8] 2
+== an enum of unit variants has one representation
+#[repr(C, u8)]
+enum Both {
+    A,
+    B,
+}
+
+fn main() {}
+-- errors
+1:* *

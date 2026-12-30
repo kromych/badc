@@ -44,7 +44,7 @@ use super::ty::*;
 use crate::rust::diag::RustError;
 use crate::rust::span::Span;
 
-use bounds::{Fact, Given, Known};
+use bounds::{Fact, Given, Known, OpenBounds};
 use closures::{Around, Hint, Inside, Scheme};
 use items::Blame;
 use lives::{At, Life, Live, Lives, Origin};
@@ -101,6 +101,7 @@ pub(super) struct Borrows<'u, 'a> {
     env: Rc<[Fact]>,
     /// Whether these bounds hold for all lifetimes in their types.
     free: HashMap<Pred, bool>,
+    open_bounds: OpenBounds,
     /// Whether the bounds in the declarations of what is in these types depend on lifetimes.
     bounded: HashMap<Ty, bool>,
     /// What holds within the proof at hand: in each pair the first one outlives the second one.
@@ -266,6 +267,7 @@ impl<'u, 'a> Borrows<'u, 'a> {
             names_more: false,
             env: Rc::new([]),
             free: HashMap::default(),
+            open_bounds: OpenBounds::default(),
             bounded: HashMap::default(),
             premises: Vec::new(),
             types: Vec::new(),

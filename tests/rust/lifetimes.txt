@@ -4014,3 +4014,74 @@ fn main() {
 Some(3) [3, 2, 3]
 2 7
 [1, 2, 3] None
+== types that contain each other have a trait for the lifetimes that all of them need, in any order
+#![allow(dead_code)]
+struct Forever<'t>(*const u8, &'t u8);
+unsafe impl Send for Forever<'static> {}
+unsafe impl Sync for Forever<'static> {}
+
+struct First<'t> {
+    second: Option<Box<Second<'t>>>,
+    value: Forever<'t>,
+}
+struct Second<'t> {
+    first: Option<Box<First<'t>>>,
+}
+
+enum List<'t, T> {
+    End(T, &'t u8),
+    More(Option<Box<List<'t, T>>>),
+}
+
+struct A<'t> {
+    b: Vec<B<'t>>,
+    c: Vec<C<'t>>,
+}
+struct B<'t> {
+    a: Vec<A<'t>>,
+}
+struct C<'t> {
+    b: Vec<B<'t>>,
+    value: Forever<'t>,
+}
+
+struct Any<'t> {
+    others: Vec<Others<'t>>,
+    value: &'t u8,
+}
+struct Others<'t>(Vec<Any<'t>>);
+
+fn send<T: Send>(_: T) {}
+fn sync<T: Sync>(_: T) {}
+
+fn first_known(x: First<'static>) {
+    send(x)
+}
+fn second<'a>(x: Second<'a>) {
+    send(x)
+}
+fn list_known(x: List<'static, Forever<'static>>) {
+    sync(x)
+}
+fn list<'a>(x: List<'a, Forever<'a>>) {
+    sync(Box::new(x))
+}
+fn list_of_known<'a>(x: List<'a, Forever<'static>>) {
+    sync(Box::new(x))
+}
+fn a_known(x: A<'static>) {
+    send(x)
+}
+fn b<'a>(x: B<'a>) {
+    send(x)
+}
+fn any<'a>(x: Any<'a>, y: Others<'a>) {
+    send(x);
+    send(y)
+}
+
+fn main() {}
+-- errors
+44:5 *
+50:5 *
+59:5 *

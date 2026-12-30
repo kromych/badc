@@ -20,6 +20,7 @@ use super::closures::{Asks, CalledBy};
 use super::items::Header;
 use super::lives::{Binder, Life, Live, Lives, Opened, Origin, Why};
 use super::normal::Rest;
+use crate::hash::HashMap;
 use crate::rust::ast::{Family, FnKind};
 
 /// A bound with its lifetimes. Those that it binds are in its own binder.
@@ -104,6 +105,72 @@ pub(in super::super) enum Gives {
         args: Args,
         given: Given,
     },
+}
+
+/// The bounds of which it is not known yet whether they hold for all lifetimes. One that needs
+/// itself does, unless something else is against it.
+#[derive(Default)]
+pub(super) struct OpenBounds {
+    /// Those that are looked at, each with the place of the first one here that it needs.
+    open: Vec<(Pred, usize)>,
+    /// Those that do if the open one at this place does.
+    resting: HashMap<Pred, usize>,
+    /// The same ones, in the order in which they were found.
+    order: Vec<Pred>,
+}
+
+impl OpenBounds {
+    pub(super) fn is_empty(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    /// Whether the bound does if the open ones do.
+    fn is_assumed(&mut self, pred: &Pred) -> bool {
+        let is_open = || self.open.iter().position(|(open, _)| open == pred);
+        let place = self.resting.get(pred).copied().or_else(is_open);
+        place.is_some_and(|place| {
+            self.need(place);
+            true
+        })
+    }
+
+    /// The innermost open one needs that at `place`.
+    fn need(&mut self, place: usize) {
+        if let Some((_, first)) = self.open.last_mut() {
+            *first = place.min(*first);
+        }
+    }
+
+    /// Returns what `end` has to know.
+    fn begin(&mut self, pred: &Pred) -> usize {
+        self.open.push((pred.clone(), self.open.len()));
+        self.order.len()
+    }
+
+    /// Ends the innermost one. Returns the bounds for which the answer is known now.
+    fn end(&mut self, is_free: bool, resting: usize) -> Vec<Pred> {
+        let Some((pred, first)) = self.open.pop() else {
+            return Vec::new();
+        };
+        let mut found = self.order.split_off(resting);
+        if !is_free {
+            // Those that rest on it have to be looked at again.
+            self.resting.retain(|pred, _| !found.contains(pred));
+            return Vec::from([pred]);
+        }
+        found.push(pred);
+        if first >= self.open.len() {
+            self.resting.retain(|pred, _| !found.contains(pred));
+            return found;
+        }
+        for pred in found {
+            let place = self.resting.entry(pred.clone()).or_insert(first);
+            *place = first.min(*place);
+            self.order.push(pred);
+        }
+        self.need(first);
+        Vec::new()
+    }
 }
 
 impl Borrows<'_, '_> {
@@ -240,16 +307,13 @@ impl Borrows<'_, '_> {
         if !self.shape_of(pred).binders.is_empty() {
             return false;
         }
-        let is_closed = !pred.has(&self.cx.sema.tys, HAS_PARAM);
-        let known = match is_closed {
-            true => self.cx.sema.defs.free_bounds.get(pred),
-            false => self.free.get(pred),
-        };
-        if let Some(known) = known {
+        if let Some(known) = self.free_bounds(pred).get(pred) {
             return *known;
         }
-        // One that needs itself holds for that reason.
-        self.note_free(pred, is_closed, true);
+        if self.open_bounds.is_assumed(pred) {
+            return true;
+        }
+        let resting = self.open_bounds.begin(pred);
         let shape = self.shape_of(pred);
         let trial = self.begin_trial();
         let before = (self.lives.flows.len(), self.lives.choices.len());
@@ -262,16 +326,18 @@ impl Borrows<'_, '_> {
         });
         let is_free = before == (self.lives.flows.len(), self.lives.choices.len());
         self.end_trial(trial);
-        self.note_free(pred, is_closed, is_free);
+        for pred in self.open_bounds.end(is_free, resting) {
+            self.free_bounds(&pred).insert(pred, is_free);
+        }
         is_free
     }
 
-    fn note_free(&mut self, pred: &Pred, is_closed: bool, is_free: bool) {
-        let known = match is_closed {
-            true => &mut self.cx.sema.defs.free_bounds,
-            false => &mut self.free,
-        };
-        known.insert(pred.clone(), is_free);
+    /// Whether bounds hold for all lifetimes: those without parameters like `pred`, or those with.
+    fn free_bounds(&mut self, pred: &Pred) -> &mut HashMap<Pred, bool> {
+        match pred.has(&self.cx.sema.tys, HAS_PARAM) {
+            true => &mut self.free,
+            false => &mut self.cx.sema.defs.free_bounds,
+        }
     }
 
     /// Whether no impl makes the bound depend on lifetimes.

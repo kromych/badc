@@ -141,7 +141,10 @@ impl Borrows<'_, '_> {
         let mut parts = Vec::new();
         super::super::infer::parts(&self.cx.kind(ty), &mut |t| parts.push(t));
         let found = found || parts.into_iter().any(|t| self.has_bounds(t));
-        self.bounded.insert(ty, found);
+        // While other bounds are looked at, that none depends on lifetimes can rest on them.
+        if found || self.open_bounds.is_empty() {
+            self.bounded.insert(ty, found);
+        }
         found
     }
 

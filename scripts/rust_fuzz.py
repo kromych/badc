@@ -3458,6 +3458,8 @@ unsafe impl<'t, T: Sync + 't> Send for Bound<'t, T> {}
 unsafe impl<'t, T: Sync + 'static> Sync for Bound<'t, T> {}
 #[derive(Clone)] struct In<'t, T>(u8, T, PhantomData<&'t u8>);
 #[derive(Clone)] enum Or<'t, T> { A, B(T, &'t u8), C { next: Option<Box<Or<'t, T>>> } }
+#[derive(Clone)] struct Here<'t, T>(Option<Box<There<'t, T>>>, T);
+#[derive(Clone)] struct There<'t, T>(&'t u8, Vec<Here<'t, T>>);
 async fn wait() {}
 fn send<T: Send>(t: T) {}
 fn sync<T: Sync>(t: T) {}
@@ -3477,7 +3479,7 @@ def parts(rnd: random.Random) -> Program:
             leaf = rnd.choice(["Any<{}>", "Long<{}>", "Long<{}>", "Pair<{}, {}>", "Pair<{}, {}>", "&{} u8", "u8", "T"])
             return leaf.format(life(), life())
         of = rnd.choice(
-            ["({}, {})", "({}, {})", "[{}; 2]", "In<@, {}>", "Or<@, {}>", "Option<{}>", "Vec<{}>", "Box<{}>", "Arc<{}>", "Mutex<{}>"]
+            ["({}, {})", "({}, {})", "[{}; 2]", "In<@, {}>", "Or<@, {}>", "Here<@, {}>", "There<@, {}>", "Option<{}>", "Vec<{}>", "Box<{}>", "Arc<{}>", "Mutex<{}>"]
             + ["PhantomData<{}>", "Rc<{}>", "&@ {}", "Cell<{}>", "Bound<@, {}>", "(u8, {})"]
         )
         return re.sub("@", lambda _: life(), of.format(some(depth - 1), some(depth - 1)))

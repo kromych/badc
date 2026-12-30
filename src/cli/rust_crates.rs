@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use badc::rust::ast::Crate;
 use badc::rust::diag::Phase;
@@ -87,6 +87,8 @@ pub(super) struct Loader<'a> {
     externs: Externs,
     parsed: AtomicUsize,
     expanded: Mutex<Counts>,
+    /// Whoever writes a record first removes those that nothing has used for long.
+    old_files: Once,
 }
 
 /// A crate of an `--extern` option before the crate to compile is parsed.
@@ -153,6 +155,7 @@ impl<'a> Loader<'a> {
             externs,
             parsed: AtomicUsize::default(),
             expanded: Mutex::default(),
+            old_files: Once::new(),
         }
     }
 
@@ -378,6 +381,8 @@ impl<'a> Loader<'a> {
             // The macros of a crate have a record of their own.
             if let Some(place) = place.filter(|_| is_right && parsed.macros.is_empty()) {
                 kept.write(&place);
+                self.old_files
+                    .call_once(|| place.path.parent().into_iter().for_each(cache::remove_old));
             }
             let place = text.place.as_ref().filter(|_| is_right);
             let made_of = (kept.inputs, &kept.roots);

@@ -2643,8 +2643,17 @@ fn a_crate_that_is_the_same_is_not_parsed_again() {
         (out, parsed.unwrap().parse::<usize>().unwrap())
     };
     let is = |text: &str, parsed: usize| (String::from(text), parsed);
+    // What nothing has used for long goes when there is something new.
+    let old = dir.join("cache/rs_old.crate");
+    std::fs::create_dir_all(dir.join("cache")).unwrap();
+    std::fs::write(&old, "old").unwrap();
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86_400);
+    let file = std::fs::File::options().write(true).open(&old).unwrap();
+    file.set_modified(long_ago).unwrap();
+    drop(file);
     // The program itself is always parsed, and so is the small crate.
     assert_eq!(run(None, &[]), is("4 - text 1", 4));
+    assert!(!old.exists());
     assert_eq!(run(None, &[]), is("4 - text 1", 2));
     // The body of a function concerns no other crate, but a macro does.
     write("part.rs", "pub fn part() -> u32 { let two = 2; two }");

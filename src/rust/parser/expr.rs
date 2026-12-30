@@ -21,7 +21,7 @@ use crate::rust::diag::{Phase, RustError};
 use crate::rust::macro_names::Local;
 use crate::rust::names;
 use crate::rust::span::{Edition, Span};
-use crate::rust::token::{Delim, FragGroup, Kw, TokenKind};
+use crate::rust::token::{Delim, FloatLit, FragGroup, Kw, TokenKind};
 use crate::rust::unstable::Unstable;
 
 /// The precedence of the comparison operators, of which none can follow another one.
@@ -948,7 +948,7 @@ impl<'a> Parser<'a> {
                 value,
                 suffix: None,
                 is_plain,
-            } if is_plain || self.is_dry() => Some(value),
+            } if is_plain || self.is_dry() => Some(value.get()),
             _ => None,
         }
     }
@@ -962,9 +962,10 @@ impl<'a> Parser<'a> {
         if let Some(index) = self.field_index() {
             found.push((index as u32, at));
         }
-        if let TokenKind::FloatLit {
-            raw, suffix: None, ..
-        } = &self.cur().kind
+        if let TokenKind::FloatLit(lit) = &self.cur().kind
+            && let FloatLit {
+                raw, suffix: None, ..
+            } = &**lit
         {
             let mut start = 0;
             for digits in raw.split('.') {
@@ -1253,23 +1254,24 @@ impl<'a> Parser<'a> {
                 self.advance();
                 Ok(Expr {
                     kind: ExprKind::IntLit {
-                        value: IntLitVal::new(value),
+                        value: IntLitVal::new(value.get()),
                         suffix,
                     },
                     span: start,
                 })
             }
-            TokenKind::FloatLit { value, suffix, raw } => {
+            TokenKind::FloatLit(lit) => {
                 self.advance();
+                let FloatLit { value, suffix, raw } = *lit;
                 Ok(Expr {
                     kind: ExprKind::FloatLit(Box::new(FloatLitExpr { value, suffix, raw })),
                     span: start,
                 })
             }
-            TokenKind::InvalidLit { reason, .. } => {
+            TokenKind::InvalidLit(lit) => {
                 self.advance();
                 Ok(Expr {
-                    kind: ExprKind::InvalidLit(reason),
+                    kind: ExprKind::InvalidLit(lit.reason),
                     span: start,
                 })
             }
@@ -1304,21 +1306,21 @@ impl<'a> Parser<'a> {
             TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => {
                 self.advance();
                 Ok(Expr {
-                    kind: ExprKind::StrLit(s),
+                    kind: ExprKind::StrLit(String::from(&s)),
                     span: start,
                 })
             }
             TokenKind::ByteStrLit(b) => {
                 self.advance();
                 Ok(Expr {
-                    kind: ExprKind::ByteStrLit(b),
+                    kind: ExprKind::ByteStrLit(b.to_vec()),
                     span: start,
                 })
             }
             TokenKind::CStrLit(b) => {
                 self.advance();
                 Ok(Expr {
-                    kind: ExprKind::CStrLit(b),
+                    kind: ExprKind::CStrLit(b.to_vec()),
                     span: start,
                 })
             }

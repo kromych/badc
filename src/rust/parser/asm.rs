@@ -111,7 +111,7 @@ impl Parser<'_> {
     /// A word that is a keyword only in these macros.
     fn asm_word(&self) -> Option<String> {
         match &self.cur().kind {
-            TokenKind::Ident(word) => Some(word.clone()),
+            TokenKind::Ident(word) => Some(word.into()),
             _ => None,
         }
     }
@@ -126,7 +126,7 @@ impl Parser<'_> {
         let mut name = None;
         if self.peek(1).kind == TokenKind::Eq {
             name = match &self.cur().kind {
-                TokenKind::Ident(name) => Some(name.clone()),
+                TokenKind::Ident(name) => Some(String::from(name)),
                 TokenKind::Kw(name) => Some(name.as_str().into()),
                 _ => return self.asm_error(EXPECTED),
             };

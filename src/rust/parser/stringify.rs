@@ -94,8 +94,8 @@ fn is_punct(kind: &TokenKind) -> bool {
             | K::Ident(_)
             | K::Lifetime(_)
             | K::IntLit { .. }
-            | K::FloatLit { .. }
-            | K::InvalidLit { .. }
+            | K::FloatLit(_)
+            | K::InvalidLit(_)
             | K::CharLit(_)
             | K::ByteLit(_)
             | K::StrLit(_)

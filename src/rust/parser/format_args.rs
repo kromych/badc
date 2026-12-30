@@ -530,7 +530,7 @@ impl<'a> Parser<'a> {
             let start = self.cur().span;
             let name = match &self.cur().kind {
                 _ if self.peek(1).kind != TokenKind::Eq => None,
-                TokenKind::Ident(n) => Some(n.clone()),
+                TokenKind::Ident(n) => Some(String::from(n)),
                 TokenKind::Kw(k) => Some(String::from(k.as_str())),
                 _ => None,
             };

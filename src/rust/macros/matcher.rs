@@ -4,19 +4,23 @@
 //! of places in the pattern that the arguments so far lead to. Several of them may go on with
 //! the token itself, but a fragment is only parsed if that is the one way to go on.
 
+use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::Range;
 
-use super::{Binding, Bindings, FragSpec, FragmentParser, MatcherItem, RepKind, collect_vars};
+use super::{Binding, FragSpec, FragmentParser, MatcherItem, RepKind};
 use crate::rust::cursor::{Cursor, Mark};
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::span::Span;
 use crate::rust::token::{Delim, FragGroup, Kw, Token, TokenKind, is_reserved};
 
 #[derive(Debug, Clone)]
 enum Step {
     Token(Token),
-    Var(String, FragSpec),
+    /// The metavariable with this number.
+    Var(usize, FragSpec),
     /// The start of a repetition, before its body.
     Start(usize),
     /// The end of the body of a repetition.
@@ -30,7 +34,8 @@ struct Repeat {
     body: usize,
     after: usize,
     kind: RepKind,
-    vars: Vec<String>,
+    /// The numbers of the metavariables in the body.
+    vars: Range<usize>,
 }
 
 /// The pattern of a rule as a list of steps.
@@ -38,6 +43,8 @@ struct Repeat {
 pub struct Pattern {
     steps: Vec<Step>,
     repeats: Vec<Repeat>,
+    /// The names of the metavariables, whose numbers are their places here.
+    pub(super) vars: Vec<String>,
 }
 
 /// A step that the arguments so far lead to, and the number of the last event on the way.
@@ -54,23 +61,42 @@ enum Event {
     Bind(usize, Mark, Mark),
     /// A repetition that matches nothing.
     Skip(usize),
-    /// The start of a repetition, and of another round of it.
-    Enter,
-    Next,
+    Enter(usize),
     Leave(usize),
 }
 
-pub(super) enum Outcome {
-    Yes(Bindings),
+pub(super) enum Outcome<'a> {
+    /// The values of the metavariables by their numbers.
+    Yes(Vec<Binding<'a>>),
     /// The token that has no way to go on, and its number.
     No(Token, usize),
 }
 
-/// The match of a pattern with arguments.
-struct Run<'a> {
-    pattern: &'a Pattern,
+/// The match of a pattern with arguments. The rules of a macro use one after the other.
+#[derive(Default)]
+pub(super) struct Matcher {
     /// Each event with the one before it on its way.
     events: Vec<(Option<u32>, Event)>,
+    ways: Vec<Way>,
+    /// The ways on which the current token itself comes next, and those with a fragment.
+    next: Vec<Way>,
+    fragments: Vec<(Way, FragSpec)>,
+}
+
+/// The value of a metavariable while the events are read, and the repetitions around it that
+/// have begun.
+struct Slot<'a> {
+    value: Binding<'a>,
+    open: Vec<Vec<Binding<'a>>>,
+}
+
+impl<'a> Slot<'a> {
+    fn put(&mut self, value: Binding<'a>) {
+        match self.open.last_mut() {
+            Some(round) => round.push(value),
+            None => self.value = value,
+        }
+    }
 }
 
 impl Pattern {
@@ -90,20 +116,20 @@ impl Pattern {
                     self.steps.push(Step::Token(close.clone()));
                 }
                 MatcherItem::MetaVar { name, frag, .. } => {
-                    self.steps.push(Step::Var(name.clone(), *frag));
+                    self.steps.push(Step::Var(self.vars.len(), *frag));
+                    self.vars.push(name.clone());
                 }
                 MatcherItem::Repeat {
                     items, sep, kind, ..
                 } => {
                     let number = self.repeats.len();
-                    let mut vars = Vec::new();
-                    collect_vars(items, &mut vars);
+                    let first = self.vars.len();
                     self.steps.push(Step::Start(number));
                     self.repeats.push(Repeat {
                         body: self.steps.len(),
                         after: 0,
                         kind: *kind,
-                        vars: vars.into_iter().map(|(name, _)| name.clone()).collect(),
+                        vars: first..first,
                     });
                     self.add(items);
                     self.steps.push(Step::End(number));
@@ -111,87 +137,92 @@ impl Pattern {
                         self.steps.push(Step::Separator(number, sep.clone()));
                     }
                     self.repeats[number].after = self.steps.len();
+                    self.repeats[number].vars.end = self.vars.len();
                 }
             }
         }
     }
+}
 
-    /// Matches all of `args`, the arguments of the macro `name`, which end before `end`.
-    pub(super) fn matches(
-        &self,
-        args: &[Token],
-        (name, end): (&str, &Token),
+impl Matcher {
+    /// Matches all of `args`, the arguments of the macro `name`, which end at `end`.
+    pub(super) fn run<'a>(
+        &mut self,
+        pattern: &Pattern,
+        args: &'a [Token],
+        (name, end): (&str, Span),
         parse: FragmentParser<'_>,
-    ) -> Result<Outcome, RustError> {
-        let mut run = Run {
-            pattern: self,
-            events: Vec::new(),
-        };
-        let mut args = Cursor::over(args);
-        let mut ways = Vec::new();
-        run.go_on(
-            Way {
-                step: 0,
-                last: None,
-            },
-            &mut ways,
-        );
+    ) -> Result<Outcome<'a>, RustError> {
+        if let (Some(Step::Token(first)), [token, ..]) = (pattern.steps.first(), args)
+            && !is_same(first, token)
+        {
+            return Ok(Outcome::No(token.clone(), 0));
+        }
+        self.events.clear();
+        self.ways.clear();
+        let (step, last) = (0, None);
+        self.go_on(pattern, Way { step, last });
+        let mut cursor = Cursor::over(args);
         loop {
-            let token = args.cur().clone();
-            let index = args.mark().index();
-            if args.is_at_end() {
-                let mut ends = ways.iter().filter(|way| way.step == self.steps.len());
+            let index = cursor.mark().index();
+            if cursor.is_at_end() {
+                let is_end = |way: &&Way| way.step == pattern.steps.len();
+                let mut ends = self.ways.iter().filter(is_end);
                 return match (ends.next(), ends.next()) {
-                    (None, _) => Ok(Outcome::No(end.clone(), index)),
-                    (Some(way), None) => Ok(Outcome::Yes(run.bindings(way.last, &args))),
+                    (None, _) => Ok(Outcome::No(Token::new(TokenKind::Eof, end), index)),
+                    (Some(way), None) => Ok(Outcome::Yes(self.values(pattern, way.last, args))),
                     (Some(_), Some(_)) => {
                         let message = "ambiguity: multiple successful parses";
-                        Err(RustError::new(Phase::Macro, end.span, message))
+                        Err(RustError::new(Phase::Macro, end, message))
                     }
                 };
             }
-            let (mut next, mut fragments) = (Vec::new(), Vec::new());
-            for &way in &ways {
-                match self.steps.get(way.step) {
-                    Some(Step::Token(t) | Step::Separator(_, t)) if is_same(t, &token) => {
-                        next.push(way);
+            let token = cursor.cur();
+            self.next.clear();
+            self.fragments.clear();
+            for &way in &self.ways {
+                match pattern.steps.get(way.step) {
+                    Some(Step::Token(t) | Step::Separator(_, t)) if is_same(t, token) => {
+                        self.next.push(way);
                     }
-                    Some(Step::Var(var, frag)) if can_begin(*frag, &args) => {
-                        fragments.push((way, var, *frag));
+                    Some(Step::Var(_, frag)) if can_begin(*frag, &cursor) => {
+                        self.fragments.push((way, *frag));
                     }
                     _ => {}
                 }
             }
-            ways.clear();
-            match (&next[..], &fragments[..]) {
-                ([], []) => return Ok(Outcome::No(token, index)),
-                (next, []) => {
-                    args.skip(1);
-                    for way in next {
-                        let step = match &self.steps[way.step] {
-                            Step::Separator(repeat, _) => self.repeats[*repeat].body,
+            self.ways.clear();
+            match (self.next.len(), &self.fragments[..]) {
+                (0, []) => return Ok(Outcome::No(token.clone(), index)),
+                (count, []) => {
+                    cursor.skip(1);
+                    for i in 0..count {
+                        let way = self.next[i];
+                        let step = match pattern.steps[way.step] {
+                            Step::Separator(repeat, _) => pattern.repeats[repeat].body,
                             _ => way.step + 1,
                         };
-                        let way = match &self.steps[way.step] {
-                            Step::Separator(..) => run.note(*way, Event::Next),
-                            _ => *way,
-                        };
-                        run.go_on(Way { step, ..way }, &mut ways);
+                        self.go_on(pattern, Way { step, ..way });
                     }
                 }
-                ([], [(way, _, frag)]) => {
-                    let start = args.mark();
-                    take(&mut args, *frag, parse)?;
-                    let bind = Event::Bind(way.step, start, args.mark());
-                    let way = run.note(*way, bind);
+                (0, &[(way, frag)]) => {
+                    let start = cursor.mark();
+                    take(&mut cursor, frag, parse)?;
+                    let way = self.note(way, Event::Bind(way.step, start, cursor.mark()));
                     let step = way.step + 1;
-                    run.go_on(Way { step, ..way }, &mut ways);
+                    self.go_on(pattern, Way { step, ..way });
                 }
-                (next, fragments) => {
-                    let each = fragments.iter();
-                    let each = each.map(|(_, var, frag)| format!("{} ('{var}')", frag.name()));
+                (others, fragments) => {
+                    let each = fragments
+                        .iter()
+                        .map(|(way, frag)| match pattern.steps[way.step] {
+                            Step::Var(var, _) => {
+                                format!("{} ('{}')", frag.name(), pattern.vars[var])
+                            }
+                            _ => String::from(frag.name()),
+                        });
                     let fragments = each.collect::<Vec<_>>().join(" or ");
-                    let others = match next.len() {
+                    let others = match others {
                         0 => String::new(),
                         1 => String::from(" or 1 other option"),
                         n => format!(" or {n} other options"),
@@ -205,9 +236,7 @@ impl Pattern {
             }
         }
     }
-}
 
-impl Run<'_> {
     fn note(&mut self, way: Way, event: Event) -> Way {
         self.events.push((way.last, event));
         let last = Some(self.events.len() as u32 - 1);
@@ -215,18 +244,17 @@ impl Run<'_> {
     }
 
     /// Adds the steps at which the next token matters that `way` leads to.
-    fn go_on(&mut self, way: Way, ways: &mut Vec<Way>) {
-        let pattern = self.pattern;
+    fn go_on(&mut self, pattern: &Pattern, way: Way) {
         match pattern.steps.get(way.step) {
             Some(&Step::Start(number)) => {
                 let repeat = &pattern.repeats[number];
-                let entered = self.note(way, Event::Enter);
+                let entered = self.note(way, Event::Enter(number));
                 let step = repeat.body;
-                self.go_on(Way { step, ..entered }, ways);
+                self.go_on(pattern, Way { step, ..entered });
                 if repeat.kind != RepKind::OneOrMore {
                     let skipped = self.note(way, Event::Skip(number));
                     let step = repeat.after;
-                    self.go_on(Way { step, ..skipped }, ways);
+                    self.go_on(pattern, Way { step, ..skipped });
                 }
             }
             Some(&Step::End(number)) => {
@@ -234,63 +262,71 @@ impl Run<'_> {
                 let next = pattern.steps.get(way.step + 1);
                 if repeat.kind != RepKind::ZeroOrOne && matches!(next, Some(Step::Separator(..))) {
                     let step = way.step + 1;
-                    ways.push(Way { step, ..way });
+                    self.ways.push(Way { step, ..way });
                 } else if repeat.kind != RepKind::ZeroOrOne {
-                    let again = self.note(way, Event::Next);
                     let step = repeat.body;
-                    self.go_on(Way { step, ..again }, ways);
+                    self.go_on(pattern, Way { step, ..way });
                 }
                 let left = self.note(way, Event::Leave(number));
                 let step = repeat.after;
-                self.go_on(Way { step, ..left }, ways);
+                self.go_on(pattern, Way { step, ..left });
             }
-            _ => ways.push(way),
+            _ => self.ways.push(way),
         }
     }
 
     /// What the metavariables stand for after the events up to `last`.
-    fn bindings(&self, mut last: Option<u32>, args: &Cursor<'_>) -> Bindings {
+    fn values<'a>(
+        &self,
+        pattern: &Pattern,
+        mut last: Option<u32>,
+        args: &'a [Token],
+    ) -> Vec<Binding<'a>> {
         let mut events = Vec::new();
         while let Some(number) = last {
             let (before, event) = self.events[number as usize];
             events.push(event);
             last = before;
         }
-        let mut current = Bindings::new();
-        // The values around each repetition that has begun, and those of its rounds.
-        let mut open: Vec<(Bindings, Vec<Bindings>)> = Vec::new();
+        let slot = |_| Slot {
+            value: Binding::Seq(Vec::new()),
+            open: Vec::new(),
+        };
+        let mut slots: Vec<Slot<'a>> = pattern.vars.iter().map(slot).collect();
+        let vars = |repeat: usize| pattern.repeats[repeat].vars.clone();
         for event in events.into_iter().rev() {
             match event {
                 Event::Bind(step, start, end) => {
-                    if let Step::Var(name, frag) = &self.pattern.steps[step] {
-                        let tokens = args.between(start, end).into_owned();
-                        let frag = *frag;
-                        current.insert(name.clone(), Binding::Single { tokens, frag });
+                    if let Step::Var(var, frag) = pattern.steps[step] {
+                        let tokens = part(args, start, end);
+                        slots[var].put(Binding::Single { tokens, frag });
                     }
                 }
-                Event::Enter => open.push((core::mem::take(&mut current), Vec::new())),
-                Event::Next => {
-                    if let Some((_, rounds)) = open.last_mut() {
-                        rounds.push(core::mem::take(&mut current));
+                Event::Enter(repeat) => {
+                    let slots = slots[vars(repeat)].iter_mut();
+                    slots.for_each(|slot| slot.open.push(Vec::new()));
+                }
+                Event::Leave(repeat) => {
+                    for slot in &mut slots[vars(repeat)] {
+                        let rounds = slot.open.pop().unwrap_or_default();
+                        slot.put(Binding::Seq(rounds));
                     }
                 }
-                Event::Leave(number) => {
-                    if let Some((around, mut rounds)) = open.pop() {
-                        rounds.push(core::mem::replace(&mut current, around));
-                        for var in &self.pattern.repeats[number].vars {
-                            let each = rounds.iter_mut().filter_map(|round| round.remove(var));
-                            current.insert(var.clone(), Binding::Seq(each.collect()));
-                        }
-                    }
-                }
-                Event::Skip(number) => {
-                    for var in &self.pattern.repeats[number].vars {
-                        current.insert(var.clone(), Binding::Seq(Vec::new()));
-                    }
+                Event::Skip(repeat) => {
+                    let slots = slots[vars(repeat)].iter_mut();
+                    slots.for_each(|slot| slot.put(Binding::Seq(Vec::new())));
                 }
             }
         }
-        current
+        slots.into_iter().map(|slot| slot.value).collect()
+    }
+}
+
+/// The arguments between two places, one of which can be within an operator.
+fn part(args: &[Token], start: Mark, end: Mark) -> Cow<'_, [Token]> {
+    match start.is_in_token() || end.is_in_token() {
+        true => Cow::Owned(Cursor::over(args).between(start, end).into_owned()),
+        false => Cow::Borrowed(&args[start.index()..end.index()]),
     }
 }
 
@@ -300,7 +336,7 @@ fn is_same(expected: &Token, token: &Token) -> bool {
     let is_border = matches!(expected.kind, TokenKind::FragOpen(_));
     let has_same_text =
         || !token.kind.is_literal() || expected.to_source_string() == token.to_source_string();
-    let has_same_kind = expected.kind == token.kind && expected.is_raw == token.is_raw;
+    let has_same_kind = expected.kind.is(&token.kind) && expected.is_raw == token.is_raw;
     !is_border && has_same_kind && has_same_text()
 }
 

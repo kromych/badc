@@ -27,6 +27,11 @@ impl Mark {
         self.index
     }
 
+    /// Whether a part of the token here is before the place.
+    pub fn is_in_token(self) -> bool {
+        self.taken > 0
+    }
+
     /// The place `inner` of the tokens that start here.
     pub fn plus(self, inner: Self) -> Self {
         match inner.index {

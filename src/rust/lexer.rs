@@ -1,6 +1,7 @@
 //! Rust lexer wrapping `ra_ap_rustc_lexer` into rich `Token`s with spans,
 //! unescaped literals, and combined multi-character punctuation.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -16,7 +17,9 @@ mod strings;
 use super::diag::{Phase, RustError};
 use super::names;
 use super::span::{Edition, Source, Span};
-use super::token::{FloatSuffix, IntSuffix, Kw, Token, TokenKind};
+use super::text::Text;
+use super::token::{FloatLit, FloatSuffix, IntSuffix, InvalidLit, Kw, Token, TokenKind};
+use crate::hash::HashMap;
 use strings::{Hashes, Quoted};
 
 /// The tokens of a text, with `TokenKind::Eof` at the end.
@@ -56,7 +59,7 @@ pub(super) fn normalized(text: &str) -> Option<String> {
 fn word(text: &str) -> TokenKind {
     match Kw::parse(text) {
         Some(kw) => TokenKind::Kw(kw),
-        None => TokenKind::Ident(String::from(text)),
+        None => TokenKind::Ident(text.into()),
     }
 }
 
@@ -111,13 +114,43 @@ fn separate_prefix(kind: &RTok) -> Option<usize> {
     }
 }
 
+/// Whether a look at the literal `text` shows that `kind` alone gives this text.
+fn is_plain(kind: &TokenKind, text: &str) -> bool {
+    let quoted = |quote: char| {
+        let inner = text.strip_prefix(quote).and_then(|t| t.strip_suffix(quote));
+        let is_plain = |b: u8| matches!(b, b' '..=b'~') && b != b'\\' && b != quote as u8;
+        inner.is_some_and(|inner| inner.bytes().all(is_plain))
+    };
+    match kind {
+        TokenKind::StrLit(_) => quoted('"'),
+        TokenKind::CharLit(_) => quoted('\''),
+        TokenKind::IntLit { is_plain, .. } => *is_plain,
+        _ => false,
+    }
+}
+
+/// The names in a text. The tokens with the same name share it.
+#[derive(Default)]
+struct Names<'a>(HashMap<&'a str, Text>);
+
+impl<'a> Names<'a> {
+    /// `name` in the normalization form C.
+    fn get(&mut self, name: &'a str) -> Text {
+        match name.is_ascii() {
+            true => self.0.entry(name).or_insert_with(|| name.into()).clone(),
+            false => in_nfc(name).into(),
+        }
+    }
+}
+
 fn lex_with(
     source: &str,
     edition: Edition,
     hides_names: bool,
 ) -> Result<Vec<Token>, Vec<RustError>> {
     let mut errors = Vec::new();
-    let mut raw_tokens: Vec<Token> = Vec::with_capacity(source.len() / 4 + 8);
+    let mut raw_tokens = Joined(Vec::with_capacity(source.len() / 5 + 8));
+    let mut names = Names::default();
 
     // Reference, `input.shebang`
     let mut pos = ra_ap_rustc_lexer::strip_shebang(source).unwrap_or(0);
@@ -134,8 +167,8 @@ fn lex_with(
 
             if let Some(len) = separate_prefix(&tok.kind).filter(|_| edition < Edition::E2021) {
                 let kind = match text[..len].strip_prefix('\'') {
-                    Some(name) => TokenKind::Lifetime(String::from(name)),
-                    None => TokenKind::Ident(String::from(&text[..len])),
+                    Some(name) => TokenKind::Lifetime(names.get(name)),
+                    None => TokenKind::Ident(names.get(&text[..len])),
                 };
                 raw_tokens.push(Token::new(kind, Span::new(start, start + len)));
                 pos = start + len;
@@ -174,10 +207,14 @@ fn lex_with(
                     }
                 }
                 RTok::Ident => {
-                    let hidden = || names::hidden(text).filter(|_| hides_names);
                     let kind = match Kw::parse(text) {
                         Some(kw) => TokenKind::Kw(kw),
-                        None => TokenKind::Ident(hidden().unwrap_or_else(|| in_nfc(text))),
+                        None => {
+                            TokenKind::Ident(match names::hidden(text).filter(|_| hides_names) {
+                                Some(hidden) => hidden.into(),
+                                None => names.get(text),
+                            })
+                        }
                     };
                     raw_tokens.push(Token::new(kind, span));
                 }
@@ -191,7 +228,7 @@ fn lex_with(
                 }
                 RTok::RawIdent => {
                     let name = text.strip_prefix("r#").unwrap_or(text);
-                    let kind = TokenKind::Ident(in_nfc(name));
+                    let kind = TokenKind::Ident(names.get(name));
                     raw_tokens.push(Token {
                         is_raw: true,
                         ..Token::new(kind, span)
@@ -206,12 +243,12 @@ fn lex_with(
                         ));
                     } else {
                         let name = text.strip_prefix('\'').unwrap_or(text);
-                        raw_tokens.push(Token::new(TokenKind::Lifetime(in_nfc(name)), span));
+                        raw_tokens.push(Token::new(TokenKind::Lifetime(names.get(name)), span));
                     }
                 }
                 RTok::RawLifetime => {
                     let name = text.strip_prefix("'r#").unwrap_or(text);
-                    let kind = TokenKind::Lifetime(in_nfc(name));
+                    let kind = TokenKind::Lifetime(names.get(name));
                     raw_tokens.push(Token {
                         is_raw: true,
                         ..Token::new(kind, span)
@@ -225,7 +262,7 @@ fn lex_with(
                     match decode_literal(kind, body, suffix, span) {
                         Ok(kind) => {
                             let mut token = Token::new(kind, span);
-                            if token.kind.to_source_string() != text {
+                            if !is_plain(&token.kind, text) {
                                 token.spelling = Some(Rc::new(String::from(text)));
                             }
                             raw_tokens.push(token);
@@ -286,7 +323,7 @@ fn lex_with(
                 }
                 RTok::UnknownPrefixLifetime if edition < Edition::E2021 => {
                     let name = text.strip_prefix('\'').unwrap_or(text);
-                    raw_tokens.push(Token::new(TokenKind::Lifetime(in_nfc(name)), span));
+                    raw_tokens.push(Token::new(TokenKind::Lifetime(names.get(name)), span));
                 }
                 RTok::ForcedKeywordIdent => {
                     let message = String::from("prefix `k` is unknown");
@@ -312,10 +349,7 @@ fn lex_with(
         return Err(errors);
     }
 
-    let mut out = combine_punct(raw_tokens);
-    for i in 1..out.len() {
-        out[i - 1].is_joint = out[i - 1].span.end() == out[i].span.start();
-    }
+    let mut out = raw_tokens.0;
     let eof_pos = source.len();
     out.push(Token::new(TokenKind::Eof, Span::new(eof_pos, eof_pos)));
     Ok(out)
@@ -329,15 +363,15 @@ fn find_cr(body: &str, what: &str, span: Span) -> Option<RustError> {
     Some(RustError::new(Phase::Lex, span.part(at, at + 1), message))
 }
 
-fn push_doc_attr(raw_tokens: &mut Vec<Token>, style: DocStyle, body: &str, span: Span) {
+fn push_doc_attr(raw_tokens: &mut Joined, style: DocStyle, body: &str, span: Span) {
     raw_tokens.push(Token::new(TokenKind::Pound, span));
     if matches!(style, DocStyle::Inner) {
         raw_tokens.push(Token::new(TokenKind::Bang, span));
     }
     raw_tokens.push(Token::new(TokenKind::LBracket, span));
-    raw_tokens.push(Token::new(TokenKind::Ident(String::from("doc")), span));
+    raw_tokens.push(Token::new(TokenKind::Ident("doc".into()), span));
     raw_tokens.push(Token::new(TokenKind::Eq, span));
-    let kind = TokenKind::RawStrLit(String::from(body), min_raw_str_hashes(body));
+    let kind = TokenKind::RawStrLit(body.into(), min_raw_str_hashes(body));
     raw_tokens.push(Token::new(kind, span));
     raw_tokens.push(Token::new(TokenKind::RBracket, span));
 }
@@ -364,20 +398,22 @@ fn min_raw_str_hashes(s: &str) -> u8 {
     n.min(255) as u8
 }
 
-/// Joins adjacent characters to the longest operators that they make up.
-fn combine_punct(raw: Vec<Token>) -> Vec<Token> {
-    let mut out: Vec<Token> = Vec::with_capacity(raw.len() + 1);
-    for token in raw {
-        if let Some(last) = out.last_mut()
+/// The tokens of a text. Adjacent characters are joined to the longest operators that they make up.
+struct Joined(Vec<Token>);
+
+impl Joined {
+    fn push(&mut self, token: Token) {
+        if let Some(last) = self.0.last_mut()
             && last.span.end() == token.span.start()
-            && let Some(kind) = last.kind.glue(&token.kind)
         {
-            *last = Token::new(kind, last.span.merge(token.span));
-            continue;
+            if let Some(kind) = last.kind.glue(&token.kind) {
+                *last = Token::new(kind, last.span.merge(token.span));
+                return;
+            }
+            last.is_joint = true;
         }
-        out.push(token);
+        self.0.push(token);
     }
-    out
 }
 
 /// The token of the literal `body` with its suffix. A suffix that the literal cannot have is an error
@@ -391,12 +427,16 @@ fn decode_literal(
     let fail = |message: String| Err(RustError::new(Phase::Lex, span, message));
     let invalid = |reason: String| {
         let text = format!("{body}{suffix}");
-        Ok(TokenKind::InvalidLit { text, reason })
+        Ok(TokenKind::InvalidLit(Box::new(InvalidLit { text, reason })))
     };
     let float = |suffix: Option<FloatSuffix>| {
         let raw = body.replace('_', "");
         match raw.parse() {
-            Ok(value) => Ok(TokenKind::FloatLit { value, suffix, raw }),
+            Ok(value) => Ok(TokenKind::FloatLit(Box::new(FloatLit {
+                value,
+                suffix,
+                raw,
+            }))),
             Err(_) => fail(format!("invalid float literal `{body}`")),
         }
     };
@@ -422,9 +462,9 @@ fn decode_literal(
             }
             return match u128::from_str_radix(&digits.replace('_', ""), base as u32) {
                 Ok(value) => Ok(TokenKind::IntLit {
-                    value,
+                    value: value.into(),
                     suffix: int_suffix,
-                    is_plain: body == value.to_string(),
+                    is_plain: is_plain_number(body),
                 }),
                 Err(_) => fail(format!("invalid integer literal `{body}`")),
             };
@@ -470,6 +510,12 @@ fn decode_literal(
     }
 }
 
+/// Whether an integer literal has decimal digits alone, and none before the first that counts.
+fn is_plain_number(body: &str) -> bool {
+    let has_digits_alone = body.bytes().all(|b| b.is_ascii_digit());
+    has_digits_alone && (body == "0" || !body.starts_with('0'))
+}
+
 /// Says that a literal of the class `what` cannot have the suffix.
 fn no_suffix(suffix: &str, what: &str) -> String {
     let width = |letters: &[char]| {
@@ -512,7 +558,7 @@ mod tests {
         let text = |text: &str| {
             let tokens = lex_text(text, Edition::E2024).map_err(|mut e| e.remove(0))?;
             Ok(match &tokens[0].kind {
-                TokenKind::StrLit(text) | TokenKind::RawStrLit(text, _) => text.clone(),
+                TokenKind::StrLit(text) | TokenKind::RawStrLit(text, _) => text.into(),
                 kind => kind.to_source_string(),
             })
         };

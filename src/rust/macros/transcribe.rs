@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use core::cell::RefMut;
 
 use super::{
-    Binding, Bindings, ConcatArg, FragSpec, MacroDef, MetaVarExpr, RepKind, Site, TemplateItem,
+    Binding, ConcatArg, FragSpec, MacroDef, MetaVar, MetaVarExpr, RepKind, Site, TemplateItem,
 };
 use crate::rust::cursor::Cursor;
 use crate::rust::diag::{Phase, RustError};
@@ -18,7 +18,7 @@ use crate::rust::token::{Delim, FragGroup, Kw, Token, TokenKind};
 pub(super) fn transcribe(
     def: &MacroDef,
     body: &[TemplateItem],
-    bindings: &Bindings,
+    values: &[Binding<'_>],
     site: &Site<'_>,
 ) -> Result<Vec<Token>, RustError> {
     let mut contexts: RefMut<'_, Contexts> = site.contexts.borrow_mut();
@@ -27,7 +27,7 @@ pub(super) fn transcribe(
         Hygiene::Mixed | Hygiene::Transparent => None,
     };
     let mut transcriber = Transcriber {
-        bindings,
+        values,
         site,
         span: site.span.in_edition(def.span.edition()),
         expansion: Expansion::new(&mut contexts, def.id, &def.krate, module),
@@ -42,7 +42,8 @@ pub(super) fn transcribe(
 }
 
 struct Transcriber<'a> {
-    bindings: &'a Bindings,
+    /// What the metavariables stand for, by their numbers.
+    values: &'a [Binding<'a>],
     site: &'a Site<'a>,
     /// The place of the tokens of the body.
     span: Span,
@@ -87,7 +88,7 @@ impl<'a> Transcriber<'a> {
                     None if self.follows_crate(items, i) => {
                         let mut token = token.clone();
                         if let TokenKind::Ident(name) = &mut token.kind {
-                            *name = names::item(name);
+                            *name = names::item(name).into();
                         }
                         self.token(&token);
                     }
@@ -104,8 +105,8 @@ impl<'a> Transcriber<'a> {
                     self.end_joint(joint.1);
                     self.in_macro = outer;
                 }
-                TemplateItem::MetaVar(name, token, span) => match self.bindings.get(name) {
-                    Some(binding) => self.fragment(binding, name, *span)?,
+                TemplateItem::MetaVar(var, token, span) => match self.value_of(var) {
+                    Some(value) => self.fragment(value, &var.name, *span)?,
                     None => {
                         self.push(TokenKind::Dollar);
                         self.push(token.clone());
@@ -125,10 +126,11 @@ impl<'a> Transcriber<'a> {
                 }
                 TemplateItem::Repeat {
                     items,
+                    vars,
                     sep,
                     kind,
                     span,
-                } => match self.repeat_count(items, *span)? {
+                } => match self.repeat_count(vars, *span)? {
                     Some(count) => {
                         for index in 0..count {
                             if let (1.., Some(separator)) = (index, sep) {
@@ -163,8 +165,17 @@ impl<'a> Transcriber<'a> {
         }
     }
 
+    fn value_of(&self, var: &MetaVar) -> Option<&'a Binding<'a>> {
+        self.values.get(var.number?)
+    }
+
     /// Appends what a metavariable stands for.
-    fn fragment(&mut self, binding: &Binding, name: &str, span: Span) -> Result<(), RustError> {
+    fn fragment(
+        &mut self,
+        binding: &'a Binding<'a>,
+        name: &str,
+        span: Span,
+    ) -> Result<(), RustError> {
         let (tokens, frag) = self.lookup(binding, name, span)?;
         let group = frag.group().filter(|group| !is_group(tokens, *group));
         if let Some(group) = group {
@@ -180,12 +191,12 @@ impl<'a> Transcriber<'a> {
     }
 
     /// The tokens of a metavariable in the current repetitions.
-    fn lookup<'b>(
+    fn lookup(
         &self,
-        mut binding: &'b Binding,
+        mut binding: &'a Binding<'a>,
         name: &str,
         span: Span,
-    ) -> Result<(&'b [Token], FragSpec), RustError> {
+    ) -> Result<(&'a [Token], FragSpec), RustError> {
         let mut repetitions = self.repetitions.iter();
         loop {
             let elements = match binding {
@@ -204,14 +215,12 @@ impl<'a> Transcriber<'a> {
         }
     }
 
-    /// How often a repetition of `items` runs: as often as the metavariables in it repeat;
+    /// How often a repetition with the metavariables `vars` runs: as often as they repeat;
     /// `None` if there are none.
-    fn repeat_count(&self, items: &[TemplateItem], span: Span) -> Result<Option<usize>, RustError> {
-        let mut names = Vec::new();
-        metavariables(items, &mut names);
+    fn repeat_count(&self, vars: &[MetaVar], span: Span) -> Result<Option<usize>, RustError> {
         let mut found: Option<(usize, &str)> = None;
-        for name in names {
-            let mut binding = self.bindings.get(name);
+        for var in vars {
+            let mut binding = self.value_of(var);
             for &(index, _) in &self.repetitions {
                 binding = match binding {
                     Some(Binding::Seq(elements)) => elements.get(index),
@@ -221,6 +230,7 @@ impl<'a> Transcriber<'a> {
             let Some(Binding::Seq(elements)) = binding else {
                 continue;
             };
+            let name = &var.name;
             match found {
                 Some((count, other)) if count != elements.len() => {
                     let message = format!(
@@ -246,7 +256,7 @@ impl<'a> Transcriber<'a> {
             let (value, suffix) = (value as u128, None);
             let is_plain = true;
             Ok(Some(Some(TokenKind::IntLit {
-                value,
+                value: value.into(),
                 suffix,
                 is_plain,
             })))
@@ -256,7 +266,7 @@ impl<'a> Transcriber<'a> {
             level.map(|level| self.repetitions[level])
         };
         match expr {
-            MetaVarExpr::Ignore(name) => Ok(self.bindings.contains_key(name).then_some(None)),
+            MetaVarExpr::Ignore(var) => Ok(self.value_of(var).map(|_| None)),
             MetaVarExpr::Index(depth) | MetaVarExpr::Len(depth) => match around(depth) {
                 Some((index, _)) if matches!(expr, MetaVarExpr::Index(_)) => literal(index),
                 Some((_, count)) => literal(count),
@@ -266,8 +276,8 @@ impl<'a> Transcriber<'a> {
                     Err(RustError::new(Phase::Macro, span, message))
                 }
             },
-            MetaVarExpr::Count(name, depth) => {
-                let Some(mut binding) = self.bindings.get(name) else {
+            MetaVarExpr::Count(var, depth) => {
+                let Some(mut binding) = self.value_of(var) else {
                     return Ok(None);
                 };
                 for &(index, _) in &self.repetitions {
@@ -285,9 +295,9 @@ impl<'a> Transcriber<'a> {
                 for arg in args {
                     match arg {
                         ConcatArg::Ident(part) | ConcatArg::Literal(part) => text += part,
-                        ConcatArg::MetaVar(name, span) => match self.bindings.get(name) {
-                            Some(binding) => {
-                                let (tokens, _) = self.lookup(binding, name, *span)?;
+                        ConcatArg::MetaVar(var, span) => match self.value_of(var) {
+                            Some(value) => {
+                                let (tokens, _) = self.lookup(value, &var.name, *span)?;
                                 text += &concat_part(tokens, *span)?;
                             }
                             None => return Ok(None),
@@ -296,8 +306,8 @@ impl<'a> Transcriber<'a> {
                 }
                 (self.site.note_name)(&text);
                 Ok(Some(Some(match as_str {
-                    true => TokenKind::StrLit(text),
-                    false => TokenKind::Ident(text),
+                    true => TokenKind::StrLit(text.into()),
+                    false => TokenKind::Ident(text.into()),
                 })))
             }
         }
@@ -311,6 +321,9 @@ impl<'a> Transcriber<'a> {
         let TokenKind::Ident(name) = &token.kind else {
             return None;
         };
+        if !self.is_definition {
+            return None;
+        }
         let path = (self.site.path_of)(name)?;
         let kind = |i: Option<usize>| match i.and_then(|i| items.get(i)) {
             Some(TemplateItem::Token(token)) => Some(&token.kind),
@@ -374,9 +387,9 @@ impl<'a> Transcriber<'a> {
                 (0, "") => {}
                 (0, "crate") => self.push(TokenKind::Kw(Kw::DollarCrate)),
                 _ if i + 1 == path.len() => {
-                    self.push(TokenKind::Ident(names::item(segment)));
+                    self.push(TokenKind::Ident(names::item(segment).into()));
                 }
-                _ => self.push(TokenKind::Ident(segment.clone())),
+                _ => self.push(TokenKind::Ident(segment.as_str().into())),
             }
         }
     }
@@ -412,10 +425,9 @@ fn is_macro_body(before: &[TemplateItem]) -> bool {
 
 /// Whether `tokens` are one substituted fragment of the kind `group`.
 fn is_group(tokens: &[Token], group: FragGroup) -> bool {
+    let is_open = |t: &Token| matches!(t.kind, TokenKind::FragOpen(of) if of == group);
     let mut cursor = Cursor::over(tokens);
-    cursor.cur().kind == TokenKind::FragOpen(group)
-        && cursor.eat_fragment().is_some()
-        && cursor.is_at_end()
+    tokens.first().is_some_and(is_open) && cursor.eat_fragment().is_some() && cursor.is_at_end()
 }
 
 /// The text of the fragment `tokens` in `${concat(..)}`.
@@ -425,7 +437,7 @@ fn concat_part(tokens: &[Token], span: Span) -> Result<String, RustError> {
     let part = match (parts.next(), parts.next()) {
         (Some(token), None) => match &token.kind {
             TokenKind::Ident(text) | TokenKind::StrLit(text) | TokenKind::RawStrLit(text, _) => {
-                Some(text.clone())
+                Some(text.into())
             }
             TokenKind::Kw(kw) => Some(kw.as_str().into()),
             TokenKind::CharLit(c) => Some(String::from(*c)),
@@ -448,29 +460,6 @@ fn count_at_depth(binding: &Binding, depth: Option<usize>) -> usize {
         (Binding::Seq(elements), depth) => {
             let depth = depth.map(|depth| depth - 1);
             elements.iter().map(|e| count_at_depth(e, depth)).sum()
-        }
-    }
-}
-
-/// The names of the metavariables in `items`.
-fn metavariables<'a>(items: &'a [TemplateItem], names: &mut Vec<&'a str>) {
-    for item in items {
-        match item {
-            TemplateItem::MetaVar(name, ..) => names.push(name),
-            TemplateItem::MetaVarExpr { expr, .. } => match expr {
-                MetaVarExpr::Ignore(name) => names.push(name),
-                MetaVarExpr::Concat { args, .. } => {
-                    names.extend(args.iter().filter_map(|arg| match arg {
-                        ConcatArg::MetaVar(name, _) => Some(name.as_str()),
-                        _ => None,
-                    }))
-                }
-                _ => {}
-            },
-            TemplateItem::Group(_, _, items) | TemplateItem::Repeat { items, .. } => {
-                metavariables(items, names);
-            }
-            TemplateItem::Token(_) => {}
         }
     }
 }

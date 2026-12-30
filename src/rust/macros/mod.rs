@@ -5,6 +5,7 @@ mod check;
 mod matcher;
 mod transcribe;
 
+use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
@@ -19,7 +20,7 @@ use super::hygiene::{Context, Contexts, CrateId, Hygiene, MacroId};
 use super::lexer;
 use super::span::{Edition, Source, Span};
 use super::token::{Delim, FragGroup, Kw, Token, TokenKind};
-use matcher::{Outcome, Pattern};
+use matcher::{Matcher, Outcome, Pattern};
 use transcribe::transcribe;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,19 +155,46 @@ fn collect_vars<'a>(items: &'a [MatcherItem], vars: &mut Vec<(&'a String, Span)>
     }
 }
 
+/// A metavariable in the body of a rule.
+#[derive(Debug, Clone)]
+pub struct MetaVar {
+    pub name: String,
+    /// The number that the patterns of the rule give it. None if they do not have it: it belongs
+    /// to a macro that the body defines.
+    number: Option<usize>,
+}
+
+impl MetaVar {
+    /// The variable if a pattern of the rule has it.
+    fn bound(&self) -> Option<Self> {
+        self.number.map(|_| self.clone())
+    }
+}
+
+/// The names of the metavariables in the patterns of a rule, by their numbers.
+struct Vars<'a>(&'a [String]);
+
+impl Vars<'_> {
+    fn named(&self, name: impl Into<String>) -> MetaVar {
+        let name = name.into();
+        let number = self.0.iter().rposition(|var| *var == name);
+        MetaVar { name, number }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ConcatArg {
     Ident(String),
     Literal(String),
-    MetaVar(String, Span),
+    MetaVar(MetaVar, Span),
 }
 
 #[derive(Debug, Clone)]
 pub enum MetaVarExpr {
-    Ignore(String),
+    Ignore(MetaVar),
     Index(usize),
     Len(usize),
-    Count(String, Option<usize>),
+    Count(MetaVar, Option<usize>),
     Concat { args: Vec<ConcatArg>, as_str: bool },
 }
 
@@ -175,7 +203,8 @@ pub enum TemplateItem {
     Token(Token),
     /// The flags are `Token::is_joint` of the two delimiters.
     Group(Delim, (bool, bool), Vec<TemplateItem>),
-    MetaVar(String, TokenKind, Span),
+    /// The kind is that of the token with the name.
+    MetaVar(MetaVar, TokenKind, Span),
     MetaVarExpr {
         expr: MetaVarExpr,
         raw: Vec<Token>,
@@ -183,6 +212,8 @@ pub enum TemplateItem {
     },
     Repeat {
         items: Vec<TemplateItem>,
+        /// The metavariables of the patterns in `items`.
+        vars: Vec<MetaVar>,
         sep: Option<Token>,
         kind: RepKind,
         span: Span,
@@ -246,6 +277,7 @@ impl MacroDef {
     pub fn expand(&self, input: Input<'_>, site: &Site<'_>) -> Result<Vec<Token>, RustError> {
         // The token that no rule goes past, and the number of tokens before it.
         let mut farthest: Option<(Token, usize)> = None;
+        let mut matcher = Matcher::default();
         for rule in self.rules.iter() {
             let (args, item) = match (&rule.kind, input) {
                 (RuleKind::Bang, Input::Bang(args)) => (None, args),
@@ -253,25 +285,23 @@ impl MacroDef {
                 (RuleKind::Attr(pattern), Input::Attr(args, item)) => (Some((pattern, args)), item),
                 _ => continue,
             };
-            let mut bindings = Some(Bindings::new());
+            let (mut values, mut fits) = (Vec::new(), true);
             for (pattern, tokens) in args.into_iter().chain([(&rule.pattern, item)]) {
-                let Some(found) = &mut bindings else {
-                    break;
-                };
                 let end = tokens.last().map_or(site.span, |t| t.span.end_of(0));
-                let end = Token::new(TokenKind::Eof, end);
-                match pattern.matches(tokens, (&self.name, &end), site.parse)? {
-                    Outcome::Yes(mut more) => found.append(&mut more),
+                match matcher.run(pattern, tokens, (&self.name, end), site.parse)? {
+                    Outcome::Yes(more) if values.is_empty() => values = more,
+                    Outcome::Yes(more) => values.extend(more),
                     Outcome::No(token, index) => {
                         if farthest.as_ref().is_none_or(|(_, n)| index > *n) {
                             farthest = Some((token, index));
                         }
-                        bindings = None;
+                        fits = false;
+                        break;
                     }
                 }
             }
-            if let Some(bindings) = bindings {
-                return transcribe(self, &rule.template, &bindings, site);
+            if fits {
+                return transcribe(self, &rule.template, &values, site);
             }
         }
         let Some((token, _)) = farthest else {
@@ -333,16 +363,16 @@ fn qualify_macros(template: &mut Vec<TemplateItem>) {
     }
 }
 
-#[derive(Debug, Clone)]
-enum Binding {
-    Single { tokens: Vec<Token>, frag: FragSpec },
-    Seq(Vec<Binding>),
+/// What a metavariable stands for in an invocation.
+enum Binding<'a> {
+    Single {
+        tokens: Cow<'a, [Token]>,
+        frag: FragSpec,
+    },
+    /// Its values in the rounds of a repetition.
+    Seq(Vec<Binding<'a>>),
 }
 
-type Bindings = BTreeMap<String, Binding>;
-
-/// Parse the body of `macro_rules! name { rule1; rule2; ... }` from the tokens
-/// *inside* the outer delimiters.
 /// Parses the rules of a macro at `span`, which `separator` keeps apart.
 pub fn parse_macro_rules_body(
     name: String,
@@ -409,7 +439,7 @@ pub fn parse_macro_rules_body(
             ));
         };
         let (t_slice, next_i) = slice_balanced(tokens, i, t_delim)?;
-        let template = parse_template(t_slice)?;
+        let template = parse_body(t_slice, &kind, &pattern)?;
         i = next_i;
 
         rules.push(MacroRule {
@@ -476,7 +506,7 @@ pub fn parse_decl_macro_single_arm(
     edition: Edition,
 ) -> Result<MacroDef, RustError> {
     let pattern = parse_pattern(matcher_tokens, edition)?;
-    let template = parse_template(template_tokens)?;
+    let template = parse_body(template_tokens, &RuleKind::Bang, &pattern)?;
     Ok(MacroDef {
         id: MacroId::fresh(),
         name,
@@ -590,7 +620,7 @@ fn parse_matcher(tokens: &[Token], edition: Edition) -> Result<Vec<MatcherItem>,
                 continue;
             }
             let name = match &tokens[i].kind {
-                TokenKind::Ident(s) => s.clone(),
+                TokenKind::Ident(s) => s.into(),
                 TokenKind::Kw(k) => String::from(k.as_str()),
                 _ => {
                     return Err(RustError::new(
@@ -691,7 +721,45 @@ fn token_to_rep_kind(kind: &TokenKind) -> Option<RepKind> {
     }
 }
 
-fn parse_template(tokens: &[Token]) -> Result<Vec<TemplateItem>, RustError> {
+/// Parses the body of a rule for `kind` with the pattern `pattern`.
+fn parse_body(
+    tokens: &[Token],
+    kind: &RuleKind,
+    pattern: &Pattern,
+) -> Result<Vec<TemplateItem>, RustError> {
+    match kind {
+        RuleKind::Attr(args) => {
+            let vars = [&args.vars[..], &pattern.vars[..]].concat();
+            parse_template(tokens, &Vars(&vars))
+        }
+        RuleKind::Bang | RuleKind::Derive => parse_template(tokens, &Vars(&pattern.vars)),
+    }
+}
+
+/// Adds the metavariables of the patterns in `items`.
+fn bound_vars(items: &[TemplateItem], vars: &mut Vec<MetaVar>) {
+    for item in items {
+        match item {
+            TemplateItem::MetaVar(var, ..) => vars.extend(var.bound()),
+            TemplateItem::MetaVarExpr { expr, .. } => match expr {
+                MetaVarExpr::Ignore(var) => vars.extend(var.bound()),
+                MetaVarExpr::Concat { args, .. } => {
+                    vars.extend(args.iter().filter_map(|arg| match arg {
+                        ConcatArg::MetaVar(var, _) => var.bound(),
+                        _ => None,
+                    }));
+                }
+                _ => {}
+            },
+            TemplateItem::Group(_, _, items) | TemplateItem::Repeat { items, .. } => {
+                bound_vars(items, vars);
+            }
+            TemplateItem::Token(_) => {}
+        }
+    }
+}
+
+fn parse_template(tokens: &[Token], vars: &Vars<'_>) -> Result<Vec<TemplateItem>, RustError> {
     let mut items = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
@@ -710,7 +778,7 @@ fn parse_template(tokens: &[Token]) -> Result<Vec<TemplateItem>, RustError> {
             }
             if tokens[i].kind == TokenKind::LParen {
                 let (inner, next_i) = slice_balanced(tokens, i, Delim::Paren)?;
-                let sub = parse_template(inner)?;
+                let sub = parse_template(inner, vars)?;
                 i = next_i;
                 if i >= tokens.len() {
                     return Err(RustError::new(
@@ -742,8 +810,11 @@ fn parse_template(tokens: &[Token]) -> Result<Vec<TemplateItem>, RustError> {
                     i += 1;
                     (Some(sep_tok), k)
                 };
+                let mut repeated = Vec::new();
+                bound_vars(&sub, &mut repeated);
                 items.push(TemplateItem::Repeat {
                     items: sub,
+                    vars: repeated,
                     sep,
                     kind,
                     span: dspan,
@@ -753,7 +824,7 @@ fn parse_template(tokens: &[Token]) -> Result<Vec<TemplateItem>, RustError> {
             if tokens[i].kind == TokenKind::LBrace {
                 let (inner, next_i) = slice_balanced(tokens, i, Delim::Brace)?;
                 let mspan = dspan.merge(tokens[next_i - 1].span);
-                let expr = parse_metavar_expr(inner, mspan)?;
+                let expr = parse_metavar_expr(inner, mspan, vars)?;
                 items.push(TemplateItem::MetaVarExpr {
                     expr,
                     raw: inner.to_vec(),
@@ -763,7 +834,7 @@ fn parse_template(tokens: &[Token]) -> Result<Vec<TemplateItem>, RustError> {
                 continue;
             }
             let (name, raw_kind) = match &tokens[i].kind {
-                TokenKind::Ident(s) => (s.clone(), tokens[i].kind.clone()),
+                TokenKind::Ident(s) => (String::from(s), tokens[i].kind.clone()),
                 TokenKind::Kw(Kw::Crate) => {
                     let kind = TokenKind::Kw(Kw::DollarCrate);
                     let krate = tokens[i].clone();
@@ -782,7 +853,7 @@ fn parse_template(tokens: &[Token]) -> Result<Vec<TemplateItem>, RustError> {
             };
             let mspan = dspan.merge(tokens[i].span);
             i += 1;
-            items.push(TemplateItem::MetaVar(name, raw_kind, mspan));
+            items.push(TemplateItem::MetaVar(vars.named(name), raw_kind, mspan));
             continue;
         }
         if let Some(delim) = tokens[i].kind.is_open_delim() {
@@ -792,7 +863,7 @@ fn parse_template(tokens: &[Token]) -> Result<Vec<TemplateItem>, RustError> {
             items.push(TemplateItem::Group(
                 delim,
                 (tokens[i].is_joint, ends_joint),
-                parse_template(inner)?,
+                parse_template(inner, vars)?,
             ));
             i = next_i;
             continue;
@@ -816,7 +887,7 @@ fn parse_metavar_name_arg(tokens: &[Token], span: Span) -> Result<(String, usize
         ));
     }
     let name = match &tokens[pos].kind {
-        TokenKind::Ident(s) => s.clone(),
+        TokenKind::Ident(s) => s.into(),
         TokenKind::Kw(k) => String::from(k.as_str()),
         _ => {
             return Err(RustError::new(
@@ -829,7 +900,11 @@ fn parse_metavar_name_arg(tokens: &[Token], span: Span) -> Result<(String, usize
     Ok((name, pos + 1))
 }
 
-fn parse_metavar_expr(inner: &[Token], span: Span) -> Result<MetaVarExpr, RustError> {
+fn parse_metavar_expr(
+    inner: &[Token],
+    span: Span,
+    vars: &Vars<'_>,
+) -> Result<MetaVarExpr, RustError> {
     if inner.len() < 2 {
         return Err(RustError::new(
             Phase::Macro,
@@ -876,7 +951,7 @@ fn parse_metavar_expr(inner: &[Token], span: Span) -> Result<MetaVarExpr, RustEr
                     "unexpected trailing tokens in `${ignore(...)}`",
                 ));
             }
-            Ok(MetaVarExpr::Ignore(name))
+            Ok(MetaVarExpr::Ignore(vars.named(name)))
         }
         "index" | "len" => {
             let depth = if args_toks.is_empty() {
@@ -888,7 +963,7 @@ fn parse_metavar_expr(inner: &[Token], span: Span) -> Result<MetaVarExpr, RustEr
                         value,
                         suffix: None,
                         ..
-                    } => *value as usize,
+                    } => value.get() as usize,
                     _ => {
                         return Err(RustError::new(
                             Phase::Macro,
@@ -928,7 +1003,7 @@ fn parse_metavar_expr(inner: &[Token], span: Span) -> Result<MetaVarExpr, RustEr
                             suffix: None,
                             ..
                         } => {
-                            depth = Some(*value as usize);
+                            depth = Some(value.get() as usize);
                             pos += 1;
                         }
                         _ => {
@@ -951,7 +1026,7 @@ fn parse_metavar_expr(inner: &[Token], span: Span) -> Result<MetaVarExpr, RustEr
                     "unexpected trailing tokens in `${count(...)}`",
                 ));
             }
-            Ok(MetaVarExpr::Count(name, depth))
+            Ok(MetaVarExpr::Count(vars.named(name), depth))
         }
         "concat" | "concat_str" => {
             let mut args = Vec::new();
@@ -968,8 +1043,8 @@ fn parse_metavar_expr(inner: &[Token], span: Span) -> Result<MetaVarExpr, RustEr
                         ));
                     }
                     let name = match &args_toks[pos].kind {
-                        TokenKind::Ident(s) => s.clone(),
-                        TokenKind::Kw(k) => String::from(k.as_str()),
+                        TokenKind::Ident(s) => vars.named(s),
+                        TokenKind::Kw(k) => vars.named(k.as_str()),
                         _ => {
                             return Err(RustError::new(
                                 Phase::Macro,
@@ -984,10 +1059,10 @@ fn parse_metavar_expr(inner: &[Token], span: Span) -> Result<MetaVarExpr, RustEr
                 } else {
                     let tok = &args_toks[pos];
                     let a = match &tok.kind {
-                        TokenKind::Ident(s) => ConcatArg::Ident(s.clone()),
+                        TokenKind::Ident(s) => ConcatArg::Ident(s.into()),
                         TokenKind::Kw(k) => ConcatArg::Ident(String::from(k.as_str())),
                         TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => {
-                            ConcatArg::Literal(s.clone())
+                            ConcatArg::Literal(s.into())
                         }
                         TokenKind::CharLit(c) => ConcatArg::Literal(format!("{c}")),
                         TokenKind::IntLit { suffix: None, .. } => {

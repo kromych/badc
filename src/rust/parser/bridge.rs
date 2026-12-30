@@ -16,7 +16,7 @@ use crate::rust::hygiene::{Context, Expansion, MacroId};
 use crate::rust::lexer;
 use crate::rust::lexer::in_nfc;
 use crate::rust::span::{Edition, Span};
-use crate::rust::token::{FragGroup, Kw, Token, TokenKind};
+use crate::rust::token::{FloatLit, FragGroup, Kw, Token, TokenKind};
 
 /// The messages of the program, in the order of their numbers.
 const MESSAGES: [(&str, Message); 21] = [
@@ -335,22 +335,22 @@ impl<'p, 'a> Exchange<'p, 'a> {
         let of = |expr: &Expr| {
             let kind = match &expr.kind {
                 ExprKind::IntLit { value, suffix } => TokenKind::IntLit {
-                    value: value.get(),
+                    value: value.get().into(),
                     suffix: *suffix,
                     is_plain: true,
                 },
-                ExprKind::FloatLit(lit) => TokenKind::FloatLit {
+                ExprKind::FloatLit(lit) => TokenKind::FloatLit(Box::new(FloatLit {
                     value: lit.value,
                     suffix: lit.suffix,
                     raw: lit.raw.clone(),
-                },
+                })),
                 ExprKind::BoolLit(true) => TokenKind::Kw(Kw::True),
                 ExprKind::BoolLit(false) => TokenKind::Kw(Kw::False),
                 ExprKind::CharLit(c) => TokenKind::CharLit(*c),
                 ExprKind::ByteLit(b) => TokenKind::ByteLit(*b),
-                ExprKind::StrLit(text) => TokenKind::StrLit(text.clone()),
-                ExprKind::ByteStrLit(bytes) => TokenKind::ByteStrLit(bytes.clone()),
-                ExprKind::CStrLit(bytes) => TokenKind::CStrLit(bytes.clone()),
+                ExprKind::StrLit(text) => TokenKind::StrLit(text.as_str().into()),
+                ExprKind::ByteStrLit(bytes) => TokenKind::ByteStrLit(bytes.as_slice().into()),
+                ExprKind::CStrLit(bytes) => TokenKind::CStrLit(bytes.as_slice().into()),
                 _ => return None,
             };
             Some(Token::new(kind, expr.span))

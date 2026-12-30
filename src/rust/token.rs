@@ -1,12 +1,13 @@
 //! Rust token definitions for parsing and declarative macro expansion.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
-use alloc::vec::Vec;
 
 use super::hygiene::Context;
 use super::span::{Edition, Span};
+use super::text::Text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kw {
@@ -220,34 +221,62 @@ impl FragGroup {
     }
 }
 
+/// The value of an integer literal, in the size of two words without the alignment of `u128`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Wide([u64; 2]);
+
+impl Wide {
+    pub fn get(self) -> u128 {
+        u128::from(self.0[0]) | u128::from(self.0[1]) << 64
+    }
+}
+
+impl From<u128> for Wide {
+    fn from(value: u128) -> Self {
+        Self([value as u64, (value >> 64) as u64])
+    }
+}
+
+impl core::fmt::Debug for Wide {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.get().fmt(f)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FloatLit {
+    pub value: f64,
+    pub suffix: Option<FloatSuffix>,
+    pub raw: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InvalidLit {
+    pub text: String,
+    /// Why it is no expression.
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     Kw(Kw),
-    Ident(String),
-    Lifetime(String),
+    Ident(Text),
+    Lifetime(Text),
     IntLit {
-        value: u128,
+        value: Wide,
         suffix: Option<IntSuffix>,
         /// Written in decimal digits alone, as the name of a field is.
         is_plain: bool,
     },
-    FloatLit {
-        value: f64,
-        suffix: Option<FloatSuffix>,
-        raw: String,
-    },
+    FloatLit(Box<FloatLit>),
     /// A literal with a suffix that no expression has. A macro can take it.
-    InvalidLit {
-        text: String,
-        /// Why it is no expression.
-        reason: String,
-    },
+    InvalidLit(Box<InvalidLit>),
     CharLit(char),
     ByteLit(u8),
-    StrLit(String),
-    RawStrLit(String, u8),
-    ByteStrLit(Vec<u8>),
-    CStrLit(Vec<u8>),
+    StrLit(Text),
+    RawStrLit(Text, u8),
+    ByteStrLit(Rc<[u8]>),
+    CStrLit(Rc<[u8]>),
 
     LParen,
     RParen,
@@ -321,11 +350,15 @@ pub struct Token {
     pub is_raw: bool,
     /// Nothing separates the token from the next one.
     pub is_joint: bool,
-    /// The text of a literal that is not the one which `kind` alone gives.
+    /// The text of a literal, unless it is plainly the one which `kind` alone gives.
     pub spelling: Option<Rc<String>>,
     /// The macro expansions that made the token.
     pub context: Context,
 }
+
+// Macros copy tokens all the time.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Token>() == 48);
 
 impl Token {
     pub fn new(kind: TokenKind, span: Span) -> Self {
@@ -366,7 +399,7 @@ impl Token {
             TokenKind::Kw(Kw::DollarCrate) => "reserved identifier ",
             TokenKind::Kw(_) => "keyword ",
             TokenKind::Ident(_) if self.name().is_some() => "",
-            TokenKind::Ident(name) => match name.as_str() {
+            TokenKind::Ident(name) => match &**name {
                 "_" => "reserved identifier ",
                 "async" | "await" | "dyn" => "keyword ",
                 _ => "reserved keyword ",
@@ -452,8 +485,8 @@ impl TokenKind {
     /// Whether the token is a literal of a number, which can follow a minus sign.
     pub fn is_number(&self) -> bool {
         match self {
-            Self::IntLit { .. } | Self::FloatLit { .. } => true,
-            Self::InvalidLit { text, .. } => text.starts_with(|c: char| c.is_ascii_digit()),
+            Self::IntLit { .. } | Self::FloatLit(_) => true,
+            Self::InvalidLit(lit) => lit.text.starts_with(|c: char| c.is_ascii_digit()),
             _ => false,
         }
     }
@@ -469,14 +502,14 @@ impl TokenKind {
         matches!(
             self,
             Self::IntLit { .. }
-                | Self::FloatLit { .. }
+                | Self::FloatLit(_)
                 | Self::CharLit(_)
                 | Self::ByteLit(_)
                 | Self::StrLit(_)
                 | Self::RawStrLit(_, _)
                 | Self::ByteStrLit(_)
                 | Self::CStrLit(_)
-                | Self::InvalidLit { .. }
+                | Self::InvalidLit(_)
                 | Self::Ident(_)
                 | Self::Lifetime(_)
                 | Self::ColonColon
@@ -523,8 +556,8 @@ impl TokenKind {
         matches!(
             self,
             Self::IntLit { .. }
-                | Self::FloatLit { .. }
-                | Self::InvalidLit { .. }
+                | Self::FloatLit(_)
+                | Self::InvalidLit(_)
                 | Self::CharLit(_)
                 | Self::ByteLit(_)
                 | Self::StrLit(_)
@@ -561,12 +594,13 @@ impl TokenKind {
     pub fn to_source_string(&self) -> String {
         match self {
             TokenKind::Kw(k) => String::from(k.as_str()),
-            TokenKind::Ident(s) => s.clone(),
+            TokenKind::Ident(s) => String::from(s),
             TokenKind::Lifetime(s) => format!("'{s}"),
             TokenKind::IntLit { value, suffix, .. } => {
-                format!("{value}{}", suffix.map_or("", IntSuffix::name))
+                format!("{}{}", value.get(), suffix.map_or("", IntSuffix::name))
             }
-            TokenKind::FloatLit { value, suffix, raw } => {
+            TokenKind::FloatLit(lit) => {
+                let FloatLit { value, suffix, raw } = &**lit;
                 let s = if raw.is_empty() {
                     format!("{value}")
                 } else {
@@ -577,7 +611,7 @@ impl TokenKind {
                     None => s,
                 }
             }
-            TokenKind::InvalidLit { text, .. } => text.clone(),
+            TokenKind::InvalidLit(lit) => lit.text.clone(),
             TokenKind::CharLit(c) => format!("{c:?}"),
             TokenKind::ByteLit(b) => {
                 let mut out = String::from("b'");
@@ -601,7 +635,7 @@ impl TokenKind {
             }
             TokenKind::ByteStrLit(bytes) => {
                 let mut out = String::from("b\"");
-                for &b in bytes {
+                for &b in bytes.iter() {
                     match b {
                         b'\\' => out.push_str("\\\\"),
                         b'"' => out.push_str("\\\""),
@@ -618,7 +652,7 @@ impl TokenKind {
             }
             TokenKind::CStrLit(bytes) => {
                 let mut out = String::from("c\"");
-                for &b in bytes {
+                for &b in bytes.iter() {
                     match b {
                         b'\\' => out.push_str("\\\\"),
                         b'"' => out.push_str("\\\""),

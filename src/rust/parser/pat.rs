@@ -14,7 +14,7 @@ use crate::rust::builtin_attrs::Form;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::Context;
 use crate::rust::span::{Edition, Span};
-use crate::rust::token::{FragGroup, Kw, Token, TokenKind};
+use crate::rust::token::{FloatLit, FragGroup, Kw, Token, TokenKind};
 
 /// An element of a tuple or slice pattern.
 pub(super) enum PatElem {
@@ -302,7 +302,7 @@ impl<'a> Parser<'a> {
         match &self.cur().kind {
             TokenKind::Ident(name) => name != "_",
             TokenKind::IntLit { .. }
-            | TokenKind::FloatLit { .. }
+            | TokenKind::FloatLit(_)
             | TokenKind::CharLit(_)
             | TokenKind::ByteLit(_)
             | TokenKind::StrLit(_)
@@ -501,9 +501,7 @@ impl<'a> Parser<'a> {
         let neg = if self.at(&TokenKind::Minus)
             && matches!(
                 self.peek(1).kind,
-                TokenKind::IntLit { .. }
-                    | TokenKind::FloatLit { .. }
-                    | TokenKind::InvalidLit { .. }
+                TokenKind::IntLit { .. } | TokenKind::FloatLit(_) | TokenKind::InvalidLit(_)
             ) {
             self.advance();
             true
@@ -513,10 +511,12 @@ impl<'a> Parser<'a> {
         let pat = match self.cur().kind.clone() {
             TokenKind::IntLit { value, suffix, .. } => {
                 self.advance();
+                let value = value.get();
                 LitPat::Int { neg, value, suffix }
             }
-            TokenKind::FloatLit { value, suffix, raw } => {
+            TokenKind::FloatLit(lit) => {
                 self.advance();
+                let FloatLit { value, suffix, raw } = *lit;
                 let lit = Box::new(FloatLitExpr { value, suffix, raw });
                 LitPat::Float { neg, lit }
             }
@@ -538,15 +538,15 @@ impl<'a> Parser<'a> {
             }
             TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) if !neg => {
                 self.advance();
-                LitPat::Str(s)
+                LitPat::Str(String::from(&s))
             }
             TokenKind::ByteStrLit(b) if !neg => {
                 self.advance();
-                LitPat::ByteStr(b)
+                LitPat::ByteStr(b.to_vec())
             }
-            TokenKind::InvalidLit { reason, .. } => {
+            TokenKind::InvalidLit(lit) => {
                 self.advance();
-                LitPat::Invalid(reason)
+                LitPat::Invalid(lit.reason)
             }
             _ => return Ok(None),
         };

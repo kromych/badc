@@ -170,7 +170,7 @@ impl MetaItem {
         loop {
             let token = cursor.cur();
             path.push(match &token.kind {
-                TokenKind::Ident(name) => name.clone(),
+                TokenKind::Ident(name) => String::from(name),
                 TokenKind::Kw(kw) => String::from(kw.as_str()),
                 _ => return Err(token.span),
             });
@@ -205,11 +205,11 @@ impl Meta {
 /// The value of a token that is a literal.
 pub fn literal(token: &Token) -> Option<MetaValue> {
     Some(match &token.kind {
-        TokenKind::StrLit(text) | TokenKind::RawStrLit(text, _) => MetaValue::Str(text.clone()),
-        TokenKind::IntLit { value, .. } => MetaValue::Int(*value),
+        TokenKind::StrLit(text) | TokenKind::RawStrLit(text, _) => MetaValue::Str(text.into()),
+        TokenKind::IntLit { value, .. } => MetaValue::Int(value.get()),
         TokenKind::Kw(Kw::True) => MetaValue::Bool(true),
         TokenKind::Kw(Kw::False) => MetaValue::Bool(false),
-        TokenKind::FloatLit { .. }
+        TokenKind::FloatLit(_)
         | TokenKind::CharLit(_)
         | TokenKind::ByteLit(_)
         | TokenKind::ByteStrLit(_)

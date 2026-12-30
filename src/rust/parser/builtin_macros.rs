@@ -248,7 +248,7 @@ impl Parser<'_> {
                     let message = format!("expected the name of a field, found {found}");
                     return Err(RustError::new(Phase::Macro, token.span, message));
                 };
-                fields.push((FieldName::Named(name), token.span));
+                fields.push((FieldName::Named(String::from(&name)), token.span));
             }
             if !is_dot_last && !sub.eat(&TokenKind::Dot) {
                 break;

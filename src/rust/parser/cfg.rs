@@ -36,7 +36,7 @@ pub fn cfg_name(text: &str) -> Option<String> {
     };
     let is_whole = matches!(end.kind, TokenKind::Eof);
     match &name.kind {
-        TokenKind::Ident(name) if is_whole => Some(name.clone()),
+        TokenKind::Ident(name) if is_whole => Some(name.into()),
         TokenKind::Kw(kw) if is_whole && !kw.is_path_root() => Some(String::from(kw.as_str())),
         _ => None,
     }

@@ -320,7 +320,7 @@ impl Scan<'_> {
             };
             let metas: Vec<Meta> = attr.args.metas().collect();
             let name = match (kind, metas.first()) {
-                (MacroKind::Derive, Some(meta)) => &meta.path[0],
+                (MacroKind::Derive, Some(meta)) => meta.path[0].as_str(),
                 (MacroKind::Derive, None) => continue,
                 _ => function,
             };
@@ -330,7 +330,7 @@ impl Scan<'_> {
             let mac = MacroRef::Proc(Rc::new(ProcMacro {
                 krate: String::from(krate),
                 edition: self.env.part.edition,
-                function: function.clone(),
+                function: function.into(),
                 kind,
                 helpers: helpers.unwrap_or_default(),
                 allowed: allowed_by(attrs),

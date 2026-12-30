@@ -61,10 +61,10 @@ impl Quoted {
         Ok(match (self, hashes) {
             (Self::Char, _) => TokenKind::CharLit(text.char()?),
             (Self::Byte, _) => TokenKind::ByteLit(text.char()? as u8),
-            (Self::Str, Hashes::NotRaw) => TokenKind::StrLit(text.string()?),
-            (Self::Str, Hashes::Raw(count)) => TokenKind::RawStrLit(text.string()?, count),
-            (Self::ByteStr, _) => TokenKind::ByteStrLit(text.bytes()?),
-            (Self::CStr, _) => TokenKind::CStrLit(text.bytes()?),
+            (Self::Str, Hashes::NotRaw) => TokenKind::StrLit(text.string()?.into()),
+            (Self::Str, Hashes::Raw(count)) => TokenKind::RawStrLit(text.string()?.into(), count),
+            (Self::ByteStr, _) => TokenKind::ByteStrLit(text.bytes()?.into()),
+            (Self::CStr, _) => TokenKind::CStrLit(text.bytes()?.into()),
         })
     }
 

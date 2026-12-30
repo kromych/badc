@@ -27,6 +27,7 @@ pub mod process;
 pub mod sema;
 pub mod span;
 mod target_features;
+pub mod text;
 pub mod token;
 pub mod types;
 mod unstable;

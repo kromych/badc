@@ -82,17 +82,32 @@ impl Sema {
         Some(TypedComptime::new(dst, bits))
     }
 
-    pub(super) fn int_from_ptr_type(&mut self, ty: TypeId) -> TypeId {
-        match self.types.get(ty) {
-            TypeKind::Vector(v) => self.types.intern_vector(v.len, TypeId::USIZE),
-            _ => TypeId::USIZE,
+    /// The type of `@intFromPtr` for the operand of type `ty` at `at`; `None`
+    /// after an error.
+    pub(super) fn int_from_ptr_type(
+        &mut self,
+        file: FileId,
+        at: Span,
+        ty: TypeId,
+    ) -> Option<TypeId> {
+        let (lane, len) = match self.types.get(ty) {
+            TypeKind::Vector(v) => (v.child, Some(v.len)),
+            _ => (ty, None),
+        };
+        if !self.types.is_address(lane) {
+            let found = self.types.type_name(lane);
+            self.err(file, at, format!("expected pointer, found `{found}`"));
+            return None;
         }
+        Some(match len {
+            Some(len) => self.types.intern_vector(len, TypeId::USIZE),
+            None => TypeId::USIZE,
+        })
     }
 
-    /// Only integer addresses are known at comptime. An absent optional
-    /// pointer has address zero.
-    pub(super) fn int_from_ptr(&mut self, val: TypedComptime) -> Option<TypedComptime> {
-        let ty = self.int_from_ptr_type(val.ty);
+    /// `val` as the address of type `ty`. Only integer addresses are known at
+    /// comptime. An absent optional pointer has address zero.
+    pub(super) fn int_from_ptr(&self, val: TypedComptime, ty: TypeId) -> Option<TypedComptime> {
         let address = |v| {
             let addr = match v {
                 ComptimeVal::Optional(Some(p)) => *p,
@@ -1324,7 +1339,9 @@ impl Sema {
             }
             "intFromPtr" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                self.int_from_ptr(val)
+                let at = self.expr_span(file, args[0]);
+                let ty = self.int_from_ptr_type(file, at, val.ty)?;
+                self.int_from_ptr(val, ty)
             }
             "addWithOverflow" | "subWithOverflow" | "mulWithOverflow" => {
                 let &[lhs, rhs] = args else { return None };

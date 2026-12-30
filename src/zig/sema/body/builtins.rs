@@ -432,15 +432,18 @@ impl<'a> FnAnalyzer<'a> {
             }
             "intFromPtr" => {
                 let v = self.check_expr(args[0], None);
+                let at = self.expr_span(args[0]);
+                let Some(ty) = self.sema.int_from_ptr_type(self.file, at, v.ty) else {
+                    return self.void_expr(span);
+                };
                 if let Some(ptr) = self.initializer_value(&v)
-                    && let Some(addr) = self.sema.int_from_ptr(ptr)
+                    && let Some(addr) = self.sema.int_from_ptr(ptr, ty)
                     && !addr.val.holds_runtime()
                 {
                     // Retain the cast's null and alignment checks and the
                     // effects of computing the pointer.
                     return super::after_effects(v, self.folded_operand(addr, span));
                 }
-                let ty = self.sema.int_from_ptr_type(v.ty);
                 HirExpr {
                     kind: HirExprKind::Cast {
                         kind: HirCastKind::PtrToInt,

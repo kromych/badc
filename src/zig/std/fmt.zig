@@ -1951,7 +1951,7 @@ pub const fmt = struct {
                 const n = try joinOut(out, @typeName(p.child), "@");
                 return n + try formatPadded(out[n..], "x", "", addr);
             },
-            .optional => |o| if (@typeInfo(o.child) == .pointer) {
+            .optional => |o| if (@typeInfo(o.child) == .pointer and @typeInfo(o.child).pointer.size != .slice) {
                 const addr: usize = if (val) |p| @intFromPtr(p) else 0;
                 const n = try joinOut(out, @typeName(o.child), "@");
                 return n + try formatPadded(out[n..], "x", "", addr);

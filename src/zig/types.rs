@@ -1452,6 +1452,19 @@ impl TypeTable {
         }
     }
 
+    /// Whether a value of type `ty` is one address, as Zig's
+    /// `isPtrAtRuntime`: a slice and an optional with a flag are not.
+    pub fn is_address(&self, ty: TypeId) -> bool {
+        match self.get(ty) {
+            TypeKind::Pointer(p) => p.size != PtrSize::Slice,
+            TypeKind::Optional(child) => {
+                matches!(self.get(*child), TypeKind::Pointer(p) if p.size != PtrSize::Slice)
+                    && self.optional_null_is_zero(*child)
+            }
+            _ => false,
+        }
+    }
+
     /// Byte offset of the `is_some` flag inside a non-null-ptr `Optional(child)`.
     pub fn optional_flag_offset(&self, child: TypeId) -> u64 {
         self.size_of(child)

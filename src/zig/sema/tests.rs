@@ -62,6 +62,29 @@ fn copies_of_a_list_share_it_until_a_write() {
     assert_eq!(Elems::of(Shared::from(vec![7u8])).part(3, 9).len(), 0);
 }
 
+/// `@intFromPtr` takes what is one address at run time, as Zig's
+/// `isPtrAtRuntime` has it.
+#[test]
+fn int_from_ptr_takes_an_address() {
+    let program = |ty| format!("export fn f(x: *const {ty}) usize {{ return @intFromPtr(x.*); }}");
+    for ty in ["[]u8", "?[]u8", "?[*c]u8", "?*allowzero u8", "u32", "?u32"] {
+        let errors = analyze_source(&program(ty)).unwrap_err();
+        let message = format!("expected pointer, found `{ty}`");
+        assert_eq!(errors[0].message, message);
+    }
+    for ty in [
+        "*u8",
+        "?*u8",
+        "[*]u8",
+        "?[*]u8",
+        "[*c]u8",
+        "*allowzero u8",
+        "?*const fn () void",
+    ] {
+        assert!(analyze_source(&program(ty)).is_ok(), "{ty}");
+    }
+}
+
 #[test]
 fn binary_errors_name_the_operator_at_runtime_and_comptime() {
     for (src, op, message) in [

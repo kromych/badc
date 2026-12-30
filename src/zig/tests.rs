@@ -13845,6 +13845,13 @@ pub fn main() u8 {
     r += check("{} {d:.2} {e} {}", .{ 1.5, 2.0, 1.5, 1e-7 }, "1.5 2.00 1.5e0 0.0000001");
     r += check("{d:^5}|{x}|{any:2}", .{ 7, "hi", [2]u8{ 1, 2 } }, "  7  |6869|{  1,  2 }");
     r += check("{} {} {any}", .{ u8, {}, error.Oops }, "u8 void error.Oops");
+    var text: ?[]const u8 = "ab";
+    var z: ?[*:0]const u8 = "cd";
+    var e: anyerror![]const u8 = "ef";
+    _ = .{ &text, &z, &e };
+    r += check("{?s} {?s} {!s} {any}", .{ text, z, e, text }, "ab cd ef { 97, 98 }");
+    text = null;
+    r += check("{?s} {any}", .{ text, text }, "null null");
     return r;
 }
 "#,

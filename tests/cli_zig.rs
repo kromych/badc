@@ -584,6 +584,49 @@ _ = S{ .a = note(1), .b = dead() }; | two(note(1), while (true) {}) | defer at =
     }
 }
 
+/// What a program prints arrives whole on stdout and stderr, however long it
+/// is, and a log message names its level and scope.
+#[test]
+fn zig_prints_long_texts_and_log_messages() {
+    let src = r#"const std = @import("std");
+pub fn main() !void {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const long: [100000]u8 = @splat('a');
+    var stdout = std.Io.File.stdout().writerStreaming(io, &.{});
+    try stdout.interface.print("[{s}]\n", .{&long});
+    var buffer: [100]u8 = undefined;
+    var buffered = std.Io.File.stdout().writer(io, &buffer);
+    for (0..30) |i| try buffered.interface.print("{d:0>5}", .{i});
+    try buffered.interface.flush();
+    std.debug.print("[{s:*>100005}]\n", .{&long});
+    std.log.info("{d} of {d}", .{ 1, 2 });
+    std.log.scoped(.net).warn("{s}", .{"slow"});
+    std.log.err("{t}", .{error.Bad});
+    std.log.debug("not in a release", .{});
+}
+"#;
+    let dir = TempDir::new("badc-cli-zig-print");
+    let path = dir.join("print.zig");
+    std::fs::write(&path, src).unwrap();
+    let long = "a".repeat(100000);
+    let numbers: String = (0..30).map(|i| format!("{i:05}")).collect();
+    for (level, last) in [("-O0", "debug: not in a release\n"), ("-O", "")] {
+        let exe = exe_path(&dir, "print");
+        let mut build = badc();
+        build.arg(level).arg(&path).arg("-o").arg(&exe);
+        assert!(build.status().expect("run badc").success());
+        let out = Command::new(&exe).output().expect("run the program");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("[{long}]\n{numbers}"),
+            "{level}"
+        );
+        let log = "info: 1 of 2\nwarning(net): slow\nerror: Bad\n";
+        let want = format!("[*****{long}]\n{log}{last}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), want, "{level}");
+    }
+}
+
 /// `write` may take a part of the bytes: the rest follows. The program has a
 /// `write` of its own that takes seven at a time.
 #[cfg(unix)]

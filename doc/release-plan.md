@@ -23,9 +23,10 @@ issues that 0.7.0 leaves open.
 * **Generated code.** Prioritize [integer live-range splitting](https://github.com/kromych/badc/issues/364)
   and [shared scratch-register rules](https://github.com/kromych/badc/issues/2287).
   Report compile throughput, peak memory, code size, and run time separately.
-* **Rust.** Vector functions on every instruction set that the processor has,
-  the lints, and the unstable features that the frontend's
-  [README](../src/rust/README.md) lists as missing.
+* **Rust.** Checks of functions [on several threads, or from the
+  cache](https://github.com/kromych/badc/issues/3675), vector functions on every
+  instruction set that the processor has, the lints, and the unstable features
+  that the frontend's [README](../src/rust/README.md) lists as missing.
 * **Build and tests.** Review the packaging and build costs of the compiler
   crates. Pilot change-based test selection alongside the full gate and record
   missed failures as well as time saved. Defer promoting prebuilt release

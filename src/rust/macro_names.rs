@@ -493,7 +493,7 @@ impl TextScope {
     }
 
     /// The macros `name`, the latest first, with the modules of their definitions.
-    fn definitions(&self, name: &str) -> impl Iterator<Item = (Rc<MacroDef>, ModId)> {
+    pub(super) fn definitions(&self, name: &str) -> impl Iterator<Item = (Rc<MacroDef>, ModId)> {
         self.links().filter_map(move |link| match &link.entry {
             TextEntry::Def(def, module) if def.name == name => Some((Rc::clone(def), *module)),
             _ => None,
@@ -593,6 +593,20 @@ impl TextScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ModId(u32);
 
+impl ModId {
+    /// The root of the crate to compile.
+    pub const OWN: Self = Self(0);
+
+    /// The number of it from `first` on.
+    pub(super) fn after(self, first: Self) -> u32 {
+        self.0 - first.0
+    }
+
+    pub(super) fn nth_after(self, n: u32) -> Self {
+        Self(self.0 + n)
+    }
+}
+
 /// What is wrong with the import of a macro.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MacroImport {
@@ -624,15 +638,26 @@ impl MacroImports {
 
     pub fn extend(&mut self, other: Self) {
         self.known.extend(other.known);
+        self.missing.extend(other.missing);
+    }
+
+    /// Those at the positions for which `is_there` holds.
+    pub(super) fn part(&self, is_there: impl Fn(u32) -> bool) -> Self {
+        let known = self.known.iter();
+        let known = known.filter(|((span, _), _)| is_there(span.start()));
+        Self {
+            known: known.map(|(key, import)| (key.clone(), *import)).collect(),
+            missing: Vec::new(),
+        }
     }
 }
 
 #[derive(Debug, Clone)]
-struct Import {
-    path: UsePath,
-    binds: Binds,
-    decl: Decl,
-    text: TextScope,
+pub(super) struct Import {
+    pub path: UsePath,
+    pub binds: Binds,
+    pub decl: Decl,
+    pub text: TextScope,
 }
 
 impl Import {
@@ -642,32 +667,32 @@ impl Import {
 }
 
 #[derive(Debug, Default)]
-struct Module {
-    parent: Option<ModId>,
-    name: String,
-    decl: Decl,
+pub(super) struct Module {
+    pub parent: Option<ModId>,
+    pub name: String,
+    pub decl: Decl,
     /// Whether this is the scope of a block, whose names shadow those around it.
-    is_block: bool,
-    children: BTreeMap<String, ModId>,
+    pub is_block: bool,
+    pub children: BTreeMap<String, ModId>,
     /// The names of the other items that are declared here, which are no macros.
-    items: BTreeSet<String>,
-    macros: BTreeMap<String, Vec<(MacroRef, Decl)>>,
-    imports: Vec<Import>,
+    pub items: BTreeSet<String>,
+    pub macros: BTreeMap<String, Vec<(MacroRef, Decl)>>,
+    pub imports: Vec<Import>,
     /// For a crate root: `#[macro_use]` crates, each with the names it lists, if any.
-    macro_use: Vec<(Vec<String>, Option<Vec<SpannedName>>)>,
+    pub macro_use: Vec<(Vec<String>, Option<Vec<SpannedName>>)>,
     /// For a crate root: names of other crates that differ from their keys in `crates`.
-    externs: BTreeMap<String, String>,
+    pub externs: BTreeMap<String, String>,
     /// For a crate root: whether `externs` has all names of other crates.
-    knows_externs: bool,
+    pub knows_externs: bool,
     /// For a crate root: the names of the crate in itself, by `extern crate self as name;`.
-    self_names: BTreeSet<String>,
+    pub self_names: BTreeSet<String>,
     /// For a crate root: whether the crate is the standard library.
-    is_std: bool,
+    pub is_std: bool,
     /// For a crate root: whether the crate has `core` in place of `std`.
-    is_no_std: bool,
+    pub is_no_std: bool,
     /// Whether the crates and the macros of the preludes are not in scope here and in the modules
     /// inside, except for some of the language (Reference, `names.preludes.no_implicit_prelude`).
-    has_no_prelude: bool,
+    pub has_no_prelude: bool,
 }
 
 /// What precedes the last segment of a path.
@@ -756,9 +781,11 @@ impl Search {
 }
 
 /// The modules of the loaded crates with the macros each declares or imports.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct MacroNames {
+    /// The first one is the root of the crate to compile.
     modules: Vec<Module>,
+    /// The roots of the other crates, and names that others have for the crate to compile.
     crates: BTreeMap<String, ModId>,
     /// The macros of the standard library that are defined by rules.
     std_rules: BTreeMap<String, Rc<MacroDef>>,
@@ -768,6 +795,19 @@ pub struct MacroNames {
     pub has_crate_names: bool,
     /// The macros of a crate have tokens with contexts, so all crates share the table.
     pub contexts: Rc<RefCell<Contexts>>,
+}
+
+impl Default for MacroNames {
+    fn default() -> Self {
+        Self {
+            modules: alloc::vec![Module::default()],
+            crates: BTreeMap::new(),
+            std_rules: BTreeMap::new(),
+            shadowed: BTreeSet::new(),
+            has_crate_names: false,
+            contexts: Rc::default(),
+        }
+    }
 }
 
 impl MacroNames {
@@ -804,6 +844,37 @@ impl MacroNames {
         &mut self.modules[m.0 as usize]
     }
 
+    /// The next module that is added.
+    pub(super) fn next_module(&self) -> ModId {
+        ModId(self.modules.len() as u32)
+    }
+
+    pub(super) fn modules_since(&self, first: ModId) -> &[Module] {
+        &self.modules[first.0 as usize..]
+    }
+
+    /// Adds the crate `key` with these modules, of which the first one is its root.
+    pub(super) fn add_crate(&mut self, key: &str, modules: Vec<Module>) {
+        self.crates.insert(String::from(key), self.next_module());
+        for module in &modules {
+            for name in module.macros.keys() {
+                self.note_shadowed(name);
+            }
+            for import in &module.imports {
+                if let Binds::Name(name) = &import.binds {
+                    self.note_shadowed(name);
+                }
+            }
+        }
+        self.modules.extend(modules);
+    }
+
+    /// Removes the modules from `first` on, and the crates that they belong to.
+    pub(super) fn forget_since(&mut self, first: ModId) {
+        self.modules.truncate(first.0 as usize);
+        self.crates.retain(|_, root| *root < first);
+    }
+
     /// The root module of the crate `key`.
     pub fn crate_root(&mut self, key: &str) -> ModId {
         if let Some(&root) = self.crates.get(key) {
@@ -824,6 +895,12 @@ impl MacroNames {
     pub fn name_crate(&mut self, name: &str, key: &str) {
         let root = self.crate_root(key);
         self.crates.entry(String::from(name)).or_insert(root);
+    }
+
+    /// Makes `name` a name of the crate to compile.
+    pub fn name_own_crate(&mut self, name: &str) {
+        let name = String::from(name);
+        self.crates.entry(name).or_insert(ModId::OWN);
     }
 
     /// The procedural macros that the crate `key` declares, each with its name for invocations.
@@ -1097,9 +1174,21 @@ impl MacroNames {
 
     /// The imports that name a macro.
     pub fn macro_imports(&self, expansions: &Expansions) -> MacroImports {
+        self.macro_imports_since(ModId::OWN, expansions)
+    }
+
+    /// Those in the crate to compile and in the modules from `first` on.
+    pub(super) fn macro_imports_since(
+        &self,
+        first: ModId,
+        expansions: &Expansions,
+    ) -> MacroImports {
         let kinds = [MacroKind::Bang, MacroKind::Attr, MacroKind::Derive];
         let mut found = MacroImports::default();
-        for (m, module) in (0..).map(ModId).zip(&self.modules) {
+        let since = (first.0..).take(self.modules.len() - first.0 as usize);
+        let own_root = Some(ModId::OWN).filter(|root| *root < first);
+        for m in own_root.into_iter().chain(since.map(ModId)) {
+            let module = self.module(m);
             let mut taken: BTreeSet<&str> = module.macros.keys().map(|name| &**name).collect();
             for i in module.imports.iter().filter(|i| i.binds != Binds::Glob) {
                 let (place, path) = ((m, &i.text), i.path.names());
@@ -1127,9 +1216,8 @@ impl MacroNames {
                 }
             }
         }
-        let own = self.crates.get("crate").copied();
-        for (path, names) in own.iter().flat_map(|&root| &self.module(root).macro_use) {
-            let Some(root) = own else { continue };
+        let root = ModId::OWN;
+        for (path, names) in &self.module(root).macro_use {
             let is_missing = |name: &&SpannedName| {
                 let mut path = path.clone();
                 path.push(name.text.clone());

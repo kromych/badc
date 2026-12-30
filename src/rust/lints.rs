@@ -29,6 +29,14 @@ impl Lint {
 pub struct AllowedLints(u8);
 
 impl AllowedLints {
+    pub(super) fn bits(self) -> u8 {
+        self.0
+    }
+
+    pub(super) fn of_bits(bits: u8) -> Self {
+        Self(bits)
+    }
+
     pub fn with(self, lint: Lint) -> Self {
         Self(self.0 | 1 << lint as u8)
     }

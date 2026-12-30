@@ -1,6 +1,4 @@
-//! The types of the syntax tree in an image. Each has its fields in the order of these lists,
-//! and an enum has the position of its variant first. A field or a variant that is not listed
-//! does not compile.
+//! The types of the syntax tree in an image.
 
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -9,7 +7,6 @@ use alloc::vec::Vec;
 use super::{Reader, Stored, Writer};
 use crate::rust::ast::*;
 use crate::rust::call_kind::{Abi, CallKind};
-use crate::rust::hygiene::Context;
 use crate::rust::links::{LinkKind, NativeLink};
 use crate::rust::macro_names::{MacroImport, MacroImports, std_derive};
 use crate::rust::target_features::TargetFeatures;
@@ -17,55 +14,6 @@ use crate::rust::text::Text;
 use crate::rust::token::{
     Delim, FloatLit, FloatSuffix, FragGroup, IntSuffix, InvalidLit, Kw, Token, TokenKind, Wide,
 };
-
-macro_rules! structs {
-    ($($name:ident { $($field:ident),* $(,)? })*) => { $(
-        impl Stored for $name {
-            fn write(&self, w: &mut Writer) {
-                let Self { $($field),* } = self;
-                $($field.write(w);)*
-            }
-            fn read(r: &mut Reader<'_>) -> Self {
-                $(let $field = Stored::read(r);)*
-                Self { $($field),* }
-            }
-        }
-    )* };
-}
-
-macro_rules! enums {
-    ($($name:ident {
-        $($variant:ident $(($($part:ident),*))? $({ $($field:ident),* })?),* $(,)?
-    })*) => { $(
-        const _: () = {
-            enum Tag {
-                $($variant),*
-            }
-            impl Stored for $name {
-                fn write(&self, w: &mut Writer) {
-                    match self { $(
-                        Self::$variant $(($($part),*))? $({ $($field),* })? => {
-                            w.out.push(Tag::$variant as u8);
-                            $($($part.write(w);)*)?
-                            $($($field.write(w);)*)?
-                        }
-                    )* }
-                }
-                fn read(r: &mut Reader<'_>) -> Self {
-                    let tag = r.byte();
-                    $(
-                        if tag == Tag::$variant as u8 {
-                            $($(let $part = Stored::read(r);)*)?
-                            $($(let $field = Stored::read(r);)*)?
-                            return Self::$variant $(($($part),*))? $({ $($field),* })?;
-                        }
-                    )*
-                    r.unknown(stringify!($name))
-                }
-            }
-        };
-    )* };
-}
 
 structs! {
     FloatLit { value, suffix, raw }
@@ -311,14 +259,6 @@ impl Stored for AttrArgs {
             }
             _ => Self::Traits((0..r.len()).map(|_| r.name_of(std_derive)).collect()),
         }
-    }
-}
-
-/// The analysis does not read the context of an attribute.
-impl Stored for Context {
-    fn write(&self, _: &mut Writer) {}
-    fn read(_: &mut Reader<'_>) -> Self {
-        Self::default()
     }
 }
 

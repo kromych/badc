@@ -40,10 +40,10 @@ pub enum LinkKind {
 #[derive(Debug, Clone)]
 pub struct GivenLink {
     /// The name that attributes have for it.
-    name: String,
-    library: NativeLink,
+    pub(super) name: String,
+    pub(super) library: NativeLink,
     /// Otherwise an attribute with the name says the kind.
-    has_kind: bool,
+    pub(super) has_kind: bool,
 }
 
 /// The native libraries of a program.

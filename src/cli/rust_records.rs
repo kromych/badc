@@ -1,19 +1,26 @@
-//! Records of the crates of procedural macros. A record lies in the cache beside the program
-//! for the macros of a crate. It names the macros, and everything that the parse of the crate
-//! and of those that it is made of has read. If all of that is the same, a compilation takes the
-//! macros from the record and parses none of these crates for them.
+//! Records of crates in the cache.
+//!
+//! That of a crate of procedural macros lies beside the program for them. It names the macros, and
+//! everything that the parse of the crate and of those that it is made of has read. If all of that
+//! is the same, a compilation takes the macros from the record and parses none of these crates for
+//! them.
+//!
+//! That of another crate has its parsed form (`KeptCrate`). It holds as long as the crate reads the
+//! same, and as long as those that it uses have the same macros and names.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use badc::rust::span::Edition;
-use badc::rust::{MacroKind, ProcMacro};
+use badc::rust::span::{CrateText, Edition, SourceText};
+use badc::rust::{CrateImage, MacroKind, ProcMacro};
 
 use super::args::Cli;
 use super::cache;
 
 const MAGIC: [u8; 8] = *b"badcpm\x01\n";
+const MAGIC_OF_CRATE: [u8; 8] = *b"badccr\x01\n";
 const KINDS: [MacroKind; 3] = [MacroKind::Bang, MacroKind::Attr, MacroKind::Derive];
 
 /// A sum over byte strings and their lengths.
@@ -227,12 +234,7 @@ impl Record {
         w.list(&self.crates, |w, (name, origins)| {
             w.text(name);
             w.list(&origins.uses, |w, used| w.text(used));
-            w.list(&origins.inputs, |w, input| {
-                let (tag, name, digest) = input.parts();
-                w.number(tag);
-                w.text(name);
-                w.number(digest);
-            });
+            w.list(&origins.inputs, Writer::input);
         });
         let sum = Digest::of(&w.0).to_le_bytes();
         [&MAGIC[..], &sum, &w.0].concat()
@@ -266,12 +268,105 @@ impl Record {
             crates: r.list(|r| {
                 let name = r.text()?;
                 let uses = r.list(Reader::text)?;
-                let input = |r: &mut Reader| Input::from_parts(r.number()?, r.text()?, r.number()?);
-                let inputs = r.list(input)?;
+                let inputs = r.list(Reader::input)?;
                 Some((name, Origins { inputs, uses }))
             })?,
         };
         r.0.is_empty().then_some(record)
+    }
+}
+
+/// A crate that is parsed, with what it was made from.
+pub(super) struct KeptCrate {
+    pub(super) image: CrateImage,
+    pub(super) inputs: BTreeSet<Input>,
+    /// The names with which paths in it begin.
+    pub(super) roots: BTreeSet<String>,
+}
+
+/// The place of the record of a parsed crate, and what the crates that it can use have to look
+/// like, by their names.
+pub(super) struct PlaceOfCrate {
+    pub(super) path: PathBuf,
+    pub(super) key: u64,
+    pub(super) uses: Vec<(String, u64)>,
+}
+
+impl KeptCrate {
+    /// The fewest bytes of items that are worth a file.
+    const MIN_SIZE: usize = 4096;
+
+    /// The crate with the record at `place`, if everything in it still holds. `variables` are
+    /// those of the crate.
+    pub(super) fn read(
+        place: &PlaceOfCrate,
+        variables: &Variables<'_>,
+        of: CrateText,
+    ) -> Option<Self> {
+        let bytes = std::fs::read(&place.path).ok()?;
+        let mut r = Reader(bytes.strip_prefix(&MAGIC_OF_CRATE)?);
+        let [sum, head, names] = [r.number()?, r.number()?, r.number()?];
+        let (head, images) = r.0.split_at_checked(usize::try_from(head).ok()?)?;
+        let (names, items) = images.split_at_checked(usize::try_from(names).ok()?)?;
+        if sum != Digest::of(head) {
+            return None;
+        }
+        let mut r = Reader(head);
+        let uses = |r: &mut Reader<'_>| Some((r.text()?, r.number()?));
+        if r.number()? != place.key || r.list::<_, Vec<_>>(uses)? != place.uses {
+            return None;
+        }
+        let inputs: BTreeSet<Input> = r.list(Reader::input)?;
+        let (roots, files) = (r.list(Reader::text)?, r.list::<_, Vec<_>>(Reader::text)?);
+        let mut texts = BTreeMap::new();
+        for input in &inputs {
+            match input {
+                Input::File(path, digest) => {
+                    let bytes = read_file(path).ok()?;
+                    if bytes.as_deref().map(Digest::of) != *digest {
+                        return None;
+                    }
+                    if files.contains(path) {
+                        let text = String::from_utf8(bytes?).ok()?;
+                        texts.insert(path, SourceText::new(path.as_str(), text, of));
+                    }
+                }
+                Input::Variable(key, digest) => {
+                    let value = variables.get(key);
+                    if value.map(|value| Digest::of(value.as_bytes())) != *digest {
+                        return None;
+                    }
+                }
+            }
+        }
+        let texts = files.iter().map(|file| texts.get(file).map(Arc::clone));
+        let texts = texts.collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            image: CrateImage::new(names.to_vec(), items.to_vec(), texts)?,
+            inputs,
+            roots,
+        })
+    }
+
+    /// Writes the record. Without the file the next compilation parses the crate again.
+    pub(super) fn write(&self, place: &PlaceOfCrate) {
+        let [names, items] = self.image.bytes();
+        if items.len() < Self::MIN_SIZE {
+            return;
+        }
+        let mut w = Writer(Vec::new());
+        w.number(place.key);
+        w.list(&place.uses, |w, (name, sum)| {
+            w.text(name);
+            w.number(*sum);
+        });
+        w.list(&self.inputs, Writer::input);
+        w.list(&self.roots, |w, root| w.text(root));
+        w.list(self.image.texts(), |w, text| w.text(&text.name));
+        let sizes = [Digest::of(&w.0), w.0.len() as u64, names.len() as u64];
+        let sizes = sizes.map(u64::to_le_bytes).concat();
+        let bytes = [&MAGIC_OF_CRATE, &*sizes, &w.0, names, items].concat();
+        let _ = cache::write(&place.path, &bytes);
     }
 }
 
@@ -300,6 +395,13 @@ impl Writer {
         self.0.extend(text.as_bytes());
     }
 
+    fn input(&mut self, input: &Input) {
+        let (tag, name, digest) = input.parts();
+        self.number(tag);
+        self.text(name);
+        self.number(digest);
+    }
+
     fn list<I: IntoIterator<IntoIter: ExactSizeIterator>>(
         &mut self,
         list: I,
@@ -325,6 +427,10 @@ impl Reader<'_> {
         let (text, rest) = self.0.split_at_checked(len)?;
         self.0 = rest;
         String::from_utf8(text.to_vec()).ok()
+    }
+
+    fn input(&mut self) -> Option<Input> {
+        Input::from_parts(self.number()?, self.text()?, self.number()?)
     }
 
     fn list<T, L: FromIterator<T>>(&mut self, read: impl Fn(&mut Self) -> Option<T>) -> Option<L> {

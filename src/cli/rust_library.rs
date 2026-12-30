@@ -4,7 +4,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use badc::rust::{CompileOptions, Image, Key, LibrarySources, embedded_image, library_image};
 
@@ -12,7 +12,7 @@ use super::{cache, runtime_sets};
 
 /// The parsed form of the library in `options`, or `None` if it cannot be made. The sources
 /// then say why. `is_bundled` tells whether they are those of the binary.
-pub(super) fn image(options: &CompileOptions, is_bundled: bool) -> Option<Rc<Image>> {
+pub(super) fn image(options: &CompileOptions, is_bundled: bool) -> Option<Arc<Image>> {
     if std::env::var_os("BADC_RUNTIME_SOURCE").is_some() {
         return None;
     }

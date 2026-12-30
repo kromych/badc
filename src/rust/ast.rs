@@ -552,10 +552,10 @@ pub enum UseTree {
 /// The path of an import. Each name has its place.
 #[derive(Debug, Clone, Default)]
 pub struct UsePath {
-    names: Vec<String>,
-    places: Vec<Span>,
+    pub(super) names: Vec<String>,
+    pub(super) places: Vec<Span>,
     /// How many names precede the innermost group that the import is in.
-    outer: usize,
+    pub(super) outer: usize,
 }
 
 impl UsePath {
@@ -1023,7 +1023,7 @@ impl<T: Stored + Deferred> Part<T> {
     pub(crate) fn get(&self) -> Result<&Rc<T>, RustError> {
         match self {
             Self::Here(part) => Ok(part),
-            Self::Stored(part) => Ok(part.get()),
+            Self::Stored(part) => part.get(),
             Self::Later(part) => part.get(),
         }
     }

@@ -5,7 +5,7 @@
 //! looked up outward from its place; at the definition of the macro that made it, it becomes
 //! what it is in that definition. Items, fields, and types are not affected.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use super::macro_names::ModId;
 
 /// The expansions that a token comes from; none by default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
 pub struct Context(u32);
 
 /// Where the names in the body of a macro are looked up.
@@ -28,13 +28,28 @@ pub enum Hygiene {
 }
 
 /// A definition of a macro.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MacroId(u32);
 
 impl MacroId {
     pub fn fresh() -> Self {
+        Self::fresh_ones(1)
+    }
+
+    /// The first one of `count` new ones, which follow each other.
+    pub(super) fn fresh_ones(count: u32) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+        Self(NEXT.fetch_add(count, Ordering::Relaxed))
+    }
+
+    pub(super) fn nth_after(self, n: u32) -> Self {
+        Self(self.0 + n)
+    }
+
+    /// The number of it among the `count` ones from `first` on.
+    pub(super) fn within(self, first: Self, count: u32) -> Option<u32> {
+        let n = self.0.checked_sub(first.0)?;
+        (n < count).then_some(n)
     }
 }
 
@@ -59,9 +74,38 @@ pub struct Contexts {
 }
 
 impl Contexts {
+    pub(super) fn count(&self) -> usize {
+        self.expansions.len()
+    }
+
+    /// Removes the contexts behind the first `count` ones, with what is known of macros that no
+    /// other one refers to.
+    pub(super) fn truncate(&mut self, count: usize) {
+        let mut removed: BTreeSet<_> = self.expansions.drain(count..).map(|e| e.0).collect();
+        for (mac, _) in &self.expansions {
+            removed.remove(mac);
+        }
+        self.crates.retain(|mac, _| !removed.contains(mac));
+        self.sites.retain(|mac, _| !removed.contains(mac));
+    }
+
+    pub(super) fn set_crate(&mut self, mac: MacroId, krate: CrateId) {
+        self.crates.insert(mac, krate);
+    }
+
+    pub(super) fn set_site(&mut self, mac: MacroId, site: ModId) {
+        self.sites.insert(mac, site);
+    }
+
+    /// The module in which the names in the body of `mac` are looked up, if that is not the one
+    /// with the invocation.
+    pub(super) fn site(&self, mac: MacroId) -> Option<ModId> {
+        self.sites.get(&mac).copied()
+    }
+
     /// The context of a token in the body of `mac` with the context `inner` after a new
     /// expansion.
-    fn mark(&mut self, inner: Context, mac: MacroId) -> Context {
+    pub(super) fn mark(&mut self, inner: Context, mac: MacroId) -> Context {
         self.expansions.push((mac, inner));
         Context(self.expansions.len() as u32)
     }

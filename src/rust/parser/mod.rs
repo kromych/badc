@@ -168,7 +168,6 @@ impl<'a> ParseEnv<'a> {
 impl CrateEnv {
     /// The environment of a crate that is one file and has no dependencies.
     pub fn new(sources: &Rc<SourceMap>, names: &Rc<RefCell<MacroNames>>, cfg: CfgContext) -> Self {
-        let root = names.borrow_mut().crate_root("crate");
         Self {
             sources: Rc::clone(sources),
             names: Rc::clone(names),
@@ -178,7 +177,7 @@ impl CrateEnv {
             stated_name: OnceCell::new(),
             is_macro_crate: Cell::default(),
             part: Origin::Own.into(),
-            root,
+            root: ModId::OWN,
             leaves_parts: false,
             reaches: RefCell::default(),
             files: RefCell::default(),

@@ -31,6 +31,7 @@ use crate::rust::parser::has_std;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -63,7 +64,7 @@ pub struct SemaConfig {
     /// The target features that all code has.
     pub features: BTreeSet<&'static str>,
     /// The parsed form of the bundled library, if there is one.
-    pub library: Option<Rc<Image>>,
+    pub library: Option<Arc<Image>>,
 }
 
 impl Default for SemaConfig {

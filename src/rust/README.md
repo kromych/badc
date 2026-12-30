@@ -48,7 +48,7 @@ returns freed memory, which lowers the peak by a third for large programs.
 | Variable | Effect |
 | --- | --- |
 | `BADC_RUST_STATS` | Prints the time and the memory of each stage |
-| `BADC_PROC_MACRO_CACHE` | The directory for the programs of procedural macros, in place of the user's cache |
+| `BADC_PROC_MACRO_CACHE` | The directory for the programs of procedural macros and for parsed crates, in place of the user's cache |
 | `BADC_RUNTIME_SETS_DIR` | The directory for the parsed library, in place of the user's cache |
 | `BADC_RUNTIME_SOURCE` | Parses the sources of the library in each run |
 | `BADC_HOME` | Reads the library from an installed tree, see [Getting started](../../doc/getting-started.md) |
@@ -92,9 +92,17 @@ parts that it uses. The user's cache, which also has the programs of macros, is
 `~/Library/Caches/badc` on macOS, `$XDG_CACHE_HOME/badc` or `~/.cache/badc` on Linux, and
 `%LOCALAPPDATA%\badc\cache` on Windows. Files that were not used for a month are removed.
 
-The bodies of functions and the values of constants of other crates are parsed when
-something needs them, too (`parser/later.rs`). So a syntax error in a part that nothing
-uses, or that a `cfg` removes, is reported only when that crate itself is compiled.
+The crates that a program uses are parsed on several threads (`cli/rust_crates.rs`), each
+into two images (`image/crates.rs`). One has what others can know of its macros and names,
+and is all that a thread reads of the crates before the one that it parses. The other one
+has the items. The images go to the user's cache, too, with a digest of everything that the
+parse has read. A crate is parsed again only if one of its files or variables is different,
+or the macros and names of a crate that it uses: the body of a function in one does not
+matter to the others.
+
+An error in the body of a function or the value of a constant is kept in the image
+(`parser/later.rs`). So a syntax error in a part that nothing uses, or that a `cfg`
+removes, is reported only when that crate itself is compiled.
 
 Functions with the same code become one before the optimizer; many instances of
 generic functions are alike. With `-g` they stay apart, since a debugger shows the

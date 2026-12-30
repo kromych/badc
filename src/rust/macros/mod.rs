@@ -2,7 +2,7 @@
 //! invocation.
 
 mod check;
-mod matcher;
+pub(super) mod matcher;
 mod transcribe;
 pub(crate) use transcribe::delimiters;
 
@@ -162,7 +162,7 @@ pub struct MetaVar {
     pub name: String,
     /// The number that the patterns of the rule give it. None if they do not have it: it belongs
     /// to a macro that the body defines.
-    number: Option<usize>,
+    pub(super) number: Option<usize>,
 }
 
 impl MetaVar {

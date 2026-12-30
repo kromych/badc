@@ -2571,6 +2571,108 @@ pub const N: u32 = if cfg!(target_os = "HOST") { 10 } else { 20 };
     assert!(!is_found && errors.contains(message), "{errors}");
 }
 
+/// One name cannot stand for two crates.
+#[test]
+fn a_crate_has_one_file() {
+    let dir = TempDir::new("badc-cli-rust-extern-twice");
+    for (file, value) in [("a.rs", 1), ("b.rs", 2)] {
+        std::fs::write(dir.join(file), format!("pub const N: u32 = {value};")).unwrap();
+    }
+    let main = "const _: () = assert!(one::N == 1 && two::N == 1); fn main() {}";
+    std::fs::write(dir.join("main.rs"), main).unwrap();
+    let check = |externs: &[&str]| {
+        let externs = externs.iter().flat_map(|of| ["--extern", of]);
+        let mut command = badc();
+        command.args(externs).args(["-fsyntax-only", "main.rs"]);
+        let out = command.current_dir(&dir).output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), errors)
+    };
+    let (is_right, errors) = check(&["one=a.rs", "two=a.rs", "one=a.rs"]);
+    assert!(is_right, "{errors}");
+    let (is_right, errors) = check(&["one=a.rs", "two=a.rs", "one=b.rs"]);
+    let message = "--extern gives the crate `one` twice, as `a.rs` and `b.rs`";
+    assert!(!is_right && errors.contains(message), "{errors}");
+}
+
+/// A crate whose record is in the cache is parsed again when something that its parse has read is
+/// different, or the macros and names in a crate that it uses.
+#[test]
+fn a_crate_that_is_the_same_is_not_parsed_again() {
+    let dir = TempDir::new("badc-cli-rust-crate-records");
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    // A small crate has no record.
+    let many = |prefix: &str| -> String {
+        let one = |n| format!("pub fn {prefix}{n}(x: u32) -> u32 {{ let y = x + {n}; y * 2 }}\n");
+        (0..100).map(one).collect()
+    };
+    let low = "#[macro_export] macro_rules! low { () => { $crate::low1(1) } }
+#[path = \"part.rs\"] pub mod part;
+";
+    let high = "pub fn high() -> String {
+    format!(\"{} {} {}\", low::low!(), option_env!(\"HIGH\").unwrap_or(\"-\"), include_str!(\"text\"))
+}
+";
+    write("low.rs", &(low.to_string() + &many("low")));
+    write("part.rs", "pub fn part() -> u32 { 1 }");
+    write("high.rs", &(high.to_string() + &many("high")));
+    write("text", "text");
+    write("small.rs", "pub fn small() {}");
+    write(
+        "main.rs",
+        "fn main() { small::small(); print!(\"{} {}\", high::high(), low::part::part()); }",
+    );
+    // Returns what the program prints, and the number of the crates that were parsed.
+    let run = |variable: Option<&str>, options: &[&str]| {
+        let mut command = badc();
+        for name in ["small", "low", "high"] {
+            command.args(["--extern", &format!("{name}={name}.rs")]);
+        }
+        command
+            .args(["-q", "main.rs", "-o", "main.exe"])
+            .args(options);
+        command.env("BADC_PROC_MACRO_CACHE", dir.join("cache"));
+        command.env("BADC_RUST_STATS", "1").env_remove("HIGH");
+        command.envs(variable.map(|value| ("HIGH", value)));
+        let out = command.current_dir(&dir).output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{errors}");
+        let parsed = errors.split(" parsed=").nth(1).unwrap().split(' ').next();
+        let out = Command::new(dir.join("main.exe")).output().unwrap();
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        (out, parsed.unwrap().parse::<usize>().unwrap())
+    };
+    let is = |text: &str, parsed: usize| (String::from(text), parsed);
+    // The program itself is always parsed, and so is the small crate.
+    assert_eq!(run(None, &[]), is("4 - text 1", 4));
+    assert_eq!(run(None, &[]), is("4 - text 1", 2));
+    // The body of a function concerns no other crate, but a macro does.
+    write("part.rs", "pub fn part() -> u32 { let two = 2; two }");
+    assert_eq!(run(None, &[]), is("4 - text 2", 3));
+    assert_eq!(run(None, &[]), is("4 - text 2", 2));
+    write("low.rs", &(low.replace("(1)", "(2)") + &many("low")));
+    assert_eq!(run(None, &[]), is("6 - text 2", 4));
+    // What the crate reads besides its source.
+    write("text", "other");
+    assert_eq!(run(None, &[]), is("6 - other 2", 3));
+    assert_eq!(run(Some("set"), &[]), is("6 set other 2", 3));
+    assert_eq!(run(Some("set"), &[]), is("6 set other 2", 2));
+    assert_eq!(
+        run(Some("set"), &["--extern-cfg", "high:new"]),
+        is("6 set other 2", 3)
+    );
+
+    for record in std::fs::read_dir(dir.join("cache")).unwrap() {
+        let record = record.unwrap().path();
+        let mut bytes = std::fs::read(&record).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
+        std::fs::write(record, bytes).unwrap();
+    }
+    assert_eq!(run(Some("set"), &[]), is("6 set other 2", 4));
+    assert_eq!(run(Some("set"), &[]), is("6 set other 2", 2));
+}
+
 /// A crate of macros whose program is in the cache is not parsed again, nor is what only the
 /// macros are made of, until something that the parse has read is different.
 #[test]

@@ -313,18 +313,18 @@ fn analyze_rust_sources(
     let stats = rust_stats_enabled();
     let ms = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1000.0;
     let opts = build_compile_options(cli);
-    let analyze = |leaves_parts: bool| {
+    let analyze = || {
         let start = std::time::Instant::now();
-        let loader = Loader::new(cli, &opts, leaves_parts);
-        let loaded = loader.and_then(|loader| loader.load(&rust_sources[0], stdin));
+        let loaded = Loader::new(cli, &opts).load(&rust_sources[0], stdin);
         let parse_ms = ms(start);
         badc::rust::process::trim_heap();
         let (graph, counts) = loaded?;
         if stats {
             eprintln!(
-                "rust-stats: parse={parse_ms:.1}ms rss={}MiB files={} proc_macros={} (questions={} built={}ms ran={}ms)",
+                "rust-stats: parse={parse_ms:.1}ms rss={}MiB files={} parsed={} proc_macros={} (questions={} built={}ms ran={}ms)",
                 badc::rust::process::memory_mib(),
                 counts.files,
+                counts.parsed,
                 counts.macros.expansions,
                 counts.macros.questions,
                 counts.macros.built.as_millis(),
@@ -342,13 +342,7 @@ fn analyze_rust_sources(
         }
         analyzed
     };
-    let mut analyzed = analyze(true);
-    if let Err(errors) = &analyzed
-        && errors.sources.has_hidden_items.get()
-    {
-        analyzed = analyze(false);
-    }
-    match analyzed {
+    match analyze() {
         Ok(hir) => {
             badc::rust::process::trim_heap();
             (hir, opts)

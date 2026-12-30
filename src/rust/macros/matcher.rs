@@ -17,7 +17,7 @@ use crate::rust::span::Span;
 use crate::rust::token::{Delim, FragGroup, Kw, Token, TokenKind, is_reserved};
 
 #[derive(Debug, Clone)]
-enum Step {
+pub(in crate::rust) enum Step {
     Token(Token),
     /// The metavariable with this number.
     Var(usize, FragSpec),
@@ -29,22 +29,22 @@ enum Step {
 }
 
 #[derive(Debug, Clone)]
-struct Repeat {
+pub(in crate::rust) struct Repeat {
     /// The first step of the body, and the one after the repetition.
-    body: usize,
-    after: usize,
-    kind: RepKind,
+    pub body: usize,
+    pub after: usize,
+    pub kind: RepKind,
     /// The numbers of the metavariables in the body.
-    vars: Range<usize>,
+    pub vars: Range<usize>,
 }
 
 /// The pattern of a rule as a list of steps.
 #[derive(Debug, Clone, Default)]
 pub struct Pattern {
-    steps: Vec<Step>,
-    repeats: Vec<Repeat>,
+    pub(in crate::rust) steps: Vec<Step>,
+    pub(in crate::rust) repeats: Vec<Repeat>,
     /// The names of the metavariables, whose numbers are their places here.
-    pub(super) vars: Vec<String>,
+    pub(in crate::rust) vars: Vec<String>,
 }
 
 /// A step that the arguments so far lead to, and the number of the last event on the way.

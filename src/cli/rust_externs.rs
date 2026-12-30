@@ -1,12 +1,15 @@
 //! The crates of `--extern` options, by the numbers of the options: which of them can use which
 //! others, and in which order they are parsed.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 use badc::rust::span::Edition;
 
 use super::args::Cli;
 use super::rust_crates::crate_names;
+use super::rust_macros::lock;
 
 pub(super) struct Externs {
     /// Those that each one can use. All of them come before it.
@@ -62,6 +65,18 @@ impl Externs {
         found
     }
 
+    /// The crates whose names the crate `i` can see: those that it can use, themselves or through
+    /// others. What macros are made of is not seen through their crate.
+    pub(super) fn seen_by(&self, i: usize) -> BTreeSet<usize> {
+        let mut found = BTreeSet::new();
+        let mut open = vec![i];
+        while let Some(next) = open.pop() {
+            let new = self.uses[next].iter().filter(|&&used| found.insert(used));
+            open.extend(new.filter(|&&used| !self.has_macros[used]));
+        }
+        found
+    }
+
     /// Whether the compilation needs each crate if it has records of the macros of those with
     /// `is_recorded`. It does not need what only they are made of. Any other crate is needed even
     /// if nothing uses it, for its errors.
@@ -104,6 +119,132 @@ impl Externs {
     }
 }
 
+/// The crates that are left to parse. A crate comes after those that it can use.
+pub(super) struct Queue {
+    state: Mutex<State>,
+    changed: Condvar,
+    /// For each crate, those that can use it and are parsed.
+    users: Vec<Vec<usize>>,
+    /// The place of each crate in the order.
+    places: Vec<usize>,
+}
+
+/// A crate that a thread parses. What waits for it is ready when the turn is over.
+pub(super) struct Turn<'q> {
+    queue: &'q Queue,
+    pub(super) number: usize,
+    /// Whether the crate has no errors. It stays unknown if the thread panics.
+    is_right: Option<bool>,
+}
+
+struct State {
+    /// Those that wait for no other one: the first one is that with the longest way to a crate
+    /// that nothing uses, and among such the first in the order.
+    ready: BTreeSet<(Reverse<usize>, usize, usize)>,
+    /// For each crate, how many others it waits for.
+    waits: Vec<usize>,
+    running: usize,
+    /// The place of the first crate with errors.
+    failed: usize,
+    ways: Vec<usize>,
+}
+
+impl Queue {
+    /// `is_parsed` tells which crates are parsed.
+    pub(super) fn new(
+        externs: &Externs,
+        order: &[usize],
+        is_parsed: impl Fn(usize) -> bool,
+    ) -> Self {
+        let count = externs.uses.len();
+        let (mut users, mut waits) = (vec![Vec::new(); count], vec![0; count]);
+        let (mut places, mut ways) = (vec![0; count], vec![0; count]);
+        for (place, &i) in order.iter().enumerate() {
+            places[i] = place;
+            if is_parsed(i) {
+                let used = externs.uses[i].iter().filter(|&&used| is_parsed(used));
+                used.clone().for_each(|&used| users[used].push(i));
+                waits[i] = used.count();
+            }
+        }
+        for &i in order.iter().rev() {
+            let behind = users[i].iter().map(|&user| ways[user] + 1);
+            ways[i] = behind.max().unwrap_or(0);
+        }
+        let ready = order.iter().filter(|&&i| is_parsed(i) && waits[i] == 0);
+        let state = State {
+            ready: ready.map(|&i| (Reverse(ways[i]), places[i], i)).collect(),
+            waits,
+            running: 0,
+            failed: usize::MAX,
+            ways,
+        };
+        Self {
+            state: Mutex::new(state),
+            changed: Condvar::new(),
+            users,
+            places,
+        }
+    }
+
+    /// The next crate to parse, or none if there is nothing left to do.
+    pub(super) fn next(&self) -> Option<Turn<'_>> {
+        let mut state = lock(&self.state);
+        loop {
+            // After an error, only the crates before it matter.
+            let failed = state.failed;
+            state.ready.retain(|&(_, place, _)| place < failed);
+            if let Some((.., i)) = state.ready.pop_first() {
+                state.running += 1;
+                return Some(Turn {
+                    queue: self,
+                    number: i,
+                    is_right: None,
+                });
+            }
+            if state.running == 0 {
+                return None;
+            }
+            let changed = self.changed.wait(state);
+            state = changed.unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Leaves out all that is left.
+    pub(super) fn stop(&self) {
+        lock(&self.state).failed = 0;
+        self.changed.notify_all();
+    }
+}
+
+impl Turn<'_> {
+    pub(super) fn end(mut self, is_right: bool) {
+        self.is_right = Some(is_right);
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let queue = self.queue;
+        let mut state = lock(&queue.state);
+        state.running -= 1;
+        match self.is_right {
+            Some(true) => {
+                for &user in &queue.users[self.number] {
+                    state.waits[user] -= 1;
+                    if state.waits[user] == 0 {
+                        let way = Reverse(state.ways[user]);
+                        state.ready.insert((way, queue.places[user], user));
+                    }
+                }
+            }
+            Some(false) => state.failed = state.failed.min(queue.places[self.number]),
+            None => state.failed = 0,
+        }
+        queue.changed.notify_all();
+    }
+}
+
 /// The names of the crates with procedural macros.
 pub(super) fn macro_crates(cli: &Cli) -> BTreeSet<&str> {
     let is_macro_crate = |(name, path): &&(String, String)| {
@@ -123,7 +264,7 @@ pub(super) fn edition_of(cli: &Cli, name: &str) -> Edition {
 
 #[cfg(test)]
 mod tests {
-    use super::Externs;
+    use super::{Externs, Queue};
 
     /// Crates with these uses, of which those at `macros` have procedural macros. The crate to
     /// compile uses the last one.
@@ -150,6 +291,59 @@ mod tests {
     }
 
     #[test]
+    fn a_crate_waits_for_those_that_it_uses() {
+        let uses: [&[usize]; 6] = [&[], &[], &[1], &[0], &[2], &[3, 4]];
+        let crates = crates(&uses, &[]);
+        let order = crates.order();
+        let queue = Queue::new(&crates, &order, |_| true);
+        let next = || queue.next().expect("a crate that is ready");
+        // 1 has the longest way to a crate that nothing uses.
+        let (one, zero) = (next(), next());
+        assert_eq!([one.number, zero.number], [1, 0]);
+        one.end(true);
+        let two = next();
+        assert_eq!(two.number, 2);
+        zero.end(true);
+        let three = next();
+        assert_eq!(three.number, 3);
+        three.end(true);
+        two.end(true);
+        for last in [4, 5] {
+            let turn = next();
+            assert_eq!(turn.number, last);
+            turn.end(true);
+        }
+        assert!(queue.next().is_none());
+
+        // 0 comes before 3, which has errors, and 4 behind it.
+        let queue = Queue::new(&crates, &order, |i| i != 1);
+        let next = || queue.next().expect("a crate that is ready");
+        let (zero, two) = (next(), next());
+        assert_eq!([zero.number, two.number], [0, 2]);
+        zero.end(true);
+        let three = next();
+        assert_eq!(three.number, 3);
+        three.end(false);
+        two.end(true);
+        assert!(queue.next().is_none());
+    }
+
+    #[test]
+    fn a_thread_that_panics_leaves_none_waiting() {
+        let crates = crates(&[&[], &[0]], &[]);
+        let queue = Queue::new(&crates, &crates.order(), |_| true);
+        std::thread::scope(|scope| {
+            let first = queue.next();
+            let waits = scope.spawn(|| queue.next().is_none());
+            let panics = scope.spawn(move || {
+                let _turn = first;
+                std::panic::resume_unwind(Box::new(()));
+            });
+            assert!(panics.join().is_err() && waits.join().unwrap());
+        });
+    }
+
+    #[test]
     fn what_only_recorded_macros_are_made_of_is_not_needed() {
         // The macros of 3 are made of 0, 1, and 2, and those of 5 of 4, which uses them. The
         // program uses 8, which uses all macros and also 1. Nothing uses 7.
@@ -165,5 +359,7 @@ mod tests {
         assert_eq!(needed(&[5]), [0, 1, 2, 3, 5, 6, 7, 8]);
         assert_eq!(needed(&[3, 5]), [1, 3, 5, 6, 7, 8]);
         assert_eq!(crates.closure(3), [0, 1, 2, 3].into());
+        assert_eq!(crates.seen_by(8), [1, 3, 5, 6].into());
+        assert_eq!(crates.seen_by(3), [0, 1, 2].into());
     }
 }

@@ -4,18 +4,30 @@
 //!
 //! The bytes are those of one compiler for one configuration, see [`Key`]. They hold the items in
 //! the order of the texts, each type of the syntax tree by its fields (`tree`), and numbers in
-//! the LEB128 format. Positions are those in the texts of the library, one behind the other.
+//! the LEB128 format. A position has the number of its text in the upper half.
+//!
+//! Another crate has two such images (`crates`): what others can know of its macros (`names`),
+//! and its items.
 
+#[macro_use]
+mod fields;
+mod crates;
+mod names;
 mod tree;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::OnceCell;
 
+pub use crates::{CrateImage, Crates, Mark};
+use names::{Marks, Numbers};
+
 use super::ast::{BlockId, Item, Part, ThinVec};
+use super::diag::RustError;
 use super::expansions::ExpansionId;
 use super::macro_names::MacroImports;
 use super::parser::Deferred;
@@ -56,19 +68,34 @@ pub(super) struct Library {
     pub imports: MacroImports,
 }
 
-const MAGIC: [u8; 8] = *b"badcrs\x01\n";
-/// The parts of an image, whose lengths are at its start behind `MAGIC` and the check sum.
-const PARTS: usize = 6;
-const HEADER: usize = MAGIC.len() + 8 + 4 * PARTS;
+const MAGIC: [u8; 8] = *b"badcrs\x02\n";
+
+/// The sections of an image, whose lengths are at its start behind `MAGIC` and the check sum.
+#[derive(Clone, Copy)]
+enum Section {
+    /// Where each string ends among them.
+    StringEnds,
+    Strings,
+    /// The numbers of the head, and for each expansion that of the one that it is in.
+    Expansions,
+    Bodies,
+    Items,
+    /// The items of `core::arch`.
+    Arch,
+    /// What a crate refers to in others.
+    Tables,
+}
+
+const SECTIONS: usize = Section::Tables as usize + 1;
+const HEADER: usize = MAGIC.len() + 8 + 4 * SECTIONS;
 /// The numbers before those of the expansions.
-const HEAD: usize = 3;
+const HEAD: usize = 2;
 
 /// The bytes of an image, whose check sum is right.
 pub struct Image {
     bytes: Vec<u8>,
-    /// Where each part ends. They are the ends of the strings, the strings, the expansions, the
-    /// bodies, the items, and the items of `core::arch`.
-    ends: [usize; PARTS],
+    /// Where each section ends.
+    ends: [usize; SECTIONS],
 }
 
 impl core::fmt::Debug for Image {
@@ -98,7 +125,13 @@ fn u32_at(bytes: &[u8], at: usize) -> usize {
 
 impl Image {
     /// The image with these bytes, unless they are damaged or for something else than `key`.
-    pub fn new(bytes: Vec<u8>, key: Key) -> Option<Rc<Self>> {
+    pub fn new(bytes: Vec<u8>, key: Key) -> Option<Arc<Self>> {
+        let image = Self::open(bytes)?;
+        (image.head()[0] == key.number()).then(|| Arc::new(image))
+    }
+
+    /// The image with these bytes, unless they are damaged.
+    fn open(bytes: Vec<u8>) -> Option<Self> {
         if bytes.len() < HEADER || bytes[..MAGIC.len()] != MAGIC {
             return None;
         }
@@ -111,23 +144,41 @@ impl Image {
             end += u32_at(&bytes, MAGIC.len() + 8 + 4 * i);
             end
         });
-        let image = (end == bytes.len()).then_some(Self { bytes, ends })?;
-        (image.head()[0] == key.number()).then(|| Rc::new(image))
+        (end == bytes.len()).then_some(Self { bytes, ends })
     }
 
-    /// The first numbers in the part of the expansions, see [`Library::write`].
+    /// The image with these bytes, which were made just now.
+    fn of(bytes: Vec<u8>) -> Self {
+        Self::open(bytes).expect("an image has its own check sum")
+    }
+
+    fn sum(&self) -> u64 {
+        let sum = self.bytes[MAGIC.len()..].first_chunk();
+        sum.map_or(0, |sum| u64::from_le_bytes(*sum))
+    }
+
+    /// The first numbers in the section of the expansions, see [`Library::write`].
     fn head(&self) -> [u32; HEAD] {
-        let start = self.part(2).start;
+        let start = self.section(Section::Expansions).start;
         core::array::from_fn(|i| u32_at(&self.bytes, start + 4 * i) as u32)
     }
 
-    fn part(&self, i: usize) -> core::ops::Range<usize> {
+    /// The numbers of the expansions, see [`Expansions::after`](super::expansions::Expansions).
+    fn expansions(&self) -> impl Iterator<Item = u32> {
+        let words = self.bytes[self.section(Section::Expansions)].as_chunks().0;
+        let words = words.iter().skip(HEAD);
+        words.map(|&word| u32::from_le_bytes(word))
+    }
+
+    fn section(&self, of: Section) -> core::ops::Range<usize> {
+        let i = of as usize;
         let start = i.checked_sub(1).map_or(HEADER, |i| self.ends[i]);
         start..self.ends[i]
     }
 
     fn string(&self, i: usize) -> &str {
-        let (ends, strings) = (self.part(0), self.part(1));
+        let ends = self.section(Section::StringEnds);
+        let strings = self.section(Section::Strings);
         let end = |i: usize| strings.start + u32_at(&self.bytes, ends.start + 4 * i);
         let start = i.checked_sub(1).map_or(strings.start, end);
         // Written from strings, and the check sum is right.
@@ -138,13 +189,19 @@ impl Image {
 /// An image in a compilation, whose numbers for expansions and blocks follow those that the
 /// compilation has given before.
 #[derive(Debug)]
-struct Loaded {
-    image: Rc<Image>,
+pub struct Loaded {
+    image: Arc<Image>,
     /// The number before that of the first expansion.
     expansions: ExpansionId,
     blocks: BlockId,
-    /// Where the text of `core::arch` begins in the image, and in the compilation.
-    arch: (u32, u32),
+    /// Where each text begins in the compilation. The first one is that of positions without one.
+    texts: Vec<u32>,
+    /// The same for the texts of other crates.
+    others: Vec<u32>,
+    /// That of most positions.
+    edition: Edition,
+    /// Those in the names of a crate.
+    numbers: Option<Numbers>,
 }
 
 /// The body of a function or the value of a constant in an image.
@@ -152,16 +209,17 @@ struct Loaded {
 pub struct StoredPart<T> {
     of: Rc<Loaded>,
     at: u32,
-    part: OnceCell<Rc<T>>,
+    part: OnceCell<Result<Rc<T>, RustError>>,
 }
 
 impl<T: Stored> StoredPart<T> {
-    pub(super) fn get(&self) -> &Rc<T> {
-        self.part.get_or_init(|| {
-            let start = self.of.image.part(3).start;
-            let mut r = Reader::new(&self.of, start + self.at as usize);
-            Rc::new(T::read(&mut r))
-        })
+    pub(super) fn get(&self) -> Result<&Rc<T>, RustError> {
+        let part = self.part.get_or_init(|| {
+            let mut r = Reader::new(&self.of, Section::Bodies);
+            r.at += self.at as usize;
+            Result::read(&mut r).map(Rc::new)
+        });
+        part.as_ref().map_err(RustError::clone)
     }
 }
 
@@ -176,19 +234,28 @@ pub struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
     /// The start of the last position, from which the next one is counted.
-    last: u32,
+    last: u64,
 }
 
 impl<'a> Reader<'a> {
-    fn new(of: &'a Rc<Loaded>, at: usize) -> Self {
-        let bytes = &of.image.bytes;
-        let last = 0;
+    /// Reads from the start of a section.
+    fn new(of: &'a Rc<Loaded>, from: Section) -> Self {
         Self {
             of,
-            bytes,
-            at,
-            last,
+            bytes: &of.image.bytes,
+            at: of.image.section(from).start,
+            last: 0,
         }
+    }
+
+    /// Where the compilation has the position `at` of the image, see [`Places::place`].
+    fn place(&self, at: u64) -> u32 {
+        let (text, offset) = ((at >> 32) as u32, at as u32);
+        let start = match text.checked_sub(OTHERS) {
+            None => self.of.texts[text as usize],
+            Some(other) => self.of.others[other as usize],
+        };
+        start + offset
     }
 
     fn byte(&mut self) -> u8 {
@@ -229,16 +296,88 @@ impl<'a> Reader<'a> {
     }
 }
 
-#[derive(Default)]
+/// The number in an image of the first text that belongs to another crate.
+const OTHERS: u32 = 1 << 31;
+
+/// A text of a compilation of which an image is made.
+struct TextPlace {
+    /// Where it begins and ends in the compilation.
+    start: u32,
+    end: u32,
+    /// Its number in the image, if something refers to it.
+    number: Option<u32>,
+}
+
+/// The texts of the compilation in their order. The first one stands for the position of what has
+/// no place.
+struct Places {
+    texts: Vec<TextPlace>,
+    /// Those of other crates that the image refers to, in the order of their numbers.
+    others: Vec<usize>,
+    /// The one with the last position.
+    last: usize,
+}
+
+impl Places {
+    fn new(texts: Vec<TextPlace>) -> Self {
+        Self {
+            texts,
+            others: Vec::new(),
+            last: 0,
+        }
+    }
+
+    /// The position `at` in the image: the number of the text and the offset in it.
+    fn place(&mut self, at: u32) -> u64 {
+        let is_in = |text: &TextPlace| (text.start..=text.end).contains(&at);
+        if !is_in(&self.texts[self.last]) {
+            let behind = self.texts.partition_point(|text| text.start <= at);
+            self.last = behind.saturating_sub(1);
+        }
+        let text = &mut self.texts[self.last];
+        let number = *text.number.get_or_insert_with(|| {
+            self.others.push(self.last);
+            OTHERS + self.others.len() as u32 - 1
+        });
+        u64::from(number) << 32 | u64::from(at - text.start)
+    }
+}
+
 pub struct Writer {
     out: Vec<u8>,
     bodies: Vec<u8>,
     strings: HashMap<String, u32>,
-    last: u32,
+    last: u64,
     blocks: HashMap<BlockId, u32>,
+    places: Places,
+    /// That of most positions.
+    edition: Edition,
+    /// The number of the expansions before those of the image.
+    expansions: u32,
+    /// While the names of a crate are written.
+    marks: Option<Marks>,
 }
 
 impl Writer {
+    fn new(places: Places, edition: Edition) -> Self {
+        Self {
+            out: Vec::new(),
+            bodies: Vec::new(),
+            strings: HashMap::default(),
+            last: 0,
+            blocks: HashMap::default(),
+            places,
+            edition,
+            expansions: 0,
+            marks: None,
+        }
+    }
+
+    /// The numbers in the compilation of the texts of other crates.
+    fn others(&self) -> impl Iterator<Item = usize> {
+        self.places.others.iter().map(|text| text - 1)
+    }
+
     fn number(&mut self, mut n: u64) {
         while n >= 0x80 {
             self.out.push(n as u8 | 0x80);
@@ -264,21 +403,24 @@ impl Writer {
         list.iter().for_each(|x| x.write(self));
     }
 
-    /// Writes `part` where nothing reads it by itself, and here the place of it.
-    fn apart<T: Stored>(&mut self, part: &T) {
-        let (last, out) = (
-            core::mem::take(&mut self.last),
-            core::mem::take(&mut self.out),
-        );
-        part.write(self);
+    /// What `write` writes, as a section or a body has it.
+    fn section(&mut self, write: impl FnOnce(&mut Self)) -> Vec<u8> {
+        let last = core::mem::take(&mut self.last);
+        let out = core::mem::take(&mut self.out);
+        write(self);
         self.last = last;
-        let bytes = core::mem::replace(&mut self.out, out);
+        core::mem::replace(&mut self.out, out)
+    }
+
+    /// Writes a body where nothing reads it by itself, and here the place of it.
+    fn body(&mut self, write: impl FnOnce(&mut Self)) {
+        let bytes = self.section(write);
         self.number(self.bodies.len() as u64);
         self.bodies.extend(bytes);
     }
 
-    /// The image with the parts `rest` behind the strings and the expansions.
-    fn finish(self, expansions: &[u32], rest: [&[u8]; 2]) -> Vec<u8> {
+    /// The image with the sections `rest` behind the strings, the expansions, and the bodies.
+    fn finish(self, expansions: &[u32], rest: [&[u8]; 3]) -> Vec<u8> {
         let mut strings: Vec<(String, u32)> = self.strings.into_iter().collect();
         strings.sort_unstable_by_key(|&(_, i)| i);
         let (mut ends, mut all) = (Vec::new(), Vec::new());
@@ -287,57 +429,75 @@ impl Writer {
             ends.extend((all.len() as u32).to_le_bytes());
         }
         let expansions: Vec<u8> = expansions.iter().flat_map(|n| n.to_le_bytes()).collect();
-        let parts: [&[u8]; PARTS] = [&ends, &all, &expansions, &self.bodies, rest[0], rest[1]];
-        let mut content: Vec<u8> = Vec::new();
-        for part in parts {
-            content.extend((part.len() as u32).to_le_bytes());
+        let [items, arch, tables] = rest;
+        let bodies = &self.bodies;
+        let sections: [&[u8]; SECTIONS] = [&ends, &all, &expansions, bodies, items, arch, tables];
+        let mut bytes = Vec::with_capacity(HEADER + sections.concat().len());
+        bytes.extend([&MAGIC[..], &[0; 8]].concat());
+        for section in sections {
+            bytes.extend((section.len() as u32).to_le_bytes());
         }
-        parts.iter().for_each(|part| content.extend(*part));
-        let sum = check_sum(&content).to_le_bytes();
-        [&MAGIC[..], &sum, &content].concat()
+        sections.iter().for_each(|section| bytes.extend(*section));
+        let (sum, content) = bytes[MAGIC.len()..].split_at_mut(8);
+        sum.copy_from_slice(&check_sum(content).to_le_bytes());
+        bytes
     }
 }
 
 impl Library {
     /// The image of a library whose texts are all that is in `sources`.
     pub fn write(&self, sources: &SourceMap, key: Key) -> Vec<u8> {
-        let mut w = Writer::default();
-        self.core.write(&mut w);
-        self.std.write(&mut w);
-        self.imports.write(&mut w);
-        let items = core::mem::take(&mut w.out);
-        w.last = 0;
-        self.arch.write(&mut w);
-        let arch = core::mem::take(&mut w.out);
-        let start = sources.arch_start().unwrap_or(u32::MAX);
-        let head: [u32; HEAD] = [key.number(), start, w.blocks.len() as u32];
+        let start = sources.arch_start();
+        let text = |start, end, number| TextPlace {
+            start,
+            end,
+            number: Some(number),
+        };
+        let end = start.map_or(u32::MAX, |start| start - 1);
+        let arch = start.map(|start| text(start, u32::MAX, 1));
+        let texts = [text(0, end, 0)].into_iter().chain(arch).collect();
+        let mut w = Writer::new(Places::new(texts), Edition::default());
+        let items = w.section(|w| {
+            self.core.write(w);
+            self.std.write(w);
+            self.imports.part(|at| at < end).write(w);
+        });
+        let arch = w.section(|w| {
+            self.arch.write(w);
+            self.imports.part(|at| at >= end).write(w);
+        });
+        let head: [u32; HEAD] = [key.number(), w.blocks.len() as u32];
         let expansions = [&head[..], &sources.expansions.after(0)].concat();
-        w.finish(&expansions, [&items, &arch])
+        w.finish(&expansions, [&items, &arch, &[]])
     }
 
     /// Reads the image into a compilation. Its texts `sources` begin with those of the library
     /// and have the whole one of `core::arch`, if the program names it.
-    pub fn read(image: Rc<Image>, sources: &SourceMap) -> Self {
-        let [_, start, blocks] = image.head();
-        let words = image.bytes[image.part(2)].as_chunks().0.iter().skip(HEAD);
-        let words = words.map(|&word| u32::from_le_bytes(word));
+    pub fn read(image: Arc<Image>, sources: &SourceMap) -> Self {
+        let [_, blocks] = image.head();
+        let arch = sources.arch_start();
         let loaded = Rc::new(Loaded {
-            expansions: sources.expansions.append(words),
+            expansions: sources.expansions.append(image.expansions()),
             blocks: BlockId::fresh_ones(blocks),
-            arch: (start, sources.arch_start().unwrap_or(start)),
-            image: Rc::clone(&image),
+            texts: [0].into_iter().chain(arch).collect(),
+            others: Vec::new(),
+            edition: Edition::default(),
+            numbers: None,
+            image,
         });
-        let mut r = Reader::new(&loaded, image.part(4).start);
+        let mut r = Reader::new(&loaded, Section::Items);
         let (core, std) = (Vec::read(&mut r), Vec::read(&mut r));
-        let imports = MacroImports::read(&mut r);
-        let arch = match sources.arch_start() {
-            Some(_) => Vec::read(&mut Reader::new(&loaded, image.part(5).start)),
-            None => Vec::new(),
-        };
+        let mut imports = MacroImports::read(&mut r);
+        let mut items = Vec::new();
+        if arch.is_some() {
+            let mut r = Reader::new(&loaded, Section::Arch);
+            items = Vec::read(&mut r);
+            imports.extend(MacroImports::read(&mut r));
+        }
         Self {
             core,
             std,
-            arch,
+            arch: items,
             imports,
         }
     }
@@ -345,34 +505,36 @@ impl Library {
 
 impl Stored for Span {
     fn write(&self, w: &mut Writer) {
-        assert!(
-            self.edition() == Edition::E2024,
-            "a position of the library"
-        );
         // A position that none is, for tokens without a place, has the distance 0 and no length.
-        let distance = i64::from(self.start()) - i64::from(w.last);
+        let start = w.places.place(self.start());
+        let distance = (start as i64).wrapping_sub(w.last as i64);
         w.number((distance << 1 ^ distance >> 63) as u64);
-        w.number(self.size() as u64);
-        w.last = self.start();
+        w.last = start;
+        let has_edition = self.edition() != w.edition;
+        w.number((self.size() as u64) << 1 | u64::from(has_edition));
+        if has_edition {
+            self.edition().write(w);
+        }
     }
 
     fn read(r: &mut Reader<'_>) -> Self {
         let n = r.number();
         let distance = (n >> 1) as i64 ^ -((n & 1) as i64);
-        r.last = (i64::from(r.last) + distance) as u32;
-        let (from, to) = r.of.arch;
-        let start = match r.last >= from {
-            true => r.last - from + to,
-            false => r.last,
+        r.last = r.last.wrapping_add(distance as u64);
+        let start = r.place(r.last);
+        let n = r.number();
+        let edition = match n & 1 {
+            0 => r.of.edition,
+            _ => Edition::read(r),
         };
-        let len = r.number() as u32;
-        Self::DUMMY.with(start, start + len)
+        let end = start.saturating_add((n >> 1) as u32);
+        Self::DUMMY.with(start, end).in_edition(edition)
     }
 }
 
 impl Stored for ExpansionId {
     fn write(&self, w: &mut Writer) {
-        w.number(u64::from(self.after(0)));
+        w.number(u64::from(self.after(w.expansions)));
     }
 
     fn read(r: &mut Reader<'_>) -> Self {
@@ -396,8 +558,16 @@ impl Stored for BlockId {
 
 impl<T: Stored + Deferred> Stored for Part<T> {
     fn write(&self, w: &mut Writer) {
-        let part = self.get().expect("the library is parsed at once");
-        w.apart(&**part);
+        w.body(|w| match self.get() {
+            Ok(part) => {
+                w.out.push(1);
+                part.write(w);
+            }
+            Err(error) => {
+                w.out.push(0);
+                error.write(w);
+            }
+        });
     }
 
     fn read(r: &mut Reader<'_>) -> Self {
@@ -486,6 +656,22 @@ impl<T: Stored> Stored for Option<T> {
     }
     fn read(r: &mut Reader<'_>) -> Self {
         (r.byte() != 0).then(|| T::read(r))
+    }
+}
+
+impl<T: Stored, E: Stored> Stored for Result<T, E> {
+    fn write(&self, w: &mut Writer) {
+        w.out.push(u8::from(self.is_ok()));
+        match self {
+            Ok(value) => value.write(w),
+            Err(error) => error.write(w),
+        }
+    }
+    fn read(r: &mut Reader<'_>) -> Self {
+        match r.byte() {
+            0 => Err(E::read(r)),
+            _ => Ok(T::read(r)),
+        }
     }
 }
 

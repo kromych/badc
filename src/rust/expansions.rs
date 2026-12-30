@@ -56,6 +56,11 @@ impl Expansions {
         last
     }
 
+    /// Removes the expansions behind the first `count` ones.
+    pub fn truncate(&self, count: u32) {
+        self.0.borrow_mut().truncate(count as usize);
+    }
+
     /// Whether `inner` is `outer` or in it.
     pub fn is_inside(&self, mut inner: ExpansionId, outer: ExpansionId) -> bool {
         let all = self.0.borrow();

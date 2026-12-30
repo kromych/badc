@@ -5,8 +5,10 @@
 
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+use core::ops::Deref;
 
 use ra_ap_rustc_lexer::is_id_continue;
 
@@ -198,19 +200,73 @@ impl From<Origin> for CrateText {
     }
 }
 
-/// A text and its place in the position space.
+/// A text, which the threads of a compilation share.
 #[derive(Debug)]
-pub struct Source {
+pub struct SourceText {
     pub name: String,
-    pub text: Rc<str>,
+    pub text: Arc<str>,
     pub origin: Origin,
     pub edition: Edition,
-    /// The position of the first byte.
-    pub start: u32,
     /// The offsets at which lines start.
     lines: Vec<u32>,
     /// The names of the files that the text consists of, and the offsets at which they start.
-    files: Rc<[(String, u32)]>,
+    files: Arc<[(String, u32)]>,
+}
+
+impl SourceText {
+    pub fn new(
+        name: impl Into<String>,
+        text: impl Into<Arc<str>>,
+        of: impl Into<CrateText>,
+    ) -> Arc<Self> {
+        let (name, mut text) = (name.into(), text.into());
+        if let Some(normalized) = normalized(&text) {
+            text = normalized.into();
+        }
+        let files = Arc::from([(name.clone(), 0)]);
+        Self::of_files(name, text, files, of.into())
+    }
+
+    /// A text that consists of `files`.
+    fn of_files(
+        name: String,
+        text: Arc<str>,
+        files: Arc<[(String, u32)]>,
+        CrateText { origin, edition }: CrateText,
+    ) -> Arc<Self> {
+        let ends = text.bytes().enumerate().filter(|(_, b)| *b == b'\n');
+        let starts = ends.map(|(i, _)| i as u32 + 1);
+        Arc::new(Self {
+            lines: core::iter::once(0).chain(starts).collect(),
+            name,
+            text,
+            origin,
+            edition,
+            files,
+        })
+    }
+}
+
+/// A text and its place in the position space.
+#[derive(Debug)]
+pub struct Source {
+    of: Arc<SourceText>,
+    /// The position of the first byte.
+    pub start: u32,
+}
+
+impl Source {
+    pub(super) fn shared(&self) -> Arc<SourceText> {
+        Arc::clone(&self.of)
+    }
+}
+
+impl Deref for Source {
+    type Target = SourceText;
+
+    fn deref(&self) -> &SourceText {
+        &self.of
+    }
 }
 
 /// A place in a file.
@@ -381,8 +437,9 @@ impl SourceMap {
         };
         let has_std = has_std(target);
         for (name, library) in texts.into_iter().filter(|t| has_std || t.0 != Self::STD) {
-            let (text, files) = (Rc::clone(&library.text), Rc::clone(&library.files));
-            self.add_files(name.into(), text, files, Origin::Library.into())?;
+            let (text, files) = (Arc::clone(&library.text), Arc::clone(&library.files));
+            let of = Origin::Library.into();
+            self.add_text(SourceText::of_files(name.into(), text, files, of))?;
         }
         Ok(())
     }
@@ -390,43 +447,22 @@ impl SourceMap {
     pub fn add(
         &self,
         name: impl Into<String>,
-        text: impl Into<Rc<str>>,
+        text: impl Into<Arc<str>>,
         of: impl Into<CrateText>,
     ) -> Result<Rc<Source>, RustError> {
-        let (name, mut text) = (name.into(), text.into());
-        if let Some(normalized) = normalized(&text) {
-            text = normalized.into();
-        }
-        let files = Rc::from([(name.clone(), 0)]);
-        self.add_files(name, text, files, of.into())
+        self.add_text(SourceText::new(name, text, of))
     }
 
-    /// Adds a text that consists of `files`.
-    fn add_files(
-        &self,
-        name: String,
-        text: Rc<str>,
-        files: Rc<[(String, u32)]>,
-        CrateText { origin, edition }: CrateText,
-    ) -> Result<Rc<Source>, RustError> {
+    pub fn add_text(&self, of: Arc<SourceText>) -> Result<Rc<Source>, RustError> {
         let mut sources = self.sources.borrow_mut();
         let start = sources.last().map_or(1, |s| s.end() as usize + 1);
-        if u32::try_from(start + text.len() + 1).is_err() {
+        if u32::try_from(start + of.text.len() + 1).is_err() {
+            let name = &of.name;
             let message = alloc::format!("the sources up to `{name}` have more than 4 GiB");
             return Err(RustError::new(Phase::Lex, Span::DUMMY, message));
         }
-        let ends = text.bytes().enumerate().filter(|(_, b)| *b == b'\n');
-        let source = Rc::new(Source {
-            lines: core::iter::once(0)
-                .chain(ends.map(|(i, _)| i as u32 + 1))
-                .collect(),
-            name,
-            text,
-            origin,
-            edition,
-            start: start as u32,
-            files,
-        });
+        let start = start as u32;
+        let source = Rc::new(Source { of, start });
         sources.push(Rc::clone(&source));
         Ok(source)
     }
@@ -471,12 +507,12 @@ impl SourceMap {
             return Ok(None);
         };
         let text = match self.has_all_arch.get() {
-            true => Rc::clone(&library.text),
+            true => Arc::clone(&library.text),
             false => arch_items::needed(&library.text, &self.arch_names.borrow()).into(),
         };
-        let (name, files) = (alloc::format!("<{name}>"), Rc::clone(&library.files));
-        let source = self.add_files(name, text, files, Origin::Library.into());
-        source.map(Some)
+        let (name, files) = (alloc::format!("<{name}>"), Arc::clone(&library.files));
+        let text = SourceText::of_files(name, text, files, Origin::Library.into());
+        self.add_text(text).map(Some)
     }
 
     /// Has the module of `core::arch` with all of its items, whatever the program names.
@@ -497,6 +533,34 @@ impl SourceMap {
         let sources = self.sources.borrow();
         let arch = sources.iter().find(|s| s.is_arch());
         arch.map(|source| source.start)
+    }
+
+    pub fn count(&self) -> usize {
+        self.sources.borrow().len()
+    }
+
+    /// The text with the number `i`.
+    pub(super) fn nth(&self, i: usize) -> Rc<Source> {
+        Rc::clone(&self.sources.borrow()[i])
+    }
+
+    /// Removes the texts behind the first `count` ones.
+    pub(super) fn truncate(&self, count: usize) {
+        self.sources.borrow_mut().truncate(count);
+    }
+
+    /// Whether something names `core::arch`, and the names that can be from there, as noted since
+    /// the last call.
+    pub(super) fn take_arch(&self) -> (bool, Vec<String>) {
+        let mut names: Vec<String> = self.arch_names.take().into_iter().collect();
+        names.sort_unstable();
+        (self.names_arch.take(), names)
+    }
+
+    /// Notes what `take_arch` has given.
+    pub(super) fn want_arch(&self, is_named: bool, names: Vec<String>) {
+        self.names_arch.set(self.names_arch.get() || is_named);
+        self.arch_names.borrow_mut().extend(names);
     }
 
     pub fn all(&self) -> Vec<Rc<Source>> {
@@ -687,7 +751,7 @@ impl SourceMap {
 
 #[cfg(test)]
 mod tests {
-    use super::{LineCol, Origin, SourceMap, Span};
+    use super::{LineCol, Origin, SourceMap, SourceText, Span};
 
     #[test]
     fn a_position_tells_its_text_and_line() {
@@ -721,9 +785,9 @@ mod tests {
         let map = SourceMap::default();
         map.add("a", "x", Origin::Extern).unwrap();
         let files = [("b", 0), ("c", 3), ("d", 7)].map(|(name, at)| (name.into(), at));
-        let (name, text) = ("both".into(), "1\n2\n1\n2\n1");
-        let text = map.add_files(name, text.into(), files.into(), Origin::Library.into());
-        let start = text.unwrap().start;
+        let (name, text) = ("both".into(), "1\n2\n1\n2\n1".into());
+        let text = SourceText::of_files(name, text, files.into(), Origin::Library.into());
+        let start = map.add_text(text).unwrap().start;
         map.add("e", "one\ntwo", Origin::Own).unwrap();
         assert_eq!(map.files(), ["a", "b", "c", "d", "e"]);
         let place = |pos| map.place(a_span(pos)).unwrap();

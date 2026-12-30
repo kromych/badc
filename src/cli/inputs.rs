@@ -1228,21 +1228,20 @@ impl Inputs {
 /// off the drained pipe.
 #[derive(Default)]
 pub(crate) struct StdinSource {
-    cache: std::cell::RefCell<Option<String>>,
+    cache: std::sync::OnceLock<String>,
 }
 
 impl StdinSource {
     pub(crate) fn read(&self) -> String {
-        if let Some(s) = self.cache.borrow().as_ref() {
-            return s.clone();
-        }
-        let mut s = String::new();
-        if let Err(e) = std::io::stdin().read_to_string(&mut s) {
-            eprint_diagnostic(format!("badc: error: error reading stdin: {e}"));
-            std::process::exit(1);
-        }
-        *self.cache.borrow_mut() = Some(s.clone());
-        s
+        let read = || {
+            let mut s = String::new();
+            if let Err(e) = std::io::stdin().read_to_string(&mut s) {
+                eprint_diagnostic(format!("badc: error: error reading stdin: {e}"));
+                std::process::exit(1);
+            }
+            s
+        };
+        self.cache.get_or_init(read).clone()
     }
 
     /// The pre-read bytes for a `-` among `srcs`, so a `--jobs` worker

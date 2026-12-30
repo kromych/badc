@@ -1,26 +1,32 @@
 //! The crates of a Rust compilation: where their files, their environment, and the expansions
 //! of procedural macros come from.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use badc::rust::ast::Crate;
 use badc::rust::diag::Phase;
 use badc::rust::links::GivenLink;
-use badc::rust::span::{CrateText, Edition, Span};
+use badc::rust::span::{CrateText, Edition, SourceText, Span};
 use badc::rust::{
-    CfgContext, CompileOptions, CrateEnv, CrateGraph, CrateNames, Errors, MacroNames, Next, Origin,
-    ParseEnv, ParseHost, ProcMacro, RustError, Source, SourceMap,
+    CfgContext, CompileOptions, CrateEnv, CrateGraph, CrateImage, CrateNames, Crates, Errors,
+    MacroImports, Next, Origin, ParseEnv, ParseHost, ProcMacro, RustError, Source,
 };
 
+use super::STACK_GRANTED;
 use super::args::Cli;
+use super::cache;
 use super::diag::eprint_diagnostic;
 use super::inputs::StdinSource;
-use super::rust_externs::{Externs, edition_of, macro_crates};
-use super::rust_macros::{Counts, PipeErrors, ProcMacros, Runners};
-use super::rust_records::{Digest, Files, Input, Place, Record, Variables, read_file};
+use super::rust_externs::{Externs, Queue, edition_of, macro_crates};
+use super::rust_macros::{Counts, PipeErrors, ProcMacros, Runners, lock};
+use super::rust_records::{
+    Digest, Files, Input, KeptCrate, Place, PlaceOfCrate, Record, Variables, read_file,
+};
 
 /// What one crate asks for.
 struct Host<'a> {
@@ -64,42 +70,59 @@ impl ParseHost for Host<'_> {
 #[derive(Default)]
 pub(super) struct LoadStats {
     pub(super) files: usize,
+    /// The crates that no record has.
+    pub(super) parsed: usize,
     pub(super) macros: Counts,
 }
 
 pub(super) struct Loader<'a> {
     cli: &'a Cli,
+    opts: &'a CompileOptions,
     cfg: CfgContext,
     /// For the crates of `--extern` options in the program.
     program_cfg: CfgContext,
     /// For those that run in the compiler, by name.
     compiler_cfg: (CfgContext, BTreeSet<&'a str>),
-    sources: Rc<SourceMap>,
-    names: Rc<RefCell<MacroNames>>,
     macros: ProcMacros<'a>,
     externs: Externs,
-    expanded: Cell<Counts>,
-    leaves_parts: bool,
+    parsed: AtomicUsize,
+    expanded: Mutex<Counts>,
+}
+
+/// A crate of an `--extern` option before the crate to compile is parsed.
+enum Extern<'a> {
+    /// The compilation needs nothing of it.
+    Unneeded,
+    /// Its macros are in a record.
+    Macros(Vec<(String, ProcMacro)>),
+    /// It has the same ingredients as the crate with this number.
+    Same(usize),
+    Text(Text<'a>),
+}
+
+/// A crate that is parsed.
+struct Text<'a> {
+    path: &'a str,
+    edition: Edition,
+    cfg: CfgContext,
+    /// Where its record goes if it has macros.
+    place: Option<Place>,
+    parsed: OnceLock<CrateImage>,
+}
+
+/// What the parse of a crate gives.
+struct Parsed {
+    krate: Result<Crate, Vec<RustError>>,
+    inputs: BTreeSet<Input>,
+    roots: BTreeSet<String>,
+    macros: Vec<(String, ProcMacro)>,
 }
 
 impl<'a> Loader<'a> {
-    /// `leaves_parts` tells whether functions of other crates are parsed when they are used.
-    pub(super) fn new(
-        cli: &'a Cli,
-        opts: &CompileOptions,
-        leaves_parts: bool,
-    ) -> Result<Self, Errors> {
-        let sources = Rc::new(SourceMap::default());
-        let names = sources
-            .add_library(&opts.library, opts.target)
-            .and_then(|()| MacroNames::new(&sources));
-        let names = names.map_err(|e| Errors {
-            list: vec![e],
-            sources: Rc::clone(&sources),
-        })?;
+    pub(super) fn new(cli: &'a Cli, opts: &'a CompileOptions) -> Self {
         let mut library = Digest::new();
-        for source in sources.all() {
-            library.add(source.text.as_bytes());
+        for text in opts.library.texts() {
+            library.add(text.as_bytes());
         }
         let cfg = opts.cfg_context();
         // All code of the program is for the same processor and treats a panic in the same way.
@@ -120,18 +143,17 @@ impl<'a> Loader<'a> {
             true => BTreeSet::new(),
             false => crates_in_compiler(cli, macros),
         };
-        Ok(Self {
+        Self {
             cli,
+            opts,
             cfg,
             program_cfg,
             compiler_cfg: (compiler_cfg, in_compiler),
-            sources,
-            names: Rc::new(RefCell::new(names)),
             macros: ProcMacros::new(cli, library),
             externs,
-            expanded: Cell::default(),
-            leaves_parts,
-        })
+            parsed: AtomicUsize::default(),
+            expanded: Mutex::default(),
+        }
     }
 
     /// Reads and parses the crate with the root file `root` and those of the `--extern` options.
@@ -140,54 +162,63 @@ impl<'a> Loader<'a> {
         root: &str,
         stdin: &StdinSource,
     ) -> Result<(CrateGraph, LoadStats), Errors> {
-        let fail = |list: Vec<RustError>| Errors {
-            list,
-            sources: Rc::clone(&self.sources),
-        };
         let _pipes = PipeErrors::new();
+        let externs = self.externs();
+        self.parse_externs(&externs, stdin);
+        let mut crates = self.crates(true)?;
+        let fail = |crates: &Crates, list: Vec<RustError>| Errors {
+            list,
+            sources: Rc::clone(&crates.sources),
+        };
         let front = &self.cli.front;
-        let mut extern_crates = BTreeMap::new();
-        let mut loaded: BTreeMap<Ingredients, (usize, &str)> = BTreeMap::new();
-        let mut externs = Vec::new();
-        let mut known = self.extern_sources();
+        let (mut numbers, mut found) = (BTreeMap::new(), Vec::new());
+        let mut imports = MacroImports::default();
         for number in self.externs.order() {
-            let (name, path) = &front.rust.externs[number];
-            let place = match core::mem::replace(&mut known[number], ExternSource::Unneeded) {
-                ExternSource::Unneeded => continue,
-                ExternSource::Record(place, record) => {
-                    externs.push(self.recorded_crate(name, &place, record));
-                    extern_crates.insert(name.clone(), externs.len());
-                    continue;
+            let name = &front.rust.externs[number].0;
+            let index = match &externs[number] {
+                Extern::Unneeded => continue,
+                Extern::Same(other) => numbers[&front.rust.externs[*other].0],
+                Extern::Macros(_) | Extern::Text(_) => found.len() + 1,
+            };
+            numbers.insert(name.clone(), index);
+            let added = self.add(&mut crates, &externs, number);
+            added.map_err(|e| fail(&crates, vec![e]))?;
+            match &externs[number] {
+                Extern::Text(_) => {
+                    let read = crates.read(name).map_err(|list| fail(&crates, list));
+                    let (mut krate, own) = read?;
+                    let links = self.links_of(Some(name));
+                    krate.links = links.map_err(|list| fail(&crates, list))?;
+                    imports.extend(own);
+                    found.push(krate);
                 }
-                ExternSource::Text(place) => place,
-            };
-            let made_of = Ingredients::new(self.cli, name, path, self.cfg_of(name), &extern_crates);
-            if let Some(&(index, key)) = loaded.get(&made_of) {
-                self.names.borrow_mut().name_crate(name, key);
-                self.macros.name_crate(name, key);
-                extern_crates.insert(name.clone(), index);
-                continue;
+                Extern::Macros(_) => {
+                    let edition = edition_of(self.cli, name);
+                    found.push(Crate::of_macros(name.clone(), edition));
+                }
+                Extern::Same(_) | Extern::Unneeded => {}
             }
-            let text = CrateText {
-                origin: Origin::Extern,
-                edition: made_of.edition,
-            };
-            let source = self.root_source(path, text, stdin).map_err(fail)?;
-            let parsed = self.parse(source, Some(name), &made_of.cfg, place.as_ref());
-            externs.push(parsed.map_err(fail)?);
-            loaded.insert(made_of, (externs.len(), name));
-            extern_crates.insert(name.clone(), externs.len());
         }
+
         let text = CrateText {
             origin: Origin::Own,
             edition: front.rust.edition,
         };
-        let source = self.root_source(root, text, stdin).map_err(fail)?;
-        let own = self.parse(source, None, &self.cfg, None);
-        let mut crates = vec![own.map_err(fail)?];
-        crates.append(&mut externs);
+        let (text, input) = self.root_text(root, text, stdin);
+        let mark = crates.mark();
+        let source = crates.sources.add_text(text);
+        let own = source.map_err(Vec::from).and_then(|source| {
+            let mut krate = self
+                .parse(&crates, &source, input, None, (&self.cfg, false))
+                .krate?;
+            krate.links = self.links_of(None)?;
+            Ok(krate)
+        });
+        let own = own.map_err(|list| fail(&crates, list))?;
+        imports.extend(crates.imports_since(mark));
+        found.insert(0, own);
         if let Some(name) = &front.rust.crate_name {
-            extern_crates.entry(name.clone()).or_insert(0);
+            numbers.entry(name.clone()).or_insert(0);
         }
         let owners = front.rust.extern_deps.iter().map(|(owner, ..)| owner);
         let owners = owners.chain(front.rust.extern_lists.iter().map(|(owner, _)| owner));
@@ -196,21 +227,247 @@ impl<'a> Loader<'a> {
             (key, crate_names(self.cli, owner))
         });
         let stats = LoadStats {
-            files: self.sources.all().len(),
-            macros: self.expanded.get(),
+            files: crates.sources.count(),
+            parsed: self.parsed.load(Ordering::Relaxed),
+            macros: *lock(&self.expanded),
         };
         let graph = CrateGraph {
-            sources: Rc::clone(&self.sources),
-            crates,
-            extern_crates,
+            sources: crates.sources,
+            crates: found,
+            extern_crates: numbers,
             crate_names: crate_names.collect(),
-            macro_imports: self.names.borrow().macro_imports(&self.sources.expansions),
+            macro_imports: imports,
         };
         Ok((graph, stats))
     }
 
+    fn crates(&self, has_items: bool) -> Result<Crates, Errors> {
+        Crates::new(&self.opts.library, self.opts.target, has_items)
+    }
+
+    /// Makes the crate with this number known to `crates`, which know those that it uses.
+    fn add(
+        &self,
+        crates: &mut Crates,
+        externs: &[Extern<'_>],
+        number: usize,
+    ) -> Result<(), RustError> {
+        let names = &self.cli.front.rust.externs;
+        let name = &names[number].0;
+        if crates.has(name) {
+            return Ok(());
+        }
+        match &externs[number] {
+            Extern::Unneeded => {}
+            Extern::Macros(macros) => crates.add_macros(name, macros),
+            Extern::Same(other) => {
+                self.add(crates, externs, *other)?;
+                crates.name_crate(name, &names[*other].0);
+            }
+            Extern::Text(text) => {
+                let image = text.parsed.get().expect("a crate comes after what it uses");
+                crates.add(name, image)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Parses the crates of `--extern` options on several threads. After an error, only what
+    /// comes before it in the order is of use.
+    fn parse_externs(&self, externs: &[Extern<'_>], stdin: &StdinSource) {
+        let order = self.externs.order();
+        let is_parsed = |&&number: &&usize| matches!(externs[number], Extern::Text(_));
+        let count = order.iter().filter(is_parsed).count();
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let threads = self.cli.backend_threads.unwrap_or(threads).min(count);
+        let queue = Queue::new(&self.externs, &order, |number| {
+            matches!(externs[number], Extern::Text(_) | Extern::Same(_))
+        });
+        let work = || {
+            if count == 0 {
+                return;
+            }
+            // The errors of the library are those of the main thread.
+            let Ok(mut crates) = self.crates(false) else {
+                return queue.stop();
+            };
+            while let Some(turn) = queue.next() {
+                let is_right = self.parse_extern(&mut crates, externs, turn.number, stdin);
+                turn.end(is_right);
+            }
+        };
+        if threads < 2 {
+            return work();
+        }
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                let stack = STACK_GRANTED.load(Ordering::Relaxed);
+                let thread = std::thread::Builder::new().stack_size(stack);
+                if thread.spawn_scoped(scope, work).is_err() {
+                    break;
+                }
+            }
+            // If the system gives no thread, this one does all, and otherwise it helps.
+            work();
+        });
+    }
+
+    /// Parses the crate with this number, unless it is the same as another one. Returns whether it
+    /// has no errors.
+    fn parse_extern(
+        &self,
+        crates: &mut Crates,
+        externs: &[Extern<'_>],
+        number: usize,
+        stdin: &StdinSource,
+    ) -> bool {
+        let names = &self.cli.front.rust.externs;
+        let name = &names[number].0;
+        let used = self.externs.seen_by(number);
+        let usable: BTreeSet<&str> = used.iter().map(|&used| names[used].0.as_str()).collect();
+        let text = match &externs[number] {
+            Extern::Text(text) => text,
+            Extern::Same(other) => {
+                self.macros.name_crate(name, &names[*other].0, &usable);
+                return true;
+            }
+            Extern::Unneeded | Extern::Macros(_) => return true,
+        };
+        let of = CrateText {
+            origin: Origin::Extern,
+            edition: text.edition,
+        };
+        let place = self.place_of_crate(externs, number, text, &used);
+        let kept = place
+            .as_ref()
+            .and_then(|place| KeptCrate::read(place, &Variables::of(self.cli, Some(name)), of));
+        if let Some(kept) = kept {
+            place.iter().for_each(|place| cache::note_use(&place.path));
+            let made_of = (kept.inputs, &kept.roots);
+            self.macros
+                .add_crate(name, made_of, &usable, Vec::new(), None);
+            let _ = text.parsed.set(kept.image);
+            return true;
+        }
+        let (root, input) = self.root_text(text.path, of, stdin);
+        let mut added = Ok(());
+        for used in self.externs.order() {
+            if usable.contains(names[used].0.as_str()) {
+                added = added.and_then(|()| self.add(crates, externs, used));
+            }
+        }
+        let mut leaves_parts = true;
+        loop {
+            let mark = crates.mark();
+            let source = added.and_then(|()| crates.sources.add_text(Arc::clone(&root)));
+            let source = source.expect("the texts of a program have less than 4 GiB");
+            let how = (&text.cfg, leaves_parts);
+            let parsed = self.parse(crates, &source, input.clone(), Some(name), how);
+            let is_right = parsed.krate.is_ok();
+            let image = crates.take(mark, parsed.krate);
+            // If a body that was left out has an item, all of them are parsed with the crate.
+            if crates.sources.has_hidden_items.take() && leaves_parts {
+                (leaves_parts, added) = (false, Ok(()));
+                continue;
+            }
+            let kept = KeptCrate {
+                image,
+                inputs: parsed.inputs,
+                roots: parsed.roots,
+            };
+            // The macros of a crate have a record of their own.
+            if let Some(place) = place.filter(|_| is_right && parsed.macros.is_empty()) {
+                kept.write(&place);
+            }
+            let place = text.place.as_ref().filter(|_| is_right);
+            let made_of = (kept.inputs, &kept.roots);
+            self.macros
+                .add_crate(name, made_of, &usable, parsed.macros, place);
+            let _ = text.parsed.set(kept.image);
+            return is_right;
+        }
+    }
+
+    /// The place for the record of a crate that can use the crates `used`, if there is a cache.
+    fn place_of_crate(
+        &self,
+        externs: &[Extern<'_>],
+        number: usize,
+        text: &Text<'_>,
+        used: &BTreeSet<usize>,
+    ) -> Option<PlaceOfCrate> {
+        let rust = &self.cli.front.rust;
+        let name = &rust.externs[number].0;
+        if text.path == "-" {
+            return None;
+        }
+        let own_name = rust.extern_names.iter().find(|(of, _)| of == name);
+        let known = crate_names(self.cli, name);
+        let options = [
+            name.clone(),
+            String::from(text.path),
+            format!("{:?} {:?} {:?}", text.edition, text.cfg, own_name),
+            format!("{:?} {}", known.known, known.is_complete),
+            format!("{:?}", Variables::of(self.cli, Some(name)).0),
+            format!("{}", rust.runs_macros_of.as_ref() == Some(name)),
+        ];
+        let used = used.iter().map(|&used| {
+            let same = match &externs[used] {
+                Extern::Same(other) => *other,
+                _ => used,
+            };
+            // Of a crate with procedural macros, only the program for them matters.
+            let program = self.macros.key_of(&rust.externs[same].0);
+            let sum = program.or_else(|| match &externs[same] {
+                Extern::Text(text) => text.parsed.get().map(CrateImage::sum_of_names),
+                _ => None,
+            });
+            (rust.externs[used].0.clone(), sum.unwrap_or(0))
+        });
+        self.macros.place_of_crate(&options, used.collect())
+    }
+
     /// Where the compilation knows each crate of an `--extern` option from.
-    fn extern_sources(&self) -> Vec<ExternSource> {
+    fn externs(&self) -> Vec<Extern<'a>> {
+        let known = self.records();
+        let names = &self.cli.front.rust.externs;
+        let mut found: Vec<Extern<'a>> = names.iter().map(|_| Extern::Unneeded).collect();
+        let mut numbers = BTreeMap::new();
+        let mut same: BTreeMap<Ingredients<'_>, usize> = BTreeMap::new();
+        let mut known: Vec<Option<ExternSource>> = known.into_iter().map(Some).collect();
+        for number in self.externs.order() {
+            let (name, path) = &names[number];
+            let place = match known[number].take() {
+                None | Some(ExternSource::Unneeded) => continue,
+                Some(ExternSource::Record(place, record)) => {
+                    numbers.insert(name.clone(), number);
+                    found[number] = Extern::Macros(record.macros.clone());
+                    self.macros.add_record(name, record, &place);
+                    continue;
+                }
+                Some(ExternSource::Text(place)) => place,
+            };
+            let made_of = Ingredients::new(self.cli, name, path, self.cfg_of(name), &numbers);
+            if let Some(&other) = same.get(&made_of) {
+                numbers.insert(name.clone(), other);
+                found[number] = Extern::Same(other);
+                continue;
+            }
+            found[number] = Extern::Text(Text {
+                path,
+                edition: made_of.edition,
+                cfg: made_of.cfg.clone(),
+                place,
+                parsed: OnceLock::new(),
+            });
+            same.insert(made_of, number);
+            numbers.insert(name.clone(), number);
+        }
+        found
+    }
+
+    /// The records of the crates of `--extern` options.
+    fn records(&self) -> Vec<ExternSource> {
         let mut files = Files::default();
         let source = |(i, (name, _)): (usize, &(String, String))| {
             if !self.externs.has_macros(i) {
@@ -249,21 +506,13 @@ impl<'a> Loader<'a> {
         self.macros.place(&externs[i].0, crates, &cfgs)
     }
 
-    /// The crate `name`, of which `record` has the macros.
-    fn recorded_crate(&self, name: &str, place: &Place, record: Record) -> Crate {
-        let mut names = self.names.borrow_mut();
-        names.add_proc_macros(name, &record.macros);
-        self.macros.add_record(name, record, place);
-        Crate::of_macros(name.into(), edition_of(self.cli, name))
-    }
-
-    /// The root file of a crate, which the command line names.
-    fn root_source(
+    /// The text of the root file of a crate, which the command line names.
+    fn root_text(
         &self,
         path: &str,
         of: CrateText,
         stdin: &StdinSource,
-    ) -> Result<(Rc<Source>, Input), Vec<RustError>> {
+    ) -> (Arc<SourceText>, Input) {
         let (name, text) = match path {
             "-" => (String::from("<stdin>"), stdin.read()),
             _ => match std::fs::read_to_string(path) {
@@ -275,18 +524,32 @@ impl<'a> Loader<'a> {
             },
         };
         let input = Input::File(name.clone(), Some(Digest::of(text.as_bytes())));
-        Ok((self.sources.add(name, text, of)?, input))
+        (SourceText::new(name, text, of), input)
     }
 
-    /// Parses the crate `name` of an `--extern` option, or the one to compile. A record of its
-    /// macros is for `place`.
+    /// The native libraries that the options name for a crate.
+    fn links_of(&self, name: Option<&str>) -> Result<Vec<GivenLink>, Vec<RustError>> {
+        let links = self.cli.front.rust.extern_links.iter();
+        let links = links.filter(|(owner, _)| owner == name.unwrap_or_default());
+        let links = links.map(|(owner, library)| {
+            GivenLink::parse(library, self.cli.target).map_err(|message| {
+                let message = format!("--extern-link {owner}:{library}: {message}");
+                vec![RustError::new(Phase::Parse, Span::DUMMY, message)]
+            })
+        });
+        links.collect()
+    }
+
+    /// Parses the crate `name` of an `--extern` option, or the one to compile. `leaves_parts` tells
+    /// whether bodies are parsed after it.
     fn parse(
         &self,
-        (source, input): (Rc<Source>, Input),
+        crates: &Crates,
+        source: &Source,
+        input: Input,
         name: Option<&str>,
-        cfg: &CfgContext,
-        place: Option<&Place>,
-    ) -> Result<Crate, Vec<RustError>> {
+        (cfg, leaves_parts): (&CfgContext, bool),
+    ) -> Parsed {
         let front = &self.cli.front;
         let variables = Variables::of(self.cli, name);
         let host = Host {
@@ -295,12 +558,12 @@ impl<'a> Loader<'a> {
             inputs: RefCell::new(BTreeSet::from([input])),
         };
 
-        let mut parse = CrateEnv::new(&self.sources, &self.names, cfg.clone());
+        let mut parse = CrateEnv::new(&crates.sources, &crates.names, cfg.clone());
         parse.part = CrateText {
             origin: source.origin,
             edition: source.edition,
         };
-        parse.leaves_parts = self.leaves_parts && name.is_some();
+        parse.leaves_parts = leaves_parts;
         let own_name = front.rust.crate_name.clone();
         let own_name = own_name.unwrap_or_else(|| crate_name_of(&source.name));
         parse.crate_name = Some(String::from(name.unwrap_or(&own_name)));
@@ -311,11 +574,11 @@ impl<'a> Loader<'a> {
             None => front.rust.crate_name.clone(),
         };
         {
-            let mut names = self.names.borrow_mut();
+            let mut names = crates.names.borrow_mut();
             match name {
                 Some(name) => parse.root = names.crate_root(name),
                 // A dependency with the same name comes first.
-                None if front.rust.crate_name.is_some() => names.name_crate(&own_name, "crate"),
+                None if front.rust.crate_name.is_some() => names.name_own_crate(&own_name),
                 None => {}
             }
             let rust = &front.rust;
@@ -328,35 +591,26 @@ impl<'a> Loader<'a> {
                 names.close_externs(parse.root);
             }
         }
-        let links = front.rust.extern_links.iter();
-        let links = links.filter(|(owner, _)| owner == name.unwrap_or_default());
-        let links = links.map(|(owner, library)| {
-            GivenLink::parse(library, self.cli.target).map_err(|message| {
-                let message = format!("--extern-link {owner}:{library}: {message}");
-                vec![RustError::new(Phase::Parse, Span::DUMMY, message)]
-            })
-        });
-        let links = links.collect::<Result<Vec<_>, _>>()?;
+        self.parsed.fetch_add(1, Ordering::Relaxed);
         let parse = ParseEnv::new(parse, Some(&host));
-        let mut krate = parse.parse(&source);
-        if let Ok(krate) = &mut krate {
-            krate.links = links;
+        let mut krate = parse.parse(source);
+        *lock(&self.expanded) += host.runners.counts.get();
+        let macros = name.map(|name| crates.names.borrow().proc_macros(name));
+        let macros = macros.unwrap_or_default();
+        // Such a crate exports nothing else (Reference, `macro.proc.proc_macro.crate-type`).
+        let is_run = front.rust.runs_macros_of.as_deref() == name;
+        if let (Ok(krate), Some(name)) = (&mut krate, name)
+            && !macros.is_empty()
+            && !is_run
+        {
+            *krate = Crate::of_macros(name.into(), source.edition);
         }
-        let mut expanded = self.expanded.get();
-        expanded += host.runners.counts.get();
-        self.expanded.set(expanded);
-        if let Some(name) = name {
-            let macros = self.names.borrow().proc_macros(name);
-            // Such a crate exports nothing else (Reference, `macro.proc.proc_macro.crate-type`).
-            let is_run = front.rust.runs_macros_of.as_deref() == Some(name);
-            if let (Ok(krate), false) = (&mut krate, macros.is_empty() || is_run) {
-                *krate = Crate::of_macros(name.into(), source.edition);
-            }
-            let (inputs, roots) = (host.inputs.take(), parse.path_roots());
-            let place = place.filter(|_| krate.is_ok());
-            self.macros.add_crate(name, inputs, &roots, macros, place);
+        Parsed {
+            krate,
+            inputs: host.inputs.take(),
+            roots: parse.path_roots(),
+            macros,
         }
-        krate
     }
 
     /// The configuration of a crate of an `--extern` option.

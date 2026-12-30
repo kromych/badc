@@ -1,6 +1,7 @@
 //! The bundled library as a syntax tree: parsed from its texts, or read from an image of them.
 
 use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
@@ -60,7 +61,7 @@ impl Library {
     pub(super) fn load(
         sources: &Rc<SourceMap>,
         key: Key,
-        image: Option<&Rc<Image>>,
+        image: Option<&Arc<Image>>,
     ) -> Result<Self, Vec<RustError>> {
         let Some(image) = image else {
             return Self::parse(sources, key);
@@ -69,7 +70,7 @@ impl Library {
         if let Some(name) = name {
             sources.add_whole_arch(name)?;
         }
-        let mut library = Self::read(Rc::clone(image), sources);
+        let mut library = Self::read(Arc::clone(image), sources);
         let arch = core::mem::take(&mut library.arch);
         if let Some(name) = name
             && let Some(items) = module(&mut library.core, &["arch", name])
@@ -111,7 +112,7 @@ type Embedded = (&'static str, &'static [u8], &'static [(usize, u8)]);
 const EMBEDDED: &[Embedded] = include!(concat!(env!("OUT_DIR"), "/rust_images.rs"));
 
 /// The image of the bundled library for `key`, if the binary has it.
-pub fn embedded_image(key: Key) -> Option<Rc<Image>> {
+pub fn embedded_image(key: Key) -> Option<Arc<Image>> {
     Image::new(embedded_bytes(key)?, key)
 }
 

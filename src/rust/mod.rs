@@ -39,6 +39,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -50,7 +51,7 @@ use target_features::available;
 
 pub use diag::{Errors, Phase, RustError};
 pub use hir::HirProgram;
-pub use image::{Image, Key};
+pub use image::{CrateImage, Crates, Image, Key};
 pub use irgen::{LowerOptions, lower_to_program};
 pub use library::{embedded_bytes, embedded_image, library_image};
 pub use macro_names::{MacroImports, MacroKind, MacroNames, ProcMacro, is_macro_crate};
@@ -74,7 +75,7 @@ pub struct CompileOptions {
     pub debug_info: bool,
     pub library: LibrarySources,
     /// The parsed form of `library` for [`CompileOptions::image_key`], if there is one.
-    pub library_image: Option<Rc<Image>>,
+    pub library_image: Option<Arc<Image>>,
     pub cfg_flags: BTreeSet<String>,
     pub cfg_kvs: BTreeMap<String, BTreeSet<String>>,
 }
@@ -318,9 +319,9 @@ pub struct LibrarySources {
 /// The texts of files, one behind the other.
 #[derive(Debug, Clone, Default)]
 pub struct LibraryText {
-    pub text: Rc<str>,
+    pub text: Arc<str>,
     /// The names of the files, and the offsets at which their texts start.
-    pub files: Rc<[(String, u32)]>,
+    pub files: Arc<[(String, u32)]>,
 }
 
 /// A file that takes the place of one of the bundled library.
@@ -368,6 +369,20 @@ impl LibrarySources {
             x86_64,
             std,
         })
+    }
+}
+
+impl LibrarySources {
+    /// The texts for all targets.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        let all = [
+            &self.macros,
+            &self.core,
+            &self.aarch64,
+            &self.x86_64,
+            &self.std,
+        ];
+        all.into_iter().map(|text| &*text.text)
     }
 }
 

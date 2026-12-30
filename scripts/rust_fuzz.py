@@ -88,7 +88,31 @@ class Parts:
         return found if 0 <= found < len(self.items) else None
 
 
-Program = Whole | Parts
+@dataclasses.dataclass
+class Crates:
+    """A program of several crates. Each file begins with a line `//# name.rs`. For the root of
+    another crate, `extern` follows, and what options say of the crate; for the contents that a
+    file gets later, `edit`."""
+
+    text: str
+    edition: str = "2024"
+
+    def files(self) -> list[tuple[str, list[str], str]]:
+        parts = re.split(r"^//# (.*)\n", self.text, flags=re.M)[1:]
+        heads = (head.split() for head in parts[::2])
+        return [(head[0], head[1:], text) for head, text in zip(heads, parts[1::2]) if head]
+
+    def externs(self) -> list[tuple[str, str, dict[str, str]]]:
+        """The names of the other crates with their files and what is said of them."""
+        found = []
+        for name, words, _ in self.files():
+            if words[:1] == ["extern"]:
+                known = dict(word.split("=", 1) for word in words[1:] if "=" in word)
+                found.append((known.pop("name", Path(name).stem), name, known))
+        return found
+
+
+Program = Whole | Parts | Crates
 
 
 @dataclasses.dataclass
@@ -137,17 +161,21 @@ class Difference:
 
 class Compilers:
     def __init__(self, args: argparse.Namespace, work: Path):
-        self.badc, self.home, self.work = args.badc, args.badc_home, work
+        # Some programs are compiled in a folder of their own.
+        self.badc = str(Path(args.badc).resolve())
+        self.home = args.badc_home and str(Path(args.badc_home).resolve())
+        self.work = work
         self.rustc, self.precise = args.rustc.split(), args.precise.split()
 
-    def run(self, command: list[str], seconds: int) -> subprocess.CompletedProcess:
-        environment = dict(os.environ)
+    def run(self, command: list[str], seconds: int, folder: Path | None = None,
+            **variables: str) -> subprocess.CompletedProcess:
+        environment = dict(os.environ) | variables
         if self.home:
             environment["BADC_HOME"] = self.home
         try:
             return subprocess.run(
                 command, capture_output=True, text=True, errors="replace", timeout=seconds,
-                env=environment, stdin=subprocess.DEVNULL)
+                env=environment, stdin=subprocess.DEVNULL, cwd=folder)
         except subprocess.TimeoutExpired:
             return subprocess.CompletedProcess(command, 124, "", "error: it does not end")
 
@@ -194,6 +222,9 @@ class Check:
     def difference(self, program: Program) -> Difference | None:
         if self.topic.never and self.topic.never in self.printed(program):
             return Difference(f"badc's program prints {self.topic.never}", program)
+        if isinstance(program, Crates):
+            with tempfile.TemporaryDirectory(dir=self.compilers.work) as folder:
+                return self.compare_crates(program, Path(folder))
         accepted = program
         if isinstance(program, Parts):
             kept, why = self.accepted(program, self.reference)
@@ -229,6 +260,84 @@ class Check:
             if len(left) < len(accepted.items):
                 return self.difference(accepted.of(left))
         return found
+
+    def compare_crates(self, program: Crates, folder: Path) -> Difference | None:
+        """The object and the messages depend neither on the number of threads nor on the cache,
+        and the program prints what the reference's prints."""
+        edits = {}
+        for name, words, text in program.files():
+            if words == ["edit"]:
+                edits[name] = text
+            else:
+                (folder / name).write_text(text)
+        options = [f"--edition={program.edition}"]
+        for name, file, known in program.externs():
+            options += ["--extern", f"{name}={file}"]
+            options += ["--extern-edition", f"{name}:{known.get('edition', '2024')}"]
+            options += [w for f in known.get("cfg", "").split(",") if f
+                        for w in ("--extern-cfg", f"{name}:{f}")]
+            options += ["--extern-env", f"{name}:V={known['env']}"] if "env" in known else []
+            options += ["--extern-deps", f"{name}:{known['deps']}"] if "deps" in known else []
+
+        def ours(cache: str, *more: str) -> tuple[int, str, bytes]:
+            command = [self.compilers.badc, *options, *more, "-q", "main.rs"]
+            result = self.compilers.run(
+                command, COMPILE_SECONDS, folder, BADC_PROC_MACRO_CACHE=str(folder / cache))
+            made = folder / "main.o"
+            code = made.read_bytes() if made.exists() else b""
+            made.unlink(missing_ok=True)
+            return result.returncode, result.stderr + result.stdout, code
+
+        def differs(what: str, want: tuple, found: tuple) -> Difference | None:
+            if want == found:
+                return None
+            texts = f"\n  {want[0]} {want[1][:600]}\n  {found[0]} {found[1][:600]}"
+            return Difference(f"{what}: {texts if want[:2] != found[:2] else 'the object'}", program)
+
+        one = ours("one", "--backend-threads=1", "-c", "-o", "main.o")
+        if one[0] not in (0, 1) or one[0] == 0 and not one[2]:
+            return Difference(f"badc ends with {one[0]}: {one[1][:600]}", program)
+        found = differs("several threads", one, ours("many", "--backend-threads=4", "-c", "-o", "main.o"))
+        found = found or differs("the cache", one, ours("many", "-c", "-o", "main.o"))
+        before = {name: (folder / name).read_text() for name in edits if (folder / name).exists()}
+        for name, text in edits.items():
+            (folder / name).write_text(text)
+        if edits and not found:
+            new = ours("new", "-c", "-o", "main.o")
+            found = differs("the cache after an edit", new, ours("many", "-c", "-o", "main.o"))
+        for name, text in before.items():
+            (folder / name).write_text(text)
+        if found:
+            return found
+        want = self.printed_by_reference(program, folder)
+        for level in ("-O0", "-O"):
+            result = ours("many", level, "-o", "main.exe")
+            if result[0]:
+                return Difference(f"{level}: badc: {result[1][:600]}", program)
+            got = self.compilers.output(folder / "main.exe")
+            if got != want:
+                lines = [(a, b) for a, b in itertools.zip_longest(want[1], got[1]) if a != b]
+                return Difference(f"{level}: {want[0]} {got[0]} {lines[:1]}", program)
+        return None
+
+    def printed_by_reference(self, program: Crates, folder: Path) -> tuple[int, list[str]]:
+        names = [name for name, *_ in program.externs()]
+        if len({n for n in names if re.fullmatch(r"c\d", n)}) < len(names):
+            raise Skipped("the names of the crates are for badc only")
+        crates = [*program.externs(), ("main", "main.rs", {"edition": program.edition})]
+        for i, (name, file, known) in enumerate(crates):
+            kind = {"main": "bin"}.get(name, known.get("kind", "lib"))
+            used = [n for n in known["deps"].split(",") if n] if "deps" in known else names[:i]
+            options = [w for n in used for w in ("--extern", n)] + ["-L", "."]
+            options += [w for f in known.get("cfg", "").split(",") if f for w in ("--cfg", f)]
+            options += ["-o", "main.exe"] if name == "main" else ["--out-dir", "."]
+            command = [*self.compilers.rustc, "--edition", known.get("edition", "2024"), "-A",
+                       "warnings", "--crate-name", name, "--crate-type", kind, *options, file]
+            variables = {"V": known["env"]} if "env" in known else {}
+            result = self.compilers.run(command, COMPILE_SECONDS, folder, **variables)
+            if result.returncode:
+                raise Skipped(first_message(result))
+        return self.compilers.output(folder / "main.exe", is_reference=True)
 
     def printed(self, program: Program) -> str:
         """What badc's program prints. That is nothing for one that badc rejects."""
@@ -7530,6 +7639,180 @@ def pointers(rnd: random.Random) -> Program:
     shown = [f'see("{name}", {name});' for name in writer.vars]
     body = " ".join([*writer.out, *shown])
     return Parts(POINTERS, [f"fn shown() {{ {body} }}"], ["shown();"])
+
+
+class Package:
+    """One of the crates of a program: macros, functions, types, and modules, which use those of
+    the crates before it."""
+
+    def __init__(self, rnd: random.Random, i: int, before: list[Package]):
+        self.rnd, self.i, self.name = rnd, i, f"c{i}"
+        self.edition = rnd.choice(["2015", "2018", "2021", "2024", "2024"])
+        self.uses = [p for p in before if rnd.random() < 0.6]
+        self.flags = [f for f in (f"flag{i}", f"other{i}") if rnd.random() < 0.4]
+        self.env = f"v{rnd.randrange(100)}" if rnd.random() < 0.4 else None
+        self.is_macros = i > 0 and rnd.random() < 0.06
+        self.files: dict[str, str] = {}
+        # The paths of macros that take an expression, and of functions, from other crates.
+        self.macros, self.functions, self.shows = [], [], []
+        self.write()
+
+    def number(self) -> str:
+        return f"{self.rnd.randrange(1, 1000)}u32"
+
+    def value(self, depth: int = 2, own: bool = True) -> str:
+        """An expression of type `u32` in which `x` has a meaning."""
+        rnd = self.rnd
+        used = [p for p in self.uses if not p.is_macros]
+        if depth == 0 or rnd.random() < 0.2:
+            return rnd.choice(["x", self.number()])
+        inner = lambda: self.value(depth - 1, own)
+        choices = [
+            f"{inner()}.wrapping_add({inner()})", f"({inner()} ^ {inner()})",
+            f"{{ let t = {inner()}; t.rotate_left({rnd.randrange(32)}) }}",
+            f"[{inner()}, {inner()}].iter().map(|&n: &u32| n / 3).sum::<u32>()",
+            f"if cfg!(flag{self.i}) {{ {inner()} }} else {{ {inner()} }}",
+            f'(stringify!({inner()}).len() as u32)', f'(concat!("a", {rnd.randrange(999)}).len() as u32)',
+            f'option_env!("V").map_or({self.number()}, |v| v.len() as u32)',
+            "(module_path!().len() as u32)", "line!()",
+            f"match {inner()} {{ 0..=9 => {inner()}, n => n >> 1 }}",
+        ]
+        if own:
+            choices += [f"own{self.i}!({inner()})", f"part{self.i}::inner({inner()})"]
+        for p in used:
+            choices += [f"::{p.name}::{m}!({inner()})" for m in p.macros]
+            choices += [f"::{p.name}::{f}({inner()})" for f in p.functions]
+        return rnd.choice(choices)
+
+    def function(self, name: str, depth: int = 3, own: bool = True) -> str:
+        rnd = self.rnd
+        near = [f"use part{self.i}::inner as near; let x = near(x);",
+                f"use part{self.i}::*; let x = inner(x) + 1;"] if own else []
+        nested = rnd.choice([
+            *near, "", "", f"const K: u32 = {self.number()}; let x = x ^ K;",
+            "fn half(n: u32) -> u32 { n / 2 } let x = half(x);",
+            "macro_rules! here { ($e:expr) => { $e + 1 } } let x = here!(x / 2);",
+            "struct L(u32); impl L { fn get(&self) -> u32 { self.0 } } let x = L(x).get();"])
+        return f"pub fn {name}(x: u32) -> u32 {{ {nested} {self.value(depth, own)} }}"
+
+    def mistake(self) -> str:
+        """Something that is wrong, in a body that may have no use or where it counts."""
+        i = self.i
+        return self.rnd.choice([
+            f"pub fn wrong{i}() {{ let = 3; }}", f"pub fn wrong{i}() -> u32 {{ 1 +* 2 }}",
+            f"pub fn wrong{i}() {{ none{i}!(1); }}", f"pub fn wrong{i}() -> u32 {{ \"a\" }}",
+            f"pub fn wrong{i}( {{ }}", f"none{i}!();", f"mod missing{i};", f"use c9::none{i};",
+            f"pub fn wrong{i}() {{ impl None{i} for u32 {{}} }}", f"pub const W{i}: u32 = {{ let = 1; 2 }};",
+            f"macro_rules! bad{i} {{ ($e:expr) => {{ $f }} }}", f"pub fn wrong{i}() {{ again{i}!(); }}\n"
+            f"macro_rules! again{i} {{ () => {{ again{i}!() }} }}", f"pub static S{i}: u8 = 300;"])
+
+    def write(self) -> None:
+        rnd, i, name = self.rnd, self.i, self.name
+        if self.is_macros:
+            self.files[f"{name}.rs"] = f"""\
+extern crate proc_macro; use proc_macro::TokenStream;
+#[proc_macro] pub fn twice{i}(t: TokenStream) -> TokenStream {{ format!("(({{t}}) / 2 * {self.number()} % 7919)").parse().unwrap() }}
+#[proc_macro_derive(Told{i})] pub fn told(t: TokenStream) -> TokenStream {{
+    let n = t.into_iter().count();
+    format!("pub fn told{i}(x: u32) -> u32 {{{{ x ^ {{n}} }}}}").parse().unwrap()
+}}
+"""
+            self.macros.append(f"twice{i}")
+            return
+        used = [p for p in self.uses if not p.is_macros]
+        old = "".join(f"extern crate {p.name};\n" for p in self.uses if self.edition == "2015")
+        lines = [f"macro_rules! own{i} {{ ($e:expr) => {{{{ let t = $e; t % 1000 + {self.number()} }}}} }}"]
+        inner = self.function("inner", 2, own=False)
+        inline = rnd.random() < 0.5
+        if inline:
+            lines.append(f"mod part{i} {{ {inner} }}")
+        else:
+            lines.append(f"mod part{i};")
+            self.files[f"part{i}.rs"] = inner + "\n"
+        items = [f"pub const N{i}: u32 = {self.number()};"]
+        if rnd.random() < 0.3:
+            path = rnd.choice(["", "self::", "crate::"]) + f"part{i}::inner"
+            items.append(f"pub use {path} as i{i};")
+            self.functions.append(f"i{i}")
+        for p in used:
+            if p.functions and rnd.random() < 0.3:
+                items.append(f"use ::{p.name}::{{{rnd.choice(p.functions)} as _, self as near{p.name}}};")
+        items.append(self.function(f"f{i}"))
+        self.functions.append(f"f{i}")
+        items.append(f"#[macro_export] macro_rules! m{i} {{ ($e:expr) => {{ $crate::f{i}($e) ^ $crate::N{i} }} }}")
+        self.macros.append(f"m{i}")
+        if rnd.random() < 0.4:
+            items.append(f"macro_rules! define{i} {{ ($n:ident, $k:expr) => {{ #[macro_export] macro_rules! $n {{ "
+                         f"($e:expr) => {{ ($e).wrapping_mul($k) ^ $crate::N{i} }} }} }} }}\ndefine{i}!(d{i}, {self.number()});")
+            self.macros.append(f"d{i}")
+        if rnd.random() < 0.4:
+            items.append(f"macro_rules! make{i} {{ ($($n:ident)*) => {{ $(pub fn $n(x: u32) -> u32 {{ x ^ N{i} }})* }} }}\n"
+                         f"make{i}!(g{i} h{i});")
+            self.functions += [f"g{i}", f"h{i}"]
+        if rnd.random() < 0.4:
+            items.append(f"#[derive(Debug, Clone, Default, PartialEq)] pub struct P{i} {{ pub a: u32, pub b: Option<u8> }}\n"
+                         f"fn hidden{i}() {{ impl P{i} {{ pub fn made(a: u32) -> Self {{ P{i} {{ a: {self.value(1)}, b: None }} }} }} }}"
+                         .replace("x", "a"))
+            self.shows.append(f'println!("{{:?}}", ::{name}::P{i}::made(5));')
+        if rnd.random() < 0.3:
+            items += [f"#[cfg(other{i})] pub fn k{i}(x: u32) -> u32 {{ x + 1 }}",
+                      f"#[cfg(not(other{i}))] pub fn k{i}(x: u32) -> u32 {{ x + 2 }}"]
+            self.functions.append(f"k{i}")
+        if rnd.random() < 0.3:
+            self.files[f"text{i}.txt"] = "word " * rnd.randrange(9) + "\n"
+            items.append(f'pub fn t{i}(x: u32) -> u32 {{ x + include_str!("text{i}.txt").len() as u32 }}')
+            self.functions.append(f"t{i}")
+        for p in used:
+            for m in p.macros:
+                if rnd.random() < 0.25:
+                    items.append(f"pub use ::{p.name}::{m} as r{i}{m};")
+                    self.macros.append(f"r{i}{m}")
+        rnd.shuffle(items)
+        if rnd.random() < 0.12:
+            items.insert(rnd.randrange(len(items) + 1), self.mistake())
+        self.files = {f"{name}.rs": old + "\n".join(lines + items) + "\n"} | self.files
+
+
+@topic("crates")
+def crates(rnd: random.Random) -> Program:
+    """programs of several crates with macros, modules, conditions, and included files, compiled
+    on one and on several threads, with an empty cache, a full one, and one from before an edit"""
+    packages: list[Package] = []
+    for i in range(rnd.randrange(1, 6)):
+        packages.append(Package(rnd, i, packages))
+    has_lists = rnd.random() < 0.5
+    parts, files = [], {}
+    for p in packages:
+        words = [f"{p.name}.rs", "extern", f"edition={p.edition}"]
+        words += [f"kind={'proc-macro' if p.is_macros else 'lib'}"]
+        words += [f"cfg={','.join(p.flags)}"] if p.flags else []
+        words += [f"env={p.env}"] if p.env else []
+        words += [f"deps={','.join(u.name for u in p.uses)}"] if has_lists else []
+        for name, text in p.files.items():
+            parts.append(f"//# {' '.join(words) if name == f'{p.name}.rs' else name}\n{text}")
+            files[name] = text
+    if rnd.random() < 0.07:
+        name = rnd.choice(["c0", "c0", "crate", "self", "std", "core", "alloc", "proc_macro", "a-b"])
+        parts.append(f"//# again.rs extern name={name}\n{files['c0.rs']}")
+    lines = ['println!("{} {}", file!(), module_path!());']
+    for p in packages:
+        lines += [f'println!("{m} {{}}", ::{p.name}::{m}!({rnd.randrange(99)}u32));' for m in p.macros]
+        lines += [f'println!("{f} {{}}", ::{p.name}::{f}({rnd.randrange(99)}));' for f in p.functions]
+        lines += p.shows
+    rnd.shuffle(lines)
+    main = "fn main() {\n" + "\n".join(lines) + "\n}\n"
+    files["main.rs"] = main
+    parts.append("//# main.rs\n" + main)
+    # The number of a function, a macro, or a text is another one, or something is wrong now.
+    name = rnd.choice(sorted(files))
+    numbers = list(re.finditer(r"\b\d+(?=u32|\b)", files[name]))
+    if numbers and rnd.random() < 0.9:
+        at = rnd.choice(numbers)
+        changed = files[name][: at.start()] + str(rnd.randrange(1, 31)) + files[name][at.end() :]
+    else:
+        changed = files[name] + rnd.choice(["\n", "// more\n", "fn more() { let = 1; }\n", "fn (\n"])
+    parts.append(f"//# {name} edit\n{changed}")
+    return Crates("".join(parts))
 
 
 def seeds_of(args: argparse.Namespace) -> list[tuple[str, int]]:

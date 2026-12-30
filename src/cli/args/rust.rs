@@ -149,7 +149,19 @@ impl Parser {
             "--edition" => rust.edition = Edition::named(&value).ok_or_else(wrong)?,
             "--crate-name" => rust.crate_name = Some(value),
             "--rust-runs-macros-of" => rust.runs_macros_of = Some(value),
-            "--extern" => rust.externs.push(split(&value, '=').ok_or_else(wrong)?),
+            "--extern" => {
+                let (krate, path) = split(&value, '=').ok_or_else(wrong)?;
+                match rust.externs.iter().find(|(other, _)| *other == krate) {
+                    None => rust.externs.push((krate, path)),
+                    Some((_, other)) if *other == path => {}
+                    Some((_, other)) => {
+                        let message = "badc: error: --extern gives the crate";
+                        let message =
+                            format!("{message} `{krate}` twice, as `{other}` and `{path}`");
+                        return Err(ParseError::diag(message));
+                    }
+                }
+            }
             "--extern-edition" => {
                 let (krate, year) = split(&value, ':').ok_or_else(wrong)?;
                 let edition = Edition::named(&year).ok_or_else(wrong)?;

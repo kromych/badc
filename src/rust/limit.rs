@@ -18,6 +18,14 @@ impl Default for RecursionLimit {
 }
 
 impl RecursionLimit {
+    pub(super) fn number(self) -> u32 {
+        self.0
+    }
+
+    pub(super) fn of_number(n: u32) -> Self {
+        Self(n)
+    }
+
     /// The stack of the compiler has no room for more.
     const MAX: u32 = 4096;
 

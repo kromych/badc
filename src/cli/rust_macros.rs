@@ -4,14 +4,14 @@
 //! The programs are kept in a cache. The key of a program is made from everything that its
 //! crates were read from, so a program is built once for the same sources and options.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -23,7 +23,9 @@ use super::cache;
 use super::inputs::find_native_link;
 use super::rust::rust_debug_assertions_enabled;
 use super::rust_crates::crate_names;
-use super::rust_records::{Digest, Draft, Input, Origins, Place, Record, program_name};
+use super::rust_records::{
+    Digest, Draft, Input, Origins, Place, PlaceOfCrate, Record, program_name,
+};
 
 /// The number of threads that the builds share.
 fn all_threads() -> usize {
@@ -43,10 +45,47 @@ const BUILDING: &str = "BADC_PM_BUILDING";
 /// A program, or why there is none.
 type Built = Result<PathBuf, String>;
 
-enum Program {
-    Unbuilt(Job),
-    Started(JoinHandle<Built>),
-    Done(Built),
+/// The program for the macros of a crate. The first one who needs it builds it, unless a thread
+/// has begun before.
+struct Program {
+    /// A number that is another one if something else is in it.
+    key: u64,
+    job: Mutex<Option<Job>>,
+    built: OnceLock<Built>,
+}
+
+impl Program {
+    fn new(key: u64, job: Job) -> Self {
+        Self {
+            key,
+            job: Mutex::new(Some(job)),
+            built: OnceLock::new(),
+        }
+    }
+
+    fn done(key: u64, built: Built) -> Self {
+        Self {
+            key,
+            job: Mutex::default(),
+            built: built.into(),
+        }
+    }
+
+    fn get(&self, build: impl FnOnce(Job) -> Built) -> Built {
+        let built = self.built.get_or_init(|| {
+            let job = lock(&self.job).take();
+            job.map_or_else(
+                || Err(String::from("the build of its program failed")),
+                build,
+            )
+        });
+        built.clone()
+    }
+}
+
+/// The value, whatever has happened to other threads.
+pub(super) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What is known of a parsed crate.
@@ -63,11 +102,13 @@ pub(super) struct ProcMacros<'a> {
     /// The compiler and its library.
     base: Digest,
     /// The crates parsed so far.
-    crates: RefCell<BTreeMap<String, Parsed>>,
-    programs: RefCell<BTreeMap<String, Program>>,
+    crates: Mutex<BTreeMap<String, Parsed>>,
+    programs: Mutex<BTreeMap<String, Arc<Program>>>,
+    /// The threads that build programs.
+    threads: Mutex<Vec<JoinHandle<()>>>,
     builds: Arc<Builds>,
     /// The directory with the programs and their records, or why there is none.
-    directory: OnceCell<Result<PathBuf, String>>,
+    directory: OnceLock<Result<PathBuf, String>>,
 }
 
 impl<'a> ProcMacros<'a> {
@@ -84,10 +125,11 @@ impl<'a> ProcMacros<'a> {
         Self {
             cli,
             base,
-            crates: RefCell::default(),
-            programs: RefCell::default(),
+            crates: Mutex::default(),
+            programs: Mutex::default(),
+            threads: Mutex::default(),
             builds: Arc::default(),
-            directory: OnceCell::new(),
+            directory: OnceLock::new(),
         }
     }
 
@@ -100,34 +142,43 @@ impl<'a> ProcMacros<'a> {
     }
 
     /// Notes the crate `name`, which was made from `inputs` and in which paths begin with
-    /// `roots`. Starts the build of the program for its `macros`, unless this process builds
-    /// such a program: that needs only the macros it uses, and its own program is not one of them.
+    /// `roots`; it can use the crates `usable`. Starts the build of the program for its `macros`,
+    /// unless this process builds such a program: that needs only the macros it uses, and its own
+    /// program is not one of them.
     pub(super) fn add_crate(
         &self,
         name: &str,
-        inputs: BTreeSet<Input>,
-        roots: &BTreeSet<String>,
+        (inputs, roots): (BTreeSet<Input>, &BTreeSet<String>),
+        usable: &BTreeSet<&str>,
         macros: Vec<(String, ProcMacro)>,
         place: Option<&Place>,
     ) {
-        self.insert(name, inputs, roots.clone());
+        self.insert(name, inputs, roots.clone(), usable);
         if macros.is_empty() {
             return;
         }
+        let mut is_started = false;
         let program = match Job::new(self, name, macros, place) {
-            Err(e) => Program::Done(Err(e)),
-            Ok(job) if job.program.is_file() => {
+            Err(e) => Program::done(0, Err(e)),
+            Ok((key, job)) if job.program.is_file() => {
                 cache::note_use(&job.program);
                 job.record.iter().for_each(Draft::write);
-                Program::Done(Ok(job.program))
+                Program::done(key, Ok(job.program))
             }
-            Ok(job) if std::env::var_os(BUILDING).is_some() => Program::Unbuilt(job),
-            Ok(job) => {
-                let builds = Arc::clone(&self.builds);
-                Program::Started(std::thread::spawn(move || builds.run(|n| job.build(n))))
+            Ok((key, job)) => {
+                is_started = std::env::var_os(BUILDING).is_none();
+                Program::new(key, job)
             }
         };
-        self.programs.borrow_mut().insert(name.into(), program);
+        let program = Arc::new(program);
+        if is_started {
+            let (builds, program) = (Arc::clone(&self.builds), Arc::clone(&program));
+            let build = move || {
+                let _ = program.get(|job| builds.run(|n| job.build(n)));
+            };
+            lock(&self.threads).push(std::thread::spawn(build));
+        }
+        lock(&self.programs).insert(name.into(), program);
     }
 
     /// Notes the crate `name` with the record at `place`, and those that it is made of.
@@ -135,13 +186,13 @@ impl<'a> ProcMacros<'a> {
         let program = record.program_path(place);
         cache::note_use(&place.path);
         cache::note_use(&program);
-        let mut crates = self.crates.borrow_mut();
+        let mut crates = lock(&self.crates);
         for (name, origins) in record.crates {
             let roots = BTreeSet::new();
             crates.entry(name).or_insert(Parsed { origins, roots });
         }
-        let program = Program::Done(Ok(program));
-        self.programs.borrow_mut().insert(name.into(), program);
+        let program = Arc::new(Program::done(record.program, Ok(program)));
+        lock(&self.programs).insert(name.into(), program);
     }
 
     /// The place of the record for the crate `name`, which can use `crates` with the
@@ -160,47 +211,71 @@ impl<'a> ProcMacros<'a> {
         })
     }
 
+    /// The place for the record of a parsed crate, which `options` tell apart from others.
+    pub(super) fn place_of_crate(
+        &self,
+        options: &[String],
+        uses: Vec<(String, u64)>,
+    ) -> Option<PlaceOfCrate> {
+        let mut key = self.base;
+        options.iter().for_each(|option| key.add(option.as_bytes()));
+        let key = key.number();
+        Some(PlaceOfCrate {
+            path: self.directory().ok()?.join(format!("rs_{key:016x}.crate")),
+            key,
+            uses,
+        })
+    }
+
+    /// A number that is another one if the program for the macros of the crate `krate` can do
+    /// something else.
+    pub(super) fn key_of(&self, krate: &str) -> Option<u64> {
+        let programs = lock(&self.programs);
+        programs.get(krate).map(|program| program.key)
+    }
+
     /// Notes that `name` is another name of the crate `key`. The options can have other names
     /// for its dependencies as well.
-    pub(super) fn name_crate(&self, name: &str, key: &str) {
-        let parsed = self.crates.borrow().get(key).cloned();
+    pub(super) fn name_crate(&self, name: &str, key: &str, usable: &BTreeSet<&str>) {
+        let parsed = lock(&self.crates).get(key).cloned();
         if let Some(parsed) = parsed {
-            self.insert(name, parsed.origins.inputs, parsed.roots);
+            self.insert(name, parsed.origins.inputs, parsed.roots, usable);
         }
     }
 
-    fn insert(&self, name: &str, inputs: BTreeSet<Input>, roots: BTreeSet<String>) {
-        let mut crates = self.crates.borrow_mut();
+    fn insert(
+        &self,
+        name: &str,
+        inputs: BTreeSet<Input>,
+        roots: BTreeSet<String>,
+        usable: &BTreeSet<&str>,
+    ) {
+        let mut crates = lock(&self.crates);
         let known = crate_names(self.cli, name);
         let names = roots.iter().filter_map(|root| match known.known.get(root) {
             Some(target) => Some(target),
             None => (!known.is_complete).then_some(root),
         });
-        let names = names.filter(|used| crates.contains_key(*used));
+        let names = names.filter(|used| usable.contains(&***used) && crates.contains_key(*used));
         let uses = names.cloned().collect();
         let origins = Origins { inputs, uses };
         crates.insert(name.into(), Parsed { origins, roots });
     }
 
     fn program(&self, krate: &str) -> Built {
-        let mut programs = self.programs.borrow_mut();
-        let built = match programs.remove(krate) {
-            Some(Program::Done(built)) => built,
-            // This process waits for the build, which has its threads.
-            Some(Program::Unbuilt(job)) => job.build(self.cli.backend_threads.unwrap_or(1)),
-            Some(Program::Started(build)) => {
-                let failed = |_| Err(String::from("the build of its program failed"));
-                build.join().unwrap_or_else(failed)
-            }
-            None => Err(format!("`{krate}` is not a procedural macro crate")),
+        let program = lock(&self.programs).get(krate).cloned();
+        let Some(program) = program else {
+            return Err(format!("`{krate}` is not a procedural macro crate"));
         };
-        programs.insert(krate.into(), Program::Done(built.clone()));
-        built
+        // While this process builds such a program, it waits and gives the build its threads.
+        let threads = std::env::var_os(BUILDING).is_some();
+        let threads = threads.then(|| self.cli.backend_threads.unwrap_or(1));
+        program.get(|job| self.builds.run(|n| job.build(threads.unwrap_or(n))))
     }
 
     /// The crates that `root` is made of.
     fn closure(&self, root: &str) -> BTreeSet<String> {
-        let crates = self.crates.borrow();
+        let crates = lock(&self.crates);
         let mut found = BTreeSet::from([String::from(root)]);
         let mut next = vec![root];
         while let Some(name) = next.pop() {
@@ -219,10 +294,8 @@ impl Drop for ProcMacros<'_> {
     /// Waits for the builds that are running, which leave files behind otherwise.
     fn drop(&mut self) {
         self.builds.is_over.store(true, Ordering::Relaxed);
-        for (_, program) in core::mem::take(self.programs.get_mut()) {
-            if let Program::Started(build) = program {
-                let _ = build.join();
-            }
+        for thread in lock(&self.threads).drain(..) {
+            let _ = thread.join();
         }
     }
 }
@@ -239,10 +312,9 @@ struct Builds {
 impl Builds {
     /// Calls `build` with the number of threads that it can use.
     fn run(&self, build: impl FnOnce(usize) -> Built) -> Built {
-        let ignore = PoisonError::into_inner;
-        let mut running = self.running.lock().unwrap_or_else(ignore);
+        let mut running = lock(&self.running);
         while *running >= max_builds() {
-            running = self.ended.wait(running).unwrap_or_else(ignore);
+            running = (self.ended.wait(running)).unwrap_or_else(PoisonError::into_inner);
         }
         *running += 1;
         let threads = (all_threads() / *running).max(1);
@@ -251,7 +323,7 @@ impl Builds {
             true => Err(String::from("the compilation is over")),
             false => build(threads),
         };
-        *self.running.lock().unwrap_or_else(ignore) -= 1;
+        *lock(&self.running) -= 1;
         self.ended.notify_one();
         built
     }
@@ -376,12 +448,13 @@ impl Options {
 }
 
 impl Job {
+    /// The build with the key of the program.
     fn new(
         macros: &ProcMacros<'_>,
         krate: &str,
         of_crate: Vec<(String, ProcMacro)>,
         place: Option<&Place>,
-    ) -> Result<Self, String> {
+    ) -> Result<(u64, Self), String> {
         let cli = macros.cli;
         let crates = macros.closure(krate);
         let options = Options::new(cli, krate, &crates);
@@ -391,7 +464,7 @@ impl Job {
         key.add(source.as_bytes());
         key.add(&[u8::from(debug_assertions)]);
         options.add_to(&mut key);
-        let parsed = macros.crates.borrow();
+        let parsed = lock(&macros.crates);
         for parsed in crates.iter().filter_map(|name| parsed.get(name)) {
             parsed.origins.add_to(&mut key);
         }
@@ -405,13 +478,14 @@ impl Job {
             };
             record.draft(place)
         });
-        Ok(Self {
+        let job = Self {
             program: macros.directory()?.join(program_name(program)),
             source,
             args: options.args,
             debug_assertions,
             record,
-        })
+        };
+        Ok((program, job))
     }
 
     fn build(self, threads: usize) -> Built {

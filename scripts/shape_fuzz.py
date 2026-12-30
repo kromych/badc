@@ -103,6 +103,9 @@ The generators:
                 read at offsets that vary, by elements and by bytes; loops with
                 small counts, `continue`, and checks that end in `longjmp`, in one
                 another
+  truths        comparisons of each scalar type, NaN among the operands, and masks
+                that are conditions of choices and branches, and numbers in
+                sums and stores as well
   tables        local objects with constant initializers, which are read by index
                 and by pointer, copied, chosen between, and in some functions
                 written, given to others, or compared with those of the caller
@@ -3273,6 +3276,88 @@ def gen_positions(rnd):
     return Case({"main.c": src.replace("        U a = ns[i % 6], b = ns[i / 6];\n", "") + '        printf("%llu\\n", left);\n    }\n    return 0;\n}\n'}, ["-O1"] + SANITIZE)
 
 
+# --- truths ------------------------------------------------------------------
+
+TRUTHS = """#include <math.h>
+#include <stdio.h>
+typedef unsigned long long U;
+#define N 24
+"""
+TRUTH_VALUES = {
+    "int": ["0", "1", "-1", "7", "-2147483647 - 1", "2147483647", "5", "-9"],
+    "unsigned": ["0", "1", "0xffffffffu", "7", "0x80000000u", "0x7fffffffu", "5", "9"],
+    "long long": ["0", "1", "-1", "7", "0x7fffffffffffffffll", "-0x7fffffffffffffffll - 1", "0x80000000ll", "-9"],
+    "U": ["0", "1", "~0ull", "7", "1ull << 63", "0xffffffffull", "5", "9"],
+    "short": ["0", "1", "-1", "7", "32767", "-32768", "5", "-9"],
+    "unsigned char": ["0", "1", "255", "7", "128", "127", "5", "9"],
+    "double": ["0.0", "-0.0", "NAN", "7.5", "INFINITY", "-INFINITY", "5", "-9"],
+    "float": ["0.0f", "-0.0f", "NAN", "7.5f", "INFINITY", "-INFINITY", "5", "-9"],
+}
+
+
+def gen_truths(rnd):
+    src, calls = TRUTHS, ""
+    for t, values in TRUTH_VALUES.items():
+        src += f"static const {t} of_{t.replace(' ', '_')}[N] = {{ {', '.join(rnd.choice(values) for _ in range(24))} }};\n"
+    for k in range(rnd.randrange(3, 6)):
+        t = rnd.choice(list(TRUTH_VALUES))
+        serial = itertools.count()
+        truths, numbers = ["(v[i] < p)"], ["a", "b", "h", "n", "(U)i"]
+
+        def truth():
+            shape = rnd.randrange(9)
+            if shape <= 3:
+                return rnd.choice(truths)
+            if shape == 8:
+                return f"(int)({rnd.choice(numbers)} & {rnd.choice([1, 2, 4, 6])})"
+            op = rnd.choice(["<", "<=", ">", ">=", "==", "!="])
+            if shape <= 5:
+                return f"(v[{rnd.choice(['i', 'i', '(i * 7 + 3) % N'])}] {op} {rnd.choice(['p', 'p', 'v[0]', 'q'])})"
+            if shape == 6:
+                return f"({rnd.choice(numbers)} {op} {rnd.choice([*numbers, '3'])})"
+            return f"({rnd.choice(truths)} {rnd.choice(['&&', '||', '^', '&', '=='])} {rnd.choice(truths)})"
+
+        def number():
+            return rnd.choice([rnd.choice(numbers), f"{rnd.randrange(4)}ull", f"({truth()} ? {rnd.choice(numbers)} : {rnd.choice(numbers)})", f"({rnd.choice(numbers)} + {truth()})"])
+
+        body = ""
+        for _ in range(rnd.randrange(4, 10)):
+            j, shape = next(serial), rnd.randrange(13)
+            if shape <= 1:
+                body += f"        int c{j} = {truth()};\n"
+                truths.append(f"c{j}")
+            elif shape == 2:
+                body += f"        U x{j} = {truth()} ? {number()} : {number()};\n"
+                numbers.append(f"x{j}")
+            elif shape <= 4:
+                body += f"        {rnd.choice(['n', 'h', 'a'])} += {truth()};\n"
+            elif shape == 5:
+                body += f"        n -= {truth()};\n"
+            elif shape == 6:
+                body += f"        U y{j}; if ({truth()}) {{ y{j} = {number()}; n += {truth()}; }} else {{ y{j} = {number()}; {rnd.choice(['', 'h++;', f'n += {truth()};'])} }}\n"
+                numbers.append(f"y{j}")
+            elif shape == 7:
+                body += f"        out[{number()} % 4] = {rnd.choice([truth(), number()])};\n"
+            elif shape == 8:
+                body += f"        ({truth()} ? out : out + 4)[{number()} % 4] = (U)i + {number()};\n"
+            elif shape == 9:
+                body += f"        int d{j} = {truth()} ? {rnd.choice(['1 : 0', '0 : 1', '1 : ' + truth(), truth() + ' : 0'])};\n"
+                truths.append(f"d{j}")
+            elif shape == 10:
+                body += f"        if ({truth()}) {rnd.choice(['continue', 'continue', 'break'])};\n"
+            elif shape == 11:
+                body += f"        h = h * 31 + ({truth()} + {truth()}) * {number()};\n"
+            else:
+                body += f"        h ^= {number()} + {number()};\n"
+        name = f"of_{t.replace(' ', '_')}"
+        src += (f"__attribute__((noinline)) static U f{k}(const {t} *v, {t} p, {t} q, U a, U b, U *out) {{\n    U n = 0, h = {k};\n"
+                f"    for (int i = 0; i < N; i++) {{\n{body}        h = h * 3 + n;\n    }}\n    return h * 5 + n;\n}}\n")
+        calls += (f"        for (int j = 0; j < 8; j++) {{\n            U out[8] = {{ 0 }}, r = f{k}({name}, {name}[j], {name}[j + 8], ns[i], ns[(i + j) % 6], out);\n"
+                  f"            for (int m = 0; m < 8; m++) r = r * 7 + out[m];\n            printf(\"%llu \", r);\n        }}\n")
+    src += f"int main(void) {{\n    static volatile U ns[] = {{ 0, 1, 2, 3, 7, ~0ull }};\n    for (int i = 0; i < 6; i++) {{\n{calls}        printf(\"\\n\");\n    }}\n    return 0;\n}}\n"
+    return Case({"main.c": src}, ["-O1"] + SANITIZE)
+
+
 # --- tables ------------------------------------------------------------------
 
 TABLES = """#include <stdio.h>
@@ -3569,6 +3654,7 @@ GENERATORS = {
     "repeats": gen_repeats,
     "orders": gen_orders,
     "positions": gen_positions,
+    "truths": gen_truths,
     "tables": gen_tables,
     "mutated": gen_mutated,
     "assembly": gen_assembly,

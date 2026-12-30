@@ -8018,6 +8018,51 @@ int watched(int i) { const volatile int t[] = {1,2,3,4,5,6,7,8}; return t[i]; }\
     m.finish();
 }
 
+/// A comparison that is a condition and a number is made once: `cinc` adds it from the flags
+/// that `csel` reads, too. What the conversion of the branch puts into one block loads the
+/// element once. Where the number is needed in a register, a `cset` forms it.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
+#[test]
+fn a64_a_comparison_in_a_choice_and_in_a_sum_is_made_once() {
+    const SRC: &str = "typedef unsigned long U;\n\
+U divide(const U *v, const U *end, U p, U *low, U *high) {\n\
+    U left = 0;\n\
+    for (; v != end; v++) {\n\
+        int goes_left = *v < p;\n\
+        high--;\n\
+        (goes_left ? low : high)[left] = *v;\n\
+        left += goes_left;\n\
+    }\n\
+    return left;\n}\n\
+U count(const int *v, U n, int p) { U c = 0; do c += v[n] < p; while (n--); return c; }\n\
+int kept(int a, int b, int *p) { int c = a < b; *p = c; return c + b; }\n";
+    let csel = |w: u32| w & 0x7FE0_0C00 == 0x1A80_0000;
+    let cinc = |w: u32| {
+        w & 0x7FE0_0C00 == 0x1A80_0400 && (w >> 16) & 31 == (w >> 5) & 31 && w >> 5 & 31 != 31
+    };
+    // The A64 loads and stores of 32 or 64 bits.
+    let load = |w: u32| w & 0x8A00_0000 == 0x8800_0000 && w & 0x00C0_0000 != 0;
+    let mut m = Misses::default();
+    for (name, csels, cincs, csets, loads) in [
+        ("divide", 1, 1, 0, 1),
+        ("count", 0, 1, 0, 1),
+        ("kept", 0, 0, 1, 0),
+    ] {
+        let ws = a64(SRC, name);
+        let count = |is: &dyn Fn(u32) -> bool| ws.iter().filter(|&&w| is(w)).count();
+        let found = (
+            count(&csel),
+            count(&cinc),
+            count(&a64_is_cset),
+            count(&load),
+        );
+        m.expect(found == (csels, cincs, csets, loads), || {
+            format!("{name}: {found:?} {ws:08x?}")
+        });
+    }
+    m.finish();
+}
+
 /// A branch on `islessgreater` reads the `fcmp` flags with two `b.cond`,
 /// one for each condition that takes it: no `cset` / `csinc` and no `cbz`.
 #[cfg(all(badc_aarch64, feature = "optimizer"))]

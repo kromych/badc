@@ -1566,7 +1566,10 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "passes::if_convert::run",
         when: always,
-        run: |cx, funcs| passes::if_convert::run(funcs, cx.target),
+        run: |cx, funcs| {
+            let caps = super::pressure::Limits::new(cx.target, cx.native.fixed_regs);
+            passes::if_convert::run(funcs, cx.target, cx.objects, caps);
+        },
     },
     Pass {
         name: "passes::vectorize::run",
@@ -1633,6 +1636,13 @@ pub(crate) static O_LAST: &[Pass] = &[
                 passes::index_fold::rebase_on_steps_for_target(f, target);
             });
         },
+    },
+    // Sums that read the flags of a comparison, once no pass adds or
+    // moves an instruction between the two.
+    Pass {
+        name: "passes::compare_sums::run",
+        when: always,
+        run: |cx, funcs| passes::compare_sums::run(funcs, cx.target),
     },
     // Block layout: fallthrough chains, loop rotation to
     // bottom-test. Reorders blocks and remaps block ids only, so it

@@ -7,6 +7,7 @@ pub(crate) mod bit_field;
 pub(crate) mod bswap;
 pub(crate) mod by_value;
 pub(crate) mod byteload;
+pub(crate) mod compare_sums;
 pub(crate) mod const_global_fold;
 pub(crate) mod const_math;
 pub(crate) mod constant_objects;

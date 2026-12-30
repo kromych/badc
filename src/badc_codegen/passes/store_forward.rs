@@ -715,6 +715,18 @@ pub(crate) fn run_with_summaries(
     });
 }
 
+/// The forwarding within one function whose blocks have changed. Its calls may write anything.
+pub(crate) fn run_again(
+    func: &mut FunctionSsa,
+    objects: &[(i64, i64)],
+    limits: &crate::badc_codegen::ssa::pressure::Limits,
+) {
+    if !func.has_seh() {
+        let banks = Some(limits.of(func));
+        run_one_with(func, objects, &CallSummaries::empty(), banks);
+    }
+}
+
 /// What is live at each point of `func`, and the loops around each block.
 fn measure(func: &FunctionSsa) -> (Pressure, Vec<u32>) {
     let reads = operands_read(func, &compute_use_counts(func));

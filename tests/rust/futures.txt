@@ -1070,3 +1070,27 @@ once: small true; None 101 None 101 None 111 Some(Ok(4)) 111 Some(Ok(4)) 111
 again: small true; None 101 Some(0) 101 Some(0) 101 Some(0) 101 Some(0) 101
 again: small true; None 101 None 111 None 111 None 121 Some(2) 121
 again: small true; None 101 None 111 None 111 None 121 Some(3) 131
+== what a gen block or function yields lives as long as its items
+#![feature(gen_blocks)]
+
+pub fn words<'a>(text: &'a str, known: &'static str) -> impl Iterator<Item = &'static str> + use<'a> {
+    gen move {
+        yield known;
+        for word in text.split(' ') {
+            yield word;
+        }
+    }
+}
+struct Bytes(Vec<u8>);
+impl Bytes {
+    gen fn each(&self) -> &'static u8 {
+        for byte in &self.0 {
+            yield byte;
+        }
+    }
+}
+
+fn main() {}
+-- errors
+4:5 lifetime may not live long enough
+13:* *

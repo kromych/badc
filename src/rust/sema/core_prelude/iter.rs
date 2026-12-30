@@ -3362,8 +3362,8 @@ mod __iter_sources {
         use crate::pin::Pin;
         use crate::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
-        /// Where a block gives values of the type `T`.
-        pub struct Out<T>(PhantomData<T>);
+        /// Where a block gives values of the type `T`, and of no subtype.
+        pub struct Out<T>(PhantomData<fn(T) -> T>);
 
         impl<T> Out<T> {
             pub fn new() -> Self {

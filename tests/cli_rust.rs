@@ -484,6 +484,9 @@ pub fn wrap(n: u64) -> Option<Big> { if n > 3 { Some(make(n)) } else { None } }
 #[inline(never)]
 #[unsafe(export_name = "boxed")]
 pub fn boxed() -> Box<Big> { Box::default() }
+const TABLE: Big = Big { a: { let mut a = [3; 500]; a[1] = 4; a }, b: 2 };
+#[unsafe(export_name = "look")]
+pub fn look(i: usize) -> u64 { TABLE.a[i] + TABLE.b }
 fn main() {}
 "#;
     let dir = TempDir::new("badc-cli-rust-large");
@@ -499,7 +502,7 @@ fn main() {}
             String::from_utf8_lossy(&out.stderr)
         );
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        for name in ["pass", "make", "wrap", "boxed"] {
+        for name in ["pass", "make", "wrap", "boxed", "look"] {
             let label = format!("{name}:");
             let body = text.lines().skip_while(|l| l.trim() != label).skip(1);
             let body: Vec<&str> = body

@@ -1409,7 +1409,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirExprKind::UnionField { base, .. } => self.eval_lvalue_addr_impl(base, mutable),
             HirExprKind::Index { base, index } => {
-                let (data_ptr, len) = self.elements(base);
+                let (data_ptr, len) = self.elements(base, mutable);
                 let idx_v = self.eval_expr(index);
                 let idx = self.as_scalar(idx_v, TY_USIZE);
                 if self.m.runtime_checks {
@@ -1432,7 +1432,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     /// The address of the first element of an array or a slice, and the number of the elements.
-    fn elements(&mut self, base: &HirExpr) -> (ValueId, ValueId) {
+    fn elements(&mut self, base: &HirExpr, mutable: bool) -> (ValueId, ValueId) {
         if let Some(found) = self.eval_fat_place_ptr(base) {
             return found;
         }
@@ -1440,7 +1440,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             TypeKind::Array { len, .. } => len,
             _ => unreachable!("only arrays and slices have elements"),
         };
-        (self.eval_lvalue_addr(base), self.b.imm(len as i64))
+        let first = self.eval_lvalue_addr_impl(base, mutable);
+        (first, self.b.imm(len as i64))
     }
 
     pub(super) fn eval_expr(&mut self, expr: &HirExpr) -> IrVal {
@@ -1709,7 +1710,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::Field { .. }
             | HirExprKind::UnionField { .. }
             | HirExprKind::Index { .. } => {
-                let addr = self.eval_lvalue_addr(expr);
+                let addr = self.eval_lvalue_addr_ro(expr);
                 self.load_irval_from_addr(addr, ty, expr.is_packed(self.types()))
             }
             HirExprKind::MakeSlice { ptr, len } => {

@@ -3320,6 +3320,56 @@ def auto_traits(rnd: random.Random) -> Program:
     return Whole(auto_traits_text(rnd))
 
 
+CALLS = """\
+#![allow(warnings)]
+trait Names { type Name: Copy; }
+#[derive(Clone, Copy)] struct Of<'t, T>(&'t u8, T);
+fn forever<T: 'static>(t: T) {}
+fn during<'t, T: 't>(t: T, of: &'t u8) {}
+fn once<R>(f: impl FnOnce() -> R) -> R { f() }
+fn twice<R>(f: impl Fn() -> R) -> R { f(); f() }
+fn known<'t, T: 't>(t: T, of: &'t u8) -> impl Copy + 't { 1u8 }
+fn hidden<T>(t: T) -> impl Copy { 1u8 }
+fn made<T: Copy>(t: T) -> impl Fn() { move || { let u = t; } }
+fn lent<T: Copy>(t: T) -> impl AsyncFn() { async move || { let u = t; } }
+async fn wait() {}
+"""
+
+
+@topic("calls")
+def calls(rnd: random.Random) -> Program:
+    """closures and async closures that are called where they are written, by a variable, and by a
+    function that takes or borrows them, with captures of all kinds of types whose lifetimes the
+    body needs, and futures that are used later"""
+    items = []
+    while len(items) < 120:
+        bound = rnd.choice(["Copy", "Copy", "Copy + 'a", "Copy + 'b", "Copy + 'static"])
+        kind = rnd.choice(["T", "T", "N::Name", "&'a u8", "&'b u8", "&'a T", "Of<'a, u8>", "Of<'b, T>", "u8"])
+        value = rnd.choice(["x", "x", "known(x, a)", "known(x, b)", "hidden(x)", "Some(x)", "Of(a, x)", "(a, b)"])
+        needs = rnd.choice(["forever(v)", "forever(v)", "during(v, a)", "during(v, b)", "during(v, &1)", "let u = v;", "let u = &v;"])
+        move = rnd.choice(["", "move "])
+        if rnd.random() < 0.55:
+            closure = f"{move}|| {{ {needs} }}"
+            use = rnd.choice(
+                ["({0})();", "({0})();", "let c = {0}; c();", "once({0});", "let c = {0}; once(c);", "twice({0});", "(&{0})();"]
+                + ["let c = &{0}; c(); once(c);", "once(|| ({0})());", "made(v)();", "once(made(v));"]
+            )
+            head = "fn"
+        else:
+            closure = f"async {move}|| {{ {needs} {rnd.choice(['', 'wait().await;'])} }}".replace(") }", "); }").replace(") wait", "); wait")
+            use = rnd.choice(
+                ["({0})().await;", "let f = ({0})(); f.await;", "let c = {0}; c().await;", "let c = {0}; let f = c(); f.await;"]
+                + ["let f = {{ let c = {0}; c() }}; f.await;", "let f = Box::pin(({0})()); f.await;", "let f = async {{ ({0})().await; }}; f.await;"]
+                + ["let f = lent(v)(); f.await;", "lent(v)().await;", "let c = {0}; let f = c(); drop(c); f.await;"]
+            )
+            head = "async fn"
+        items.append(
+            f"{head} f{len(items)}<'a, 'b, T: {bound}, N: Names>(x: {kind}, a: &'a u8, b: &'b u8) "
+            f"{{ let v = {value}; {use.format(closure)} }}"
+        )
+    return Parts(CALLS, items, is_strict=True)
+
+
 TEMPORARIES = """\
 #![allow(warnings)]
 use std::alloc::{AllocError, Allocator, Global, Layout};

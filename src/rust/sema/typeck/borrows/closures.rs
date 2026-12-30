@@ -9,6 +9,7 @@ use super::super::body::LocalId;
 use super::super::capture::{self, Capture, Mode};
 use super::super::defs::{Futures, UnnamedKind};
 use super::super::flow::{Place, Root, Step, Typed};
+use super::super::implied::Longest;
 use super::super::ty::*;
 use super::Borrows;
 use super::bounds::{Gives, Signature as Lifted};
@@ -375,7 +376,14 @@ impl Borrows<'_, '_> {
             self.know(call.captured, call.own);
             for &field in &fields {
                 let live = self.live(field);
-                self.know_type(&live, call.captured);
+                self.know_type(&live, call.own);
+                // What is behind a captured reference can stay borrowed after a call that takes
+                // the closure. Nothing says that types outlive that.
+                for part in self.parts_that_outlive(&live) {
+                    if !matches!(part, Longest::Alias(..)) {
+                        self.know_part(part, call.captured);
+                    }
+                }
             }
         }
         for field in fields {

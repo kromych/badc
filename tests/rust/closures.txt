@@ -1537,3 +1537,50 @@ dyn FnOnce() + Send
   called, by a thread
   drop by a thread
   end
+== what a closure returns of its captures when a call takes it
+fn once<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
+fn main() {
+    let mut words = vec![String::from("one")];
+    let all: &[String] = once(|| {
+        words.push(String::from("two"));
+        &words
+    });
+    println!("{all:?}");
+    let last = once(|| words.last_mut().unwrap());
+    last.push('!');
+    println!("{}", (|| words[1].as_str())());
+}
+-- prints
+["one", "two"]
+two!
+== a closure that a call takes demands what its body does
+use std::any::Any;
+use std::fmt::Display;
+
+fn forever<T: 'static>(_: T) {}
+fn once<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+fn shown<'t>(text: &'t str) -> impl Display + Copy + 't {
+    text
+}
+trait Names {
+    type Name: Copy;
+}
+
+pub fn called_at_once(text: &str) { let shown = shown(text); (|| forever(shown))(); }
+pub fn given_away(text: &str) { let shown = shown(text); once(move || forever(shown)); }
+pub fn by_a_variable(text: &str) { let shown = shown(text); let f = move || forever(shown); once(f); }
+pub fn associated<T: Names>(name: T::Name) { (|| forever(name))(); }
+pub fn as_any(text: &str) -> Box<dyn Any> { let shown = shown(text); (move || Box::new(shown) as Box<dyn Any>)() }
+
+fn main() {}
+-- errors
+15:* *
+16:71 *
+17:* *
+18:* *
+19:* *

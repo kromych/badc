@@ -30,7 +30,7 @@ From any host, `badc` builds native images for macOS on ARM64, Linux on ARM64
 and x86-64, and Windows on ARM64 and x86-64, and WebAssembly modules,
 freestanding or for WASI, with 32-bit or 64-bit memory.
 
-CI runs 109 jobs and about 9,900 tests on every pull request and every push to
+CI runs 109 jobs and about 10,200 tests on every pull request and every push to
 `master`. The tests run a second time with the register allocator held to two
 registers per bank. Each test program must give the same result in the
 interpreter and natively. The SSA and the x86-64 and ARM64 assembly of every
@@ -244,7 +244,8 @@ exit(0) cycle = 11152710
 * [Testing](./doc/testing.md): the suites, fixtures, snapshots, fuzzing,
   benchmarks, and CI.
 * [Tools](./doc/tools.md): the helper programs under `tools/` and `scripts/`.
-* [Performance](https://badc.dev/performance/): CI's benchmark results.
+* [Performance](https://badc.dev/performance/): the speed of compiled programs beside
+  that of the reference compilers, for seven languages, and CI's benchmark results.
 * [Playground](https://badc.dev/playground/): badc compiled to WebAssembly,
   compiling, running, debugging and linking in the browser
   ([source](./playground/)).

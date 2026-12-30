@@ -146,7 +146,7 @@ pub struct ExportForm {
 /// One macOS arm64 Thread-Local Variable. A 24-byte `__thread_vars`
 /// descriptor is emitted per entry; the codegen's
 /// [`MachoTlvFixup`]s reference these by index.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachoTlvDescriptor {
     /// Byte offset within this unit's TLS block where the variable
     /// starts. Mirrors `Inst::TlsAddr`'s operand. The linker rebases
@@ -543,6 +543,23 @@ impl LiteralPool {
             at
         });
         self.loads.push((site, width, at, part));
+    }
+
+    /// Takes the reads of `part` in their order, so that each literal gets the slot that it would
+    /// have without parts.
+    pub(crate) fn join(&mut self, part: Self, code: usize) {
+        for (site, width, at, piece) in part.loads {
+            let slot = &part.runs[Self::run(width)][at as usize..];
+            let mut bits = [0; 16];
+            let len = usize::from(width).min(bits.len());
+            bits[..len].copy_from_slice(&slot[..len]);
+            let literal = LiteralUse {
+                site: site + code,
+                bits: u128::from_le_bytes(bits),
+                width,
+            };
+            self.load(literal, piece);
+        }
     }
 }
 

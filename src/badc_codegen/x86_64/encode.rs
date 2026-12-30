@@ -2408,20 +2408,31 @@ pub(crate) struct Fixup {
     pub(crate) kind: BranchKind,
 }
 
+impl super::ssa::emit_common::Moves for Fixup {
+    fn move_to(&mut self, start: super::ssa::emit_common::PartStart) {
+        self.native_offset += start.code;
+    }
+}
+
 // ------------------------------------------------------------------
 // Lowering pass. Walks every SSA function once, emits native code
 // per Inst, and records branch fixups for later patching. The phase
 // order is `ssa::emit_common::lower_unit`'s; this is its x86_64 half.
 // ------------------------------------------------------------------
 
-/// The x86_64 half of the lowering shell: the callee tables this target
-/// derives, the output only it produces, and the encodings behind
-/// [`super::ssa::emit_common::LowerTarget`].
-struct X64Lower<'p> {
+/// What only this target produces.
+#[derive(Default)]
+struct X64Output {
     fixups: Vec<Fixup>,
     fn_unwind: Vec<super::FnUnwind>,
     asm_text_abs_refs: Vec<super::AsmTextAbsRef>,
     abs_addr_refs: Vec<super::AbsAddrRef>,
+}
+
+/// The x86_64 half of the lowering shell: the callee tables this target
+/// derives, and the encodings behind
+/// [`super::ssa::emit_common::LowerTarget`].
+struct X64Lower<'p> {
     /// Per-callee declared return type, read by the tail-call conversion to
     /// compare extension contracts.
     ret_tags: alloc::collections::BTreeMap<usize, i64>,
@@ -2451,10 +2462,6 @@ impl<'p> X64Lower<'p> {
             _ => alloc::collections::BTreeMap::new(),
         };
         Self {
-            fixups: Vec::new(),
-            fn_unwind: Vec::new(),
-            asm_text_abs_refs: Vec::new(),
-            abs_addr_refs: Vec::new(),
             ret_tags: alloc::collections::BTreeMap::new(),
             fn_name_by_pc,
             x87_routines,
@@ -2464,6 +2471,7 @@ impl<'p> X64Lower<'p> {
 
 impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
     type Fixup = Fixup;
+    type Output = X64Output;
 
     const ARCH: &'static str = "x86_64";
     const ERR_TAG: &'static str = " (x86_64)";
@@ -2508,7 +2516,7 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
     }
 
     fn align_entry(
-        &mut self,
+        _own: &mut X64Output,
         st: &mut super::ssa::emit_common::LowerState,
         fn_align: usize,
         lead: usize,
@@ -2516,14 +2524,15 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
         super::pad_to_alignment(&mut st.code, fn_align, lead, &[0x90]);
     }
 
-    fn entry_nops(&mut self, code: &mut CodeBuf, n: u32) {
+    fn entry_nops(code: &mut CodeBuf, n: u32) {
         for _ in 0..n {
             emit_nop(code);
         }
     }
 
     fn emit_function(
-        &mut self,
+        &self,
+        own: &mut X64Output,
         fe: super::ssa::emit_common::FunctionEmit<'_>,
         inputs: &super::ssa::emit_common::FunctionInputs<'_>,
         func: &crate::badc_codegen::ir::FunctionSsa,
@@ -2554,7 +2563,7 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
             alloc_for,
             target,
             &mut cx,
-            &mut self.fixups,
+            &mut own.fixups,
             fe.got_fixups,
             inputs.extern_data_names,
             &extern_code_names,
@@ -2562,16 +2571,15 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
             imports,
             &self.ret_tags,
             // Variant II places the block at `tp - roundup(memsz, align)`.
-            inputs.program.tls_len().next_multiple_of(
-                crate::badc_codegen::layout::tls_image_align(inputs.program.tls_align),
-            ),
-            &mut self.fn_unwind,
+            (inputs.tls.0)
+                .next_multiple_of(crate::badc_codegen::layout::tls_image_align(inputs.tls.1)),
+            &mut own.fn_unwind,
             inputs.name2entpc,
             &self.x87_routines,
             fe.asm_section_text_refs,
-            &mut self.asm_text_abs_refs,
+            &mut own.asm_text_abs_refs,
             fe.asm_text_labels,
-            &mut self.abs_addr_refs,
+            &mut own.abs_addr_refs,
             native.no_fp_regs,
             native.strict_align,
             fe.rodata,
@@ -2587,8 +2595,25 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
         )
     }
 
+    fn join(own: &mut X64Output, part: X64Output, start: super::ssa::emit_common::PartStart) {
+        use super::ssa::emit_common::join;
+        let X64Output {
+            fixups,
+            fn_unwind,
+            asm_text_abs_refs,
+            abs_addr_refs,
+        } = part;
+        assert!(
+            asm_text_abs_refs.is_empty(),
+            "a function with assembly was emitted apart"
+        );
+        join(&mut own.fixups, fixups, start);
+        join(&mut own.fn_unwind, fn_unwind, start);
+        join(&mut own.abs_addr_refs, abs_addr_refs, start);
+    }
+
     fn after_functions(
-        &mut self,
+        &self,
         st: &mut super::ssa::emit_common::LowerState,
         native: &NativeOptions,
     ) {
@@ -2601,10 +2626,10 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
     const FRAME_AT_ENTRY: (u64, i64) = (7, 8);
 
     fn described<'s>(
-        &'s self,
+        own: &'s X64Output,
         st: &'s super::ssa::emit_common::LowerState,
     ) -> alloc::collections::BTreeMap<usize, super::ssa::frame_table::Described<'s>> {
-        let framed = self.fn_unwind.iter().filter(|u| !u.leaf);
+        let framed = own.fn_unwind.iter().filter(|u| !u.leaf);
         let of = |u: &'s super::FnUnwind| {
             let early = st.early_return_at(u.begin).map(|e| e.exit);
             let ops = super::ssa::cfi::x64_frame_ops(u, early);
@@ -2619,8 +2644,8 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
         framed.map(of).collect()
     }
 
-    fn take_fixups(&mut self) -> Vec<Fixup> {
-        core::mem::take(&mut self.fixups)
+    fn take_fixups(own: &mut X64Output) -> Vec<Fixup> {
+        core::mem::take(&mut own.fixups)
     }
 
     fn fixup_native_offset(f: &Fixup) -> usize {
@@ -2681,10 +2706,10 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
         }
     }
 
-    fn install(&mut self, build: &mut Build) {
-        build.fn_unwind = core::mem::take(&mut self.fn_unwind);
-        build.asm_text_abs_refs = core::mem::take(&mut self.asm_text_abs_refs);
-        build.abs_addr_refs = core::mem::take(&mut self.abs_addr_refs);
+    fn install(own: X64Output, build: &mut Build) {
+        build.fn_unwind = own.fn_unwind;
+        build.asm_text_abs_refs = own.asm_text_abs_refs;
+        build.abs_addr_refs = own.abs_addr_refs;
     }
 }
 
@@ -2697,10 +2722,9 @@ pub(crate) fn lower(
     prebuilt: Option<super::ssa::shadow::PrebuiltSsa>,
     mode: super::LowerMode,
 ) -> Result<Build, C5Error> {
-    let mut backend = X64Lower::new(program);
     super::ssa::emit_common::lower_unit(
         evaluate,
-        &mut backend,
+        X64Lower::new(program),
         program,
         target,
         native,

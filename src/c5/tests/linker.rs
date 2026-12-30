@@ -16211,11 +16211,12 @@ fn an_initializer_naming_an_undefined_function_in_a_single_tu_image_is_diagnosed
 #[test]
 fn a_call_to_a_weak_definition_in_an_earlier_run_is_a_relocation() {
     use crate::badc_backend::linker::parse_native_elf;
-    use crate::badc_codegen::ssa::emit_common::ALLOCATION_RUN;
+    use crate::badc_codegen::ssa::emit_common::RUN_FUNCTIONS;
+    use crate::badc_codegen::ssa::thread_state::with_settings;
     use crate::{NativeOptions, OutputKind, emit_native_with_options};
     let mut src =
         String::from("int pick(void) __attribute__((weak));\nint pick(void) { return 1; }\n");
-    for i in 0..2 * ALLOCATION_RUN {
+    for i in 0..2 * RUN_FUNCTIONS {
         src.push_str(&format!("int f{i}(int x) {{ return x + {i}; }}\n"));
     }
     src.push_str("int call_pick(void) { return pick(); }\n");
@@ -16228,7 +16229,8 @@ fn a_call_to_a_weak_definition_in_an_earlier_run_is_a_relocation() {
             output_kind: OutputKind::Relocatable,
             ..Default::default()
         };
-        let bytes = emit_native_with_options(&program, target, opts).expect("emit");
+        let emit = || emit_native_with_options(&program, target, opts).expect("emit");
+        let bytes = with_settings(|s| s.short_runs = true, emit);
         let obj = parse_native_elf(&bytes).expect("parse ET_REL");
         let calls = (obj.text_relocs.iter())
             .filter(|r| obj.symbols[r.sym_idx].name == "pick")

@@ -13,8 +13,10 @@ use crate::badc_codegen::diag::{Code, Diagnostic, Sink};
 use crate::badc_codegen::fixups::LiteralUse;
 use crate::badc_codegen::ir::CallOperands;
 
+mod join;
 mod lower;
 
+pub(crate) use join::{Moves, PartStart, join};
 pub(crate) use lower::*;
 
 /// Mutable emit output the two backends thread identically through their
@@ -93,6 +95,10 @@ impl LineRows {
         self.rows.truncate(len);
     }
 
+    fn join(&mut self, part: Self, start: PartStart) {
+        join(&mut self.rows, part.rows, start);
+    }
+
     pub(crate) fn into_rows(self) -> alloc::vec::Vec<crate::badc_codegen::LineRow> {
         self.rows
     }
@@ -107,7 +113,8 @@ pub(crate) struct EmitCtx<'a> {
     pub(crate) tls_index_fixups: &'a mut alloc::vec::Vec<super::TlsIndexFixup>,
     pub(crate) elf_tpoff_fixups: &'a mut alloc::vec::Vec<super::ElfTpoffFixup>,
     pub(crate) ssa_line_rows: &'a mut LineRows,
-    pub(crate) pc_to_native: &'a mut [usize],
+    /// The code offsets of the function's blocks, by their PCs.
+    pub(crate) placed: &'a mut alloc::vec::Vec<(usize, usize)>,
     pub(crate) prologue_native: &'a mut alloc::collections::BTreeMap<usize, usize>,
     /// Named sections accumulated from inline-asm `.pushsection` data
     /// directives; the object writers append them to the emitted object.
@@ -2814,22 +2821,22 @@ fn read_none(v: super::super::ir::ValueId, use_counts: &[u32]) -> bool {
 pub(crate) fn record_block_start_pc(
     block_idx: usize,
     block_start_pc: usize,
-    pc_to_native: &mut [usize],
+    placed: &mut alloc::vec::Vec<(usize, usize)>,
     code_len: usize,
 ) {
     // Skip `block_start_pc == 0` to avoid clobbering the
-    // function-entry slot (`pc_to_native[ent_pc]`)
-    // written before this routine runs. The lift's inner
+    // function-entry slot, written before this routine
+    // runs. The lift's inner
     // blocks always carry a non-zero ent_pc (the entry
     // block holds 0 but `block_idx > 0` filters it). The
     // walker leaves `start_pc` at 0 for every block because
     // its IR doesn't have ent_pcs at all -- without the
-    // 0-guard, walker output would overwrite
-    // `pc_to_native[0]` once per inner block and the
+    // 0-guard, walker output would overwrite the slot of
+    // PC 0 once per inner block and the
     // post-emit entry-offset resolution would land in the
     // middle (or end) of `main` instead of its prologue.
-    if block_idx > 0 && block_start_pc != 0 && block_start_pc < pc_to_native.len() {
-        pc_to_native[block_start_pc] = code_len;
+    if block_idx > 0 && block_start_pc != 0 {
+        placed.push((block_start_pc, code_len));
     }
 }
 

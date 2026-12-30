@@ -17545,11 +17545,125 @@ fn unit_of_many_functions(n: usize) -> String {
     src
 }
 
+/// Functions with records of places in the code: thread-local objects,
+/// literals, addresses of labels and functions, imports, and assembly, one
+/// with an alignment of its own, and one that spills its parameters.
+const FUNCTIONS_WITH_PLACES: &str = "
+_Thread_local int own = 3; extern _Thread_local int other; extern int shared; int near = 5;
+long g(long, long, long);
+int tls(int x) { own += x; return own * other + shared + near; }
+double literal(double x) { return x * 0.1 + 2.5e100 / x; }
+float literals(float x) { return x * 0.3f + (float)literal(1.7); }
+__attribute__((aligned(256))) int apart(int x) { return x * 7 + own; }
+int assembly(int x) { __asm__ volatile(\"nop\"); return x + near; }
+int behind(int x) { return assembly(x) * 3; }
+int jump(int i) {
+    static void *const to[] = { &&a, &&b, &&c }; goto *to[i % 3];
+a: return 1; b: return own; c: return i;
+}
+int (*address(int i))(int) { return i ? behind : jump; }
+long spilled(long a, long b, long c, long d, long e, long f) {
+    long v = g(a, b, a), w = g(v, b, v), x = v * w, y = d ^ c;
+    return g(b, x, 0) + g(y, w, 1) + g(e, b, 2) + g(x, a, 3) + g(f, y, 4) + g(a, x, 5)
+        + g(d, e, 6) + g(w, w, 7) + g(c, c, 8) + g(v, w, 9);
+}
+";
+
+/// The code of a function does not depend on the functions around it, so that
+/// it is the same however a unit is divided among threads.
+#[test]
+fn a_function_has_the_same_code_behind_any_other() {
+    use crate::badc_codegen::ssa::thread_state::with_settings;
+    let src = unit_of_many_functions(12) + FUNCTIONS_WITH_PLACES;
+    for target in super::native_targets() {
+        for &optimize in super::optimization_levels() {
+            let object = || object_at(&src, target, optimize);
+            let apart = with_settings(|s| s.single_parts = true, object);
+            assert!(object() == apart, "{target:?} optimize={optimize}");
+        }
+    }
+}
+
+/// The code that options add at the entry and at the end of a function has
+/// records of places, too: stack guards, thunks, calls for a profile, and
+/// areas for patches.
+#[test]
+fn a_unit_with_entry_and_exit_code_is_the_same_on_one_thread_and_on_four() {
+    use crate::badc_codegen::ssa::pool::with_threads;
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    use crate::{
+        Hardening, IndirectBranch, PatchableEntry, Profiling, StackProtect, StackProtector,
+    };
+    let plain = || NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..NativeOptions::new()
+    };
+    let guards = NativeOptions {
+        stack_protect: StackProtect {
+            mode: StackProtector::All,
+            ..StackProtect::OFF
+        },
+        ..plain()
+    };
+    let thunks = NativeOptions {
+        hardening: Hardening {
+            indirect_branch: IndirectBranch::ThunkExtern,
+            function_return_thunk: true,
+            sls_return: true,
+            ..Hardening::default()
+        },
+        ..plain()
+    };
+    let hooks = NativeOptions {
+        patchable_function_entry: PatchableEntry { nops: 5, before: 2 },
+        profiling: Profiling {
+            enabled: true,
+            fentry: true,
+            record_mcount: true,
+            nop_mcount: false,
+        },
+        ..plain()
+    };
+    let profile = NativeOptions {
+        profiling: Profiling {
+            enabled: true,
+            ..Profiling::OFF
+        },
+        min_function_alignment: 16,
+        ..plain()
+    };
+    let src = unit_of_many_functions(40) + FUNCTIONS_WITH_PLACES;
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let is_x86 = target == Target::LinuxX64;
+        let options = CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src.clone(), target, options);
+        let program = program.compile().expect("it compiles");
+        for (what, options, of_x86) in [
+            ("guards", &guards, false),
+            ("thunks", &thunks, true),
+            ("hooks", &hooks, true),
+            ("profile", &profile, true),
+        ] {
+            if of_x86 && !is_x86 {
+                continue;
+            }
+            for options in [options.clone(), options.clone().with_optimize()] {
+                let object = || {
+                    let object = emit_native_with_options(&program, target, options.clone());
+                    object.unwrap_or_else(|e| panic!("{target:?} {what}: {e}"))
+                };
+                let [one, four] = [1, 4].map(|n| with_threads(n, object));
+                assert!(one == four, "{target:?} {what}");
+            }
+        }
+    }
+}
+
 /// A unit's object is the same whatever the threads its lowering runs on.
 #[test]
 fn a_unit_lowers_to_the_same_object_on_one_thread_and_on_four() {
     use crate::badc_codegen::ssa::pool::with_threads;
-    let src = unit_of_many_functions(80);
+    let src = unit_of_many_functions(80) + FUNCTIONS_WITH_PLACES;
     for target in super::native_targets() {
         for &optimize in super::optimization_levels() {
             let one = with_threads(1, || object_at(&src, target, optimize));

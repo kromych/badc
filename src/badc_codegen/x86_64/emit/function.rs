@@ -1045,7 +1045,6 @@ impl FnEmit<'_, '_> {
             if !self.out.cx.code.windows.on && !self.branch_short.iter().any(|&s| s) {
                 break;
             }
-            // pc_to_native is index-keyed and overwritten in place.
             self.out.restore(&body);
             self.block_offsets.fill(0);
             self.branch_fixups.clear();
@@ -1187,7 +1186,7 @@ impl FnEmit<'_, '_> {
         super::ssa::emit_common::record_block_start_pc(
             block_idx,
             block.start_pc,
-            self.out.cx.pc_to_native,
+            self.out.cx.placed,
             self.out.cx.code.len(),
         );
         if self

@@ -916,6 +916,7 @@ struct OutputMark {
     tls_index_fixups: usize,
     elf_tpoff_fixups: usize,
     ssa_line_rows: usize,
+    placed: usize,
     asm_sections: crate::badc_codegen::asm::AsmSectionsSnapshot,
     asm_extern_call_sites: usize,
     asm_sym_fixups: usize,
@@ -942,6 +943,7 @@ impl Out<'_, '_> {
             tls_index_fixups: self.cx.tls_index_fixups.len(),
             elf_tpoff_fixups: self.cx.elf_tpoff_fixups.len(),
             ssa_line_rows: self.cx.ssa_line_rows.len(),
+            placed: self.cx.placed.len(),
             asm_sections: self.cx.asm_sections.snapshot(),
             asm_extern_call_sites: self.cx.asm_extern_call_sites.len(),
             asm_sym_fixups: self.cx.asm_sym_fixups.len(),
@@ -970,6 +972,7 @@ impl Out<'_, '_> {
         self.cx.tls_index_fixups.truncate(m.tls_index_fixups);
         self.cx.elf_tpoff_fixups.truncate(m.elf_tpoff_fixups);
         self.cx.ssa_line_rows.truncate(m.ssa_line_rows);
+        self.cx.placed.truncate(m.placed);
         self.cx.asm_sections.restore(&m.asm_sections);
         self.cx
             .asm_extern_call_sites

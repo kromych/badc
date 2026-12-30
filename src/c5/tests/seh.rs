@@ -234,6 +234,39 @@ fn nested_and_allocating_funclets_compile() {
     }
 }
 
+/// A filter and a `__finally` block read the frame of the function around
+/// them, also if that function has been emitted apart from them.
+#[cfg(feature = "linker")]
+#[test]
+#[cfg(feature = "inline-asm")]
+fn a_funclet_finds_the_frame_of_a_function_from_another_part() {
+    use crate::badc_codegen::ssa::pool::with_threads;
+    use crate::badc_codegen::ssa::thread_state::with_settings;
+    let body = "int seen(int);\n\
+        int f(int n) { int a[3], r = 0; a[n] = n;\n\
+        __try { r = ext(); } __except (seen(a[n] + r)) { r = a[n]; } return r; }\n\
+        int h(int n) { int a[3]; a[n] = n;\n\
+        __try { g = ext(); } __finally { g = seen(a[n]); } return a[n]; }";
+    let options = crate::NativeOptions {
+        output_kind: crate::OutputKind::Relocatable,
+        ..crate::NativeOptions::new()
+    };
+    for &target in super::PE_TARGETS {
+        let program = Compiler::with_target(unit(body), target);
+        let program = program.compile().expect("front end");
+        for options in [options.clone(), options.clone().with_optimize()] {
+            let object = || {
+                let object = crate::emit_native_with_options(&program, target, options.clone());
+                object.unwrap_or_else(|e| panic!("{target:?}: {e}"))
+            };
+            let one = with_threads(1, object);
+            assert!(one == with_threads(4, object), "{target:?}, four threads");
+            let apart = with_settings(|s| s.single_parts = true, object);
+            assert!(one == apart, "{target:?}, each function apart");
+        }
+    }
+}
+
 /// A `__try` statement inside a `__finally` block gives the block's funclet
 /// a scope table of its own, whose row names a filter funclet of its own;
 /// on x64 the function's record carries UNW_FLAG_UHANDLER and the funclet's

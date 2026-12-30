@@ -291,10 +291,12 @@ impl Sema {
                     let some = ComptimeVal::Optional(Some(alloc::boxed::Box::new(inner_c.val)));
                     return TypedComptime::new(dst_ty, some);
                 }
-                if matches!(src.val, ComptimeVal::Null) {
+                // The null of a C pointer is a value of it.
+                let c_ptr = self.types.is_c_ptr(src.ty);
+                if !c_ptr && matches!(src.val, ComptimeVal::Null) {
                     return TypedComptime::new(dst_ty, ComptimeVal::Optional(None));
                 }
-                if let ComptimeVal::Optional(opt) = src.val {
+                if !c_ptr && let ComptimeVal::Optional(opt) = src.val {
                     let coerced = opt.map(|v| {
                         let inner_src_ty = match self.types.get(src.ty) {
                             TypeKind::Optional(c) => *c,

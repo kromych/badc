@@ -14148,6 +14148,28 @@ pub fn main() u8 {
     assert!(errs.iter().any(|e| e.message.contains("quota")), "{errs:?}");
 }
 
+/// The null of a C pointer is not that of an optional that holds it.
+#[test]
+fn an_optional_holds_a_c_pointer_that_is_null() {
+    run_zig_both(
+        r#"
+fn held() u8 {
+    const c: [*c]const u8 = null;
+    const x: ?[*c]const u8 = c;
+    const y: ??[*c]const u8 = x;
+    if (x == null or y == null) return 1;
+    if (x.? != null or y.?.? != null) return 2;
+    const z: ?[*c]const u8 = null;
+    return if (z == null) 5 else 3;
+}
+pub fn main() u8 {
+    return comptime held() * 10 + held();
+}
+"#,
+        55,
+    );
+}
+
 /// A container that only the type of a function names has no layout.
 #[test]
 fn an_error_union_of_a_type_without_a_layout_has_no_debug_information() {

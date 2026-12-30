@@ -231,7 +231,7 @@ impl Sema {
         let info = self.def_info(def)?;
         let ty = self.instance_ty(info.sig.ret, args)?;
         let id = self.type_id_of(ty)?;
-        let Some((_, Body::Value(e))) = self.body_of(self.def(def)) else {
+        let Some((_, Body::Value(e))) = self.body_of(self.def(def))? else {
             return Err(self.type_error("the constant has no value for the type", ty));
         };
         let types = self.body_types(def)?;

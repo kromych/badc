@@ -27,25 +27,25 @@ mod typeck;
 mod value;
 
 use crate::hash::{HashMap, HashSet};
-use crate::rust::parser::{has_descriptors, has_std};
+use crate::rust::parser::has_std;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::RefCell;
 
 use crate::badc_codegen::target::Target;
 
 use super::ast::*;
 use super::diag::{Phase, RustError};
 use super::hir::*;
+use super::image::{Image, Key, Library};
 use super::limit::RecursionLimit;
 use super::links::NativeLinks;
 use super::lints::AllowedLints;
 use super::span::{Edition, Origin, SourceMap, Span};
 use super::types::*;
-use super::{CfgContext, CrateGraph, MacroImports, MacroNames, ParseEnv};
+use super::{CrateGraph, MacroImports};
 
 use derive::PendingDerive;
 use generics::*;
@@ -62,6 +62,8 @@ pub struct SemaConfig {
     pub unwinds: bool,
     /// The target features that all code has.
     pub features: BTreeSet<&'static str>,
+    /// The parsed form of the bundled library, if there is one.
+    pub library: Option<Rc<Image>>,
 }
 
 impl Default for SemaConfig {
@@ -73,6 +75,7 @@ impl Default for SemaConfig {
             overflow_checks: true,
             unwinds: true,
             features: BTreeSet::new(),
+            library: None,
         }
     }
 }
@@ -804,28 +807,16 @@ impl Sema {
             ..Default::default()
         });
         self.core_mod_id = Some(core_mod);
-        let mut cfg = CfgContext {
-            debug_assertions: self.config.overflow_checks,
+        let key = Key {
+            target: self.config.target,
+            checks: self.config.overflow_checks,
             unwinds: self.config.unwinds,
-            ..CfgContext::for_target(self.config.target)
         };
-        // What the library asks for. A program cannot.
-        let target = self.config.target;
-        for (flag, is_set) in [
-            ("has_std", has_std(target)),
-            ("has_descriptors", has_descriptors(target)),
-        ] {
-            if is_set {
-                cfg.flags.insert(flag.into());
-            }
-        }
-        match parse_library(&self.sources, &cfg) {
-            Ok((texts, imports)) => {
-                self.macro_imports.extend(imports);
-                for mut text in texts {
-                    strip_informational_attrs(&mut text.items);
-                    self.collect_module_items(core_mod, text.items);
-                }
+        match Library::load(&self.sources, key, self.config.library.as_ref()) {
+            Ok(library) => {
+                self.macro_imports.extend(library.imports);
+                self.collect_module_items(core_mod, library.core);
+                self.collect_module_items(core_mod, library.std);
             }
             Err(errors) => self.errors.extend(errors),
         }
@@ -892,29 +883,8 @@ fn strip_fields(kind: &mut StructKind) {
     }
 }
 
-/// The parsed texts of the bundled library, which are the parts of one crate, and the names of
-/// all macros in them.
-fn parse_library(
-    sources: &SourceMap,
-    cfg: &CfgContext,
-) -> Result<(Vec<Crate>, MacroImports), Vec<RustError>> {
-    let names = RefCell::new(MacroNames::new(sources)?);
-    let mut texts = Vec::new();
-    let names_of_texts: &[&str] = &[SourceMap::CORE, SourceMap::STD];
-    for name in names_of_texts {
-        let Some(source) = sources.named(name) else {
-            continue;
-        };
-        let mut env = ParseEnv::new(sources, &names, cfg);
-        env.part = Origin::Library.into();
-        names.borrow_mut().set_std(env.root);
-        texts.push(env.parse(&source)?);
-    }
-    let imports = names.borrow().macro_imports(&sources.expansions);
-    Ok((texts, imports))
-}
-
-fn strip_informational_attrs(items: &mut [Item]) {
+/// Leaves out the attributes that have no effect after parsing.
+pub(super) fn strip_informational_attrs(items: &mut [Item]) {
     for item in items {
         BlockItems::visit_mut(&mut item.blocks, &mut strip_informational_attrs);
         let mut attrs = core::mem::take(&mut item.attrs).into_vec();

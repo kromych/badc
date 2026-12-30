@@ -2,12 +2,13 @@
 
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use super::bridge::program;
-use super::{CfgContext, Next, ParseEnv, ParseHost};
+use super::{CfgContext, CrateEnv, Next, ParseEnv, ParseHost};
 use crate::badc_codegen::target::Target;
 use crate::rust::ast::*;
 use crate::rust::macro_names::{MacroKind, MacroNames, ProcMacro};
@@ -80,7 +81,7 @@ fn parse(files: &[(&str, &str)]) -> Result<Crate, Vec<String>> {
 }
 
 fn parse_bytes(files: BTreeMap<&str, &[u8]>) -> Result<Crate, Vec<String>> {
-    let sources = SourceMap::default();
+    let sources = Rc::new(SourceMap::default());
     let show = |errors: Vec<RustError>| -> Vec<String> {
         let place = |e: &RustError| sources.place(e.span).unwrap_or_default();
         errors
@@ -91,19 +92,20 @@ fn parse_bytes(files: BTreeMap<&str, &[u8]>) -> Result<Crate, Vec<String>> {
     sources
         .add_library(&LibrarySources::default(), Target::host())
         .map_err(|e| show(e.into()))?;
-    let names = RefCell::new(MacroNames::new(&sources).map_err(|e| show(e.into()))?);
+    let names = MacroNames::new(&sources).map_err(|e| show(e.into()))?;
+    let names = Rc::new(RefCell::new(names));
     let cfg = CfgContext::for_target(Target::LinuxAarch64);
     let host = Host { files };
     let parse_crate = |name: &str, path: &str, text: &str, origin: Origin| {
         let source = sources.add(path, text, origin)?;
-        let mut env = ParseEnv::new(&sources, &names, &cfg);
-        env.host = Some(&host);
-        env.crate_name = Some(name);
+        let mut env = CrateEnv::new(&sources, &names, cfg.clone());
+        env.crate_name = Some(name.into());
         env.part = origin.into();
         if origin != Origin::Own {
             env.root = names.borrow_mut().crate_root(name);
+            env.leaves_parts = true;
         }
-        env.parse(&source)
+        ParseEnv::new(env, Some(&host)).parse(&source)
     };
     let text = |path: &str| core::str::from_utf8(host.files[path]).unwrap();
     parse_crate("pm", "pm/lib.rs", MACROS, Origin::Extern).map_err(show)?;
@@ -119,7 +121,7 @@ fn constants(items: &[Item], prefix: &str, out: &mut Vec<String>) {
     for item in items {
         match &item.kind {
             ItemKind::Const(c) => {
-                let value = match &c.init.kind {
+                let value = match &c.init.get().unwrap().kind {
                     ExprKind::StrLit(text) => format!("{text:?}"),
                     ExprKind::IntLit { value, .. } => format!("{value}"),
                     ExprKind::ByteStrLit(bytes) => format!("{bytes:?}"),
@@ -677,7 +679,7 @@ fn elements_that_a_macro_or_an_attribute_disables() {
     let ItemKind::Const(a) = &parsed.items[0].kind else {
         panic!("the first item is a constant");
     };
-    let ExprKind::Call { args, .. } = &a.init.kind else {
+    let ExprKind::Call { args, .. } = &a.init.get().unwrap().kind else {
         panic!("the value is a call");
     };
     assert_eq!(args.len(), 2);

@@ -37,6 +37,10 @@ def main() -> None:
         if name not in DRIVERS:
             parser.error(f"unknown driver {name!r}")
     args.out.mkdir(parents=True, exist_ok=True)
+    if args.sets:
+        # Only the badc with all frontends writes the parsed library of Rust.
+        for image in (args.sets / "runtime-sets-x").glob("*/*.img"):
+            shutil.copy2(image, args.sets / "runtime-sets" / image.parent.name)
     target = ["--target", args.target] if args.target else []
     windows = "windows" in args.target if args.target else os.name == "nt"
     suffix = ".exe" if windows else ""

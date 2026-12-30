@@ -269,7 +269,7 @@ impl FinalBorrows<'_, '_> {
         if self.through.contains(def) {
             return false;
         }
-        let Some((_, Body::Value(value))) = sema.body_of(sema.def(*def)) else {
+        let Ok(Some((_, Body::Value(value)))) = sema.body_of(sema.def(*def)) else {
             return true;
         };
         let Ok(out) = sema.body_types(*def) else {

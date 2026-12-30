@@ -223,8 +223,11 @@ pub struct Place {
 impl Source {
     /// Whether an identifier that begins with `__` is private to the library in this text.
     pub fn hides_names(&self) -> bool {
-        let is_arch = [SourceMap::AARCH64, SourceMap::X86_64].contains(&&*self.name);
-        self.origin == Origin::Library && !is_arch
+        self.origin == Origin::Library && !self.is_arch()
+    }
+
+    fn is_arch(&self) -> bool {
+        [SourceMap::AARCH64, SourceMap::X86_64].contains(&&*self.name)
     }
 
     fn end(&self) -> u32 {
@@ -343,8 +346,13 @@ pub struct SourceMap {
     arch: RefCell<Option<LibraryText>>,
     names_arch: Cell<bool>,
     arch_names: RefCell<HashSet<String>>,
+    /// Whether the module is there with all of its items.
+    has_all_arch: Cell<bool>,
     /// The expansions of all texts.
     pub expansions: Expansions,
+    /// Whether a body that was left out has an item, which nobody has seen. All bodies have to
+    /// be parsed with their crates then.
+    pub has_hidden_items: Cell<bool>,
 }
 
 impl SourceMap {
@@ -460,10 +468,33 @@ impl SourceMap {
         let Some(library) = arch.as_ref().filter(|_| self.names_arch.get()) else {
             return Ok(None);
         };
-        let text = arch_items::needed(&library.text, &self.arch_names.borrow());
+        let text = match self.has_all_arch.get() {
+            true => Rc::clone(&library.text),
+            false => arch_items::needed(&library.text, &self.arch_names.borrow()).into(),
+        };
         let (name, files) = (alloc::format!("<{name}>"), Rc::clone(&library.files));
-        let source = self.add_files(name, text.into(), files, Origin::Library.into());
+        let source = self.add_files(name, text, files, Origin::Library.into());
         source.map(Some)
+    }
+
+    /// Has the module of `core::arch` with all of its items, whatever the program names.
+    pub fn want_all_arch(&self) {
+        self.names_arch.set(true);
+        self.has_all_arch.set(true);
+    }
+
+    /// Adds the text of the whole module `name` of `core::arch` if the program names it. The
+    /// result is where it starts.
+    pub fn add_whole_arch(&self, name: &str) -> Result<Option<u32>, RustError> {
+        self.has_all_arch.set(true);
+        Ok(self.add_arch(name)?.map(|source| source.start))
+    }
+
+    /// Where the text of `core::arch` starts, if it is there.
+    pub fn arch_start(&self) -> Option<u32> {
+        let sources = self.sources.borrow();
+        let arch = sources.iter().find(|s| s.is_arch());
+        arch.map(|source| source.start)
     }
 
     pub fn all(&self) -> Vec<Rc<Source>> {

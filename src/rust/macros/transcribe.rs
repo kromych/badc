@@ -405,7 +405,7 @@ fn is_primitive_type(name: &str) -> bool {
     )
 }
 
-fn delimiters(delim: Delim) -> (TokenKind, TokenKind) {
+pub(crate) fn delimiters(delim: Delim) -> (TokenKind, TokenKind) {
     match delim {
         Delim::Paren => (TokenKind::LParen, TokenKind::RParen),
         Delim::Bracket => (TokenKind::LBracket, TokenKind::RBracket),

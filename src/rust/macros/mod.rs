@@ -4,6 +4,7 @@
 mod check;
 mod matcher;
 mod transcribe;
+pub(crate) use transcribe::delimiters;
 
 use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;

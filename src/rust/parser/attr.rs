@@ -22,12 +22,22 @@ impl Parser<'_> {
     pub(crate) fn parse_outer_attrs(&mut self) -> Result<Vec<Attr>, RustError> {
         let mut attrs = Vec::new();
         while self.at(&TokenKind::Pound) && self.peek(1).kind == TokenKind::LBracket {
+            if self.env.leaves_parts && self.at_doc_comment() {
+                self.cursor.skip(6);
+                continue;
+            }
             let first = self.cursor.mark();
             let attr = self.parse_attr(false)?;
             self.show_attr(&attr, first)?;
             self.expand_cfg_attr(attr, &mut attrs)?;
         }
         Ok(attrs)
+    }
+
+    /// Whether the attribute here is the text of a documentation comment.
+    fn at_doc_comment(&self) -> bool {
+        let is_text = matches!(self.peek(4).kind, TokenKind::RawStrLit(..));
+        is_text && self.peek(2).is_word("doc") && self.peek(3).kind == TokenKind::Eq
     }
 
     /// Parse inner attributes `#![...]`.

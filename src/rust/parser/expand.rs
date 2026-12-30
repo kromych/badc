@@ -143,7 +143,7 @@ impl<'a> Parser<'a> {
             within,
             ..
         } = &self.place;
-        let (names, sources) = (self.env.names.borrow(), self.env.sources);
+        let (names, sources) = (self.env.names.borrow(), &self.env.sources);
         let expansion = (&sources.expansions, *within);
         if !names.is_ambiguous((*module, text), path, kind, expansion) {
             return Ok(());

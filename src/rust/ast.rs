@@ -9,11 +9,14 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 pub use super::attr::*;
 use super::call_kind::CallKind;
+use super::diag::RustError;
 use super::expansions::ExpansionId;
+use super::image::{Stored, StoredPart};
 use super::limit::RecursionLimit;
 use super::links::{GivenLink, NativeLink};
 use super::lints::AllowedLints;
 use super::names;
+use super::parser::{Deferred, LaterPart};
 use super::span::{Edition, Span};
 use super::target_features::TargetFeatures;
 use super::token::{FloatSuffix, IntSuffix};
@@ -404,8 +407,17 @@ pub struct BlockId(u32);
 
 impl BlockId {
     pub(crate) fn fresh() -> Self {
+        Self::fresh_ones(1)
+    }
+
+    /// The first one of `count` new ones, which follow each other.
+    pub(crate) fn fresh_ones(count: u32) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        BlockId(NEXT.fetch_add(1, Ordering::Relaxed))
+        BlockId(NEXT.fetch_add(count, Ordering::Relaxed))
+    }
+
+    pub(crate) fn nth_after(self, n: u32) -> Self {
+        Self(self.0 + n)
     }
 }
 
@@ -969,17 +981,44 @@ pub struct FnDecl {
     pub span: Span,
 }
 
-/// What a function does. The clones of its declaration share it.
+/// The block of a function or the value of a constant. Nothing sees it before something uses the
+/// item. The clones of a declaration share it.
+#[derive(Debug, Clone)]
+pub enum Part<T> {
+    Here(Rc<T>),
+    /// One of the bundled library, which is read when something asks for it.
+    Stored(Rc<StoredPart<T>>),
+    /// One of another crate, which is parsed then.
+    Later(Rc<LaterPart<T>>),
+}
+
+impl<T: Stored + Deferred> Part<T> {
+    pub(crate) fn get(&self) -> Result<&Rc<T>, RustError> {
+        match self {
+            Self::Here(part) => Ok(part),
+            Self::Stored(part) => Ok(part.get()),
+            Self::Later(part) => part.get(),
+        }
+    }
+}
+
+impl<T> From<T> for Part<T> {
+    fn from(part: T) -> Self {
+        Self::Here(Rc::new(part))
+    }
+}
+
+/// What a function does.
 #[derive(Debug, Clone)]
 pub enum FnBody {
-    Block(Rc<Block>),
+    Block(Part<Block>),
     /// The `naked_asm!` that is all of a naked function.
     Asm(Rc<NakedAsmExpr>),
 }
 
 impl From<Block> for FnBody {
     fn from(block: Block) -> Self {
-        Self::Block(Rc::new(block))
+        Self::Block(block.into())
     }
 }
 
@@ -1158,7 +1197,7 @@ pub struct VariantDecl {
 pub struct ConstDecl {
     pub name: String,
     pub ty: TypeExpr,
-    pub init: alloc::rc::Rc<Expr>,
+    pub init: Part<Expr>,
     pub span: Span,
 }
 
@@ -1169,7 +1208,7 @@ pub struct StaticDecl {
     /// Whether it is a foreign one without `safe`.
     pub is_unsafe: bool,
     pub ty: TypeExpr,
-    pub init: Option<alloc::rc::Rc<Expr>>,
+    pub init: Option<Part<Expr>>,
     pub span: Span,
 }
 
@@ -1263,7 +1302,7 @@ pub enum TraitItem {
     Const {
         name: String,
         ty: TypeExpr,
-        default: Option<alloc::rc::Rc<Expr>>,
+        default: Option<Part<Expr>>,
         span: Span,
     },
 }

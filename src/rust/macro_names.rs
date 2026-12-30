@@ -120,6 +120,13 @@ const PRELUDE_ITEM_MACROS: &[(&str, &str, MacroKind)] = &[
     ("test_case", "", MacroKind::Attr),
 ];
 
+/// The derive macro `name` of the standard prelude.
+pub fn std_derive(name: &str) -> Option<&'static str> {
+    let mut all = PRELUDE_ITEM_MACROS.iter();
+    let found = all.find(|(known, _, kind)| *known == name && *kind == MacroKind::Derive);
+    found.map(|(known, ..)| *known)
+}
+
 /// The function-like macros of standard library modules outside the prelude; `""` is the
 /// crate root.
 const STD_MODULES: &[(&str, &[&str])] = &[
@@ -600,7 +607,7 @@ pub struct MacroImport {
 /// The imports that name a macro, by their places and the last names of their paths.
 #[derive(Debug, Clone, Default)]
 pub struct MacroImports {
-    known: BTreeMap<(Span, String), MacroImport>,
+    pub(super) known: BTreeMap<(Span, String), MacroImport>,
     /// The places of the names in `#[macro_use(..)]` that name none, in the crate to compile.
     pub missing: Vec<Span>,
 }

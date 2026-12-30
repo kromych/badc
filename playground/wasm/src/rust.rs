@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use badc::rust::span::CrateText;
 use badc::rust::{
-    self, CfgContext, CompileOptions, CrateGraph, Errors, MacroNames, Next, Origin, ParseEnv,
-    ParseHost, ProcMacro, RustError, SourceMap, ast::Crate,
+    self, CfgContext, CompileOptions, CrateEnv, CrateGraph, Errors, MacroNames, Next, Origin,
+    ParseEnv, ParseHost, ProcMacro, RustError, SourceMap, ast::Crate,
 };
 use badc::{C5Error, Program, Target};
 
@@ -81,24 +81,23 @@ fn parse(
     sources: &Rc<SourceMap>,
 ) -> Result<CrateGraph, Vec<RustError>> {
     sources.add_library(&opts.library, opts.target)?;
-    let names = RefCell::new(MacroNames::new(sources)?);
+    let names = Rc::new(RefCell::new(MacroNames::new(sources)?));
     let crate_ = |name: &str, text: &str, of: CrateText| -> Result<Crate, Vec<RustError>> {
         let source = sources.add(String::from(name), String::from(text), of)?;
         let cfg = match of.origin {
             Origin::Own => opts.cfg_context(),
             _ => CfgContext::for_target(opts.target),
         };
-        let mut env = ParseEnv::new(sources, &names, &cfg);
-        env.host = Some(host);
+        let mut env = CrateEnv::new(sources, &names, cfg);
         env.part = of;
         match of.origin {
-            Origin::Own => env.crate_name = Some("main"),
+            Origin::Own => env.crate_name = Some("main".into()),
             _ => {
-                env.crate_name = Some(PLAYGROUND);
+                env.crate_name = Some(PLAYGROUND.into());
                 env.root = names.borrow_mut().crate_root(PLAYGROUND);
             }
         }
-        env.parse(&source)
+        ParseEnv::new(env, Some(host)).parse(&source)
     };
     let mut others = Vec::new();
     let mut extern_crates = BTreeMap::new();
@@ -134,12 +133,13 @@ pub fn compile(
 ) -> Result<Program, C5Error> {
     let frontend = &unit.frontend;
     let checks = frontend.rust_debug_assertions.unwrap_or(!base.optimize);
-    let opts = CompileOptions::default()
+    let mut opts = CompileOptions::default()
         .with_target(target)
         .with_test_mode(frontend.rust_test)
         .with_runtime_checks(frontend.rust_checks)
         .with_debug_assertions(checks)
         .with_freestanding(base.freestanding);
+    opts.library_image = rust::embedded_image(opts.image_key());
     let host = Project {
         sources: &unit.group,
         others: &base.files,

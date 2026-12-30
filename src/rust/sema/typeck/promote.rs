@@ -188,7 +188,7 @@ impl Promoter<'_, '_, '_> {
         if is_of_trait || self.through.contains(def) {
             return None;
         }
-        let Some((_, Body::Value(value))) = sema.body_of(sema.def(*def)) else {
+        let Ok(Some((_, Body::Value(value)))) = sema.body_of(sema.def(*def)) else {
             return None;
         };
         let out = sema.body_types(*def).ok()?;

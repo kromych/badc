@@ -182,7 +182,7 @@ impl Sema {
     pub(crate) fn lower_fn(&mut self, id: FnId, def: DefId, args: &Args) -> Res<HirFn> {
         let types = self.body_types(def)?;
         let declared = self.def(def);
-        let Some((decl_params, body)) = self.body_of(declared) else {
+        let Some((decl_params, body)) = self.body_of(declared)? else {
             return Err(self.type_error("the function has no body", self.tys.error));
         };
         let span = self.item_name(declared).1;

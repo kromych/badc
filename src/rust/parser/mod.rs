@@ -17,6 +17,7 @@ mod files;
 mod format_args;
 mod forms;
 mod item;
+mod later;
 mod locals;
 mod pat;
 mod path;
@@ -32,6 +33,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
+use core::ops::Deref;
 
 use super::ast::*;
 use super::builtin_attrs::Form;
@@ -53,6 +55,8 @@ pub(crate) use cfg::{has_descriptors, has_std};
 use expand::{CallSite, Replaced};
 use files::{Dirs, ModuleFile};
 use forms::Edit;
+
+pub use later::{Deferred, LaterPart};
 use scan::Scanned;
 
 pub(crate) type GenericArgList = (GenericArgs, Vec<AssocConstraint>);
@@ -94,23 +98,42 @@ pub trait ParseHost {
 
 /// What the parsers of one crate share.
 pub struct ParseEnv<'a> {
-    pub sources: &'a SourceMap,
-    pub names: &'a RefCell<MacroNames>,
-    pub cfg: &'a CfgContext,
+    of: Rc<CrateEnv>,
+    /// Access to files, the environment, and procedural macros. What is parsed after its crate
+    /// has none.
+    host: Option<&'a dyn ParseHost>,
+}
+
+impl Deref for ParseEnv<'_> {
+    type Target = CrateEnv;
+
+    fn deref(&self) -> &CrateEnv {
+        &self.of
+    }
+}
+
+/// What the parse of a crate depends on, and what it finds out about the crate.
+pub struct CrateEnv {
+    pub sources: Rc<SourceMap>,
+    pub names: Rc<RefCell<MacroNames>>,
+    pub cfg: CfgContext,
     /// The name of the crate, by which the options call it if it is not the one to compile.
-    pub crate_name: Option<&'a str>,
+    pub crate_name: Option<String>,
     /// The name that the options give it for itself.
-    pub own_name: Option<&'a str>,
+    pub own_name: Option<String>,
     /// The name that its attributes give it.
     stated_name: OnceCell<String>,
     /// Whether its attributes say that it is one of procedural macros.
     is_macro_crate: Cell<bool>,
     /// The part of the compilation that the crate is.
     pub part: CrateText,
-    /// Access to files, the environment, and procedural macros.
-    pub host: Option<&'a dyn ParseHost>,
     /// The root module of the crate.
     pub root: ModId,
+    /// Whether the parse leaves out what the program may not use, see [`LaterPart`], and does not
+    /// look at what `cfg` removes.
+    pub leaves_parts: bool,
+    /// What the macros that such bodies call can bring into them.
+    reaches: RefCell<BTreeMap<MacroId, Rc<later::Reach>>>,
     /// The files that the scan has read for a module, in the order of its declarations.
     files: RefCell<BTreeMap<ModId, VecDeque<ModuleFile>>>,
     /// What the scan has made of invocations and derives, by the stream and the position of the
@@ -136,24 +159,28 @@ pub struct ParseEnv<'a> {
 }
 
 impl<'a> ParseEnv<'a> {
+    pub fn new(of: CrateEnv, host: Option<&'a dyn ParseHost>) -> Self {
+        let of = Rc::new(of);
+        Self { of, host }
+    }
+}
+
+impl CrateEnv {
     /// The environment of a crate that is one file and has no dependencies.
-    pub fn new(
-        sources: &'a SourceMap,
-        names: &'a RefCell<MacroNames>,
-        cfg: &'a CfgContext,
-    ) -> Self {
+    pub fn new(sources: &Rc<SourceMap>, names: &Rc<RefCell<MacroNames>>, cfg: CfgContext) -> Self {
         let root = names.borrow_mut().crate_root("crate");
         Self {
-            sources,
-            names,
+            sources: Rc::clone(sources),
+            names: Rc::clone(names),
             cfg,
             crate_name: None,
             own_name: None,
             stated_name: OnceCell::new(),
             is_macro_crate: Cell::default(),
             part: Origin::Own.into(),
-            host: None,
             root,
+            leaves_parts: false,
+            reaches: RefCell::default(),
             files: RefCell::default(),
             expansions: RefCell::default(),
             replaced: RefCell::default(),
@@ -172,12 +199,12 @@ impl<'a> ParseEnv<'a> {
 
     fn name_for_itself(&self) -> &str {
         let stated = || self.stated_name.get().map(String::as_str);
-        let name = self.own_name.or_else(stated).or(self.crate_name);
-        name.unwrap_or("crate")
+        let name = self.own_name.as_deref().or_else(stated);
+        name.or(self.crate_name.as_deref()).unwrap_or("crate")
     }
 
     fn crate_id(&self) -> CrateId {
-        match self.crate_name {
+        match self.crate_name.as_deref() {
             Some(name) if self.part.origin != Origin::Own => CrateId::Other(name.into()),
             _ => CrateId::Own,
         }
@@ -271,7 +298,7 @@ impl<'a> ParseEnv<'a> {
         if let Some(c) = name.chars().find(is_wrong) {
             return error(format!("invalid character {c:?} in crate name: `{name}`"));
         }
-        match self.own_name {
+        match self.own_name.as_deref() {
             Some(given) if given != name && self.part.origin == Origin::Own => error(format!(
                 "`--crate-name` and `#[crate_name]` are required to match, but `{given}` != \
                  `{name}`"
@@ -300,7 +327,9 @@ impl<'a> ParseEnv<'a> {
             _ => Ok(()),
         }
     }
+}
 
+impl ParseEnv<'_> {
     /// Parses the crate whose root file is `source`.
     pub fn parse(&self, source: &Source) -> Result<Crate, Vec<RustError>> {
         let tokens = Rc::new(self.lex(source)?);
@@ -481,7 +510,7 @@ enum Mode {
     Fragment,
 }
 
-pub(crate) struct Parser<'a> {
+pub struct Parser<'a> {
     pub(crate) env: &'a ParseEnv<'a>,
     pub(crate) place: Place,
     /// The number of the token stream.

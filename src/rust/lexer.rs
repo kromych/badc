@@ -6,6 +6,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use ra_ap_rustc_lexer::{
     Base, DocStyle, FrontmatterAllowed, LiteralKind as RLit, TokenKind as RTok, is_id_continue,
@@ -24,17 +25,28 @@ use strings::{Hashes, Quoted};
 
 /// The tokens of a text, with `TokenKind::Eof` at the end.
 pub fn lex(source: &Source) -> Result<Vec<Token>, Vec<RustError>> {
-    match lex_with(&source.text, source.edition, source.hides_names()) {
+    lex_range(source, 0..source.text.len())
+}
+
+/// The same for the part of a text at `span`, which begins and ends between two tokens.
+pub fn lex_part(source: &Source, span: Span) -> Result<Vec<Token>, Vec<RustError>> {
+    let offset = |pos: u32| (pos - source.start) as usize;
+    lex_range(source, offset(span.start())..offset(span.end()))
+}
+
+fn lex_range(source: &Source, range: Range<usize>) -> Result<Vec<Token>, Vec<RustError>> {
+    let start = range.start as u32;
+    let placed = |span: Span| {
+        let (from, to) = (span.start() + start, span.end() + start);
+        span.with(from, to).placed(source)
+    };
+    match lex_with(&source.text[range], source.edition, source.hides_names()) {
         Ok(mut tokens) => {
-            for token in &mut tokens {
-                token.span = token.span.placed(source);
-            }
+            tokens.iter_mut().for_each(|t| t.span = placed(t.span));
             Ok(tokens)
         }
         Err(mut errors) => {
-            for error in &mut errors {
-                error.span = error.span.placed(source);
-            }
+            errors.iter_mut().for_each(|e| e.span = placed(e.span));
             Err(errors)
         }
     }

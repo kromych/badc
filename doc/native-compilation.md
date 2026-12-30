@@ -565,7 +565,8 @@ both WASI targets. The linker pulls only the members the program needs,
 using the same optimized library at `-O0` and `-O`. Startup code still
 uses the selected entry point. For a development build, set
 `BADC_RUNTIME_SETS_DIR` to cache the libraries across runs, or populate
-that directory with `badc --emit-runtime-sets <dir>`. Set
+that directory with `badc --emit-runtime-sets <dir>`, which also writes the
+parsed library of Rust. Set
 `BADC_RUNTIME_SOURCE=1` to compile from the bundled sources for comparison.
 
 Calls follow the Tool Conventions' Basic C ABI: a struct or union of one

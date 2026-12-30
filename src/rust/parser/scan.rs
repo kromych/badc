@@ -308,7 +308,7 @@ impl Scan<'_> {
 
     /// Declares the macro of a function of a procedural macro crate.
     fn declare_proc_macros(&mut self, p: &Parser<'_>, attrs: &[Attr]) {
-        let (Some(krate), Some(at)) = (self.env.crate_name, p.fn_keyword()) else {
+        let (Some(krate), Some(at)) = (self.env.crate_name.as_deref(), p.fn_keyword()) else {
             return;
         };
         let TokenKind::Ident(function) = &p.peek(at + 1).kind else {

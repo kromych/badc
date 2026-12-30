@@ -44,6 +44,8 @@ returns freed memory, which lowers the peak by a third for large programs.
 | --- | --- |
 | `BADC_RUST_STATS` | Prints the time and the memory of each stage |
 | `BADC_PROC_MACRO_CACHE` | The directory for the programs of procedural macros, in place of the user's cache |
+| `BADC_RUNTIME_SETS_DIR` | The directory for the parsed library, in place of the user's cache |
+| `BADC_RUNTIME_SOURCE` | Parses the sources of the library in each run |
 | `BADC_HOME` | Reads the library from an installed tree, see [Getting started](../../doc/getting-started.md) |
 
 ## Stages
@@ -67,15 +69,22 @@ The files are in `src/rust`. The driver's part is in `src/cli/rust*.rs`: files, 
 procedural macros. The macros of a crate are compiled into a program that runs
 on the host and answers the parser through a pipe. The `cfg`s in that crate,
 and in the crates that only macros use, are about the host. The programs stay
-in the cache until a source or an option changes. The user's cache is
-`~/Library/Caches/badc` on macOS, `$XDG_CACHE_HOME/badc` or `~/.cache/badc` on Linux,
-and `%LOCALAPPDATA%\badc\cache` on Windows. Files that were not used for a month are
-removed.
+in the cache until a source or an option changes.
 
 The build of a program begins when its crate has been parsed, and the parse of the
 other crates goes on. If each crate has a list of the crates that it uses
 (`--extern-deps`, as `scripts/badr_cargo.py` writes it), those that macros are made of
 are parsed first, and those that use macros last.
+
+A release binary has the parsed form of `core`, `alloc`, and `std` for its own system
+(`image/`). For another target badc makes one at the first use. A program reads from it the
+parts that it uses. The user's cache, which also has the programs of macros, is
+`~/Library/Caches/badc` on macOS, `$XDG_CACHE_HOME/badc` or `~/.cache/badc` on Linux, and
+`%LOCALAPPDATA%\badc\cache` on Windows. Files that were not used for a month are removed.
+
+The bodies of functions and the values of constants of other crates are parsed when
+something needs them, too (`parser/later.rs`). So a syntax error in a part that nothing
+uses, or that a `cfg` removes, is reported only when that crate itself is compiled.
 
 Functions with the same code become one before the optimizer; many instances of
 generic functions are alike. With `-g` they stay apart, since a debugger shows the

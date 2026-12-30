@@ -17,6 +17,7 @@ use super::inputs::{
 use super::options::Mode;
 use super::output::write_output;
 use super::rust_crates::Loader;
+use super::rust_library;
 
 /// Dispatch a CLI invocation containing one or more Rust sources.
 pub(crate) fn run_rust(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
@@ -131,12 +132,15 @@ pub(crate) fn rust_debug_assertions_enabled(cli: &Cli) -> bool {
 
 /// The bundled library: each file is read from `<badc-home>/lib/rust` if it is there, as the
 /// C runtime's sources are from `<badc-home>/lib`.
-fn library_sources(cli: &Cli) -> LibrarySources {
+/// The result also tells whether all files are the bundled ones.
+fn library_sources(cli: &Cli) -> (LibrarySources, bool) {
+    let mut is_bundled = true;
     let dir = cli.badc_home.as_ref().map(|h| h.join("lib").join("rust"));
     let sources = LibrarySources::assemble(|name| {
         let Some(path) = dir.as_ref().map(|d| d.join(name)).filter(|p| p.is_file()) else {
             return Ok(None);
         };
+        is_bundled = false;
         let path_text = path.display().to_string();
         match std::fs::read_to_string(&path) {
             Ok(text) => Ok(Some(LibraryFile {
@@ -146,12 +150,13 @@ fn library_sources(cli: &Cli) -> LibrarySources {
             Err(e) => Err(format!("{path_text}: {e}")),
         }
     });
-    sources.unwrap_or_else(|e| {
+    let sources = sources.unwrap_or_else(|e| {
         eprint_diagnostic(format!(
             "badc: error: cannot read the installed library: {e}"
         ));
         std::process::exit(1);
-    })
+    });
+    (sources, is_bundled)
 }
 
 /// The extensions of a processor that are on.
@@ -170,8 +175,9 @@ fn build_compile_options(cli: &Cli) -> CompileOptions {
         ));
         std::process::exit(1);
     }
+    let (library, is_bundled) = library_sources(cli);
     let mut opts = CompileOptions::default()
-        .with_library(library_sources(cli))
+        .with_library(library)
         .with_target(cli.target)
         .with_runtime_checks(!cli.front.rust.no_checks)
         .with_test_mode(cli.front.rust.test)
@@ -194,6 +200,7 @@ fn build_compile_options(cli: &Cli) -> CompileOptions {
             }
         }
     }
+    opts.library_image = rust_library::image(&opts, is_bundled);
     opts
 }
 
@@ -306,11 +313,13 @@ fn analyze_rust_sources(
     let stats = rust_stats_enabled();
     let ms = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1000.0;
     let opts = build_compile_options(cli);
-    let start = std::time::Instant::now();
-    let loaded = Loader::new(cli, &opts).and_then(|loader| loader.load(&rust_sources[0], stdin));
-    let parse_ms = ms(start);
-    badc::rust::process::trim_heap();
-    let analyzed = loaded.and_then(|(graph, counts)| {
+    let analyze = |leaves_parts: bool| {
+        let start = std::time::Instant::now();
+        let loader = Loader::new(cli, &opts, leaves_parts);
+        let loaded = loader.and_then(|loader| loader.load(&rust_sources[0], stdin));
+        let parse_ms = ms(start);
+        badc::rust::process::trim_heap();
+        let (graph, counts) = loaded?;
         if stats {
             eprintln!(
                 "rust-stats: parse={parse_ms:.1}ms rss={}MiB files={} proc_macros={} (questions={} built={}ms ran={}ms)",
@@ -332,7 +341,13 @@ fn analyze_rust_sources(
             );
         }
         analyzed
-    });
+    };
+    let mut analyzed = analyze(true);
+    if let Err(errors) = &analyzed
+        && errors.sources.has_hidden_items.get()
+    {
+        analyzed = analyze(false);
+    }
     match analyzed {
         Ok(hir) => {
             badc::rust::process::trim_heap();

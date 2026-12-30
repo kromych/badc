@@ -98,7 +98,7 @@ impl Sema {
     pub(super) fn defined_types(&mut self, alias: DefId) -> Res<Rc<[Ty]>> {
         let definers = self.definers();
         for &function in definers.of_alias.get(&alias).into_iter().flatten() {
-            if self.body_of(self.def(function)).is_none() {
+            if !self.has_body(self.def(function)) {
                 continue;
             }
             let types = self.body_types(function)?;

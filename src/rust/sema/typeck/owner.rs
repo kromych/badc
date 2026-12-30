@@ -27,7 +27,7 @@ fn fn_of_item(item: &Item) -> Option<&FnDecl> {
     }
 }
 
-fn value_of_item(item: &Item) -> Option<&Rc<Expr>> {
+fn value_of_item(item: &Item) -> Option<&Part<Expr>> {
     match &item.kind {
         ItemKind::Const(c) => Some(&c.init),
         _ => None,
@@ -139,7 +139,7 @@ impl Sema {
     }
 
     /// The expression that gives the constant or static `def` its value.
-    fn value_of(&self, def: Def) -> Option<&Rc<Expr>> {
+    fn value_of(&self, def: Def) -> Option<&Part<Expr>> {
         match def {
             Def::Const(id) => Some(&self.constants.item(id).1.init),
             Def::Static(id) => self.constants.static_item(id).1.init.as_ref(),
@@ -164,14 +164,24 @@ impl Sema {
         }
     }
 
-    /// The parameters and the body of `def`, if its declaration has a body.
-    pub(crate) fn body_of(&self, def: Def) -> Option<(Rc<[FnParam]>, Body)> {
-        if let Some(f) = self.fn_decl(def) {
-            let body = Body::from(f.body.as_ref()?);
-            return Some((Rc::clone(&f.params), body));
+    /// Whether the declaration of `def` has a body.
+    pub(crate) fn has_body(&self, def: Def) -> bool {
+        match self.fn_decl(def) {
+            Some(f) => f.body.is_some(),
+            None => self.value_of(def).is_some(),
         }
-        let value = Rc::clone(self.value_of(def)?);
-        Some((Rc::new([]), Body::Value(value)))
+    }
+
+    /// The parameters and the body of `def`, if its declaration has a body.
+    pub(crate) fn body_of(&self, def: Def) -> Res<Option<(Rc<[FnParam]>, Body)>> {
+        if let Some(f) = self.fn_decl(def) {
+            let Some(body) = &f.body else {
+                return Ok(None);
+            };
+            return Ok(Some((Rc::clone(&f.params), Body::of(body)?)));
+        }
+        let value = self.value_of(def).map(Part::get).transpose()?;
+        Ok(value.map(|value| (Rc::from([]), Body::Value(Rc::clone(value)))))
     }
 
     /// The types of the body of `def`, in the type parameters of its declaration.
@@ -229,7 +239,7 @@ impl Sema {
         def: DefId,
         f: impl FnOnce(&mut Self, &BodyDecl<'_>) -> Res<R>,
     ) -> Res<R> {
-        let Some((params, body)) = self.body_of(self.def(def)) else {
+        let Some((params, body)) = self.body_of(self.def(def))? else {
             let (name, span) = self.item_name(self.def(def));
             let message = alloc::format!("`{name}` has no body");
             return Err(RustError::new(
@@ -372,7 +382,7 @@ impl Sema {
         }
         // Nothing else looks at the types of foreign statics, which have no values.
         let foreign = self.constants.all().filter(|&(def, mod_id)| {
-            matches!(def, Def::Static(_)) && is_own(self, mod_id) && self.body_of(def).is_none()
+            matches!(def, Def::Static(_)) && is_own(self, mod_id) && !self.has_body(def)
         });
         let mut foreign: Vec<Def> = foreign.map(|(def, _)| def).collect();
         foreign.sort_by_key(|&def| self.item_name(def).1.start());
@@ -490,7 +500,7 @@ impl Sema {
         let mut all = self.all_items();
         // The body of a function that the compiler expands is one for the old type checker.
         all.retain(|&(def, _)| {
-            self.body_of(def).is_some() && !has_attr(self.attrs_of(def), "rustc_intrinsic")
+            self.has_body(def) && !has_attr(self.attrs_of(def), "rustc_intrinsic")
         });
         all
     }

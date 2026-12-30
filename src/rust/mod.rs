@@ -14,8 +14,10 @@ pub mod diag;
 pub mod expansions;
 pub mod hir;
 pub mod hygiene;
+pub mod image;
 pub mod irgen;
 pub mod lexer;
+mod library;
 pub mod limit;
 pub mod links;
 pub mod lints;
@@ -48,9 +50,11 @@ use target_features::available;
 
 pub use diag::{Errors, Phase, RustError};
 pub use hir::HirProgram;
+pub use image::{Image, Key};
 pub use irgen::{LowerOptions, lower_to_program};
+pub use library::{embedded_bytes, embedded_image, library_image};
 pub use macro_names::{MacroImports, MacroKind, MacroNames, ProcMacro, is_macro_crate};
-pub use parser::{CfgContext, NESTED_REQUEST, Next, ParseEnv, ParseHost, cfg_name};
+pub use parser::{CfgContext, CrateEnv, NESTED_REQUEST, Next, ParseEnv, ParseHost, cfg_name};
 pub use sema::{SemaConfig, analyze};
 pub use span::{LineCol, Origin, Source, SourceMap, Span};
 
@@ -69,6 +73,8 @@ pub struct CompileOptions {
     /// The program describes its types and variables to a debugger.
     pub debug_info: bool,
     pub library: LibrarySources,
+    /// The parsed form of `library` for [`CompileOptions::image_key`], if there is one.
+    pub library_image: Option<Rc<Image>>,
     pub cfg_flags: BTreeSet<String>,
     pub cfg_kvs: BTreeMap<String, BTreeSet<String>>,
 }
@@ -86,6 +92,7 @@ impl Default for CompileOptions {
             extensions: Vec::new(),
             debug_info: true,
             library: LibrarySources::default(),
+            library_image: None,
             cfg_flags: BTreeSet::new(),
             cfg_kvs: BTreeMap::new(),
         }
@@ -154,6 +161,15 @@ impl CompileOptions {
     pub fn unwinds(&self) -> bool {
         // TODO: unwinding with the exceptions of WebAssembly.
         self.unwinds && !self.freestanding && !self.target.is_wasm()
+    }
+
+    /// What the parsed form of the library depends on.
+    pub fn image_key(&self) -> Key {
+        Key {
+            target: self.target,
+            checks: self.debug_assertions,
+            unwinds: self.unwinds(),
+        }
     }
 
     pub fn cfg_context(&self) -> CfgContext {
@@ -239,8 +255,9 @@ pub fn parse_source(source: &str, opts: &CompileOptions) -> Result<CrateGraph, E
     let parse = || -> Result<(ast::Crate, MacroImports), Vec<RustError>> {
         sources.add_library(&opts.library, opts.target)?;
         let source = sources.add("<rust>", source, Origin::Own)?;
-        let names = RefCell::new(MacroNames::new(&sources)?);
-        let krate = ParseEnv::new(&sources, &names, &opts.cfg_context()).parse(&source)?;
+        let names = Rc::new(RefCell::new(MacroNames::new(&sources)?));
+        let env = CrateEnv::new(&sources, &names, opts.cfg_context());
+        let krate = ParseEnv::new(env, None).parse(&source)?;
         let imports = names.borrow().macro_imports(&sources.expansions);
         Ok((krate, imports))
     };
@@ -265,6 +282,7 @@ pub fn analyze_graph(mut graph: CrateGraph, opts: &CompileOptions) -> Result<Hir
         overflow_checks: opts.debug_assertions,
         unwinds: opts.unwinds(),
         features: available(opts.target, &opts.extensions, opts.no_fp_regs),
+        library: opts.library_image.clone(),
     };
     let sources = Rc::clone(&graph.sources);
     graph.drop_unused();

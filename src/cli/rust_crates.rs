@@ -10,8 +10,8 @@ use badc::rust::diag::Phase;
 use badc::rust::links::GivenLink;
 use badc::rust::span::{CrateText, Edition, Span};
 use badc::rust::{
-    CfgContext, CompileOptions, CrateGraph, CrateNames, Errors, MacroNames, Next, Origin, ParseEnv,
-    ParseHost, ProcMacro, RustError, Source, SourceMap,
+    CfgContext, CompileOptions, CrateEnv, CrateGraph, CrateNames, Errors, MacroNames, Next, Origin,
+    ParseEnv, ParseHost, ProcMacro, RustError, Source, SourceMap,
 };
 
 use super::args::Cli;
@@ -89,14 +89,20 @@ pub(super) struct Loader<'a> {
     /// For those that run in the compiler, by name.
     compiler_cfg: (CfgContext, BTreeSet<&'a str>),
     sources: Rc<SourceMap>,
-    names: RefCell<MacroNames>,
+    names: Rc<RefCell<MacroNames>>,
     macros: ProcMacros<'a>,
     externs: Externs,
     expanded: Cell<Counts>,
+    leaves_parts: bool,
 }
 
 impl<'a> Loader<'a> {
-    pub(super) fn new(cli: &'a Cli, opts: &CompileOptions) -> Result<Self, Errors> {
+    /// `leaves_parts` tells whether functions of other crates are parsed when they are used.
+    pub(super) fn new(
+        cli: &'a Cli,
+        opts: &CompileOptions,
+        leaves_parts: bool,
+    ) -> Result<Self, Errors> {
         let sources = Rc::new(SourceMap::default());
         let names = sources
             .add_library(&opts.library, opts.target)
@@ -134,10 +140,11 @@ impl<'a> Loader<'a> {
             program_cfg,
             compiler_cfg: (compiler_cfg, in_compiler),
             sources,
-            names: RefCell::new(names),
+            names: Rc::new(RefCell::new(names)),
             macros: ProcMacros::new(cli, library),
             externs,
             expanded: Cell::default(),
+            leaves_parts,
         })
     }
 
@@ -243,20 +250,20 @@ impl<'a> Loader<'a> {
         };
         host.note(&[source.name.as_bytes(), source.text.as_bytes()]);
 
-        let mut parse = ParseEnv::new(&self.sources, &self.names, cfg);
-        parse.host = Some(&host);
+        let mut parse = CrateEnv::new(&self.sources, &self.names, cfg.clone());
         parse.part = CrateText {
             origin: source.origin,
             edition: source.edition,
         };
+        parse.leaves_parts = self.leaves_parts && name.is_some();
         let own_name = front.rust.crate_name.clone();
         let own_name = own_name.unwrap_or_else(|| crate_name_of(&source.name));
-        parse.crate_name = Some(name.unwrap_or(&own_name));
+        parse.crate_name = Some(String::from(name.unwrap_or(&own_name)));
         let mut names = front.rust.extern_names.iter();
         let given = names.find(|(owner, _)| Some(owner.as_str()) == name);
         parse.own_name = match name {
-            Some(_) => given.map(|(_, own)| own.as_str()),
-            None => front.rust.crate_name.as_deref(),
+            Some(_) => given.map(|(_, own)| own.clone()),
+            None => front.rust.crate_name.clone(),
         };
         {
             let mut names = self.names.borrow_mut();
@@ -285,6 +292,7 @@ impl<'a> Loader<'a> {
             })
         });
         let links = links.collect::<Result<Vec<_>, _>>()?;
+        let parse = ParseEnv::new(parse, Some(&host));
         let mut krate = parse.parse(source);
         if let Ok(krate) = &mut krate {
             krate.links = links;

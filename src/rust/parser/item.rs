@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 
 use super::expand::{Invoked, MacroCall, misplaced_macro};
 use super::expr::iterator_over;
+use super::later::Wrap;
 use super::scan::{Scanned, scan};
 use super::{Parser, Place, is_segment};
 use crate::rust::ast::*;
@@ -65,7 +66,7 @@ impl FnPlace {
 
 /// What a call of a function gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Gives {
+pub(super) enum Gives {
     Result,
     /// `async`: a future of the result.
     Future,
@@ -109,7 +110,13 @@ impl Gives {
 
     /// The body that makes the future or the iterator, which runs `body` after `moved`.
     /// `yield` gives its values to `out`.
-    fn body_of(self, body: Block, moved: Vec<Stmt>, out: Option<String>, span: Span) -> Block {
+    pub(super) fn body_of(
+        self,
+        body: Block,
+        moved: Vec<Stmt>,
+        out: Option<String>,
+        span: Span,
+    ) -> Block {
         let of_body = body.span;
         let value = match out {
             Some(out) => {
@@ -231,7 +238,7 @@ fn lacks_body(item: &Item, message: &str) -> Result<(), RustError> {
 struct ConstItem {
     name: String,
     ty: TypeExpr,
-    value: Option<Rc<Expr>>,
+    value: Option<Part<Expr>>,
     span: Span,
 }
 
@@ -346,6 +353,10 @@ impl<'a> Parser<'a> {
         first: Mark,
     ) -> Result<Vec<Item>, RustError> {
         let is_there = self.is_enabled(&attrs)?;
+        if !is_there && self.skips_removed() {
+            self.skip_item()?;
+            return Ok(Vec::new());
+        }
         if self.is_dry() || !is_there {
             self.parse_configured(first, is_there, |p| Ok(p.skim_item()?.then_some(())))?;
             return Ok(Vec::new());
@@ -545,7 +556,9 @@ impl<'a> Parser<'a> {
             let first = self.cursor.mark();
             let attrs = self.parse_outer_attrs()?;
             let is_there = self.is_enabled(&attrs)?;
-            if self.is_dry() || !is_there {
+            if !is_there && self.skips_removed() {
+                self.skip_item()?;
+            } else if self.is_dry() || !is_there {
                 self.parse_configured(first, is_there, |p| {
                     if p.at_macro_call() {
                         return p.parse_item_macro_call().map(|_| Some(()));
@@ -603,6 +616,11 @@ impl<'a> Parser<'a> {
             }
             i += 1;
         }
+    }
+
+    /// Whether nothing looks at the grammar of the code that `cfg` removes here.
+    fn skips_removed(&self) -> bool {
+        self.env.leaves_parts && !self.is_dry()
     }
 
     /// Skips an item, whose tokens need not form a valid one. Returns the positions of the
@@ -1460,6 +1478,8 @@ impl<'a> Parser<'a> {
         };
         let where_clause = self.parse_where_clause()?;
         let out = (gives == Gives::Iterator).then(|| self.unique_name("out"));
+        let is_naked = !self.is_dry() && has_attr(attrs, "naked");
+        let mut later = None;
         let (body, end) = if place == FnPlace::Extern || self.at(&TokenKind::Semi) {
             let end = self.expect(&TokenKind::Semi)?;
             if !self.is_dry() {
@@ -1468,12 +1488,17 @@ impl<'a> Parser<'a> {
             (None, end)
         } else {
             self.declare_bound();
-            let mut blk = self.yielding_to(out.clone(), Self::parse_block)?;
-            attrs.extend(core::mem::take(&mut blk.attrs));
-            let end = blk.span;
-            (Some(blk), end)
+            let left = if is_naked { None } else { self.leave_body() };
+            if let Some((body, end)) = left {
+                later = body;
+                (None, end)
+            } else {
+                let mut blk = self.yielding_to(out.clone(), Self::parse_block)?;
+                attrs.extend(core::mem::take(&mut blk.attrs));
+                let end = blk.span;
+                (Some(blk), end)
+            }
         };
-        let is_naked = !self.is_dry() && has_attr(attrs, "naked");
         if is_naked {
             self.check_naked(&params, call.abi, attrs, start)?;
         }
@@ -1483,12 +1508,23 @@ impl<'a> Parser<'a> {
                 let span = start.merge(end);
                 let moved = moved_params(&mut params);
                 let ret = Some(gives.type_of(ret, span));
-                (body.map(|b| gives.body_of(b, moved, out, span)), ret)
+                if let Some(later) = &mut later {
+                    later.wrap = Some(Wrap {
+                        gives,
+                        moved,
+                        out,
+                        span,
+                    });
+                    (None, ret)
+                } else {
+                    (body.map(|b| gives.body_of(b, moved, out, span)), ret)
+                }
             }
         };
-        let body = match body {
-            Some(block) if is_naked => Some(naked_body(block, start)?),
-            body => body.map(FnBody::from),
+        let body = match (later, body) {
+            (Some(later), _) => Some(FnBody::Block(Part::Later(Rc::new(later)))),
+            (None, Some(block)) if is_naked => Some(naked_body(block, start)?),
+            (None, body) => body.map(FnBody::from),
         };
         Ok(FnDecl {
             name,
@@ -1776,7 +1812,7 @@ impl<'a> Parser<'a> {
         self.colon_of_type("const", at)?;
         let ty = self.parse_type()?;
         let value = match self.eat(&TokenKind::Eq) {
-            true => Some(Rc::new(self.parse_expr()?)),
+            true => Some(self.parse_value()?),
             false => None,
         };
         let span = start.merge(self.expect(&TokenKind::Semi)?);
@@ -1786,6 +1822,14 @@ impl<'a> Parser<'a> {
             value,
             span,
         })
+    }
+
+    /// Parses the value of a constant or a static, up to the `;` behind it.
+    fn parse_value(&mut self) -> Result<Part<Expr>, RustError> {
+        match self.leave_value() {
+            Some(value) => Ok(Part::Later(Rc::new(value))),
+            None => self.parse_expr().map(Part::from),
+        }
     }
 
     fn parse_type_item(&mut self, start: Span) -> Result<TypeItem, RustError> {
@@ -1850,7 +1894,7 @@ impl<'a> Parser<'a> {
             None
         } else {
             self.expect(&TokenKind::Eq)?;
-            Some(Rc::new(self.parse_expr()?))
+            Some(self.parse_value()?)
         };
         let end = self.expect(&TokenKind::Semi)?;
         Ok(StaticDecl {
@@ -1899,7 +1943,7 @@ impl<'a> Parser<'a> {
             if self.is_dry() {
                 continue;
             }
-            match Link::parse(attr, self.env.cfg)? {
+            match Link::parse(attr, &self.env.cfg)? {
                 Some(Link::Library(library)) => links.push(library),
                 Some(Link::WasmModule(module)) => wasm_module = Some(module),
                 None => {}

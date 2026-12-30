@@ -433,6 +433,16 @@ fn emitted_runtime_sets_serve_every_target() {
         .flat_map(|t| [format!("{t}-O.a"), format!("{t}-O0.a")])
         .collect();
     want.extend(["wasm32-wasi-O.a".to_owned(), "wasm64-wasi-O.a".to_owned()]);
+    #[cfg(feature = "rust")]
+    for target in [badc::Target::host(), badc::Target::Wasm32Wasi] {
+        let options = badc::rust::CompileOptions {
+            target,
+            ..Default::default()
+        };
+        let key = options.image_key();
+        let names = [true, false].map(|checks| badc::rust::Key { checks, ..key }.file_name());
+        want.extend(names);
+    }
     want.sort();
     let names: Vec<&str> = written.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, want);
@@ -448,6 +458,45 @@ fn emitted_runtime_sets_serve_every_target() {
         );
     }
     assert!(listing() == written, "a link rewrote the sets");
+}
+
+/// The parsed library of Rust is a file among the sets, made at the first use and again when it is
+/// damaged. The program is the same as with the library's sources.
+#[cfg(feature = "rust")]
+#[test]
+fn the_parsed_library_is_made_once() {
+    let key = badc::rust::CompileOptions::default().image_key();
+    if badc::rust::embedded_bytes(key).is_some() {
+        return;
+    }
+    let dir = TempDir::new("badc-runtime-set-rust");
+    let sets = dir.join("sets");
+    let source = "use std::collections::BTreeMap;
+        fn main() { println!(\"{:?}\", BTreeMap::from([(1, \"one\"), (2, \"two\")])); }";
+    std::fs::write(dir.join("p.rs"), source).unwrap();
+    let link = |sets: Option<&Path>| {
+        let sub = if sets.is_some() { "x" } else { "src" };
+        link_by(&dir, host(), "p.rs", &["-O0"], sub, &mut provided(sets))
+    };
+    let image = sets.join(badc::SOURCE_FINGERPRINT).join(key.file_name());
+    let made_at = || std::fs::metadata(&image).unwrap().modified().unwrap();
+
+    let of_sources = link(None);
+    assert!(!image.exists(), "a file was made for the sources");
+    let first = link(Some(&sets));
+    let (bytes, at) = (std::fs::read(&image).unwrap(), made_at());
+    assert!(link(Some(&sets)) == first);
+    assert_eq!(made_at(), at, "the file was made again");
+    let mut damaged = bytes.clone();
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 0x55;
+    for wrong in [&damaged[..], &bytes[..middle], &[]] {
+        std::fs::write(&image, wrong).unwrap();
+        assert!(link(Some(&sets)) == first);
+        let now = std::fs::read(&image).unwrap();
+        assert!(now == bytes, "the damaged file is still there");
+    }
+    assert!(of_sources == first, "the programs differ");
 }
 
 /// A damaged set is generated again and serves the link.

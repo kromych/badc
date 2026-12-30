@@ -168,9 +168,10 @@ def runtime_sets(target_dir: Path) -> str:
     if provided:
         return str(Path(provided).resolve())
     root = target_dir / "runtime-sets"
-    # Fortran contributes extra C library members to the playground's pool.
+    # Fortran contributes extra C library members to the playground's pool, and
+    # Rust its parsed library.
     subprocess.run(
-        ["cargo", "run", "--locked", "--features", "full,fortran", "--bin", "badc",
+        ["cargo", "run", "--locked", "--features", "full,fortran,rust", "--bin", "badc",
          "--target-dir", str(target_dir), "--", "--emit-runtime-sets", str(root)],
         cwd=HERE.parent, check=True,
     )

@@ -1247,6 +1247,39 @@ fn macros_do_not_depend_on_the_folders_of_another_target() {
     assert_eq!(made.len(), 1, "{made:?}");
 }
 
+/// The body of a function of another crate is parsed when the program uses it, and in the crate
+/// itself in any case. Only then its errors are reported.
+#[test]
+fn a_body_of_another_crate_is_parsed_when_it_is_used() {
+    let dir = TempDir::new("badc-cli-rust-later");
+    let path = |name: &str| dir.join(name);
+    let of_crate = "pub fn right(x: i32) -> i32 { let y = x + 1; let z = y * 2; z + y }
+        pub fn wrong(x: i32) -> i32 { let y = x + 1; let z = ; z + y }";
+    std::fs::write(path("dep.rs"), of_crate).unwrap();
+    let main = |name: &str| format!("fn main() {{ assert_eq!(dep::{name}(1), 6) }}");
+    std::fs::write(path("right.rs"), main("right")).unwrap();
+    std::fs::write(path("wrong.rs"), main("wrong")).unwrap();
+    let check = |options: &[&str], name: &str| {
+        let dep = format!("dep={}", path("dep.rs").display());
+        let mut command = badc();
+        command
+            .args(["-fsyntax-only", "--extern", &dep])
+            .args(options);
+        let out = command.arg(path(name)).output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), errors)
+    };
+    let (is_right, errors) = check(&[], "right.rs");
+    assert!(is_right, "{errors}");
+    for (options, name) in [(&[][..], "wrong.rs"), (&["-c"], "dep.rs")] {
+        let (is_right, errors) = check(options, name);
+        assert!(
+            !is_right && errors.contains("dep.rs:2:62"),
+            "{name}: {errors}"
+        );
+    }
+}
+
 /// Each of two crates has an impl of a foreign trait for a type of the other, which neither sees.
 /// The first may not have it, as the parameter stands alone before the first local type
 /// (Reference, `items.impl.trait.orphan-rule`). A value would change its type between them.

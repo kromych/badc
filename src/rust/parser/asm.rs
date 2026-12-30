@@ -61,7 +61,7 @@ impl Parser<'_> {
             sub.expect(&TokenKind::Comma)?;
         }
         Ok(InlineAsmExpr {
-            template: asm.template(self.env.sources)?,
+            template: asm.template(&self.env.sources)?,
             operands: asm.operands,
             clobber_abis: asm.clobber_abis,
             options: asm.options,

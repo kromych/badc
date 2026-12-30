@@ -215,8 +215,16 @@ impl TargetFeatures {
         self.0.is_none()
     }
 
-    fn names(&self) -> &[&'static str] {
+    pub(super) fn names(&self) -> &[&'static str] {
         self.0.as_deref().unwrap_or_default()
+    }
+
+    /// The features with the names that `names` has given.
+    pub(super) fn from_names<'a>(names: impl Iterator<Item = &'a str>) -> Self {
+        let all = || [AARCH64, X86, WASM].into_iter().flatten();
+        let known = names.filter_map(|name| Some(all().find(|f| f.name == name)?.name));
+        let known: Vec<_> = known.collect();
+        Self((!known.is_empty()).then(|| known.into()))
     }
 
     pub fn has(&self, name: &str) -> bool {

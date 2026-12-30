@@ -464,12 +464,13 @@ pub(crate) enum Body {
     Asm(Rc<NakedAsmExpr>),
 }
 
-impl From<&FnBody> for Body {
-    fn from(body: &FnBody) -> Self {
-        match body {
-            FnBody::Block(block) => Self::Block(Rc::clone(block)),
+impl Body {
+    /// The body of a function, which is read or parsed if it was left for later.
+    pub fn of(body: &FnBody) -> Res<Self> {
+        Ok(match body {
+            FnBody::Block(block) => Self::Block(Rc::clone(block.get()?)),
             FnBody::Asm(asm) => Self::Asm(Rc::clone(asm)),
-        }
+        })
     }
 }
 

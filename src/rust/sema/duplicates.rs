@@ -94,8 +94,8 @@ fn repeated(name: &str, span: Span) -> RustError {
 mod tests {
     use super::*;
     use crate::badc_codegen::target::Target;
-    use crate::rust::sema::parse_library;
-    use crate::rust::{CfgContext, LibrarySources, SourceMap};
+    use crate::rust::image::{Key, Library};
+    use crate::rust::{LibrarySources, SourceMap};
 
     #[test]
     fn the_bundled_library_defines_each_name_once() {
@@ -106,14 +106,19 @@ mod tests {
             Target::WindowsX64,
             Target::WindowsAarch64,
         ] {
-            let sources = SourceMap::default();
+            let sources = Rc::new(SourceMap::default());
             sources
                 .add_library(&LibrarySources::default(), target)
                 .unwrap();
-            let cfg = CfgContext::for_target(target);
-            for text in parse_library(&sources, &cfg).unwrap().0 {
+            let key = Key {
+                target,
+                checks: true,
+                unwinds: true,
+            };
+            let library = Library::parse(&sources, key).unwrap();
+            for items in [library.core, library.std] {
                 let mut errors = Vec::new();
-                check(&text.items, &mut errors);
+                check(&items, &mut errors);
                 let repeated: Vec<_> = errors.iter().map(|e| e.render(&sources)).collect();
                 assert!(repeated.is_empty(), "{target:?}: {repeated:#?}");
             }

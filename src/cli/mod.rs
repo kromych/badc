@@ -63,6 +63,8 @@ mod rust_crates;
 #[cfg(feature = "rust")]
 mod rust_externs;
 #[cfg(feature = "rust")]
+mod rust_library;
+#[cfg(feature = "rust")]
 mod rust_macros;
 mod script_link;
 pub(crate) mod stats;

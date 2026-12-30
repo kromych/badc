@@ -2381,22 +2381,22 @@ fn a_program_ends_with_its_last_thread() {
 
 /// POSIX: `pthread_exit` and a cancellation run the cleanup handlers that are pushed, of all
 /// functions that are left, the last one first; `pthread_cleanup_pop` runs its own one on request.
+/// The thread does not sleep: macOS can lose a cancellation of a thread that waits on a condition.
 #[cfg(unix)]
 #[test]
 fn the_cleanup_handlers_of_a_thread_run_when_it_ends() {
     let badc = env!("CARGO_BIN_EXE_badc");
     let dir = TempDir::new("badc-cleanup-handlers");
     let (source, exe) = (dir.join("main.c"), dir.join("main"));
-    let text = "#include <pthread.h>\n#include <stdio.h>\n\
+    let text = "#include <pthread.h>\n#include <sched.h>\n#include <stdio.h>\n\
         static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;\n\
-        static pthread_cond_t never = PTHREAD_COND_INITIALIZER;\n\
         static volatile int waits;\n\
         static void say(void *p) { puts(p); }\n\
         static void unlock(void *p) { puts(\"unlock\"); pthread_mutex_unlock(p); }\n\
         static void *wait(void *p) {\n\
             pthread_mutex_lock(&lock);\n\
             pthread_cleanup_push(unlock, &lock);\n\
-            for (waits = 1;;) pthread_cond_wait(&never, &lock);\n\
+            for (waits = 1;;) pthread_testcancel();\n\
             pthread_cleanup_pop(1);\n\
             return p;\n\
         }\n\
@@ -2426,12 +2426,7 @@ fn the_cleanup_handlers_of_a_thread_run_when_it_ends() {
             pthread_t thread;\n\
             void *result;\n\
             pthread_create(&thread, 0, wait, 0);\n\
-            for (;;) {\n\
-                pthread_mutex_lock(&lock);\n\
-                int is_waiting = waits;\n\
-                pthread_mutex_unlock(&lock);\n\
-                if (is_waiting) break;\n\
-            }\n\
+            while (!waits) sched_yield();\n\
             pthread_cancel(thread);\n\
             pthread_join(thread, &result);\n\
             if (result != PTHREAD_CANCELED || pthread_mutex_trylock(&lock)) return 1;\n\

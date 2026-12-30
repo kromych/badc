@@ -24,6 +24,7 @@ mod args;
 mod c3;
 #[cfg(feature = "c3")]
 mod c3_project;
+mod cache;
 mod compile;
 mod deps;
 mod diag;

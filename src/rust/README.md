@@ -43,7 +43,7 @@ returns freed memory, which lowers the peak by a third for large programs.
 | Variable | Effect |
 | --- | --- |
 | `BADC_RUST_STATS` | Prints the time and the memory of each stage |
-| `BADC_PROC_MACRO_CACHE` | The directory for the programs of procedural macros |
+| `BADC_PROC_MACRO_CACHE` | The directory for the programs of procedural macros, in place of the user's cache |
 | `BADC_HOME` | Reads the library from an installed tree, see [Getting started](../../doc/getting-started.md) |
 
 ## Stages
@@ -67,7 +67,10 @@ The files are in `src/rust`. The driver's part is in `src/cli/rust*.rs`: files, 
 procedural macros. The macros of a crate are compiled into a program that runs
 on the host and answers the parser through a pipe. The `cfg`s in that crate,
 and in the crates that only macros use, are about the host. The programs stay
-in the cache until a source or an option changes.
+in the cache until a source or an option changes. The user's cache is
+`~/Library/Caches/badc` on macOS, `$XDG_CACHE_HOME/badc` or `~/.cache/badc` on Linux,
+and `%LOCALAPPDATA%\badc\cache` on Windows. Files that were not used for a month are
+removed.
 
 The build of a program begins when its crate has been parsed, and the parse of the
 other crates goes on. If each crate has a list of the crates that it uses

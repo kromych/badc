@@ -19,6 +19,7 @@ use badc::rust::links::GivenLink;
 use badc::rust::{MacroKind, NESTED_REQUEST, Next, ProcMacro};
 
 use super::args::Cli;
+use super::cache;
 use super::inputs::find_native_link;
 use super::rust::rust_debug_assertions_enabled;
 use super::rust_crates::crate_names;
@@ -120,14 +121,17 @@ impl<'a> ProcMacros<'a> {
         if macros.is_empty() {
             return;
         }
-        let job = Job::new(self, name, macros);
-        let program = if job.program.is_file() {
-            Program::Done(Ok(job.program))
-        } else if std::env::var_os(BUILDING).is_some() {
-            Program::Unbuilt(job)
-        } else {
-            let builds = Arc::clone(&self.builds);
-            Program::Started(std::thread::spawn(move || builds.run(|n| job.build(n))))
+        let program = match Job::new(self, name, macros) {
+            Err(e) => Program::Done(Err(format!("cannot make the cache: {e}"))),
+            Ok(job) if job.program.is_file() => {
+                cache::note_use(&job.program);
+                Program::Done(Ok(job.program))
+            }
+            Ok(job) if std::env::var_os(BUILDING).is_some() => Program::Unbuilt(job),
+            Ok(job) => {
+                let builds = Arc::clone(&self.builds);
+                Program::Started(std::thread::spawn(move || builds.run(|n| job.build(n))))
+            }
         };
         self.programs.borrow_mut().insert(name.into(), program);
     }
@@ -242,7 +246,7 @@ struct Job {
 }
 
 impl Job {
-    fn new(macros: &ProcMacros<'_>, krate: &str, of_crate: &[ProcMacro]) -> Self {
+    fn new(macros: &ProcMacros<'_>, krate: &str, of_crate: &[ProcMacro]) -> std::io::Result<Self> {
         let cli = macros.cli;
         let crates = macros.closure(krate);
         let mut args = Vec::new();
@@ -338,15 +342,14 @@ impl Job {
             let modified = modified.unwrap_or(UNIX_EPOCH).duration_since(UNIX_EPOCH);
             key.add(&modified.unwrap_or_default().as_nanos().to_le_bytes());
         }
-        let dir = std::env::var_os("BADC_PROC_MACRO_CACHE").filter(|dir| !dir.is_empty());
-        let dir = dir.map_or_else(|| std::env::temp_dir().join("badc_pm_cache"), PathBuf::from);
+        let dir = cache::directory("BADC_PROC_MACRO_CACHE", "macros")?;
         let extension = std::env::consts::EXE_SUFFIX;
-        Self {
+        Ok(Self {
             program: dir.join(format!("pm_{:016x}{extension}", key.0)),
             source,
             args,
             debug_assertions,
-        }
+        })
     }
 
     fn build(self, threads: usize) -> Built {
@@ -365,18 +368,20 @@ impl Job {
         if building.split('/').count() > MAX_DEPTH + 1 {
             return Err(String::from("procedural macros are nested too deeply"));
         }
-        if let Some(dir) = self.program.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| failed("make the cache", e))?;
-        }
+        let program = self.program;
         // Another compilation may be building the same program. The lock ends with the process.
-        let lock = std::fs::File::create(self.program.with_extension("lock"));
+        let lock = std::fs::File::create(program.with_extension("lock"));
         let _locked = lock.and_then(|file| file.lock().map(|()| file));
-        if self.program.is_file() {
-            return Ok(self.program);
+        if program.is_file() {
+            return Ok(program);
         }
+        program
+            .parent()
+            .iter()
+            .for_each(|dir| cache::remove_old(dir));
         let part = |extension: &str| {
             let name = format!("{}.{extension}", std::process::id());
-            self.program.with_extension(name)
+            program.with_extension(name)
         };
         let (source, output, response) = (part("rs"), part("tmp"), part("rsp"));
         let mut args = self.args;
@@ -404,9 +409,9 @@ impl Job {
             let _ = std::fs::remove_file(&output);
             return Err(failure(&result));
         }
-        match std::fs::rename(&output, &self.program) {
-            Err(e) if !self.program.is_file() => Err(failed("store the program", e)),
-            _ => Ok(self.program),
+        match std::fs::rename(&output, &program) {
+            Err(e) if !program.is_file() => Err(failed("store the program", e)),
+            _ => Ok(program),
         }
     }
 }

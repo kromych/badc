@@ -1,5 +1,6 @@
 /// Iterators.
 pub mod iter {
+    use crate::__iter_extremes::Extreme;
     use crate::array;
     use crate::cmp::Ordering;
     use crate::num::{NonZero, Saturating, Wrapping};
@@ -497,7 +498,7 @@ pub mod iter {
             Self: Sized,
             Self::Item: Ord,
         {
-            self.max_by(Ord::cmp)
+            Extreme::greatest(self)
         }
 
         fn min(self) -> Option<Self::Item>
@@ -505,7 +506,7 @@ pub mod iter {
             Self: Sized,
             Self::Item: Ord,
         {
-            self.min_by(Ord::cmp)
+            Extreme::least(self)
         }
 
         fn max_by_key<B: Ord, F>(self, mut f: F) -> Option<Self::Item>
@@ -1329,6 +1330,43 @@ pub mod iter {
 }
 
 /// The types that the methods of `Iterator` return.
+/// The greatest and the least of items.
+mod __iter_extremes {
+    pub trait Extreme: Sized {
+        fn greatest(items: impl Iterator<Item = Self>) -> Option<Self>;
+        fn least(items: impl Iterator<Item = Self>) -> Option<Self>;
+    }
+    impl<T: Ord> Extreme for T {
+        #[inline]
+        default fn greatest(items: impl Iterator<Item = T>) -> Option<T> {
+            items.max_by(Ord::cmp)
+        }
+        #[inline]
+        default fn least(items: impl Iterator<Item = T>) -> Option<T> {
+            items.min_by(Ord::cmp)
+        }
+    }
+
+    /// The number that a reference leads to stays beside it, and is not loaded again.
+    macro_rules! references {
+        ($($t:ty)*) => { $(
+            impl Extreme for &$t {
+                #[inline]
+                fn greatest(items: impl Iterator<Item = Self>) -> Option<Self> {
+                    let numbers = items.map(|item| (*item, item));
+                    numbers.reduce(|a, b| if a.0 > b.0 { a } else { b }).map(|(_, item)| item)
+                }
+                #[inline]
+                fn least(items: impl Iterator<Item = Self>) -> Option<Self> {
+                    let numbers = items.map(|item| (*item, item));
+                    numbers.reduce(|a, b| if b.0 < a.0 { b } else { a }).map(|(_, item)| item)
+                }
+            }
+        )* };
+    }
+    references!(char i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize);
+}
+
 mod __iter_adapters {
     use crate::array;
     use crate::fmt;

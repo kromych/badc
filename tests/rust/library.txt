@@ -831,6 +831,28 @@ d1
 [4, 3, 2, 1, 0]
 3 []
 3
+== the greatest and the least item among equal ones
+fn main() {
+    let numbers = [3u8, 7, 1, 7, 1, 3];
+    let place = |item: Option<&u8>| item.map(|item| numbers.element_offset(item).unwrap());
+    // The last of the greatest, and the first of the least.
+    println!("{:?} {:?}", place(numbers.iter().max()), place(numbers.iter().min()));
+    println!("{:?} {:?}", place(numbers.iter().rev().max()), place(numbers.iter().rev().min()));
+    println!("{:?} {:?}", place(numbers[..1].iter().max()), place(numbers[..0].iter().min()));
+    println!("{:?} {:?}", [i128::MIN, i128::MAX, -1].iter().max(), ['b', 'a', '\u{10ffff}'].iter().max());
+    println!("{:?} {:?}", ["b", "a"].iter().min(), [Some(1), None, Some(1)].iter().max());
+    // By an order that is not the one of the type, and of items that are no references.
+    println!("{:?} {:?}", place(numbers.iter().max_by(|a, b| b.cmp(a))), place(numbers.iter().min_by_key(|n| **n % 3)));
+    println!("{:?} {:?}", numbers.iter().copied().max(), "text".chars().min());
+}
+-- prints
+Some(3) Some(2)
+Some(1) Some(4)
+Some(0) None
+Some(170141183460469231731687303715884105727) Some('\u{10ffff}')
+Some("a") Some(Some(1))
+Some(4) Some(0)
+Some(7) Some('e')
 == an iterator that holds an item is not collected in place
 use std::cell::Cell;
 

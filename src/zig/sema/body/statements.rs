@@ -31,7 +31,7 @@ impl<'a> FnAnalyzer<'a> {
     /// value is not used, nor is the value of a loop's `else`.
     fn check_stmt_expr(&mut self, e: ExprId) -> HirExpr {
         let expr = self.sema.files[self.file.0 as usize].ast.expr(e).clone();
-        let h = match expr.kind {
+        let h = self.until_end(e, |s| match expr.kind {
             ExprKind::While {
                 label,
                 is_inline,
@@ -41,7 +41,7 @@ impl<'a> FnAnalyzer<'a> {
                 body,
                 else_capture,
                 else_expr,
-            } => self.check_while(
+            } => s.check_while(
                 Label::name_of(&label),
                 is_inline,
                 cond,
@@ -61,7 +61,7 @@ impl<'a> FnAnalyzer<'a> {
                 captures,
                 body,
                 else_expr,
-            } => self.check_for(
+            } => s.check_for(
                 Label::name_of(&label),
                 is_inline,
                 &inputs,
@@ -72,8 +72,8 @@ impl<'a> FnAnalyzer<'a> {
                 true,
                 expr.span,
             ),
-            _ => self.check_expr(e, None),
-        };
+            _ => s.check_expr(e, None),
+        });
         self.sema.ensure_result_used(self.file, expr.span, h.ty);
         h
     }
@@ -179,6 +179,20 @@ impl<'a> FnAnalyzer<'a> {
             let stmt = self.sema.files[self.file.0 as usize].ast.stmt(sid).clone();
             let before = out.len();
             self.check_stmt(&stmt, out);
+            for i in before..out.len() {
+                let ends = match &out[i] {
+                    HirStmt::InitLocal { value: Some(e), .. } => e.ty == TypeId::NORETURN,
+                    HirStmt::Assign { lhs, rhs, .. } => {
+                        [lhs.ty, rhs.ty].contains(&TypeId::NORETURN)
+                    }
+                    _ => false,
+                };
+                if ends {
+                    self.cut_stmt(&mut out[i]);
+                    out.truncate(i + 1);
+                    break;
+                }
+            }
             if out.len() > before
                 && matches!(out.last(), Some(HirStmt::Expr(e)) if e.ty == TypeId::NORETURN)
             {
@@ -279,6 +293,10 @@ impl<'a> FnAnalyzer<'a> {
                         super::access::Place::Runtime(place) => place,
                         super::access::Place::Fixed(_) => self.check_expr(*le, None),
                     };
+                    if place.ty == TypeId::NORETURN {
+                        out.push(HirStmt::Expr(place));
+                        return;
+                    }
                     self.check_assignable(*le, &place, span);
                     Some(Dest::Place(self.hold_place(place, out)))
                 }
@@ -820,6 +838,10 @@ impl<'a> FnAnalyzer<'a> {
                         }
                     }
                 };
+                if lhs_hir.ty == TypeId::NORETURN {
+                    out.push(HirStmt::Expr(lhs_hir));
+                    return;
+                }
                 self.check_assignable(*lhs, &lhs_hir, span);
                 // `a op= b` reads and writes one place: its operands run once.
                 let lhs_hir = match op {

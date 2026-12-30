@@ -56,6 +56,10 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The operand of `&` needs a place even for a single-valued field.
     pub(super) fn check_place_expr(&mut self, expr: ExprId, target: Option<TypeId>) -> HirExpr {
+        self.until_end(expr, |s| s.check_place(expr, target))
+    }
+
+    fn check_place(&mut self, expr: ExprId, target: Option<TypeId>) -> HirExpr {
         let e = self.sema.files[self.file.0 as usize].ast.expr(expr);
         let span = e.span;
         match e.kind.clone() {
@@ -194,6 +198,21 @@ impl<'a> FnAnalyzer<'a> {
     /// Only projections of the destination can select a comptime field.
     /// An index or a field name is a separate value expression.
     pub(super) fn check_store_place(&mut self, expr: ExprId) -> Place {
+        let mut fixed = None;
+        let place = self.until_end(expr, |s| match s.check_target(expr) {
+            Runtime(h) => h,
+            Fixed(value) => {
+                fixed = Some(value);
+                s.void_expr(s.expr_span(expr))
+            }
+        });
+        match fixed.filter(|_| place.ty != TypeId::NORETURN) {
+            Some(value) => Fixed(value),
+            None => Runtime(place),
+        }
+    }
+
+    fn check_target(&mut self, expr: ExprId) -> Place {
         let e = self.sema.files[self.file.0 as usize].ast.expr(expr);
         let span = e.diagnostic_span();
         match e.kind.clone() {
@@ -893,7 +912,20 @@ impl<'a> FnAnalyzer<'a> {
         // Zig's `analyzeSlice` resolves the elements' layout to address them.
         self.sema.ensure_type_laid_out(elem);
         let (file, cid) = (self.file, self.cid);
+        let reports = self.sema.reports;
         let sent = sentinel_expr.and_then(|s| self.sema.eval_sentinel(file, cid, &env, s, elem));
+        if let (Some(s), None) = (sentinel_expr, &sent)
+            && self.sema.reports == reports
+        {
+            let sentinel = self.check_expr(s, Some(elem));
+            if self.has_ended() {
+                let bounds = [Some(lo), hi_raw, Some(sentinel)].into_iter().flatten();
+                let operands = [(base, true)].into_iter().chain(bounds.map(|e| (e, false)));
+                return self.effects_until_end(operands.collect());
+            }
+            let msg = "unable to resolve comptime value";
+            self.sema.err(file, self.expr_span(s), msg);
+        }
 
         // The pointer the slice goes through, or the array place it takes.
         let attrs = match self.sema.types.pointee_place(base.ty) {

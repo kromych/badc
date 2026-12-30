@@ -95,6 +95,9 @@ impl<'a> FnAnalyzer<'a> {
         {
             // The same checked base supplies the namespace or method receiver.
             let recv_hir = self.check_captured(base, true);
+            if self.has_ended() {
+                return recv_hir;
+            }
             let recv_ct = self
                 .bound_constant(base)
                 .or_else(|| self.constant_operand(&recv_hir));
@@ -301,6 +304,10 @@ impl<'a> FnAnalyzer<'a> {
                 arg_specs.push((coerced.ty, Some(coerced)));
             } else {
                 let h = self.check_expr(ae, result_ty);
+                if self.has_ended() {
+                    let args = runtime_args.into_iter().chain([h]);
+                    return self.effects_until_end(args.map(|a| (a, false)).collect());
+                }
                 let final_ty = p_expected.unwrap_or(h.ty);
                 let h = self.coerce_hir(h, final_ty);
                 if (inline || p_expected.is_none() && self.sema.comptime_only(final_ty))
@@ -583,6 +590,10 @@ impl<'a> FnAnalyzer<'a> {
         for (i, &ae) in arg_exprs.iter().enumerate() {
             let expected = params.get(i).copied();
             let h = self.check_expr(ae, form.result_type(expected));
+            if self.has_ended() {
+                args.push(h);
+                break;
+            }
             let dst = match expected {
                 Some(t) => t,
                 None if is_varargs => self.vararg_type(&h),

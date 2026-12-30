@@ -28,6 +28,7 @@ mod builtins;
 mod calls;
 mod coerce;
 mod constants;
+mod ends;
 mod init;
 mod loops;
 mod payloads;
@@ -131,6 +132,7 @@ pub struct FnAnalyzer<'a> {
     sole_break_labels: BTreeSet<u32>,
     /// The inline calls whose bodies are being analyzed here, outermost first.
     inlined: Vec<InlineFrame>,
+    operands: ends::Operands,
 }
 
 /// An inline call whose body is analyzed in the caller, as Zig's
@@ -180,6 +182,7 @@ pub fn analyze_body_expr(
         aligned_const_slots: BTreeMap::new(),
         sole_break_labels: BTreeSet::new(),
         inlined: Vec::new(),
+        operands: Default::default(),
     };
 
     let mut params = Vec::with_capacity(runtime_params.len());
@@ -244,6 +247,7 @@ pub fn analyze_body_expr(
         }));
     }
 
+    analyzer.cut_block(&mut body_block);
     analyzer.sema.heap.flow = flow_around;
     HirFn {
         id: fn_id,
@@ -1388,6 +1392,10 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     fn check_expr_kind(&mut self, expr_id: ExprId, rl: &ResultLoc) -> HirExpr {
+        self.until_end(expr_id, |s| s.check_kind(expr_id, rl))
+    }
+
+    fn check_kind(&mut self, expr_id: ExprId, rl: &ResultLoc) -> HirExpr {
         let expr = self.sema.files[self.file.0 as usize]
             .ast
             .expr(expr_id)

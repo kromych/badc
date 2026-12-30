@@ -1717,6 +1717,81 @@ def unaligned(rnd: random.Random) -> Program:
     return Program(UNALIGNED, items, calls)
 
 
+ENDS = """\
+const S = struct { a: u32 = 1, b: u32 = 2 };
+const Row = struct {
+    trace: u32 = 1, v: u32 = 0, s: S = .{}, arr: [4]u32 = .{ 1, 2, 3, 4 }, turns: u32 = 0, end: u32 = 0,
+    fn note(r: *Row, n: u32) u32 { r.trace = r.trace *% 7 +% n; return n; }
+    fn at(r: Row, end: u32) Row { var x = r; x.end = end; return x; }
+    fn turn(r: *Row) bool { r.turns += 1; return r.turns < 3; }
+    fn add(r: *Row, a: u32, b: u32) u32 { r.v +%= a; return b; }
+};
+fn one(a: u32) u32 { return a +% 1; }
+fn two(a: u32, b: u32) u32 { return a +% 2 *% b; }
+fn both(a: S, b: u32) S { return .{ .a = a.b, .b = b }; }
+inline fn inl(a: u32, b: u32) u32 { return a ^ b; }
+fn gen(a: anytype, comptime b: u32) u32 { return a +% b; }
+fn fails(a: u32) error{Odd}!u32 { return if (a % 2 == 1) error.Odd else a; }
+fn opt(a: u32) ?u32 { return if (a % 3 == 0) null else a; }
+var held: *const fn (u32, u32) u32 = &two;
+fn show(id: u32, name: [:0]const u8, r: Row) void {
+    print(.{ id, name, r.trace, r.v, r.s.a, r.s.b, r.arr, r.turns, r.end });
+}"""
+
+
+class Ends:
+    """Expressions with operands that do not complete: a `return`, a `break`, or a `continue`."""
+
+    LEAVES = ["r.note(1)", "r.note(2)", "r.note(3)", "@as(u32, 4)", "r.v", "r.s.b"]
+    FORMS = ["one(E)", "two(E, E)", "two(E, E)", "inl(E, E)", "gen(E, 3)", "held(E, E)", "r.add(E, E)", "Row.add(&r, E, E)",
+             "@call(.auto, two, .{ E, E })", "(E +% E)", "(E ^ E)", "(E << 1)", "(~E)", "r.arr[E % 4]", "(S{ .a = E, .b = E }).b",
+             "([2]u32{ E, E })[1]", "@as(S, .{ .b = E, .a = E }).a", "(&[2]u32{ E, E })[0]", "both(.{ .a = E, .b = E }, E).a", "(fails(E) catch E)",
+             "(opt(E) orelse E)", "(if (E < E) E else E)", "(switch (E) { 1 => E, else => E })", "@addWithOverflow(E, E)[0]",
+             "@as(u32, @min(E, E))", "@as(u32, @max(E, E, E))", "@as(u32, @popCount(E))", "@as(u32, @clz(E))", "@as(u32, @intFromBool(E < E))", "@as(u32, @truncate(@as(u64, E)))",
+             "@reduce(.Xor, @as(@Vector(2, u32), .{ E, E }))", "@as(u32, @intCast(E))", "@divFloor(E, 3)", "@byteSwap(E)",
+             "(blk: { break :blk E; })", "@as(u32, @bitCast(@as(i32, @bitCast(E))))"]
+    STMTS = ["_ = E;", "_ = E;", "r.v = E;", "r.v +%= E;", "r.s = .{ .a = E, .b = E };", "r.s.a = E;", "r.arr[E % 4] = E;",
+             "r.arr[E % 4] ^= E;", "r.s = both(r.s, E);", "const x: u32 = E; r.v = x;", "var x = [2]u32{ E, E }; r.v = x[0]; x[1] = E;",
+             "if (E == E) { r.v = E; } else { r.s.b = E; }", "if (opt(E)) |x| { r.v = x; }", "if (fails(E)) |x| { r.v = x; } else |_| { r.v = E; }",
+             "switch (E) { 0...2 => r.v = E, else => r.s.b = E }", "for (r.arr[0 .. E % 4]) |x| r.v +%= x +% E;",
+             "defer r.v = r.v +% 1; _ = E;", "r.s, r.v = .{ .{ .a = E }, E };", "while (r.turn()) { _ = E; r.v +%= 1; }",
+             "while (r.turn()) : (r.v = E) { r.s.a = E; }"]
+
+    def __init__(self, rnd: random.Random):
+        self.rnd, self.labels = rnd, 0
+
+    def end(self, in_loop: bool) -> str:
+        ends = [f"return r.at({self.rnd.randint(1, 9)})", "break :b", f"return r.at(one({self.rnd.randint(1, 9)}))"]
+        return f"({self.rnd.choice(ends + ['continue', 'break'] * in_loop)})"
+
+    def expr(self, depth: int, in_loop: bool) -> str:
+        if depth == 0 or self.rnd.random() < 0.15:
+            return self.end(in_loop) if self.rnd.random() < 0.18 else self.rnd.choice(self.LEAVES)
+        return self.filled(self.rnd.choice(self.FORMS), depth - 1, in_loop)
+
+    def filled(self, form: str, depth: int, in_loop: bool) -> str:
+        self.labels += 1
+        form = form.replace("blk", f"c{self.labels}")
+        return re.sub(r"\bE\b", lambda _: self.expr(depth, in_loop), form)
+
+    def stmt(self) -> str:
+        form = self.rnd.choice(self.STMTS)
+        return self.filled(form, self.rnd.randint(0, 2), form.startswith("while") and ":" not in form.split("{")[0])
+
+
+@topic("ends")
+def ends(rnd: random.Random) -> Program:
+    """Operands that do not complete, in every form of expression and statement."""
+    items, calls = [], []
+    for i in range(60):
+        stmts = " ".join(f"b: {{ {Ends(rnd).stmt()} }}" for _ in range(rnd.randint(1, 3)))
+        items.append(f"fn t{i}() Row {{ var r: Row = .{{}}; {stmts} return r.at(90); }}")
+        calls.append(f'show({i}, "run", t{i}());')
+        if "held(" not in stmts:
+            calls[-1] += f' show({i}, "comptime", comptime t{i}());'
+    return Program(ENDS, items, calls)
+
+
 def self_test() -> None:
     """Without a compiler: each topic gives the same program for the same seed, and the parts of
     the tool that read messages and leave out statements."""

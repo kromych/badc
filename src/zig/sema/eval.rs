@@ -503,7 +503,7 @@ impl Sema {
     ) -> Option<TypedComptime> {
         let mut frame = EvalFrame::new(env);
         match self.eval_expr_flow(file, cid, &mut frame, expr, target_ty) {
-            EvalFlow::Value(v) | EvalFlow::Return(v) => Some(v),
+            EvalFlow::Value(v) => Some(v),
             _ => None,
         }
     }

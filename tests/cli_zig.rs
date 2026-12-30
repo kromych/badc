@@ -245,6 +245,345 @@ var held: *const fn (u32) u32 = &plain;
     }
 }
 
+/// An operand that does not complete is the last thing that an expression or
+/// a statement does, after the effects of the operands before it.
+#[test]
+fn zig_ends_at_an_operand_that_does_not_complete() {
+    let head = r#"const std = @import("std");
+const S = struct { a: u32 = 1, b: u32 = 2,
+    fn m(s: S, x: u32) u32 { return s.a + x; }
+    fn p(s: *S, x: u32) u32 { s.a += x; return s.a; } };
+const Pk = packed struct { a: u4, b: u4 };
+const U = union(enum) { x: u32, y: u8 };
+const E = enum(u8) { a, b };
+var trace: u32 = 0;
+fn note(n: u32) u32 { trace = trace * 10 + n; return n; }
+fn plain(x: u32) u32 { return x; }
+fn two(a: u32, b: u32) u32 { return a + b; }
+fn big(a: S, b: [3]u32, c: u32) u32 { return a.a + b[1] + c; }
+fn agg(a: u32, b: S) S { return .{ .a = a, .b = b.b }; }
+inline fn inl(a: u32, b: u32) u32 { return a + b; }
+fn gen(comptime T: type, a: T, b: anytype) T { return a + b; }
+fn fails(a: u32) error{Bad}!u32 { return if (a > 100) error.Bad else a; }
+fn opt(a: u32) ?u32 { return a; }
+fn dead() noreturn { std.process.exit(7); }
+extern fn abs(x: c_int) c_int;
+extern fn printf(f: [*:0]const u8, ...) c_int;
+var held: *const fn (u32, u32) u32 = &two;
+var arr = [4]u32{ 1, 2, 3, 4 };
+var sl: []u32 = &arr;
+var st: S = .{};
+var pk: Pk = .{ .a = 1, .b = 2 };
+var un: U = .{ .x = 3 };
+var ap: *u32 = &arr[1];
+var v4: @Vector(4, u32) = .{ 1, 2, 3, 4 };
+var at: u32 = 0;
+var fl: f64 = 1;
+fn reset() void {
+    arr = .{ 1, 2, 3, 4 }; st = .{}; pk = .{ .a = 1, .b = 2 }; un = .{ .x = 3 };
+    at = 0; sl = &arr; ap = &arr[1]; trace = 0;
+}
+fn show(i: u32, r: u32) void {
+    std.debug.print("{d}: {d} {d} {d},{d},{d}\n", .{ i, r, trace, arr[1], st.a, at });
+}
+"#;
+    // What each form returns, the `note`s that run, and what it stores.
+    let forms = [
+        (
+            "5 0 2,1,0",
+            r#"plain(RET) | two(RET, note(1)) | big(st, arr[0..3].*, RET) | big(st, RET, note(2))
+big(RET, arr[0..3].*, 1) | inl(RET, note(1)) | gen(u32, RET, note(1)) | abs(RET)
+printf("%d", RET) | @call(.never_inline, two, .{ RET, note(1) }) | st.m(RET) | st.p(RET)
+S.m(st, RET) | S.m(RET, 1) | plain(plain(plain(RET))) | -%RET | ~RET | !RET | -RET
+RET and (note(1) == 1) | RET or (note(1) == 1) | _ = S{ .a = RET, .b = note(1) };
+_ = Pk{ .a = 1, .b = RET }; | _ = U{ .x = RET }; | @as(U, .{ .x = RET })
+_ = [2]u32{ RET, note(1) }; | arr[RET] | sl[RET] | arr[RET..note(2)] | sl[RET..] | sl[0..RET]
+arr[0..2 :RET] | sl.ptr[RET] | v4[RET] | &arr[RET] | RET[0] | RET.a | RET.* | RET.?
+if (RET) 1 else 2 | _ = switch (RET) { else => 1 }; | fails(RET) catch 1 | opt(RET) orelse 1
+@as(?u32, null) orelse RET | two(@as(?u32, null) orelse RET, note(1)) | opt(RET).?
+@as(u8, @intCast(RET)) | @as(u8, @truncate(RET)) | @as(f32, @floatFromInt(RET))
+@max(RET, note(1)) | @addWithOverflow(RET, note(1)) | @divFloor(RET, note(1)) | @popCount(RET)
+@clz(RET) | @ctz(RET) | @byteSwap(RET) | @bitReverse(RET) | @abs(RET) | @sqrt(RET) | @floor(RET)
+@mulAdd(f64, fl, RET, fl) | @mulAdd(f64, fl, fl, RET) | @intFromBool(RET) | @intFromEnum(RET)
+@tagName(RET) | @errorName(RET) | @intFromPtr(RET) | @as(*u32, @ptrFromInt(RET))
+@as(*u32, @ptrCast(RET)) | @as(*u32, @alignCast(RET)) | @as(E, @fromBackingInt(RET))
+@field(RET, "a") | @as(@Vector(2, u32), @splat(RET)) | @reduce(.Add, RET)
+@select(u32, @as(@Vector(4, bool), @splat(true)), v4, RET) | @select(u32, RET, v4, v4)
+@shuffle(u32, v4, RET, @Vector(2, i32){ 0, 1 })
+@shuffle(u32, RET, v4, @Vector(2, i32){ 0, 1 }) | @memcpy(arr[0..2], RET)
+@memcpy(RET, arr[0..2]) | @memset(arr[0..2], RET) | @memset(RET, 1) | @memmove(arr[0..2], RET)
+@atomicLoad(u32, RET, .seq_cst) | @atomicStore(u32, &at, RET, .seq_cst)
+@atomicRmw(u32, &at, .Add, RET, .seq_cst) | @atomicRmw(u32, RET, .Add, note(1), .seq_cst)
+@cmpxchgStrong(u32, &at, RET, note(1), .seq_cst, .seq_cst)
+@cmpxchgWeak(u32, RET, 0, 1, .seq_cst, .seq_cst) | @prefetch(RET, .{}) | @call(.auto, RET, .{1})
+asm volatile ("" : [r] "=r" (-> u32) : [x] "r" (RET)) | std.debug.print("{d}", .{RET})
+arr[RET] = 1; | sl[RET] = note(1); | st.a = RET; | st = RET; | pk.a = RET;
+pk = .{ .a = 1, .b = RET }; | un = .{ .x = RET }; | ap.* = RET; | RET = 1; | st.a += RET;
+pk.b +%= RET; | ap.* -= RET; | arr = RET; | sl = RET; | v4[1] = RET; | v4 = @splat(RET);
+at = RET; | _ = RET; | _ = &RET; | var x: S = .{ .a = RET }; _ = &x;
+const x: ?S = .{ .a = RET }; _ = x; | if (RET) {} | if (opt(RET)) |v| at = v;
+if (fails(RET)) |v| { at = v; } else |_| {} | while (RET) {} | while (opt(RET)) |v| at = v;
+while (at < 3) : (at += RET) {} | while (at < 3) : (at += 1) { _ = plain(RET); }
+for (RET) |x| at = x; | for (arr[0..RET]) |x| at = x; | for (RET..3) |x| at = @intCast(x);
+for (arr, RET) |x, y| at = x + y; | for (arr, 0..) |x, i| { _ = i; _ = two(x, RET); }
+switch (RET) { else => {} } | errdefer _ = note(1); _ = plain(RET);
+asm volatile ("" : : [x] "r" (RET)); | comptime var n = 0; n = RET;
+@setRuntimeSafety(false); _ = arr[RET]; | _ = std.mem.eql(u8, "a", RET);
+std.debug.assert(RET); | sl[0..2 :RET] | RET.m(1) | RET(1) | @call(.auto, two, RET)
+_ = switch (un) { .x => |v| two(v, RET), .y => 1 }; | &plain(RET) | "abc"[RET]
+for (&arr) |*x| { _ = two(x.*, RET); }
+const x: u32, var y: u32 = .{ RET, note(1) }; _ = x; _ = &y;
+var x: [2]u32 = undefined; x[0], x[RET] = .{ note(1), note(2) };
+{ { _ = plain(RET); } } at = 3; | _ = plain(RET); at = 3; | try fails(RET);
+nosuspend { _ = plain(RET); } | var f = &plain; _ = &f; _ = f(RET);"#,
+        ),
+        (
+            "5 1 2,1,0",
+            r#"two(note(1), RET) | agg(note(1), RET) | inl(note(1), RET) | gen(u32, note(1), RET)
+printf("%d %d", note(1), RET) | held(note(1), RET) | @call(.auto, two, .{ note(1), RET })
+two(two(note(1), RET), note(2)) | note(1) << RET | note(1) >> RET | (note(1) == 1) and RET
+_ = S{ .a = note(1), .b = RET }; | @as(S, .{ .a = note(1), .b = RET })
+_ = [2]u32{ note(1), RET }; | @as([2]u32, .{ note(1), RET }) | _ = .{ note(1), RET };
+_ = .{ .a = note(1), .b = RET }; | _ = &[2]u32{ note(1), RET };
+@as([]const u32, &.{ note(1), RET }) | @as(@Vector(2, u32), .{ note(1), RET })
+arr[note(1)..RET] | sl[note(1)..RET] | if (note(1) == 1) RET else note(2)
+if (note(1) == 1) RET else RET | two(if (note(1) == 1) RET else RET, note(2))
+_ = switch (note(1)) { 1 => RET, else => note(2) };
+two(switch (note(1)) { 1 => RET, else => RET }, note(2)) | @min(note(1), RET)
+@addWithOverflow(note(1), RET) | @mulWithOverflow(note(1), RET) | @shlWithOverflow(note(1), RET)
+@divTrunc(note(1), RET) | @mod(note(1), RET) | @rem(note(1), RET) | @divExact(note(1), RET)
+@shlExact(note(1), RET) | @shrExact(note(1), RET)
+@cmpxchgStrong(u32, &at, note(1), RET, .seq_cst, .seq_cst)
+two(note(1), while (true) { return 5; }) | arr[note(1)] = RET; | sl[note(1)] = RET;
+st = .{ .a = note(1), .b = RET }; | arr[note(1)] += RET; | arr = .{ 1, 2, note(1), RET };
+const x: u32, const y: u32 = .{ note(1), RET }; _ = x; _ = y;
+var x: u32 = 0; x, at = .{ note(1), RET }; | if (note(1) == 1) { return 5; } else { return 6; }
+for (note(1)..RET) |x| at = @intCast(x); | switch (note(1)) { 1 => _ = plain(RET), else => {} }
+sw: switch (note(1)) { 1 => continue :sw plain(RET), else => {} }
+defer _ = note(1); _ = plain(RET); | S.m(.{ .a = note(1), .b = RET }, note(2))
+two(note(1), S.m(.{ .a = RET }, note(2))) | inl(plain(note(1)), plain(RET))
+inl(inl(note(1), RET), note(2)) | @call(.always_inline, two, .{ note(1), RET })
+@call(.auto, held, .{ note(1), RET })
+_ = switch (note(1)) { 0...5 => |v| two(v, RET), else => 1 };
+(if (note(1) == 1) RET else st).a | (if (note(1) == 1) RET else st).m(note(2))
+std.debug.print("{d} {d}", .{ note(1), RET }) | (&arr)[note(1)..][RET] | arr[note(1)..][0..RET]
+inline for (.{ 1, 2 }) |x| { _ = two(note(x), RET); }
+inline while (true) { _ = two(note(1), RET); } | st = agg(note(1), .{ .b = RET });
+st = if (note(1) == 1) RET else .{}; | st = switch (note(1)) { 1 => RET, else => .{} };
+arr = if (note(1) == 1) RET else .{ 1, 2, 3, 4 }; | sl[note(1)..][0] = RET;
+sl[note(1)..RET][0] = 1; | (if (note(1) == 2) &at else RET).* = note(2);
+if (note(1) == 1) { _ = plain(RET); } at = 1; | if (note(1) == 1 and RET) {}
+while (note(1) == 1 and RET) {}
+switch (note(1)) { 1 => { _ = plain(RET); at = 3; }, else => {} }
+{ _ = two(note(1), RET); _ = note(2); } | { @setRuntimeSafety(false); _ = arr[note(1)..RET]; }"#,
+        ),
+        (
+            "5 12 2,1,0",
+            r#"@min(note(1), note(2), RET) | agg(note(1), .{ .a = note(2), .b = RET }).a
+big(.{ .a = note(1) }, .{ note(2), RET, note(3) }, note(4))
+two(note(1), if (note(2) == 2) RET else RET)
+@as([2]S, .{ .{ .a = note(1) }, .{ .a = note(2), .b = RET } })
+@as([2][2]u32, .{ .{ note(1), note(2) }, .{ RET, note(3) } })
+var x: [2]u32 = undefined; x[0], x[note(1)] = .{ note(2), RET };
+if (note(1) == 2) _ = plain(RET) else _ = two(note(2), RET);
+_ = note(1); _ = two(note(2), RET); _ = note(3);"#,
+        ),
+        (
+            "0 1 2,1,0",
+            r#"(note(1) == 2) and RET | (note(1) == 1) or RET | b: { arr[note(1)] = break :b; }
+inline for (0..2) |_| { _ = two(note(1), break); } | (opt(note(1)) orelse RET)
+(fails(note(1)) catch RET)
+lbl: for (0..3) |_| { for (0..3) |_| { _ = two(note(1), break :lbl); } }
+b: { errdefer at = note(3); _ = two(note(1), break :b); }"#,
+        ),
+        (
+            "5 101 2,1,0",
+            r#"fails(note(101)) catch RET | two(fails(note(101)) catch RET, note(2))
+(fails(note(101)) catch |e| two(@intFromError(e), RET))
+(fails(note(101)) catch |e| switch (e) { error.Bad => RET })"#,
+        ),
+        (
+            "0 12 2,1,2",
+            r#"b: { _ = two(note(1), break :b); } at = note(2);
+b: { st = .{ .a = note(1), .b = break :b }; } at = note(2);
+(if (note(1) == 1) &at else RET).* = note(2);"#,
+        ),
+        (
+            "0 13 2,1,3",
+            r#"for (0..2) |_| { _ = two(note(1), break); } at = note(3);
+at = b: { _ = two(note(1), break :b note(3)); };
+b: { defer at = note(3); _ = two(note(1), break :b); }"#,
+        ),
+        (
+            "0 12 2,1,0",
+            r#"(if (note(1) == 2) RET else st).m(note(2))
+while (true) { at = two(note(1), if (note(2) == 2) break else 3); }
+sw: switch (note(1)) { 1 => _ = two(note(2), break :sw), else => {} }"#,
+        ),
+        (
+            "0 12 2,2,0",
+            r#"st = b: { _ = two(note(1), break :b .{ .a = note(2), .b = 3 }); };
+st.a = b: { _ = two(note(1), break :b note(2)); };
+st = if (note(1) == 2) RET else .{ .a = note(2) };"#,
+        ),
+        (
+            "0 0 2,1,0",
+            r#"b: { _ = plain(break :b); } | while (true) { _ = plain(break); }"#,
+        ),
+        (
+            "0 11 2,1,0",
+            r#"for (0..2) |_| { _ = two(note(1), continue); }
+inline for (0..2) |_| { _ = two(note(1), continue); }"#,
+        ),
+        (
+            "0 111 2,1,3",
+            r#"lbl: while (at < 3) : (at += 1) { while (true) { _ = two(note(1), continue :lbl); } }
+lbl: while (at < 3) : (at += 1) { while (true) { arr[note(1)] = continue :lbl; } }"#,
+        ),
+        (
+            "0 12 2,1,9",
+            r#"at = b: { if (note(1) == 1) { _ = two(note(2), break :b 9); } break :b 8; };
+at = sw: switch (note(1)) { 1 => two(note(2), break :sw 9), else => 4 };"#,
+        ),
+        (
+            "0 1 2,1,4",
+            r#"if (note(1) == 2 and RET) {} else at = 4; | if (note(1) == 1 or RET) at = 4;"#,
+        ),
+        (
+            "0 134 2,1,0",
+            r#"two(if (note(1) == 2) RET else note(3), note(4))"#,
+        ),
+        ("2 12 2,1,0", r#"two(note(1), return note(2))"#),
+        (
+            "5 21 2,1,1",
+            r#"{ defer at = note(1); _ = two(note(2), RET); }"#,
+        ),
+        (
+            "0 0 2,1,2",
+            r#"while (at < 2) { at += 1; _ = plain(continue); }"#,
+        ),
+        (
+            "0 1 2,1,3",
+            r#"at = b: { break :b two(note(1), break :b 3); };"#,
+        ),
+        (
+            "5 1011 2,1,0",
+            r#"(fails(note(101)) catch |e| switch (e) { error.Bad => two(note(1), RET) })"#,
+        ),
+        (
+            "5 13 2,1,0",
+            r#"while (true) { at = two(note(1), if (note(3) == 2) break else RET); }"#,
+        ),
+        (
+            "0 111 2,1,0",
+            r#"lbl: for (0..3) |_| { for (0..3) |_| { _ = two(note(1), continue :lbl); } }"#,
+        ),
+        (
+            "5 143 2,1,3",
+            r#"{ defer at = note(3); defer _ = note(4); _ = two(note(1), RET); }"#,
+        ),
+        (
+            "99 13 2,1,3",
+            r#"{ errdefer at = note(3); _ = two(note(1), return error.X); }"#,
+        ),
+        (
+            "0 1323 2,1,0",
+            r#"for (0..2) |i| { defer _ = note(3); if (i == 0) { _ = two(note(1), continue); } else { _ = plain(note(2)); } }"#,
+        ),
+        (
+            "0 1 2,1,9",
+            r#"at = b: { st = .{ .a = note(1), .b = break :b 9 }; };"#,
+        ),
+        ("0 0 2,1,9", r#"at = b: { arr[break :b 9] = 1; };"#),
+        (
+            "0 1 2,1,7",
+            r#"at = if (note(1) == 1) b: { _ = plain(break :b 7); } else RET;"#,
+        ),
+        (
+            "0 2 2,1,9",
+            r#"at = two(b: { _ = plain(break :b 7); }, note(2));"#,
+        ),
+        (
+            "0 0 6,1,0",
+            r#"arr = b: { _ = plain(break :b .{ 5, 6, 7, 8 }); };"#,
+        ),
+        (
+            "0 123 2,1,3",
+            r#"sw: switch (note(1)) { 1 => { _ = two(note(2), continue :sw 3); }, 3 => at = note(3), else => {} }"#,
+        ),
+        (
+            "0 124 2,1,4",
+            r#"sw: switch (note(1)) { 1 => { _ = two(note(2), break :sw); }, else => {} } at = note(4);"#,
+        ),
+        (
+            "0 12 2,1,7",
+            r#"at = sw: switch (note(1)) { 1 => two(note(2), continue :sw 7), else => |v| v };"#,
+        ),
+        (
+            "5 2 2,1,0",
+            r#"var x: [2]u32 = undefined; x[0], x[1] = .{ note(2), RET };"#,
+        ),
+        (
+            "5 123 3,1,0",
+            r#"arr[note(1)], arr[note(2)] = .{ note(3), RET };"#,
+        ),
+        ("5 1 1,1,0", r#"ap.*, at = .{ note(1), RET };"#),
+        (
+            "0 1 2,1,1",
+            r#"if (note(1) == 2) { _ = plain(RET); } at = 1;"#,
+        ),
+        ("5 0 2,1,2", r#"while (at < 2 or RET) at += 1;"#),
+    ];
+    // Those that end the program, or never end.
+    let compiled = r#"two(note(1), unreachable) | two(note(1), dead()) | two(dead(), note(1)) | dead() + note(1)
+plain(plain(note(1)) + dead()) | plain(@panic("x")) | if (dead()) 1 else 2 | arr[dead()]
+_ = S{ .a = note(1), .b = dead() }; | two(note(1), while (true) {}) | defer at = plain(dead());"#;
+    let split = |forms: &str| -> Vec<String> {
+        (forms.lines().flat_map(|l| l.split(" | ")))
+            .map(|form| form.replace("RET", "(return 5)"))
+            .map(|form| match form.ends_with([';', '}']) {
+                true => form,
+                false => format!("_ = {form};"),
+            })
+            .collect()
+    };
+    let (mut program, mut calls, mut want) = (String::from(head), String::new(), Vec::new());
+    for (result, form) in
+        (forms.iter()).flat_map(|(r, f)| split(f).into_iter().map(move |f| (r, f)))
+    {
+        let i = want.len();
+        program += &format!("fn t{i}() anyerror!u32 {{ {form} return 0; }}\n");
+        calls += &format!("reset(); show({i}, t{i}() catch 99);\n");
+        want.push((format!("{i}: {result}"), form));
+    }
+    for (i, form) in split(compiled).iter().enumerate() {
+        program += &format!("fn c{i}() u32 {{ {form} return 0; }}\n");
+        calls += &format!("_ = &c{i};\n");
+    }
+    program += &format!("pub fn main() void {{\n{calls}}}\n");
+    let dir = TempDir::new("badc-cli-zig-ends");
+    let src = dir.join("ends.zig");
+    std::fs::write(&src, &program).unwrap();
+    for level in ["-O0", "-O"] {
+        let exe = exe_path(&dir, "ends");
+        let mut build = badc();
+        build
+            .args([level, "--verify-ssa"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&exe);
+        let out = build.output().expect("run badc");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{level}: {err}");
+        let out = Command::new(&exe).output().expect("run the program");
+        let got = String::from_utf8_lossy(&out.stderr);
+        for (got, (want, form)) in got.lines().zip(&want) {
+            assert_eq!(got, want, "{level}: {form}");
+        }
+        assert_eq!(got.lines().count(), want.len(), "{level}: {got}");
+    }
+}
+
 #[test]
 fn zig_native_exe_o0_and_opt() {
     let dir = TempDir::new("badc-cli-zig-native");

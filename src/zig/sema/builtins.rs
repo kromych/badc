@@ -839,13 +839,9 @@ impl Sema {
                 ComptimeVal::Bool(!frame.mode.folding_runtime),
             )),
             "setEvalBranchQuota" => {
-                if let Some(q) = args
-                    .first()
-                    .and_then(|&a| self.arg_u32(file, cid, frame, a))
-                {
-                    // Cap at 2M steps so buggy comptime loops terminate cleanly.
-                    self.eval_quota = self.eval_quota.max((q as usize).min(2_000_000));
-                }
+                let q = self.arg_u32(file, cid, frame, *args.first()?)?;
+                // Cap at 2M steps so buggy comptime loops terminate cleanly.
+                self.eval_quota = self.eval_quota.max((q as usize).min(2_000_000));
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "setRuntimeSafety" | "setFloatMode" | "branchHint" | "prefetch" | "export" => {

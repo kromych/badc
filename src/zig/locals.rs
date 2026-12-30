@@ -434,7 +434,6 @@ impl<'a> Walker<'a> {
             ExprKind::Return(v)
             | ExprKind::Break { value: v, .. }
             | ExprKind::Continue { value: v, .. } => ([*v, None], id),
-            ExprKind::Switch { cond, .. } => ([Some(*cond), None], id),
             ExprKind::Try(v) if !matches!(self.ast.expr(*v).kind, ExprKind::Call { .. }) => {
                 ([Some(*v), None], id)
             }
@@ -446,7 +445,10 @@ impl<'a> Walker<'a> {
                 ..
             } => ([Some(*lhs), None], *rhs),
             ExprKind::Binary { op, lhs, rhs, .. }
-                if !matches!(op, BinaryOp::And | BinaryOp::Or) =>
+                if !matches!(
+                    op,
+                    BinaryOp::And | BinaryOp::Or | BinaryOp::Shl | BinaryOp::Shr
+                ) =>
             {
                 ([Some(*lhs), Some(*rhs)], id)
             }
@@ -1187,6 +1189,7 @@ fn loc() void {
             "const x, const y = return; _ = .{ x, y };",
             "return return;",
             "_ = 1 + return;",
+            "_ = 1 <<| return;",
             "_ = @as(u8, return);",
             "_ = (return) orelse 1;",
             "_ = switch (@as(u8, 1)) { else => l: { break :l return; } };",
@@ -1207,6 +1210,9 @@ fn loc() void {
             "if (b) return else return; _ = 1;",
             "if (b) return; _ = 1;",
             "g(return);",
+            "_ = 1 << return;",
+            "_ = 1 >> return;",
+            "switch (return) { else => {} }",
         ] {
             let src = format!(
                 "fn g() noreturn {{ unreachable; }}\nfn f(b: bool) void {{ _ = &b; {body} }}\n"

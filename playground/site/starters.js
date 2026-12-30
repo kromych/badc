@@ -538,7 +538,9 @@ fn fib(n: u32) u64 {
 const limit: u32 = 10;
 
 pub fn main() !void {
-    const out = std.io.getStdOut().writer();
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var stdout = std.Io.File.stdout().writerStreaming(io, &.{});
+    const out = &stdout.interface;
     if (builtin.os.tag == .linux) {
         try out.print("Hello from Zig on Linux!\\n", .{});
     } else {
@@ -846,7 +848,9 @@ fn BoundedStack(comptime T: type, comptime cap: usize) type {
 }
 
 pub fn main() !void {
-    const out = std.io.getStdOut().writer();
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var stdout = std.Io.File.stdout().writerStreaming(io, &.{});
+    const out = &stdout.interface;
     var stack = BoundedStack(i32, 4){};
     var i: i32 = 1;
     while (i <= 5) : (i += 1) {

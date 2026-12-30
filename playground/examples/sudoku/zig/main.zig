@@ -76,7 +76,9 @@ fn search(filled: usize) void {
 }
 
 pub fn main() !void {
-    const out = std.io.getStdOut().writer();
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var stdout = std.Io.File.stdout().writerStreaming(io, &.{});
+    const out = &stdout.interface;
     for (PUZZLES, 0..) |puzzle, p| {
         var filled: usize = 0;
         found = 0;

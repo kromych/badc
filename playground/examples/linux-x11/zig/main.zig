@@ -10,7 +10,9 @@ const EXPOSE: c_int = 12;
 const KEY_PRESS: c_int = 2;
 
 pub fn main() u8 {
-    const out = std.io.getStdOut().writer();
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var stdout = std.Io.File.stdout().writerStreaming(io, &.{});
+    const out = &stdout.interface;
     var x: xlib.Xlib = undefined;
     if (!xlib.load(&x)) {
         out.print("libX11.so.6 is not installed\n", .{}) catch {};

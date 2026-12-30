@@ -3,7 +3,9 @@
 const std = @import("std");
 
 pub fn main() !void {
-    const out = std.io.getStdOut().writer();
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var stdout = std.Io.File.stdout().writerStreaming(io, &.{});
+    const out = &stdout.interface;
     const buf = try std.heap.c_allocator.alloc(i32, 4);
     buf[0] = 42;
     try out.print("before free: buf[0] = {d}\n", .{buf[0]});

@@ -921,7 +921,7 @@ impl Sema {
                     .and_then(|cv| cv.val.as_bytes(&self.heap, &self.types))
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_else(|| String::from("compile error"));
-                self.err(file, span, msg);
+                self.err_to_caller(file, span, msg);
                 None
             }
             "embedFile" => {

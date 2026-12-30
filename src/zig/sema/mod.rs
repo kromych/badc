@@ -35,12 +35,12 @@ use alloc::vec::Vec;
 
 use crate::badc_codegen::target::Target;
 
-use super::OutputMode;
 use super::ast::*;
 use super::diag::{Phase, ZigError, ZigNote};
 use super::hir::*;
 use super::span::{LineMap, Span};
 use super::types::*;
+use super::{OutputMode, stdlib};
 
 use self::comptime_val::{
     ComptimeHeap, ComptimeKey, ComptimePtr, ComptimeVal, FnTemplateKey, TypedComptime,
@@ -1062,6 +1062,33 @@ impl Sema {
     }
 
     pub fn err(&mut self, file: FileId, span: Span, msg: impl Into<String>) {
+        self.err_under(file, span, msg, 0);
+    }
+
+    /// Reports a `@compileError`. What one of the bundled library says is
+    /// about the program's call into it, so the error is there.
+    pub(crate) fn err_to_caller(&mut self, file: FileId, span: Span, msg: impl Into<String>) {
+        let caller = (self.files[file.0 as usize].path == stdlib::BUNDLED_STD_PATH)
+            .then(|| {
+                self.calls_under_way()
+                    .enumerate()
+                    .find(|(_, s)| s.file != file)
+            })
+            .flatten();
+        match caller {
+            Some((inner, site)) => self.err_under(site.file, site.span, msg, inner + 1),
+            None => self.err(file, span, msg),
+        }
+    }
+
+    /// The calls that led to the code under analysis, the last one first.
+    fn calls_under_way(&self) -> impl Iterator<Item = CallSite> {
+        self.call_stack.iter().rev().filter(|s| s.is_call).copied()
+    }
+
+    /// Reports an error with the calls that led to it, without the last
+    /// `skipped` ones.
+    fn err_under(&mut self, file: FileId, span: Span, msg: impl Into<String>, skipped: usize) {
         self.reports += 1;
         match self.unit_failed {
             Some(true) => return,
@@ -1074,10 +1101,7 @@ impl Sema {
                 e = e.with_file(f.path.clone());
             }
             let path = |s: &Self, f: FileId| s.files.get(f.0 as usize).map(|f| f.path.clone());
-            let calls: Vec<CallSite> = (self.call_stack.iter().rev())
-                .filter(|s| s.is_call)
-                .copied()
-                .collect();
+            let calls: Vec<CallSite> = self.calls_under_way().skip(skipped).collect();
             for site in calls.iter().take(MAX_CALL_NOTES) {
                 e.notes.push(ZigNote {
                     span: site.span,

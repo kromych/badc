@@ -278,6 +278,9 @@ pub const omit_frame_pointer = false;
     )
 }
 
+/// The name of the bundled `std` in messages.
+pub const BUNDLED_STD_PATH: &str = "<std>";
+
 /// Bundled pure-Zig `std` library loaded on demand for `@import("std")`.
 pub const BUNDLED_STD_SOURCE: &str = concat!(
     "\n",
@@ -404,7 +407,7 @@ mod tests {
         let want = "no module named 'std' available within module 'root'";
         assert_eq!(errs[0].message, want);
         let (path, source) = added_module("std", &opts).expect("std");
-        assert_eq!((path, &*source), ("<std>", BUNDLED_STD_SOURCE));
+        assert_eq!((path, &*source), (BUNDLED_STD_PATH, BUNDLED_STD_SOURCE));
         assert!(added_module("std", &opts.clone().with_stdlib(false)).is_none());
         let quotients = "const std = @import(\"std\");\ncomptime {\n\
             if ((std.math.divCeil(i32, 7, -2) catch unreachable) != -3) @compileError(\"7 / -2\");\n\

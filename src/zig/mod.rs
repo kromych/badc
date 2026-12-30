@@ -255,7 +255,10 @@ pub fn added_module(
             };
             Some(("<builtin>", Cow::Owned(source)))
         }
-        "std" if opts.include_stdlib => Some(("<std>", Cow::Borrowed(stdlib::BUNDLED_STD_SOURCE))),
+        "std" if opts.include_stdlib => Some((
+            stdlib::BUNDLED_STD_PATH,
+            Cow::Borrowed(stdlib::BUNDLED_STD_SOURCE),
+        )),
         _ => None,
     }
 }

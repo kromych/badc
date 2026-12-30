@@ -1284,18 +1284,55 @@ impl Borrows<'_, '_> {
                 let lives = callee.lives[..self.count(ty)].to_vec();
                 self.signature(&Live { ty, lives }, family, asks, by)
             }
-            _ => {
+            kind => {
                 let params = match asks {
                     Asks::Bound(params) => Some(params),
                     Asks::Call | Asks::Pointer | Asks::Output => None,
                 };
-                let mut stated = self.stated_signature(callee, family, params)?;
+                let Some(mut stated) = self.stated_signature(callee, family, params) else {
+                    let is_adt = matches!(kind, TyKind::Adt(..));
+                    return is_adt.then(|| self.signature_by_impl(callee, asks, by))?;
+                };
                 if family == Family::Async {
                     stated.gives = Gives::Is(self.future_of_call(callee, &stated.params, by));
                 }
                 Some(stated)
             }
         }
+    }
+
+    /// The signature that impls of the function traits give a struct, enum, or union.
+    fn signature_by_impl(
+        &mut self,
+        callee: &Live,
+        asks: Asks<'_>,
+        by: CalledBy,
+    ) -> Option<Signature> {
+        let types: Vec<Ty> = match asks {
+            Asks::Bound(params) => params.to_vec(),
+            Asks::Call | Asks::Pointer => {
+                self.cx.probe(|cx| match cx.callable(callee.ty, None, 0) {
+                    Answer::Yes(c) => Some(c.params.iter().map(|&t| cx.resolve(t)).collect()),
+                    _ => None,
+                })?
+            }
+            // The impl itself tells the associated type.
+            Asks::Output => return None,
+        };
+        let params: Vec<Live> = types.iter().map(|&t| self.open_live(t)).collect();
+        let lives = params
+            .iter()
+            .flat_map(|p| p.lives.iter().copied())
+            .collect();
+        let ty = self.cx.sema.tys.tuple(types);
+        let args = [self.typed(callee), self.typed(&Live { ty, lives })];
+        self.require(("ops", "FnOnce"), &args);
+        if matches!(by, CalledBy::Borrow(_)) {
+            self.require(("ops", "FnMut"), &args);
+        }
+        let ret = self.projected_to(("ops", "FnOnce", "Output"), &args);
+        let gives = Gives::Is(self.live(ret));
+        Some(Signature { params, gives })
     }
 
     /// What a bound on the type of the callee says about its parameters and its result, or the

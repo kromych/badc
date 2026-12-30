@@ -1584,3 +1584,54 @@ fn main() {}
 17:* *
 18:* *
 19:* *
+== what is called by an impl gives what its closure does
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+fn shared(text: &str) -> &str {
+    catch_unwind(AssertUnwindSafe(|| text)).unwrap()
+}
+
+fn main() {
+    let mut text = String::from("some text");
+    let length = catch_unwind(AssertUnwindSafe(|| text.len())).unwrap();
+    text.push('!');
+    let called = AssertUnwindSafe(|| shared(&text));
+    println!("{length} {}", called());
+    let added = catch_unwind(AssertUnwindSafe(|| {
+        text.push('?');
+        text.len()
+    }));
+    println!("{} {text}", added.unwrap());
+}
+-- prints
+9 some text!
+11 some text!?
+== a borrow leaves a type that is called by an impl
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+fn longer(text: &str) -> &'static str {
+    catch_unwind(AssertUnwindSafe(|| text)).unwrap()
+}
+
+fn called(text: &str) -> &'static str {
+    let give = AssertUnwindSafe(|| text);
+    give()
+}
+
+fn main() {
+    let mut text = String::from("some text");
+    let kept = catch_unwind(AssertUnwindSafe(|| text.as_str())).unwrap();
+    text.clear();
+    println!("{kept}");
+    let outer;
+    {
+        let inner = String::from("inner");
+        outer = catch_unwind(AssertUnwindSafe(|| inner.as_str())).unwrap();
+    }
+    println!("{outer}");
+}
+-- errors
+4:5 lifetime may not live long enough
+9:5 lifetime may not live long enough
+15:5 cannot borrow `text` as mutable because it is also borrowed as immutable
+20:50 `inner` does not live long enough

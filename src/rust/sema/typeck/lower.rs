@@ -11,7 +11,7 @@ use super::super::scope::{Space, TypeName};
 use super::super::{Sema, TraitId};
 use super::defs::*;
 use super::infer::Infer;
-use super::lifetimes::{Lt, Notes};
+use super::lifetimes::{Found, Lt, Notes};
 use super::select::{ASYNC_FN_MUT, ASYNC_FN_ONCE};
 use super::ty::*;
 use crate::rust::ast::*;
@@ -209,6 +209,8 @@ pub(super) struct Declared<'a> {
     pub clause: &'a [WherePredicate],
     /// The module of the item.
     pub mod_id: usize,
+    /// The lifetimes of the trait around an associated type, with those that it has here.
+    pub outer: &'a [(&'a LifetimeName, Found)],
 }
 
 impl Generic<'_> {
@@ -801,6 +803,7 @@ impl<'a> Lower<'a> {
             generics: &decl.generics,
             clause: &decl.where_clause,
             mod_id: self.sema.traits[tid.0 as usize].mod_id,
+            outer: &[],
         };
         self.note(lts);
         let parents = (alloc::vec![Arg::Ty(self_ty)], alloc::vec![lts.to_vec()]);
@@ -1177,6 +1180,7 @@ impl<'a> Lower<'a> {
                 _ => &[],
             },
             mod_id: tpl.mod_id,
+            outer: &[],
         };
         let args = self.args((of, params), given, Default::default())?;
         match &tpl.kind {
@@ -1451,11 +1455,15 @@ impl<'a> Lower<'a> {
                     kind: "associated type",
                     name: &alloc::format!("{trait_name}::{name}"),
                 };
+                let outer = self.lifetimes_of_trait(tr);
+                let names = decl.generics.lifetimes.iter().map(|p| &p.lifetime.name);
+                let outer: Vec<(&LifetimeName, Found)> = names.zip(outer).collect();
                 let params = Declared {
                     item: Defaulted::Trait(tid),
                     generics,
                     clause: &[],
                     mod_id: owner,
+                    outer: &outer,
                 };
                 let first = given.lifetimes().first().map(|l| l.span);
                 let first = first.or_else(|| given.first().map(GenericArg::span));

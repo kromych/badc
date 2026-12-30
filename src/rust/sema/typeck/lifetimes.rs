@@ -233,12 +233,11 @@ pub(super) enum ObjectBound {
     OfTrait,
 }
 
-/// The bound of an object type that is an argument for a parameter with these `bounds`, in terms
-/// of the lifetimes `params` for which `given` has arguments.
+/// The bound of an object type that is an argument for a parameter with these `bounds`. `given`
+/// has the argument for a lifetime that they name.
 fn object_bound<'b>(
     bounds: impl Iterator<Item = &'b Bound>,
-    params: &[LifetimeParam],
-    given: impl Fn(usize) -> Option<Found>,
+    given: impl Fn(&LifetimeName) -> Option<Found>,
 ) -> ObjectBound {
     let mut found: Vec<Found> = Vec::new();
     for b in bounds {
@@ -247,10 +246,7 @@ fn object_bound<'b>(
         };
         let bound = match &l.name {
             LifetimeName::Static => Some(Found::Static),
-            name => {
-                let i = params.iter().position(|p| p.lifetime.name == *name);
-                i.and_then(&given)
-            }
+            name => given(name),
         };
         found.extend(bound.filter(|b| !found.contains(b)));
     }
@@ -401,6 +397,20 @@ impl Notes {
             },
             Found::Open => Lt::Open,
             Found::Error => Lt::Error,
+        }
+    }
+
+    /// What `lt` is at the current place, the reverse of [`Self::here`].
+    fn found(&self, lt: Lt) -> Found {
+        match lt {
+            Lt::Static => Found::Static,
+            Lt::Param(i) => Found::Param(i),
+            Lt::Bound { depth, index } => Found::Bound {
+                binder: self.binders.len() as u32 - 1 - depth,
+                index,
+            },
+            Lt::Open => Found::Open,
+            Lt::Error => Found::Error,
         }
     }
 
@@ -796,9 +806,32 @@ impl Lower<'_> {
         let clause = declared.clause.iter();
         let clause = clause.filter(|w| w.ty.as_ident() == Some(&p.name));
         let bounds = p.bounds.iter().chain(clause.flat_map(|w| &w.bounds));
-        let params = &declared.generics.lifetimes;
-        let object = object_bound(bounds, params, |i| lifetimes.get(i).copied());
+        let own = declared.generics.lifetimes.iter().map(|p| &p.lifetime.name);
+        let own = own.zip(lifetimes.iter().copied());
+        let known: Vec<_> = own.chain(declared.outer.iter().copied()).collect();
+        let given = |name: &LifetimeName| known.iter().find(|k| k.0 == name).map(|k| k.1);
+        let object = object_bound(bounds, given);
         Some(core::mem::replace(&mut n.rules.object, object))
+    }
+
+    /// The lifetimes of the trait in `tr`, whose positions are the last ones that are noted.
+    pub(super) fn lifetimes_of_trait(&mut self, tr: &TraitRef) -> Vec<Found> {
+        let own = &self.sema.traits[tr.trait_id.0 as usize].decl.generics;
+        let count = own.lifetimes.len();
+        if count == 0 || self.notes.is_none() {
+            return Vec::new();
+        }
+        // They come after those of `Self`.
+        let rest = tr.args.iter().skip(1);
+        let rest: usize = rest.map(|a| self.sema.depths_of(*a).len()).sum();
+        let Some(n) = &self.notes else {
+            return Vec::new();
+        };
+        let end = n.list.len() - rest;
+        n.list[end - count..end]
+            .iter()
+            .map(|l| n.found(*l))
+            .collect()
     }
 
     /// Enters the type before the trait `id` in a path, which has the arguments `given`. The
@@ -812,7 +845,11 @@ impl Lower<'_> {
             LifetimeName::Anonymous => None,
         };
         let bounds = decl.self_bounds().map(|(_, bound)| bound);
-        let object = object_bound(bounds, &decl.generics.lifetimes, lifetime);
+        let params = &decl.generics.lifetimes;
+        let object = object_bound(bounds, |name| {
+            let i = params.iter().position(|p| p.lifetime.name == *name)?;
+            lifetime(i)
+        });
         Some(core::mem::replace(&mut n.rules.object, object))
     }
 
@@ -1132,7 +1169,6 @@ impl Lower<'_> {
             return Ok(());
         }
         let unclear = "cannot deduce the lifetime bound for this trait object type from context";
-        let binders = n.binders.len() as u32;
         let mut by_trait: Vec<Found> = Vec::new();
         for lt in of_trait.iter() {
             let lt = match lt {
@@ -1140,16 +1176,13 @@ impl Lower<'_> {
                 other => *other,
             };
             let lt = match lt {
-                Lt::Static => Found::Static,
-                Lt::Param(i) => Found::Param(i),
-                Lt::Open => Found::Open,
-                Lt::Error => Found::Error,
                 // One of the object type itself names nothing outside of it.
                 Lt::Bound { depth: 0, .. } => continue,
-                Lt::Bound { depth, index } => Found::Bound {
-                    binder: binders - depth,
+                Lt::Bound { depth, index } => n.found(Lt::Bound {
+                    depth: depth - 1,
                     index,
-                },
+                }),
+                lt => n.found(lt),
             };
             if !by_trait.contains(&lt) {
                 by_trait.push(lt);

@@ -929,3 +929,63 @@ fn main() {
 -- errors
 10:17 constant of non-structural type `Option<Plain>` in a pattern
 19:12 constant of non-structural type `Option<Plain>` in a pattern
+== a match names variants without values before and after those that have some
+#[derive(Clone, Copy)]
+enum Never {}
+
+#[derive(Clone, Copy)]
+enum Before {
+    Gone(Never, u8),
+    Flag(bool),
+    A,
+    B,
+    C,
+}
+
+#[derive(Clone, Copy)]
+enum Around {
+    Gone(Never),
+    A,
+    Flag(bool),
+    B,
+    C,
+    Lost { of: Never },
+}
+
+#[inline(never)]
+fn before(e: Before) -> u32 {
+    match e {
+        Before::Gone(..) => 1,
+        Before::Flag(true) => 2,
+        Before::A => 3,
+        Before::C => 4,
+        Before::Flag(false) => 5,
+        Before::B => 6,
+    }
+}
+
+#[inline(never)]
+fn around(e: &Around) -> u32 {
+    match e {
+        Around::Lost { .. } => 1,
+        Around::Gone(_) => 2,
+        Around::A => 3,
+        Around::B => 4,
+        Around::Flag(b) => 5 + u32::from(*b),
+        Around::C => 7,
+    }
+}
+
+fn main() {
+    println!("{} {}", size_of::<Around>(), size_of::<Before>());
+    for e in [Before::Flag(true), Before::Flag(false), Before::A, Before::B, Before::C] {
+        print!("{} ", before(e));
+    }
+    for e in [Around::A, Around::Flag(false), Around::Flag(true), Around::B, Around::C] {
+        print!("{} ", around(&e));
+    }
+    println!();
+}
+-- prints
+1 2
+2 5 3 6 4 3 5 6 4 7 

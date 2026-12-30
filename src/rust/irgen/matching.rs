@@ -997,7 +997,8 @@ impl FnIrGen<'_, '_> {
             // belong to `main`.
             let of_main = cases.iter().find(|(i, _)| *i == n.main).map(|(_, to)| *to);
             let of_main = of_main.or(other);
-            let of_niche = cases.iter().filter(|(i, _)| *i != n.main);
+            // A variant without values can be outside of them.
+            let of_niche = cases.iter().filter(|(i, _)| n.bits(*i).is_some());
             let of_niche = of_niche.map(|&(i, to)| {
                 let distance = (i - n.first) as i128;
                 Case {

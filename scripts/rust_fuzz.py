@@ -8022,7 +8022,9 @@ class Assembly:
             ("x86", "g", "v"): "movq {}, {}", ("x86", "v", "g"): "movq {}, {}",
             ("x86", "b", "b"): "mov {}, {}",
         }
+        # The address of a function is another one in each program.
         found = [r for r in readable if self.defined[r] >= size
+                 and not self.operands[r][2].startswith("fn")
                  and (self.arch, bank, self.operands[r][0]) in moves]
         if found and rnd.random() < 0.8:
             source = rnd.choice(found)

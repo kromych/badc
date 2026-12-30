@@ -115,6 +115,7 @@ DEMO_ENV = {
     "demos/c3/frontend_smoke.py": FRONTENDS,
     "demos/fortran/smoke.py": FRONTENDS,
     "demos/zig/smoke.py": FRONTENDS,
+    "demos/ghostty/smoke.py": FRONTENDS,
     "demos/rust/smoke.py": FRONTENDS,
     **{
         f"{QEMU}@{level}-{step}": {

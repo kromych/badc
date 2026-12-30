@@ -49,7 +49,7 @@ class Source:
     name: str
     ext: str
     upstream_sha: str
-    sha_kind: str  # "git", "fossil", "tarball-sha256" or "file-sha256"
+    sha_kind: str  # "git", "fossil", "tarball-sha256", "file-sha256" or "zig-package"
     version: str = ""
     url: str = ""  # empty for an asset produced here rather than downloaded
     produced_by: str = ""  # the command that produces such an asset
@@ -488,6 +488,33 @@ SOURCES = [
             ("zalgebra", "kooparse/zalgebra", "b5ebfef29a76fffdf1bc5424ac4c9f49fe323df2", "20261014"),
             ("zig-datetime", "frmdstryr/zig-datetime", "f0533643245419b5b967679365ab8d56a472c40e", "20260309"),
             ("zig", "ziglang/zig", "e4cbd752c8c05f131051f8c873cff7823177d7d3", "0.15.2"),
+        )
+    ],
+    # demos/ghostty: the release's tagged commit, the source of the Zig it is
+    # built with, whose standard library the demo takes, and the packages of
+    # the terminal core, from the addresses in Ghostty's build.zig.zon files.
+    *[
+        Source(
+            name=name,
+            version=version,
+            url=url,
+            ext=".tar.gz",
+            upstream_sha=sha,
+            sha_kind=kind,
+        )
+        for name, version, sha, kind, url in (
+            ("ghostty", "1.4.0", "83fb95624b0439ee660c2679b43b38c8b63769cd", "git",
+             "https://github.com/ghostty-org/ghostty/archive/83fb95624b0439ee660c2679b43b38c8b63769cd.tar.gz"),
+            ("zig-0.17.1", "", "be248cc1fdc3cc654f9ec8ba68514bcb93b204fe", "git",
+             "https://github.com/ziglang/zig/archive/be248cc1fdc3cc654f9ec8ba68514bcb93b204fe.tar.gz"),
+            ("ghostty-uucode", "0.2.0", "ea62149739404a73c202b48a33bf6dd2af4bd9b0", "git",
+             "https://deps.files.ghostty.org/uucode-ea62149739404a73c202b48a33bf6dd2af4bd9b0.tar.gz"),
+            ("ghostty-wuffs", "", "7411f488fe2e2c205c3d3b3d28638b7356522930", "git",
+             "https://deps.files.ghostty.org/wuffs-7411f488fe2e2c205c3d3b3d28638b7356522930.tar.gz"),
+            # The Zig package hash, a multihash with the prefix 1220.
+            ("ghostty-pixels", "", "7ff340169c7d40c570b4b6a97db614fe47e0d83b5801a932dcd44917424c8806", "zig-package",
+             "https://deps.files.ghostty.org/"
+             "pixels-12207ff340169c7d40c570b4b6a97db614fe47e0d83b5801a932dcd44917424c8806.tar.gz"),
         )
     ],
 ]

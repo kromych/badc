@@ -1,0 +1,244 @@
+example c-vt
+example c-vt-build-info
+example c-vt-color-scheme
+example c-vt-colors
+example c-vt-compression
+example c-vt-effects
+example c-vt-encode-focus
+example c-vt-encode-key
+example c-vt-encode-mouse
+example c-vt-formatter
+example c-vt-grid-ref-tracked
+example c-vt-grid-traverse
+example c-vt-kitty-graphics
+example c-vt-modes
+example c-vt-paste
+example c-vt-render
+example c-vt-search
+example c-vt-selection
+example c-vt-selection-gesture
+example c-vt-sgr
+example c-vt-size-report
+example c-vt-snapshot
+example c-vt-static
+example c-vt-stream
+props.zig
+symbols.zig
+tables.zig
+vt-c
+vt-c config.formatter: 8 pass, 0 skip
+vt-c crc32c: 5 pass, 0 skip
+vt-c datastruct.blocking_queue: 2 pass, 0 skip
+vt-c datastruct.cache_table: 1 pass, 0 skip
+vt-c datastruct.circ_buf: 24 pass, 0 skip
+vt-c datastruct.comparison: 24 pass, 0 skip
+vt-c datastruct.comptime_int_set: 5 pass, 0 skip
+vt-c datastruct.intrusive_linked_list: 1 pass, 0 skip
+vt-c datastruct.limited_allocator: 3 pass, 0 skip
+vt-c datastruct.main: 1 pass, 0 skip
+vt-c datastruct.message_data: 3 pass, 0 skip
+vt-c datastruct.segmented_list: 2 pass, 0 skip
+vt-c datastruct.split_tree: 18 pass, 0 skip
+vt-c datastruct.untouched_pool: 5 pass, 0 skip
+vt-c datastruct.wasm_page_pool: 0 pass, 1 skip
+vt-c fastprint: 1 pass, 0 skip
+vt-c font.Glyph: 1 pass, 0 skip
+vt-c font.Metrics.Modifier: 2 pass, 0 skip
+vt-c font.Metrics: 9 pass, 0 skip
+vt-c font.nerd_font_attributes: 1 pass, 0 skip
+vt-c font.opentype.glyf: 9 pass, 5 skip
+vt-c font.opentype.sfnt: 1 pass, 2 skip
+vt-c input.function_keys: 0 pass, 1 skip
+vt-c input.key.Key: 3 pass, 0 skip
+vt-c input.key: 1 pass, 0 skip
+vt-c input.key_encode.CsiUMods: 1 pass, 0 skip
+vt-c input.key_encode.KittyMods: 1 pass, 0 skip
+vt-c input.key_encode: 103 pass, 0 skip
+vt-c input.key_mods.Mods: 2 pass, 0 skip
+vt-c input.key_mods: 22 pass, 0 skip
+vt-c input.kitty: 1 pass, 0 skip
+vt-c input.mouse_encode: 24 pass, 0 skip
+vt-c input.paste: 17 pass, 0 skip
+vt-c lib.TinyIo: 1 pass, 0 skip
+vt-c lib.allocator: 2 pass, 0 skip
+vt-c lib.enum: 5 pass, 0 skip
+vt-c lib.main: 1 pass, 0 skip
+vt-c lib.packed: 1 pass, 0 skip
+vt-c lib.parse_int: 1 pass, 0 skip
+vt-c lib.struct: 3 pass, 0 skip
+vt-c lib.tinyio: 21 pass, 0 skip
+vt-c lib.types: 1 pass, 0 skip
+vt-c lib.union: 4 pass, 0 skip
+vt-c lib_vt: 1 pass, 0 skip
+vt-c os.string_encoding: 18 pass, 0 skip
+vt-c renderer.size: 6 pass, 0 skip
+vt-c simd.base64: 7 pass, 0 skip
+vt-c simd.codepoint_width: 1 pass, 0 skip
+vt-c simd.index_of: 1 pass, 0 skip
+vt-c simd.main: 1 pass, 0 skip
+vt-c simd.vt: 19 pass, 1 skip
+vt-c terminal.PageList: 296 pass, 0 skip
+vt-c terminal.Parser: 26 pass, 0 skip
+vt-c terminal.Screen: 227 pass, 0 skip
+vt-c terminal.ScreenSet: 2 pass, 0 skip
+vt-c terminal.Selection: 20 pass, 0 skip
+vt-c terminal.SelectionGesture: 35 pass, 0 skip
+vt-c terminal.StringMap: 0 pass, 3 skip
+vt-c terminal.Tabstops: 7 pass, 0 skip
+vt-c terminal.Terminal: 460 pass, 0 skip
+vt-c terminal.UTF8Decoder: 3 pass, 0 skip
+vt-c terminal.apc.glyph.Glossary: 11 pass, 0 skip
+vt-c terminal.apc.glyph.execute: 12 pass, 0 skip
+vt-c terminal.apc.glyph.request: 19 pass, 0 skip
+vt-c terminal.apc.glyph.response: 12 pass, 0 skip
+vt-c terminal.apc.glyph: 1 pass, 0 skip
+vt-c terminal.apc: 22 pass, 0 skip
+vt-c terminal.bitmap_allocator: 25 pass, 0 skip
+vt-c terminal.build_options.Options.Features: 1 pass, 0 skip
+vt-c terminal.build_options: 1 pass, 0 skip
+vt-c terminal.c.allocator: 6 pass, 0 skip
+vt-c terminal.c.build_info: 11 pass, 0 skip
+vt-c terminal.c.cell: 8 pass, 0 skip
+vt-c terminal.c.color: 23 pass, 0 skip
+vt-c terminal.c.color_scheme: 5 pass, 0 skip
+vt-c terminal.c.focus: 4 pass, 0 skip
+vt-c terminal.c.formatter: 14 pass, 0 skip
+vt-c terminal.c.grid_ref: 11 pass, 0 skip
+vt-c terminal.c.grid_ref_tracked: 4 pass, 0 skip
+vt-c terminal.c.io: 11 pass, 0 skip
+vt-c terminal.c.key_encode: 7 pass, 0 skip
+vt-c terminal.c.key_event: 4 pass, 0 skip
+vt-c terminal.c.kitty_graphics: 45 pass, 0 skip
+vt-c terminal.c.main: 1 pass, 0 skip
+vt-c terminal.c.modes: 7 pass, 0 skip
+vt-c terminal.c.mouse_encode: 7 pass, 0 skip
+vt-c terminal.c.mouse_event: 3 pass, 0 skip
+vt-c terminal.c.osc: 5 pass, 0 skip
+vt-c terminal.c.paste: 17 pass, 0 skip
+vt-c terminal.c.render: 61 pass, 0 skip
+vt-c terminal.c.row: 6 pass, 0 skip
+vt-c terminal.c.search: 18 pass, 0 skip
+vt-c terminal.c.selection: 4 pass, 0 skip
+vt-c terminal.c.selection_gesture: 19 pass, 0 skip
+vt-c terminal.c.sgr: 2 pass, 0 skip
+vt-c terminal.c.size_report: 4 pass, 0 skip
+vt-c terminal.c.snapshot: 8 pass, 0 skip
+vt-c terminal.c.style: 2 pass, 0 skip
+vt-c terminal.c.sys: 10 pass, 0 skip
+vt-c terminal.c.terminal: 145 pass, 0 skip
+vt-c terminal.c.types: 7 pass, 0 skip
+vt-c terminal.c.unicode: 8 pass, 0 skip
+vt-c terminal.charsets: 1 pass, 0 skip
+vt-c terminal.clipboard: 1 pass, 0 skip
+vt-c terminal.color.Dynamic: 1 pass, 0 skip
+vt-c terminal.color.Special: 1 pass, 0 skip
+vt-c terminal.color: 27 pass, 0 skip
+vt-c terminal.compress.Page: 4 pass, 0 skip
+vt-c terminal.compress.lz4: 13 pass, 0 skip
+vt-c terminal.compress.lz4_differential: 1 pass, 1 skip
+vt-c terminal.compress: 1 pass, 0 skip
+vt-c terminal.dcs: 9 pass, 1 skip
+vt-c terminal.device_attributes: 7 pass, 0 skip
+vt-c terminal.device_status.Tag: 1 pass, 0 skip
+vt-c terminal.device_status: 3 pass, 0 skip
+vt-c terminal.focus: 2 pass, 0 skip
+vt-c terminal.formatter: 124 pass, 0 skip
+vt-c terminal.fraction: 1 pass, 0 skip
+vt-c terminal.hash_map: 27 pass, 0 skip
+vt-c terminal.kitty.clipboard: 1 pass, 0 skip
+vt-c terminal.kitty.clipboard_command: 19 pass, 0 skip
+vt-c terminal.kitty.clipboard_grants: 8 pass, 0 skip
+vt-c terminal.kitty.clipboard_response: 15 pass, 0 skip
+vt-c terminal.kitty.clipboard_write: 21 pass, 0 skip
+vt-c terminal.kitty.color: 2 pass, 0 skip
+vt-c terminal.kitty.dnd: 1 pass, 0 skip
+vt-c terminal.kitty.dnd_command: 11 pass, 0 skip
+vt-c terminal.kitty.dnd_response: 6 pass, 0 skip
+vt-c terminal.kitty.dnd_test: 26 pass, 0 skip
+vt-c terminal.kitty.graphics: 1 pass, 0 skip
+vt-c terminal.kitty.graphics_animation: 1 pass, 0 skip
+vt-c terminal.kitty.graphics_command: 38 pass, 0 skip
+vt-c terminal.kitty.graphics_exec: 68 pass, 0 skip
+vt-c terminal.kitty.graphics_image: 30 pass, 10 skip
+vt-c terminal.kitty.graphics_pixel: 6 pass, 0 skip
+vt-c terminal.kitty.graphics_storage: 76 pass, 0 skip
+vt-c terminal.kitty.graphics_unicode: 6 pass, 0 skip
+vt-c terminal.kitty.key.FlagStack: 1 pass, 0 skip
+vt-c terminal.kitty.key.Flags: 1 pass, 0 skip
+vt-c terminal.kitty.key: 3 pass, 0 skip
+vt-c terminal.kitty.windows: 6 pass, 0 skip
+vt-c terminal.kitty: 1 pass, 0 skip
+vt-c terminal.main: 1 pass, 0 skip
+vt-c terminal.mem: 3 pass, 1 skip
+vt-c terminal.modes.ModeState: 1 pass, 0 skip
+vt-c terminal.modes.ModeTag: 1 pass, 0 skip
+vt-c terminal.modes: 17 pass, 0 skip
+vt-c terminal.mouse.Shape: 0 pass, 1 skip
+vt-c terminal.mouse: 2 pass, 0 skip
+vt-c terminal.osc.Command.ProgressReport: 0 pass, 1 skip
+vt-c terminal.osc.encoding: 1 pass, 0 skip
+vt-c terminal.osc.kitty_metadata: 2 pass, 0 skip
+vt-c terminal.osc.parsers.change_window_icon: 1 pass, 0 skip
+vt-c terminal.osc.parsers.change_window_title: 7 pass, 0 skip
+vt-c terminal.osc.parsers.clipboard_operation: 5 pass, 0 skip
+vt-c terminal.osc.parsers.color: 13 pass, 0 skip
+vt-c terminal.osc.parsers.hierarchical_context: 20 pass, 0 skip
+vt-c terminal.osc.parsers.hyperlink: 8 pass, 0 skip
+vt-c terminal.osc.parsers.iterm2: 18 pass, 1 skip
+vt-c terminal.osc.parsers.kitty_clipboard_protocol: 27 pass, 0 skip
+vt-c terminal.osc.parsers.kitty_color: 5 pass, 0 skip
+vt-c terminal.osc.parsers.kitty_desktop_notification: 58 pass, 0 skip
+vt-c terminal.osc.parsers.kitty_dnd_protocol: 5 pass, 0 skip
+vt-c terminal.osc.parsers.kitty_text_sizing: 9 pass, 0 skip
+vt-c terminal.osc.parsers.mouse_shape: 1 pass, 0 skip
+vt-c terminal.osc.parsers.osc9: 62 pass, 0 skip
+vt-c terminal.osc.parsers.program_status: 17 pass, 0 skip
+vt-c terminal.osc.parsers.report_pwd: 2 pass, 0 skip
+vt-c terminal.osc.parsers.rxvt_extension: 1 pass, 0 skip
+vt-c terminal.osc.parsers.semantic_prompt: 65 pass, 0 skip
+vt-c terminal.osc.parsers.unknown: 13 pass, 0 skip
+vt-c terminal.osc.parsers: 1 pass, 0 skip
+vt-c terminal.osc: 7 pass, 0 skip
+vt-c terminal.page: 53 pass, 0 skip
+vt-c terminal.parse_table: 4 pass, 0 skip
+vt-c terminal.paste: 1 pass, 0 skip
+vt-c terminal.ref_counted_set: 2 pass, 0 skip
+vt-c terminal.render: 61 pass, 0 skip
+vt-c terminal.search.active: 2 pass, 0 skip
+vt-c terminal.search.pagelist: 10 pass, 0 skip
+vt-c terminal.search.screen: 24 pass, 0 skip
+vt-c terminal.search.sliding_window: 26 pass, 0 skip
+vt-c terminal.search.terminal: 7 pass, 0 skip
+vt-c terminal.search.viewport: 6 pass, 0 skip
+vt-c terminal.search: 1 pass, 0 skip
+vt-c terminal.sgr: 31 pass, 0 skip
+vt-c terminal.size: 5 pass, 0 skip
+vt-c terminal.size_report: 6 pass, 0 skip
+vt-c terminal.snapshot.checkpoint: 4 pass, 0 skip
+vt-c terminal.snapshot.continuation: 6 pass, 0 skip
+vt-c terminal.snapshot.envelope: 3 pass, 0 skip
+vt-c terminal.snapshot.grid: 13 pass, 0 skip
+vt-c terminal.snapshot.history: 5 pass, 0 skip
+vt-c terminal.snapshot.hyperlink: 8 pass, 0 skip
+vt-c terminal.snapshot.io: 1 pass, 0 skip
+vt-c terminal.snapshot.kitty: 23 pass, 0 skip
+vt-c terminal.snapshot.main: 1 pass, 0 skip
+vt-c terminal.snapshot.page: 20 pass, 0 skip
+vt-c terminal.snapshot.record: 11 pass, 0 skip
+vt-c terminal.snapshot.screen: 23 pass, 0 skip
+vt-c terminal.snapshot.snapshot: 19 pass, 0 skip
+vt-c terminal.snapshot.style: 7 pass, 0 skip
+vt-c terminal.snapshot.terminal: 12 pass, 0 skip
+vt-c terminal.stream: 92 pass, 0 skip
+vt-c terminal.stream_continuation: 11 pass, 0 skip
+vt-c terminal.stream_terminal: 148 pass, 0 skip
+vt-c terminal.style: 38 pass, 0 skip
+vt-c terminal.sys: 1 pass, 0 skip
+vt-c terminal.x11_color: 2 pass, 0 skip
+vt-c terminal.xt_checksum: 12 pass, 0 skip
+vt-c terminfo.Source: 2 pass, 0 skip
+vt-c terminfo.ghostty: 1 pass, 0 skip
+vt-c terminfo.main: 1 pass, 0 skip
+vt-c tripwire: 4 pass, 0 skip
+vt-c unicode.grapheme: 7 pass, 0 skip
+vt-c unicode.main: 2 pass, 0 skip

@@ -168,6 +168,8 @@ test to pass.
   (`uuid-zig`, `zig-toml`, `zig-string`, `zmath`, `mvzr`, `zig-args`,
   `zig-clap`, `zalgebra`) under
   `badc --zig-test -O --zig-mode=release-safe --verify-ssa`.
+* [demos/ghostty](../demos/ghostty/): the terminal core of Ghostty 1.4.0 with its
+  unit tests, in Zig and C.
 * [demos/fortran](../demos/fortran/): Reference BLAS with the Netlib BLAS
   tests, a part of Reference LAPACK with its drivers and a C caller, MINPACK,
   FFTPACK and QUADPACK with their examples and tests, built into archives

@@ -437,6 +437,15 @@ checks their results against `zig/expected/<host>.txt`. With
 same manifest. See [`zig/README.md`](./zig/README.md) for both suites
 and the builds of the Zig compiler itself.
 
+## ghostty/
+
+The terminal core of [Ghostty](https://github.com/ghostty-org/ghostty) 1.4.0,
+a terminal emulator in Zig. The Zig frontend builds and runs the generators of
+its Unicode tables, compiles its C library, and builds the core with its C
+interface; the smoke runs its 3752 unit tests in Debug mode and compares them
+by source file with `ghostty/expected/<host>.txt`. See
+[`ghostty/README.md`](./ghostty/README.md).
+
 ## fortran/
 
 Five Fortran libraries through the Fortran frontend (`--features fortran`), each

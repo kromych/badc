@@ -735,7 +735,8 @@ build with `-j1 --target=linux-aarch64 -O -Istage1 -c` peaked at
 The gating demos are `GATING_DEMOS` in the script, with the reason for each.
 At this commit they are OpenSSL on Linux, one configuration per
 architecture alternating between runs (`OPENSSL_ASSIGNMENTS`), the
-Modula-2, Hare, C3, Zig, Fortran, and Rust frontends' suites, Tcl, edk2, SymCrypt,
+Modula-2, Hare, C3, Zig, Fortran, and Rust frontends' suites, Ghostty's terminal core,
+Tcl, edk2, SymCrypt,
 QEMU at `-O0` and at `-O`, BearSSL, SQLite, Lua, miniz, Monocypher, stb, TweetNaCl,
 QuickJS, raylib, curl, libmill, libdill, coroutines, nasm, DOOM, bzip2, kissfft,
 gui_hello, nt_loader, System Informer, the demo kernel, TinyCC, chibicc,

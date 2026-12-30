@@ -439,6 +439,14 @@ demos/rust/*
 !demos/rust/Cargo.lock
 !demos/rust/app/
 !demos/rust/expected/
+# ghostty -- the terminal emulator's sources and packages fetched by
+# `demos/ghostty/setup.py` into `src/`; only the runner scripts, the README,
+# and the expected lists are committed.
+demos/ghostty/*
+!demos/ghostty/setup.py
+!demos/ghostty/smoke.py
+!demos/ghostty/README.md
+!demos/ghostty/expected/
 # fortran -- upstream Reference BLAS/LAPACK, MINPACK, FFTPACK, and QUADPACK.
 # `setup.py` clones the upstream repos under `src/` and `smoke.py` builds into
 # `build/`; only the runner scripts and README are committed.

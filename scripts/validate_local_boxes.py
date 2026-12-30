@@ -116,6 +116,7 @@ def kernel_release() -> str:
 ALL = frozenset({"linux", "windows", "macos"})
 POSIX = frozenset({"linux", "macos"})
 LINUX = frozenset({"linux"})
+MACOS = frozenset({"macos"})
 WINDOWS = frozenset({"windows"})
 
 # Demos to run at a time per lane. Several drive their own thread pool
@@ -163,6 +164,9 @@ GATING_DEMOS = (
     ("demos/zig/smoke.py", ALL),
     ("demos/fortran/smoke.py", ALL),
     ("demos/rust/smoke.py", ALL),
+    # Ghostty's terminal core with its C library, built at -O with
+    # --verify-ssa in Debug mode, and its 3752 unit tests.
+    ("demos/ghostty/smoke.py", MACOS),
     # The only demo that drives ./configure + make and replays the
     # Makefile's own compile lines through badc, and the only one
     # running an upstream suite (tests/all.tcl) against a zero-failure
@@ -1204,7 +1208,8 @@ def self_test() -> int:
         assert openssl not in demo_command(box, DEMO_JOBS, "python3"), box.kind
     # A frontend demo runs the badc the lane builds with the frontends.
     for d in ("demos/modula2/smoke.py", "demos/hare/smoke.py", "demos/c3/frontend_smoke.py",
-              "demos/zig/smoke.py", "demos/fortran/smoke.py", "demos/rust/smoke.py"):
+              "demos/zig/smoke.py", "demos/fortran/smoke.py", "demos/rust/smoke.py",
+              "demos/ghostty/smoke.py"):
         assert run_demos.DEMO_ENV[d].items() >= run_demos.FRONTENDS.items(), d
     # Every lane builds the libgm2 helpers the Modula-2 smoke links.
     assert run_demos.DEMO_ENV["demos/modula2/smoke.py"]["BADC_M2_REQUIRE_LIBGM2"] == "1"

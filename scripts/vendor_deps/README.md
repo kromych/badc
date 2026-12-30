@@ -7,7 +7,7 @@ Demos that pull a third-party library (`miniz`, `kissfft`,
 `symcrypt`, `systeminformer`, `coroutines`, `libdill`, `libmill`,
 `harec`, `qbe`, `hare`, `c3c`, `gm2-suite`, `ack-m2`, `gm2-mc`, `gm2-libgm2`, `fcvs`, `f2c`, the
 `demos/fortran` libraries, the `demos/zig`
-libraries and Zig itself, and `csmith` for
+libraries and Zig itself, `ghostty` with its packages, and `csmith` for
 the fuzzer)
 fetch the upstream
 archive on first use. CI hitting the upstream hosts directly
@@ -78,6 +78,9 @@ project's identifier for the release:
 | c3c        | github c3lang/c3c commit (`master` or a release tag) | git |
 | zig        | github ziglang/zig release commit archive | git           |
 | zig libraries | github commit archives, `demos/zig/setup.py` | git        |
+| zig-0.17.1 | as `zig`, for `demos/zig/fixpoint.py` and `demos/ghostty` | git |
+| ghostty    | github ghostty-org/ghostty release commit archive | git     |
+| ghostty-*  | the packages of Ghostty's terminal core, deps.files.ghostty.org | git, zig-package |
 | kconfig-*  | `/boot/config` of a pinned cloud image  | file-sha256     |
 
 The full sha is recorded in `manifest.json` and in each

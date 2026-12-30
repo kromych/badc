@@ -103,6 +103,9 @@ The generators:
                 read at offsets that vary, by elements and by bytes; loops with
                 small counts, `continue`, and checks that end in `longjmp`, in one
                 another
+  tables        local objects with constant initializers, which are read by index
+                and by pointer, copied, chosen between, and in some functions
+                written, given to others, or compared with those of the caller
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -3270,6 +3273,117 @@ def gen_positions(rnd):
     return Case({"main.c": src.replace("        U a = ns[i % 6], b = ns[i / 6];\n", "") + '        printf("%llu\\n", left);\n    }\n    return 0;\n}\n'}, ["-O1"] + SANITIZE)
 
 
+# --- tables ------------------------------------------------------------------
+
+TABLES = """#include <stdio.h>
+#include <string.h>
+typedef unsigned long long U;
+struct pair { short key; long long value; const char *name; };
+static const void *seen;
+__attribute__((noinline)) static U total(const void *p, U size) { U h = 7; for (U i = 0; i < size; i++) h = h * 31 + ((const unsigned char *)p)[i]; return h; }
+__attribute__((noinline)) static int is_other(const void *p, const void *q) { return p != q; }
+static int apart(const void *outer, int n, U at) { const int t[3] = { 1, 2, 3 }; if (outer == (const void *)t) return 7; return n ? apart(t, n - 1, at) : t[at % 3]; }
+struct row { int at[6]; };
+__attribute__((noinline)) static void set(void *p, U at, int to) { ((unsigned char *)p)[at] = (unsigned char)to; }
+"""
+
+
+def gen_tables(rnd):
+    src, calls = TABLES, ""
+    for k in range(rnd.randrange(3, 6)):
+        serial, tables = itertools.count(), []
+        # Each table: its name, the type of an element, how many, whether it may be written.
+        body = ""
+
+        def declare(pad):
+            nonlocal body
+            j, t = next(serial), rnd.choice(["int", "int", "unsigned char", "short", "U", "double", "struct pair", "char", "struct row"])
+            n, is_const = rnd.randrange(2, 20), rnd.random() < 0.6
+            given = n if t == "struct pair" or rnd.random() < 0.7 else rnd.randrange(1, n + 1)
+            if t == "struct row":
+                body += f"{pad}{'const ' if is_const else ''}struct row t{j} = {row()};\n"
+                tables.append((f"t{j}", t, 6, is_const))
+                return
+            if t == "char":
+                items = '"' + "".join(rnd.choice("0123456789abcdef") for _ in range(n - 1)) + '"'
+            elif t == "struct pair":
+                items = "{ " + ", ".join(f'{{ {rnd.randrange(9)}, {rnd.randrange(99)}, "{rnd.choice("xyz") * rnd.randrange(1, 4)}" }}' for _ in range(given)) + " }"
+            else:
+                items = "{ " + ", ".join(str(rnd.randrange(100)) for _ in range(given)) + " }"
+            body += f"{pad}{'const ' if is_const else ''}{t} t{j}[{n}] = {items};\n"
+            tables.append((f"t{j}", t, n, is_const))
+
+        def row():
+            return "{ { " + ", ".join(str(rnd.randrange(100)) for _ in range(6)) + " } }"
+
+        def at(n):
+            return rnd.choice([f"(a + {rnd.randrange(9)}) % {n}", f"b % {n}", f"h % {n}", str(rnd.randrange(n)), f"i % {n}"])
+
+        def read():
+            name, t, n, _ = rnd.choice(tables)
+            if t == "struct pair":
+                return rnd.choice([f"(U){name}[{at(n)}].value", f"(U){name}[{at(n)}].key", f"(U){name}[{at(n)}].name[0]"])
+            return f"(U){name}{'.at' if t == 'struct row' else ''}[{at(n)}]"
+
+        def statement(pad, depth):
+            nonlocal body
+            name, t, n, is_const = rnd.choice(tables)
+            j, shape = next(serial), rnd.randrange(16)
+            plain = t not in ("struct pair", "struct row")
+            start = f"{name}.at" if t == "struct row" else name
+            if shape <= 4:
+                body += f"{pad}h = h * 31 + {read()};\n"
+            elif shape == 5 and plain:
+                body += f"{pad}for (const {t} *p = {name}, *e = {name} + {rnd.randrange(1, n + 1)}; p != e; p++) {{ if ((U)*p == b) break; h = h * 3 + (U)*p; }}\n"
+            elif shape == 6 and plain:
+                body += f"{pad}{{ {t} c[{n}]; memcpy(c, {name}, sizeof c); {rnd.choice(['', f'c[{at(n)}] = 3;'])} h ^= (U)c[{at(n)}]; }}\n"
+            elif shape == 7 and plain:
+                same = [x for x in tables if x[1] == t]
+                other = rnd.choice(same)
+                body += f"{pad}{{ const {t} *q = {rnd.choice(['a', 'h', 'b'])} % 3 ? {name} : {other[0]}; h += (U)q[{at(min(n, other[2]))}]; }}\n"
+            elif shape == 8 and plain:
+                body += f"{pad}h = h * 5 + total({name}, sizeof {name});\n"
+            elif shape == 9 and not is_const and plain:
+                body += f"{pad}{rnd.choice([f'if (a % 3 == {rnd.randrange(3)}) ', ''])}{name}[{at(n)}] = {rnd.randrange(50)};\n"
+            elif shape == 10 and not is_const and t in ("unsigned char", "char"):
+                body += f"{pad}set({name}, {at(n)}, {rnd.randrange(1, 50)});\n"
+            elif shape == 9 and not is_const and t == "struct row":
+                body += f"{pad}{rnd.choice([f'if (a % 3 == {rnd.randrange(3)}) ', ''])}{name} = (struct row){row()};\n"
+            elif shape == 10 and t == "struct row":
+                body += f"{pad}{{ struct row c = {name}; {rnd.choice(['', f'c.at[{at(n)}] = 3;'])} h ^= (U)c.at[{at(n)}]; }}\n"
+            elif shape == 9:
+                body += f"{pad}h = h * 3 + (U)apart(0, {rnd.randrange(3)}, a);\n"
+            elif shape == 11:
+                body += f"{pad}h = h * 2 + (seen == (const void *){start});\n{pad}seen = {start};\n"
+            elif shape == 12:
+                body += f"{pad}h = h * 2 + is_other({start}, outer);\n"
+            elif shape == 13:
+                body += f"{pad}if (n) h += f{k}({start}, a + 1, b, n - 1);\n"
+            elif depth and shape == 14:
+                body += f"{pad}for (U i = 0; i < {rnd.randrange(2, 7)}; i++) {{\n"
+                if rnd.random() < 0.5:
+                    declare(pad + "    ")
+                    inner = tables[-1]
+                else:
+                    inner = None
+                for _ in range(rnd.randrange(1, 4)):
+                    statement(pad + "    ", depth - 1)
+                body += f"{pad}}}\n"
+                if inner:
+                    tables.remove(inner)
+            else:
+                body += f"{pad}h = h * 7 + {read()} + (a < {read()});\n"
+
+        for _ in range(rnd.randrange(1, 4)):
+            declare("    ")
+        for _ in range(rnd.randrange(3, 9)):
+            statement("    ", 2)
+        src += f"__attribute__((noinline)) static U f{k}(const void *outer, U a, U b, int n) {{\n    U h = {k}, i = b;\n    if (outer == (const void *)&h) h++;\n{body}    return h + i;\n}}\n"
+        calls += f'        printf("%llu ", f{k}(0, ns[i % 6], ns[i / 6], i % 3));\n        seen = 0;\n'
+    src += f"int main(void) {{\n    static volatile U ns[] = {{ 0, 1, 2, 5, 48, 1000 }};\n    for (volatile int i = 0; i < 36; i++) {{\n{calls}        printf(\"\\n\");\n    }}\n    return 0;\n}}\n"
+    return Case({"main.c": src}, ["-O1"] + SANITIZE)
+
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -3455,6 +3569,7 @@ GENERATORS = {
     "repeats": gen_repeats,
     "orders": gen_orders,
     "positions": gen_positions,
+    "tables": gen_tables,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }

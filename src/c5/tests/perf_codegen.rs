@@ -7973,6 +7973,51 @@ long count(const char *p, int n) {\n\
     m.finish();
 }
 
+/// A table that a function only reads is its initializer: no copy, no frame. One that is
+/// written, or whose address another function gets, is an object of the call.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_table_of_constants_is_read_where_its_initializer_is() {
+    const SRC: &str = "\
+int number(int i) { const int t[] = {1,20,3,4,5,6,7,8,9,10,11,12,13,14,15,16}; return t[i]; }\n\
+char digit(int i) { const char d[] = \"0123456789abcdef\"; return d[i & 15]; }\n\
+long copied(int i) { const struct { long a[6]; } k = {{1,2,3,4,5,6}}; __typeof__(k) c = k; return c.a[i]; }\n\
+static int get(const int *t, int i) { return t[i]; }\n\
+int helped(int i) { const int t[] = {1,20,3,4,5,6,7,8,9,10,11,12}; return get(t, i); }\n\
+int written(int i, int j) { int t[] = {1,20,3,4,5,6,7,8,9,10,11,12}; t[i] = 0; return t[j]; }\n\
+int use(const int *);\n\
+int given(int i) { const int t[] = {1,20,3,4,5,6,7,8,9,10,11,12}; return use(t) + t[i]; }\n\
+int compared(const int *p, int i) { const int t[] = {1,2,3,4,5,6,7,8}; return p == t ? 0 : t[i]; }\n\
+int watched(int i) { const volatile int t[] = {1,2,3,4,5,6,7,8}; return t[i]; }\n";
+    // The A64 stores: the loads-and-stores group with the load bit clear, but for the loads
+    // that extend the sign.
+    let extends = |w: u32| w & 0x3E80_0000 == 0x3880_0000;
+    let store = |w: u32| w & 0x0A40_0000 == 0x0800_0000 && !extends(w);
+    let mut m = Misses::default();
+    for (name, is_data) in [
+        ("number", true),
+        ("digit", true),
+        ("copied", true),
+        ("helped", true),
+        ("written", false),
+        ("given", false),
+        ("compared", false),
+        ("watched", false),
+    ] {
+        let ws = a64(SRC, name);
+        m.expect(!ws.iter().any(|&w| store(w)) == is_data, || {
+            format!("aarch64 {name}: {ws:08x?}")
+        });
+        let insns = x64(SRC, name);
+        // Padding follows the return.
+        let len = insns.iter().take_while(|i| i.op != 0xC3).count();
+        m.expect((len <= 4) == is_data, || {
+            format!("x86-64 {name}: {insns:x?}")
+        });
+    }
+    m.finish();
+}
+
 /// A branch on `islessgreater` reads the `fcmp` flags with two `b.cond`,
 /// one for each condition that takes it: no `cset` / `csinc` and no `cbz`.
 #[cfg(all(badc_aarch64, feature = "optimizer"))]
@@ -10417,7 +10462,7 @@ fn a64_single_save(w: u32) -> bool {
 
 const COPIES: &str = "typedef struct { long v; long tag; } Value;\n\
     void push_value(Value **psp, const Value *src) { Value *sp = *psp; *sp = *src; *psp = sp + 1; }\n\
-    long arr(int k) { long a[4] = {1,2,3,4}; return a[k & 3]; }\n\
+    long arr(int k) { long a[4] = {1,2,3,4}; a[k & 1] = k; return a[k & 3]; }\n\
     struct big { char x[1000]; };\n\
     void copy_big(struct big *d, const struct big *s) { *d = *s; }\n";
 

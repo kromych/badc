@@ -680,6 +680,12 @@ fn free_from_each(
     }
 }
 
+/// The reads of objects that only have constant data go to the data.
+fn read_constant_objects(cx: &mut Cx<'_>, funcs: &mut Funcs) {
+    let constant = passes::const_global_fold::constant_ranges(cx.program);
+    free_from_each(cx, funcs, |f| passes::constant_objects::run(f, &constant));
+}
+
 /// Full unrolling of the functions that `is` names once their tests are
 /// folded, and the split of the objects that the copies subscript.
 fn expand_loops(
@@ -953,6 +959,13 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |cx, funcs| passes::const_math::run(funcs, cx.program),
     },
+    // Local tables of constants are their initializers, ahead of the
+    // unroller, whose subscripts then select constants.
+    Pass {
+        name: "passes::constant_objects::run",
+        when: walked,
+        run: read_constant_objects,
+    },
     // Unroll constant-trip loops after mem2reg (the loop-carried
     // values are phis by then) and before the inliner, so a helper
     // whose body was a short loop becomes a single-block inline
@@ -1185,6 +1198,12 @@ pub(crate) static O: &[Pass] = &[
         run: |_, funcs| {
             super::pool::for_each_mut(funcs, passes::result_in_place::make_copies);
         },
+    },
+    // A table that a helper took the address of, once that is inlined.
+    Pass {
+        name: "passes::constant_objects::run inlined",
+        when: walked,
+        run: read_constant_objects,
     },
     // Split address-taken local aggregates into per-field slots and
     // re-run mem2reg to promote them to SSA values, in every function

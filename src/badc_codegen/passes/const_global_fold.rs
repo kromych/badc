@@ -407,7 +407,7 @@ fn apply(func: &mut FunctionSsa, folds: &mut [(ValueId, Folded)]) -> bool {
 /// placeholder for an extern symbol rather than an offset into this
 /// unit's data. `extern_imm_data_refs` is the emitter's own record of
 /// which `ImmData` instructions the linker retargets.
-fn extern_imm_data(func: &FunctionSsa) -> BTreeSet<u32> {
+pub(super) fn extern_imm_data(func: &FunctionSsa) -> BTreeSet<u32> {
     func.extern_imm_data_refs.iter().map(|&(i, _)| i).collect()
 }
 

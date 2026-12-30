@@ -25,10 +25,12 @@ Each archive holds the executable, `README.md`, and `LICENSE`; those of `badr` a
 `badx` also have `badr_cargo.py`, which [builds Cargo packages](../src/rust/README.md#use).
 The all-language driver is called `badx` starting in 0.6.1 and `badc-x` in 0.6.0. The
 headers, the C runtime, and the libraries of the other languages are built into the
-binary; only Hare's standard library comes from its own tree. A release also carries `SHA256SUMS`, and every archive and
-binary has a build-provenance attestation that ties it to the release
-workflow's run: `gh attestation verify <file> --repo kromych/badc` checks
-it.
+binary; only Hare's standard library comes from its own tree.
+
+The binaries run on Linux with glibc 2.34 or later (RHEL 9, Debian 12, Ubuntu 22.04),
+on macOS 11 or later, and on Windows 10 or later. A release also carries `SHA256SUMS`,
+and every archive and binary has a build-provenance attestation that ties it to the
+release workflow's run: `gh attestation verify <file> --repo kromych/badc` checks it.
 
 With Rust installed, build from a clone or from crates.io:
 

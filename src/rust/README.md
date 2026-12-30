@@ -120,6 +120,10 @@ conflicts with a borrow that is still needed is an error.
 - **Declarations** (`lifetimes.rs`, `declared.rs`, `implied.rs`): elision, default
   bounds of objects, and what a well-formed type implies. Whoever relies on a
   well-formed type has it demanded.
+- **Bounds**: the type check finds that a bound holds, and this check finds for which
+  lifetimes: it looks for the impl or the stated bound that is the reason
+  (`borrows/bounds.rs`). A bound for which it finds none is an error, not a bound for
+  all lifetimes.
 - **Bodies**: `flow/` makes a graph of the points of a body with its accesses, ends,
   and drops. Each value that goes somewhere adds flows between lifetimes: the longer
   one has to outlive the shorter one.
@@ -182,6 +186,8 @@ badc accepts:
 - a bound on a projection as a bound on the type that it is equal to;
 - an alignment for an enum without variants;
 - a cast from a pointer to a struct that ends in an object to a pointer to the object;
+- a generic associated type of an impl that does not repeat the where clause of the trait;
+- a call of an `Fn` through any number of references, such as `f()` for `f: &&mut F`;
 - a name in a format string whose accents are characters of their own, as in all other places.
 
 badc rejects:

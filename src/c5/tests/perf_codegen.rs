@@ -12,6 +12,7 @@ use super::codegen::{
     elf_func_value, function_bytes, function_words, optimized_function_full_pool,
 };
 use crate::Target;
+use crate::badc_codegen::ssa::reg_alloc::with_default_registers;
 use crate::badc_codegen::ssa::thread_state;
 use std::collections::BTreeSet;
 
@@ -13879,7 +13880,8 @@ void within_table(const double *x) {\n\
             ("own_element", false),
             ("within_table", false),
         ] {
-            let dump = ssa_dump_for(SRC, name, target, true);
+            // The vectors take more registers than a capped bank has.
+            let dump = with_default_registers(|| ssa_dump_for(SRC, name, target, true));
             assert_eq!(dump.contains("kind=V"), vector, "{target:?}\n{dump}");
         }
     }

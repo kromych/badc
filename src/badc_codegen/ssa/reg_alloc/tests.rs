@@ -4310,10 +4310,10 @@ fn a_fused_comparison_opens_no_callee_saved_register() {
             ],
         )
     };
-    let fused = allocate(&build(false), target);
+    let fused = with_default_registers(|| allocate(&build(false), target));
     assert!(fused.selection.branch_fused[live as usize]);
     assert_eq!((fused.gpr_used.len(), fused.spill_count), (0, 0));
-    let stored = allocate(&build(true), target);
+    let stored = with_default_registers(|| allocate(&build(true), target));
     assert!(!stored.selection.branch_fused[live as usize]);
     assert_eq!(stored.gpr_used.len(), 1, "{:?}", stored.places);
 }

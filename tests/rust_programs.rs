@@ -221,8 +221,12 @@ fn first_error(messages: &str, source: &Path) -> Option<String> {
         return Some(rest.replacen(": error:", "", 1));
     }
     let message = first.split_once(": ")?.1;
-    let place = lines.find_map(|l| l.trim_start().strip_prefix("--> "))?;
-    Some(format!("{} {message}", place.strip_prefix(&source)?))
+    let mut own = lines.take_while(|l| !l.starts_with("error"));
+    match own.find_map(|l| l.trim_start().strip_prefix("--> ")) {
+        Some(place) => Some(format!("{} {message}", place.strip_prefix(&source)?)),
+        // It is about the crate as a whole.
+        None => Some(format!("- {message}")),
+    }
 }
 
 /// All errors with a place in the source, in the same form.

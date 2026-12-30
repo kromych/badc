@@ -173,6 +173,12 @@ impl Solver<'_> {
         at < self.universal || self.own.contains(&at)
     }
 
+    /// Whether the lifetime was made after those of the body. One that is an error in a declaration
+    /// is new wherever it is looked at, and nothing flows to it.
+    fn is_new(&self, life: Life) -> bool {
+        life.index() as u32 >= self.own.end
+    }
+
     /// The number of a lifetime among those that the body can have.
     pub fn number(&self, life: Life) -> u32 {
         let at = life.index() as u32;
@@ -813,7 +819,7 @@ impl Borrows<'_, '_> {
                 false => self.positions_of_drop(of.ty),
             };
             for (life, i) in needs {
-                if life.is_bound() {
+                if life.is_bound() || solver.is_new(life) {
                     continue;
                 }
                 let number = solver.number(life);

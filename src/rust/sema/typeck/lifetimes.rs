@@ -91,6 +91,17 @@ pub(crate) struct Demands {
 }
 
 impl Demands {
+    /// Adds a bound, unless it has a lifetime that is an error: that says nothing.
+    fn add(&mut self, bound: Outlives) {
+        let longer = match &bound.longer {
+            Longer::Lifetime(l) => core::slice::from_ref(l),
+            Longer::Type(t) => &t.lts[..],
+        };
+        if bound.shorter != Lt::Error && !longer.contains(&Lt::Error) {
+            self.outlives.push(bound);
+        }
+    }
+
     /// All until now are of what is around the declaration.
     pub fn end_outer(&mut self) {
         self.outer = (self.preds.len(), self.outlives.len());
@@ -1350,7 +1361,7 @@ impl Lower<'_> {
             let shorter = n.here(shorter);
             let lts = lts.into();
             let longer = Longer::Type(LtTy { ty, lts });
-            n.demands.outlives.push(Outlives {
+            n.demands.add(Outlives {
                 longer,
                 shorter,
                 span: l.span,
@@ -1392,7 +1403,7 @@ impl Lower<'_> {
             for l in bounds {
                 let shorter = n.written(l, &mut self.sema.tys);
                 let (longer, shorter) = (n.here(longer), n.here(shorter));
-                n.demands.outlives.push(Outlives {
+                n.demands.add(Outlives {
                     longer: Longer::Lifetime(longer),
                     shorter,
                     span: l.span,

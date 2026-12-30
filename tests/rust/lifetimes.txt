@@ -3495,3 +3495,88 @@ fn main() {
 2 abc
 de
 5
+== a function whose result has a lifetime that nothing declares is used
+fn words(of: impl Iterator<Item = &'a str> + 'a) -> impl Iterator<Item = &'a str> + 'a {
+    of
+}
+fn some(of: impl Iterator<Item = &'a str> + 'a) -> Option<impl Iterator<Item = &'a str> + 'a> {
+    Some(of)
+}
+
+fn main() {
+    for word in words("a b".split(' ')) {
+        println!("{word}");
+    }
+    println!("{}", some("a b".split(' ')).is_none());
+}
+-- errors
+1:36 use of undeclared lifetime name `'a`
+4:35 use of undeclared lifetime name `'a`
+== the lifetime of an object type that a bound with a lifetime of the trait tells
+use std::fmt::Debug;
+
+trait Tied<'a> {}
+impl<'a> Tied<'a> for dyn Debug + 'a {}
+trait Lends<'a, 'b> {
+    type Of<T: Tied<'a> + 'a + ?Sized>: Default;
+}
+impl<'a> Lends<'a, 'static> for u8 {
+    type Of<T: Tied<'a> + 'a + ?Sized> = u16;
+}
+
+fn sum<'a>(of: <u8 as Lends<'a, 'static>>::Of<dyn Debug>, with: &'a u16) -> u16 {
+    of + with
+}
+
+fn main() {
+    println!("{}", sum(1, &2));
+}
+-- prints
+3
+== a bound of an associated type of an associated type is one for its lifetimes
+trait Keep<T> {
+    fn keep(&self, value: T);
+}
+
+trait Table {
+    type Rows: Iterator<Item: Iterator<Item: Keep<&'static str>>>;
+}
+
+type Entry<T> = <<<T as Table>::Rows as Iterator>::Item as Iterator>::Item;
+
+fn keep_any<K: for<'a> Keep<&'a str>>(keeper: &K, text: &str) {
+    keeper.keep(text);
+}
+
+fn right<T: Table>(entry: &Entry<T>) {
+    entry.keep("text");
+}
+
+fn wrong<T: Table>(entry: &Entry<T>, text: &str) {
+    keep_any::<Entry<T>>(entry, text);
+}
+
+fn too_short<T: Table>(entry: &Entry<T>, text: &str) {
+    entry.keep(text);
+}
+
+fn main() {}
+-- errors
+20:5 *
+24:5 borrowed data escapes outside of function
+== a function whose result has an undeclared lifetime is called
+trait Outlives<'a>: 'a {}
+impl<'a, T: 'a> Outlives<'a> for T {}
+
+fn made(_: &str) -> impl Outlives<'gone> {}
+
+fn calls() {
+    let number = 1;
+    let other = &number;
+    let _kept = made("text");
+    println!("{other}");
+}
+
+fn main() {}
+-- errors
+4:35 use of undeclared lifetime name `'gone`

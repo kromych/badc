@@ -635,7 +635,10 @@ impl Sema {
                 is_no_main: has_attr(&krate.attrs, "no_main"),
                 edition: krate.edition,
                 limit: krate.limit,
-                allowed_lints: krate.allowed_lints,
+                allowed_lints: match root {
+                    0 => krate.allowed_lints,
+                    _ => krate.allowed_lints.of_dependency(),
+                },
             };
             if !krate.is_for_host && !info.is_no_std {
                 self.has_std = true;

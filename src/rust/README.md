@@ -247,6 +247,7 @@ With the feature `codegen_test` there are aids for work on the checks:
 - **Errors that rustc reports and badc does not.** Among them: most lints. The borrows of
   a `#[thread_local]` static do not end with the thread. Errors in the declarations of a
   dependency are not reported either, but for an impl that the orphan rules forbid.
+  Lints are for the crate that is compiled, and not for its dependencies, as with Cargo.
 - **Library.** `Rc`, `Arc`, and the collections other than `Vec` have no parameter for an
   allocator, which is unstable in std. With `-O`, backtraces do not list calls that were
   inlined.

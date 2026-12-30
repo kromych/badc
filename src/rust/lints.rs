@@ -33,6 +33,13 @@ impl AllowedLints {
         Self(self.0 | 1 << lint as u8)
     }
 
+    /// What the crate allows when another one uses it. As with Cargo, lints are for those who
+    /// change a crate. A constant that is never known is an error for everyone.
+    pub fn of_dependency(self) -> Self {
+        let own = [Lint::BindingsWithVariantName, Lint::OverflowingLiterals];
+        own.into_iter().fold(self, Self::with)
+    }
+
     pub fn has(self, lint: Lint) -> bool {
         self.0 & 1 << lint as u8 != 0
     }

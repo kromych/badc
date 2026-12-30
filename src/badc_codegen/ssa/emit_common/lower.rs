@@ -770,6 +770,7 @@ fn place_entry<B: LowerTarget>(
         });
     }
     b.entry_nops(&mut st.code, entry.nops_before);
+    st.code.begin_function();
     st.pc_to_native[ent_pc] = st.code.len();
     st.func_ent_pcs.push(ent_pc);
     st.func_names.push(func_ssa.name.clone());

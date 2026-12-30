@@ -3574,7 +3574,12 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
             let (frame, exit) = (early.map_or(0, |e| e.frame), early.map(|e| e.exit));
             let ops = super::ssa::cfi::a64_frame_ops(u, frame, exit);
             let (begin, landings) = (u.begin as usize, u.landings.as_slice());
-            (begin, super::ssa::frame_table::Described { ops, landings })
+            let described = super::ssa::frame_table::Described {
+                ops,
+                landings,
+                early: exit,
+            };
+            (begin, described)
         };
         framed.map(of).collect()
     }

@@ -442,6 +442,8 @@ unsafe impl Allocator for A {
 #[inline(never)] fn two(a: D, b: D) -> u32 { tick(); drop(a); tick(); b.0 }
 #[inline(never)] fn call<F: FnOnce(u32) -> bool>(f: F, n: u32) -> bool { tick(); let b = f(n); tick(); b }
 fn some(x: u32, d: D) -> Option<D> { tick(); if x % 2 == 0 { Some(d) } else { None } }
+#[inline(never)] fn stop(n: u32) -> u32 { tick(); if n > 9 { log("."); panic!(); } n }
+#[inline(never)] fn no(n: u32) -> ! { tick(); let d = mk(n); log("."); std::panic::resume_unwind(Box::new(d.0)) }
 struct P { a: D, b: D }
 struct Q { p: P, o: Option<D>, n: u32 }
 fn run(f: fn(u32), x: u32, last: u32, loud: bool) -> (u32, String) {
@@ -471,8 +473,10 @@ class Moves:
     TYPES = {"D": "D", "P": "P", "T": "(D, D)", "B": "Box<P>", "C": "Box<P, A>", "O": "Option<D>",
              "V": "Vec<D, A>", "Q": "Q"}
 
-    def __init__(self, rnd: random.Random):
+    def __init__(self, rnd: random.Random, ends: list[str]):
+        """`ends` are functions that only a panic leaves for some arguments."""
         self.rnd, self.count, self.depth = rnd, 0, 0
+        self.ends = ends
         self.loops: list[str] = []
         # The variables around a loop: another turn needs them.
         self.locked: list[set[str]] = []
@@ -616,7 +620,7 @@ class Moves:
 
     def statement(self, env: dict) -> tuple[str, dict | None]:
         rnd, kind = self.rnd, self.rnd.choice("DDDPTBCCOVQ")
-        way = rnd.randrange(29)
+        way = rnd.randrange(30)
         is_deep = self.depth >= 3
         singles, records = self.whole(env, "D"), self.whole(env, "PT")
         if way <= 4:
@@ -690,6 +694,8 @@ class Moves:
             return "return;", None
         if way == 24 and (options := self.whole(env, "O")):
             return self.filled(env, rnd.choice(options)), env
+        if way == 29 and self.ends:
+            return f"{rnd.choice(self.ends)}(x, {rnd.randrange(5)});", env
         if way >= 27 and (vectors := self.whole(env, "V")):
             return self.changed(env, rnd.choice(vectors)), env
         if way >= 25:
@@ -828,13 +834,33 @@ class Moves:
         return f"match {value} {{\n{arms}\n}}", after
 
 
+def without_end(rnd: random.Random, name: str) -> str:
+    """A function that returns at once for some arguments, and does not return for the others."""
+    test = rnd.choice(["x == 1", "x != 2", "x + n > 3", "n < x", "x == 0 || n == 2"])
+    body = rnd.choice([
+        "loop { i += 1; stop(i); }", "loop { i += 1 + stop(i) % 2; }", "no(i)",
+        "let d = mk(i + 50); loop { i += 1; see(&d); stop(i); }",
+        "let a = [i, x, n, i + 1]; loop { i += 1; stop(i + a[(i % 4) as usize] % 2); }",
+        "loop { if c(x, i) { no(i) } i += 1; }",
+    ])
+    value = rnd.choice(["n", "x + n", "7"])
+    first, second = f"return {value};", f"let mut i = n + 1; i += x;\n{body}"
+    if rnd.random() < 0.5:
+        code = f"if {test} {{ {first} }}\n{second}"
+    else:
+        code = f"if !({test}) {{\n{second}\n}}\n{value}"
+    return f"#[inline(never)] #[allow(unused_mut)] fn {name}(x: u32, n: u32) -> u32 {{\n{code}\n}}"
+
+
 @topic("moves", accepts=leaks)
 def moves(rnd: random.Random) -> Program:
     """values that move between variables, fields, and branches, in loops and out of them, with a
     panic at each call in turn, also in the destructors: which destructors run, and in which order"""
     functions, calls = [], []
+    ends = [f"g{i}" for i in range(rnd.randrange(3))]
+    functions += [without_end(rnd, name) for name in ends]
     for i in range(rnd.randrange(2, 5)):
-        code, _ = Moves(rnd).block({}, 9)
+        code, _ = Moves(rnd, ends).block({}, 9)
         functions.append(f"fn f{i}(x: u32) {{\n{code}\n}}")
         calls.append(f'all("f{i}", f{i});')
     return Whole("\n".join([MOVES, *functions, "fn main() {", *calls, "}", ""]))

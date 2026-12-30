@@ -2609,7 +2609,12 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
             let early = st.early_return_at(u.begin).map(|e| e.exit);
             let ops = super::ssa::cfi::x64_frame_ops(u, early);
             let (begin, landings) = (u.begin as usize, u.landings.as_slice());
-            (begin, super::ssa::frame_table::Described { ops, landings })
+            let described = super::ssa::frame_table::Described {
+                ops,
+                landings,
+                early,
+            };
+            (begin, described)
         };
         framed.map(of).collect()
     }

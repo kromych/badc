@@ -33,6 +33,8 @@ const HEAD: usize = 5;
 pub(crate) struct Described<'a> {
     pub ops: FrameOps,
     pub landings: &'a [Landing],
+    /// Where the return of a test ahead of the frame begins, which is behind the body.
+    pub early: Option<u32>,
 }
 
 /// What a backtrace shows of the functions.
@@ -198,9 +200,11 @@ pub(crate) fn frame_table(
         let rows = &traced.rows[place(begin)..place(end)];
         lines.push((!rows.is_empty()).then(|| bytes.lines(begin, rows, &mut files)));
         is_gap = false;
-        // The first epilogue begins behind the body.
-        let is_epilogue = |op: &(u32, CfiOp)| op.1 == CfiOp::RememberState;
-        let body = f.ops.iter().position(is_epilogue).unwrap_or(f.ops.len());
+        // The first epilogue begins behind the body. One that never returns has none.
+        let is_behind = |op: &(u32, CfiOp)| {
+            op.1 == CfiOp::RememberState || f.early.is_some_and(|early| op.0 >= early)
+        };
+        let body = f.ops.iter().position(is_behind).unwrap_or(f.ops.len());
         let rule = Rule::of(entry, &f.ops[..body]).words();
         debug_assert!(
             f.landings.iter().all(|l| {
@@ -310,6 +314,7 @@ mod tests {
                 Described {
                     ops: ops(),
                     landings,
+                    early: None,
                 },
             )
         };
@@ -364,5 +369,31 @@ mod tests {
         assert!(bytes(files, 0).starts_with(b"\x04b.rs"));
         assert!(bytes(files, 1).starts_with(b"\x04c.rs"));
         assert!(table.len().is_multiple_of(4));
+    }
+
+    /// Returns at 40 where the test ahead of the frame says so, and has no epilogue.
+    #[test]
+    fn the_frame_of_a_body_that_never_returns() {
+        let entry = CfiOp::DefCfa {
+            reg: CfiReg::Num(7),
+            off: 8,
+        };
+        let ops = alloc::vec![
+            (0, CfiOp::StartProc { simple: false }),
+            (10, CfiOp::DefCfaOffset(48)),
+            (40, entry),
+        ];
+        let described = Described {
+            ops,
+            landings: &[],
+            early: Some(40),
+        };
+        let (names, rows, files) = (Vec::new(), &[][..], &[][..]);
+        let nothing = Traced { names, rows, files };
+        let described = BTreeMap::from([(0, described)]);
+        let table = frame_table(64, (7, 8), &[(0, 50)], &described, &nothing);
+        let words: Vec<u32> = (0..table.len() / 4).map(|i| word(&table, i)).collect();
+        assert_eq!(words[..HEAD], [1, 0, 0, 0, 0]);
+        assert_eq!(words[HEAD + 6..], [7, 48]);
     }
 }

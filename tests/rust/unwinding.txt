@@ -1795,3 +1795,63 @@ two calls 2: None, dropped 12
 two calls 1: None, dropped 2411
 a sum 4: Some(14), dropped 11141230
 a sum 3: None, dropped 111330
+== a panic leaves a body that never returns, behind a test that returns ahead of its frame
+use std::cell::Cell;
+use std::hint::black_box;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+
+struct Note<'a>(&'a Cell<u64>, u64);
+impl Drop for Note<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() * 10 + self.1)
+    }
+}
+#[inline(never)]
+fn step(n: u64, log: &Cell<u64>) -> u64 {
+    log.set(log.get() + 1);
+    if n > 5 {
+        resume_unwind(Box::new(n))
+    }
+    n + 2
+}
+/// Goes on until a call panics.
+#[inline(never)]
+fn endless(x: u64, log: &Cell<u64>) -> u64 {
+    if x == 0 {
+        return 7;
+    }
+    let mut n = x;
+    loop {
+        n = step(n, log) + step(n, log) % 2;
+    }
+}
+/// Refuses one value.
+#[inline(never)]
+fn refusing(x: u64) -> u64 {
+    if x == 3 {
+        resume_unwind(Box::new(x))
+    }
+    x * 2
+}
+fn caller(f: &dyn Fn(u64) -> u64, x: u64, log: &Cell<u64>) -> u64 {
+    let _note = Note(log, 9);
+    f(x) + 1
+}
+fn main() {
+    let log = Cell::new(0);
+    let run = |f: &dyn Fn(u64) -> u64, x: u64| {
+        let result = catch_unwind(AssertUnwindSafe(|| caller(f, black_box(x), &log)));
+        let result = result.map_err(|payload| *payload.downcast::<u64>().unwrap());
+        println!("{result:?}, noted {}", log.take());
+    };
+    run(&|x| endless(x, &log), 0);
+    run(&|x| endless(x, &log), 1);
+    run(&refusing, 2);
+    run(&refusing, 3);
+}
+-- wasm lacks unwinding
+-- prints
+Ok(8), noted 9
+Err(6), noted 59
+Ok(5), noted 9
+Err(3), noted 9

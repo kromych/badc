@@ -783,8 +783,14 @@ def gen_calls(rnd):
             body += "    va_end(ap);\n"
             args = ["3"]
         else:
-            sig = f"{rty} callee{j}(" + ", ".join(f"{ty} a{i}" for i, (ty, _) in enumerate(params)) + ")"
+            named = [f"{ty} a{i}" for i, (ty, _) in enumerate(params)]
+            sig = f"{rty} callee{j}(" + ", ".join(named) + ")"
             body = sig + " {\n    unsigned long h = 5;\n"
+            if rnd.random() < 0.2:
+                # Declared without a prototype, so a call passes what it promotes its arguments to.
+                sig = f"{rty} callee{j}()"
+                names = ", ".join(f"a{i}" for i in range(len(params)))
+                body = f"{rty} callee{j}({names}) {'; '.join(named)}; {{\n    unsigned long h = 5;\n"
             for i, (ty, name) in enumerate(params):
                 body += f"    h = h * 131 + ck_{name}(a{i});\n" if name else sum_leaf(f"a{i}", ty, 131)
             args = []
@@ -812,6 +818,7 @@ def gen_calls(rnd):
             "callee.c": f'#include "abi.h"\nunsigned long seen[{count}];\n' + callee,
             "caller.c": '#include "abi.h"\nint main(void) {\n' + layout + caller + "    return 0;\n}\n",
         },
+        ["-std=gnu17"], flags=["-std=gnu17"],
         calls=True,
     )
 

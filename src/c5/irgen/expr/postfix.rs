@@ -355,7 +355,8 @@ impl<'a> Walker<'a> {
     /// Tag each by-value aggregate argument with its host-ABI layout, so the
     /// call site marshals it where the callee reads it (AAPCS64 6.8.2 /
     /// System V 3.2.3). The first `named` arguments classify by `proto`'s
-    /// parameters, or by their own types, which the parser narrowed to them;
+    /// parameters, or by their own types, which the parser narrowed to them,
+    /// and which are all that there is without a prototype (C17 6.5.2.2p6);
     /// an all-integer out-pointer callee takes those by address (`named_by_value` false).
     /// A later argument classifies by its own type, and an aggregate of at most
     /// one eightbyte the general-purpose bank carries rides as a loaded integer.
@@ -374,8 +375,9 @@ impl<'a> Walker<'a> {
                 if !named_by_value {
                     continue;
                 }
-                match proto {
-                    Some(sym) => Some(self.symbols[sym as usize].params()[i]),
+                let declared = proto.and_then(|sym| self.symbols[sym as usize].params().get(i));
+                match declared {
+                    Some(ty) => Some(*ty),
                     None => arg_value_ty(self.ast.expr(args.exprs[i])),
                 }
             } else {

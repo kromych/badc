@@ -785,6 +785,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("fn_ptr_multi_deref.c", 0),
     row("stringize_whitespace.c", 0),
     row("kr_old_style_def.c", 0),
+    row("unprototyped_calls_pass_aggregates.c", 0),
     row("fn_ptr_return_type.c", 0),
     row("fn_ptr_return_via_fn_ptr_var.c", 0),
     row("fn_type_typedef_ptr.c", 0),

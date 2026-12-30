@@ -111,5 +111,7 @@ python3 tests/perf/frontend_bench.py --page .github/pages/performance/frontends.
 
 `--page` measures nothing. It adds the runs in the files of `--add` to the
 data of [badc.dev/performance](https://badc.dev/performance/), where results
-of one commit, suite, and architecture form one run. Publish only runs that
-had the machine to themselves.
+of one commit, suite, and architecture form one run. A run need not have
+every language: the page shows the newest result of each kernel, language,
+and host, and says which badc it is from. Publish only runs that had the
+machine to themselves.

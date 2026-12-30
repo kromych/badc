@@ -4,7 +4,7 @@
 import {
   ANOTHER_RUN, EVERY, LANGUAGES, METRICS, SETS, SHOWS, branchesOf, ciEntries, ciPrograms, commitsOf, compilersOf,
   complete, day, decidedBy, entriesFor, findingsFor, frontendChoices, frontendRuns, headline, isCommit, kindOf,
-  measured, median, number, overview, parseHash, select, shortSha, sourceOf, spreadOf, summarize, times, writeHash,
+  measured, measuredWith, median, number, overview, parseHash, select, shortSha, sourceOf, spreadOf, summarize, times, writeHash,
 } from "./data.js";
 
 const REPOSITORY = "https://github.com/kromych/badc";
@@ -78,7 +78,7 @@ function drawOverview() {
       return el("td", null, button);
     })));
   $("overview").replaceChildren(
-    el("caption", null, "Median time of the kernels as a multiple of the time under the language's own compiler. Below 1\u00d7, the code from badc is faster."),
+    el("caption", null, "Median time of the kernels as a multiple of the time under the language's own compiler. Below 1\u00d7, the code from badc is faster. ", view.measured),
     el("thead", null, head), el("tbody", null, ...rows));
 }
 
@@ -295,6 +295,8 @@ function draw() {
   const { all, shown } = select(sources, selection);
   drawControls(all);
   drawTable(shown);
+  // A row of CI's names its commit in the list of runs.
+  $("measured").textContent = selection.set === "ci" ? "" : measuredWith(shown);
   const { median: middle, slower, faster } = summarize(shown);
   if (shown.length) {
     const { less } = METRICS[selection.metric];
@@ -339,6 +341,7 @@ async function update() {
     if (mine !== current) return;
     drawControls([]);
     drawTable([]);
+    $("measured").textContent = "";
     say(`The measurements did not load: ${error.message}.`, true);
   } finally {
     if (mine === current) $("results").setAttribute("aria-busy", "false");

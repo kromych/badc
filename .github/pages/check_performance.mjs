@@ -95,7 +95,11 @@ function checkData() {
   assert.deepEqual(rows({ against: data.ANOTHER_RUN, other: "1".repeat(12) }).map((r) => [r.language, r.ratio]), [["c", 0.2]]);
   assert.equal(data.spreadOf({ ms: [50, 200, 60] }, "ms"), 2.5);
   assert.equal(data.headline(data.overview(runs)), "The median kernel is faster for C and slower for Zig.");
-  assert.deepEqual([0, 0.0123, 5.678, 123.45, 12345].map(data.number), ["0", "0.0123", "5.68", "123.5", "12,345"]);
+  assert.equal(data.overview(runs).measured, `Measured with badc 1.2.3 (${"2".repeat(12)}) on 2026-01-02; Zig with badc 1.2.3 (${"1".repeat(12)}) on 2026-01-01.`);
+  const row = (language, hostName, taken) => ({ language, hostName, run: { commit: taken.repeat(8), taken, version: taken } });
+  assert.match(data.measuredWith([row("c", "A", "2"), row("c", "B", "2"), row("c3", "A", "1"), row("zig", "A", "2"), row("zig", "B", "1")]), /^Measured with badc 2 .+; Zig on B and C3 with badc 1 .+\.$/);
+  assert.equal(data.measuredWith([]), "");
+  assert.deepEqual([0, 0.0000089, 0.0123, 5.678, 123.45, 12345].map(data.number), ["0", "0.0000089", "0.0123", "5.68", "123.5", "12,345"]);
   assert.equal(data.number(null), "\u2014");
 
   // The published data: every result has rounds of both programs, a source, and a verdict.
@@ -254,7 +258,14 @@ async function checkPage(browser, origin, count) {
   assert.ok((await browser.eval(`document.querySelectorAll("#overview tbody tr").length`)) >= 6);
   assert.match(await browser.eval(status), new RegExp(`^${count} results, median ratio .+ over 10% behind, .+ ahead\\.$`));
   assert.ok(await browser.eval(`document.getElementById("table").getBoundingClientRect().top < 900`), "the table starts on the first screen");
+  const measured = `document.getElementById("measured").textContent`;
+  assert.match(await browser.eval(measured), /^Measured with badc \d.+ on 20.+\.$/);
+  assert.ok((await browser.eval(`document.querySelector("#overview caption").textContent`)).endsWith(await browser.eval(measured)), "the summary names the same runs");
   await browser.shot("start-light");
+
+  // The mark of a time that does not decide leaves the number in its column.
+  const edges = `[...document.querySelectorAll("#rows td.ratio > span:last-child")].map((e) => { const r = document.createRange(); r.selectNodeContents(e.firstChild); return Math.round(r.getBoundingClientRect().right); })`;
+  assert.equal(new Set(await browser.eval(edges)).size, 1, "the ratios end at one line");
 
   // A list narrows the table and goes into the address; the browser's back undoes it.
   assert.ok(await browser.eval(choose("language", "fortran")));
@@ -306,6 +317,7 @@ async function checkPage(browser, origin, count) {
   assert.ok(!browser.requests.some((url) => url.startsWith(CI_DATA)), "the first view asks for no CI data");
   await browser.eval(choose("set", "ci"));
   await browser.until(`${rowsShown} === 6`, "the CI results");
+  assert.equal(await browser.eval(measured), "");
   const sorted = (await browser.eval(cells)).map((row) => [row[0], row[2], row[3], row[6]]);
   assert.deepEqual(sorted.filter((row) => row[1] === "arm-box"), [["cpython microbench", "arm-box", "gcc -O2", "1.50\u00d7"], ["crc32.c", "arm-box", "gcc -O2", "1.30\u00d7"], ["fib.c", "arm-box", "gcc -O2", "0.80\u00d7"]]);
   await browser.eval(choose("metric", "binary_bytes"));

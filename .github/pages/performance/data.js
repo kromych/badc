@@ -368,6 +368,7 @@ export function overview(runs) {
   const languages = Object.keys(LANGUAGES).filter((language) => rows.some((row) => row.language === language));
   return {
     hosts,
+    measured: measuredWith(rows),
     languages: languages.map((language) => ({
       language,
       cells: hosts.map(([host]) => summarize(rows.filter((row) => row.language === language && row.host === host))),
@@ -376,6 +377,32 @@ export function overview(runs) {
 }
 
 const list = (names) => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")}, and ${names.at(-1)}`);
+
+/**
+ * Which badc measured the rows, as a sentence. A run need not have every language on every host, so
+ * the newest results can come from several runs.
+ */
+export function measuredWith(rows) {
+  const runs = new Map();
+  const hosts = new Map();
+  const add = (map, key, value) => map.set(key, (map.get(key) || new Set()).add(value));
+  for (const { run, language, hostName } of rows) {
+    const id = shortSha(run.commit);
+    if (!runs.has(id)) runs.set(id, { run, languages: new Map() });
+    add(runs.get(id).languages, language, hostName);
+    add(hosts, language, hostName);
+  }
+  const [newest, ...older] = [...runs.values()].sort((x, y) => String(y.run.taken).localeCompare(String(x.run.taken)));
+  if (!newest) return "";
+  const badc = ({ run }) => `badc ${run.version} (${shortSha(run.commit)}) on ${day(run.taken).slice(0, 10)}`;
+  const names = ({ languages }) => {
+    const isPart = ([language, on]) => on.size < hosts.get(language).size;
+    // What has a host goes first, so that the host is not read as that of the whole list.
+    return list([...languages].sort((x, y) => isPart(y) - isPart(x) || x[0].localeCompare(y[0]))
+      .map((entry) => (isPart(entry) ? `${LANGUAGES[entry[0]]} on ${list([...entry[1]])}` : LANGUAGES[entry[0]])));
+  };
+  return `Measured with ${[badc(newest), ...older.map((o) => `${names(o)} with ${badc(o)}`)].join("; ")}.`;
+}
 
 /** One sentence about the languages, by the median of each on every host. */
 export function headline({ languages }) {
@@ -399,7 +426,9 @@ export function headline({ languages }) {
 export function number(value) {
   if (!isNumber(value)) return "\u2014";
   const size = Math.abs(value);
-  const digits = size === 0 || size >= 1000 ? 0 : size >= 100 ? 1 : size >= 0.1 ? 2 : 4;
+  // Two digits that count, however small the number is.
+  const tiny = () => Math.min(20, 1 - Math.floor(Math.log10(size)));
+  const digits = size === 0 || size >= 1000 ? 0 : size >= 100 ? 1 : size >= 0.1 ? 2 : size >= 0.001 ? 4 : tiny();
   return value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 

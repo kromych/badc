@@ -62,8 +62,8 @@ body, body .markdown-body { background: var(--surface); color: var(--ink); }
 #perf i.behind { background: var(--behind); border-radius: 0 4px 4px 0; }
 #perf i.neither { background: var(--neither); }
 #perf td.ratio .track { display: inline-block; width: 7rem; margin-right: .75rem; vertical-align: middle; }
-#perf td.ratio span:last-child { display: inline-block; min-width: 3.5rem; }
-#perf .loose { cursor: help; }
+#perf td.ratio > span:last-child { display: inline-block; min-width: 3.5rem; }
+#perf .loose { position: absolute; cursor: help; }
 
 /* The controls. */
 #perf form { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); align-items: end; gap: .75rem; padding: .9rem; background: var(--raised); border: 1px solid var(--hairline); border-radius: 6px; }
@@ -117,7 +117,7 @@ body, body .markdown-body { background: var(--surface); color: var(--ink); }
   #perf #table > thead th { font-size: .8rem; white-space: normal; }
   #perf .row th { min-width: 7.6rem; overflow-wrap: anywhere; }
   #perf td.ratio .track { display: block; width: 100%; min-width: 3rem; margin: 0 0 .2rem; }
-  #perf td.ratio span:last-child { min-width: 0; }
+  #perf td.ratio > span:last-child { min-width: 0; }
   #perf .more > td { padding: .5rem; }
   #perf table.small { font-size: .8rem; }
   #perf table.small :is(th, td) { padding-right: .6rem; }

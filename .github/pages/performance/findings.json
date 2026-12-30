@@ -1,1 +1,12 @@
-{"findings": []}
+{
+  "findings": [
+    {
+      "title": "fib does not measure calls",
+      "where": [
+        { "languages": ["c", "fortran", "rust", "zig"], "kernels": ["fib"] },
+        { "languages": ["modula2"], "kernels": ["fib"], "hosts": ["x86_64"] }
+      ],
+      "why": "The recursion asks for the same values again and again. badc makes a call that repeats once: few calls are left, and what the row measures is the start of the program. The medians hardly depend on it."
+    }
+  ]
+}

@@ -35,6 +35,7 @@ macro_rules! __shared_pointer {
             $ptr: *const $Inner<T>,
         }
 
+        unsafe impl<T: ?Sized> crate::pin::PinSafePointer for $Rc<T> {}
         impl<T: ?Sized, U: ?Sized> crate::ops::CoerceUnsized<$Rc<U>> for $Rc<T>
         where
             T: crate::marker::Unsize<U>,

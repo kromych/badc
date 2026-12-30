@@ -678,6 +678,7 @@ pub mod boxed {
     }
 
     impl<T: ?Sized + Unsize<U>, U: ?Sized, A: Allocator> CoerceUnsized<Box<U, A>> for Box<T, A> {}
+    unsafe impl<T: ?Sized, A: StaticAllocator> crate::pin::PinSafePointer for Box<T, A> {}
 
     impl<T> Box<T> {
         pub fn new(x: T) -> Box<T> {

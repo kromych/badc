@@ -3909,3 +3909,23 @@ i128 1701411834604692317316873037158841058 1701411834604692317316873037158841058
 2302 100000000000000000000000000000000000001
 0xff 0b00000101 c8 -3
 ["text", "&str", "String"] c é truefalse
+== a pinned box becomes one of an object if the memory of its allocator stays
+use std::alloc::{AllocError, Allocator, Layout};
+use std::pin::Pin;
+use std::ptr::NonNull;
+
+struct Mine;
+unsafe impl Allocator for Mine {
+    fn allocate(&self, _: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        Err(AllocError)
+    }
+    unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+}
+
+pub fn object(x: Pin<Box<u8, Mine>>) -> Pin<Box<dyn std::any::Any, Mine>> {
+    x
+}
+
+fn main() {}
+-- error
+14:5 the trait bound `Mine: StaticAllocator` is not satisfied

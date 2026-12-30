@@ -944,3 +944,28 @@ fn pinned<T>(mut value: T, f: impl FnOnce(Pin<&mut T>)) -> T {
 fn main() {}
 -- errors unlike rustc
 32:50 lifetime may not live long enough
+
+== a pinned box with an allocator of the program becomes one of its supertype
+use std::alloc::{AllocError, Allocator, Layout};
+use std::fmt::Debug;
+use std::pin::Pin;
+use std::ptr::NonNull;
+
+struct Mine;
+unsafe impl Allocator for Mine {
+    fn allocate(&self, _: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        Err(AllocError)
+    }
+    unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+}
+type Pinned<'a> = Pin<Box<dyn Debug + 'a, Mine>>;
+
+fn shorter<'a>(x: Pinned<'static>) -> Pinned<'a> {
+    x
+}
+
+fn main() {
+    println!("{}", size_of::<Pinned>() / size_of::<&u8>() + size_of_val(&shorter));
+}
+-- prints unlike rustc
+2

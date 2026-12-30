@@ -1082,6 +1082,8 @@ pub mod cell {
     impl<T: CoerceUnsized<U>, U> CoerceUnsized<RefCell<U>> for RefCell<T> {}
     impl<'b, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<Ref<'b, U>> for Ref<'b, T> {}
     impl<'b, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<RefMut<'b, U>> for RefMut<'b, T> {}
+    unsafe impl<T: ?Sized> crate::pin::PinSafePointer for Ref<'_, T> {}
+    unsafe impl<T: ?Sized> crate::pin::PinSafePointer for RefMut<'_, T> {}
 
     #[repr(transparent)]
     #[lang = "unsafe_cell"]
@@ -1845,7 +1847,21 @@ pub mod pin {
         pub(crate) pointer: Ptr,
     }
 
-    impl<Ptr: crate::ops::CoerceUnsized<U>, U> crate::ops::CoerceUnsized<Pin<U>> for Pin<Ptr> {}
+    /// A pointer that a `Pin` can rely on: it always leads to the same value, does not move it,
+    /// and the memory stays there until the value is dropped.
+    #[unstable(feature = "pin_coerce_unsized_trait")]
+    pub unsafe trait PinSafePointer: Deref + Sized {}
+    unsafe impl<T: ?Sized> PinSafePointer for &T {}
+    unsafe impl<T: ?Sized> PinSafePointer for &mut T {}
+    unsafe impl<P: PinSafePointer> PinSafePointer for Pin<P> {}
+
+    // The object of a type that is `Unpin` need not be, so the value counts as pinned from here.
+    impl<Ptr, U> crate::ops::CoerceUnsized<Pin<U>> for Pin<Ptr>
+    where
+        Ptr: crate::ops::CoerceUnsized<U> + PinSafePointer,
+        U: PinSafePointer,
+    {
+    }
 
     impl<Ptr: Deref<Target: crate::marker::Unpin>> Pin<Ptr> {
         #[inline]

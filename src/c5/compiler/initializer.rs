@@ -497,9 +497,7 @@ impl Compiler {
         let counter = self.next_func_name_id;
         self.next_func_name_id += 1;
         let sym_name = alloc::format!("{spelling}.{counter}");
-        let new_idx = self.symbols.len();
-        let hash = crate::c5::lexer::hash_name(sym_name.as_bytes());
-        self.symbols.push(crate::badc_codegen::symbol::Symbol {
+        let new_idx = self.push_symbol(crate::badc_codegen::symbol::Symbol {
             name: sym_name,
             token: Token::Id as i64,
             class: Token::Glo as i64,
@@ -513,7 +511,6 @@ impl Compiler {
             artificial: true,
             ..Default::default()
         });
-        self.symbol_index.record(hash);
         let at = self.staged_literal_syms.partition_point(|&(v, _)| v <= off);
         self.staged_literal_syms.insert(at, (off, new_idx));
     }
@@ -1392,9 +1389,7 @@ impl Compiler {
         let counter = self.next_compound_literal_id;
         self.next_compound_literal_id += 1;
         let sym_name = alloc::format!("__compound.{counter}");
-        let new_idx = self.symbols.len();
-        let hash = crate::c5::lexer::hash_name(sym_name.as_bytes());
-        let sym = crate::badc_codegen::symbol::Symbol {
+        let new_idx = self.push_symbol(crate::badc_codegen::symbol::Symbol {
             name: sym_name,
             token: Token::Id as i64,
             class: Token::Glo as i64,
@@ -1407,9 +1402,7 @@ impl Compiler {
             is_compound_literal: true,
             artificial: true,
             ..Default::default()
-        };
-        self.symbols.push(sym);
-        self.symbol_index.record(hash);
+        });
         // Ordered by offset: an inner literal staged while an outer one
         // fills is interned first, at the higher offset.
         let at = self.staged_literal_syms.partition_point(|&(v, _)| v <= off);

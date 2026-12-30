@@ -1147,7 +1147,6 @@ impl Compiler {
     /// A fresh unnamed stack temporary of type `ty`: its symbol and slot.
     fn new_temp(&mut self, ty: i64) -> (usize, i64) {
         let slot = self.reserve_slots(self.local_storage_slots(ty, 1));
-        let sym_idx = self.symbols.len();
         // The saved binding mirrors the live one so the function-exit
         // `restore_shadowed_symbol` leaves this compiler-generated local
         // a `Loc`, rather than resetting its class to the zero default.
@@ -1158,13 +1157,7 @@ impl Compiler {
             ..Default::default()
         };
         temp.outer = crate::badc_codegen::symbol::ScopedBinding::of(&temp);
-        self.symbols.push(temp);
-        // The symbol index runs a hash array in lockstep with `symbols`;
-        // a push without a matching `record` desyncs it and the next
-        // interned identifier lands at the wrong index. The empty name is
-        // never the target of a source-level lookup.
-        self.symbol_index.record(crate::c5::lexer::hash_name(b""));
-        (sym_idx, slot)
+        (self.push_symbol(temp), slot)
     }
 
     /// Assign `value` (already converted to `ty`) to the temporary `sym` at

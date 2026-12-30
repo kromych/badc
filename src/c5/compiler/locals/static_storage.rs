@@ -71,10 +71,8 @@ impl Compiler {
             ),
         };
         self.next_block_static_id += 1;
-        let hash = crate::c5::lexer::hash_name(name.as_bytes());
-        let record_idx = self.symbols.len();
         let src = &self.symbols[loc_idx];
-        self.symbols.push(crate::badc_codegen::symbol::Symbol {
+        let record = crate::badc_codegen::symbol::Symbol {
             name,
             token: Token::Id as i64,
             class: Token::Glo as i64,
@@ -117,9 +115,9 @@ impl Compiler {
                 ..Default::default()
             },
             ..Default::default()
-        });
+        };
+        let record_idx = self.push_symbol(record);
         self.symbols[loc_idx].entity_record = Some(record_idx as u32);
-        self.symbol_index.record(hash);
         self.apply_symbol_attributes(record_idx)?;
         self.pending_block_static_syms.push(record_idx);
         Ok(())

@@ -77,7 +77,8 @@ The generators:
                 at file scope, in a block, weak, an alias, or an object. Each
                 call by the first name passes the same constants, the others
                 call it, take its address, or initialize an object with it. The
-                reference has one name for each function
+                reference has one name for each function. Definitions leave out
+                names of parameters, and what follows them declares new names
   arguments     internal functions that read through pointers: always, on one
                 arm, after a store or a call, after a null test, or a byte of
                 another object; called in cycles with addresses of globals,
@@ -2581,8 +2582,9 @@ def gen_names(rnd):
     # its other names with the kind of each, and those that an object holds.
     functions = []
 
-    def head(name, types):
-        return f"U {name}({', '.join(f'{t} p{i}' for i, t in enumerate(types))})".replace("* ", "*")
+    def head(name, types, unnamed=()):
+        parameters = (t if i in unnamed else f"{t} p{i}" for i, t in enumerate(types))
+        return f"U {name}({', '.join(parameters)})".replace("* ", "*")
 
     def arguments(types, values):
         return ", ".join(NAMED_PARAMETERS[t][1].format(v) for t, v in zip(types, values))
@@ -2613,8 +2615,12 @@ def gen_names(rnd):
         kinds = ["file", "file", "block", "block", "weak", "alias", "object"]
         names = {f"f{k}_{n}": rnd.choice(kinds) for n in range(rnd.choice([0, 1, 1, 1, 2]))}
         held = [name for name, kind in names.items() if kind not in ("block", "object") and rnd.random() < 0.3]
+        # A definition can leave out the name of a parameter (C23 6.9.2).
+        unnamed = [i for i in range(len(types)) if rnd.random() < 0.1]
         body = "    U sum = 1;\n"
         for i, t in enumerate(types):
+            if i in unnamed:
+                continue
             value = NAMED_PARAMETERS[t][0].format(f"p{i}")
             body += rnd.choice([
                 f"    sum = sum * 31 + (U){value};\n",
@@ -2629,7 +2635,7 @@ def gen_names(rnd):
         kind = rnd.choice(["static ", "static ", "static ", ""])
         where = rnd.choice(["__attribute__((noinline)) ", "__attribute__((noinline)) ", ""])
         label = f' LABEL("name_{k}")'
-        text = f"{kind}{head(f'f{k}', types)}{label};\n{kind}{where}{head(f'f{k}', types)} {{\n{body}    return sum;\n}}\n"
+        text = f"{kind}{head(f'f{k}', types)}{label};\n{kind}{where}{head(f'f{k}', types, unnamed)} {{\n{body}    return sum;\n}}\n"
         plain = text.replace(label, "")
         for name, how in names.items():
             table = f"static U (*const t_{name}[])({', '.join(types)}) = {{ {name} }};\n" if name in held else ""

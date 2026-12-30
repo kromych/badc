@@ -860,6 +860,11 @@ impl Compiler {
         }
     }
 
+    /// [`lexer::push_symbol`](crate::c5::lexer::push_symbol) for the tables of this unit.
+    pub(super) fn push_symbol(&mut self, symbol: crate::badc_codegen::symbol::Symbol) -> usize {
+        crate::c5::lexer::push_symbol(&mut self.symbols, &mut self.symbol_index, symbol)
+    }
+
     /// Save the binding of `idx` in its `outer` record. Used at
     /// function-body scope when a parameter or local declaration shadows an
     /// outer name; the function-exit cleanup pass restores it.

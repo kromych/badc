@@ -469,8 +469,7 @@ impl Compiler {
                     if let Some(idx) = param.sym {
                         return idx as usize;
                     }
-                    let idx = self.symbols.len();
-                    self.symbols.push(Default::default());
+                    let idx = self.push_symbol(Default::default());
                     self.shadow_symbol(idx);
                     self.symbols[idx].class = Token::Loc as i64;
                     self.symbols[idx].type_ = ty;

@@ -23,7 +23,6 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::super::lexer;
 use super::super::token::Token;
 use super::Compiler;
 use crate::badc_codegen::diag::Code;
@@ -164,7 +163,6 @@ impl Compiler {
             return idx;
         }
         let name = format!("__c5_sys_trampoline_{sys_sym_idx}");
-        let hash = lexer::hash_name(name.as_bytes());
         let sym = crate::badc_codegen::symbol::Symbol {
             name,
             token: Token::Id as i64,
@@ -181,16 +179,7 @@ impl Compiler {
             val: 0,
             ..Default::default()
         };
-        let idx = self.symbols.len();
-        self.symbols.push(sym);
-        // SymbolIndex must stay in sync with `symbols` -- even
-        // for synthetic names that real source code can't reach
-        // for. Without this the next user identifier the lexer
-        // tries to register lands at a stale `idx` and chains
-        // get crossed (and unrelated identifiers vanish). The
-        // synthetic name is uniquely numbered so it can't shadow
-        // anything user-visible.
-        self.symbol_index.record(hash);
+        let idx = self.push_symbol(sym);
         self.sys_trampoline_sym.insert(sys_sym_idx, idx);
         idx
     }

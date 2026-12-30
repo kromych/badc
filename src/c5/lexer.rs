@@ -680,6 +680,11 @@ impl SymbolIndex {
         name: &[u8],
         accept: impl Fn(&Symbol) -> bool,
     ) -> Option<usize> {
+        debug_assert_eq!(
+            self.hashes.len(),
+            symbols.len(),
+            "every symbol has an entry"
+        );
         let mut cur = self.buckets[(hash as u32 & self.mask) as usize];
         while cur != u32::MAX {
             let i = cur as usize;
@@ -694,10 +699,8 @@ impl SymbolIndex {
         None
     }
 
-    /// Record that `symbols.len() - 1` was just pushed with the given
-    /// hash. Must be called immediately after every `symbols.push(...)`
-    /// so the index stays in sync.
-    pub fn record(&mut self, hash: i64) {
+    /// The entry of the next symbol, for [`push_symbol`] alone.
+    fn record(&mut self, hash: i64) {
         let idx = self.hashes.len() as u32;
         // Grow when load factor crosses ~0.75. Doubling keeps the
         // amortised cost flat and the buckets array tiny.
@@ -2285,21 +2288,31 @@ pub(crate) fn resolve_symbol(
     if let Some(i) = index.lookup(symbols, hash, name) {
         return i;
     }
-    symbols.push(Symbol {
+    let symbol = Symbol {
         token: Token::Id as i64,
         ..Symbol::named(String::from_utf8_lossy(name).into_owned())
-    });
-    index.record(hash);
+    };
+    push_symbol(symbols, index, symbol)
+}
+
+/// Appends `symbol` to the table and its name to the index, and returns its place. A symbol that
+/// no name finds needs its entry too: the index has them in the order of the table.
+pub(crate) fn push_symbol(
+    symbols: &mut Vec<Symbol>,
+    index: &mut SymbolIndex,
+    symbol: Symbol,
+) -> usize {
+    index.record(hash_name(symbol.name.as_bytes()));
+    symbols.push(symbol);
     symbols.len() - 1
 }
 
 fn add_keyword(symbols: &mut Vec<Symbol>, index: &mut SymbolIndex, name: &str, token: i64) {
-    let hash = hash_name(name.as_bytes());
-    symbols.push(Symbol {
+    let keyword = Symbol {
         token,
         ..Symbol::named(name.to_string())
-    });
-    index.record(hash);
+    };
+    push_symbol(symbols, index, keyword);
 }
 
 /// The Microsoft keywords the PE targets take: `__ptr32` makes the pointer
@@ -2339,15 +2352,15 @@ pub(crate) fn init_c23_keywords(symbols: &mut Vec<Symbol>, index: &mut SymbolInd
     add_keyword(symbols, index, "bool", Token::IntMod as i64);
     add_keyword(symbols, index, "constexpr", Token::Constexpr as i64);
     for (name, val) in [("true", 1), ("false", 0)] {
-        symbols.push(Symbol {
+        let constant = Symbol {
             name: name.to_string(),
             token: Token::Id as i64,
             class: Token::Num as i64,
             type_: Ty::Bool as i64,
             val,
             ..Default::default()
-        });
-        index.record(hash_name(name.as_bytes()));
+        };
+        push_symbol(symbols, index, constant);
     }
 }
 
@@ -2619,14 +2632,13 @@ pub(crate) fn init_symbols(
                 continue;
             }
             if find_symbol(symbols, index, name).is_none() {
-                let hash = hash_name(name.as_bytes());
-                symbols.push(Symbol {
+                let bound = Symbol {
                     name: name.to_string(),
                     token: Token::Id as i64,
                     binding_slot: Some(binding_idx),
                     ..Default::default()
-                });
-                index.record(hash);
+                };
+                push_symbol(symbols, index, bound);
             } else {
                 let winner = lookup_binding_dylib(dylibs, name);
                 if winner != Some(spec.name.as_str()) {

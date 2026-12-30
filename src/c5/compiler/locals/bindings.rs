@@ -264,15 +264,11 @@ impl Compiler {
     }
 
     fn fresh_name_slot(&mut self, idx: usize) -> usize {
-        let name = self.symbols[idx].name.clone();
-        let hash = crate::c5::lexer::hash_name(name.as_bytes());
-        self.symbols.push(crate::badc_codegen::symbol::Symbol {
-            name,
+        self.push_symbol(crate::badc_codegen::symbol::Symbol {
+            name: self.symbols[idx].name.clone(),
             token: Token::Id as i64,
             ..Default::default()
-        });
-        self.symbol_index.record(hash);
-        self.symbols.len() - 1
+        })
     }
 
     fn live_fn_entity(&self, idx: usize) -> crate::c5::compiler::stmt::FnEntity {

@@ -94,6 +94,60 @@ fn unnamed_parameters_are_standard_from_c23() {
     }
 }
 
+/// A parameter without a name is a symbol that no name finds. The functions after its function
+/// declare new names in every scope, which the standards before C23 accept with a warning.
+#[test]
+fn names_that_are_new_after_an_unnamed_parameter_are_declared() {
+    let dir = TempDir::new("badc-after-unnamed-param");
+    let src = "typedef struct { long long first, second; } pair;\n\
+        static int one(int, int named) { return named; }\n\
+        static int sum(int left, int right) {\n\
+          int total = left + right, step;\n\
+          { int inner = total; for (step = 0; step < 3; step++) { int twice = 2 * step; inner += twice; }\n\
+            total = inner; }\n\
+          return total;\n\
+        }\n\
+        static long long none(pair, double, const char *) { enum { constant = 4 }; return constant; }\n\
+        static pair both(long long begin, pair) { pair result; result.first = begin; result.second = begin + 1; return result; }\n\
+        int object = 5;\n\
+        static int largest(const int *items, unsigned length) {\n\
+          static int calls;\n\
+          unsigned at;\n\
+          int most = 0;\n\
+          for (at = 0; at < length; at++) { int item = items[at]; if (item > most) { int old = most; most = item + 0 * old; } }\n\
+          calls++;\n\
+          return most + calls;\n\
+        }\n\
+        int main(void) {\n\
+          int numbers[] = { 3, 9, 4 };\n\
+          pair given = { 1, 2 }, returned;\n\
+          returned = both(6, given);\n\
+          { int first = one(0, 7) - 7, second = sum(1, 2) - 9; if (first || second) return 1; }\n\
+          if (none(given, 1.5, \"text\") != 4 || returned.first != 6 || returned.second != 7) return 2;\n\
+          return largest(numbers, 3) != 10 || largest(numbers, 1) != 5 || object != 5 ? 3 : 0;\n\
+        }\n";
+    std::fs::write(dir.join("after.c"), src).unwrap();
+    let run = |flags: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .current_dir(&dir)
+            .args(flags)
+            .arg("after.c")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{flags:?}: {:?} {err}", out.status);
+        err.matches("omitting the parameter name").count()
+    };
+    let before = "c89 c90 gnu89 gnu90 c99 gnu99 c11 gnu11 c17 gnu17".split(' ');
+    let since = "c23 gnu23".split(' ');
+    for (std, warnings) in before.map(|s| (s, 3)).chain(since.map(|s| (s, 0))) {
+        let std = format!("-std={std}");
+        assert_eq!(run(&[&std, "--interp"]), warnings, "{std}");
+    }
+    assert_eq!(run(&["--interp"]), 3);
+    assert_eq!(run(&["-O", "--jit"]), 3);
+}
+
 #[test]
 fn uninitialized_reads_use_the_source_site_and_the_requested_level() {
     let dir = TempDir::new("badc-uninitialized");

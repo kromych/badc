@@ -1,7 +1,18 @@
-std/float.zig, the numbers and the parts of a format in std/fmt.zig, the
-functions of `Io.Writer` in std/io.zig, and the float parser in std/fmt.zig are
-derived from Zig 0.17.1: lib/std/fmt/float.zig, lib/std/fmt.zig,
-lib/std/Io/Writer.zig, and lib/std/fmt/parse_float/. Zig's license follows.
+Parts of the files in std/ are derived from lib/std of Zig 0.17.1:
+
+  std/float.zig        fmt/float.zig
+  std/fmt.zig          fmt.zig and fmt/parse_float/
+  std/io.zig           Io/Writer.zig
+  std/builtin.zig      lang.zig
+  std/system.zig       debug.zig, debug/simple_panic.zig, and debug/no_panic.zig
+  std/zig.zig          zig/c_translation/
+  std/memory.zig       mem.zig
+  std/collections.zig  array_list.zig and hash_map.zig
+  std/random.zig       Random.zig and Random/
+  std/text.zig         unicode.zig and ascii.zig
+
+and those in std/math.zig, std/meta.zig, and std/testing.zig from the files of
+the same names. Zig's license follows.
 
 ----------------------------------------------------------------------
 The MIT License (Expat)

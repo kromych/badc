@@ -791,8 +791,8 @@ fn main() {}
 }
 
 /// A function that takes a part of a slice has the part in registers, although the library builds
-/// the `Option` on two paths, and a loop over an array has its elements one after the other: no
-/// function here has a frame or a branch back.
+/// the `Option` on two paths, and a loop over an array has its elements one after the other, also
+/// of an array that the loop consumes: no function here has a frame or a branch back.
 #[test]
 fn small_values_and_loops_of_the_library_leave_no_trace() {
     const PROGRAM: &str = r#"
@@ -802,6 +802,12 @@ pub fn rest(xs: &[i32], from: usize) -> usize { xs.get(from..).map_or(9, |r| r.l
 pub fn value_at(c: &[f64; 6], x: f64) -> f64 { c.iter().rev().fold(0.0, |sum, c| sum * x + c) }
 #[unsafe(export_name = "dot")]
 pub fn dot(a: &[f64; 3], b: &[f64; 3]) -> f64 { a.iter().zip(b).map(|(a, b)| a * b).sum() }
+#[unsafe(export_name = "digits")]
+pub fn digits(a: usize, b: usize) -> usize {
+    let mut n = 0;
+    for x in [a, 0, b] { n = n * 10 + x; }
+    n
+}
 fn main() {}
 "#;
     let dir = TempDir::new("badc-cli-rust-trace");
@@ -817,7 +823,7 @@ fn main() {}
             String::from_utf8_lossy(&out.stderr)
         );
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        for name in ["rest", "value_at", "dot"] {
+        for name in ["rest", "value_at", "dot", "digits"] {
             let label = format!("{name}:");
             let body = text.lines().skip_while(|l| l.trim() != label).skip(1);
             let body: Vec<&str> = body

@@ -233,6 +233,59 @@ fn an_index_with_a_bound_keeps_only_its_array() {
     }
 }
 
+/// A read at an offset that nothing bounds can be of any byte of the object and changes
+/// none: a member beside the elements becomes a value, and its stores go to the object as
+/// well. A write at such an offset can change the member.
+#[test]
+fn an_index_without_a_bound_may_read_beside_a_member() {
+    let add = |lhs, rhs| Inst::Binop {
+        op: BinOp::Add,
+        lhs,
+        rhs,
+    };
+    for (access, splits) in [(load(6), 1), (store(6, 0), 0)] {
+        let insts = alloc::vec![
+            Inst::ParamRef {
+                idx: 0,
+                kind: LoadKind::I64
+            },
+            Inst::LocalAddr(-5),
+            add_imm(1, 24), // v2: the address of the position
+            store(2, 0),
+            load(2), // v4: the position
+            Inst::BinopI {
+                op: BinOp::Shl,
+                lhs: 4,
+                rhs_imm: 3,
+            },
+            add(1, 5), // v6: the address of the element there
+            access,
+            add_imm(4, 1),
+            store(2, 8),
+            load(2),
+            add(4, 10),
+        ];
+        let mut f = func(insts, Terminator::Return(Some(11)), alloc::vec![(-5, 5)]);
+        f.n_params = 1;
+        f.locals = 5;
+        let split = split_objects(&mut f, 64);
+        assert_eq!(split.len(), splits);
+        let count = |is: fn(&Inst) -> bool| f.insts.iter().filter(|i| is(i)).count();
+        let stores = count(|i| matches!(i, Inst::Store { .. }));
+        let loads = count(|i| matches!(i, Inst::Load { .. }));
+        let values = count(|i| matches!(i, Inst::StoreLocal { .. } | Inst::LoadLocal { .. }));
+        if splits == 0 {
+            assert_eq!((stores, loads, values), (3, 2, 0));
+            continue;
+        }
+        assert_eq!(
+            (split[0].keys.clone(), split[0].address_live),
+            (alloc::vec![(24, 8)], true)
+        );
+        assert_eq!((stores, loads, values), (2, 1, 4));
+    }
+}
+
 /// A merge or a comparison of the object's address that nothing reads, as a
 /// fold leaves behind, is no use of the address. One that is read is.
 #[test]

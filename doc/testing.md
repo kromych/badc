@@ -280,7 +280,7 @@ vectors of 8 to 32 bytes next to numbers and structures. Where a generator
 cannot rule out undefined behavior by construction, the reference build traps
 on it and the program is skipped.
 
-Twelve generators aim at what an optimizer takes for granted. `offsets` makes an
+Thirteen generators aim at what an optimizer takes for granted. `offsets` makes an
 `int` with each kind of operation, load, call, and parameter that leaves other
 bits above the low word of its register, and uses it as the offset, the start,
 or the bound of a loop over arrays. `lanes` writes and copies vectors by lanes,
@@ -299,7 +299,9 @@ one, and `filled` prints of such copies what has a value on the path taken.
 another. `repeats` calls functions again with equal arguments: some only give a
 value, others also write, print, read what changes, or leave by `longjmp` on
 one path. `orders` tests `(x > y) - (x < y)`, also of numbers without an order,
-and `memcmp` of a constant size, at one byte that differs.
+and `memcmp` of a constant size, at one byte that differs. `positions` walks over
+the elements of an object that also has the positions of the walk, in loops with
+small counts and checks that end in `longjmp`.
 
 The `mutated` generator takes another generator's program and cuts it short
 or drops, repeats, swaps and replaces tokens. Nothing is compared: `badc -c`

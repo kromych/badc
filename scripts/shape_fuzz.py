@@ -99,6 +99,10 @@ The generators:
   orders        `(x > y) - (x < y)` of numbers of each type, tested, switched on,
                 and used in sorts and searches, and `memcmp` of up to 40 bytes
                 of which one differs, or one before or behind them
+  positions     objects with a few elements and the positions of a walk over them,
+                read at offsets that vary, by elements and by bytes; loops with
+                small counts, `continue`, and checks that end in `longjmp`, in one
+                another
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -3181,6 +3185,91 @@ def gen_repeats(rnd):
     return Case({"main.c": src + '        printf("%llu\\n", state);\n    }\n    return 0;\n}\n'})
 
 
+# --- positions ---------------------------------------------------------------
+
+POSITIONS = """#include <setjmp.h>
+#include <stdio.h>
+#include <string.h>
+typedef unsigned long long U;
+static jmp_buf out;
+static U left;
+__attribute__((noinline, noreturn)) static void leave(U with) { left = left * 5 + with; longjmp(out, 1); }
+"""
+
+
+def gen_positions(rnd):
+    n = rnd.choice([1, 2, 3, 3, 4, 5, 8])
+    elem = rnd.choice(["U", "U", "int", "unsigned short", "unsigned char", "long long"])
+    kind = rnd.choice(["U", "U", "unsigned", "unsigned char", "unsigned short"])
+    ahead = rnd.random() < 0.3
+    fields = [f"{elem} at[{n}];", f"{kind} start;", f"{kind} end;"]
+    walk = "typedef struct { " + " ".join(fields[1:] + fields[:1] if ahead else fields) + " } W;\n"
+    walk += f"static inline int next(W *w, U *x) {{ if (w->start == w->end) return 0; *x = (U)w->at[w->start++]; return 1; }}\n"
+    walk += f"static inline int last(W *w, U *x) {{ if (w->start == w->end) return 0; *x = (U)w->at[--w->end]; return 1; }}\n"
+    # The bytes of an object, where padding has none of its own.
+    walk += "static inline U bytes(const W *w, U k) { return ((const unsigned char *)w)[k % sizeof *w]; }\n"
+    serial = itertools.count()
+
+    def value(names, depth=0):
+        c = rnd.randrange(6 if depth < 2 else 3)
+        if c <= 1:
+            return rnd.choice(names)
+        if c == 2:
+            return f"{rnd.randrange(6)}ull"
+        return f"({value(names, depth + 1)} {rnd.choice('+^*-')} {value(names, depth + 1)})"
+
+    def test(names):
+        a = rnd.choice(names)
+        return rnd.choice([f"{a} == {rnd.randrange(3)}", f"{a} % 3 == {rnd.randrange(3)}", f"{value(names)} % 4 == 1", f"{a} == 0 && {rnd.choice(names)} == 0"])
+
+    def block(names, walks, pad, depth, in_loop):
+        return "".join(statement(names, walks, pad, depth, in_loop) for _ in range(rnd.randrange(1, 4)))
+
+    def statement(names, walks, pad, depth, in_loop):
+        k, inner = next(serial), pad + "    "
+        c = rnd.randrange(16 if depth else 9)
+        if c <= 1 or c in (4, 5, 6, 7) and not walks:
+            return f"{pad}h = h * 31 + {value(names)};\n"
+        if c == 2 and in_loop:
+            return f"{pad}if ({test(names)}) {rnd.choice(['continue', 'continue', 'break'])};\n"
+        if c <= 3:
+            return f"{pad}if ({value(names)} % {rnd.choice([5, 11, 23])} == 3) leave({rnd.choice([value(names), 'h', '1'])});\n"
+        w = rnd.choice(walks) if walks else ""
+        if c == 4:
+            return f"{pad}h ^= (U){w}.at[{value(names)} % {n}];\n"
+        if c == 5:
+            return f"{pad}h = h * 7 + bytes(&{w}, {value(names)});\n"
+        if c == 6:
+            return rnd.choice([f"{pad}h += (U){w}.start * 3 + (U){w}.end;\n", f"{pad}if ({w}.start != {w}.end) {w}.end = (({kind}){w}.end - 1);\n",
+                               f"{pad}{w}.start = {w}.end;\n"])
+        if c == 7:
+            return rnd.choice([f"{pad}{w}.at[{value(names)} % {n}] = ({elem}){value(names)};\n", f"{pad}{w}.at[{rnd.randrange(n)}] = ({elem}){value(names)};\n",
+                               f"{pad}{{ {elem} t; memcpy(&t, (char *)&{w} + offsetof(W, at) + {value(names)} % {n} * sizeof t, sizeof t); h ^= (U)t; }}\n"])
+        if c == 8:
+            return f"{pad}h += {value(names)} / ({rnd.choice(names)} % 7 + 1);\n"
+        if c <= 12:
+            items = ", ".join(f"({elem}){value(names)}" for _ in range(n))
+            order = f"0, {n}"
+            init = f"{{ {order}, {{ {items} }} }}" if ahead else f"{{ {{ {items} }}, {order} }}"
+            body = block([*names, f"x{k}"], [*walks, f"w{k}"], inner + "    ", depth - 1, True)
+            step = rnd.choice(["next", "next", "next", "last"])
+            return (f"{pad}{{\n{inner}W w{k};\n{inner}memset(&w{k}, 0, sizeof w{k});\n{inner}w{k} = (W){init};\n{inner}U x{k};\n"
+                    f"{inner}while ({step}(&w{k}, &x{k})) {{\n{body}{inner}}}\n{inner}h = h * 3 + (U)w{k}.start;\n{pad}}}\n")
+        loop = rnd.choice([f"for (U i{k} = 0; i{k} < {rnd.randrange(1, 5)}; i{k}++)", f"for (U i{k} = {rnd.randrange(1, 5)}; i{k} != 0; i{k}--)",
+                           f"for (U i{k} = {rnd.choice(names)} % 3; i{k} < 4; i{k}++)"])
+        return f"{pad}{loop} {{\n{block([*names, f'i{k}'], walks, inner, depth - 1, True)}{pad}}}\n"
+
+    src = POSITIONS.replace("#include <stdio.h>\n", "#include <stddef.h>\n#include <stdio.h>\n") + walk
+    count = rnd.randrange(3, 6)
+    for k in range(count):
+        body = "".join(statement(["a", "b"], [], "    ", 3, False) for _ in range(3))
+        src += f"__attribute__((noinline)) static U f{k}(U a, U b, U h) {{\n{body}    return h;\n}}\n"
+    src += "int main(void) {\n    static volatile U ns[] = { 0, 1, 2, 3, 7, 100 };\n    for (volatile int i = 0; i < 36; i++) {\n        U a = ns[i % 6], b = ns[i / 6];\n"
+    for k in range(count):
+        src += f'        if (setjmp(out) == 0) printf("%llu ", f{k}(a, b, {k})); else printf("left ");\n'.replace("a, b", "ns[i % 6], ns[i / 6]")
+    return Case({"main.c": src.replace("        U a = ns[i % 6], b = ns[i / 6];\n", "") + '        printf("%llu\\n", left);\n    }\n    return 0;\n}\n'}, ["-O1"] + SANITIZE)
+
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -3365,6 +3454,7 @@ GENERATORS = {
     "arms": gen_arms,
     "repeats": gen_repeats,
     "orders": gen_orders,
+    "positions": gen_positions,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }

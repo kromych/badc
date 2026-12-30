@@ -86,6 +86,10 @@ The generators:
                 calls, and swaps while they have no value yet, or only a part of
                 one, on branches and in loops; read where a value has been
                 written on every path
+  filled        the same with a mask that follows each object at run time and
+                says which elements have a value, so that those are printed that
+                got theirs on the path taken. The objects are also reached
+                through pointers that may be equal or that a call has kept
   arms          functions of every scalar type whose arms end in calls of one
                 another and of themselves, converted, added to, or behind other
                 calls, and that have one `return`
@@ -2920,6 +2924,103 @@ __attribute__((noinline)) static void look(void *p) { steps += *(unsigned char *
 """
 
 
+def gen_filled(rnd):
+    n = rnd.choice([2, 3, 4, 6, 9, 17])
+    elem = rnd.choice(["int", "long long", "short", "char", "double", "float"])
+    names = itertools.count()
+
+    def bit():
+        return rnd.choice([1, 2, 4])
+
+    # An expression, and the mask of the elements of it that have a value.
+    def expr(objects, depth=0):
+        v, w = rnd.choice(objects), rnd.choice(objects)
+        c = rnd.randrange(9 if depth < 2 else 4)
+        if c <= 1:
+            return v, f"m{v}"
+        if c == 2:
+            return f"make(x + {rnd.randrange(9)})", "ALL"
+        if c == 3:
+            i = f"(x + {rnd.randrange(4)}) & 3"
+            return f"tab[{i}]", f"mtab[{i}]"
+        if c == 4:
+            return f"*pick(&{v}, &{w}, x)", f"(x & 1 ? m{v} : m{w})"
+        if c == 5:
+            b = bit()
+            return f"(x & {b} ? {v} : {w})", f"(x & {b} ? m{v} : m{w})"
+        if c == 6:
+            return rnd.choice([(f"swap((struct P){{ {v}, {w} }}).u", f"m{w}"), (f"swap((struct P){{ {v}, {w} }}).v", f"m{v}")])
+        inner, mask = expr(objects, depth + 1)
+        return (f"same({inner}, x)" if c == 7 else f"nested({inner}, {rnd.randrange(5)})"), mask
+
+    def stmts(ind, objects, depth, count):
+        return "".join(stmt(ind, objects, depth) for _ in range(count))
+
+    def stmt(ind, objects, depth=0):
+        v, w = rnd.sample(objects, 2)
+        i = rnd.randrange(n)
+        inner = ind + "    "
+        c = rnd.randrange(18 if depth < 3 else 10)
+        if c <= 1:
+            return f"{ind}{v} = {w};\n{ind}m{v} = m{w};\n"
+        if c <= 3:
+            value, mask = expr(objects)
+            return f"{ind}{v} = {value};\n{ind}m{v} = {mask};\n"
+        if c == 4:
+            return f"{ind}{v}.a[{i}] = ({elem})(x + {rnd.randrange(50)});\n{ind}m{v} |= {1 << i};\n"
+        if c == 5:
+            return f"{ind}if (m{v} & {1 << i}) {v}.a[{i}] += 3;\n"
+        if c == 6:
+            return f'{ind}show("{v}", &{v}, m{v});\n'
+        if c == 7:
+            return f"{ind}memcpy(&{v}, &{w}, sizeof {v});\n{ind}m{v} = m{w};\n"
+        if c == 8:
+            return f"{ind}m{v} |= fill(&{v}, x + {rnd.randrange(9)});\n"
+        if c == 9:
+            i = f"(x + {rnd.randrange(4)}) & 3"
+            value, mask = expr(objects)
+            return f"{ind}tab[{i}] = {value};\n{ind}mtab[{i}] = {mask};\n"
+        if c <= 12:
+            t = f"t{next(names)}"
+            more = objects + [t, t]
+            body = f"{inner}struct S {t};\n{inner}unsigned m{t} = 0;\n" + stmts(inner, more, depth + 1, rnd.randint(1, 4))
+            return f"{ind}{{\n{body}{inner}{v} = {t};\n{inner}m{v} = m{t};\n{ind}}}\n"
+        if c == 13:
+            return f"{ind}held = &{v};\n{stmt(ind, objects, depth + 1)}{ind}if (held) m{v} |= touch(x);\n{ind}held = 0;\n"
+        if c <= 15:
+            other = f" else {{\n{stmts(inner, objects, depth + 1, 1)}{ind}}}\n" if rnd.random() < 0.5 else "\n"
+            return f"{ind}if (x & {bit()}) {{\n{stmts(inner, objects, depth + 1, 2)}{ind}}}{other}"
+        t = f"i{next(names)}"
+        leave = f"{inner}if (({t} + x) & {bit()}) {rnd.choice(['continue', 'break'])};\n" if rnd.random() < 0.5 else ""
+        body = stmts(inner, objects, depth + 1, 1) + leave + stmts(inner, objects, depth + 1, 2)
+        return f"{ind}for (int {t} = 0; {t} < {rnd.randrange(1, 5)}; {t}++) {{\n{body}{ind}}}\n"
+
+    noinline = "__attribute__((noinline)) static"
+    src = f"#include <stdio.h>\n#include <string.h>\n#define ALL {(1 << n) - 1}u\n"
+    src += f"struct S {{ {elem} a[{n}]; }};\nstruct P {{ struct S u; struct S v; }};\n"
+    src += "static struct S g, tab[4], *held;\nstatic unsigned mg, mtab[4], returned, sum = 17;\n"
+    src += f"{noinline} void show(const char *name, const struct S *s, unsigned mask) {{\n    unsigned h = mask;\n"
+    src += f"    for (int i = 0; i < {n}; i++) if (mask >> i & 1) h = h * 31 + (unsigned)(int)s->a[i];\n"
+    src += '    sum = sum * 33 + h;\n    printf("%s %x %u\\n", name, mask, h);\n}\n'
+    src += f"{noinline} struct S make(int x) {{\n    struct S s;\n    for (int i = 0; i < {n}; i++) s.a[i] = ({elem})(x * (i + 1) % 100);\n    return s;\n}}\n"
+    src += f"{noinline} unsigned fill(struct S *s, int x) {{ s->a[x % {n}] = ({elem})x; return 1u << x % {n}; }}\n"
+    src += f"{noinline} unsigned touch(int x) {{ return fill(held, x + 1); }}\n"
+    src += f"{noinline} struct S *pick(struct S *p, struct S *q, int x) {{ return x & 1 ? p : q; }}\n"
+    src += "static struct S same(struct S s, int x) { struct S t = s; if (x & 2) return t; return s; }\n"
+    src += "static struct P swap(struct P p) { struct P q; q.u = p.v; q.v = p.u; return q; }\n"
+    src += "static struct S nested(struct S s, int n) { if (n <= 0) return s; return nested(s, n - 1); }\n"
+    for f in range(3):
+        src += f"{noinline} struct S f{f}(struct S a, unsigned ma, int x) {{\n    struct S b, c = a, d;\n    unsigned mb = 0, mc = ma, md = 0;\n"
+        src += stmts("    ", ["a", "b", "c", "d", "g"], 0, rnd.randint(5, 12))
+        last = rnd.choice("abcd")
+        src += "".join(f'    show("{v}", &{v}, m{v});\n' for v in "bd") + f"    returned = m{last};\n    return {last};\n}}\n"
+    src += "int main(void) {\n    g = make(3);\n    mg = ALL;\n    for (int i = 0; i < 4; i++) {\n        tab[i] = make(i + 5);\n        mtab[i] = ALL;\n    }\n"
+    src += "    for (int x = 0; x < 8; x++) {\n        struct S s = make(x + 1);\n        unsigned ms = ALL;\n"
+    src += "".join(f'        s = f{f}(s, ms, x);\n        ms = returned;\n        show("f{f}", &s, ms);\n' for f in range(3))
+    src += '    }\n    for (int i = 0; i < 4; i++) show("tab", &tab[i], mtab[i]);\n    show("g", &g, mg);\n'
+    return Case({"main.c": src + '    printf("%u\\n", sum);\n    return 0;\n}\n'}, ["-O1"] + SANITIZE)
+
+
 def gen_arms(rnd):
     integers = ["signed char", "unsigned char", "short", "unsigned short", "int", "unsigned", "long long", "U", "_Bool"]
     floats = ["float", "double"]
@@ -3164,6 +3265,7 @@ GENERATORS = {
     "arguments": gen_arguments,
     "blocks": gen_blocks,
     "copies": gen_copies,
+    "filled": gen_filled,
     "arms": gen_arms,
     "repeats": gen_repeats,
     "mutated": gen_mutated,

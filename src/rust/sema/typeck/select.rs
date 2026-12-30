@@ -391,13 +391,7 @@ impl<'a> Cx<'a> {
         env.retain(|p| {
             let is_written = written > 0;
             written = written.saturating_sub(1);
-            if is_written || !cx.is_told_by_impl(p) {
-                return true;
-            }
-            if let Pred::Trait(t) = p {
-                cx.told.push(t.clone());
-            }
-            false
+            is_written || !cx.leaves_to_impl(p)
         });
         cx.set_env(env.clone());
         let mut open = Vec::new();
@@ -416,6 +410,9 @@ impl<'a> Cx<'a> {
                 env[i] = normal;
             }
         }
+        // And for `I::Item: Copy` where `I::Item` is `u8`.
+        cx.set_env(Vec::new());
+        env.retain(|p| !cx.leaves_to_impl(p));
         cx.set_env(env);
         cx.pending.clear();
         cx.sized.clear();
@@ -496,7 +493,8 @@ impl<'a> Cx<'a> {
     }
 
     /// Whether an impl fulfills the bound, which is about types without parameters and lifetimes.
-    fn is_told_by_impl(&mut self, p: &Pred) -> bool {
+    /// It is one of `told` then.
+    fn leaves_to_impl(&mut self, p: &Pred) -> bool {
         let Pred::Trait(tr) = p else {
             return false;
         };
@@ -505,9 +503,13 @@ impl<'a> Cx<'a> {
             places.is_ok_and(|shape| shape.positions.is_empty())
         };
         let mut types = tr.args.iter().filter_map(Arg::ty);
-        !p.has(&self.sema.tys, HAS_PARAM | HAS_PROJ | HAS_VAR | HAS_OPAQUE)
+        let is_told = !p.has(&self.sema.tys, HAS_PARAM | HAS_PROJ | HAS_VAR | HAS_OPAQUE)
             && types.all(|ty| is_plain(self, ty))
-            && self.holds(p, 0) == Holds::Yes
+            && self.holds(p, 0) == Holds::Yes;
+        if is_told {
+            self.told.push(tr.clone());
+        }
+        is_told
     }
 
     pub fn resolve(&mut self, ty: Ty) -> Ty {

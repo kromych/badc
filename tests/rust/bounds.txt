@@ -514,3 +514,78 @@ pub fn spawn<F: AsyncFnOnce() + Send>(f: F) {
 fn main() {}
 -- error
 4:16 `<F as AsyncFnOnce<()>>::CallOnceFuture` cannot be sent between threads safely
+== a bound on an associated type whose type is known leaves the impl visible
+use std::ops::Add;
+
+fn letters<I>(words: I) -> usize
+where
+    I: Iterator<Item = Vec<u8>>,
+    I::Item: IntoIterator,
+{
+    let mut count = 0;
+    for word in words {
+        for letter in word {
+            let letter: u8 = letter;
+            count += usize::from(letter.is_ascii_alphabetic());
+        }
+    }
+    count
+}
+
+fn twice<I>(numbers: I) -> u64
+where
+    I: Iterator<Item = u8>,
+    I::Item: Into<u64> + Add,
+{
+    let twice = numbers.map(|n| {
+        let sum: u8 = n + n;
+        let sum: u64 = sum.into();
+        sum
+    });
+    twice.sum()
+}
+
+trait Unit {
+    type Size;
+}
+trait Small: Unit<Size = u8> {}
+impl Unit for u8 {
+    type Size = u16;
+}
+impl Unit for char {
+    type Size = u8;
+}
+impl Small for char {}
+
+fn size<T: Small>(size: T::Size) -> u16
+where
+    T::Size: Unit,
+{
+    let of_size: <T::Size as Unit>::Size = 300;
+    of_size + u16::from(size)
+}
+
+fn main() {
+    println!("{}", letters([b"a1b".to_vec(), b"c".to_vec()].into_iter()));
+    println!("{}", twice([1, 2, 3].into_iter()));
+    println!("{}", size::<char>(7));
+}
+-- prints
+3
+12
+307
+== a bound on an associated type whose type is known has to hold
+trait Unit {
+    type Size;
+}
+
+pub fn size<T: Iterator<Item = u32>>()
+where
+    T::Item: Unit,
+{
+    let _: <T::Item as Unit>::Size = 5u8;
+}
+
+fn main() {}
+-- error
+9:38 mismatched types

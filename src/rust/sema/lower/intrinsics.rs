@@ -196,6 +196,7 @@ impl Lowerer<'_> {
             }
             "abort" | "unreachable" => stop(span),
             "__compiler_fence" => HirExprKind::CompilerFence,
+            "__observe" => HirExprKind::Observe(Box::new(values.remove(0))),
             "spin_loop" => HirExprKind::SpinLoop,
             "__memory_pages" => HirExprKind::MemoryPages(values.pop().map(Box::new)),
             _ => {

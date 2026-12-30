@@ -1790,6 +1790,9 @@ pub enum HirExprKind {
     },
     /// A fence for the compiler only.
     CompilerFence,
+    /// Code that the compiler does not know may read and write the object at the pointer here, and
+    /// all that its pointers lead to.
+    Observe(Box<HirExpr>),
     SpinLoop,
     /// The pages of the memory of a WebAssembly module, which then grows by so many. All bits
     /// are set if it cannot.
@@ -1995,6 +1998,7 @@ macro_rules! each_part {
                     | K::Cast { expr: e }
                     | K::Transmute(e)
                     | K::MemoryPages(Some(e))
+                    | K::Observe(e)
                     | K::VaArg(e)
                     | K::UnsizeToDyn { expr: e, .. }
                     | K::DynUpcast { expr: e, .. }

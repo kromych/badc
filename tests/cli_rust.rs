@@ -733,6 +733,60 @@ fn main() {}
     }
 }
 
+/// `black_box` has its argument computed although nothing uses the result, and nothing is known
+/// about what it returns.
+#[test]
+fn a_black_box_keeps_the_work_for_its_argument() {
+    const PROGRAM: &str = r#"
+use std::hint::black_box;
+#[unsafe(export_name = "unused")]
+pub fn unused(n: u64) { let mut x = n; for i in 0..n { x = (x ^ i) * 0x9e37_79b9; } black_box(x); }
+#[unsafe(export_name = "behind")]
+pub fn behind(n: u64) { let x = [n * 77, 1]; black_box(&x); }
+#[unsafe(export_name = "known")]
+pub fn known() -> u64 { black_box(3) * black_box(5) }
+#[unsafe(export_name = "constant")]
+pub fn constant() -> u64 { const N: u64 = black_box(6) * 7; N }
+fn main() {}
+"#;
+    let dir = TempDir::new("badc-cli-rust-black-box");
+    let src = dir.join("b.rs");
+    std::fs::write(&src, PROGRAM).unwrap();
+    for target in ["linux-x64", "linux-aarch64"] {
+        let target = format!("--target={target}");
+        let args = [
+            "--edition",
+            "2024",
+            "-O",
+            "--rust-no-debug-assertions",
+            &target,
+        ];
+        let mut command = badc();
+        let out = command
+            .args(args)
+            .args(["-S", "-o", "-"])
+            .arg(&src)
+            .output();
+        let out = out.unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{errors}");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        for (name, products) in [("unused", 1), ("behind", 1), ("known", 1), ("constant", 0)] {
+            let label = format!("{name}:");
+            let body = text.lines().skip_while(|l| l.trim() != label).skip(1);
+            let body: Vec<&str> = body
+                .take_while(|l| !l.ends_with(':') || l.starts_with('.'))
+                .collect();
+            let is_product = |l: &&&str| {
+                let mut words = l.split_whitespace();
+                words.any(|w| w.starts_with("imul") || w == "mul" || w == "madd")
+            };
+            let found = body.iter().filter(is_product).count();
+            assert_eq!(found, products, "{target} {name}: {body:#?}");
+        }
+    }
+}
+
 /// A function that takes a part of a slice has the part in registers, although the library builds
 /// the `Option` on two paths, and a loop over an array has its elements one after the other: no
 /// function here has a frame or a branch back.

@@ -1955,7 +1955,14 @@ pub mod pin {
 }
 
 pub mod hint {
+    #[rustc_intrinsic = "__observe"]
+    const unsafe fn __observe<T>(object: *mut T);
+
+    /// `dummy`, of which the compiler has to assume that other code reads and changes it.
+    #[inline]
     pub const fn black_box<T>(dummy: T) -> T {
+        let mut dummy = dummy;
+        unsafe { __observe(&raw mut dummy) };
         dummy
     }
     #[cold]
@@ -2012,8 +2019,7 @@ pub mod intrinsics {
     #[inline]
     pub const unsafe fn assume(_b: bool) {}
     #[unstable(feature = "core_intrinsics")]
-    #[inline]
-    pub const fn black_box<T>(dummy: T) -> T { dummy }
+    pub use crate::hint::black_box;
     #[unstable(feature = "core_intrinsics")]
     #[rustc_intrinsic]
     pub fn abort() -> !;

@@ -370,9 +370,10 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.emit_intrinsic(v, kind, &args)?;
             }
 
-            // Empty compiler memory barrier `asm volatile("" ::: "memory")` is a no-op.
+            // An empty template is a barrier for the compiler, which computes the inputs.
             Inst::InlineAsm { asm, .. } => {
-                if !asm.template.iter().all(|b| b.is_ascii_whitespace()) || !asm.operands.is_empty()
+                if !asm.template.iter().all(|b| b.is_ascii_whitespace())
+                    || asm.operands.iter().any(|operand| operand.is_output)
                 {
                     return Err(self.unsupported("non-empty inline assembly"));
                 }

@@ -1777,6 +1777,35 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.intrinsic(fence as i64, Vec::new());
                 IrVal::Void
             }
+            HirExprKind::Observe(pointer) => {
+                let value = self.eval_expr(pointer);
+                let pointer = self.as_scalar(value, pointer.ty);
+                let operand = AsmOperand {
+                    constraint: AsmConstraint::Reg,
+                    is_output: false,
+                    is_rw: false,
+                    width: self.m.target.ptr_width_bytes() as u8,
+                    seg: AsmSeg::None,
+                    static_arg: false,
+                    value: false,
+                    volatile_object: false,
+                    early_clobber: false,
+                    regs: 0,
+                };
+                let asm = AsmBlock {
+                    template: Vec::new(),
+                    operands: alloc::vec![operand],
+                    clobber_regs: 0,
+                    clobber_fp_regs: 0,
+                    late_clobbers: (0, 0),
+                    clobber_memory: true,
+                    basic: false,
+                    volatile: true,
+                };
+                let args = alloc::vec![pointer];
+                let _ = self.b.inline_asm(alloc::boxed::Box::new(asm), args);
+                IrVal::Void
+            }
             HirExprKind::SpinLoop => {
                 self.b.intrinsic(Intrinsic::CpuRelax as i64, Vec::new());
                 IrVal::Void

@@ -1112,6 +1112,10 @@ impl Machine<'_> {
             HirExprKind::Atomic { .. } | HirExprKind::CompilerFence | HirExprKind::SpinLoop => {
                 return self.unsupported("atomic operations", e.span);
             }
+            HirExprKind::Observe(pointer) => {
+                self.expr(pointer)?;
+                Image::unset(size)
+            }
             HirExprKind::PtrRead {
                 how: ReadBy::Volatile,
                 ..

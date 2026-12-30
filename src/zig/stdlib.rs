@@ -300,6 +300,8 @@ pub const BUNDLED_STD_SOURCE: &str = concat!(
     "\n",
     include_str!("std/fmt.zig"),
     "\n",
+    include_str!("std/float.zig"),
+    "\n",
     include_str!("std/testing.zig"),
     "\n",
     include_str!("std/time.zig"),

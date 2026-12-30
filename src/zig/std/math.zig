@@ -186,6 +186,15 @@ pub const math = struct {
         return -(1 << (info.bits - 1));
     }
 
+    /// The smallest integer type that holds all of `from` to `to`.
+    pub fn IntFittingRange(comptime from: comptime_int, comptime to: comptime_int) type {
+        debug.assert(from <= to);
+        const most = if (from < 0) @max(-from - 1, to) else to;
+        comptime var bits: u16 = 0;
+        while (most >> bits != 0) bits += 1;
+        return @Int(if (from < 0) .signed else .unsigned, if (from < 0) bits + 1 else bits);
+    }
+
     pub fn sqrt(x: anytype) @TypeOf(x) {
         return @sqrt(x);
     }

@@ -4,7 +4,7 @@ pub const fmt = struct {
     pub const BufPrintError = error{NoSpaceLeft};
     pub const Case = enum { lower, upper };
 
-    pub fn charToDigit(ch: u8, base: u8) ParseIntError!u8 {
+    pub fn charToDigit(ch: u8, base: u8) error{InvalidCharacter}!u8 {
         const v: u8 = if (ch >= '0' and ch <= '9')
             ch - '0'
         else if (ch >= 'a' and ch <= 'z')
@@ -158,7 +158,7 @@ pub const fmt = struct {
                 };
             }
 
-            pub fn Number(comptime T: type) type {
+            pub fn ParsedNumber(comptime T: type) type {
                 return struct {
                     exponent: i64,
                     mantissa: mantissaType(T),
@@ -387,7 +387,7 @@ pub const fmt = struct {
         };
 
         const parse = struct {
-            const Number = common.Number;
+            const ParsedNumber = common.ParsedNumber;
 
             /// 8 digits loaded little-endian, in three multiplications.
             fn parse8Digits(v_: u64) u64 {
@@ -458,7 +458,7 @@ pub const fmt = struct {
                 exp_char_lower: u8,
             };
 
-            fn parsePartialNumberBase(comptime T: type, stream: *FloatStream, negative: bool, n: *usize, comptime info: ParseInfo) ?Number(T) {
+            fn parsePartialNumberBase(comptime T: type, stream: *FloatStream, negative: bool, n: *usize, comptime info: ParseInfo) ?ParsedNumber(T) {
                 debug.assert(info.base == 10 or info.base == 16);
                 const MantissaT = common.mantissaType(T);
 
@@ -491,7 +491,7 @@ pub const fmt = struct {
                 if (stream.underscore_count > 0 and !validUnderscores(stream.slice, info.base)) return null;
 
                 if (n_digits <= info.max_mantissa_digits) {
-                    return Number(T){
+                    return ParsedNumber(T){
                         .exponent = exponent,
                         .mantissa = mantissa,
                         .negative = negative,
@@ -534,7 +534,7 @@ pub const fmt = struct {
                     exponent += exp_number;
                 }
 
-                return Number(T){
+                return ParsedNumber(T){
                     .exponent = exponent,
                     .mantissa = mantissa,
                     .negative = negative,
@@ -543,7 +543,7 @@ pub const fmt = struct {
                 };
             }
 
-            fn parsePartialNumber(comptime T: type, s: []const u8, negative: bool, n: *usize) ?Number(T) {
+            fn parsePartialNumber(comptime T: type, s: []const u8, negative: bool, n: *usize) ?ParsedNumber(T) {
                 debug.assert(s.len != 0);
                 const MantissaT = common.mantissaType(T);
                 n.* = 0;
@@ -565,7 +565,7 @@ pub const fmt = struct {
                 }
             }
 
-            pub fn parseNumber(comptime T: type, s: []const u8, negative: bool) ?Number(T) {
+            pub fn parseNumber(comptime T: type, s: []const u8, negative: bool) ?ParsedNumber(T) {
                 var consumed: usize = 0;
                 if (parsePartialNumber(T, s, negative, &consumed)) |number| {
                     if (s.len == consumed) return number;
@@ -611,9 +611,9 @@ pub const fmt = struct {
         /// Exact when the mantissa and the power of ten are exact in `T`,
         /// or a power of ten moves into the mantissa ("disguised").
         const convert_fast = struct {
-            const Number = common.Number;
+            const ParsedNumber = common.ParsedNumber;
 
-            fn isFastPath(comptime T: type, n: Number(T)) bool {
+            fn isFastPath(comptime T: type, n: ParsedNumber(T)) bool {
                 const info = FloatInfo.from(T);
                 return info.min_exponent_fast_path <= n.exponent and
                     n.exponent <= info.max_exponent_fast_path_disguised and
@@ -688,7 +688,7 @@ pub const fmt = struct {
                 };
             }
 
-            pub fn convertFast(comptime T: type, n: Number(T)) ?T {
+            pub fn convertFast(comptime T: type, n: ParsedNumber(T)) ?T {
                 const MantissaT = common.mantissaType(T);
                 if (!isFastPath(T, n)) return null;
                 const info = FloatInfo.from(T);
@@ -1235,9 +1235,9 @@ pub const fmt = struct {
 
         /// `0xMMM.NNNpEEE`, rounded to nearest, ties to even.
         const convert_hex = struct {
-            const Number = common.Number;
+            const ParsedNumber = common.ParsedNumber;
 
-            pub fn convertHex(comptime T: type, n_: Number(T)) T {
+            pub fn convertHex(comptime T: type, n_: ParsedNumber(T)) T {
                 const MantissaT = common.mantissaType(T);
                 var n = n_;
                 if (n.mantissa == 0) return if (n.negative) -0.0 else 0.0;
@@ -1673,491 +1673,375 @@ pub const fmt = struct {
         };
     };
 
-    pub fn formatIntBuf(out_buf: []u8, value: anytype, base: u8, case: Case, _: anytype) usize {
-        const digits = if (case == .upper) "0123456789ABCDEF" else "0123456789abcdef";
-        const T = @TypeOf(value);
-        const neg = value < 0;
-        var u: u128 = undefined;
-        if (T == comptime_int) {
-            u = @abs(value);
-        } else if (@typeInfo(T).int.signedness == .signed) {
-            u = @abs(@as(i128, value));
-        } else {
-            u = value;
-        }
-        var tmp: [128]u8 = undefined;
-        var n: usize = 0;
-        if (u == 0) {
-            tmp[0] = '0';
-            n = 1;
-        } else {
-            while (u > 0) {
-                const rem: usize = @intCast(u % @as(u128, base));
-                tmp[n] = digits[rem];
-                n += 1;
-                u /= @as(u128, base);
-            }
-        }
-        var out_i: usize = 0;
-        if (neg and out_i < out_buf.len) {
-            out_buf[out_i] = '-';
-            out_i += 1;
-        }
-        var k: usize = n;
-        while (k > 0 and out_i < out_buf.len) {
-            k -= 1;
-            out_buf[out_i] = tmp[k];
-            out_i += 1;
-        }
-        return out_i;
-    }
+    pub const float = float_text;
 
-    pub fn bufPrint(buf: []u8, comptime fmt_str: []const u8, args: anytype) BufPrintError![]u8 {
-        var pos: usize = 0;
-        var fi: usize = 0;
-        var arg_i: usize = 0;
-        const arg_names = @typeInfo(@TypeOf(args)).@"struct".field_names;
-        while (fi < fmt_str.len) {
-            if (fmt_str[fi] == '{' and fi + 1 < fmt_str.len and fmt_str[fi + 1] == '{') {
-                if (pos >= buf.len) return error.NoSpaceLeft;
-                buf[pos] = '{';
-                pos += 1;
-                fi += 2;
+    /// How many levels of an aggregate are printed.
+    pub const default_max_depth = 3;
+
+    pub const Alignment = enum { left, center, right };
+
+    pub const Options = struct {
+        precision: ?usize = null,
+        width: ?usize = null,
+        alignment: Alignment = .right,
+        fill: u8 = ' ',
+
+        pub fn toNumber(o: Options, mode: Number.Mode, case: Case) Number {
+            return .{
+                .mode = mode,
+                .case = case,
+                .precision = o.precision,
+                .width = o.width,
+                .alignment = o.alignment,
+                .fill = o.fill,
+            };
+        }
+    };
+
+    pub const Number = struct {
+        mode: Mode = .decimal,
+        case: Case = .lower,
+        precision: ?usize = null,
+        width: ?usize = null,
+        alignment: Alignment = .right,
+        fill: u8 = ' ',
+
+        pub const Mode = enum {
+            decimal,
+            binary,
+            octal,
+            hex,
+            scientific,
+
+            pub fn base(mode: Mode) ?u8 {
+                return switch (mode) {
+                    .decimal => 10,
+                    .binary => 2,
+                    .octal => 8,
+                    .hex => 16,
+                    .scientific => null,
+                };
+            }
+        };
+    };
+
+    /// What stands between the braces of a format:
+    /// `{[argument][specifier]:[fill][alignment][width].[precision]}`.
+    pub const Placeholder = struct {
+        specifier_arg: []const u8,
+        fill: u8,
+        alignment: Alignment,
+        arg: Specifier,
+        width: Specifier,
+        precision: Specifier,
+
+        pub fn parse(comptime bytes: []const u8) Placeholder {
+            var parser: Parser = .{ .bytes = bytes, .i = 0 };
+            const arg = parser.specifier() catch |err| @compileError(@errorName(err));
+            const specifier_arg = parser.until(':');
+            _ = parser.char();
+            // A fill byte precedes an alignment; without one, a width that
+            // starts with a zero is filled with zeros.
+            var fill: ?u8 = switch (parser.peek(1) orelse 0) {
+                '<', '^', '>' => parser.char(),
+                else => null,
+            };
+            const alignment: ?Alignment = switch (parser.peek(0) orelse 0) {
+                '<' => .left,
+                '^' => .center,
+                '>' => .right,
+                else => null,
+            };
+            if (alignment != null) {
+                _ = parser.char();
+            } else if (fill == null and parser.peek(0) == '0') {
+                fill = '0';
+            }
+            const width = parser.specifier() catch |err| @compileError(@errorName(err));
+            if (parser.char()) |b| {
+                if (b != '.') @compileError("expected . or }, found '" ++ &[1]u8{b} ++ "'");
+            }
+            const precision = parser.specifier() catch |err| @compileError(@errorName(err));
+            if (parser.char()) |b| @compileError("extraneous trailing character '" ++ &[1]u8{b} ++ "'");
+            return .{
+                .specifier_arg = specifier_arg,
+                .fill = fill orelse ' ',
+                .alignment = alignment orelse .right,
+                .arg = arg,
+                .width = width,
+                .precision = precision,
+            };
+        }
+    };
+
+    pub const Specifier = union(enum) {
+        none,
+        number: usize,
+        named: []const u8,
+    };
+
+    pub const Parser = struct {
+        bytes: []const u8,
+        i: usize,
+
+        pub fn number(self: *Parser) ?usize {
+            var r: ?usize = null;
+            while (self.peek(0)) |byte| : (self.i += 1) {
+                if (byte < '0' or byte > '9') break;
+                r = (r orelse 0) * 10 + (byte - '0');
+            }
+            return r;
+        }
+
+        pub fn until(self: *Parser, delimiter: u8) []const u8 {
+            const start = self.i;
+            while (self.i < self.bytes.len and self.bytes[self.i] != delimiter) self.i += 1;
+            return self.bytes[start..self.i];
+        }
+
+        pub fn char(self: *Parser) ?u8 {
+            const byte = self.peek(0) orelse return null;
+            self.i += 1;
+            return byte;
+        }
+
+        pub fn maybe(self: *Parser, byte: u8) bool {
+            if (self.peek(0) != byte) return false;
+            self.i += 1;
+            return true;
+        }
+
+        pub fn specifier(self: *Parser) !Specifier {
+            if (self.maybe('[')) {
+                const arg_name = self.until(']');
+                if (!self.maybe(']')) return error.@"Expected closing ]";
+                return .{ .named = arg_name };
+            }
+            if (self.number()) |i| return .{ .number = i };
+            return .none;
+        }
+
+        pub fn peek(self: *Parser, i: usize) ?u8 {
+            const at = self.i + i;
+            return if (at < self.bytes.len) self.bytes[at] else null;
+        }
+    };
+
+    pub const ArgSetType = u32;
+
+    pub const ArgState = struct {
+        next_arg: usize = 0,
+        used_args: ArgSetType = 0,
+        args_len: usize,
+
+        pub fn hasUnusedArgs(self: *ArgState) bool {
+            return @popCount(self.used_args) != self.args_len;
+        }
+
+        pub fn nextArg(self: *ArgState, arg_index: ?usize) ?usize {
+            const index = arg_index orelse self.next_arg;
+            if (arg_index == null) self.next_arg += 1;
+            if (index >= self.args_len) return null;
+            self.used_args |= @as(ArgSetType, 1) << @as(u5, @intCast(index));
+            return index;
+        }
+    };
+
+    /// A part of a format string: `text`, then the argument `arg` printed as
+    /// `placeholder` says.
+    const Piece = struct {
+        text: []const u8,
+        placeholder: ?Placeholder = null,
+        arg: usize = 0,
+    };
+
+    /// The parts of `format`, whose arguments have these names.
+    fn pieces(comptime format: []const u8, comptime names: []const [:0]const u8) []const Piece {
+        @setEvalBranchQuota(@as(comptime_int, format.len) * 1000 + 1000);
+        if (names.len > @typeInfo(ArgSetType).int.bits) {
+            @compileError("32 arguments max are supported per format call");
+        }
+        var state: ArgState = .{ .args_len = names.len };
+        var list: []const Piece = &.{};
+        var text: []const u8 = "";
+        var i: usize = 0;
+        while (i < format.len) {
+            const start = i;
+            while (i < format.len and format[i] != '{' and format[i] != '}') i += 1;
+            if (i + 1 < format.len and format[i + 1] == format[i]) {
+                text = text ++ format[start .. i + 1];
+                i += 2;
                 continue;
             }
-            if (fmt_str[fi] == '}' and fi + 1 < fmt_str.len and fmt_str[fi + 1] == '}') {
-                if (pos >= buf.len) return error.NoSpaceLeft;
-                buf[pos] = '}';
-                pos += 1;
-                fi += 2;
-                continue;
-            }
-            if (fmt_str[fi] == '{') {
-                const start = fi + 1;
-                var end = start;
-                while (end < fmt_str.len and fmt_str[end] != '}') : (end += 1) {}
-                const spec = fmt_str[start..end];
-                fi = if (end < fmt_str.len) end + 1 else end;
-                inline for (arg_names, 0..) |name, idx| {
-                    if (idx == arg_i) {
-                        const val = @field(args, name);
-                        pos += try formatOne(buf[pos..], spec, val);
-                    }
-                }
-                arg_i += 1;
-                continue;
-            }
-            if (pos >= buf.len) return error.NoSpaceLeft;
-            buf[pos] = fmt_str[fi];
-            pos += 1;
-            fi += 1;
+            text = text ++ format[start..i];
+            if (i == format.len) break;
+            if (format[i] == '}') @compileError("missing opening {");
+            i += 1;
+            const inside = i;
+            while (i < format.len and format[i] != '}') i += 1;
+            if (i == format.len) @compileError("missing closing }");
+            const placeholder = Placeholder.parse(format[inside..i]);
+            i += 1;
+            for ([_]Specifier{ placeholder.width, placeholder.precision }) |option| switch (option) {
+                .named => |name| _ = state.nextArg(argIndex(names, name)),
+                else => {},
+            };
+            const at: ?usize = switch (placeholder.arg) {
+                .none => null,
+                .number => |n| n,
+                .named => |name| argIndex(names, name),
+            };
+            const arg = state.nextArg(at) orelse @compileError("too few arguments");
+            list = list ++ [1]Piece{.{ .text = text, .placeholder = placeholder, .arg = arg }};
+            text = "";
         }
-        return buf[0..pos];
+        if (state.hasUnusedArgs()) {
+            const unused = state.args_len - @popCount(state.used_args);
+            if (unused == 1) @compileError("unused argument in '" ++ format ++ "'");
+            @compileError(comptimePrint("{d}", .{unused}) ++ " unused arguments in '" ++ format ++ "'");
+        }
+        return if (text.len == 0) list else list ++ [1]Piece{.{ .text = text }};
     }
 
-    pub fn bufPrintZ(buf: []u8, comptime fmt_str: []const u8, args: anytype) BufPrintError![:0]u8 {
-        if (buf.len == 0) return error.NoSpaceLeft;
-        const s = try bufPrint(buf[0 .. buf.len - 1], fmt_str, args);
-        buf[s.len] = 0;
-        return buf[0..s.len :0];
+    fn argIndex(comptime names: []const [:0]const u8, comptime name: []const u8) usize {
+        for (names, 0..) |n, i| if (mem.eql(u8, n, name)) return i;
+        @compileError("no argument with name '" ++ name ++ "'");
     }
 
-    pub fn count(comptime fmt_str: []const u8, args: anytype) usize {
-        var buf: [4096]u8 = undefined;
-        const s = bufPrint(&buf, fmt_str, args) catch @panic("fmt.count overflow");
-        return s.len;
+    /// Writes the integer `value` to `buffer`, which has room for it.
+    /// Returns the end of the text.
+    pub fn printInt(buffer: []u8, value: anytype, base: u8, case: Case, options: Options) usize {
+        var w: Io.Writer = .fixed(buffer);
+        w.printInt(value, base, case, options) catch unreachable;
+        return w.end;
     }
 
-    pub inline fn comptimePrint(comptime fmt_str: []const u8, args: anytype) *const [count(fmt_str, args):0]u8 {
+    /// The two decimal digits of `value`, which is less than 100.
+    pub fn digits2(value: u8) [2]u8 {
+        return .{ '0' + value / 10, '0' + value % 10 };
+    }
+
+    pub fn digitToChar(digit: u8, case: Case) u8 {
+        return switch (digit) {
+            0...9 => digit + '0',
+            10...35 => digit + ((if (case == .upper) @as(u8, 'A') else @as(u8, 'a')) - 10),
+            else => unreachable,
+        };
+    }
+
+    /// A type whose values `{f}` prints with `formatFn`.
+    pub fn Alt(
+        comptime Data: type,
+        comptime formatFn: fn (data: Data, writer: *Io.Writer) Io.Writer.Error!void,
+    ) type {
+        return struct {
+            data: Data,
+            pub inline fn format(self: @This(), writer: *Io.Writer) Io.Writer.Error!void {
+                try formatFn(self.data, writer);
+            }
+        };
+    }
+
+    /// `context` for `{f}`, printed by its method `func_name`.
+    pub fn alt(
+        context: anytype,
+        comptime func_name: @EnumLiteral(),
+    ) Alt(@TypeOf(context), @field(@TypeOf(context), @tagName(func_name))) {
+        return .{ .data = context };
+    }
+
+    pub fn bufPrint(buf: []u8, comptime format: []const u8, args: anytype) BufPrintError![]u8 {
+        var w: Io.Writer = .fixed(buf);
+        w.print(format, args) catch return error.NoSpaceLeft;
+        return w.buffered();
+    }
+
+    pub fn bufPrintSentinel(
+        buf: []u8,
+        comptime format: []const u8,
+        args: anytype,
+        comptime sentinel: u8,
+    ) BufPrintError![:sentinel]u8 {
+        var w: Io.Writer = .fixed(buf);
+        w.print(format, args) catch return error.NoSpaceLeft;
+        w.writeByte(sentinel) catch return error.NoSpaceLeft;
+        return buf[0 .. w.end - 1 :sentinel];
+    }
+
+    pub fn bufPrintZ(buf: []u8, comptime format: []const u8, args: anytype) BufPrintError![:0]u8 {
+        return bufPrintSentinel(buf, format, args, 0);
+    }
+
+    /// The length of the text that `format` gives.
+    pub fn count(comptime format: []const u8, args: anytype) usize {
+        var buffer: [64]u8 = undefined;
+        var discarding: Io.Writer.Discarding = .init(&buffer);
+        discarding.writer.print(format, args) catch unreachable;
+        return @intCast(discarding.fullCount());
+    }
+
+    pub inline fn comptimePrint(comptime format: []const u8, args: anytype) *const [count(format, args):0]u8 {
         comptime {
-            var buf: [count(fmt_str, args):0]u8 = undefined;
-            _ = bufPrint(&buf, fmt_str, args) catch unreachable;
+            var buf: [count(format, args):0]u8 = undefined;
+            _ = bufPrint(&buf, format, args) catch unreachable;
             buf[buf.len] = 0;
             const final = buf;
             return &final;
         }
     }
 
-    pub fn allocPrint(allocator: mem.Allocator, comptime fmt_str: []const u8, args: anytype) ![]u8 {
-        var tmp: [4096]u8 = undefined;
-        const s = try bufPrint(&tmp, fmt_str, args);
-        return allocator.dupe(u8, s);
+    pub fn allocPrint(allocator: mem.Allocator, comptime format: []const u8, args: anytype) mem.Allocator.Error![]u8 {
+        var out: Io.Writer.Allocating = .init(allocator);
+        errdefer out.deinit();
+        out.writer.print(format, args) catch return error.OutOfMemory;
+        return out.toOwnedSlice();
     }
 
-    pub fn format(writer: anytype, comptime fmt_str: []const u8, args: anytype) !void {
-        var tmp: [4096]u8 = undefined;
-        const s = try bufPrint(&tmp, fmt_str, args);
-        try writer.writeAll(s);
+    pub fn allocPrintSentinel(
+        allocator: mem.Allocator,
+        comptime format: []const u8,
+        args: anytype,
+        comptime sentinel: u8,
+    ) mem.Allocator.Error![:sentinel]u8 {
+        var out: Io.Writer.Allocating = .init(allocator);
+        errdefer out.deinit();
+        out.writer.print(format, args) catch return error.OutOfMemory;
+        return out.toOwnedSliceSentinel(sentinel);
     }
 
-    fn formatOne(out: []u8, spec: []const u8, val: anytype) BufPrintError!usize {
-        const colon = mem.indexOfScalar(u8, spec, ':');
-        const conv = if (colon) |k| spec[0..k] else spec;
-        const opts = if (colon) |k| spec[k + 1 ..] else spec[spec.len..];
-        return formatValue(out, conv, opts, val, 3);
+    pub const hex_charset = "0123456789abcdef";
+
+    /// The bytes of an unsigned integer as hexadecimal digits, the least
+    /// significant byte first.
+    pub fn hex(x: anytype) [@typeInfo(@TypeOf(x)).int.bits / 4]u8 {
+        comptime debug.assert(@typeInfo(@TypeOf(x)).int.signedness == .unsigned);
+        var result: [@typeInfo(@TypeOf(x)).int.bits / 4]u8 = undefined;
+        for (0..result.len / 2) |i| {
+            const byte: u8 = @truncate(x >> @intCast(8 * i));
+            result[i * 2] = hex_charset[byte >> 4];
+            result[i * 2 + 1] = hex_charset[byte & 15];
+        }
+        return result;
     }
 
-    fn stripPrefix(conv: []const u8, ch: u8) []const u8 {
-        return if (conv.len > 0 and conv[0] == ch) conv[1..] else conv;
-    }
-
-    /// `val` as `std.Io.Writer.printValue` writes it: `conv` is the
-    /// placeholder's conversion and `opts` its fill, alignment, width and
-    /// precision, which apply to each scalar of an aggregate.
-    fn formatValue(out: []u8, conv: []const u8, opts: []const u8, val: anytype, depth: usize) BufPrintError!usize {
-        const T = @TypeOf(val);
-        const one: u8 = if (conv.len == 1) conv[0] else 0;
-        const any = mem.eql(u8, conv, "any");
-        switch (@typeInfo(T)) {
-            .@"struct", .@"union", .@"enum", .@"opaque" => if (@hasDecl(T, "format")) {
-                if (one == 'f') {
-                    var w = Io.Writer.fixed(out);
-                    val.format(&w) catch return error.NoSpaceLeft;
-                    return w.end;
-                }
-            },
-            .pointer, .optional => if (one == '*') return formatAddress(out, val),
-            else => {},
+    pub fn bytesToHex(input: anytype, case: Case) [input.len * 2]u8 {
+        if (input.len == 0) return .{};
+        comptime debug.assert(@TypeOf(input[0]) == u8);
+        var result: [input.len * 2]u8 = undefined;
+        for (input, 0..) |b, i| {
+            result[i * 2] = digitToChar(b >> 4, case);
+            result[i * 2 + 1] = digitToChar(b & 15, case);
         }
-        switch (@typeInfo(T)) {
-            .int, .float, .bool => return formatPadded(out, conv, opts, val),
-            // The conversion is known only at run time: every branch takes a run-time type.
-            .comptime_int => return formatPadded(out, conv, opts, @as(if (val < 0) i128 else u128, val)),
-            .comptime_float => return formatPadded(out, conv, opts, @as(f64, val)),
-            .void => return formatPadded(out, "s", opts, @as([]const u8, "void")),
-            .null => return formatPadded(out, "s", opts, @as([]const u8, "null")),
-            .type => return formatPadded(out, "s", opts, @as([]const u8, @typeName(val))),
-            .enum_literal => return joinOut(out, ".", @tagName(val)),
-            .error_set => return joinOut(out, "error.", @errorName(val)),
-            .@"enum" => |e| {
-                if (one == 'd' or one == 'x' or one == 'X' or one == 'b' or one == 'o' or one == 'c') {
-                    return formatPadded(out, conv, opts, @intFromEnum(val));
-                }
-                inline for (e.field_names) |name| {
-                    if (val == @field(T, name)) {
-                        if (one == 't') return formatPadded(out, "s", opts, @as([]const u8, name));
-                        return joinOut(out, ".", name);
-                    }
-                }
-                const n = try copyOut(out, "@fromBackingInt(");
-                const m = n + try formatPadded(out[n..], "d", "", @intFromEnum(val));
-                return m + try copyOut(out[m..], ")");
-            },
-            .optional => {
-                if (val) |p| return formatValue(out, stripPrefix(conv, '?'), opts, p, depth);
-                return formatPadded(out, "s", opts, @as([]const u8, "null"));
-            },
-            .error_union => {
-                if (val) |p| {
-                    return formatValue(out, stripPrefix(conv, '!'), opts, p, depth);
-                } else |err| {
-                    return formatValue(out, "", opts, err, depth);
-                }
-            },
-            .pointer => |p| switch (p.size) {
-                .one => switch (@typeInfo(p.child)) {
-                    .array => |a| return formatValue(out, conv, opts, @as([]const a.child, val), depth),
-                    .@"enum", .@"union", .@"struct" => return formatValue(out, conv, opts, val.*, depth),
-                    else => return formatAddress(out, val),
-                },
-                .many, .c => {
-                    if (p.child == u8 and (p.size == .c or p.sentinel_ptr != null)) {
-                        if (one == 's' or one == 'x' or one == 'X') {
-                            return formatBytes(out, conv, opts, mem.span(@as([*:0]const u8, @ptrCast(val))));
-                        }
-                    }
-                    return formatAddress(out, val);
-                },
-                .slice => {
-                    if (p.child == u8 and !any) return formatBytes(out, conv, opts, val);
-                    return formatList(out, conv, opts, val, depth);
-                },
-            },
-            .array => |a| {
-                if (a.child == u8 and !any) return formatBytes(out, conv, opts, &val);
-                return formatList(out, conv, opts, &val, depth);
-            },
-            .vector => |v| {
-                const arr: [v.len]v.child = val;
-                return formatList(out, conv, opts, &arr, depth);
-            },
-            .@"struct" => |s| {
-                if (depth == 0) return copyOut(out, ".{ ... }");
-                var n = try copyOut(out, ".{");
-                inline for (s.field_names, 0..) |name, i| {
-                    n += try copyOut(out[n..], if (i == 0) " " else ", ");
-                    if (!s.is_tuple) n += try joinOut(out[n..], ".", name ++ " = ");
-                    n += try formatValue(out[n..], "any", opts, @field(val, name), depth - 1);
-                }
-                return n + try copyOut(out[n..], " }");
-            },
-            .@"union" => |u| {
-                if (depth == 0) return copyOut(out, ".{ ... }");
-                if (u.tag_type != null) {
-                    const Tag = u.tag_type.?;
-                    const tag: Tag = val;
-                    var n = try joinOut(out, ".{ .", @tagName(tag));
-                    n += try copyOut(out[n..], " = ");
-                    inline for (u.field_names) |name| {
-                        if (tag == @field(Tag, name)) {
-                            n += try formatValue(out[n..], "any", opts, @field(val, name), depth - 1);
-                        }
-                    }
-                    return n + try copyOut(out[n..], " }");
-                }
-                if (u.layout == .auto) return copyOut(out, ".{ ... }");
-                if (u.field_names.len == 0) return copyOut(out, ".{}");
-                var n = try copyOut(out, ".{ ");
-                inline for (u.field_names, 1..) |name, i| {
-                    n += try joinOut(out[n..], ".", name ++ " = ");
-                    n += try formatValue(out[n..], "any", opts, @field(val, name), depth - 1);
-                    n += try copyOut(out[n..], if (i < u.field_names.len) ", " else " }");
-                }
-                return n;
-            },
-            else => return 0,
-        }
-    }
-
-    fn formatList(out: []u8, conv: []const u8, opts: []const u8, items: anytype, depth: usize) BufPrintError!usize {
-        if (depth == 0) return copyOut(out, "{ ... }");
-        var n = try copyOut(out, "{ ");
-        for (items, 0..) |item, i| {
-            if (i > 0) n += try copyOut(out[n..], ", ");
-            n += try formatValue(out[n..], conv, opts, item, depth - 1);
-        }
-        return n + try copyOut(out[n..], " }");
-    }
-
-    /// Bytes as text, or as hexadecimal digit pairs for `x` and `X`.
-    fn formatBytes(out: []u8, conv: []const u8, opts: []const u8, s: []const u8) BufPrintError!usize {
-        if (conv.len == 1 and (conv[0] == 'x' or conv[0] == 'X')) {
-            const digits = if (conv[0] == 'x') "0123456789abcdef" else "0123456789ABCDEF";
-            if (2 * s.len > out.len) return error.NoSpaceLeft;
-            for (s, 0..) |b, i| {
-                out[2 * i] = digits[b >> 4];
-                out[2 * i + 1] = digits[b & 15];
-            }
-            return 2 * s.len;
-        }
-        return formatPadded(out, "s", opts, s);
-    }
-
-    /// `T@address` for a pointer to `T`; an optional pointer names its pointer type.
-    fn formatAddress(out: []u8, val: anytype) BufPrintError!usize {
-        switch (@typeInfo(@TypeOf(val))) {
-            .pointer => |p| {
-                const addr = if (p.size == .slice) @intFromPtr(val.ptr) else @intFromPtr(val);
-                const n = try joinOut(out, @typeName(p.child), "@");
-                return n + try formatPadded(out[n..], "x", "", addr);
-            },
-            .optional => |o| if (@typeInfo(o.child) == .pointer and @typeInfo(o.child).pointer.size != .slice) {
-                const addr: usize = if (val) |p| @intFromPtr(p) else 0;
-                const n = try joinOut(out, @typeName(o.child), "@");
-                return n + try formatPadded(out[n..], "x", "", addr);
-            } else return 0,
-            else => return 0,
-        }
-    }
-
-    fn joinOut(out: []u8, a: []const u8, b: []const u8) BufPrintError!usize {
-        const n = try copyOut(out, a);
-        return n + try copyOut(out[n..], b);
-    }
-
-    /// A scalar or text written by `formatRaw`, padded to the width of `opts`.
-    fn formatPadded(out: []u8, conv: []const u8, opts: []const u8, val: anytype) BufPrintError!usize {
-        var fill: u8 = ' ';
-        var align_dir: u8 = '>';
-        var width: usize = 0;
-        var si: usize = 0;
-        if (si + 1 < opts.len and (opts[si + 1] == '<' or opts[si + 1] == '>' or opts[si + 1] == '^')) {
-            fill = opts[si];
-            align_dir = opts[si + 1];
-            si += 2;
-        } else if (si < opts.len and (opts[si] == '<' or opts[si] == '>' or opts[si] == '^')) {
-            align_dir = opts[si];
-            si += 1;
-        } else if (si < opts.len and opts[si] == '0') {
-            fill = '0';
-        }
-        while (si < opts.len and opts[si] >= '0' and opts[si] <= '9') : (si += 1) {
-            width = width * 10 + (opts[si] - '0');
-        }
-        const len = try formatRaw(out, conv, opts, val);
-        if (width <= len) return len;
-        if (width > out.len) return error.NoSpaceLeft;
-        const pad = width - len;
-        const left: usize = switch (align_dir) {
-            '<' => 0,
-            '^' => pad / 2,
-            else => pad,
-        };
-        if (left > 0) {
-            mem.copyBackwards(u8, out[left .. left + len], out[0..len]);
-            @memset(out[0..left], fill);
-        }
-        if (pad > left) @memset(out[left + len .. width], fill);
-        return width;
-    }
-
-    fn formatRaw(out: []u8, conv: []const u8, opts: []const u8, val: anytype) BufPrintError!usize {
-        const T = @TypeOf(val);
-        const info = @typeInfo(T);
-        if (info == .pointer) return copyOut(out, val);
-        if (info == .int or info == .comptime_int) {
-            var base: u8 = 10;
-            var case: Case = .lower;
-            if (conv.len > 0) {
-                if (conv[0] == 'x') base = 16;
-                if (conv[0] == 'X') {
-                    base = 16;
-                    case = .upper;
-                }
-                if (conv[0] == 'b') base = 2;
-                if (conv[0] == 'o') base = 8;
-                if (conv[0] == 'c') {
-                    if (out.len < 1) return error.NoSpaceLeft;
-                    out[0] = @intCast(val);
-                    return 1;
-                }
-            }
-            return formatIntBuf(out, val, base, case, .{});
-        }
-        if (info == .bool) return copyOut(out, if (val) "true" else "false");
-        if (info == .float or info == .comptime_float) return formatFloat(out, conv, opts, val);
-        return 0;
-    }
-
-    fn copyOut(out: []u8, s: []const u8) BufPrintError!usize {
-        if (s.len > out.len) return error.NoSpaceLeft;
-        @memcpy(out[0..s.len], s);
-        return s.len;
-    }
-
-    /// `val` in decimal (`d`) or scientific notation, with the digits of a
-    /// precision `.N` or else the fewest that read back as `val`.
-    fn formatFloat(out: []u8, conv: []const u8, opts: []const u8, val: anytype) BufPrintError!usize {
-        const T = @TypeOf(val);
-        const v: f64 = val;
-        if (v != v) return copyOut(out, "nan");
-        if (v == math.inf(f64)) return copyOut(out, "inf");
-        if (v == -math.inf(f64)) return copyOut(out, "-inf");
-        const decimal = !(conv.len > 0 and conv[0] == 'e');
-        var prec: ?usize = null;
-        if (mem.indexOfScalar(u8, opts, '.')) |dot| {
-            var p: usize = 0;
-            var i = dot + 1;
-            while (i < opts.len and opts[i] >= '0' and opts[i] <= '9') : (i += 1) p = p * 10 + (opts[i] - '0');
-            prec = p;
-        }
-        var tmp: [400]u8 = undefined;
-        if (prec != null and decimal) {
-            const n = c.snprintf(&tmp, tmp.len, "%.*f", @as(c_int, @intCast(prec.?)), v);
-            if (n < 0 or n >= tmp.len) return error.NoSpaceLeft;
-            return copyOut(out, tmp[0..@intCast(n)]);
-        }
-        // `tmp` holds `[-]d[.ddd]e(+|-)dd`.
-        var len: usize = 0;
-        var p: c_int = if (prec) |pr| @as(c_int, @intCast(pr)) + 1 else 1;
-        while (p <= 17) : (p += 1) {
-            const n = c.snprintf(&tmp, tmp.len, "%.*e", p - 1, v);
-            if (n < 0 or n >= tmp.len) return error.NoSpaceLeft;
-            len = @intCast(n);
-            if (prec != null) break;
-            const R = if (T == f16 or T == f32) T else f64;
-            const want: R = if (R == f64) v else val;
-            if (parseFloat(R, tmp[0..len])) |back| {
-                if (back == want) break;
-            } else |_| {}
-        }
-        const s = tmp[0..len];
-        var digits: [24]u8 = undefined;
-        var nd: usize = 0;
-        var i: usize = 0;
-        const neg = s[0] == '-';
-        if (neg) i = 1;
-        while (s[i] != 'e') : (i += 1) {
-            if (s[i] == '.') continue;
-            digits[nd] = s[i];
-            nd += 1;
-        }
-        const exp_neg = s[i + 1] == '-';
-        var e: i32 = 0;
-        i += 2;
-        while (i < len) : (i += 1) e = e * 10 + @as(i32, s[i] - '0');
-        if (exp_neg) e = -e;
-        var buf: [400]u8 = undefined;
-        var o: usize = 0;
-        if (neg) {
-            buf[o] = '-';
-            o += 1;
-        }
-        if (!decimal) {
-            buf[o] = digits[0];
-            o += 1;
-            if (nd > 1) {
-                buf[o] = '.';
-                o += 1;
-                @memcpy(buf[o .. o + nd - 1], digits[1..nd]);
-                o += nd - 1;
-            }
-            buf[o] = 'e';
-            o += 1;
-            const en = c.snprintf(buf[o..].ptr, buf.len - o, "%d", @as(c_int, e));
-            o += @intCast(en);
-            return copyOut(out, buf[0..o]);
-        }
-        if (e < 0) {
-            const zeros: usize = @intCast(-e - 1);
-            if (o + 2 + zeros + nd > buf.len) return error.NoSpaceLeft;
-            buf[o] = '0';
-            buf[o + 1] = '.';
-            o += 2;
-            @memset(buf[o .. o + zeros], '0');
-            o += zeros;
-            @memcpy(buf[o .. o + nd], digits[0..nd]);
-            o += nd;
-            return copyOut(out, buf[0..o]);
-        }
-        const int_len: usize = @intCast(e + 1);
-        if (o + int_len + 1 + nd > buf.len) return error.NoSpaceLeft;
-        var k: usize = 0;
-        while (k < int_len) : (k += 1) {
-            buf[o] = if (k < nd) digits[k] else '0';
-            o += 1;
-        }
-        if (nd > int_len) {
-            buf[o] = '.';
-            o += 1;
-            @memcpy(buf[o .. o + nd - int_len], digits[int_len..nd]);
-            o += nd - int_len;
-        }
-        return copyOut(out, buf[0..o]);
-    }
-
-    pub fn bytesToHex(input: []const u8, case: Case) [16]u8 {
-        _ = input;
-        _ = case;
-        return @splat('0');
-    }
-
-    fn hexNibble(ch: u8) error{InvalidCharacter}!u8 {
-        if (ch >= '0' and ch <= '9') return ch - '0';
-        if (ch >= 'a' and ch <= 'f') return ch - 'a' + 10;
-        if (ch >= 'A' and ch <= 'F') return ch - 'A' + 10;
-        return error.InvalidCharacter;
+        return result;
     }
 
     pub fn hexToBytes(out: []u8, input: []const u8) error{ InvalidLength, InvalidCharacter, NoSpaceLeft }![]u8 {
         if (input.len % 2 != 0) return error.InvalidLength;
         const n = input.len / 2;
         if (out.len < n) return error.NoSpaceLeft;
-        var i: usize = 0;
-        while (i < n) : (i += 1) {
-            const hi = try hexNibble(input[i * 2]);
-            const lo = try hexNibble(input[i * 2 + 1]);
-            out[i] = (hi << 4) | lo;
+        for (out[0..n], 0..) |*b, i| {
+            const high = try charToDigit(input[i * 2], 16);
+            b.* = (high << 4) | try charToDigit(input[i * 2 + 1], 16);
         }
         return out[0..n];
     }

@@ -584,6 +584,39 @@ _ = S{ .a = note(1), .b = dead() }; | two(note(1), while (true) {}) | defer at =
     }
 }
 
+/// `write` may take a part of the bytes: the rest follows. The program has a
+/// `write` of its own that takes seven at a time.
+#[cfg(unix)]
+#[test]
+fn zig_prints_on_after_a_short_write() {
+    let src = r#"const std = @import("std");
+const Part = extern struct { base: [*]const u8, len: usize };
+extern fn writev(fd: c_int, parts: *const Part, n: c_int) isize;
+export fn write(fd: c_int, bytes: [*]const u8, n: usize) isize {
+    return writev(fd, &.{ .base = bytes, .len = @min(n, 7) }, 1);
+}
+pub fn main() void {
+    std.debug.print("{s} and {d}\n", .{ "a text of more than seven bytes", 12345678 });
+}
+"#;
+    let dir = TempDir::new("badc-cli-zig-short");
+    let path = dir.join("short.zig");
+    std::fs::write(&path, src).unwrap();
+    let exe = exe_path(&dir, "short");
+    assert!(
+        badc()
+            .arg(&path)
+            .arg("-o")
+            .arg(&exe)
+            .status()
+            .expect("run badc")
+            .success()
+    );
+    let out = Command::new(&exe).output().expect("run the program");
+    let want = "a text of more than seven bytes and 12345678\n";
+    assert_eq!(String::from_utf8_lossy(&out.stderr), want);
+}
+
 #[test]
 fn zig_native_exe_o0_and_opt() {
     let dir = TempDir::new("badc-cli-zig-native");

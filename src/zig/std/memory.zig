@@ -405,7 +405,7 @@ pub const mem = struct {
     }
 
     pub fn span(ptr: [*:0]const u8) [:0]const u8 {
-        const n = c.strlen(ptr);
+        const n = if (@inComptime()) indexOfSentinel(u8, 0, ptr) else c.strlen(ptr);
         return ptr[0..n :0];
     }
 

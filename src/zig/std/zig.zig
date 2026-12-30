@@ -769,6 +769,39 @@ pub const zig = struct {
         };
     };
 
+    /// Writes `bytes` as the inside of a string literal: control characters,
+    /// quotes, line ends of Unicode, and what is not UTF-8 are escaped.
+    pub fn stringEscape(bytes: []const u8, w: *Io.Writer) Io.Writer.Error!void {
+        var i: usize = 0;
+        while (i < bytes.len) {
+            const full: usize = unicode.utf8ByteSequenceLength(bytes[i]) catch 1;
+            const sequence = bytes[i..][0..if (i + full <= bytes.len) full else 1];
+            const cp: ?u21 = unicode.utf8Decode(sequence) catch null;
+            const len = if (cp == null and !isTooLarge(sequence)) 1 else sequence.len;
+            const is_escaped = if (cp) |x| switch (x) {
+                0...0x1f, '"', '\\', 0x7f, 0x85, 0x2028, 0x2029, 0xfeff => true,
+                0x80...0x84, 0x86...0xff => sequence.len == 1,
+                else => false,
+            } else true;
+            if (!is_escaped) try w.writeAll(sequence) else for (bytes[i..][0..len]) |b| switch (b) {
+                '\t' => try w.writeAll("\\t"),
+                '\n' => try w.writeAll("\\n"),
+                '\r' => try w.writeAll("\\r"),
+                '\\', '"' => try w.writeAll(&.{ '\\', b }),
+                else => {
+                    try w.writeAll("\\x");
+                    try w.printInt(b, 16, .lower, .{ .width = 2, .fill = '0' });
+                },
+            };
+            i += len;
+        }
+    }
+
+    fn isTooLarge(sequence: []const u8) bool {
+        _ = unicode.utf8Decode(sequence) catch |err| return err == error.Utf8CodepointTooLarge;
+        return false;
+    }
+
     pub const Loc = struct {
         line: usize,
         column: usize,

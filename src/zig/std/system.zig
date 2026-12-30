@@ -1,15 +1,22 @@
-/// Writes `bytes` to the file descriptor `fd` as they are. The C runtime of
-/// Windows writes descriptors 0 to 2 in text mode, turning each `\n` into
-/// `\r\n`; Zig writes through the file's handle with `WriteFile`, as this does.
-fn writeFd(fd: c_int, bytes: []const u8) void {
-    if (_builtin.os.tag == .freestanding) {
-        return;
-    } else if (_builtin.os.tag == .windows) {
-        var written: u32 = 0;
-        const h = c._get_osfhandle(fd);
-        _ = os.windows.kernel32.WriteFile(h, bytes.ptr, @intCast(bytes.len), &written, null);
-    } else {
-        _ = c.write(fd, @ptrCast(bytes.ptr), bytes.len);
+/// Writes `bytes` to the file descriptor `fd` as they are, in as many parts
+/// as the system takes them. The C runtime of Windows writes descriptors 0 to
+/// 2 in text mode, turning each `\n` into `\r\n`; Zig writes through the
+/// file's handle with `WriteFile`, as this does.
+fn writeFd(fd: c_int, bytes: []const u8) Io.Writer.Error!void {
+    if (_builtin.os.tag == .freestanding) return;
+    var rest = bytes;
+    while (rest.len > 0) {
+        if (_builtin.os.tag == .windows) {
+            var written: u32 = 0;
+            const h = c._get_osfhandle(fd);
+            const len: u32 = @intCast(@min(rest.len, 1 << 30));
+            if (os.windows.kernel32.WriteFile(h, rest.ptr, len, &written, null) == 0) return error.WriteFailed;
+            rest = rest[written..];
+        } else {
+            const n = c.write(fd, @ptrCast(rest.ptr), rest.len);
+            if (n <= 0) return error.WriteFailed;
+            rest = rest[@intCast(n)..];
+        }
     }
 }
 
@@ -129,9 +136,7 @@ pub const debug = struct {
         if (_builtin.os.tag == .freestanding) {
             @trap();
         }
-        writeFd(2, "panic: ");
-        writeFd(2, msg);
-        writeFd(2, "\n");
+        for ([_][]const u8{ "panic: ", msg, "\n" }) |part| writeFd(2, part) catch break;
         c.abort();
     }
 
@@ -219,7 +224,7 @@ pub const debug = struct {
     pub const simple_panic = struct {
         pub fn call(msg: []const u8, ra: ?usize) noreturn {
             _ = ra;
-            writeFd(2, msg);
+            writeFd(2, msg) catch {};
             @trap();
         }
         pub fn sentinelMismatch(expected: anytype, found: @TypeOf(expected)) noreturn {
@@ -389,9 +394,16 @@ pub const debug = struct {
     };
 
     pub fn print(comptime format_str: []const u8, args: anytype) void {
+        printAfter("", format_str, args);
+    }
+
+    /// Writes `prefix` and the formatted `args` to stderr.
+    fn printAfter(prefix: []const u8, comptime format_str: []const u8, args: anytype) void {
         var buf: [4096]u8 = undefined;
-        const s = fmt.bufPrint(&buf, format_str, args) catch format_str;
-        writeFd(2, s);
+        var out = Io.File.stderr().writer(.{}, &buf);
+        out.interface.writeAll(prefix) catch return;
+        out.interface.print(format_str, args) catch return;
+        out.interface.flush() catch {};
     }
 
     pub const Terminal = struct {
@@ -399,47 +411,26 @@ pub const debug = struct {
     };
 
     pub const LockedStderr = struct {
-        file_writer: Io.Writer,
+        file_writer: Io.File.Writer,
 
         pub fn terminal(self: *LockedStderr) Terminal {
-            return .{ .writer = &self.file_writer };
+            return .{ .writer = &self.file_writer.interface };
         }
     };
 
-    var global_stderr_writer: Io.Writer = .{
-        .buffer = &.{},
-        .end = 0,
-        .vtable = &.{ .drain = stderrDrain },
-        .allocator = null,
-    };
-
-    fn stderrDrain(w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
-        _ = w;
-        _ = splat;
-        if (data.len > 0 and data[0].len > 0) {
-            writeFd(2, data[0]);
-            return data[0].len;
-        }
-        return 0;
-    }
+    var global_locked_stderr: LockedStderr = .{ .file_writer = Io.File.stderr().writer(.{}, &.{}) };
 
     pub fn lockStderr(buf: []u8) *LockedStderr {
-        global_stderr_writer.buffer = buf;
-        global_stderr_writer.end = 0;
-        global_locked_stderr.file_writer = global_stderr_writer;
+        global_locked_stderr.file_writer.interface.buffer = buf;
         return &global_locked_stderr;
     }
 
-    var global_locked_stderr: LockedStderr = .{
-        .file_writer = .{
-            .buffer = &.{},
-            .end = 0,
-            .vtable = &.{ .drain = stderrDrain },
-            .allocator = null,
-        },
-    };
-
-    pub fn unlockStderr() void {}
+    pub fn unlockStderr() void {
+        const w = &global_locked_stderr.file_writer.interface;
+        w.flush() catch {};
+        w.end = 0;
+        w.buffer = &.{};
+    }
 };
 
 pub const log = struct {

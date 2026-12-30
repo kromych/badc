@@ -182,8 +182,9 @@ for the linker options and runtime requirements.
   1000 where a library caller's stack is not known.
 - At comptime an undefined value reads as zero, where Zig 0.17.1 reports
   its use.
-- The bundled `std` is a subset of Zig's; its `std.math` calls the C
-  library, so results follow the platform's libm.
+- The bundled `std` is a subset of Zig's: what it lacks is a compile error.
+  `std.fmt` and `std.Io.Writer` print as Zig's do. `std.math` calls the C
+  library, so its results follow the platform's libm.
 - `--interp` runs programs with the bundled `std`. A program that Zig's own
   `std` starts (`--zig-std`) calls system functions that the interpreter
   does not have.

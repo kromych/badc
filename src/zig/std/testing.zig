@@ -120,8 +120,12 @@ pub const testing = struct {
     }
 
     pub fn expectFmt(expected: []const u8, comptime template: []const u8, args: anytype) !void {
-        var buf: [4096]u8 = undefined;
-        const actual = try fmt.bufPrint(&buf, template, args);
+        if (@inComptime()) {
+            var buf: [fmt.count(template, args)]u8 = undefined;
+            return expectEqualStrings(expected, try fmt.bufPrint(&buf, template, args));
+        }
+        const actual = try fmt.allocPrint(allocator, template, args);
+        defer allocator.free(actual);
         try expectEqualStrings(expected, actual);
     }
 };

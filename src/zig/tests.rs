@@ -13859,6 +13859,144 @@ pub fn main() u8 {
     );
 }
 
+/// Placeholders with positions, names, and widths and precisions from
+/// arguments, and the conversions of each kind of value, as Zig's
+/// `std.Io.Writer.print` writes them.
+#[test]
+fn std_fmt_prints_as_zig_does() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const E = enum(u8) { a, bc, _ };
+const U = union(enum) { i: i32, s: []const u8 };
+const F = struct {
+    v: u8,
+    pub fn format(f: F, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.print("F<{d}>", .{f.v});
+    }
+    pub fn other(f: F, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.writeByte(f.v);
+    }
+};
+fn check(comptime format: []const u8, args: anytype, want: []const u8) u32 {
+    var buf: [400]u8 = undefined;
+    const got = std.fmt.bufPrint(&buf, format, args) catch return 1;
+    return @intFromBool(!std.mem.eql(u8, got, want) or std.fmt.count(format, args) != want.len);
+}
+pub fn main() u8 {
+    var bad: u32 = 0;
+    var i: i32 = 5;
+    var u: u32 = 250;
+    var x: f64 = 9.999;
+    var w: usize = 7;
+    var text: []const u8 = "ab\n\"\x01\u{e9}\xff";
+    var name: ?[]const u8 = "abc";
+    var e: anyerror!u32 = error.Bad;
+    _ = .{ &i, &u, &x, &w, &text, &name, &e };
+    // Arguments by their position and their name.
+    bad += check("{1d} {0d} {}", .{ i, u }, "250 5 5");
+    bad += check("{[b]d} {[a]d}", .{ .a = i, .b = u }, "250 5");
+    bad += check("{d:[1]}|{d:<[1]}|{0d:.[2]}", .{ u, w, 2 }, "    250|7      |250");
+    bad += check("{[v]d:[w].[p]}", .{ .v = x, .w = w, .p = 2 }, "  10.00");
+    // A signed integer has a plus sign when it has a width.
+    bad += check("{d:4}|{d:<4}|{d:0>4}|{d:0}|{d}|{d:4}", .{ i, i, i, i, i, u }, "  +5|+5  |00+5|5|5| 250");
+    bad += check("{x} {X} {b} {o} {c} {u}", .{ u, u, i, u, @as(u8, 'z'), @as(u21, 0x20ac) }, "fa FA 101 372 z \u{20ac}");
+    bad += check("{t} {t} {t} {}", .{ error.Bad, E.bc, U{ .i = 1 }, @as(E, @fromBackingInt(9)) }, "Bad bc i @fromBackingInt(9)");
+    bad += check("{?s} {?s} {!d} {!d} {any}", .{ name, @as(?[]const u8, null), e, @as(anyerror!u32, 3), name }, "abc null error.Bad 3 { 97, 98, 99 }");
+    bad += check("{q} {b64} {x} {s:-^9}", .{ text, "abcd", "\x01\xab", "mid" }, "\"ab\\n\\\"\\x01\u{e9}\\xff\" YWJjZA== 01ab ---mid---");
+    bad += check("{d} {d} {e} {E} {d:.0} {d:.3} {}", .{ 0.1, @as(f32, 0.1), 1234.5, @as(f16, 2), 2.5, 0.0005, 1e21 }, "0.1 0.1 1.2345e3 2e0 3 0.001 1000000000000000000000");
+    bad += check("{d} {d} {d}", .{ @as(f128, 1) / 3, @as(f80, 0.1), std.math.floatMin(f64) * 0x1p1000 }, "0.3333333333333333333333333333333333 0.1 0.0000002384185791015625");
+    bad += check("{x} {x:.2} {X} {d} {d}", .{ @as(f64, 1.5), @as(f32, -3.14159), std.math.inf(f32), std.math.nan(f64), -std.math.inf(f64) }, "0x1.8p0 -0x1.92p1 INF nan -inf");
+    bad += check("{B} {Bi} {B:.2} {B}", .{ @as(u64, 999), @as(u64, 1536), @as(u64, 1234567), @as(u64, 0) }, "0.999kB 1.5KiB 1.23MB 0B");
+    bad += check("{f} {any} {f} {}", .{ F{ .v = 9 }, F{ .v = 9 }, std.fmt.alt(F{ .v = 'k' }, .other), .{ 1, .x } }, "F<9> .{ .v = 9 } k .{ 1, .x }");
+    bad += check("{{{d}}} {any:3} {}", .{ i, [2]u8{ 1, 2 }, @as(@Vector(2, i8), .{ -1, 1 }) }, "{5} {   1,   2 } { -1, 1 }");
+    bad += check("{any}", .{U{ .s = "q" }}, ".{ .s = { 113 } }");
+    const at_comptime = std.fmt.comptimePrint("{d:.2} {s} {d}", .{ 1.005, "z", 1e-7 });
+    bad += @intFromBool(!std.mem.eql(u8, at_comptime, "1.01 z 0.0000001"));
+    const hex = std.fmt.bytesToHex("\x01\xab", .upper) ++ std.fmt.hex(@as(u32, 0xdeadbeef));
+    bad += @intFromBool(!std.mem.eql(u8, &hex, "01ABefbeadde"));
+    return @truncate(bad);
+}
+"#,
+        0,
+    );
+}
+
+/// A text is as long as its parts make it.
+#[test]
+fn std_fmt_has_no_limit_of_length() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() !u8 {
+    const long: [5000]u8 = @splat('a');
+    const s = try std.fmt.allocPrint(std.heap.c_allocator, "[{s:>6000}]{d}", .{ &long, 12 });
+    defer std.heap.c_allocator.free(s);
+    var bad: u8 = 0;
+    if (s.len != 6004 or s[1000] != ' ' or s[1001] != 'a' or s[6001] != ']') bad += 1;
+    if (std.fmt.count("{s}{d}", .{ &long, 12 }) != 5002) bad += 2;
+    var small: [8]u8 = undefined;
+    if (std.fmt.bufPrint(&small, "{s}", .{&long})) |_| bad += 4 else |e| if (e != error.NoSpaceLeft) {
+        bad += 8;
+    }
+    var out: std.Io.Writer.Allocating = .init(std.heap.c_allocator);
+    defer out.deinit();
+    for (0..2000) |i| try out.writer.print("{d:0>5}", .{i});
+    if (out.written().len != 10000 or !std.mem.eql(u8, out.written()[9995..], "01999")) bad += 16;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
+/// The message says what is wrong, and stands at the program's call.
+#[test]
+fn a_format_that_does_not_fit_is_an_error_at_its_call() {
+    for (call, message) in [
+        (r#""{d} {d}", .{1}"#, "too few arguments"),
+        (r#""{d}", .{ 1, 2 }"#, "unused argument in '{d}'"),
+        (r#""", .{ 1, 2 }"#, "2 unused arguments in ''"),
+        (r#""{[x]d}", .{ .y = 1 }"#, "no argument with name 'x'"),
+        (
+            r#""{s}", .{1}"#,
+            "invalid format string 's' for type 'comptime_int'",
+        ),
+        (
+            r#""{zz}", .{@as(u32, 1)}"#,
+            "invalid format string 'zz' for type 'u32'",
+        ),
+        (
+            r#""{}", .{"abc"}"#,
+            "cannot format slice without a specifier (i.e. {s}, {x}, {b64}, or {any})",
+        ),
+        (
+            r#""{}", .{@as(?u8, 1)}"#,
+            "cannot print optional without a specifier (i.e. {?} or {any})",
+        ),
+        (
+            r#""{qf}", .{main}"#,
+            "the bundled library does not have the conversion 'qf'",
+        ),
+        (r#""{d", .{1}"#, "missing closing }"),
+        (r#""d}", .{}"#, "missing opening {"),
+        (
+            r#""{d}", 5"#,
+            "expected tuple or struct argument, found comptime_int",
+        ),
+    ] {
+        let head = "const std = @import(\"std\");\npub fn main() void {\n    ";
+        let errs = compile_errors(&format!("{head}std.debug.print({call});\n}}\n"));
+        let e = errs.iter().find(|e| e.message == message);
+        let e = e.unwrap_or_else(|| panic!("{call}: {errs:?}"));
+        assert_eq!(
+            (e.file.as_deref(), e.span.start as usize),
+            (Some("<zig>"), head.len()),
+            "{call}"
+        );
+    }
+}
+
 /// `zeroes` makes empty slices, and leaves the comptime fields alone.
 #[test]
 fn std_functions_that_ask_for_a_type_or_a_sign() {

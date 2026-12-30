@@ -19,8 +19,8 @@ that records it.
 
 The reference is `--zig`, else `BADC_ZIG_REFERENCE`, else zig on PATH, and has to be
 0.17.1, the version badc's frontend follows. badc compiles against the standard
-library of the reference. The run and all its processes have 16 GiB of memory and
-one hour at most (`capped.py`).
+library of the reference, except in a topic about its own. The run and all its
+processes have 16 GiB of memory and one hour at most (`capped.py`).
 """
 from __future__ import annotations
 
@@ -72,6 +72,7 @@ class Program:
     head: str
     items: list[str]
     calls: list[str]
+    bundled: bool = False  # Whether badc compiles it with its own library.
 
     def __post_init__(self) -> None:
         self.items = [" ".join(item.split("\n")) for item in self.items]
@@ -82,7 +83,7 @@ class Program:
         return "\n".join([PRINT + self.head, *self.items, *main, ""])
 
     def of(self, kept: list[int]) -> Program:
-        return Program(self.head, [self.items[i] for i in kept], [self.calls[i] for i in kept])
+        return dataclasses.replace(self, items=[self.items[i] for i in kept], calls=[self.calls[i] for i in kept])
 
     @property
     def first(self) -> int:
@@ -155,8 +156,8 @@ class Compilers:
     def reference(self, source: Path, *output: str) -> subprocess.CompletedProcess:
         return self.run([self.zig, "build-exe", "-j1", "-lc", *output, str(source)], COMPILE_SECONDS)
 
-    def ours(self, source: Path, *options: str) -> subprocess.CompletedProcess:
-        mode = ["-q", "-j1", "--verify-ssa", "--zig-mode=debug", f"--zig-std={self.std}"]
+    def ours(self, source: Path, bundled: bool, *options: str) -> subprocess.CompletedProcess:
+        mode = ["-q", "-j1", "--verify-ssa", "--zig-mode=debug", *([] if bundled else [f"--zig-std={self.std}"])]
         return self.run([self.badc, *mode, *options, str(source)], COMPILE_SECONDS)
 
     def output(self, program: Path) -> tuple[int, list[str]]:
@@ -198,7 +199,7 @@ class Check:
         theirs = self.accepted(program, lambda: self.compilers.reference(self.source, "-fno-emit-bin"))
         if isinstance(theirs, str):
             raise Skipped(theirs)
-        mine = self.accepted(program, lambda: self.compilers.ours(self.source, "-fsyntax-only"))
+        mine = self.accepted(program, lambda: self.compilers.ours(self.source, program.bundled, "-fsyntax-only"))
         if isinstance(mine, str):
             return Difference(f"badc: {mine}", program)
         (kept, why), (ours, why_not) = theirs, mine
@@ -221,12 +222,12 @@ class Check:
         want = self.compilers.output(self.program)
         for level in ("--interp -mstrict-align", "-O0", "-O", "-O -mstrict-align"):
             if "--interp" in level:
-                result = self.compilers.ours(self.source, *level.split())
+                result = self.compilers.ours(self.source, program.bundled, *level.split())
                 status, got = result.returncode, result.stdout.split("\n")
                 if status != want[0]:
                     return Difference(f"{level}: badc: {first_message(result)}", program)
             else:
-                result = self.compilers.ours(self.source, *level.split(), "-o", str(self.program))
+                result = self.compilers.ours(self.source, program.bundled, *level.split(), "-o", str(self.program))
                 if result.returncode:
                     return Difference(f"{level}: badc: {first_message(result)}", program)
                 status, got = self.compilers.output(self.program)
@@ -299,7 +300,7 @@ def reduced(check: Check, found: Difference, jobs: int) -> Difference:
 
     def programs(p: Program) -> list[Program]:
         fewer = [p.of([k for k in range(len(p.items)) if k != i]) for i in range(len(p.items)) if len(p.items) > 1]
-        return fewer + [Program(p.head, [*p.items[:i], text, *p.items[i + 1:]], p.calls)
+        return fewer + [dataclasses.replace(p, items=[*p.items[:i], text, *p.items[i + 1:]])
                         for i, item in enumerate(p.items) for text in smaller(item)]
 
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
@@ -2024,6 +2025,149 @@ class Parts:
 def parts(rnd: random.Random) -> Program:
     """Slices of comptime strings and arrays, in `++`, copies, loops, comparisons, and as names of fields."""
     return Program(PARTS, [Parts(rnd).item(i) for i in range(40)], [f"show({i}, comptime t{i}(), t{i}());" for i in range(40)])
+
+
+FORMATS = """\
+const E = enum(u8) { a, bc, d = 9 };
+const N = enum(u8) { one = 1, two, _ };
+const S = struct { x: u32, y: ?i8 = null, z: [2]u8 = .{ 1, 2 } };
+const T = struct { s: S, e: E = .bc, t: struct { u8, bool } = .{ 3, true }, n: []const u8 = "in" };
+const U = union(enum) { i: i32, v, s: S };
+const P = packed struct(u16) { a: u3, b: u13 };
+const X = extern struct { a: u16, b: f32 };
+const Er = error{ Bad, Worse };
+const F = struct {
+    v: u32,
+    pub fn format(f: F, w: *std.Io.Writer) std.Io.Writer.Error!void { try w.print("F<{d}>", .{f.v}); }
+};
+var buf: [900]u8 = undefined;
+fn say(id: u32, text: []const u8) void {
+    _ = printf("%u <%.*s>\\n", id, @as(c_int, @intCast(text.len)), text.ptr);
+}"""
+
+
+class Formats:
+    """Values with the conversions that `std.fmt` has for their types."""
+
+    TEXTS = ["", "a", "abc", "hello world", "\\n\\t", "x\\x00y", "\\xff\\\\", "caf\\u{e9}", "{}"]
+    FLOATS = ["0", "-0.0", "1", "-1.5", "0.1", "2.25", "1e10", "123456.789", "1e-7", "3e38", "6.1e-5", "0.0001", "99.995", "1e21",
+              "comptime std.math.inf(F)", "comptime -std.math.inf(F)", "comptime std.math.nan(F)",
+              "comptime std.math.floatMax(F)", "comptime std.math.floatMin(F)"]
+
+    def __init__(self, rnd: random.Random):
+        self.rnd = rnd
+
+    def value(self, depth: int = 2) -> tuple[str, str, list[str], str]:
+        """A type, a value of it, its conversions, and the options they take: `n`umber, `a`lignment, or none."""
+        r, kinds = self.rnd, ["int", "int", "int", "float", "float", "bool", "text", "text", "enum", "error", "struct", "void"]
+        kind = r.choice(kinds + ["optional", "union", "list", "vector", "pointer", "format"] * (depth > 0))
+        if kind == "int":
+            signed, bits = r.random() < 0.5, r.choice([1, 2, 3, 7, 8, 8, 16, 21, 24, 32, 32, 63, 64, 65, 100, 128])
+            low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, (1 << bits) - 1)
+            v = r.choice([low, high, r.randint(low, high), max(low, min(high, r.randint(-9, 130)))])
+            convs = ["", "d", "x", "X", "b", "o", "any"] + ["B", "Bi"] * (not signed and bits == 64)
+            if not signed and bits == 8 and 32 <= v < 127:
+                convs.append("c")
+            if not signed and bits == 21 and (v < 0xD800 or 0xE000 <= v < 0x110000):
+                convs.append("u")
+            return f"{'i' if signed else 'u'}{bits}", str(v), convs, "n"
+        if kind == "float":
+            ty = r.choice(["f16", "f32", "f32", "f64", "f64", "f64", "f128"])
+            values = [v for v in self.FLOATS if ty != "f16" or v not in ("1e10", "3e38", "123456.789", "1e21")]
+            return ty, r.choice(values).replace("(F)", f"({ty})"), ["", "d", "e", "E", "any", "d"], "p"
+        if kind == "bool":
+            return "bool", r.choice(["true", "false"]), ["", "any"], "a"
+        if kind == "text":
+            text = r.choice(self.TEXTS)
+            ty = r.choice(["[]const u8", "[]const u8", "[:0]const u8", "[*:0]const u8", "[*c]const u8"])
+            if "[*" in ty:
+                text = text.split("\\x00")[0]
+            return ty, f'"{text}"', ["s", "s", "s", "x", "X", "q", "b64"], "s"
+        if kind == "enum":
+            ty, v = r.choice([("E", ".a"), ("E", ".d"), ("N", ".two"), ("N", "@fromBackingInt(77)")])
+            return ty, v, ["", "d", "x", "any"] + ["t"] * (v[0] == "."), "t"
+        if kind == "error":
+            return r.choice(["Er", "anyerror"]), r.choice(["error.Bad", "error.Worse"]), ["", "t", "any"], "t"
+        if kind == "void":
+            return "void", "{}", ["", "any"], "a"
+        if kind == "struct":
+            n = r.randint(0, 99)
+            ty, v = r.choice([("S", f".{{ .x = {n} }}"), ("S", f".{{ .x = {n}, .y = -3 }}"), ("T", f".{{ .s = .{{ .x = {n} }} }}"),
+                              ("P", f".{{ .a = 5, .b = {n} }}"), ("X", f".{{ .a = {n}, .b = 1.5 }}"),
+                              ("struct { u8, bool }", f".{{ {n}, true }}"), ("struct {}", ".{}")])
+            return ty, v, ["", "any"], ""
+        if kind == "union":
+            return "U", r.choice([".{ .i = -4 }", ".v", ".{ .s = .{ .x = 1 } }"]), ["", "any", "t"], "t"
+        if kind == "format":
+            return "F", f".{{ .v = {r.randint(0, 99)} }}", ["f", "any", ""], ""
+        ty, v, convs, opts = self.value(depth - 1)
+        if kind == "optional":
+            mark, whole = r.choice([("?", f"?{ty}"), ("!", f"Er!{ty}")])
+            if mark == "!" and ty in ("Er", "anyerror"):
+                return ty, v, convs, opts
+            absent = r.random() < 0.3
+            nested = [mark + c for c in convs if c != "any"]
+            if "[*" not in ty:  # `any` prints such a pointer's address.
+                nested.append("any")
+            return whole, ("null" if mark == "?" else "error.Bad") if absent else v, nested, "" if absent and mark == "!" else opts
+        if kind == "pointer":
+            if ty not in ("S", "T", "U", "E"):
+                return ty, v, convs, opts  # The text of another pointer is an address.
+            return f"*const {ty}", f"&@as({ty}, {v})", ["any"], ""
+        if kind == "vector":
+            ty, v = r.choice([("u8", "7"), ("i32", "-7"), ("f32", "0.5"), ("bool", "true")])
+            return f"@Vector(2, {ty})", f".{{ {v}, {v} }}", ["any", ""] + ["d"] * (ty != "bool"), ""
+        if "[*" in ty:
+            return ty, v, convs, opts  # A list of these prints their addresses.
+        # An empty array in an error union can stop a program of Zig 0.17.1.
+        n = r.randint(0, 3)
+        whole = f"[]const {ty}" if n == 0 or r.random() < 0.5 else f"[{n}]{ty}"
+        items = f".{{ {', '.join([v] * n)} }}" if n else ".{}"
+        return whole, items if whole[1] != "]" else "&" + items, ["any"], ""
+
+    def options(self, takes: str, conv: str) -> str:
+        r = self.rnd
+        if not takes or r.random() < 0.55 or conv.lstrip("?!") in ("x", "X", "q", "b64", "u", "any") and takes in "s":
+            return ""
+        if conv.lstrip("?!") in ("", "any", "u") and takes in "nt" and r.random() < 0.5 or takes == "t" and not conv.endswith("t"):
+            return ""
+        width = r.choice(["", "0", "1", "4", "9", "12"])
+        fill = r.choice(["", "", "<", ">", "^", "0>", "*^", "-<", " >"]) if width else ""
+        return ":" + fill + width + (r.choice(["", ".0", ".1", ".3", ".12"]) if takes == "p" else "")
+
+    def item(self, i: int) -> tuple[str, str]:
+        r, count = self.rnd, self.rnd.randint(1, 3)
+        texts, decls, known = [], [], []
+        order = list(range(count))
+        style = r.choice(["", "", "index", "name"])
+        if style:
+            r.shuffle(order)
+        parts = [""] * count
+        for k in range(count):
+            ty, v, convs, takes = self.value()
+            conv = r.choice(convs)
+            arg = {"": "", "index": str(k), "name": f"[a{k}]"}[style]
+            parts[k] = "{" + arg + conv + self.options(takes, conv) + "}"
+            decls.append(f"var a{k}: {ty} = {v}; _ = &a{k};")
+            known.append(f"@as({ty}, {v})")
+        for k in order:
+            texts.append(r.choice(["", " ", "{{", "}}", "x=", ", "]) + parts[k])
+        named = (lambda k, v: f".a{k} = {v}") if style == "name" else (lambda k, v: v)
+        run = ", ".join(named(k, f"a{k}") for k in range(count))
+        fmt = "".join(texts)
+        body = f'{" ".join(decls)} return std.fmt.bufPrint(out, "{fmt}", .{{ {run} }}) catch "(long)";'
+        constant = ", ".join(named(k, v) for k, v in enumerate(known))
+        call = f"say({i}, t{i}(&buf));"
+        if r.random() < 0.3:
+            body = f'_ = out; return std.fmt.comptimePrint("{fmt}", .{{ {constant} }});'
+        return f"fn t{i}(out: []u8) []const u8 {{ {body} }}", call
+
+
+@topic("formats")
+def formats(rnd: random.Random) -> Program:
+    """The bundled `std.fmt` with values of all kinds of types, their conversions, widths, and precisions."""
+    pairs = [Formats(rnd).item(i) for i in range(60)]
+    return Program(FORMATS, [item for item, _ in pairs], [call for _, call in pairs], bundled=True)
 
 
 def self_test() -> None:

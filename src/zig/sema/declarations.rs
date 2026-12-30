@@ -465,8 +465,14 @@ impl Sema {
                         return None;
                     }
                     let coerced = self.coerce_comptime(file, vdecl.span, cv, ty);
-                    let (bytes, relocs) = self.serialize_value(ty, &coerced.val, file, vdecl.span);
-                    (ty, HirGlobalInit::Bytes { bytes, relocs })
+                    if matches!(coerced.val, ComptimeVal::Undef) {
+                        self.ensure_type_laid_out(ty);
+                        (ty, HirGlobalInit::Zero)
+                    } else {
+                        let (bytes, relocs) =
+                            self.serialize_value(ty, &coerced.val, file, vdecl.span);
+                        (ty, HirGlobalInit::Bytes { bytes, relocs })
+                    }
                 };
                 let section = (vdecl.linksection)
                     .and_then(|e| self.link_section((file, cid), &BTreeMap::new(), e, false));

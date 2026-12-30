@@ -197,6 +197,11 @@ impl Lowerer<'_> {
             "abort" | "unreachable" => stop(span),
             "__compiler_fence" => HirExprKind::CompilerFence,
             "__observe" => HirExprKind::Observe(Box::new(values.remove(0))),
+            "compare_bytes" => {
+                let len = values.remove(2);
+                let right = values.remove(1);
+                HirExprKind::CompareBytes(Box::new([values.remove(0), right, len]))
+            }
             "spin_loop" => HirExprKind::SpinLoop,
             "__memory_pages" => HirExprKind::MemoryPages(values.pop().map(Box::new)),
             _ => {

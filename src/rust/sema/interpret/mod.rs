@@ -1112,6 +1112,11 @@ impl Machine<'_> {
             HirExprKind::Atomic { .. } | HirExprKind::CompilerFence | HirExprKind::SpinLoop => {
                 return self.unsupported("atomic operations", e.span);
             }
+            HirExprKind::CompareBytes(args) => {
+                let [left, right, len] = &**args;
+                let args = [self.expr(left)?, self.expr(right)?, self.expr(len)?];
+                self.compare_bytes(&args, size, e.span)?
+            }
             HirExprKind::Observe(pointer) => {
                 self.expr(pointer)?;
                 Image::unset(size)
@@ -2007,6 +2012,16 @@ impl Machine<'_> {
         }
     }
 
+    /// The order of the bytes at two pointers.
+    fn compare_bytes(&mut self, args: &[Image], size: usize, span: Span) -> Eval<Image> {
+        let len = self.number(&args[2], span)? as usize;
+        let a = self.address(&args[0], 0, span)?;
+        let b = self.address(&args[1], 0, span)?;
+        let (a, b) = (self.load(a, len, span)?, self.load(b, len, span)?);
+        let order = self.text_of(&a, span)?.cmp(self.text_of(&b, span)?) as i32;
+        Ok(Image::number(order as u32 as u128, size))
+    }
+
     /// The functions of the C library that the bundled library uses for memory.
     fn call_extern(
         &mut self,
@@ -2017,14 +2032,7 @@ impl Machine<'_> {
     ) -> Eval<Image> {
         let name = self.sema.extern_fns[id.0 as usize].import.symbol.clone();
         match (name.as_str(), args.len()) {
-            ("memcmp" | "bcmp", 3) => {
-                let len = self.number(&args[2], span)? as usize;
-                let a = self.address(&args[0], 0, span)?;
-                let b = self.address(&args[1], 0, span)?;
-                let (a, b) = (self.load(a, len, span)?, self.load(b, len, span)?);
-                let order = self.text_of(&a, span)?.cmp(self.text_of(&b, span)?) as i32;
-                Ok(Image::number(order as u32 as u128, size))
-            }
+            ("memcmp" | "bcmp", 3) => self.compare_bytes(args, size, span),
             ("memcpy" | "memmove", 3) => {
                 let len = self.number(&args[2], span)? as usize;
                 let to = self.address(&args[0], 0, span)?;

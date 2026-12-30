@@ -1777,6 +1777,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.intrinsic(fence as i64, Vec::new());
                 IrVal::Void
             }
+            HirExprKind::CompareBytes(args) => {
+                let [left, right, len] = args.each_ref().map(|arg| {
+                    let value = self.eval_expr(arg);
+                    self.as_scalar(value, arg.ty)
+                });
+                IrVal::Scalar(self.emit_memcmp_call(left, right, len))
+            }
             HirExprKind::Observe(pointer) => {
                 let value = self.eval_expr(pointer);
                 let pointer = self.as_scalar(value, pointer.ty);

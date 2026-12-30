@@ -421,14 +421,24 @@ pub mod cmp {
         fn cmp(&self, other: &Box<T, A>) -> Ordering { Ord::cmp(&**self, &**other) }
     }
 
-    const impl<T: PartialEq<U>, U> PartialEq<[U]> for [T] {
-        fn eq(&self, other: &[U]) -> bool {
-            if self.len() != other.len() {
-                return false;
-            }
+    /// Slices of the type, element by element. An impl for a type whose bytes decide compares all
+    /// bytes at once.
+    const trait CompareElements<U = Self>: Sized {
+        /// Whether slices of the same length are equal.
+        fn are_equal(a: &[Self], b: &[U]) -> bool;
+    }
+    const trait OrderElements: Sized {
+        fn partial_order(a: &[Self], b: &[Self]) -> Option<Ordering>;
+    }
+    const trait TotalOrderElements: Sized {
+        fn order(a: &[Self], b: &[Self]) -> Ordering;
+    }
+
+    const impl<T: PartialEq<U>, U> CompareElements<U> for T {
+        default fn are_equal(a: &[T], b: &[U]) -> bool {
             let mut i: usize = 0;
-            while i < self.len() {
-                if unsafe { *self.get_unchecked(i) != *other.get_unchecked(i) } {
+            while i < a.len() {
+                if unsafe { *a.get_unchecked(i) != *b.get_unchecked(i) } {
                     return false;
                 }
                 i += 1;
@@ -436,35 +446,101 @@ pub mod cmp {
             true
         }
     }
+    macro_rules! __equal_by_bytes {
+        ($([$($params:tt)*] $t:ty;)*) => { $(
+            const impl<$($params)*> CompareElements for $t {
+                #[inline]
+                fn are_equal(a: &[$t], b: &[$t]) -> bool {
+                    let (a_bytes, b_bytes) = (a.as_ptr().cast(), b.as_ptr().cast());
+                    // SAFETY: the caller compares slices of the same length.
+                    unsafe { crate::intrinsics::compare_bytes(a_bytes, b_bytes, size_of_val(a)) == 0 }
+                }
+            }
+        )* };
+    }
+    __equal_by_bytes! {
+        [] u8; [] u16; [] u32; [] u64; [] u128; [] usize;
+        [] i8; [] i16; [] i32; [] i64; [] i128; [] isize;
+        [] bool; [] char; [] Ordering;
+        [T: crate::num::ZeroablePrimitive + PartialEq] crate::num::NonZero<T>;
+    }
+
+    /// The order of the bytes, and then of the lengths.
+    #[inline]
+    const fn order_of_bytes(a: &[u8], b: &[u8]) -> Ordering {
+        let common = if a.len() < b.len() { a.len() } else { b.len() };
+        // SAFETY: both have so many bytes.
+        let order = unsafe { crate::intrinsics::compare_bytes(a.as_ptr(), b.as_ptr(), common) };
+        let order = if order == 0 { a.len() as isize - b.len() as isize } else { order as isize };
+        order.cmp(&0)
+    }
+    macro_rules! __ordered_by_bytes {
+        ($($t:ty)*) => { $(
+            const impl OrderElements for $t {
+                #[inline]
+                fn partial_order(a: &[$t], b: &[$t]) -> Option<Ordering> {
+                    Option::Some(TotalOrderElements::order(a, b))
+                }
+            }
+            const impl TotalOrderElements for $t {
+                #[inline]
+                fn order(a: &[$t], b: &[$t]) -> Ordering {
+                    // SAFETY: a value is one byte, and the order that of the numbers.
+                    let (a, b) = unsafe { (&*(a as *const [$t] as *const [u8]), &*(b as *const [$t] as *const [u8])) };
+                    order_of_bytes(a, b)
+                }
+            }
+        )* };
+    }
+    __ordered_by_bytes!(u8 bool);
+
+    const impl<T: PartialEq<U>, U> PartialEq<[U]> for [T] {
+        #[inline]
+        fn eq(&self, other: &[U]) -> bool {
+            self.len() == other.len() && CompareElements::are_equal(self, other)
+        }
+    }
     const impl<T: Eq> Eq for [T] {}
     const impl<T: PartialOrd> PartialOrd for [T] {
+        #[inline]
         fn partial_cmp(&self, other: &[T]) -> Option<Ordering> {
-            let common = min(self.len(), other.len());
+            OrderElements::partial_order(self, other)
+        }
+    }
+    const impl<T: Ord> Ord for [T] {
+        #[inline]
+        fn cmp(&self, other: &[T]) -> Ordering {
+            TotalOrderElements::order(self, other)
+        }
+    }
+    const impl<T: PartialOrd> OrderElements for T {
+        default fn partial_order(a: &[T], b: &[T]) -> Option<Ordering> {
+            let common = min(a.len(), b.len());
             let mut i: usize = 0;
             while i < common {
-                let (a, b) = unsafe { (self.get_unchecked(i), other.get_unchecked(i)) };
-                match PartialOrd::partial_cmp(a, b) {
+                let (x, y) = unsafe { (a.get_unchecked(i), b.get_unchecked(i)) };
+                match PartialOrd::partial_cmp(x, y) {
                     Option::Some(Ordering::Equal) => {}
                     ordering => return ordering,
                 }
                 i += 1;
             }
-            Option::Some(Ord::cmp(&self.len(), &other.len()))
+            Option::Some(Ord::cmp(&a.len(), &b.len()))
         }
     }
-    const impl<T: Ord> Ord for [T] {
-        fn cmp(&self, other: &[T]) -> Ordering {
-            let common = min(self.len(), other.len());
+    const impl<T: Ord> TotalOrderElements for T {
+        default fn order(a: &[T], b: &[T]) -> Ordering {
+            let common = min(a.len(), b.len());
             let mut i: usize = 0;
             while i < common {
-                let (a, b) = unsafe { (self.get_unchecked(i), other.get_unchecked(i)) };
-                match Ord::cmp(a, b) {
+                let (x, y) = unsafe { (a.get_unchecked(i), b.get_unchecked(i)) };
+                match Ord::cmp(x, y) {
                     Ordering::Equal => {}
                     ordering => return ordering,
                 }
                 i += 1;
             }
-            Ord::cmp(&self.len(), &other.len())
+            Ord::cmp(&a.len(), &b.len())
         }
     }
 
@@ -2020,6 +2096,9 @@ pub mod intrinsics {
     pub const unsafe fn assume(_b: bool) {}
     #[unstable(feature = "core_intrinsics")]
     pub use crate::hint::black_box;
+    #[unstable(feature = "core_intrinsics")]
+    #[rustc_intrinsic]
+    pub const unsafe fn compare_bytes(left: *const u8, right: *const u8, bytes: usize) -> i32;
     #[unstable(feature = "core_intrinsics")]
     #[rustc_intrinsic]
     pub fn abort() -> !;

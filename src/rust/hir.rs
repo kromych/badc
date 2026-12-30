@@ -1380,6 +1380,7 @@ impl HirExpr {
             }
             K::BuiltinFloat { value, .. } => value.may_write(),
             K::Simd(s) => simd::get(s.op).writes_memory() || s.args.iter().any(HirExpr::may_write),
+            K::CompareBytes(args) => args.iter().any(HirExpr::may_write),
             K::TupleInit(elems) | K::ArrayInit(elems) => elems.iter().any(HirExpr::may_write),
             K::StructInit { fields } => fields.iter().any(|(_, e)| e.may_write()),
             K::EnumInit(init) => init.fields.iter().any(|(_, e)| e.may_write()),
@@ -1793,6 +1794,9 @@ pub enum HirExprKind {
     /// Code that the compiler does not know may read and write the object at the pointer here, and
     /// all that its pointers lead to.
     Observe(Box<HirExpr>),
+    /// The order of the bytes at two pointers, of which there are as many as the last one says:
+    /// less than, equal to, or greater than zero.
+    CompareBytes(Box<[HirExpr; 3]>),
     SpinLoop,
     /// The pages of the memory of a WebAssembly module, which then grows by so many. All bits
     /// are set if it cannot.
@@ -2062,6 +2066,11 @@ macro_rules! each_part {
                         }
                     }
                     K::BuiltinFloat { value, .. } => f($Part::Expr(value)),
+                    K::CompareBytes(args) => {
+                        for e in & $($mutable)? **args {
+                            f($Part::Expr(e));
+                        }
+                    }
                     K::Simd(s) => {
                         for e in & $($mutable)? s.args {
                             f($Part::Expr(e));

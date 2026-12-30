@@ -26,7 +26,7 @@ impl FnAnalyzer<'_> {
         let template = self
             .sema
             .eval_comptime_expr(self.file, self.cid, &env, asm.template, None)
-            .and_then(|cv| cv.val.as_bytes(&self.sema.heap, &self.sema.types))
+            .and_then(|cv| cv.as_bytes(&self.sema.heap, &self.sema.types))
             .unwrap_or_default();
         let mut outputs = Vec::with_capacity(asm.outputs.len());
         let mut classes = Vec::with_capacity(asm.outputs.len());

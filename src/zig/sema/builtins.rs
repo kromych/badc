@@ -580,7 +580,7 @@ impl Sema {
             }
             "import" => {
                 let path_cv = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let bytes = path_cv.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = path_cv.as_bytes(&self.heap, &self.types)?;
                 let path_str = core::str::from_utf8(&bytes).ok()?;
                 let Some(fid) = self.resolve_import(file, path_str) else {
                     let msg = match path_str.ends_with(".zig") || path_str.ends_with(".zon") {
@@ -682,7 +682,7 @@ impl Sema {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 self.ensure_fields(ty);
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let fname_bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
+                let fname_bytes = name_cv.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&fname_bytes).ok()?;
                 if let TypeKind::Struct(s) = self.types.get(ty)
                     && let Some(f) = s.fields.iter().find(|f| f.name == fname)
@@ -709,7 +709,7 @@ impl Sema {
             "hasDecl" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = name_cv.as_bytes(&self.heap, &self.types)?;
                 let dname = core::str::from_utf8(&bytes).ok()?;
                 let has = self
                     .types
@@ -721,7 +721,7 @@ impl Sema {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 self.ensure_fields(ty);
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = name_cv.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let has = match self.types.get(ty) {
                     TypeKind::Struct(s) => s.fields.iter().any(|f| f.name == fname),
@@ -735,7 +735,7 @@ impl Sema {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 self.ensure_fields(ty);
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = name_cv.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let fty = match self.types.get(ty) {
                     TypeKind::Struct(s) => s.fields.iter().find(|f| f.name == fname).map(|f| f.ty),
@@ -752,7 +752,7 @@ impl Sema {
             }
             "fieldParentPtr" => {
                 let name_cv = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = name_cv.as_bytes(&self.heap, &self.types)?;
                 let fname = String::from_utf8(bytes).ok()?;
                 let ptr = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let Some(dst) =
@@ -768,7 +768,7 @@ impl Sema {
             "field" => {
                 let base = self.arg_operand(file, cid, frame, *args.first()?, &ResultLoc::None)?;
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = name_cv.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let ty = base.ty;
                 let v = self.eval_field_in(file, base, fname, span, frame.mode);
@@ -794,7 +794,7 @@ impl Sema {
                 let uty = self.arg_type(file, cid, frame, *args.first()?)?;
                 self.ensure_fields(uty);
                 let fname_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let bytes = fname_cv.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = fname_cv.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let TypeKind::Union(uinfo) = self.types.get(uty).clone() else {
                     return None;
@@ -902,8 +902,9 @@ impl Sema {
                             format!(
                                 "@as({}, {})",
                                 self.types.type_name(v.ty),
-                                (self.types).value_text(&v.val, v.ty, &|p| {
-                                    p.as_bytes(&self.heap, &self.types)
+                                (self.types).value_text(&v.val, v.ty, &|p, ty| {
+                                    TypedComptime::new(ty, p.clone())
+                                        .as_bytes(&self.heap, &self.types)
                                 })
                             )
                         }
@@ -918,7 +919,7 @@ impl Sema {
                 let msg = args
                     .first()
                     .and_then(|&a| self.arg_val(file, cid, frame, a, None))
-                    .and_then(|cv| cv.val.as_bytes(&self.heap, &self.types))
+                    .and_then(|cv| cv.as_bytes(&self.heap, &self.types))
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_else(|| String::from("compile error"));
                 self.err_to_caller(file, span, msg);
@@ -926,7 +927,7 @@ impl Sema {
             }
             "embedFile" => {
                 let p = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let bytes = p.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = p.as_bytes(&self.heap, &self.types)?;
                 let key = (file, String::from_utf8(bytes).ok()?);
                 if !self.config.embedded_files.contains_key(&key)
                     && let Some(data) =
@@ -988,7 +989,7 @@ impl Sema {
                 let msg = args
                     .first()
                     .and_then(|&a| self.arg_val(file, cid, frame, a, None))
-                    .and_then(|cv| cv.val.as_bytes(&self.heap, &self.types))
+                    .and_then(|cv| cv.as_bytes(&self.heap, &self.types))
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_else(|| String::from("comptime panic"));
                 self.err(file, span, format!("comptime panic: {msg}"));
@@ -3029,10 +3030,11 @@ impl Sema {
     }
 
     pub(crate) fn extract_string_list(&mut self, v: &TypedComptime) -> Option<Vec<String>> {
+        let elem = self.list_elem_ty(v.ty).unwrap_or(TypeId::VOID);
         let vals = self.seq_elems(v)?;
         let mut out = Vec::with_capacity(vals.len());
         for v in vals {
-            let b = v.as_bytes(&self.heap, &self.types)?;
+            let b = TypedComptime::new(elem, v).as_bytes(&self.heap, &self.types)?;
             out.push(String::from_utf8_lossy(&b).into_owned());
         }
         Some(out)

@@ -1014,7 +1014,7 @@ impl TypeTable {
         &self,
         v: &ComptimeVal,
         ty: TypeId,
-        bytes: &dyn Fn(&ComptimeVal) -> Option<Vec<u8>>,
+        bytes: &dyn Fn(&ComptimeVal, TypeId) -> Option<Vec<u8>>,
     ) -> String {
         let list = |items: Vec<String>| match items.is_empty() {
             true => String::from(".{}"),
@@ -1086,7 +1086,7 @@ impl TypeTable {
                 None => String::from(".{}"),
             },
             (ComptimeVal::Ptr(_) | ComptimeVal::Slice { .. }, TypeKind::Pointer(_)) => {
-                match bytes(v) {
+                match bytes(v, ty) {
                     Some(b) => format!("{:?}", String::from_utf8_lossy(&b)),
                     None => String::from("[pointer]"),
                 }
@@ -1097,7 +1097,7 @@ impl TypeTable {
 
     /// The sentinel `s` of a sequence of `child`, as a type's name gives it.
     fn sentinel_text(&self, s: Sentinel, child: TypeId) -> String {
-        self.value_text(self.sentinel_val(s), child, &|_| None)
+        self.value_text(self.sentinel_val(s), child, &|_, _| None)
     }
 
     /// The sentinel of the sequence a value of `ty` is sliced as.

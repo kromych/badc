@@ -13935,6 +13935,41 @@ pub fn main() !u8 {
 }
 
 /// The code points that UTF-8 has, each in its shortest form.
+/// A pointer to a part of an array has the length of the part.
+#[test]
+fn a_part_of_a_comptime_string_ends_where_it_does() {
+    run_zig_both(
+        r#"
+inline fn letters(comptime first: u8) *const [6:0]u8 {
+    comptime {
+        var buf: [6:0]u8 = undefined;
+        for (&buf, 0..) |*b, i| b.* = first + i;
+        buf[6] = 0;
+        const all = buf;
+        return &all;
+    }
+}
+const S = struct { x: u8 = 0, bc: u8 = 1, bcdef: u8 = 2, c: u8 = 4, cdef: u8 = 8 };
+const U = union { bc: u8, bcdef: u16 };
+fn joined(comptime f: []const u8) []const u8 {
+    return "<" ++ f[1..3] ++ ">" ++ f[2..3];
+}
+fn named(comptime f: []const u8) u8 {
+    const u = @unionInit(U, f[1..3], 16);
+    return @field(S{}, f[1..3]) + @field(S{}, f[2..3]) + u.bc + @offsetOf(S, f[1..3]);
+}
+pub fn main() u8 {
+    const f = letters('a');
+    const text = comptime joined(f);
+    if (text.len != 5 or text[1] != 'b' or text[3] != '>' or text[4] != 'c') return 101;
+    if (@FieldType(U, f[1..3]) != u8 or !@hasField(S, f[1..3]) or @hasField(S, f[1..4])) return 102;
+    return named(f);
+}
+"#,
+        22,
+    );
+}
+
 #[test]
 fn std_unicode_takes_only_utf_8() {
     run_zig_both(

@@ -99,7 +99,7 @@ impl Sema {
             ExprKind::BuiltinCall { name, args } if name == "field" && args.len() == 2 => {
                 let base = self.eval_ref(at, frame, args[0], consts, None)?;
                 let name = self.arg_val(file, cid, frame, args[1], None);
-                let name = name.and_then(|n| n.val.as_bytes(&self.heap, &self.types));
+                let name = name.and_then(|n| n.as_bytes(&self.heap, &self.types));
                 let Some(name) = name.and_then(|n| String::from_utf8(n).ok()) else {
                     return Err(frame.arg_flow.take().unwrap_or(EvalFlow::Err));
                 };

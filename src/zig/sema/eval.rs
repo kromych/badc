@@ -1499,7 +1499,7 @@ impl Sema {
                 _ => TypeId::U8,
             };
             if elem_ty == TypeId::U8
-                && let Some(bytes) = base_val.val.as_bytes(&self.heap, &self.types)
+                && let Some(bytes) = base_val.as_bytes(&self.heap, &self.types)
             {
                 return EvalFlow::Value(TypedComptime::new(
                     arr_ty,

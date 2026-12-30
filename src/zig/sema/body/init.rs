@@ -266,7 +266,7 @@ impl<'a> FnAnalyzer<'a> {
                 self.sema
                     .eval_comptime_expr(self.file, self.cid, &env, a, None)
             })
-            .and_then(|cv| cv.val.as_bytes(&self.sema.heap, &self.sema.types))
+            .and_then(|cv| cv.as_bytes(&self.sema.heap, &self.sema.types))
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_default();
         self.sema.ensure_fields(uty);

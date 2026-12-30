@@ -1955,6 +1955,76 @@ def same(rnd: random.Random) -> Program:
     return Program(SAME, items, [f"show({i}, t{i}());" for i in range(40)])
 
 
+PARTS = """\
+const E = struct { v: u8 };
+const N = struct { @NAMES@ };
+/// The six elements from `n`, in an array that this call makes.
+inline fn made(comptime T: type, comptime n: u8) *const [6]T {
+    comptime {
+        var all: [6]T = undefined;
+        for (&all, 0..) |*x, i| x.* = if (T == E) .{ .v = n + i } else n + i;
+        const done = all;
+        return &done;
+    }
+}
+inline fn text(comptime n: u8) *const [6:0]u8 {
+    comptime {
+        const done = made(u8, n).* ++ [0:0]u8{};
+        return &done;
+    }
+}
+fn sum(x: anytype) u32 {
+    var r: u32 = @intCast(x.len);
+    for (x) |e| r = r *% 31 +% if (@TypeOf(e) == E) e.v else e;
+    return r;
+}
+fn show(id: u32, at_comptime: u32, at_run_time: u32) void {
+    print(.{ id, at_comptime, at_run_time });
+}""".replace("@NAMES@", ", ".join(f"{'abcdef'[a:b]}: u32 = {a * 7 + b}" for a in range(6) for b in range(a + 1, 7)))
+
+
+class Parts:
+    """A comptime string or array of six elements, and slices of it."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd, self.ty = rnd, rnd.choice(["u8", "u8", "u32", "E"])
+
+    def part(self) -> tuple[str, int, bool]:
+        """An expression, its length, and whether it is a pointer to an array."""
+        r, ty, n, is_array = self.rnd, self.ty, 6, True
+        whole = [f"made({ty}, 97)", f"&made({ty}, 97).*"] + ['"abcdef"', "text('a')"] * (ty == "u8")
+        e = r.choice(whole)
+        for _ in range(r.choice([0, 1, 1, 1, 2, 2, 3])):
+            if r.random() < 0.25:
+                e, is_array = f"@as([]const {ty}, {e})", False
+            a = r.randint(0, min(2, n))
+            b = r.randint(max(a, n - 2), n)
+            e, n = r.choice([(f"({e})[{a}..{b}]", b - a), (f"({e})[{a}..]", n - a), (f"({e})[{a}..][0..{b - a}]", b - a)])
+            is_array = True
+        return e, n, is_array
+
+    def item(self, i: int) -> str:
+        r = self.rnd
+        (x, n, is_array), (y, m, _) = self.part(), self.part()
+        uses = ["return sum(x);", "return sum(comptime x ++ y);", f"return sum(comptime x ++ x[0..{r.randint(0, n)}]);",
+                f"comptime var r = 1; inline for (x) |e| r = r * 3 + sum(&[1]{self.ty}{{e}}); return r % 9999;",
+                f"return @intFromBool(std.mem.eql({self.ty}, x, y));" if self.ty != "E" else "return x.len * 7 + y.len;"]
+        if is_array:
+            uses.append(f"const a: [{n}]{self.ty} = x.*; return sum(&a);")
+            uses.append(f"return sum(comptime &(x.* ++ [1]{self.ty}{{y[0]}}));" if m else "return sum(&(x.*));")
+        if self.ty == "u8":
+            uses += ["return @intFromBool(@hasField(N, x));"] + ["return @field(N{}, x);", "return @offsetOf(N, x);"] * (n > 0)
+        use = r.choice(uses)
+        second = f"const y = comptime {y}; " if re.search(r"\by\b", use) else ""
+        return f"fn t{i}() u32 {{ const x = comptime {x}; {second}{use} }}"
+
+
+@topic("parts")
+def parts(rnd: random.Random) -> Program:
+    """Slices of comptime strings and arrays, in `++`, copies, loops, comparisons, and as names of fields."""
+    return Program(PARTS, [Parts(rnd).item(i) for i in range(40)], [f"show({i}, comptime t{i}(), t{i}());" for i in range(40)])
+
+
 def self_test() -> None:
     """Without a compiler: each topic gives the same program for the same seed, and the parts of
     the tool that read messages and leave out statements."""

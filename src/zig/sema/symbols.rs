@@ -25,10 +25,11 @@ use super::eval::EvalEnv;
 impl Sema {
     /// The string field `name` of the options `opts`; `None` when it is null.
     fn option_string(&mut self, opts: &TypedComptime, name: &str) -> Option<String> {
-        let v = match self.option_field(opts, name)?.val {
-            ComptimeVal::Optional(Some(b)) => *b,
-            ComptimeVal::Optional(None) | ComptimeVal::Null => return None,
-            v => v,
+        let v = self.option_field(opts, name)?;
+        let v = match (v.val, self.types.get(v.ty)) {
+            (ComptimeVal::Optional(Some(b)), TypeKind::Optional(ty)) => TypedComptime::new(*ty, *b),
+            (ComptimeVal::Optional(None) | ComptimeVal::Null, _) => return None,
+            (val, _) => TypedComptime::new(v.ty, val),
         };
         String::from_utf8(v.as_bytes(&self.heap, &self.types)?).ok()
     }
@@ -95,7 +96,7 @@ impl Sema {
         let cp = self.checkpoint();
         let cv = self.eval_comptime_expr(file, cid, env, e, Some(ty));
         let cv = cv.filter(|cv| !cv.val.holds_runtime());
-        let Some(bytes) = cv.and_then(|cv| cv.val.as_bytes(&self.heap, &self.types)) else {
+        let Some(bytes) = cv.and_then(|cv| cv.as_bytes(&self.heap, &self.types)) else {
             if !self.reported_since(cp) {
                 let notes = vec![(span, String::from("linksection must be comptime-known"))];
                 self.err_with_notes(file, span, "unable to resolve comptime value", notes);

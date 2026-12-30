@@ -467,7 +467,10 @@ impl ComptimeVal {
         }
     }
 
-    pub fn as_bytes(&self, heap: &ComptimeHeap, types: &TypeTable) -> Option<Vec<u8>> {
+    /// The bytes from the place of the value to the end of its array. A
+    /// pointer to a part of an array has the length in its type alone:
+    /// [`TypedComptime::as_bytes`].
+    fn bytes_to_end(&self, heap: &ComptimeHeap, types: &TypeTable) -> Option<Vec<u8>> {
         match self {
             ComptimeVal::Bytes(b) => Some(b.to_vec()),
             ComptimeVal::Ptr(ComptimePtr::Bytes { bytes, offset, .. }) => {
@@ -497,7 +500,7 @@ impl ComptimeVal {
                     }
                 }
                 ComptimePtr::Const { val, .. } => {
-                    if let Some(mut b) = val.as_bytes(heap, types) {
+                    if let Some(mut b) = val.bytes_to_end(heap, types) {
                         b.truncate(*len);
                         Some(b)
                     } else if *len == 1 {
@@ -515,11 +518,11 @@ impl ComptimeVal {
                 }
                 Some(out)
             }
-            ComptimeVal::Ptr(ComptimePtr::Const { val, .. }) => val.as_bytes(heap, types),
+            ComptimeVal::Ptr(ComptimePtr::Const { val, .. }) => val.bytes_to_end(heap, types),
             ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
                 let base = heap.read_path(types, *slot, path)?;
                 if *offset == 0 {
-                    base.as_bytes(heap, types)
+                    base.bytes_to_end(heap, types)
                 } else {
                     match base {
                         ComptimeVal::Bytes(b) => Some(b.get(*offset..).unwrap_or(&[]).to_vec()),
@@ -559,6 +562,18 @@ impl TypedComptime {
             }
             _ => None,
         }
+    }
+
+    /// The bytes of an array, or of what a pointer or a slice points to.
+    pub fn as_bytes(&self, heap: &ComptimeHeap, types: &TypeTable) -> Option<Vec<u8>> {
+        let mut bytes = self.val.bytes_to_end(heap, types)?;
+        if let TypeKind::Pointer(p) = types.get(self.ty)
+            && p.size == PtrSize::One
+            && let TypeKind::Array(a) = types.get(p.child)
+        {
+            bytes.truncate(usize::try_from(a.len).ok()?);
+        }
+        Some(bytes)
     }
 
     pub fn as_usize(&self) -> Option<usize> {

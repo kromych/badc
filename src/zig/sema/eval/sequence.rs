@@ -366,7 +366,7 @@ impl Sema {
             _ => None,
         };
         if elem_ty == TypeId::U8
-            && let Some(mut bytes) = base.val.as_bytes(&self.heap, &self.types)
+            && let Some(mut bytes) = base.as_bytes(&self.heap, &self.types)
         {
             // A slice may explicitly include the sentinel as its final
             // element. The backing sequence omits it from its normal length.

@@ -731,12 +731,9 @@ impl Sema {
             };
             let bytes = match count {
                 _ if elem_ty != TypeId::U8 => None,
-                Some(k) => lv
-                    .val
-                    .as_bytes(&self.heap, &self.types)
-                    .map(|ba| ba.repeat(k)),
-                None => (lv.val.as_bytes(&self.heap, &self.types))
-                    .zip(rv.val.as_bytes(&self.heap, &self.types))
+                Some(k) => lv.as_bytes(&self.heap, &self.types).map(|ba| ba.repeat(k)),
+                None => (lv.as_bytes(&self.heap, &self.types))
+                    .zip(rv.as_bytes(&self.heap, &self.types))
                     .map(|(ba, bb)| [ba, bb].concat()),
             };
             if let Some(ba) = bytes {

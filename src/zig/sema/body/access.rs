@@ -272,7 +272,7 @@ impl<'a> FnAnalyzer<'a> {
         let fname = self
             .sema
             .eval_comptime_expr(self.file, self.cid, &env, name, None)
-            .and_then(|cv| cv.val.as_bytes(&self.sema.heap, &self.sema.types))
+            .and_then(|cv| cv.as_bytes(&self.sema.heap, &self.sema.types))
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_default();
         let access = if store { Access::Store } else { Access::Value };

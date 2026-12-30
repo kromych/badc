@@ -303,10 +303,24 @@ impl Check<'_, '_> {
             if let Event::Name(place) = &node.event
                 && let Root::Local(local) = place.root
                 && !own.contains(&local.0)
+                && self.is_in_body(place, local, at)
             {
                 self.check_value(place, Access::Inspect, node.span, at, state);
             }
         }
+    }
+
+    /// Whether the innermost body with the point `at` has the place in the variable `local`: a
+    /// closure has only what it captures of a variable from around it.
+    fn is_in_body(&mut self, place: &Place, local: LocalId, at: u32) -> bool {
+        let Some(region) = self.region(at).filter(|_| !self.owner_of(local, at)) else {
+            return true;
+        };
+        captures_of(self.cx, region).iter().any(|c| {
+            let captured = c.place.used(self.cx);
+            let mut steps = place.steps.iter().map(|s| s.0);
+            captured.root == place.root && captured.steps.iter().all(|s| steps.next() == Some(s.0))
+        })
     }
 
     /// The steps of `place` that lead to a part of the variable itself. The rest are behind

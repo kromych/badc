@@ -1757,3 +1757,34 @@ fn main() {
 13 210
 13
 37 41
+== a closure in a closure names a variable of which the outer one has only a part
+struct Parts {
+    first: String,
+    count: u8,
+    last: (String, String),
+}
+
+fn main() {
+    let p = Parts { first: "a".into(), count: 1, last: ("b".into(), "c".into()) };
+    let outer = || {
+        let last = p.last.0;
+        let inner = || {
+            let Parts { .. } = p;
+            let _ = p;
+            let (_, _) = p.last;
+            let innermost = || {
+                let _ = p;
+                last.len()
+            };
+            innermost()
+        };
+        println!("{} {last}", inner());
+    };
+    println!("{}", size_of_val(&outer) == size_of::<String>());
+    outer();
+    println!("{} {} {}", p.first, p.count, p.last.1);
+}
+-- prints
+true
+1 b
+a 1 c

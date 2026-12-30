@@ -6,7 +6,7 @@ description: badc's pre-push gate -- scripts/validate_local_boxes.py over the lo
 # Pre-push validation
 
 CI may hang due to miscompiles and SIGSEGVs, and costs money. Be frugal: validate
-locally, push about every 25 commits, never a small fix on its own (the release PR
+locally, push about every 100 commits, never a small fix on its own (the release PR
 runs CI on every push). Before any `git push`, the gate below must pass on all five
 lanes. Configure the Git hooks with `./scripts/install_hooks.py`. The pre-push
 hook checks each commit it pushes, in a temporary worktree unless the commit is
@@ -264,6 +264,25 @@ the 90 s cap instead. `--no-kernel` skips the step; a push whose local run skipp
 it has no kernel cover. The gate builds the kernel with `KCFLAGS=-Wno-error`
 because x86-64 `defconfig` sets `CONFIG_WERROR=y` and the boxes' reference
 compiler is newer than the release's.
+
+## Checks that no lane runs
+
+After a change to the Rust frontend, its library, or the optimizer, run two more
+checks before the lanes start. They need the reference compiler from rustup, with
+the `rust-src` and `rust-docs` components:
+
+```sh
+python3 scripts/rust_std_tests.py --badc <badc> --rustc "rustc +1.100.1" --sysroot <toolchain> tests
+python3 scripts/rust_library.py --badc <badc> --rustc "rustc +1.100.1" --docs <toolchain>/share/doc/rust/html
+```
+
+The first runs the tests of std with badc's library, at `-O0` and `-O`. The second
+compares the impls, signatures, and lifetimes of the library with those of std, so
+it is a test of the type checker as well. They take three and two minutes on the
+macOS host.
+A type checker that accepted unmet bounds passed all five lanes, and only the second
+check found it. An optimized `to_be_bytes` that returned zeros passed the unit tests,
+and the first one found it.
 
 ## The lanes
 

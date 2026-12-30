@@ -14073,6 +14073,31 @@ pub fn main() !u8 {
 }
 
 /// The code points that UTF-8 has, each in its shortest form.
+/// A container that only the type of a function names has no layout.
+#[test]
+fn an_error_union_of_a_type_without_a_layout_has_no_debug_information() {
+    run_zig_both(
+        r#"
+const State = enum { a, b };
+const Pair = struct { s: State };
+const Table = struct {
+    f: *const fn () anyerror!State,
+    g: *const fn (?Pair, State) error{Bad}![2]Pair,
+    h: ?*const fn ([2]State, *const Pair) ?State,
+    n: u8,
+};
+fn count(t: *const Table) u8 {
+    return t.n;
+}
+pub fn main() u8 {
+    const t: Table = .{ .f = undefined, .g = undefined, .h = null, .n = 3 };
+    return count(&t);
+}
+"#,
+        3,
+    );
+}
+
 /// A pointer to a part of an array has the length of the part.
 #[test]
 fn a_part_of_a_comptime_string_ends_where_it_does() {

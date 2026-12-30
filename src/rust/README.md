@@ -113,6 +113,22 @@ Functions with the same code become one before the optimizer; many instances of
 generic functions are alike. With `-g` they stay apart, since a debugger shows the
 types of each.
 
+## Build times
+
+OpenVMM has 475 crates with about 2.9 million lines. Its program, without debug
+information, on Linux x86-64 with an i7-8700 (6 cores, 12 threads):
+
+| | Cargo with rustc 1.101 | `badr_cargo.py` with badc |
+|---|---|---|
+| debug build, the first one | 47 s | 45 s |
+| after a change in the crate of the program | 1.1 s | 32 s |
+| after a change in a crate that 100 others use | 5.5 s | 32 s |
+| optimized (`release` without LTO, `-O`) | 107 s | 61 s, with the parsed crates in the cache |
+
+rustc compiles each crate by itself, and keeps what it has found out about the functions
+that did not change. badc takes only the parsed crates and the programs of macros from its
+cache. It checks and compiles all functions that the program uses in each build.
+
 ## The borrow checker
 
 The check guarantees that safe code never uses a reference after what it points to

@@ -1405,13 +1405,6 @@ impl<'a> FnAnalyzer<'a> {
                 branches.extend(else_expr.as_deref_mut());
             }
             K::While { else_expr, .. } => branches.extend(else_expr.as_deref_mut()),
-            // The check of a null that is known fails at run time.
-            K::OptionalUnwrap { base, .. }
-                if let Some(v) = self.known_operand(base)
-                    && matches!(v.val, ComptimeVal::Null | ComptimeVal::Optional(None)) =>
-            {
-                return vec![HirStmt::Expr(h)];
-            }
             _ => return self.discard_operands(h),
         }
         for branch in branches {
@@ -1897,22 +1890,19 @@ impl<'a> FnAnalyzer<'a> {
         // `zirOptionalPayload`.
         if let TypeKind::Optional(payload) = *self.sema.types.get(b.ty)
             && self.sema.comptime_only(payload)
-            && let Some(cv) = self.constant_operand(&b)
+            && let Some(cv) = self.known_operand(&b)
+            && let ComptimeVal::Optional(held) = cv.val
         {
-            match cv.val {
-                ComptimeVal::Optional(Some(v)) => {
-                    let v = TypedComptime::new(payload, *v);
-                    return self.comptime_to_hir(v, target_ty, span);
-                }
-                ComptimeVal::Optional(None) => {
-                    return HirExpr {
-                        kind: HirExprKind::FailedCheck(PanicFn::UnwrapNull),
-                        ty: TypeId::NORETURN,
-                        span,
-                    };
-                }
-                _ => {}
-            }
+            let first = self.effects_of(b);
+            let value = match held {
+                Some(v) => self.comptime_to_hir(TypedComptime::new(payload, *v), target_ty, span),
+                None => HirExpr {
+                    kind: HirExprKind::FailedCheck(PanicFn::UnwrapNull),
+                    ty: TypeId::NORETURN,
+                    span,
+                },
+            };
+            return access::after(first, value);
         }
         let inner_ty = match self.sema.types.get(b.ty) {
             TypeKind::Optional(c) => *c,

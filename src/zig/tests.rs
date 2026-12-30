@@ -23440,29 +23440,48 @@ pub fn main() u8 {
 }
 
 /// `.?` of a comptime-known null whose payload type is comptime-only is the
-/// failed check: the program panics with its message.
+/// failed check: the program panics with its message, after what the call that
+/// gave the null does.
 #[test]
 fn an_unwrapped_comptime_known_null_of_a_comptime_only_type_panics() {
-    let src = r#"
+    let program = |body: &str| {
+        format!(
+            r#"
 const std = @import("std");
 pub const panic = std.debug.FullPanic(lengthOf);
-fn lengthOf(msg: []const u8, ra: ?usize) noreturn {
+var calls: u8 = 0;
+fn lengthOf(msg: []const u8, ra: ?usize) noreturn {{
     _ = ra;
-    std.process.exit(@intCast(msg.len));
-}
-fn idx() ?comptime_int {
+    std.process.exit(@intCast(msg.len + calls));
+}}
+fn idx() ?comptime_int {{
     return null;
-}
-pub fn main() u8 {
+}}
+inline fn missing() ?comptime_int {{
+    calls += 100;
+    return null;
+}}
+pub fn main() u8 {{
     var b: u8 = 1;
     _ = &b;
-    return b + idx().?;
-}
-"#;
-    assert_eq!(
-        vm_status_in(src, BuildMode::Debug),
-        "attempt to use null value".len() as i64
-    );
+    {body}
+    return b;
+}}
+"#
+        )
+    };
+    let message = "attempt to use null value".len() as i64;
+    for (body, calls) in [
+        ("b += idx().?;", 0),
+        ("b += missing().?;", 100),
+        ("const x: u8 = missing().?; b = x;", 100),
+        ("const x = missing().?; b = x;", 100),
+        ("_ = missing().?;", 100),
+        ("b = (.{ missing().?, 3 })[1];", 100),
+    ] {
+        let status = vm_status_in(&program(body), BuildMode::Debug);
+        assert_eq!(status, message + calls, "{body}");
+    }
 }
 
 #[test]

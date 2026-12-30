@@ -62,6 +62,42 @@ impl EmitCtx<'_> {
     }
 }
 
+/// The source positions of the code, in the order of the offsets.
+#[derive(Debug, Default)]
+pub(crate) struct LineRows {
+    rows: alloc::vec::Vec<crate::badc_codegen::LineRow>,
+    /// The number of rows of the functions before the one at hand.
+    before: usize,
+}
+
+impl LineRows {
+    pub(crate) fn begin_function(&mut self) {
+        self.before = self.rows.len();
+    }
+
+    /// Adds `row` unless it repeats the position of the last row of the
+    /// function.
+    fn record(&mut self, row: crate::badc_codegen::LineRow) {
+        let position = |r: &crate::badc_codegen::LineRow| (r.line, r.col, r.file);
+        let last = self.rows[self.before..].last();
+        if last.map(position) != Some(position(&row)) {
+            self.rows.push(row);
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.rows.truncate(len);
+    }
+
+    pub(crate) fn into_rows(self) -> alloc::vec::Vec<crate::badc_codegen::LineRow> {
+        self.rows
+    }
+}
+
 pub(crate) struct EmitCtx<'a> {
     pub(crate) code: &'a mut super::code_buf::CodeBuf,
     pub(crate) plt_call_fixups: &'a mut alloc::vec::Vec<super::PltCallFixup>,
@@ -70,7 +106,7 @@ pub(crate) struct EmitCtx<'a> {
     pub(crate) pending_func_fixups: &'a mut alloc::vec::Vec<(usize, usize)>,
     pub(crate) tls_index_fixups: &'a mut alloc::vec::Vec<super::TlsIndexFixup>,
     pub(crate) elf_tpoff_fixups: &'a mut alloc::vec::Vec<super::ElfTpoffFixup>,
-    pub(crate) ssa_line_rows: &'a mut alloc::vec::Vec<crate::badc_codegen::LineRow>,
+    pub(crate) ssa_line_rows: &'a mut LineRows,
     pub(crate) pc_to_native: &'a mut [usize],
     pub(crate) prologue_native: &'a mut alloc::collections::BTreeMap<usize, usize>,
     /// Named sections accumulated from inline-asm `.pushsection` data
@@ -2116,18 +2152,14 @@ pub(crate) fn record_inst_src(
     func: &super::super::ir::FunctionSsa,
     v: super::super::ir::ValueId,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<crate::badc_codegen::LineRow>,
+    ssa_line_rows: &mut LineRows,
 ) {
     let src = func.inst_src.get(v as usize).copied().unwrap_or_default();
     record_src(src, code_len, ssa_line_rows);
 }
 
 /// The row of `src` at `code_len`, as [`record_inst_src`] places one.
-fn record_src(
-    src: super::super::ir::InstSrc,
-    code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<crate::badc_codegen::LineRow>,
-) {
+fn record_src(src: super::super::ir::InstSrc, code_len: usize, ssa_line_rows: &mut LineRows) {
     if src.line == 0 {
         return;
     }
@@ -2137,13 +2169,7 @@ fn record_src(
         col: src.col,
         file: src.file,
     };
-    if ssa_line_rows
-        .last()
-        .is_some_and(|r| (r.line, r.col, r.file) == (row.line, row.col, row.file))
-    {
-        return;
-    }
-    ssa_line_rows.push(row);
+    ssa_line_rows.record(row);
 }
 
 /// The row of `block`'s terminator at `code_len`: a `return`, a back edge
@@ -2152,7 +2178,7 @@ fn record_src(
 pub(crate) fn record_term_src(
     block: &super::super::ir::Block,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<crate::badc_codegen::LineRow>,
+    ssa_line_rows: &mut LineRows,
 ) {
     record_src(block.term_src, code_len, ssa_line_rows);
 }
@@ -2163,7 +2189,7 @@ pub(crate) fn record_test_src(
     func: &super::super::ir::FunctionSsa,
     block: super::super::ir::BlockId,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<crate::badc_codegen::LineRow>,
+    ssa_line_rows: &mut LineRows,
 ) {
     use super::super::ir::Terminator;
     let b = &func.blocks[block as usize];
@@ -2182,7 +2208,7 @@ pub(crate) fn record_block_src(
     func: &super::super::ir::FunctionSsa,
     block: super::super::ir::BlockId,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<crate::badc_codegen::LineRow>,
+    ssa_line_rows: &mut LineRows,
 ) {
     let sourced = |&v: &u32| func.inst_src.get(v as usize).is_some_and(|s| s.line != 0);
     match func.blocks[block as usize].inst_range.clone().find(sourced) {

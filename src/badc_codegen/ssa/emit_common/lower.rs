@@ -34,7 +34,7 @@ pub(crate) struct LowerState {
     pub(crate) funclet_frames: alloc::collections::BTreeMap<usize, alloc::vec::Vec<i64>>,
     pub(crate) func_names: alloc::vec::Vec<alloc::string::String>,
     pub(crate) func_prologue_native: alloc::collections::BTreeMap<usize, usize>,
-    pub(crate) ssa_line_rows: alloc::vec::Vec<crate::badc_codegen::LineRow>,
+    pub(crate) ssa_line_rows: LineRows,
     pub(crate) asm_sections: crate::badc_codegen::asm::AsmSectionSink,
     pub(crate) got_fixups: alloc::vec::Vec<GotFixup>,
     pub(crate) plt_call_fixups: alloc::vec::Vec<PltCallFixup>,
@@ -76,7 +76,7 @@ impl LowerState {
             funclet_frames: alloc::collections::BTreeMap::new(),
             func_names: alloc::vec::Vec::new(),
             func_prologue_native: alloc::collections::BTreeMap::new(),
-            ssa_line_rows: alloc::vec::Vec::new(),
+            ssa_line_rows: LineRows::default(),
             asm_sections: crate::badc_codegen::asm::AsmSectionSink::default(),
             got_fixups: alloc::vec::Vec::new(),
             plt_call_fixups: alloc::vec::Vec::new(),
@@ -699,12 +699,13 @@ fn write_frame_table<B: LowerTarget>(
         true => alloc::vec::Vec::new(),
         false => st.func_ent_pcs[first..].iter().map(named).collect(),
     };
-    let all_rows = core::mem::take(&mut st.ssa_line_rows);
-    let rows = if known.is_empty() { &[][..] } else { &all_rows };
+    let line_rows = core::mem::take(&mut st.ssa_line_rows);
+    let all_rows = &line_rows.rows[..];
+    let rows = if known.is_empty() { &[][..] } else { all_rows };
     let files = &program.source_files;
     let traced = Traced { names, rows, files };
     place_frame_table(b, st, *table, &ends, &traced);
-    st.ssa_line_rows = all_rows;
+    st.ssa_line_rows = line_rows;
 }
 
 /// Writes the table for the functions between `ends` as the code of the function `table`.
@@ -771,6 +772,7 @@ fn place_entry<B: LowerTarget>(
     }
     b.entry_nops(&mut st.code, entry.nops_before);
     st.code.begin_function();
+    st.ssa_line_rows.begin_function();
     st.pc_to_native[ent_pc] = st.code.len();
     st.func_ent_pcs.push(ent_pc);
     st.func_names.push(func_ssa.name.clone());
@@ -1436,7 +1438,7 @@ pub fn lower_unit<B: LowerTarget>(
         user_extern_call_sites,
         far_branch_sites,
         user_extern_data_refs: st.user_extern_data_refs,
-        ssa_line_rows: st.ssa_line_rows,
+        ssa_line_rows: st.ssa_line_rows.into_rows(),
         // `imports` is set by `lower_for` after this returns; the
         // resolver runs once up there and the value is shared with
         // both the lowering and the writer. Default-empty here keeps

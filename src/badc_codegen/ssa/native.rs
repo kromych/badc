@@ -52,7 +52,7 @@ pub(crate) fn compile_function_to_bytes(
     let mut pc_to_native: Vec<usize> = alloc::vec![0usize; func.end_pc + 1];
     let mut prologue_native: alloc::collections::BTreeMap<usize, usize> =
         alloc::collections::BTreeMap::new();
-    let mut ssa_line_rows: Vec<crate::badc_codegen::LineRow> = Vec::new();
+    let mut ssa_line_rows = super::emit_common::LineRows::default();
 
     match target {
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {

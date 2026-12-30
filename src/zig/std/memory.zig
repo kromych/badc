@@ -15,7 +15,7 @@ pub const mem = struct {
         sort(T, items, context, lessThan);
     }
 
-    pub const Alignment = enum(u6) {
+    pub const Alignment = enum(math.Log2Int(usize)) {
         @"1" = 0,
         @"2" = 1,
         @"4" = 2,
@@ -23,21 +23,29 @@ pub const mem = struct {
         @"16" = 4,
         @"32" = 5,
         @"64" = 6,
+        _,
 
         pub fn fromByteUnits(n: usize) Alignment {
-            return switch (n) {
-                0, 1 => .@"1",
-                2 => .@"2",
-                4 => .@"4",
-                8 => .@"8",
-                16 => .@"16",
-                32 => .@"32",
-                else => .@"64",
-            };
+            debug.assert(math.isPowerOfTwo(n));
+            return @fromBackingInt(@intCast(@ctz(n)));
         }
 
         pub fn toByteUnits(self: Alignment) usize {
-            return @as(usize, 1) << @intCast(@intFromEnum(self));
+            return @as(usize, 1) << @backingInt(self);
+        }
+
+        pub inline fn of(comptime T: type) Alignment {
+            return comptime fromByteUnits(@alignOf(T));
+        }
+
+        /// The first address from `address` on with this alignment.
+        pub fn forward(self: Alignment, address: usize) usize {
+            const mask = self.toByteUnits() - 1;
+            return (address + mask) & ~mask;
+        }
+
+        pub fn check(self: Alignment, address: usize) bool {
+            return @ctz(address) >= @backingInt(self);
         }
     };
 
@@ -55,7 +63,7 @@ pub const mem = struct {
         };
 
         pub fn alloc(self: Allocator, comptime T: type, n: usize) Error![]T {
-            const byte_len = n * @sizeOf(T);
+            const byte_len = math.mul(usize, n, @sizeOf(T)) catch return error.OutOfMemory;
             if (byte_len == 0) {
                 var empty_arr: [0]T = undefined;
                 return empty_arr[0..0];
@@ -586,9 +594,23 @@ pub const mem = struct {
 };
 
 pub const heap = struct {
-    fn cAlloc(_: *anyopaque, len: usize, _: mem.Alignment, _: usize) ?[*]u8 {
-        const p = c.malloc(len) orelse return null;
-        return @ptrCast(p);
+    /// The alignment that memory of `malloc` has on every target.
+    const malloc_alignment = 2 * @sizeOf(usize);
+
+    /// Memory with a larger alignment is a part of what `malloc` gives, whose
+    /// address stands before it.
+    fn cAlloc(_: *anyopaque, len: usize, alignment: mem.Alignment, _: usize) ?[*]u8 {
+        const units = alignment.toByteUnits();
+        if (units <= malloc_alignment) return @ptrCast(c.malloc(len) orelse return null);
+        const whole = math.add(usize, len, units + @sizeOf(usize)) catch return null;
+        const start = @intFromPtr(c.malloc(whole) orelse return null);
+        const p: [*]u8 = @ptrFromInt(alignment.forward(start + @sizeOf(usize)));
+        mallocStart(p).* = start;
+        return p;
+    }
+
+    fn mallocStart(p: [*]u8) *usize {
+        return @ptrFromInt(@intFromPtr(p) - @sizeOf(usize));
     }
 
     fn cResize(_: *anyopaque, _: []u8, _: mem.Alignment, _: usize, _: usize) bool {
@@ -597,13 +619,15 @@ pub const heap = struct {
 
     fn cRemap(ctx: *anyopaque, memory: []u8, alignment: mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
         if (memory.len == 0) return cAlloc(ctx, new_len, alignment, ret_addr);
+        if (alignment.toByteUnits() > malloc_alignment) return null;
         const p = c.realloc(@ptrCast(memory.ptr), new_len) orelse return null;
         return @ptrCast(p);
     }
 
-    fn cFree(_: *anyopaque, memory: []u8, _: mem.Alignment, _: usize) void {
+    fn cFree(_: *anyopaque, memory: []u8, alignment: mem.Alignment, _: usize) void {
         if (memory.len == 0) return;
-        c.free(@ptrCast(memory.ptr));
+        if (alignment.toByteUnits() <= malloc_alignment) return c.free(@ptrCast(memory.ptr));
+        c.free(@ptrFromInt(mallocStart(memory.ptr).*));
     }
 
     const c_vtable = mem.Allocator.VTable{
@@ -673,9 +697,8 @@ pub const heap = struct {
 
         fn fbaAlloc(ctx: *anyopaque, len: usize, alignment: mem.Alignment, _: usize) ?[*]u8 {
             const self: *FixedBufferAllocator = @ptrCast(@alignCast(ctx));
-            const al: usize = @as(usize, 1) << @intCast(@intFromEnum(alignment));
-            const mask = if (al > 0) al - 1 else 0;
-            const aligned = (self.end_index + mask) & ~mask;
+            const base = @intFromPtr(self.buffer.ptr);
+            const aligned = alignment.forward(base + self.end_index) - base;
             if (aligned + len > self.buffer.len) return null;
             self.end_index = aligned + len;
             return self.buffer.ptr + aligned;

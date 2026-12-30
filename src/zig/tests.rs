@@ -13859,6 +13859,44 @@ pub fn main() u8 {
     );
 }
 
+/// Memory has the alignment of its type, beyond that of `malloc` as well.
+#[test]
+fn allocations_have_the_alignment_of_their_type() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+fn check(a: std.mem.Allocator, comptime alignment: u29) !u8 {
+    const T = struct { x: u8 align(alignment) };
+    var bad: u8 = 0;
+    var kept: [4][]T = undefined;
+    for (&kept, 1..) |*k, n| {
+        k.* = try a.alloc(T, n);
+        for (k.*, 0..) |*t, i| t.x = @truncate(i + n);
+        if (@intFromPtr(k.ptr) % alignment != 0) bad = 1;
+    }
+    kept[1] = try a.realloc(kept[1], 9);
+    if (@intFromPtr(kept[1].ptr) % alignment != 0 or kept[1][1].x != 3) bad = 1;
+    const one = try a.create(T);
+    if (@intFromPtr(one) % alignment != 0) bad = 1;
+    a.destroy(one);
+    for (kept) |k| a.free(k);
+    return bad;
+}
+pub fn main() !u8 {
+    var bad: u8 = 0;
+    var memory: [90000]u8 align(64) = undefined;
+    inline for (.{ 1, 8, 16, 32, 64, 128, 4096 }) |alignment| {
+        bad += try check(std.heap.page_allocator, alignment);
+        var fixed: std.heap.FixedBufferAllocator = .init(memory[1..]);
+        if (alignment < 4096) bad += try check(fixed.allocator(), alignment);
+    }
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
 /// The code points that UTF-8 has, each in its shortest form.
 #[test]
 fn std_unicode_takes_only_utf_8() {

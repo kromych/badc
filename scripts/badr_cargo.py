@@ -32,6 +32,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -448,14 +449,25 @@ def ask_cargo(args: argparse.Namespace) -> dict:
     }
 
 
+def compiler(given: str | None, folder: Path = Path(__file__).resolve().parent) -> str:
+    """The path of the compiler: the one given, or `badr` or `badx`. One without a folder is on the
+    PATH, or in the folder of this script, as in a release archive."""
+    names = [given] if given else ["badr", "badx"]
+    for name in names:
+        beside = shutil.which(name, path=str(folder)) if not os.path.dirname(name) else None
+        if found := shutil.which(name) or beside:
+            return str(Path(found).resolve())
+    sys.exit(f"badr_cargo: cannot find the compiler {' or '.join(f'`{name}`' for name in names)} (--badc names it)")
+
+
 def is_mode(unit: dict, action: str) -> bool:
     return unit["mode"] == ("test" if action == "test" else "build")
 
 
-def selections(graph: dict, action: str, packages: dict[str, dict]) -> list[str]:
-    """The options that select each target of a record."""
+def selections(graph: dict, action: str, packages: dict[str, dict], roots: list[int] | None = None) -> list[str]:
+    """The options that select each target of a record, or each of `roots`."""
     found = []
-    for unit in (graph["units"][index] for index in graph["roots"]):
+    for unit in (graph["units"][index] for index in roots or graph["roots"]):
         kinds, name = set(unit["target"]["kind"]), unit["target"]["name"]
         kind = "--lib" if kinds & LIB_KINDS else f"--{min(kinds)} {name}"
         if is_mode(unit, action):
@@ -464,7 +476,8 @@ def selections(graph: dict, action: str, packages: dict[str, dict]) -> list[str]
 
 
 def find_root(graph: dict, args: argparse.Namespace, packages: dict[str, dict]) -> int:
-    """The unit to build: the only root that is asked for."""
+    """The unit to build: the only root that is asked for. A build without a choice is that of
+    the only program."""
     found = []
     for index in graph["roots"]:
         unit = graph["units"][index]
@@ -479,10 +492,26 @@ def find_root(graph: dict, args: argparse.Namespace, packages: dict[str, dict]) 
         is_package = not args.package or packages[unit["pkg_id"]]["name"] == args.package
         if any(wanted) and is_mode(unit, args.action) and is_package:
             found.append(index)
+    programs = [i for i in found if "bin" in graph["units"][i]["target"]["kind"]]
+    if args.action == "build" and len(found) > 1 and len(programs) == 1:
+        found = programs
     if len(found) != 1:
-        names = [graph["units"][i]["target"]["name"] for i in found or graph["roots"]]
-        sys.exit(f"badr_cargo: name one target, of: {', '.join(names)}")
+        choices = selections(graph, args.action, packages, found)
+        sys.exit("\n    ".join(["badr_cargo: select one target:", *choices]))
     return found[0]
+
+
+def output_name(unit: dict, action: str, target: str | None) -> str | None:
+    """The name for a program without `-o`, in the current directory. badc would put it beside
+    the source file, under its name."""
+    name = unit["target"]["name"]
+    if action == "test":
+        name += "-tests"
+    elif action != "build" or not set(unit["target"]["kind"]) & {"bin", "example"}:
+        return None
+    system = target or ("windows" if os.name == "nt" else "")
+    suffix = ".exe" if system.startswith("windows") else ".wasm" if system.startswith("wasm") else ""
+    return name + suffix
 
 
 def build(args: argparse.Namespace, record: dict) -> int:
@@ -500,8 +529,8 @@ def build(args: argparse.Namespace, record: dict) -> int:
         options += ["--rust-test"] if plan.has_harness(root) else ["--cfg", "test"]
     if args.action == "check":
         options.append("-fsyntax-only")
-    if args.out:
-        options += ["-o", str(Path(args.out).resolve())]
+    if out := args.out or "-c" not in args.badc_options and output_name(unit, args.action, args.target):
+        options += ["-o", str(Path(out).resolve())]
     options += [*plan.options(), plan.source(root)]
     if args.action != "check" and "-c" not in args.badc_options:
         options += plan.link_options()
@@ -555,6 +584,18 @@ def self_test() -> None:
     assert within.source(1) == "a-b-1.0.0.rs"
     assert selections({"units": units, "roots": [0, 1]}, "build", packages) == ["-p app --bin app", "-p a-b --lib"]
     assert selections({"units": units, "roots": [0, 1]}, "test", packages) == []
+    choice = dict.fromkeys(("bin", "test", "example", "package")) | {"lib": False, "action": "build"}
+    of_app = {u["pkg_id"]: packages[u["pkg_id"]] | {"name": "app"} for u in units}
+    both = {"units": units, "roots": [1, 0]}
+    assert find_root(both, argparse.Namespace(**choice), of_app) == 0
+    assert find_root(both, argparse.Namespace(**choice | {"lib": True}), of_app) == 1
+    try:
+        find_root(both, argparse.Namespace(**choice | {"action": "check"}), of_app)
+        raise AssertionError("no choice was asked for")
+    except SystemExit as e:
+        assert str(e.code).splitlines()[1:] == ["    -p app --lib", "    -p app --bin app"], e.code
+    assert [output_name(units[0], a, "linux-x64") for a in ("build", "test", "check")] == ["app", "app-tests", None]
+    assert output_name(units[0], "build", "windows-x64") == "app.exe" and output_name(units[1], "build", None) is None
     options = plan.options()
     text = " ".join(options)
     assert "--extern c__v0_1_0=/c-0.1.0.rs" in text and "--extern a_b=/a-b-1.0.0.rs" in text, text
@@ -634,6 +675,18 @@ def self_test() -> None:
             tests = [(t.get("name"), t.get("harness")) for t in tables(text, "test", parser)]
             assert tests == [("own", False), ("other", None)], tests
             assert tables(text, "lib", parser) == [{}] and tables(text, "bin", parser) == []
+    with tempfile.TemporaryDirectory() as folder:
+        own = Path(folder).resolve() / ("badx.exe" if os.name == "nt" else "badx")
+        own.write_text("")
+        own.chmod(0o755)
+        assert compiler(str(own)) == str(own)
+        if not shutil.which("badr") and not shutil.which("badx"):
+            assert compiler(None, own.parent) == compiler("badx", own.parent) == str(own)
+        try:
+            compiler("no-such-badc", own.parent)
+            raise AssertionError("a compiler that is not there")
+        except SystemExit as e:
+            assert "`no-such-badc`" in str(e.code)
     for name in ("output", "run/stdout"):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / name
@@ -650,7 +703,7 @@ def main() -> int:
         return 0
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("action", choices=["build", "test", "check"])
-    parser.add_argument("--badc", default="badr", help="the compiler, with the Rust frontend")
+    parser.add_argument("--badc", help="the compiler (default: badr or badx, on the PATH or beside this script)")
     parser.add_argument("--manifest-path")
     parser.add_argument("-p", "--package")
     parser.add_argument("--workspace", action="store_true", help="with --record: all packages")
@@ -685,6 +738,8 @@ def main() -> int:
     split = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:split])
     args.badc_options = argv[split + 1 :]
+    if not args.record and not args.list:
+        args.badc = compiler(args.badc)
     if args.from_record:
         record = json.loads((Path(args.from_record) / "cargo.json").read_text(encoding="utf-8"))
     else:

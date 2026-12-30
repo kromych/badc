@@ -28,9 +28,13 @@ results of their build scripts, and runs badc once. It needs Cargo with rustc, a
 Python 3.9 or later.
 
 ```sh
-python3 scripts/badr_cargo.py build --badc badr -p hello --bin hello -o hello
+python3 scripts/badr_cargo.py build
 python3 scripts/badr_cargo.py test --badc badr -p hello --lib -o hello-tests
 ```
+
+The first command builds the program of the package, into the current directory. If there
+is more than one, the script lists the options that select each. Without `--badc` it takes
+`badr` or `badx` from the `PATH` or from its own folder.
 
 Procedural macros are built without optimization, as Cargo builds them, unless the
 profile of the project optimizes one of their crates. In a program with thousands

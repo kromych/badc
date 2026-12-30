@@ -111,6 +111,7 @@ const MAX_LOOP_BLOCKS: usize = 6;
 const MAX_LOOPS_PER_FUNC: usize = 64;
 const MAX_FUNC_INSTS: usize = 4096;
 
+mod exits;
 mod nest;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
@@ -168,6 +169,7 @@ fn expand_loops(func: &mut FunctionSsa, is_folded: bool) -> bool {
     if Loops::of(func).is_some_and(|loops| drop_later_ends(func, &loops)) {
         super::simplify_branches::run_in_line(func);
     }
+    exits::join_ways_back(func);
     for left in (0..MAX_LOOPS_PER_FUNC).rev() {
         let Some(loops) = Loops::of(func) else {
             return expanded;
@@ -193,7 +195,7 @@ fn expand_loops(func: &mut FunctionSsa, is_folded: bool) -> bool {
                 continue;
             }
             Found::Nest(nest) => {
-                nest::expand(func, &nest);
+                nest::expand(func, nest);
                 expanded = true;
                 super::constfold::run_one(func);
                 continue;
@@ -824,6 +826,17 @@ impl Merge {
 
 impl Counter {
     fn of(func: &FunctionSsa, h: BlockId, body: &[BlockId], preds: &Preds) -> Option<Counter> {
+        // More than two predecessors mean a side entry, or a way back that the
+        // phi rewrite cannot express.
+        if preds[h as usize].len() != 2 {
+            return None;
+        }
+        Counter::of_ways(func, h, body, preds)
+    }
+
+    /// The counter of a loop that several ways may lead back in, with the header's phis
+    /// to which all of them bring one value. `latch` is one of the ways.
+    fn of_ways(func: &FunctionSsa, h: BlockId, body: &[BlockId], preds: &Preds) -> Option<Counter> {
         // Entry block 0 has the function's implicit entry edge; a loop
         // block there has an extra predecessor the phi gate cannot see.
         // A label's address names one block; the expansion replaces it.
@@ -850,33 +863,22 @@ impl Counter {
             (false, true) => (fall, target),
             _ => return None,
         };
-        // Exactly two header predecessors: the latch and one preheader
-        // outside the loop. More entries mean a side entry the phi
-        // rewrite cannot express.
-        let (latch, pre) = match preds[h as usize][..] {
-            [a, b] if in_body(a) && !in_body(b) => (a, b),
-            [a, b] if in_body(b) && !in_body(a) => (b, a),
-            _ => return None,
+        let (back, before): (Vec<BlockId>, Vec<BlockId>) =
+            preds[h as usize].iter().partition(|&&b| in_body(b));
+        let (&[latch, ..], &[pre]) = (&back[..], &before[..]) else {
+            return None;
         };
         let mut phis: Vec<HeaderPhi> = Vec::new();
         for pc in func.blocks[h as usize].inst_range.clone() {
             let Inst::Phi { incoming, .. } = &func.insts[pc as usize] else {
                 continue;
             };
-            if incoming.len() != 2 {
-                return None;
+            let brought = |b: BlockId| Some(incoming.iter().find(|(from, _)| *from == b)?.1);
+            let (init, step) = (brought(pre)?, brought(latch)?);
+            if back.iter().any(|&b| brought(b) != Some(step)) {
+                continue;
             }
-            let (mut init, mut back) = (None, None);
-            for &(pb, v) in incoming {
-                if pb == latch {
-                    back = Some(v);
-                } else if pb == pre {
-                    init = Some(v);
-                } else {
-                    return None;
-                }
-            }
-            let (init, back) = (init?, back?);
+            let back = step;
             if init == NO_VALUE || back == NO_VALUE {
                 return None;
             }

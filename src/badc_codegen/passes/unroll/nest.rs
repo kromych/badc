@@ -6,6 +6,9 @@
 //! iteration, inner loops included, and [`super::find_unrollable`] expands
 //! those. A loop with an `if` in its body does likewise.
 //!
+//! A way out of the body that leads to no return, such as the panic of a check, is copied
+//! along ([`super::exits`]).
+//!
 //! The copies share the limits of an expanded loop: what they hold once the
 //! inner loops are expanded too is at most `MAX_REGION_INSTS`, and half as much
 //! with an `if` alone, of which an iteration runs a part. The arithmetic of the
@@ -19,6 +22,8 @@ use crate::hash::HashMap;
 
 /// Inner loops that the copies of one loop hold at most.
 pub(super) const MAX_LOOPS: usize = 15;
+/// The blocks of the copies of a loop with checks, each of which has a block of its own.
+const MAX_CHECKED_BLOCKS: usize = 4 * MAX_REGION_BLOCKS;
 
 /// A loop to copy: its blocks in ascending order, and how often it runs.
 pub(super) struct Nest {
@@ -26,16 +31,30 @@ pub(super) struct Nest {
     counter: Counter,
     body: Vec<BlockId>,
     trips: usize,
+    /// The blocks that the ways out of the body lead to, and the values of the body that
+    /// they read.
+    behind: BTreeSet<BlockId>,
+    read: BTreeSet<ValueId>,
 }
 
 /// Copies the body of `nest` for each iteration.
-pub(super) fn expand(func: &mut FunctionSsa, nest: &Nest) {
+pub(super) fn expand(func: &mut FunctionSsa, mut nest: Nest) {
     #[cfg(feature = "codegen_test")]
     if std::env::var("BADC_LOG_UNROLL").is_ok() {
         let (name, h, trips) = (&func.name, nest.header, nest.trips);
         eprintln!("[unroll] {name}: nest header=b{h} trip={trips}");
     }
-    copy(func, nest);
+    exits::drop_dead(func, &nest.behind);
+    if !nest.read.is_empty() {
+        exits::put_in_slots(func, &nest.body, &nest.behind, &nest.read);
+        let preds = SuccGraph::current(func).preds();
+        nest.counter = Counter::of(func, nest.header, &nest.body, &preds)
+            .expect("the loop counts as before, with other numbers for its values");
+    }
+    copy(func, &nest);
+    if !nest.read.is_empty() {
+        mem2reg::run(func);
+    }
 }
 
 /// A loop inside of the one to copy, with the size of its header and of all of
@@ -109,16 +128,24 @@ pub(super) fn find(
         let counters: Vec<Inner> = counters.into_iter().zip(&inner).map(sized).collect();
         let around = size(&outer.body) - counters.iter().map(|c| c.all).sum::<usize>();
         let trips = trips(func, &counter, &counters, around, max_loops)?;
+        let max_blocks = match exits::has_way_out(func, outer) {
+            true => MAX_CHECKED_BLOCKS,
+            false => MAX_REGION_BLOCKS,
+        };
         let is_large =
-            trips * around > MAX_EXIT_REGION_INSTS || trips * outer.body.len() > MAX_REGION_BLOCKS;
+            trips * around > MAX_EXIT_REGION_INSTS || trips * outer.body.len() > max_blocks;
         if is_large && inner.is_empty() {
             return None;
         }
+        let behind = exits::dead_ends(func, outer)?;
+        let read = exits::read_behind(func, &outer.body, &behind)?;
         Some(Nest {
             header: outer.header,
             counter,
             body: outer.body.clone(),
             trips,
+            behind,
+            read,
         })
     })
 }
@@ -136,9 +163,9 @@ pub(super) fn is_forked(func: &FunctionSsa, l: &NaturalLoop) -> bool {
     })
 }
 
-/// Whether the blocks of `l` branch only among themselves, but for the exit of
-/// its header, and hold nothing that has to stay single.
-fn can_copy(func: &FunctionSsa, l: &NaturalLoop) -> bool {
+/// Whether each block of `l` ends in a branch that goes on in the loop, but for the exit of
+/// its header, and none holds anything that has to stay single.
+pub(super) fn can_copy(func: &FunctionSsa, l: &NaturalLoop) -> bool {
     l.body.iter().all(|&b| {
         let block = &func.blocks[b as usize];
         let stays = match block.terminator {
@@ -152,7 +179,7 @@ fn can_copy(func: &FunctionSsa, l: &NaturalLoop) -> bool {
                 target,
                 fall_through,
                 ..
-            } => b == l.header || l.contains(target) && l.contains(fall_through),
+            } => b == l.header || l.contains(target) || l.contains(fall_through),
             _ => false,
         };
         let mut insts = block.inst_range.clone();
@@ -337,9 +364,16 @@ fn copy(func: &mut FunctionSsa, nest: &Nest) {
         for v in range.clone() {
             let inst = &mut tape.insts_mut()[v as usize];
             if let Inst::Phi { incoming, .. } = inst {
-                for (from, v) in incoming {
-                    (*from, *v) = (copied(view, *from), value(&within, view, *v));
-                }
+                // Behind a way out of the body there is one from each copy.
+                let from_each = |b: BlockId| k.is_none() && b != nest.header && place(b).is_some();
+                let ways = incoming
+                    .iter()
+                    .flat_map(|&(from, v)| match from_each(from) {
+                        true => (0..nest.trips).map(|k| (k, from, v)).collect(),
+                        false => vec![(view, from, v)],
+                    });
+                let ways = ways.map(|(k, from, v)| (copied(k, from), value(&within, k, v)));
+                *incoming = ways.collect();
             } else {
                 inst.for_each_operand_mut(|v| *v = value(&within, view, *v));
             }
@@ -568,6 +602,50 @@ mod tests {
         assert_eq!(loops_left(&greatest(16, "if (d > m) m = d;")), 1);
         let long = "if (d > m) m = d * p[i] + d * d + p[i] * q[i] + d * m;".repeat(3);
         assert_eq!(loops_left(&greatest(5, &long)), 1);
+    }
+
+    /// A `continue` leads back to the header as well as the end of the body, and a check
+    /// leads out of it, to a call that does not return and reads what it was about.
+    #[test]
+    fn a_loop_with_checks_and_a_continue_expands() {
+        let checked = |n: usize, check: &str| {
+            format!(
+                "_Noreturn void fail(long, long);
+                 int stop(long);
+                 long f(long *p, long *q, long n) {{
+                   long s = 0;
+                   for (long i = 0; i < {n}; i++) {{
+                     if (p[i] == 0) continue;
+                     long k = i + p[i];
+                     {check}
+                     s += q[k] / p[i];
+                   }}
+                   return s;
+                 }}"
+            )
+        };
+        let fails = "if (k >= n) fail(k, s);";
+        assert_eq!(loops_left(&checked(3, fails)), 0);
+        assert_eq!(loops_left(&checked(16, fails)), 0);
+        assert_eq!(loops_left(&checked(17, fails)), 1);
+        // One call for all copies, which merges what they pass.
+        let f = expanded(&checked(3, fails));
+        let calls = f
+            .insts
+            .iter()
+            .filter(|i| matches!(i, Inst::Call { .. } | Inst::CallExt { .. }));
+        assert_eq!(calls.count(), 1);
+        let merges = f
+            .insts
+            .iter()
+            .filter(|i| matches!(i, Inst::Phi { incoming, .. } if incoming.len() == 3));
+        assert!(merges.count() >= 2, "{:?}", f.insts);
+        // From the way out one gets to the return, or back.
+        assert_eq!(loops_left(&checked(3, "if (k >= n) break;")), 1);
+        assert_eq!(
+            loops_left(&checked(3, "if (k >= n && stop(k)) return k;")),
+            1
+        );
     }
 
     #[test]

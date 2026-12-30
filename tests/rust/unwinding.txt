@@ -1902,3 +1902,76 @@ again 2
 2
 again
 a second panic
+
+== a check in loops over a few values panics in any round
+use std::cell::RefCell;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+/// Says when it goes.
+struct Mark<'a>(&'a RefCell<String>, usize);
+impl Drop for Mark<'_> {
+    fn drop(&mut self) {
+        *self.0.borrow_mut() += &format!("{} ", self.1);
+    }
+}
+
+/// The panic of a check comes in any round of two loops over a few values. What is left of the
+/// arrays goes then, and the value that the round has made.
+#[inline(never)]
+fn rounds(log: &RefCell<String>, v: &[u32], a: usize, h: usize, w: usize) -> u32 {
+    let mut sum = 0u32;
+    for r in [Mark(log, a), Mark(log, 0), Mark(log, 1)] {
+        for c in [Mark(log, 10 + a), Mark(log, 10), Mark(log, 11)] {
+            if r.1 == 0 && c.1 == 10 {
+                continue;
+            }
+            let at = (r.1 % h) * w + c.1 % w;
+            let _made = Mark(log, 100 + at);
+            sum = sum.wrapping_mul(3).wrapping_add(v[at]);
+        }
+    }
+    sum
+}
+
+/// The same with numbers, whose arrays are gone once the loops have copies.
+#[inline(never)]
+fn numbers(v: &[u32], h: usize, w: usize, r: usize, c: usize) -> u32 {
+    let mut sum = 0;
+    'rows: for dr in [h - 1, 0, 1] {
+        for dc in [w - 1, 0, 1] {
+            if dr == 0 && dc == 0 {
+                continue;
+            }
+            if dr == 1 && c > 5 {
+                break 'rows;
+            }
+            sum = sum * 3 + v[(r + dr) % h * w + (c + dc) % w];
+        }
+    }
+    sum
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| ()));
+    let v: Vec<u32> = (1..=12).collect();
+    for (a, h, w) in [(2, 3, 4), (2, 3, 5), (5, 4, 4), (3, 0, 4), (4, 2, 0)] {
+        let log = RefCell::new(String::new());
+        let sum = catch_unwind(AssertUnwindSafe(|| rounds(&log, &v, a, h, w)));
+        println!("{:?}: {}", sum.ok(), log.borrow());
+    }
+    for (h, w, r, c) in [(3, 4, 0, 0), (3, 4, 2, 3), (3, 5, 1, 1), (4, 4, 1, 6), (1, 0, 0, 0)] {
+        println!("{:?}", catch_unwind(|| numbers(&v, h, w, r, c)).ok());
+    }
+}
+-- wasm lacks unwinding
+-- prints
+Some(30881): 108 12 110 10 111 11 2 100 12 10 103 11 0 104 12 106 10 107 11 1 
+None: 112 12 10 11 2 0 1 
+Some(25076): 107 15 106 10 107 11 5 103 15 10 103 11 0 107 15 106 10 107 11 1 
+None: 13 10 11 3 0 1 
+None: 14 10 11 4 0 1 
+Some(35706)
+Some(23530)
+None
+Some(305)
+None

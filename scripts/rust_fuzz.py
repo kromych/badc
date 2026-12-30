@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import dataclasses
+import itertools
 import os
 import platform
 import random
@@ -7631,6 +7632,108 @@ fn main() {{
     for x in [0u64, 3, 35, 40] {{
         for d in 1..5i64 {{
             println!("{{}}", end(black_box(d), black_box(x)));
+        }}
+    }}
+}}
+""")
+
+
+ROUNDS = """use std::cell::Cell;
+use std::hint::black_box;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+struct Mark<'a>(&'a Cell<u64>, usize);
+impl Drop for Mark<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().wrapping_mul(7).wrapping_add(self.1 as u64 + 1));
+    }
+}
+"""
+
+
+@topic("rounds")
+def rounds(rnd: random.Random) -> Program:
+    """loops over arrays of a few values, over references to them, and over small ranges, in one
+    another, with `continue` and `break` to labels, subscripts and divisions that panic in some
+    rounds, and values with destructors in the arrays and in the bodies"""
+    serial = itertools.count()
+
+    def number(names: list[str], depth: int = 0) -> str:
+        shape = rnd.randrange(7 if depth < 2 else 3)
+        if shape <= 1:
+            return rnd.choice(names)
+        if shape == 2:
+            return f"{rnd.randrange(5)}usize"
+        a, b = number(names, depth + 1), number(names, depth + 1)
+        if shape == 3:
+            return f"({a}).wrapping_add({b})"
+        if shape == 4:
+            return f"({a}).wrapping_mul({b}) % {rnd.randrange(3, 9)}"
+        if shape == 5:
+            return f"({a} ^ {b})"
+        return f"({a}).wrapping_sub({rnd.randrange(1, 3)}) % {rnd.randrange(3, 9)}"
+
+    def test(names: list[str]) -> str:
+        a = rnd.choice(names)
+        return rnd.choice([f"{a} == {rnd.randrange(3)}", f"{a} == {rnd.choice(names)}", f"{number(names, 1)} % 3 == 1",
+                           f"{a} == 0 && {rnd.choice(names)} == 0"])
+
+    def block(names: list[str], labels: list[str], pad: str, depth: int) -> str:
+        return "".join(statement(names, labels, pad, depth) for _ in range(rnd.randrange(1, 4)))
+
+    def statement(names: list[str], labels: list[str], pad: str, depth: int) -> str:
+        k, inner = next(serial), pad + "    "
+        shape = rnd.randrange(16 if depth else 8)
+        if shape <= 2:
+            return f"{pad}h = h.wrapping_mul(31).wrapping_add(({number(names)}) as u64);\n"
+        if shape == 3 and labels:
+            return f"{pad}if {test(names)} {{ {rnd.choice(['continue', 'continue', 'break'])} {rnd.choice(labels)}; }}\n"
+        if shape <= 5:
+            at = rnd.choice([f"{number(names)} % {rnd.choice([5, 5, 5, 6, 8])}", f"({rnd.choice(names)}).wrapping_add({rnd.choice(names)}) % {rnd.choice(names)}"])
+            return f"{pad}h = h.wrapping_add(v[{at}] as u64);\n"
+        if shape == 6:
+            return f"{pad}h ^= (({number(names)}) {rnd.choice('/%')} {rnd.choice(names)}) as u64;\n"
+        if shape == 7:
+            return f"{pad}let _m{k} = Mark(log, {number(names)});\n"
+        x, label = f"x{k}", f"'l{k}"
+        items = [number(names) for _ in range(rnd.choice([1, 2, 3, 3, 3, 4, 5]))]
+        array = f"[{', '.join(items)}]"
+        body = block([*names, x], [*labels, label], inner, depth - 1)
+        if shape <= 10:
+            return f"{pad}{label}: for {x} in {array}{rnd.choice(['', '', '', '.into_iter().rev()'])} {{\n{body}{pad}}}\n"
+        if shape == 11:
+            return f"{pad}{label}: for &{x} in {rnd.choice(['&' + array, array + '.iter()'])} {{\n{body}{pad}}}\n"
+        if shape == 12:
+            of = rnd.choice(["0..3usize", "(0..4usize).rev()", "1..=3usize", f"0..{rnd.choice(names)} % 4", "(0..9usize).step_by(3)"])
+            return f"{pad}{label}: for {x} in {of} {{\n{body}{pad}}}\n"
+        if shape == 13:
+            marks = ", ".join(f"Mark(log, {i})" for i in items)
+            return f"{pad}{label}: for m{k} in [{marks}] {{\n{inner}let {x} = m{k}.1;\n{body}{pad}}}\n"
+        if shape == 14:
+            other = ", ".join(number(names) for _ in range(rnd.randrange(1, 5)))
+            body = block([*names, x, f"y{k}"], [*labels, label], inner, depth - 1)
+            return f"{pad}{label}: for ({x}, y{k}) in {array}.into_iter().zip([{other}]) {{\n{body}{pad}}}\n"
+        body = block([*names, x, f"left{k}"], [*labels, label], inner, depth - 1)
+        return (f"{pad}let mut it{k} = {array}.into_iter();\n{pad}{label}: while let Some({x}) = it{k}.next() {{\n"
+                f"{inner}let left{k} = it{k}.{rnd.choice(['len()', 'as_slice().len()', 'as_slice().iter().fold(0usize, |a, b| a.wrapping_mul(3) ^ b)'])};\n"
+                f"{body}{inner}if {test([x])} {{ let _ = it{k}.next_back(); }}\n{pad}}}\n")
+
+    count = rnd.randrange(3, 6)
+    functions = "".join(f"#[inline(never)]\nfn f{k}(a: usize, b: usize, v: &[u32], log: &Cell<u64>) -> u64 {{\n    let mut h = {k}u64;\n"
+                        f"{''.join(statement(['a', 'b'], [], '    ', 3) for _ in range(3))}    h\n}}\n" for k in range(count))
+    return Whole(ROUNDS + functions + f"""
+fn main() {{
+    std::panic::set_hook(Box::new(|_| ()));
+    let v: Vec<u32> = (3..8).collect();
+    let f = [{', '.join(f'f{k}' for k in range(count))}];
+    for a in 0..5 {{
+        for b in 0..4 {{
+            for f in f {{
+                let log = Cell::new(0);
+                let r = catch_unwind(AssertUnwindSafe(|| f(black_box(a), black_box(b), black_box(&v), &log)));
+                let r = r.map_err(|e| e.downcast_ref::<String>().map_or("text", |s| s.as_str()).to_string());
+                print!("{{r:?}} {{}}; ", log.get());
+            }}
+            println!();
         }}
     }}
 }}

@@ -266,17 +266,14 @@ Disassembly of section .text:
                	bl	<addr>
                	cmp	x0, #0x3
                	b.ne	<addr>
-               	add	x0, sp, #0x30
-               	ldr	x1, [sp, #0x30]
-               	cmp	x1, #0x1
+               	ldr	x0, [sp, #0x30]
+               	cmp	x0, #0x1
                	b.ne	<addr>
-               	add	x0, x0, #0x8
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	mov	x2, #0x4                // =4
-               	bl	<addr>
-               	sxtw	x0, w0
-               	cbz	x0, <addr>
+               	ldr	w0, [sp, #0x38]
+               	mov	x17, #0x6966            // =26982
+               	movk	x17, #0x72, lsl #16
+               	cmp	w0, w17
+               	b.eq	<addr>
                	mov	x0, #0x25               // =37
                	b	<addr>
                	mov	x0, x20

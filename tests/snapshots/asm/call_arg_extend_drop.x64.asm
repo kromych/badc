@@ -28,34 +28,83 @@ Disassembly of section .text:
 <fib>:
                	cmpl	$0x2, %edi
                	jl	<addr>
-               	pushq	%rax
-               	pushq	%r15
-               	pushq	%r14
-               	pushq	%rbp
-               	pushq	%rbx
-               	movq	%rdi, %r14
-               	xorl	%r15d, %r15d
-               	leal	-0x1(%r14), %ebx
-               	xorl	%ebp, %ebp
-               	cmpl	$0x2, %ebx
-               	jl	<addr>
-               	leal	-0x1(%rbx), %edi
+               	subq	$0x18, %rsp
+               	leal	-0x1(%rdi), %ecx
+               	cmpl	$0x2, %ecx
+               	jge	<addr>
+               	subl	$0x2, %edi
+               	movq	%rcx, 0x8(%rsp)
                	callq	<addr>
-               	subl	$0x2, %ebx
-               	addl	%eax, %ebp
-               	cmpl	$0x2, %ebx
+               	movq	0x8(%rsp), %rcx
+               	addl	%ecx, %eax
+               	addq	$0x18, %rsp
+               	retq
+               	leal	-0x1(%rcx), %edx
+               	cmpl	$0x2, %edx
                	jge	<addr>
-               	leal	(%rbp,%rbx), %eax
-               	subl	$0x2, %r14d
-               	addl	%eax, %r15d
-               	cmpl	$0x2, %r14d
+               	leal	-0x2(%rcx), %edi
+               	movq	%rdx, 0x8(%rsp)
+               	callq	<addr>
+               	movq	0x8(%rsp), %rdx
+               	addl	%edx, %eax
+               	addl	%edx, %eax
+               	addq	$0x18, %rsp
+               	retq
+               	leal	-0x1(%rdx), %ecx
+               	cmpl	$0x2, %ecx
                	jge	<addr>
-               	leal	(%r15,%r14), %eax
-               	popq	%rbx
-               	popq	%rbp
-               	popq	%r14
-               	popq	%r15
-               	popq	%r11
+               	leal	-0x2(%rdx), %edi
+               	movq	%rcx, 0x8(%rsp)
+               	callq	<addr>
+               	movq	0x8(%rsp), %rcx
+               	addl	%ecx, %eax
+               	addl	%eax, %ecx
+               	addl	%ecx, %eax
+               	addq	$0x18, %rsp
+               	retq
+               	leal	%cs:-0x1(%rcx), %edx
+               	cmpl	$0x2, %edx
+               	jge	<addr>
+               	leal	-0x2(%rcx), %edi
+               	movq	%rdx, 0x8(%rsp)
+               	callq	<addr>
+               	movq	0x8(%rsp), %rdx
+               	addl	%edx, %eax
+               	leal	(%rax,%rdx), %ecx
+               	addl	%ecx, %eax
+               	addl	%ecx, %eax
+               	addq	$0x18, %rsp
+               	retq
+               	leal	-0x1(%rdx), %ecx
+               	cmpl	$0x2, %ecx
+               	jge	<addr>
+               	leal	-0x2(%rdx), %edi
+               	movq	%rcx, 0x8(%rsp)
+               	callq	<addr>
+               	movq	0x8(%rsp), %rcx
+               	addl	%ecx, %eax
+               	addl	%eax, %ecx
+               	addl	%ecx, %eax
+               	addl	%eax, %ecx
+               	addl	%ecx, %eax
+               	addq	$0x18, %rsp
+               	retq
+               	leal	-0x1(%rcx), %edi
+               	movq	%rcx, 0x8(%rsp)
+               	callq	<addr>
+               	movq	%rax, %rdx
+               	movq	0x8(%rsp), %rcx
+               	leal	-0x2(%rcx), %edi
+               	movq	%rdx, 0x8(%rsp)
+               	callq	<addr>
+               	movq	0x8(%rsp), %rdx
+               	addl	%edx, %eax
+               	leal	(%rax,%rdx), %ecx
+               	addl	%ecx, %eax
+               	addl	%eax, %ecx
+               	addl	%ecx, %eax
+               	addl	%ecx, %eax
+               	addq	$0x18, %rsp
                	retq
                	movq	%rdi, %rax
                	retq

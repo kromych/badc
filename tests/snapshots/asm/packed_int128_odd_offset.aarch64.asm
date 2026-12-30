@@ -21,8 +21,7 @@ Disassembly of section .text:
                	ldp	x2, x3, [x0]
                	add	x1, x2, #0x1
                	cmn	x2, #0x1
-               	cset	x2, eq
-               	add	x2, x3, x2
+               	cinc	x2, x3, eq
                	stp	x1, x2, [x0]
                	cmp	w1, #0xc
                	b.ne	<addr>
@@ -32,8 +31,7 @@ Disassembly of section .text:
                	ret
                	add	x3, x1, #0x1
                	cmn	x1, #0x1
-               	cset	x1, eq
-               	add	x1, x2, x1
+               	cinc	x1, x2, eq
                	stp	x3, x1, [x0]
                	cmp	w3, #0xd
                	b.eq	<addr>

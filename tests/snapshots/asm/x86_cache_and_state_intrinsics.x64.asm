@@ -27,16 +27,15 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x18, %rsp
-               	xorl	%ecx, %ecx
                	movl	$0x5, 0x8(%rsp)
                	leaq	0x8(%rsp), %r10
                	clflushopt	(%r10)
                	leaq	0x8(%rsp), %r10
                	prefetchw	(%r10)
                	movl	0x8(%rsp), %eax
-               	movl	$0x1, %edx
                	cmpl	$0x5, %eax
-               	cmovneq	%rdx, %rcx
+               	setne	%cl
+               	movzbq	%cl, %rcx
                	fxsave	<rip> # <addr>
                	movzbq	<rip>, %rax # <addr>
                	shll	$0x8, %eax

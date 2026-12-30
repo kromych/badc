@@ -16,32 +16,32 @@ Disassembly of section .text:
 <pull>:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	q5, [x0]
+               	ldr	q4, [x0]
                	ldur	q0, [x0, #0x38]
-               	fsub	v3.2d, v5.2d, v0.2d
-               	ldr	d6, [x0, #0x10]
+               	fsub	v3.2d, v4.2d, v0.2d
+               	ldr	d5, [x0, #0x10]
                	ldr	d0, [x0, #0x48]
-               	fsub	d4, d6, d0
+               	fsub	d6, d5, d0
                	ldur	q1, [x0, #0x18]
                	ldr	d0, [x0, #0x68]
                	fmls	v1.2d, v3.2d, v0.d[0]
                	ldr	d2, [x0, #0x28]
-               	fmsub	d21, d4, d0, d2
+               	fmsub	d21, d6, d0, d2
                	ldr	q2, [x0, #0x50]
                	ldr	d0, [x0, #0x30]
                	fmla	v2.2d, v3.2d, v0.d[0]
                	ldr	d3, [x0, #0x60]
-               	fmadd	d3, d4, d0, d3
+               	fmadd	d3, d6, d0, d3
                	str	d3, [x0, #0x60]
                	ldr	q19, [x0, #0x70]
-               	fsub	v3.2d, v5.2d, v19.2d
+               	fsub	v3.2d, v4.2d, v19.2d
                	fmov	d22, d3
                	mov	d23, v3.d[1]
                	ldr	d20, [x0, #0x80]
-               	fsub	d4, d6, d20
-               	ldr	d7, [x0, #0xa0]
-               	fmls	v1.2d, v3.2d, v7.d[0]
-               	fmsub	d24, d4, d7, d21
+               	fsub	d7, d5, d20
+               	ldr	d6, [x0, #0xa0]
+               	fmls	v1.2d, v3.2d, v6.d[0]
+               	fmsub	d24, d7, d6, d21
                	ldr	d3, [x0, #0x88]
                	fmadd	d3, d22, d0, d3
                	str	d3, [x0, #0x88]
@@ -49,133 +49,115 @@ Disassembly of section .text:
                	fmadd	d3, d23, d0, d3
                	str	d3, [x0, #0x90]
                	ldr	d3, [x0, #0x98]
-               	fmadd	d3, d4, d0, d3
+               	fmadd	d3, d7, d0, d3
                	str	d3, [x0, #0x98]
                	ldur	q3, [x0, #0xa8]
-               	fsub	v4.2d, v5.2d, v3.2d
+               	fsub	v7.2d, v4.2d, v3.2d
                	ldr	d3, [x0, #0xb8]
-               	fsub	d21, d6, d3
+               	fsub	d21, d5, d3
                	ldr	d3, [x0, #0xd8]
-               	fmls	v1.2d, v4.2d, v3.d[0]
+               	fmls	v1.2d, v7.2d, v3.d[0]
                	fmsub	d22, d21, d3, d24
                	ldr	q3, [x0, #0xc0]
-               	fmla	v3.2d, v4.2d, v0.d[0]
-               	ldr	d4, [x0, #0xd0]
-               	fmadd	d23, d21, d0, d4
-               	ldr	q4, [x0, #0xe0]
-               	fsub	v5.2d, v5.2d, v4.2d
+               	fmla	v3.2d, v7.2d, v0.d[0]
+               	ldr	d7, [x0, #0xd0]
+               	fmadd	d23, d21, d0, d7
+               	ldr	q7, [x0, #0xe0]
+               	fsub	v4.2d, v4.2d, v7.2d
                	fmov	d24, d4
-               	fmov	d25, d5
-               	mov	d26, v4.d[1]
-               	mov	d27, v5.d[1]
+               	mov	d25, v4.d[1]
                	ldr	d21, [x0, #0xf0]
-               	fsub	d6, d6, d21
+               	fsub	d5, d5, d21
                	ldr	d21, [x0, #0x110]
-               	fmls	v1.2d, v5.2d, v21.d[0]
+               	fmls	v1.2d, v4.2d, v21.d[0]
                	stur	q1, [x0, #0x18]
-               	fmsub	d1, d6, d21, d22
+               	fmsub	d1, d5, d21, d22
                	str	d1, [x0, #0x28]
                	ldr	d1, [x0, #0xf8]
-               	fmadd	d21, d25, d0, d1
+               	fmadd	d21, d24, d0, d1
                	ldr	d1, [x0, #0x100]
-               	fmadd	d22, d27, d0, d1
+               	fmadd	d22, d25, d0, d1
                	ldr	d1, [x0, #0x108]
-               	fmadd	d0, d6, d0, d1
+               	fmadd	d0, d5, d0, d1
                	str	d0, [x0, #0x108]
                	ldur	q1, [x0, #0x38]
-               	fsub	v0.2d, v1.2d, v19.2d
-               	fmls	v2.2d, v0.2d, v7.d[0]
-               	fsub	v5.2d, v1.2d, v4.2d
-               	fmov	d25, d0
-               	mov	d27, v0.d[1]
-               	fmov	d28, d5
-               	mov	d29, v5.d[1]
-               	ldr	d6, [x0, #0x48]
-               	fsub	d19, d6, d20
+               	fsub	v19.2d, v1.2d, v19.2d
+               	fmls	v2.2d, v19.2d, v6.d[0]
+               	fsub	v4.2d, v1.2d, v7.2d
+               	fmov	d24, d4
+               	mov	d25, v4.d[1]
+               	ldr	d5, [x0, #0x48]
+               	fsub	d20, d5, d20
                	ldr	d0, [x0, #0x60]
-               	fmsub	d20, d19, d7, d0
-               	ldr	d7, [x0, #0x88]
+               	fmsub	d26, d20, d6, d0
+               	ldur	q6, [x0, #0x88]
                	ldr	d0, [x0, #0x68]
-               	fmadd	d7, d25, d0, d7
-               	str	d7, [x0, #0x88]
-               	ldr	d7, [x0, #0x90]
-               	fmadd	d7, d27, d0, d7
-               	str	d7, [x0, #0x90]
-               	ldr	d7, [x0, #0x98]
-               	fmadd	d7, d19, d0, d7
-               	str	d7, [x0, #0x98]
-               	ldur	q7, [x0, #0xa8]
-               	fsub	v1.2d, v1.2d, v7.2d
+               	fmla	v6.2d, v19.2d, v0.d[0]
+               	stur	q6, [x0, #0x88]
+               	ldr	d6, [x0, #0x98]
+               	fmadd	d6, d20, d0, d6
+               	str	d6, [x0, #0x98]
+               	ldur	q6, [x0, #0xa8]
+               	fsub	v1.2d, v1.2d, v6.2d
                	fmla	v3.2d, v1.2d, v0.d[0]
-               	ldr	d7, [x0, #0xb8]
-               	fsub	d7, d6, d7
+               	ldr	d6, [x0, #0xb8]
+               	fsub	d6, d5, d6
                	ldr	d19, [x0, #0xd8]
                	fmls	v2.2d, v1.2d, v19.d[0]
-               	fmsub	d19, d7, d19, d20
-               	fmadd	d20, d7, d0, d23
-               	ldr	d7, [x0, #0xf0]
-               	fsub	d6, d6, d7
+               	fmsub	d19, d6, d19, d26
+               	fmadd	d23, d6, d0, d23
+               	ldr	d6, [x0, #0xf0]
+               	fsub	d5, d5, d6
                	ldr	d1, [x0, #0x110]
-               	fmls	v2.2d, v5.2d, v1.d[0]
+               	fmls	v2.2d, v4.2d, v1.d[0]
                	str	q2, [x0, #0x50]
-               	fmsub	d2, d6, d1, d19
+               	fmsub	d2, d5, d1, d19
                	str	d2, [x0, #0x60]
-               	fmadd	d19, d28, d0, d21
-               	fmadd	d2, d29, d0, d22
+               	fmadd	d21, d24, d0, d21
+               	fmadd	d2, d25, d0, d22
                	str	d2, [x0, #0x100]
                	ldr	d2, [x0, #0x108]
-               	fmadd	d0, d6, d0, d2
+               	fmadd	d0, d5, d0, d2
                	str	d0, [x0, #0x108]
                	ldr	q0, [x0, #0x70]
-               	fmov	d21, d0
-               	mov	d22, v0.d[1]
+               	fsub	v4.2d, v0.2d, v7.2d
                	ldur	q2, [x0, #0xa8]
-               	fsub	v2.2d, v0.2d, v2.2d
-               	fmov	d23, d2
-               	mov	d25, v2.d[1]
-               	ldr	d5, [x0, #0x80]
+               	fsub	v5.2d, v0.2d, v2.2d
+               	ldr	d19, [x0, #0x80]
                	ldr	d0, [x0, #0xb8]
-               	fsub	d6, d5, d0
-               	ldr	d27, [x0, #0x88]
+               	fsub	d20, d19, d0
+               	ldur	q2, [x0, #0x88]
                	ldr	d0, [x0, #0xd8]
-               	fmsub	d23, d23, d0, d27
-               	ldr	d27, [x0, #0x90]
-               	fmsub	d25, d25, d0, d27
-               	ldr	d27, [x0, #0x98]
-               	fmsub	d27, d6, d0, d27
+               	fmls	v2.2d, v5.2d, v0.d[0]
+               	fmls	v2.2d, v4.2d, v1.d[0]
+               	ldr	d22, [x0, #0x98]
+               	fmsub	d22, d20, d0, d22
                	ldr	d0, [x0, #0xa0]
-               	fmla	v3.2d, v2.2d, v0.d[0]
-               	fmadd	d20, d6, d0, d20
-               	fsub	d2, d21, d24
-               	fsub	d6, d22, d26
-               	fsub	d5, d5, d7
-               	fmsub	d21, d2, d1, d23
-               	str	d21, [x0, #0x88]
-               	fmsub	d21, d6, d1, d25
-               	str	d21, [x0, #0x90]
-               	fmsub	d21, d5, d1, d27
-               	str	d21, [x0, #0x98]
-               	fmadd	d19, d2, d0, d19
+               	fmla	v3.2d, v5.2d, v0.d[0]
+               	fmadd	d20, d20, d0, d23
+               	fsub	d5, d19, d6
+               	stur	q2, [x0, #0x88]
+               	fmsub	d2, d5, d1, d22
+               	str	d2, [x0, #0x98]
                	ldr	d2, [x0, #0x100]
-               	fmadd	d6, d6, d0, d2
-               	ldr	d2, [x0, #0x108]
-               	fmadd	d5, d5, d0, d2
+               	fmov	d19, d21
+               	zip1	v2.2d, v19.2d, v2.2d
+               	fmla	v2.2d, v4.2d, v0.d[0]
+               	ldr	d4, [x0, #0x108]
+               	fmadd	d5, d5, d0, d4
                	ldur	q0, [x0, #0xa8]
-               	fsub	v0.2d, v0.2d, v4.2d
+               	fsub	v0.2d, v0.2d, v7.2d
                	fmls	v3.2d, v0.2d, v1.d[0]
-               	fmov	d4, d0
-               	mov	d21, v0.d[1]
-               	ldr	d0, [x0, #0xb8]
-               	fsub	d2, d0, d7
+               	ldr	d4, [x0, #0xb8]
+               	fsub	d4, d4, d6
                	str	q3, [x0, #0xc0]
-               	fmsub	d0, d2, d1, d20
-               	str	d0, [x0, #0xd0]
-               	ldr	d0, [x0, #0xd8]
-               	fmadd	d1, d4, d0, d19
-               	str	d1, [x0, #0xf8]
-               	fmadd	d1, d21, d0, d6
-               	fmadd	d0, d2, d0, d5
-               	stp	d1, d0, [x0, #0x100]
+               	fmsub	d1, d4, d1, d20
+               	str	d1, [x0, #0xd0]
+               	ldr	d1, [x0, #0xd8]
+               	fmla	v2.2d, v0.2d, v1.d[0]
+               	stur	q2, [x0, #0xf8]
+               	fmadd	d0, d4, d1, d5
+               	str	d0, [x0, #0x108]
                	ret
 
 <next_row>:

@@ -19,8 +19,7 @@ Disassembly of section .text:
                	mov	x2, #0x7                // =7
                	madd	x1, x4, x2, x1
                	cmp	x0, #0x0
-               	cset	x0, ne
-               	add	x0, x1, x0
+               	cinc	x0, x1, ne
                	ret
 
 <after_five>:
@@ -88,14 +87,12 @@ Disassembly of section .text:
                	add	x2, x1, x3, lsl #1
                	add	x1, x5, x0
                	cmp	x1, x5
-               	cset	x3, lo
                	add	x0, x2, x0, asr #63
-               	add	x2, x0, x3
+               	cinc	x2, x0, lo
                	add	x0, x1, x4
                	cmp	x0, x1
-               	cset	x1, lo
-               	add	x2, x2, x4, asr #63
-               	add	x1, x2, x1
+               	add	x1, x2, x4, asr #63
+               	cinc	x1, x1, lo
                	ret
 
 <wrapped>:

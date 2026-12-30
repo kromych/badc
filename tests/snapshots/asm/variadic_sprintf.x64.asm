@@ -43,12 +43,13 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	popq	%rbx
                	retq
-               	movq	%rbx, %rdi
-               	leaq	<rip>, %rsi
-               	movl	$0xb, %edx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
+               	movq	(%rbx), %rax
+               	movabsq	$0x3333203232203131, %rcx # imm = 0x3333203232203131
+               	xorq	%rax, %rcx
+               	movl	0x7(%rbx), %eax
+               	xorq	$0x34342033, %rax       # imm = 0x34342033
+               	orq	%rax, %rcx
+               	testq	%rcx, %rcx
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%rbx

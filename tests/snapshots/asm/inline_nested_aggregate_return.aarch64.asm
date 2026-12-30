@@ -40,8 +40,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x8
                	add	x0, x0, #0x9
                	cmp	x0, #0x38
-               	mov	x16, #0x1               // =1
-               	csel	x20, x16, xzr, ne
+               	cset	x20, ne
                	mov	x0, #0x0                // =0
                	bl	<addr>
                	adrp	x2, <page>

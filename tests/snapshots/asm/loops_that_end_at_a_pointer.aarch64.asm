@@ -240,8 +240,7 @@ Disassembly of section .text:
                	b.eq	<addr>
                	ldrb	w3, [x3]
                	cmp	w3, #0x0
-               	cset	x3, eq
-               	add	x0, x0, x3
+               	cinc	x0, x0, eq
                	add	x2, x2, #0x1
                	add	x3, x4, x2
                	cmp	x3, x1
@@ -700,14 +699,13 @@ Disassembly of section .text:
                	ldrsw	x0, [sp, #0x6e8]
                	add	x0, x0, #0x1
                	str	w0, [sp, #0x6e8]
-               	ldrsw	x0, [sp, #0x6e8]
-               	ldrsw	x1, [sp, #0x6e0]
-               	sub	x1, x1, #0x1
+               	ldrsw	x1, [sp, #0x6e8]
+               	ldrsw	x0, [sp, #0x6e0]
+               	sub	x0, x0, #0x1
                	ldrsw	x2, [sp, #0x6f8]
                	cmp	w2, #0x0
-               	cset	x2, gt
-               	add	x1, x1, x2
-               	cmp	w0, w1
+               	cinc	x0, x0, gt
+               	cmp	w1, w0
                	b.lt	<addr>
                	ldrsw	x24, [sp, #0x6e0]
                	add	x0, sp, #0x1b0
@@ -852,15 +850,13 @@ Disassembly of section .text:
                	ldrsw	x1, [sp, #0x6e8]
                	ldrb	w1, [x21, x1]
                	cmp	w1, #0x0
-               	cset	x1, eq
-               	add	x0, x0, x1
+               	cinc	x0, x0, eq
                	str	w0, [sp, #0x700]
                	ldrsw	x0, [sp, #0x708]
                	ldrsw	x1, [sp, #0x6e8]
                	ldrb	w1, [x21, x1]
                	cmp	w1, #0x2
-               	cset	x1, ne
-               	add	x0, x0, x1
+               	cinc	x0, x0, ne
                	str	w0, [sp, #0x708]
                	ldrsw	x0, [sp, #0x6e8]
                	add	x0, x0, #0x1

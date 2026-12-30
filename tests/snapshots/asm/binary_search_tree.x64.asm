@@ -105,41 +105,20 @@ Disassembly of section .text:
 
 <search>:
                	testq	%rdi, %rdi
-               	je	<addr>
-               	pushq	%rax
+               	jne	<addr>
+               	xorl	%eax, %eax
+               	retq
                	movq	(%rdi), %rax
                	cmpq	%rsi, %rax
                	jne	<addr>
                	movl	$0x1, %eax
-               	popq	%r11
                	retq
                	cmpq	%rax, %rsi
                	jge	<addr>
-               	movq	0x8(%rdi), %rax
+               	movq	%cs:0x8(%rdi), %rax
                	testq	%rax, %rax
                	jne	<addr>
                	xorl	%eax, %eax
-               	popq	%r11
-               	retq
-               	movq	(%rax), %rcx
-               	cmpq	%rsi, %rcx
-               	jne	<addr>
-               	movl	$0x1, %eax
-               	jmp	<addr>
-               	nopl	(%rax)
-               	cmpq	%rcx, %rsi
-               	jge	<addr>
-               	movq	0x8(%rax), %rdi
-               	callq	<addr>
-               	jmp	<addr>
-               	movq	0x10(%rax), %rdi
-               	callq	<addr>
-               	jmp	<addr>
-               	movq	%cs:0x10(%rdi), %rax
-               	testq	%rax, %rax
-               	jne	<addr>
-               	xorl	%eax, %eax
-               	popq	%r11
                	retq
                	movq	(%rax), %rcx
                	cmpq	%rsi, %rcx
@@ -149,13 +128,25 @@ Disassembly of section .text:
                	cmpq	%rcx, %rsi
                	jge	<addr>
                	movq	0x8(%rax), %rdi
-               	callq	<addr>
                	jmp	<addr>
                	movq	0x10(%rax), %rdi
-               	callq	<addr>
                	jmp	<addr>
+               	movq	0x10(%rdi), %rax
+               	testq	%rax, %rax
+               	jne	<addr>
                	xorl	%eax, %eax
                	retq
+               	movq	%cs:(%rax), %rcx
+               	cmpq	%rsi, %rcx
+               	jne	<addr>
+               	movl	$0x1, %eax
+               	jmp	<addr>
+               	cmpq	%rcx, %rsi
+               	jge	<addr>
+               	movq	0x8(%rax), %rdi
+               	jmp	<addr>
+               	movq	%cs:0x10(%rax), %rdi
+               	jmp	<addr>
 
 <main>:
                	pushq	%rbx

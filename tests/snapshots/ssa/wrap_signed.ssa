@@ -312,24 +312,21 @@ fn ent_pc=7 n_params=1 variadic=false locals=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I32)                            -> x7
     v2   Imm(0)                                           -> -
-    v3   Imm(0)                                           -> x0
+    v3   Imm(0)                                           -> -
     v4   Imm(0)                                           -> -
     v5   Imm(0)                                           -> -
     v6   BinopI { op=lt, lhs=v1, rhs_imm=100 }            -> - [cmp32]
-    v7   Imm(1)                                           -> x1
-    v8   BinopI { op=lt, lhs=v1, rhs_imm=100 }            -> x2 [cmp32]
-    v9   Select { cond=v8, a=v7, b=v3, kind=I64 }         -> x0
-    terminator Jmp(b1)
-  block 1  start_pc=0
-    v12  Copy { value=v9, fp=false }                      -> -
-    v13  Imm(0)                                           -> -
-    v14  Imm(0)                                           -> -
-    v15  BinopI { op=add, lhs=v1, rhs_imm=1 }             -> x1
-    v16  Extend { value=v15, kind=I32 }                   -> x1
-    v17  Binop { op=add, lhs=v9, rhs=v16 }                -> x0
-    v18  Imm(0)                                           -> -
-    v19  Imm(0)                                           -> -
-    terminator Return(v17)
+    v7   Imm(1)                                           -> -
+    v8   BinopI { op=lt, lhs=v1, rhs_imm=100 }            -> x0 [cmp32]
+    v9   Copy { value=v8, fp=false }                      -> -
+    v10  Imm(0)                                           -> -
+    v11  Imm(0)                                           -> -
+    v12  BinopI { op=add, lhs=v1, rhs_imm=1 }             -> x1
+    v13  Extend { value=v12, kind=I32 }                   -> x1
+    v14  Binop { op=add, lhs=v8, rhs=v13 }                -> x0
+    v15  Imm(0)                                           -> -
+    v16  Imm(0)                                           -> -
+    terminator Return(v14)
 ; --- SSA dump (ok=true) ent_pc=8 ---
 ; name=sum_nonzero
 fn ent_pc=8 n_params=2 variadic=false locals=0

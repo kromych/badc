@@ -14,22 +14,20 @@ fn ent_pc=1 n_params=1 variadic=false locals=0
     v8   Imm(1)                                           -> x1
     v9   Imm(0)                                           -> x2
     v10  Select { cond=v7, a=v8, b=v9, kind=I64 }         -> x0
-    terminator Jmp(b1)
-  block 1  start_pc=0
-    v15  Copy { value=v10, fp=false }                     -> -
-    v16  Imm(0)                                           -> -
-    v17  Imm(0)                                           -> -
-    v18  Imm(1)                                           -> -
+    v11  Copy { value=v10, fp=false }                     -> -
+    v12  Imm(0)                                           -> -
+    v13  Imm(0)                                           -> -
+    v14  Imm(1)                                           -> -
+    v15  Imm(0)                                           -> -
+    v16  Binop { op=or, lhs=v10, rhs=v1 }                 -> x0
+    v17  Store { addr=v3, disp=0, value=v16, kind=I64 pc_rel } -> -
+    v18  ImmData(16)                                      -> -
     v19  Imm(0)                                           -> -
-    v20  Binop { op=or, lhs=v10, rhs=v1 }                 -> x0
-    v21  Store { addr=v3, disp=0, value=v20, kind=I64 pc_rel } -> -
-    v22  ImmData(16)                                      -> -
-    v23  Imm(0)                                           -> -
-    v24  Load { addr=v3, disp=0, kind=I64 pc_rel }        -> -
-    v25  BinopI { op=and, lhs=v20, rhs_imm=3 }            -> x0
-    v26  Extend { value=v25, kind=I32 }                   -> -
-    v27  Extend { value=v25, kind=I32 }                   -> -
-    terminator Return(v25)
+    v20  Load { addr=v3, disp=0, kind=I64 pc_rel }        -> -
+    v21  BinopI { op=and, lhs=v16, rhs_imm=3 }            -> x0
+    v22  Extend { value=v21, kind=I32 }                   -> -
+    v23  Extend { value=v21, kind=I32 }                   -> -
+    terminator Return(v21)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=main
 fn ent_pc=4 n_params=0 variadic=false locals=0

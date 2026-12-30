@@ -96,8 +96,7 @@ Disassembly of section .text:
                	add	x7, x7, <lo12>
                	bl	<addr>
                	cmp	x0, #0x8
-               	mov	x16, #0x1               // =1
-               	csel	x1, x16, xzr, ne
+               	cset	x1, ne
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldr	x2, [x0]

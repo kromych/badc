@@ -11,9 +11,9 @@
   (export "main" (func 1))
   (func $use (;0;) (type 0) (param i32 i32) (result i32)
     (local i64 i64)
-    (local i32 i32)
-    (local i64 i64)
     (local i32)
+    (local i64 i64)
+    (local i32 i32)
     block
       local.get 0
       i64.extend_i32_s
@@ -119,56 +119,55 @@
                                   i32.wrap_i64
                                   br_table 11 10 9 8 7 6 5 4 3 2 1 0 0
                                 end
-                                i32.const 178
-                                local.set 5
+                                i64.const 178
+                                local.set 3
                                 br 11
                               end
-                              i32.const 171
-                              local.set 5
+                              i64.const 171
+                              local.set 3
                               br 10
                             end
-                            i32.const 164
-                            local.set 5
+                            i64.const 164
+                            local.set 3
                             br 9
                           end
-                          i32.const 157
-                          local.set 5
+                          i64.const 157
+                          local.set 3
                           br 8
                         end
-                        i32.const 150
-                        local.set 5
+                        i64.const 150
+                        local.set 3
                         br 7
                       end
-                      i32.const 143
-                      local.set 5
+                      i64.const 143
+                      local.set 3
                       br 6
                     end
-                    i32.const 136
-                    local.set 5
+                    i64.const 136
+                    local.set 3
                     br 5
                   end
-                  i32.const 129
-                  local.set 5
+                  i64.const 129
+                  local.set 3
                   br 4
                 end
-                i32.const 122
-                local.set 5
+                i64.const 122
+                local.set 3
                 br 3
               end
-              i32.const 115
-              local.set 5
+              i64.const 115
+              local.set 3
               br 2
             end
-            i32.const 108
-            local.set 5
+            i64.const 108
+            local.set 3
             br 1
           end
-          i32.const 101
-          local.set 5
+          i64.const 101
+          local.set 3
           br 0
         end
-        local.get 5
-        i64.extend_i32_u
+        local.get 3
         i64.const 200
         local.get 2
         i64.sub
@@ -185,12 +184,12 @@
       i32.const 1
       i32.add
       i64.extend_i32_s
-      local.tee 6
+      local.tee 5
       i64.const 12
       i64.ge_u
       if
         i32.const -1
-        local.set 5
+        local.set 7
         i32.const -1
         local.set 8
         br 1
@@ -208,7 +207,7 @@
                             block
                               block
                                 block
-                                  local.get 6
+                                  local.get 5
                                   i32.wrap_i64
                                   br_table 11 10 9 8 7 6 5 4 3 2 1 0 0
                                 end
@@ -221,7 +220,7 @@
                                 i32.add
                                 i64.extend_i32_u
                                 i64.or
-                                local.set 7
+                                local.set 6
                                 br 11
                               end
                               local.get 3
@@ -233,7 +232,7 @@
                               i32.add
                               i64.extend_i32_u
                               i64.or
-                              local.set 7
+                              local.set 6
                               br 10
                             end
                             local.get 3
@@ -245,7 +244,7 @@
                             i32.add
                             i64.extend_i32_u
                             i64.or
-                            local.set 7
+                            local.set 6
                             br 9
                           end
                           local.get 3
@@ -257,7 +256,7 @@
                           i32.add
                           i64.extend_i32_u
                           i64.or
-                          local.set 7
+                          local.set 6
                           br 8
                         end
                         local.get 3
@@ -269,7 +268,7 @@
                         i32.add
                         i64.extend_i32_u
                         i64.or
-                        local.set 7
+                        local.set 6
                         br 7
                       end
                       local.get 3
@@ -281,7 +280,7 @@
                       i32.add
                       i64.extend_i32_u
                       i64.or
-                      local.set 7
+                      local.set 6
                       br 6
                     end
                     local.get 3
@@ -293,7 +292,7 @@
                     i32.add
                     i64.extend_i32_u
                     i64.or
-                    local.set 7
+                    local.set 6
                     br 5
                   end
                   local.get 3
@@ -305,7 +304,7 @@
                   i32.add
                   i64.extend_i32_u
                   i64.or
-                  local.set 7
+                  local.set 6
                   br 4
                 end
                 local.get 3
@@ -317,7 +316,7 @@
                 i32.add
                 i64.extend_i32_u
                 i64.or
-                local.set 7
+                local.set 6
                 br 3
               end
               local.get 3
@@ -329,7 +328,7 @@
               i32.add
               i64.extend_i32_u
               i64.or
-              local.set 7
+              local.set 6
               br 2
             end
             local.get 3
@@ -341,7 +340,7 @@
             i32.add
             i64.extend_i32_u
             i64.or
-            local.set 7
+            local.set 6
             br 1
           end
           local.get 3
@@ -353,27 +352,27 @@
           i32.add
           i64.extend_i32_u
           i64.or
-          local.set 7
+          local.set 6
           br 0
         end
-        local.get 7
+        local.get 6
         i64.const 4294967295
         i64.and
-        local.get 7
+        local.get 6
         i64.const 32
         i64.shr_u
-        local.get 6
+        local.get 5
         i64.sub
         i64.const 32
         i64.shl
         i64.or
-        local.tee 6
+        local.tee 5
         i64.const 32
         i64.shr_u
-        local.tee 7
+        local.tee 6
         i32.wrap_i64
-        local.set 5
-        local.get 6
+        local.set 7
+        local.get 5
         i32.wrap_i64
         local.set 8
         br 1
@@ -396,7 +395,7 @@
         i32.const 10
         i32.mul
         i32.add
-        local.get 5
+        local.get 7
         i32.add
         local.set 4
         local.get 2
@@ -422,55 +421,55 @@
                               br 11
                             end
                             i32.const 110
-                            local.set 5
+                            local.set 7
                             br 11
                           end
                           i32.const 109
-                          local.set 5
+                          local.set 7
                           br 10
                         end
                         i32.const 108
-                        local.set 5
+                        local.set 7
                         br 9
                       end
                       i32.const 107
-                      local.set 5
+                      local.set 7
                       br 8
                     end
                     i32.const 106
-                    local.set 5
+                    local.set 7
                     br 7
                   end
                   i32.const 105
-                  local.set 5
+                  local.set 7
                   br 6
                 end
                 i32.const 104
-                local.set 5
+                local.set 7
                 br 5
               end
               i32.const 103
-              local.set 5
+              local.set 7
               br 4
             end
             i32.const 102
-            local.set 5
+            local.set 7
             br 3
           end
           i32.const 101
-          local.set 5
+          local.set 7
           br 2
         end
         i32.const 100
-        local.set 5
+        local.set 7
         br 1
       end
       i32.const -1
-      local.set 5
+      local.set 7
       br 0
     end
     local.get 4
-    local.get 5
+    local.get 7
     i32.add
     return
     unreachable

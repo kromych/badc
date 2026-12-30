@@ -173,15 +173,11 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	subq	$0x28, %rsp
-               	leaq	0x10(%rsp), %rdi
+               	subq	$0x18, %rsp
+               	leaq	(%rsp), %rdi
                	leaq	<rip>, %rax
                	movups	(%rax), %xmm14
                	movups	%xmm14, (%rdi)
-               	leaq	0x8(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movq	(%rcx), %r10
-               	movq	%r10, (%rax)
                	movsd	<rip>, %xmm0
                	callq	<addr>
                	xorl	%ecx, %ecx
@@ -189,5 +185,5 @@ Disassembly of section .text:
                	cmpq	$0x314, %rax            # imm = 0x314
                	cmovneq	%rdx, %rcx
                	movq	%rcx, %rax
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq

@@ -1,6 +1,6 @@
 ; --- SSA dump (ok=true) ent_pc=6 ---
 ; name=main
-fn ent_pc=6 n_params=0 variadic=false locals=6
+fn ent_pc=6 n_params=0 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -497,10 +497,10 @@ fn ent_pc=6 n_params=0 variadic=false locals=6
     v495 Imm(1593835520)                                  -> - [f32]
     v496 Imm(0)                                           -> -
     v497 Imm(0)                                           -> -
-    v498 LocalAddr(-6)                                    -> x7
-    v499 ImmData(8)                                       -> x0
-    v500 Mcpy { dst=v498, src=v499, size=48, align=8 }    -> -
-    v501 LocalAddr(-6)                                    -> -
+    v498 ImmData(8)                                       -> -
+    v499 ImmData(8)                                       -> -
+    v500 ImmData(8)                                       -> -
+    v501 ImmData(8)                                       -> x7
     v502 Imm(6)                                           -> -
     v503 Imm(6)                                           -> -
     v504 Imm(0)                                           -> x0
@@ -509,8 +509,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=6
     v575 BinopI { op=mul, lhs=v572, rhs_imm=3 }           -> x2
     v576 BinopI { op=add, lhs=v575, rhs_imm=1 }           -> x2
     v577 BinopI { op=shl, lhs=v572, rhs_imm=3 }           -> -
-    v578 Binop { op=add, lhs=v498, rhs=v577 }             -> -
-    v579 LoadIndexed { base=v498, index=v572, scale=8, kind=I64 } -> x6
+    v578 Binop { op=add, lhs=v501, rhs=v577 }             -> -
+    v579 LoadIndexed { base=v501, index=v572, scale=8, kind=I64 } -> x6
     v580 BinopI { op=gt, lhs=v579, rhs_imm=0 }            -> -
     v581 Binop { op=mul, lhs=v579, rhs=v576 }             -> x8
     v582 Binop { op=add, lhs=v573, rhs=v581 }             -> x8

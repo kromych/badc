@@ -182,12 +182,11 @@ Disassembly of section .text:
                	movsd	0xa0(%rsp), %xmm14
                	vmulsd	<rip>, %xmm14, %xmm1
                	cvttsd2si	%xmm1, %rax
-               	leaq	(%rcx,%rax), %rsi
-               	movl	$0x1, %edx
-               	xorl	%ecx, %ecx
+               	addq	%rax, %rcx
                	comisd	<rip>, %xmm0
-               	cmovaq	%rdx, %rcx
-               	leaq	(%rsi,%rcx), %rax
+               	seta	%al
+               	movzbq	%al, %rax
+               	addq	%rcx, %rax
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp

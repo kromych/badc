@@ -246,21 +246,15 @@ Disassembly of section .text:
                	b	<addr>
 
 <dispatch>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x20
                	mov	x3, #0x0                // =0
-               	add	x5, sp, #0x8
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x5]
+               	adrp	x5, <page>
+               	add	x5, x5, <lo12>
                	adrp	x6, <addr>
                	add	x6, x6, <lo12>
                	adrp	x4, <page>
                	add	x4, x4, <lo12>
                	adrp	x0, <page>
-               	ldr	x2, [x1, #0x8]
+               	ldr	x2, [x5, #0x8]
                	mov	x1, x3
                	br	x2
                	ldrsw	x2, [x0, #0x70]
@@ -291,8 +285,6 @@ Disassembly of section .text:
                	strb	w3, [x1, x2]
                	ldrsw	x0, [x0, #0x70]
                	strb	wzr, [x1, x0]
-               	add	sp, sp, #0x20
-               	ldp	x29, x30, [sp], #0x10
                	ret
 
 <main>:

@@ -105,9 +105,9 @@ Disassembly of section .text:
 <main>:
                	subq	$0x68, %rsp
                	subq	$0x40, %rsp
+               	movsd	<rip>, %xmm0
                	movl	$0xb, %esi
                	movl	$0x16, %edx
-               	movsd	<rip>, %xmm0
                	leaq	0x80(%rsp), %rdi
                	movl	$0x3, %ecx
                	movl	$0x28, %r8d

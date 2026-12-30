@@ -66,17 +66,7 @@ Disassembly of section .text:
                	movl	$0x6, %eax
                	addq	$0x18, %rsp
                	retq
-               	movq	%rcx, %rsi
-               	leaq	<rip>, %rdi # <addr>
-               	movl	$0x5, %edx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
-               	je	<addr>
-               	movl	$0xa, %eax
-               	addq	$0x18, %rsp
-               	retq
-               	leaq	<rip>, %rdi # <addr>
+               	movq	%rcx, %rdi
                	movl	$0x65, %esi
                	movl	$0x5, %edx
                	callq	<addr>

@@ -18,25 +18,25 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v12  ImmData(160)                                     -> -
     v13  Imm(1)                                           -> -
     v14  Imm(56)                                          -> -
-    v15  Load { addr=v5, disp=0, kind=V128, align=8 }     -> d2
+    v15  Load { addr=v5, disp=0, kind=V128, align=8 }     -> d1
     v16  Undef                                            -> -
     v17  Load { addr=v5, disp=56, kind=V128, align=8 }    -> d0
-    v18  VecBinop { op=Fsub, lane=F64, bytes=16, lhs=v15, rhs=v17 } -> d0
-    v19  VecExtract { vec=v18, off=0, kind=F64, bytes=16 } -> d6
-    v20  VecExtract { vec=v18, off=8, kind=F64, bytes=16 } -> d7
-    v21  Undef                                            -> -
-    v22  Undef                                            -> -
+    v18  VecBinop { op=Fsub, lane=F64, bytes=16, lhs=v15, rhs=v17 } -> d5
+    v19  Undef                                            -> -
+    v20  Undef                                            -> -
+    v21  Load { addr=v5, disp=8, kind=V128, align=8 }     -> d6
+    v22  VecExtract { vec=v21, off=8, kind=F64, bytes=16 } -> d3
     v23  Undef                                            -> -
     v24  Undef                                            -> -
     v25  Undef                                            -> -
-    v26  Load { addr=v5, disp=16, kind=F64 pc_rel }       -> d3
-    v27  Load { addr=v5, disp=72, kind=F64 pc_rel }       -> d1
-    v28  Binop { op=fsub, lhs=v26, rhs=v27 }              -> d5
-    v29  Load { addr=v5, disp=24, kind=V128, align=8 }    -> d1
+    v26  Undef                                            -> -
+    v27  Load { addr=v5, disp=72, kind=F64 pc_rel }       -> d0
+    v28  Binop { op=fsub, lhs=v22, rhs=v27 }              -> d7
+    v29  Load { addr=v5, disp=24, kind=V128, align=8 }    -> d0
     v30  Undef                                            -> -
-    v31  Load { addr=v5, disp=104, kind=F64 pc_rel }      -> d4
-    v32  VecSplat { value=v31, kind=F64, bytes=16 }       -> d8
-    v33  SimdVal { op=__builtin_ia32_vfnmadd231pd, imm=None, args=[v29, v18, v32] } -> d1
+    v31  Load { addr=v5, disp=104, kind=F64 pc_rel }      -> d2
+    v32  VecSplat { value=v31, kind=F64, bytes=16 }       -> d4
+    v33  SimdVal { op=__builtin_ia32_vfnmadd231pd, imm=None, args=[v29, v18, v32] } -> d0
     v34  Undef                                            -> -
     v35  Undef                                            -> -
     v36  Imm(0)                                           -> -
@@ -45,525 +45,578 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v39  Undef                                            -> -
     v40  Undef                                            -> -
     v41  Imm(0)                                           -> -
-    v42  Load { addr=v5, disp=40, kind=F64 pc_rel }       -> d0
+    v42  Load { addr=v5, disp=40, kind=F64 pc_rel }       -> d4
     v43  Load { addr=v5, disp=104, kind=F64 pc_rel }      -> -
     v44  Undef                                            -> -
-    v45  Fma { a=v28, b=v31, c=v42, neg_product=true, neg_addend=false } -> d4
+    v45  Fma { a=v28, b=v31, c=v42, neg_product=true, neg_addend=false } -> d2
     v46  Imm(0)                                           -> -
-    v47  Load { addr=v5, disp=80, kind=F64 pc_rel }       -> d8
-    v48  Load { addr=v5, disp=48, kind=F64 pc_rel }       -> d0
-    v49  Undef                                            -> -
-    v50  Fma { a=v19, b=v48, c=v47, neg_product=false, neg_addend=false } -> d6
-    v51  Store { addr=v5, disp=80, value=v50, kind=F64 pc_rel } -> -
-    v52  Load { addr=v5, disp=88, kind=F64 pc_rel }       -> d6
-    v53  Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
+    v47  Load { addr=v5, disp=80, kind=V128, align=8 }    -> d9
+    v48  Undef                                            -> -
+    v49  Load { addr=v5, disp=48, kind=F64 pc_rel }       -> d4
+    v50  VecSplat { value=v49, kind=F64, bytes=16 }       -> d8
+    v51  SimdVal { op=__builtin_ia32_vfmadd231pd, imm=None, args=[v47, v18, v50] } -> d9
+    v52  Undef                                            -> -
+    v53  Undef                                            -> -
     v54  Undef                                            -> -
-    v55  Fma { a=v20, b=v48, c=v52, neg_product=false, neg_addend=false } -> d6
-    v56  Store { addr=v5, disp=88, value=v55, kind=F64 pc_rel } -> -
-    v57  Load { addr=v5, disp=96, kind=F64 pc_rel }       -> d6
-    v58  Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
-    v59  Undef                                            -> -
-    v60  Fma { a=v28, b=v48, c=v57, neg_product=false, neg_addend=false } -> d5
-    v61  Store { addr=v5, disp=96, value=v60, kind=F64 pc_rel } -> -
-    v62  Imm(1)                                           -> -
-    v63  Imm(2)                                           -> -
-    v64  Imm(2)                                           -> -
-    v65  Imm(2)                                           -> -
-    v66  Imm(1)                                           -> -
-    v67  ImmData(160)                                     -> -
+    v55  Undef                                            -> -
+    v56  Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
+    v57  Undef                                            -> -
+    v58  Undef                                            -> -
+    v59  Store { addr=v5, disp=80, value=v51, kind=V128, align=8 } -> -
+    v60  Load { addr=v5, disp=96, kind=F64 pc_rel }       -> d5
+    v61  Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
+    v62  Undef                                            -> -
+    v63  Fma { a=v28, b=v49, c=v60, neg_product=false, neg_addend=false } -> d5
+    v64  Store { addr=v5, disp=96, value=v63, kind=F64 pc_rel } -> -
+    v65  Imm(1)                                           -> -
+    v66  Imm(2)                                           -> -
+    v67  Imm(2)                                           -> -
     v68  Imm(2)                                           -> -
-    v69  Imm(112)                                         -> -
-    v70  Load { addr=v5, disp=0, kind=F64 pc_rel }        -> -
-    v71  Load { addr=v5, disp=112, kind=V128, align=8 }   -> d5
-    v72  VecBinop { op=Fsub, lane=F64, bytes=16, lhs=v15, rhs=v71 } -> d5
-    v73  VecExtract { vec=v72, off=0, kind=F64, bytes=16 } -> d8
-    v74  VecExtract { vec=v72, off=8, kind=F64, bytes=16 } -> d9
-    v75  Undef                                            -> -
+    v69  Imm(1)                                           -> -
+    v70  ImmData(160)                                     -> -
+    v71  Imm(2)                                           -> -
+    v72  Imm(112)                                         -> -
+    v73  Load { addr=v5, disp=0, kind=F64 pc_rel }        -> -
+    v74  Load { addr=v5, disp=112, kind=V128, align=8 }   -> d5
+    v75  VecBinop { op=Fsub, lane=F64, bytes=16, lhs=v15, rhs=v74 } -> d5
     v76  Undef                                            -> -
-    v77  Load { addr=v5, disp=8, kind=F64 pc_rel }        -> -
-    v78  Undef                                            -> -
+    v77  Undef                                            -> -
+    v78  Load { addr=v5, disp=8, kind=F64 pc_rel }        -> -
     v79  Undef                                            -> -
-    v80  Load { addr=v5, disp=16, kind=F64 pc_rel }       -> -
-    v81  Load { addr=v5, disp=128, kind=F64 pc_rel }      -> d7
-    v82  Binop { op=fsub, lhs=v26, rhs=v81 }              -> d6
-    v83  Load { addr=v5, disp=24, kind=F64 pc_rel }       -> -
-    v84  Load { addr=v5, disp=160, kind=F64 pc_rel }      -> d7
-    v85  VecSplat { value=v84, kind=F64, bytes=16 }       -> d10
-    v86  SimdVal { op=__builtin_ia32_vfnmadd231pd, imm=None, args=[v33, v72, v85] } -> d1
-    v87  Undef                                            -> -
+    v80  Undef                                            -> -
+    v81  Load { addr=v5, disp=16, kind=F64 pc_rel }       -> -
+    v82  Load { addr=v5, disp=128, kind=F64 pc_rel }      -> d9
+    v83  Binop { op=fsub, lhs=v22, rhs=v82 }              -> d7
+    v84  Load { addr=v5, disp=24, kind=F64 pc_rel }       -> -
+    v85  Load { addr=v5, disp=160, kind=F64 pc_rel }      -> d9
+    v86  VecSplat { value=v85, kind=F64, bytes=16 }       -> d10
+    v87  SimdVal { op=__builtin_ia32_vfnmadd231pd, imm=None, args=[v33, v75, v86] } -> d0
     v88  Undef                                            -> -
-    v89  Imm(0)                                           -> -
-    v90  Load { addr=v5, disp=32, kind=F64 pc_rel }       -> -
-    v91  Load { addr=v5, disp=160, kind=F64 pc_rel }      -> -
-    v92  Undef                                            -> -
+    v89  Undef                                            -> -
+    v90  Imm(0)                                           -> -
+    v91  Load { addr=v5, disp=32, kind=F64 pc_rel }       -> -
+    v92  Load { addr=v5, disp=160, kind=F64 pc_rel }      -> -
     v93  Undef                                            -> -
-    v94  Imm(0)                                           -> -
-    v95  Load { addr=v5, disp=40, kind=F64 pc_rel }       -> -
-    v96  Load { addr=v5, disp=160, kind=F64 pc_rel }      -> -
-    v97  Undef                                            -> -
-    v98  Fma { a=v82, b=v84, c=v45, neg_product=true, neg_addend=false } -> d4
-    v99  Imm(0)                                           -> -
-    v100 Load { addr=v5, disp=136, kind=F64 pc_rel }      -> d5
-    v101 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
-    v102 Undef                                            -> -
-    v103 Fma { a=v73, b=v48, c=v100, neg_product=false, neg_addend=false } -> d5
-    v104 Store { addr=v5, disp=136, value=v103, kind=F64 pc_rel } -> -
-    v105 Load { addr=v5, disp=144, kind=F64 pc_rel }      -> d5
-    v106 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
+    v94  Undef                                            -> -
+    v95  Imm(0)                                           -> -
+    v96  Load { addr=v5, disp=40, kind=F64 pc_rel }       -> -
+    v97  Load { addr=v5, disp=160, kind=F64 pc_rel }      -> -
+    v98  Undef                                            -> -
+    v99  Fma { a=v83, b=v85, c=v45, neg_product=true, neg_addend=false } -> d2
+    v100 Imm(0)                                           -> -
+    v101 Load { addr=v5, disp=136, kind=V128, align=8 }   -> d9
+    v102 SimdVal { op=__builtin_ia32_vfmadd231pd, imm=None, args=[v101, v75, v50] } -> d9
+    v103 Undef                                            -> -
+    v104 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
+    v105 Undef                                            -> -
+    v106 Undef                                            -> -
     v107 Undef                                            -> -
-    v108 Fma { a=v74, b=v48, c=v105, neg_product=false, neg_addend=false } -> d5
-    v109 Store { addr=v5, disp=144, value=v108, kind=F64 pc_rel } -> -
-    v110 Load { addr=v5, disp=152, kind=F64 pc_rel }      -> d5
-    v111 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
-    v112 Undef                                            -> -
-    v113 Fma { a=v82, b=v48, c=v110, neg_product=false, neg_addend=false } -> d0
-    v114 Store { addr=v5, disp=152, value=v113, kind=F64 pc_rel } -> -
-    v115 Imm(2)                                           -> -
-    v116 Imm(3)                                           -> -
-    v117 Imm(3)                                           -> -
-    v118 Imm(3)                                           -> -
-    v119 Imm(1)                                           -> -
-    v120 ImmData(160)                                     -> -
+    v108 Undef                                            -> -
+    v109 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
+    v110 Undef                                            -> -
+    v111 Undef                                            -> -
+    v112 Store { addr=v5, disp=136, value=v102, kind=V128, align=8 } -> -
+    v113 Load { addr=v5, disp=152, kind=F64 pc_rel }      -> d5
+    v114 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
+    v115 Undef                                            -> -
+    v116 Fma { a=v83, b=v49, c=v113, neg_product=false, neg_addend=false } -> d4
+    v117 Store { addr=v5, disp=152, value=v116, kind=F64 pc_rel } -> -
+    v118 Imm(2)                                           -> -
+    v119 Imm(3)                                           -> -
+    v120 Imm(3)                                           -> -
     v121 Imm(3)                                           -> -
-    v122 Imm(168)                                         -> -
-    v123 Load { addr=v5, disp=0, kind=F64 pc_rel }        -> -
-    v124 Load { addr=v5, disp=168, kind=V128, align=8 }   -> d0
-    v125 VecBinop { op=Fsub, lane=F64, bytes=16, lhs=v15, rhs=v124 } -> d0
-    v126 VecExtract { vec=v125, off=0, kind=F64, bytes=16 } -> d7
-    v127 VecExtract { vec=v125, off=8, kind=F64, bytes=16 } -> d8
-    v128 Undef                                            -> -
-    v129 Undef                                            -> -
-    v130 Load { addr=v5, disp=8, kind=F64 pc_rel }        -> -
+    v122 Imm(1)                                           -> -
+    v123 ImmData(160)                                     -> -
+    v124 Imm(3)                                           -> -
+    v125 Imm(168)                                         -> -
+    v126 Load { addr=v5, disp=0, kind=F64 pc_rel }        -> -
+    v127 Load { addr=v5, disp=168, kind=V128, align=8 }   -> d4
+    v128 VecBinop { op=Fsub, lane=F64, bytes=16, lhs=v15, rhs=v127 } -> d4
+    v129 VecExtract { vec=v128, off=0, kind=F64, bytes=16 } -> d7
+    v130 Undef                                            -> -
     v131 Undef                                            -> -
-    v132 Undef                                            -> -
-    v133 Load { addr=v5, disp=16, kind=F64 pc_rel }       -> -
-    v134 Load { addr=v5, disp=184, kind=F64 pc_rel }      -> d5
-    v135 Binop { op=fsub, lhs=v26, rhs=v134 }             -> d6
-    v136 Load { addr=v5, disp=24, kind=F64 pc_rel }       -> -
-    v137 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> d5
-    v138 VecSplat { value=v137, kind=F64, bytes=16 }      -> d9
-    v139 SimdVal { op=__builtin_ia32_vfnmadd231pd, imm=None, args=[v86, v125, v138] } -> d1
+    v132 Load { addr=v5, disp=8, kind=F64 pc_rel }        -> -
+    v133 Load { addr=v5, disp=176, kind=V128, align=8 }   -> d5
+    v134 VecBinop { op=Fsub, lane=F64, bytes=16, lhs=v21, rhs=v133 } -> d5
+    v135 VecExtract { vec=v134, off=8, kind=F64, bytes=16 } -> d8
+    v136 Undef                                            -> -
+    v137 Undef                                            -> -
+    v138 Load { addr=v5, disp=16, kind=F64 pc_rel }       -> -
+    v139 Undef                                            -> -
     v140 Undef                                            -> -
-    v141 Undef                                            -> -
-    v142 Imm(0)                                           -> -
-    v143 Load { addr=v5, disp=32, kind=F64 pc_rel }       -> -
-    v144 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> -
+    v141 Load { addr=v5, disp=24, kind=F64 pc_rel }       -> -
+    v142 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> d6
+    v143 VecSplat { value=v142, kind=F64, bytes=16 }      -> d9
+    v144 SimdVal { op=__builtin_ia32_vfnmadd231pd, imm=None, args=[v87, v128, v143] } -> d0
     v145 Undef                                            -> -
     v146 Undef                                            -> -
     v147 Imm(0)                                           -> -
-    v148 Load { addr=v5, disp=40, kind=F64 pc_rel }       -> -
+    v148 Load { addr=v5, disp=32, kind=F64 pc_rel }       -> -
     v149 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> -
     v150 Undef                                            -> -
-    v151 Fma { a=v135, b=v137, c=v98, neg_product=true, neg_addend=false } -> d4
+    v151 Undef                                            -> -
     v152 Imm(0)                                           -> -
-    v153 Load { addr=v5, disp=192, kind=F64 pc_rel }      -> d5
-    v154 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> d0
+    v153 Load { addr=v5, disp=40, kind=F64 pc_rel }       -> -
+    v154 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> -
     v155 Undef                                            -> -
-    v156 Fma { a=v126, b=v154, c=v153, neg_product=false, neg_addend=false } -> d5
+    v156 Fma { a=v135, b=v142, c=v99, neg_product=true, neg_addend=false } -> d2
     v157 Imm(0)                                           -> -
-    v158 Load { addr=v5, disp=200, kind=F64 pc_rel }      -> d7
-    v159 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
-    v160 Undef                                            -> -
-    v161 Fma { a=v127, b=v154, c=v158, neg_product=false, neg_addend=false } -> d7
-    v162 Store { addr=v5, disp=200, value=v161, kind=F64 pc_rel } -> -
-    v163 Load { addr=v5, disp=208, kind=F64 pc_rel }      -> d7
-    v164 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
-    v165 Undef                                            -> -
-    v166 Fma { a=v135, b=v154, c=v163, neg_product=false, neg_addend=false } -> d6
-    v167 Store { addr=v5, disp=208, value=v166, kind=F64 pc_rel } -> -
-    v168 Imm(3)                                           -> -
-    v169 Imm(4)                                           -> -
-    v170 Imm(4)                                           -> -
-    v171 Imm(4)                                           -> -
-    v172 Imm(1)                                           -> -
-    v173 ImmData(160)                                     -> -
-    v174 Imm(4)                                           -> -
-    v175 Imm(224)                                         -> -
-    v176 Load { addr=v5, disp=0, kind=F64 pc_rel }        -> -
-    v177 Load { addr=v5, disp=224, kind=V128, align=8 }   -> d6
-    v178 VecBinop { op=Fsub, lane=F64, bytes=16, lhs=v15, rhs=v177 } -> d2
-    v179 VecExtract { vec=v178, off=0, kind=F64, bytes=16 } -> d7
-    v180 VecExtract { vec=v178, off=8, kind=F64, bytes=16 } -> d8
-    v181 Undef                                            -> -
-    v182 Undef                                            -> -
-    v183 Load { addr=v5, disp=8, kind=F64 pc_rel }        -> -
-    v184 Undef                                            -> -
-    v185 Undef                                            -> -
-    v186 Load { addr=v5, disp=16, kind=F64 pc_rel }       -> -
-    v187 Load { addr=v5, disp=240, kind=F64 pc_rel }      -> d6
-    v188 Binop { op=fsub, lhs=v26, rhs=v187 }             -> d3
-    v189 Load { addr=v5, disp=24, kind=F64 pc_rel }       -> -
-    v190 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> d6
-    v191 VecSplat { value=v190, kind=F64, bytes=16 }      -> d9
-    v192 SimdVal { op=__builtin_ia32_vfnmadd231pd, imm=None, args=[v139, v178, v191] } -> d1
-    v193 Undef                                            -> -
-    v194 Undef                                            -> -
-    v195 Undef                                            -> -
-    v196 Load { addr=v5, disp=32, kind=F64 pc_rel }       -> -
-    v197 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
-    v198 Undef                                            -> -
+    v158 Load { addr=v5, disp=192, kind=F64 pc_rel }      -> d8
+    v159 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> d4
+    v160 VecSplat { value=v159, kind=F64, bytes=16 }      -> d6
+    v161 Undef                                            -> -
+    v162 Fma { a=v129, b=v159, c=v158, neg_product=false, neg_addend=false } -> d9
+    v163 Imm(0)                                           -> -
+    v164 Load { addr=v5, disp=200, kind=V128, align=8 }   -> d7
+    v165 SimdVal { op=__builtin_ia32_vfmadd231pd, imm=None, args=[v164, v134, v160] } -> d7
+    v166 Undef                                            -> -
+    v167 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
+    v168 Undef                                            -> -
+    v169 Undef                                            -> -
+    v170 Undef                                            -> -
+    v171 Undef                                            -> -
+    v172 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
+    v173 Undef                                            -> -
+    v174 Undef                                            -> -
+    v175 Store { addr=v5, disp=200, value=v165, kind=V128, align=8 } -> -
+    v176 Imm(3)                                           -> -
+    v177 Imm(4)                                           -> -
+    v178 Imm(4)                                           -> -
+    v179 Imm(4)                                           -> -
+    v180 Imm(1)                                           -> -
+    v181 ImmData(160)                                     -> -
+    v182 Imm(4)                                           -> -
+    v183 Imm(224)                                         -> -
+    v184 Load { addr=v5, disp=0, kind=F64 pc_rel }        -> -
+    v185 Load { addr=v5, disp=224, kind=V128, align=8 }   -> d5
+    v186 VecBinop { op=Fsub, lane=F64, bytes=16, lhs=v15, rhs=v185 } -> d1
+    v187 Undef                                            -> -
+    v188 Undef                                            -> -
+    v189 Load { addr=v5, disp=8, kind=F64 pc_rel }        -> -
+    v190 Undef                                            -> -
+    v191 Undef                                            -> -
+    v192 Load { addr=v5, disp=16, kind=F64 pc_rel }       -> -
+    v193 Load { addr=v5, disp=240, kind=F64 pc_rel }      -> d5
+    v194 Binop { op=fsub, lhs=v22, rhs=v193 }             -> d3
+    v195 Load { addr=v5, disp=24, kind=F64 pc_rel }       -> -
+    v196 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> d5
+    v197 VecSplat { value=v196, kind=F64, bytes=16 }      -> d7
+    v198 SimdVal { op=__builtin_ia32_vfnmadd231pd, imm=None, args=[v144, v186, v197] } -> d0
     v199 Undef                                            -> -
-    v200 Store { addr=v5, disp=24, value=v192, kind=V128, align=8 } -> -
-    v201 Load { addr=v5, disp=40, kind=F64 pc_rel }       -> -
-    v202 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
-    v203 Undef                                            -> -
-    v204 Fma { a=v188, b=v190, c=v151, neg_product=true, neg_addend=false } -> d4
-    v205 Store { addr=v5, disp=40, value=v204, kind=F64 pc_rel } -> -
-    v206 Load { addr=v5, disp=248, kind=F64 pc_rel }      -> d1
-    v207 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
-    v208 Undef                                            -> -
-    v209 Fma { a=v179, b=v154, c=v206, neg_product=false, neg_addend=false } -> d1
-    v210 Store { addr=v5, disp=248, value=v209, kind=F64 pc_rel } -> -
-    v211 Load { addr=v5, disp=256, kind=F64 pc_rel }      -> d1
-    v212 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
-    v213 Undef                                            -> -
-    v214 Fma { a=v180, b=v154, c=v211, neg_product=false, neg_addend=false } -> d1
-    v215 Store { addr=v5, disp=256, value=v214, kind=F64 pc_rel } -> -
-    v216 Load { addr=v5, disp=264, kind=F64 pc_rel }      -> d1
-    v217 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
+    v200 Undef                                            -> -
+    v201 Undef                                            -> -
+    v202 Load { addr=v5, disp=32, kind=F64 pc_rel }       -> -
+    v203 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
+    v204 Undef                                            -> -
+    v205 Undef                                            -> -
+    v206 Store { addr=v5, disp=24, value=v198, kind=V128, align=8 } -> -
+    v207 Load { addr=v5, disp=40, kind=F64 pc_rel }       -> -
+    v208 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
+    v209 Undef                                            -> -
+    v210 Fma { a=v194, b=v196, c=v156, neg_product=true, neg_addend=false } -> d2
+    v211 Store { addr=v5, disp=40, value=v210, kind=F64 pc_rel } -> -
+    v212 Load { addr=v5, disp=248, kind=V128, align=8 }   -> d0
+    v213 SimdVal { op=__builtin_ia32_vfmadd231pd, imm=None, args=[v212, v186, v160] } -> d0
+    v214 Undef                                            -> -
+    v215 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
+    v216 Undef                                            -> -
+    v217 Undef                                            -> -
     v218 Undef                                            -> -
-    v219 Fma { a=v188, b=v154, c=v216, neg_product=false, neg_addend=false } -> d0
-    v220 Store { addr=v5, disp=264, value=v219, kind=F64 pc_rel } -> -
-    v221 Imm(4)                                           -> -
-    v222 Imm(5)                                           -> -
-    v223 Imm(5)                                           -> -
-    v224 Imm(5)                                           -> -
-    v225 Imm(0)                                           -> -
-    v226 Imm(0)                                           -> -
-    v227 Imm(1)                                           -> -
-    v228 Imm(1)                                           -> -
-    v229 Imm(1)                                           -> -
-    v230 Imm(1)                                           -> -
-    v231 ImmData(160)                                     -> -
-    v232 Imm(1)                                           -> -
-    v233 Imm(56)                                          -> -
-    v234 Imm(2)                                           -> -
-    v235 Imm(2)                                           -> -
-    v236 Imm(2)                                           -> -
+    v219 Undef                                            -> -
+    v220 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
+    v221 Undef                                            -> -
+    v222 Undef                                            -> -
+    v223 Store { addr=v5, disp=248, value=v213, kind=V128, align=8 } -> -
+    v224 Load { addr=v5, disp=264, kind=F64 pc_rel }      -> d0
+    v225 Load { addr=v5, disp=48, kind=F64 pc_rel }       -> -
+    v226 Undef                                            -> -
+    v227 Fma { a=v194, b=v159, c=v224, neg_product=false, neg_addend=false } -> d0
+    v228 Store { addr=v5, disp=264, value=v227, kind=F64 pc_rel } -> -
+    v229 Imm(4)                                           -> -
+    v230 Imm(5)                                           -> -
+    v231 Imm(5)                                           -> -
+    v232 Imm(5)                                           -> -
+    v233 Imm(0)                                           -> -
+    v234 Imm(0)                                           -> -
+    v235 Imm(1)                                           -> -
+    v236 Imm(1)                                           -> -
     v237 Imm(1)                                           -> -
-    v238 ImmData(160)                                     -> -
-    v239 Imm(2)                                           -> -
-    v240 Imm(112)                                         -> -
-    v241 Load { addr=v5, disp=56, kind=F64 pc_rel }       -> d1
-    v242 Load { addr=v5, disp=112, kind=F64 pc_rel }      -> d0
-    v243 Binop { op=fsub, lhs=v241, rhs=v242 }            -> d8
-    v244 Load { addr=v5, disp=64, kind=F64 pc_rel }       -> d2
-    v245 Load { addr=v5, disp=120, kind=F64 pc_rel }      -> d0
-    v246 Binop { op=fsub, lhs=v244, rhs=v245 }            -> d9
-    v247 Load { addr=v5, disp=72, kind=F64 pc_rel }       -> d3
-    v248 Load { addr=v5, disp=128, kind=F64 pc_rel }      -> d0
-    v249 Binop { op=fsub, lhs=v247, rhs=v248 }            -> d10
-    v250 Load { addr=v5, disp=80, kind=F64 pc_rel }       -> d4
-    v251 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> d0
-    v252 Undef                                            -> -
-    v253 Fma { a=v243, b=v251, c=v250, neg_product=true, neg_addend=false } -> d4
-    v254 Imm(0)                                           -> -
-    v255 Load { addr=v5, disp=88, kind=F64 pc_rel }       -> d6
-    v256 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> -
+    v238 Imm(1)                                           -> -
+    v239 ImmData(160)                                     -> -
+    v240 Imm(1)                                           -> -
+    v241 Imm(56)                                          -> -
+    v242 Imm(2)                                           -> -
+    v243 Imm(2)                                           -> -
+    v244 Imm(2)                                           -> -
+    v245 Imm(1)                                           -> -
+    v246 ImmData(160)                                     -> -
+    v247 Imm(2)                                           -> -
+    v248 Imm(112)                                         -> -
+    v249 Load { addr=v5, disp=56, kind=V128, align=8 }    -> d2
+    v250 Undef                                            -> -
+    v251 Load { addr=v5, disp=112, kind=V128, align=8 }   -> d0
+    v252 VecBinop { op=Fsub, lane=F64, bytes=16, lhs=v249, rhs=v251 } -> d1
+    v253 Undef                                            -> -
+    v254 Undef                                            -> -
+    v255 Undef                                            -> -
+    v256 Undef                                            -> -
     v257 Undef                                            -> -
-    v258 Fma { a=v246, b=v251, c=v255, neg_product=true, neg_addend=false } -> d6
-    v259 Imm(0)                                           -> -
-    v260 Load { addr=v5, disp=96, kind=F64 pc_rel }       -> d7
-    v261 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> -
+    v258 Load { addr=v5, disp=72, kind=F64 pc_rel }       -> d3
+    v259 Load { addr=v5, disp=128, kind=F64 pc_rel }      -> d0
+    v260 Binop { op=fsub, lhs=v258, rhs=v259 }            -> d5
+    v261 Load { addr=v5, disp=80, kind=V128, align=8 }    -> d0
     v262 Undef                                            -> -
-    v263 Fma { a=v249, b=v251, c=v260, neg_product=true, neg_addend=false } -> d7
-    v264 Imm(0)                                           -> -
-    v265 Load { addr=v5, disp=136, kind=F64 pc_rel }      -> d11
-    v266 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> d0
+    v263 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> d4
+    v264 VecSplat { value=v263, kind=F64, bytes=16 }      -> d6
+    v265 SimdVal { op=__builtin_ia32_vfnmadd231pd, imm=None, args=[v261, v252, v264] } -> d0
+    v266 Undef                                            -> -
     v267 Undef                                            -> -
-    v268 Fma { a=v243, b=v266, c=v265, neg_product=false, neg_addend=false } -> d8
-    v269 Store { addr=v5, disp=136, value=v268, kind=F64 pc_rel } -> -
-    v270 Load { addr=v5, disp=144, kind=F64 pc_rel }      -> d8
-    v271 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> -
+    v268 Imm(0)                                           -> -
+    v269 Undef                                            -> -
+    v270 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> -
+    v271 Undef                                            -> -
     v272 Undef                                            -> -
-    v273 Fma { a=v246, b=v266, c=v270, neg_product=false, neg_addend=false } -> d8
-    v274 Store { addr=v5, disp=144, value=v273, kind=F64 pc_rel } -> -
-    v275 Load { addr=v5, disp=152, kind=F64 pc_rel }      -> d8
-    v276 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> -
-    v277 Undef                                            -> -
-    v278 Fma { a=v249, b=v266, c=v275, neg_product=false, neg_addend=false } -> d0
-    v279 Store { addr=v5, disp=152, value=v278, kind=F64 pc_rel } -> -
-    v280 Imm(2)                                           -> -
-    v281 Imm(3)                                           -> -
-    v282 Imm(3)                                           -> -
-    v283 Imm(3)                                           -> -
-    v284 Imm(1)                                           -> -
-    v285 ImmData(160)                                     -> -
-    v286 Imm(3)                                           -> -
-    v287 Imm(168)                                         -> -
-    v288 Load { addr=v5, disp=56, kind=F64 pc_rel }       -> -
-    v289 Load { addr=v5, disp=168, kind=F64 pc_rel }      -> d0
-    v290 Binop { op=fsub, lhs=v241, rhs=v289 }            -> d8
-    v291 Load { addr=v5, disp=64, kind=F64 pc_rel }       -> -
-    v292 Load { addr=v5, disp=176, kind=F64 pc_rel }      -> d0
-    v293 Binop { op=fsub, lhs=v244, rhs=v292 }            -> d9
-    v294 Load { addr=v5, disp=72, kind=F64 pc_rel }       -> -
-    v295 Load { addr=v5, disp=184, kind=F64 pc_rel }      -> d0
-    v296 Binop { op=fsub, lhs=v247, rhs=v295 }            -> d10
-    v297 Load { addr=v5, disp=80, kind=F64 pc_rel }       -> -
-    v298 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> d0
-    v299 Undef                                            -> -
-    v300 Fma { a=v290, b=v298, c=v253, neg_product=true, neg_addend=false } -> d4
-    v301 Imm(0)                                           -> -
-    v302 Load { addr=v5, disp=88, kind=F64 pc_rel }       -> -
-    v303 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> -
-    v304 Undef                                            -> -
-    v305 Fma { a=v293, b=v298, c=v258, neg_product=true, neg_addend=false } -> d6
-    v306 Imm(0)                                           -> -
-    v307 Load { addr=v5, disp=96, kind=F64 pc_rel }       -> -
-    v308 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> -
+    v273 Imm(0)                                           -> -
+    v274 Load { addr=v5, disp=96, kind=F64 pc_rel }       -> d6
+    v275 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> -
+    v276 Undef                                            -> -
+    v277 Fma { a=v260, b=v263, c=v274, neg_product=true, neg_addend=false } -> d4
+    v278 Imm(0)                                           -> -
+    v279 Load { addr=v5, disp=136, kind=V128, align=8 }   -> d7
+    v280 Undef                                            -> -
+    v281 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> d6
+    v282 VecSplat { value=v281, kind=F64, bytes=16 }      -> d8
+    v283 SimdVal { op=__builtin_ia32_vfmadd231pd, imm=None, args=[v279, v252, v282] } -> d7
+    v284 Undef                                            -> -
+    v285 Undef                                            -> -
+    v286 Undef                                            -> -
+    v287 Undef                                            -> -
+    v288 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> -
+    v289 Undef                                            -> -
+    v290 Undef                                            -> -
+    v291 Store { addr=v5, disp=136, value=v283, kind=V128, align=8 } -> -
+    v292 Load { addr=v5, disp=152, kind=F64 pc_rel }      -> d1
+    v293 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> -
+    v294 Undef                                            -> -
+    v295 Fma { a=v260, b=v281, c=v292, neg_product=false, neg_addend=false } -> d1
+    v296 Store { addr=v5, disp=152, value=v295, kind=F64 pc_rel } -> -
+    v297 Imm(2)                                           -> -
+    v298 Imm(3)                                           -> -
+    v299 Imm(3)                                           -> -
+    v300 Imm(3)                                           -> -
+    v301 Imm(1)                                           -> -
+    v302 ImmData(160)                                     -> -
+    v303 Imm(3)                                           -> -
+    v304 Imm(168)                                         -> -
+    v305 Load { addr=v5, disp=56, kind=F64 pc_rel }       -> -
+    v306 Load { addr=v5, disp=168, kind=V128, align=8 }   -> d1
+    v307 VecBinop { op=Fsub, lane=F64, bytes=16, lhs=v249, rhs=v306 } -> d6
+    v308 Undef                                            -> -
     v309 Undef                                            -> -
-    v310 Fma { a=v296, b=v298, c=v263, neg_product=true, neg_addend=false } -> d7
-    v311 Imm(0)                                           -> -
-    v312 Load { addr=v5, disp=192, kind=F64 pc_rel }      -> -
-    v313 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> d0
-    v314 Undef                                            -> -
-    v315 Fma { a=v290, b=v313, c=v156, neg_product=false, neg_addend=false } -> d5
-    v316 Imm(0)                                           -> -
-    v317 Load { addr=v5, disp=200, kind=F64 pc_rel }      -> d8
-    v318 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> -
-    v319 Undef                                            -> -
-    v320 Fma { a=v293, b=v313, c=v317, neg_product=false, neg_addend=false } -> d9
-    v321 Imm(0)                                           -> -
-    v322 Load { addr=v5, disp=208, kind=F64 pc_rel }      -> d11
-    v323 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> -
-    v324 Undef                                            -> -
-    v325 Fma { a=v296, b=v313, c=v322, neg_product=false, neg_addend=false } -> d11
-    v326 Imm(0)                                           -> -
-    v327 Imm(3)                                           -> -
-    v328 Imm(4)                                           -> -
-    v329 Imm(4)                                           -> -
-    v330 Imm(4)                                           -> -
-    v331 Imm(1)                                           -> -
-    v332 ImmData(160)                                     -> -
-    v333 Imm(4)                                           -> -
-    v334 Imm(224)                                         -> -
-    v335 Load { addr=v5, disp=56, kind=F64 pc_rel }       -> -
-    v336 Load { addr=v5, disp=224, kind=F64 pc_rel }      -> d8
-    v337 Binop { op=fsub, lhs=v241, rhs=v336 }            -> d10
-    v338 Load { addr=v5, disp=64, kind=F64 pc_rel }       -> -
-    v339 Load { addr=v5, disp=232, kind=F64 pc_rel }      -> d1
-    v340 Binop { op=fsub, lhs=v244, rhs=v339 }            -> d2
-    v341 Load { addr=v5, disp=72, kind=F64 pc_rel }       -> -
-    v342 Load { addr=v5, disp=240, kind=F64 pc_rel }      -> d1
-    v343 Binop { op=fsub, lhs=v247, rhs=v342 }            -> d3
-    v344 Load { addr=v5, disp=80, kind=F64 pc_rel }       -> -
-    v345 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> d1
+    v310 Load { addr=v5, disp=64, kind=F64 pc_rel }       -> -
+    v311 Undef                                            -> -
+    v312 Undef                                            -> -
+    v313 Load { addr=v5, disp=72, kind=F64 pc_rel }       -> -
+    v314 Load { addr=v5, disp=184, kind=F64 pc_rel }      -> d1
+    v315 Binop { op=fsub, lhs=v258, rhs=v314 }            -> d7
+    v316 Load { addr=v5, disp=80, kind=F64 pc_rel }       -> -
+    v317 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> d1
+    v318 VecSplat { value=v317, kind=F64, bytes=16 }      -> d5
+    v319 SimdVal { op=__builtin_ia32_vfnmadd231pd, imm=None, args=[v265, v307, v318] } -> d0
+    v320 Undef                                            -> -
+    v321 Undef                                            -> -
+    v322 Imm(0)                                           -> -
+    v323 Load { addr=v5, disp=88, kind=F64 pc_rel }       -> -
+    v324 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> -
+    v325 Undef                                            -> -
+    v326 Undef                                            -> -
+    v327 Imm(0)                                           -> -
+    v328 Load { addr=v5, disp=96, kind=F64 pc_rel }       -> -
+    v329 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> -
+    v330 Undef                                            -> -
+    v331 Fma { a=v315, b=v317, c=v277, neg_product=true, neg_addend=false } -> d4
+    v332 Imm(0)                                           -> -
+    v333 Load { addr=v5, disp=192, kind=F64 pc_rel }      -> -
+    v334 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> d5
+    v335 VecSplat { value=v334, kind=F64, bytes=16 }      -> d8
+    v336 Undef                                            -> -
+    v337 Undef                                            -> -
+    v338 Imm(0)                                           -> -
+    v339 Load { addr=v5, disp=200, kind=F64 pc_rel }      -> d1
+    v340 Undef                                            -> x1
+    v341 VecInsert { vec=v340, value=v162, off=0, kind=F64, bytes=16 } -> d9
+    v342 VecInsert { vec=v341, value=v339, off=8, kind=F64, bytes=16 } -> d1
+    v343 SimdVal { op=__builtin_ia32_vfmadd231pd, imm=None, args=[v342, v307, v335] } -> d1
+    v344 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> -
+    v345 Undef                                            -> -
     v346 Undef                                            -> -
-    v347 Fma { a=v337, b=v345, c=v300, neg_product=true, neg_addend=false } -> d4
-    v348 Store { addr=v5, disp=80, value=v347, kind=F64 pc_rel } -> -
-    v349 Load { addr=v5, disp=88, kind=F64 pc_rel }       -> -
-    v350 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
-    v351 Undef                                            -> -
-    v352 Fma { a=v340, b=v345, c=v305, neg_product=true, neg_addend=false } -> d6
-    v353 Store { addr=v5, disp=88, value=v352, kind=F64 pc_rel } -> -
-    v354 Load { addr=v5, disp=96, kind=F64 pc_rel }       -> -
-    v355 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
-    v356 Undef                                            -> -
-    v357 Fma { a=v343, b=v345, c=v310, neg_product=true, neg_addend=false } -> d7
-    v358 Store { addr=v5, disp=96, value=v357, kind=F64 pc_rel } -> -
-    v359 Load { addr=v5, disp=248, kind=F64 pc_rel }      -> d1
-    v360 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> -
-    v361 Undef                                            -> -
-    v362 Fma { a=v337, b=v313, c=v359, neg_product=false, neg_addend=false } -> d1
-    v363 Store { addr=v5, disp=248, value=v362, kind=F64 pc_rel } -> -
-    v364 Load { addr=v5, disp=256, kind=F64 pc_rel }      -> d1
-    v365 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> -
+    v347 Imm(0)                                           -> -
+    v348 Load { addr=v5, disp=208, kind=F64 pc_rel }      -> d9
+    v349 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> -
+    v350 Undef                                            -> -
+    v351 Fma { a=v315, b=v334, c=v348, neg_product=false, neg_addend=false } -> d9
+    v352 Imm(0)                                           -> -
+    v353 Imm(3)                                           -> -
+    v354 Imm(4)                                           -> -
+    v355 Imm(4)                                           -> -
+    v356 Imm(4)                                           -> -
+    v357 Imm(1)                                           -> -
+    v358 ImmData(160)                                     -> -
+    v359 Imm(4)                                           -> -
+    v360 Imm(224)                                         -> -
+    v361 Load { addr=v5, disp=56, kind=F64 pc_rel }       -> -
+    v362 Load { addr=v5, disp=224, kind=V128, align=8 }   -> d6
+    v363 VecBinop { op=Fsub, lane=F64, bytes=16, lhs=v249, rhs=v362 } -> d2
+    v364 Load { addr=v5, disp=224, kind=V128, align=8 }   -> d6
+    v365 Undef                                            -> -
     v366 Undef                                            -> -
-    v367 Fma { a=v340, b=v313, c=v364, neg_product=false, neg_addend=false } -> d1
-    v368 Store { addr=v5, disp=256, value=v367, kind=F64 pc_rel } -> -
-    v369 Load { addr=v5, disp=264, kind=F64 pc_rel }      -> d1
-    v370 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> -
-    v371 Undef                                            -> -
-    v372 Fma { a=v343, b=v313, c=v369, neg_product=false, neg_addend=false } -> d0
-    v373 Store { addr=v5, disp=264, value=v372, kind=F64 pc_rel } -> -
-    v374 Imm(4)                                           -> -
-    v375 Imm(5)                                           -> -
-    v376 Imm(5)                                           -> -
-    v377 Imm(5)                                           -> -
-    v378 Imm(0)                                           -> -
-    v379 Imm(1)                                           -> -
-    v380 Imm(2)                                           -> -
-    v381 Imm(2)                                           -> -
-    v382 Imm(2)                                           -> -
-    v383 Imm(1)                                           -> -
-    v384 ImmData(160)                                     -> -
-    v385 Imm(2)                                           -> -
-    v386 Imm(112)                                         -> -
-    v387 Imm(3)                                           -> -
-    v388 Imm(3)                                           -> -
-    v389 Imm(3)                                           -> -
-    v390 Imm(1)                                           -> -
-    v391 ImmData(160)                                     -> -
-    v392 Imm(3)                                           -> -
-    v393 Imm(168)                                         -> -
-    v394 Load { addr=v5, disp=112, kind=F64 pc_rel }      -> d1
-    v395 Load { addr=v5, disp=168, kind=F64 pc_rel }      -> d0
-    v396 Binop { op=fsub, lhs=v394, rhs=v395 }            -> d2
-    v397 Load { addr=v5, disp=120, kind=F64 pc_rel }      -> d3
-    v398 Load { addr=v5, disp=176, kind=F64 pc_rel }      -> d0
-    v399 Binop { op=fsub, lhs=v397, rhs=v398 }            -> d4
-    v400 Load { addr=v5, disp=128, kind=F64 pc_rel }      -> d6
-    v401 Load { addr=v5, disp=184, kind=F64 pc_rel }      -> d0
-    v402 Binop { op=fsub, lhs=v400, rhs=v401 }            -> d7
-    v403 Load { addr=v5, disp=136, kind=F64 pc_rel }      -> d10
-    v404 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> d0
-    v405 Undef                                            -> -
-    v406 Fma { a=v396, b=v404, c=v403, neg_product=true, neg_addend=false } -> d10
-    v407 Store { addr=v5, disp=136, value=v406, kind=F64 pc_rel } -> -
-    v408 Load { addr=v5, disp=144, kind=F64 pc_rel }      -> d10
-    v409 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> -
-    v410 Undef                                            -> -
-    v411 Fma { a=v399, b=v404, c=v408, neg_product=true, neg_addend=false } -> d10
-    v412 Store { addr=v5, disp=144, value=v411, kind=F64 pc_rel } -> -
-    v413 Load { addr=v5, disp=152, kind=F64 pc_rel }      -> d10
-    v414 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> -
-    v415 Undef                                            -> -
-    v416 Fma { a=v402, b=v404, c=v413, neg_product=true, neg_addend=false } -> d10
-    v417 Imm(0)                                           -> -
-    v418 Load { addr=v5, disp=192, kind=F64 pc_rel }      -> -
-    v419 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> d0
-    v420 Undef                                            -> -
-    v421 Fma { a=v396, b=v419, c=v315, neg_product=false, neg_addend=false } -> d5
-    v422 Imm(0)                                           -> -
-    v423 Load { addr=v5, disp=200, kind=F64 pc_rel }      -> -
-    v424 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> -
-    v425 Undef                                            -> -
-    v426 Fma { a=v399, b=v419, c=v320, neg_product=false, neg_addend=false } -> d9
-    v427 Imm(0)                                           -> -
-    v428 Load { addr=v5, disp=208, kind=F64 pc_rel }      -> -
-    v429 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> -
-    v430 Undef                                            -> -
-    v431 Fma { a=v402, b=v419, c=v325, neg_product=false, neg_addend=false } -> d11
-    v432 Store { addr=v5, disp=208, value=v431, kind=F64 pc_rel } -> -
-    v433 Imm(3)                                           -> -
-    v434 Imm(4)                                           -> -
-    v435 Imm(4)                                           -> -
-    v436 Imm(4)                                           -> -
-    v437 Imm(1)                                           -> -
-    v438 ImmData(160)                                     -> -
-    v439 Imm(4)                                           -> -
-    v440 Imm(224)                                         -> -
-    v441 Load { addr=v5, disp=112, kind=F64 pc_rel }      -> -
-    v442 Load { addr=v5, disp=224, kind=F64 pc_rel }      -> -
-    v443 Binop { op=fsub, lhs=v394, rhs=v336 }            -> d2
-    v444 Load { addr=v5, disp=120, kind=F64 pc_rel }      -> -
-    v445 Load { addr=v5, disp=232, kind=F64 pc_rel }      -> d4
-    v446 Binop { op=fsub, lhs=v397, rhs=v445 }            -> d3
-    v447 Load { addr=v5, disp=128, kind=F64 pc_rel }      -> -
-    v448 Load { addr=v5, disp=240, kind=F64 pc_rel }      -> d7
-    v449 Binop { op=fsub, lhs=v400, rhs=v448 }            -> d6
-    v450 Load { addr=v5, disp=136, kind=F64 pc_rel }      -> d1
-    v451 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> d0
-    v452 Undef                                            -> -
-    v453 Fma { a=v443, b=v451, c=v450, neg_product=true, neg_addend=false } -> d1
-    v454 Store { addr=v5, disp=136, value=v453, kind=F64 pc_rel } -> -
-    v455 Load { addr=v5, disp=144, kind=F64 pc_rel }      -> d1
-    v456 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
-    v457 Undef                                            -> -
-    v458 Fma { a=v446, b=v451, c=v455, neg_product=true, neg_addend=false } -> d1
-    v459 Store { addr=v5, disp=144, value=v458, kind=F64 pc_rel } -> -
-    v460 Load { addr=v5, disp=152, kind=F64 pc_rel }      -> -
-    v461 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
+    v367 Load { addr=v5, disp=64, kind=F64 pc_rel }       -> -
+    v368 Undef                                            -> -
+    v369 Undef                                            -> -
+    v370 Load { addr=v5, disp=72, kind=F64 pc_rel }       -> -
+    v371 Load { addr=v5, disp=240, kind=F64 pc_rel }      -> d7
+    v372 Binop { op=fsub, lhs=v258, rhs=v371 }            -> d3
+    v373 Load { addr=v5, disp=80, kind=F64 pc_rel }       -> -
+    v374 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> d7
+    v375 VecSplat { value=v374, kind=F64, bytes=16 }      -> d10
+    v376 SimdVal { op=__builtin_ia32_vfnmadd231pd, imm=None, args=[v319, v363, v375] } -> d0
+    v377 Undef                                            -> -
+    v378 Undef                                            -> -
+    v379 Undef                                            -> -
+    v380 Load { addr=v5, disp=88, kind=F64 pc_rel }       -> -
+    v381 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
+    v382 Undef                                            -> -
+    v383 Undef                                            -> -
+    v384 Store { addr=v5, disp=80, value=v376, kind=V128, align=8 } -> -
+    v385 Load { addr=v5, disp=96, kind=F64 pc_rel }       -> -
+    v386 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
+    v387 Undef                                            -> -
+    v388 Fma { a=v372, b=v374, c=v331, neg_product=true, neg_addend=false } -> d4
+    v389 Store { addr=v5, disp=96, value=v388, kind=F64 pc_rel } -> -
+    v390 Load { addr=v5, disp=248, kind=V128, align=8 }   -> d0
+    v391 SimdVal { op=__builtin_ia32_vfmadd231pd, imm=None, args=[v390, v363, v335] } -> d0
+    v392 Undef                                            -> -
+    v393 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> -
+    v394 Undef                                            -> -
+    v395 Undef                                            -> -
+    v396 Undef                                            -> -
+    v397 Undef                                            -> -
+    v398 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> -
+    v399 Undef                                            -> -
+    v400 Undef                                            -> -
+    v401 Store { addr=v5, disp=248, value=v391, kind=V128, align=8 } -> -
+    v402 Load { addr=v5, disp=264, kind=F64 pc_rel }      -> d0
+    v403 Load { addr=v5, disp=104, kind=F64 pc_rel }      -> -
+    v404 Undef                                            -> -
+    v405 Fma { a=v372, b=v334, c=v402, neg_product=false, neg_addend=false } -> d0
+    v406 Store { addr=v5, disp=264, value=v405, kind=F64 pc_rel } -> -
+    v407 Imm(4)                                           -> -
+    v408 Imm(5)                                           -> -
+    v409 Imm(5)                                           -> -
+    v410 Imm(5)                                           -> -
+    v411 Imm(0)                                           -> -
+    v412 Imm(1)                                           -> -
+    v413 Imm(2)                                           -> -
+    v414 Imm(2)                                           -> -
+    v415 Imm(2)                                           -> -
+    v416 Imm(1)                                           -> -
+    v417 ImmData(160)                                     -> -
+    v418 Imm(2)                                           -> -
+    v419 Imm(112)                                         -> -
+    v420 Imm(3)                                           -> -
+    v421 Imm(3)                                           -> -
+    v422 Imm(3)                                           -> -
+    v423 Imm(1)                                           -> -
+    v424 ImmData(160)                                     -> -
+    v425 Imm(3)                                           -> -
+    v426 Imm(168)                                         -> -
+    v427 Load { addr=v5, disp=112, kind=V128, align=8 }   -> d0
+    v428 VecBinop { op=Fsub, lane=F64, bytes=16, lhs=v427, rhs=v364 } -> d3
+    v429 Undef                                            -> -
+    v430 Load { addr=v5, disp=168, kind=V128, align=8 }   -> d2
+    v431 VecBinop { op=Fsub, lane=F64, bytes=16, lhs=v427, rhs=v430 } -> d0
+    v432 Undef                                            -> -
+    v433 Undef                                            -> -
+    v434 Undef                                            -> -
+    v435 Undef                                            -> -
+    v436 Undef                                            -> -
+    v437 Load { addr=v5, disp=128, kind=F64 pc_rel }      -> d2
+    v438 Load { addr=v5, disp=184, kind=F64 pc_rel }      -> d5
+    v439 Binop { op=fsub, lhs=v437, rhs=v438 }            -> d4
+    v440 Load { addr=v5, disp=136, kind=V128, align=8 }   -> d7
+    v441 Undef                                            -> -
+    v442 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> d5
+    v443 VecSplat { value=v442, kind=F64, bytes=16 }      -> d8
+    v444 SimdVal { op=__builtin_ia32_vfnmadd231pd, imm=None, args=[v440, v431, v443] } -> d7
+    v445 Undef                                            -> -
+    v446 Undef                                            -> -
+    v447 Undef                                            -> -
+    v448 Undef                                            -> -
+    v449 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> -
+    v450 Undef                                            -> -
+    v451 Undef                                            -> -
+    v452 Store { addr=v5, disp=136, value=v444, kind=V128, align=8 } -> -
+    v453 Load { addr=v5, disp=152, kind=F64 pc_rel }      -> d8
+    v454 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> -
+    v455 Undef                                            -> -
+    v456 Fma { a=v439, b=v442, c=v453, neg_product=true, neg_addend=false } -> d8
+    v457 Imm(0)                                           -> -
+    v458 Load { addr=v5, disp=192, kind=F64 pc_rel }      -> -
+    v459 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> d5
+    v460 VecSplat { value=v459, kind=F64, bytes=16 }      -> d7
+    v461 SimdVal { op=__builtin_ia32_vfmadd231pd, imm=None, args=[v343, v431, v460] } -> d1
     v462 Undef                                            -> -
-    v463 Fma { a=v449, b=v451, c=v416, neg_product=true, neg_addend=false } -> d10
-    v464 Store { addr=v5, disp=152, value=v463, kind=F64 pc_rel } -> -
-    v465 Load { addr=v5, disp=248, kind=F64 pc_rel }      -> d10
-    v466 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> d1
+    v463 Undef                                            -> -
+    v464 Imm(0)                                           -> -
+    v465 Load { addr=v5, disp=200, kind=F64 pc_rel }      -> -
+    v466 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> -
     v467 Undef                                            -> -
-    v468 Fma { a=v443, b=v466, c=v465, neg_product=false, neg_addend=false } -> d10
+    v468 Undef                                            -> -
     v469 Imm(0)                                           -> -
-    v470 Load { addr=v5, disp=256, kind=F64 pc_rel }      -> d11
+    v470 Load { addr=v5, disp=208, kind=F64 pc_rel }      -> -
     v471 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> -
     v472 Undef                                            -> -
-    v473 Fma { a=v446, b=v466, c=v470, neg_product=false, neg_addend=false } -> d11
-    v474 Imm(0)                                           -> -
-    v475 Load { addr=v5, disp=264, kind=F64 pc_rel }      -> d2
-    v476 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> -
-    v477 Undef                                            -> -
-    v478 Fma { a=v449, b=v466, c=v475, neg_product=false, neg_addend=false } -> d6
-    v479 Imm(0)                                           -> -
-    v480 Imm(4)                                           -> -
-    v481 Imm(5)                                           -> -
-    v482 Imm(5)                                           -> -
-    v483 Imm(5)                                           -> -
-    v484 Imm(0)                                           -> -
-    v485 Imm(2)                                           -> -
-    v486 Imm(3)                                           -> -
-    v487 Imm(3)                                           -> -
-    v488 Imm(3)                                           -> -
-    v489 Imm(1)                                           -> -
-    v490 ImmData(160)                                     -> -
-    v491 Imm(3)                                           -> -
-    v492 Imm(168)                                         -> -
-    v493 Imm(4)                                           -> -
-    v494 Imm(4)                                           -> -
-    v495 Imm(4)                                           -> -
-    v496 Imm(1)                                           -> -
-    v497 ImmData(160)                                     -> -
-    v498 Imm(4)                                           -> -
-    v499 Imm(224)                                         -> -
-    v500 Load { addr=v5, disp=168, kind=F64 pc_rel }      -> d1
-    v501 Load { addr=v5, disp=224, kind=F64 pc_rel }      -> -
-    v502 Binop { op=fsub, lhs=v500, rhs=v336 }            -> d1
-    v503 Load { addr=v5, disp=176, kind=F64 pc_rel }      -> d2
-    v504 Load { addr=v5, disp=232, kind=F64 pc_rel }      -> -
-    v505 Binop { op=fsub, lhs=v503, rhs=v445 }            -> d2
-    v506 Load { addr=v5, disp=184, kind=F64 pc_rel }      -> d3
-    v507 Load { addr=v5, disp=240, kind=F64 pc_rel }      -> -
-    v508 Binop { op=fsub, lhs=v506, rhs=v448 }            -> d3
-    v509 Load { addr=v5, disp=192, kind=F64 pc_rel }      -> -
-    v510 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
+    v473 Fma { a=v439, b=v459, c=v351, neg_product=false, neg_addend=false } -> d9
+    v474 Store { addr=v5, disp=208, value=v473, kind=F64 pc_rel } -> -
+    v475 Imm(3)                                           -> -
+    v476 Imm(4)                                           -> -
+    v477 Imm(4)                                           -> -
+    v478 Imm(4)                                           -> -
+    v479 Imm(1)                                           -> -
+    v480 ImmData(160)                                     -> -
+    v481 Imm(4)                                           -> -
+    v482 Imm(224)                                         -> -
+    v483 Load { addr=v5, disp=112, kind=F64 pc_rel }      -> -
+    v484 Load { addr=v5, disp=224, kind=F64 pc_rel }      -> -
+    v485 Undef                                            -> -
+    v486 Load { addr=v5, disp=120, kind=F64 pc_rel }      -> -
+    v487 Undef                                            -> -
+    v488 Undef                                            -> -
+    v489 Load { addr=v5, disp=128, kind=F64 pc_rel }      -> -
+    v490 Load { addr=v5, disp=240, kind=F64 pc_rel }      -> d4
+    v491 Binop { op=fsub, lhs=v437, rhs=v490 }            -> d5
+    v492 Load { addr=v5, disp=136, kind=V128, align=8 }   -> d2
+    v493 Undef                                            -> -
+    v494 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> d0
+    v495 VecSplat { value=v494, kind=F64, bytes=16 }      -> d7
+    v496 SimdVal { op=__builtin_ia32_vfnmadd231pd, imm=None, args=[v492, v428, v495] } -> d2
+    v497 Undef                                            -> -
+    v498 Undef                                            -> -
+    v499 Undef                                            -> -
+    v500 Undef                                            -> -
+    v501 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
+    v502 Undef                                            -> -
+    v503 Undef                                            -> -
+    v504 Store { addr=v5, disp=136, value=v496, kind=V128, align=8 } -> -
+    v505 Load { addr=v5, disp=152, kind=F64 pc_rel }      -> -
+    v506 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
+    v507 Undef                                            -> -
+    v508 Fma { a=v491, b=v494, c=v456, neg_product=true, neg_addend=false } -> d8
+    v509 Store { addr=v5, disp=152, value=v508, kind=F64 pc_rel } -> -
+    v510 Load { addr=v5, disp=248, kind=V128, align=8 }   -> d2
     v511 Undef                                            -> -
-    v512 Fma { a=v502, b=v451, c=v421, neg_product=true, neg_addend=false } -> d5
-    v513 Store { addr=v5, disp=192, value=v512, kind=F64 pc_rel } -> -
-    v514 Load { addr=v5, disp=200, kind=F64 pc_rel }      -> -
-    v515 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
+    v512 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> d8
+    v513 VecSplat { value=v512, kind=F64, bytes=16 }      -> d9
+    v514 SimdVal { op=__builtin_ia32_vfmadd231pd, imm=None, args=[v510, v428, v513] } -> d2
+    v515 Undef                                            -> -
     v516 Undef                                            -> -
-    v517 Fma { a=v505, b=v451, c=v426, neg_product=true, neg_addend=false } -> d9
-    v518 Store { addr=v5, disp=200, value=v517, kind=F64 pc_rel } -> -
-    v519 Load { addr=v5, disp=208, kind=F64 pc_rel }      -> d4
-    v520 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
+    v517 Imm(0)                                           -> -
+    v518 Undef                                            -> -
+    v519 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> -
+    v520 Undef                                            -> -
     v521 Undef                                            -> -
-    v522 Fma { a=v508, b=v451, c=v519, neg_product=true, neg_addend=false } -> d0
-    v523 Store { addr=v5, disp=208, value=v522, kind=F64 pc_rel } -> -
-    v524 Load { addr=v5, disp=248, kind=F64 pc_rel }      -> -
-    v525 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> d0
-    v526 Undef                                            -> -
-    v527 Fma { a=v502, b=v525, c=v468, neg_product=false, neg_addend=false } -> d10
-    v528 Store { addr=v5, disp=248, value=v527, kind=F64 pc_rel } -> -
-    v529 Load { addr=v5, disp=256, kind=F64 pc_rel }      -> -
-    v530 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> -
-    v531 Undef                                            -> -
-    v532 Fma { a=v505, b=v525, c=v473, neg_product=false, neg_addend=false } -> d11
-    v533 Store { addr=v5, disp=256, value=v532, kind=F64 pc_rel } -> -
-    v534 Load { addr=v5, disp=264, kind=F64 pc_rel }      -> -
-    v535 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> -
-    v536 Undef                                            -> -
-    v537 Fma { a=v508, b=v525, c=v478, neg_product=false, neg_addend=false } -> d6
-    v538 Store { addr=v5, disp=264, value=v537, kind=F64 pc_rel } -> -
-    v539 Imm(4)                                           -> -
-    v540 Imm(5)                                           -> -
-    v541 Imm(5)                                           -> -
-    v542 Imm(5)                                           -> -
-    v543 Imm(0)                                           -> -
-    v544 Imm(3)                                           -> -
-    v545 Imm(4)                                           -> -
+    v522 Imm(0)                                           -> -
+    v523 Load { addr=v5, disp=264, kind=F64 pc_rel }      -> d3
+    v524 Load { addr=v5, disp=160, kind=F64 pc_rel }      -> -
+    v525 Undef                                            -> -
+    v526 Fma { a=v491, b=v512, c=v523, neg_product=false, neg_addend=false } -> d8
+    v527 Imm(0)                                           -> -
+    v528 Imm(4)                                           -> -
+    v529 Imm(5)                                           -> -
+    v530 Imm(5)                                           -> -
+    v531 Imm(5)                                           -> -
+    v532 Imm(0)                                           -> -
+    v533 Imm(2)                                           -> -
+    v534 Imm(3)                                           -> -
+    v535 Imm(3)                                           -> -
+    v536 Imm(3)                                           -> -
+    v537 Imm(1)                                           -> -
+    v538 ImmData(160)                                     -> -
+    v539 Imm(3)                                           -> -
+    v540 Imm(168)                                         -> -
+    v541 Imm(4)                                           -> -
+    v542 Imm(4)                                           -> -
+    v543 Imm(4)                                           -> -
+    v544 Imm(1)                                           -> -
+    v545 ImmData(160)                                     -> -
     v546 Imm(4)                                           -> -
-    v547 Imm(4)                                           -> -
-    v548 Imm(1)                                           -> -
-    v549 ImmData(160)                                     -> -
-    v550 Imm(4)                                           -> -
-    v551 Imm(224)                                         -> -
-    v552 Imm(5)                                           -> -
-    v553 Imm(5)                                           -> -
-    v554 Imm(5)                                           -> -
-    v555 Imm(0)                                           -> -
-    v556 Imm(4)                                           -> -
-    v557 Imm(5)                                           -> -
-    v558 Imm(5)                                           -> -
-    v559 Imm(5)                                           -> -
-    v560 Imm(0)                                           -> -
+    v547 Imm(224)                                         -> -
+    v548 Load { addr=v5, disp=168, kind=V128, align=8 }   -> d3
+    v549 VecBinop { op=Fsub, lane=F64, bytes=16, lhs=v548, rhs=v364 } -> d3
+    v550 SimdVal { op=__builtin_ia32_vfnmadd231pd, imm=None, args=[v461, v549, v495] } -> d1
+    v551 Undef                                            -> -
+    v552 Load { addr=v5, disp=224, kind=F64 pc_rel }      -> -
+    v553 Undef                                            -> -
+    v554 Undef                                            -> -
+    v555 Load { addr=v5, disp=232, kind=F64 pc_rel }      -> -
+    v556 Undef                                            -> -
+    v557 Load { addr=v5, disp=184, kind=F64 pc_rel }      -> d5
+    v558 Load { addr=v5, disp=240, kind=F64 pc_rel }      -> -
+    v559 Binop { op=fsub, lhs=v557, rhs=v490 }            -> d5
+    v560 Load { addr=v5, disp=192, kind=F64 pc_rel }      -> -
+    v561 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
+    v562 Undef                                            -> -
+    v563 Undef                                            -> -
+    v564 Undef                                            -> -
+    v565 Load { addr=v5, disp=200, kind=F64 pc_rel }      -> -
+    v566 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
+    v567 Undef                                            -> -
+    v568 Undef                                            -> -
+    v569 Store { addr=v5, disp=192, value=v550, kind=V128, align=8 } -> -
+    v570 Load { addr=v5, disp=208, kind=F64 pc_rel }      -> d1
+    v571 Load { addr=v5, disp=272, kind=F64 pc_rel }      -> -
+    v572 Undef                                            -> -
+    v573 Fma { a=v559, b=v494, c=v570, neg_product=true, neg_addend=false } -> d0
+    v574 Store { addr=v5, disp=208, value=v573, kind=F64 pc_rel } -> -
+    v575 Load { addr=v5, disp=248, kind=F64 pc_rel }      -> -
+    v576 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> d0
+    v577 VecSplat { value=v576, kind=F64, bytes=16 }      -> d1
+    v578 SimdVal { op=__builtin_ia32_vfmadd231pd, imm=None, args=[v514, v549, v577] } -> d2
+    v579 Undef                                            -> -
+    v580 Undef                                            -> -
+    v581 Undef                                            -> -
+    v582 Load { addr=v5, disp=256, kind=F64 pc_rel }      -> -
+    v583 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> -
+    v584 Undef                                            -> -
+    v585 Undef                                            -> -
+    v586 Store { addr=v5, disp=248, value=v578, kind=V128, align=8 } -> -
+    v587 Load { addr=v5, disp=264, kind=F64 pc_rel }      -> -
+    v588 Load { addr=v5, disp=216, kind=F64 pc_rel }      -> -
+    v589 Undef                                            -> -
+    v590 Fma { a=v559, b=v576, c=v526, neg_product=false, neg_addend=false } -> d8
+    v591 Store { addr=v5, disp=264, value=v590, kind=F64 pc_rel } -> -
+    v592 Imm(4)                                           -> -
+    v593 Imm(5)                                           -> -
+    v594 Imm(5)                                           -> -
+    v595 Imm(5)                                           -> -
+    v596 Imm(0)                                           -> -
+    v597 Imm(3)                                           -> -
+    v598 Imm(4)                                           -> -
+    v599 Imm(4)                                           -> -
+    v600 Imm(4)                                           -> -
+    v601 Imm(1)                                           -> -
+    v602 ImmData(160)                                     -> -
+    v603 Imm(4)                                           -> -
+    v604 Imm(224)                                         -> -
+    v605 Imm(5)                                           -> -
+    v606 Imm(5)                                           -> -
+    v607 Imm(5)                                           -> -
+    v608 Imm(0)                                           -> -
+    v609 Imm(4)                                           -> -
+    v610 Imm(5)                                           -> -
+    v611 Imm(5)                                           -> -
+    v612 Imm(5)                                           -> -
+    v613 Imm(0)                                           -> -
     terminator Return
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=next_row
@@ -864,41 +917,40 @@ fn ent_pc=6 n_params=2 variadic=false locals=0
     v4   Imm(0)                                           -> -
     v5   Imm(0)                                           -> -
     v6   Imm(0)                                           -> -
-    v7   Imm(4)                                           -> -
-    v8   Imm(0)                                           -> -
-    v9   Imm(0)                                           -> x0
+    v7   Imm(0)                                           -> -
+    v8   Imm(0)                                           -> x0
+    v9   Imm(0)                                           -> -
     v10  Imm(0)                                           -> -
-    v11  Imm(0)                                           -> -
     terminator Jmp(b2)
   block 1  start_pc=0
+    v16  Imm(0)                                           -> -
     v17  Imm(0)                                           -> -
-    v18  Imm(0)                                           -> -
+    v18  Imm(8)                                           -> -
     v19  Imm(8)                                           -> -
-    v20  Imm(0)                                           -> -
-    v21  Imm(0)                                           -> -
-    v22  BinopI { op=add, lhs=v13, rhs_imm=4 }            -> x1
+    v20  Imm(4)                                           -> -
+    v21  BinopI { op=add, lhs=v12, rhs_imm=4 }            -> x1
+    v22  Imm(0)                                           -> -
     v23  Imm(0)                                           -> -
-    v24  Imm(0)                                           -> -
-    v25  Extend { value=v12, kind=I32 }                   -> -
-    v26  BinopI { op=shl, lhs=v12, rhs_imm=3 }            -> -
-    v27  Binop { op=add, lhs=v1, rhs=v26 }                -> -
-    v28  Imm(0)                                           -> -
-    v29  StoreIndexed { base=v1, index=v12, scale=8, value=v22, kind=I64 } -> -
-    v30  Extend { value=v12, kind=I32 }                   -> -
-    v31  BinopI { op=add, lhs=v12, rhs_imm=1 }            -> x0
-    v32  Extend { value=v31, kind=I32, nsw }              -> -
+    v24  Extend { value=v11, kind=I32 }                   -> -
+    v25  BinopI { op=shl, lhs=v11, rhs_imm=3 }            -> -
+    v26  Binop { op=add, lhs=v1, rhs=v25 }                -> -
+    v27  Imm(0)                                           -> -
+    v28  StoreIndexed { base=v1, index=v11, scale=8, value=v21, kind=I64 } -> -
+    v29  Extend { value=v11, kind=I32 }                   -> -
+    v30  BinopI { op=add, lhs=v11, rhs_imm=1 }            -> x0
+    v31  Extend { value=v30, kind=I32, nsw }              -> -
     terminator Jmp(b2)
   block 2  start_pc=0
-    v12  Phi { incoming=[b0:v9, b1:v31], kind=I64 }       -> x0
-    v13  Phi { incoming=[b0:v9, b1:v22], kind=I64 }       -> x1
-    v14  Extend { value=v12, kind=I32 }                   -> -
-    v15  Imm(0)                                           -> -
-    v16  Binop { op=lt, lhs=v12, rhs=v3 }                 -> x2 [cmp32]
-    terminator Bz { cond=v16, target=b3, fall=b1 }
+    v11  Phi { incoming=[b0:v8, b1:v30], kind=I64 }       -> x0
+    v12  Phi { incoming=[b0:v8, b1:v21], kind=I64 }       -> x1
+    v13  Extend { value=v11, kind=I32 }                   -> -
+    v14  Imm(0)                                           -> -
+    v15  Binop { op=lt, lhs=v11, rhs=v3 }                 -> x2 [cmp32]
+    terminator Bz { cond=v15, target=b3, fall=b1 }
   block 3  start_pc=0
+    v32  Imm(0)                                           -> -
     v33  Imm(0)                                           -> -
-    v34  Imm(0)                                           -> -
-    terminator Return(v13)
+    terminator Return(v12)
 ; --- SSA dump (ok=true) ent_pc=7 ---
 ; name=local_escaped
 fn ent_pc=7 n_params=2 variadic=false locals=2

@@ -315,8 +315,7 @@ Disassembly of section .text:
 <bump128>:
                	add	x2, x0, #0x1
                	cmn	x0, #0x1
-               	cset	x0, eq
-               	add	x1, x1, x0
+               	cinc	x1, x1, eq
                	mov	x0, x2
                	ret
 

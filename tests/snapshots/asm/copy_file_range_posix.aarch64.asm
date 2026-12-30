@@ -117,14 +117,13 @@ Disassembly of section .text:
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x60
                	ret
-               	adrp	x0, <addr>
-               	add	x0, x0, <lo12>
-               	add	x1, x0, #0x4
-               	add	x0, sp, #0x38
-               	mov	x2, #0x8                // =8
-               	bl	<addr>
-               	sxtw	x0, w0
-               	cbz	x0, <addr>
+               	ldr	x0, [sp, #0x38]
+               	mov	x17, #0x3534            // =13620
+               	movk	x17, #0x3736, lsl #16
+               	movk	x17, #0x3938, lsl #32
+               	movk	x17, #0x6261, lsl #48
+               	cmp	x0, x17
+               	b.eq	<addr>
                	mov	x0, #0x9                // =9
                	ldp	x29, x30, [sp, #0x50]
                	ldp	x22, x23, [sp, #0x10]
@@ -210,14 +209,11 @@ Disassembly of section .text:
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x60
                	ret
-               	adrp	x0, <addr>
-               	add	x0, x0, <lo12>
-               	add	x1, x0, #0x2
-               	add	x0, sp, #0x38
-               	mov	x2, #0x4                // =4
-               	bl	<addr>
-               	sxtw	x0, w0
-               	cbz	x0, <addr>
+               	ldr	w0, [sp, #0x38]
+               	mov	x17, #0x3332            // =13106
+               	movk	x17, #0x3534, lsl #16
+               	cmp	w0, w17
+               	b.eq	<addr>
                	mov	x0, #0x11               // =17
                	ldp	x29, x30, [sp, #0x50]
                	ldp	x22, x23, [sp, #0x10]

@@ -112,12 +112,7 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpq	$0x2, %rax
                	jne	<addr>
-               	leaq	0x38(%rsp), %rdi
-               	leaq	<rip>, %rsi
-               	movl	$0x2, %edx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
+               	cmpw	$0x6261, 0x38(%rsp)     # imm = 0x6261
                	je	<addr>
                	movl	$0x8, %eax
                	addq	$0xb8, %rsp
@@ -213,7 +208,7 @@ Disassembly of section .text:
                	movq	0x98(%rsp), %rcx
                	xorl	%edx, %edx
                	jmp	<addr>
-               	movq	%rdx, (%rsp)
+               	movq	%rdx, %cs:(%rsp)
                	movq	%rcx, %rsi
                	leaq	0x78(%rsp), %rdi
                	callq	<addr>

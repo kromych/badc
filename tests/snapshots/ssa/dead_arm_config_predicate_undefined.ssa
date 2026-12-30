@@ -29,18 +29,15 @@ fn ent_pc=5 n_params=1 variadic=false locals=0
     v23  BinopI { op=ne, lhs=v22, rhs_imm=0 }             -> - [cmp32]
     v24  Extend { value=v23, kind=I32 }                   -> -
     v25  Extend { value=v23, kind=I32 }                   -> -
-    v26  Imm(1)                                           -> x2
-    v27  Imm(0)                                           -> x6
-    v28  BinopI { op=ne, lhs=v22, rhs_imm=0 }             -> - [cmp32]
-    v29  Select { cond=v22, a=v26, b=v27, kind=I64 }      -> x2 [cmp32]
-    terminator Jmp(b1)
-  block 1  start_pc=0
-    v34  Copy { value=v29, fp=false }                     -> -
-    v35  Imm(0)                                           -> -
-    v36  Binop { op=add, lhs=v13, rhs=v29 }               -> x0
-    v37  Extend { value=v36, kind=I32, nsw }              -> -
-    v38  Extend { value=v36, kind=I32 }                   -> -
-    terminator Return(v36)
+    v26  Imm(1)                                           -> -
+    v27  Imm(0)                                           -> -
+    v28  BinopI { op=ne, lhs=v22, rhs_imm=0 }             -> x0 [cmp32]
+    v29  Copy { value=v28, fp=false }                     -> -
+    v30  Imm(0)                                           -> -
+    v31  Binop { op=add, lhs=v13, rhs=v28 }               -> x0
+    v32  Extend { value=v31, kind=I32, nsw }              -> -
+    v33  Extend { value=v31, kind=I32 }                   -> -
+    terminator Return(v31)
 ; --- SSA dump (ok=true) ent_pc=6 ---
 ; name=main
 fn ent_pc=6 n_params=0 variadic=false locals=0

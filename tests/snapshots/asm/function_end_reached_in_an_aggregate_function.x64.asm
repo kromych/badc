@@ -29,9 +29,11 @@ Disassembly of section .text:
                	movq	%rdi, %rax
                	testl	%esi, %esi
                	je	<addr>
-               	movq	$0x1, (%rax)
-               	movq	$0x2, 0x8(%rax)
-               	movq	$0x3, 0x10(%rax)
+               	leaq	<rip>, %rcx
+               	movups	(%rcx), %xmm14
+               	movups	%xmm14, (%rax)
+               	movq	0x10(%rcx), %r10
+               	movq	%r10, 0x10(%rax)
                	retq
                	xorl	%eax, %eax
                	retq

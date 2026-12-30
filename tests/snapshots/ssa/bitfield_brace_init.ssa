@@ -6,92 +6,88 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(0)                                           -> -
     v2   Imm(0)                                           -> -
-    v3   Imm(57)                                          -> -
+    v3   Imm(0)                                           -> -
     v4   Imm(0)                                           -> -
-    v5   Imm(0)                                           -> -
-    v6   Imm(57)                                          -> -
-    v7   Imm(1)                                           -> -
+    v5   Imm(57)                                          -> -
+    v6   Imm(1)                                           -> -
+    v7   Imm(0)                                           -> -
     v8   Imm(0)                                           -> -
-    v9   Imm(0)                                           -> -
-    v10  Imm(57)                                          -> -
-    v11  Imm(14)                                          -> -
-    v12  Imm(2)                                           -> -
+    v9   Imm(57)                                          -> -
+    v10  Imm(14)                                          -> -
+    v11  Imm(2)                                           -> -
+    v12  Imm(0)                                           -> -
     v13  Imm(0)                                           -> -
-    v14  Imm(0)                                           -> -
-    v15  Imm(57)                                          -> -
+    v14  Imm(57)                                          -> -
+    v15  Imm(3)                                           -> -
     v16  Imm(3)                                           -> -
-    v17  Imm(3)                                           -> -
+    v17  Imm(0)                                           -> -
     v18  Imm(0)                                           -> -
-    v19  Imm(0)                                           -> -
-    v20  Imm(57)                                          -> -
+    v19  Imm(57)                                          -> -
+    v20  Imm(0)                                           -> -
     v21  Imm(0)                                           -> -
     v22  Imm(0)                                           -> -
     v23  Imm(0)                                           -> -
     v24  Imm(0)                                           -> -
     v25  Imm(0)                                           -> -
     v26  Imm(0)                                           -> -
-    v27  Imm(38177707)                                    -> -
-    v28  Imm(0)                                           -> -
-    v29  Imm(0)                                           -> -
-    v30  Imm(38177707)                                    -> -
-    v31  Imm(171)                                         -> -
-    v32  Imm(0)                                           -> -
-    v33  Imm(0)                                           -> -
-    v34  Imm(38177707)                                    -> -
-    v35  Imm(149131)                                      -> -
-    v36  Imm(1)                                           -> -
-    v37  Imm(0)                                           -> -
-    v38  Imm(0)                                           -> -
-    v39  Imm(38177707)                                    -> -
-    v40  Imm(74565)                                       -> -
-    v41  Imm(74565)                                       -> -
+    v27  Imm(0)                                           -> -
+    v28  Imm(38177707)                                    -> -
+    v29  Imm(171)                                         -> -
+    v30  Imm(0)                                           -> -
+    v31  Imm(0)                                           -> -
+    v32  Imm(38177707)                                    -> -
+    v33  Imm(149131)                                      -> -
+    v34  Imm(1)                                           -> -
+    v35  Imm(0)                                           -> -
+    v36  Imm(0)                                           -> -
+    v37  Imm(38177707)                                    -> -
+    v38  Imm(74565)                                       -> -
+    v39  Imm(74565)                                       -> -
+    v40  Imm(0)                                           -> -
+    v41  Imm(0)                                           -> -
     v42  Imm(0)                                           -> -
     v43  Imm(0)                                           -> -
     v44  Imm(0)                                           -> -
     v45  Imm(0)                                           -> -
     v46  Imm(255)                                         -> -
-    v47  Imm(0)                                           -> -
+    v47  Imm(7)                                           -> -
     v48  Imm(0)                                           -> -
-    v49  Imm(255)                                         -> -
-    v50  Imm(7)                                           -> -
-    v51  Imm(0)                                           -> -
-    v52  Imm(0)                                           -> -
-    v53  Imm(255)                                         -> -
-    v54  Imm(31)                                          -> -
-    v55  Imm(7)                                           -> -
-    v56  Imm(0)                                           -> -
-    v57  Imm(0)                                           -> -
-    v58  Imm(255)                                         -> -
-    v59  Imm(3)                                           -> -
-    v60  Imm(3)                                           -> -
+    v49  Imm(0)                                           -> -
+    v50  Imm(255)                                         -> -
+    v51  Imm(31)                                          -> -
+    v52  Imm(7)                                           -> -
+    v53  Imm(0)                                           -> -
+    v54  Imm(0)                                           -> -
+    v55  Imm(255)                                         -> -
+    v56  Imm(3)                                           -> -
+    v57  Imm(3)                                           -> -
+    v58  Imm(0)                                           -> -
+    v59  Imm(0)                                           -> -
+    v60  Imm(0)                                           -> -
     v61  Imm(0)                                           -> -
     v62  Imm(0)                                           -> -
     v63  Imm(0)                                           -> -
-    v64  Imm(0)                                           -> -
-    v65  Imm(9)                                           -> -
+    v64  Imm(9)                                           -> -
+    v65  Imm(1)                                           -> -
     v66  Imm(0)                                           -> -
     v67  Imm(0)                                           -> -
     v68  Imm(9)                                           -> -
-    v69  Imm(1)                                           -> -
-    v70  Imm(0)                                           -> -
+    v69  Imm(2)                                           -> -
+    v70  Imm(2)                                           -> -
     v71  Imm(0)                                           -> -
-    v72  Imm(9)                                           -> -
-    v73  Imm(2)                                           -> -
-    v74  Imm(2)                                           -> -
+    v72  Imm(0)                                           -> -
+    v73  Imm(9)                                           -> -
+    v74  Imm(0)                                           -> -
     v75  Imm(0)                                           -> -
     v76  Imm(0)                                           -> -
-    v77  Imm(9)                                           -> -
-    v78  Imm(0)                                           -> -
+    v77  Imm(0)                                           -> -
+    v78  Imm(9)                                           -> -
     v79  Imm(0)                                           -> -
     v80  Imm(0)                                           -> -
     v81  Imm(0)                                           -> -
-    v82  Imm(9)                                           -> -
-    v83  Imm(0)                                           -> -
-    v84  Imm(0)                                           -> -
-    v85  Imm(0)                                           -> -
-    v86  Imm(0)                                           -> -
-    v87  Imm(0)                                           -> x0
-    terminator Return(v87)
+    v82  Imm(0)                                           -> -
+    v83  Imm(0)                                           -> x0
+    terminator Return(v83)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

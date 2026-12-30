@@ -65,8 +65,7 @@ Disassembly of section .text:
                	add	x2, x2, x3
                	sub	x1, x1, #0x10
                	cmp	x1, x0
-               	cset	x0, ne
-               	add	x0, x2, x0
+               	cinc	x0, x2, ne
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret

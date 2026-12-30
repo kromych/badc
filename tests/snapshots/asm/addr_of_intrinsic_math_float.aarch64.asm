@@ -69,10 +69,10 @@ Disassembly of section .text:
                	mov	x0, #0x1                // =1
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	adrp	x0, <page>
-               	ldr	x0, [x0, <lo12>]
                	mov	x16, #0x42a20000        // =1117913088
                	fmov	s0, w16
+               	adrp	x0, <page>
+               	ldr	x0, [x0, <lo12>]
                	blr	x0
                	fmov	s1, #9.00000000
                	fcmp	s0, s1

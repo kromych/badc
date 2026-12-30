@@ -76,10 +76,11 @@ Disassembly of section .text:
                	str	x0, [x1, #0x20]
                	mov	x1, #0x1                // =1
                	strb	w1, [sp]
-               	mov	x2, #0x2                // =2
-               	strb	w2, [sp, #0xfff]
-               	tst	x0, #0xfff
-               	csel	x0, xzr, x1, ne
+               	mov	x1, #0x2                // =2
+               	strb	w1, [sp, #0xfff]
+               	and	x0, x0, #0xfff
+               	cmp	w0, #0x0
+               	cset	x0, eq
                	mov	sp, x29
                	ldp	x29, x30, [sp], #0x10
                	ret
@@ -101,15 +102,16 @@ Disassembly of section .text:
                	str	x0, [x1, #0x20]
                	mov	x1, #0x1                // =1
                	strb	w1, [sp]
-               	add	x2, x0, #0x1, lsl #12   // =0x1000
-               	mov	x3, #0x2                // =2
-               	strb	w3, [x2]
+               	add	x1, x0, #0x1, lsl #12   // =0x1000
+               	mov	x2, #0x2                // =2
+               	strb	w2, [x1]
                	mov	x17, #0x2327            // =8999
-               	add	x2, x0, x17
-               	mov	x3, #0x3                // =3
-               	strb	w3, [x2]
-               	tst	x0, #0x3f
-               	csel	x0, xzr, x1, ne
+               	add	x1, x0, x17
+               	mov	x2, #0x3                // =3
+               	strb	w2, [x1]
+               	and	x0, x0, #0x3f
+               	cmp	w0, #0x0
+               	cset	x0, eq
                	mov	sp, x29
                	ldp	x29, x30, [sp], #0x10
                	ret
@@ -125,9 +127,9 @@ Disassembly of section .text:
                	str	x0, [x1, #0x20]
                	mov	x1, #0x4                // =4
                	strh	w1, [sp]
-               	tst	x0, #0x1f
-               	mov	x17, #0x1               // =1
-               	csel	x0, xzr, x17, ne
+               	and	x0, x0, #0x1f
+               	cmp	w0, #0x0
+               	cset	x0, eq
                	mov	sp, x29
                	ldp	x29, x30, [sp], #0x10
                	ret

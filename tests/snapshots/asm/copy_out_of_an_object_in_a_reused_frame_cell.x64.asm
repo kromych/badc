@@ -26,16 +26,8 @@ Disassembly of section .text:
                	int3
 
 <copy_second>:
-               	subq	$0x18, %rsp
-               	leaq	(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	leaq	<rip>, %rcx # <addr>
-               	addq	$0x8, %rax
-               	movq	(%rax), %r10
-               	movq	%r10, (%rcx)
-               	addq	$0x18, %rsp
+               	movabsq	$0x6605086600000000, %rax # imm = 0x6605086600000000
+               	movq	%rax, <rip> # <addr>
                	retq
 
 <main>:

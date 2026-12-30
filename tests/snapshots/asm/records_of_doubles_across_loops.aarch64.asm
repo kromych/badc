@@ -112,44 +112,17 @@ Disassembly of section .text:
                	ret
 
 <keeps>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x30
-               	mov	x1, sp
-               	ldp	x16, x17, [x0]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x0, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldp	x2, x3, [x0]
-               	ldp	x4, x5, [x0, #0x10]
-               	stp	x2, x3, [sp]
-               	stp	x4, x5, [sp, #0x10]
-               	mov	x16, x1
-               	mov	x1, x0
-               	mov	x0, x16
-               	mov	x2, #0x20               // =32
-               	bl	<addr>
-               	sxtw	x0, w0
-               	mov	x1, #0x0                // =0
-               	cbnz	x0, <addr>
-               	ldr	d0, [sp, #0x8]
-               	fmov	x0, d0
-               	lsr	x0, x0, #63
+               	ldp	x1, x2, [x0, #0x8]
+               	lsr	x0, x1, #63
                	cmp	w0, #0x0
                	cset	x0, ne
-               	cbz	x0, <addr>
-               	ldr	d0, [sp, #0x10]
-               	fmov	x0, d0
-               	and	x0, x0, #0x7fffffffffffffff
+               	and	x1, x2, #0x7fffffffffffffff
                	mov	x17, #0x7ff0000000000000 // =9218868437227405312
-               	cmp	x0, x17
+               	cmp	x1, x17
                	cset	x1, hi
-               	mov	x0, x1
-               	add	sp, sp, #0x30
-               	ldp	x29, x30, [sp], #0x10
+               	cmp	x0, #0x0
+               	csel	x0, x1, xzr, ne
                	ret
-               	mov	x0, x1
-               	b	<addr>
 
 <main>:
                	stp	x20, x21, [sp, #-0x80]!
@@ -239,11 +212,6 @@ Disassembly of section .text:
                	fmov	d1, #4.00000000
                	fcmp	d0, d1
                	b.eq	<addr>
-               	fmov	d0, #0.50000000
-               	adrp	x0, <addr>
-               	add	x0, x0, <lo12>
-               	mov	x1, #0x3                // =3
-               	bl	<addr>
                	adrp	x0, <addr>
                	add	x0, x0, <lo12>
                	bl	<addr>

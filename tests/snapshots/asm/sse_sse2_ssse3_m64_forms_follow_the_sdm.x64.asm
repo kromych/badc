@@ -1555,98 +1555,96 @@ Disassembly of section .text:
                	movl	$0xc9, %eax
                	addq	$0xe8, %rsp
                	retq
-               	movss	<rip>, %xmm1 # <addr>
+               	movss	<rip>, %xmm3 # <addr>
                	movss	<rip>, %xmm4 # <addr>
                	movss	<rip>, %xmm5 # <addr>
-               	movss	<rip>, %xmm3 # <addr>
-               	movapd	%xmm1, %xmm6
-               	ucomiss	%xmm1, %xmm6
+               	movss	<rip>, %xmm1 # <addr>
+               	movapd	%xmm3, %xmm6
+               	ucomiss	%xmm3, %xmm6
                	jp	<addr>
                	jne	<addr>
-               	movapd	%xmm4, %xmm1
-               	ucomiss	%xmm4, %xmm1
+               	movapd	%xmm4, %xmm3
+               	ucomiss	%xmm4, %xmm3
                	jp	<addr>
                	jne	<addr>
-               	movapd	%xmm5, %xmm1
-               	ucomiss	%xmm5, %xmm1
+               	movapd	%xmm5, %xmm3
+               	ucomiss	%xmm5, %xmm3
                	jp	<addr>
                	jne	<addr>
-               	movapd	%xmm3, %xmm1
-               	ucomiss	%xmm3, %xmm1
+               	movapd	%xmm1, %xmm3
+               	ucomiss	%xmm1, %xmm3
                	jp	<addr>
                	je	<addr>
                	movl	$0xcb, %eax
                	addq	$0xe8, %rsp
                	retq
+               	movss	<rip>, %xmm3 # <addr>
                	movss	<rip>, %xmm4 # <addr>
                	movss	<rip>, %xmm5 # <addr>
-               	movss	<rip>, %xmm1 # <addr>
-               	movapd	%xmm4, %xmm6
-               	ucomiss	%xmm4, %xmm6
+               	movapd	%xmm3, %xmm6
+               	ucomiss	%xmm3, %xmm6
                	jp	<addr>
                	jne	<addr>
-               	movapd	%xmm5, %xmm6
-               	ucomiss	%xmm5, %xmm6
+               	movapd	%xmm4, %xmm6
+               	ucomiss	%xmm4, %xmm6
                	jp	<addr>
                	jne	<addr>
                	movapd	%xmm2, %xmm6
                	ucomiss	%xmm2, %xmm6
                	jp	<addr>
                	jne	<addr>
-               	movapd	%xmm1, %xmm6
-               	ucomiss	%xmm1, %xmm6
+               	movapd	%xmm5, %xmm6
+               	ucomiss	%xmm5, %xmm6
                	jp	<addr>
                	je	<addr>
                	movl	$0xcd, %eax
                	addq	$0xe8, %rsp
                	retq
-               	leaq	0x10(%rsp), %rax
+               	leaq	0x18(%rsp), %rax
+               	incq	%rax
                	leaq	<rip>, %rcx # <addr>
                	movq	(%rcx), %r10
                	movq	%r10, (%rax)
-               	leaq	0x18(%rsp), %rcx
-               	incq	%rcx
-               	movq	(%rax), %r10
-               	movq	%r10, (%rcx)
-               	movsd	0x19(%rsp), %xmm1
+               	movsd	<rip>, %xmm5 # <addr>
                	vmovaps	%xmm0, %xmm6
                	vpermilps	$0x1, %xmm0, %xmm7 # xmm7 = xmm0[1,0,0,0]
-               	vmovaps	%xmm1, %xmm8
-               	vpermilps	$0x1, %xmm1, %xmm9 # xmm9 = xmm1[1,0,0,0]
-               	ucomiss	%xmm4, %xmm6
+               	vmovaps	%xmm5, %xmm8
+               	vpermilps	$0x1, %xmm5, %xmm5 # xmm5 = xmm5[1,0,0,0]
+               	ucomiss	%xmm3, %xmm6
                	jp	<addr>
                	jne	<addr>
-               	movapd	%xmm7, %xmm4
-               	ucomiss	%xmm5, %xmm4
+               	movapd	%xmm7, %xmm3
+               	ucomiss	%xmm4, %xmm3
                	jp	<addr>
                	jne	<addr>
-               	movapd	%xmm8, %xmm4
-               	ucomiss	<rip>, %xmm4 # <addr>
+               	movapd	%xmm8, %xmm3
+               	ucomiss	<rip>, %xmm3 # <addr>
                	jp	<addr>
                	jne	<addr>
-               	movapd	%xmm9, %xmm4
-               	ucomiss	<rip>, %xmm4 # <addr>
+               	movapd	%xmm5, %xmm3
+               	ucomiss	<rip>, %xmm3 # <addr>
                	jp	<addr>
                	je	<addr>
                	movl	$0xd2, %eax
                	addq	$0xe8, %rsp
                	retq
-               	vmovaps	%xmm1, %xmm4
-               	vpermilps	$0x1, %xmm1, %xmm1 # xmm1 = xmm1[1,0,0,0]
+               	movsd	0x19(%rsp), %xmm3
+               	vmovaps	%xmm3, %xmm4
+               	vpermilps	$0x1, %xmm3, %xmm3 # xmm3 = xmm3[1,0,0,0]
                	vpermilps	$0x2, %xmm0, %xmm5 # xmm5 = xmm0[2,0,0,0]
                	vpermilps	$0x3, %xmm0, %xmm6 # xmm6 = xmm0[3,0,0,0]
                	ucomiss	<rip>, %xmm4 # <addr>
                	jp	<addr>
                	jne	<addr>
-               	ucomiss	<rip>, %xmm1 # <addr>
+               	ucomiss	<rip>, %xmm3 # <addr>
                	jp	<addr>
                	jne	<addr>
-               	movapd	%xmm5, %xmm1
-               	ucomiss	%xmm2, %xmm1
+               	movapd	%xmm5, %xmm3
+               	ucomiss	%xmm2, %xmm3
                	jp	<addr>
                	jne	<addr>
-               	movapd	%xmm6, %xmm1
-               	ucomiss	<rip>, %xmm1 # <addr>
+               	movapd	%xmm6, %xmm2
+               	ucomiss	<rip>, %xmm2 # <addr>
                	jp	<addr>
                	je	<addr>
                	movl	$0xd4, %eax
@@ -1656,9 +1654,9 @@ Disassembly of section .text:
                	movsd	%xmm0, 0x19(%rsp)
                	vmovdqu	<rip>, %xmm0 # <addr>
                	movsd	%xmm0, 0x21(%rsp)
-               	leaq	0x8(%rsp), %rax
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
+               	leaq	0x8(%rsp), %rcx
+               	movups	(%rax), %xmm14
+               	movups	%xmm14, (%rcx)
                	movss	0x8(%rsp), %xmm0
                	ucomiss	<rip>, %xmm0 # <addr>
                	jp	<addr>
@@ -1668,7 +1666,7 @@ Disassembly of section .text:
                	jp	<addr>
                	jne	<addr>
                	movss	0x10(%rsp), %xmm0
-               	ucomiss	%xmm3, %xmm0
+               	ucomiss	%xmm1, %xmm0
                	jp	<addr>
                	jne	<addr>
                	movss	0x14(%rsp), %xmm0

@@ -215,11 +215,9 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v64  Extend { value=v62, kind=I32 }                   -> -
     v65  Imm(42)                                          -> x1
     v66  Select { cond=v62, a=v62, b=v65, kind=I64 }      -> x0
-    terminator Jmp(b1)
-  block 1  start_pc=0
-    v71  Copy { value=v66, fp=false }                     -> -
-    v72  Imm(0)                                           -> -
-    v73  Extend { value=v66, kind=I32 }                   -> -
+    v67  Copy { value=v66, fp=false }                     -> -
+    v68  Imm(0)                                           -> -
+    v69  Extend { value=v66, kind=I32 }                   -> -
     terminator Return(v66)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

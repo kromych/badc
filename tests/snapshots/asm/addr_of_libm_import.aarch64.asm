@@ -48,9 +48,9 @@ Disassembly of section .text:
                	mov	x0, #0x3                // =3
                	ldp	x29, x30, [sp], #0x10
                	ret
+               	movi	d0, #0000000000000000
                	adrp	x0, <page>
                	ldr	x0, [x0, <lo12>]
-               	movi	d0, #0000000000000000
                	blr	x0
                	fmov	d1, d0
                	movi	d0, #0000000000000000

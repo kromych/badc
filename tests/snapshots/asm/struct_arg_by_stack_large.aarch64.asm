@@ -163,32 +163,28 @@ Disassembly of section .text:
                	add	x5, x5, #0x1
                	and	x5, x5, #0xff
                	cmp	w4, w5
-               	cset	x4, ne
-               	add	x4, x3, x4
-               	add	x3, x0, #0x1
-               	ldrb	w5, [x1, x3]
-               	mul	x3, x3, x2
-               	add	x3, x3, #0x1
-               	and	x3, x3, #0xff
-               	cmp	w5, w3
-               	cset	x3, ne
-               	add	x4, x4, x3
-               	add	x3, x0, #0x2
-               	ldrb	w5, [x1, x3]
-               	mul	x3, x3, x2
-               	add	x3, x3, #0x1
-               	and	x3, x3, #0xff
-               	cmp	w5, w3
-               	cset	x3, ne
-               	add	x4, x4, x3
-               	add	x3, x0, #0x3
-               	ldrb	w5, [x1, x3]
-               	mul	x3, x3, x2
-               	add	x3, x3, #0x1
-               	and	x3, x3, #0xff
-               	cmp	w5, w3
-               	cset	x3, ne
-               	add	x3, x4, x3
+               	cinc	x3, x3, ne
+               	add	x4, x0, #0x1
+               	ldrb	w5, [x1, x4]
+               	mul	x4, x4, x2
+               	add	x4, x4, #0x1
+               	and	x4, x4, #0xff
+               	cmp	w5, w4
+               	cinc	x3, x3, ne
+               	add	x4, x0, #0x2
+               	ldrb	w5, [x1, x4]
+               	mul	x4, x4, x2
+               	add	x4, x4, #0x1
+               	and	x4, x4, #0xff
+               	cmp	w5, w4
+               	cinc	x3, x3, ne
+               	add	x4, x0, #0x3
+               	ldrb	w5, [x1, x4]
+               	mul	x4, x4, x2
+               	add	x4, x4, #0x1
+               	and	x4, x4, #0xff
+               	cmp	w5, w4
+               	cinc	x3, x3, ne
                	add	x0, x0, #0x4
                	cmp	w0, #0x100
                	b.lo	<addr>
@@ -246,32 +242,28 @@ Disassembly of section .text:
                	add	x6, x6, #0x2
                	and	x6, x6, #0xff
                	cmp	w5, w6
-               	cset	x5, ne
-               	add	x5, x4, x5
-               	add	x4, x0, #0x1
-               	ldrb	w6, [x1, x4]
-               	mul	x4, x4, x2
-               	add	x4, x4, #0x2
-               	and	x4, x4, #0xff
-               	cmp	w6, w4
-               	cset	x4, ne
-               	add	x5, x5, x4
-               	add	x4, x0, #0x2
-               	ldrb	w6, [x1, x4]
-               	mul	x4, x4, x2
-               	add	x4, x4, #0x2
-               	and	x4, x4, #0xff
-               	cmp	w6, w4
-               	cset	x4, ne
-               	add	x5, x5, x4
-               	add	x4, x0, #0x3
-               	ldrb	w6, [x1, x4]
-               	mul	x4, x4, x2
-               	add	x4, x4, #0x2
-               	and	x4, x4, #0xff
-               	cmp	w6, w4
-               	cset	x4, ne
-               	add	x4, x5, x4
+               	cinc	x4, x4, ne
+               	add	x5, x0, #0x1
+               	ldrb	w6, [x1, x5]
+               	mul	x5, x5, x2
+               	add	x5, x5, #0x2
+               	and	x5, x5, #0xff
+               	cmp	w6, w5
+               	cinc	x4, x4, ne
+               	add	x5, x0, #0x2
+               	ldrb	w6, [x1, x5]
+               	mul	x5, x5, x2
+               	add	x5, x5, #0x2
+               	and	x5, x5, #0xff
+               	cmp	w6, w5
+               	cinc	x4, x4, ne
+               	add	x5, x0, #0x3
+               	ldrb	w6, [x1, x5]
+               	mul	x5, x5, x2
+               	add	x5, x5, #0x2
+               	and	x5, x5, #0xff
+               	cmp	w6, w5
+               	cinc	x4, x4, ne
                	add	x0, x0, #0x4
                	cmp	w0, #0x12c
                	b.lo	<addr>
@@ -300,8 +292,7 @@ Disassembly of section .text:
                	add	x5, x5, #0x3
                	and	x5, x5, #0xff
                	cmp	w4, w5
-               	cset	x4, ne
-               	add	x1, x1, x4
+               	cinc	x1, x1, ne
                	add	x0, x0, #0x1
                	cmp	w0, #0x3e9
                	b.lo	<addr>
@@ -325,41 +316,37 @@ Disassembly of section .text:
                	str	x9, [x16]
                	mov	x0, #0x0                // =0
                	mov	x2, #0x7                // =7
-               	mov	x4, #0x6008             // =24584
+               	mov	x5, #0x6008             // =24584
                	mov	x3, x0
-               	ldrb	w5, [x1, x0]
+               	ldrb	w4, [x1, x0]
                	mul	x6, x0, x2
                	add	x6, x6, #0x4
                	and	x6, x6, #0xff
-               	cmp	w5, w6
-               	cset	x5, ne
-               	add	x5, x3, x5
-               	add	x3, x0, #0x1
-               	ldrb	w6, [x1, x3]
-               	mul	x3, x3, x2
-               	add	x3, x3, #0x4
-               	and	x3, x3, #0xff
-               	cmp	w6, w3
-               	cset	x3, ne
-               	add	x5, x5, x3
-               	add	x3, x0, #0x2
-               	ldrb	w6, [x1, x3]
-               	mul	x3, x3, x2
-               	add	x3, x3, #0x4
-               	and	x3, x3, #0xff
-               	cmp	w6, w3
-               	cset	x3, ne
-               	add	x5, x5, x3
-               	add	x3, x0, #0x3
-               	ldrb	w6, [x1, x3]
-               	mul	x3, x3, x2
-               	add	x3, x3, #0x4
-               	and	x3, x3, #0xff
-               	cmp	w6, w3
-               	cset	x3, ne
-               	add	x3, x5, x3
+               	cmp	w4, w6
+               	cinc	x3, x3, ne
+               	add	x4, x0, #0x1
+               	ldrb	w6, [x1, x4]
+               	mul	x4, x4, x2
+               	add	x4, x4, #0x4
+               	and	x4, x4, #0xff
+               	cmp	w6, w4
+               	cinc	x3, x3, ne
+               	add	x4, x0, #0x2
+               	ldrb	w6, [x1, x4]
+               	mul	x4, x4, x2
+               	add	x4, x4, #0x4
+               	and	x4, x4, #0xff
+               	cmp	w6, w4
+               	cinc	x3, x3, ne
+               	add	x4, x0, #0x3
+               	ldrb	w6, [x1, x4]
+               	mul	x4, x4, x2
+               	add	x4, x4, #0x4
+               	and	x4, x4, #0xff
+               	cmp	w6, w4
+               	cinc	x3, x3, ne
                	add	x0, x0, #0x4
-               	cmp	w0, w4
+               	cmp	w0, w5
                	b.lo	<addr>
                	ldrb	w0, [sp, #0x8]
                	eor	x0, x0, #0xff
@@ -391,8 +378,7 @@ Disassembly of section .text:
                	add	x5, x5, #0x3
                	and	x5, x5, #0xff
                	cmp	w4, w5
-               	cset	x4, ne
-               	add	x1, x1, x4
+               	cinc	x1, x1, ne
                	add	x0, x0, #0x1
                	cmp	w0, #0x3e9
                	b.lo	<addr>
@@ -415,32 +401,28 @@ Disassembly of section .text:
                	add	x5, x5, #0x1
                	and	x5, x5, #0xff
                	cmp	w4, w5
-               	cset	x4, ne
-               	add	x4, x3, x4
-               	add	x3, x0, #0x1
-               	ldrb	w5, [x1, x3]
-               	mul	x3, x3, x2
-               	add	x3, x3, #0x1
-               	and	x3, x3, #0xff
-               	cmp	w5, w3
-               	cset	x3, ne
-               	add	x4, x4, x3
-               	add	x3, x0, #0x2
-               	ldrb	w5, [x1, x3]
-               	mul	x3, x3, x2
-               	add	x3, x3, #0x1
-               	and	x3, x3, #0xff
-               	cmp	w5, w3
-               	cset	x3, ne
-               	add	x4, x4, x3
-               	add	x3, x0, #0x3
-               	ldrb	w5, [x1, x3]
-               	mul	x3, x3, x2
-               	add	x3, x3, #0x1
-               	and	x3, x3, #0xff
-               	cmp	w5, w3
-               	cset	x3, ne
-               	add	x3, x4, x3
+               	cinc	x3, x3, ne
+               	add	x4, x0, #0x1
+               	ldrb	w5, [x1, x4]
+               	mul	x4, x4, x2
+               	add	x4, x4, #0x1
+               	and	x4, x4, #0xff
+               	cmp	w5, w4
+               	cinc	x3, x3, ne
+               	add	x4, x0, #0x2
+               	ldrb	w5, [x1, x4]
+               	mul	x4, x4, x2
+               	add	x4, x4, #0x1
+               	and	x4, x4, #0xff
+               	cmp	w5, w4
+               	cinc	x3, x3, ne
+               	add	x4, x0, #0x3
+               	ldrb	w5, [x1, x4]
+               	mul	x4, x4, x2
+               	add	x4, x4, #0x1
+               	and	x4, x4, #0xff
+               	cmp	w5, w4
+               	cinc	x3, x3, ne
                	add	x0, x0, #0x4
                	cmp	w0, #0x100
                	b.lo	<addr>
@@ -454,32 +436,28 @@ Disassembly of section .text:
                	add	x6, x6, #0x2
                	and	x6, x6, #0xff
                	cmp	w5, w6
-               	cset	x5, ne
-               	add	x5, x4, x5
-               	add	x4, x0, #0x1
-               	ldrb	w6, [x1, x4]
-               	mul	x4, x4, x2
-               	add	x4, x4, #0x2
-               	and	x4, x4, #0xff
-               	cmp	w6, w4
-               	cset	x4, ne
-               	add	x5, x5, x4
-               	add	x4, x0, #0x2
-               	ldrb	w6, [x1, x4]
-               	mul	x4, x4, x2
-               	add	x4, x4, #0x2
-               	and	x4, x4, #0xff
-               	cmp	w6, w4
-               	cset	x4, ne
-               	add	x5, x5, x4
-               	add	x4, x0, #0x3
-               	ldrb	w6, [x1, x4]
-               	mul	x4, x4, x2
-               	add	x4, x4, #0x2
-               	and	x4, x4, #0xff
-               	cmp	w6, w4
-               	cset	x4, ne
-               	add	x4, x5, x4
+               	cinc	x4, x4, ne
+               	add	x5, x0, #0x1
+               	ldrb	w6, [x1, x5]
+               	mul	x5, x5, x2
+               	add	x5, x5, #0x2
+               	and	x5, x5, #0xff
+               	cmp	w6, w5
+               	cinc	x4, x4, ne
+               	add	x5, x0, #0x2
+               	ldrb	w6, [x1, x5]
+               	mul	x5, x5, x2
+               	add	x5, x5, #0x2
+               	and	x5, x5, #0xff
+               	cmp	w6, w5
+               	cinc	x4, x4, ne
+               	add	x5, x0, #0x3
+               	ldrb	w6, [x1, x5]
+               	mul	x5, x5, x2
+               	add	x5, x5, #0x2
+               	and	x5, x5, #0xff
+               	cmp	w6, w5
+               	cinc	x4, x4, ne
                	add	x0, x0, #0x4
                	cmp	w0, #0x12c
                	b.lo	<addr>
@@ -495,50 +473,45 @@ Disassembly of section .text:
                	add	x5, x5, #0x3
                	and	x5, x5, #0xff
                	cmp	w4, w5
-               	cset	x4, ne
-               	add	x3, x3, x4
+               	cinc	x3, x3, ne
                	add	x0, x0, #0x1
                	cmp	w0, #0x3e9
                	b.lo	<addr>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	mov	x2, #0x7                // =7
-               	mov	x5, #0x6008             // =24584
+               	mov	x6, #0x6008             // =24584
                	mov	x0, #0x0                // =0
                	mov	x4, x0
-               	ldrb	w6, [x1, x0]
+               	ldrb	w5, [x1, x0]
                	mul	x7, x0, x2
                	add	x7, x7, #0x4
                	and	x7, x7, #0xff
-               	cmp	w6, w7
-               	cset	x6, ne
-               	add	x6, x4, x6
-               	add	x4, x0, #0x1
-               	ldrb	w7, [x1, x4]
-               	mul	x4, x4, x2
-               	add	x4, x4, #0x4
-               	and	x4, x4, #0xff
-               	cmp	w7, w4
-               	cset	x4, ne
-               	add	x6, x6, x4
-               	add	x4, x0, #0x2
-               	ldrb	w7, [x1, x4]
-               	mul	x4, x4, x2
-               	add	x4, x4, #0x4
-               	and	x4, x4, #0xff
-               	cmp	w7, w4
-               	cset	x4, ne
-               	add	x6, x6, x4
-               	add	x4, x0, #0x3
-               	ldrb	w7, [x1, x4]
-               	mul	x4, x4, x2
-               	add	x4, x4, #0x4
-               	and	x4, x4, #0xff
-               	cmp	w7, w4
-               	cset	x4, ne
-               	add	x4, x6, x4
+               	cmp	w5, w7
+               	cinc	x4, x4, ne
+               	add	x5, x0, #0x1
+               	ldrb	w7, [x1, x5]
+               	mul	x5, x5, x2
+               	add	x5, x5, #0x4
+               	and	x5, x5, #0xff
+               	cmp	w7, w5
+               	cinc	x4, x4, ne
+               	add	x5, x0, #0x2
+               	ldrb	w7, [x1, x5]
+               	mul	x5, x5, x2
+               	add	x5, x5, #0x4
+               	and	x5, x5, #0xff
+               	cmp	w7, w5
+               	cinc	x4, x4, ne
+               	add	x5, x0, #0x3
+               	ldrb	w7, [x1, x5]
+               	mul	x5, x5, x2
+               	add	x5, x5, #0x4
+               	and	x5, x5, #0xff
+               	cmp	w7, w5
+               	cinc	x4, x4, ne
                	add	x0, x0, #0x4
-               	cmp	w0, w5
+               	cmp	w0, w6
                	b.lo	<addr>
                	add	x0, x3, x4
                	add	x0, x8, x0

@@ -15,22 +15,21 @@ Disassembly of section .text:
 
 <main>:
                	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	adrp	x1, <page>
-               	ldr	d2, [x1, #0x10]
-               	ldr	q0, [x0]
-               	movi	v1.16b, #0x41
-               	cmeq	v0.8h, v0.8h, v1.8h
+               	ldr	d1, [x0, #0x10]
+               	adrp	x16, <page>
+               	ldr	q0, [x16, #0x20]
                	shrn	v0.8b, v0.8h, #0x4
-               	mov	x1, v0.d[0]
+               	mov	x0, v0.d[0]
                	mov	x17, #0xff000000        // =4278190080
                	movk	x17, #0xff00, lsl #32
-               	cmp	x1, x17
+               	cmp	x0, x17
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
                	ret
+               	adrp	x0, <page>
+               	add	x0, x0, <lo12>
                	ldr	d0, [x0]
-               	eor	v0.8b, v0.8b, v2.8b
+               	eor	v0.8b, v0.8b, v1.8b
                	mov	x0, v0.d[0]
                	mov	x17, #0x800000000000    // =140737488355328
                	cmp	x0, x17

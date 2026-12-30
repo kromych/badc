@@ -133,8 +133,7 @@ Disassembly of section .text:
                	add	x2, x2, <lo12>
                	add	x2, x2, #0x8
                	cmp	x1, x2
-               	cset	x1, eq
-               	add	x0, x0, x1
+               	cinc	x0, x0, eq
                	ldp	x29, x30, [sp, #0x10]
                	ldr	x20, [sp], #0x20
                	ret

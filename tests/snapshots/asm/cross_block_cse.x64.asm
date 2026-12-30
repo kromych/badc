@@ -26,28 +26,19 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	subq	$0x38, %rsp
                	movl	<rip>, %eax # <addr>
                	incl	%eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x1, %eax
                	je	<addr>
                	movl	$0x8, %eax
-               	addq	$0x38, %rsp
                	retq
-               	leaq	(%rsp), %rdi
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm14
-               	movups	%xmm14, (%rdi)
-               	movups	0x10(%rax), %xmm14
-               	movups	%xmm14, 0x10(%rdi)
-               	movups	0x20(%rax), %xmm14
-               	movups	%xmm14, 0x20(%rdi)
+               	leaq	<rip>, %rdi
                	xorl	%eax, %eax
                	movq	%rax, %rcx
                	leaq	(%rax,%rax,2), %rdx
                	incq	%rdx
-               	movq	(%rsp,%rax,8), %rsi
+               	movq	(%rdi,%rax,8), %rsi
                	movq	%rsi, %r8
                	imulq	%rdx, %r8
                	addq	%rcx, %r8
@@ -60,8 +51,6 @@ Disassembly of section .text:
                	cmpq	$0x42, %rcx
                	je	<addr>
                	movl	$0x9, %eax
-               	addq	$0x38, %rsp
                	retq
                	xorl	%eax, %eax
-               	addq	$0x38, %rsp
                	retq

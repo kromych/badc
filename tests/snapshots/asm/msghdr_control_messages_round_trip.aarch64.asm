@@ -466,20 +466,16 @@ Disassembly of section .text:
                	b.eq	<addr>
                	mov	x0, #0xe                // =14
                	b	<addr>
-               	add	x0, sp, #0x38
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	mov	x2, #0x4                // =4
-               	bl	<addr>
-               	sxtw	x0, w0
-               	cbnz	x0, <addr>
-               	add	x0, sp, #0x30
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	mov	x2, #0x4                // =4
-               	bl	<addr>
-               	sxtw	x0, w0
-               	cbz	x0, <addr>
+               	ldr	w0, [sp, #0x38]
+               	mov	x17, #0x6164            // =24932
+               	movk	x17, #0x6174, lsl #16
+               	cmp	w0, w17
+               	b.ne	<addr>
+               	ldr	w0, [sp, #0x30]
+               	mov	x17, #0x7267            // =29287
+               	movk	x17, #0x6d61, lsl #16
+               	cmp	w0, w17
+               	b.eq	<addr>
                	mov	x0, #0xf                // =15
                	b	<addr>
                	ldr	w0, [sp, #0x90]

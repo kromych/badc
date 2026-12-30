@@ -369,22 +369,14 @@ Disassembly of section .text:
                	add	x0, x0, #0x4
                	cmp	w0, #0x28
                	b.lt	<addr>
-               	add	x0, sp, #0x860
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x0]
-               	ldr	x16, [x1, #0x10]
-               	str	x16, [x0, #0x10]
-               	ldr	w16, [x1, #0x18]
-               	str	w16, [x0, #0x18]
                	mov	x24, #0x0               // =0
                	mov	x16, #0xc2c60000        // =3267756032
                	fmov	s8, w16
                	add	x20, sp, #0x380
                	add	x22, sp, #0x420
                	add	x23, sp, #0x4c0
-               	add	x0, sp, #0x860
+               	adrp	x0, <page>
+               	add	x0, x0, <lo12>
                	ldrsw	x21, [x0, x24, lsl #2]
                	mov	x0, #0x0                // =0
                	dup	v0.4s, v8.s[0]

@@ -126,71 +126,73 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0xf0
-               	mov	x0, #0x1                // =1
-               	mov	x1, #0x14               // =20
-               	mov	x2, #0x3                // =3
-               	stp	x0, x1, [sp, #0x18]
-               	str	x2, [sp, #0x28]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
                	add	x0, sp, #0x18
+               	ldp	x16, x17, [x1]
+               	stp	x16, x17, [x0]
+               	ldr	x16, [x1, #0x10]
+               	str	x16, [x0, #0x10]
                	bl	<addr>
                	cmp	x0, #0x41
                	b.ne	<addr>
-               	mov	x0, #0x1                // =1
-               	mov	x1, #0x14               // =20
-               	stp	x0, x1, [sp, #0x30]
-               	mov	x0, #0x3                // =3
-               	str	x0, [sp, #0x40]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
                	add	x0, sp, #0x30
+               	ldp	x16, x17, [x1]
+               	stp	x16, x17, [x0]
+               	ldr	x16, [x1, #0x10]
+               	str	x16, [x0, #0x10]
                	bl	<addr>
                	cmp	x0, #0x3d
                	b.ne	<addr>
-               	mov	x0, #0x1                // =1
-               	str	x0, [sp, #0x48]
-               	mov	x0, #0x14               // =20
-               	str	x0, [sp, #0x50]
-               	mov	x0, #0x3                // =3
-               	str	x0, [sp, #0x58]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
                	add	x0, sp, #0x48
+               	ldp	x16, x17, [x1]
+               	stp	x16, x17, [x0]
+               	ldr	x16, [x1, #0x10]
+               	str	x16, [x0, #0x10]
                	bl	<addr>
                	cmp	x0, #0x18
                	b.ne	<addr>
-               	mov	x0, #0x1                // =1
-               	str	x0, [sp, #0x60]
-               	mov	x0, #0x14               // =20
-               	str	x0, [sp, #0x68]
-               	mov	x0, #0x3                // =3
-               	str	x0, [sp, #0x70]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
                	add	x0, sp, #0x60
+               	ldp	x16, x17, [x1]
+               	stp	x16, x17, [x0]
+               	ldr	x16, [x1, #0x10]
+               	str	x16, [x0, #0x10]
                	bl	<addr>
                	cmp	x0, #0x28
                	b.ne	<addr>
-               	mov	x0, #0x1                // =1
-               	str	x0, [sp, #0x78]
-               	mov	x0, #0x14               // =20
-               	str	x0, [sp, #0x80]
-               	mov	x0, #0x3                // =3
-               	str	x0, [sp, #0x88]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
                	add	x0, sp, #0x78
+               	ldp	x16, x17, [x1]
+               	stp	x16, x17, [x0]
+               	ldr	x16, [x1, #0x10]
+               	str	x16, [x0, #0x10]
                	bl	<addr>
                	cmp	x0, #0x39
                	b.ne	<addr>
-               	mov	x0, #0x1                // =1
-               	str	x0, [sp, #0x90]
-               	mov	x0, #0x14               // =20
-               	str	x0, [sp, #0x98]
-               	mov	x0, #0x3                // =3
-               	str	x0, [sp, #0xa0]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
                	add	x0, sp, #0x90
+               	ldp	x16, x17, [x1]
+               	stp	x16, x17, [x0]
+               	ldr	x16, [x1, #0x10]
+               	str	x16, [x0, #0x10]
                	bl	<addr>
                	cmp	x0, #0x5a
                	b.ne	<addr>
-               	mov	x0, #0x1                // =1
-               	str	x0, [sp, #0xa8]
-               	mov	x0, #0x14               // =20
-               	str	x0, [sp, #0xb0]
-               	mov	x0, #0x3                // =3
-               	str	x0, [sp, #0xb8]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
                	add	x0, sp, #0xa8
+               	ldp	x16, x17, [x1]
+               	stp	x16, x17, [x0]
+               	ldr	x16, [x1, #0x10]
+               	str	x16, [x0, #0x10]
                	bl	<addr>
                	cmp	x0, #0x6
                	b.ne	<addr>

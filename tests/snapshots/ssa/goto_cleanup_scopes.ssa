@@ -487,27 +487,27 @@ fn ent_pc=23 n_params=1 variadic=false locals=2
     terminator Jmp(b2)
 ; --- SSA dump (ok=true) ent_pc=24 ---
 ; name=dispatch
-fn ent_pc=24 n_params=0 variadic=false locals=3
+fn ent_pc=24 n_params=0 variadic=false locals=1
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(0)                                           -> x1
     v2   Imm(0)                                           -> -
-    v3   LocalAddr(-3)                                    -> x7
-    v4   ImmData(128)                                     -> x0
-    v5   Mcpy { dst=v3, src=v4, size=16, align=8 }        -> -
+    v3   ImmData(128)                                     -> -
+    v4   ImmData(128)                                     -> -
+    v5   ImmData(128)                                     -> -
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
-    v8   LocalAddr(-3)                                    -> -
+    v8   ImmData(128)                                     -> x7
     v9   ImmData(1)                                       -> -
     v10  Imm(0)                                           -> -
     v11  BinopI { op=add, lhs=v9, rhs_imm=0 }             -> -
     v12  Imm(1)                                           -> -
     v13  Imm(8)                                           -> -
-    v14  BinopI { op=add, lhs=v3, rhs_imm=8 }             -> -
+    v14  BinopI { op=add, lhs=v8, rhs_imm=8 }             -> -
     v15  ImmData(1)                                       -> x8
     v16  ImmData(144)                                     -> x2
-    v17  Load { addr=v4, disp=8, kind=I64 pc_rel }        -> x0
+    v17  Load { addr=v8, disp=8, kind=I64 pc_rel }        -> x0
     terminator Jmp(b1)
   block 1  start_pc=0
     v18  Phi { incoming=[b0:v1, b2:v36], kind=I64 }       -> x6
@@ -527,7 +527,7 @@ fn ent_pc=24 n_params=0 variadic=false locals=3
     v30  Binop { op=add, lhs=v16, rhs=v29 }               -> -
     v31  Imm(0)                                           -> -
     v32  StoreIndexed { base=v16, index=v29, scale=1, value=v1, kind=I8 } -> -
-    v33  LocalAddr(-3)                                    -> -
+    v33  ImmData(128)                                     -> -
     v34  ImmData(1)                                       -> -
     v35  Extend { value=v18, kind=I32 }                   -> -
     v36  BinopI { op=add, lhs=v18, rhs_imm=1 }            -> x9
@@ -536,8 +536,8 @@ fn ent_pc=24 n_params=0 variadic=false locals=3
     v39  Binop { op=add, lhs=v15, rhs=v36 }               -> -
     v40  LoadIndexed { base=v15, index=v18, scale=1, disp=1, kind=U8 } -> x0
     v41  BinopI { op=shl, lhs=v40, rhs_imm=3 }            -> -
-    v42  Binop { op=add, lhs=v3, rhs=v41 }                -> -
-    v43  LoadIndexed { base=v3, index=v40, scale=8, kind=I64 } -> x0
+    v42  Binop { op=add, lhs=v8, rhs=v41 }                -> -
+    v43  LoadIndexed { base=v8, index=v40, scale=8, kind=I64 } -> x0
     terminator Jmp(b1)
   block 3  start_pc=0
     v44  Imm(124)                                         -> -

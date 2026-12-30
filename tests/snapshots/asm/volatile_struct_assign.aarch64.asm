@@ -35,14 +35,24 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x1, #0x5                // =5
-               	mov	x2, #0x5                // =5
-               	movk	x2, #0x6, lsl #32
-               	mov	x3, #0x6                // =6
-               	str	x2, [x0]
+               	movk	x1, #0x6, lsl #32
+               	str	x1, [x0]
+               	ldrsw	x1, [x0]
+               	cmp	w1, #0x5
+               	b.ne	<addr>
+               	ldrsw	x0, [x0, #0x4]
+               	cmp	w0, #0x6
+               	b.eq	<addr>
+               	mov	x0, #0x2                // =2
+               	add	sp, sp, #0x10
+               	ldp	x29, x30, [sp], #0x10
+               	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
+               	mov	x1, #0x5                // =5
                	str	w1, [x0]
-               	str	w3, [x0, #0x4]
+               	mov	x1, #0x6                // =6
+               	str	w1, [x0, #0x4]
                	ldrsw	x1, [x0]
                	cmp	w1, #0x5
                	b.ne	<addr>

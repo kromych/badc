@@ -1661,26 +1661,15 @@ Disassembly of section .text:
                	retq
 
 <compare>:
-               	subq	$0x48, %rsp
-               	movups	%xmm0, 0x30(%rsp)
                	cmpl	0x4(%rsi), %edx
                	jne	<addr>
-               	leaq	0x8(%rsi), %rax
-               	movq	%rdi, 0x28(%rsp)
-               	movq	%rsi, 0x20(%rsp)
-               	movq	%rcx, 0x18(%rsp)
-               	movq	%r8, 0x10(%rsp)
-               	movq	%r9, 0x8(%rsp)
-               	movq	%rax, %rsi
-               	leaq	0x30(%rsp), %rdi
-               	movl	$0x10, %edx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	movq	0x28(%rsp), %rdi
-               	movq	0x20(%rsp), %rsi
-               	movq	0x18(%rsp), %rcx
-               	movq	0x10(%rsp), %r8
-               	movq	0x8(%rsp), %r9
+               	vmovq	%xmm0, %rax
+               	movq	0x8(%rsi), %rdx
+               	xorq	%rdx, %rax
+               	vpextrq	$0x1, %xmm0, %rdx
+               	movq	0x10(%rsi), %r10
+               	xorq	%r10, %rdx
+               	orq	%rdx, %rax
                	testq	%rax, %rax
                	jne	<addr>
                	movl	0x18(%rsi), %edx
@@ -1696,14 +1685,13 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpl	0x24(%rsi), %r9d
                	jne	<addr>
-               	movl	0x50(%rsp), %eax
+               	movl	0x8(%rsp), %eax
                	cmpl	0x20(%rsi), %eax
                	jne	<addr>
-               	movl	0x58(%rsp), %eax
+               	movl	0x10(%rsp), %eax
                	cmpl	0x1c(%rsi), %eax
                	je	<addr>
                	orl	%edi, <rip> # <addr>
-               	addq	$0x48, %rsp
                	retq
 
 <round_of>:

@@ -47,8 +47,7 @@ Disassembly of section .text:
                	ldp	x1, x2, [x29, #-0x20]
                	add	x0, x1, #0x9
                	cmp	x0, x1
-               	cset	x1, lo
-               	add	x1, x2, x1
+               	cinc	x1, x2, lo
                	stp	x0, x1, [x29, #-0x20]
                	mov	sp, x29
                	ldp	x29, x30, [sp], #0x10

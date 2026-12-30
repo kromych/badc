@@ -107,8 +107,7 @@ Disassembly of section .text:
                	ldr	q1, [x1]
                	bl	<addr>
                	cmp	w0, #0x0
-               	mov	x17, #0x1               // =1
-               	csel	x0, xzr, x17, ne
+               	cset	x0, eq
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
@@ -176,7 +175,11 @@ Disassembly of section .text:
                	ldr	x20, [sp], #0x60
                	ret
                	add	x0, sp, #0x10
-               	b	<addr>
+               	mov	x16, x0
+               	ldr	q0, [x16]
+               	ldp	x29, x30, [sp, #0x50]
+               	ldr	x20, [sp], #0x60
+               	ret
 
 <changed>:
                	stp	x29, x30, [sp, #-0x10]!
@@ -217,8 +220,7 @@ Disassembly of section .text:
                	ldr	q1, [x0]
                	bl	<addr>
                	cmp	w0, #0x0
-               	cset	x0, ne
-               	add	x0, x20, x0
+               	cinc	x0, x20, ne
                	ldp	x29, x30, [sp, #0x30]
                	ldr	x20, [sp], #0x40
                	ret

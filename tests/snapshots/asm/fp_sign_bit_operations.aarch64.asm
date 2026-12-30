@@ -143,22 +143,23 @@ Disassembly of section .text:
                	fmov	d2, #0.25000000
                	fmov	d6, #0.50000000
                	movi	d1, #0000000000000000
-               	and	x1, x0, #0x1
-               	cbz	x1, <addr>
-               	scvtf	d0, x0
-               	fmul	d0, d6, d0
+               	b	<addr>
                	cmp	x1, #0x0
                	fcsel	d4, d3, d2, ne
-               	b	<addr>
-               	scvtf	d0, x0
-               	fmul	d0, d2, d0
-               	b	<addr>
                	scvtf	d5, x0
                	fmadd	d0, d4, d5, d0
                	fadd	d1, d1, d0
                	add	x0, x0, #0x1
                	cmp	w0, #0x40
-               	b.lt	<addr>
+               	b.ge	<addr>
+               	and	x1, x0, #0x1
+               	cbz	x1, <addr>
+               	scvtf	d0, x0
+               	fmul	d0, d6, d0
+               	b	<addr>
+               	scvtf	d0, x0
+               	fmul	d0, d2, d0
+               	b	<addr>
                	str	d1, [sp, #0x28]
                	add	x0, sp, #0x30
                	mov	x1, #0x40               // =64

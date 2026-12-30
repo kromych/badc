@@ -133,8 +133,7 @@ Disassembly of section .text:
                	mov	x1, #0x14               // =20
                	bl	<addr>
                	cmp	x0, #0xe77
-               	mov	x16, #0x1               // =1
-               	csel	x20, x16, xzr, ne
+               	cset	x20, ne
                	fmov	d0, #0.50000000
                	fmov	d1, #0.25000000
                	bl	<addr>

@@ -140,46 +140,59 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
   block 7  start_pc=0
     v131 Imm(0)                                           -> -
     v132 Imm(0)                                           -> -
-    v133 Imm(0)                                           -> -
+    v133 Imm(76)                                          -> -
     v134 Imm(0)                                           -> -
     v135 Imm(0)                                           -> -
-    v136 Imm(76)                                          -> -
-    v137 Imm(0)                                           -> -
-    v138 Imm(1)                                           -> -
-    v139 Imm(65)                                          -> -
+    v136 Imm(0)                                           -> -
+    v137 Imm(1)                                           -> -
+    v138 Imm(65)                                          -> -
+    v139 Imm(0)                                           -> -
     v140 Imm(0)                                           -> -
-    v141 Imm(76)                                          -> -
+    v141 Imm(24)                                          -> -
     v142 Imm(0)                                           -> -
-    v143 Imm(1)                                           -> -
-    v144 Imm(68)                                          -> -
+    v143 Imm(76)                                          -> -
+    v144 Imm(0)                                           -> -
     v145 Imm(0)                                           -> -
-    v146 Imm(0)                                           -> -
+    v146 Imm(24)                                          -> -
     v147 Imm(0)                                           -> -
-    v148 Imm(0)                                           -> -
-    v149 Imm(1)                                           -> -
-    v150 Imm(4)                                           -> -
+    v148 Imm(1)                                           -> -
+    v149 Imm(68)                                          -> -
+    v150 Imm(0)                                           -> -
     v151 Imm(0)                                           -> -
-    v152 Imm(0)                                           -> -
-    v153 ImmData(16)                                      -> -
-    v154 Load { addr=v153, disp=0, kind=I32 pc_rel }      -> x0
-    v155 BinopI { op=ne, lhs=v154, rhs_imm=100 }          -> x0 [cmp32]
-    terminator Bnz { cond=v155, target=b9, fall=b8 }
+    v152 Imm(8)                                           -> -
+    v153 Imm(0)                                           -> -
+    v154 Imm(0)                                           -> -
+    v155 Imm(0)                                           -> -
+    v156 Imm(16)                                          -> -
+    v157 Imm(0)                                           -> -
+    v158 Imm(0)                                           -> -
+    v159 Imm(0)                                           -> -
+    v160 Imm(1)                                           -> -
+    v161 Imm(0)                                           -> -
+    v162 Imm(0)                                           -> -
+    v163 Imm(24)                                          -> -
+    v164 Imm(4)                                           -> -
+    v165 Imm(0)                                           -> -
+    v166 ImmData(16)                                      -> -
+    v167 Load { addr=v166, disp=0, kind=I32 pc_rel }      -> x0
+    v168 BinopI { op=ne, lhs=v167, rhs_imm=100 }          -> x0 [cmp32]
+    terminator Bnz { cond=v168, target=b9, fall=b8 }
   block 8  start_pc=0
-    v160 BinopI { op=add, lhs=v153, rhs_imm=8 }           -> -
-    v161 Load { addr=v153, disp=8, kind=I32 pc_rel }      -> x0
-    v162 BinopI { op=ne, lhs=v161, rhs_imm=300 }          -> x0 [cmp32]
-    terminator Bz { cond=v162, target=b11, fall=b9 }
+    v173 BinopI { op=add, lhs=v166, rhs_imm=8 }           -> -
+    v174 Load { addr=v166, disp=8, kind=I32 pc_rel }      -> x0
+    v175 BinopI { op=ne, lhs=v174, rhs_imm=300 }          -> x0 [cmp32]
+    terminator Bz { cond=v175, target=b11, fall=b9 }
   block 9  start_pc=0
-    v163 Imm(35)                                          -> x0
+    v176 Imm(35)                                          -> x0
     terminator Jmp(b10)
   block 10  start_pc=0
-    v165 Phi { incoming=[b9:v163, b11:v164], kind=I64 }   -> x0
-    v166 Extend { value=v165, kind=I32 }                  -> -
-    v167 Extend { value=v165, kind=I32 }                  -> -
-    v168 Imm(0)                                           -> -
-    terminator Return(v165)
+    v178 Phi { incoming=[b9:v176, b11:v177], kind=I64 }   -> x0
+    v179 Extend { value=v178, kind=I32 }                  -> -
+    v180 Extend { value=v178, kind=I32 }                  -> -
+    v181 Imm(0)                                           -> -
+    terminator Return(v178)
   block 11  start_pc=0
-    v164 Imm(0)                                           -> x0
+    v177 Imm(0)                                           -> x0
     terminator Jmp(b10)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit

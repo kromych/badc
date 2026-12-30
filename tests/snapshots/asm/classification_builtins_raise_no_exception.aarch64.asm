@@ -39,16 +39,14 @@ Disassembly of section .text:
                	and	x1, x1, #0x7fffffff
                	mov	x17, #0x7f800000        // =2139095040
                	cmp	w1, w17
-               	cset	x1, eq
-               	add	x0, x0, x1
+               	cinc	x0, x0, eq
                	ldr	s0, [sp, #0x18]
                	str	s0, [sp, #0x10]
                	ldr	w1, [sp, #0x10]
                	and	x1, x1, #0x7fffffff
                	mov	x17, #0x7f800000        // =2139095040
                	cmp	w1, w17
-               	cset	x1, lo
-               	add	x0, x0, x1
+               	cinc	x0, x0, lo
                	ldr	s0, [sp, #0x18]
                	str	s0, [sp, #0x10]
                	ldr	w1, [sp, #0x10]
@@ -56,8 +54,7 @@ Disassembly of section .text:
                	sub	x1, x1, #0x800, lsl #12 // =0x800000
                	mov	x17, #0x7f000000        // =2130706432
                	cmp	x1, x17
-               	cset	x1, lo
-               	add	x2, x0, x1
+               	cinc	x2, x0, lo
                	ldr	s0, [sp, #0x18]
                	str	s0, [sp, #0x10]
                	ldr	w1, [sp, #0x10]
@@ -74,8 +71,7 @@ Disassembly of section .text:
                	ldr	w2, [sp, #0x10]
                	lsr	x2, x2, #31
                	cmp	w2, #0x0
-               	cset	x2, ne
-               	add	x2, x1, x2
+               	cinc	x2, x1, ne
                	ldr	s0, [sp, #0x18]
                	str	s0, [sp, #0x10]
                	ldr	w1, [sp, #0x10]
@@ -85,8 +81,7 @@ Disassembly of section .text:
                	b.ls	<addr>
                	mov	x1, x0
                	cmp	w1, #0x1
-               	cset	x1, eq
-               	add	x1, x2, x1
+               	cinc	x1, x2, eq
                	cmp	w1, #0x2
                	b.ne	<addr>
                	ldr	d0, [sp, #0x20]
@@ -100,15 +95,13 @@ Disassembly of section .text:
                	and	x2, x2, #0x7fffffffffffffff
                	mov	x17, #0x7ff0000000000000 // =9218868437227405312
                	cmp	x2, x17
-               	cset	x2, eq
-               	add	x1, x1, x2
+               	cinc	x1, x1, eq
                	ldr	d0, [sp, #0x20]
                	fmov	x2, d0
                	and	x2, x2, #0x7fffffffffffffff
                	mov	x17, #0x7ff0000000000000 // =9218868437227405312
                	cmp	x2, x17
-               	cset	x2, lo
-               	add	x1, x1, x2
+               	cinc	x1, x1, lo
                	ldr	d0, [sp, #0x20]
                	fmov	x2, d0
                	and	x2, x2, #0x7fffffffffffffff
@@ -116,8 +109,7 @@ Disassembly of section .text:
                	sub	x2, x2, x17
                	mov	x17, #0x7fe0000000000000 // =9214364837600034816
                	cmp	x2, x17
-               	cset	x2, lo
-               	add	x2, x1, x2
+               	cinc	x2, x1, lo
                	ldr	d0, [sp, #0x20]
                	fmov	x1, d0
                	and	x3, x1, #0x7fffffffffffffff
@@ -131,8 +123,7 @@ Disassembly of section .text:
                	fmov	x2, d0
                	lsr	x2, x2, #63
                	cmp	w2, #0x0
-               	cset	x2, ne
-               	add	x2, x1, x2
+               	cinc	x2, x1, ne
                	ldr	d0, [sp, #0x20]
                	fmov	x1, d0
                	and	x1, x1, #0x7fffffffffffffff
@@ -141,8 +132,7 @@ Disassembly of section .text:
                	b.ls	<addr>
                	mov	x1, x0
                	cmp	w1, #0x1
-               	cset	x1, eq
-               	add	x1, x2, x1
+               	cinc	x1, x2, eq
                	cmp	w1, #0x2
                	b.ne	<addr>
                	bl	<addr>

@@ -109,13 +109,10 @@ Disassembly of section .text:
                	bl	<addr>
                	cmp	x0, #0x2
                	b.ne	<addr>
-               	add	x0, sp, #0x48
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	mov	x2, #0x2                // =2
-               	bl	<addr>
-               	sxtw	x0, w0
-               	cbz	x0, <addr>
+               	ldrh	w0, [sp, #0x48]
+               	mov	x17, #0x6261            // =25185
+               	cmp	w0, w17
+               	b.eq	<addr>
                	mov	x0, #0x8                // =8
                	ldp	x29, x30, [sp, #0xc0]
                	ldr	x20, [sp], #0xd0

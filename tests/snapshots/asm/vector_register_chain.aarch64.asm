@@ -214,44 +214,41 @@ Disassembly of section .text:
                	cmp	w3, #0x4
                	b.lt	<addr>
                	mov	x1, #0x0                // =0
-               	adrp	x3, <page>
-               	add	x3, x3, <lo12>
-               	add	x6, sp, #0x60
-               	add	x7, sp, #0x90
-               	add	x8, x3, #0x90
-               	add	x4, x3, #0x60
-               	add	x5, x3, #0x30
+               	adrp	x4, <page>
+               	add	x4, x4, <lo12>
+               	add	x5, sp, #0x60
+               	add	x6, sp, #0x90
+               	add	x7, x4, #0x90
+               	add	x8, x4, #0x60
+               	add	x9, x4, #0x30
                	mov	x0, x1
-               	ldrb	w2, [x8, x0]
-               	ldrb	w9, [x4, x0]
-               	eor	x9, x2, x9
+               	ldrb	w2, [x7, x0]
+               	ldrb	w3, [x8, x0]
+               	eor	x10, x2, x3
                	tst	x2, #0x80
                	mov	x16, #0x1d              // =29
-               	csel	x10, x16, x1, ne
-               	eor	x2, x10, x2, lsl #1
+               	csel	x11, x16, x1, ne
+               	eor	x2, x11, x2, lsl #1
                	and	x2, x2, #0xff
-               	ldrb	w10, [x4, x0]
-               	eor	x2, x2, x10
-               	ldrb	w10, [x5, x0]
-               	eor	x9, x9, x10
+               	eor	x2, x2, x3
+               	ldrb	w3, [x9, x0]
+               	eor	x10, x10, x3
                	tst	x2, #0x80
                	mov	x16, #0x1d              // =29
-               	csel	x10, x16, x1, ne
-               	eor	x2, x10, x2, lsl #1
+               	csel	x11, x16, x1, ne
+               	eor	x2, x11, x2, lsl #1
                	and	x2, x2, #0xff
-               	ldrb	w10, [x5, x0]
-               	eor	x2, x2, x10
-               	ldrb	w10, [x3, x0]
-               	eor	x9, x9, x10
+               	eor	x2, x2, x3
+               	ldrb	w3, [x4, x0]
+               	eor	x10, x10, x3
                	tst	x2, #0x80
                	mov	x16, #0x1d              // =29
-               	csel	x10, x16, x1, ne
-               	eor	x2, x10, x2, lsl #1
+               	csel	x11, x16, x1, ne
+               	eor	x2, x11, x2, lsl #1
                	and	x2, x2, #0xff
-               	ldrb	w10, [x3, x0]
-               	eor	x2, x2, x10
-               	strb	w9, [x6, x0]
-               	strb	w2, [x7, x0]
+               	eor	x2, x2, x3
+               	strb	w10, [x5, x0]
+               	strb	w2, [x6, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x30
                	b.lt	<addr>

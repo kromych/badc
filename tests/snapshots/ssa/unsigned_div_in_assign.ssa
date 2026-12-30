@@ -46,29 +46,28 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(0)                                           -> -
     v2   Imm(0)                                           -> -
-    v3   Imm(240)                                         -> -
+    v3   Imm(0)                                           -> -
     v4   Imm(0)                                           -> -
-    v5   Imm(0)                                           -> -
-    v6   Imm(0)                                           -> -
-    v7   Imm(10)                                          -> -
-    v8   Imm(0)                                           -> -
-    v9   Imm(2)                                           -> -
-    v10  Imm(10)                                          -> -
+    v5   Imm(240)                                         -> -
+    v6   Imm(10)                                          -> -
+    v7   Imm(240)                                         -> -
+    v8   Imm(2)                                           -> -
+    v9   Imm(10)                                          -> -
+    v10  Imm(1000)                                        -> -
     v11  Imm(1000)                                        -> -
-    v12  Imm(1000)                                        -> -
-    v13  Imm(2)                                           -> -
+    v12  Imm(2)                                           -> -
+    v13  Imm(1002)                                        -> -
     v14  Imm(1002)                                        -> -
     v15  Imm(1002)                                        -> -
     v16  Imm(1002)                                        -> -
-    v17  Imm(1002)                                        -> -
-    v18  Imm(1)                                           -> -
+    v17  Imm(1)                                           -> -
+    v18  Imm(0)                                           -> -
     v19  Imm(0)                                           -> -
     v20  Imm(0)                                           -> -
     v21  Imm(0)                                           -> -
-    v22  Imm(0)                                           -> -
-    v23  Imm(0)                                           -> x0
-    v24  Imm(0)                                           -> -
-    terminator Return(v23)
+    v22  Imm(0)                                           -> x0
+    v23  Imm(0)                                           -> -
+    terminator Return(v22)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

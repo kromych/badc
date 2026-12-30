@@ -33,36 +33,36 @@ Disassembly of section .text:
                	pushq	%r13
                	pushq	%rbp
                	pushq	%rbx
-               	movq	%rdi, %rbp
-               	movslq	%esi, %r14
+               	movq	%rdi, %r14
+               	movslq	%esi, %rbp
                	xorl	%ebx, %ebx
-               	leal	0x1(%r14), %r13d
+               	leal	0x1(%rbp), %r13d
                	movq	%rbx, %r15
                	jmp	<addr>
                	incq	%rbx
                	cmpl	$0x8, %ebx
                	jge	<addr>
                	xorl	%eax, %eax
-               	cmpl	%r14d, %eax
+               	cmpl	%ebp, %eax
                	jge	<addr>
-               	movl	%r14d, %edx
-               	subl	%eax, %edx
-               	movslq	(%rbp,%rax,4), %rsi
+               	movl	%ebp, %esi
+               	subl	%eax, %esi
+               	movslq	(%r14,%rax,4), %rdx
                	movq	%rbx, %rcx
-               	subq	%rsi, %rcx
-               	movq	%rcx, %rsi
-               	negq	%rsi
+               	subq	%rdx, %rcx
+               	movq	%rcx, %rdi
+               	negq	%rdi
                	testl	%ecx, %ecx
-               	cmovlq	%rsi, %rcx
-               	cmpl	%ebx, (%rbp,%rax,4)
+               	cmovlq	%rdi, %rcx
+               	cmpl	%ebx, %edx
                	je	<addr>
-               	cmpl	%ecx, %edx
+               	cmpl	%ecx, %esi
                	je	<addr>
                	incq	%rax
-               	cmpl	%r14d, %eax
+               	cmpl	%ebp, %eax
                	jl	<addr>
-               	movl	%ebx, (%rbp,%r14,4)
-               	movq	%rbp, %rdi
+               	movl	%ebx, (%r14,%rbp,4)
+               	movq	%r14, %rdi
                	movq	%r13, %rsi
                	callq	<addr>
                	addl	%eax, %r15d

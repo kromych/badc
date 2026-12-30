@@ -208,20 +208,17 @@ fn ent_pc=2 n_params=2 variadic=false locals=0
     v146 Imm(4616189618054758400)                         -> -
     v147 Binop { op=fmul, lhs=v99, rhs=v146 }             -> d1
     v148 FpCast { kind=FpToInt, value=v147 }              -> x0
-    v149 Binop { op=add, lhs=v144, rhs=v148 }             -> x6
+    v149 Binop { op=add, lhs=v144, rhs=v148 }             -> x1
     v150 Imm(0)                                           -> -
     v151 Imm(9080133147627747248)                         -> -
     v152 Binop { op=fgt, lhs=v140, rhs=v151 }             -> -
-    v153 Imm(1)                                           -> x2
-    v154 Imm(0)                                           -> x1
+    v153 Imm(1)                                           -> -
+    v154 Imm(0)                                           -> -
     v155 Binop { op=fgt, lhs=v140, rhs=v151 }             -> x0
-    v156 Select { cond=v155, a=v153, b=v154, kind=I64 }   -> x1
-    terminator Jmp(b1)
-  block 1  start_pc=0
-    v161 Copy { value=v156, fp=false }                    -> -
-    v162 Imm(0)                                           -> -
-    v163 Binop { op=add, lhs=v149, rhs=v156 }             -> x0
-    terminator Return(v163)
+    v156 Copy { value=v155, fp=false }                    -> -
+    v157 Imm(0)                                           -> -
+    v158 Binop { op=add, lhs=v149, rhs=v155 }             -> x0
+    terminator Return(v158)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=main
 fn ent_pc=3 n_params=0 variadic=false locals=0

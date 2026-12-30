@@ -83,7 +83,7 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	subq	$0x18, %rsp
+               	pushq	%rax
                	pushq	%r15
                	pushq	%r14
                	pushq	%rbp
@@ -119,7 +119,7 @@ Disassembly of section .text:
                	popq	%rbp
                	popq	%r14
                	popq	%r15
-               	addq	$0x18, %rsp
+               	popq	%r11
                	retq
                	cmpq	%rbp, %rbx
                	setb	%sil
@@ -145,7 +145,7 @@ Disassembly of section .text:
                	popq	%rbp
                	popq	%r14
                	popq	%r15
-               	addq	$0x18, %rsp
+               	popq	%r11
                	retq
                	movl	$0x2, %edi
                	movl	$0x1, %esi
@@ -161,7 +161,7 @@ Disassembly of section .text:
                	popq	%rbp
                	popq	%r14
                	popq	%r15
-               	addq	$0x18, %rsp
+               	popq	%r11
                	retq
                	movl	$0x2, %edi
                	xorl	%esi, %esi
@@ -177,7 +177,7 @@ Disassembly of section .text:
                	popq	%rbp
                	popq	%r14
                	popq	%r15
-               	addq	$0x18, %rsp
+               	popq	%r11
                	retq
                	movl	$0x2, %edi
                	movl	$0x1, %esi
@@ -193,7 +193,7 @@ Disassembly of section .text:
                	popq	%rbp
                	popq	%r14
                	popq	%r15
-               	addq	$0x18, %rsp
+               	popq	%r11
                	retq
                	cmpq	%rbp, %rbx
                	setb	%sil
@@ -220,7 +220,7 @@ Disassembly of section .text:
                	popq	%rbp
                	popq	%r14
                	popq	%r15
-               	addq	$0x18, %rsp
+               	popq	%r11
                	retq
                	cmpq	%rbx, %rbp
                	setb	%al
@@ -252,7 +252,7 @@ Disassembly of section .text:
                	popq	%rbp
                	popq	%r14
                	popq	%r15
-               	addq	$0x18, %rsp
+               	popq	%r11
                	retq
                	movq	%r14, %rdx
                	orq	%rbx, %rdx
@@ -260,21 +260,18 @@ Disassembly of section .text:
                	je	<addr>
                	testq	%rax, %rax
                	je	<addr>
-               	leaq	0x20(%rsp), %rax
-               	leaq	<rip>, %rdx
-               	movups	(%rdx), %xmm14
-               	movups	%xmm14, (%rax)
+               	leaq	<rip>, %rax
                	testq	%rcx, %rcx
                	setne	%cl
                	movzbq	%cl, %rcx
-               	cmpl	$0x1e, 0x24(%rsp,%rcx,4)
+               	cmpl	$0x1e, 0x4(%rax,%rcx,4)
                	je	<addr>
                	movl	$0xb, %eax
                	popq	%rbx
                	popq	%rbp
                	popq	%r14
                	popq	%r15
-               	addq	$0x18, %rsp
+               	popq	%r11
                	retq
                	cmpq	%rbp, %rbx
                	setb	%cl
@@ -294,26 +291,26 @@ Disassembly of section .text:
                	popq	%rbp
                	popq	%r14
                	popq	%r15
-               	addq	$0x18, %rsp
+               	popq	%r11
                	retq
                	movl	$0xf, %eax
                	popq	%rbx
                	popq	%rbp
                	popq	%r14
                	popq	%r15
-               	addq	$0x18, %rsp
+               	popq	%r11
                	retq
                	movl	$0x9, %eax
                	popq	%rbx
                	popq	%rbp
                	popq	%r14
                	popq	%r15
-               	addq	$0x18, %rsp
+               	popq	%r11
                	retq
                	movl	$0x8, %eax
                	popq	%rbx
                	popq	%rbp
                	popq	%r14
                	popq	%r15
-               	addq	$0x18, %rsp
+               	popq	%r11
                	retq

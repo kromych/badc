@@ -110,37 +110,29 @@ Disassembly of section .text:
                	b	<addr>
 
 <steps>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x10
-               	mov	x4, x0
-               	mov	x3, sp
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	ldp	x16, x17, [x0]
-               	stp	x16, x17, [x3]
+               	mov	x3, x0
                	mov	x0, #0x0                // =0
+               	adrp	x4, <page>
+               	add	x4, x4, <lo12>
                	mov	x1, x0
                	sxth	x2, w0
-               	cmp	w2, w4
+               	cmp	w2, w3
                	b.ge	<addr>
                	and	x0, x2, #0x1
-               	ldr	x0, [x3, x0, lsl #3]
+               	ldr	x0, [x4, x0, lsl #3]
                	br	x0
                	add	x1, x1, #0x2
                	add	x0, x2, #0x1
                	sxth	x2, w0
-               	cmp	w2, w4
+               	cmp	w2, w3
                	b.lt	<addr>
                	b	<addr>
                	add	x1, x1, #0x1
                	add	x0, x2, #0x1
                	sxth	x2, w0
-               	cmp	w2, w4
+               	cmp	w2, w3
                	b.lt	<addr>
                	mov	x0, x1
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
                	ret
 
 <main>:
@@ -182,27 +174,13 @@ Disassembly of section .text:
                	cmp	w24, w0
                	b.eq	<addr>
                	add	x20, x20, #0x1
-               	mov	x0, x22
-               	mov	x1, x23
-               	bl	<addr>
-               	mov	x3, x0
                	mov	x1, x22
+               	mov	x3, x24
                	mov	x2, x23
                	adrp	x0, <addr>
                	add	x0, x0, <lo12>
                	bl	<addr>
                	b	<addr>
-               	mov	x0, #0x0                // =0
-               	bl	<addr>
-               	cbz	w0, <addr>
-               	add	x20, x20, #0x1
-               	mov	x0, #0x0                // =0
-               	bl	<addr>
-               	mov	x2, x0
-               	adrp	x0, <addr>
-               	add	x0, x0, <lo12>
-               	mov	x1, #0x0                // =0
-               	bl	<addr>
                	mov	x0, #0x1                // =1
                	bl	<addr>
                	cmp	w0, #0x2

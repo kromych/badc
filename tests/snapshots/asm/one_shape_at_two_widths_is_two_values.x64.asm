@@ -139,10 +139,9 @@ Disassembly of section .text:
                	shlxq	%rax, %rsi, %rbp
                	movq	%rbp, %rdi
                	callq	<addr>
-               	movl	$0x1, %ebx
-               	xorl	%ecx, %ecx
                	cmpl	$0x1, %eax
-               	cmoveq	%rcx, %rbx
+               	setne	%bl
+               	movzbq	%bl, %rbx
                	movq	%rbp, %rdi
                	movl	$0x1, %esi
                	movl	$0x4, %edx

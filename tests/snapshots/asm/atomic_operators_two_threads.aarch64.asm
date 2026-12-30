@@ -116,9 +116,8 @@ Disassembly of section .text:
                	ldp	x2, x4, [sp, #0x98]
                	add	x5, x2, #0x1
                	cmn	x2, #0x1
-               	cset	x2, eq
-               	add	x4, x4, #0x1
-               	add	x2, x4, x2
+               	add	x2, x4, #0x1
+               	cinc	x2, x2, eq
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x1]
                	stp	x5, x2, [sp, #0x60]

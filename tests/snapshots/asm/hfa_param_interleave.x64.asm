@@ -26,30 +26,12 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	subq	$0x28, %rsp
-               	leaq	(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movq	(%rcx), %r10
-               	movq	%r10, (%rax)
-               	leaq	0x8(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movq	(%rcx), %r10
-               	movq	%r10, (%rax)
-               	leaq	0x10(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movq	(%rcx), %r10
-               	movq	%r10, (%rax)
-               	movss	(%rsp), %xmm0
-               	movss	0x4(%rsp), %xmm1
-               	addss	%xmm1, %xmm0
-               	movss	0x8(%rsp), %xmm1
-               	addss	%xmm1, %xmm0
-               	movss	0xc(%rsp), %xmm1
-               	addss	%xmm1, %xmm0
-               	movss	0x10(%rsp), %xmm1
-               	addss	%xmm1, %xmm0
-               	movss	0x14(%rsp), %xmm1
-               	addss	%xmm1, %xmm0
+               	movss	<rip>, %xmm0
+               	vaddss	<rip>, %xmm0, %xmm0
+               	vaddss	<rip>, %xmm0, %xmm0
+               	vaddss	<rip>, %xmm0, %xmm0
+               	vaddss	<rip>, %xmm0, %xmm0
+               	vaddss	<rip>, %xmm0, %xmm0
                	vaddss	<rip>, %xmm0, %xmm0
                	vaddss	<rip>, %xmm0, %xmm0
                	vaddss	<rip>, %xmm0, %xmm0
@@ -58,8 +40,6 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	movl	$0x1, %eax
-               	addq	$0x28, %rsp
                	retq
                	xorl	%eax, %eax
-               	addq	$0x28, %rsp
                	retq

@@ -224,21 +224,21 @@ Disassembly of section .text:
                	add	sp, sp, #0x70
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, #0x1                // =1
-               	mov	x1, #0x2                // =2
-               	mov	x2, #0x3                // =3
-               	mov	x3, #0x4                // =4
-               	mov	x4, #0x5                // =5
-               	mov	x5, #0x6                // =6
-               	mov	x6, #0x7                // =7
-               	mov	x7, #0x8                // =8
-               	stp	x0, x1, [sp, #0x30]
-               	stp	x2, x3, [sp, #0x40]
-               	stp	x4, x5, [sp, #0x50]
-               	stp	x6, x7, [sp, #0x60]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
                	add	x0, sp, #0x30
-               	mov	x1, #0x9                // =9
+               	ldp	x16, x17, [x1]
+               	stp	x16, x17, [x0]
+               	ldp	x16, x17, [x1, #0x10]
+               	stp	x16, x17, [x0, #0x10]
                	add	x2, sp, #0x50
+               	ldp	x16, x17, [x3]
+               	stp	x16, x17, [x2]
+               	ldp	x16, x17, [x3, #0x10]
+               	stp	x16, x17, [x2, #0x10]
+               	mov	x1, #0x9                // =9
                	add	x8, sp, #0x10
                	bl	<addr>
                	ldp	x0, x1, [sp, #0x10]

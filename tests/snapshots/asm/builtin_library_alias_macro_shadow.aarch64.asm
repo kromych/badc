@@ -70,18 +70,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	adrp	x0, <addr>
-               	add	x0, x0, <lo12>
-               	mov	x2, #0x5                // =5
-               	bl	<addr>
-               	sxtw	x0, w0
-               	cbz	x0, <addr>
-               	mov	x0, #0xa                // =10
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	adrp	x0, <addr>
-               	add	x0, x0, <lo12>
+               	mov	x0, x1
                	mov	x1, #0x65               // =101
                	mov	x2, #0x5                // =5
                	bl	<addr>

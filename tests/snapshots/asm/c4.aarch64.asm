@@ -668,10 +668,9 @@ Disassembly of section .text:
                	bl	<addr>
                	adrp	x22, <page>
                	ldr	x0, [x22, #0x38]
-               	ldr	x1, [x0]
-               	cmp	x1, #0xa
-               	b.eq	<addr>
                	ldr	x0, [x0]
+               	cmp	x0, #0xa
+               	b.eq	<addr>
                	cmp	x0, #0x9
                	b.ne	<addr>
                	ldr	x0, [x22, #0x38]
@@ -1232,7 +1231,6 @@ Disassembly of section .text:
                	str	x1, [x0]
                	bl	<addr>
                	b	<addr>
-               	ldr	x2, [x0]
                	cmp	x2, #0x9
                	b.ne	<addr>
                	mov	x2, #0xd                // =13
@@ -1532,8 +1530,7 @@ Disassembly of section .text:
                	b.ne	<addr>
                	ldr	x0, [x21, #0x58]
                	cmp	x0, #0x8a
-               	mov	x16, #0x1               // =1
-               	csel	x20, x16, xzr, eq
+               	cset	x20, eq
                	bl	<addr>
                	ldr	x0, [x21, #0x58]
                	cmp	x0, #0x9f
@@ -1590,10 +1587,9 @@ Disassembly of section .text:
                	bl	<addr>
                	adrp	x0, <page>
                	ldr	x1, [x0, #0x38]
-               	ldr	x2, [x1]
-               	cmp	x2, #0xa
-               	b.eq	<addr>
                	ldr	x1, [x1]
+               	cmp	x1, #0xa
+               	b.eq	<addr>
                	cmp	x1, #0x9
                	b.ne	<addr>
                	ldr	x1, [x0, #0x38]
@@ -1771,7 +1767,6 @@ Disassembly of section .text:
                	csel	x1, x16, x17, ne
                	str	x1, [x0]
                	b	<addr>
-               	ldr	x2, [x0]
                	cmp	x2, #0x9
                	b.ne	<addr>
                	mov	x2, #0xd                // =13
@@ -2571,8 +2566,7 @@ Disassembly of section .text:
                	b.ne	<addr>
                	ldr	x0, [x21, #0x58]
                	cmp	x0, #0x8a
-               	mov	x16, #0x1               // =1
-               	csel	x22, x16, xzr, eq
+               	cset	x22, eq
                	bl	<addr>
                	ldr	x0, [x21, #0x58]
                	cmp	x0, #0x3b

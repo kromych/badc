@@ -98,8 +98,7 @@ Disassembly of section .text:
                	tbz	w0, #0x0, <addr>
                	add	x0, x0, #0x1
                	cmp	x0, #0x0
-               	cset	x1, eq
-               	add	x3, x3, x1
+               	cinc	x3, x3, eq
                	stp	x3, x0, [sp, #0x28]
                	mov	x1, #0xfffffffc         // =4294967292
                	str	x1, [sp, #0x38]
@@ -143,8 +142,7 @@ Disassembly of section .text:
                	tbz	w0, #0x0, <addr>
                	add	x0, x0, #0x1
                	cmp	x0, #0x0
-               	cset	x1, eq
-               	add	x2, x2, x1
+               	cinc	x2, x2, eq
                	stp	x2, x0, [sp, #0x28]
                	mov	x1, #0xfffffffc         // =4294967292
                	str	x1, [sp, #0x38]
@@ -158,36 +156,35 @@ Disassembly of section .text:
                	add	x0, x0, <lo12>
                	add	x8, sp, #0x10
                	bl	<addr>
-               	mov	x1, #0x4                // =4
+               	mov	x2, #0x4                // =4
                	mov	x0, #0x0                // =0
-               	mov	x2, x0
+               	mov	x1, x0
                	mov	x3, x0
-               	lsl	x2, x2, #1
-               	orr	x2, x2, x0, lsr #63
+               	lsl	x1, x1, #1
+               	orr	x1, x1, x0, lsr #63
                	lsl	x0, x0, #1
                	orr	x5, x0, #0x1
-               	sub	x6, x1, #0x3
-               	cmp	w1, #0x3
+               	sub	x6, x2, #0x3
+               	cmp	w2, #0x3
                	csel	x0, x5, x0, hs
-               	csel	x1, x6, x1, hs
-               	lsl	x1, x1, #1
+               	csel	x2, x6, x2, hs
+               	lsl	x2, x2, #1
                	add	x3, x3, #0x1
                	cmp	w3, #0x71
                	b.lt	<addr>
-               	cmp	w1, #0x3
+               	cmp	w2, #0x3
                	b.lo	<addr>
-               	cbnz	w1, <addr>
+               	cbnz	w2, <addr>
                	tbz	w0, #0x0, <addr>
                	add	x0, x0, #0x1
                	cmp	x0, #0x0
-               	cset	x1, eq
-               	add	x2, x2, x1
-               	stp	x2, x0, [sp, #0x28]
-               	mov	x1, #0xfffffffe         // =4294967294
-               	str	x1, [sp, #0x38]
-               	ldp	x1, x3, [sp, #0x10]
+               	cinc	x1, x1, eq
+               	stp	x1, x0, [sp, #0x28]
+               	mov	x2, #0xfffffffe         // =4294967294
+               	str	x2, [sp, #0x38]
+               	ldp	x2, x3, [sp, #0x10]
                	ldr	w4, [sp, #0x20]
-               	cmp	x1, x2
+               	cmp	x2, x1
                	b.ne	<addr>
                	cmp	x3, x0
                	b.ne	<addr>
@@ -223,8 +220,7 @@ Disassembly of section .text:
                	tbz	w0, #0x0, <addr>
                	add	x0, x0, #0x1
                	cmp	x0, #0x0
-               	cset	x2, eq
-               	add	x1, x1, x2
+               	cinc	x1, x1, eq
                	stp	x1, x0, [sp, #0x28]
                	mov	x2, #0xfffffffc         // =4294967292
                	str	x2, [sp, #0x38]
@@ -321,31 +317,30 @@ Disassembly of section .text:
                	add	sp, sp, #0x40
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, #0x8                // =8
+               	mov	x2, #0x8                // =8
                	mov	x1, #0x0                // =0
-               	mov	x2, x1
+               	mov	x0, x1
                	mov	x3, x1
-               	lsl	x2, x2, #1
-               	orr	x2, x2, x1, lsr #63
+               	lsl	x0, x0, #1
+               	orr	x0, x0, x1, lsr #63
                	lsl	x1, x1, #1
                	orr	x5, x1, #0x1
-               	sub	x6, x0, #0x5
-               	cmp	w0, #0x5
+               	sub	x6, x2, #0x5
+               	cmp	w2, #0x5
                	csel	x1, x5, x1, hs
-               	csel	x0, x6, x0, hs
-               	lsl	x0, x0, #1
+               	csel	x2, x6, x2, hs
+               	lsl	x2, x2, #1
                	add	x3, x3, #0x1
                	cmp	w3, #0x35
                	b.lt	<addr>
-               	cmp	w0, #0x5
+               	cmp	w2, #0x5
                	b.lo	<addr>
-               	cbnz	w0, <addr>
+               	cbnz	w2, <addr>
                	tbz	w1, #0x0, <addr>
                	add	x1, x1, #0x1
                	cmp	x1, #0x0
-               	cset	x0, eq
-               	add	x2, x2, x0
-               	stp	x2, x1, [sp, #0x28]
+               	cinc	x0, x0, eq
+               	stp	x0, x1, [sp, #0x28]
                	mov	x0, #0xfffffffc         // =4294967292
                	str	x0, [sp, #0x38]
                	str	x1, [sp, #0x8]
@@ -416,8 +411,7 @@ Disassembly of section .text:
                	tbz	w0, #0x0, <addr>
                	add	x0, x0, #0x1
                	cmp	x0, #0x0
-               	cset	x2, eq
-               	add	x1, x1, x2
+               	cinc	x1, x1, eq
                	stp	x1, x0, [sp, #0x28]
                	mov	x2, #0xfffffffc         // =4294967292
                	str	x2, [sp, #0x38]
@@ -456,8 +450,7 @@ Disassembly of section .text:
                	tbz	w0, #0x0, <addr>
                	add	x0, x0, #0x1
                	cmp	x0, #0x0
-               	cset	x2, eq
-               	add	x1, x1, x2
+               	cinc	x1, x1, eq
                	stp	x1, x0, [sp, #0x28]
                	mov	x2, #0xffffffff         // =4294967295
                	str	x2, [sp, #0x38]

@@ -35,14 +35,12 @@ Disassembly of section .text:
                	movq	$0x0, (%rsp)
                	leaq	(%rsp), %rax
                	movq	%rax, <rip> # <addr>
-               	movl	$0x1, %ecx
-               	movb	%cl, (%rsp)
+               	movb	$0x1, (%rsp)
                	movb	$0x2, 0xfff(%rsp)
                	andl	$0xfff, %eax            # imm = 0xFFF
-               	xorl	%edx, %edx
                	testl	%eax, %eax
-               	movq	%rcx, %rax
-               	cmovneq	%rdx, %rax
+               	sete	%al
+               	movzbq	%al, %rax
                	leave
                	retq
 
@@ -59,15 +57,13 @@ Disassembly of section .text:
                	movq	$0x0, (%rsp)
                	leaq	(%rsp), %rax
                	movq	%rax, <rip> # <addr>
-               	movl	$0x1, %ecx
-               	movb	%cl, (%rsp)
+               	movb	$0x1, (%rsp)
                	movb	$0x2, 0x1000(%rsp)
                	movb	$0x3, 0x2327(%rsp)
                	andl	$0x3f, %eax
-               	xorl	%edx, %edx
                	testl	%eax, %eax
-               	movq	%rcx, %rax
-               	cmovneq	%rdx, %rax
+               	sete	%al
+               	movzbq	%al, %rax
                	leave
                	retq
 

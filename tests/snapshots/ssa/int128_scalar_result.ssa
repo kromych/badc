@@ -27,7 +27,7 @@ fn ent_pc=1 n_params=1 variadic=true locals=3
     terminator Return(v9)
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=main
-fn ent_pc=2 n_params=0 variadic=false locals=2
+fn ent_pc=2 n_params=0 variadic=false locals=0
   spill_count=0 gpr_used=[3, 5, 14, 15] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -601,10 +601,10 @@ fn ent_pc=2 n_params=0 variadic=false locals=2
     v529 Imm(0)                                           -> -
     v530 Imm(0)                                           -> -
     v531 Imm(0)                                           -> -
-    v532 LocalAddr(-2)                                    -> x0
-    v533 ImmData(8)                                       -> x2
-    v534 Mcpy { dst=v532, src=v533, size=16, align=8 }    -> -
-    v535 LocalAddr(-2)                                    -> -
+    v532 ImmData(8)                                       -> -
+    v533 ImmData(8)                                       -> -
+    v534 ImmData(8)                                       -> -
+    v535 ImmData(8)                                       -> -
     v536 Imm(0)                                           -> -
     v537 Imm(0)                                           -> -
     v538 Imm(0)                                           -> -
@@ -623,7 +623,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=2
     v551 Imm(20)                                          -> -
     v552 Imm(0)                                           -> -
     v553 Imm(0)                                           -> -
-    v554 LocalAddr(-2)                                    -> -
+    v554 ImmData(8)                                       -> x0
     v555 Imm(0)                                           -> -
     v556 Imm(0)                                           -> -
     v557 Imm(0)                                           -> -
@@ -652,8 +652,8 @@ fn ent_pc=2 n_params=0 variadic=false locals=2
     v580 BinopI { op=add, lhs=v579, rhs_imm=1 }           -> -
     v581 Extend { value=v580, kind=I32, nsw }             -> -
     v582 BinopI { op=shl, lhs=v580, rhs_imm=2 }           -> -
-    v583 Binop { op=add, lhs=v532, rhs=v582 }             -> -
-    v584 LoadIndexed { base=v532, index=v579, scale=4, disp=4, kind=I32 } -> x0
+    v583 Binop { op=add, lhs=v554, rhs=v582 }             -> -
+    v584 LoadIndexed { base=v554, index=v579, scale=4, disp=4, kind=I32 } -> x0
     v585 BinopI { op=ne, lhs=v584, rhs_imm=30 }           -> x0 [cmp32]
     v586 Imm(0)                                           -> -
     v587 Imm(0)                                           -> -

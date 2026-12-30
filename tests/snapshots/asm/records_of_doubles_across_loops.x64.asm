@@ -133,50 +133,23 @@ Disassembly of section .text:
                	retq
 
 <keeps>:
-               	subq	$0x38, %rsp
-               	leaq	(%rsp), %rax
-               	movups	(%rdi), %xmm14
-               	movups	%xmm14, (%rax)
-               	movups	0x10(%rdi), %xmm14
-               	movups	%xmm14, 0x10(%rax)
-               	movq	(%rdi), %rax
-               	movq	0x8(%rdi), %rcx
-               	movq	0x10(%rdi), %rdx
-               	movq	0x18(%rdi), %rsi
-               	movq	%rax, (%rsp)
-               	movq	%rcx, 0x8(%rsp)
-               	movq	%rdx, 0x10(%rsp)
-               	movq	%rsi, 0x18(%rsp)
-               	movq	%rdi, %rsi
-               	leaq	(%rsp), %rdi
-               	movl	$0x20, %edx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	xorl	%ecx, %ecx
-               	testq	%rax, %rax
-               	jne	<addr>
-               	movsd	0x8(%rsp), %xmm0
-               	movq	%xmm0, %rax
+               	movq	0x8(%rdi), %rax
+               	movq	0x10(%rdi), %rcx
+               	xorl	%edx, %edx
                	shrq	$0x3f, %rax
                	testl	%eax, %eax
                	setne	%al
                	movzbq	%al, %rax
-               	testq	%rax, %rax
-               	je	<addr>
-               	movsd	0x10(%rsp), %xmm0
-               	movq	%xmm0, %rax
                	movabsq	$0x7fffffffffffffff, %r11 # imm = 0x7FFFFFFFFFFFFFFF
-               	andq	%r11, %rax
+               	andq	%r11, %rcx
                	movabsq	$0x7ff0000000000000, %r11 # imm = 0x7FF0000000000000
-               	movq	%rax, %rcx
-               	cmpq	%r11, %rax
+               	cmpq	%r11, %rcx
                	seta	%cl
                	movzbq	%cl, %rcx
-               	movq	%rcx, %rax
-               	addq	$0x38, %rsp
+               	testq	%rax, %rax
+               	movq	%rdx, %rax
+               	cmovneq	%rcx, %rax
                	retq
-               	movq	%rcx, %rax
-               	jmp	<addr>
 
 <main>:
                	subq	$0x48, %rsp
@@ -277,10 +250,6 @@ Disassembly of section .text:
                	ucomisd	<rip>, %xmm0 # <addr>
                	jp	<addr>
                	je	<addr>
-               	movsd	<rip>, %xmm0 # <addr>
-               	leaq	<rip>, %rdi # <addr>
-               	movl	$0x3, %esi
-               	callq	<addr>
                	leaq	<rip>, %rdi # <addr>
                	movb	$0x1, %al
                	callq	<addr>

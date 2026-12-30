@@ -206,7 +206,6 @@ Disassembly of section .text:
                	negq	%r14
                	testl	%eax, %eax
                	cmovgeq	%rax, %r14
-               	movl	0x14(%r15), %eax
                	cmpl	$-0x4, %eax
                	jne	<addr>
                	movss	0x40(%rsp), %xmm0

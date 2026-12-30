@@ -217,38 +217,37 @@ Disassembly of section .text:
                	tbl	v1.16b, { v1.16b }, v2.16b
                	eor	v0.16b, v0.16b, v1.16b
                	mov	x5, #0x0                // =0
-               	add	x8, sp, #0x50
+               	add	x7, sp, #0x50
                	mov	x1, x5
                	and	x3, x1, #0xc
                	and	x4, x1, #0x3
                	add	x6, x3, x4
                	ldrb	w6, [x2, x6]
                	tst	x6, #0x80
-               	csel	x7, x0, x5, ne
-               	eor	x6, x7, x6, lsl #1
-               	and	x9, x6, #0xff
+               	csel	x8, x0, x5, ne
+               	eor	x6, x8, x6, lsl #1
+               	and	x8, x6, #0xff
                	add	x6, x4, #0x1
                	and	x6, x6, #0x3
                	add	x6, x3, x6
-               	ldrb	w7, [x2, x6]
-               	tst	x7, #0x80
-               	csel	x10, x0, x5, ne
-               	eor	x7, x10, x7, lsl #1
-               	and	x7, x7, #0xff
-               	eor	x7, x9, x7
                	ldrb	w6, [x2, x6]
-               	eor	x6, x7, x6
-               	add	x7, x4, #0x2
-               	and	x7, x7, #0x3
-               	add	x7, x3, x7
-               	ldrb	w7, [x2, x7]
-               	eor	x6, x6, x7
+               	tst	x6, #0x80
+               	csel	x9, x0, x5, ne
+               	eor	x9, x9, x6, lsl #1
+               	and	x9, x9, #0xff
+               	eor	x8, x8, x9
+               	eor	x6, x8, x6
+               	add	x8, x4, #0x2
+               	and	x8, x8, #0x3
+               	add	x8, x3, x8
+               	ldrb	w8, [x2, x8]
+               	eor	x6, x6, x8
                	add	x4, x4, #0x3
                	and	x4, x4, #0x3
                	add	x3, x3, x4
                	ldrb	w3, [x2, x3]
                	eor	x3, x6, x3
-               	strb	w3, [x8, x1]
+               	strb	w3, [x7, x1]
                	add	x1, x1, #0x1
                	cmp	w1, #0x10
                	b.lt	<addr>

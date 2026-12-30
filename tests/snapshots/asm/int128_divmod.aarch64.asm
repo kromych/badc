@@ -319,8 +319,7 @@ Disassembly of section .text:
                	ldr	x1, [x2, #0x20]
                	mul	x12, x0, x1
                	umulh	x0, x0, x1
-               	madd	x16, x5, x1, x0
-               	str	x16, [sp, #0x8]
+               	madd	x13, x5, x1, x0
                	ldr	x4, [x2, #0x20]
                	cbz	x7, <addr>
                	cmp	x7, x4
@@ -338,19 +337,21 @@ Disassembly of section .text:
                	orr	x6, x1, x6
                	lsl	x0, x11, x0
                	lsr	x10, x0, #32
-               	mov	w13, w0
+               	mov	w14, w0
                	udiv	x0, x6, x2
                	msub	x1, x0, x2, x6
-               	lsr	x14, x0, #32
-               	cbnz	x14, <addr>
-               	mul	x14, x0, x8
-               	orr	x15, x10, x1, lsl #32
-               	cmp	x14, x15
+               	lsr	x15, x0, #32
+               	cbnz	x15, <addr>
+               	mul	x15, x0, x8
+               	orr	x16, x10, x1, lsl #32
+               	str	x16, [sp, #0x8]
+               	mov	x17, x16
+               	cmp	x15, x17
                	b.ls	<addr>
                	sub	x0, x0, #0x1
                	add	x1, x1, x2
-               	lsr	x14, x1, #32
-               	cbz	x14, <addr>
+               	lsr	x15, x1, #32
+               	cbz	x15, <addr>
                	orr	x1, x10, x6, lsl #32
                	msub	x5, x0, x5, x1
                	udiv	x1, x5, x2
@@ -358,7 +359,7 @@ Disassembly of section .text:
                	lsr	x6, x1, #32
                	cbnz	x6, <addr>
                	mul	x6, x1, x8
-               	orr	x10, x13, x5, lsl #32
+               	orr	x10, x14, x5, lsl #32
                	cmp	x6, x10
                	b.ls	<addr>
                	sub	x1, x1, #0x1
@@ -369,9 +370,7 @@ Disassembly of section .text:
                	msub	x0, x1, x4, x11
                	add	x0, x12, x0
                	cmp	x0, x12
-               	cset	x1, lo
-               	ldr	x16, [sp, #0x8]
-               	add	x1, x16, x1
+               	cinc	x1, x13, lo
                	eor	x0, x11, x0
                	eor	x1, x7, x1
                	orr	x0, x0, x1

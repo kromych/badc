@@ -326,7 +326,7 @@ fn ent_pc=5 n_params=3 variadic=false locals=2
     terminator Return(v37)
 ; --- SSA dump (ok=true) ent_pc=6 ---
 ; name=main
-fn ent_pc=6 n_params=0 variadic=false locals=41
+fn ent_pc=6 n_params=0 variadic=false locals=38
   spill_count=0 gpr_used=[3, 5] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -433,20 +433,20 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     v51  BinopI { op=lt, lhs=v49, rhs_imm=300 }           -> x1 [cmp32]
     terminator Bz { cond=v51, target=b10, fall=b8 }
   block 10  start_pc=0
-    v92  LocalAddr(-41)                                   -> x0
-    v93  ImmData(8)                                       -> x1
-    v94  Mcpy { dst=v92, src=v93, size=24, align=8 }      -> -
+    v92  ImmData(8)                                       -> -
+    v93  ImmData(8)                                       -> -
+    v94  ImmData(8)                                       -> -
     v95  Imm(0)                                           -> x3
     v96  Imm(0)                                           -> -
     terminator Jmp(b17)
   block 11  start_pc=0
-    v100 LocalAddr(-41)                                   -> x0
+    v100 ImmData(8)                                       -> x0
     v101 Extend { value=v97, kind=I32 }                   -> -
     v102 LoadIndexed { base=v100, index=v97, scale=8, kind=I64 } -> x7
     v103 LocalAddr(-38)                                   -> -
     v104 Imm(300)                                         -> -
     v105 Call { target_pc=0, args=[v102, v103, v104], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x5
-    v106 LocalAddr(-41)                                   -> x0
+    v106 ImmData(8)                                       -> x0
     v107 Extend { value=v97, kind=I32 }                   -> -
     v108 LoadIndexed { base=v106, index=v97, scale=8, kind=I64 } -> x7
     v109 LocalAddr(-38)                                   -> -
@@ -455,13 +455,13 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     v112 Binop { op=ne, lhs=v105, rhs=v111 }              -> x0 [cmp32]
     terminator Bz { cond=v112, target=b12, fall=b23 }
   block 12  start_pc=0
-    v123 LocalAddr(-41)                                   -> x0
+    v123 ImmData(8)                                       -> x0
     v124 Extend { value=v97, kind=I32 }                   -> -
     v125 LoadIndexed { base=v123, index=v97, scale=8, kind=I64 } -> x7
     v126 LocalAddr(-38)                                   -> -
     v127 Imm(0)                                           -> -
     v128 Call { target_pc=0, args=[v125, v126, v127], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x5
-    v129 LocalAddr(-41)                                   -> x0
+    v129 ImmData(8)                                       -> x0
     v130 Extend { value=v97, kind=I32 }                   -> -
     v131 LoadIndexed { base=v129, index=v97, scale=8, kind=I64 } -> x7
     v132 LocalAddr(-38)                                   -> -
@@ -470,14 +470,14 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     v135 Binop { op=ne, lhs=v128, rhs=v134 }              -> x0 [cmp32]
     terminator Bz { cond=v135, target=b13, fall=b22 }
   block 13  start_pc=0
-    v143 LocalAddr(-41)                                   -> x0
+    v143 ImmData(8)                                       -> x0
     v144 Extend { value=v97, kind=I32 }                   -> -
     v145 LoadIndexed { base=v143, index=v97, scale=8, kind=I64 } -> x7
     v146 LocalAddr(-38)                                   -> -
     v147 Imm(300)                                         -> -
     v148 Call { target_pc=2, args=[v145, v146, v147], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x5
     v149 Extend { value=v148, kind=I32 }                  -> -
-    v150 LocalAddr(-41)                                   -> x0
+    v150 ImmData(8)                                       -> x0
     v151 Extend { value=v97, kind=I32 }                   -> -
     v152 LoadIndexed { base=v150, index=v97, scale=8, kind=I64 } -> x7
     v153 LocalAddr(-38)                                   -> -
@@ -487,14 +487,14 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     v157 Binop { op=ne, lhs=v148, rhs=v155 }              -> x0 [cmp32]
     terminator Bz { cond=v157, target=b14, fall=b21 }
   block 14  start_pc=0
-    v165 LocalAddr(-41)                                   -> x0
+    v165 ImmData(8)                                       -> x0
     v166 Extend { value=v97, kind=I32 }                   -> -
     v167 LoadIndexed { base=v165, index=v97, scale=8, kind=I64 } -> x7
     v168 LocalAddr(-38)                                   -> -
     v169 Imm(0)                                           -> -
     v170 Call { target_pc=2, args=[v167, v168, v169], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x5
     v171 Extend { value=v170, kind=I32 }                  -> -
-    v172 LocalAddr(-41)                                   -> x0
+    v172 ImmData(8)                                       -> x0
     v173 Extend { value=v97, kind=I32 }                   -> -
     v174 LoadIndexed { base=v172, index=v97, scale=8, kind=I64 } -> x7
     v175 LocalAddr(-38)                                   -> -
@@ -504,13 +504,13 @@ fn ent_pc=6 n_params=0 variadic=false locals=41
     v179 Binop { op=ne, lhs=v170, rhs=v177 }              -> x0 [cmp32]
     terminator Bz { cond=v179, target=b15, fall=b20 }
   block 15  start_pc=0
-    v187 LocalAddr(-41)                                   -> x0
+    v187 ImmData(8)                                       -> x0
     v188 Extend { value=v97, kind=I32 }                   -> -
     v189 LoadIndexed { base=v187, index=v97, scale=8, kind=I64 } -> x7
     v190 LocalAddr(-38)                                   -> -
     v191 Imm(300)                                         -> -
     v192 Call { target_pc=4, args=[v189, v190, v191], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x5
-    v193 LocalAddr(-41)                                   -> x0
+    v193 ImmData(8)                                       -> x0
     v194 Extend { value=v97, kind=I32 }                   -> -
     v195 LoadIndexed { base=v193, index=v97, scale=8, kind=I64 } -> x7
     v196 LocalAddr(-38)                                   -> -

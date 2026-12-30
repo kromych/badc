@@ -75,8 +75,7 @@ Disassembly of section .text:
                	ldr	d0, [x4]
                	ldr	d1, [x3, x0, lsl #3]
                	fcmp	d0, d1
-               	cset	x4, ne
-               	add	x1, x1, x4
+               	cinc	x1, x1, ne
                	add	x0, x0, #0x1
                	ldrsw	x4, [x29, #0x10]
                	cmp	w0, w4

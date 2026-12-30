@@ -19,8 +19,7 @@ Disassembly of section .text:
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
                	cmp	x2, x3
-               	mov	x16, #0x1               // =1
-               	csel	x2, x16, xzr, lt
+               	cset	x2, lt
                	ldr	x3, [x0, #0x10]
                	ldr	x4, [x1, #0x18]
                	add	x5, x2, #0x64

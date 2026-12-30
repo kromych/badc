@@ -6,45 +6,44 @@ fn ent_pc=1 n_params=0 variadic=false locals=1
     v0   AllocaInit(0)                                    -> -
     v1   Imm(0)                                           -> -
     v2   Imm(0)                                           -> -
-    v3   Imm(1101529088)                                  -> -
+    v3   Imm(0)                                           -> -
     v4   Imm(0)                                           -> -
     v5   Imm(0)                                           -> -
-    v6   Imm(0)                                           -> -
+    v6   Imm(1101529088)                                  -> -
     v7   Imm(1101529088)                                  -> -
-    v8   Imm(1101529088)                                  -> -
-    v9   Imm(0)                                           -> -
-    v10  StoreLocal { off=-1, value=v8, kind=I32 }        -> -
+    v8   Imm(0)                                           -> -
+    v9   StoreLocal { off=-1, value=v7, kind=I32 }        -> -
+    v10  Imm(0)                                           -> -
     v11  Imm(0)                                           -> -
-    v12  Imm(0)                                           -> -
-    v13  LoadLocal { off=-1, kind=F32 }                   -> d0 [f32]
-    v14  Imm(0)                                           -> -
-    v15  LoadLocal { off=-1, kind=F32 }                   -> - [f32]
-    v16  Binop { op=fadd, lhs=v13, rhs=v13 }              -> d0 [f32]
-    v17  StoreLocal { off=-1, value=v16, kind=F32 }       -> -
-    v18  Imm(0)                                           -> -
-    v19  LoadLocal { off=-1, kind=I32 }                   -> x0
-    v20  Extend { value=v19, kind=I32 }                   -> -
-    v21  Extend { value=v19, kind=I32 }                   -> -
-    v22  Imm(0)                                           -> -
-    v23  Extend { value=v19, kind=I32 }                   -> -
-    v24  StoreLocal { off=-1, value=v19, kind=I32 }       -> -
-    v25  Imm(0)                                           -> -
-    v26  LoadLocal { off=-1, kind=F32 }                   -> - [f32]
-    v27  Imm(1109917696)                                  -> - [f32]
-    v28  Binop { op=feq, lhs=v26, rhs=v27 }               -> -
-    v29  Imm(42)                                          -> x0
-    v30  Imm(0)                                           -> x1
-    v31  LoadLocal { off=-1, kind=F32 }                   -> d0 [f32]
-    v32  Binop { op=feq, lhs=v31, rhs=v27 }               -> x2
-    v33  Select { cond=v32, a=v29, b=v30, kind=I64 }      -> x0
+    v12  LoadLocal { off=-1, kind=F32 }                   -> d0 [f32]
+    v13  Imm(0)                                           -> -
+    v14  LoadLocal { off=-1, kind=F32 }                   -> - [f32]
+    v15  Binop { op=fadd, lhs=v12, rhs=v12 }              -> d0 [f32]
+    v16  StoreLocal { off=-1, value=v15, kind=F32 }       -> -
+    v17  Imm(0)                                           -> -
+    v18  LoadLocal { off=-1, kind=I32 }                   -> x0
+    v19  Extend { value=v18, kind=I32 }                   -> -
+    v20  Extend { value=v18, kind=I32 }                   -> -
+    v21  Imm(0)                                           -> -
+    v22  Extend { value=v18, kind=I32 }                   -> -
+    v23  StoreLocal { off=-1, value=v18, kind=I32 }       -> -
+    v24  Imm(0)                                           -> -
+    v25  LoadLocal { off=-1, kind=F32 }                   -> - [f32]
+    v26  Imm(1109917696)                                  -> - [f32]
+    v27  Binop { op=feq, lhs=v25, rhs=v26 }               -> -
+    v28  Imm(42)                                          -> x0
+    v29  Imm(0)                                           -> x1
+    v30  LoadLocal { off=-1, kind=F32 }                   -> d0 [f32]
+    v31  Binop { op=feq, lhs=v30, rhs=v26 }               -> x2
+    v32  Select { cond=v31, a=v28, b=v29, kind=I64 }      -> x0
     terminator Jmp(b1)
   block 1  start_pc=0
-    v38  Copy { value=v33, fp=false }                     -> -
-    v39  Imm(0)                                           -> -
-    v40  Extend { value=v33, kind=I32 }                   -> -
+    v37  Copy { value=v32, fp=false }                     -> -
+    v38  Imm(0)                                           -> -
+    v39  Extend { value=v32, kind=I32 }                   -> -
+    v40  Imm(0)                                           -> -
     v41  Imm(0)                                           -> -
-    v42  Imm(0)                                           -> -
-    terminator Return(v33)
+    terminator Return(v32)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

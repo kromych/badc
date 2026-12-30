@@ -353,15 +353,9 @@ Disassembly of section .text:
                	add	x0, x0, #0x10
                	cmp	x0, #0x110
                	b.ne	<addr>
-               	add	x0, sp, #0xae0
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x0]
-               	ldp	x16, x17, [x1, #0x10]
-               	stp	x16, x17, [x0, #0x10]
                	mov	x23, #0x0               // =0
-               	add	x0, sp, #0xae0
+               	adrp	x0, <page>
+               	add	x0, x0, <lo12>
                	ldrsw	x22, [x0, x23, lsl #2]
                	mov	x21, #0x11              // =17
                	mov	x20, #0xbabe            // =47806
@@ -600,15 +594,9 @@ Disassembly of section .text:
                	and	x2, x0, x7
                	add	x2, x2, #0xc8
                	b	<addr>
-               	add	x0, sp, #0x7a0
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x0]
-               	ldr	x16, [x1, #0x10]
-               	str	x16, [x0, #0x10]
                	mov	x23, #0x0               // =0
-               	add	x0, sp, #0x7a0
+               	adrp	x0, <page>
+               	add	x0, x0, <lo12>
                	ldrsw	x22, [x0, x23, lsl #2]
                	mov	x20, #0x0               // =0
                	mov	x21, #0x3e8             // =1000

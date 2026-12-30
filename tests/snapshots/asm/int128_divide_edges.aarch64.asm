@@ -1253,8 +1253,7 @@ Disassembly of section .text:
                	cbnz	x0, <addr>
                	add	x21, x22, #0x1
                	cmn	x22, #0x1
-               	cset	x0, eq
-               	add	x20, x23, x0
+               	cinc	x20, x23, eq
                	mov	x0, x21
                	mov	x3, x23
                	mov	x2, x22
@@ -2001,8 +2000,7 @@ Disassembly of section .text:
                	cbnz	x0, <addr>
                	cbz	x20, <addr>
                	cmn	x20, #0x1
-               	cset	x0, hs
-               	add	x1, x20, x0
+               	cinc	x1, x20, hs
                	cmn	x20, #0x1
                	csel	x6, x1, x20, hs
                	mov	x5, #0xffffffff         // =4294967295

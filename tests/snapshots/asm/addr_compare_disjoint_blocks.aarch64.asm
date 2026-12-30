@@ -33,8 +33,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	cmp	x1, x2
-               	mov	x16, #0x1               // =1
-               	csel	x0, x16, xzr, eq
+               	cset	x0, eq
                	cmp	x1, x2
                	cinc	x0, x0, eq
                	cmp	x1, x2

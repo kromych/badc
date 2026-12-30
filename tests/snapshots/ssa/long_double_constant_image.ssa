@@ -354,23 +354,21 @@ fn ent_pc=0 n_params=2 variadic=false locals=0
     v348 Imm(0)                                           -> -
     v349 Imm(0)                                           -> -
     v350 Imm(0)                                           -> -
-    terminator Jmp(b1)
-  block 1  start_pc=0
-    v357 Copy { value=v53, fp=false }                     -> -
+    v351 Copy { value=v53, fp=false }                     -> -
+    v352 Imm(0)                                           -> -
+    v353 Imm(0)                                           -> -
+    v354 Imm(0)                                           -> -
+    v355 Imm(0)                                           -> -
+    v356 Imm(0)                                           -> -
+    v357 Store { addr=v0, disp=0, value=v51, kind=I64 }   -> -
     v358 Imm(0)                                           -> -
-    v359 Imm(0)                                           -> -
-    v360 Imm(0)                                           -> -
-    v361 Imm(0)                                           -> -
+    v359 Store { addr=v0, disp=8, value=v26, kind=I64 }   -> -
+    v360 BinopI { op=and, lhs=v53, rhs_imm=4294967295 }   -> -
+    v361 BinopI { op=and, lhs=v53, rhs_imm=4294967295 }   -> x1
     v362 Imm(0)                                           -> -
-    v363 Store { addr=v0, disp=0, value=v51, kind=I64 }   -> -
+    v363 Store { addr=v0, disp=16, value=v361, kind=I64, align=4 } -> -
     v364 Imm(0)                                           -> -
-    v365 Store { addr=v0, disp=8, value=v26, kind=I64 }   -> -
-    v366 BinopI { op=and, lhs=v53, rhs_imm=4294967295 }   -> -
-    v367 BinopI { op=and, lhs=v53, rhs_imm=4294967295 }   -> x1
-    v368 Imm(0)                                           -> -
-    v369 Store { addr=v0, disp=16, value=v367, kind=I64, align=4 } -> -
-    v370 Imm(0)                                           -> -
-    v371 Imm(0)                                           -> -
+    v365 Imm(0)                                           -> -
     terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=main

@@ -218,11 +218,6 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x60
-               	add	x0, sp, #0x58
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	ldr	x16, [x1]
-               	str	x16, [x0]
                	add	x0, sp, #0x8
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
@@ -248,7 +243,8 @@ Disassembly of section .text:
                	fmov	s1, #2.00000000
                	stp	s0, s1, [sp]
                	fmov	d1, #0.50000000
-               	ldr	d0, [sp, #0x58]
+               	adrp	x0, <page>
+               	ldr	d0, [x0]
                	bl	<addr>
                	fmov	d3, #0.50000000
                	fcmp	d0, d3

@@ -56,78 +56,75 @@ fn ent_pc=2 n_params=1 variadic=false locals=1
     v10  StoreLocal { off=-1, value=v9, kind=I32 }        -> -
     v11  Imm(0)                                           -> -
     v12  Imm(0)                                           -> -
-    v13  Imm(2)                                           -> -
+    v13  Imm(0)                                           -> -
     v14  Imm(0)                                           -> -
     v15  Imm(0)                                           -> -
-    v16  Imm(0)                                           -> -
+    v16  Imm(8)                                           -> -
     v17  Imm(8)                                           -> -
-    v18  Imm(0)                                           -> -
-    v19  Imm(0)                                           -> -
+    v18  Imm(2)                                           -> -
+    v19  Imm(2)                                           -> -
     v20  Imm(2)                                           -> -
     v21  Imm(2)                                           -> -
     v22  Imm(2)                                           -> -
-    v23  Imm(2)                                           -> -
+    v23  Imm(0)                                           -> -
     v24  Imm(0)                                           -> -
     v25  Imm(0)                                           -> -
-    v26  Imm(0)                                           -> -
-    v27  LocalAddr(-1)                                    -> -
-    v28  Call { target_pc=0, args=[v27], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v29  Imm(0)                                           -> -
+    v26  LocalAddr(-1)                                    -> -
+    v27  Call { target_pc=0, args=[v26], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v28  Imm(0)                                           -> -
+    v29  Imm(1)                                           -> -
     v30  Imm(1)                                           -> -
     v31  Imm(1)                                           -> -
-    v32  Imm(1)                                           -> -
-    v33  Imm(0)                                           -> -
+    v32  Imm(0)                                           -> -
+    v33  Imm(1)                                           -> -
     v34  Imm(1)                                           -> -
-    v35  Imm(1)                                           -> -
-    v36  StoreLocal { off=-1, value=v35, kind=I32 }       -> -
+    v35  StoreLocal { off=-1, value=v34, kind=I32 }       -> -
+    v36  Imm(0)                                           -> -
     v37  Imm(0)                                           -> -
     v38  Imm(0)                                           -> -
     v39  Imm(2)                                           -> -
     v40  Imm(0)                                           -> -
-    v41  Imm(2)                                           -> -
-    v42  Imm(0)                                           -> -
-    v43  Imm(8)                                           -> -
-    v44  Imm(0)                                           -> -
-    v45  Imm(0)                                           -> -
-    v46  Imm(2)                                           -> -
+    v41  Imm(8)                                           -> -
+    v42  Imm(8)                                           -> -
+    v43  Imm(2)                                           -> -
+    v44  Imm(2)                                           -> -
+    v45  Imm(4)                                           -> -
+    v46  Imm(4)                                           -> -
     v47  Imm(4)                                           -> -
-    v48  Imm(4)                                           -> -
-    v49  Imm(4)                                           -> -
-    v50  Imm(1)                                           -> -
-    v51  Imm(0)                                           -> -
-    v52  Imm(0)                                           -> -
-    v53  LocalAddr(-1)                                    -> -
-    v54  Call { target_pc=0, args=[v53], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v55  Imm(1)                                           -> -
+    v48  Imm(1)                                           -> -
+    v49  Imm(0)                                           -> -
+    v50  Imm(0)                                           -> -
+    v51  LocalAddr(-1)                                    -> -
+    v52  Call { target_pc=0, args=[v51], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v53  Imm(1)                                           -> -
+    v54  Imm(2)                                           -> -
+    v55  Imm(2)                                           -> -
     v56  Imm(2)                                           -> -
-    v57  Imm(2)                                           -> -
-    v58  Imm(2)                                           -> -
-    v59  Imm(0)                                           -> -
-    v60  Imm(1)                                           -> -
-    v61  Imm(2)                                           -> -
-    v62  StoreLocal { off=-1, value=v61, kind=I32 }       -> -
+    v57  Imm(0)                                           -> -
+    v58  Imm(1)                                           -> -
+    v59  Imm(2)                                           -> -
+    v60  StoreLocal { off=-1, value=v59, kind=I32 }       -> -
+    v61  Imm(0)                                           -> -
+    v62  Imm(0)                                           -> -
     v63  Imm(0)                                           -> -
-    v64  Imm(0)                                           -> -
-    v65  Imm(2)                                           -> -
-    v66  Imm(0)                                           -> -
-    v67  Imm(4)                                           -> -
-    v68  Imm(0)                                           -> -
-    v69  Imm(8)                                           -> -
-    v70  Imm(0)                                           -> -
-    v71  Imm(0)                                           -> -
-    v72  Imm(2)                                           -> -
-    v73  Imm(6)                                           -> -
-    v74  Imm(6)                                           -> -
-    v75  Imm(6)                                           -> -
-    v76  Imm(2)                                           -> -
-    v77  Imm(1)                                           -> -
-    v78  LocalAddr(-1)                                    -> -
-    v79  Call { target_pc=0, args=[v78], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v80  Imm(0)                                           -> -
-    v81  Imm(0)                                           -> -
-    v82  Imm(6)                                           -> -
-    v83  Imm(6)                                           -> x0
-    terminator Return(v83)
+    v64  Imm(4)                                           -> -
+    v65  Imm(0)                                           -> -
+    v66  Imm(8)                                           -> -
+    v67  Imm(8)                                           -> -
+    v68  Imm(2)                                           -> -
+    v69  Imm(2)                                           -> -
+    v70  Imm(6)                                           -> -
+    v71  Imm(6)                                           -> -
+    v72  Imm(6)                                           -> -
+    v73  Imm(2)                                           -> -
+    v74  Imm(1)                                           -> -
+    v75  LocalAddr(-1)                                    -> -
+    v76  Call { target_pc=0, args=[v75], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v77  Imm(0)                                           -> -
+    v78  Imm(0)                                           -> -
+    v79  Imm(6)                                           -> -
+    v80  Imm(6)                                           -> x0
+    terminator Return(v80)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=at_function_end
 fn ent_pc=3 n_params=0 variadic=false locals=1

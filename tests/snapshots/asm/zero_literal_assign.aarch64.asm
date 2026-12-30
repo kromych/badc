@@ -58,9 +58,10 @@ Disassembly of section .text:
                	ret
 
 <copy_nonzero>:
-               	mov	x1, #0x1                // =1
-               	mov	x2, #0x2                // =2
-               	stp	x1, x2, [x0]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	ldp	x16, x17, [x1]
+               	stp	x16, x17, [x0]
                	ret
 
 <zero_local>:

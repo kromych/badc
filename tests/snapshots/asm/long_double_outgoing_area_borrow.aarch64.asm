@@ -154,9 +154,7 @@ Disassembly of section .text:
                	adrp	x16, <page>
                	ldr	d1, [x16]
                	fcmpe	d0, d1
-               	mov	x16, #0x1               // =1
-               	csel	x1, x16, xzr, gt
-               	add	x0, x0, x1
+               	cinc	x0, x0, gt
                	ldr	x28, [sp, #0x60]
                	ldp	x26, x27, [sp, #0x50]
                	ldp	x24, x25, [sp, #0x40]

@@ -632,7 +632,7 @@ fn ent_pc=2 n_params=3 variadic=false locals=16
     terminator Return(v276)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=main
-fn ent_pc=3 n_params=0 variadic=false locals=38
+fn ent_pc=3 n_params=0 variadic=false locals=32
   spill_count=0 gpr_used=[3, 5] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -852,16 +852,16 @@ fn ent_pc=3 n_params=0 variadic=false locals=38
     v214 Mzero { dst=v213, size=64, align=8 }             -> -
     v215 LocalAddr(-24)                                   -> x0
     v216 Mzero { dst=v215, size=64, align=8 }             -> -
-    v217 LocalAddr(-38)                                   -> x0
-    v218 ImmData(8)                                       -> x1
-    v219 Mcpy { dst=v217, src=v218, size=48, align=8 }    -> -
+    v217 ImmData(8)                                       -> -
+    v218 ImmData(8)                                       -> -
+    v219 ImmData(8)                                       -> -
     v220 Imm(0)                                           -> -
     v221 Imm(0)                                           -> -
     terminator Jmp(b11)
   block 1  start_pc=0
     v228 LocalAddr(-32)                                   -> -
     v229 LocalAddr(-16)                                   -> -
-    v230 LocalAddr(-38)                                   -> x0
+    v230 ImmData(8)                                       -> x0
     v231 BinopI { op=and, lhs=v222, rhs_imm=4294967295 }  -> -
     v232 BinopI { op=shl, lhs=v222, rhs_imm=3 }           -> -
     v233 Binop { op=add, lhs=v230, rhs=v232 }             -> -
@@ -870,7 +870,7 @@ fn ent_pc=3 n_params=0 variadic=false locals=38
     v236 Imm(0)                                           -> -
     v237 LocalAddr(-24)                                   -> -
     v238 LocalAddr(-16)                                   -> -
-    v239 LocalAddr(-38)                                   -> x0
+    v239 ImmData(8)                                       -> x0
     v240 BinopI { op=and, lhs=v222, rhs_imm=4294967295 }  -> -
     v241 BinopI { op=shl, lhs=v222, rhs_imm=3 }           -> -
     v242 Binop { op=add, lhs=v239, rhs=v241 }             -> -

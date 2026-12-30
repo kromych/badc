@@ -497,7 +497,7 @@ fn ent_pc=18 n_params=2 variadic=false locals=0
     v1   ParamRef(0, kind=I32)                            -> x7
     v2   Imm(0)                                           -> -
     v3   Imm(0)                                           -> -
-    terminator Bz { cond=v1, target=b9, fall=b1 }   (low word)
+    terminator Bz { cond=v1, target=b8, fall=b1 }   (low word)
   block 1  start_pc=0
     v4   Imm(0)                                           -> -
     v5   BinopI { op=sub, lhs=v1, rhs_imm=1 }             -> x0
@@ -514,7 +514,7 @@ fn ent_pc=18 n_params=2 variadic=false locals=0
     v16  LocalAddr(-38)                                   -> x9
     v17  Mcpy { dst=v16, src=v15, size=16, align=16 }     -> -
     v18  Extend { value=v6, kind=I32 }                    -> -
-    terminator Bz { cond=v6, target=b8, fall=b2 }
+    terminator Bz { cond=v6, target=b7, fall=b2 }
   block 2  start_pc=0
     v23  BinopI { op=sub, lhs=v6, rhs_imm=1 }             -> x0
     v24  Extend { value=v23, kind=I32, nsw }              -> x1
@@ -530,7 +530,7 @@ fn ent_pc=18 n_params=2 variadic=false locals=0
     v34  LocalAddr(-41)                                   -> x9
     v35  Mcpy { dst=v34, src=v33, size=16, align=16 }     -> -
     v36  Extend { value=v24, kind=I32 }                   -> -
-    terminator Bz { cond=v24, target=b7, fall=b3 }
+    terminator Bz { cond=v24, target=b6, fall=b3 }
   block 3  start_pc=0
     v55  BinopI { op=sub, lhs=v24, rhs_imm=1 }            -> [spill 0]
     v56  Extend { value=v55, kind=I32, nsw }              -> -
@@ -551,8 +551,8 @@ fn ent_pc=18 n_params=2 variadic=false locals=0
     v71  LoadLocal { off=-44, disp=8, kind=I64 }          -> x1
     terminator Jmp(b4)
   block 4  start_pc=0
-    v77  Phi { incoming=[b3:v71, b7:v76], kind=I64 }      -> x1
-    v78  Phi { incoming=[b3:v69, b7:v74], kind=I64 }      -> x2
+    v77  Phi { incoming=[b3:v71, b6:v76], kind=I64 }      -> x1
+    v78  Phi { incoming=[b3:v69, b6:v74], kind=I64 }      -> x2
     v79  Imm(0)                                           -> -
     v80  Copy { value=v78, fp=false }                     -> -
     v81  Copy { value=v77, fp=false }                     -> -
@@ -569,8 +569,8 @@ fn ent_pc=18 n_params=2 variadic=false locals=0
     v92  Imm(0)                                           -> -
     terminator Jmp(b5)
   block 5  start_pc=0
-    v42  Phi { incoming=[b4:v77, b8:v41], kind=I64 }      -> x1
-    v43  Phi { incoming=[b4:v78, b8:v39], kind=I64 }      -> x2
+    v42  Phi { incoming=[b4:v77, b7:v41], kind=I64 }      -> x1
+    v43  Phi { incoming=[b4:v78, b7:v39], kind=I64 }      -> x2
     v44  LocalAddr(-37)                                   -> x0
     v45  Copy { value=v43, fp=false }                     -> -
     v46  Copy { value=v42, fp=false }                     -> -
@@ -582,29 +582,27 @@ fn ent_pc=18 n_params=2 variadic=false locals=0
     v52  Imm(0)                                           -> -
     v53  LocalAddr(-37)                                   -> -
     v54  Imm(0)                                           -> -
-    terminator Jmp(b6)
+    terminator Return(v44)
   block 6  start_pc=0
-    v21  Phi { incoming=[b5:v44, b9:v19], kind=I64 }      -> x0
-    v22  Imm(0)                                           -> -
-    terminator Return(v21)
-  block 7  start_pc=0
     v72  LocalAddr(-41)                                   -> -
     v73  LocalAddr(-41)                                   -> -
     v74  LoadLocal { off=-40, kind=I64 }                  -> x2
     v75  LocalAddr(-41)                                   -> -
     v76  LoadLocal { off=-40, disp=8, kind=I64 }          -> x1
     terminator Jmp(b4)
-  block 8  start_pc=0
+  block 7  start_pc=0
     v37  LocalAddr(-38)                                   -> -
     v38  LocalAddr(-38)                                   -> -
     v39  LoadLocal { off=-36, kind=I64 }                  -> x2
     v40  LocalAddr(-38)                                   -> -
     v41  LoadLocal { off=-36, disp=8, kind=I64 }          -> x1
     terminator Jmp(b5)
-  block 9  start_pc=0
+  block 8  start_pc=0
     v19  LocalAddr(-34)                                   -> x0
     v20  Imm(0)                                           -> -
-    terminator Jmp(b6)
+    v21  Imm(0)                                           -> -
+    v22  Imm(0)                                           -> -
+    terminator Return(v19)
 ; --- SSA dump (ok=true) ent_pc=19 ---
 ; name=halve
 fn ent_pc=19 n_params=1 variadic=false locals=0

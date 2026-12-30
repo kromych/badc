@@ -252,49 +252,47 @@ Disassembly of section .text:
                	ldr	x20, [sp, #0x10]
                	ldr	d8, [sp], #0x30
                	ret
-               	fmov	d4, #2.00000000
+               	fmov	d6, #2.00000000
                	mov	x0, #0x0                // =0
                	mov	x1, #0x1                // =1
-               	fmov	d6, #0.50000000
+               	fmov	d19, #0.50000000
                	mov	x2, x0
-               	fmov	d0, #1.00000000
-               	fmov	d1, #2.00000000
-               	fmov	d2, #3.00000000
-               	fmov	d3, #4.00000000
-               	movi	d8, #0000000000000000
+               	fmov	d1, #1.00000000
+               	fmov	d2, #2.00000000
+               	fmov	d3, #3.00000000
+               	fmov	d4, #4.00000000
+               	movi	d5, #0000000000000000
                	b	<addr>
-               	fmadd	d5, d0, d4, d3
+               	fmadd	d7, d1, d6, d4
                	sxtw	x3, w0
-               	scvtf	d7, x3
-               	fsub	d5, d5, d7
+               	scvtf	d20, x3
+               	fsub	d7, d7, d20
                	sxtw	x3, w1
-               	scvtf	d7, x3
-               	fmadd	d5, d7, d6, d5
-               	fadd	d8, d8, d5
+               	scvtf	d20, x3
+               	fmadd	d7, d20, d19, d7
+               	fadd	d5, d5, d7
                	add	x2, x2, #0x1
                	cmp	w2, w20
                	b.ge	<addr>
                	add	x1, x1, #0x1
-               	scvtf	d5, x2
-               	fadd	d2, d2, d5
-               	fsub	d1, d1, d5
+               	scvtf	d7, x2
+               	fadd	d3, d3, d7
+               	fsub	d2, d2, d7
                	tbz	w1, #0x0, <addr>
                	mov	x16, x1
                	mov	x1, x0
                	mov	x0, x16
+               	fmov	d17, d4
+               	fmov	d4, d2
+               	fmov	d2, d17
                	fmov	d17, d3
                	fmov	d3, d1
                	fmov	d1, d17
-               	fmov	d17, d2
-               	fmov	d2, d0
-               	fmov	d0, d17
                	b	<addr>
                	add	x0, x0, #0x1
                	b	<addr>
-               	mov	x0, x20
-               	bl	<addr>
                	fmov	d1, d0
-               	fmov	d0, d8
+               	fmov	d0, d5
                	mov	x1, x20
                	adrp	x0, <page>
                	add	x0, x0, <lo12>

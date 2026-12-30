@@ -967,7 +967,11 @@ Disassembly of section .text:
                	movq	0x48(%rsp), %rcx
                	jmp	<addr>
                	leaq	0x20(%rsp), %rax
-               	jmp	<addr>
+               	movq	%rax, %rcx
+               	fldt	(%rcx)
+               	addq	$0x20, %rsp
+               	addq	$0x68, %rsp
+               	retq
 
 <halve>:
                	vdivsd	<rip>, %xmm0, %xmm0

@@ -307,8 +307,7 @@ Disassembly of section .text:
                	ldp	x2, x3, [x0]
                	add	x1, x2, #0x3
                	cmp	x1, x2
-               	cset	x2, lo
-               	add	x2, x3, x2
+               	cinc	x2, x3, lo
                	cmn	x2, #0x1
                	b.eq	<addr>
                	cbz	x2, <addr>
@@ -384,8 +383,7 @@ Disassembly of section .text:
                	ldp	x1, x2, [x0]
                	add	x3, x1, #0x3
                	cmp	x3, x1
-               	cset	x1, lo
-               	add	x1, x2, x1
+               	cinc	x1, x2, lo
                	cmp	x1, #0x0
                	cset	x4, lt
                	cmp	x1, #0x0
@@ -442,8 +440,7 @@ Disassembly of section .text:
                	ldp	x1, x2, [x0]
                	add	x0, x1, #0x5
                	cmp	x0, x1
-               	cset	x1, lo
-               	add	x1, x2, x1
+               	cinc	x1, x2, lo
                	cbz	x1, <addr>
                	ldp	x29, x30, [sp], #0x10
                	b	<addr>

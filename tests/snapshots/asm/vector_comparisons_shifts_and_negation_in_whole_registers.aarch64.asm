@@ -16,7 +16,7 @@ Disassembly of section .text:
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x110
+               	sub	sp, sp, #0xf0
                	mov	x2, sp
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
@@ -160,34 +160,35 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lt	<addr>
-               	add	x2, sp, #0xc8
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	ldr	x16, [x0]
-               	str	x16, [x2]
-               	add	x3, sp, #0xd0
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	ldr	x16, [x0]
-               	str	x16, [x3]
-               	ldr	d2, [x0]
-               	ldr	d1, [sp, #0xc8]
-               	cmgt	v2.4h, v2.4h, v1.4h
-               	add	x4, sp, #0xe8
-               	str	d2, [sp, #0xe8]
-               	ldr	d2, [sp, #0xd0]
-               	cmge	v3.4h, v2.4h, v1.4h
-               	add	x5, sp, #0xf0
-               	str	d3, [sp, #0xf0]
-               	cmgt	v3.4h, v1.4h, v2.4h
-               	add	x6, sp, #0xf8
-               	str	d3, [sp, #0xf8]
-               	cmge	v3.4h, v1.4h, v2.4h
-               	add	x7, sp, #0x100
-               	str	d3, [sp, #0x100]
+               	adrp	x2, <page>
+               	add	x2, x2, <lo12>
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
+               	ldr	d1, [x3]
+               	ldr	d2, [x2]
+               	cmgt	v1.4h, v1.4h, v2.4h
+               	add	x4, sp, #0xc8
+               	str	d1, [sp, #0xc8]
+               	ldr	d1, [x3]
+               	ldr	d2, [x2]
+               	cmge	v1.4h, v1.4h, v2.4h
+               	add	x5, sp, #0xd0
+               	str	d1, [sp, #0xd0]
+               	ldr	d1, [x2]
+               	ldr	d2, [x3]
+               	cmgt	v1.4h, v1.4h, v2.4h
+               	add	x6, sp, #0xd8
+               	str	d1, [sp, #0xd8]
+               	ldr	d1, [x2]
+               	ldr	d2, [x3]
+               	cmge	v1.4h, v1.4h, v2.4h
+               	add	x7, sp, #0xe0
+               	str	d1, [sp, #0xe0]
+               	ldr	d1, [x2]
+               	ldr	d2, [x3]
                	cmeq	v1.4h, v1.4h, v2.4h
-               	add	x8, sp, #0x108
-               	str	d1, [sp, #0x108]
+               	add	x8, sp, #0xe8
+               	str	d1, [sp, #0xe8]
                	mov	x1, #0x0                // =0
                	mov	x0, x1
                	ldrsh	x9, [x4, x0, lsl #1]
@@ -233,71 +234,75 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x4
                	b.lt	<addr>
-               	add	x0, sp, #0xc8
-               	add	x2, sp, #0xd8
-               	ldr	x16, [x0]
-               	str	x16, [x2]
-               	add	x0, sp, #0xd0
-               	add	x3, sp, #0xe0
-               	ldr	x16, [x0]
-               	str	x16, [x3]
-               	ldp	d2, d1, [sp, #0xd0]
-               	cmhi	v2.4h, v2.4h, v1.4h
-               	add	x4, sp, #0xe8
-               	str	d2, [sp, #0xe8]
-               	ldr	d2, [sp, #0xe0]
-               	cmhs	v3.4h, v2.4h, v1.4h
-               	add	x5, sp, #0xf0
-               	str	d3, [sp, #0xf0]
-               	cmhi	v3.4h, v1.4h, v2.4h
-               	add	x6, sp, #0xf8
-               	str	d3, [sp, #0xf8]
-               	cmhs	v3.4h, v1.4h, v2.4h
-               	add	x7, sp, #0x100
-               	str	d3, [sp, #0x100]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	adrp	x2, <page>
+               	add	x2, x2, <lo12>
+               	ldr	d1, [x2]
+               	ldr	d2, [x1]
+               	cmhi	v1.4h, v1.4h, v2.4h
+               	add	x4, sp, #0xc8
+               	str	d1, [sp, #0xc8]
+               	ldr	d1, [x2]
+               	ldr	d2, [x1]
+               	cmhs	v1.4h, v1.4h, v2.4h
+               	add	x5, sp, #0xd0
+               	str	d1, [sp, #0xd0]
+               	ldr	d1, [x1]
+               	ldr	d2, [x2]
+               	cmhi	v1.4h, v1.4h, v2.4h
+               	add	x6, sp, #0xd8
+               	str	d1, [sp, #0xd8]
+               	ldr	d1, [x1]
+               	ldr	d2, [x2]
+               	cmhs	v1.4h, v1.4h, v2.4h
+               	add	x7, sp, #0xe0
+               	str	d1, [sp, #0xe0]
+               	ldr	d1, [x1]
+               	ldr	d2, [x2]
                	cmeq	v1.4h, v1.4h, v2.4h
-               	add	x8, sp, #0x108
-               	str	d1, [sp, #0x108]
-               	mov	x1, #0x0                // =0
-               	mov	x0, x1
+               	add	x8, sp, #0xe8
+               	str	d1, [sp, #0xe8]
+               	mov	x3, #0x0                // =0
+               	mov	x0, x3
                	ldrsh	x9, [x4, x0, lsl #1]
-               	ldrh	w10, [x3, x0, lsl #1]
-               	ldrh	w11, [x2, x0, lsl #1]
+               	ldrh	w10, [x2, x0, lsl #1]
+               	ldrh	w11, [x1, x0, lsl #1]
                	cmp	w11, w10
                	mov	x16, #-0x1              // =-1
-               	csel	x10, x16, x1, lt
+               	csel	x10, x16, x3, lt
                	cmp	w9, w10
                	b.ne	<addr>
                	ldrsh	x9, [x5, x0, lsl #1]
-               	ldrh	w10, [x3, x0, lsl #1]
-               	ldrh	w11, [x2, x0, lsl #1]
+               	ldrh	w10, [x2, x0, lsl #1]
+               	ldrh	w11, [x1, x0, lsl #1]
                	cmp	w11, w10
                	mov	x16, #-0x1              // =-1
-               	csel	x10, x16, x1, le
+               	csel	x10, x16, x3, le
                	cmp	w9, w10
                	b.ne	<addr>
                	ldrsh	x9, [x6, x0, lsl #1]
-               	ldrh	w10, [x3, x0, lsl #1]
-               	ldrh	w11, [x2, x0, lsl #1]
+               	ldrh	w10, [x2, x0, lsl #1]
+               	ldrh	w11, [x1, x0, lsl #1]
                	cmp	w11, w10
                	mov	x16, #-0x1              // =-1
-               	csel	x10, x16, x1, gt
+               	csel	x10, x16, x3, gt
                	cmp	w9, w10
                	b.ne	<addr>
                	ldrsh	x9, [x7, x0, lsl #1]
-               	ldrh	w10, [x3, x0, lsl #1]
-               	ldrh	w11, [x2, x0, lsl #1]
+               	ldrh	w10, [x2, x0, lsl #1]
+               	ldrh	w11, [x1, x0, lsl #1]
                	cmp	w11, w10
                	mov	x16, #-0x1              // =-1
-               	csel	x10, x16, x1, ge
+               	csel	x10, x16, x3, ge
                	cmp	w9, w10
                	b.ne	<addr>
                	ldrsh	x9, [x8, x0, lsl #1]
-               	ldrh	w10, [x3, x0, lsl #1]
-               	ldrh	w11, [x2, x0, lsl #1]
+               	ldrh	w10, [x2, x0, lsl #1]
+               	ldrh	w11, [x1, x0, lsl #1]
                	cmp	w11, w10
                	mov	x16, #-0x1              // =-1
-               	csel	x10, x16, x1, eq
+               	csel	x10, x16, x3, eq
                	cmp	w9, w10
                	b.ne	<addr>
                	add	x0, x0, #0x1
@@ -600,7 +605,8 @@ Disassembly of section .text:
                	ushr	v1.16b, v0.16b, #0x3
                	add	x7, sp, #0x60
                	str	q1, [sp, #0x60]
-               	ldr	d1, [sp, #0xc8]
+               	adrp	x0, <page>
+               	ldr	d1, [x0, #0x20]
                	shl	v2.4h, v1.4h, #0x5
                	fmov	x1, d2
                	sshr	v1.4h, v1.4h, #0xf
@@ -624,121 +630,91 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lt	<addr>
-               	sxth	x3, w1
-               	ldrsh	x0, [sp, #0xc8]
-               	lsl	x4, x0, #5
-               	sxth	x4, w4
-               	cmp	w3, w4
-               	b.ne	<addr>
-               	sxth	x3, w2
-               	asr	x0, x0, #15
-               	cmp	w3, w0
+               	sxth	x0, w1
+               	cbnz	w0, <addr>
+               	sxth	x0, w2
+               	cmn	w0, #0x1
                	b.eq	<addr>
                	mov	x0, #0xa                // =10
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret
                	lsr	x0, x1, #16
-               	sxth	x3, w0
-               	ldrsh	x0, [sp, #0xca]
-               	lsl	x4, x0, #5
-               	sxth	x4, w4
-               	cmp	w3, w4
+               	sxth	x0, w0
+               	cmp	w0, #0x20
                	b.ne	<addr>
-               	lsr	x3, x2, #16
-               	sxth	x3, w3
-               	asr	x0, x0, #15
-               	cmp	w3, w0
-               	b.ne	<addr>
+               	lsr	x0, x2, #16
+               	sxth	x0, w0
+               	cbnz	w0, <addr>
                	lsr	x0, x1, #32
-               	sxth	x3, w0
-               	ldrsh	x0, [sp, #0xcc]
-               	lsl	x4, x0, #5
-               	sxth	x4, w4
-               	cmp	w3, w4
+               	sxth	x0, w0
+               	mov	x17, #0x2580            // =9600
+               	cmp	w0, w17
                	b.ne	<addr>
-               	lsr	x3, x2, #32
-               	sxth	x3, w3
-               	asr	x0, x0, #15
-               	cmp	w3, w0
-               	b.ne	<addr>
+               	lsr	x0, x2, #32
+               	sxth	x0, w0
+               	cbnz	w0, <addr>
                	lsr	x0, x1, #48
-               	sxth	x1, w0
-               	ldrsh	x0, [sp, #0xce]
-               	lsl	x3, x0, #5
-               	sxth	x3, w3
-               	cmp	w1, w3
+               	sxth	x0, w0
+               	cmn	w0, #0x40
                	b.ne	<addr>
-               	lsr	x1, x2, #48
-               	sxth	x1, w1
-               	asr	x0, x0, #15
-               	cmp	w1, w0
+               	lsr	x0, x2, #48
+               	sxth	x0, w0
+               	cmn	w0, #0x1
                	b.ne	<addr>
                	ldr	q1, [sp, #0x90]
                	neg	v2.4s, v1.4s
                	str	q2, [sp, #0x40]
-               	mvn	v2.16b, v1.16b
-               	str	q2, [sp, #0x50]
-               	ldr	q2, [sp, #0xb0]
-               	neg	v2.2d, v2.2d
+               	mvn	v1.16b, v1.16b
+               	str	q1, [sp, #0x50]
+               	ldr	q1, [sp, #0xb0]
+               	neg	v1.2d, v1.2d
                	mvn	v0.16b, v0.16b
                	str	q0, [sp, #0x60]
                	ldrsw	x0, [sp, #0x40]
-               	smov	x1, v1.s[0]
-               	neg	x1, x1
-               	cmp	w0, w1
+               	cmp	w0, #0x5
                	b.ne	<addr>
                	ldrsw	x0, [sp, #0x50]
-               	ldrsw	x1, [sp, #0x90]
-               	mvn	x1, x1
-               	cmp	w0, w1
+               	cmp	w0, #0x4
                	b.eq	<addr>
                	mov	x0, #0xb                // =11
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldrsw	x1, [sp, #0x44]
-               	ldrsw	x0, [sp, #0x94]
-               	neg	x2, x0
-               	cmp	w1, w2
+               	ldrsw	x0, [sp, #0x44]
+               	mov	x17, #-0x7fffffff       // =-2147483647
+               	cmp	w0, w17
                	b.ne	<addr>
-               	ldrsw	x1, [sp, #0x54]
-               	mvn	x0, x0
-               	cmp	w1, w0
+               	ldrsw	x0, [sp, #0x54]
+               	mov	x17, #-0x80000000       // =-2147483648
+               	cmp	w0, w17
                	b.ne	<addr>
-               	ldrsw	x1, [sp, #0x48]
-               	ldrsw	x0, [sp, #0x98]
-               	neg	x2, x0
-               	cmp	w1, w2
+               	ldrsw	x0, [sp, #0x48]
+               	cmn	w0, #0x3
                	b.ne	<addr>
-               	ldrsw	x1, [sp, #0x58]
-               	mvn	x0, x0
-               	cmp	w1, w0
+               	ldrsw	x0, [sp, #0x58]
+               	cmn	w0, #0x4
                	b.ne	<addr>
-               	ldrsw	x1, [sp, #0x4c]
-               	ldrsw	x0, [sp, #0x9c]
-               	neg	x2, x0
-               	cmp	w1, w2
+               	ldrsw	x0, [sp, #0x4c]
+               	cbnz	w0, <addr>
+               	ldrsw	x0, [sp, #0x5c]
+               	cmn	w0, #0x1
                	b.ne	<addr>
-               	ldrsw	x1, [sp, #0x5c]
-               	mvn	x0, x0
-               	cmp	w1, w0
-               	b.ne	<addr>
-               	mov	x0, v2.d[0]
+               	mov	x0, v1.d[0]
                	cmp	x0, #0x1
                	b.ne	<addr>
-               	mov	x0, v2.d[1]
+               	mov	x0, v1.d[1]
                	cmn	x0, #0x5
                	b.eq	<addr>
                	mov	x0, #0xc                // =12
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldrb	w0, [sp, #0x60]
                	cmp	w0, #0x7f
                	b.eq	<addr>
                	mov	x0, #0xd                // =13
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldrb	w0, [sp, #0x61]
@@ -786,42 +762,42 @@ Disassembly of section .text:
                	cmp	w0, #0xf7
                	b.ne	<addr>
                	mov	x0, #0x0                // =0
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x9                // =9
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x8                // =8
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x7                // =7
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x6                // =6
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x5                // =5
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x4                // =4
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x3                // =3
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x2                // =2
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x1                // =1
-               	add	sp, sp, #0x110
+               	add	sp, sp, #0xf0
                	ldp	x29, x30, [sp], #0x10
                	ret

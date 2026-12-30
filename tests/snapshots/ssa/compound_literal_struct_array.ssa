@@ -659,53 +659,53 @@ fn ent_pc=1 n_params=0 variadic=false locals=5
     v495 Imm(27)                                          -> x0
     terminator Return(v495)
   block 80  start_pc=0
-    v496 LocalAddr(-2)                                    -> -
-    v497 ImmData(232)                                     -> -
+    v496 Imm(0)                                           -> -
+    v497 Imm(0)                                           -> -
     v498 Imm(0)                                           -> -
-    v499 LocalAddr(-2)                                    -> -
+    v499 Imm(0)                                           -> -
     v500 Imm(0)                                           -> -
     v501 LocalAddr(-4)                                    -> -
-    v502 ImmData(240)                                     -> -
+    v502 ImmData(232)                                     -> -
     v503 Imm(0)                                           -> -
     v504 LocalAddr(-4)                                    -> -
     v505 Imm(0)                                           -> -
     v506 LocalAddr(-3)                                    -> -
-    v507 ImmData(264)                                     -> -
+    v507 ImmData(256)                                     -> -
     v508 Imm(0)                                           -> -
     v509 LocalAddr(-3)                                    -> -
     v510 Imm(0)                                           -> -
     v511 LocalAddr(-3)                                    -> -
-    v512 ImmData(280)                                     -> -
+    v512 ImmData(272)                                     -> -
     v513 Imm(0)                                           -> -
     v514 LocalAddr(-3)                                    -> -
     v515 Imm(0)                                           -> -
     v516 LocalAddr(-4)                                    -> -
-    v517 ImmData(296)                                     -> -
+    v517 ImmData(288)                                     -> -
     v518 Imm(0)                                           -> -
     v519 LocalAddr(-4)                                    -> -
     v520 Imm(0)                                           -> -
     v521 LocalAddr(-4)                                    -> -
-    v522 ImmData(320)                                     -> -
+    v522 ImmData(312)                                     -> -
     v523 Imm(0)                                           -> -
     v524 LocalAddr(-4)                                    -> -
     v525 Imm(0)                                           -> -
     v526 LocalAddr(-5)                                    -> -
-    v527 ImmData(344)                                     -> -
+    v527 ImmData(336)                                     -> -
     v528 Imm(0)                                           -> -
     v529 LocalAddr(-5)                                    -> -
     v530 Imm(0)                                           -> -
     v531 LocalAddr(-4)                                    -> -
-    v532 ImmData(376)                                     -> -
+    v532 ImmData(368)                                     -> -
     v533 Imm(0)                                           -> -
     v534 LocalAddr(-4)                                    -> -
     v535 Imm(0)                                           -> -
     v536 LocalAddr(-4)                                    -> -
-    v537 ImmData(400)                                     -> -
+    v537 ImmData(392)                                     -> -
     v538 Imm(0)                                           -> -
     v539 LocalAddr(-4)                                    -> -
     v540 Imm(0)                                           -> -
     v541 LocalAddr(-5)                                    -> -
-    v542 ImmData(424)                                     -> -
+    v542 ImmData(416)                                     -> -
     v543 Imm(0)                                           -> -
     v544 LocalAddr(-5)                                    -> -
     v545 Imm(0)                                           -> -
@@ -716,7 +716,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=5
     v550 Imm(0)                                           -> -
     v551 Imm(0)                                           -> -
     v552 Imm(0)                                           -> -
-    v553 BinopI { op=add, lhs=v499, rhs_imm=4 }           -> -
+    v553 Imm(4)                                           -> -
     v554 Imm(6)                                           -> -
     v555 Imm(0)                                           -> -
     v556 Imm(0)                                           -> -
@@ -1303,7 +1303,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=5
     v1136 Imm(315)                                         -> -
     v1137 Imm(0)                                           -> -
     v1138 LocalAddr(-4)                                    -> -
-    v1139 ImmData(456)                                     -> -
+    v1139 ImmData(448)                                     -> -
     v1140 Imm(0)                                           -> -
     v1141 LocalAddr(-4)                                    -> -
     v1142 Imm(3)                                           -> -

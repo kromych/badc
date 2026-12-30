@@ -126,23 +126,17 @@ Disassembly of section .text:
                	and	x8, x9, #0x1f
                	add	x7, x7, x8
                	cmp	x0, #0x1
-               	cset	x0, ne
-               	add	x0, x7, x0
+               	cinc	x0, x7, ne
                	cmp	x1, #0x2
-               	cset	x1, ne
-               	add	x0, x0, x1
+               	cinc	x0, x0, ne
                	cmp	x2, #0x3
-               	cset	x1, ne
-               	add	x0, x0, x1
+               	cinc	x0, x0, ne
                	cmp	x3, #0x4
-               	cset	x1, ne
-               	add	x0, x0, x1
+               	cinc	x0, x0, ne
                	cmp	x4, #0x5
-               	cset	x1, ne
-               	add	x0, x0, x1
+               	cinc	x0, x0, ne
                	cmp	x5, #0x6
-               	cset	x1, ne
-               	add	x0, x0, x1
+               	cinc	x0, x0, ne
                	cbz	x0, <addr>
                	neg	x0, x0
                	mov	sp, x29

@@ -140,10 +140,10 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     terminator Return(v111)
   block 12  start_pc=0
     v112 Imm(0)                                           -> -
-    v113 Imm(24)                                          -> -
-    v114 Imm(0)                                           -> -
-    v115 Imm(6)                                           -> -
-    v116 Imm(24)                                          -> -
+    v113 Imm(2)                                           -> -
+    v114 Imm(24)                                          -> -
+    v115 Imm(0)                                           -> -
+    v116 Imm(8)                                           -> -
     v117 Imm(6)                                           -> -
     v118 Imm(30)                                          -> -
     v119 Imm(30)                                          -> -

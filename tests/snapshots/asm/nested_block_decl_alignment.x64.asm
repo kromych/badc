@@ -30,30 +30,33 @@ Disassembly of section .text:
                	movq	%rsp, %rbp
                	subq	$0x40, %rsp
                	andq	$-0x40, %rsp
-               	leaq	<rip>, %rcx # <addr>
-               	xorl	%eax, %eax
+               	leaq	<rip>, %rax # <addr>
                	movl	$0x3, <rip> # <addr>
-               	testb	$0x3f, %cl
-               	movl	$0x1, %edx
-               	cmovneq	%rax, %rdx
-               	leaq	<rip>, %rcx # <addr>
+               	andl	$0x3f, %eax
+               	testl	%eax, %eax
+               	sete	%cl
+               	movzbq	%cl, %rcx
+               	leaq	<rip>, %rax # <addr>
                	movb	$0x5, <rip> # <addr>
-               	testb	$0x7f, %cl
-               	movl	$0x1, %esi
-               	cmovneq	%rax, %rsi
-               	addq	%rsi, %rdx
-               	leaq	(%rsp), %rcx
+               	andl	$0x7f, %eax
+               	testl	%eax, %eax
+               	sete	%al
+               	movzbq	%al, %rax
+               	addq	%rax, %rcx
+               	leaq	(%rsp), %rax
                	movb	$0x7, (%rsp)
-               	testb	$0x3f, %cl
-               	movl	$0x1, %esi
-               	cmovneq	%rax, %rsi
-               	addq	%rsi, %rdx
-               	leaq	(%rsp), %rcx
+               	andl	$0x3f, %eax
+               	testl	%eax, %eax
+               	sete	%al
+               	movzbq	%al, %rax
+               	addq	%rax, %rcx
+               	leaq	(%rsp), %rax
                	movl	$0x9, (%rsp)
-               	testb	$0x3f, %cl
-               	movl	$0x1, %esi
-               	cmoveq	%rsi, %rax
-               	addq	%rdx, %rax
+               	andl	$0x3f, %eax
+               	testl	%eax, %eax
+               	sete	%al
+               	movzbq	%al, %rax
+               	addq	%rcx, %rax
                	movl	$0x2a, %ecx
                	cmpl	$0x4, %eax
                	cmoveq	%rcx, %rax

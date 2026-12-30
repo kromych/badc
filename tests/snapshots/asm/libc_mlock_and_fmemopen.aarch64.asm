@@ -73,13 +73,15 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp, #0x30]
                	ldr	x20, [sp], #0x40
                	ret
-               	add	x0, sp, #0x20
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	mov	x2, #0x6                // =6
-               	bl	<addr>
-               	sxtw	x0, w0
-               	cbz	x0, <addr>
+               	ldr	w0, [sp, #0x20]
+               	mov	x17, #0x6568            // =25960
+               	movk	x17, #0x6c6c, lsl #16
+               	eor	x0, x0, x17
+               	ldrh	w1, [sp, #0x24]
+               	mov	x17, #0x6f              // =111
+               	eor	x1, x1, x17
+               	orr	x0, x0, x1
+               	cbz	w0, <addr>
                	mov	x0, #0x5                // =5
                	ldp	x29, x30, [sp, #0x30]
                	ldr	x20, [sp], #0x40

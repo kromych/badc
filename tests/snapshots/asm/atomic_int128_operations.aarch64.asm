@@ -159,23 +159,22 @@ Disassembly of section .text:
                	add	sp, sp, #0x220
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldp	x2, x4, [x1]
-               	add	x3, sp, #0x120
-               	stp	x2, x4, [sp, #0x120]
-               	add	x4, sp, #0x40
-               	ldp	x2, x5, [sp, #0x120]
+               	ldp	x2, x3, [x1]
+               	add	x4, sp, #0x120
+               	stp	x2, x3, [sp, #0x120]
+               	add	x5, sp, #0x40
+               	ldp	x2, x3, [sp, #0x120]
                	add	x6, x2, #0x1
                	cmn	x2, #0x1
-               	cset	x2, eq
-               	add	x2, x5, x2
+               	cinc	x2, x3, eq
                	stp	x6, x2, [sp, #0x40]
                	stp	x9, x10, [sp, #-0x40]!
                	stp	x11, x12, [sp, #0x10]
                	stp	x13, x14, [sp, #0x20]
                	str	x15, [sp, #0x30]
                	mov	x9, x1
-               	mov	x14, x3
-               	mov	x15, x4
+               	mov	x14, x4
+               	mov	x15, x5
                	ldp	x10, x11, [x14]
                	ldp	x12, x13, [x15]
                	casp	x10, x11, x12, x13, [x9]
@@ -527,23 +526,22 @@ Disassembly of section .text:
                	mvn	x0, x0
                	orn	x0, x0, x2
                	cbnz	x0, <addr>
-               	ldp	x0, x3, [x1]
-               	add	x2, sp, #0x1e0
-               	stp	x0, x3, [sp, #0x1e0]
-               	add	x3, sp, #0xb0
-               	ldp	x0, x4, [sp, #0x1e0]
+               	ldp	x0, x2, [x1]
+               	add	x3, sp, #0x1e0
+               	stp	x0, x2, [sp, #0x1e0]
+               	add	x4, sp, #0xb0
+               	ldp	x0, x2, [sp, #0x1e0]
                	add	x5, x0, #0x1
                	cmn	x0, #0x1
-               	cset	x0, eq
-               	add	x0, x4, x0
+               	cinc	x0, x2, eq
                	stp	x5, x0, [sp, #0xb0]
                	stp	x9, x10, [sp, #-0x40]!
                	stp	x11, x12, [sp, #0x10]
                	stp	x13, x14, [sp, #0x20]
                	str	x15, [sp, #0x30]
                	mov	x9, x1
-               	mov	x14, x2
-               	mov	x15, x3
+               	mov	x14, x3
+               	mov	x15, x4
                	ldp	x10, x11, [x14]
                	ldp	x12, x13, [x15]
                	caspal	x10, x11, x12, x13, [x9]

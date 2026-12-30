@@ -1,6 +1,6 @@
 ; --- SSA dump (ok=true) ent_pc=8 ---
 ; name=main
-fn ent_pc=8 n_params=0 variadic=false locals=2
+fn ent_pc=8 n_params=0 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -171,9 +171,9 @@ fn ent_pc=8 n_params=0 variadic=false locals=2
     v165 Imm(0)                                           -> -
     v166 Imm(0)                                           -> -
     v167 Imm(0)                                           -> -
-    v168 LocalAddr(-2)                                    -> -
+    v168 ImmData(8)                                       -> -
     v169 ImmData(8)                                       -> -
-    v170 Imm(0)                                           -> -
+    v170 ImmData(8)                                       -> -
     v171 Imm(0)                                           -> -
     v172 Imm(0)                                           -> -
     v173 Imm(0)                                           -> -
@@ -194,16 +194,16 @@ fn ent_pc=8 n_params=0 variadic=false locals=2
     v188 Imm(4636737291354636288)                         -> -
     v189 Imm(4636737291354636288)                         -> -
     v190 Imm(0)                                           -> -
-    v191 LocalAddr(-2)                                    -> -
-    v192 Load { addr=v169, disp=0, kind=F32 pc_rel }      -> d0 [f32]
-    v193 BinopI { op=add, lhs=v168, rhs_imm=4 }           -> -
-    v194 Load { addr=v169, disp=4, kind=F32 pc_rel }      -> d1 [f32]
+    v191 ImmData(8)                                       -> -
+    v192 Load { addr=v191, disp=0, kind=F32 pc_rel }      -> d0 [f32]
+    v193 BinopI { op=add, lhs=v191, rhs_imm=4 }           -> -
+    v194 Load { addr=v191, disp=4, kind=F32 pc_rel }      -> d1 [f32]
     v195 Binop { op=fadd, lhs=v192, rhs=v194 }            -> d0 [f32]
-    v196 BinopI { op=add, lhs=v168, rhs_imm=8 }           -> -
-    v197 Load { addr=v169, disp=8, kind=F32 pc_rel }      -> d1 [f32]
+    v196 BinopI { op=add, lhs=v191, rhs_imm=8 }           -> -
+    v197 Load { addr=v191, disp=8, kind=F32 pc_rel }      -> d1 [f32]
     v198 Binop { op=fadd, lhs=v195, rhs=v197 }            -> d0 [f32]
-    v199 BinopI { op=add, lhs=v168, rhs_imm=12 }          -> -
-    v200 Load { addr=v169, disp=12, kind=F32 pc_rel }     -> d1 [f32]
+    v199 BinopI { op=add, lhs=v191, rhs_imm=12 }          -> -
+    v200 Load { addr=v191, disp=12, kind=F32 pc_rel }     -> d1 [f32]
     v201 Binop { op=fadd, lhs=v198, rhs=v200 }            -> d0 [f32]
     v202 Imm(1092616192)                                  -> - [f32]
     v203 Binop { op=fne, lhs=v201, rhs=v202 }             -> x0

@@ -1,21 +1,21 @@
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=run_auto
-fn ent_pc=0 n_params=1 variadic=false locals=3
+fn ent_pc=0 n_params=1 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I32)                            -> x7
     v2   Imm(0)                                           -> -
-    v3   LocalAddr(-3)                                    -> x0
-    v4   ImmData(8)                                       -> x1
-    v5   Mcpy { dst=v3, src=v4, size=24, align=8 }        -> -
+    v3   ImmData(8)                                       -> -
+    v4   ImmData(8)                                       -> -
+    v5   ImmData(8)                                       -> -
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
-    v8   LocalAddr(-3)                                    -> -
+    v8   ImmData(8)                                       -> x0
     v9   Imm(0)                                           -> -
     v10  BinopI { op=shl, lhs=v1, rhs_imm=3 }             -> -
-    v11  Binop { op=add, lhs=v3, rhs=v10 }                -> -
-    v12  LoadIndexed { base=v3, index=v1, scale=8, kind=I64 } -> x0
+    v11  Binop { op=add, lhs=v8, rhs=v10 }                -> -
+    v12  LoadIndexed { base=v8, index=v1, scale=8, kind=I64 } -> x0
     terminator GotoIndirect(v12)
   block 1  start_pc=0
     v13  Imm(10)                                          -> x0

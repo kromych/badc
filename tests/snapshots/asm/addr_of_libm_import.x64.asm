@@ -56,8 +56,8 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
                	xorps	%xmm0, %xmm0
+               	movq	<rip>, %rax # <addr>
                	callq	*%rax
                	movapd	%xmm0, %xmm1
                	xorps	%xmm0, %xmm0

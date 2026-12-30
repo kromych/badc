@@ -269,11 +269,11 @@ fn ent_pc=6 n_params=0 variadic=false locals=20
     v57  Imm(2143289344)                                  -> - [f32]
     terminator Jmp(b13)
   block 13  start_pc=0
-    v103 Phi { incoming=[b12:v57], kind=F32 }             -> d0 [f32]
-    v104 Imm(0)                                           -> -
-    v105 Imm(0)                                           -> - [f32]
-    v106 Binop { op=feq, lhs=v103, rhs=v103 }             -> x0
-    terminator Bz { cond=v106, target=b15, fall=b14 }
+    v109 Phi { incoming=[b12:v57], kind=F32 }             -> d0 [f32]
+    v110 Imm(0)                                           -> -
+    v111 Imm(0)                                           -> - [f32]
+    v112 Binop { op=feq, lhs=v109, rhs=v109 }             -> x0
+    terminator Bz { cond=v112, target=b15, fall=b14 }
   block 14  start_pc=0
     v58  Imm(5)                                           -> x0
     v59  Imm(0)                                           -> -

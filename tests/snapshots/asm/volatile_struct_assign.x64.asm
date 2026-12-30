@@ -42,6 +42,13 @@ Disassembly of section .text:
                	retq
                	movabsq	$0x600000005, %rax      # imm = 0x600000005
                	movq	%rax, <rip> # <addr>
+               	cmpl	$0x5, <rip> # <addr>
+               	jne	<addr>
+               	cmpl	$0x6, <rip> # <addr>
+               	je	<addr>
+               	movl	$0x2, %eax
+               	addq	$0x18, %rsp
+               	retq
                	movl	$0x5, <rip> # <addr>
                	movl	$0x6, <rip> # <addr>
                	movl	<rip>, %eax # <addr>

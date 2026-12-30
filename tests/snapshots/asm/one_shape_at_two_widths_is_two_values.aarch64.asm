@@ -117,8 +117,7 @@ Disassembly of section .text:
                	mov	x0, x21
                	bl	<addr>
                	cmp	w0, #0x1
-               	mov	x16, #0x1               // =1
-               	csel	x20, x16, xzr, ne
+               	cset	x20, ne
                	mov	x0, x21
                	mov	x1, #0x1                // =1
                	mov	x2, #0x4                // =4

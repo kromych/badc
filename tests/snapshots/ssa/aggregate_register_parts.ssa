@@ -1114,20 +1114,15 @@ fn ent_pc=36 n_params=1 variadic=false locals=0
     v2   Imm(0)                                           -> -
     v3   Imm(0)                                           -> -
     v4   Imm(0)                                           -> -
-    v5   Imm(7)                                           -> -
+    v5   Imm(0)                                           -> -
     v6   Imm(0)                                           -> -
-    v7   Imm(8)                                           -> -
+    v7   Call { target_pc=35, args=[v1], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
-    v10  Call { target_pc=35, args=[v1], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v11  Imm(0)                                           -> -
-    v12  Imm(0)                                           -> -
-    v13  Imm(0)                                           -> -
-    v14  Imm(0)                                           -> -
-    v15  Imm(7)                                           -> x0
-    v16  Imm(8)                                           -> x2
-    v17  AggParts { desc=0, parts=[v15, v16], fp_mask=0x0 } -> -
-    terminator Return(v17)
+    v10  Imm(7)                                           -> x0
+    v11  Imm(8)                                           -> x2
+    v12  AggParts { desc=0, parts=[v10, v11], fp_mask=0x0 } -> -
+    terminator Return(v12)
 ; --- SSA dump (ok=true) ent_pc=37 ---
 ; name=keep_across
 fn ent_pc=37 n_params=2 variadic=false locals=0

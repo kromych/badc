@@ -837,14 +837,14 @@ fn ent_pc=9 n_params=0 variadic=false locals=349
     v5   BinopI { op=lt, lhs=v3, rhs_imm=68 }             -> x1 [cmp32]
     terminator Bz { cond=v5, target=b9, fall=b7 }
   block 9  start_pc=0
-    v29  LocalAddr(-10)                                   -> x0
-    v30  ImmData(8)                                       -> x1
-    v31  Mcpy { dst=v29, src=v30, size=32, align=8 }      -> -
+    v29  ImmData(8)                                       -> -
+    v30  ImmData(8)                                       -> -
+    v31  ImmData(8)                                       -> -
     v32  Imm(0)                                           -> x15
     v33  Imm(0)                                           -> -
     terminator Jmp(b16)
   block 10  start_pc=0
-    v40  LocalAddr(-10)                                   -> x0
+    v40  ImmData(8)                                       -> x0
     v41  Extend { value=v34, kind=I32 }                   -> -
     v42  BinopI { op=shl, lhs=v34, rhs_imm=2 }            -> -
     v43  Binop { op=add, lhs=v40, rhs=v42 }               -> -
@@ -1298,14 +1298,14 @@ fn ent_pc=9 n_params=0 variadic=false locals=349
     v539 Imm(0)                                           -> -
     terminator Jmp(b48)
   block 54  start_pc=0
-    v515 LocalAddr(-114)                                  -> x0
-    v516 ImmData(40)                                      -> x1
-    v517 Mcpy { dst=v515, src=v516, size=24, align=8 }    -> -
+    v515 ImmData(40)                                      -> -
+    v516 ImmData(40)                                      -> -
+    v517 ImmData(40)                                      -> -
     v518 Imm(0)                                           -> x15
     v519 Imm(0)                                           -> -
     terminator Jmp(b62)
   block 55  start_pc=0
-    v553 LocalAddr(-114)                                  -> x0
+    v553 ImmData(40)                                      -> x0
     v554 Extend { value=v547, kind=I32 }                  -> -
     v555 BinopI { op=shl, lhs=v547, rhs_imm=2 }           -> -
     v556 Binop { op=add, lhs=v553, rhs=v555 }             -> -

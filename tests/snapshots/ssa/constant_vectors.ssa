@@ -1,6 +1,6 @@
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=integers
-fn ent_pc=1 n_params=4 variadic=false locals=3
+fn ent_pc=1 n_params=4 variadic=false locals=2
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   ParamPart(0, part=0, kind=V128)                  -> d0
@@ -8530,18 +8530,18 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v7439 Imm(0)                                           -> -
     v7440 Imm(0)                                           -> -
     v7441 Imm(0)                                           -> -
-    v7442 LocalAddr(-3)                                    -> x2
-    v7443 ImmData(152)                                     -> x0
-    v7444 Mcpy { dst=v7442, src=v7443, size=8, align=8 }   -> -
+    v7442 ImmData(152)                                     -> -
+    v7443 ImmData(152)                                     -> -
+    v7444 ImmData(152)                                     -> -
     v7445 ImmData(496)                                     -> -
-    v7446 LocalAddr(-1)                                    -> x6
+    v7446 LocalAddr(-1)                                    -> x2
     v7447 Load { addr=v7445, disp=0, kind=I64, volatile pc_rel } -> x1
     v7448 StoreLocal { off=-1, value=v7447, kind=I64 }     -> -
     v7449 Imm(0)                                           -> -
     v7450 Imm(10)                                          -> -
     v7451 Imm(11)                                          -> -
     v7452 Imm(11)                                          -> -
-    v7453 LocalAddr(-3)                                    -> -
+    v7453 ImmData(152)                                     -> x6
     v7454 LocalAddr(-1)                                    -> -
     v7455 Imm(8)                                           -> -
     v7456 Imm(8)                                           -> -
@@ -8549,7 +8549,7 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     terminator Jmp(b632)
   block 630  start_pc=0
     v7475 Extend { value=v7472, kind=I32 }                 -> -
-    v7476 LoadIndexed { base=v7442, index=v7472, scale=1, kind=U8 } -> x7
+    v7476 LoadIndexed { base=v7453, index=v7472, scale=1, kind=U8 } -> x7
     v7477 LoadIndexed { base=v7446, index=v7472, scale=1, kind=U8 } -> x8
     v7478 Binop { op=ne, lhs=v7476, rhs=v7477 }            -> x7 [cmp32]
     terminator Bz { cond=v7478, target=b631, fall=b679 }
@@ -8567,9 +8567,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v7479 Imm(0)                                           -> -
     v7480 LocalAddr(-2)                                    -> x2
     v7481 Imm(0)                                           -> -
-    v7482 LocalAddr(-3)                                    -> -
+    v7482 ImmData(152)                                     -> -
     v7483 Imm(0)                                           -> -
-    v7484 LoadLocal { off=-3, kind=F64 }                   -> d0
+    v7484 Load { addr=v7482, disp=0, kind=F64 pc_rel }     -> d0
     v7485 VecBinop { op=Add, lane=I16, bytes=8, lhs=v3, rhs=v7484 } -> d0
     v7486 Imm(0)                                           -> -
     v7487 Imm(0)                                           -> -
@@ -8610,9 +8610,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
   block 637  start_pc=0
     v7526 Imm(0)                                           -> -
     v7527 LocalAddr(-2)                                    -> x2
-    v7528 LocalAddr(-3)                                    -> -
+    v7528 ImmData(152)                                     -> -
     v7529 Imm(0)                                           -> -
-    v7530 LoadLocal { off=-3, kind=F64 }                   -> d0
+    v7530 Load { addr=v7528, disp=0, kind=F64 pc_rel }     -> d0
     v7531 Imm(0)                                           -> -
     v7532 VecBinop { op=Sub, lane=I16, bytes=8, lhs=v7530, rhs=v3 } -> d0
     v7533 Imm(0)                                           -> -
@@ -8655,9 +8655,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v7573 Imm(0)                                           -> -
     v7574 LocalAddr(-2)                                    -> x2
     v7575 Imm(0)                                           -> -
-    v7576 LocalAddr(-3)                                    -> -
+    v7576 ImmData(152)                                     -> -
     v7577 Imm(0)                                           -> -
-    v7578 LoadLocal { off=-3, kind=F64 }                   -> d0
+    v7578 Load { addr=v7576, disp=0, kind=F64 pc_rel }     -> d0
     v7579 VecBinop { op=Sub, lane=I16, bytes=8, lhs=v3, rhs=v7578 } -> d0
     v7580 Imm(0)                                           -> -
     v7581 Imm(0)                                           -> -
@@ -8698,9 +8698,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
   block 645  start_pc=0
     v7620 Imm(0)                                           -> -
     v7621 LocalAddr(-2)                                    -> x2
-    v7622 LocalAddr(-3)                                    -> -
+    v7622 ImmData(152)                                     -> -
     v7623 Imm(0)                                           -> -
-    v7624 LoadLocal { off=-3, kind=F64 }                   -> d0
+    v7624 Load { addr=v7622, disp=0, kind=F64 pc_rel }     -> d0
     v7625 Imm(0)                                           -> -
     v7626 VecBinop { op=Mul, lane=I16, bytes=8, lhs=v7624, rhs=v3 } -> d0
     v7627 Imm(0)                                           -> -
@@ -8746,18 +8746,18 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v7670 Imm(0)                                           -> -
     v7671 Imm(0)                                           -> -
     v7672 Imm(0)                                           -> -
-    v7673 LocalAddr(-3)                                    -> x2
-    v7674 ImmData(160)                                     -> x0
-    v7675 Mcpy { dst=v7673, src=v7674, size=8, align=8 }   -> -
+    v7673 ImmData(160)                                     -> -
+    v7674 ImmData(160)                                     -> -
+    v7675 ImmData(160)                                     -> -
     v7676 ImmData(504)                                     -> -
-    v7677 LocalAddr(-1)                                    -> x6
+    v7677 LocalAddr(-1)                                    -> x2
     v7678 Load { addr=v7676, disp=0, kind=I64, volatile pc_rel } -> x1
     v7679 StoreLocal { off=-1, value=v7678, kind=I64 }     -> -
     v7680 Imm(0)                                           -> -
     v7681 Imm(11)                                          -> -
     v7682 Imm(12)                                          -> -
     v7683 Imm(12)                                          -> -
-    v7684 LocalAddr(-3)                                    -> -
+    v7684 ImmData(160)                                     -> x6
     v7685 LocalAddr(-1)                                    -> -
     v7686 Imm(8)                                           -> -
     v7687 Imm(8)                                           -> -
@@ -8765,7 +8765,7 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     terminator Jmp(b652)
   block 650  start_pc=0
     v7706 Extend { value=v7703, kind=I32 }                 -> -
-    v7707 LoadIndexed { base=v7673, index=v7703, scale=1, kind=U8 } -> x7
+    v7707 LoadIndexed { base=v7684, index=v7703, scale=1, kind=U8 } -> x7
     v7708 LoadIndexed { base=v7677, index=v7703, scale=1, kind=U8 } -> x8
     v7709 Binop { op=ne, lhs=v7707, rhs=v7708 }            -> x7 [cmp32]
     terminator Bz { cond=v7709, target=b651, fall=b674 }
@@ -8783,9 +8783,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v7710 Imm(0)                                           -> -
     v7711 LocalAddr(-2)                                    -> x2
     v7712 Imm(0)                                           -> -
-    v7713 LocalAddr(-3)                                    -> -
+    v7713 ImmData(160)                                     -> -
     v7714 Imm(0)                                           -> -
-    v7715 LoadLocal { off=-3, kind=F64 }                   -> d0
+    v7715 Load { addr=v7713, disp=0, kind=F64 pc_rel }     -> d0
     v7716 VecBinop { op=Add, lane=I16, bytes=8, lhs=v3, rhs=v7715 } -> d0
     v7717 Imm(0)                                           -> -
     v7718 Imm(0)                                           -> -
@@ -8826,9 +8826,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
   block 657  start_pc=0
     v7757 Imm(0)                                           -> -
     v7758 LocalAddr(-2)                                    -> x2
-    v7759 LocalAddr(-3)                                    -> -
+    v7759 ImmData(160)                                     -> -
     v7760 Imm(0)                                           -> -
-    v7761 LoadLocal { off=-3, kind=F64 }                   -> d0
+    v7761 Load { addr=v7759, disp=0, kind=F64 pc_rel }     -> d0
     v7762 Imm(0)                                           -> -
     v7763 VecBinop { op=Sub, lane=I16, bytes=8, lhs=v7761, rhs=v3 } -> d0
     v7764 Imm(0)                                           -> -
@@ -8871,9 +8871,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v7804 Imm(0)                                           -> -
     v7805 LocalAddr(-2)                                    -> x2
     v7806 Imm(0)                                           -> -
-    v7807 LocalAddr(-3)                                    -> -
+    v7807 ImmData(160)                                     -> -
     v7808 Imm(0)                                           -> -
-    v7809 LoadLocal { off=-3, kind=F64 }                   -> d0
+    v7809 Load { addr=v7807, disp=0, kind=F64 pc_rel }     -> d0
     v7810 VecBinop { op=Sub, lane=I16, bytes=8, lhs=v3, rhs=v7809 } -> d0
     v7811 Imm(0)                                           -> -
     v7812 Imm(0)                                           -> -
@@ -8914,9 +8914,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
   block 665  start_pc=0
     v7851 Imm(0)                                           -> -
     v7852 LocalAddr(-2)                                    -> x2
-    v7853 LocalAddr(-3)                                    -> -
+    v7853 ImmData(160)                                     -> -
     v7854 Imm(0)                                           -> -
-    v7855 LoadLocal { off=-3, kind=F64 }                   -> d0
+    v7855 Load { addr=v7853, disp=0, kind=F64 pc_rel }     -> d0
     v7856 Imm(0)                                           -> -
     v7857 VecBinop { op=Mul, lane=I16, bytes=8, lhs=v7855, rhs=v3 } -> d0
     v7858 Imm(0)                                           -> -

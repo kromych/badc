@@ -17,25 +17,16 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	mov	x0, sp
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	ldr	w16, [x1]
-               	str	w16, [x0]
                	adrp	x0, <page>
                	ldr	d2, [x0, #0x10]
-               	add	x1, sp, #0x8
                	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	ldr	x16, [x0]
-               	str	x16, [x1]
-               	ldr	s1, [sp]
+               	ldr	s1, [x0, #0x8]
                	fmov	s0, #1.50000000
                	fcmp	s1, s0
-               	cset	x2, eq
-               	orr	x2, x2, #0x2
-               	orr	x2, x2, #0x4
-               	cmp	x2, #0x7
+               	cset	x0, eq
+               	orr	x0, x0, #0x2
+               	orr	x0, x0, #0x4
+               	cmp	x0, #0x7
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
                	add	sp, sp, #0x10
@@ -43,15 +34,17 @@ Disassembly of section .text:
                	ret
                	fmov	d1, #1.50000000
                	fcmp	d2, d1
-               	cset	x2, eq
-               	orr	x2, x2, #0x2
-               	orr	x2, x2, #0x4
-               	cmp	x2, #0x7
+               	cset	x0, eq
+               	orr	x0, x0, #0x2
+               	orr	x0, x0, #0x4
+               	cmp	x0, #0x7
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
+               	adrp	x0, <page>
+               	add	x0, x0, <lo12>
                	ldr	s1, [x0]
                	fcmp	s1, s0
                	b.ne	<addr>
@@ -69,8 +62,6 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x16, [x0]
-               	str	x16, [x1]
                	ldr	s1, [x0]
                	mov	x16, #0x42c80000        // =1120403456
                	fmov	s2, w16

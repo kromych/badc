@@ -71,8 +71,7 @@ Disassembly of section .text:
                	madd	x4, x3, x4, x2
                	madd	x1, x3, x1, x2
                	cmp	w1, w0
-               	cset	x0, eq
-               	add	x0, x4, x0
+               	cinc	x0, x4, eq
                	ret
 
 <two_widths>:

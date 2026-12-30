@@ -1,6 +1,6 @@
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=main
-fn ent_pc=1 n_params=0 variadic=false locals=7
+fn ent_pc=1 n_params=0 variadic=false locals=5
   spill_count=9 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -52,12 +52,12 @@ fn ent_pc=1 n_params=0 variadic=false locals=7
     v46  LocalAddr(-1501)                                 -> x0
     v47  ImmData(248)                                     -> x6
     v48  Mcpy { dst=v46, src=v47, size=16, align=8 }      -> -
-    v49  LocalAddr(-7)                                    -> x0
-    v50  ImmData(264)                                     -> x6
-    v51  Mcpy { dst=v49, src=v50, size=8, align=8 }       -> -
-    v52  LocalAddr(-6)                                    -> x0
-    v53  ImmData(272)                                     -> x6
-    v54  Mcpy { dst=v52, src=v53, size=8, align=8 }       -> -
+    v49  ImmData(264)                                     -> -
+    v50  ImmData(264)                                     -> -
+    v51  ImmData(264)                                     -> -
+    v52  ImmData(272)                                     -> -
+    v53  ImmData(272)                                     -> -
+    v54  ImmData(272)                                     -> -
     v55  LocalAddr(-1482)                                 -> x0
     v56  ImmData(280)                                     -> x6
     v57  Mcpy { dst=v55, src=v56, size=32, align=8 }      -> -
@@ -3418,19 +3418,19 @@ fn ent_pc=1 n_params=0 variadic=false locals=7
     v4985 Imm(0)                                           -> -
     v4986 Imm(0)                                           -> -
     v4987 Imm(0)                                           -> -
-    v4988 LocalAddr(-7)                                    -> x7
-    v4989 LocalAddr(-6)                                    -> x8
-    v4990 LoadLocal { off=-7, kind=F64 }                   -> d0
-    v4991 LoadLocal { off=-6, kind=F64 }                   -> d1
+    v4988 ImmData(264)                                     -> x7
+    v4989 ImmData(272)                                     -> x8
+    v4990 Load { addr=v4988, disp=0, kind=F64 pc_rel }     -> d0
+    v4991 Load { addr=v4989, disp=0, kind=F64 pc_rel }     -> d1
     v4992 VecBinop { op=Add, lane=I8, bytes=8, lhs=v4990, rhs=v4991 } -> d0
     v4993 Imm(0)                                           -> -
     v4994 Imm(0)                                           -> -
     v4995 LocalAddr(-5)                                    -> -
     v4996 Imm(0)                                           -> -
     v4997 StoreLocal { off=-5, value=v4992, kind=F64 }     -> -
-    v4998 LocalAddr(-7)                                    -> -
+    v4998 ImmData(264)                                     -> -
     v4999 Imm(0)                                           -> -
-    v5000 LocalAddr(-6)                                    -> -
+    v5000 ImmData(272)                                     -> -
     v5001 Imm(0)                                           -> -
     v5002 Imm(0)                                           -> x0
     v5003 Imm(0)                                           -> -
@@ -3482,46 +3482,46 @@ fn ent_pc=1 n_params=0 variadic=false locals=7
     v5044 Imm(0)                                           -> -
     v5045 Imm(0)                                           -> -
     v5046 Imm(0)                                           -> -
-    v5047 LocalAddr(-7)                                    -> x7
-    v5048 LocalAddr(-6)                                    -> x8
-    v5049 LocalAddr(-1)                                    -> x1
-    v5050 LoadLocal { off=-7, kind=U8 }                    -> x0
-    v5051 LoadLocal { off=-6, kind=U8 }                    -> x2
-    v5052 Binop { op=mul, lhs=v5050, rhs=v5051 }           -> x0
-    v5053 StoreLocal { off=-1, value=v5052, kind=I8 }      -> -
-    v5054 LoadLocal { off=-7, disp=1, kind=U8 }            -> x0
-    v5055 LoadLocal { off=-6, disp=1, kind=U8 }            -> x2
-    v5056 Binop { op=mul, lhs=v5054, rhs=v5055 }           -> x0
-    v5057 StoreLocal { off=-1, disp=1, value=v5056, kind=I8 } -> -
-    v5058 LoadLocal { off=-7, disp=2, kind=U8 }            -> x0
-    v5059 LoadLocal { off=-6, disp=2, kind=U8 }            -> x2
-    v5060 Binop { op=mul, lhs=v5058, rhs=v5059 }           -> x0
-    v5061 StoreLocal { off=-1, disp=2, value=v5060, kind=I8 } -> -
-    v5062 LoadLocal { off=-7, disp=3, kind=U8 }            -> x0
-    v5063 LoadLocal { off=-6, disp=3, kind=U8 }            -> x2
-    v5064 Binop { op=mul, lhs=v5062, rhs=v5063 }           -> x0
-    v5065 StoreLocal { off=-1, disp=3, value=v5064, kind=I8 } -> -
-    v5066 LoadLocal { off=-7, disp=4, kind=U8 }            -> x0
-    v5067 LoadLocal { off=-6, disp=4, kind=U8 }            -> x2
-    v5068 Binop { op=mul, lhs=v5066, rhs=v5067 }           -> x0
-    v5069 StoreLocal { off=-1, disp=4, value=v5068, kind=I8 } -> -
-    v5070 LoadLocal { off=-7, disp=5, kind=U8 }            -> x0
-    v5071 LoadLocal { off=-6, disp=5, kind=U8 }            -> x2
-    v5072 Binop { op=mul, lhs=v5070, rhs=v5071 }           -> x0
-    v5073 StoreLocal { off=-1, disp=5, value=v5072, kind=I8 } -> -
-    v5074 LoadLocal { off=-7, disp=6, kind=U8 }            -> x0
-    v5075 LoadLocal { off=-6, disp=6, kind=U8 }            -> x2
-    v5076 Binop { op=mul, lhs=v5074, rhs=v5075 }           -> x0
-    v5077 StoreLocal { off=-1, disp=6, value=v5076, kind=I8 } -> -
-    v5078 LoadLocal { off=-7, disp=7, kind=U8 }            -> x0
-    v5079 LoadLocal { off=-6, disp=7, kind=U8 }            -> x2
-    v5080 Binop { op=mul, lhs=v5078, rhs=v5079 }           -> x0
-    v5081 StoreLocal { off=-1, disp=7, value=v5080, kind=I8 } -> -
-    v5082 LocalAddr(-5)                                    -> x0
+    v5047 ImmData(264)                                     -> -
+    v5048 ImmData(272)                                     -> -
+    v5049 LocalAddr(-1)                                    -> x0
+    v5050 Imm(1)                                           -> -
+    v5051 Imm(9)                                           -> -
+    v5052 Imm(9)                                           -> -
+    v5053 Imm(0)                                           -> -
+    v5054 Imm(2)                                           -> -
+    v5055 Imm(8)                                           -> -
+    v5056 Imm(16)                                          -> -
+    v5057 Imm(0)                                           -> -
+    v5058 Imm(3)                                           -> -
+    v5059 Imm(7)                                           -> -
+    v5060 Imm(21)                                          -> -
+    v5061 Imm(404033545)                                   -> -
+    v5062 Imm(4)                                           -> -
+    v5063 Imm(6)                                           -> -
+    v5064 Imm(24)                                          -> -
+    v5065 StoreLocal { off=-1, value=v5061, kind=I32 }     -> -
+    v5066 Imm(250)                                         -> -
+    v5067 Imm(10)                                          -> -
+    v5068 Imm(2500)                                        -> -
+    v5069 Imm(0)                                           -> -
+    v5070 Imm(251)                                         -> -
+    v5071 Imm(11)                                          -> -
+    v5072 Imm(2761)                                        -> -
+    v5073 Imm(0)                                           -> -
+    v5074 Imm(252)                                         -> -
+    v5075 Imm(12)                                          -> -
+    v5076 Imm(3024)                                        -> -
+    v5077 Imm(3654339012)                                  -> -
+    v5078 Imm(253)                                         -> -
+    v5079 Imm(13)                                          -> -
+    v5080 Imm(3289)                                        -> -
+    v5081 StoreLocal { off=-1, disp=4, value=v5077, kind=I32 } -> -
+    v5082 LocalAddr(-5)                                    -> x1
     v5083 Mcpy { dst=v5082, src=v5049, size=8, align=8 }   -> -
-    v5084 LocalAddr(-7)                                    -> -
+    v5084 ImmData(264)                                     -> x7
     v5085 Imm(0)                                           -> -
-    v5086 LocalAddr(-6)                                    -> -
+    v5086 ImmData(272)                                     -> x8
     v5087 Imm(0)                                           -> -
     v5088 Imm(0)                                           -> x0
     v5089 Imm(0)                                           -> -
@@ -3530,9 +3530,9 @@ fn ent_pc=1 n_params=0 variadic=false locals=7
     v972 LocalAddr(-1)                                    -> x2
     v973 Extend { value=v969, kind=I32 }                  -> -
     v974 Imm(0)                                           -> -
-    v975 LoadIndexed { base=v5047, index=v969, scale=1, kind=U8 } -> x1
+    v975 LoadIndexed { base=v5084, index=v969, scale=1, kind=U8 } -> x1
     v976 Imm(0)                                           -> -
-    v977 LoadIndexed { base=v5048, index=v969, scale=1, kind=U8 } -> x6
+    v977 LoadIndexed { base=v5086, index=v969, scale=1, kind=U8 } -> x6
     v978 Binop { op=mul, lhs=v975, rhs=v977 }             -> x1
     v979 Extend { value=v978, kind=I32, nsw }             -> -
     v980 StoreIndexed { base=v972, index=v969, scale=1, value=v978, kind=I8 } -> -

@@ -8,59 +8,59 @@ fn ent_pc=3 n_params=0 variadic=false locals=3
     v2   Load { addr=v1, disp=0, kind=I32 pc_rel }        -> x0
     terminator Bz { cond=v2, target=b3, fall=b1 }
   block 1  start_pc=0
-    v35  Imm(4)                                           -> x0
-    v36  Imm(0)                                           -> -
-    v37  Imm(0)                                           -> -
+    v32  Imm(4)                                           -> x0
+    v33  Imm(0)                                           -> -
+    v34  Imm(0)                                           -> -
     terminator Jmp(b2)
   block 2  start_pc=0
-    v76  Phi { incoming=[b1:v35, b4:v39], kind=I64 }      -> x0
-    v77  Extend { value=v76, kind=I32 }                   -> -
-    v78  Imm(0)                                           -> -
-    v79  Imm(0)                                           -> -
-    v80  Imm(0)                                           -> -
-    v81  Extend { value=v76, kind=I32 }                   -> -
-    terminator Return(v76)
+    v73  Phi { incoming=[b1:v32, b4:v36], kind=I64 }      -> x0
+    v74  Extend { value=v73, kind=I32 }                   -> -
+    v75  Imm(0)                                           -> -
+    v76  Imm(0)                                           -> -
+    v77  Imm(0)                                           -> -
+    v78  Extend { value=v73, kind=I32 }                   -> -
+    terminator Return(v73)
   block 3  start_pc=0
-    v38  LocalAddr(-2)                                    -> x1
-    v39  Imm(5)                                           -> x0
-    v40  Imm(25769803781)                                 -> x2
-    v41  LocalAddr(-2)                                    -> -
-    v42  BinopI { op=add, lhs=v38, rhs_imm=4 }            -> -
-    v43  Imm(6)                                           -> -
-    v44  StoreLocal { off=-2, value=v40, kind=I64 }       -> -
-    v45  LocalAddr(-2)                                    -> -
-    v46  BinopI { op=add, lhs=v38, rhs_imm=8 }            -> -
-    v47  Imm(7)                                           -> -
-    v48  StoreLocal { off=-2, disp=8, value=v47, kind=I32 } -> -
-    v49  LocalAddr(-3)                                    -> x2
-    v50  LocalAddr(-2)                                    -> -
-    v51  Binop { op=eq, lhs=v49, rhs=v38 }                -> x1
-    terminator Bz { cond=v51, target=b5, fall=b4 }
+    v35  LocalAddr(-2)                                    -> x1
+    v36  Imm(5)                                           -> x0
+    v37  Imm(25769803781)                                 -> x2
+    v38  LocalAddr(-2)                                    -> -
+    v39  BinopI { op=add, lhs=v35, rhs_imm=4 }            -> -
+    v40  Imm(6)                                           -> -
+    v41  StoreLocal { off=-2, value=v37, kind=I64 }       -> -
+    v42  LocalAddr(-2)                                    -> -
+    v43  BinopI { op=add, lhs=v35, rhs_imm=8 }            -> -
+    v44  Imm(7)                                           -> -
+    v45  StoreLocal { off=-2, disp=8, value=v44, kind=I32 } -> -
+    v46  LocalAddr(-3)                                    -> x2
+    v47  LocalAddr(-2)                                    -> -
+    v48  Binop { op=eq, lhs=v46, rhs=v35 }                -> x1
+    terminator Bz { cond=v48, target=b5, fall=b4 }
   block 4  start_pc=0
-    v52  Imm(5)                                           -> -
-    v53  Imm(0)                                           -> -
-    v54  Imm(0)                                           -> -
+    v49  Imm(5)                                           -> -
+    v50  Imm(0)                                           -> -
+    v51  Imm(0)                                           -> -
     terminator Jmp(b2)
   block 5  start_pc=0
-    v55  LocalAddr(-2)                                    -> -
-    v56  Imm(5)                                           -> -
-    v57  LocalAddr(-2)                                    -> -
-    v58  BinopI { op=add, lhs=v57, rhs_imm=4 }            -> -
-    v59  Imm(6)                                           -> -
-    v60  Imm(11)                                          -> -
-    v61  Imm(11)                                          -> -
-    v62  LocalAddr(-2)                                    -> -
-    v63  BinopI { op=add, lhs=v62, rhs_imm=8 }            -> -
-    v64  Imm(7)                                           -> -
-    v65  Imm(18)                                          -> -
-    v66  Imm(18)                                          -> -
+    v52  LocalAddr(-2)                                    -> -
+    v53  Imm(5)                                           -> -
+    v54  LocalAddr(-2)                                    -> -
+    v55  BinopI { op=add, lhs=v54, rhs_imm=4 }            -> -
+    v56  Imm(6)                                           -> -
+    v57  Imm(11)                                          -> -
+    v58  Imm(11)                                          -> -
+    v59  LocalAddr(-2)                                    -> -
+    v60  BinopI { op=add, lhs=v59, rhs_imm=8 }            -> -
+    v61  Imm(7)                                           -> -
+    v62  Imm(18)                                          -> -
+    v63  Imm(18)                                          -> -
+    v64  Imm(0)                                           -> -
+    v65  Imm(0)                                           -> -
+    v66  Imm(0)                                           -> -
     v67  Imm(0)                                           -> -
-    v68  Imm(0)                                           -> -
-    v69  Imm(0)                                           -> -
-    v70  Imm(0)                                           -> -
-    v71  ImmData(16)                                      -> -
-    v72  Load { addr=v1, disp=0, kind=I32 pc_rel }        -> x0
-    terminator Bz { cond=v72, target=b7, fall=b6 }
+    v68  ImmData(16)                                      -> -
+    v69  Load { addr=v1, disp=0, kind=I32 pc_rel }        -> x0
+    terminator Bz { cond=v69, target=b7, fall=b6 }
   block 6  start_pc=0
     v3   Imm(9)                                           -> x0
     terminator Return(v3)
@@ -75,30 +75,27 @@ fn ent_pc=3 n_params=0 variadic=false locals=3
   block 9  start_pc=0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
-    v10  Imm(1)                                           -> -
-    v11  Imm(0)                                           -> -
-    v12  Imm(2)                                           -> -
+    v10  Imm(0)                                           -> -
+    v11  Undef                                            -> -
+    v12  Imm(0)                                           -> -
     v13  Imm(0)                                           -> -
-    v14  Undef                                            -> -
+    v14  Imm(0)                                           -> -
     v15  Imm(0)                                           -> -
     v16  Imm(0)                                           -> -
-    v17  Imm(0)                                           -> -
+    v17  Imm(1)                                           -> -
     v18  Imm(0)                                           -> -
-    v19  Imm(0)                                           -> -
-    v20  Imm(1)                                           -> -
-    v21  Imm(0)                                           -> -
-    v22  Imm(0)                                           -> -
-    v23  Imm(2)                                           -> -
-    v24  Imm(3)                                           -> -
-    v25  Imm(3)                                           -> -
+    v19  Imm(4)                                           -> -
+    v20  Imm(2)                                           -> -
+    v21  Imm(3)                                           -> -
+    v22  Imm(3)                                           -> -
+    v23  Imm(0)                                           -> -
+    v24  Imm(0)                                           -> -
+    v25  Imm(0)                                           -> -
     v26  Imm(0)                                           -> -
     v27  Imm(0)                                           -> -
     v28  Imm(0)                                           -> -
-    v29  Imm(0)                                           -> -
-    v30  Imm(0)                                           -> -
-    v31  Imm(0)                                           -> -
-    v32  Imm(0)                                           -> x0
-    terminator Return(v32)
+    v29  Imm(0)                                           -> x0
+    terminator Return(v29)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

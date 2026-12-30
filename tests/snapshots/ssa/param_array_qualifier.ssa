@@ -59,29 +59,24 @@ fn ent_pc=4 n_params=0 variadic=false locals=3
   block 2  start_pc=0
     v56  Imm(0)                                           -> -
     v57  Imm(0)                                           -> -
-    v58  Imm(4)                                           -> -
+    v58  Imm(0)                                           -> -
     v59  Imm(0)                                           -> -
-    v60  Imm(5)                                           -> -
-    v61  Imm(0)                                           -> -
-    v62  Imm(6)                                           -> -
-    v63  Imm(0)                                           -> -
-    v64  Imm(0)                                           -> -
-    v65  Imm(4)                                           -> -
-    v66  Imm(0)                                           -> -
-    v67  Imm(5)                                           -> -
-    v68  Imm(9)                                           -> -
-    v69  Imm(9)                                           -> -
-    v70  Imm(0)                                           -> -
-    v71  Imm(6)                                           -> -
-    v72  Imm(15)                                          -> -
-    v73  Imm(15)                                          -> -
-    v74  Imm(15)                                          -> -
-    v75  Imm(15)                                          -> -
-    v76  Imm(0)                                           -> -
-    v77  Imm(0)                                           -> x0
-    v78  Imm(0)                                           -> -
-    v79  Imm(0)                                           -> -
-    terminator Return(v77)
+    v60  Imm(4)                                           -> -
+    v61  Imm(4)                                           -> -
+    v62  Imm(5)                                           -> -
+    v63  Imm(9)                                           -> -
+    v64  Imm(9)                                           -> -
+    v65  Imm(8)                                           -> -
+    v66  Imm(6)                                           -> -
+    v67  Imm(15)                                          -> -
+    v68  Imm(15)                                          -> -
+    v69  Imm(15)                                          -> -
+    v70  Imm(15)                                          -> -
+    v71  Imm(0)                                           -> -
+    v72  Imm(0)                                           -> x0
+    v73  Imm(0)                                           -> -
+    v74  Imm(0)                                           -> -
+    terminator Return(v72)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

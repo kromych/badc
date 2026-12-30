@@ -57,37 +57,34 @@ fn ent_pc=1 n_params=0 variadic=false locals=8
     v51  Imm(0)                                           -> -
     v52  Imm(0)                                           -> -
     v53  Imm(0)                                           -> -
-    v54  Imm(3)                                           -> -
+    v54  Imm(0)                                           -> -
     v55  Imm(0)                                           -> -
-    v56  Imm(4)                                           -> -
+    v56  Imm(0)                                           -> -
     v57  Imm(0)                                           -> -
-    v58  Imm(0)                                           -> -
-    v59  Imm(0)                                           -> -
-    v60  Imm(0)                                           -> -
-    v61  Imm(3)                                           -> -
-    v62  Imm(0)                                           -> -
-    v63  Imm(4)                                           -> -
-    v64  Imm(7)                                           -> -
-    v65  Imm(7)                                           -> -
+    v58  Imm(3)                                           -> -
+    v59  Imm(4)                                           -> -
+    v60  Imm(4)                                           -> -
+    v61  Imm(7)                                           -> -
+    v62  Imm(7)                                           -> -
+    v63  Imm(0)                                           -> -
+    v64  LocalAddr(-8)                                    -> -
+    v65  ImmData(8)                                       -> -
     v66  Imm(0)                                           -> -
     v67  LocalAddr(-8)                                    -> -
-    v68  ImmData(8)                                       -> -
+    v68  Imm(0)                                           -> -
     v69  Imm(0)                                           -> -
-    v70  LocalAddr(-8)                                    -> -
-    v71  Imm(0)                                           -> -
-    v72  Imm(0)                                           -> -
-    v73  Imm(8)                                           -> -
-    v74  BinopI { op=add, lhs=v70, rhs_imm=8 }            -> -
-    v75  Imm(3)                                           -> -
+    v70  Imm(8)                                           -> -
+    v71  BinopI { op=add, lhs=v67, rhs_imm=8 }            -> -
+    v72  Imm(3)                                           -> -
+    v73  Imm(0)                                           -> -
+    v74  Imm(7)                                           -> -
+    v75  Imm(0)                                           -> -
     v76  Imm(0)                                           -> -
-    v77  Imm(7)                                           -> -
-    v78  Imm(0)                                           -> -
+    v77  Imm(8)                                           -> -
+    v78  Imm(8)                                           -> -
     v79  Imm(0)                                           -> -
-    v80  Imm(8)                                           -> -
-    v81  Imm(8)                                           -> -
-    v82  Imm(0)                                           -> -
-    v83  Imm(0)                                           -> x0
-    terminator Return(v83)
+    v80  Imm(0)                                           -> x0
+    terminator Return(v80)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

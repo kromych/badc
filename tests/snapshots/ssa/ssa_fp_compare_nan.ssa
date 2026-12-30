@@ -4,94 +4,77 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
-    v1   Imm(0)                                           -> x0
+    v1   Imm(0)                                           -> d1
     v2   Binop { op=fdiv, lhs=v1, rhs=v1 }                -> d0
     v3   Imm(0)                                           -> -
     v4   Imm(0)                                           -> -
     v5   Imm(0)                                           -> -
     v6   Imm(0)                                           -> -
     v7   Binop { op=flt, lhs=v2, rhs=v1 }                 -> -
-    v8   Imm(1)                                           -> x1
-    v9   Binop { op=flt, lhs=v2, rhs=v1 }                 -> x2
-    v10  Select { cond=v9, a=v8, b=v1, kind=I64 }         -> x1
-    terminator Jmp(b1)
-  block 1  start_pc=0
-    v15  Copy { value=v10, fp=false }                     -> -
-    v16  Imm(0)                                           -> -
-    v17  Imm(0)                                           -> -
-    v18  Binop { op=fgt, lhs=v2, rhs=v1 }                 -> -
-    v19  BinopI { op=or, lhs=v10, rhs_imm=2 }             -> x2
-    v20  Binop { op=fgt, lhs=v2, rhs=v1 }                 -> x6
-    v21  Select { cond=v20, a=v19, b=v10, kind=I64 }      -> x1
-    terminator Jmp(b2)
-  block 2  start_pc=0
-    v26  Copy { value=v21, fp=false }                     -> -
-    v27  Imm(0)                                           -> -
-    v28  Imm(0)                                           -> -
-    v29  Binop { op=fle, lhs=v2, rhs=v1 }                 -> -
-    v30  BinopI { op=or, lhs=v21, rhs_imm=4 }             -> x2
-    v31  Binop { op=fle, lhs=v2, rhs=v1 }                 -> x6
-    v32  Select { cond=v31, a=v30, b=v21, kind=I64 }      -> x1
-    terminator Jmp(b3)
-  block 3  start_pc=0
-    v37  Copy { value=v32, fp=false }                     -> -
-    v38  Imm(0)                                           -> -
+    v8   Imm(1)                                           -> -
+    v9   Binop { op=flt, lhs=v2, rhs=v1 }                 -> x0
+    v10  Copy { value=v9, fp=false }                      -> -
+    v11  Imm(0)                                           -> -
+    v12  Imm(0)                                           -> -
+    v13  Binop { op=fgt, lhs=v2, rhs=v1 }                 -> -
+    v14  BinopI { op=or, lhs=v9, rhs_imm=2 }              -> x1
+    v15  Binop { op=fgt, lhs=v2, rhs=v1 }                 -> x2
+    v16  Select { cond=v15, a=v14, b=v9, kind=I64 }       -> x0
+    v17  Copy { value=v16, fp=false }                     -> -
+    v18  Imm(0)                                           -> -
+    v19  Imm(0)                                           -> -
+    v20  Binop { op=fle, lhs=v2, rhs=v1 }                 -> -
+    v21  BinopI { op=or, lhs=v16, rhs_imm=4 }             -> x1
+    v22  Binop { op=fle, lhs=v2, rhs=v1 }                 -> x2
+    v23  Select { cond=v22, a=v21, b=v16, kind=I64 }      -> x0
+    v24  Copy { value=v23, fp=false }                     -> -
+    v25  Imm(0)                                           -> -
+    v26  Imm(0)                                           -> -
+    v27  Binop { op=fge, lhs=v2, rhs=v1 }                 -> -
+    v28  BinopI { op=or, lhs=v23, rhs_imm=8 }             -> x1
+    v29  Binop { op=fge, lhs=v2, rhs=v1 }                 -> x2
+    v30  Select { cond=v29, a=v28, b=v23, kind=I64 }      -> x0
+    v31  Copy { value=v30, fp=false }                     -> -
+    v32  Imm(0)                                           -> -
+    v33  Imm(0)                                           -> -
+    v34  Binop { op=feq, lhs=v2, rhs=v1 }                 -> -
+    v35  BinopI { op=or, lhs=v30, rhs_imm=16 }            -> x1
+    v36  Binop { op=feq, lhs=v2, rhs=v1 }                 -> x2
+    v37  Select { cond=v36, a=v35, b=v30, kind=I64 }      -> x0
+    v38  Copy { value=v37, fp=false }                     -> -
     v39  Imm(0)                                           -> -
-    v40  Binop { op=fge, lhs=v2, rhs=v1 }                 -> -
-    v41  BinopI { op=or, lhs=v32, rhs_imm=8 }             -> x2
-    v42  Binop { op=fge, lhs=v2, rhs=v1 }                 -> x6
-    v43  Select { cond=v42, a=v41, b=v32, kind=I64 }      -> x1
-    terminator Jmp(b4)
-  block 4  start_pc=0
-    v48  Copy { value=v43, fp=false }                     -> -
-    v49  Imm(0)                                           -> -
-    v50  Imm(0)                                           -> -
-    v51  Binop { op=feq, lhs=v2, rhs=v1 }                 -> -
-    v52  BinopI { op=or, lhs=v43, rhs_imm=16 }            -> x2
-    v53  Binop { op=feq, lhs=v2, rhs=v1 }                 -> x6
-    v54  Select { cond=v53, a=v52, b=v43, kind=I64 }      -> x1
-    terminator Jmp(b5)
-  block 5  start_pc=0
-    v59  Copy { value=v54, fp=false }                     -> -
-    v60  Imm(0)                                           -> -
-    v61  Imm(0)                                           -> -
-    v62  Binop { op=fne, lhs=v2, rhs=v1 }                 -> x0
-    v63  BinopI { op=eq, lhs=v62, rhs_imm=0 }             -> -
-    v64  BinopI { op=or, lhs=v54, rhs_imm=32 }            -> x2
-    v65  BinopI { op=eq, lhs=v62, rhs_imm=0 }             -> -
-    v66  Select { cond=v62, a=v54, b=v64, kind=I64 }      -> x1
-    terminator Jmp(b6)
-  block 6  start_pc=0
-    v71  Copy { value=v66, fp=false }                     -> -
-    v72  Imm(0)                                           -> -
-    v73  Binop { op=flt, lhs=v2, rhs=v2 }                 -> -
-    v74  BinopI { op=or, lhs=v66, rhs_imm=64 }            -> x0
-    v75  Binop { op=flt, lhs=v2, rhs=v2 }                 -> x2
-    v76  Select { cond=v75, a=v74, b=v66, kind=I64 }      -> x1
-    terminator Jmp(b7)
-  block 7  start_pc=0
-    v81  Copy { value=v76, fp=false }                     -> -
-    v82  Imm(0)                                           -> -
-    v83  Binop { op=feq, lhs=v2, rhs=v2 }                 -> -
-    v84  BinopI { op=or, lhs=v76, rhs_imm=128 }           -> x6
-    v85  Binop { op=feq, lhs=v2, rhs=v2 }                 -> x0
-    v86  Select { cond=v85, a=v84, b=v76, kind=I64 }      -> x6
-    terminator Jmp(b8)
-  block 8  start_pc=0
-    v91  Copy { value=v86, fp=false }                     -> -
-    v92  Extend { value=v86, kind=I32 }                   -> -
-    terminator Bz { cond=v86, target=b10, fall=b9 }
-  block 9  start_pc=0
-    v93  ImmData(1)                                       -> -
-    v94  Extend { value=v86, kind=I32 }                   -> -
-    v95  CallExt { binding_idx=25, args=[v93, v86], fp_arg_mask=0x0 } -> x0
-    v96  Imm(1)                                           -> x0
-    terminator Return(v96)
-  block 10  start_pc=0
-    v97  ImmData(17)                                      -> -
-    v98  CallExt { binding_idx=25, args=[v97], fp_arg_mask=0x0 } -> x0
-    v99  Imm(0)                                           -> x0
-    terminator Return(v99)
+    v40  Imm(0)                                           -> -
+    v41  Binop { op=fne, lhs=v2, rhs=v1 }                 -> x1
+    v42  BinopI { op=eq, lhs=v41, rhs_imm=0 }             -> -
+    v43  BinopI { op=or, lhs=v37, rhs_imm=32 }            -> x2
+    v44  BinopI { op=eq, lhs=v41, rhs_imm=0 }             -> -
+    v45  Select { cond=v41, a=v37, b=v43, kind=I64 }      -> x0
+    v46  Copy { value=v45, fp=false }                     -> -
+    v47  Imm(0)                                           -> -
+    v48  Binop { op=flt, lhs=v2, rhs=v2 }                 -> -
+    v49  BinopI { op=or, lhs=v45, rhs_imm=64 }            -> x1
+    v50  Binop { op=flt, lhs=v2, rhs=v2 }                 -> x2
+    v51  Select { cond=v50, a=v49, b=v45, kind=I64 }      -> x0
+    v52  Copy { value=v51, fp=false }                     -> -
+    v53  Imm(0)                                           -> -
+    v54  Binop { op=feq, lhs=v2, rhs=v2 }                 -> -
+    v55  BinopI { op=or, lhs=v51, rhs_imm=128 }           -> x6
+    v56  Binop { op=feq, lhs=v2, rhs=v2 }                 -> x1
+    v57  Select { cond=v56, a=v55, b=v51, kind=I64 }      -> x6
+    v58  Copy { value=v57, fp=false }                     -> -
+    v59  Extend { value=v57, kind=I32 }                   -> -
+    terminator Bz { cond=v57, target=b2, fall=b1 }
+  block 1  start_pc=0
+    v92  ImmData(1)                                       -> -
+    v93  Extend { value=v57, kind=I32 }                   -> -
+    v94  CallExt { binding_idx=25, args=[v92, v57], fp_arg_mask=0x0 } -> x0
+    v95  Imm(1)                                           -> x0
+    terminator Return(v95)
+  block 2  start_pc=0
+    v96  ImmData(17)                                      -> -
+    v97  CallExt { binding_idx=25, args=[v96], fp_arg_mask=0x0 } -> x0
+    v98  Imm(0)                                           -> x0
+    terminator Return(v98)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

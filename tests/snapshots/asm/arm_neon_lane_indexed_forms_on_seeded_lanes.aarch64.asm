@@ -96,31 +96,28 @@ Disassembly of section .text:
                	eor	x1, x1, x1, lsl #17
                	str	x1, [x0, #0x10]
                	tst	x1, #0x7
-               	lsr	x1, x1, #16
+               	lsr	x3, x1, #16
                	mov	x17, #-0x80000000       // =-2147483648
-               	csel	x1, x1, x17, ne
-               	fmov	s0, w1
-               	ldr	x1, [x0, #0x10]
+               	csel	x2, x3, x17, ne
+               	fmov	s0, w2
                	eor	x1, x1, x1, lsl #13
                	eor	x1, x1, x1, lsr #7
                	eor	x1, x1, x1, lsl #17
                	str	x1, [x0, #0x10]
                	tst	x1, #0x7
-               	lsr	x1, x1, #16
+               	lsr	x3, x1, #16
                	mov	x17, #-0x80000000       // =-2147483648
-               	csel	x1, x1, x17, ne
-               	mov	v0.s[1], w1
-               	ldr	x1, [x0, #0x10]
+               	csel	x2, x3, x17, ne
+               	mov	v0.s[1], w2
                	eor	x1, x1, x1, lsl #13
                	eor	x1, x1, x1, lsr #7
                	eor	x1, x1, x1, lsl #17
                	str	x1, [x0, #0x10]
                	tst	x1, #0x7
-               	lsr	x1, x1, #16
+               	lsr	x3, x1, #16
                	mov	x17, #-0x80000000       // =-2147483648
-               	csel	x1, x1, x17, ne
-               	mov	v0.s[2], w1
-               	ldr	x1, [x0, #0x10]
+               	csel	x2, x3, x17, ne
+               	mov	v0.s[2], w2
                	eor	x1, x1, x1, lsl #13
                	eor	x1, x1, x1, lsr #7
                	eor	x1, x1, x1, lsl #17

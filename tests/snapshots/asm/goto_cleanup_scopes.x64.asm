@@ -224,18 +224,14 @@ Disassembly of section .text:
                	jmp	<addr>
 
 <dispatch>:
-               	subq	$0x28, %rsp
                	xorl	%ecx, %ecx
-               	leaq	0x8(%rsp), %rdi
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm14
-               	movups	%xmm14, (%rdi)
+               	leaq	<rip>, %rdi
                	leaq	<rip>, %r8 # <addr>
                	leaq	<rip>, %rdx # <addr>
                	movq	%rcx, %rsi
                	jmpq	*<rip>
                	movslq	<rip>, %rax # <addr>
-               	leal	%cs:0x1(%rax), %r9d
+               	leal	0x1(%rax), %r9d
                	movl	%r9d, <rip> # <addr>
                	movb	$0x78, (%rdx,%rax)
                	movslq	<rip>, %rax # <addr>
@@ -243,7 +239,7 @@ Disassembly of section .text:
                	leaq	0x1(%rsi), %r9
                	movzbq	0x1(%r8,%rsi), %rax
                	movq	%r9, %rsi
-               	jmpq	*0x8(%rsp,%rax,8)
+               	jmpq	*(%rdi,%rax,8)
                	leaq	<rip>, %rax # <addr>
                	movslq	<rip>, %rcx # <addr>
                	leal	0x1(%rcx), %edx
@@ -257,7 +253,6 @@ Disassembly of section .text:
                	movb	$0x61, (%rax,%rcx)
                	movslq	<rip>, %rcx # <addr>
                	movb	$0x0, (%rax,%rcx)
-               	addq	$0x28, %rsp
                	retq
 
 <main>:

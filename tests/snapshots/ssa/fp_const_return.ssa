@@ -34,7 +34,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=8
     v28  Imm(0)                                           -> -
     v29  Imm(0)                                           -> -
     v30  Imm(0)                                           -> -
-    v31  Imm(0)                                           -> -
+    v31  Load { addr=v22, disp=0, kind=F64 }              -> -
     v32  Imm(0)                                           -> -
     v33  Imm(1)                                           -> -
     v34  Imm(1)                                           -> -
@@ -42,8 +42,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=8
     v36  Imm(1)                                           -> -
     v37  Imm(1)                                           -> -
     v38  Imm(8)                                           -> -
-    v39  Imm(0)                                           -> -
-    v40  Imm(0)                                           -> -
+    v39  Imm(8)                                           -> -
+    v40  Load { addr=v39, disp=0, kind=F64 }              -> -
     v41  Imm(1)                                           -> -
     v42  Imm(2)                                           -> -
     v43  Imm(2)                                           -> -
@@ -61,7 +61,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=8
     v55  Imm(0)                                           -> -
     v56  Imm(0)                                           -> -
     v57  Imm(0)                                           -> -
-    v58  Imm(0)                                           -> -
+    v58  Load { addr=v49, disp=0, kind=F64 }              -> -
     v59  Imm(0)                                           -> -
     v60  Imm(1)                                           -> -
     v61  Imm(1)                                           -> -
@@ -69,8 +69,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=8
     v63  Imm(1)                                           -> -
     v64  Imm(1)                                           -> -
     v65  Imm(8)                                           -> -
-    v66  Imm(0)                                           -> -
-    v67  Imm(0)                                           -> -
+    v66  Imm(8)                                           -> -
+    v67  Load { addr=v66, disp=0, kind=F64 }              -> -
     v68  Imm(1)                                           -> -
     v69  Imm(2)                                           -> -
     v70  Imm(2)                                           -> -
@@ -88,7 +88,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=8
     v82  Imm(0)                                           -> -
     v83  Imm(0)                                           -> -
     v84  Imm(0)                                           -> -
-    v85  Imm(0)                                           -> -
+    v85  Load { addr=v76, disp=0, kind=F64 }              -> -
     v86  Imm(0)                                           -> -
     v87  Imm(1)                                           -> -
     v88  Imm(1)                                           -> -
@@ -96,8 +96,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=8
     v90  Imm(1)                                           -> -
     v91  Imm(1)                                           -> -
     v92  Imm(8)                                           -> -
-    v93  Imm(0)                                           -> -
-    v94  Imm(0)                                           -> -
+    v93  Imm(8)                                           -> -
+    v94  Load { addr=v93, disp=0, kind=F64 }              -> -
     v95  Imm(1)                                           -> -
     v96  Imm(2)                                           -> -
     v97  Imm(2)                                           -> -
@@ -116,7 +116,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=8
     v110 Imm(0)                                           -> -
     v111 Imm(0)                                           -> -
     v112 Imm(0)                                           -> -
-    v113 Imm(0)                                           -> -
+    v113 Load { addr=v104, disp=0, kind=F64 }             -> -
     v114 Imm(0)                                           -> -
     v115 Imm(1)                                           -> -
     v116 Imm(1)                                           -> -
@@ -124,8 +124,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=8
     v118 Imm(1)                                           -> -
     v119 Imm(1)                                           -> -
     v120 Imm(8)                                           -> -
-    v121 Imm(0)                                           -> -
-    v122 Imm(0)                                           -> -
+    v121 Imm(8)                                           -> -
+    v122 Load { addr=v121, disp=0, kind=F64 }             -> -
     v123 Imm(1)                                           -> -
     v124 Imm(2)                                           -> -
     v125 Imm(2)                                           -> -
@@ -144,7 +144,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=8
     v138 Imm(0)                                           -> -
     v139 Imm(0)                                           -> -
     v140 Imm(0)                                           -> -
-    v141 Imm(0)                                           -> -
+    v141 Load { addr=v132, disp=0, kind=F64 }             -> -
     v142 Imm(0)                                           -> -
     v143 Imm(1)                                           -> -
     v144 Imm(1)                                           -> -
@@ -152,8 +152,8 @@ fn ent_pc=6 n_params=0 variadic=false locals=8
     v146 Imm(1)                                           -> -
     v147 Imm(1)                                           -> -
     v148 Imm(8)                                           -> -
-    v149 Imm(0)                                           -> -
-    v150 Imm(0)                                           -> -
+    v149 Imm(8)                                           -> -
+    v150 Load { addr=v149, disp=0, kind=F64 }             -> -
     v151 Imm(1)                                           -> -
     v152 Imm(2)                                           -> -
     v153 Imm(2)                                           -> -

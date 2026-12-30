@@ -2544,10 +2544,8 @@ fn ent_pc=17 n_params=2 variadic=false locals=2
     v103 Imm(0)                                           -> -
     v104 BinopI { op=or, lhs=v102, rhs_imm=1099511627776 } -> x1
     v105 Select { cond=v1, a=v102, b=v104, kind=I64 }     -> x0
-    terminator Jmp(b1)
-  block 1  start_pc=0
-    v112 Copy { value=v105, fp=false }                    -> -
-    v113 Imm(0)                                           -> -
+    v106 Copy { value=v105, fp=false }                    -> -
+    v107 Imm(0)                                           -> -
     terminator Return(v105)
 ; --- SSA dump (ok=true) ent_pc=18 ---
 ; name=not_all_ones

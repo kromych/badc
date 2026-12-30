@@ -27,56 +27,48 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	xorl	%eax, %eax
-               	movq	%rax, %xmm14
-               	movq	%rax, %xmm15
-               	vdivsd	%xmm15, %xmm14, %xmm0
-               	movl	$0x1, %ecx
-               	movq	%rax, %xmm14
-               	comisd	%xmm0, %xmm14
-               	cmovbeq	%rax, %rcx
-               	movq	%rcx, %rdx
-               	orq	$0x2, %rdx
-               	movq	%rax, %xmm15
-               	comisd	%xmm15, %xmm0
-               	cmovaq	%rdx, %rcx
-               	movq	%rcx, %rdx
-               	orq	$0x4, %rdx
-               	movq	%rax, %xmm14
-               	comisd	%xmm0, %xmm14
-               	cmovaeq	%rdx, %rcx
-               	movq	%rcx, %rdx
-               	orq	$0x8, %rdx
-               	movq	%rax, %xmm15
-               	comisd	%xmm15, %xmm0
-               	cmovaeq	%rdx, %rcx
-               	movq	%rcx, %rdx
-               	orq	$0x10, %rdx
-               	movq	%rax, %xmm15
-               	ucomisd	%xmm15, %xmm0
-               	movq	%rdx, %r10
-               	cmovpq	%rcx, %r10
-               	cmoveq	%r10, %rcx
-               	movq	%rax, %xmm15
-               	ucomisd	%xmm15, %xmm0
-               	setne	%al
+               	xorps	%xmm1, %xmm1
+               	vdivsd	%xmm1, %xmm1, %xmm0
+               	comisd	%xmm0, %xmm1
+               	seta	%al
                	movzbq	%al, %rax
+               	movq	%rax, %rcx
+               	orq	$0x2, %rcx
+               	comisd	%xmm1, %xmm0
+               	cmovaq	%rcx, %rax
+               	movq	%rax, %rcx
+               	orq	$0x4, %rcx
+               	comisd	%xmm0, %xmm1
+               	cmovaeq	%rcx, %rax
+               	movq	%rax, %rcx
+               	orq	$0x8, %rcx
+               	comisd	%xmm1, %xmm0
+               	cmovaeq	%rcx, %rax
+               	movq	%rax, %rcx
+               	orq	$0x10, %rcx
+               	ucomisd	%xmm1, %xmm0
+               	movq	%rcx, %r10
+               	cmovpq	%rax, %r10
+               	cmoveq	%r10, %rax
+               	ucomisd	%xmm1, %xmm0
+               	setne	%cl
+               	movzbq	%cl, %rcx
                	setp	%r10b
                	movzbq	%r10b, %r10
-               	orq	%r10, %rax
-               	movq	%rcx, %rdx
+               	orq	%r10, %rcx
+               	movq	%rax, %rdx
                	orq	$0x20, %rdx
-               	testq	%rax, %rax
-               	cmoveq	%rdx, %rcx
-               	movq	%rcx, %rax
-               	orq	$0x40, %rax
+               	testq	%rcx, %rcx
+               	cmoveq	%rdx, %rax
+               	movq	%rax, %rcx
+               	orq	$0x40, %rcx
                	comisd	%xmm0, %xmm0
-               	cmovaq	%rax, %rcx
-               	movq	%rcx, %rsi
+               	cmovaq	%rcx, %rax
+               	movq	%rax, %rsi
                	orq	$0x80, %rsi
                	ucomisd	%xmm0, %xmm0
-               	cmovneq	%rcx, %rsi
-               	cmovpq	%rcx, %rsi
+               	cmovneq	%rax, %rsi
+               	cmovpq	%rax, %rsi
                	testq	%rsi, %rsi
                	je	<addr>
                	leaq	<rip>, %rdi

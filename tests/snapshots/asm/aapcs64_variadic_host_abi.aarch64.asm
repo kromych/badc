@@ -488,8 +488,7 @@ Disassembly of section .text:
                	mov	x5, #0x5                // =5
                	bl	<addr>
                	cmp	w0, #0xf
-               	mov	x16, #0x1               // =1
-               	csel	x20, x16, xzr, ne
+               	cset	x20, ne
                	mov	x16, #0x8               // =8
                	str	x16, [sp]
                	mov	x16, #0x9               // =9

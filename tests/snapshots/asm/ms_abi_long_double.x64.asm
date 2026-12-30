@@ -242,11 +242,9 @@ Disassembly of section .text:
                	movzbl	%al, %eax
                	orl	%ecx, %eax
                	addq	$0x20, %rsp
-               	xorl	%ecx, %ecx
-               	movl	$0x1, %edx
                	testl	%eax, %eax
-               	cmoveq	%rdx, %rcx
-               	movq	%rcx, %rax
+               	sete	%al
+               	movzbq	%al, %rax
                	movups	0x10(%rsp), %xmm6
                	movups	0x20(%rsp), %xmm7
                	movups	0x30(%rsp), %xmm8

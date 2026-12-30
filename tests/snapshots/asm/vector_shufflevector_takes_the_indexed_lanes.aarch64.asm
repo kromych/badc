@@ -226,9 +226,9 @@ Disassembly of section .text:
                	mov	x1, #0x1f               // =31
                	smov	x2, v0.s[1]
                	madd	x20, x0, x1, x2
-               	adrp	x0, <page>
                	mov	x16, #0x3fc00000        // =1069547520
                	fmov	d0, x16
+               	adrp	x0, <page>
                	ldr	s1, [x0, #0x20]
                	mov	v0.s[1], v1.s[0]
                	mov	x0, #0x40600000         // =1080033280

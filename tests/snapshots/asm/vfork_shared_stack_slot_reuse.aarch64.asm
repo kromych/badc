@@ -137,8 +137,7 @@ Disassembly of section .text:
                	ldrsw	x1, [x0]
                	add	x1, x1, x1, lsl #1
                	cmp	w20, w1
-               	mov	x16, #0x1               // =1
-               	csel	x1, x16, xzr, ne
+               	cset	x1, ne
                	ldrsw	x2, [x0, #0x4]
                	add	x2, x2, x2, lsl #1
                	add	x2, x2, #0x1

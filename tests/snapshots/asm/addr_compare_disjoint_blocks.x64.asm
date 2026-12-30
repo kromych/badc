@@ -41,10 +41,9 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	addq	$0x28, %rsp
                	retq
-               	xorl	%eax, %eax
-               	movl	$0x1, %esi
                	cmpq	%rdx, %rcx
-               	cmoveq	%rsi, %rax
+               	sete	%al
+               	movzbq	%al, %rax
                	leaq	0x1(%rax), %rsi
                	cmpq	%rdx, %rcx
                	cmoveq	%rsi, %rax

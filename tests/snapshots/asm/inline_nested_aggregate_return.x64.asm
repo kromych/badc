@@ -44,10 +44,9 @@ Disassembly of section .text:
                	addq	$0x7, %rax
                	addq	$0x8, %rax
                	addq	$0x9, %rax
-               	movl	$0x1, %ebx
-               	xorl	%ecx, %ecx
                	cmpq	$0x38, %rax
-               	cmoveq	%rcx, %rbx
+               	setne	%bl
+               	movzbq	%bl, %rbx
                	xorl	%edi, %edi
                	callq	<addr>
                	addl	$0x1, <rip> # <addr>
@@ -64,7 +63,9 @@ Disassembly of section .text:
                	movl	$0x4, %edi
                	callq	<addr>
                	addq	$0x5, %rax
-               	addl	$0x1, <rip> # <addr>
+               	movl	<rip>, %ecx # <addr>
+               	incl	%ecx
+               	movl	%ecx, <rip> # <addr>
                	addq	%rdx, %rax
                	movq	%rbx, %rcx
                	orq	$0x4, %rcx
@@ -73,7 +74,9 @@ Disassembly of section .text:
                	movl	$0x5, %edi
                	callq	<addr>
                	addq	$0x5, %rax
-               	addl	$0x1, <rip> # <addr>
+               	movl	<rip>, %ecx # <addr>
+               	incl	%ecx
+               	movl	%ecx, <rip> # <addr>
                	addq	%rdx, %rax
                	movq	%rbx, %rcx
                	orq	$0x8, %rcx
@@ -86,14 +89,14 @@ Disassembly of section .text:
                	movq	%rbx, %rcx
                	orq	$0x10, %rcx
                	cmpq	$0x1a, %rax
-               	cmovneq	%rcx, %rbx
-               	movl	<rip>, %eax # <addr>
-               	incl	%eax
-               	movl	%eax, <rip> # <addr>
-               	movq	%rbx, %rcx
-               	orq	$0x80, %rcx
-               	cmpl	$0xa, %eax
-               	cmoveq	%rbx, %rcx
-               	movq	%rcx, %rax
+               	movq	%rbx, %rax
+               	cmovneq	%rcx, %rax
+               	movl	<rip>, %ecx # <addr>
+               	incl	%ecx
+               	movl	%ecx, <rip> # <addr>
+               	movq	%rax, %rdx
+               	orq	$0x80, %rdx
+               	cmpl	$0xa, %ecx
+               	cmovneq	%rdx, %rax
                	popq	%rbx
                	retq

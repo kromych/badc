@@ -115,10 +115,9 @@ Disassembly of section .text:
 
 <guard_then_join>:
                	cmp	w0, #0x64
-               	mov	x16, #0x1               // =1
-               	csel	x1, x16, xzr, lt
                	add	x0, x0, #0x1
-               	add	x0, x1, w0, sxtw
+               	sxtw	x0, w0
+               	cinc	x0, x0, lt
                	ret
 
 <sum_nonzero>:

@@ -51,35 +51,33 @@ Disassembly of section .text:
                	movw	$0xd8b9, 0xe(%rsp)      # imm = 0xD8B9
                	movw	$0x8885, 0x1e(%rsp)     # imm = 0x8885
                	movw	$0xe2c5, 0x2e(%rsp)     # imm = 0xE2C5
-               	xorl	%ecx, %ecx
-               	movq	%rcx, %rax
-               	movzbq	(%rsp,%rax), %rdx
+               	xorl	%edx, %edx
+               	movq	%rdx, %rax
+               	movzbq	(%rsp,%rax), %rcx
                	movzbq	0x10(%rsp,%rax), %r10
-               	xorl	%r10d, %edx
-               	movb	%dl, 0x30(%rsp,%rax)
+               	xorl	%r10d, %ecx
+               	movb	%cl, 0x30(%rsp,%rax)
                	movzbq	(%rsp,%rax), %rsi
-               	movzbq	0x10(%rsp,%rax), %r8
-               	xorl	%r8d, %esi
-               	cmpl	%esi, %edx
+               	movzbq	0x10(%rsp,%rax), %rdi
+               	xorl	%edi, %esi
+               	cmpl	%esi, %ecx
                	jne	<addr>
-               	movzbq	0x20(%rsp,%rax), %rdx
-               	movl	%edx, %esi
+               	movzbq	0x20(%rsp,%rax), %rcx
+               	movl	%ecx, %esi
                	shll	%esi
-               	movl	$0x1d, %r8d
-               	testb	$-0x80, %dl
-               	cmoveq	%rcx, %r8
-               	xorl	%r8d, %esi
+               	movl	$0x1d, %edi
+               	testb	$-0x80, %cl
+               	cmoveq	%rdx, %rdi
+               	xorl	%edi, %esi
                	andl	$0xff, %esi
-               	movzbq	0x20(%rsp,%rax), %rdx
-               	movl	%edx, %r8d
-               	shll	%r8d
+               	movl	%ecx, %edi
+               	shll	%edi
                	movl	$0x1d, %r9d
-               	testb	$-0x80, %dl
-               	cmoveq	%rcx, %r9
-               	movl	%r8d, %edx
-               	xorl	%r9d, %edx
-               	andl	$0xff, %edx
-               	cmpl	%edx, %esi
+               	testb	$-0x80, %cl
+               	cmoveq	%rdx, %r9
+               	xorl	%r9d, %edi
+               	andl	$0xff, %edi
+               	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
                	cmpl	$0x10, %eax

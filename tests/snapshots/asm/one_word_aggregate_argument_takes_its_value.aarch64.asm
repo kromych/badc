@@ -134,22 +134,18 @@ Disassembly of section .text:
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x20
-               	add	x0, sp, #0x10
+               	sub	sp, sp, #0x10
+               	mov	x0, sp
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x0]
-               	add	x2, sp, #0x8
                	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	ldr	x16, [x1]
-               	str	x16, [x2]
-               	ldr	d0, [x1]
+               	ldr	d0, [x1, #0x10]
                	bl	<addr>
                	cmp	x0, #0x314
                	mov	x17, #0x1               // =1
                	csel	x0, xzr, x17, eq
-               	add	sp, sp, #0x20
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret

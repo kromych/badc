@@ -14,20 +14,12 @@ Disassembly of section .text:
                	brk	#0x1
 
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x10
-               	mov	x1, sp
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldp	x16, x17, [x0]
-               	stp	x16, x17, [x1]
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	adrp	x4, <page>
-               	add	x4, x4, <lo12>
-               	adrp	x2, <page>
-               	add	x2, x2, <lo12>
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
                	ldr	d1, [x0]
                	fmov	d0, #2.50000000
                	fcmp	d1, d0
@@ -36,54 +28,45 @@ Disassembly of section .text:
                	cmp	x0, #0x4
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldrsw	x0, [x4]
+               	ldrsw	x0, [x3]
                	cmp	w0, #0x1
                	b.ne	<addr>
-               	ldrsw	x0, [x4, #0x4]
+               	ldrsw	x0, [x3, #0x4]
                	cmp	w0, #0x2
                	b.ne	<addr>
-               	ldrsw	x0, [x4, #0x8]
+               	ldrsw	x0, [x3, #0x8]
                	cmp	w0, #0x3
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
                	b	<addr>
-               	ldr	x0, [x2]
+               	ldr	x0, [x1]
                	cmp	x0, #0x6
                	b.ne	<addr>
-               	ldr	x0, [x2, #0x8]
+               	ldr	x0, [x1, #0x8]
                	cmp	x0, #0x7
                	b.ne	<addr>
-               	ldrsw	x0, [x2, #0x10]
+               	ldrsw	x0, [x1, #0x10]
                	cmp	w0, #0x8
                	b.ne	<addr>
-               	ldr	x0, [x2, #0x18]
+               	ldr	x0, [x1, #0x18]
                	cmp	x0, #0x9
                	b.ne	<addr>
-               	ldrsw	x0, [x2, #0x20]
+               	ldrsw	x0, [x1, #0x20]
                	cmp	w0, #0xa
                	b.eq	<addr>
                	mov	x0, #0x3                // =3
                	b	<addr>
-               	ldr	d1, [sp]
+               	adrp	x0, <page>
+               	ldr	d1, [x0]
                	fcmp	d1, d0
                	b.ne	<addr>
                	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	ldp	x16, x17, [x0]
-               	stp	x16, x17, [x1]
-               	ldr	d1, [x0]
+               	ldr	d1, [x0, #0x10]
                	fcmp	d1, d0
-               	mov	x16, #0x1               // =1
-               	csel	x0, x16, xzr, ne
+               	cset	x0, ne
                	add	x0, x0, x0, lsl #2
                	lsl	x0, x0, #2
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0xb                // =11
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
                	ret

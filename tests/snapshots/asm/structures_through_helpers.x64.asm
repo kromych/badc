@@ -304,10 +304,10 @@ Disassembly of section .text:
                	movsd	%xmm0, 0x38(%rsp)
                	movq	%rbx, %rdi
                	callq	<addr>
-               	nopw	%cs:(%rax,%rax)
-               	nop
-               	movsd	0x38(%rsp), %xmm14
-               	ucomisd	%xmm0, %xmm14
+               	movapd	%xmm0, %xmm1
+               	movsd	0x38(%rsp), %xmm0
+               	nopl	(%rax)
+               	ucomisd	%xmm1, %xmm0
                	jp	<addr>
                	jne	<addr>
                	incl	%ebx
@@ -322,13 +322,6 @@ Disassembly of section .text:
                	popq	%r15
                	addq	$0x18, %rsp
                	retq
-               	movq	%rbx, %rdi
-               	callq	<addr>
-               	movsd	%xmm0, 0x38(%rsp)
-               	movq	%rbx, %rdi
-               	callq	<addr>
-               	movapd	%xmm0, %xmm1
-               	movsd	0x38(%rsp), %xmm0
                	movq	%rbx, %rsi
                	leaq	<rip>, %rdi
                	movb	$0x2, %al

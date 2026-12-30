@@ -1,6 +1,6 @@
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=main
-fn ent_pc=0 n_params=0 variadic=false locals=3
+fn ent_pc=0 n_params=0 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
@@ -231,34 +231,34 @@ fn ent_pc=0 n_params=0 variadic=false locals=3
     v177 Imm(0)                                           -> -
     terminator Return(v175)
   block 25  start_pc=0
-    v178 LocalAddr(-3)                                    -> -
+    v178 ImmData(8)                                       -> -
     v179 ImmData(8)                                       -> -
-    v180 Imm(0)                                           -> -
-    v181 LocalAddr(-3)                                    -> -
-    v182 Load { addr=v179, disp=0, kind=F64 pc_rel }      -> d0
+    v180 ImmData(8)                                       -> -
+    v181 ImmData(8)                                       -> -
+    v182 Load { addr=v181, disp=0, kind=F64 pc_rel }      -> d0
     v183 Imm(4613937818241073152)                         -> -
     v184 Binop { op=fne, lhs=v182, rhs=v3 }               -> x0
     v185 Imm(0)                                           -> -
     terminator Bnz { cond=v184, target=b29, fall=b26 }
   block 26  start_pc=0
-    v186 LocalAddr(-3)                                    -> -
+    v186 ImmData(8)                                       -> -
     v187 BinopI { op=add, lhs=v186, rhs_imm=16 }          -> -
     v188 Imm(42)                                          -> -
     v189 Imm(0)                                           -> -
     v190 Imm(0)                                           -> -
     v191 Imm(0)                                           -> -
     v192 Imm(0)                                           -> -
-    v193 LocalAddr(-3)                                    -> -
+    v193 ImmData(32)                                      -> -
     v194 ImmData(32)                                      -> -
-    v195 Imm(0)                                           -> -
-    v196 LocalAddr(-3)                                    -> -
-    v197 Load { addr=v194, disp=0, kind=F64 pc_rel }      -> d0
+    v195 ImmData(32)                                      -> -
+    v196 ImmData(32)                                      -> -
+    v197 Load { addr=v196, disp=0, kind=F64 pc_rel }      -> d0
     v198 Imm(4618441417868443648)                         -> -
     v199 Binop { op=fne, lhs=v197, rhs=v198 }             -> x0
     v200 Imm(0)                                           -> -
     terminator Bnz { cond=v199, target=b28, fall=b27 }
   block 27  start_pc=0
-    v204 LocalAddr(-3)                                    -> -
+    v204 ImmData(32)                                      -> -
     v205 BinopI { op=add, lhs=v204, rhs_imm=16 }          -> -
     v206 Imm(44)                                          -> -
     v207 Imm(0)                                           -> -

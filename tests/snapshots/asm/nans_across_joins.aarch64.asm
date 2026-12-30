@@ -23,8 +23,7 @@ Disassembly of section .text:
                	b.ge	<addr>
                	ldrsw	x4, [x2]
                	fcmp	d1, d0
-               	cset	x5, eq
-               	add	x4, x4, x5
+               	cinc	x4, x4, eq
                	str	w4, [x2]
                	tbz	w3, #0x0, <addr>
                	ldr	d1, [x0, x3, lsl #3]

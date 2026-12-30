@@ -704,7 +704,11 @@ Disassembly of section .text:
                	ldp	x2, x1, [sp, #0x30]
                	b	<addr>
                	add	x0, sp, #0x10
-               	b	<addr>
+               	mov	x16, x0
+               	ldr	q0, [x16]
+               	ldp	x29, x30, [sp, #0x60]
+               	ldr	x20, [sp], #0x70
+               	ret
 
 <halve>:
                	fmov	d1, #2.00000000

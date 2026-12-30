@@ -25,8 +25,7 @@ Disassembly of section .text:
                	adrp	x1, <addr>
                	ldrb	w1, [x1]
                	cmp	w1, #0x0
-               	mov	x16, #0x1               // =1
-               	csel	x1, x16, x0, ne
+               	cset	x1, ne
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
                	ldrb	w3, [x2]

@@ -73,11 +73,11 @@ Disassembly of section .text:
                	popq	%rbx
                	addq	$0x60, %rsp
                	retq
-               	leaq	0x28(%rsp), %rdi
-               	leaq	0x38(%rsp), %rsi
-               	movl	$0x10, %edx
-               	callq	<addr>
-               	movslq	%eax, %rax
+               	movq	0x28(%rsp), %rax
+               	xorq	0x38(%rsp), %rax
+               	movq	0x30(%rsp), %rcx
+               	xorq	0x40(%rsp), %rcx
+               	orq	%rcx, %rax
                	testq	%rax, %rax
                	je	<addr>
                	leaq	0x48(%rsp), %rdi
@@ -118,12 +118,8 @@ Disassembly of section .text:
                	popq	%rbx
                	addq	$0x60, %rsp
                	retq
-               	leaq	0x28(%rsp), %rdi
-               	leaq	0x38(%rsp), %rsi
-               	movl	$0x8, %edx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
+               	movq	0x28(%rsp), %rax
+               	cmpq	0x38(%rsp), %rax
                	je	<addr>
                	leaq	0x48(%rsp), %rdi
                	callq	<addr>

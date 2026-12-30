@@ -508,11 +508,11 @@ Disassembly of section .text:
                	ldrb	w1, [x2, #0x28]
                	str	x0, [x2]
                	strb	w1, [x2, #0x8]
-               	add	x2, x2, #0x29
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	add	x1, x0, #0x29
-               	cmp	x2, x1
+               	add	x1, x2, #0x29
+               	adrp	x2, <page>
+               	add	x2, x2, <lo12>
+               	add	x0, x2, #0x29
+               	cmp	x1, x0
                	b.eq	<addr>
                	mov	x0, #0x5                // =5
                	ldp	x29, x30, [sp, #0x90]
@@ -522,19 +522,18 @@ Disassembly of section .text:
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp], #0xa0
                	ret
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	add	x1, x1, #0x20
-               	mov	x2, #0x9                // =9
-               	bl	<addr>
-               	sxtw	x0, w0
+               	adrp	x4, <page>
+               	add	x4, x4, <lo12>
+               	ldr	x1, [x2]
+               	ldr	x0, [x4, #0x20]
+               	eor	x3, x1, x0
+               	ldrb	w1, [x2, #0x8]
+               	ldrb	w0, [x4, #0x28]
+               	eor	x0, x1, x0
+               	orr	x0, x3, x0
                	cbnz	x0, <addr>
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	ldrb	w1, [x0, #0x9]
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	ldrb	w0, [x0, #0x9]
+               	ldrb	w1, [x2, #0x9]
+               	ldrb	w0, [x4, #0x9]
                	cmp	w1, w0
                	b.eq	<addr>
                	mov	x0, #0x6                // =6
@@ -547,67 +546,80 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	adrp	x3, <page>
-               	add	x3, x3, <lo12>
-               	mov	x1, #0x304              // =772
-               	movk	x1, #0x102, lsl #16
-               	movk	x1, #0x608, lsl #32
-               	movk	x1, #0x204, lsl #48
-               	str	x1, [x3]
-               	mov	x1, #0x90c              // =2316
-               	movk	x1, #0x306, lsl #16
-               	movk	x1, #0xc10, lsl #32
-               	movk	x1, #0x408, lsl #48
-               	str	x1, [x3, #0x8]
-               	mov	x1, #0xf14              // =3860
-               	movk	x1, #0x50a, lsl #16
-               	movk	x1, #0x1218, lsl #32
-               	movk	x1, #0x60c, lsl #48
-               	str	x1, [x3, #0x10]
-               	mov	x1, #0x151c             // =5404
-               	movk	x1, #0x70e, lsl #16
-               	movk	x1, #0x1820, lsl #32
-               	movk	x1, #0x810, lsl #48
-               	str	x1, [x3, #0x18]
-               	mov	x1, #0x1b24             // =6948
-               	movk	x1, #0x912, lsl #16
-               	str	w1, [x0, #0x20]
-               	str	w1, [x3, #0x20]
-               	mov	x1, #0x1e28             // =7720
-               	movk	x1, #0xa14, lsl #16
-               	str	w1, [x0, #0x24]
-               	str	w1, [x3, #0x24]
-               	mov	x1, #0x212c             // =8492
-               	movk	x1, #0xb16, lsl #16
-               	str	w1, [x0, #0x28]
-               	str	w1, [x3, #0x28]
-               	mov	x1, #0x2430             // =9264
-               	movk	x1, #0xc18, lsl #16
-               	str	w1, [x0, #0x2c]
-               	str	w1, [x3, #0x2c]
-               	mov	x1, #0x2734             // =10036
-               	movk	x1, #0xd1a, lsl #16
-               	str	w1, [x0, #0x30]
-               	str	w1, [x3, #0x30]
-               	mov	x1, #0x2a38             // =10808
-               	movk	x1, #0xe1c, lsl #16
-               	str	w1, [x0, #0x34]
-               	str	w1, [x3, #0x34]
-               	mov	x1, #0x2d3c             // =11580
-               	movk	x1, #0xf1e, lsl #16
-               	str	w1, [x0, #0x38]
-               	str	w1, [x3, #0x38]
-               	mov	x1, #0x3040             // =12352
-               	movk	x1, #0x1020, lsl #16
-               	str	w1, [x0, #0x3c]
-               	str	w1, [x3, #0x3c]
-               	ldp	q0, q1, [x0, #0x20]
-               	stp	q0, q1, [x0]
-               	add	x1, x3, #0x20
-               	mov	x2, #0x20               // =32
-               	bl	<addr>
-               	sxtw	x0, w0
-               	cbz	x0, <addr>
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	mov	x2, #0x304              // =772
+               	movk	x2, #0x102, lsl #16
+               	movk	x2, #0x608, lsl #32
+               	movk	x2, #0x204, lsl #48
+               	str	x2, [x1]
+               	mov	x2, #0x90c              // =2316
+               	movk	x2, #0x306, lsl #16
+               	movk	x2, #0xc10, lsl #32
+               	movk	x2, #0x408, lsl #48
+               	str	x2, [x1, #0x8]
+               	mov	x2, #0xf14              // =3860
+               	movk	x2, #0x50a, lsl #16
+               	movk	x2, #0x1218, lsl #32
+               	movk	x2, #0x60c, lsl #48
+               	str	x2, [x1, #0x10]
+               	mov	x2, #0x151c             // =5404
+               	movk	x2, #0x70e, lsl #16
+               	movk	x2, #0x1820, lsl #32
+               	movk	x2, #0x810, lsl #48
+               	str	x2, [x1, #0x18]
+               	mov	x2, #0x1b24             // =6948
+               	movk	x2, #0x912, lsl #16
+               	str	w2, [x0, #0x20]
+               	str	w2, [x1, #0x20]
+               	mov	x2, #0x1e28             // =7720
+               	movk	x2, #0xa14, lsl #16
+               	str	w2, [x0, #0x24]
+               	str	w2, [x1, #0x24]
+               	mov	x2, #0x212c             // =8492
+               	movk	x2, #0xb16, lsl #16
+               	str	w2, [x0, #0x28]
+               	str	w2, [x1, #0x28]
+               	mov	x2, #0x2430             // =9264
+               	movk	x2, #0xc18, lsl #16
+               	str	w2, [x0, #0x2c]
+               	str	w2, [x1, #0x2c]
+               	mov	x2, #0x2734             // =10036
+               	movk	x2, #0xd1a, lsl #16
+               	str	w2, [x0, #0x30]
+               	str	w2, [x1, #0x30]
+               	mov	x2, #0x2a38             // =10808
+               	movk	x2, #0xe1c, lsl #16
+               	str	w2, [x0, #0x34]
+               	str	w2, [x1, #0x34]
+               	mov	x2, #0x2d3c             // =11580
+               	movk	x2, #0xf1e, lsl #16
+               	str	w2, [x0, #0x38]
+               	str	w2, [x1, #0x38]
+               	mov	x2, #0x3040             // =12352
+               	movk	x2, #0x1020, lsl #16
+               	str	w2, [x0, #0x3c]
+               	str	w2, [x1, #0x3c]
+               	ldr	x3, [x0, #0x20]
+               	ldr	x4, [x0, #0x28]
+               	ldr	x5, [x0, #0x30]
+               	ldr	x6, [x0, #0x38]
+               	str	x3, [x0]
+               	str	x4, [x0, #0x8]
+               	str	x5, [x0, #0x10]
+               	str	x6, [x0, #0x18]
+               	ldr	x2, [x1, #0x20]
+               	eor	x3, x3, x2
+               	ldr	x2, [x1, #0x28]
+               	eor	x2, x4, x2
+               	orr	x3, x3, x2
+               	ldr	x2, [x1, #0x30]
+               	eor	x2, x5, x2
+               	orr	x3, x3, x2
+               	ldr	x2, [x1, #0x38]
+               	eor	x2, x6, x2
+               	orr	x2, x3, x2
+               	cbz	x2, <addr>
                	mov	x0, #0x7                // =7
                	ldp	x29, x30, [sp, #0x90]
                	ldr	x28, [sp, #0x40]
@@ -616,10 +628,6 @@ Disassembly of section .text:
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp], #0xa0
                	ret
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x0]
                	ldp	x16, x17, [x1, #0x10]

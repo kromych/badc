@@ -20,11 +20,12 @@ Disassembly of section .text:
                	str	x8, [sp, #0x8]
                	ldr	x1, [sp, #0x8]
                	cbz	w0, <addr>
-               	mov	x0, #0x1                // =1
-               	mov	x2, #0x2                // =2
-               	mov	x3, #0x3                // =3
-               	stp	x0, x2, [x1]
-               	str	x3, [x1, #0x10]
+               	adrp	x0, <page>
+               	add	x0, x0, <lo12>
+               	ldp	x16, x17, [x0]
+               	stp	x16, x17, [x1]
+               	ldr	x16, [x0, #0x10]
+               	str	x16, [x1, #0x10]
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret

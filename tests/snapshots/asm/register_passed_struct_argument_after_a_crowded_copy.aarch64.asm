@@ -23,8 +23,7 @@ Disassembly of section .text:
                	ldr	x1, [x1, #0x8]
                	add	x0, x0, x1
                	cmp	x2, #0x0
-               	cset	x1, ne
-               	add	x0, x0, x1
+               	cinc	x0, x0, ne
                	stp	x5, x4, [x3]
                	str	x0, [x3, #0x10]
                	add	sp, sp, #0x40
@@ -132,25 +131,16 @@ Disassembly of section .text:
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x80
-               	add	x1, sp, #0x10
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	ldp	x16, x17, [x0]
-               	stp	x16, x17, [x1]
-               	ldp	x16, x17, [x0, #0x10]
-               	stp	x16, x17, [x1, #0x10]
-               	ldp	x16, x17, [x0, #0x20]
-               	stp	x16, x17, [x1, #0x20]
-               	ldr	x16, [x0, #0x30]
-               	str	x16, [x1, #0x30]
+               	sub	sp, sp, #0x60
                	mov	x0, #0x0                // =0
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
                	add	x3, sp, #0x8
                	adrp	x2, <addr>
                	add	x2, x2, <lo12>
                	ldr	w16, [x2]
                	str	w16, [x3]
-               	add	x2, sp, #0x48
+               	add	x2, sp, #0x28
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x2]
                	ldp	x16, x17, [x1, #0x10]
@@ -163,10 +153,10 @@ Disassembly of section .text:
                	adrp	x4, <addr>
                	add	x4, x4, <lo12>
                	ldr	w3, [x3]
-               	add	x8, sp, #0x30
+               	add	x8, sp, #0x10
                	bl	<addr>
-               	ldp	x0, x3, [sp, #0x30]
-               	ldr	x2, [sp, #0x40]
+               	ldp	x0, x3, [sp, #0x10]
+               	ldr	x2, [sp, #0x20]
                	cmp	x0, #0x1
                	mov	x0, #0x0                // =0
                	b.ne	<addr>
@@ -185,7 +175,7 @@ Disassembly of section .text:
                	cset	x0, eq
                	cmp	w0, #0x0
                	cset	x0, eq
-               	add	sp, sp, #0x80
+               	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x1, x0

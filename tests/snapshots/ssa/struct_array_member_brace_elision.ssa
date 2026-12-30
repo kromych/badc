@@ -1,15 +1,15 @@
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=main
-fn ent_pc=1 n_params=0 variadic=false locals=3
+fn ent_pc=1 n_params=0 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(1)                                           -> -
     v2   Imm(1065353216)                                  -> - [f32]
     v3   Imm(0)                                           -> -
-    v4   LocalAddr(-3)                                    -> x0
-    v5   ImmData(8)                                       -> x1
-    v6   Mcpy { dst=v4, src=v5, size=20, align=8 }        -> -
+    v4   ImmData(8)                                       -> -
+    v5   ImmData(8)                                       -> -
+    v6   ImmData(8)                                       -> -
     v7   Imm(0)                                           -> - [f32]
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
@@ -142,7 +142,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=3
     v102 Imm(1084227584)                                  -> - [f32]
     v103 Imm(0)                                           -> -
     v104 Load { addr=v92, disp=0, kind=F32 pc_rel }       -> d0 [f32]
-    v105 Binop { op=feq, lhs=v104, rhs=v94 }              -> x0
+    v105 Binop { op=feq, lhs=v104, rhs=v2 }               -> x0
     terminator Bz { cond=v105, target=b11, fall=b7 }
   block 7  start_pc=0
     v412 BinopI { op=add, lhs=v92, rhs_imm=4 }            -> -
@@ -196,7 +196,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=3
     v122 Imm(1084227584)                                  -> - [f32]
     v123 Imm(0)                                           -> -
     v124 Load { addr=v112, disp=0, kind=F32 pc_rel }      -> d0 [f32]
-    v125 Binop { op=feq, lhs=v124, rhs=v114 }             -> x0
+    v125 Binop { op=feq, lhs=v124, rhs=v2 }               -> x0
     terminator Bz { cond=v125, target=b17, fall=b13 }
   block 13  start_pc=0
     v434 BinopI { op=add, lhs=v112, rhs_imm=4 }           -> -
@@ -266,7 +266,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=3
     v154 Load { addr=v132, disp=8, kind=F32 pc_rel }      -> d0 [f32]
     v155 Imm(2)                                           -> -
     v156 Imm(1073741824)                                  -> - [f32]
-    v157 Binop { op=fne, lhs=v154, rhs=v156 }             -> x0
+    v157 Binop { op=fne, lhs=v154, rhs=v11 }              -> x0
     v158 BinopI { op=ne, lhs=v157, rhs_imm=0 }            -> -
     v159 Imm(0)                                           -> -
     v160 Imm(0)                                           -> -
@@ -358,7 +358,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=3
     v206 Imm(0)                                           -> -
     terminator Return(v201)
   block 30  start_pc=0
-    v207 LocalAddr(-3)                                    -> -
+    v207 ImmData(8)                                       -> -
     v208 Imm(1)                                           -> -
     v209 Imm(1065353216)                                  -> - [f32]
     v210 Imm(2)                                           -> -
@@ -370,33 +370,33 @@ fn ent_pc=1 n_params=0 variadic=false locals=3
     v216 Imm(5)                                           -> -
     v217 Imm(1084227584)                                  -> - [f32]
     v218 Imm(0)                                           -> -
-    v219 LoadLocal { off=-3, kind=F32 }                   -> d0 [f32]
+    v219 Load { addr=v207, disp=0, kind=F32 pc_rel }      -> d0 [f32]
     v220 Binop { op=feq, lhs=v219, rhs=v142 }             -> x0
     terminator Bz { cond=v220, target=b35, fall=b31 }
   block 31  start_pc=0
-    v478 BinopI { op=add, lhs=v4, rhs_imm=4 }             -> -
-    v479 LoadLocal { off=-3, disp=4, kind=F32 }           -> d0 [f32]
-    v480 Binop { op=feq, lhs=v479, rhs=v156 }             -> x0
+    v478 BinopI { op=add, lhs=v207, rhs_imm=4 }           -> -
+    v479 Load { addr=v207, disp=4, kind=F32 pc_rel }      -> d0 [f32]
+    v480 Binop { op=feq, lhs=v479, rhs=v11 }              -> x0
     v481 Imm(0)                                           -> -
     v482 Imm(0)                                           -> -
     terminator Bz { cond=v480, target=b35, fall=b32 }
   block 32  start_pc=0
-    v483 BinopI { op=add, lhs=v4, rhs_imm=8 }             -> -
-    v484 LoadLocal { off=-3, disp=8, kind=F32 }           -> d0 [f32]
+    v483 BinopI { op=add, lhs=v207, rhs_imm=8 }           -> -
+    v484 Load { addr=v207, disp=8, kind=F32 pc_rel }      -> d0 [f32]
     v485 Binop { op=feq, lhs=v484, rhs=v16 }              -> x0
     v486 Imm(0)                                           -> -
     v487 Imm(0)                                           -> -
     terminator Bz { cond=v485, target=b35, fall=b33 }
   block 33  start_pc=0
-    v488 BinopI { op=add, lhs=v4, rhs_imm=12 }            -> -
-    v489 LoadLocal { off=-3, disp=12, kind=F32 }          -> d0 [f32]
+    v488 BinopI { op=add, lhs=v207, rhs_imm=12 }          -> -
+    v489 Load { addr=v207, disp=12, kind=F32 pc_rel }     -> d0 [f32]
     v490 Binop { op=feq, lhs=v489, rhs=v21 }              -> x0
     v491 Imm(0)                                           -> -
     v492 Imm(0)                                           -> -
     terminator Bz { cond=v490, target=b35, fall=b34 }
   block 34  start_pc=0
-    v493 BinopI { op=add, lhs=v4, rhs_imm=16 }            -> -
-    v494 LoadLocal { off=-3, disp=16, kind=F32 }          -> d0 [f32]
+    v493 BinopI { op=add, lhs=v207, rhs_imm=16 }          -> -
+    v494 Load { addr=v207, disp=16, kind=F32 pc_rel }     -> d0 [f32]
     v495 Binop { op=feq, lhs=v494, rhs=v122 }             -> x0
     v496 Imm(0)                                           -> -
     v497 Extend { value=v495, kind=I32 }                  -> -

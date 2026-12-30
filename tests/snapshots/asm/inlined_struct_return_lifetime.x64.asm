@@ -33,21 +33,19 @@ Disassembly of section .text:
 <one_of_two>:
                	movq	%rdi, %rax
                	movw	$0xa, <rip> # <addr>
-               	cmpw	$0x0, <rip> # <addr>
-               	jg	<addr>
-               	movq	$0x1, (%rax)
-               	movq	$0x2, 0x8(%rax)
-               	movq	$0x3, 0x10(%rax)
-               	retq
                	testl	%esi, %esi
                	je	<addr>
-               	movq	$0x4, (%rax)
-               	movq	$0x5, 0x8(%rax)
-               	movq	$0x6, 0x10(%rax)
+               	leaq	<rip>, %rcx
+               	movups	(%rcx), %xmm14
+               	movups	%xmm14, (%rax)
+               	movq	0x10(%rcx), %r10
+               	movq	%r10, 0x10(%rax)
                	retq
-               	movq	$0x1, (%rax)
-               	movq	$0x2, 0x8(%rax)
-               	movq	$0x3, 0x10(%rax)
+               	leaq	<rip>, %rcx
+               	movups	(%rcx), %xmm14
+               	movups	%xmm14, (%rax)
+               	movq	0x10(%rcx), %r10
+               	movq	%r10, 0x10(%rax)
                	retq
 
 <check_one>:
@@ -57,28 +55,23 @@ Disassembly of section .text:
                	retq
 
 <check_three>:
-               	movl	$0x1, %eax
-               	movl	$0x2, %ecx
-               	movl	$0x3, %edx
-               	movl	$0x4, %esi
-               	movl	$0x5, %r8d
-               	movl	$0x6, %r9d
                	movw	$0xa, <rip> # <addr>
-               	cmpw	$0x0, <rip> # <addr>
-               	jg	<addr>
+               	testl	%edi, %edi
+               	je	<addr>
+               	movl	$0x4, %eax
+               	movl	$0x5, %ecx
+               	movl	$0x6, %edx
                	movq	%rax, <rip> # <addr>
                	movq	%rcx, <rip> # <addr>
                	movq	%rdx, <rip> # <addr>
-               	imulq	$0x64, <rip>, %rax # <addr>
-               	imulq	$0xa, <rip>, %rcx # <addr>
+               	imulq	$0x64, %rax, %rax
+               	imulq	$0xa, %rcx, %rcx
                	addq	%rcx, %rax
-               	addq	<rip>, %rax # <addr>
+               	addq	%rdx, %rax
                	retq
-               	testl	%edi, %edi
-               	je	<addr>
-               	movq	%rsi, %rax
-               	movq	%r9, %rdx
-               	movq	%r8, %rcx
+               	movl	$0x1, %eax
+               	movl	$0x2, %ecx
+               	movl	$0x3, %edx
                	jmp	<addr>
 
 <main>:

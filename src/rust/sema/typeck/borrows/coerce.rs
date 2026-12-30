@@ -29,6 +29,15 @@ enum Crossing {
     Smart(Live),
 }
 
+/// What the `CoerceUnsized` impl of a type asks of its parameter `T`, which becomes `U`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unsizing {
+    /// `T: Unsize<U>`: it is a pointer to `T`.
+    Target,
+    /// `T: CoerceUnsized<U>`: it has such a pointer.
+    Pointer,
+}
+
 /// The variance of what a pointer points to.
 fn behind(mutable: bool) -> Variance {
     match mutable {
@@ -59,29 +68,69 @@ impl Borrows<'_, '_> {
         }
     }
 
-    /// Whether the type is a mutable pointer to an object. A coercion can shorten the bound of
-    /// the object, although the target of the pointer is invariant.
+    /// Whether the type is a pointer to an object, or has one. A coercion can shorten the bound of
+    /// the object, also where the type is invariant in it.
     fn has_object_behind(&mut self, ty: Ty) -> bool {
         match self.cx.kind(ty) {
-            TyKind::Ref(true, t) | TyKind::Ptr(true, t) => {
-                matches!(self.cx.kind(t), TyKind::Dyn(_))
-            }
+            TyKind::Ref(_, t) | TyKind::Ptr(_, t) => self.is_object(t),
             TyKind::Adt(id, args) => {
-                let is_behind =
-                    |s: &mut Self, a: &Arg| a.ty().is_some_and(|t| s.has_object_behind(t));
-                args.iter().any(|a| is_behind(self, a)) && self.is_coerced_pointer(id)
+                let types: Vec<Ty> = args.iter().filter_map(Arg::ty).collect();
+                let to_object = types.iter().any(|&t| self.is_object(t));
+                let by_pointer = types.iter().any(|&t| self.has_object_behind(t));
+                (to_object || by_pointer)
+                    && match self.unsizing(id) {
+                        Some(Unsizing::Target) => to_object,
+                        Some(Unsizing::Pointer) => by_pointer,
+                        None => false,
+                    }
             }
             _ => false,
         }
     }
 
-    /// Whether the type is a pointer to values that can lose their size.
-    fn is_coerced_pointer(&mut self, id: AdtId) -> bool {
-        let Some(coerce) = self.cx.lang.coerce_unsized else {
-            return false;
+    /// Whether the type is that of an object, or a struct that ends in one and that a coercion
+    /// can change (Reference, `coerce.unsized.composite`).
+    fn is_object(&mut self, mut ty: Ty) -> bool {
+        let limit = self.cx.limit();
+        for _ in (0..).take_while(|&taken| limit.allows(taken)) {
+            let (id, args) = match self.cx.kind(ty) {
+                TyKind::Dyn(_) => return true,
+                TyKind::Adt(id, args) if args.iter().any(|a| self.names_object(a)) => (id, args),
+                _ => return false,
+            };
+            let last = self.cx.last_field_of(id).filter(|(_, own)| !own.is_empty());
+            let Some((last, _)) = last else {
+                return false;
+            };
+            let last = self.cx.sema.tys.subst(last, &args);
+            ty = self.normal_ty(last);
+        }
+        false
+    }
+
+    fn names_object(&self, arg: &Arg) -> bool {
+        arg.ty().is_some_and(|ty| match self.cx.kind(ty) {
+            TyKind::Dyn(_) => true,
+            TyKind::Adt(_, args) => args.iter().any(|a| self.names_object(a)),
+            _ => false,
+        })
+    }
+
+    /// How a value of the type becomes one of a pointer to a type without a size, if it does.
+    fn unsizing(&mut self, id: AdtId) -> Option<Unsizing> {
+        let (unsize, coerce) = (self.cx.lang.unsize, self.cx.lang.coerce_unsized);
+        let impls = self.cx.sema.impls_for(coerce?, Some(Head::Adt(id)), false);
+        let info = self.cx.sema.trait_impl(*impls.first()?);
+        let info = self.ok(info)?;
+        let asks = |of| {
+            let is_it = |p: &Pred| matches!(p, Pred::Trait(t) if Some(t.trait_id) == of);
+            info.preds.iter().any(is_it)
         };
-        let impls = self.cx.sema.impls_for(coerce, Some(Head::Adt(id)), false);
-        !impls.is_empty()
+        match (asks(unsize), asks(coerce)) {
+            (true, _) => Some(Unsizing::Target),
+            (_, true) => Some(Unsizing::Pointer),
+            _ => None,
+        }
     }
 
     /// Nothing tells what `from` and `to` have to do with each other.
@@ -118,10 +167,14 @@ impl Borrows<'_, '_> {
                 self.target_becomes(a, &b, m, Crossed::default())
             }
             (TyKind::Adt(i, x), TyKind::Adt(j, y)) if i == j => {
-                let part = |s: &mut Self, a: &Live, b: &Live| {
-                    if !s.unsizes(a, b, false) {
+                let by = self.unsizing(i);
+                let part = |s: &mut Self, _, a: &Live, b: &Live| match by {
+                    Some(Unsizing::Target) => s.unsizes(a, b, false),
+                    Some(Unsizing::Pointer) if s.has_object_behind(a.ty) => {
                         s.becomes(a, b);
+                        true
                     }
+                    _ => false,
                 };
                 self.adt_becomes(i, (&x, from), (&y, to), part)
             }
@@ -178,7 +231,7 @@ impl Borrows<'_, '_> {
                 self.upcast(&from, to, &d);
                 return true;
             }
-            if from.ty == to.ty {
+            if from.ty == to.ty && !self.is_object(to.ty) {
                 let shape = self.shape(to.ty).in_place(behind(mutable));
                 self.lives.flow(&shape, &from.lives, &to.lives);
                 return true;
@@ -265,10 +318,21 @@ impl Borrows<'_, '_> {
             }
             // The last field of a struct loses its size (Reference, `coerce.unsized.composite`).
             (TyKind::Adt(i, x), TyKind::Adt(j, y))
-                if i == j && x != y && self.cx.probe(|cx| cx.unsize(from.ty, to.ty)) =>
+                if i == j
+                    && match x == y {
+                        true => self.is_object(from.ty),
+                        false => self.cx.probe(|cx| cx.unsize(from.ty, to.ty)),
+                    } =>
             {
                 let tails = (self.last_field(i, &x, from), self.last_field(i, &y, to));
-                self.adt_becomes(i, (&x, from), (&y, to), |_, _, _| {});
+                let last = self.cx.last_field_of(i);
+                let own = last.map_or_else(Vec::new, |(_, own)| own);
+                // The parameter that loses its size, or a part of its bound. Others stay as they
+                // are, also in the type of the last field.
+                let part = |s: &mut Self, i: u32, a: &Live, b: &Live| {
+                    own.contains(&i) && (a.ty != b.ty || s.is_object(a.ty))
+                };
+                self.adt_becomes(i, (&x, from), (&y, to), part);
                 if let (Some(a), Some(b)) = tails {
                     self.unsizes(&a, &b, mutable);
                 }
@@ -313,13 +377,14 @@ impl Borrows<'_, '_> {
         }
     }
 
-    /// `S<.., T, ..>` becomes `S<.., U, ..>`: `part` is for the arguments that differ.
+    /// `S<.., T, ..>` becomes `S<.., U, ..>`: `part` gets the index of each `T`, tells whether
+    /// there is more to it and its `U` than subtyping, and does that.
     fn adt_becomes(
         &mut self,
         id: AdtId,
         (from_args, from): (&[Arg], &Live),
         (to_args, to): (&[Arg], &Live),
-        part: impl Fn(&mut Self, &Live, &Live),
+        part: impl Fn(&mut Self, u32, &Live, &Live) -> bool,
     ) -> bool {
         let variance = self.cx.sema.adt_variance(id);
         let Some(variance) = self.ok(variance) else {
@@ -330,18 +395,19 @@ impl Borrows<'_, '_> {
             let (x, y) = (a.take(1)[0], b.take(1)[0]);
             self.lives.relate(*v, x, y);
         }
-        for ((x, y), v) in from_args.iter().zip(to_args).zip(&variance.params) {
+        for (i, ((x, y), v)) in (0..).zip(from_args.iter().zip(to_args).zip(&variance.params)) {
             let (Arg::Ty(x), Arg::Ty(y)) = (*x, *y) else {
                 continue;
             };
             let x_lives = a.take(self.count(x));
             let y_lives = b.take(self.count(y));
-            // An object behind a pointer can lose a part of its bound.
-            if x == y && !self.has_object_behind(x) {
-                self.flow_at(*v, x, x_lives, y_lives);
-            } else {
-                let (x, y) = (self.behind(x, x_lives), self.behind(y, y_lives));
-                part(self, &x, &y);
+            let (a, b) = (self.behind(x, x_lives), self.behind(y, y_lives));
+            if part(self, i, &a, &b) {
+                continue;
+            }
+            match x == y {
+                true => self.flow_at(*v, x, x_lives, y_lives),
+                false => self.becomes(&a, &b),
             }
         }
         true

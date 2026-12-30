@@ -6805,7 +6805,32 @@ def needs(rnd: random.Random) -> Program:
     return Parts(NEEDS, items, is_strict=True)
 
 
-POINTERS = """\
+UNSIZING = """\
+#![allow(warnings)]
+use std::alloc::{AllocError, Allocator, Layout};
+use std::cell::{Cell, Ref, RefCell, RefMut, UnsafeCell};
+use std::fmt::{Debug, Display};
+use std::mem::ManuallyDrop;
+use std::pin::Pin;
+use std::ptr::NonNull;
+use std::rc::{self, Rc};
+use std::sync::Arc;
+struct Mine;
+unsafe impl Allocator for Mine {
+    fn allocate(&self, _: Layout) -> Result<NonNull<[u8]>, AllocError> { Err(AllocError) }
+    unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+}
+trait Base { fn b(&self) {} }
+trait Top: Base + Debug { fn t(&self) {} }
+#[derive(Debug)] struct Unit;
+impl Base for Unit {}
+impl Top for Unit {}
+struct Last<T: ?Sized> { n: u8, t: T }
+struct Two<T: ?Sized> { r: *const T, t: T }
+struct Holds<T>(T);
+"""
+# Pointers and other types around `T`.
+UNSIZING_POINTERS = """\
 &T
 &'a T
 &mut T

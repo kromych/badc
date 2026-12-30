@@ -692,3 +692,142 @@ fn main() {
 }
 -- prints unlike rustc
 two three one
+== the bound of an object stays what it is inside of a shared cell
+use std::cell::Cell;
+use std::rc::Rc;
+
+trait Keep {}
+type Shared<'b, 'a> = Rc<Cell<&'b mut (dyn Keep + 'a)>>;
+
+pub fn shorter<'b, 'a>(cell: Shared<'b, 'static>) -> Shared<'b, 'a> {
+    cell
+}
+
+fn main() {}
+-- error
+8:5 lifetime may not live long enough
+== the bound of an object stays what it is behind a pointer to a reference
+trait Keep {}
+
+pub fn shorter<'b, 'a>(x: Box<&'b mut (dyn Keep + 'static)>) -> Box<&'b mut (dyn Keep + 'a)> {
+    x
+}
+
+fn main() {}
+-- error
+4:5 lifetime may not live long enough
+== the bound of an object that a pointer leads to can get shorter
+use std::cell::{Cell, RefCell, RefMut};
+use std::pin::Pin;
+use std::rc::Rc;
+
+trait Name {
+    fn name(&self) -> String;
+}
+impl Name for u8 {
+    fn name(&self) -> String {
+        format!("u8 {self}")
+    }
+}
+struct Last<T: ?Sized> {
+    count: u8,
+    last: T,
+}
+type Lent<'b, 'a> = &'b mut (dyn Name + 'a);
+
+fn in_cell<'b, 'a>(x: Cell<Lent<'b, 'static>>) -> Cell<Lent<'b, 'a>> {
+    x
+}
+fn in_shared<'a>(x: Cell<&'static dyn Name>) -> Cell<&'a dyn Name> {
+    x
+}
+fn boxed<'a>(x: RefCell<Box<dyn Name>>) -> RefCell<Box<dyn Name + 'a>> {
+    if true { x } else { loop {} }
+}
+fn pinned<'b, 'a>(x: Pin<Lent<'b, 'static>>) -> Pin<Lent<'b, 'a>> {
+    x
+}
+fn guard<'b, 'a>(x: RefMut<'b, dyn Name + 'static>) -> RefMut<'b, dyn Name + 'a> {
+    x
+}
+fn whole<'a>(x: Rc<RefCell<dyn Name>>) -> Rc<RefCell<dyn Name + 'a>> {
+    x
+}
+fn at_end<'b, 'a>(x: &'b mut Last<dyn Name + 'static>) -> &'b mut Last<dyn Name + 'a> {
+    x
+}
+
+fn main() {
+    let (mut a, mut b) = (1, 2);
+    println!("{}", in_cell(Cell::new(&mut a)).into_inner().name());
+    println!("{}", in_shared(Cell::new(&7)).get().name());
+    println!("{}", boxed(RefCell::new(Box::new(3))).borrow().name());
+    let b = Pin::new(&mut b);
+    let b: Pin<Lent<'_, 'static>> = b;
+    println!("{}", pinned(b).name());
+    let cell: Rc<RefCell<dyn Name>> = Rc::new(RefCell::new(4u8));
+    println!("{}", guard(cell.borrow_mut()).name());
+    println!("{}", whole(cell).borrow().name());
+    let mut last = Last { count: 5, last: 6u8 };
+    let last = at_end(&mut last);
+    println!("{} {}", last.count, last.last.name());
+}
+-- prints
+u8 1
+u8 7
+u8 3
+u8 2
+u8 4
+u8 4
+5 u8 6
+== an object at the end of a struct that leads back to itself
+use std::marker::PhantomData;
+
+trait Name {}
+struct Inner<A, T: ?Sized> {
+    next: Option<Box<A>>,
+    of: PhantomData<T>,
+}
+struct Outer<T: ?Sized> {
+    count: u8,
+    rest: Inner<Outer<T>, T>,
+}
+
+fn same<'b, 'a>(x: &'b mut Outer<dyn Name + 'a>) -> &'b mut Outer<dyn Name + 'a> {
+    let y = x;
+    y
+}
+
+fn main() {
+    let rest = Inner { next: None, of: PhantomData };
+    let mut outer: Outer<dyn Name> = Outer { count: 3, rest };
+    let outer = same(&mut outer);
+    println!("{} {}", outer.count, outer.rest.next.is_none());
+}
+-- prints
+3 true
+== a struct that loses its size keeps the lifetimes of its other parameters
+trait Stored {
+    type Of<T>: ?Sized;
+}
+struct Sized4;
+struct Unsized;
+impl Stored for Sized4 {
+    type Of<T> = [T; 4];
+}
+impl Stored for Unsized {
+    type Of<T> = [T];
+}
+struct Holds<T, S: Stored>(u8, S::Of<T>);
+
+pub fn same<'a, 'b>(x: &'a Holds<&'b u8, Sized4>) -> &'a Holds<&'b u8, Unsized> {
+    x
+}
+
+pub fn shorter<'a>(x: &'a Holds<&'static u8, Sized4>) -> &'a Holds<&'a u8, Unsized> {
+    x
+}
+
+fn main() {}
+-- error
+19:5 lifetime may not live long enough

@@ -405,26 +405,30 @@ impl Cx<'_> {
         }
     }
 
-    /// `S<.., T, ..>: Unsize<S<.., U, ..>>` if the last field makes that step and no other one
-    /// has a type with `T` (Reference, `coerce.unsized.composite`).
-    fn unsize_tail(&mut self, id: AdtId, from: &[Arg], to: &[Arg]) -> bool {
-        let Ok(info) = self.sema.adt_info(id) else {
-            return false;
+    /// The type of the last field of a struct, and the parameters that no other field has.
+    pub(super) fn last_field_of(&mut self, id: AdtId) -> Option<(Ty, Vec<u32>)> {
+        let info = self.sema.adt_info(id).ok()?;
+        let ([variant], AdtKind::Struct) = (&info.variants[..], info.kind) else {
+            return None;
         };
-        let fields = match (&info.variants[..], info.kind) {
-            ([v], AdtKind::Struct) => v.fields.split_last(),
-            _ => None,
-        };
-        let Some((tail, others)) = fields.map(|(last, others)| (last.ty, others)) else {
-            return false;
-        };
-        let (mut in_tail, mut in_others) = (Vec::new(), Vec::new());
-        self.sema.tys.params_of(tail, &mut in_tail);
+        let (last, others) = variant.fields.split_last()?;
+        let (mut own, mut in_others) = (Vec::new(), Vec::new());
+        self.sema.tys.params_of(last.ty, &mut own);
         for field in others {
             self.sema.tys.params_of(field.ty, &mut in_others);
         }
+        own.retain(|i| !in_others.contains(i));
+        Some((last.ty, own))
+    }
+
+    /// `S<.., T, ..>: Unsize<S<.., U, ..>>` if the last field makes that step and no other one
+    /// has a type with `T` (Reference, `coerce.unsized.composite`).
+    fn unsize_tail(&mut self, id: AdtId, from: &[Arg], to: &[Arg]) -> bool {
+        let Some((tail, own)) = self.last_field_of(id) else {
+            return false;
+        };
         for (i, (a, b)) in (0..).zip(from.iter().zip(to)) {
-            let can_differ = in_tail.contains(&i) && !in_others.contains(&i);
+            let can_differ = own.contains(&i);
             if !can_differ && !self.infer.unify_args(&mut self.sema.tys, &[*a], &[*b]) {
                 return false;
             }

@@ -266,6 +266,14 @@ pub mod cmp {
     }
     __primitive_eq!(bool char i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64);
 
+    /// The order of two numbers by two comparisons, both of which hold if the numbers are equal, or
+    /// none. No branch depends on it: searches and sorts could not predict one.
+    #[inline]
+    const fn order_of(is_greater: bool, is_less: bool) -> Ordering {
+        // SAFETY: the difference is -1, 0, or 1.
+        unsafe { crate::mem::transmute((is_greater as i8).wrapping_sub(is_less as i8)) }
+    }
+
     macro_rules! __primitive_partial_ord {
         ($($t:ty)* => |$a:ident, $b:ident| $cmp:expr) => { $(
             const impl PartialOrd for $t {
@@ -285,11 +293,13 @@ pub mod cmp {
             }
         )* };
     }
-    __primitive_partial_ord!(f32 f64 => |a, b| match (*a <= *b, *a >= *b) {
-        (false, false) => Option::None,
-        (false, true) => Option::Some(Ordering::Greater),
-        (true, false) => Option::Some(Ordering::Less),
-        (true, true) => Option::Some(Ordering::Equal),
+    __primitive_partial_ord!(f32 f64 => |a, b| {
+        let (is_least, is_greatest) = (*a <= *b, *a >= *b);
+        if is_least | is_greatest {
+            Option::Some(order_of(is_greatest, is_least))
+        } else {
+            Option::None
+        }
     });
 
     macro_rules! __primitive_ord {
@@ -299,13 +309,7 @@ pub mod cmp {
             const impl Ord for $t {
                 #[inline]
                 fn cmp(&self, other: &$t) -> Ordering {
-                    if *self < *other {
-                        Ordering::Less
-                    } else if *self == *other {
-                        Ordering::Equal
-                    } else {
-                        Ordering::Greater
-                    }
+                    order_of(*self > *other, *self < *other)
                 }
                 #[inline]
                 #[track_caller]

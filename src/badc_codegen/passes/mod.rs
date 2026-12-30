@@ -39,6 +39,7 @@ pub(crate) mod mul_add;
 pub(crate) mod narrow;
 pub(crate) mod nonzero;
 pub mod noreturn;
+pub(crate) mod orders;
 pub(crate) mod owned_params;
 pub(crate) mod prune_unreachable;
 pub(crate) mod remap_blocks;

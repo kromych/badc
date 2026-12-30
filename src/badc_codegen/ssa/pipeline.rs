@@ -1259,6 +1259,13 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |_, funcs| passes::bswap::run(funcs),
     },
+    // The tests of a comparison with three results, whose parts inlining and the
+    // splitting of objects have brought together.
+    Pass {
+        name: "passes::orders::run",
+        when: walked,
+        run: |_, funcs| passes::orders::run(funcs),
+    },
     // Fused multiply-add contraction (C99 6.5p8). Runs after the
     // inliner: an inlined body keeps the products its expressions
     // contract, and under `-ffp-contract=fast` a product reaching an

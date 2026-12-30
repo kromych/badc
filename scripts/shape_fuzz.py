@@ -96,6 +96,9 @@ The generators:
   repeats       functions that are called again with equal arguments and only give a
                 value, or on one path also write, print, read what changes, or
                 leave by `longjmp`; recursions whose calls overlap
+  orders        `(x > y) - (x < y)` of numbers of each type, tested, switched on,
+                and used in sorts and searches, and `memcmp` of up to 40 bytes
+                of which one differs, or one before or behind them
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -3199,6 +3202,99 @@ DERIVED = ("mutated", "assembly")
 TWO_UNITS = ("calls", "vector_calls")
 
 
+# --- orders ------------------------------------------------------------------
+
+# Numbers of each type, next to its limits and to those of narrower types.
+ORDERED = {
+    "signed char": ["-128", "-1", "0", "1", "127"],
+    "unsigned char": ["0", "1", "127", "128", "255"],
+    "short": ["-32768", "-129", "-1", "0", "1", "128", "32767"],
+    "unsigned short": ["0", "1", "255", "32768", "65535"],
+    "int": ["-2147483647 - 1", "-65536", "-1", "0", "1", "65536", "2147483647"],
+    "unsigned": ["0", "1", "65535", "2147483648u", "4294967295u"],
+    "long long": ["-9223372036854775807LL - 1", "-4294967296LL", "-1", "0", "1", "4294967295LL", "9223372036854775807LL"],
+    "U": ["0", "1", "4294967295u", "4294967296u", "9223372036854775808u", "18446744073709551615u"],
+    "float": ["-INFINITY", "-1.5f", "-0.0f", "0.0f", "1e-45f", "1.5f", "16777216.0f", "INFINITY", "NAN"],
+    "double": ["-INFINITY", "-1.5", "-0.0", "0.0", "1.5", "1.5000000001", "1e300", "INFINITY", "NAN"],
+}
+ORDERS_HEAD = """#include <math.h>
+#include <stdio.h>
+#include <string.h>
+typedef unsigned long long U;
+static U h = 14695981039346656037u;
+static void add(U x) { h = (h ^ x) * 1099511628211u; }
+static unsigned char a[96], b[96];
+"""
+
+
+def order_expression(rnd, x, y):
+    """The order of `x` and `y` as -1, 0, or 1, or a difference that is none for some numbers."""
+    greater, less = rnd.choice([(f"{x} > {y}", f"{x} < {y}"), (f"{x} > {y}", f"{y} > {x}"), (f"{x} >= {y}", f"{x} <= {y}")])
+    if rnd.random() < 0.15:
+        greater, less = rnd.choice([(greater, f"{x} != {y}"), (f"{x} >= {y}", f"{x} < {y}"), (less, greater), (greater, greater)])
+    return rnd.choice([f"({greater}) - ({less})", f"-({less}) + ({greater})", f"({greater} ? 1 : 0) - ({less} ? 1 : 0)"])
+
+
+def order_uses(rnd, o):
+    """Statements that ask about the order `o` and change `r`."""
+    uses = []
+    for _ in range(rnd.choice([1, 1, 2, 3])):
+        test = f"{o} {rnd.choice(['==', '!=', '<', '<=', '>', '>='])} {rnd.choice([-1, 0, 0, 0, 1, 1, 2, -2])}"
+        uses.append(rnd.choice([
+            f"if ({test}) r += {rnd.randrange(1, 9)}; else r *= 3;", f"r = r * 5 + ({test});", f"r += {test} ? x_ : y_;",
+            f"if ({o}) r += 7;", f"if (!{o}) r ^= 21;",
+            f"switch ({o}) {{ case -1: r += 5; break; case 0: r += 7; break; case 1: r += 11; break; default: r += 13; }}",
+            f"r = r * 9 + (U)(long long){o};", f"r += table[((int){o} + 1) & 3];"]))
+    return "".join(f"    {use}\n" for use in uses)
+
+
+def gen_orders(rnd):
+    text, calls = ORDERS_HEAD + "static const U table[4] = { 3, 14, 15, 92 };\n", []
+    for k in range(rnd.randrange(3, 7)):
+        ty = rnd.choice(list(ORDERED))
+        numbers = ORDERED[ty]
+        result = rnd.choice(["int", "int", "signed char", "long long", "short", "unsigned char", "unsigned"])
+        with_constant = rnd.random() < 0.3
+        other = f"({ty})({rnd.choice(numbers)})" if with_constant else "y"
+        kept = "" if rnd.random() < 0.7 else "__attribute__((noinline)) "
+        text += f"{kept}static {result} o{k}({ty} x, {ty} y) {{ (void)y; return {order_expression(rnd, 'x', other)}; }}\n"
+        text += f"__attribute__((noinline)) static U t{k}({ty} x, {ty} y) {{\n    U r = {rnd.randrange(9)}, x_ = 17, y_ = 40;\n"
+        text += f"    {result} o = o{k}(x, y);\n" + order_uses(rnd, "o")
+        text += "    return r + x_ - y_;\n}\n"
+        text += f"static const {ty} n{k}[] = {{ {', '.join(numbers)} }};\n"
+        calls.append(f"for (int i = 0; i < {len(numbers)}; i++) for (int j = 0; j < {len(numbers)}; j++) add(t{k}(n{k}[i], n{k}[j]));")
+        if rnd.random() < 0.5 and result != "unsigned char" and result != "unsigned":
+            # Sorted by the order of the first two, then searched for each. The numbers without an order stay out.
+            count = len(numbers) - (ty in ("float", "double"))
+            text += (f"__attribute__((noinline)) static void s{k}(void) {{\n    {ty} v[{count}];\n"
+                     f"    for (int i = 0; i < {count}; i++) v[i] = n{k}[(i * {rnd.choice([5, 7, 11]) if count not in (5, 7) else 3} + 1) % {count}];\n"
+                     f"    for (int i = 1; i < {count}; i++)\n        for (int j = i; j > 0 && (v[j - 1] > v[j]) - (v[j - 1] < v[j]) > 0; j--) {{ {ty} m = v[j]; v[j] = v[j - 1]; v[j - 1] = m; }}\n"
+                     f"    for (int i = 0; i < {count}; i++) {{\n        int low = 0, high = {count};\n"
+                     f"        while (low < high) {{ int at = (low + high) / 2, o = (v[at] > n{k}[i]) - (v[at] < n{k}[i]); if (o < 0) low = at + 1; else high = at; }}\n"
+                     f"        add(low); add((U)(long long)(v[i] / 4));\n    }}\n}}\n").replace("(U)(long long)(v[i] / 4)", "v[i] < 0" if ty in ("float", "double") else "(U)v[i]")
+            calls.append(f"s{k}();")
+    for k in range(rnd.randrange(2, 6)):
+        size = rnd.choice([*range(0, 18), 24, 31, 32, 33, 40])
+        at_a, at_b = rnd.choice([0, 0, 1, 3, 8]), rnd.choice([0, 0, 1, 5, 8])
+        is_text = rnd.random() < 0.25 and size
+        second = '"' + "".join(chr(97 + (i + at_a) % 26) for i in range(size)) + '"' if is_text else f"q + {at_b}"
+        compared = f"memcmp(p + {at_a}, {second}, {size})"
+        text += f"__attribute__((noinline)) static U m{k}(const unsigned char *p, const unsigned char *q) {{\n    U r = {rnd.randrange(9)};\n    (void)q;\n"
+        for _ in range(rnd.choice([1, 1, 2])):
+            text += "    " + rnd.choice([
+                f"if ({compared} == 0) r += 3;", f"if ({compared}) r += 5; else r *= 7;", f"r = r * 3 + !{compared};",
+                f"r = r * 3 + ({compared} != 0);", f"r = r * 3 + ({compared} < 0);", f"r += {compared} > 0 ? 9 : 2;",
+                f"{{ int c = {compared}; r = r * 4 + (c > 0) - (c < 0); }}", f"while ({compared} && r < 40) r += 9;"]) + "\n"
+        text += "    return r;\n}\n"
+        # A byte that differs in, before, or behind the part that is compared, or none.
+        calls.append(f"for (int i = 0; i < {size + 12}; i++) for (int j = 0; j < 3; j++) {{\n"
+                     f"        for (int n = 0; n < 96; n++) a[n] = b[n] = 0;\n"
+                     f"        for (int n = 0; n < 60; n++) {{ a[n] = 97 + n % 26; b[n + {at_b}] = 97 + (n + {at_a}) % 26; }}\n"
+                     f"        if (j) b[i] ^= j == 1 ? 1 : 128;\n        add(m{k}(a, b)); add(m{k}(b, a)); add(m{k}(a, a));\n    }}")
+    body = "".join(f"    {call}\n    printf(\"%llx\\n\", h);\n" for call in calls)
+    return Case({"main.c": f"{text}int main(void) {{\n{body}    return 0;\n}}\n"}, ["-O1"])
+
+
 def gen_mutated(rnd):
     name = rnd.choice([n for n in GENERATORS if n not in DERIVED])
     files = generate(name, rnd.randrange(1 << 16)).files
@@ -3268,6 +3364,7 @@ GENERATORS = {
     "filled": gen_filled,
     "arms": gen_arms,
     "repeats": gen_repeats,
+    "orders": gen_orders,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }

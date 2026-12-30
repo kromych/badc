@@ -307,6 +307,25 @@ impl<'a> FnAnalyzer<'a> {
         true
     }
 
+    /// What `operand` does, for an expression whose value is known without
+    /// it: `f().len` of an array calls `f`. A place is found, and not read.
+    pub(super) fn effects_of(&mut self, operand: HirExpr) -> Option<HirExpr> {
+        use HirExprKind as K;
+        if !acts(&operand) {
+            return None;
+        }
+        let is_place = matches!(
+            operand.kind,
+            K::Index { .. } | K::Field { .. } | K::Deref(_) | K::OptionalUnwrap { .. }
+        );
+        let span = operand.span;
+        let operand = match is_place {
+            true => self.addr_of(operand, span),
+            false => operand,
+        };
+        Some(self.discard_value(operand))
+    }
+
     /// The statement that has the effects of the operand `e`; a `place` is
     /// not read.
     fn effects(&mut self, e: HirExpr, place: bool) -> Option<HirStmt> {
@@ -325,8 +344,28 @@ impl<'a> FnAnalyzer<'a> {
     }
 }
 
+/// Whether `e` does more than to give a value or to name a place.
+fn acts(e: &HirExpr) -> bool {
+    use HirExprKind as K;
+    let mut found = match &e.kind {
+        K::Void | K::Comptime(_) | K::Undef | K::Null | K::Bool(_) | K::Int(_) => false,
+        K::WideInt(_) | K::Float(_) | K::ErrorCode(_) | K::EnumLiteral(_) => false,
+        K::ConstData { .. } | K::ConstAggregate { .. } | K::FnAddr(_) => false,
+        K::ExternFnAddr(_) | K::Local(_) | K::Global(_) | K::AddrOf(_) | K::Deref(_) => false,
+        K::Field { .. } | K::SlicePtr(_) | K::SliceLen(_) | K::SliceInit { .. } => false,
+        K::StructInit(_) | K::ArrayInit { .. } | K::VectorInit(_) | K::Splat { .. } => false,
+        K::UnionInit { .. } | K::OptionalWrap(_) | K::ErrorUnionOk(_) => false,
+        K::Index { index, .. } => !matches!(index.kind, K::Int(_)),
+        _ => true,
+    };
+    if !found {
+        e.for_each_child(&mut |c| found = found || acts(c));
+    }
+    found
+}
+
 /// Moves an expression out of the tree that is taken apart.
-fn take(e: &mut HirExpr) -> HirExpr {
+pub(super) fn take(e: &mut HirExpr) -> HirExpr {
     let left = HirExpr {
         kind: HirExprKind::Void,
         ty: TypeId::VOID,

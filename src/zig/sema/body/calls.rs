@@ -141,8 +141,10 @@ impl<'a> FnAnalyzer<'a> {
                 return self.call_extern_fn(id, ty, Some(recv), arg_exprs, pos);
             }
             return match self.receiver_field(recv.value, recv.known, (&name, name_at), span) {
-                super::access::Place::Fixed(v) => {
-                    self.call_binding(DeclBinding::Comptime(v), arg_exprs, target_ty, pos)
+                super::access::Place::Fixed(v, first) => {
+                    let binding = DeclBinding::Comptime(v);
+                    let call = self.call_binding(binding, arg_exprs, target_ty, pos);
+                    super::access::after(first, call)
                 }
                 super::access::Place::Runtime(h) => self.call_indirect(h, arg_exprs, pos),
             };

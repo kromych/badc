@@ -291,7 +291,7 @@ impl<'a> FnAnalyzer<'a> {
                 DestructureTarget::Expr(le) if !self.is_discard_ident(*le) => {
                     let place = match self.check_store_place(*le) {
                         super::access::Place::Runtime(place) => place,
-                        super::access::Place::Fixed(_) => self.check_expr(*le, None),
+                        super::access::Place::Fixed(..) => self.check_expr(*le, None),
                     };
                     if place.ty == TypeId::NORETURN {
                         out.push(HirStmt::Expr(place));
@@ -832,7 +832,8 @@ impl<'a> FnAnalyzer<'a> {
                 } else {
                     match self.check_store_place(*lhs) {
                         super::access::Place::Runtime(h) => h,
-                        super::access::Place::Fixed(field) => {
+                        super::access::Place::Fixed(field, first) => {
+                            out.extend(first.map(HirStmt::Expr));
                             self.store_comptime_field(*op, *rhs, field, span);
                             return;
                         }

@@ -221,7 +221,11 @@ impl<'a> FnAnalyzer<'a> {
             let h = self.check_expr(ve, et);
             let fty = et.unwrap_or(h.ty);
             let h = self.coerce_hir(h, fty);
-            if !into_comptime_var && let Some(cv) = self.constant_operand(&h) {
+            if !into_comptime_var && let Some(cv) = self.known_operand(&h) {
+                // What an inline call does to give the value stays.
+                if matches!(h.kind, HirExprKind::Block(_)) {
+                    hir_fields.push((i, self.discard_value(h)));
+                }
                 let ci = self.sema.comptime_defaults.len();
                 let ty = cv.ty;
                 self.sema.comptime_defaults.push(cv);

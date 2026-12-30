@@ -1793,6 +1793,132 @@ def ends(rnd: random.Random) -> Program:
     return Program(ENDS, items, calls)
 
 
+ERASED = """\
+var trace: u64 = 0;
+var on = true;
+fn mark(n: u64) void { trace = trace *% 31 +% n; }
+fn run(n: u8) u8 { mark(n); return n; }
+inline fn int(comptime n: u8) comptime_int { mark(n); return n; }
+inline fn float(comptime n: u8) comptime_float { mark(n); return n; }
+inline fn kind(comptime n: u8) type { mark(n); return if (n % 2 == 0) u8 else u16; }
+inline fn none(comptime n: u8) @TypeOf(null) { mark(n); return null; }
+inline fn word(comptime n: u8) @TypeOf(.a) { mark(n); return .a; }
+inline fn nothing(comptime n: u8) void { mark(n); }
+inline fn maybe(comptime n: u8) ?type { mark(n); return kind(n + 1); }
+inline fn fault(comptime n: u8) error{Bad}!type { mark(n); return u8; }
+inline fn pair(comptime n: u8) struct { type, u8 } { mark(n); return .{ kind(n + 1), n }; }
+inline fn nested(comptime n: u8) comptime_int { mark(n); const x = int(n + 1); _ = kind(n + 2); return x + int(n + 3); }
+inline fn late(comptime n: u8) comptime_int { defer mark(n); defer _ = kind(n + 1); return int(n + 2); }
+inline fn loop(comptime n: u8) comptime_int { var i: u8 = 0; while (true) : (i += 1) { mark(n); if (i == 2) return n; } }
+inline fn first(comptime n: u8) comptime_int { if (n % 2 == 0) return int(n); mark(n); return n; }
+inline fn after(x: u8, comptime n: u8) comptime_int { mark(x); return n; }
+const K = struct { comptime k: u8 = 5, v: u8 };
+fn list(n: u8) [3]u8 { mark(n); return .{ n, 1, 2 }; }
+fn part(n: u8) *const [2]u8 { mark(n); return "ab"; }
+fn keyed(n: u8) K { mark(n); return .{ .v = n }; }
+fn two(n: u8) struct { u8, u8 } { mark(n); return .{ n, 3 }; }
+fn show(id: u32, state: u64) void { print(.{ id, state }); }"""
+
+
+class Erased:
+    """Statements with calls that leave marks and whose results are known without them: those that only comptime
+    has, of inline functions, and lengths and comptime fields of what other functions return."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd, self.marks, self.names = rnd, 0, 0
+
+    def mark(self) -> int:
+        self.marks += 1
+        return self.marks * 4
+
+    def name(self) -> str:
+        self.names += 1
+        return f"n{self.names}"
+
+    def pick(self, *forms: tuple[int, Callable[[], str]]) -> str:
+        return self.rnd.choices([f for _, f in forms], [w for w, _ in forms])[0]()
+
+    def inside(self, value: Callable[[], str]) -> str:
+        """`value` in an expression that passes it on."""
+        label, text = self.name(), value()
+        nosuspend = text if "nosuspend" in text else f"(nosuspend {text})"
+        return self.pick((2, lambda: f"({text})"), (1, lambda: nosuspend),
+                         (2, lambda: f"({label}: {{ {self.statement(0)} break :{label} {text}; }})"),
+                         (1, lambda: f"({label}: {{ if (!on) return trace; break :{label} {text}; }})"),
+                         (2, lambda: f"(if (on) {text} else return trace)"),
+                         (1, lambda: f"(switch (on) {{ true => {text}, false => return trace }})"))
+
+    def int(self, depth: int) -> str:
+        call = lambda: f"{self.rnd.choice(['int', 'int', 'nested', 'late', 'loop', 'first'])}({self.mark() + self.rnd.randrange(2)})"  # noqa: E731
+        less = lambda: self.int(depth - 1)  # noqa: E731
+        if depth <= 0:
+            return call()
+        return self.pick((3, call), (1, lambda: str(self.rnd.randrange(9))), (1, lambda: f"after(run({self.mark()}), {self.mark()})"),
+                         (2, lambda: f"({less()} {self.rnd.choice(['+', '-', '*'])} {less()})"), (1, lambda: f"-({less()})"),
+                         (1, lambda: f"@as(comptime_int, {less()})"), (1, lambda: f"@{self.rnd.choice(['min', 'max'])}({less()}, {less()})"),
+                         (2, lambda: self.inside(less)))
+
+    def type(self, depth: int) -> str:
+        call = lambda: f"kind({self.mark() + self.rnd.randrange(2)})"  # noqa: E731
+        less = lambda: self.type(depth - 1)  # noqa: E731
+        if depth <= 0:
+            return call()
+        return self.pick((3, call), (1, lambda: f"maybe({self.mark()}).?"), (1, lambda: f"pair({self.mark()})[0]"),
+                         (1, lambda: f"(fault({self.mark()}) catch unreachable)"), (1, lambda: f"(maybe({self.mark()}) orelse u8)"),
+                         (1, lambda: f"@as(type, {less()})"), (2, lambda: self.inside(less)))
+
+    def known(self) -> str:
+        """A number that the type of a call gives."""
+        run = lambda: f"{self.rnd.choice(['list', 'part'])}({self.mark()})"  # noqa: E731
+        return self.pick((3, lambda: f"{run()}.len"), (1, lambda: f"{run()}[0..{self.rnd.randrange(3)}].len"), (1, lambda: f"(&list({self.mark()})).len"),
+                         (1, lambda: f"(list({self.mark()}) ++ part({self.mark()}).*).len"), (2, lambda: f"keyed({self.mark()}).k"),
+                         (1, lambda: f"two({self.mark()}).len"), (1, lambda: f"(.{{ run({self.mark()}), {self.int(0)} }})[1]"),
+                         (1, lambda: f"(.{{ .a = {self.int(0)}, .b = {self.type(0)}, .c = run({self.mark()}) }}).a"))
+
+    def value(self, depth: int = 2) -> str:
+        """A value of any of the types."""
+        less = lambda: self.value(depth - 1)  # noqa: E731
+        forms = [(3, lambda: self.int(depth)), (3, lambda: self.type(depth)), (2, self.known)]
+        forms += [(1, lambda f=f: f"{f}({self.mark()})") for f in ("none", "word", "float", "pair", "maybe")]
+        if depth > 0:
+            forms += [(2, lambda: f".{{ {less()}, {less()} }}"), (1, lambda: f".{{ .a = {less()}, .b = {less()} }}"), (1, lambda: f"&{less()}"),
+                      (1, lambda: f"[_]type{{ {self.type(0)}, {self.type(0)} }}"), (1, lambda: f".{{ {less()}, run({self.mark()}) }}")]
+        return self.pick(*forms)
+
+    def statement(self, depth: int = 2) -> str:
+        v, s, name = (lambda: self.value(max(depth, 0))), (lambda: self.statement(depth - 1)), self.name()
+
+        def type_of() -> str:
+            text = v()  # badc rejects the type of `a ++ b` for run-time arrays of two lengths.
+            return "" if "++" in text else f"_ = @TypeOf({text});"
+
+        forms = [(9, lambda: f"_ = {v()};"), (2, lambda: f"const {name} = {v()}; _ = {name};"), (1, lambda: f"nothing({self.mark()});"),
+                 (1, type_of), (1, lambda: f"mark(@intCast(@as(u64, @abs({self.int(0)}))));"),
+                 (2, lambda: f"mark({self.known()});"),
+                 (1, lambda: f"const {name}: u16 = {self.int(0)}; mark({name});"), (1, lambda: f"_ = nothing({self.mark()});")]
+        if depth > 0:
+            forms += [(1, lambda: f"for (0..2) |_| {{ {s()} }}"), (1, lambda: f"inline for (0..2) |_| {{ {s()} }}"),
+                      (1, lambda: f"{{ defer {{ {s()} }} {s()} }}"), (1, lambda: f"{{ defer _ = {v()}; {s()} }}"),
+                      (1, lambda: f"if (on) {{ {s()} }} else {{ {s()} }}"), (1, lambda: f"_ = if (on) {v()} else {v()};"),
+                      (1, lambda: f"_ = switch (trace % 2) {{ 0 => {v()}, else => {v()} }};"),
+                      (1, lambda: f"_ = {name}: {{ if (trace % 2 == 0) break :{name} {v()}; {s()} break :{name} {v()}; }};"),
+                      (1, lambda: f"_ = for (0..2) |_| {{ {s()} }} else {v()};")]
+        return self.pick(*forms)
+
+
+@topic("erased")
+def erased(rnd: random.Random) -> Program:
+    """Calls whose results are known without them, as a type or the length of an array is, discarded and used
+    in expressions, statements, loops, and `defer`. What a function does at run time has to remain."""
+    items = []
+    while len(items) < 30:
+        g = Erased(rnd)
+        body = " ".join(g.statement() for _ in range(rnd.randrange(1, 4)))
+        if g.marks < 60:
+            items.append(f"fn t{len(items)}() u64 {{ trace = 0; {body} return trace; }}")
+    return Program(ERASED, items, [f"show({i}, t{i}());" for i in range(30)])
+
+
 SAME = """\
 const E = enum(u8) { a = 97, b, _ };
 const S = struct { n: u8 = 3, b: [2]u8 = "ab".*, o: ?u16 = null };

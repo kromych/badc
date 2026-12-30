@@ -410,6 +410,20 @@ impl ComptimeVal {
         }
     }
 
+    /// Whether this is made of other values.
+    pub fn is_aggregate(&self) -> bool {
+        matches!(
+            self,
+            ComptimeVal::Array(_)
+                | ComptimeVal::Vector(_)
+                | ComptimeVal::Struct(_)
+                | ComptimeVal::Bytes(_)
+                | ComptimeVal::Union { .. }
+                | ComptimeVal::Optional(Some(_))
+                | ComptimeVal::ErrorUnion(_)
+        )
+    }
+
     /// Whether the value holds a run-time value, directly or through a
     /// constant pointer or an aggregate.
     pub fn holds_runtime(&self) -> bool {

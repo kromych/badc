@@ -1349,21 +1349,97 @@ impl<'a> FnAnalyzer<'a> {
     /// `h` as a statement of type `void` whose value is discarded.
     fn discard_value(&mut self, h: HirExpr) -> HirExpr {
         let span = h.span;
-        match h.ty {
-            TypeId::VOID | TypeId::NORETURN => h,
-            t if self.sema.comptime_only(t) => self.void_expr(span),
-            _ => HirExpr {
-                kind: HirExprKind::Block(HirBlock {
-                    label: None,
-                    stmts: vec![HirStmt::Expr(h)],
-                    result: None,
-                    ty: TypeId::VOID,
-                    span,
-                }),
+        let stmts = match h.ty {
+            TypeId::VOID | TypeId::NORETURN => return h,
+            t if self.sema.comptime_only(t) => self.discard_parts(h),
+            _ => vec![HirStmt::Expr(h)],
+        };
+        if stmts.is_empty() {
+            return self.void_expr(span);
+        }
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts,
+                result: None,
                 ty: TypeId::VOID,
                 span,
-            },
+            }),
+            ty: TypeId::VOID,
+            span,
         }
+    }
+
+    /// The effects of `h`, whose value has a comptime-only type: the run time
+    /// has no such value, but runs the inline calls that gave it.
+    fn discard_parts(&mut self, mut h: HirExpr) -> Vec<HirStmt> {
+        use HirExprKind as K;
+        let label = match &h.kind {
+            K::Block(b) => b.label,
+            K::Switch { label, .. } => *label,
+            K::While { label, .. } => Some(*label),
+            _ => None,
+        };
+        if let Some(label) = label {
+            let mut discard = |s: &mut Self, v: Option<HirExpr>, _| v.map(|v| s.discard_value(v));
+            self.map_breaks_in_expr(&mut h, label, &mut discard);
+        }
+        let mut branches: Vec<&mut HirExpr> = Vec::new();
+        match &mut h.kind {
+            K::Block(b) if label.is_some() => {
+                b.ty = TypeId::VOID;
+                branches.extend(b.result.as_deref_mut());
+            }
+            K::If {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                branches.push(then_expr);
+                branches.extend(else_expr.as_deref_mut());
+            }
+            K::Switch {
+                cases, else_expr, ..
+            } => {
+                branches.extend(cases.iter_mut().map(|c| &mut c.body));
+                branches.extend(else_expr.as_deref_mut());
+            }
+            K::While { else_expr, .. } => branches.extend(else_expr.as_deref_mut()),
+            // The check of a null that is known fails at run time.
+            K::OptionalUnwrap { base, .. }
+                if let Some(v) = self.known_operand(base)
+                    && matches!(v.val, ComptimeVal::Null | ComptimeVal::Optional(None)) =>
+            {
+                return vec![HirStmt::Expr(h)];
+            }
+            _ => return self.discard_operands(h),
+        }
+        for branch in branches {
+            let value = ends::take(branch);
+            *branch = self.discard_value(value);
+        }
+        h.ty = TypeId::VOID;
+        vec![HirStmt::Expr(h)]
+    }
+
+    /// As [`Self::discard_parts`], for an expression that evaluates each of
+    /// its operands once.
+    fn discard_operands(&mut self, mut h: HirExpr) -> Vec<HirStmt> {
+        let (mut stmts, mut operands) = (Vec::new(), Vec::new());
+        match &mut h.kind {
+            HirExprKind::Block(b) => {
+                stmts.append(&mut b.stmts);
+                operands.extend(b.result.take().map(|r| *r));
+            }
+            _ => h.for_each_child_mut(&mut |c| operands.push(ends::take(c))),
+        }
+        for operand in operands {
+            let operand = self.discard_value(operand);
+            if !matches!(operand.kind, HirExprKind::Void) {
+                stmts.push(HirStmt::Expr(operand));
+            }
+        }
+        stmts
     }
 
     /// The branch value or `break` operand `value` of a destructuring, as a
@@ -1392,7 +1468,65 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     fn check_expr_kind(&mut self, expr_id: ExprId, rl: &ResultLoc) -> HirExpr {
-        self.until_end(expr_id, |s| s.check_kind(expr_id, rl))
+        let h = self.until_end(expr_id, |s| s.check_kind(expr_id, rl));
+        self.constant_last(h)
+    }
+
+    /// `h`, or for an operation on a value of a comptime-only type, or with
+    /// one as its result, the effects of its operands and then the constant
+    /// that it gives: the operands are constants that inline calls gave.
+    fn constant_last(&mut self, mut h: HirExpr) -> HirExpr {
+        use HirExprKind as K;
+        if matches!(
+            h.kind,
+            K::Block(_) | K::If { .. } | K::While { .. } | K::Switch { .. } | K::Break { .. }
+        ) {
+            return h;
+        }
+        let mut tys = Vec::new();
+        h.for_each_child(&mut |c| match &c.kind {
+            K::Block(b) if b.label.is_none() && b.result.is_some() => tys.push(c.ty),
+            _ => {}
+        });
+        if tys.is_empty()
+            || !tys
+                .iter()
+                .chain([&h.ty])
+                .any(|&t| self.sema.comptime_only(t))
+        {
+            return h;
+        }
+        let mut known = true;
+        h.for_each_child(&mut |c| known &= self.known_operand(c).is_some());
+        if !known {
+            return h;
+        }
+        let mut stmts = Vec::new();
+        h.for_each_child_mut(&mut |c| {
+            while let K::Block(b) = &mut c.kind {
+                stmts.append(&mut b.stmts);
+                *c = *b.result.take().expect("a known block yields one value");
+            }
+        });
+        let (ty, span) = (h.ty, h.span);
+        // An aggregate keeps its parts, which a run-time object would not have.
+        if let Some(value) = self.constant_operand(&h)
+            && !value.val.is_aggregate()
+        {
+            h = self.comptime_to_hir(value, None, span);
+        }
+        let block = HirBlock {
+            label: None,
+            stmts,
+            result: Some(Box::new(h)),
+            ty,
+            span,
+        };
+        HirExpr {
+            kind: K::Block(block),
+            ty,
+            span,
+        }
     }
 
     fn check_kind(&mut self, expr_id: ExprId, rl: &ResultLoc) -> HirExpr {

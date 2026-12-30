@@ -17,7 +17,8 @@ use alloc::vec::Vec;
 /// comptime field has a default value in the type and no storage.
 pub(super) enum Place {
     Runtime(HirExpr),
-    Fixed(TypedComptime),
+    /// The value, and what the operand that it was taken from does.
+    Fixed(TypedComptime, Option<HirExpr>),
 }
 use Place::{Fixed, Runtime};
 
@@ -30,8 +31,16 @@ impl Place {
     ) -> HirExpr {
         match self {
             Runtime(h) => h,
-            Fixed(v) => ctx.comptime_to_hir(v, target, span),
+            Fixed(v, first) => after(first, ctx.comptime_to_hir(v, target, span)),
         }
+    }
+}
+
+/// `value` after the effects `first`.
+pub(super) fn after(first: Option<HirExpr>, value: HirExpr) -> HirExpr {
+    match first {
+        Some(first) => super::after_effects(first, value),
+        None => value,
     }
 }
 
@@ -201,13 +210,13 @@ impl<'a> FnAnalyzer<'a> {
         let mut fixed = None;
         let place = self.until_end(expr, |s| match s.check_target(expr) {
             Runtime(h) => h,
-            Fixed(value) => {
-                fixed = Some(value);
+            Fixed(value, first) => {
+                fixed = Some((value, first));
                 s.void_expr(s.expr_span(expr))
             }
         });
         match fixed.filter(|_| place.ty != TypeId::NORETURN) {
-            Some(value) => Fixed(value),
+            Some((value, first)) => Fixed(value, first),
             None => Runtime(place),
         }
     }
@@ -253,7 +262,7 @@ impl<'a> FnAnalyzer<'a> {
                     HirExprKind::Comptime(v @ (ComptimeVal::Union { .. } | ComptimeVal::Struct(_))),
                 ty,
                 ..
-            } => Fixed(TypedComptime::new(ty, v)),
+            } => Fixed(TypedComptime::new(ty, v), None),
             h => Runtime(h),
         }
     }
@@ -291,12 +300,19 @@ impl<'a> FnAnalyzer<'a> {
             .read(self, None, span)
     }
 
-    fn struct_field_place(&self, base: HirExpr, s: &StructInfo, idx: usize, span: Span) -> Place {
+    fn struct_field_place(
+        &mut self,
+        base: HirExpr,
+        s: &StructInfo,
+        idx: usize,
+        span: Span,
+    ) -> Place {
         let Some(f) = s.fields.get(idx) else {
             return Runtime(self.void_expr(span));
         };
         if let Some(ci) = f.comptime_val_idx.filter(|_| f.is_comptime) {
-            return Fixed(self.sema.comptime_defaults[ci].clone());
+            let value = self.sema.comptime_defaults[ci].clone();
+            return Fixed(value, self.effects_of(base));
         }
         Runtime(HirExpr {
             kind: HirExprKind::Field {
@@ -306,6 +322,13 @@ impl<'a> FnAnalyzer<'a> {
             ty: f.ty,
             span,
         })
+    }
+
+    /// The length `len` of `base`, which its type gives.
+    fn known_len(&mut self, base: HirExpr, len: i128, span: Span) -> Place {
+        let kind = HirExprKind::Int(len);
+        let ty = TypeId::USIZE;
+        Runtime(after(self.effects_of(base), HirExpr { kind, ty, span }))
     }
 
     /// `base.fname`; under `&` or on a store a field with run-time
@@ -323,7 +346,7 @@ impl<'a> FnAnalyzer<'a> {
             Runtime(h) => self
                 .bound_constant(base_expr)
                 .or_else(|| self.constant_operand(h)),
-            Fixed(_) => None,
+            Fixed(..) => None,
         };
         self.project_field(projected, known, (fname, name_at), target_ty, span, access)
     }
@@ -412,14 +435,14 @@ impl<'a> FnAnalyzer<'a> {
                                 | ComptimeVal::EnumLiteral(_)
                         ))
             {
-                return Fixed(val);
+                return Fixed(val, None);
             }
         }
 
         // A pointer field fixes only the pointer itself. A projection
         // through it therefore reads the pointer and resumes ordinary access.
         let mut base = match projected {
-            Fixed(v)
+            Fixed(v, first)
                 if matches!(
                     self.sema.types.get(v.ty),
                     TypeKind::Struct(_) | TypeKind::Union(_)
@@ -430,7 +453,7 @@ impl<'a> FnAnalyzer<'a> {
                     .sema
                     .eval_comptime_field_access(self.file, self.cid, v, fname, span)
                 {
-                    return Fixed(field);
+                    return Fixed(field, first);
                 }
                 if self.sema.reports == reports {
                     self.sema
@@ -438,8 +461,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 return Runtime(self.void_expr(span));
             }
-            Runtime(h) => h,
-            Fixed(v) => self.comptime_to_hir(v, None, span),
+            place => place.read(self, None, span),
         };
 
         // Auto-dereference a single-item pointer: `ptr.field`, `ptr.len`.
@@ -449,11 +471,7 @@ impl<'a> FnAnalyzer<'a> {
             if let TypeKind::Array(a) = self.sema.types.get(p.child).clone()
                 && fname == "len"
             {
-                return Runtime(HirExpr {
-                    kind: HirExprKind::Int(i128::from(a.len)),
-                    ty: TypeId::USIZE,
-                    span,
-                });
+                return self.known_len(base, i128::from(a.len), span);
             }
             // `.ptr` of a pointer to an array: a many-item pointer to its elements.
             if let TypeKind::Array(a) = self.sema.types.get(p.child).clone()
@@ -518,18 +536,12 @@ impl<'a> FnAnalyzer<'a> {
         self.sema.ensure_fields(base.ty);
 
         Runtime(match self.sema.types.get(base.ty).clone() {
-            TypeKind::Array(a) if fname == "len" => HirExpr {
-                kind: HirExprKind::Int(i128::from(a.len)),
-                ty: TypeId::USIZE,
-                span,
-            },
+            TypeKind::Array(a) if fname == "len" => {
+                return self.known_len(base, i128::from(a.len), span);
+            }
             TypeKind::Struct(s) => {
                 if s.is_tuple && fname == "len" {
-                    return Runtime(HirExpr {
-                        kind: HirExprKind::Int(s.fields.len() as i128),
-                        ty: TypeId::USIZE,
-                        span,
-                    });
+                    return self.known_len(base, s.fields.len() as i128, span);
                 }
                 if let Some(idx) = s.fields.iter().position(|f| f.name == fname) {
                     return self.struct_field_place(base, &s, idx, span);
@@ -1238,7 +1250,7 @@ impl<'a> FnAnalyzer<'a> {
         access: Access,
     ) -> Place {
         let mut b = match self.projection_base(base, access) {
-            Fixed(v)
+            Fixed(v, first)
                 if matches!(
                     self.sema.types.get(v.ty),
                     TypeKind::Array(_) | TypeKind::Vector(_)
@@ -1269,7 +1281,7 @@ impl<'a> FnAnalyzer<'a> {
                     return Runtime(self.void_expr(span));
                 }
                 return match self.sema.eval_comptime_index(self.file, span, v, idx) {
-                    super::super::eval::EvalFlow::Value(value) => Fixed(value),
+                    super::super::eval::EvalFlow::Value(value) => Fixed(value, first),
                     _ => Runtime(self.void_expr(span)),
                 };
             }
@@ -1374,16 +1386,14 @@ impl<'a> FnAnalyzer<'a> {
         if (required || access == Access::Value)
             && let Some(i) = known
             && !matches!(self.sema.types.get(b.ty), TypeKind::Pointer(p) if p.is_volatile)
-            && let Some(v) = self
-                .bound_constant(base)
-                .or_else(|| self.constant_operand(&b))
+            && let Some(v) = self.bound_constant(base).or_else(|| self.known_operand(&b))
             && (required || !v.val.points_to_comptime_var(&self.sema.heap))
             && let super::super::eval::EvalFlow::Value(cv) =
                 self.sema.eval_comptime_index(self.file, span, v, i)
             && !cv.val.holds_runtime()
             && (required || !cv.val.refs_comptime_var(&self.sema.heap))
         {
-            return Fixed(cv);
+            return Fixed(cv, self.effects_of(b));
         }
         if required {
             let tn = self.sema.types.type_name(b.ty);

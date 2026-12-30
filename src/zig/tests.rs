@@ -14073,6 +14073,166 @@ pub fn main() !u8 {
 }
 
 /// The code points that UTF-8 has, each in its shortest form.
+/// What an inline call does at run time stays, also when the run time does
+/// not have its result.
+#[test]
+fn an_inline_call_with_a_comptime_only_result_keeps_its_effects() {
+    run_zig_both(
+        r#"
+var n: u32 = 0;
+var on = true;
+inline fn int(comptime by: u32) comptime_int {
+    n += by;
+    return by;
+}
+inline fn kind(comptime by: u32) type {
+    defer n += by;
+    return u8;
+}
+inline fn none() @TypeOf(null) {
+    n += 1;
+    return null;
+}
+inline fn nested() ?type {
+    _ = int(1);
+    defer _ = kind(1);
+    return kind(1);
+}
+inline fn pair() struct { type, comptime_int } {
+    return .{ kind(1), int(1) };
+}
+inline fn loop() comptime_int {
+    while (true) {
+        n += 1;
+        if (n % 2 == 0) return 5;
+    }
+}
+fn discarded() u32 {
+    n = 0;
+    _ = int(1);
+    _ = kind(1);
+    _ = none();
+    _ = nested(); // 6
+    _ = pair();
+    _ = loop(); // 10
+    _ = int(1) + -int(1);
+    _ = .{ int(1), .{ .T = kind(1), .p = pair() } }; // 16
+    _ = [_]type{ kind(1), nested().?, u8 }; // 20
+    _ = if (on) int(1) else int(100);
+    _ = @as(type, if (on) kind(1) else return 1);
+    _ = b: {
+        if (!on) return 2;
+        break :b nested();
+    }; // 25
+    _ = switch (n % 2) {
+        0 => kind(100),
+        else => pair(),
+    }; // 27
+    for (0..2) |_| _ = nested(); // 33
+    _ = for (0..2) |_| {
+        if (!on) break pair();
+    } else pair(); // 35
+    {
+        defer _ = int(1);
+        defer n *= 2;
+    } // 71
+    _ = @TypeOf(kind(100), nested());
+    return n;
+}
+fn used() u32 {
+    n = 0;
+    const T = kind(1);
+    const x: T = int(1); // 2
+    const U = nested().?; // 5
+    const y: U = pair()[1]; // 7
+    const p = pair(); // 9
+    const z: p[0] = p[1];
+    const t = .{ int(1), @as(u32, @intCast(n)), kind(1) }; // 11
+    return n * 10 + x + y + z + t[0] + t[1]; // 124
+}
+pub fn main() u8 {
+    if (discarded() != 71) return 1;
+    return @intCast(used());
+}
+"#,
+        124,
+    );
+}
+
+/// `f().len` of an array calls `f`, though the type gives the length.
+#[test]
+fn a_call_is_made_when_its_type_gives_the_result() {
+    run_zig_both(
+        r#"
+var n: u32 = 0;
+const K = struct { comptime k: u8 = 7, v: u8 };
+fn list() [4]u8 {
+    n += 1;
+    return @splat(0);
+}
+fn text() *const [2]u8 {
+    n += 1;
+    return "ab";
+}
+fn keyed() K {
+    n += 1;
+    return .{ .v = 1 };
+}
+fn known() usize {
+    n = 0;
+    const len = list().len + text().len + text()[0..1].len + (&list()).len; // 11
+    const k = keyed().k + (.{ keyed(), 5 })[1]; // 12
+    _ = list().len; // 7
+    return n * 10 + len + k; // 93
+}
+pub fn main() u8 {
+    return @intCast(known());
+}
+"#,
+        93,
+    );
+}
+
+/// An index and `.?` are checked, also when only the length of what they name
+/// is asked for, or nothing.
+#[test]
+fn the_length_of_an_array_does_not_leave_out_a_check() {
+    let program = |body: &str| {
+        format!(
+            r#"
+const std = @import("std");
+pub const panic = std.debug.FullPanic(lengthOf);
+fn lengthOf(msg: []const u8, ra: ?usize) noreturn {{
+    _ = ra;
+    std.process.exit(@intCast(msg.len));
+}}
+var three: usize = 3;
+var none: ?[4]u8 = null;
+var table: [3][4]u8 = undefined;
+inline fn missing() ?type {{
+    return null;
+}}
+fn discarded() [2]u8 {{
+    _ = missing().?;
+    return @splat(0);
+}}
+pub fn main() u8 {{
+    return @intCast({body}.len);
+}}
+"#
+        )
+    };
+    for (place, message) in [
+        ("table[three]", "index out of bounds: index 3, len 3"),
+        ("none.?", "attempt to use null value"),
+        ("table[three - 1]", "four"),
+        ("discarded()", "attempt to use null value"),
+    ] {
+        let status = vm_status_in(&program(place), BuildMode::Debug);
+        assert_eq!(status, message.len() as i64, "{place}");
+    }
+}
+
 /// The type of an array gives the number of its elements, also when only the
 /// run time has them.
 #[test]

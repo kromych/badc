@@ -313,7 +313,7 @@ impl<'a> FnAnalyzer<'a> {
     /// subexpression: a `break` may sit in any operand, and an operand of a
     /// `break` may hold `break`s to the same label, as the loop `else` that
     /// `labeled_value` puts a block around does.
-    fn map_breaks_in_expr(
+    pub(super) fn map_breaks_in_expr(
         &mut self,
         expr: &mut HirExpr,
         target_lid: u32,

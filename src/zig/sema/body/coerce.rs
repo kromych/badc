@@ -418,8 +418,8 @@ impl<'a> FnAnalyzer<'a> {
 
     /// Coerces what `expr` yields to `dst_ty`, its result and the operands
     /// of the `break`s to it, when `expr` is a block yielding a comptime
-    /// number, `null`, `undefined` or an enum literal; whether it was one.
-    /// The block's statements stay.
+    /// number, `null`, `undefined` or an enum literal, or `dst_ty` is a
+    /// comptime-only type; whether it was one. The block's statements stay.
     fn coerce_block_result(&mut self, expr: &mut HirExpr, dst_ty: TypeId) -> bool {
         let HirExprKind::Block(b) = &mut expr.kind else {
             return false;
@@ -432,7 +432,9 @@ impl<'a> FnAnalyzer<'a> {
                 | TypeId::UNDEFINED
                 | TypeId::ENUM_LITERAL
         );
-        if !literal_ty || (b.result.is_none() && b.label.is_none()) {
+        if !(literal_ty || b.label.is_none() && self.sema.comptime_only(dst_ty))
+            || (b.result.is_none() && b.label.is_none())
+        {
             return false;
         }
         if let Some(r) = b.result.take() {

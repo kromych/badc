@@ -1398,10 +1398,13 @@ impl Borrows<'_, '_> {
         let types: Vec<Ty> = match asks {
             Asks::Bound(params) => params.to_vec(),
             Asks::Call | Asks::Pointer => {
-                self.cx.probe(|cx| match cx.callable(callee.ty, None, 0) {
+                let found = self.cx.probe(|cx| match cx.callable(callee.ty, None, 0) {
                     Answer::Yes(c) => Some(c.params.iter().map(|&t| cx.resolve(t)).collect()),
                     _ => None,
-                })?
+                });
+                // An impl for any parameters does not tell those of this call.
+                let is_known = |t: &Vec<Ty>| !t.iter().any(|&t| self.cx.sema.tys.has(t, HAS_VAR));
+                found.filter(is_known)?
             }
             // The impl itself tells the associated type.
             Asks::Output => return None,

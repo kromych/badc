@@ -4,7 +4,7 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::badc_backend::host::{Host, Overwrite};
+use crate::badc_backend::host::{Host, Overwrite, windows_command_line};
 use crate::badc_codegen::error::C5Error;
 
 use super::system::arg;
@@ -18,6 +18,7 @@ pub(super) const NAMES: &[&str] = &[
     "FlsGetValue",
     "FlsSetValue",
     "FormatMessageW",
+    "FreeEnvironmentStringsW",
     "GetCommandLineW",
     "GetConsoleMode",
     "GetConsoleOutputCP",
@@ -25,6 +26,7 @@ pub(super) const NAMES: &[&str] = &[
     "GetCurrentProcessId",
     "IsProcessorFeaturePresent",
     "GetCurrentThread",
+    "GetEnvironmentStringsW",
     "GetEnvironmentVariableW",
     "GetLastError",
     "GetModuleFileNameW",
@@ -62,26 +64,6 @@ pub(super) struct State {
     last_error: u32,
     /// The values of the fiber-local slots.
     slots: Vec<i64>,
-}
-
-/// The command line that Windows takes apart to `args`: a backslash counts
-/// as such unless a quotation mark follows.
-fn command_line(args: &[String]) -> String {
-    let mut line = String::new();
-    for arg in args {
-        line.push_str(if line.is_empty() { "\"" } else { " \"" });
-        let mut backslashes = 0;
-        for c in arg.chars() {
-            if c == '"' {
-                line.extend(core::iter::repeat_n('\\', backslashes + 1));
-            }
-            backslashes = if c == '\\' { backslashes + 1 } else { 0 };
-            line.push(c);
-        }
-        line.extend(core::iter::repeat_n('\\', backslashes));
-        line.push('"');
-    }
-    line
 }
 
 /// The UTF-16 string at `addr`, which ends before a zero.
@@ -147,10 +129,14 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
             if let Some(at) = mem.process.command_line {
                 return Ok(at);
             }
-            let line = command_line(&mem.process.args);
-            let bytes: Vec<u8> = line.encode_utf16().flat_map(u16::to_le_bytes).collect();
-            // `install_cstring` ends the string with one zero byte of the two.
-            let at = mem.install_cstring(&[&bytes[..], &[0]].concat()) as i64;
+            let line = windows_command_line(&mem.process.args);
+            let bytes: Vec<u8> = line.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+            let at = mem.heap_alloc(bytes.len() as u64);
+            if at == 0 {
+                return fail(mem, ERROR_NOT_ENOUGH_MEMORY);
+            }
+            mem.write_bytes(at, &bytes)?;
+            let at = at as i64;
             mem.process.command_line = Some(at);
             Ok(at)
         }
@@ -267,6 +253,22 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
             mem.write_checked(address(0)?, &now.to_le_bytes())?;
             Ok(0)
         }
+        // The strings `NAME=value`, each with a zero after it, and one more zero.
+        "GetEnvironmentStringsW" => {
+            let mut block: Vec<u16> = Vec::new();
+            for variable in host.environment() {
+                block.extend(variable.encode_utf16().chain([0]));
+            }
+            block.resize((block.len() + 1).max(2), 0);
+            let bytes: Vec<u8> = block.iter().flat_map(|u| u.to_le_bytes()).collect();
+            let at = mem.heap_alloc(bytes.len() as u64);
+            if at == 0 {
+                return fail(mem, ERROR_NOT_ENOUGH_MEMORY);
+            }
+            mem.write_bytes(at, &bytes)?;
+            Ok(at as i64)
+        }
+        "FreeEnvironmentStringsW" => mem.free(address(0)?).map(|()| 1),
         // The length without the zero, or the size needed with it.
         "GetEnvironmentVariableW" => {
             let name = wide(mem, address(0)?)?;

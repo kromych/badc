@@ -136,6 +136,26 @@ pub enum HostCall {
     Suspend(u64),
 }
 
+/// The command line that Windows takes apart to `args`, in UTF-16 with a zero
+/// at its end: a backslash counts as such unless a quotation mark follows.
+pub(crate) fn windows_command_line(args: &[String]) -> Vec<u16> {
+    let mut line = String::new();
+    for arg in args {
+        line.push_str(if line.is_empty() { "\"" } else { " \"" });
+        let mut backslashes = 0;
+        for c in arg.chars() {
+            if c == '"' {
+                line.extend(core::iter::repeat_n('\\', backslashes + 1));
+            }
+            backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+            line.push(c);
+        }
+        line.extend(core::iter::repeat_n('\\', backslashes));
+        line.push('"');
+    }
+    line.encode_utf16().chain([0]).collect()
+}
+
 /// The last component of `path`, split at `/` or `\`: the object writer
 /// and the linker name files after paths either host spells.
 pub(crate) fn path_base_name(path: &str) -> &str {

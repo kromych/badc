@@ -397,6 +397,10 @@ fn atexit_thunk_addr(name: &str, owned: bool) -> u64 {
     // A bundled Windows header's `__c5_quick_exit` is the one served.
     let name = crate::badc_backend::object::crt_defined::crt_function(name).unwrap_or(name);
     if owned {
+        #[cfg(target_os = "windows")]
+        if name == "GetCommandLineW" {
+            return jit_command_line as *const () as usize as u64;
+        }
         return process_registration_addr(name);
     }
     #[cfg(target_os = "windows")]
@@ -415,6 +419,17 @@ fn atexit_thunk_addr(name: &str, owned: bool) -> u64 {
         }
         _ => 0,
     }
+}
+
+/// The command line of a program that owns the process.
+#[cfg(target_os = "windows")]
+static COMMAND_LINE: std::sync::OnceLock<Vec<u16>> = std::sync::OnceLock::new();
+
+/// `GetCommandLineW` of such a program. The system's gives the arguments of
+/// the process, among them the options that started the program.
+#[cfg(target_os = "windows")]
+extern "system" fn jit_command_line() -> *const u16 {
+    (COMMAND_LINE.get()).map_or(core::ptr::null(), |line| line.as_ptr())
 }
 
 /// glibc's libc_nonshared.a members `atexit` and `at_quick_exit`, which
@@ -598,6 +613,8 @@ impl Process {
             .chain(core::iter::once(core::ptr::null()))
             .collect();
         let argv = argv.leak().as_ptr();
+        #[cfg(target_os = "windows")]
+        COMMAND_LINE.get_or_init(|| crate::badc_backend::host::windows_command_line(args));
         type Entry = extern "C" fn(c_int, *const *const c_char, *const *const c_char) -> c_int;
         let argc = args.len() as c_int;
         let envp = super::host_environment();

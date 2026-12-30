@@ -6520,6 +6520,47 @@ fn interp_printf_writes_a_nan_as_the_target_library_does() {
     }
 }
 
+/// `GetEnvironmentStringsW` gives the variables one after another, each with a
+/// zero at its end, and one more zero after the last one.
+#[test]
+fn interp_gives_a_windows_program_its_environment_strings() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-interp-environ");
+    let src = dir.join("environ.c");
+    std::fs::write(
+        &src,
+        "#include <stdio.h>\n#include <wchar.h>\n\
+         wchar_t *GetEnvironmentStringsW(void);\n\
+         int FreeEnvironmentStringsW(wchar_t *);\n\
+         static int same(const wchar_t *a, const wchar_t *b) {\n\
+             while (*a && *a == *b) a++, b++;\n\
+             return *a == *b;\n\
+         }\n\
+         int main(void) {\n\
+             wchar_t *all = GetEnvironmentStringsW();\n\
+             int found = 0;\n\
+             for (wchar_t *p = all; *p; p++) {\n\
+                 found += same(p, L\"BADC_FIRST=a=b\") + 2 * same(p, L\"BADC_SECOND=\\u00fc\");\n\
+                 while (*p) p++;\n\
+             }\n\
+             printf(\"%d %d\\n\", found, FreeEnvironmentStringsW(all));\n\
+             return 0;\n\
+         }\n",
+    )
+    .expect("write source");
+    for target in ["windows-x64", "windows-arm64"] {
+        let out = Command::new(badc)
+            .args(["-q", &format!("--target={target}"), "--interp"])
+            .arg(&src)
+            .envs([("BADC_FIRST", "a=b"), ("BADC_SECOND", "\u{fc}")])
+            .output()
+            .expect("run badc");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{target}: {err}");
+        assert_eq!(out.stdout, b"3 1\r\n", "{target}");
+    }
+}
+
 /// Run the fixture `name` under `--interp` for each target and compare its
 /// standard output with the text given for that target.
 fn interp_fixture_prints(name: &str, expected: &[(&str, &str)]) {

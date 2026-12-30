@@ -69,6 +69,11 @@ on the host and answers the parser through a pipe. The `cfg`s in that crate,
 and in the crates that only macros use, are about the host. The programs stay
 in the cache until a source or an option changes.
 
+The build of a program begins when its crate has been parsed, and the parse of the
+other crates goes on. If each crate has a list of the crates that it uses
+(`--extern-deps`, as `scripts/badr_cargo.py` writes it), those that macros are made of
+are parsed first, and those that use macros last.
+
 Functions with the same code become one before the optimizer; many instances of
 generic functions are alike. With `-g` they stay apart, since a debugger shows the
 types of each.

@@ -17,6 +17,7 @@ use badc::rust::{
 use super::args::Cli;
 use super::diag::eprint_diagnostic;
 use super::inputs::StdinSource;
+use super::rust_externs::{Externs, edition_of, macro_crates};
 use super::rust_macros::{Counts, Digest, PipeErrors, ProcMacros, Runners};
 
 /// What one crate asks for.
@@ -90,6 +91,7 @@ pub(super) struct Loader<'a> {
     sources: Rc<SourceMap>,
     names: RefCell<MacroNames>,
     macros: ProcMacros<'a>,
+    externs: Externs,
     expanded: Cell<Counts>,
 }
 
@@ -120,9 +122,11 @@ impl<'a> Loader<'a> {
             debug_assertions: cfg.debug_assertions,
             ..CfgContext::for_target(badc::Target::host())
         };
+        let macros = macro_crates(cli);
+        let externs = Externs::new(cli, &macros);
         let in_compiler = match program_cfg == compiler_cfg {
             true => BTreeSet::new(),
-            false => crates_in_compiler(cli),
+            false => crates_in_compiler(cli, macros),
         };
         Ok(Self {
             cli,
@@ -132,6 +136,7 @@ impl<'a> Loader<'a> {
             sources,
             names: RefCell::new(names),
             macros: ProcMacros::new(cli, library),
+            externs,
             expanded: Cell::default(),
         })
     }
@@ -151,7 +156,8 @@ impl<'a> Loader<'a> {
         let mut extern_crates = BTreeMap::new();
         let mut loaded: BTreeMap<Ingredients, (usize, &str)> = BTreeMap::new();
         let mut externs = Vec::new();
-        for (name, path) in &front.rust.externs {
+        for number in self.externs.order() {
+            let (name, path) = &front.rust.externs[number];
             let made_of = Ingredients::new(self.cli, name, path, self.cfg_of(name), &extern_crates);
             if let Some(&(index, key)) = loaded.get(&made_of) {
                 self.names.borrow_mut().name_crate(name, key);
@@ -330,14 +336,8 @@ impl<'a> Loader<'a> {
 /// The crates of `--extern` options that run in the compiler: those of procedural macros, and
 /// those that the program does not use itself. A crate that has no list of the names that it knows
 /// can use each other one.
-fn crates_in_compiler(cli: &Cli) -> BTreeSet<&str> {
+fn crates_in_compiler<'a>(cli: &'a Cli, macros: BTreeSet<&'a str>) -> BTreeSet<&'a str> {
     let externs = &cli.front.rust.externs;
-    let is_macro_crate = |(name, path): &&(String, String)| {
-        let text = std::fs::read_to_string(path);
-        text.is_ok_and(|text| badc::rust::is_macro_crate(&text, edition_of(cli, name)))
-    };
-    let macros = externs.iter().filter(is_macro_crate);
-    let macros: BTreeSet<&str> = macros.map(|(name, _)| name.as_str()).collect();
     let mut in_program = BTreeSet::new();
     let mut open = vec![String::new()];
     while let Some(name) = open.pop() {
@@ -353,13 +353,6 @@ fn crates_in_compiler(cli: &Cli) -> BTreeSet<&str> {
     }
     let externs = externs.iter().map(|(name, _)| name.as_str());
     externs.filter(|name| !in_program.contains(*name)).collect()
-}
-
-/// The edition of the crate `name` of an `--extern` option.
-fn edition_of(cli: &Cli, name: &str) -> Edition {
-    let mut editions = cli.front.rust.extern_editions.iter();
-    let edition = editions.rfind(|(of, _)| of == name);
-    edition.map(|e| e.1).unwrap_or_default()
 }
 
 /// What a crate is made of. Two names with the same ingredients, such as a renamed dependency

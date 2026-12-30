@@ -1970,7 +1970,7 @@ fn zig_driver_rules() {
     let out = badc().arg("-fsyntax-only").arg(&in_std).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("<std>:") && stderr.contains("@typeInfo(T)"),
+        stderr.contains("<std>/math.zig:") && stderr.contains("@typeInfo(T)"),
         "{stderr}"
     );
 }

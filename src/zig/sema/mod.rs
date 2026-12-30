@@ -37,7 +37,9 @@ use crate::badc_codegen::target::Target;
 
 use super::ast::*;
 use super::diag::{Phase, ZigError, ZigNote};
+use super::graph::module_sub_path;
 use super::hir::*;
+use super::parser::parse_own_module;
 use super::span::{LineMap, Span};
 use super::types::*;
 use super::{OutputMode, stdlib};
@@ -1068,11 +1070,12 @@ impl Sema {
     /// Reports a `@compileError`. What one of the bundled library says is
     /// about the program's call into it, so the error is there.
     pub(crate) fn err_to_caller(&mut self, file: FileId, span: Span, msg: impl Into<String>) {
-        let caller = (self.files[file.0 as usize].path == stdlib::BUNDLED_STD_PATH)
+        let is_std = |f: FileId| stdlib::is_bundled_std(&self.files[f.0 as usize].path);
+        let caller = is_std(file)
             .then(|| {
                 self.calls_under_way()
                     .enumerate()
-                    .find(|(_, s)| s.file != file)
+                    .find(|(_, s)| !is_std(s.file))
             })
             .flatten();
         match caller {
@@ -2029,7 +2032,7 @@ impl Sema {
     /// Resolve `@import("target")` from `from_file` to a `FileId`, as Zig's
     /// `doImport` does: `root`, `std` and `builtin`, then the dependencies
     /// of the file's module, then a file relative to it.
-    pub fn resolve_import(&self, from_file: FileId, target: &str) -> Option<FileId> {
+    pub fn resolve_import(&mut self, from_file: FileId, target: &str) -> Option<FileId> {
         if let Some(&fid) = self.config.named_modules.get(target) {
             return Some(fid);
         }
@@ -2053,7 +2056,44 @@ impl Sema {
         {
             return Some(fid);
         }
-        None
+        self.import_std_file(from_file, target)
+    }
+
+    /// The file that `from_file` imports as `target` where both are of the
+    /// bundled `std`. The first import parses it.
+    fn import_std_file(&mut self, from_file: FileId, target: &str) -> Option<FileId> {
+        let from = &self.files[from_file.0 as usize];
+        if !stdlib::is_bundled_std(&from.path) {
+            return None;
+        }
+        let sub_path = module_sub_path(&from.sub_path, target);
+        let &(_, path, source) = (stdlib::BUNDLED_STD_FILES.iter()).find(|f| f.0 == sub_path)?;
+        let fid = match self.files.iter().position(|f| f.path == path) {
+            Some(i) => FileId(i as u32),
+            None => {
+                let ast = match parse_own_module(source) {
+                    Ok(ast) => ast,
+                    Err(errs) => {
+                        let what = errs.first().map_or("does not parse", |e| &*e.message);
+                        self.err(from_file, Span::DUMMY, format!("{path}: {what}"));
+                        return None;
+                    }
+                };
+                let stem = target.rsplit('/').next().unwrap_or(target);
+                self.files.push(SourceFile {
+                    name: String::from(stem.strip_suffix(".zig").unwrap_or(stem)),
+                    path: String::from(path),
+                    sub_path,
+                    ast,
+                    line_map: LineMap::new(source),
+                });
+                FileId(self.files.len() as u32 - 1)
+            }
+        };
+        let module = self.module_root_of(from_file);
+        self.config.file_modules.insert(fid, module);
+        (self.config.relative_imports).insert((from_file, String::from(target)), fid);
+        Some(fid)
     }
 }
 

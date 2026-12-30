@@ -263,6 +263,19 @@ pub fn added_module(
     }
 }
 
+/// The path and the text of each file that `analyze_graph` can add to a graph
+/// that names neither `builtin` nor `std`, for diagnostics that point into it.
+pub fn added_sources(opts: &CompileOptions) -> Vec<(&'static str, Cow<'static, str>)> {
+    let mut sources: Vec<_> = (["builtin", "std"].into_iter())
+        .filter_map(|name| added_module(name, opts))
+        .collect();
+    if opts.include_stdlib {
+        let files = stdlib::BUNDLED_STD_FILES.iter();
+        sources.extend(files.map(|&(_, path, text)| (path, Cow::Borrowed(text))));
+    }
+    sources
+}
+
 /// Adds the module `name` rooted at `source`, which was parsed to `ast`.
 /// Every file imports `root`, `std` and `builtin`; another module is imported
 /// by the modules that bind it as a dependency.

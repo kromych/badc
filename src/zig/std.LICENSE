@@ -1,18 +1,12 @@
-Parts of the files in std/ are derived from lib/std of Zig 0.17.1:
+Parts of the files in std/ are derived from the files of the same names in
+lib/std of Zig 0.17.1, and those of some from other files as well:
 
-  std/float.zig        fmt/float.zig
-  std/fmt.zig          fmt.zig and fmt/parse_float/
-  std/io.zig           Io/Writer.zig
-  std/builtin.zig      lang.zig
-  std/system.zig       debug.zig, debug/simple_panic.zig, and debug/no_panic.zig
-  std/zig.zig          zig/c_translation/
-  std/memory.zig       mem.zig
-  std/collections.zig  array_list.zig and hash_map.zig
-  std/random.zig       Random.zig and Random/
-  std/text.zig         unicode.zig and ascii.zig
+  std/debug.zig            debug/simple_panic.zig and debug/no_panic.zig
+  std/fmt/parse_float.zig  fmt/parse_float/
+  std/Random.zig           Random/
+  std/zig.zig              zig/c_translation/
 
-and those in std/math.zig, std/meta.zig, and std/testing.zig from the files of
-the same names. Zig's license follows.
+Zig's license follows.
 
 ----------------------------------------------------------------------
 The MIT License (Expat)

@@ -278,44 +278,62 @@ pub const omit_frame_pointer = false;
     )
 }
 
-/// The name of the bundled `std` in messages.
+/// The name of the bundled `std` in messages. Its other files have paths below it.
 pub const BUNDLED_STD_PATH: &str = "<std>";
 
-/// Bundled pure-Zig `std` library loaded on demand for `@import("std")`.
-pub const BUNDLED_STD_SOURCE: &str = concat!(
-    "\n",
-    include_str!("std/builtin.zig"),
-    "\n",
-    include_str!("std/system.zig"),
-    "\n",
-    include_str!("std/memory.zig"),
-    "\n\n",
-    include_str!("std/collections.zig"),
-    "\n",
-    include_str!("std/math.zig"),
-    "\n",
-    include_str!("std/text.zig"),
-    "\n",
-    include_str!("std/meta.zig"),
-    "\n",
-    include_str!("std/fmt.zig"),
-    "\n",
-    include_str!("std/float.zig"),
-    "\n",
-    include_str!("std/testing.zig"),
-    "\n",
-    include_str!("std/time.zig"),
-    "\n",
-    include_str!("std/random.zig"),
-    "\n",
-    include_str!("std/io.zig"),
-    "\n",
-    include_str!("std/zig.zig"),
-);
+/// The root of the bundled `std`, which `@import("std")` loads.
+pub const BUNDLED_STD_SOURCE: &str = include_str!("std/std.zig");
+
+macro_rules! std_files {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, concat!("<std>/", $path), include_str!(concat!("std/", $path)))),*]
+    };
+}
+
+/// The files that the root of the bundled `std` imports, directly or not: the
+/// path from it, the name in messages, and the text. The analysis of a program
+/// parses those that it reaches.
+pub const BUNDLED_STD_FILES: &[(&str, &str, &str)] = std_files![
+    "array_list.zig",
+    "ascii.zig",
+    "c.zig",
+    "crypto.zig",
+    "debug.zig",
+    "fmt.zig",
+    "fmt/float.zig",
+    "fmt/parse_float.zig",
+    "fs.zig",
+    "hash_map.zig",
+    "heap.zig",
+    "Io.zig",
+    "Io/Dir.zig",
+    "Io/File.zig",
+    "Io/Writer.zig",
+    "lang.zig",
+    "log.zig",
+    "math.zig",
+    "mem.zig",
+    "meta.zig",
+    "os.zig",
+    "process.zig",
+    "Random.zig",
+    "Target.zig",
+    "testing.zig",
+    "time.zig",
+    "unicode.zig",
+    "zig.zig",
+];
+
+/// Whether `path` names a file of the bundled `std` in messages.
+pub fn is_bundled_std(path: &str) -> bool {
+    path.strip_prefix(BUNDLED_STD_PATH)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::zig::graph::module_sub_path;
     use crate::zig::sema::BuildMode;
     use crate::zig::{
         CompileOptions, OutputMode, added_module, analyze_graph, collect_ast_imports, parse,
@@ -335,7 +353,18 @@ mod tests {
                 .collect();
             assert!(errors.is_empty(), "{name}: {errors:?}");
         };
-        check("std", BUNDLED_STD_SOURCE);
+        let root = ("std.zig", BUNDLED_STD_PATH, BUNDLED_STD_SOURCE);
+        for (sub_path, name, source) in [&root].into_iter().chain(BUNDLED_STD_FILES) {
+            check(name, source);
+            let (imports, _) = collect_ast_imports(&parse(source).expect(name));
+            for import in imports.iter().filter(|i| i.ends_with(".zig")) {
+                let path = module_sub_path(sub_path, import);
+                assert!(
+                    BUNDLED_STD_FILES.iter().any(|f| f.0 == path),
+                    "{name}: {import}"
+                );
+            }
+        }
         check("compiler_rt", COMPILER_RT_SOURCE);
         for target in Target::ALL {
             for mode in [BuildMode::Debug, BuildMode::ReleaseFast] {

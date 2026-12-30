@@ -693,8 +693,7 @@ fn compile_zig(
 
     zig::compile_graph(loaded.graph, &opts).map_err(|errs| {
         // A diagnostic in `builtin` or the bundled `std` points into that module.
-        let added: Vec<(&str, _, LineMap)> = (["builtin", "std"].into_iter())
-            .filter_map(|m| zig::added_module(m, &opts))
+        let added: Vec<(&str, _, LineMap)> = (zig::added_sources(&opts).into_iter())
             .map(|(path, text)| {
                 let map = LineMap::new(&text);
                 (path, text, map)

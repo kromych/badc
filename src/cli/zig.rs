@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use badc::zig::{
     BuildMode, CompileOptions, GraphBuilder, GraphError, LineMap, Loaded, Loader, OutputMode,
-    ZigError, added_module, compile_graph,
+    ZigError, added_sources, compile_graph,
 };
 use badc::{NativeOptions, OnDemandSources, OutputKind};
 
@@ -321,20 +321,14 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         },
     )));
 
-    let graph = loaded.graph;
-    let mut file_meta = loaded.sources;
-    for name in ["builtin", "std"] {
-        if !graph.named_modules.contains_key(name)
-            && let Some((path, source)) = added_module(name, &opts)
-        {
-            let map = LineMap::new(&source);
-            file_meta.push((String::from(path), source.into_owned(), map));
-        }
-    }
-
-    match compile_graph(graph, &opts) {
+    match compile_graph(loaded.graph, &opts) {
         Ok(prog) => prog,
         Err(errs) => {
+            let mut file_meta = loaded.sources;
+            for (path, source) in added_sources(&opts) {
+                let map = LineMap::new(&source);
+                file_meta.push((String::from(path), source.into_owned(), map));
+            }
             write_named_translations(&errs, &file_meta, &translations);
             print_zig_errors(&errs, &file_meta);
             std::process::exit(1);

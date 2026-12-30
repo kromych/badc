@@ -72,11 +72,10 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    and ReleaseSafe make Zig's run-time safety checks, a bare union's tag
    and a slice's sentinel among them, and store `undefined` as 0xaa bytes.
 5. **Bundled modules (`stdlib.rs`, `std/`, `compiler_rt/`)**: `builtin`, generated for the target,
-   the build mode and whether tests are built, and a `std` written in Zig:
-   `builtin`, `lang`, `Target`, `c`, `debug`, `log`, `process`, `os`, `fs`,
-   `mem`, `heap`, `array_list`, `ArrayList`, `ArrayListUnmanaged`,
-   `StringHashMap`, `math`, `ascii`, `unicode`, `meta`, `fmt`, `testing`,
-   `time`, `Random`, `crypto`, `Io`, `io` and `zig`.
+   the build mode and whether tests are built, and a `std` written in Zig,
+   laid out as Zig's own: `std/std.zig` lists its namespaces, each of which
+   has a file. The analysis parses such a file when the program first needs
+   it, so that a program pays only for what it uses.
 
 ## CLI usage
 

@@ -445,7 +445,7 @@ pub fn main() u8 {
         "pub fn main() u8 { return comptime @reduce(.Foo, @Vector(2, u8){ 1, 2 }); }",
     ] {
         let errs = compile_errors(src);
-        let want = "enum `std.builtin.ReduceOp` has no member named `Foo`";
+        let want = "enum `lang.ReduceOp` has no member named `Foo`";
         assert!(
             errs.iter().any(|e| e.message.contains(want)),
             "{src}: {errs:?}"
@@ -11500,7 +11500,7 @@ pub fn main() u8 {
         ),
         (
             "const M = enum { auto }; return @intCast(@call(M.auto, f, .{4}));",
-            "expected type `std.builtin.CallModifier`",
+            "expected type `lang.CallModifier`",
         ),
         (
             "var m: std.builtin.CallModifier = .auto; _ = &m; return @intCast(@call(m, f, .{4}));",
@@ -11677,7 +11677,7 @@ fn builtin_options_are_checked_by_value() {
         ),
         (
             "_ = @atomicLoad(u32, &g, O.seq_cst);",
-            "expected type `std.builtin.AtomicOrder`, found `root.O`",
+            "expected type `lang.AtomicOrder`, found `root.O`",
         ),
         (
             "_ = @atomicLoad(u32, &g, .bogus);",
@@ -11697,7 +11697,7 @@ fn builtin_options_are_checked_by_value() {
         ),
         (
             "@setFloatMode(O.seq_cst);",
-            "expected type `std.builtin.FloatMode`, found `root.O`",
+            "expected type `lang.FloatMode`, found `root.O`",
         ),
         (
             "var m: B.FloatMode = .strict; _ = &m; @setFloatMode(m);",
@@ -11708,10 +11708,7 @@ fn builtin_options_are_checked_by_value() {
             "unable to resolve comptime value",
         ),
         ("@setRuntimeSafety(1);", "expected type `bool`"),
-        (
-            "@branchHint(O.cold);",
-            "expected type `std.builtin.BranchHint`",
-        ),
+        ("@branchHint(O.cold);", "expected type `lang.BranchHint`"),
         (
             "@prefetch(&g, .{ .locality = 4 });",
             "cannot represent integer value",
@@ -20611,7 +20608,7 @@ fn extern_refuses_a_type_or_options_no_symbol_can_have() {
         ),
         (
             "_ = @extern(*u32, .{ .name = \"x\", .linkage = .link_once });",
-            "enum `std.builtin.GlobalLinkage` has no member named `link_once`",
+            "enum `lang.GlobalLinkage` has no member named `link_once`",
         ),
         (
             "_ = @extern(*u32, .{ .name = \"x\", .relocation = .pcrel });",
@@ -20627,11 +20624,11 @@ fn extern_refuses_a_type_or_options_no_symbol_can_have() {
         ),
         (
             "_ = @extern(*u32, .{ .nam = \"x\" });",
-            "no field named `nam` in struct `std.builtin.ExternOptions`",
+            "no field named `nam` in struct `lang.ExternOptions`",
         ),
         (
             "_ = @extern(*u32, \"x\");",
-            "expected type `std.builtin.ExternOptions`",
+            "expected type `lang.ExternOptions`",
         ),
     ] {
         let src = format!("pub fn main() void {{\n    {body}\n}}\n");
@@ -25009,7 +25006,7 @@ fn atomic_rmw_rejects_an_operation_its_type_does_not_take() {
         ),
         (
             "var x: u8 = 0; _ = @atomicRmw(u8, &x, .Swap, 1, .seq_cst);",
-            "enum `std.builtin.AtomicRmwOp` has no member named `Swap`",
+            "enum `lang.AtomicRmwOp` has no member named `Swap`",
         ),
     ] {
         let errs = compile_errors(&format!("pub fn main() void {{ {body} }}"));
@@ -27819,7 +27816,7 @@ fn a_calling_convention_the_target_lacks_is_an_error() {
         ),
         (
             String::from(".{ .nosuch = .{} }"),
-            String::from("no field named `nosuch` in union `std.builtin.CallingConvention`"),
+            String::from("no field named `nosuch` in union `lang.CallingConvention`"),
         ),
         (
             String::from(".{ .auto = {}, .naked = {} }"),

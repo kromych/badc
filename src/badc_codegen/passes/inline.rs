@@ -873,7 +873,8 @@ struct OutPtrReturn {
 /// out-pointer is read exactly once, by the trailing copy that is the
 /// block's last instruction -- any other read could observe the object
 /// before the redirected writes complete, and a write after the copy
-/// would be lost.
+/// would be lost. An access to the object by its slot has no address that
+/// could be redirected.
 fn out_ptr_return(c: &FunctionSsa) -> Option<OutPtrReturn> {
     use crate::badc_codegen::types::{is_struct_ty, struct_ptr_depth};
     if c.ret_agg.is_some() || c.blocks.len() != 1 {
@@ -924,6 +925,9 @@ fn out_ptr_return(c: &FunctionSsa) -> Option<OutPtrReturn> {
         }
         match &c.insts[pc as usize] {
             Inst::StoreLocal { off: 2, .. } | Inst::LocalAddr(2) => ok = false,
+            Inst::LoadLocal { off, .. } | Inst::StoreLocal { off, .. } if *off == slot => {
+                ok = false
+            }
             other => for_each_operand(other, |v| {
                 if v == rv {
                     ok = false;

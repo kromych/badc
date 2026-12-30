@@ -732,6 +732,77 @@ fn a_required_tail_call_is_neither_spliced_nor_spliced_into() {
     }
 }
 
+/// A callee that fills the structure it returns by the structure's slot, and reads it that
+/// way, does so in the return slot of the call.
+#[test]
+fn a_result_written_by_its_slot_lands_in_the_return_slot() {
+    use crate::badc_codegen::ir::{AggDesc, AggKind, StoreKind};
+    let four_bytes = |n: u32| AggDesc {
+        size: n,
+        align: 1,
+        member_align: 1,
+        fields: Vec::new(),
+        homogeneous: None,
+        kind: AggKind::Composite,
+    };
+    let body = |insts: Vec<Inst>, terminator: Terminator| FunctionSsa {
+        locals: 2,
+        inst_src: alloc::vec![Default::default(); insts.len()],
+        f32_values: alloc::vec![false; insts.len()].into(),
+        blocks: alloc::vec![Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 0..insts.len() as u32,
+            terminator,
+        }]
+        .into(),
+        insts: insts.into(),
+        ..Default::default()
+    };
+    let store = |value: ValueId, off: i64, disp: i32| Inst::StoreLocal {
+        off,
+        disp,
+        value,
+        kind: StoreKind::I16,
+        volatile: false,
+        nsw: false,
+    };
+    let load = |off: i64, disp: i32| Inst::LoadLocal {
+        off,
+        disp,
+        kind: LoadKind::U16,
+        volatile: false,
+    };
+    // The last store is inside of a structure of 4 bytes, and not of one of 3.
+    for (size, is_spliced) in [(4, true), (3, false)] {
+        let insts = alloc::vec![
+            Inst::Imm(7),
+            store(0, -2, 0),
+            load(-2, 0),
+            store(2, -2, 2),
+            Inst::LocalAddr(-2),
+        ];
+        let mut callee = body(insts, Terminator::Return(Some(4)));
+        callee.ent_pc = 600;
+        (callee.ret_agg, callee.agg_descs) = (Some(0), alloc::vec![four_bytes(size)]);
+        let mut call = call_to(600);
+        if let Inst::Call { call, .. } = &mut call {
+            (call.ret_agg, call.ret_slot_local) = (Some(0), -1);
+        }
+        let insts = alloc::vec![call, load(-1, 2)];
+        let mut caller = body(insts, Terminator::Return(Some(1)));
+        (caller.ent_pc, caller.agg_descs) = (1, alloc::vec![four_bytes(size)]);
+        let mut funcs = alloc::vec![caller, callee];
+        run(&mut funcs, 32, Target::LinuxAarch64.abi(), &BTreeMap::new());
+        let f = &funcs[0];
+        let count = |is: &dyn Fn(&Inst) -> bool| f.insts.iter().filter(|i| is(i)).count();
+        let stores = count(&|i| matches!(i, Inst::StoreLocal { off: -1, .. }));
+        let loads = count(&|i| matches!(i, Inst::LoadLocal { off: -1, .. }));
+        assert_eq!(calls_to(f, 600), usize::from(!is_spliced), "{:?}", f.insts);
+        assert_eq!((stores, loads), if is_spliced { (2, 2) } else { (0, 1) });
+    }
+}
+
 /// The caller frame gate bounds frame growth, so a callee that causes
 /// none passes it. A leaf's own declared slots are not that growth:
 /// the flat path allocates no caller slot for them. The shape is the

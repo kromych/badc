@@ -413,6 +413,15 @@ pub(super) fn candidacy(
                     return false;
                 }
             }
+            if let Inst::StoreLocal {
+                off, disp, kind, ..
+            } = inst
+                && *off == rs
+                && (*disp < 0 || i64::from(*disp) + i64::from(kind.object_bytes()) > agg_size)
+            {
+                say(format_args!("aggregate return slot write out of bounds"));
+                return false;
+            }
         }
     }
     let in_block = in_block_mask(func);
@@ -579,18 +588,21 @@ pub(super) fn candidacy(
                 // a volatile read is a side effect even when the value is
                 // unused).
                 let relocated = reloc && (*off < 0 || relocated_cells.contains(off));
-                if !relocated && !forwarded.contains(off) && (used[idx] || *volatile) {
+                let kept = relocated || Some(*off) == redirect_slot;
+                if !kept && !forwarded.contains(off) && (used[idx] || *volatile) {
                     say(format_args!("live or volatile LoadLocal at v{}", idx));
                     return false;
                 }
             }
             Inst::StoreLocal { off, volatile, .. } => {
-                // A relocated slot write is kept by the splice. Otherwise the
+                // A write to a relocated slot or to the redirected one is kept
+                // by the splice. Otherwise the
                 // store is dropped; a drop into a struct-parameter slot would
                 // leave the redirected read stale, and a dropped volatile
                 // store would elide a required access (C99 6.7.3p6).
                 let relocated = reloc && (*off < 0 || relocated_cells.contains(off));
-                if !relocated && (param_agg_slots.contains(off) || *volatile) {
+                let kept = relocated || Some(*off) == redirect_slot;
+                if !kept && (param_agg_slots.contains(off) || *volatile) {
                     say(format_args!(
                         "StoreLocal into a struct-parameter slot or volatile at v{}",
                         idx

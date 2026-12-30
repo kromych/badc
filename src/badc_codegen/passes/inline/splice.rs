@@ -2259,6 +2259,44 @@ pub(super) fn inline_caller(
                                     };
                                     continue;
                                 }
+                                // An access to the result by its slot goes to
+                                // the return slot, as one by its address does.
+                                Inst::LoadLocal {
+                                    off,
+                                    disp,
+                                    kind,
+                                    volatile,
+                                } if Some(*off) == callee_result_slot => {
+                                    let load = Inst::LoadLocal {
+                                        off: ret_slot,
+                                        disp: *disp,
+                                        kind: *kind,
+                                        volatile: *volatile,
+                                    };
+                                    let f32 = callee.f32_values.get(ce_pc as usize).copied();
+                                    callee_remap[ce_pc as usize] =
+                                        tape.add(load, src_pos, f32.unwrap_or(false));
+                                    continue;
+                                }
+                                Inst::StoreLocal {
+                                    off,
+                                    disp,
+                                    value,
+                                    kind,
+                                    volatile,
+                                    ..
+                                } if Some(*off) == callee_result_slot => {
+                                    let store = Inst::StoreLocal {
+                                        off: ret_slot,
+                                        disp: *disp,
+                                        value: map_v(*value, &callee_remap),
+                                        kind: *kind,
+                                        volatile: *volatile,
+                                        nsw: false,
+                                    };
+                                    callee_remap[ce_pc as usize] = tape.add(store, src_pos, false);
+                                    continue;
+                                }
                                 // Walker-emitted cdecl-cell loads + stores
                                 // and the alloca-init no-op marker carry no
                                 // value into the caller's frame (the candidate

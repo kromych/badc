@@ -59,30 +59,41 @@ impl Borrows<'_, '_> {
     /// Demands the bounds of the structs, enums, and unions in the type, and the traits whose
     /// associated types it names.
     pub(super) fn demand_bounds_in(&mut self, live: &super::lives::Live) {
-        if live.lives.is_empty() || !self.has_bounds(live.ty) {
+        if live.lives.is_empty() && !self.cx.sema.names_bounds(live.ty) || !self.has_bounds(live.ty)
+        {
             return;
         }
+        self.demand_own_bounds(live);
+        for part in self.parts_of(live) {
+            self.demand_bounds_in(&part);
+        }
+    }
+
+    fn demand_own_bounds(&mut self, live: &super::lives::Live) {
         if let TyKind::Adt(id, args) = self.cx.kind(live.ty) {
             let of = self.cx.sema.adt_lifetimes(id);
-            if let Some(of) = self.ok(of) {
+            // Whoever has a value of a type in a binder has it for lifetimes that meet the bounds.
+            if let Some(of) = self.ok(of)
+                && self.is_closed(live)
+            {
                 let given = self.given_to_adt(id, &args, &live.lives);
                 self.demand_all((&of.demands.preds, &[]), &args, &given);
             }
-        } else if let Some((pred, count)) = self.trait_of_projection(live.ty) {
-            let lives = live.lives[..count].to_vec();
-            self.prove(&Known { pred, lives });
-            if let TyKind::Proj(tid, name, args) = self.cx.kind(live.ty) {
-                let given = self.given_to_projection(tid, &args, &live.lives);
-                for of in [None, Some(name)] {
-                    let clauses = self.cx.sema.trait_clauses(tid, of);
-                    if let Some(clauses) = self.ok(clauses) {
-                        self.demand_all((clauses.own().0, &[]), &args, &given);
-                    }
+            return;
+        }
+        let Some((pred, count)) = self.trait_of_projection(live.ty) else {
+            return;
+        };
+        let lives = live.lives[..count].to_vec();
+        self.prove(&Known { pred, lives });
+        if let TyKind::Proj(tid, name, args) = self.cx.kind(live.ty) {
+            let given = self.given_to_projection(tid, &args, &live.lives);
+            for of in [None, Some(name)] {
+                let clauses = self.cx.sema.trait_clauses(tid, of);
+                if let Some(clauses) = self.ok(clauses) {
+                    self.demand_all((clauses.own().0, &[]), &args, &given);
                 }
             }
-        }
-        for part in self.parts_of(live) {
-            self.demand_bounds_in(&part);
         }
     }
 
@@ -113,6 +124,17 @@ impl Borrows<'_, '_> {
             }
         } else if let Some((pred, _)) = self.trait_of_projection(ty) {
             found = depends(self, &pred);
+            if let TyKind::Proj(tid, name, args) = self.cx.kind(ty) {
+                for of in [None, Some(name)] {
+                    let clauses = self.cx.sema.trait_clauses(tid, of);
+                    let clauses = self.ok(clauses);
+                    let own = clauses.iter().flat_map(|c| c.own().0);
+                    found |= own.into_iter().any(|p| {
+                        let pred = p.pred.subst(&mut self.cx.sema.tys, &args);
+                        depends(self, &pred)
+                    });
+                }
+            }
         }
         let mut parts = Vec::new();
         super::super::infer::parts(&self.cx.kind(ty), &mut |t| parts.push(t));

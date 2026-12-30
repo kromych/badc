@@ -14,7 +14,7 @@ use super::defs::*;
 use super::implied::Longest;
 use super::lifetimes::*;
 use super::lower::{Given, Lower};
-use super::select::Cx;
+use super::select::{Cx, is_async_call};
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -107,6 +107,8 @@ pub(crate) enum ImplId {
 pub(crate) struct LifetimeTable {
     defs: Queries<DefId, Rc<DefLifetimes>>,
     adts: HashMap<AdtId, Rc<AdtLifetimes>>,
+    /// Whether a type names bounds with lifetimes.
+    bounded: HashMap<Ty, bool>,
     impls: Queries<ImplId, Rc<ImplLifetimes>>,
     traits: Queries<TraitId, Rc<TraitLifetimes>>,
     assocs: Queries<(TraitId, Symbol), Rc<TraitLifetimes>>,
@@ -571,6 +573,28 @@ impl Sema {
             is_named = is_named || self.names(t, part)
         });
         is_named
+    }
+
+    /// Whether the type names a struct, enum, union, or associated type that has bounds with
+    /// lifetimes.
+    pub(super) fn names_bounds(&mut self, ty: Ty) -> bool {
+        if let Some(known) = self.defs.lifetimes.bounded.get(&ty) {
+            return *known;
+        }
+        let has = |demands: &Demands| demands.own().0.iter().any(|p| !p.lts.is_empty());
+        let mut found = match *self.tys.kind(ty) {
+            TyKind::Adt(id, _) => self.adt_lifetimes(id).is_ok_and(|of| has(&of.demands)),
+            TyKind::Proj(tid, name, _) if !is_async_call(tid) => {
+                let mut clauses = |of| self.trait_clauses(tid, of).is_ok_and(|c| has(&c));
+                clauses(None) || clauses(Some(name))
+            }
+            _ => false,
+        };
+        let mut parts = Vec::new();
+        super::infer::parts(self.tys.kind(ty), &mut |t| parts.push(t));
+        found = found || parts.into_iter().any(|t| self.names_bounds(t));
+        self.defs.lifetimes.bounded.insert(ty, found);
+        found
     }
 
     pub(crate) fn adt_lifetimes(&mut self, id: AdtId) -> Res<Rc<AdtLifetimes>> {

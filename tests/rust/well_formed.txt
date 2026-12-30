@@ -432,3 +432,106 @@ fn main() {
 1:* *
 2:* *
 3:* *
+== bounds with lifetimes of types that have none
+trait For<'a> {}
+struct Always<T: For<'static>>(T);
+struct Any<T: for<'a> For<'a>>(T);
+impl For<'static> for u8 {}
+impl For<'_> for u16 {}
+
+pub fn parameter<'a, T: For<'a>>(_: &'a u8, _: Always<T>) {}
+pub fn result<'a, T: For<'a>>(_: &'a T) -> Option<Always<T>> {
+    None
+}
+pub fn variable<'a, T: For<'a>>(_: &'a T) {
+    let _none: Option<Always<T>> = None;
+}
+pub struct Field<'a, T: For<'a>>(&'a u8, Always<T>);
+pub fn concrete(_: Any<u8>) {}
+pub static CONCRETE: Option<Any<u8>> = None;
+pub fn fits<T: For<'static>>(_: Always<T>, _: Always<u8>, _: Any<u16>) {}
+
+trait Has {
+    type Of;
+}
+impl<'a, T: For<'a>> Has for (&'a u8, T) {
+    type Of = Always<T>;
+}
+trait Named<'a> {
+    type Name;
+}
+impl<'a, T: Named<'a>> Has for (&'a u16, T) {
+    type Of = <T as Named<'static>>::Name;
+}
+trait Lends<'a> {
+    type Of<T: For<'a>>;
+}
+impl<'a> Lends<'a> for u8 {
+    type Of<T: For<'a>> = ();
+}
+pub fn argument<'a>(_: &'a u8, _: <u8 as Lends<'a>>::Of<u8>) {}
+
+fn main() {}
+-- errors
+7:48 *
+8:44 *
+12:16 lifetime may not live long enough
+14:42 *
+15:20 *
+16:* *
+23:* *
+29:* *
+37:35 *
+== the associated types in each kind of where clause exist for their lifetimes
+trait Lends<'a> {
+    type Loan;
+}
+
+struct Pair<A, B>(A, B);
+trait Named {}
+
+impl<'a, M, F> Named for Pair<M, F>
+where
+    M: Lends<'static>,
+    F: Fn(<M as Lends<'a>>::Loan),
+{
+}
+
+trait Super<'a, M: Lends<'static>>: Iterator<Item = <M as Lends<'a>>::Loan> {}
+trait Inner<'a, M: Lends<'static>> {
+    type Items: Iterator<Item = <M as Lends<'a>>::Loan>;
+    fn items() -> impl Iterator<Item = <M as Lends<'a>>::Loan>;
+}
+trait Own<'d>: Iterator<Item = <Self as Own<'static>>::Loan> {
+    type Loan;
+}
+trait Right<'d>: Iterator<Item = <Self as Right<'d>>::Loan> {
+    type Loan;
+}
+
+fn equal<'a, M>(_: &'a M)
+where
+    M: Lends<'static> + Iterator<Item = <M as Lends<'a>>::Loan>,
+{
+}
+fn outlives<'a, M: Lends<'static>>(_: &'a M)
+where
+    <M as Lends<'a>>::Loan: 'static,
+{
+}
+fn known<'a, M: Lends<'a>>(_: &'a M)
+where
+    M: Iterator<Item = <M as Lends<'a>>::Loan>,
+    <M as Lends<'a>>::Loan: 'static,
+{
+}
+
+fn main() {}
+-- errors
+11:8 *
+15:46 *
+17:26 *
+18:33 *
+20:25 *
+29:34 *
+34:29 *

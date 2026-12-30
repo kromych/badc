@@ -313,6 +313,13 @@ impl Borrows<'_, '_> {
         }
     }
 
+    /// Whether no binder around the type has one of its lifetimes.
+    pub(super) fn is_closed(&mut self, live: &Live) -> bool {
+        let shape = self.shape(live.ty);
+        let mut lives = shape.positions.iter().zip(&live.lives);
+        lives.all(|(p, l)| !l.is_bound() || l.is_bound_within(p.depth))
+    }
+
     /// The types that the type consists of.
     pub(super) fn parts_of(&mut self, live: &Live) -> Vec<Live> {
         let parts = self.cx.sema.parts(live.ty);

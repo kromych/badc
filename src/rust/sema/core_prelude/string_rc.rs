@@ -439,6 +439,7 @@ pub mod string {
             self.vec.extend_from_within(src);
         }
 
+        #[inline]
         pub fn push(&mut self, ch: char) {
             if ch.is_ascii() {
                 self.vec.push(ch as u8);
@@ -627,8 +628,14 @@ pub mod string {
     }
 
     impl crate::fmt::Write for String {
+        #[inline]
         fn write_str(&mut self, s: &str) -> crate::fmt::Result {
             self.push_str(s);
+            crate::result::Result::Ok(())
+        }
+        #[inline]
+        fn write_char(&mut self, c: char) -> crate::fmt::Result {
+            self.push(c);
             crate::result::Result::Ok(())
         }
     }

@@ -193,29 +193,33 @@ mod __hash_table {
             (at + 1) & (self.slot_count - 1)
         }
 
-        /// The index of an item with this hash for which `is_match` holds.
+        /// The index of an item with this hash for which `is_match` holds, and the item.
         #[inline]
         pub(super) fn find(
             &self,
             hash: u64,
             mut is_match: impl FnMut(&T) -> bool,
-        ) -> Option<usize> {
+        ) -> Option<(usize, &T)> {
             if self.len == 0 {
                 return None;
             }
             let hash = spread(hash);
-            let (entries, slots) = (self.entries(), self.slots());
-            let mask = slots.len() - 1;
-            let tag = hash << slots.len().trailing_zeros();
+            let mask = self.slot_count - 1;
+            let tag = hash << self.slot_count.trailing_zeros();
             let mut at = self.home(hash);
             loop {
-                let slot = slots[at];
+                // SAFETY: there are entries and thus slots, of which `home` and `after` name one.
+                let slot = unsafe { *self.slots.as_ptr().add(at) };
                 if slot == EMPTY {
                     return None;
                 }
                 let index = slot & mask;
-                if slot ^ index == tag && is_match(&entries[index].item) {
-                    return Some(index);
+                if slot ^ index == tag {
+                    // SAFETY: a slot that is not empty has the index of an entry.
+                    let item = unsafe { &(*self.entries.as_ptr().add(index)).item };
+                    if is_match(item) {
+                        return Some((index, item));
+                    }
                 }
                 at = self.after(at);
             }
@@ -655,9 +659,9 @@ mod __hash_map {
             self.table.shrink_to(min_capacity);
         }
 
-        /// The index of the entry with the key.
+        /// The index of the entry with the key, and the entry.
         #[inline]
-        fn find<Q>(&self, k: &Q) -> Option<usize>
+        fn find<Q>(&self, k: &Q) -> Option<(usize, &(K, V))>
         where
             K: Borrow<Q>,
             Q: ?Sized + Hash + Eq,
@@ -674,7 +678,7 @@ mod __hash_map {
             let hash = self.hash_builder.hash_one(&key);
             let table = &mut self.table;
             match table.find(hash, |(k, _)| *k == key) {
-                Some(index) => Occupied(OccupiedEntry { table, index }),
+                Some((index, _)) => Occupied(OccupiedEntry { table, index }),
                 None => Vacant(VacantEntry { table, hash, key }),
             }
         }
@@ -685,8 +689,8 @@ mod __hash_map {
             K: Borrow<Q>,
             Q: ?Sized + Hash + Eq,
         {
-            let index = self.find(k)?;
-            Some(&self.table.get(index).1)
+            let (_, (_, value)) = self.find(k)?;
+            Some(value)
         }
 
         #[inline]
@@ -695,7 +699,7 @@ mod __hash_map {
             K: Borrow<Q>,
             Q: ?Sized + Hash + Eq,
         {
-            let (key, value) = self.table.get(self.find(k)?);
+            let (_, (key, value)) = self.find(k)?;
             Some((key, value))
         }
 
@@ -704,7 +708,7 @@ mod __hash_map {
             K: Borrow<Q>,
             Q: ?Sized + Hash + Eq,
         {
-            let found = ks.map(|k| self.find(k));
+            let found = ks.map(|k| self.find(k).map(|(index, _)| index));
             for (i, index) in found.iter().enumerate() {
                 if index.is_some() && found[..i].contains(index) {
                     panic!("duplicate keys found");
@@ -722,7 +726,7 @@ mod __hash_map {
             K: Borrow<Q>,
             Q: ?Sized + Hash + Eq,
         {
-            let found = ks.map(|k| self.find(k));
+            let found = ks.map(|k| self.find(k).map(|(index, _)| index));
             // SAFETY: the caller guarantees that the keys are different.
             unsafe { self.values_at(found) }
         }
@@ -752,7 +756,7 @@ mod __hash_map {
             K: Borrow<Q>,
             Q: ?Sized + Hash + Eq,
         {
-            let index = self.find(k)?;
+            let (index, _) = self.find(k)?;
             Some(&mut self.table.get_mut(index).1)
         }
 
@@ -760,7 +764,7 @@ mod __hash_map {
         pub fn insert(&mut self, k: K, v: V) -> Option<V> {
             let hash = self.hash_builder.hash_one(&k);
             match self.table.find(hash, |(key, _)| k == *key) {
-                Some(index) => Some(mem::replace(&mut self.table.get_mut(index).1, v)),
+                Some((index, _)) => Some(mem::replace(&mut self.table.get_mut(index).1, v)),
                 None => {
                     self.table.insert(hash, (k, v));
                     None
@@ -772,7 +776,7 @@ mod __hash_map {
             let hash = self.hash_builder.hash_one(&key);
             let table = &mut self.table;
             match table.find(hash, |(k, _)| *k == key) {
-                Some(index) => Err(OccupiedError {
+                Some((index, _)) => Err(OccupiedError {
                     entry: OccupiedEntry { table, index },
                     key,
                     value,
@@ -800,7 +804,7 @@ mod __hash_map {
             K: Borrow<Q>,
             Q: ?Sized + Hash + Eq,
         {
-            let index = self.find(k)?;
+            let (index, _) = self.find(k)?;
             Some(self.table.remove(index))
         }
     }
@@ -1348,9 +1352,9 @@ mod __hash_set {
             Union { iter }
         }
 
-        /// The index of the entry with the value.
+        /// The index of the entry with the value, and the value.
         #[inline]
-        fn find<Q>(&self, value: &Q) -> Option<usize>
+        fn find<Q>(&self, value: &Q) -> Option<(usize, &T)>
         where
             T: Borrow<Q>,
             Q: ?Sized + Hash + Eq,
@@ -1377,15 +1381,15 @@ mod __hash_set {
             T: Borrow<Q>,
             Q: ?Sized + Hash + Eq,
         {
-            let index = self.find(value)?;
-            Some(self.table.get(index))
+            let (_, found) = self.find(value)?;
+            Some(found)
         }
 
         #[inline]
         pub fn get_or_insert(&mut self, value: T) -> &T {
             let hash = self.hash_builder.hash_one(&value);
             let index = match self.table.find(hash, |x| value == *x) {
-                Some(index) => index,
+                Some((index, _)) => index,
                 None => self.table.insert(hash, value),
             };
             self.table.get(index)
@@ -1400,7 +1404,7 @@ mod __hash_set {
         {
             let hash = self.hash_builder.hash_one(value);
             let index = match self.table.find(hash, |x| value == x.borrow()) {
-                Some(index) => index,
+                Some((index, _)) => index,
                 None => {
                     let new = f(value);
                     assert!(
@@ -1418,7 +1422,7 @@ mod __hash_set {
         pub fn entry(&mut self, value: T) -> Entry<'_, T, S> {
             let hash = self.hash_builder.hash_one(&value);
             match self.table.find(hash, |x| value == *x) {
-                Some(index) => Occupied(OccupiedEntry { set: self, index }),
+                Some((index, _)) => Occupied(OccupiedEntry { set: self, index }),
                 None => Vacant(VacantEntry {
                     set: self,
                     hash,
@@ -1454,7 +1458,7 @@ mod __hash_set {
         pub fn replace(&mut self, value: T) -> Option<T> {
             let hash = self.hash_builder.hash_one(&value);
             match self.table.find(hash, |x| value == *x) {
-                Some(index) => Some(mem::replace(self.table.get_mut(index), value)),
+                Some((index, _)) => Some(mem::replace(self.table.get_mut(index), value)),
                 None => {
                     self.table.insert(hash, value);
                     None
@@ -1477,7 +1481,7 @@ mod __hash_set {
             T: Borrow<Q>,
             Q: ?Sized + Hash + Eq,
         {
-            let index = self.find(value)?;
+            let (index, _) = self.find(value)?;
             Some(self.table.remove(index))
         }
     }

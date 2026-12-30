@@ -413,16 +413,20 @@ impl char {
         crate::char::decode_utf16(iter)
     }
 
+    #[inline]
     pub const fn to_digit(self, radix: u32) -> Option<u32> {
         assert!(
             radix >= 2 && radix <= 36,
             "to_digit: invalid radix -- radix must be in the range 2 to 36 inclusive"
         );
-        let digit = match self {
-            '0'..='9' => self as u32 - '0' as u32,
-            'a'..='z' => self as u32 - 'a' as u32 + 10,
-            'A'..='Z' => self as u32 - 'A' as u32 + 10,
-            _ => return None,
+        // Other characters are far from both ranges, below them, too.
+        let code = self as u32;
+        let digit = match code.wrapping_sub('0' as u32) {
+            digit @ 0..10 => digit,
+            _ => match (code | 0x20).wrapping_sub('a' as u32) {
+                letter @ 0..26 => letter + 10,
+                _ => return None,
+            },
         };
         if digit < radix { Some(digit) } else { None }
     }

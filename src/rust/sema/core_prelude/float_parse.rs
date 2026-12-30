@@ -148,14 +148,14 @@ mod __float_parse {
             // 10^19 has 64 bits.
             const MAX: usize = 19;
             let (mut digits, mut others, mut is_all) = (0, 0, true);
-            for (i, digit) in self.digits().enumerate() {
+            self.digits().enumerate().for_each(|(i, digit)| {
                 if i < MAX {
                     digits = digits * 10 + digit as u64;
                 } else {
                     others += 1;
                     is_all &= digit == 0;
                 }
-            }
+            });
             Start { digits, exp: self.exp.saturating_add(others), is_all }
         }
     }

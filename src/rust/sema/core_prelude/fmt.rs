@@ -1323,8 +1323,10 @@ pub mod fmt {
 
         /// The greatest power of ten that is not greater than `n`, and its number of digits.
         fn first_place(n: u32) -> (u32, i32) {
+            const PLACES: [u32; 10] =
+                [1, 10, 100, 1000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000];
             let digits = (32 - (n | 1).leading_zeros()) * 1233 >> 12;
-            let place = 10u32.pow(digits);
+            let place = PLACES[digits as usize];
             if place > n && digits > 0 { (place / 10, digits as i32) } else { (place, digits as i32 + 1) }
         }
 

@@ -389,32 +389,6 @@ macro_rules! impl_uint_ext {
             pub const fn to_be(self) -> $t { self.swap_bytes() }
             pub const fn from_be(x: $t) -> $t { x.swap_bytes() }
             #[inline]
-            pub const fn from_le_bytes(bytes: [u8; $bytes]) -> $t {
-                let mut v: $t = 0;
-                let mut i: usize = 0;
-                let n: usize = $bytes;
-                while i < n {
-                    v |= (bytes[i] as $t) << (i * 8);
-                    i += 1;
-                }
-                v
-            }
-            #[inline]
-            pub const fn from_be_bytes(bytes: [u8; $bytes]) -> $t {
-                let mut v: $t = 0;
-                let mut i: usize = 0;
-                let n: usize = $bytes;
-                while i < n {
-                    v |= (bytes[i] as $t) << ((n - 1 - i) * 8);
-                    i += 1;
-                }
-                v
-            }
-            #[inline]
-            pub const fn from_ne_bytes(bytes: [u8; $bytes]) -> $t {
-                Self::from_le_bytes(bytes)
-            }
-            #[inline]
             pub const fn cast_signed(self) -> $s {
                 self as $s
             }
@@ -787,18 +761,6 @@ macro_rules! impl_sint_ext {
             pub const fn from_le(x: $t) -> $t { x }
             pub const fn to_be(self) -> $t { self.swap_bytes() }
             pub const fn from_be(x: $t) -> $t { x.swap_bytes() }
-            #[inline]
-            pub const fn from_le_bytes(bytes: [u8; $bytes]) -> $t {
-                <$u>::from_le_bytes(bytes) as $t
-            }
-            #[inline]
-            pub const fn from_be_bytes(bytes: [u8; $bytes]) -> $t {
-                <$u>::from_be_bytes(bytes) as $t
-            }
-            #[inline]
-            pub const fn from_ne_bytes(bytes: [u8; $bytes]) -> $t {
-                <$u>::from_le_bytes(bytes) as $t
-            }
             #[inline]
             pub const fn cast_unsigned(self) -> $u {
                 self as $u

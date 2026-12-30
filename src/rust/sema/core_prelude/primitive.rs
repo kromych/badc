@@ -70,6 +70,8 @@ mod __primitive {
                 pub const fn trailing_zeros(self) -> u32;
                 #[rustc_intrinsic = "transmute"]
                 pub const fn to_ne_bytes(self) -> [u8; $bytes];
+                #[rustc_intrinsic = "transmute"]
+                pub const fn from_ne_bytes(bytes: [u8; $bytes]) -> $t;
 
                 #[inline]
                 pub const fn wrapping_neg(self) -> $t {
@@ -92,6 +94,14 @@ mod __primitive {
                 #[inline]
                 pub const fn to_le_bytes(self) -> [u8; $bytes] {
                     self.to_le().to_ne_bytes()
+                }
+                #[inline]
+                pub const fn from_be_bytes(bytes: [u8; $bytes]) -> $t {
+                    $t::from_be($t::from_ne_bytes(bytes))
+                }
+                #[inline]
+                pub const fn from_le_bytes(bytes: [u8; $bytes]) -> $t {
+                    $t::from_le($t::from_ne_bytes(bytes))
                 }
                 #[rustc_promotable]
                 pub const fn min_value() -> $t {

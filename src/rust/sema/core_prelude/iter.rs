@@ -1564,6 +1564,14 @@ mod __iter_adapters {
         fn size_hint(&self) -> Hint {
             (0, self.iter.size_hint().1)
         }
+        #[inline]
+        fn fold<B, F: FnMut(B, I::Item) -> B>(mut self, init: B, mut f: F) -> B {
+            let Some(first) = self.next() else {
+                return init;
+            };
+            let acc = f(init, first);
+            self.iter.fold(acc, f)
+        }
     }
 
     impl<I: Iterator, P: FnMut(&I::Item) -> bool> Iterator for TakeWhile<I, P> {

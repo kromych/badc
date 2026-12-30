@@ -215,7 +215,18 @@ pub mod hash {
             self.state[0] ^= word;
         }
 
+        /// Takes the lower `size` bytes of `value`, whose others are zero, as `write` does.
         #[inline]
+        fn number(&mut self, value: u64, size: usize) {
+            let held = self.length % 8;
+            self.length = self.length.wrapping_add(size);
+            self.tail |= value << (8 * held);
+            if held + size >= 8 {
+                self.word(self.tail);
+                self.tail = if held == 0 { 0 } else { value >> (8 * (8 - held)) };
+            }
+        }
+
         fn write(&mut self, bytes: &[u8]) {
             let held = self.length % 8;
             self.length = self.length.wrapping_add(bytes.len());
@@ -285,6 +296,26 @@ pub mod hash {
                 #[inline]
                 fn write(&mut self, bytes: &[u8]) {
                     self.0.write(bytes);
+                }
+                #[inline]
+                fn write_u8(&mut self, i: u8) {
+                    self.0.number(i as u64, 1);
+                }
+                #[inline]
+                fn write_u16(&mut self, i: u16) {
+                    self.0.number(i.to_le() as u64, 2);
+                }
+                #[inline]
+                fn write_u32(&mut self, i: u32) {
+                    self.0.number(i.to_le() as u64, 4);
+                }
+                #[inline]
+                fn write_u64(&mut self, i: u64) {
+                    self.0.number(i.to_le(), 8);
+                }
+                #[inline]
+                fn write_usize(&mut self, i: usize) {
+                    self.0.number(i.to_le() as u64, size_of::<usize>());
                 }
                 #[inline]
                 fn finish(&self) -> u64 {

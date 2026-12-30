@@ -831,3 +831,37 @@ pub fn shorter<'a>(x: &'a Holds<&'static u8, Sized4>) -> &'a Holds<&'a u8, Unsiz
 fn main() {}
 -- error
 19:5 lifetime may not live long enough
+== a cast between raw pointers looks at the objects that structs end in
+use std::cell::Cell;
+
+trait Shows {}
+impl<T> Shows for T {}
+trait Of<'t> {}
+struct Slot<'t>(&'t u8);
+impl<'t> Of<'t> for Slot<'t> {}
+struct Last<A, T: ?Sized>(A, T);
+
+pub fn any_type<'a, S>(x: *const Cell<S>) -> *const Cell<dyn Shows + 'a> {
+    x as *const Cell<dyn Shows + 'a>
+}
+pub fn long_type<'a, S: 'a>(x: *const Cell<S>) -> *const Cell<dyn Shows + 'a> {
+    x as *const Cell<dyn Shows + 'a>
+}
+pub fn longer<'a>(x: *mut Last<u8, Last<u8, &'a u8>>) -> *mut Last<u8, Last<u8, dyn Shows>> {
+    x as *mut Last<u8, Last<u8, dyn Shows>>
+}
+pub fn in_cell<'a>(x: *const Cell<Slot<'static>>) -> *const Cell<dyn Of<'a> + 'a> {
+    x as *const Cell<dyn Of<'a> + 'a>
+}
+pub fn beside_it<'a>(x: *mut Last<&'a u8, u8>) -> *mut Last<&'static u8, dyn Shows> {
+    x as *mut Last<&'static u8, dyn Shows>
+}
+pub fn elements<'a>(x: *const Cell<[&'a u8; 1]>) -> *const Cell<[&'static u8]> {
+    x as *const Cell<[&'static u8]>
+}
+
+fn main() {}
+-- errors
+11:5 the parameter type `S` may not live long enough
+17:5 lifetime may not live long enough
+20:5 lifetime may not live long enough

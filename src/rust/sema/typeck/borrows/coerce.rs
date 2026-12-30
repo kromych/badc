@@ -166,17 +166,14 @@ impl Borrows<'_, '_> {
                 let (a, b) = (self.behind(a, &from.lives), self.behind(b, &to.lives));
                 self.target_becomes(a, &b, m, Crossed::default())
             }
-            (TyKind::Adt(i, x), TyKind::Adt(j, y)) if i == j => {
-                let by = self.unsizing(i);
-                let part = |s: &mut Self, _, a: &Live, b: &Live| match by {
-                    Some(Unsizing::Target) => s.unsizes(a, b, false),
-                    Some(Unsizing::Pointer) if s.has_object_behind(a.ty) => {
-                        s.becomes(a, b);
-                        true
-                    }
-                    _ => false,
-                };
-                self.adt_becomes(i, (&x, from), (&y, to), part)
+            (TyKind::Adt(i, _), TyKind::Adt(j, _)) if i == j => {
+                // One of the two can be covariant where the other is not: `Pin<&mut T>` becomes
+                // `Pin<&U>`.
+                let from = self.shortened(from, Variance::Covariant);
+                let own = self.open_live(to.ty);
+                self.points_to_unsized(&from, &own);
+                self.flow(to.ty, &own.lives, &to.lives);
+                true
             }
             (TyKind::FnDef(..) | TyKind::FnPtr(_) | TyKind::Closure(..), TyKind::FnPtr(f)) => {
                 self.becomes_pointer(from, &f, to);
@@ -184,6 +181,65 @@ impl Borrows<'_, '_> {
             }
             _ => false,
         }
+    }
+
+    /// `from: CoerceUnsized<to>`: a pointer, or a type that has one, becomes one to a type
+    /// without a size. Other lifetimes than that of a reference stay what they are.
+    fn points_to_unsized(&mut self, from: &Live, to: &Live) {
+        let (a, b) = match (self.cx.kind(from.ty), self.cx.kind(to.ty)) {
+            (TyKind::Ref(_, a), TyKind::Ref(_, b)) => {
+                self.lives.outlives(from.lives[0], to.lives[0]);
+                (
+                    self.behind(a, &from.lives[1..]),
+                    self.behind(b, &to.lives[1..]),
+                )
+            }
+            (TyKind::Ref(_, a), TyKind::Ptr(_, b)) => {
+                (self.behind(a, &from.lives[1..]), self.behind(b, &to.lives))
+            }
+            (TyKind::Ptr(_, a), TyKind::Ptr(_, b)) => {
+                (self.behind(a, &from.lives), self.behind(b, &to.lives))
+            }
+            (TyKind::Adt(i, x), TyKind::Adt(j, y)) if i == j => {
+                let by = self.unsizing(i);
+                let part = |s: &mut Self, _, a: &Live, b: &Live| {
+                    let is_it = match by {
+                        Some(Unsizing::Target) => s.can_unsize(a.ty, b.ty),
+                        Some(Unsizing::Pointer) => a.ty != b.ty || s.has_object_behind(a.ty),
+                        None => false,
+                    };
+                    match by {
+                        Some(Unsizing::Target) if is_it => s.loses_size(a, b),
+                        _ if is_it => s.points_to_unsized(a, b),
+                        _ => {}
+                    }
+                    is_it
+                };
+                return self.adt_becomes(i, (&x, from), (&y, to), part);
+            }
+            _ => return self.is_same(from, to),
+        };
+        match self.can_unsize(a.ty, b.ty) {
+            true => self.loses_size(&a, &b),
+            false => self.is_same(&a, &b),
+        }
+    }
+
+    /// The types are the same, or one is what the other one stands for.
+    fn is_same(&mut self, a: &Live, b: &Live) {
+        if a.ty == b.ty {
+            return self.equate(a.ty, &a.lives, &b.lives);
+        }
+        self.becomes(a, b);
+        self.becomes(b, a);
+    }
+
+    /// The same type with the lifetimes that a value at a place with this variance can be used
+    /// for.
+    fn shortened(&mut self, of: &Live, place: Variance) -> Live {
+        let own = self.open_live(of.ty);
+        self.flow_at(place, of.ty, &of.lives, &own.lives);
+        own
     }
 
     fn behind(&self, ty: Ty, lives: &[Life]) -> Live {
@@ -288,25 +344,37 @@ impl Borrows<'_, '_> {
         }
     }
 
-    /// Whether `from: Unsize<to>`.
+    /// Whether a pointer to `from`, which is mutable or not, becomes one to `to` by
+    /// `from: Unsize<to>`. It can become one for shorter lifetimes before that.
     fn unsizes(&mut self, from: &Live, to: &Live, mutable: bool) -> bool {
-        match (self.cx.kind(from.ty), self.cx.kind(to.ty)) {
-            (TyKind::Array(a, _), TyKind::Slice(b)) if a == b => {
-                let shape = self.shape(a).in_place(behind(mutable));
-                self.lives.flow(&shape, &from.lives, &to.lives);
-                true
-            }
+        let is_it = self.can_unsize(from.ty, to.ty);
+        if is_it {
+            let from = self.shortened(from, behind(mutable));
+            self.loses_size(&from, to);
+        }
+        is_it
+    }
+
+    fn can_unsize(&mut self, from: Ty, to: Ty) -> bool {
+        match (self.cx.kind(from), self.cx.kind(to)) {
+            (TyKind::Array(a, _), TyKind::Slice(b)) => a == b,
             (TyKind::Slice(_) | TyKind::Str, TyKind::Dyn(_)) => false,
-            (TyKind::Dyn(_), TyKind::Dyn(d)) => {
-                self.upcast(from, to, &d);
-                true
-            }
+            (_, TyKind::Dyn(_)) => true,
+            (TyKind::Adt(i, _), TyKind::Adt(j, _)) if i == j => match from == to {
+                true => self.is_object(from),
+                false => self.cx.probe(|cx| cx.unsize(from, to)),
+            },
+            _ => false,
+        }
+    }
+
+    /// `from: Unsize<to>` (Reference, `coerce.unsized`). No lifetime changes but the bound of an
+    /// object: the value can be behind a `Cell`.
+    fn loses_size(&mut self, from: &Live, to: &Live) {
+        match (self.cx.kind(from.ty), self.cx.kind(to.ty)) {
+            (TyKind::Array(a, _), TyKind::Slice(_)) => self.equate(a, &from.lives, &to.lives),
+            (TyKind::Dyn(_), TyKind::Dyn(d)) => self.upcast(from, to, &d),
             (_, TyKind::Dyn(d)) => {
-                // The impl can be one for shorter lifetimes.
-                let own = self.open_live(from.ty);
-                let shape = self.shape(from.ty).in_place(behind(mutable));
-                self.lives.flow(&shape, &from.lives, &own.lives);
-                let from = &own;
                 if let Some(&bound) = to.lives.last() {
                     self.type_outlives(from, bound);
                 }
@@ -314,16 +382,9 @@ impl Borrows<'_, '_> {
                 for goal in self.bounds_as_object(from, &d, of_object) {
                     self.prove(&goal);
                 }
-                true
             }
-            // The last field of a struct loses its size (Reference, `coerce.unsized.composite`).
-            (TyKind::Adt(i, x), TyKind::Adt(j, y))
-                if i == j
-                    && match x == y {
-                        true => self.is_object(from.ty),
-                        false => self.cx.probe(|cx| cx.unsize(from.ty, to.ty)),
-                    } =>
-            {
+            // The last field of a struct does (Reference, `coerce.unsized.composite`).
+            (TyKind::Adt(i, x), TyKind::Adt(j, y)) if i == j => {
                 let tails = (self.last_field(i, &x, from), self.last_field(i, &y, to));
                 let last = self.cx.last_field_of(i);
                 let own = last.map_or_else(Vec::new, |(_, own)| own);
@@ -334,11 +395,10 @@ impl Borrows<'_, '_> {
                 };
                 self.adt_becomes(i, (&x, from), (&y, to), part);
                 if let (Some(a), Some(b)) = tails {
-                    self.unsizes(&a, &b, mutable);
+                    self.loses_size(&a, &b);
                 }
-                true
             }
-            _ => false,
+            _ => self.is_same(from, to),
         }
     }
 
@@ -377,23 +437,24 @@ impl Borrows<'_, '_> {
         }
     }
 
-    /// `S<.., T, ..>` becomes `S<.., U, ..>`: `part` gets the index of each `T`, tells whether
-    /// there is more to it and its `U` than subtyping, and does that.
+    /// `S<.., T, ..>` becomes `S<.., U, ..>`: `part` gets the index of each `T`, and tells whether
+    /// it differs from its `U`, for which it does what that demands. All others are the same.
     fn adt_becomes(
         &mut self,
         id: AdtId,
         (from_args, from): (&[Arg], &Live),
         (to_args, to): (&[Arg], &Live),
         part: impl Fn(&mut Self, u32, &Live, &Live) -> bool,
-    ) -> bool {
+    ) {
         let variance = self.cx.sema.adt_variance(id);
         let Some(variance) = self.ok(variance) else {
-            return true;
+            return;
         };
+        let place = |v: Variance| Variance::Invariant.of(v);
         let (mut a, mut b) = (Rest(&from.lives), Rest(&to.lives));
         for v in &variance.lifetimes {
             let (x, y) = (a.take(1)[0], b.take(1)[0]);
-            self.lives.relate(*v, x, y);
+            self.lives.relate(place(*v), x, y);
         }
         for (i, ((x, y), v)) in (0..).zip(from_args.iter().zip(to_args).zip(&variance.params)) {
             let (Arg::Ty(x), Arg::Ty(y)) = (*x, *y) else {
@@ -402,15 +463,10 @@ impl Borrows<'_, '_> {
             let x_lives = a.take(self.count(x));
             let y_lives = b.take(self.count(y));
             let (a, b) = (self.behind(x, x_lives), self.behind(y, y_lives));
-            if part(self, i, &a, &b) {
-                continue;
-            }
-            match x == y {
-                true => self.flow_at(*v, x, x_lives, y_lives),
-                false => self.becomes(&a, &b),
+            if !part(self, i, &a, &b) && *v != Variance::Independent {
+                self.is_same(&a, &b);
             }
         }
-        true
     }
 
     /// A function item, a closure, or another pointer becomes a function pointer: it can be
@@ -445,13 +501,16 @@ impl Borrows<'_, '_> {
         let (from, to) = (self.live(from), self.live(to));
         let kinds = (self.cx.kind(from.ty), self.cx.kind(to.ty));
         if let (TyKind::Ptr(_, a), TyKind::Ptr(m, b)) = kinds {
-            if self.is_object_cast(a, b) {
-                let (a, b) = (self.behind(a, &from.lives), self.behind(b, &to.lives));
-                self.target_becomes(a, &b, m, Crossed::default());
-            } else if a == b && self.can_be_object(a) {
-                self.equate(a, &from.lives, &to.lives);
-            } else if let Some(a) = self.object_at_end(self.behind(a, &from.lives))
-                && let Some(b) = self.object_at_end(self.behind(b, &to.lives))
+            let (a, b) = (self.behind(a, &from.lives), self.behind(b, &to.lives));
+            if self.can_unsize(a.ty, b.ty) {
+                let a = self.shortened(&a, behind(m));
+                if let Some((a, b)) = self.become_object(a, b) {
+                    self.loses_size(&a, &b);
+                }
+            } else if a.ty == b.ty && self.can_be_object(a.ty) {
+                self.equate(a.ty, &a.lives, &b.lives);
+            } else if let Some(a) = self.object_at_end(a)
+                && let Some(b) = self.object_at_end(b)
                 && let TyKind::Dyn(d) = self.cx.kind(b.ty)
             {
                 self.upcast(&a, &b, &d);
@@ -466,6 +525,23 @@ impl Borrows<'_, '_> {
         } else {
             self.coerces(&from, &to);
         }
+    }
+
+    /// What becomes an object by `from: Unsize<to>`, and the object: the types themselves, or what
+    /// structs end in.
+    fn become_object(&mut self, mut from: Live, mut to: Live) -> Option<(Live, Live)> {
+        let limit = self.cx.limit();
+        for taken in 0.. {
+            match (self.cx.kind(from.ty), self.cx.kind(to.ty)) {
+                (_, TyKind::Dyn(_)) => return Some((from, to)),
+                (TyKind::Adt(i, x), TyKind::Adt(j, y)) if i == j && limit.allows(taken) => {
+                    from = self.last_field(i, &x, &from)?;
+                    to = self.last_field(j, &y, &to)?;
+                }
+                _ => break,
+            }
+        }
+        None
     }
 
     /// The type of the object that a struct ends in, or that the type is.
@@ -492,12 +568,6 @@ impl Borrows<'_, '_> {
         });
         matches!(self.cx.kind(ty), TyKind::Proj(..) | TyKind::Opaque(..))
             && sized.is_some_and(|p| self.cx.holds(&p, 0) != Holds::Yes)
-    }
-
-    /// Whether a cast between pointers to these types makes an object or changes one.
-    fn is_object_cast(&self, from: Ty, to: Ty) -> bool {
-        let is_dyn = |t: Ty| matches!(self.cx.kind(t), TyKind::Dyn(_));
-        is_dyn(to) && !matches!(self.cx.kind(from), TyKind::Slice(_) | TyKind::Str)
     }
 
     /// What it demands to use a value of the type `of` as an object of the type `d`, whose

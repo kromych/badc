@@ -6828,8 +6828,16 @@ impl Top for Unit {}
 struct Last<T: ?Sized> { n: u8, t: T }
 struct Two<T: ?Sized> { r: *const T, t: T }
 struct Holds<T>(T);
+struct With<'r, A, T: ?Sized> { r: &'r u8, a: A, t: T }
+trait Takes<'t> { fn take(&self, x: &'t u8) {} }
+#[derive(Debug)] struct Shares<'t>(&'t u8);
+impl<'t> Takes<'t> for Shares<'t> {}
+impl Base for Shares<'_> {}
+#[derive(Debug)] struct Keeps<'t>(Cell<&'t u8>);
+impl<'t> Takes<'t> for Keeps<'t> {}
+impl Base for Keeps<'_> {}
 """
-# Pointers and other types around `T`.
+# Pointers and other types around `T`. Each `'x` is any lifetime, before the conversion and after.
 UNSIZING_POINTERS = """\
 &T
 &'a T
@@ -6866,6 +6874,19 @@ Holds<Box<T>>
 [Box<T>; 1]
 Box<Box<T>>
 Rc<RefCell<T>>
+&'x Cell<T>
+&'x mut RefCell<T>
+&'x Last<Cell<T>>
+&'x With<'x, &'x u8, T>
+&'x mut With<'x, &'x u8, T>
+&'x mut T
+Rc<With<'x, Cell<&'x u8>, T>>
+*const Cell<T>
+Cell<&'x T>
+Cell<&'x mut T>
+Pin<&'x mut T>
+Arc<UnsafeCell<T>>
+Pin<Box<Cell<T>>>
 Box<Last<T>>
 Box<Two<T>>
 Pin<Box<Last<T>, Mine>>
@@ -6899,13 +6920,24 @@ S | dyn Debug + 'a
 S | dyn Base
 [S; 2] | [S]
 [S; 2] | dyn Debug
+[&'x u8; 2] | [&'x u8]
+[&'x u8; 2] | [&'x u8]
+[Cell<&'x u8>; 1] | [Cell<&'x u8>]
+[fn(&'x u8); 1] | [fn(&'x u8)]
+Shares<'x> | dyn Takes<'x> + 'x
+Shares<'x> | dyn Takes<'x> + 'x
+Keeps<'x> | dyn Takes<'x> + 'x
+Shares<'x> | dyn Base + 'x
+dyn Takes<'x> + 'x | dyn Takes<'x> + 'x
+dyn Base + 'x | dyn Base + 'x
 """
 
 
 @topic("unsizing")
 def unsizing(rnd: random.Random) -> Program:
     """pointers to values that become pointers to slices and trait objects: smart pointers with
-    and without an allocator of the program, pins, cells, and structs around them"""
+    and without an allocator of the program, pins, cells, and structs around them, with any
+    lifetimes in all of these"""
     items = []
     while len(items) < 150:
         pointer = rnd.choice(UNSIZING_POINTERS.splitlines())
@@ -6921,8 +6953,10 @@ def unsizing(rnd: random.Random) -> Program:
         source, target = put(pointer, one), put(other, two)
         # An elided lifetime of the result needs one of the parameter.
         source, target = (re.sub(r"&(?!')", "&'a ", x) for x in (source, target))
+        lifetimes = ["'a", "'a", "'b", "'static"]
+        source, target = (re.sub("'x", lambda _: rnd.choice(lifetimes), x) for x in (source, target))
         body = rnd.choice(["x", "x", "{ let y: R = x; y }", "return x", "if true { x } else { loop {} }", "x as R"]).replace("R", target)
-        items.append(f"mod m{len(items)} {{ use super::*; fn f<'a, {bounds}>(x: {source}) -> {target} {{ {body} }} }}")
+        items.append(f"mod m{len(items)} {{ use super::*; fn f<'a, 'b, {bounds}>(x: {source}) -> {target} {{ {body} }} }}")
     return Parts(UNSIZING, items, is_strict=True)
 
 

@@ -2685,3 +2685,129 @@ fn main() {
 }
 -- error
 2:5 cannot return reference to temporary value
+== the lifetimes in what loses its size stay the same inside of a cell
+use std::cell::{Cell, RefCell};
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+trait Stores<'t> {
+    fn store(&mut self, value: &'t u8);
+}
+struct Slot<'t>(&'t u8);
+impl<'t> Stores<'t> for Slot<'t> {
+    fn store(&mut self, value: &'t u8) {
+        self.0 = value;
+    }
+}
+struct Pair<'r, A, T: ?Sized>(&'r u8, A, T);
+
+pub fn in_cell<'a>(x: &'a Cell<[&'static u8; 1]>) -> &'a Cell<[&'a u8]> {
+    x
+}
+pub fn in_shared_cell<'a>(x: Rc<RefCell<Slot<'static>>>) -> Rc<RefCell<dyn Stores<'a> + 'a>> {
+    x
+}
+pub fn in_mutex<'a>(x: Arc<Mutex<[&'static u8; 1]>>) -> Arc<Mutex<[&'a u8]>> {
+    x
+}
+pub fn in_pinned_cell<'a>(x: Pin<Box<Cell<[&'static u8; 1]>>>) -> Pin<Box<Cell<[&'a u8]>>> {
+    x
+}
+pub fn in_last_field<'a>(
+    x: &'a Pair<'a, u8, Cell<[&'static u8; 1]>>,
+) -> &'a Pair<'a, u8, Cell<[&'a u8]>> {
+    x
+}
+pub fn beside_it<'a>(x: &'a mut Pair<'a, &'static u8, [u8; 1]>) -> &'a mut Pair<'a, &'a u8, [u8]> {
+    x
+}
+pub fn of_the_struct<'a>(x: &'a mut Pair<'static, u8, [u8; 1]>) -> &'a mut Pair<'a, u8, [u8]> {
+    x
+}
+pub fn behind_a_pointer_in_a_cell<'a>(x: Cell<&'a [&'static u8; 1]>) -> Cell<&'a [&'a u8]> {
+    x
+}
+pub fn mutable<'a>(x: &'a mut [&'static u8; 1]) -> &'a mut [&'a u8] {
+    x
+}
+fn keep<'a>(x: &Cell<[&'a u8]>, value: &'a u8) {
+    x.as_slice_of_cells()[0].set(value);
+}
+pub fn call(x: &Cell<[&'static u8; 1]>) {
+    let local = 1;
+    keep(x, &local);
+}
+
+fn main() {}
+-- errors
+18:5 lifetime may not live long enough
+21:5 lifetime may not live long enough
+24:5 lifetime may not live long enough
+27:5 lifetime may not live long enough
+32:5 lifetime may not live long enough
+35:5 lifetime may not live long enough
+38:5 lifetime may not live long enough
+41:5 lifetime may not live long enough
+44:5 lifetime may not live long enough
+51:13 `local` does not live long enough
+== the lifetimes in what loses its size can get shorter behind a shared pointer
+use std::cell::Cell;
+use std::pin::Pin;
+use std::rc::Rc;
+
+trait Shows<'t> {
+    fn show(&self) -> &'t u8;
+}
+struct Slot<'t>(&'t u8);
+impl<'t> Shows<'t> for Slot<'t> {
+    fn show(&self) -> &'t u8 {
+        self.0
+    }
+}
+struct Pair<'r, A, T: ?Sized>(&'r u8, A, T);
+
+fn elements<'a>(x: &'a [&'static u8; 2], _: &'a u8) -> &'a [&'a u8] {
+    x
+}
+fn shared<'a>(x: Rc<[&'static u8; 2]>, _: &'a u8) -> Rc<[&'a u8]> {
+    x
+}
+fn pinned<'a>(x: Pin<Box<[&'static u8; 2]>>, _: &'a u8) -> Pin<Box<[&'a u8]>> {
+    x
+}
+fn no_longer_mutable<'a>(x: Pin<&'a mut [&'static u8; 2]>, _: &'a u8) -> Pin<&'a [&'a u8]> {
+    x
+}
+fn object<'a>(x: &'a Slot<'static>, _: &'a u8) -> &'a (dyn Shows<'a> + 'a) {
+    x
+}
+fn field<'a>(x: &'a Pair<'static, &'static u8, [&'static u8; 1]>) -> &'a Pair<'a, &'a u8, [&'a u8]> {
+    x
+}
+fn same<'a>(x: &'a Cell<[&'a u8; 2]>) -> &'a Cell<[&'a u8]> {
+    x
+}
+fn pointer<'a>(x: Cell<&'static mut [u8; 2]>, _: &'a u8) -> Cell<&'a mut [u8]> {
+    x
+}
+
+fn main() {
+    let (local, one): (u8, &'static u8) = (3, &1);
+    println!("{:?}", elements(&[one, &2], &local));
+    println!("{:?} {:?}", shared(Rc::new([one, &4]), &local), pinned(Box::pin([one, &5]), &local));
+    println!("{}", object(&Slot(one), &local).show());
+    println!("{:?}", no_longer_mutable(Pin::new(&mut [one, &11]), &local));
+    let pair = field(&Pair(&6, &7, [&8]));
+    println!("{} {} {:?}", pair.0, pair.1, &pair.2);
+    let cell = Cell::new([&local, one]);
+    same(&cell).as_slice_of_cells()[1].set(&local);
+    println!("{:?} {:?}", cell.get(), pointer(Cell::new(Box::leak(Box::new([9, 10]))), &local).into_inner());
+}
+-- prints
+[1, 2]
+[1, 4] [1, 5]
+1
+[1, 11]
+6 7 [8]
+[3, 3] [9, 10]

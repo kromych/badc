@@ -867,6 +867,27 @@ fn a_programs_code_outlasts_a_call_to_its_handler() {
     }
 }
 
+/// The destructor of a thread-specific value runs when the thread of the caller ends.
+#[cfg(all(unix, feature = "headers"))]
+#[test]
+fn a_programs_code_outlasts_the_values_of_its_thread() {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    static ENDED: AtomicU64 = AtomicU64::new(0);
+    let src = format!(
+        "#include <pthread.h>\n\
+        static void at_end(void *arg) {{ ++*(volatile long long *)arg; }}\n\
+        int main(void) {{\n\
+            pthread_key_t key;\n\
+            if (pthread_key_create(&key, at_end)) return 1;\n\
+            return pthread_setspecific(key, (void *){:p});\n\
+        }}\n",
+        ENDED.as_ptr()
+    );
+    let run = move || jit_exit(&src, &["jit-key"]);
+    assert_eq!(std::thread::spawn(run).join().expect("the run panicked"), 0);
+    assert_eq!(ENDED.load(SeqCst), 1);
+}
+
 /// A detached thread goes on in the program's code after `main` has returned.
 /// The code and the data live until it has ended.
 #[cfg(feature = "headers")]

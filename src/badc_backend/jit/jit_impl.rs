@@ -2595,12 +2595,16 @@ struct Got {
 /// Functions that start a thread, or that give the system a function to call
 /// later: what they start can go on in a program after `main` has returned.
 /// The last two find any other function by its name.
-const GOES_ON: [&str; 30] = [
+const GOES_ON: [&str; 34] = [
     "pthread_create",
     "thrd_create",
+    "pthread_key_create",
+    "tss_create",
     "timer_create",
     "signal",
     "sigaction",
+    "sigset",
+    "bsd_signal",
     "CreateThread",
     "CreateRemoteThread",
     "CreateRemoteThreadEx",

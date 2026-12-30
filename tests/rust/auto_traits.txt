@@ -185,3 +185,140 @@ print!("{}{} ", W::<S8<Rc<u8>>>(PhantomData).s(), W::<S8<Rc<u8>>>(PhantomData).y
 println!(); }
 -- prints
 11 11 10 00 11 11 10 00 11 11 10 00 11 11 11 00 00 
+== a value has a trait as its parts have it for their lifetimes
+use std::marker::PhantomData;
+use std::thread;
+
+struct Handle<'t>(*const u8, &'t u8);
+unsafe impl Send for Handle<'static> {}
+impl Clone for Handle<'static> {
+    fn clone(&self) -> Self {
+        Handle(self.0, self.1)
+    }
+}
+struct Holds<'t>(u8, Handle<'t>);
+enum Either<'t> {
+    One(Handle<'t>),
+    None,
+}
+
+fn send<T: Send>(_: T) {}
+async fn wait() {}
+
+pub fn itself(x: Handle<'_>) {
+    send(x);
+}
+pub fn in_option(x: Handle<'_>) {
+    send(Some(x));
+}
+pub fn second(x: (Handle<'static>, Handle<'_>)) {
+    send(x);
+}
+pub fn in_struct(x: Holds<'_>) {
+    send(x);
+}
+pub fn in_enum(x: Vec<Either<'_>>) {
+    send(x);
+}
+pub fn in_array(x: [Handle<'_>; 2]) {
+    send(x);
+}
+pub fn marked(x: PhantomData<Handle<'_>>) {
+    send(x);
+}
+pub fn captured(x: Handle<'_>) {
+    send(move || {
+        let _x = &x;
+    });
+}
+pub fn in_future(x: Handle<'_>) {
+    send(async move {
+        let _x = &x;
+        wait().await;
+    });
+}
+pub fn as_object<'a>(x: Handle<'a>) -> Box<dyn Send + 'a> {
+    Box::new(x)
+}
+pub fn in_thread(x: Handle<'_>) {
+    thread::scope(|s| {
+        s.spawn(move || {
+            let _x = x;
+        });
+    });
+}
+pub fn cloned(x: (u8, Handle<'_>)) {
+    let _ = x.clone();
+}
+pub fn cloned_closure(x: Handle<'_>) {
+    let closure = move || {
+        let _x = &x;
+    };
+    let _ = closure.clone();
+}
+
+fn main() {}
+-- errors
+21:5 *
+24:5 *
+27:5 *
+30:5 *
+33:5 *
+36:5 *
+39:5 *
+42:5 *
+47:5 borrowed data escapes outside of function
+53:5 lifetime may not live long enough
+57:9 *
+63:13 borrowed data escapes outside of function
+69:13 borrowed data escapes outside of function
+== a value whose parts have a trait for all or for the right lifetimes
+use std::sync::Arc;
+use std::thread;
+
+struct Handle<'t>(*const u8, &'t u8);
+unsafe impl Send for Handle<'_> {}
+struct Static<'t>(*const u8, &'t u8);
+unsafe impl Send for Static<'static> {}
+unsafe impl Sync for Static<'static> {}
+struct Bounded<'t, T: 't>(*const u8, &'t T);
+unsafe impl<'t, T: Sync + 't> Send for Bounded<'t, T> {}
+struct List<'t> {
+    next: Option<Box<List<'t>>>,
+    of: Handle<'t>,
+}
+
+fn send<T: Send>(x: T) -> T {
+    x
+}
+async fn wait() {}
+
+fn sum(list: &List<'_>) -> u8 {
+    *list.of.1 + list.next.as_ref().map_or(0, |next| sum(next))
+}
+
+fn main() {
+    let (local, null) = (3, std::ptr::null());
+    let next = Some(Box::new(List { next: None, of: Handle(null, &local) }));
+    let list = send(List { next, of: Handle(null, &4) });
+    let shared = Arc::new((Static(null, &5), &local));
+    let total = thread::scope(|s| {
+        let of_list = s.spawn(move || sum(&list));
+        let of_shared = s.spawn({
+            let shared = send(Arc::clone(&shared));
+            move || *shared.0.1 + *shared.1
+        });
+        of_list.join().unwrap() + of_shared.join().unwrap()
+    });
+    let future = send(async {
+        let null = std::ptr::null();
+        let own = Bounded(null, &local);
+        wait().await;
+        println!("{}", own.1);
+    });
+    drop(future);
+    println!("{total} {}", shared.1);
+}
+-- wasm lacks threads
+-- prints
+15 3

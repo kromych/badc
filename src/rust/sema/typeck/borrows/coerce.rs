@@ -10,7 +10,6 @@ use super::super::positions::Variance;
 use super::super::select::Holds;
 use super::super::ty::*;
 use super::Borrows;
-use super::bounds::Known;
 use super::lives::{At, Life, Live, Lives};
 use super::normal::Rest;
 use crate::rust::ast::{Family, FnKind};
@@ -379,7 +378,9 @@ impl Borrows<'_, '_> {
                     self.type_outlives(from, bound);
                 }
                 let of_object = &to.lives[..to.lives.len() - 1];
-                for goal in self.bounds_as_object(from, &d, of_object) {
+                let mut goals = self.bounds_with_self(from, &d, of_object);
+                goals.extend(self.auto_bounds(from, &d));
+                for goal in goals {
                     self.prove(&goal);
                 }
             }
@@ -432,7 +433,7 @@ impl Borrows<'_, '_> {
         }
         let of_object = &to.lives[..to.lives.len() - 1];
         let known = self.bounds_of_object(from, &of, false);
-        for goal in self.bounds_as_object(from, d, of_object) {
+        for goal in self.bounds_with_self(from, d, of_object) {
             self.prove_for_value(&goal, &known);
         }
     }
@@ -568,11 +569,5 @@ impl Borrows<'_, '_> {
         });
         matches!(self.cx.kind(ty), TyKind::Proj(..) | TyKind::Opaque(..))
             && sized.is_some_and(|p| self.cx.holds(&p, 0) != Holds::Yes)
-    }
-
-    /// What it demands to use a value of the type `of` as an object of the type `d`, whose
-    /// trait has the lifetimes `of_trait`.
-    fn bounds_as_object(&mut self, of: &Live, d: &DynTy, of_trait: &[Life]) -> Vec<Known> {
-        self.bounds_with_self(of, d, of_trait)
     }
 }

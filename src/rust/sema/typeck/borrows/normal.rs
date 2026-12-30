@@ -760,6 +760,19 @@ impl Borrows<'_, '_> {
         out
     }
 
+    /// The auto traits of the object type `d` as bounds of the type `live`.
+    pub(super) fn auto_bounds(&mut self, live: &Live, d: &DynTy) -> Vec<Known> {
+        let depths = self.cx.sema.depths_of(Arg::Ty(live.ty));
+        let lives: Vec<Life> = nested(&live.lives, &depths, 1).collect();
+        let bound = |&trait_id: &TraitId| {
+            let args = Rc::new([Arg::Ty(live.ty)]);
+            let pred = Pred::Trait(TraitRef { trait_id, args });
+            let lives = lives.clone();
+            Known { pred, lives }
+        };
+        d.autos.iter().map(bound).collect()
+    }
+
     /// `known` and the bounds of the supertraits, which hold where those of the traits do.
     pub(super) fn with_supertraits(&mut self, mut known: Vec<Fact>) -> Vec<Fact> {
         let mut next = 0;

@@ -3320,6 +3320,66 @@ def auto_traits(rnd: random.Random) -> Program:
     return Whole(auto_traits_text(rnd))
 
 
+PARTS = """\
+#![allow(warnings)]
+use std::cell::Cell;
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+struct Any<'t>(*const u8, &'t u8);
+unsafe impl Send for Any<'_> {}
+unsafe impl Sync for Any<'_> {}
+impl Clone for Any<'_> { fn clone(&self) -> Self { Any(self.0, self.1) } }
+struct Long<'t>(*const u8, &'t u8);
+unsafe impl Send for Long<'static> {}
+unsafe impl Sync for Long<'static> {}
+impl Clone for Long<'static> { fn clone(&self) -> Self { Long(self.0, self.1) } }
+struct Pair<'s, 't>(*const u8, &'s u8, &'t u8);
+unsafe impl<'t> Send for Pair<'t, 't> {}
+unsafe impl<'s, 't: 's> Sync for Pair<'s, 't> {}
+impl<'s: 't, 't> Clone for Pair<'s, 't> { fn clone(&self) -> Self { Pair(self.0, self.1, self.2) } }
+struct Bound<'t, T: 't>(*const u8, &'t T);
+unsafe impl<'t, T: Sync + 't> Send for Bound<'t, T> {}
+unsafe impl<'t, T: Sync + 'static> Sync for Bound<'t, T> {}
+#[derive(Clone)] struct In<'t, T>(u8, T, PhantomData<&'t u8>);
+#[derive(Clone)] enum Or<'t, T> { A, B(T, &'t u8), C { next: Option<Box<Or<'t, T>>> } }
+async fn wait() {}
+fn send<T: Send>(t: T) {}
+fn sync<T: Sync>(t: T) {}
+fn clone<T: Clone>(t: T) {}
+"""
+
+
+# A future with a value of a type whose impl relates lifetimes is not `Send` with rustc (#3684).
+@topic("parts", accepts_item=lambda item: "Bound<" in item and "wait()" in item)
+def parts(rnd: random.Random) -> Program:
+    """impls of Send, Sync, and Clone that are for one lifetime or relate several, and values that
+    have parts of these types, among them closures and futures: which of them have the trait"""
+    life = lambda: rnd.choice(["'a", "'a", "'b", "'static", "'static"])
+
+    def some(depth: int) -> str:
+        if depth == 0 or rnd.random() < 0.25:
+            leaf = rnd.choice(["Any<{}>", "Long<{}>", "Long<{}>", "Pair<{}, {}>", "Pair<{}, {}>", "&{} u8", "u8", "T"])
+            return leaf.format(life(), life())
+        of = rnd.choice(
+            ["({}, {})", "({}, {})", "[{}; 2]", "In<@, {}>", "Or<@, {}>", "Option<{}>", "Vec<{}>", "Box<{}>", "Arc<{}>", "Mutex<{}>"]
+            + ["PhantomData<{}>", "Rc<{}>", "&@ {}", "Cell<{}>", "Bound<@, {}>", "(u8, {})"]
+        )
+        return re.sub("@", lambda _: life(), of.format(some(depth - 1), some(depth - 1)))
+
+    items = []
+    while len(items) < 120:
+        bound = rnd.choice(["T", "T: Send", "T: Sync + Send", "T: Clone", "T: Send + Clone", "T: Send + Sync + 'static"])
+        value = rnd.choice(
+            ["x", "x", "(x, 1)", "Some(x)", "[x]", "Box::new(x)", "move || { let y = &x; }", "|| { let y = &x; }", "|n: u8| x"]
+            + ["async move { let y = &x; }", "async move { let y = x; wait().await; let z = y; }", "async { let y = &x; wait().await; }"]
+            + ["async move { let y = Long(&1, &1); wait().await; let z = (y, x); }"]
+        )
+        to = rnd.choice(["send", "send", "sync", "clone"])
+        items.append(f"mod m{len(items)} {{ use super::*; fn f<'a, 'b, {bound}>(x: {some(rnd.randint(0, 2))}) {{ {to}({value}) }} }}")
+    return Parts(PARTS, items, is_strict=True)
+
+
 CALLS = """\
 #![allow(warnings)]
 trait Names { type Name: Copy; }

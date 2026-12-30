@@ -809,7 +809,7 @@ impl Borrows<'_, '_> {
     }
 
     /// The captures in a value of the closure `id`, whose type has the lifetimes `lives`.
-    fn captured_by(&mut self, id: u32, lives: &[Life]) -> Vec<Live> {
+    pub(super) fn captured_by(&mut self, id: u32, lives: &[Life]) -> Vec<Live> {
         let captures = capture::captures_of(self.cx, id);
         let mut rest = Rest(lives);
         let field = |c: &Capture| {

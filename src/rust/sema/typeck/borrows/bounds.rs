@@ -822,7 +822,20 @@ impl Borrows<'_, '_> {
 
     /// The bounds that the solver finds for the parts of a type, such as the elements of a tuple.
     fn prove_parts(&mut self, tr: &TraitRef, lives: &[Life], nested: &[Pred]) {
+        if self.is_trivial(&Pred::Trait(tr.clone())) {
+            return;
+        }
         let ty = tr.self_ty();
+        let count = self.count(ty);
+        let of = Live {
+            ty,
+            lives: lives[..count].to_vec(),
+        };
+        let values = match nested.is_empty() {
+            true => Vec::new(),
+            false => self.values_in(&of),
+        };
+        let held = self.held_in(ty);
         for p in nested {
             let n = match p {
                 Pred::Trait(n) => n,
@@ -835,38 +848,95 @@ impl Borrows<'_, '_> {
                 }
                 Pred::Proj(..) => continue,
             };
-            let of = match n.self_ty() == ty {
+            let part = n.self_ty();
+            let mut own: Vec<Vec<Life>> = match part == ty {
                 // A function item as its pointer type.
-                true => Some(lives.to_vec()),
-                false => self.part(ty, lives, n.self_ty()),
+                true => alloc::vec![lives.to_vec()],
+                false => {
+                    let own = values.iter().filter(|v| v.ty == part);
+                    own.map(|v| v.lives.clone()).collect()
+                }
             };
-            if let Some(lives) = of.filter(|l| Ok(l.len()) == self.positions_of(p)) {
+            if own.is_empty() || held.contains(&part) {
+                self.prove_for_all(p, part);
+            }
+            own.retain(|l| Ok(l.len()) == self.positions_of(p));
+            for lives in own {
                 let pred = p.clone();
                 self.prove(&Known { pred, lives });
             }
         }
     }
 
-    fn positions_of(&mut self, pred: &Pred) -> Res<usize> {
-        Ok(self.cx.sema.shape_of_pred(pred)?.positions.len())
+    /// Demands the bound for a type whose lifetimes nothing tells: for all of those with which
+    /// the type is well-formed.
+    fn prove_for_all(&mut self, p: &Pred, ty: Ty) {
+        if !p.has(&self.cx.sema.tys, HAS_LOCAL) && self.is_free(p) {
+            return;
+        }
+        let outer = (self.aliases.len(), self.premises.len());
+        self.lives.enter();
+        let lives = self.lives_with(ty, |lives, _| lives.any());
+        let live = Live { ty, lives };
+        self.give(&live);
+        let (pred, lives) = (p.clone(), live.lives);
+        if Ok(lives.len()) == self.positions_of(p) {
+            self.prove(&Known { pred, lives });
+        }
+        self.lives.leave();
+        self.aliases.truncate(outer.0);
+        self.premises.truncate(outer.1);
     }
 
-    /// The lifetimes of the part `part` of the tuple or array type `ty`.
-    fn part(&mut self, ty: Ty, lives: &[Life], part: Ty) -> Option<Vec<Life>> {
-        let parts = match self.cx.kind(ty) {
-            TyKind::Tuple(ts) => ts.to_vec(),
-            TyKind::Array(t, _) => alloc::vec![t],
-            _ => return None,
+    /// The types of what a value of the type consists of or points to.
+    fn values_in(&mut self, of: &Live) -> Vec<Live> {
+        let behind = |ty: Ty, first: usize| {
+            let lives = of.lives[first..].to_vec();
+            alloc::vec![Live { ty, lives }]
         };
-        let mut at = 0;
-        for t in parts {
-            let count = self.count(t);
-            if t == part {
-                return Some(lives[at..at + count].to_vec());
+        match self.cx.kind(of.ty) {
+            TyKind::Ref(_, t) => behind(t, 1),
+            TyKind::Ptr(_, t) | TyKind::Array(t, _) | TyKind::Slice(t) => behind(t, 0),
+            TyKind::Tuple(ts) => self.split_types(&ts, &of.lives),
+            TyKind::Adt(id, args) if Some(id) == self.cx.lang.phantom_data => {
+                let types: Vec<Ty> = args.iter().filter_map(Arg::ty).collect();
+                self.split_types(&types, &of.lives)
             }
-            at += count;
+            TyKind::Adt(id, args) => {
+                let info = self.cx.sema.adt_info(id);
+                let Some(info) = self.ok(info) else {
+                    return Vec::new();
+                };
+                let owner = self.typed(of);
+                let mut out = Vec::new();
+                for (v, variant) in (0..).zip(&info.variants) {
+                    for (i, field) in (0..).zip(&variant.fields) {
+                        let ty = self.cx.sema.tys.subst(field.ty, &args);
+                        let ty = self.normal_ty(ty);
+                        let field = self.field_type(owner, v, i, ty);
+                        out.push(self.live(field));
+                    }
+                }
+                out
+            }
+            TyKind::Closure(id, _) | TyKind::Coroutine(id, _) => self.captured_by(id, &of.lives),
+            _ => Vec::new(),
         }
-        None
+    }
+
+    /// The types of what a coroutine keeps while it waits.
+    fn held_in(&mut self, ty: Ty) -> Vec<Ty> {
+        let TyKind::Coroutine(id, args) = self.cx.kind(ty) else {
+            return Vec::new();
+        };
+        let held = self.cx.sema.held_by(id);
+        let held = held.iter().flat_map(|types| types.iter());
+        let held: Vec<Ty> = held.map(|&t| self.cx.sema.tys.subst(t, &args)).collect();
+        held.into_iter().map(|t| self.normal_ty(t)).collect()
+    }
+
+    fn positions_of(&mut self, pred: &Pred) -> Res<usize> {
+        Ok(self.cx.sema.shape_of_pred(pred)?.positions.len())
     }
 
     /// The arguments with which the impl `idx` is for `tr`, and their lifetimes.

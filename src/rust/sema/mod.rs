@@ -252,6 +252,9 @@ pub(crate) struct Sema {
     pub(crate) errors: Vec<RustError>,
     /// The errors of the bodies of the crate after the first one of each.
     pub(crate) more_errors: Vec<RustError>,
+    /// The first error that was left out because it follows from another one. It counts if there
+    /// is no other, so that no program with an error is accepted.
+    pub(crate) left_out: Option<RustError>,
     /// The functions that have no body because of an error, which counts if the program refers
     /// to the function.
     refused: Vec<(FnId, RustError)>,
@@ -387,6 +390,7 @@ impl Sema {
             native_links: NativeLinks::default(),
             errors: Vec::new(),
             more_errors: Vec::new(),
+            left_out: None,
             refused: Vec::new(),
             is_surveyed: cfg!(feature = "codegen_test")
                 && std::env::var_os("BADC_RUST_SURVEY").is_some(),
@@ -516,6 +520,9 @@ impl Sema {
     /// The errors so far, if there are any.
     fn no_errors(&mut self) -> Result<(), Vec<RustError>> {
         self.errors.append(&mut self.more_errors);
+        if self.errors.is_empty() {
+            self.errors.extend(self.left_out.take());
+        }
         match self.errors.is_empty() {
             true => Ok(()),
             false => Err(core::mem::take(&mut self.errors)),
@@ -532,10 +539,8 @@ impl Sema {
         self.no_errors()?;
         #[cfg(feature = "codegen_test")]
         self.survey();
-        let errors = self.check_own_bodies();
-        if !errors.is_empty() {
-            return Err(errors);
-        }
+        self.errors = self.check_own_bodies();
+        self.no_errors()?;
         self.log_phase("bodies");
         self.lower_program();
         self.check_known_impls();

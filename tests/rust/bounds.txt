@@ -451,3 +451,56 @@ fn size() -> usize {
 14:32 the trait bound `String: Copy` is not satisfied
 15:17 the trait bound `Box<u8>: Copy` is not satisfied
 21:15 *
+== a bound with an associated type needs the trait
+struct W<A>(A);
+trait It {
+    type Item;
+}
+trait Good {}
+impl<A> Good for W<A> where A: It<Item = u8> {}
+fn is<X: Good>() {}
+
+pub fn f<A>() {
+    is::<W<A>>()
+}
+
+fn main() {}
+-- error
+10:10 the trait bound `A: It` is not satisfied
+== a bound with an associated type of another parameter needs the trait
+struct W<A, B>(A, B);
+trait It {
+    type Item;
+    fn get() -> Self::Item;
+}
+trait Good {
+    fn go();
+}
+impl<A: It, B> Good for W<A, B>
+where
+    B: It<Item = A::Item>,
+{
+    fn go() {
+        B::get();
+    }
+}
+
+fn go<X: Good>() {
+    X::go()
+}
+
+pub fn f<A: It, B>() {
+    go::<W<A, B>>()
+}
+
+fn main() {}
+-- error
+23:10 the trait bound `B: It` is not satisfied
+== a parameter that is no iterator has no copies of its items
+pub fn all<'a, I, T: 'a + Clone>(items: std::iter::Cloned<I>) {
+    for _ in items {}
+}
+
+fn main() {}
+-- error
+2:14 `I` is not an iterator

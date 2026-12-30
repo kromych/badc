@@ -6626,6 +6626,166 @@ def told(rnd: random.Random) -> Program:
     return Parts(TOLD, items, is_strict=True)
 
 
+NEEDS = """\
+#![allow(warnings)]
+use std::iter::*;
+use std::ops::Add;
+trait It { type Item; fn get() -> Self::Item { loop {} } }
+trait Sub: It<Item = u8> {}
+trait Two<T> { type Out; }
+impl It for u8 { type Item = u8; }
+impl It for u16 { type Item = u8; }
+impl It for String { type Item = u16; }
+impl<T: It> It for Vec<T> { type Item = T::Item; }
+impl<T> It for [T; 2] { type Item = T; }
+impl<T: It<Item = u8>> It for Box<T> { type Item = T; }
+impl Sub for u8 {}
+trait Good { fn go() {} fn on(&self) {} }
+fn is<X: Good + ?Sized>() {}
+fn on<X: Good>(x: X) {}
+fn it<X: Iterator>(x: X) {}
+fn back<X: DoubleEndedIterator>(x: X) {}
+fn exact<X: ExactSizeIterator + FusedIterator>(x: X) {}
+fn all<X: IntoIterator>(x: X) {}
+"""
+# What an impl asks of its parameters `A` and `B`. The parts of a line are bounds.
+NEEDS_BOUNDS = """\
+A: It
+A: It<Item = u8>
+A: It<Item = B>
+A: It | B: It<Item = A::Item>
+A: It | B: It<Item = <A as It>::Item> | A::Item: Copy
+A: Sub
+A: Sub | B: It<Item = u8>
+A: It<Item = B> | B: Clone
+A: It | A::Item: It<Item = B>
+Vec<A>: It<Item = B>
+Vec<A>: It
+[A; 2]: It<Item = B>
+Box<A>: It
+A: Iterator<Item = B>
+A: Iterator<Item = u8> | B: Iterator<Item = A::Item>
+A: Iterator | A::Item: It<Item = B>
+A: IntoIterator<Item = B>
+A: IntoIterator | A::IntoIter: Clone
+A: Fn(u8) -> B
+A: FnOnce() -> B | B: It
+A: Add<B, Output = u8>
+A: Add<Output = B>
+A: Two<B, Out = u8>
+A: Two<B> | A::Out: It
+"""
+# Uses of a value or a type of the library with `A` and `B` in it.
+NEEDS_LIBRARY = """\
+it(x: Cloned<A>)
+it(x: Copied<A>)
+back(x: Cloned<A>)
+exact(x: Copied<A>)
+it(x: Chain<A, B>)
+back(x: Chain<A, B>)
+exact(x: Zip<A, B>)
+it(x: Zip<A, B>)
+it(x: Peekable<A>)
+back(x: Rev<A>)
+it(x: Map<A, B>)
+it(x: Filter<A, B>)
+it(x: Flatten<A>)
+all(x: Flatten<A>)
+it(x: Fuse<A>)
+exact(x: Fuse<A>)
+it(x: Box<A>)
+it(x: &mut A)
+all(x: Option<A>)
+back(x: Skip<A>)
+"""
+NEEDS_LIBRARY_BOUNDS = """\
+A: Iterator
+A: Iterator<Item = &'a B> | B: Clone + 'a
+A: Iterator<Item = &'a B> | B: Copy + 'a
+A: Iterator | B: Iterator
+A: Iterator<Item = B>
+A: Iterator | B: Iterator<Item = A::Item>
+A: DoubleEndedIterator | B: DoubleEndedIterator<Item = A::Item>
+A: DoubleEndedIterator<Item = &'a B> | B: Clone + 'a
+A: ExactSizeIterator + FusedIterator | B: ExactSizeIterator + FusedIterator
+A: ExactSizeIterator<Item = &'a B> + FusedIterator | B: Copy + 'a
+A: ExactSizeIterator + DoubleEndedIterator
+A: Iterator<Item = B> | B: IntoIterator
+A: Iterator | A::Item: IntoIterator
+A: Iterator | B: FnMut(A::Item) -> u8
+A: Iterator | B: FnMut(&A::Item) -> bool
+"""
+
+
+class Needs:
+    def __init__(self, rnd: random.Random):
+        self.rnd = rnd
+
+    def changed(self, bounds: list[str]) -> list[str]:
+        """The bounds, or fewer or other ones, which can be enough all the same."""
+        rnd = self.rnd
+        if rnd.random() < 0.3:
+            return bounds
+        out = []
+        for bound in bounds:
+            draw = rnd.random()
+            if draw < 0.35:
+                continue
+            if draw < 0.5:
+                bound = re.sub(r"<(?:B, )?(?:Item|Out|Output) = [^>]*(?:<[^>]*>[^>]*)?>", lambda m: "<B>" if "<B" in m[0] else "", bound)
+            elif draw < 0.6:
+                bound = bound.replace("= u8", "= u16") if "= u8" in bound else bound.replace("= B", "= u8")
+            elif draw < 0.7:
+                # With another type for `Item` two bounds would tell it.
+                bound = re.sub(r": It(<Item = u8>)?$", ": Sub", bound)
+            out.append(bound)
+        return out + rnd.choice([[], [], ["B: Copy"], ["A: Clone"], ["B: It"]])
+
+    def signature(self, bounds: list[str], lifetime: str = "") -> tuple[str, str]:
+        """The parameters and the clause, with some of the bounds in the list of parameters."""
+        inline = {name: [] for name in "AB"}
+        clause = []
+        for bound in bounds:
+            name, needs = bound.split(": ", 1)
+            if name in inline and self.rnd.random() < 0.4:
+                inline[name].append(needs)
+            else:
+                clause.append(bound)
+        generics = ", ".join([*([lifetime] if lifetime else []), *(f"{n}: {' + '.join(b)}" if b else n for n, b in inline.items())])
+        return f"<{generics}>", f" where {', '.join(clause)}" if clause else ""
+
+    def item(self) -> str:
+        rnd = self.rnd
+        if rnd.random() < 0.35:
+            use, bounds = rnd.choice(NEEDS_LIBRARY.splitlines()), rnd.choice(NEEDS_LIBRARY_BOUNDS.splitlines()).split(" | ")
+            generics, clause = self.signature(self.changed(bounds), "'a")
+            function, x = re.match(r"(\w+)\((.*)\)", use).groups()
+            return f"fn f{generics}({x}){clause} {{ {function}(x) }}"
+        bounds = rnd.choice(NEEDS_BOUNDS.splitlines()).split(" | ")
+        (own, own_clause), (generics, clause) = self.signature(bounds), self.signature(self.changed(bounds))
+        kind = rnd.random()
+        if kind < 0.6:
+            made = f"struct P<A, B>(A, B); impl{own} Good for P<A, B>{own_clause} {{}}"
+            use = rnd.choice(["is::<P<A, B>>()", "<P<A, B> as Good>::go()", "on(P(a, b))", "P(a, b).on()", "P::<A, B>::go()",
+                              "let x: Box<dyn Fn()> = Box::new(|| is::<P<A, B>>())", "is::<P<Vec<A>, B>>()", "is::<P<A, u8>>()"])
+        elif kind < 0.8:
+            made = f"struct P<A, B>(A, B); impl{own} P<A, B>{own_clause} {{ fn own() {{}} fn me(&self) {{}} const K: u8 = 1; }}"
+            use = rnd.choice(["P::<A, B>::own()", "P(a, b).me()", "let _ = P::<A, B>::K", "let g = P::<A, B>::own; g()"])
+        else:
+            made = f"fn needs{own}(a: A, b: B){own_clause} {{}}"
+            use = rnd.choice(["needs(a, b)", "needs::<A, B>(a, b)", "let g = needs::<A, B>; g(a, b)", "(|| needs(a, b))()"])
+        return f"{made} fn f{generics}(a: A, b: B){clause} {{ {use} }}"
+
+
+@topic("needs")
+def needs(rnd: random.Random) -> Program:
+    """generic functions that use an impl, a function, or an iterator of the library with their
+    own parameters, whose bounds are enough for that or not, with associated types in many of
+    them"""
+    items = [f"mod m{i} {{ use super::*; {Needs(rnd).item()} }}" for i in range(120)]
+    return Parts(NEEDS, items, is_strict=True)
+
+
 POINTERS = """\
 #![allow(warnings)]
 use std::any::TypeId;

@@ -303,10 +303,12 @@ impl Sema {
     ) {
         let others = core::mem::take(&mut self.more_errors);
         let all = own.into_iter().chain(others);
-        let mut all = all.filter(|e| !e.is_consequence).peekable();
-        if all.peek().is_some() {
+        let (follow, mut all): (Vec<_>, Vec<_>) = all.partition(|e| e.is_consequence);
+        if !follow.is_empty() || !all.is_empty() {
             let span = place(self);
-            errors.extend(all.map(|e| e.or_at(span)));
+            let first = follow.into_iter().next().map(|e| e.or_at(span));
+            self.left_out = self.left_out.take().or(first);
+            errors.extend(all.drain(..).map(|e| e.or_at(span)));
         }
     }
 

@@ -667,7 +667,7 @@ impl<'a> Cx<'a> {
                     "the size for values of type `{shown}` cannot be known at compilation time"
                 );
                 let mut error = RustError::new(Phase::Sema, span, message);
-                error.is_consequence = self.lacks_origin(ty);
+                error.may_follow = self.missing_origin(ty).is_some();
                 self.note(error)?;
             }
         }
@@ -1533,10 +1533,11 @@ impl<'a> Cx<'a> {
         let tr = match &p {
             Pred::Trait(tr) => tr.clone(),
             Pred::Proj(of, _) => {
+                if let Some(needed) = self.missing_origin(*of) {
+                    return self.unmet(&needed, is_held, span);
+                }
                 let goal = self.show_pred(&p);
-                let mut error = error(alloc::format!("type mismatch resolving `{goal}`"));
-                error.is_consequence = self.lacks_origin(*of);
-                return error;
+                return error(alloc::format!("type mismatch resolving `{goal}`"));
             }
             Pred::Fn(f) => {
                 let params: Vec<String> = f.params.iter().map(|&p| self.sema.show_ty(p)).collect();
@@ -1563,7 +1564,7 @@ impl<'a> Cx<'a> {
         error.may_follow = tr
             .args
             .iter()
-            .any(|a| a.ty().is_some_and(|t| self.lacks_origin(t)));
+            .any(|a| a.ty().is_some_and(|t| self.missing_origin(t).is_some()));
         for note in &decl.notes {
             error = error.with_note(Span::DUMMY, self.about(note, &decl, &tr));
         }
@@ -1605,19 +1606,21 @@ impl<'a> Cx<'a> {
         })
     }
 
-    /// Whether `ty` names an associated type of a type that does not have the trait.
-    fn lacks_origin(&mut self, ty: Ty) -> bool {
+    /// The bound that does not hold, if `ty` names an associated type of a type that does not
+    /// have the trait. The innermost one comes first.
+    fn missing_origin(&mut self, ty: Ty) -> Option<Pred> {
         let kind = self.kind(ty);
-        if let TyKind::Proj(trait_id, _, args) = &kind {
-            let (trait_id, args) = (*trait_id, Rc::clone(args));
-            let of = Pred::Trait(TraitRef { trait_id, args });
-            if self.holds(&of, 0) == Holds::No {
-                return true;
-            }
-        }
         let mut inner = Vec::new();
         parts(&kind, &mut |t| inner.push(t));
-        inner.into_iter().any(|t| self.lacks_origin(t))
+        let inner = inner.into_iter().find_map(|t| self.missing_origin(t));
+        let (trait_id, args) = match &kind {
+            TyKind::Proj(trait_id, _, args) if inner.is_none() => (*trait_id, args),
+            _ => return inner,
+        };
+        let of_trait = self.sema.traits[trait_id.0 as usize].decl.generics.len() + 1;
+        let args = args[..of_trait].into();
+        let of = Pred::Trait(TraitRef { trait_id, args });
+        (self.holds(&of, 0) == Holds::No).then_some(of)
     }
 
     /// The `text` of the attribute `on_unimplemented` at the trait `decl`, about `tr`.
@@ -3047,14 +3050,16 @@ impl<'a> Cx<'a> {
 
     /// Notes an error after which the check of the body goes on. It is the answer for a trial, and
     /// for a check that ends with its first error. A call and what is written in it can need the
-    /// same.
+    /// same. One that only follows from another error is left out.
     pub fn note(&mut self, error: RustError) -> Res<()> {
         self.no_overflow()?;
         match &mut self.errors {
             Some(errors) if self.trials == 0 && errors.len() < MAX_ERRORS => {
                 let is_same =
                     |e: &RustError| e.message == error.message && e.span.overlaps(error.span);
-                if !error.is_consequence && !errors.iter().any(is_same) {
+                if error.is_consequence {
+                    self.sema.left_out.get_or_insert(error);
+                } else if !errors.iter().any(is_same) {
                     errors.push(error);
                 }
                 Ok(())

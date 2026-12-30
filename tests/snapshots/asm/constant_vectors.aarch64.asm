@@ -3133,9 +3133,8 @@ Disassembly of section .text:
                	ldr	x16, [x0]
                	str	x16, [x2]
                	adrp	x0, <page>
-               	add	x0, x0, <lo12>
                	add	x3, sp, #0x58
-               	ldr	x1, [x0]
+               	ldr	x1, [x0, #0xb0]
                	str	x1, [sp, #0x58]
                	mov	x0, #0x0                // =0
                	ldrb	w4, [x2, x0]
@@ -3215,9 +3214,8 @@ Disassembly of section .text:
                	ldr	x16, [x0]
                	str	x16, [x2]
                	adrp	x0, <page>
-               	add	x0, x0, <lo12>
                	add	x3, sp, #0x58
-               	ldr	x1, [x0]
+               	ldr	x1, [x0, #0xb8]
                	str	x1, [sp, #0x58]
                	mov	x0, #0x0                // =0
                	ldrb	w4, [x2, x0]

@@ -23,9 +23,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v17  Mcpy { dst=v15, src=v16, size=16, align=8 }      -> -
     v18  ImmData(352)                                     -> -
     v19  LocalAddr(-491)                                  -> -
-    v20  Load { addr=v18, disp=0, kind=I64, volatile, align=16 pc_rel } -> x0
+    v20  Load { addr=v18, disp=0, kind=I64, volatile pc_rel } -> x0
     v21  StoreLocal { off=-491, value=v20, kind=I64 }     -> -
-    v22  Load { addr=v18, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v22  Load { addr=v18, disp=8, kind=I64, volatile pc_rel } -> x0
     v23  StoreLocal { off=-491, disp=8, value=v22, kind=I64 } -> -
     v24  Imm(0)                                           -> -
     v25  Imm(1)                                           -> -
@@ -1284,9 +1284,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v1097 Mcpy { dst=v1095, src=v1096, size=16, align=8 }  -> -
     v1098 ImmData(368)                                     -> -
     v1099 LocalAddr(-495)                                  -> -
-    v1100 Load { addr=v1098, disp=0, kind=I64, volatile, align=16 pc_rel } -> x0
+    v1100 Load { addr=v1098, disp=0, kind=I64, volatile pc_rel } -> x0
     v1101 StoreLocal { off=-495, value=v1100, kind=I64 }   -> -
-    v1102 Load { addr=v1098, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v1102 Load { addr=v1098, disp=8, kind=I64, volatile pc_rel } -> x0
     v1103 StoreLocal { off=-495, disp=8, value=v1102, kind=I64 } -> -
     v1104 Imm(1)                                           -> -
     v1105 Imm(2)                                           -> -
@@ -2546,9 +2546,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v2189 Mcpy { dst=v2187, src=v2188, size=16, align=8 }  -> -
     v2190 ImmData(384)                                     -> -
     v2191 LocalAddr(-499)                                  -> -
-    v2192 Load { addr=v2190, disp=0, kind=I64, volatile, align=16 pc_rel } -> x0
+    v2192 Load { addr=v2190, disp=0, kind=I64, volatile pc_rel } -> x0
     v2193 StoreLocal { off=-499, value=v2192, kind=I64 }   -> -
-    v2194 Load { addr=v2190, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v2194 Load { addr=v2190, disp=8, kind=I64, volatile pc_rel } -> x0
     v2195 StoreLocal { off=-499, disp=8, value=v2194, kind=I64 } -> -
     v2196 Imm(2)                                           -> -
     v2197 Imm(3)                                           -> -
@@ -3675,9 +3675,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v3148 Mcpy { dst=v3146, src=v3147, size=16, align=8 }  -> -
     v3149 ImmData(400)                                     -> -
     v3150 LocalAddr(-503)                                  -> -
-    v3151 Load { addr=v3149, disp=0, kind=I64, volatile, align=16 pc_rel } -> x0
+    v3151 Load { addr=v3149, disp=0, kind=I64, volatile pc_rel } -> x0
     v3152 StoreLocal { off=-503, value=v3151, kind=I64 }   -> -
-    v3153 Load { addr=v3149, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v3153 Load { addr=v3149, disp=8, kind=I64, volatile pc_rel } -> x0
     v3154 StoreLocal { off=-503, disp=8, value=v3153, kind=I64 } -> -
     v3155 Imm(3)                                           -> -
     v3156 Imm(4)                                           -> -
@@ -4805,9 +4805,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v4108 Mcpy { dst=v4106, src=v4107, size=16, align=8 }  -> -
     v4109 ImmData(416)                                     -> -
     v4110 LocalAddr(-507)                                  -> -
-    v4111 Load { addr=v4109, disp=0, kind=I64, volatile, align=16 pc_rel } -> x0
+    v4111 Load { addr=v4109, disp=0, kind=I64, volatile pc_rel } -> x0
     v4112 StoreLocal { off=-507, value=v4111, kind=I64 }   -> -
-    v4113 Load { addr=v4109, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v4113 Load { addr=v4109, disp=8, kind=I64, volatile pc_rel } -> x0
     v4114 StoreLocal { off=-507, disp=8, value=v4113, kind=I64 } -> -
     v4115 Imm(4)                                           -> -
     v4116 Imm(5)                                           -> -
@@ -5934,9 +5934,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v5067 Mzero { dst=v5066, size=16, align=8 }            -> -
     v5068 ImmData(656)                                     -> -
     v5069 LocalAddr(-511)                                  -> -
-    v5070 Load { addr=v5068, disp=0, kind=I64, volatile, align=16 pc_rel } -> x0
+    v5070 Load { addr=v5068, disp=0, kind=I64, volatile pc_rel } -> x0
     v5071 StoreLocal { off=-511, value=v5070, kind=I64 }   -> -
-    v5072 Load { addr=v5068, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v5072 Load { addr=v5068, disp=8, kind=I64, volatile pc_rel } -> x0
     v5073 StoreLocal { off=-511, disp=8, value=v5072, kind=I64 } -> -
     v5074 Imm(5)                                           -> -
     v5075 Imm(6)                                           -> -
@@ -7068,9 +7068,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v6031 Mcpy { dst=v6029, src=v6030, size=16, align=8 }  -> -
     v6032 ImmData(432)                                     -> -
     v6033 LocalAddr(-515)                                  -> -
-    v6034 Load { addr=v6032, disp=0, kind=I64, volatile, align=16 pc_rel } -> x0
+    v6034 Load { addr=v6032, disp=0, kind=I64, volatile pc_rel } -> x0
     v6035 StoreLocal { off=-515, value=v6034, kind=I64 }   -> -
-    v6036 Load { addr=v6032, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v6036 Load { addr=v6032, disp=8, kind=I64, volatile pc_rel } -> x0
     v6037 StoreLocal { off=-515, disp=8, value=v6036, kind=I64 } -> -
     v6038 Imm(6)                                           -> -
     v6039 Imm(7)                                           -> -
@@ -7824,9 +7824,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v6688 Mcpy { dst=v6686, src=v6687, size=16, align=8 }  -> -
     v6689 ImmData(448)                                     -> -
     v6690 LocalAddr(-519)                                  -> x2
-    v6691 Load { addr=v6689, disp=0, kind=I64, volatile, align=16 pc_rel } -> x0
+    v6691 Load { addr=v6689, disp=0, kind=I64, volatile pc_rel } -> x0
     v6692 StoreLocal { off=-519, value=v6691, kind=I64 }   -> -
-    v6693 Load { addr=v6689, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v6693 Load { addr=v6689, disp=8, kind=I64, volatile pc_rel } -> x0
     v6694 StoreLocal { off=-519, disp=8, value=v6693, kind=I64 } -> -
     v6695 Imm(7)                                           -> -
     v6696 Imm(8)                                           -> -
@@ -8061,9 +8061,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v6940 Mcpy { dst=v6938, src=v6939, size=16, align=8 }  -> -
     v6941 ImmData(464)                                     -> -
     v6942 LocalAddr(-523)                                  -> x2
-    v6943 Load { addr=v6941, disp=0, kind=I64, volatile, align=16 pc_rel } -> x0
+    v6943 Load { addr=v6941, disp=0, kind=I64, volatile pc_rel } -> x0
     v6944 StoreLocal { off=-523, value=v6943, kind=I64 }   -> -
-    v6945 Load { addr=v6941, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v6945 Load { addr=v6941, disp=8, kind=I64, volatile pc_rel } -> x0
     v6946 StoreLocal { off=-523, disp=8, value=v6945, kind=I64 } -> -
     v6947 Imm(8)                                           -> -
     v6948 Imm(9)                                           -> -
@@ -8298,9 +8298,9 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v7192 Mcpy { dst=v7190, src=v7191, size=16, align=8 }  -> -
     v7193 ImmData(480)                                     -> -
     v7194 LocalAddr(-527)                                  -> x2
-    v7195 Load { addr=v7193, disp=0, kind=I64, volatile, align=16 pc_rel } -> x0
+    v7195 Load { addr=v7193, disp=0, kind=I64, volatile pc_rel } -> x0
     v7196 StoreLocal { off=-527, value=v7195, kind=I64 }   -> -
-    v7197 Load { addr=v7193, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v7197 Load { addr=v7193, disp=8, kind=I64, volatile pc_rel } -> x0
     v7198 StoreLocal { off=-527, disp=8, value=v7197, kind=I64 } -> -
     v7199 Imm(9)                                           -> -
     v7200 Imm(10)                                          -> -
@@ -8535,7 +8535,7 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v7444 Mcpy { dst=v7442, src=v7443, size=8, align=8 }   -> -
     v7445 ImmData(496)                                     -> -
     v7446 LocalAddr(-1)                                    -> x6
-    v7447 Load { addr=v7445, disp=0, kind=I64, volatile, align=8 pc_rel } -> x1
+    v7447 Load { addr=v7445, disp=0, kind=I64, volatile pc_rel } -> x1
     v7448 StoreLocal { off=-1, value=v7447, kind=I64 }     -> -
     v7449 Imm(0)                                           -> -
     v7450 Imm(10)                                          -> -
@@ -8751,7 +8751,7 @@ fn ent_pc=1 n_params=4 variadic=false locals=3
     v7675 Mcpy { dst=v7673, src=v7674, size=8, align=8 }   -> -
     v7676 ImmData(504)                                     -> -
     v7677 LocalAddr(-1)                                    -> x6
-    v7678 Load { addr=v7676, disp=0, kind=I64, volatile, align=8 pc_rel } -> x1
+    v7678 Load { addr=v7676, disp=0, kind=I64, volatile pc_rel } -> x1
     v7679 StoreLocal { off=-1, value=v7678, kind=I64 }     -> -
     v7680 Imm(0)                                           -> -
     v7681 Imm(11)                                          -> -
@@ -9335,18 +9335,18 @@ fn ent_pc=2 n_params=1 variadic=false locals=0
     v8   Mcpy { dst=v6, src=v7, size=32, align=8 }        -> -
     v9   ImmData(512)                                     -> -
     v10  LocalAddr(-247)                                  -> x2
-    v11  Load { addr=v9, disp=0, kind=I64, volatile, align=32 pc_rel } -> x0
+    v11  Load { addr=v9, disp=0, kind=I64, volatile pc_rel } -> x0
     v12  StoreLocal { off=-247, value=v11, kind=I64 }     -> -
     v13  BinopI { op=add, lhs=v9, rhs_imm=8 }             -> -
-    v14  Load { addr=v9, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v14  Load { addr=v9, disp=8, kind=I64, volatile pc_rel } -> x0
     v15  BinopI { op=add, lhs=v10, rhs_imm=8 }            -> -
     v16  StoreLocal { off=-247, disp=8, value=v14, kind=I64 } -> -
     v17  BinopI { op=add, lhs=v9, rhs_imm=16 }            -> -
-    v18  Load { addr=v9, disp=16, kind=I64, volatile, align=16 pc_rel } -> x0
+    v18  Load { addr=v9, disp=16, kind=I64, volatile pc_rel } -> x0
     v19  BinopI { op=add, lhs=v10, rhs_imm=16 }           -> -
     v20  StoreLocal { off=-247, disp=16, value=v18, kind=I64 } -> -
     v21  BinopI { op=add, lhs=v9, rhs_imm=24 }            -> -
-    v22  Load { addr=v9, disp=24, kind=I64, volatile, align=8 pc_rel } -> x0
+    v22  Load { addr=v9, disp=24, kind=I64, volatile pc_rel } -> x0
     v23  BinopI { op=add, lhs=v10, rhs_imm=24 }           -> -
     v24  StoreLocal { off=-247, disp=24, value=v22, kind=I64 } -> -
     v25  Imm(0)                                           -> -
@@ -9722,18 +9722,18 @@ fn ent_pc=2 n_params=1 variadic=false locals=0
     v395 Mcpy { dst=v393, src=v394, size=32, align=8 }    -> -
     v396 ImmData(544)                                     -> -
     v397 LocalAddr(-251)                                  -> x2
-    v398 Load { addr=v396, disp=0, kind=I64, volatile, align=32 pc_rel } -> x0
+    v398 Load { addr=v396, disp=0, kind=I64, volatile pc_rel } -> x0
     v399 StoreLocal { off=-251, value=v398, kind=I64 }    -> -
     v400 BinopI { op=add, lhs=v396, rhs_imm=8 }           -> -
-    v401 Load { addr=v396, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v401 Load { addr=v396, disp=8, kind=I64, volatile pc_rel } -> x0
     v402 BinopI { op=add, lhs=v397, rhs_imm=8 }           -> -
     v403 StoreLocal { off=-251, disp=8, value=v401, kind=I64 } -> -
     v404 BinopI { op=add, lhs=v396, rhs_imm=16 }          -> -
-    v405 Load { addr=v396, disp=16, kind=I64, volatile, align=16 pc_rel } -> x0
+    v405 Load { addr=v396, disp=16, kind=I64, volatile pc_rel } -> x0
     v406 BinopI { op=add, lhs=v397, rhs_imm=16 }          -> -
     v407 StoreLocal { off=-251, disp=16, value=v405, kind=I64 } -> -
     v408 BinopI { op=add, lhs=v396, rhs_imm=24 }          -> -
-    v409 Load { addr=v396, disp=24, kind=I64, volatile, align=8 pc_rel } -> x0
+    v409 Load { addr=v396, disp=24, kind=I64, volatile pc_rel } -> x0
     v410 BinopI { op=add, lhs=v397, rhs_imm=24 }          -> -
     v411 StoreLocal { off=-251, disp=24, value=v409, kind=I64 } -> -
     v412 Imm(21)                                          -> -
@@ -10109,18 +10109,18 @@ fn ent_pc=2 n_params=1 variadic=false locals=0
     v792 Mcpy { dst=v790, src=v791, size=32, align=8 }    -> -
     v793 ImmData(576)                                     -> -
     v794 LocalAddr(-255)                                  -> x2
-    v795 Load { addr=v793, disp=0, kind=I64, volatile, align=32 pc_rel } -> x0
+    v795 Load { addr=v793, disp=0, kind=I64, volatile pc_rel } -> x0
     v796 StoreLocal { off=-255, value=v795, kind=I64 }    -> -
     v797 BinopI { op=add, lhs=v793, rhs_imm=8 }           -> -
-    v798 Load { addr=v793, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v798 Load { addr=v793, disp=8, kind=I64, volatile pc_rel } -> x0
     v799 BinopI { op=add, lhs=v794, rhs_imm=8 }           -> -
     v800 StoreLocal { off=-255, disp=8, value=v798, kind=I64 } -> -
     v801 BinopI { op=add, lhs=v793, rhs_imm=16 }          -> -
-    v802 Load { addr=v793, disp=16, kind=I64, volatile, align=16 pc_rel } -> x0
+    v802 Load { addr=v793, disp=16, kind=I64, volatile pc_rel } -> x0
     v803 BinopI { op=add, lhs=v794, rhs_imm=16 }          -> -
     v804 StoreLocal { off=-255, disp=16, value=v802, kind=I64 } -> -
     v805 BinopI { op=add, lhs=v793, rhs_imm=24 }          -> -
-    v806 Load { addr=v793, disp=24, kind=I64, volatile, align=8 pc_rel } -> x0
+    v806 Load { addr=v793, disp=24, kind=I64, volatile pc_rel } -> x0
     v807 BinopI { op=add, lhs=v794, rhs_imm=24 }          -> -
     v808 StoreLocal { off=-255, disp=24, value=v806, kind=I64 } -> -
     v809 Imm(22)                                          -> -
@@ -10660,10 +10660,10 @@ fn ent_pc=3 n_params=1 variadic=false locals=0
     v8   Mcpy { dst=v6, src=v7, size=16, align=8 }        -> -
     v9   ImmData(608)                                     -> -
     v10  LocalAddr(-125)                                  -> -
-    v11  Load { addr=v9, disp=0, kind=I64, volatile, align=16 pc_rel } -> x0
+    v11  Load { addr=v9, disp=0, kind=I64, volatile pc_rel } -> x0
     v12  StoreLocal { off=-125, value=v11, kind=I64 }     -> -
     v13  BinopI { op=add, lhs=v9, rhs_imm=8 }             -> -
-    v14  Load { addr=v9, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v14  Load { addr=v9, disp=8, kind=I64, volatile pc_rel } -> x0
     v15  BinopI { op=add, lhs=v10, rhs_imm=8 }            -> -
     v16  StoreLocal { off=-125, disp=8, value=v14, kind=I64 } -> -
     v17  Imm(0)                                           -> -
@@ -11889,10 +11889,10 @@ fn ent_pc=3 n_params=1 variadic=false locals=0
     v1059 Mcpy { dst=v1057, src=v1058, size=16, align=8 }  -> -
     v1060 ImmData(624)                                     -> -
     v1061 LocalAddr(-129)                                  -> -
-    v1062 Load { addr=v1060, disp=0, kind=I64, volatile, align=16 pc_rel } -> x0
+    v1062 Load { addr=v1060, disp=0, kind=I64, volatile pc_rel } -> x0
     v1063 StoreLocal { off=-129, value=v1062, kind=I64 }   -> -
     v1064 BinopI { op=add, lhs=v1060, rhs_imm=8 }          -> -
-    v1065 Load { addr=v1060, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v1065 Load { addr=v1060, disp=8, kind=I64, volatile pc_rel } -> x0
     v1066 BinopI { op=add, lhs=v1061, rhs_imm=8 }          -> -
     v1067 StoreLocal { off=-129, disp=8, value=v1065, kind=I64 } -> -
     v1068 Imm(31)                                          -> -
@@ -13118,10 +13118,10 @@ fn ent_pc=3 n_params=1 variadic=false locals=0
     v2118 Mcpy { dst=v2116, src=v2117, size=16, align=8 }  -> -
     v2119 ImmData(640)                                     -> -
     v2120 LocalAddr(-133)                                  -> -
-    v2121 Load { addr=v2119, disp=0, kind=I64, volatile, align=16 pc_rel } -> x0
+    v2121 Load { addr=v2119, disp=0, kind=I64, volatile pc_rel } -> x0
     v2122 StoreLocal { off=-133, value=v2121, kind=I64 }   -> -
     v2123 BinopI { op=add, lhs=v2119, rhs_imm=8 }          -> -
-    v2124 Load { addr=v2119, disp=8, kind=I64, volatile, align=8 pc_rel } -> x0
+    v2124 Load { addr=v2119, disp=8, kind=I64, volatile pc_rel } -> x0
     v2125 BinopI { op=add, lhs=v2120, rhs_imm=8 }          -> -
     v2126 StoreLocal { off=-133, disp=8, value=v2124, kind=I64 } -> -
     v2127 Imm(32)                                          -> -

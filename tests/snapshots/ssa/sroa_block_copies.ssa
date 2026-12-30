@@ -426,11 +426,11 @@ fn ent_pc=14 n_params=2 variadic=false locals=2
     v21  Imm(0)                                           -> -
     v22  LocalAddr(-2)                                    -> -
     v23  LoadLocal { off=-2, kind=I64, volatile }         -> x2
-    v24  Store { addr=v1, disp=0, value=v23, kind=I64, align=8 } -> -
+    v24  Store { addr=v1, disp=0, value=v23, kind=I64 }   -> -
     v25  BinopI { op=add, lhs=v6, rhs_imm=8 }             -> -
     v26  LoadLocal { off=-2, disp=8, kind=I64, volatile } -> x2
     v27  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> -
-    v28  Store { addr=v1, disp=8, value=v26, kind=I64, align=8 } -> -
+    v28  Store { addr=v1, disp=8, value=v26, kind=I64 }   -> -
     v29  Imm(0)                                           -> -
     v30  Imm(0)                                           -> -
     v31  Imm(0)                                           -> -

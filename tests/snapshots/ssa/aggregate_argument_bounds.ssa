@@ -258,24 +258,24 @@ fn ent_pc=10 n_params=0 variadic=false locals=3
     v129 Imm(0)                                           -> -
     v130 Imm(0)                                           -> -
     v131 Imm(0)                                           -> -
-    v132 Load { addr=v217, disp=-3, kind=U16, align=1 }   -> x7
+    v132 Load { addr=v217, disp=-3, kind=U16 }            -> x7
     v133 BinopI { op=add, lhs=v17, rhs_imm=2 }            -> -
     v134 Load { addr=v217, disp=-1, kind=U8 }             -> -
     v135 BinopI { op=shl, lhs=v110, rhs_imm=16 }          -> x6
     v136 Binop { op=or, lhs=v132, rhs=v135 }              -> x6
-    v137 Load { addr=v217, disp=-5, kind=U32, align=1 }   -> x2
+    v137 Load { addr=v217, disp=-5, kind=U32 }            -> x2
     v138 BinopI { op=add, lhs=v19, rhs_imm=4 }            -> -
     v139 Load { addr=v217, disp=-1, kind=U8 }             -> -
     v140 BinopI { op=shl, lhs=v110, rhs_imm=32 }          -> x1
     v141 Binop { op=or, lhs=v137, rhs=v140 }              -> x2
-    v142 Load { addr=v217, disp=-6, kind=U32, align=2 }   -> x1
+    v142 Load { addr=v217, disp=-6, kind=U32 }            -> x1
     v143 BinopI { op=add, lhs=v21, rhs_imm=4 }            -> -
     v144 Load { addr=v217, disp=-2, kind=U16 }            -> x8
     v145 BinopI { op=shl, lhs=v144, rhs_imm=32 }          -> x8
     v146 Binop { op=or, lhs=v142, rhs=v145 }              -> x1
-    v147 Load { addr=v217, disp=-7, kind=U32, align=1 }   -> x8
+    v147 Load { addr=v217, disp=-7, kind=U32 }            -> x8
     v148 BinopI { op=add, lhs=v23, rhs_imm=4 }            -> -
-    v149 Load { addr=v217, disp=-3, kind=U16, align=1 }   -> -
+    v149 Load { addr=v217, disp=-3, kind=U16 }            -> -
     v150 BinopI { op=shl, lhs=v132, rhs_imm=32 }          -> x7
     v151 Binop { op=or, lhs=v147, rhs=v150 }              -> x8
     v152 BinopI { op=add, lhs=v23, rhs_imm=6 }            -> -

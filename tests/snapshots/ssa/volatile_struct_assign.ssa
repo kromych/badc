@@ -17,11 +17,11 @@ fn ent_pc=5 n_params=0 variadic=false locals=2
     v11  LocalAddr(-2)                                    -> -
     v12  ImmData(16)                                      -> -
     v13  LoadLocal { off=-2, kind=U32, volatile }         -> x0
-    v14  Store { addr=v12, disp=0, value=v13, kind=I32, align=4 pc_rel } -> -
+    v14  Store { addr=v12, disp=0, value=v13, kind=I32 pc_rel } -> -
     v15  BinopI { op=add, lhs=v1, rhs_imm=4 }             -> -
     v16  LoadLocal { off=-2, disp=4, kind=U32, volatile } -> x1
     v17  BinopI { op=add, lhs=v12, rhs_imm=4 }            -> -
-    v18  Store { addr=v12, disp=4, value=v16, kind=I32, align=4 pc_rel } -> -
+    v18  Store { addr=v12, disp=4, value=v16, kind=I32 pc_rel } -> -
     v19  ImmData(16)                                      -> -
     v20  Extend { value=v13, kind=I32 }                   -> -
     v21  BinopI { op=ne, lhs=v13, rhs_imm=3 }             -> x0 [cmp32]
@@ -68,11 +68,11 @@ fn ent_pc=5 n_params=0 variadic=false locals=2
     v57  Imm(0)                                           -> -
     v58  ImmData(24)                                      -> -
     v59  Imm(5)                                           -> -
-    v60  Store { addr=v58, disp=0, value=v37, kind=I32, volatile, align=4 pc_rel } -> -
+    v60  Store { addr=v58, disp=0, value=v37, kind=I32, volatile pc_rel } -> -
     v61  Imm(0)                                           -> -
     v62  Imm(6)                                           -> -
     v63  BinopI { op=add, lhs=v58, rhs_imm=4 }            -> -
-    v64  Store { addr=v58, disp=4, value=v39, kind=I32, volatile, align=4 pc_rel } -> -
+    v64  Store { addr=v58, disp=4, value=v39, kind=I32, volatile pc_rel } -> -
     v65  ImmData(24)                                      -> -
     v66  Load { addr=v58, disp=0, kind=I32, volatile pc_rel } -> x0
     v67  BinopI { op=ne, lhs=v66, rhs_imm=5 }             -> x0 [cmp32]
@@ -246,10 +246,10 @@ fn ent_pc=5 n_params=0 variadic=false locals=2
     v211 Imm(0)                                           -> x0
     terminator Jmp(b19)
   block 18  start_pc=0
-    v262 Binop { op=add, lhs=v208, rhs=v260 }             -> x7
-    v263 Load { addr=v262, disp=0, kind=U8, align=1 }     -> x7
+    v262 Binop { op=add, lhs=v208, rhs=v260 }             -> -
+    v263 LoadIndexed { base=v208, index=v260, scale=1, kind=U8 } -> x7
     v264 Binop { op=add, lhs=v210, rhs=v260 }             -> x8
-    v265 Store { addr=v264, disp=0, value=v263, kind=I8, volatile, align=1 } -> -
+    v265 Store { addr=v264, disp=0, value=v263, kind=I8, volatile } -> -
     v266 BinopI { op=add, lhs=v260, rhs_imm=1 }           -> x0
     terminator Jmp(b19)
   block 19  start_pc=0
@@ -262,9 +262,9 @@ fn ent_pc=5 n_params=0 variadic=false locals=2
     terminator Jmp(b22)
   block 21  start_pc=0
     v271 Binop { op=add, lhs=v267, rhs=v269 }             -> x6
-    v272 Load { addr=v271, disp=0, kind=U8, volatile, align=1 } -> x6
-    v273 Binop { op=add, lhs=v209, rhs=v269 }             -> x7
-    v274 Store { addr=v273, disp=0, value=v272, kind=I8, align=1 } -> -
+    v272 Load { addr=v271, disp=0, kind=U8, volatile }    -> x6
+    v273 Binop { op=add, lhs=v209, rhs=v269 }             -> -
+    v274 StoreIndexed { base=v209, index=v269, scale=1, value=v272, kind=I8 } -> -
     v275 BinopI { op=add, lhs=v269, rhs_imm=1 }           -> x0
     terminator Jmp(b22)
   block 22  start_pc=0
@@ -279,9 +279,9 @@ fn ent_pc=5 n_params=0 variadic=false locals=2
     terminator Jmp(b25)
   block 24  start_pc=0
     v282 Binop { op=add, lhs=v276, rhs=v280 }             -> x8
-    v283 Load { addr=v282, disp=0, kind=I64, align=8 }    -> x8
+    v283 Load { addr=v282, disp=0, kind=I64 }             -> x8
     v284 Binop { op=add, lhs=v278, rhs=v280 }             -> x9
-    v285 Store { addr=v284, disp=0, value=v283, kind=I64, volatile, align=8 } -> -
+    v285 Store { addr=v284, disp=0, value=v283, kind=I64, volatile } -> -
     v286 BinopI { op=add, lhs=v280, rhs_imm=8 }           -> x0
     terminator Jmp(b25)
   block 25  start_pc=0
@@ -294,9 +294,9 @@ fn ent_pc=5 n_params=0 variadic=false locals=2
     terminator Jmp(b28)
   block 27  start_pc=0
     v291 Binop { op=add, lhs=v287, rhs=v289 }             -> x7
-    v292 Load { addr=v291, disp=0, kind=I64, volatile, align=8 } -> x7
+    v292 Load { addr=v291, disp=0, kind=I64, volatile }   -> x7
     v293 Binop { op=add, lhs=v277, rhs=v289 }             -> x8
-    v294 Store { addr=v293, disp=0, value=v292, kind=I64, align=8 } -> -
+    v294 Store { addr=v293, disp=0, value=v292, kind=I64 } -> -
     v295 BinopI { op=add, lhs=v289, rhs_imm=8 }           -> x0
     terminator Jmp(b28)
   block 28  start_pc=0

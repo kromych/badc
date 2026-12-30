@@ -110,8 +110,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	leaq	<rip>, %rsi # <addr>
                	xorl	%eax, %eax
-               	leaq	(%rdx,%rax), %rdi
-               	movzbq	(%rdi), %rdi
+               	movzbq	(%rdx,%rax), %rdi
                	leaq	(%rsi,%rax), %r8
                	movb	%dil, (%r8)
                	incq	%rax
@@ -121,8 +120,7 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	leaq	(%rdx,%rax), %rsi
                	movzbq	(%rsi), %rsi
-               	leaq	(%rcx,%rax), %rdi
-               	movb	%sil, (%rdi)
+               	movb	%sil, (%rcx,%rax)
                	incq	%rax
                	cmpl	$0x400, %eax            # imm = 0x400
                	jb	<addr>

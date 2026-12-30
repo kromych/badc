@@ -3960,10 +3960,10 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v3276 Imm(0)                                           -> -
     terminator Return(v3257)
   block 402  start_pc=0
-    v3049 Store { addr=v3, disp=0, value=v3013, kind=I64, align=8 pc_rel } -> -
+    v3049 Store { addr=v3, disp=0, value=v3013, kind=I64 pc_rel } -> -
     terminator Jmp(b364)
   block 403  start_pc=0
-    v3015 Store { addr=v3, disp=0, value=v2973, kind=I64, align=8 pc_rel } -> -
+    v3015 Store { addr=v3, disp=0, value=v2973, kind=I64 pc_rel } -> -
     v3016 Imm(0)                                           -> -
     v3017 Imm(0)                                           -> -
     terminator Jmp(b361)
@@ -3978,10 +3978,10 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v2891 Imm(0)                                           -> -
     terminator Jmp(b404)
   block 406  start_pc=0
-    v2863 Store { addr=v3, disp=0, value=v2827, kind=I64, align=8 pc_rel } -> -
+    v2863 Store { addr=v3, disp=0, value=v2827, kind=I64 pc_rel } -> -
     terminator Jmp(b345)
   block 407  start_pc=0
-    v2829 Store { addr=v3, disp=0, value=v2787, kind=I64, align=8 pc_rel } -> -
+    v2829 Store { addr=v3, disp=0, value=v2787, kind=I64 pc_rel } -> -
     v2830 Imm(0)                                           -> -
     v2831 Imm(0)                                           -> -
     terminator Jmp(b342)
@@ -3996,10 +3996,10 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v2705 Imm(0)                                           -> -
     terminator Jmp(b408)
   block 410  start_pc=0
-    v2677 Store { addr=v3, disp=0, value=v2641, kind=I64, align=8 pc_rel } -> -
+    v2677 Store { addr=v3, disp=0, value=v2641, kind=I64 pc_rel } -> -
     terminator Jmp(b326)
   block 411  start_pc=0
-    v2643 Store { addr=v3, disp=0, value=v2601, kind=I64, align=8 pc_rel } -> -
+    v2643 Store { addr=v3, disp=0, value=v2601, kind=I64 pc_rel } -> -
     v2644 Imm(0)                                           -> -
     v2645 Imm(0)                                           -> -
     terminator Jmp(b323)
@@ -4014,10 +4014,10 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v2519 Imm(0)                                           -> -
     terminator Jmp(b412)
   block 414  start_pc=0
-    v2491 Store { addr=v3, disp=0, value=v2455, kind=I64, align=8 pc_rel } -> -
+    v2491 Store { addr=v3, disp=0, value=v2455, kind=I64 pc_rel } -> -
     terminator Jmp(b307)
   block 415  start_pc=0
-    v2457 Store { addr=v3, disp=0, value=v2415, kind=I64, align=8 pc_rel } -> -
+    v2457 Store { addr=v3, disp=0, value=v2415, kind=I64 pc_rel } -> -
     v2458 Imm(0)                                           -> -
     v2459 Imm(0)                                           -> -
     terminator Jmp(b304)
@@ -4032,10 +4032,10 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v2333 Imm(0)                                           -> -
     terminator Jmp(b416)
   block 418  start_pc=0
-    v2305 Store { addr=v3, disp=0, value=v2269, kind=I64, align=8 pc_rel } -> -
+    v2305 Store { addr=v3, disp=0, value=v2269, kind=I64 pc_rel } -> -
     terminator Jmp(b288)
   block 419  start_pc=0
-    v2271 Store { addr=v3, disp=0, value=v2229, kind=I64, align=8 pc_rel } -> -
+    v2271 Store { addr=v3, disp=0, value=v2229, kind=I64 pc_rel } -> -
     v2272 Imm(0)                                           -> -
     v2273 Imm(0)                                           -> -
     terminator Jmp(b285)
@@ -4050,10 +4050,10 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v2147 Imm(0)                                           -> -
     terminator Jmp(b420)
   block 422  start_pc=0
-    v2119 Store { addr=v3, disp=0, value=v2083, kind=I64, align=8 pc_rel } -> -
+    v2119 Store { addr=v3, disp=0, value=v2083, kind=I64 pc_rel } -> -
     terminator Jmp(b269)
   block 423  start_pc=0
-    v2085 Store { addr=v3, disp=0, value=v2043, kind=I64, align=8 pc_rel } -> -
+    v2085 Store { addr=v3, disp=0, value=v2043, kind=I64 pc_rel } -> -
     v2086 Imm(0)                                           -> -
     v2087 Imm(0)                                           -> -
     terminator Jmp(b266)
@@ -4068,10 +4068,10 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v1961 Imm(0)                                           -> -
     terminator Jmp(b424)
   block 426  start_pc=0
-    v1933 Store { addr=v3, disp=0, value=v1897, kind=I64, align=8 pc_rel } -> -
+    v1933 Store { addr=v3, disp=0, value=v1897, kind=I64 pc_rel } -> -
     terminator Jmp(b250)
   block 427  start_pc=0
-    v1899 Store { addr=v3, disp=0, value=v1857, kind=I64, align=8 pc_rel } -> -
+    v1899 Store { addr=v3, disp=0, value=v1857, kind=I64 pc_rel } -> -
     v1900 Imm(0)                                           -> -
     v1901 Imm(0)                                           -> -
     terminator Jmp(b247)
@@ -4477,7 +4477,7 @@ fn ent_pc=9 n_params=0 variadic=false locals=0
     v274 Imm(144)                                         -> -
     terminator Jmp(b3)
   block 58  start_pc=0
-    v266 Store { addr=v3, disp=0, value=v263, kind=I8, align=1 pc_rel } -> -
+    v266 Store { addr=v3, disp=0, value=v263, kind=I8 pc_rel } -> -
     v267 ImmData(48)                                      -> -
     v268 Load { addr=v4, disp=0, kind=I8 pc_rel }         -> x9
     v269 BinopI { op=eq, lhs=v268, rhs_imm=-3 }           -> x9 [cmp32]
@@ -5068,7 +5068,7 @@ fn ent_pc=9 n_params=0 variadic=false locals=0
     v676 Imm(145)                                         -> -
     terminator Jmp(b97)
   block 151  start_pc=0
-    v668 Store { addr=v405, disp=0, value=v666, kind=I8, align=1 pc_rel } -> -
+    v668 Store { addr=v405, disp=0, value=v666, kind=I8 pc_rel } -> -
     v669 ImmData(50)                                      -> -
     v670 Load { addr=v406, disp=0, kind=U8 pc_rel }       -> x9
     v671 BinopI { op=eq, lhs=v670, rhs_imm=250 }          -> x9 [cmp32]
@@ -5661,7 +5661,7 @@ fn ent_pc=9 n_params=0 variadic=false locals=0
     v1085 Imm(146)                                         -> -
     terminator Jmp(b190)
   block 244  start_pc=0
-    v1077 Store { addr=v807, disp=0, value=v1074, kind=I16, align=2 pc_rel } -> -
+    v1077 Store { addr=v807, disp=0, value=v1074, kind=I16 pc_rel } -> -
     v1078 ImmData(52)                                      -> -
     v1079 Load { addr=v808, disp=0, kind=I16 pc_rel }      -> x9
     v1080 BinopI { op=eq, lhs=v1079, rhs_imm=-300 }        -> x9 [cmp32]
@@ -6844,7 +6844,7 @@ fn ent_pc=9 n_params=0 variadic=false locals=0
     v1901 Imm(142)                                         -> -
     terminator Jmp(b376)
   block 430  start_pc=0
-    v1893 Store { addr=v1623, disp=0, value=v1890, kind=I32, align=4 pc_rel } -> -
+    v1893 Store { addr=v1623, disp=0, value=v1890, kind=I32 pc_rel } -> -
     v1894 ImmData(20)                                      -> -
     v1895 Load { addr=v1624, disp=0, kind=I32 pc_rel }     -> x9
     v1896 BinopI { op=eq, lhs=v1895, rhs_imm=-70000 }      -> x9 [cmp32]
@@ -8561,10 +8561,10 @@ fn ent_pc=9 n_params=0 variadic=false locals=0
     v2844 Imm(0)                                           -> -
     terminator Jmp(b655)
   block 703  start_pc=0
-    v2699 Store { addr=v2459, disp=0, value=v2697, kind=I64, align=8 pc_rel } -> -
+    v2699 Store { addr=v2459, disp=0, value=v2697, kind=I64 pc_rel } -> -
     terminator Jmp(b616)
   block 704  start_pc=0
-    v2681 Store { addr=v2459, disp=0, value=v2679, kind=I64, align=8 pc_rel } -> -
+    v2681 Store { addr=v2459, disp=0, value=v2679, kind=I64 pc_rel } -> -
     terminator Jmp(b613)
   block 705  start_pc=0
     v2651 Imm(149)                                         -> -
@@ -8572,43 +8572,43 @@ fn ent_pc=9 n_params=0 variadic=false locals=0
   block 706  start_pc=0
     terminator Jmp(b4)
   block 707  start_pc=0
-    v2300 Store { addr=v2032, disp=0, value=v2298, kind=I32, align=4 pc_rel } -> -
+    v2300 Store { addr=v2032, disp=0, value=v2298, kind=I32 pc_rel } -> -
     terminator Jmp(b522)
   block 708  start_pc=0
-    v2282 Store { addr=v2032, disp=0, value=v2280, kind=I32, align=4 pc_rel } -> -
+    v2282 Store { addr=v2032, disp=0, value=v2280, kind=I32 pc_rel } -> -
     terminator Jmp(b519)
   block 709  start_pc=0
     v2250 Imm(148)                                         -> -
     terminator Jmp(b469)
   block 710  start_pc=0
-    v1874 Store { addr=v1623, disp=0, value=v1871, kind=I32, align=4 pc_rel } -> -
+    v1874 Store { addr=v1623, disp=0, value=v1871, kind=I32 pc_rel } -> -
     terminator Jmp(b426)
   block 711  start_pc=0
     v1841 Imm(142)                                         -> -
     terminator Jmp(b376)
   block 712  start_pc=0
-    v1484 Store { addr=v1216, disp=0, value=v1482, kind=I16, align=2 pc_rel } -> -
+    v1484 Store { addr=v1216, disp=0, value=v1482, kind=I16 pc_rel } -> -
     terminator Jmp(b336)
   block 713  start_pc=0
-    v1466 Store { addr=v1216, disp=0, value=v1464, kind=I16, align=2 pc_rel } -> -
+    v1466 Store { addr=v1216, disp=0, value=v1464, kind=I16 pc_rel } -> -
     terminator Jmp(b333)
   block 714  start_pc=0
     v1434 Imm(147)                                         -> -
     terminator Jmp(b283)
   block 715  start_pc=0
-    v1058 Store { addr=v807, disp=0, value=v1055, kind=I16, align=2 pc_rel } -> -
+    v1058 Store { addr=v807, disp=0, value=v1055, kind=I16 pc_rel } -> -
     terminator Jmp(b240)
   block 716  start_pc=0
     v1025 Imm(146)                                         -> -
     terminator Jmp(b190)
   block 717  start_pc=0
-    v650 Store { addr=v405, disp=0, value=v648, kind=I8, align=1 pc_rel } -> -
+    v650 Store { addr=v405, disp=0, value=v648, kind=I8 pc_rel } -> -
     terminator Jmp(b147)
   block 718  start_pc=0
     v618 Imm(145)                                         -> -
     terminator Jmp(b97)
   block 719  start_pc=0
-    v247 Store { addr=v3, disp=0, value=v244, kind=I8, align=1 pc_rel } -> -
+    v247 Store { addr=v3, disp=0, value=v244, kind=I8 pc_rel } -> -
     terminator Jmp(b54)
   block 720  start_pc=0
     v214 Imm(144)                                         -> -

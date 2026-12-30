@@ -113,8 +113,7 @@ Disassembly of section .text:
                	adrp	x3, <page>
                	add	x3, x3, <lo12>
                	mov	x0, #0x0                // =0
-               	add	x4, x2, x0
-               	ldrb	w4, [x4]
+               	ldrb	w4, [x2, x0]
                	add	x5, x3, x0
                	strb	w4, [x5]
                	add	x0, x0, #0x1
@@ -125,8 +124,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	add	x3, x2, x0
                	ldrb	w3, [x3]
-               	add	x4, x1, x0
-               	strb	w3, [x4]
+               	strb	w3, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x400
                	b.lo	<addr>

@@ -79,7 +79,7 @@ class Program:
 
     @property
     def text(self) -> str:
-        main = ["pub export fn main() c_int {", *self.calls, "return 0; }"]
+        main = ["pub export fn main() c_int { @setEvalBranchQuota(100000);", *self.calls, "return 0; }"]
         return "\n".join([PRINT + self.head, *self.items, *main, ""])
 
     def of(self, kept: list[int]) -> Program:
@@ -2284,7 +2284,7 @@ class Formats:
         body = f'{" ".join(decls)} return std.fmt.bufPrint(out, "{fmt}", .{{ {run} }}) catch "(long)";'
         constant = ", ".join(named(k, v) for k, v in enumerate(known))
         call = f"say({i}, t{i}(&buf));"
-        if r.random() < 0.3:
+        if r.random() < 0.3 and "B" not in fmt:  # Zig 0.17.1's library rejects small sizes at comptime.
             body = f'_ = out; return std.fmt.comptimePrint("{fmt}", .{{ {constant} }});'
         return f"fn t{i}(out: []u8) []const u8 {{ {body} }}", call
 

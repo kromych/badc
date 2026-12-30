@@ -7387,6 +7387,149 @@ def packed(rnd: random.Random) -> Program:
     return Parts(PACKED, items, [f'println!("{name}"); {name}(black_box(2));' for name in names], is_strict=True)
 
 
+REPEATS = """use std::cell::Cell;
+use std::hint::black_box;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+static STATE: AtomicU64 = AtomicU64::new(1);
+static FIXED: [u64; 16] = [2, 7, 1, 8, 2, 8, 1, 8, 2, 8, 4, 5, 9, 0, 4, 5];
+struct Mark<'a>(&'a Cell<u64>, u64);
+impl Drop for Mark<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().wrapping_mul(3).wrapping_add(self.1));
+    }
+}
+"""
+
+
+@topic("repeats")
+def repeats(rnd: random.Random) -> Program:
+    """functions that are called again with equal arguments and only give a value, or on one path
+    also print, write, read what changes, or panic; recursions whose calls overlap; callers with
+    values to drop, and a destructor that makes the call again that has panicked"""
+    integers = ["i8", "u8", "i16", "i32", "u32", "i64", "u64"]
+    signatures = [(rnd.choice([*integers, "f64"]), rnd.choice(["i32", "i64", "i16", "u32"]), rnd.choice(integers))
+                  for _ in range(rnd.randrange(4, 8))]
+    again = len(signatures) - 1
+
+    def value(k: int, d: str, x: str) -> str:
+        return f"(f{k}(({d}) as {signatures[k][1]}, ({x}) as {signatures[k][2]}) as u64)"
+
+    def special(k: int) -> str:
+        """What makes a call more than its value, or only looks as if it did."""
+        def test() -> str:
+            return rnd.choice(["x as u64 & 1 == 1", "d as i64 & 1 == 0", "x as u64 & 7 == 3", "d == 2"])
+
+        effects = [f"if {test()} {{ STATE.fetch_add(x as u64, Relaxed); }}", f'if {test()} {{ print!("p{k} "); }}',
+                   f'if {test()} && x as u64 & 48 == 32 {{ panic!("{k} {{}}", d); }}',
+                   f'assert!(x as u64 & 63 != {rnd.choice([3, 35, 40])} || d != 1, "of {k}");',
+                   f"if {test()} {{ r ^= unsafe {{ std::ptr::read_volatile(&FIXED[2]) }}; }}"]
+        others = [f"if {test()} {{ r = r.wrapping_add(STATE.load(Relaxed)); }}", f"r = r.wrapping_add(FIXED[(x as usize).wrapping_add({k}) & 15]);",
+                  "{ let mut own = [x as u64, d as u64, 1, 0]; own[x as usize & 3] ^= 5; r = r.wrapping_add(own[(x as usize & 7) >> 1]); }",
+                  "for i in 0..(x as u64 & 3) { r = r.wrapping_mul(3).wrapping_add(i); }",
+                  f"r = r.wrapping_add((x as i64).wrapping_div(d as i64 | {rnd.choice([1, 3, 9])}) as u64);",
+                  "r = r.wrapping_add(Some(x as u64).filter(|v| v & 1 == 0).map_or(3, |v| v & 15));"]
+        if k == again:
+            return f"    {rnd.choice(effects[2:4])}\n"
+        if rnd.random() < 0.5:
+            return ""
+        taken = rnd.sample(others, rnd.choice([0, 1, 1, 2]))
+        if rnd.random() < 0.6:
+            taken.insert(rnd.randrange(len(taken) + 1), rnd.choice(effects))
+        return "".join(f"    {text}\n" for text in taken)
+
+    def function(k: int) -> str:
+        result, first, second = signatures[k]
+        steps = rnd.choices([(1, 0), (2, 0), (1, 1), (2, 1), (3, 0), (1, -1)], [4, 4, 2, 2, 1, 1], k=rnd.choice([1, 2, 2, 2, 3]))
+
+        def kept(x: str) -> str:
+            return x if rnd.random() < 0.85 else f"({x}) as {rnd.choice(['u8', 'i8', 'i16', 'u32'])} as {second}"
+
+        numbers = [kept(f"x.wrapping_add({add})" if add > 0 else "x.wrapping_sub(1)" if add else "x") for _, add in steps]
+        calls = [f"(f{k}(d.wrapping_sub({by}), {x}) as u64)" for (by, _), x in zip(steps, numbers)]
+        if k and rnd.random() < 0.4:
+            calls.insert(rnd.randrange(len(calls) + 1), value(rnd.randrange(k), str(rnd.randrange(3)), "x"))
+        total = "r"
+        for call in calls:
+            by = rnd.choice(["", "", ".wrapping_mul(3)"])
+            total = f"{total}.{rnd.choice(['wrapping_add', 'wrapping_add', 'wrapping_sub'])}({call}{by})"
+        last, end = rnd.randrange(3), rnd.choice(["r ^ x as u64", "r.wrapping_add(d as u64)", "r", "r.wrapping_add(1)"])
+        a, b = (f"(({text}) & 0xfffffff) as f64" if result == "f64" else f"({text}) as {result}" for text in (end, total))
+        head = f"{rnd.choice(['', '#[inline(never)] '])}fn f{k}(d: {first}, x: {second}) -> {result} {{\n    let mut r = {rnd.randrange(9)}u64;\n{special(k)}"
+        shape = rnd.randrange(3)
+        if shape == 0:
+            return head + f"    if (d as i32) <= {last} {{ return {a}; }}\n    {b}\n}}\n"
+        if shape == 1:
+            return head + f"    if (d as i32) <= {last} {{ {a} }} else {{ {b} }}\n}}\n"
+        return head + f"    match d as i32 {{\n        i32::MIN..={last} => {a},\n        n if n % 2 == 0 => {b},\n        _ => r.wrapping_add({calls[0]}) as {result},\n    }}\n}}\n"
+
+    def user(j: int) -> str:
+        """Calls that are equal or nearly, on ways that lead from one to the other or do not."""
+        k = rnd.randrange(len(signatures))
+
+        def call() -> str:
+            return value(k, *rnd.choice([("d", "x")] * 4 + [("d + 0", "x"), ("d", "x ^ 1"), ("d - 1", "x"), ("d", "x ^ 256"), ("d", "x ^ (1 << 32)")]))
+
+        def between() -> str:
+            return rnd.choice(["", "", "", "STATE.fetch_add(1, Relaxed); ", "cell.set(cell.get() ^ r); ", "let _mark = Mark(cell, r); "])
+
+        lines = [f"r = r.wrapping_add({value(k, 'd', 'x')});"]
+        for _ in range(rnd.randrange(1, 4)):
+            what = f"{between()}r = r.wrapping_mul(5).wrapping_add({call()});"
+            lines.append(rnd.choice([what, f"if x & {rnd.randrange(1, 8)} != 0 {{ {what} }}", f"for _ in 0..{rnd.randrange(1, 4)} {{ {what} }}",
+                                     f"if x % 3 != 0 {{ {what} }} else {{ {between()}r ^= {call()}; }}"]))
+        if rnd.random() < 0.3:
+            lines[0] = f"if x & 2 != 0 {{ {lines[0]} }}"
+        if rnd.random() < 0.4:
+            lines.insert(rnd.randrange(len(lines)), f"let _mark = Mark(cell, {j});")
+        body = "".join(f"    {line}\n" for line in lines)
+        return f"#[inline(never)]\nfn u{j}(d: i64, x: u64, cell: &Cell<u64>) -> u64 {{\n    let mut r = 0u64;\n{body}    r.wrapping_add(STATE.load(Relaxed))\n}}\n"
+
+    users = range(rnd.randrange(2, 5))
+    runs = "".join(f"            show(catch_unwind(AssertUnwindSafe(|| u{j}(black_box(d), black_box(x), &cell))));\n" for j in users)
+    return Whole(REPEATS + "".join(function(k) for k in range(len(signatures))) + "".join(user(j) for j in users) + f"""
+struct Again(i64, u64);
+impl Drop for Again {{
+    fn drop(&mut self) {{
+        println!("again");
+        println!("again {{}}", {value(again, "self.0", "self.1")});
+    }}
+}}
+#[inline(never)]
+fn end(d: i64, x: u64) -> u64 {{
+    let _again = Again(d, x);
+    {value(again, "d", "x")}
+}}
+fn show(r: std::thread::Result<u64>) {{
+    match r {{
+        Ok(v) => print!("{{v}} "),
+        Err(e) => print!("({{}}) ", e.downcast_ref::<String>().map_or("text", |s| s.as_str())),
+    }}
+}}
+fn main() {{
+    std::panic::set_hook(Box::new(|_| ()));
+    let cell = Cell::new(0);
+    for x in [0u64, 1, 2, 3, 35, 100, 200, 4294967295, 1234567890123] {{
+        for d in 0..9i64 {{
+{runs}            println!("{{}} {{}}", cell.get(), STATE.load(Relaxed));
+        }}
+    }}
+    static PANICS: AtomicU64 = AtomicU64::new(0);
+    std::panic::set_hook(Box::new(|_| {{
+        if PANICS.fetch_add(1, Relaxed) == 1 {{
+            println!("twice");
+            std::process::exit(0);
+        }}
+    }}));
+    for x in [0u64, 3, 35, 40] {{
+        for d in 1..5i64 {{
+            println!("{{}}", end(black_box(d), black_box(x)));
+        }}
+    }}
+}}
+""")
+
+
 def described() -> str:
     lines = []
     for name, topic in TOPICS.items():

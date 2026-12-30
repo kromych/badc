@@ -14,6 +14,7 @@ pub(crate) mod constfold_branch;
 pub(crate) mod copy_elide;
 pub(crate) mod cse;
 pub(crate) mod dead_slot_stores;
+pub(crate) mod determined;
 pub(crate) mod divmod_const;
 pub(crate) mod divmod_pair;
 pub(crate) mod double_words;

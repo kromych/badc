@@ -1439,7 +1439,8 @@ pub(crate) static O: &[Pass] = &[
         when: always,
         run: |cx, funcs| {
             let caps = super::pressure::Limits::new(cx.target, cx.native.fixed_regs);
-            passes::cse::run(funcs, caps);
+            let determined = passes::determined::Determined::of(funcs, cx.program);
+            passes::cse::run(funcs, caps, &determined);
         },
     },
     // Fold a frame address into each access through it at a constant

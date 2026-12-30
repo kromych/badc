@@ -110,30 +110,7 @@ pub(crate) struct ConstData<'a> {
 
 impl<'a> ConstData<'a> {
     pub(crate) fn build(program: &'a Program) -> Self {
-        let mut intervals: Vec<(i64, i64)> = program
-            .symbols
-            .iter()
-            .filter(|s| {
-                s.class == SymbolClass::Glo as i64
-                    && s.storage_is_const
-                    && s.has_initializer
-                    && s.defined_here
-                    && s.reserved_data_bytes > 0
-                    // A thread-local object's bytes live in `tls_data`;
-                    // `val` would index the wrong image here.
-                    && !s.is_thread_local
-                    // A strong definition elsewhere replaces a weak one at
-                    // link time, so this image is not necessarily the
-                    // object's value.
-                    && !s.is_weak
-            })
-            .map(|s| (s.val, s.val + s.reserved_data_bytes))
-            .collect();
-        // Anonymous immutable data: string literals (C99 6.4.5p6),
-        // `__func__` arrays, and staged local-initializer templates.
-        // Nothing can write them; their image is their value.
-        intervals.extend(program.const_data_ranges.iter().copied());
-        let intervals = disjoint(intervals);
+        let intervals = constant_ranges(program);
         let data_len = program.image_len() as i64;
         // A data symbol's address by link name, as the walker resolves a
         // reference: this unit's definition, else the extern declaration.
@@ -301,6 +278,34 @@ impl<'a> ConstData<'a> {
         };
         Some((half(off + 8)? << 64 | half(off)?).to_le_bytes())
     }
+}
+
+/// The bytes of the data image that nothing writes, as ranges, ascending and disjoint.
+pub(crate) fn constant_ranges(program: &Program) -> Vec<(i64, i64)> {
+    let mut intervals: Vec<(i64, i64)> = program
+        .symbols
+        .iter()
+        .filter(|s| {
+            s.class == SymbolClass::Glo as i64
+                && s.storage_is_const
+                && s.has_initializer
+                && s.defined_here
+                && s.reserved_data_bytes > 0
+                // A thread-local object's bytes live in `tls_data`;
+                // `val` would index the wrong image here.
+                && !s.is_thread_local
+                // A strong definition elsewhere replaces a weak one at
+                // link time, so this image is not necessarily the
+                // object's value.
+                && !s.is_weak
+        })
+        .map(|s| (s.val, s.val + s.reserved_data_bytes))
+        .collect();
+    // Anonymous immutable data: string literals (C99 6.4.5p6),
+    // `__func__` arrays, and staged local-initializer templates.
+    // Nothing can write them; their image is their value.
+    intervals.extend(program.const_data_ranges.iter().copied());
+    disjoint(intervals)
 }
 
 /// `ranges` ascending, with overlapping ones merged; adjacent ones stay

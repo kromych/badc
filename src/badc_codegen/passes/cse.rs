@@ -34,6 +34,9 @@
 //! duplicate -- for a recomputation it removes once. Only a duplicate
 //! that runs per iteration repays that.
 //!
+//! A call whose arguments determine its value (`determined`) goes wherever
+//! an equal one is ahead of it: keeping the value costs less than a call.
+//!
 //! Not numbered: values with no consumers, comparisons a branch consumes
 //! alone (a second use costs them the flag-branch fusion), memory reads
 //! (no aliasing analysis here), and phis.
@@ -41,6 +44,7 @@
 //! Determinism: a fixed dominator-tree DFS fills the leader map and a
 //! tape-order rewrite consumes it, so no hash order reaches the output.
 
+use super::determined::Determined;
 use crate::badc_codegen::ir::{
     BinOp, BitCountOp, Block, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, Marks, NO_VALUE,
     Terminator, ValueId, VecBits, is_comparison_op,
@@ -88,6 +92,9 @@ pub(crate) enum Key {
     VecSplat(ValueId, u8, u8),
     VecConst(VecBits, u8),
     PureAsm(u32, [ValueId; 4], u8, Marks),
+    /// The entry of the callee and the arguments, by their low words where
+    /// the callee reads no more.
+    Call(u32, [ValueId; 4], u8),
 }
 
 /// What a function's keys read besides each instruction and its marks.
@@ -99,10 +106,12 @@ pub(crate) struct KeyInputs {
     bare: Vec<(ValueId, bool)>,
     /// Interned pure-inline-asm descriptor id for eligible `Inst::InlineAsm`.
     pure_asm: HashMap<ValueId, u32>,
+    /// The entries of the callees whose arguments determine the value.
+    calls: HashMap<ValueId, usize>,
 }
 
 impl KeyInputs {
-    pub(crate) fn new(func: &FunctionSsa) -> Self {
+    pub(crate) fn new(func: &FunctionSsa, calls: Vec<(ValueId, usize)>) -> Self {
         let bound = (func.extern_imm_data_refs.iter())
             .chain(&func.extern_imm_code_refs)
             .chain(&func.extern_tls_refs)
@@ -158,6 +167,7 @@ impl KeyInputs {
             bound,
             bare,
             pure_asm,
+            calls: calls.into_iter().collect(),
         }
     }
 
@@ -183,18 +193,39 @@ impl KeyInputs {
                 func.marks(v),
             ));
         }
+        if let Inst::Call { call, .. } = inst {
+            let entry = *self.calls.get(&v)?;
+            let mut args = [NO_VALUE; 4];
+            for (i, (slot, &arg)) in args.iter_mut().zip(&call.args).enumerate() {
+                let leader = resolve_vn(leaders, arg);
+                *slot = match self.bare.get(leader as usize) {
+                    Some(&(low, _)) if call.low_word_args >> i & 1 != 0 => low,
+                    _ => leader,
+                };
+            }
+            let is_whole = call.args.len() <= args.len();
+            return is_whole.then_some(Key::Call(entry as u32, args, call.args.len() as u8));
+        }
         key_of(inst, leaders, func.marks(v), sym, &self.bare)
+    }
+
+    fn is_numbered(&self, func: &FunctionSsa, v: ValueId) -> bool {
+        func.is_pure(&func.insts[v as usize]) || self.calls.contains_key(&v)
     }
 }
 
-pub(crate) fn run(funcs: &mut [FunctionSsa], limits: crate::badc_codegen::ssa::pressure::Limits) {
+pub(crate) fn run(
+    funcs: &mut [FunctionSsa],
+    limits: crate::badc_codegen::ssa::pressure::Limits,
+    determined: &Determined,
+) {
     // A value extended across a `__try` region boundary would be read where
     // an exception left it unset.
     crate::badc_codegen::ssa::pool::for_each_mut(funcs, |func| {
         if func.has_seh() {
             return;
         }
-        run_one(func, limits.of(func));
+        run_one(func, limits.of(func), determined.calls(func));
     });
 }
 
@@ -408,6 +439,12 @@ impl Gate<'_> {
         } else {
             GPR
         };
+        if matches!(func.insts[dup as usize], Inst::Call { .. }) {
+            if (self.regions.region_cost(func, lb, b, leader, until)).is_some() {
+                self.regions.charge(bank);
+            }
+            return true;
+        }
         let need = 1 + headroom(&func.insts[dup as usize], saved, self.caps.total[bank]);
         let Some(c) = self.regions.region_cost(func, lb, b, leader, until) else {
             return false;
@@ -661,7 +698,7 @@ impl Readers {
     }
 }
 
-fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
+fn run_one(func: &mut FunctionSsa, caps: BankCapacity, calls: Vec<(ValueId, usize)>) {
     let n = func.insts.len();
     let nb = func.blocks.len();
     if n == 0 || nb == 0 {
@@ -678,7 +715,7 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
     }
     let use_counts = compute_use_counts(func);
     let pinned = branch_pinned(func, &use_counts);
-    let inputs = KeyInputs::new(func);
+    let inputs = KeyInputs::new(func, calls);
 
     let mut inst_block = alloc::vec![NO_BLOCK; n];
     for (bid, block) in func.blocks.iter().enumerate() {
@@ -715,14 +752,21 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
                     // Nothing reads it, or its branch consumes it alone; or,
                     // under `FENV_ACCESS` on, it reads a control mode a call in
                     // between may set.
-                    if use_counts[i] == 0 || pinned[i] || !func.is_pure(&func.insts[i]) {
+                    if use_counts[i] == 0 || pinned[i] || !inputs.is_numbered(func, idx) {
                         continue;
                     }
                     let Some(key) = inputs.key(func, idx, &vn) else {
                         continue;
                     };
-                    let held = map.insert(key, idx);
-                    undo.push((key, held));
+                    // The block of a call with a cleanup is also ahead of the
+                    // cleanup, where the call has given no value.
+                    let held = if super::invokes::cleans_up(&func.insts[i]) {
+                        map.get(&key).copied()
+                    } else {
+                        let held = map.insert(key, idx);
+                        undo.push((key, held));
+                        held
+                    };
                     if let Some(leader) = held.filter(|&l| l < idx) {
                         ahead[i] = leader;
                         repeated.push(idx);
@@ -815,21 +859,35 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
     }
     follow_redirects(&mut redirect);
     func.map_operands(|v| redirect.get(v as usize).copied().flatten().unwrap_or(v));
-    for (i, r) in redirect.iter().enumerate() {
-        if r.is_some() && matches!(func.insts[i], Inst::InlineAsm { .. }) {
-            func.insts[i] = Inst::Undef;
+    let mut drops_calls = false;
+    let merged = redirect.iter().enumerate().filter(|(_, r)| r.is_some());
+    for (i, _) in merged {
+        match func.insts[i] {
+            Inst::InlineAsm { .. } => func.insts[i] = Inst::Undef,
+            Inst::Call { .. } => {
+                func.blank(i);
+                drops_calls = true;
+            }
+            _ => {}
         }
+    }
+    if drops_calls {
+        super::invokes::run_one(func);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BankCapacity, run_one};
+    use super::BankCapacity;
     use crate::badc_codegen::ir::CallOperands;
     use crate::badc_codegen::ir::{
         BinOp, Block, FpCastKind, FunctionSsa, Inst, Terminator, ValueId,
     };
     use alloc::vec::Vec;
+
+    fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
+        super::run_one(func, caps, Vec::new());
+    }
 
     fn fresh(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         FunctionSsa {

@@ -89,6 +89,9 @@ The generators:
   arms          functions of every scalar type whose arms end in calls of one
                 another and of themselves, converted, added to, or behind other
                 calls, and that have one `return`
+  repeats       functions that are called again with equal arguments and only give a
+                value, or on one path also write, print, read what changes, or
+                leave by `longjmp`; recursions whose calls overlap
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -2975,6 +2978,105 @@ def gen_arms(rnd):
     return Case({"main.c": src + '        printf("%llu\\n", steps);\n    }\n    return 0;\n}\n'})
 
 
+# --- repeats -----------------------------------------------------------------
+
+REPEATS = """#include <setjmp.h>
+#include <stdio.h>
+typedef unsigned long long U;
+static U state = 1, table[8] = { 3, 1, 4, 1, 5, 9, 2, 6 };
+static volatile U seen = 2;
+static const U fixed[16] = { 2, 7, 1, 8, 2, 8, 1, 8, 2, 8, 4, 5, 9, 0, 4, 5 };
+static jmp_buf out;
+"""
+
+
+def gen_repeats(rnd):
+    integers = ["signed char", "unsigned char", "short", "int", "unsigned", "long long", "U"]
+    # Per function: its result, and the types of its two numbers. The first one ends a recursion.
+    signatures = [(rnd.choice([*integers, "double"]), rnd.choice(["int", "long long", "short", "unsigned"]), rnd.choice(integers))
+                  for _ in range(rnd.randrange(3, 7))]
+    reads_pointer = [rnd.random() < 0.2 for _ in signatures]
+    is_quiet = []
+
+    def value(k, d, x):
+        """The result of a call as a U."""
+        return f"(U)(long long)f{k}({d}, {x}{', at' if reads_pointer[k] else ''})"
+
+    def special(k):
+        """What makes a call more than its value, or only looks as if it did."""
+        test = lambda: rnd.choice(["x & 1", "d & 1", "(x & 7) == 3", "d == 2"])
+        effects = [f"if ({test()}) state += x;", f"if ({test()}) seen = x;", f'if ({test()}) printf("p{k} ");',
+                   f"if ({test()} && (x & 48) == 32) {{ table[0] = {k}; longjmp(out, 1); }}", f"if ({test()}) r ^= seen;"]
+        others = [f"if ({test()}) r += state;", f"if ({test()}) r += table[x & 7];", f"r += fixed[(x + {k}) & 15];",
+                  "{ U own[4] = { x, d }; own[x & 3] += 5; r += own[(x + 1) & 3]; }", "for (U i = 0; i < (x & 3); i++) r = r * 3 + i;",
+                  f"r += x / (d | {rnd.choice([1, 3, 9])});", "r += *at;" if reads_pointer[k] else "r += 9;"]
+        is_plain = rnd.random() < 0.5
+        taken = [] if is_plain else rnd.sample(others, rnd.choice([0, 1, 1, 2]))
+        is_quiet.append(is_plain or rnd.random() < 0.6)
+        if not is_quiet[k]:
+            taken.insert(rnd.randrange(len(taken) + 1), rnd.choice(effects))
+        return "".join(f"    {text}\n" for text in taken)
+
+    def body(k):
+        text = f"    U r = {rnd.randrange(9)};\n" + special(k)
+        steps = rnd.choices([(1, 0), (2, 0), (1, 1), (2, 1), (3, 0), (1, -1)], [4, 4, 2, 2, 1, 1], k=rnd.choice([1, 2, 2, 2, 2, 3]))
+        kept = lambda x: x if rnd.random() < 0.85 else f"({rnd.choice(['unsigned char', 'signed char', 'short', 'unsigned'])})({x})"
+        calls = [value(k, f"d - {by}", kept(f"x + {add}" if add else "x")) for by, add in steps]
+        callees = [j for j in range(k) if reads_pointer[k] or not reads_pointer[j]]
+        if callees and rnd.random() < 0.4:
+            other = rnd.choice(callees)
+            is_quiet[k] &= is_quiet[other]
+            calls.insert(rnd.randrange(len(calls) + 1), value(other, rnd.randrange(3), rnd.choice(["x", "x + d"])))
+        # The order of the operands of `+` is open, so calls that do more have a statement each.
+        if not is_quiet[k] or rnd.random() < 0.3:
+            made = "".join(f"U t{i} = {call}; " for i, call in enumerate(calls))
+            calls = [f"t{i}" for i in range(len(calls))]
+        else:
+            made = ""
+        sum_ = "r"
+        for call in calls:
+            sum_ += f" {rnd.choice('++^-')} {rnd.choice(['', '', '3 * '])}{call}"
+        last, end = rnd.randrange(3), rnd.choice(["r + x", "r + d", "r", "r + 1"])
+        shape = rnd.randrange(4 if not made else 2)
+        if shape == 0:
+            text += f"    if ((int)d <= {last}) return {end};\n    {made}return {sum_};\n"
+        elif shape == 1:
+            text += f"    if ((int)d > {last}) {{ {made}r = {sum_}; }}\n    return r;\n"
+        elif shape == 2:
+            text += f"    return (int)d <= {last} ? {end} : {sum_};\n"
+        else:
+            text += f"    if ((int)d <= {last}) return {end};\n    if (d % 2) return {sum_};\n    return r + {calls[0]} * {rnd.randrange(2, 6)};\n"
+        if signatures[k][0] == "double":
+            text = re.sub(r"return ([^;]*);", lambda m: f"return (double)(({m[1]}) & 0xfffffff);", text)
+        return text
+
+    def user(j):
+        """Calls that are equal or nearly, on ways that lead from one to the other or do not."""
+        k = rnd.randrange(len(signatures))
+        call = lambda: value(k, *rnd.choice([("d", "x")] * 4 + [("d + 0", "x"), ("d", "x + 1"), ("d - 1", "x"), ("d", "x + 256"), ("d", "x + 4294967296")]))
+        between = lambda: rnd.choice(["", "", "", "state++; ", "table[x & 7] ^= 5; ", "at_[0]++; ", "seen = r; "])
+        lines = [f"r += {value(k, 'd', 'x')};"]
+        for _ in range(rnd.randrange(1, 4)):
+            what = f"{between()}r = r * 5 + {call()};"
+            lines.append(rnd.choice([what, f"if (x & {rnd.randrange(1, 8)}) {{ {what} }}", f"for (int i = 0; i < {rnd.randrange(1, 4)}; i++) {{ {what} }}",
+                                     f"if (x % 3) {{ {what} }} else {{ {between()}r ^= {call()}; }}"]))
+        if rnd.random() < 0.3:
+            lines[0] = f"if (x & 2) {lines[0]}"
+        return (f"__attribute__((noinline)) U u{j}(int d, U x) {{\n    U r = 0, at_[1] = {{ x * 3 }};\n    const U *at = at_;\n    (void)at;\n"
+                + "".join(f"    {line}\n" for line in lines) + "    return r + state;\n}\n")
+
+    heads = [f"static {rnd.choice(['', '', '__attribute__((noinline)) '])}{result} f{k}({first} d, {second} x{', const U *at' if reads_pointer[k] else ''})"
+             for k, (result, first, second) in enumerate(signatures)]
+    src = REPEATS + "".join(f"{head};\n" for head in heads) + "".join(f"{head} {{\n{body(k)}}}\n" for k, head in enumerate(heads))
+    users = range(rnd.randrange(2, 5))
+    src += "".join(user(j) for j in users)
+    src += "int main(void) {\n    static volatile U inputs[] = { 0, 1, 2, 3, 35, 100, 200, 4294967295, 1234567890123 };\n"
+    src += "    for (volatile int i = 0; i < 9; i++) for (volatile int d = 0; d < 9; d++) {\n"
+    src += '        if (setjmp(out)) { printf("left by %llu, %llu\\n", table[0], state); continue; }\n'
+    src += "".join(f'        printf("%llu ", u{j}(d, inputs[i]));\n' for j in users)
+    return Case({"main.c": src + '        printf("%llu\\n", state);\n    }\n    return 0;\n}\n'})
+
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -3063,6 +3165,7 @@ GENERATORS = {
     "blocks": gen_blocks,
     "copies": gen_copies,
     "arms": gen_arms,
+    "repeats": gen_repeats,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }

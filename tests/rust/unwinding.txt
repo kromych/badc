@@ -1855,3 +1855,50 @@ Ok(8), noted 9
 Err(6), noted 59
 Ok(5), noted 9
 Err(3), noted 9
+
+== a cleanup does not have the value of the call that panicked
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+static PANICS: AtomicU32 = AtomicU32::new(0);
+
+#[inline(never)]
+fn small(x: usize) -> usize {
+    if x > 3 {
+        panic!("too large");
+    }
+    x * 7 % 5
+}
+
+/// Its destructor makes the call again.
+struct Again(usize);
+impl Drop for Again {
+    fn drop(&mut self) {
+        println!("again");
+        println!("again {}", small(self.0));
+    }
+}
+
+#[inline(never)]
+fn run(x: usize) -> usize {
+    let _again = Again(x);
+    small(x)
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {
+        if PANICS.fetch_add(1, Relaxed) == 1 {
+            println!("a second panic");
+            std::process::exit(0);
+        }
+    }));
+    let one = std::env::args().count();
+    println!("{}", run(one));
+    println!("{}", run(one + 3));
+}
+-- wasm lacks unwinding
+-- prints
+again
+again 2
+2
+again
+a second panic

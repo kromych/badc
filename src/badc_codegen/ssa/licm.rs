@@ -1190,7 +1190,7 @@ fn plan_pure_with(
     // The site whose copy a moved value reads as, for the identity of a
     // later site's operands.
     let mut canon: Vec<ValueId> = (0..func.insts.len() as ValueId).collect();
-    let inputs = crate::badc_codegen::passes::cse::KeyInputs::new(func);
+    let inputs = crate::badc_codegen::passes::cse::KeyInputs::new(func, Vec::new());
     let mut group: HashMap<(ValueId, crate::badc_codegen::passes::cse::Key), usize> =
         HashMap::default();
     let mut out: Vec<PureHoist> = Vec::new();

@@ -7140,7 +7140,7 @@ mod scaling {
         };
         let merge = |f: &mut FunctionSsa| {
             let limits = pressure::Limits::new(Target::LinuxX64, crate::FixedRegs::NONE);
-            cse::run(core::slice::from_mut(f), limits);
+            cse::run(core::slice::from_mut(f), limits, &Default::default());
         };
         let copy_loops = |f: &mut FunctionSsa| unroll::run(core::slice::from_mut(f));
         type Pass<'a> = &'a dyn Fn(&mut FunctionSsa);
@@ -12980,6 +12980,100 @@ long frame(long a, long b) { long t = b; use(&t); return a ? f(b) : t; }\n";
             insns.iter().filter(|i| i.op == 0xE8).count() == calls,
             || format!("x86-64 {name}, {calls} calls: {insns:x?}"),
         );
+    }
+    m.finish();
+}
+
+/// A call is not made again where an equal one has returned on every way to it, if the
+/// arguments determine what the function gives: from its own frame, from data that
+/// nothing writes, and from other such functions. A way that does not return speaks
+/// for nothing. The call is made again if the function has written, printed, or read what
+/// can change, if a word of an argument differs, or if a way leads around the first one.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_call_is_not_made_again_for_the_value_that_it_gave() {
+    const HEAD: &str = "\
+#define OUT static __attribute__((noinline))
+int state, cells[4]; static const int fixed[4] = { 3, 1, 4, 1 };
+int ask(int); void end(int) __attribute__((noreturn));
+OUT int loops(int n) { int r = 0; while (n-- > 0) r = r * 3 + n; return r; }
+OUT int listed(int n) { int r = 1; for (int i = 0; i < n; i++) r = r * 5 + fixed[i & 3]; return r; }
+OUT int own(int n) { int t[8]; for (int i = 0; i < 8; i++) t[i] = i * n; for (int i = 0; i < n; i++) t[i & 7] += t[(i + 3) & 7]; return t[n & 7]; }
+OUT int calls(int n) { int r = 0; for (int i = 0; i < n; i++) r += loops(i) ^ listed(i); return r; }
+OUT int ends(int n) { if (n > 99) { state++; end(n); } return calls(n); }
+OUT int odd(int n);
+OUT int even(int n) { return n > 0 ? odd(n - 1) * 3 + 1 : loops(-n); }
+OUT int odd(int n) { return n > 0 ? even(n - 1) * 5 + 2 : 7; }
+OUT double real(double x, int n) { while (n-- > 0) x = x * x - 1; return x; }
+OUT long wide(long n) { long r = 1; while (n > 1) r += n, n >>= 1; return r; }
+OUT int writes(int n) { int r = loops(n); if (r == 5) state = n; return r; }
+OUT int prints(int n) { int r = loops(n); if (r == 5) ask(n); return r; }
+OUT int reads(int n) { int r = loops(n); return r == 5 ? state : r; }
+OUT int looks(int n) { int r = 0; for (int i = 0; i < n; i++) r += cells[i & 3]; return r; }
+OUT int fresh(int n) { volatile int v = n; int r = loops(n); return r + v; }
+OUT int through(int n) { int r = loops(n); return r + writes(r); }
+__attribute__((weak, noinline)) int weak(int n) { int r = 0; while (n-- > 0) r = r * 7 + n; return r; }
+";
+    let twice = |name: &str| {
+        alloc::format!(
+            "{HEAD}int f(int n) {{ int r = {name}(n); state = r; return r + {name}(n) * 3; }}\n"
+        )
+    };
+    let mut cases: Vec<(String, usize)> = Vec::new();
+    for name in ["loops", "listed", "own", "calls", "ends", "even"] {
+        cases.push((twice(name), 1));
+    }
+    for name in [
+        "writes", "prints", "reads", "looks", "fresh", "through", "weak", "ask",
+    ] {
+        cases.push((twice(name), 2));
+    }
+    for (body, calls) in [
+        (
+            "double f(double x, int n) { return real(x, n) + real(x, n) * 0.5; }",
+            1,
+        ),
+        (
+            "long f(long n, int k) { long r = wide(n + 1); if (k) r += wide(n + 1) * k; return r; }",
+            1,
+        ),
+        (
+            "long f(long n, int k) { long r = wide(n); for (int i = 0; i < k; i++) r = r * 3 + wide(n); return r; }",
+            1,
+        ),
+        (
+            "int f(long n) { return loops((int)n) + loops((unsigned)n) * 3; }",
+            1,
+        ),
+        (
+            "long f(long n) { return wide(n) + wide(n + (1L << 32)) * 3; }",
+            2,
+        ),
+        ("int f(int n) { return loops(n) + loops(n + 1) * 3; }", 2),
+        (
+            "int f(int n, int k) { int r = 1; if (k) r = loops(n); return r + loops(n) * 3; }",
+            2,
+        ),
+        (
+            "int f(int n, int k) { return k ? loops(n) * 3 : loops(n) + 1; }",
+            2,
+        ),
+    ] {
+        cases.push((alloc::format!("{HEAD}{body}\n"), calls));
+    }
+    let mut m = Misses::default();
+    for (src, calls) in &cases {
+        let body = src.lines().last().unwrap_or_default();
+        let ws = a64(src, "f");
+        let is_call = |w: &&u32| **w & 0xFC00_0000 == 0x9400_0000;
+        let made = ws.iter().filter(is_call).count();
+        m.expect(made == *calls, || {
+            format!("aarch64, {made} calls for {calls}: {body}")
+        });
+        let made = x64(src, "f").iter().filter(|i| i.op == 0xE8).count();
+        m.expect(made == *calls, || {
+            format!("x86-64, {made} calls for {calls}: {body}")
+        });
     }
     m.finish();
 }

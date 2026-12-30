@@ -161,8 +161,9 @@ def run_in_job(command: list[str], limit: int, seconds: float) -> int:
     report(status, time.monotonic() - start, peak, why)
     sys.stdout.flush()
     sys.stderr.flush()
-    # The job ends all processes that are left, this one included.
-    os._exit(status & 0xFFFFFFFF if status >= 0 else 1)
+    # The job ends all processes that are left, this one included. A crash is a number above
+    # 2**31, such as 0xC0000005, and `_exit` takes a signed one.
+    os._exit(status - (1 << 32) if status >= 1 << 31 else max(status, 1) if status else 0)
 
 
 def footprint(pid: int) -> int | None:
@@ -259,6 +260,8 @@ def self_test() -> None:
         print("capped.py self-test skipped: no systemd of the user")
         return
     assert status("raise SystemExit(7)") == 7
+    if os.name == "nt":
+        assert status("import os; os._exit(-0x3FFFFFFB)") == 0xC0000005
     child = "import subprocess, sys; sys.exit(subprocess.call([sys.executable, '-c', %r]))"
     large = "import time; data = bytearray(1 << 30); data[::4096] = b'x' * (1 << 18); time.sleep(3)"
     assert status(child % large, "--gib", "2") == 0

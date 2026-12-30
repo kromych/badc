@@ -650,6 +650,16 @@ pub enum FnKind {
 impl FnKind {
     pub const ALL: [Self; 3] = [FnKind::Fn, FnKind::FnMut, FnKind::FnOnce];
 
+    /// The kind of a reference to a value of this kind. `&F` is an `Fn` if `F` is one, and
+    /// `&mut F` is an `FnMut` at most.
+    pub fn behind(self, mutable: bool) -> Option<Self> {
+        match (self, mutable) {
+            (FnKind::Fn, false) => Some(FnKind::Fn),
+            (FnKind::Fn | FnKind::FnMut, true) => Some(FnKind::FnMut),
+            _ => None,
+        }
+    }
+
     /// The method that calls.
     pub fn method(self) -> &'static str {
         match self {

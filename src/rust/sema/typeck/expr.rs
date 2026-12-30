@@ -971,11 +971,17 @@ impl Checker<'_> {
             let (kind, params) = (c.kind, c.params);
             return Answer::Yes((by, Callable { kind, params, ret }));
         }
-        match self.callable(ty, None, 0) {
+        // The operand is dereferenced as far as references go: `f()` borrows `*f` as `*f` needs
+        // it (Reference, `expr.call.autoref-deref`).
+        let mut callee = ty;
+        while let TyKind::Ref(_, t) = self.kind(callee) {
+            callee = self.shallow(t);
+        }
+        match self.callable(callee, None, 0) {
             Answer::No => {}
             found => return found.map(|c| (CallBy::Trait(Family::Plain), c)),
         }
-        self.async_callable(ty, None, 0).map(|c| {
+        self.async_callable(callee, None, 0).map(|c| {
             let ret = match c.kind {
                 FnKind::Fn | FnKind::FnMut => c.lent,
                 FnKind::FnOnce => c.owned,

@@ -1635,3 +1635,125 @@ fn main() {
 9:5 lifetime may not live long enough
 15:5 cannot borrow `text` as mutable because it is also borrowed as immutable
 20:50 `inner` does not live long enough
+== the named method of a function trait is the one that is called
+#![feature(unboxed_closures, fn_traits)]
+struct S(i32);
+impl Fn<(i32,)> for S { extern "rust-call" fn call(&self, (x,): (i32,)) -> i32 { println!("call"); x * self.0 } }
+impl FnMut<(i32,)> for S { extern "rust-call" fn call_mut(&mut self, args: (i32,)) -> i32 { println!("call_mut"); if self.0 > 3 { return 0; } self.0 += 1; self.call(args) } }
+impl FnOnce<(i32,)> for S { type Output = i32; extern "rust-call" fn call_once(self, args: (i32,)) -> i32 { println!("call_once"); if self.0 > 3 { return 0; } self.call(args) } }
+fn mt<F: FnMut(i32) -> i32>(f: &mut F) -> i32 { f(10) }
+fn once<F: FnOnce(i32) -> i32>(f: F) -> i32 { f(10) }
+fn main() {
+    let mut s = S(1);
+    println!("{}", s.call((5,)));
+    println!("{}", Fn::call(&s, (5,)));
+    println!("{}", FnMut::call_mut(&mut s, (5,)));
+    println!("{}", mt(&mut s));
+    println!("{}", once(S(1)));
+}
+-- prints
+call
+5
+call
+5
+call_mut
+call
+10
+call_mut
+call
+30
+call_once
+call
+10
+== a mutable reference to what can be called is no `Fn`
+fn shared(_: impl Fn()) {}
+fn mutable(mut f: impl FnMut()) {
+    f();
+}
+fn shared_async(_: impl AsyncFn()) {}
+fn mutable_async(_: impl AsyncFnMut()) {}
+
+fn generic<F: Fn(), A: AsyncFn()>(mut f: F, mut a: A) {
+    mutable(&mut f);
+    shared(&f);
+    shared(&mut f);
+    mutable_async(&mut a);
+    shared_async(&a);
+    shared_async(&mut a);
+}
+
+fn main() {
+    let mut closure = || ();
+    shared(&mut closure);
+    let mut pointer: fn() = main;
+    shared(&mut pointer);
+}
+-- errors
+11:12 expected an `Fn()` closure, found `&mut F`
+14:18 *
+19:12 expected an `Fn()` closure, found `&mut {closure@
+21:12 expected an `Fn()` closure, found `&mut fn()`
+== a call looks through references to what it calls
+use std::panic::{RefUnwindSafe, catch_unwind};
+
+struct Options<'a> {
+    resolve: Option<&'a (dyn Fn(u32) -> u32 + 'a)>,
+}
+
+fn resolved(options: &mut Options<'_>) -> u32 {
+    match &mut options.resolve {
+        Some(resolve) => resolve(1),
+        None => 0,
+    }
+}
+
+fn caught(test: &mut (dyn Fn(u32) -> u32 + RefUnwindSafe)) -> u32 {
+    catch_unwind(|| test(2)).unwrap()
+}
+
+fn shared(f: &&&impl Fn(u32) -> u32) -> u32 {
+    f(3)
+}
+
+fn twice(f: &mut impl Fn(u32) -> u32) -> u32 {
+    let first = || f(4);
+    let second = || f(5);
+    first() * second()
+}
+
+fn changed(f: &mut impl FnMut(u32) -> u32) -> u32 {
+    f(6);
+    let g = &mut *f;
+    g(7)
+}
+
+fn through_box(f: &mut Box<dyn Fn(u32) -> u32>) -> u32 {
+    let first = || f(8);
+    first() + f(9)
+}
+
+fn copied<F: Fn(u32) -> u32 + Copy>(f: &F) -> u32 {
+    fn once(f: impl FnOnce(u32) -> u32) -> u32 {
+        f(10)
+    }
+    once(*f) + f(11)
+}
+
+fn main() {
+    let ten = 10;
+    let mut add = move |n| n + ten;
+    println!("{} {}", resolved(&mut Options { resolve: Some(&add) }), caught(&mut add));
+    println!("{} {}", shared(&&&add), twice(&mut add));
+    let mut sum = 0;
+    let mut count = |n| {
+        sum += n;
+        sum
+    };
+    println!("{}", changed(&mut count));
+    println!("{} {}", through_box(&mut (Box::new(add) as Box<dyn Fn(u32) -> u32>)), copied(&add));
+}
+-- prints
+11 12
+13 210
+13
+37 41

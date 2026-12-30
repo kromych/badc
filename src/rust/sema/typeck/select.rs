@@ -2245,10 +2245,11 @@ impl<'a> Cx<'a> {
                 _ => Answer::No,
             },
             TyKind::Ref(mutable, inner) => match self.callable(inner, params, depth + 1) {
-                Answer::Yes(c) if c.kind == FnKind::Fn => Answer::Yes(c),
-                Answer::Yes(c) if mutable && c.kind == FnKind::FnMut => Answer::Yes(c),
-                Answer::Maybe => Answer::Maybe,
-                _ => Answer::No,
+                Answer::Yes(c) => match c.kind.behind(mutable) {
+                    Some(kind) => Answer::Yes(Callable { kind, ..c }),
+                    None => Answer::No,
+                },
+                other => other,
             },
             TyKind::Adt(AdtId::Generic(g), args) if Some(g) == self.lang.boxed => {
                 match args[0].ty() {
@@ -2310,13 +2311,15 @@ impl<'a> Cx<'a> {
             }
             TyKind::Ref(mutable, inner) => {
                 return match self.async_callable(inner, params, depth + 1) {
-                    Answer::Yes(c)
-                        if c.kind == FnKind::Fn || mutable && c.kind == FnKind::FnMut =>
-                    {
-                        Answer::Yes(AsyncCallable { owned: c.lent, ..c })
-                    }
-                    Answer::Maybe => Answer::Maybe,
-                    _ => Answer::No,
+                    Answer::Yes(c) => match c.kind.behind(mutable) {
+                        Some(kind) => Answer::Yes(AsyncCallable {
+                            kind,
+                            owned: c.lent,
+                            ..c
+                        }),
+                        None => Answer::No,
+                    },
+                    other => other,
                 };
             }
             TyKind::Adt(AdtId::Generic(g), args) if Some(g) == self.lang.boxed => {

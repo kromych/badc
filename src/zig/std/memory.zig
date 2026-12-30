@@ -415,11 +415,46 @@ pub const mem = struct {
         return i;
     }
 
+    /// The value of type `T` whose parts are zero, `null`, or empty.
     pub fn zeroes(comptime T: type) T {
-        var val: T = undefined;
-        const ptr: [*]u8 = @ptrCast(&val);
-        @memset(ptr[0..@sizeOf(T)], 0);
-        return val;
+        switch (@typeInfo(T)) {
+            .comptime_int, .int, .comptime_float, .float => return 0,
+            .@"enum" => return @fromBackingInt(@intCast(0)),
+            .void => return {},
+            .bool => return false,
+            .optional, .null => return null,
+            .array => |info| return @splat(zeroes(info.child)),
+            .vector => |info| return @splat(zeroes(info.child)),
+            .@"struct" => |info| {
+                if (@sizeOf(T) == 0) return undefined;
+                var item: T = undefined;
+                if (info.layout == .@"extern") {
+                    @memset(asBytes(&item), 0);
+                } else inline for (info.field_names, info.field_types, info.field_attrs) |name, Field, attrs| {
+                    if (!attrs.@"comptime") @field(item, name) = zeroes(Field);
+                }
+                return item;
+            },
+            .@"union" => |info| if (info.layout == .@"extern") {
+                var item: T = undefined;
+                @memset(asBytes(&item), 0);
+                return item;
+            },
+            .pointer => |info| switch (info.size) {
+                .c => return null,
+                .slice => {
+                    if (comptime info.sentinel() == null) return &[0]info.child{};
+                    if (comptime info.child == u8 and info.sentinel().? == 0) return "";
+                    @compileError("Can't set a sentinel slice to zero. This would require allocating memory.");
+                },
+                .one, .many => {
+                    if (info.attrs.@"allowzero") return @ptrFromInt(0);
+                    @compileError("Only nullable and allowzero pointers can be set to zero.");
+                },
+            },
+            else => {},
+        }
+        @compileError("Can't set a " ++ @typeName(T) ++ " to zero.");
     }
 
     fn AsBytesReturnType(comptime P: type) type {

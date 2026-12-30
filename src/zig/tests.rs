@@ -13859,6 +13859,43 @@ pub fn main() u8 {
     );
 }
 
+/// `zeroes` makes empty slices, and leaves the comptime fields alone.
+#[test]
+fn std_functions_that_ask_for_a_type_or_a_sign() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const S = struct {
+    comptime k: u8 = 5,
+    s: []const u8,
+    z: [:0]const u8,
+    o: ?u32,
+    p: [*c]u8,
+    a: [2]f32,
+    v: @Vector(2, bool),
+    n: struct { x: i7, e: enum(u8) { a, b } },
+};
+const M = struct {
+    f: u8,
+    const g = 1;
+    pub fn m(_: M) void {}
+};
+pub fn main() u8 {
+    var bad: u8 = 0;
+    const s = std.mem.zeroes(S);
+    if (s.k != 5 or s.s.len != 0 or s.z.len != 0 or s.z[0] != 0 or s.o != null or s.p != null) bad |= 1;
+    if (s.a[1] != 0 or s.v[1] or s.n.x != 0 or s.n.e != .a) bad |= 2;
+    if ((std.math.mod(i32, 5, -3) catch |e| @as(i32, if (e == error.NegativeDenominator) -1 else 0)) != -1) bad |= 4;
+    if ((std.math.mod(i32, -5, 3) catch 0) != 1) bad |= 8;
+    const has = std.meta.hasMethod;
+    if (!has(M, "m") or !has(*M, "m") or has(M, "g") or has(M, "f") or has([]M, "m") or has(u32, "m")) bad |= 16;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
 /// Memory has the alignment of its type, beyond that of `malloc` as well.
 #[test]
 fn allocations_have_the_alignment_of_their_type() {

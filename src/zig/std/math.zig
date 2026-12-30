@@ -73,27 +73,28 @@ pub const math = struct {
     }
 
     pub inline fn floatEps(comptime T: type) T {
-        if (T == f16) return 9.765625e-4;
-        if (T == f32) return 1.1920928955078125e-7;
-        return 2.220446049250313080847263336181640625e-16;
+        return ofBits(T, -floatFractionalBits(T), 0);
     }
 
     pub inline fn floatMin(comptime T: type) T {
-        if (T == f16) return 6.103515625e-5;
-        if (T == f32) return 1.1754943508222875e-38;
-        return 2.2250738585072014e-308;
+        return ofBits(T, floatExponentMin(T), 0);
     }
 
     pub inline fn floatTrueMin(comptime T: type) T {
-        if (T == f16) return 5.9604644775390625e-8;
-        if (T == f32) return 1.401298464324817e-45;
-        return 4.9406564584124654e-324;
+        return @bitCast(@as(@Int(.unsigned, @bitSizeOf(T)), 1));
     }
 
     pub inline fn floatMax(comptime T: type) T {
-        if (T == f16) return 65504.0;
-        if (T == f32) return 3.4028234663852886e+38;
-        return 1.7976931348623157e+308;
+        return ofBits(T, floatExponentMax(T), (1 << floatFractionalBits(T)) - 1);
+    }
+
+    /// The normal float with these bits after its leading one.
+    fn ofBits(comptime T: type, comptime exponent: comptime_int, comptime fraction: comptime_int) T {
+        const biased = exponent + floatExponentMax(T);
+        // The integer bit of an `f80` is a part of its mantissa.
+        const integer_bit = if (T == f80) 1 << 63 else 0;
+        const bits: @Int(.unsigned, @bitSizeOf(T)) = (biased << floatMantissaBits(T)) | integer_bit | fraction;
+        return @bitCast(bits);
     }
 
     pub inline fn floatExponentBits(comptime T: type) comptime_int {
@@ -416,8 +417,9 @@ pub const math = struct {
         return @intCast(value);
     }
 
-    pub fn mod(comptime T: type, numerator: T, denominator: T) !T {
+    pub fn mod(comptime T: type, numerator: T, denominator: T) error{ DivisionByZero, NegativeDenominator }!T {
         if (denominator == 0) return error.DivisionByZero;
+        if (denominator < 0) return error.NegativeDenominator;
         return @mod(numerator, denominator);
     }
 

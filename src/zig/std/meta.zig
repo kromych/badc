@@ -191,11 +191,18 @@ pub const meta = struct {
         return null;
     }
 
+    /// Whether `x.name()` calls a function for an `x` of type `T`.
     pub inline fn hasMethod(comptime T: type, comptime name: []const u8) bool {
-        return @hasDecl(T, name);
+        return switch (@typeInfo(T)) {
+            .pointer => |p| p.size == .one and hasFn(p.child, name),
+            else => hasFn(T, name),
+        };
     }
 
     pub inline fn hasFn(comptime T: type, comptime name: []const u8) bool {
-        return @hasDecl(T, name);
+        return switch (@typeInfo(T)) {
+            .@"struct", .@"union", .@"enum", .@"opaque" => @hasDecl(T, name) and @typeInfo(@TypeOf(@field(T, name))) == .@"fn",
+            else => false,
+        };
     }
 };

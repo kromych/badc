@@ -65,7 +65,8 @@ impl Borrows<'_, '_> {
         self.parts_that_outlive(live).iter().all(|part| match part {
             Longest::Lifetime(l) => self.is_known(*l, shorter),
             Longest::Param(p) => self.is_known(self.types[*p as usize], shorter),
-            Longest::Alias(ty, lives) => {
+            Longest::Alias(_, _, 1..) => false,
+            Longest::Alias(ty, lives, 0) => {
                 let mut known = self.aliases.iter();
                 known.any(|(of, l)| (of.ty, &of.lives, *l) == (*ty, lives, shorter))
             }

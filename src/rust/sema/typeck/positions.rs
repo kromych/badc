@@ -144,6 +144,13 @@ pub(crate) trait Nested: Copy {
     /// The same lifetime inside of `binders` more binders.
     fn under(self, binders: u32) -> Self;
 
+    /// The one with the number `index` of the binder outside of `depth` others.
+    fn bound(depth: u32, index: u32) -> Self;
+
+    /// The same lifetime outside of the innermost `binders` binders, for one that none of them
+    /// has.
+    fn outside(self, binders: u32) -> Self;
+
     /// For one of a binder, the number of other binders between it and that.
     fn binder(self) -> Option<u32>;
 }
@@ -167,6 +174,20 @@ impl Nested for Lt {
 
     fn under(self, binders: u32) -> Self {
         Lt::under(self, binders)
+    }
+
+    fn bound(depth: u32, index: u32) -> Self {
+        Lt::Bound { depth, index }
+    }
+
+    fn outside(self, binders: u32) -> Self {
+        match self {
+            Lt::Bound { depth, index } => Lt::Bound {
+                depth: depth - binders,
+                index,
+            },
+            _ => self,
+        }
     }
 
     fn binder(self) -> Option<u32> {

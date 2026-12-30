@@ -478,7 +478,7 @@ impl Borrows<'_, '_> {
         }
         if let Pred::Trait(tr) = &k.pred {
             for (longer, shorter) in self.clauses_of(tr, &k.lives) {
-                if shorter.is_bound() || !longer.is_free() {
+                if shorter.is_bound() || !self.is_outside(&longer) {
                     out.push(Need { longer, shorter });
                 }
             }
@@ -519,27 +519,32 @@ impl Borrows<'_, '_> {
     }
 
     /// The relation between two positions of a type with `lives`, if a binder around the type
-    /// has one of the lifetimes, and none in the type does.
+    /// has one of the lifetimes, and none around the place in the type that demands it does.
     fn need(&mut self, shape: &Shape, lives: &[Life], of: &Relation<Lt>) -> Option<Need> {
         let mut has_bound = false;
-        let mut at = |lt: Lt, inside: u32| match lt {
+        // `inner` is the number of the binders between that place and the position.
+        let mut at = |lt: Lt, inner: u32| match lt {
             Lt::Param(i) => {
                 let (life, depth) = (lives[i as usize], shape.positions[i as usize].depth);
+                if life.is_bound_within(inner) {
+                    return Some(life);
+                }
                 has_bound |= life.is_bound();
-                let is_inner = life.is_bound_within(depth);
-                (!is_inner).then(|| life.outside(depth - inside))
+                let is_between = life.is_bound_within(depth);
+                (!is_between).then(|| life.outside(depth - inner))
             }
-            _ => Some(Life::STATIC),
+            _ => Some(Life::of_relation(lt, lives)),
         };
         let shorter = at(of.shorter, 0)?;
         let longer = match &of.longer {
             Longest::Lifetime(l) => Longest::Lifetime(at(*l, 0)?),
             Longest::Param(p) => Longest::Param(*p),
-            Longest::Alias(ty, lts) => {
+            Longest::Alias(ty, lts, inside) => {
                 let own = self.shape(*ty);
                 let positions = own.positions.iter().zip(lts);
-                let lives: Option<Vec<Life>> = positions.map(|(p, l)| at(*l, p.depth)).collect();
-                Longest::Alias(*ty, lives?)
+                let lives = positions.map(|(p, l)| at(*l, p.depth + inside));
+                let lives: Option<Vec<Life>> = lives.collect();
+                self.settled(Longest::Alias(*ty, lives?, *inside))
             }
         };
         has_bound.then_some(Need { longer, shorter })
@@ -585,17 +590,20 @@ impl Borrows<'_, '_> {
         need: &Need,
         mut f: impl FnMut(&mut Lives) -> Life,
     ) -> Need {
-        let lives = &mut self.lives;
-        let shorter = lives.release_one(binder, (need.shorter, 0), 0, &mut f);
+        let shorter = (need.shorter, 0);
+        let shorter = self.lives.release_one(binder, shorter, 0, &mut f);
         let longer = match &need.longer {
             Longest::Lifetime(l) => {
-                Longest::Lifetime(lives.release_one(binder, (*l, 0), 0, &mut f))
+                Longest::Lifetime(self.lives.release_one(binder, (*l, 0), 0, &mut f))
             }
             Longest::Param(p) => Longest::Param(*p),
-            Longest::Alias(ty, of) => {
+            Longest::Alias(ty, of, inside) => {
                 let shape = self.shape(*ty);
-                let of = self.lives.release_for(binder, &shape, of, 0, f);
-                Longest::Alias(*ty, of)
+                let positions = shape.positions.iter().zip(of);
+                let positions = positions.map(|(p, l)| (*l, p.depth + inside));
+                let of = positions.map(|at| self.lives.release_one(binder, at, 0, &mut f));
+                let of = of.collect();
+                self.settled(Longest::Alias(*ty, of, *inside))
             }
         };
         Need { longer, shorter }
@@ -759,29 +767,37 @@ impl Borrows<'_, '_> {
                 Lt::Param(i) => side.binders[*i as usize],
                 _ => None,
             };
-            let life = |lt: &Lt| match lt {
-                Lt::Param(i) => side.lives[*i as usize],
-                _ => Life::STATIC,
-            };
+            let life = |lt: &Lt| Life::of_relation(*lt, &side.lives);
+            let written = |lt: &Lt| Life::of_relation(*lt, &side.written);
+            // One of a binder further inside than the place that demands it does not have to.
+            let is_inner = |b: &(u32, bool)| b.0 > r.depth;
+            let mut inner = Vec::new();
             let (of, longer) = match &r.longer {
+                Longest::Lifetime(l) if binder(l).as_ref().is_some_and(is_inner) => continue,
                 Longest::Lifetime(l) => (binder(l), Longest::Lifetime(life(l))),
                 Longest::Param(p) => (None, Longest::Param(*p)),
-                Longest::Alias(ty, lts) => {
-                    let of = lts.iter().filter_map(binder).max();
-                    let lives = lts.iter().map(life).collect();
-                    (of, Longest::Alias(*ty, lives))
+                Longest::Alias(ty, lts, inside) => {
+                    let mut of = None;
+                    let lives = lts.iter().map(|lt| {
+                        match binder(lt) {
+                            // One of a binder in the alias itself is a part of what that is.
+                            Some((level, _)) if level > r.depth + inside => return written(lt),
+                            Some(b) if is_inner(&b) => inner.push(life(lt)),
+                            tells => of = of.max(tells),
+                        }
+                        life(lt)
+                    });
+                    let lives = lives.collect();
+                    (of, self.settled(Longest::Alias(*ty, lives, *inside)))
                 }
             };
-            // A lifetime of a binder further inside has nothing to do with it. The innermost of
-            // the others is the one that tells.
-            if of.is_some_and(|(level, _)| level > r.depth) {
-                continue;
-            }
+            let shorter = life(&r.shorter);
+            // The innermost of the others is the one that tells.
             match of.max(binder(&r.shorter)) {
                 Some((_, of)) if of != is_open => {}
-                Some((_, true)) => self.part_outlives(longer, life(&r.shorter)),
-                Some((_, false)) => self.know_part(longer, life(&r.shorter)),
-                None => {}
+                Some((_, true)) => self.part_outlives_but(longer, shorter, &inner),
+                Some((_, false)) if inner.is_empty() => self.know_part(longer, shorter),
+                Some(_) | None => {}
             }
         }
     }

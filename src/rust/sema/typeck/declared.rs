@@ -236,28 +236,43 @@ impl Sema {
         let is_free = |l: &Lt| matches!(l, Lt::Param(_) | Lt::Static);
         let mut out = Vec::new();
         for r in self.relations(of.ty)?.iter() {
-            let longer = match &r.longer {
-                Longest::Lifetime(l) if is_free(&lt(l)) => Longer::Lifetime(lt(l)),
-                Longest::Lifetime(_) => continue,
-                Longest::Param(p) => {
-                    let name = info.generics.params[*p as usize].name;
-                    let ty = self.tys.mk(TyKind::Param(*p, name));
-                    let lts = Rc::new([]);
-                    Longer::Type(LtTy { ty, lts })
-                }
-                Longest::Alias(ty, lts) => {
-                    let (ty, lts) = (*ty, lts.iter().map(lt).collect());
-                    Longer::Type(LtTy { ty, lts })
+            let shorter = lt(&r.shorter);
+            if !is_free(&shorter) {
+                continue;
+            }
+            let of_param = |s: &mut Self, p: u32| {
+                let name = info.generics.params[p as usize].name;
+                let ty = s.tys.mk(TyKind::Param(p, name));
+                let lts = Rc::new([]);
+                Longer::Type(LtTy { ty, lts })
+            };
+            let of_lifetime = |l: &Lt| is_free(&lt(l)).then(|| Longer::Lifetime(lt(l)));
+            let longer: Vec<Longer> = match &r.longer {
+                Longest::Lifetime(l) => of_lifetime(l).into_iter().collect(),
+                Longest::Param(p) => alloc::vec![of_param(self, *p)],
+                Longest::Alias(ty, lts, inside) => {
+                    let places = self.places(*ty)?;
+                    let of = Longest::Alias(*ty, lts.iter().map(lt).collect(), *inside);
+                    match of.settled(&places) {
+                        Longest::Alias(ty, lts, 0) => {
+                            let lts = lts.into();
+                            alloc::vec![Longer::Type(LtTy { ty, lts })]
+                        }
+                        // No type outside of the binder stands for it, but all that it depends on.
+                        _ => {
+                            let lifetimes = lts.iter().filter_map(of_lifetime);
+                            let lifetimes: Vec<Longer> = lifetimes.collect();
+                            let params = places.holes.iter().map(|h| of_param(self, h.param));
+                            lifetimes.into_iter().chain(params).collect()
+                        }
+                    }
                 }
             };
-            let shorter = lt(&r.shorter);
-            if is_free(&shorter) {
-                out.push(Outlives {
-                    longer,
-                    shorter,
-                    span,
-                });
-            }
+            out.extend(longer.into_iter().map(|longer| Outlives {
+                longer,
+                shorter,
+                span,
+            }));
         }
         Ok(out)
     }

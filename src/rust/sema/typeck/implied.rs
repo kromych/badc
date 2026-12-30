@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use super::super::{Sema, TraitId};
 use super::defs::*;
 use super::lifetimes::{Longer, Lt, Outlives};
-use super::positions::{Nested, Part};
+use super::positions::{Nested, Part, Position, Shape, nested};
 use super::select::is_async_call;
 use super::ty::*;
 use crate::hash::{HashMap, HashSet};
@@ -20,7 +20,29 @@ use crate::rust::diag::{Phase, RustError};
 pub(crate) enum Longest<L> {
     Lifetime(L),
     Param(u32),
-    Alias(Ty, Vec<L>),
+    /// The number is that of the binders around it in the type that it is a part of. A lifetime
+    /// that one of these has does not have to outlive what that type does.
+    Alias(Ty, Vec<L>, u32),
+}
+
+impl<L: Nested> Longest<L> {
+    /// The same, as if no binder were around it if it has a lifetime of none of them. `shape` is
+    /// that of the associated type or the `impl Trait` type.
+    pub fn settled(self, shape: &Shape) -> Self {
+        let Longest::Alias(ty, lives, inside @ 1..) = self else {
+            return self;
+        };
+        let of = |(p, l): (&Position, &L)| match l.binder() {
+            Some(depth) if depth < p.depth => Some(*l),
+            Some(depth) if depth < p.depth + inside => None,
+            _ => Some(l.outside(inside)),
+        };
+        let settled: Option<Vec<L>> = shape.positions.iter().zip(&lives).map(of).collect();
+        match settled {
+            Some(lives) => Longest::Alias(ty, lives, 0),
+            None => Longest::Alias(ty, lives, inside),
+        }
+    }
 }
 
 /// For each struct, enum, and union what its declaration and the types of its fields demand,
@@ -244,13 +266,21 @@ impl Sema {
                         self.outlive(At { ty, lives, depth }, shorter, is_bound, f)?;
                     }
                 }
-                Longest::Alias(ty, lts) => {
+                Longest::Alias(ty, lts, inside) => {
                     let shape = self.places(*ty)?;
-                    let depths = |i: u32| self.depths_of(args[i as usize]);
-                    let lives = shape.fill(lts, own, parts, depths, |_| L::STATIC);
-                    let ty = self.tys.subst(*ty, args);
-                    if !is_bound(shorter) {
-                        let longer = Longest::Alias(ty, lives);
+                    let own: Vec<L> = own.iter().map(|l| l.under(*inside)).collect();
+                    let depths: Vec<_> = args.iter().map(|a| self.depths_of(*a)).collect();
+                    let parts = parts.iter().zip(&depths);
+                    let parts = parts.map(|(p, depths)| nested(p, depths, *inside).collect());
+                    let parts: Vec<Vec<L>> = parts.collect();
+                    let other = |lt| match lt {
+                        Lt::Bound { depth, index } => L::bound(depth, index),
+                        _ => L::STATIC,
+                    };
+                    let depths = |i: u32| depths[i as usize].clone();
+                    let lives = shape.fill(lts, &own, &parts, depths, other);
+                    let longer = Longest::Alias(self.tys.subst(*ty, args), lives, *inside);
+                    if !is_bound(shorter) && self.is_outside(&longer, is_bound)? {
                         f(Relation {
                             longer,
                             shorter,
@@ -415,13 +445,37 @@ impl Sema {
             return Ok(());
         }
         let depth = of.depth;
-        self.components(of.ty, of.lives, is_bound, &mut |longer| {
-            if longer != Longest::Lifetime(shorter) {
+        let mut found = Vec::new();
+        self.components(of.ty, of.lives, &mut |longer| found.push(longer))?;
+        for longer in found {
+            if longer != Longest::Lifetime(shorter) && self.is_outside(&longer, is_bound)? {
                 f(Relation {
                     longer,
                     shorter,
                     depth,
                 });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether no binder around the type that `part` is a part of has a lifetime in it.
+    fn is_outside<L: Nested>(
+        &mut self,
+        part: &Longest<L>,
+        is_bound: &dyn Fn(L) -> bool,
+    ) -> Res<bool> {
+        Ok(match part {
+            Longest::Lifetime(l) => !is_bound(*l),
+            Longest::Param(_) => true,
+            Longest::Alias(_, lives, _) if !lives.iter().any(|l| is_bound(*l)) => true,
+            Longest::Alias(ty, lives, inside) => {
+                let shape = self.places(*ty)?;
+                let mut lives = shape.positions.iter().zip(lives);
+                lives.all(|(p, l)| match l.binder() {
+                    Some(depth) => depth < p.depth + inside,
+                    None => !is_bound(*l),
+                })
             }
         })
     }
@@ -432,41 +486,57 @@ impl Sema {
         &mut self,
         ty: Ty,
         lives: &[L],
-        is_bound: &dyn Fn(L) -> bool,
         f: &mut dyn FnMut(Longest<L>),
     ) -> Res<()> {
+        let depth = 0;
+        self.components_at(At { ty, lives, depth }, f)
+    }
+
+    fn components_at<L: Nested + PartialEq>(
+        &mut self,
+        at: At<'_, L>,
+        f: &mut dyn FnMut(Longest<L>),
+    ) -> Res<()> {
+        let (ty, mut depth) = (at.ty, at.depth);
         match self.tys.kind(ty) {
             TyKind::Param(p, _) => {
                 f(Longest::Param(*p));
                 return Ok(());
             }
             TyKind::Proj(..) | TyKind::Opaque(..) => {
-                if !lives.iter().any(|l| is_bound(*l)) {
-                    f(Longest::Alias(ty, lives.to_vec()));
-                }
+                f(Longest::Alias(ty, at.lives.to_vec(), depth));
                 return Ok(());
             }
             _ => {}
         }
-        let mut rest = lives;
+        let mut rest = at.lives;
         // As in rustc, those of a function item itself do not count.
         let is_item = matches!(self.tys.kind(ty), TyKind::FnDef(..));
         for part in self.parts(ty)? {
             let count = match part {
                 Part::Lifetimes(count, _) => {
+                    let is_inner = |l: &L| l.binder().is_some_and(|of| of < depth);
                     let own = rest[..count].iter();
-                    let own = own.filter(|l| !is_item && !is_bound(**l));
-                    own.for_each(|l| f(Longest::Lifetime(*l)));
+                    let own = own.filter(|l| !is_item && !is_inner(l));
+                    own.for_each(|l| f(Longest::Lifetime(l.outside(depth))));
                     count
                 }
                 Part::Type(ty, _) => {
                     let count = self.places(ty)?.positions.len();
-                    self.components(ty, &rest[..count], is_bound, f)?;
+                    let lives = &rest[..count];
+                    self.components_at(At { ty, lives, depth }, f)?;
                     count
                 }
                 // As in rustc, a closure outlives what its captures do.
                 Part::Result(ty) => self.places(ty)?.positions.len(),
-                Part::Binder | Part::EndOfBinder => 0,
+                Part::Binder => {
+                    depth += 1;
+                    0
+                }
+                Part::EndOfBinder => {
+                    depth -= 1;
+                    0
+                }
             };
             rest = &rest[count..];
         }
@@ -556,7 +626,7 @@ impl Sema {
     /// Whether the relation is one of an associated type that holds because all that the type
     /// depends on outlives the lifetime.
     fn follows(&self, of: &Relation<Lt>, known: &[Relation<Lt>]) -> bool {
-        let Longest::Alias(ty, lts) = &of.longer else {
+        let Longest::Alias(ty, lts, _) = &of.longer else {
             return false;
         };
         let outlives = |longer: Longest<Lt>| {
@@ -565,8 +635,9 @@ impl Sema {
         };
         let mut params = Vec::new();
         self.tys.params_of(*ty, &mut params);
-        let is_longer =
-            |l: &Lt| *l == of.shorter || *l == Lt::Static || outlives(Longest::Lifetime(*l));
+        let is_longer = |l: &Lt| {
+            *l == of.shorter || !matches!(l, Lt::Param(_)) || outlives(Longest::Lifetime(*l))
+        };
         lts.iter().all(is_longer) && params.into_iter().all(|p| outlives(Longest::Param(p)))
     }
 

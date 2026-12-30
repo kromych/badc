@@ -7043,6 +7043,94 @@ dyn Base + 'x | dyn Base + 'x
 """
 
 
+INNER_HEAD = """\
+#![allow(warnings)]
+use std::{any::Any, marker::PhantomData, rc::Rc};
+trait Plain { type Of; }
+trait Lends { type Of<'x>; }
+trait Takes<'x> { type Of; }
+trait Gives<X> { type Of; }
+trait Stated { type Of: 'static; type For<'x>: 'x; }
+trait Marked: 'static {}
+struct Kept<X: 'static>(X);
+struct Lent<'e, X: ?Sized>(&'e X);
+fn need<X: ?Sized + 'static>() {}
+"""
+
+# The bound of the parameter `T` and an associated type of it. `'x` is a lifetime of the binder
+# around it, and `'e` one of the item.
+INNER_TYPES = [
+    ("Plain", "T::Of"),
+    ("Lends", "T::Of<'x>"),
+    ("Lends", "T::Of<'e>"),
+    ("for<'x> Takes<'x>", "<T as Takes<'x>>::Of"),
+    ("Gives<fn(&u8)>", "<T as Gives<fn(&u8)>>::Of"),
+    ("for<'x> Gives<fn(&'x u8)>", "<T as Gives<fn(&'x u8)>>::Of"),
+    ("for<'x> Gives<fn(&u8, &'x u8)>", "<T as Gives<fn(&u8, &'x u8)>>::Of"),
+    ("Stated", "T::Of"),
+    ("Stated", "T::For<'x>"),
+    ("Copy", "T"),
+]
+INNER_BINDERS = [
+    "for<'x> fn({})", "for<'x> fn(&'x u8) -> Option<{}>", "for<'x> fn(&'x u8, Vec<{}>)",
+    "dyn for<'x> Fn({})", "dyn for<'x> Fn(&'x u8) -> Option<{}>",
+    "for<'z> fn(&'z u8, for<'x> fn({}))", "for<'z> fn(&'z for<'x> fn({}))",
+]
+
+
+def inner_type(rnd: random.Random, i: int) -> str:
+    """An item that needs a type with an associated type in it to outlive something."""
+    bound, inner = rnd.choice(INNER_TYPES)
+    binders = [*INNER_BINDERS, *(["Vec<{}>", "{}", "Option<fn({})>"] if "'x" not in inner else [])]
+    of = rnd.choice(binders).format(inner)
+    is_sized = not of.startswith("dyn")
+    bound += rnd.choice(["", "", " + 'e", " + 'static"])
+    params = f"<'e, T: {bound}>"
+    boxed = of if is_sized else f"Box<{of}>"
+    named = f"S{i}<{{}}, T>"
+    declared = (f"struct S{i}{params}(Option<&'e ({of})>, PhantomData<T>); "
+                f"impl{params} {named.format("'e")} {{ fn new() -> Self {{ S{i}(None, PhantomData) }} "
+                f"const NEW: Self = S{i}(None, PhantomData); }} ")
+    made = rnd.choice([f"S{i}::new()", f"S{i}::NEW", f"S{i}(None, PhantomData)"])
+    is_static = " + 'static" in bound
+    life = rnd.choice(["'e", "'static"])
+    uses = [
+        f"fn f{i}{params}() {{ need::<{of}>() }}",
+        f"fn f{i}{params}() {{ let _: Option<&{life} ({of})> = None; }}",
+        f"fn f{i}{params}() {{ let _: Option<Lent<{life}, {of}>> = None; }}",
+        f"fn f{i}{params}(of: &{life} ({of})) {{ let _: Option<&{life} ({of})> = None; }}",
+        f"fn f{i}{params}(of: &{life} ({of})) {{ let _: Option<&{life} T> = None; }}",
+        f"fn f{i}{params}() {{ let _: Option<Kept<{boxed}>> = None; }}",
+        f"fn f{i}{params}(of: {boxed}) -> Box<dyn Any> {{ Box::new(of) }}",
+        f"fn f{i}{params}(of: {boxed}) -> Box<dyn Any> {{ Box::new(move || of) }}" if is_static else "",
+        f"fn f{i}{params}(of: Rc<{boxed}>) -> Rc<dyn Any + {life}> {{ of }}",
+        f"fn f{i}{params}(of: fn(&{of})) -> fn(&{life} ({of})) {{ of }}",
+        f"fn f{i}{params}(of: fn(&{life} ({of}))) {{ let _: Option<&{life} T> = None; }}",
+        f"struct S{i}{params}({boxed}, &'e T); impl{params} Marked for S{i}<'e, T> {{}}",
+        f"struct S{i}{params}(PhantomData<&'e T>, Kept<{boxed}>);",
+        declared + f"fn f{i}{params}() -> {named.format(life)} {{ {made} }}",
+        declared + f"fn f{i}{params}() {{ let _: {named.format(life)} = {made}; }}",
+        declared + f"fn f{i}{params}(of: {named.format(life)}) {{ let _: Option<&{life} T> = None; }}",
+        declared + f"fn f{i}{params}(of: {named.format(life)}) -> Option<&{life} ({of})> {{ of.0 }}",
+        declared + f"fn f{i}{params}(of: {named.format("'e")}) -> Box<dyn Any> {{ Box::new(of) }}",
+    ]
+    return rnd.choice([use for use in uses if use])
+
+
+def is_stated_type(item: str) -> bool:
+    """Whether the declaration of the associated type says what the item needs, or a parameter
+    does for a type with a binder in its arguments. rustc does not use the first inside of a
+    binder, and never the second (#3694)."""
+    return "Stated" in item or "<fn(&u8" in item and "(of: " in item
+
+
+@topic("inner_types", accepts_item=is_stated_type)
+def inner_types(rnd: random.Random) -> Program:
+    """types with an associated type inside of a binder, or with a binder in its arguments, in items
+    that need them to outlive something"""
+    return Parts(INNER_HEAD, [inner_type(rnd, i) for i in range(24)], is_strict=True)
+
+
 @topic("unsizing")
 def unsizing(rnd: random.Random) -> Program:
     """pointers to values that become pointers to slices and trait objects: smart pointers with

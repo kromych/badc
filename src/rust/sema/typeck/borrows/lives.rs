@@ -42,6 +42,16 @@ impl Life {
         self.in_binder().is_some_and(|(of, _)| of < depth)
     }
 
+    /// That of a relation of a type with `lives`. The relation has the numbers of the positions,
+    /// and the lifetimes of binders that only a declaration has.
+    pub fn of_relation(lt: Lt, lives: &[Self]) -> Self {
+        match lt {
+            Lt::Param(i) => lives[i as usize],
+            Lt::Bound { depth, index } => Self::bound(depth, index),
+            Lt::Static | Lt::Open | Lt::Error => Self::STATIC,
+        }
+    }
+
     /// The index in the table.
     pub fn index(self) -> usize {
         assert!(!self.is_bound(), "a bound lifetime is in no table");
@@ -74,6 +84,14 @@ impl Nested for Life {
             Some((depth, index)) => Self::bound(depth + binders, index),
             None => self,
         }
+    }
+
+    fn bound(depth: u32, index: u32) -> Self {
+        Life::bound(depth, index)
+    }
+
+    fn outside(self, binders: u32) -> Self {
+        Life::outside(self, binders)
     }
 
     fn binder(self) -> Option<u32> {
@@ -196,6 +214,8 @@ pub(super) struct Lives {
 /// The lifetimes of a type whose binders have been opened.
 #[derive(Debug, Default)]
 pub(super) struct Opened {
+    /// Those of the type itself.
+    pub written: Vec<Life>,
     pub lives: Vec<Life>,
     /// For each that a binder has: how many binders are around that one with it, and whether the
     /// lifetime is one that the check finds and not every one.
@@ -203,7 +223,8 @@ pub(super) struct Opened {
 }
 
 impl Opened {
-    fn push(&mut self, (life, binder): (Life, Option<(u32, bool)>)) {
+    fn push(&mut self, written: Life, (life, binder): (Life, Option<(u32, bool)>)) {
+        self.written.push(written);
         self.lives.push(life);
         self.binders.push(binder);
     }
@@ -291,7 +312,12 @@ impl Lives {
     /// The lifetime among the first `count` ones that the flows from `first` on make equal to
     /// `life`, or `life` if there is none.
     pub fn told(&self, life: Life, first: usize, count: usize) -> Life {
-        if life.is_bound() || life.index() < count {
+        self.told_to_be(life, first, |l| l.index() < count)
+    }
+
+    /// The same for the first lifetime that `is_wanted`.
+    pub fn told_to_be(&self, life: Life, first: usize, is_wanted: impl Fn(Life) -> bool) -> Life {
+        if life.is_bound() || is_wanted(life) {
             return life;
         }
         let reached = |ends: fn(&Flow) -> (Life, Life)| {
@@ -309,7 +335,7 @@ impl Lives {
         let longer = reached(|f| (f.shorter, f.longer));
         let shorter = reached(|f| (f.longer, f.shorter));
         // Nothing has to outlive `'static`.
-        let is_same = |l: &Life| *l == Life::STATIC || l.index() < count && longer.contains(l);
+        let is_same = |l: &Life| *l == Life::STATIC || is_wanted(*l) && longer.contains(l);
         shorter.into_iter().find(is_same).unwrap_or(life)
     }
 
@@ -396,14 +422,14 @@ impl Lives {
                 let is_equal = of_binder == Variance::Invariant;
                 (life, Some((level, is_open)), is_equal)
             };
-            let (a, b) = (of(self, a, Side::From), of(self, b, Side::To));
-            let variance = match a.2 || b.2 {
+            let (from, to) = (of(self, a, Side::From), of(self, b, Side::To));
+            let variance = match from.2 || to.2 {
                 true => Variance::Invariant.of(p.variance),
                 false => p.variance,
             };
-            self.relate(variance, a.0, b.0);
-            opened[0].push((a.0, a.1));
-            opened[1].push((b.0, b.1));
+            self.relate(variance, from.0, to.0);
+            opened[0].push(a, (from.0, from.1));
+            opened[1].push(b, (to.0, to.1));
         }
         opened
     }

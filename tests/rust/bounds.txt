@@ -589,3 +589,200 @@ where
 fn main() {}
 -- error
 9:38 mismatched types
+== what is in an associated type inside of a binder has to outlive what the type does
+use std::any::Any;
+
+trait Takes<'x> {
+    type Arg;
+}
+
+trait Gives<X> {
+    type Gift;
+}
+
+trait Lends {
+    type Item<'x>;
+}
+
+type Handler<T> = for<'x> fn(<T as Takes<'x>>::Arg);
+
+struct Slot<'a, T: Lends>(&'a for<'x> fn(T::Item<'x>));
+
+struct Kept<X: 'static>(X);
+
+fn need<X: 'static>() {}
+
+fn of_trait<T: for<'x> Takes<'x>>(handler: Handler<T>) -> Box<dyn Any> {
+    Box::new(handler)
+}
+
+fn of_generic<T: Lends>() {
+    need::<for<'x> fn(T::Item<'x>)>();
+}
+
+fn of_reference<'a, T: Lends>(handler: &'a u8) {
+    let _: Option<&'a for<'x> fn(T::Item<'x>)> = None;
+}
+
+fn of_struct<T: Lends>() {
+    let _: Option<Kept<for<'x> fn(T::Item<'x>)>> = None;
+}
+
+fn of_object<'a, T: Lends>(call: for<'x> fn(T::Item<'x>)) -> Box<dyn Send + 'a> {
+    Box::new(call)
+}
+
+fn of_closure<T: Lends>(call: for<'x> fn(T::Item<'x>)) -> Box<dyn Any> {
+    let kept = move || call;
+    Box::new(kept)
+}
+
+fn of_own_binder<T: Gives<fn(&u8)>>(gift: T::Gift) -> Box<dyn Any> {
+    Box::new(gift)
+}
+
+fn of_result<T: Lends>(call: fn(&for<'x> fn(T::Item<'x>))) -> fn(&'static for<'x> fn(T::Item<'x>)) {
+    call
+}
+
+fn main() {}
+-- errors
+17:27 the parameter type `T` may not live long enough
+24:5 the parameter type `T` may not live long enough
+28:5 the parameter type `T` may not live long enough
+32:12 the parameter type `T` may not live long enough
+36:12 the parameter type `T` may not live long enough
+40:5 the parameter type `T` may not live long enough
+45:5 the parameter type `T` may not live long enough
+49:5 *
+52:63 the parameter type `T` may not live long enough
+== an associated type inside of a binder with all that it needs
+use std::any::Any;
+
+trait Lends {
+    type Item<'x>;
+}
+
+impl Lends for u8 {
+    type Item<'x> = &'x u8;
+}
+
+impl<'b> Lends for &'b str {
+    type Item<'x> = &'x u8;
+}
+
+trait Gives<X> {
+    type Gift;
+}
+
+trait Measures {
+    type Unit;
+}
+
+impl Measures for i8 {
+    type Unit = i64;
+}
+
+impl<X> Gives<X> for u16 {
+    type Gift = u32;
+}
+
+struct Slot<'a, T: Lends + 'a>(&'a for<'x> fn(T::Item<'x>));
+
+struct Queue<T: Lends + 'static>(Vec<for<'x> fn(T::Item<'x>)>);
+
+// The type is inside of a binder and has no lifetime of it.
+struct View<'a, T: Measures>(Option<&'a dyn Fn(&str) -> Vec<T::Unit>>);
+
+impl<'a, T: Measures> View<'a, T> {
+    const EMPTY: Self = View(None);
+
+    fn new(of: &'a dyn Fn(&str) -> Vec<T::Unit>) -> Self {
+        View(Some(of))
+    }
+}
+
+struct Later<'a, T: Gives<fn(&u8)>>(Option<&'a dyn Fn() -> T::Gift>);
+
+impl<'a, T: Gives<fn(&u8)>> Later<'a, T> {
+    fn new() -> Self {
+        Later(None)
+    }
+}
+
+fn empty<T: Measures>() -> View<'static, T> {
+    View::EMPTY
+}
+
+fn viewed<T: Measures>(of: &'static dyn Fn(&str) -> Vec<T::Unit>) -> View<'static, T> {
+    View::new(of)
+}
+
+fn later<T: Gives<fn(&u8)>>() -> Later<'static, T> {
+    Later::new()
+}
+
+fn show(n: &u8) {
+    println!("{n}");
+}
+
+fn boxed<T: Lends>(queue: Queue<T>) -> Box<dyn Any> {
+    Box::new(queue)
+}
+
+fn kept<T: Lends + 'static>(call: for<'x> fn(T::Item<'x>)) -> Box<dyn Any> {
+    Box::new(call)
+}
+
+// The type that it stands for says that nothing of `'b` is in it.
+fn of_text<'b>(_: &'b str) -> Box<dyn Any> {
+    let call: for<'x> fn(<&'b str as Lends>::Item<'x>) = show;
+    Box::new(call)
+}
+
+fn within<'a, T: Lends + 'a>(slot: Slot<'a, T>, n: T::Item<'_>) {
+    slot.0(n);
+}
+
+fn stated<T: Gives<fn(&u8)>>(gift: T::Gift) -> Box<dyn Any>
+where
+    T::Gift: 'static,
+{
+    Box::new(gift)
+}
+
+fn for_each<'y, T>(gift: <T as Gives<fn(&'y u8)>>::Gift) -> Box<dyn Any>
+where
+    T: for<'z> Gives<fn(&'z u8), Gift: 'static>,
+{
+    Box::new(gift)
+}
+
+fn main() {
+    let queue = Queue::<u8>(vec![show, |n| println!("{}", n + 1)]);
+    let any = boxed(queue);
+    for call in &any.downcast_ref::<Queue<u8>>().unwrap().0 {
+        call(&1);
+    }
+    let call = kept::<u8>(show);
+    call.downcast::<for<'x> fn(&'x u8)>().unwrap()(&3);
+    let text = String::from("text");
+    of_text(&text).downcast::<for<'x> fn(&'x u8)>().unwrap()(&4);
+    let call: for<'x> fn(&'x u8) = show;
+    within(Slot::<u8>(&call), &5);
+    println!("{:?}", stated::<u16>(6).downcast::<u32>());
+    let view = viewed::<i8>(&|text| vec![text.len() as i64]);
+    println!("{:?} {}", view.0.unwrap()("four"), empty::<i8>().0.is_none());
+    println!("{}", later::<u16>().0.is_none());
+    println!("{:?}", for_each::<u16>(7).downcast::<u32>());
+}
+-- prints
+1
+2
+3
+4
+5
+Ok(6)
+[4] true
+true
+Ok(7)

@@ -134,11 +134,15 @@ impl<'u, 'a> Borrows<'u, 'a> {
         let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
         for (t, span) in written {
             let can_fail = !t.lts.is_empty() || self.cx.sema.names_bounds(t.ty);
-            if can_fail && self.has_bounds(t.ty) {
+            let has_bounds = can_fail && self.has_bounds(t.ty);
+            if has_bounds || can_fail && self.has_inner_demands(t.ty) {
                 let blame = Blame::Lifetimes("lifetime bound not satisfied");
                 self.check_item(span, blame, |b| {
                     let live = b.written_instance(t, &args, &given);
-                    b.demand_bounds_in(&live);
+                    if has_bounds {
+                        b.demand_bounds_in(&live);
+                    }
+                    b.demand_inner(&live);
                 });
             }
         }
@@ -245,7 +249,7 @@ impl<'u, 'a> Borrows<'u, 'a> {
         }
         // What is demanded of the lifetimes of a binder is looked at where the bound is used.
         for (longer, shorter) in self.clauses_for(&clauses, header) {
-            if longer.is_free() && !shorter.is_bound() {
+            if self.is_outside(&longer) && !shorter.is_bound() {
                 self.part_outlives(longer, shorter);
             }
         }

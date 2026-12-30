@@ -1597,6 +1597,18 @@ pub mod str {
         chars.find(|&c| !c.is_case_ignorable()).is_some_and(char::is_cased)
     }
 
+    /// The start of the string as long as it is ASCII, converted, and the rest.
+    /// There is memory for as many bytes as the whole string has.
+    fn convert_ascii(s: &str, convert: impl FnOnce(&mut [u8])) -> (String, &str) {
+        let bytes = s.as_bytes();
+        let ascii = crate::__ascii_words::len(bytes);
+        let mut start = Vec::with_capacity(bytes.len());
+        start.extend_from_slice(&bytes[..ascii]);
+        convert(&mut start);
+        // SAFETY: ASCII stays ASCII, and a character begins at the first other byte.
+        unsafe { (String::from_utf8_unchecked(start), s.get_unchecked(ascii..)) }
+    }
+
     /// The lowercase of U+03A3 at `i`, which has another form at the end of a word.
     fn lowercase_sigma(s: &str, i: usize) -> char {
         let (before, after) = s.split_at(i);
@@ -1978,18 +1990,19 @@ pub mod str {
         }
 
         pub fn to_lowercase(&self) -> String {
-            let mut result = String::with_capacity(self.len());
-            for (i, c) in self.char_indices() {
+            let (mut result, rest) = convert_ascii(self, <[u8]>::make_ascii_lowercase);
+            let start = self.len() - rest.len();
+            for (i, c) in rest.char_indices() {
                 match c {
-                    '\u{3a3}' => result.push(lowercase_sigma(self, i)),
+                    '\u{3a3}' => result.push(lowercase_sigma(self, start + i)),
                     _ => result.extend(c.to_lowercase()),
                 }
             }
             result
         }
         pub fn to_uppercase(&self) -> String {
-            let mut result = String::with_capacity(self.len());
-            for c in self.chars() {
+            let (mut result, rest) = convert_ascii(self, <[u8]>::make_ascii_uppercase);
+            for c in rest.chars() {
                 result.extend(c.to_uppercase());
             }
             result

@@ -286,13 +286,42 @@ pub mod string {
     }
 
     impl<T: crate::fmt::Display + ?Sized> ToString for T {
+        #[inline]
         fn to_string(&self) -> String {
+            DisplayedAlone::displayed(self)
+        }
+    }
+
+    /// The output of `Display` without options. Impls for common types make it directly.
+    pub(crate) trait DisplayedAlone {
+        fn displayed(&self) -> String;
+    }
+    impl<T: crate::fmt::Display + ?Sized> DisplayedAlone for T {
+        default fn displayed(&self) -> String {
             let mut s = String::new();
             let mut f = crate::fmt::FormattingOptions::new().create_formatter(&mut s);
             crate::fmt::Display::fmt(self, &mut f)
                 .expect("a Display implementation returned an error unexpectedly");
             s
         }
+    }
+    macro_rules! displayed {
+        ($($t:ty: $value:ident => $string:expr;)*) => { $(
+            impl DisplayedAlone for $t {
+                #[inline]
+                fn displayed(&self) -> String {
+                    let $value = self;
+                    $string
+                }
+            }
+        )* };
+    }
+    displayed! {
+        str: s => String::from(s);
+        &str: s => String::from(*s);
+        String: s => s.clone();
+        char: c => String::from(*c);
+        bool: b => String::from(if *b { "true" } else { "false" });
     }
 
     impl String {
@@ -669,13 +698,24 @@ pub mod string {
         }
     }
 
-    /// The items of which an iterator makes a string, and how one is added.
+    /// Adds the items, which have `least` bytes or more, by `push`.
+    #[inline]
+    fn push_all<T>(
+        to: &mut String,
+        items: impl crate::iter::Iterator<Item = T>,
+        least: usize,
+        push: impl Fn(&mut String, T),
+    ) {
+        to.reserve(items.size_hint().0 * least);
+        items.for_each(|item| push(to, item));
+    }
+
+    /// The items of which an iterator makes a string, their least length, and how one is added.
     macro_rules! collected {
-        ($([$($params:tt)*] $item:ty, $push:expr;)*) => { $(
+        ($([$($params:tt)*] $item:ty, $least:literal, $push:expr;)*) => { $(
             impl<$($params)*> crate::iter::Extend<$item> for String {
                 fn extend<I: crate::iter::IntoIterator<Item = $item>>(&mut self, iter: I) {
-                    let push: fn(&mut String, $item) = $push;
-                    iter.into_iter().for_each(|item| push(self, item));
+                    push_all(self, iter.into_iter(), $least, $push);
                 }
             }
             impl<$($params)*> crate::iter::FromIterator<$item> for String {
@@ -693,12 +733,12 @@ pub mod string {
         )* };
     }
     collected! {
-        [] char, |to, c| to.push(c);
-        ['a] &'a char, |to, c| to.push(*c);
-        ['a] &'a str, |to, s| to.push_str(s);
-        [] String, |to, s| to.push_str(&s);
-        [A: crate::alloc::Allocator] crate::boxed::Box<str, A>, |to, s| to.push_str(&s);
-        ['a] crate::borrow::Cow<'a, str>, |to, s| to.push_str(&s);
+        [] char, 1, |to, c| to.push(c);
+        ['a] &'a char, 1, |to, c| to.push(*c);
+        ['a] &'a str, 0, |to, s| to.push_str(s);
+        [] String, 0, |to, s| to.push_str(&s);
+        [A: crate::alloc::Allocator] crate::boxed::Box<str, A>, 0, |to, s| to.push_str(&s);
+        ['a] crate::borrow::Cow<'a, str>, 0, |to, s| to.push_str(&s);
     }
 
     impl crate::convert::From<&str> for String {

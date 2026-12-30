@@ -1,6 +1,7 @@
 
 /// Slices.
 pub mod slice {
+    use crate::__ascii_words as ascii;
     use crate::__slice_sort as sort;
     use crate::alloc::{Allocator, Global};
     use crate::borrow::Borrow;
@@ -1162,41 +1163,19 @@ pub mod slice {
         // Slices of bytes.
 
         pub const fn is_ascii(&self) -> bool {
-            let mut rest = self;
-            while let [first, tail @ ..] = rest {
-                if !first.is_ascii() {
-                    return false;
-                }
-                rest = tail;
-            }
-            true
+            ascii::len(self) == self.len()
         }
 
         pub const fn eq_ignore_ascii_case(&self, other: &[u8]) -> bool {
-            let (mut a, mut b) = (self, other);
-            while let ([x, a_rest @ ..], [y, b_rest @ ..]) = (a, b) {
-                if !x.eq_ignore_ascii_case(y) {
-                    return false;
-                }
-                (a, b) = (a_rest, b_rest);
-            }
-            a.len() == b.len()
+            ascii::are_equal(self, other)
         }
 
         pub const fn make_ascii_uppercase(&mut self) {
-            let mut i = 0;
-            while i < self.len() {
-                self[i].make_ascii_uppercase();
-                i += 1;
-            }
+            ascii::change_case(self, b'a');
         }
 
         pub const fn make_ascii_lowercase(&mut self) {
-            let mut i = 0;
-            while i < self.len() {
-                self[i].make_ascii_lowercase();
-                i += 1;
-            }
+            ascii::change_case(self, b'A');
         }
 
         pub fn to_ascii_uppercase(&self) -> Vec<u8> {
@@ -1243,6 +1222,86 @@ pub mod slice {
 
         pub fn utf8_chunks(&self) -> crate::str::Utf8Chunks<'_> {
             crate::str::Utf8Chunks::__new(self)
+        }
+    }
+}
+
+/// Functions on ASCII bytes that take a word at a time.
+mod __ascii_words {
+    const BYTES: usize = size_of::<usize>();
+
+    /// A word all of whose bytes are `byte`.
+    const fn each(byte: u8) -> usize {
+        usize::MAX / 0xff * byte as usize
+    }
+
+    /// The word with the 26 letters from `first` on in the other case.
+    #[inline]
+    const fn other_case(word: usize, first: u8) -> usize {
+        // Bit 7 of a sum says whether the byte is `first` or more, and whether it is behind the
+        // last letter. No sum carries into the next byte.
+        let low = word & each(0x7f);
+        let is_from_first = low + each(0x80 - first);
+        let is_behind_last = low + each(0x80 - 26 - first);
+        let letters = is_from_first & !is_behind_last & !word & each(0x80);
+        word ^ letters >> 2
+    }
+
+    #[inline]
+    const fn other_case_of(byte: u8, first: u8) -> u8 {
+        if byte.wrapping_sub(first) < 26 { byte ^ 0x20 } else { byte }
+    }
+
+    /// How many bytes at the start are ASCII.
+    pub const fn len(bytes: &[u8]) -> usize {
+        let mut words = bytes.as_chunks::<BYTES>().0;
+        while let [word, rest @ ..] = words {
+            if usize::from_ne_bytes(*word) & each(0x80) != 0 {
+                break;
+            }
+            words = rest;
+        }
+        let mut len = (bytes.len() / BYTES - words.len()) * BYTES;
+        while len < bytes.len() && bytes[len] < 0x80 {
+            len += 1;
+        }
+        len
+    }
+
+    /// Whether the bytes are equal if letters have the same case.
+    pub const fn are_equal(a: &[u8], b: &[u8]) -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        let ((mut a_words, a), (mut b_words, b)) = (a.as_chunks::<BYTES>(), b.as_chunks::<BYTES>());
+        while let ([x, a_rest @ ..], [y, b_rest @ ..]) = (a_words, b_words) {
+            let (x, y) = (usize::from_ne_bytes(*x), usize::from_ne_bytes(*y));
+            if other_case(x, b'A') != other_case(y, b'A') {
+                return false;
+            }
+            (a_words, b_words) = (a_rest, b_rest);
+        }
+        let mut i = 0;
+        while i < a.len() {
+            if other_case_of(a[i], b'A') != other_case_of(b[i], b'A') {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    /// Gives the letters from `first` on, `a` or `A`, the other case.
+    pub const fn change_case(bytes: &mut [u8], first: u8) {
+        let (mut words, last) = bytes.as_chunks_mut::<BYTES>();
+        while let [word, rest @ ..] = words {
+            *word = other_case(usize::from_ne_bytes(*word), first).to_ne_bytes();
+            words = rest;
+        }
+        let mut i = 0;
+        while i < last.len() {
+            last[i] = other_case_of(last[i], first);
+            i += 1;
         }
     }
 }

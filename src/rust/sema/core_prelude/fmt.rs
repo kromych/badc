@@ -550,7 +550,15 @@ pub mod fmt {
         pub fn pad_integral(&mut self, is_nonnegative: bool, prefix: &str, buf: &str) -> Result {
             let sign = self.sign_of(!is_nonnegative);
             let prefix = if self.alternate() { prefix } else { "" };
-            self.pad_number(sign, prefix, &[Part::Text(buf)])
+            if self.options.has(HAS_WIDTH) {
+                return self.pad_number(sign, prefix, &[Part::Text(buf)]);
+            }
+            for part in [sign, prefix] {
+                if !part.is_empty() {
+                    self.buf.write_str(part)?;
+                }
+            }
+            self.buf.write_str(buf)
         }
 
         pub fn pad(&mut self, s: &str) -> Result {
@@ -1019,10 +1027,26 @@ pub mod fmt {
             out
         }
         fn push(&mut self, mut n: u64) {
-            while n > 0 {
+            /// Two digits for each number below 100.
+            const PAIRS: [[u8; 2]; 100] = {
+                let mut pairs = [[0; 2]; 100];
+                let mut n = 0;
+                while n < 100 {
+                    pairs[n] = [b'0' + (n / 10) as u8, b'0' + (n % 10) as u8];
+                    n += 1;
+                }
+                pairs
+            };
+            while n >= 10 {
+                let pair = PAIRS[(n % 100) as usize];
+                n /= 100;
+                self.start -= 2;
+                self.buf[self.start] = pair[0];
+                self.buf[self.start + 1] = pair[1];
+            }
+            if n > 0 {
                 self.start -= 1;
-                self.buf[self.start] = b'0' + (n % 10) as u8;
-                n /= 10;
+                self.buf[self.start] = b'0' + n as u8;
             }
         }
         fn as_str(&self) -> &str {
@@ -1053,6 +1077,19 @@ pub mod fmt {
 
     macro_rules! integers {
         ($($t:ident $unsigned:ident)*) => { $(
+            impl crate::string::DisplayedAlone for $t {
+                fn displayed(&self) -> crate::string::String {
+                    let digits = Digits::new(__magnitude!($t *self) as u128);
+                    let (digits, is_negative) = (digits.as_str(), *self < 0);
+                    let len = digits.len() + is_negative as usize;
+                    let mut all = crate::string::String::with_capacity(len);
+                    if is_negative {
+                        all.push('-');
+                    }
+                    all.push_str(digits);
+                    all
+                }
+            }
             impl Display for $t {
                 fn fmt(&self, f: &mut Formatter<'_>) -> Result {
                     let digits = Digits::new(__magnitude!($t *self) as u128);

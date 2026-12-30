@@ -122,7 +122,24 @@ pub mod ascii {
         EscapeDefault { buf, start: 0, end }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    impl crate::fmt::Display for Char {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            crate::fmt::Display::fmt(&(*self as u8 as char), f)
+        }
+    }
+
+    impl crate::fmt::Debug for Char {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            let c = *self as u8 as char;
+            match c {
+                '\0' | '\t' | '\r' | '\n' => crate::fmt::Debug::fmt(&c, f),
+                _ if c.is_ascii_control() => write!(f, "'\\x{:02x}'", *self as u8),
+                _ => crate::fmt::Debug::fmt(&c, f),
+            }
+        }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     #[repr(u8)]
     #[unstable(feature = "ascii_char")]
     pub enum Char {

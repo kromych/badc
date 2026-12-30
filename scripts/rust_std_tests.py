@@ -54,7 +54,7 @@ KNOWN = {name: why for why, names in {
         "iter::adapters::step_by::test_iterator_step_by_nth_overflow_on_none"],
     "nothing is promised after a panic": ["iter::adapters::zip::test_nested_zip_panic_safety"],
     "it is about an unstable item, which can change": [
-        "io::read_buf_data_and_error_buf", "io::util::empty_reads", "ascii_char::test_debug_control",
+        "io::read_buf_data_and_error_buf", "io::util::empty_reads",
         "ascii_char::test_extend", "iter::range::test_ascii_char_range", "clone::test_const_clone",
         "num::nonzero::test_nonzero_from_int_on_err", "hint::select_unpredictable_drop", "intrinsics::fallback_cma",
         "iter::adapters::map_windows::test_too_large_array_size", "iter::adapters::skip::test_skip_unfused_advance_by",

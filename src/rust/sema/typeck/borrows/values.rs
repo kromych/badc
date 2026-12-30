@@ -571,7 +571,7 @@ impl Borrows<'_, '_> {
         let live = self.live(of);
         let life = match self.cx.kind(borrow.ty) {
             TyKind::Ref(..) => self.lives_of(borrow.lives).first().copied(),
-            // An async closure gives the same future if this call takes it.
+            // An async closure that has to be taken gives a future that owns what it needs.
             _ if matches!(by, Some(CallBy::Closure)) => Some(self.lives.open()),
             _ => None,
         };

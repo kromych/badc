@@ -1094,3 +1094,81 @@ fn main() {}
 -- errors
 4:5 lifetime may not live long enough
 13:* *
+== the future of an async closure that is no variable
+fn make() -> impl AsyncFn() {
+    async || {}
+}
+
+pub async fn stored(text: String) {
+    let future = (async move || println!("{text}"))();
+    future.await;
+}
+pub async fn made() {
+    let future = make()();
+    future.await;
+}
+pub async fn boxed(text: String) {
+    let future = Box::pin((async move || println!("{text}"))());
+    future.await;
+}
+
+fn main() {}
+-- errors
+6:18 temporary value dropped while borrowed
+10:18 temporary value dropped while borrowed
+14:27 temporary value dropped while borrowed
+== calls of async closures that are no variables
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+fn run<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(done) = future.as_mut().poll(&mut cx) {
+            return done;
+        }
+    }
+}
+struct Loud(&'static str);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+fn make(text: String) -> impl AsyncFn() -> usize {
+    async move || text.len()
+}
+
+fn main() {
+    let (first, second, third) = (Loud("first"), Loud("second"), Loud("third"));
+    let mut count = 0;
+    run(async {
+        (async move || println!("in {}", first.0))().await;
+        println!("after the first");
+        // The future owns what the closure gives up.
+        let future = (async move || {
+            let own = second;
+            println!("in {}", own.0);
+        })();
+        println!("before the second");
+        future.await;
+        let closure = async || println!("in {}", third.0);
+        closure().await;
+        (async || count += 1)().await;
+        println!("{}", make(String::from("four"))().await);
+    });
+    println!("{count}");
+}
+-- prints
+in first
+after the first
+before the second
+in second
+drop second
+in third
+4
+1
+drop third
+drop first

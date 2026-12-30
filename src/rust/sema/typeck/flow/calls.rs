@@ -64,7 +64,7 @@ impl Builder<'_, '_> {
 
     /// The callee, which the call takes by the kind of its function trait.
     fn callee(&mut self, callee: &Expr) -> Res<Called> {
-        let Some(&ValueCall { derefs, kind, .. }) = self.out.calls.get(&expr_key(callee)) else {
+        let Some(&ValueCall { derefs, by, kind }) = self.out.calls.get(&expr_key(callee)) else {
             let value = match &callee.kind {
                 ExprKind::Path { .. } | ExprKind::QualifiedPath(_)
                     if !self.out.is_place(callee) =>
@@ -105,7 +105,11 @@ impl Builder<'_, '_> {
             let value = self.made(of);
             return Ok(Called { of, value });
         }
-        if self.is_on() && derefs + inner == 0 && !self.out.is_place(callee) {
+        // The future that an async closure gives has borrows of the closure, also of one that is
+        // no variable, unless the call takes it.
+        let lends = by != CallBy::Trait(Family::Plain) && kind != FnKind::FnOnce;
+        let is_plain = derefs + inner == 0 && !lends;
+        if self.is_on() && is_plain && !self.out.is_place(callee) {
             let value = self.walk(callee)?;
             let of = value.of;
             return Ok(Called { of, value });
@@ -117,7 +121,7 @@ impl Builder<'_, '_> {
         let place = self.derefs(place, derefs + inner, mutable, callee);
         let of = place.typed();
         let value = match kind {
-            _ if is_value && derefs + inner == 0 => self.made(of),
+            _ if is_value && is_plain => self.made(of),
             // The pointer is copied.
             _ if is_function => self.consumed(place, callee.span),
             FnKind::Fn => self.borrowed(place, false, callee.span),

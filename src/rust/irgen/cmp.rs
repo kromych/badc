@@ -10,7 +10,9 @@ use super::expr::FnIrGen;
 
 impl<'a, 'b> FnIrGen<'a, 'b> {
     pub(super) fn emit_memcmp_call(&mut self, lhs: ValueId, rhs: ValueId, len: ValueId) -> ValueId {
-        if !self.m.freestanding {
+        // A module for no system has no C library to take the function from.
+        let is_bare = self.m.freestanding || self.m.target.is_freestanding();
+        if !is_bare {
             let sig = CSig {
                 params: &[TY_USIZE; 3],
                 ret: TY_I32,

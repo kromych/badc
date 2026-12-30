@@ -4,6 +4,7 @@ lib/std of Zig 0.17.1, and those of some from other files as well:
   std/debug.zig            debug/simple_panic.zig and debug/no_panic.zig
   std/fmt/parse_float.zig  fmt/parse_float/
   std/Random.zig           Random/
+  std/unicode/utf16.zig    unicode.zig
   std/zig.zig              zig/c_translation/
 
 Zig's license follows.

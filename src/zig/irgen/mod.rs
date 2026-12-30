@@ -638,7 +638,7 @@ impl<'a> ModuleIrGen<'a> {
             sym.defined_here = true;
             sym.fn_type.params.variadic = f.is_varargs;
             sym.type_ = self.dwarf.object_type(&self.hir.types, f.ret).tag;
-            sym.linkage = if f.is_exported {
+            sym.linkage = if f.is_exported || f.link_name == ENTRY_NAME {
                 Linkage::External
             } else {
                 Linkage::Internal
@@ -1053,9 +1053,9 @@ impl<'a> ModuleIrGen<'a> {
             self.emit_test_runner();
             return;
         }
-        // A `main` the program exports, as `std.start` does, is the entry
-        // point itself, and it calls the root's `main`.
-        if let Some(f) = (self.hir.fns.iter()).find(|f| f.is_exported && f.link_name == "main") {
+        // The function of `std.start`, or a `main` that the program exports,
+        // is the entry point itself.
+        if let Some(f) = (self.hir.fns.iter()).find(|f| f.link_name == ENTRY_NAME) {
             self.entry_pc = self.fn_ent_pcs[&f.id];
             return;
         }
@@ -1068,7 +1068,7 @@ impl<'a> ModuleIrGen<'a> {
 
         let wrapper_pc = self.alloc_ent_pc();
         self.entry_pc = wrapper_pc;
-        let mut sym = Symbol::named(String::from("main"));
+        let mut sym = Symbol::named(String::from(ENTRY_NAME));
         sym.class = SymbolClass::Fun as i64;
         sym.val = wrapper_pc as i64;
         sym.defined_here = true;
@@ -1077,7 +1077,7 @@ impl<'a> ModuleIrGen<'a> {
 
         let ptr_w = self.ptr_size() as u32;
         let mut b = SsaBuilder::with_movable_slots(wrapper_pc, 2, false, 0);
-        b.set_name(String::from("main"));
+        b.set_name(String::from(ENTRY_NAME));
         let mut widths = ArgWidths::default();
         widths.set(0, 4);
         widths.set(1, ptr_w);
@@ -1164,7 +1164,7 @@ impl<'a> ModuleIrGen<'a> {
     fn emit_test_runner(&mut self) {
         let wrapper_pc = self.alloc_ent_pc();
         self.entry_pc = wrapper_pc;
-        let mut sym = Symbol::named(String::from("main"));
+        let mut sym = Symbol::named(String::from(ENTRY_NAME));
         sym.class = SymbolClass::Fun as i64;
         sym.val = wrapper_pc as i64;
         sym.defined_here = true;
@@ -1175,7 +1175,7 @@ impl<'a> ModuleIrGen<'a> {
 
         let ptr_w = self.ptr_size() as u32;
         let mut b = SsaBuilder::with_movable_slots(wrapper_pc, 2, false, 0);
-        b.set_name(String::from("main"));
+        b.set_name(String::from(ENTRY_NAME));
         let mut widths = ArgWidths::default();
         widths.set(0, 4);
         widths.set(1, ptr_w);
@@ -1339,7 +1339,7 @@ impl<'a> ModuleIrGen<'a> {
         };
         let source_path = source_files.first().cloned().unwrap_or_default();
         let entry_name = if self.entry_pc != 0 {
-            Some(String::from("main"))
+            Some(String::from(ENTRY_NAME))
         } else {
             None
         };

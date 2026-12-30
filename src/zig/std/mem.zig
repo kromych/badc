@@ -1,3 +1,4 @@
+const builtin = @import("builtin");
 const std = @import("std");
 const c = std.c;
 const debug = std.debug;
@@ -60,6 +61,42 @@ pub const Allocator = struct {
     vtable: *const VTable,
 
     pub const Error = error{OutOfMemory};
+
+    /// Has no memory to give.
+    pub const failing: Allocator = .{
+        .ptr = undefined,
+        .vtable = &.{ .alloc = noAlloc, .resize = noResize, .remap = noRemap, .free = noFree },
+    };
+
+    pub fn noAlloc(_: *anyopaque, _: usize, _: Alignment, _: usize) ?[*]u8 {
+        return null;
+    }
+
+    pub fn noResize(_: *anyopaque, _: []u8, _: Alignment, _: usize, _: usize) bool {
+        return false;
+    }
+
+    pub fn noRemap(_: *anyopaque, _: []u8, _: Alignment, _: usize, _: usize) ?[*]u8 {
+        return null;
+    }
+
+    pub fn noFree(_: *anyopaque, _: []u8, _: Alignment, _: usize) void {}
+
+    pub inline fn rawAlloc(a: Allocator, n: usize, alignment: Alignment, ret_addr: usize) ?[*]u8 {
+        return a.vtable.alloc(a.ptr, n, alignment, ret_addr);
+    }
+
+    pub inline fn rawResize(a: Allocator, memory: []u8, alignment: Alignment, new_len: usize, ret_addr: usize) bool {
+        return a.vtable.resize(a.ptr, memory, alignment, new_len, ret_addr);
+    }
+
+    pub inline fn rawRemap(a: Allocator, memory: []u8, alignment: Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        return a.vtable.remap(a.ptr, memory, alignment, new_len, ret_addr);
+    }
+
+    pub inline fn rawFree(a: Allocator, memory: []u8, alignment: Alignment, ret_addr: usize) void {
+        return a.vtable.free(a.ptr, memory, alignment, ret_addr);
+    }
 
     pub const VTable = struct {
         alloc: *const fn (ctx: *anyopaque, len: usize, alignment: Alignment, ret_addr: usize) ?[*]u8,
@@ -410,16 +447,81 @@ pub fn tokenizeScalar(comptime T: type, buffer: []const T, delimiter: T) TokenIt
     return .{ .buffer = buffer, .delimiter = delimiter, .index = 0 };
 }
 
-pub fn span(ptr: [*:0]const u8) [:0]const u8 {
-    const n = if (@inComptime()) indexOfSentinel(u8, 0, ptr) else c.strlen(ptr);
-    return ptr[0..n :0];
+fn Span(comptime T: type) type {
+    switch (@typeInfo(T)) {
+        .optional => |info| return ?Span(info.child),
+        .pointer => |info| if (info.size == .many or info.size == .c) {
+            const sentinel: ?info.child = if (info.size == .c) 0 else info.sentinel();
+            if (sentinel != null) {
+                var attrs = info.attrs;
+                attrs.@"allowzero" = attrs.@"allowzero" and info.size != .c;
+                return @Pointer(.slice, attrs, info.child, sentinel);
+            }
+        },
+        else => {},
+    }
+    @compileError("invalid type given to std.mem.span: " ++ @typeName(T));
+}
+
+/// The items at `ptr` up to the sentinel of its type, or up to a zero for a C pointer.
+pub fn span(ptr: anytype) Span(@TypeOf(ptr)) {
+    if (@typeInfo(@TypeOf(ptr)) == .optional) return if (ptr) |non_null| span(non_null) else null;
+    const sentinel = comptime @typeInfo(Span(@TypeOf(ptr))).pointer.sentinel().?;
+    return ptr[0..len(ptr) :sentinel];
+}
+
+/// The number of items at `value` before the sentinel.
+pub fn len(value: anytype) usize {
+    const info = switch (@typeInfo(@TypeOf(value))) {
+        .pointer => |info| info,
+        else => @compileError("invalid type given to std.mem.len: " ++ @typeName(@TypeOf(value))),
+    };
+    if (info.size == .c) debug.assert(value != null);
+    const sentinel = comptime if (info.size == .c) 0 else if (info.size == .many) info.sentinel() else null;
+    return indexOfSentinel(info.child, sentinel orelse
+        @compileError("invalid type given to std.mem.len: " ++ @typeName(@TypeOf(value))), value);
+}
+
+fn SliceTo(comptime T: type, comptime end: meta.Elem(T)) type {
+    switch (@typeInfo(T)) {
+        .optional => |info| return ?SliceTo(info.child, end),
+        .pointer => |info| {
+            const sentinel = if (info.size == .one) @typeInfo(info.child).array.sentinel() else info.sentinel();
+            const has_end = if (sentinel) |s| s == end else info.size == .many or info.size == .c;
+            var attrs = info.attrs;
+            attrs.@"allowzero" = attrs.@"allowzero" and info.size != .c;
+            return @Pointer(.slice, attrs, meta.Elem(T), if (has_end) end else null);
+        },
+        else => @compileError("invalid type given to std.mem.sliceTo: " ++ @typeName(T)),
+    }
+}
+
+/// The items at `ptr` before the first `end`, or all where the length or a sentinel ends them.
+pub fn sliceTo(ptr: anytype, comptime end: meta.Elem(@TypeOf(ptr))) SliceTo(@TypeOf(ptr), end) {
+    const P = @TypeOf(ptr);
+    if (@typeInfo(P) == .optional) return if (ptr) |non_null| sliceTo(non_null, end) else null;
+    const info = @typeInfo(P).pointer;
+    const T = meta.Elem(P);
+    const sentinel = comptime if (info.size == .one) @typeInfo(info.child).array.sentinel() else info.sentinel();
+    const known_len: ?usize = if (info.size == .one or info.size == .slice) ptr.len else null;
+    var n: usize = 0;
+    if (T == u8 and end == 0 and sentinel == null and known_len == null and !@inComptime()) {
+        n = c.strlen(@ptrCast(ptr));
+    } else while (n != known_len) : (n += 1) {
+        if (ptr[n] == end) break;
+        if (known_len == null) if (sentinel) |s| if (ptr[n] == s) break;
+    }
+    return if (comptime @typeInfo(SliceTo(P, end)).pointer.sentinel()) |s| ptr[0..n :s] else ptr[0..n];
 }
 
 pub fn indexOfSentinel(comptime T: type, comptime sentinel: T, p: [*:sentinel]const T) usize {
+    if (T == u8 and sentinel == 0 and !@inComptime()) return c.strlen(p);
     var i: usize = 0;
     while (p[i] != sentinel) : (i += 1) {}
     return i;
 }
+
+pub const findSentinel = indexOfSentinel;
 
 /// The value of type `T` whose parts are zero, `null`, or empty.
 pub fn zeroes(comptime T: type) T {
@@ -546,6 +648,38 @@ pub inline fn writeInt(comptime T: type, buf: *[@divExact(@typeInfo(T).int.bits,
     }
 }
 
+/// Changes the order of the bytes of `x` where `is_other` is set.
+inline fn swapped(comptime T: type, x: T, comptime is_other: bool) T {
+    return if (is_other) @byteSwap(x) else x;
+}
+
+const native_endian = builtin.cpu.arch.endian();
+
+pub fn littleToNative(comptime T: type, x: T) T {
+    return swapped(T, x, native_endian != .little);
+}
+
+pub fn bigToNative(comptime T: type, x: T) T {
+    return swapped(T, x, native_endian != .big);
+}
+
+pub fn nativeToLittle(comptime T: type, x: T) T {
+    return swapped(T, x, native_endian != .little);
+}
+
+pub fn nativeToBig(comptime T: type, x: T) T {
+    return swapped(T, x, native_endian != .big);
+}
+
+pub fn alignForward(comptime T: type, addr: T, alignment: T) T {
+    return alignBackward(T, addr + (alignment - 1), alignment);
+}
+
+pub fn alignBackward(comptime T: type, addr: T, alignment: T) T {
+    debug.assert(alignment > 0 and math.isPowerOfTwo(alignment));
+    return addr & ~(alignment - 1);
+}
+
 pub fn concat(allocator: Allocator, comptime T: type, slices: []const []const T) Allocator.Error![]T {
     var total: usize = 0;
     for (slices) |s| total += s.len;
@@ -568,6 +702,8 @@ pub fn bytesToValue(comptime T: type, bytes: anytype) T {
 pub fn findScalar(comptime T: type, slice: []const T, value: T) ?usize {
     return indexOfScalar(T, slice, value);
 }
+
+pub const findScalarPos = indexOfScalarPos;
 
 pub fn findLastScalar(comptime T: type, slice: []const T, value: T) ?usize {
     return lastIndexOfScalar(T, slice, value);

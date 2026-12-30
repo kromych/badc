@@ -149,7 +149,10 @@ impl Sema {
 
     /// A named function's convention is resolved where it is declared.
     /// Its parameter bindings are not in scope in the convention expression.
-    fn declared_callconv(&mut self, key: &FnTemplateKey) -> Option<(CallConvKind, Option<u64>)> {
+    pub(super) fn declared_callconv(
+        &mut self,
+        key: &FnTemplateKey,
+    ) -> Option<(CallConvKind, Option<u64>)> {
         if let Some(&cc) = self.conventions.get(key) {
             return Some(cc);
         }

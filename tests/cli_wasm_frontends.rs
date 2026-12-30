@@ -992,6 +992,60 @@ pub fn main() u8 {
     }
 }
 
+/// `std.process.Init` has the arguments, the environment, and the names of the
+/// directories that a WASI runtime gives, and `main` ends the module with what
+/// it returns.
+#[test]
+#[cfg(feature = "zig")]
+fn zig_wasi_main_receives_the_state_of_the_process() {
+    let dir = tempdir("zig-init");
+    write_src(&dir, "init.zig", include_str!("cli_zig/process_init.zig"));
+    write_src(
+        &dir,
+        "preopens.zig",
+        r#"const std = @import("std");
+pub fn main(init: std.process.Init) !void {
+    for (init.preopens.map.keys(), 0..) |name, i| std.log.info("{d}: {s}", .{ i, name });
+    return error.Done;
+}
+"#,
+    );
+    for target in ["--target=wasm32-wasi", "--target=wasm64-wasi"] {
+        for level in ["-O0", "-O"] {
+            must_badc(
+                &dir,
+                &[target, level, "--verify-ssa", "init.zig", "-o", "init.wasm"],
+            );
+            if !common::engine_runs(&dir.join("init.wasm")) {
+                continue;
+            }
+            let args = ["init", "a", "b c", "", "gr\u{fc}n"];
+            let envs = [
+                ("GREETING", "hello there"),
+                ("EMPTY", ""),
+                ("UNICODE", "\u{fc}"),
+            ];
+            let out = run_wasi(&dir.join("init.wasm"), &args, &envs, &[]);
+            let want = "Hello, World!\n1: 'a' 1\n2: 'b c' 3\n3: '' 0\n4: 'gr\u{fc}n' 5\n\
+                 true 9 false\nGREETING [hello there]\nEMPTY []\nUNICODE [\u{fc}]\n\
+                 ABSENT [(none)]\ntrue false false\ngetAlloc [hello there]\n\
+                 EnvironmentVariableMissing\n1 changed true false\na=a c=c d=d 3\n4950 499500\n";
+            assert_eq!(out.stdout, want, "{target} {level}: {}", out.stderr);
+            assert_eq!((out.exit, &*out.stderr), (5, ""), "{target} {level}");
+
+            must_badc(
+                &dir,
+                &[target, level, "preopens.zig", "-o", "preopens.wasm"],
+            );
+            let dirs = [("/data", &*dir as &Path)];
+            let out = run_wasi(&dir.join("preopens.wasm"), &["preopens"], &[], &dirs);
+            let want = "info: 0: stdin\ninfo: 1: stdout\ninfo: 2: stderr\ninfo: 3: /data\n\
+                 error: Done\n";
+            assert_eq!((out.exit, &*out.stderr), (1, want), "{target} {level}");
+        }
+    }
+}
+
 #[test]
 fn zig_wasm_freestanding_wasi_tests_and_c_interop() {
     let dir = tempdir("zig");

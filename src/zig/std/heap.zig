@@ -69,21 +69,8 @@ pub fn GeneralPurposeAllocator(comptime _: anytype) type {
     };
 }
 
-pub const ArenaAllocator = struct {
-    child_allocator: mem.Allocator,
-
-    pub fn init(child_allocator: mem.Allocator) ArenaAllocator {
-        return .{ .child_allocator = child_allocator };
-    }
-
-    pub fn deinit(self: ArenaAllocator) void {
-        _ = self;
-    }
-
-    pub fn allocator(self: *ArenaAllocator) mem.Allocator {
-        return self.child_allocator;
-    }
-};
+pub const ArenaAllocator = @import("heap/ArenaAllocator.zig");
+pub const SafeAllocator = @import("heap/SafeAllocator.zig");
 
 pub const FixedBufferAllocator = struct {
     end_index: usize,

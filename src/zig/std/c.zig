@@ -9,6 +9,8 @@ pub extern "c" fn memcmp(a: *const anyopaque, b: *const anyopaque, n: usize) c_i
 pub extern "c" fn strlen(s: [*:0]const u8) usize;
 pub extern "c" fn exit(status: c_int) noreturn;
 pub extern "c" fn abort() noreturn;
+pub const SIGPIPE = 13;
+pub extern "c" fn signal(sig: c_int, handler: ?*const fn (c_int) callconv(.c) void) ?*const fn (c_int) callconv(.c) void;
 pub extern "c" fn putchar(ch: c_int) c_int;
 pub extern "c" fn puts(s: [*:0]const u8) c_int;
 pub extern "c" fn printf(fmt: [*:0]const u8, ...) c_int;

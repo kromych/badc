@@ -627,6 +627,243 @@ pub fn main() !void {
     }
 }
 
+/// What the program `src` does with the arguments `args` and the variables
+/// `envs`: as an executable at both levels, run by the JIT, and interpreted
+/// for this host, Linux, and Windows. `check` also gets the name of the way.
+fn in_all_modes(src: &str, args: &[&str], envs: &[(&str, &str)], check: impl Fn(&str, &Output)) {
+    let dir = TempDir::new("badc-cli-zig-modes");
+    let path = dir.join("program.zig");
+    std::fs::write(&path, src).unwrap();
+    for level in ["-O0", "-O"] {
+        let exe = exe_path(&dir, "program");
+        let mut build = badc();
+        build.args([level, "--verify-ssa"]);
+        let out = build
+            .arg(&path)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("run badc");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{level}: {err}");
+        let mut run = Command::new(&exe);
+        let out = run.args(args).envs(envs.iter().copied()).output();
+        check(level, &out.expect("run the program"));
+    }
+    for mode in [
+        &["--jit"][..],
+        &["--interp"],
+        &["--interp", "--target=linux-x64"],
+        &["--interp", "--target=windows-x64"],
+    ] {
+        let mut run = badc();
+        run.args(mode)
+            .arg(&path)
+            .args(args)
+            .envs(envs.iter().copied());
+        check(&mode.join(" "), &run.output().expect("run badc"));
+    }
+}
+
+/// The program that Zig's language reference begins with, whose `main` gets the
+/// state that the start code makes.
+#[test]
+fn zig_main_prints_through_the_io_of_its_parameter() {
+    let src = r#"const std = @import("std");
+
+pub fn main(init: std.process.Init) !void {
+    try std.Io.File.stdout().writeStreamingAll(init.io, "Hello, World!\n");
+}
+"#;
+    in_all_modes(src, &[], &[], |mode, out| {
+        assert_eq!(out.status.code(), Some(0), "{mode}: {out:?}");
+        assert_eq!(out.stdout, b"Hello, World!\n", "{mode}");
+        assert_eq!(out.stderr, b"", "{mode}");
+    });
+}
+
+/// `std.process.Init` has the arguments and the environment as they were given,
+/// two allocators, and the streams.
+#[test]
+fn zig_main_receives_the_state_of_the_process() {
+    let args = [
+        "a",
+        "b c",
+        "",
+        "q\"uote\\",
+        "\\\\\"",
+        "tail\\ \\",
+        "gr\u{fc}n \u{10437}",
+    ];
+    let envs = [
+        ("GREETING", "hello there"),
+        ("EMPTY", ""),
+        ("UNICODE", "\u{fc}=\u{10437}"),
+    ];
+    let shown: String = (args.iter().zip(1..))
+        .map(|(arg, i)| format!("{i}: '{arg}' {}\n", arg.len()))
+        .collect();
+    let total: usize = args.iter().map(|arg| arg.len()).sum();
+    let want = format!(
+        "Hello, World!\n{shown}true {total} false\n\
+         GREETING [hello there]\nEMPTY []\nUNICODE [\u{fc}=\u{10437}]\nABSENT [(none)]\n\
+         true false false\ngetAlloc [hello there]\nEnvironmentVariableMissing\n\
+         1 changed true false\na=a c=c d=d 3\n4950 499500\n"
+    );
+    let src = include_str!("cli_zig/process_init.zig");
+    in_all_modes(src, &args, &envs, |mode, out| {
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{mode}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{mode}");
+        assert_eq!(out.status.code(), Some(args.len() as i32 + 1), "{mode}");
+    });
+}
+
+/// What `main` returns is the exit status, and an error is reported on the
+/// standard error stream with status 1.
+#[test]
+fn zig_main_ends_the_program_with_what_it_returns() {
+    for (main, status, text) in [
+        ("() void {}", 0, ""),
+        ("() u8 { return 3; }", 3, ""),
+        ("() !u8 { return 4; }", 4, ""),
+        ("() noreturn { std.process.exit(5); }", 5, ""),
+        ("() !void { return error.Bad; }", 1, "error: Bad\n"),
+        ("() !u8 { return error.Bad; }", 1, "error: Bad\n"),
+        (
+            "() error{Bad}!noreturn { return error.Bad; }",
+            1,
+            "error: Bad\n",
+        ),
+        ("(_: std.process.Init) void {}", 0, ""),
+        ("(_: std.process.Init) u8 { return 6; }", 6, ""),
+        (
+            "(_: std.process.Init) !void { return error.Bad; }",
+            1,
+            "error: Bad\n",
+        ),
+        (
+            "(init: std.process.Init.Minimal) u8 { return @intCast(init.args.vector.len % 1); }",
+            0,
+            "",
+        ),
+        (
+            "(_: std.process.Init.Minimal) !u8 { return error.Bad; }",
+            1,
+            "error: Bad\n",
+        ),
+    ] {
+        let src = format!("const std = @import(\"std\");\npub fn main{main}\n");
+        in_all_modes(&src, &[], &[], |mode, out| {
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(err, text, "{main}: {mode}");
+            assert_eq!(out.status.code(), Some(status), "{main}: {mode}");
+            assert_eq!(out.stdout, b"", "{main}: {mode}");
+        });
+    }
+}
+
+/// A `main` that the start code cannot call is refused.
+#[test]
+fn zig_main_has_a_signature_that_the_start_code_can_call() {
+    let dir = TempDir::new("badc-cli-zig-main");
+    let path = dir.join("main.zig");
+    let returns = "expected return type of main to be 'void', '!void', 'noreturn', 'u8', or '!u8'";
+    for (main, message) in [
+        ("() u32 { return 3; }", returns),
+        ("() ?u8 { return 3; }", returns),
+        ("() !u32 { return 3; }", returns),
+        ("(_: u8) void {}", "error: "),
+        (
+            "(_: std.process.Init, _: u8) void {}",
+            "expected 2 argument(s), found 1",
+        ),
+    ] {
+        let src = format!("const std = @import(\"std\");\npub fn main{main}\n");
+        std::fs::write(&path, src).unwrap();
+        let out = badc().arg("-fsyntax-only").arg(&path).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(message),
+            "{main}: {err}"
+        );
+    }
+}
+
+/// The calls that an error lists are those of the program.
+#[test]
+fn zig_errors_in_main_do_not_name_the_start_code() {
+    let dir = TempDir::new("badc-cli-zig-notes");
+    let path = dir.join("notes.zig");
+    let src = "const std = @import(\"std\");\n\
+               fn check(comptime n: u32) void {\n    if (n > 2) @compileError(\"too big\");\n}\n\
+               pub fn main(_: std.process.Init) void {\n    check(3);\n}\n";
+    std::fs::write(&path, src).unwrap();
+    let out = badc().arg("-fsyntax-only").arg(&path).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("notes.zig:3:16: error: too big"), "{err}");
+    assert_eq!(err.matches("called from here").count(), 1, "{err}");
+    assert!(!err.contains("start.zig"), "{err}");
+}
+
+/// `init.gpa` names what the program has not freed in a debug build, which
+/// does not change the exit status; the arena frees what it has given.
+#[test]
+fn zig_main_reports_the_memory_that_it_has_not_freed() {
+    let src = r#"const std = @import("std");
+pub fn main(init: std.process.Init) !u8 {
+    _ = try init.arena.allocator().alloc(u32, 1000);
+    const freed = try init.gpa.alloc(u16, 9);
+    _ = try init.gpa.alloc(u32, 7);
+    init.gpa.free(freed);
+    return 2;
+}
+"#;
+    in_all_modes(src, &[], &[], |mode, out| {
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{mode}: {err}");
+        if mode == "-O" {
+            return assert_eq!(err, "", "{mode}");
+        }
+        let lines: Vec<&str> = err.lines().collect();
+        assert_eq!(lines.len(), 1, "{mode}: {err}");
+        assert!(
+            lines[0].starts_with("error(SafeAllocator): leaked [addr: "),
+            "{err}"
+        );
+        assert!(lines[0].contains(", len: 28 (0x1c) align: 4]"), "{err}");
+    });
+}
+
+/// The start code is written for each system.
+#[test]
+fn zig_main_with_a_parameter_compiles_for_every_target() {
+    let dir = TempDir::new("badc-cli-zig-main-targets");
+    let path = dir.join("init.zig");
+    std::fs::write(&path, include_str!("cli_zig/process_init.zig")).unwrap();
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "macos-aarch64",
+        "windows-x64",
+        "windows-arm64",
+        "wasm32-wasi",
+        "wasm64-wasi",
+    ] {
+        for level in ["-O0", "-O"] {
+            let mut build = badc();
+            build.args([level, "--verify-ssa", &format!("--target={target}")]);
+            let out = build
+                .arg(&path)
+                .arg("-o")
+                .arg(dir.join("init"))
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{target} {level}: {err}");
+        }
+    }
+}
+
 /// `write` may take a part of the bytes: the rest follows. The program has a
 /// `write` of its own that takes seven at a time.
 #[cfg(unix)]

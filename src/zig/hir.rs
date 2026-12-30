@@ -26,6 +26,9 @@ pub struct GlobalId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LocalId(pub u32);
 
+/// The link name of the function that the program begins with.
+pub const ENTRY_NAME: &str = "main";
+
 #[derive(Debug, Clone)]
 pub struct HirProgram {
     pub types: TypeTable,

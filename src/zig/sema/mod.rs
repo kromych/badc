@@ -547,6 +547,9 @@ pub struct Sema {
     pub eval_quota: usize,
     /// The comptime calls and instantiations under way, outermost first.
     call_stack: Vec<CallSite>,
+    /// The file of the start code, whose call of the root's `main` is no
+    /// news to who reads an error.
+    start_file: Option<FileId>,
     /// What each `@compileLog` analyzed printed, at its call.
     pub compile_logs: Vec<(FileId, Span, String)>,
     /// The root's panic namespace once looked up.
@@ -673,6 +676,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         eval_steps: 0,
         eval_quota: DEFAULT_EVAL_QUOTA,
         call_stack: Vec::new(),
+        start_file: None,
         compile_logs: Vec::new(),
         panic_ns: None,
         panic_handlers: PanicHandlers::default(),
@@ -696,22 +700,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
 
     let mut entry_fn = None;
     if !sema.config.test_mode || sema.config.main_module.is_some() {
-        // Resolve `main` if present in root container.
-        if let Some(binding) = sema.resolve_container_decl(root_cid, "main") {
-            match binding {
-                DeclBinding::FnTemplate(key) => {
-                    let site = CallSite::root(key.file, Span::DUMMY);
-                    if let Some(fid) = sema.instantiate_fn(&key, &[], site) {
-                        entry_fn = Some(fid);
-                    }
-                }
-                _ if sema.config.output_mode == OutputMode::Exe => {
-                    sema.err(root_file, Span::DUMMY, "`main` must be a function");
-                }
-                // `std.start` decides what a library does with it.
-                _ => {}
-            }
-        }
+        entry_fn = sema.entry_function(root_cid);
     }
 
     if matches!(
@@ -840,6 +829,56 @@ pub(crate) type InstanceParams = (
 );
 
 impl Sema {
+    /// The function that the program begins with, if its root file has a
+    /// `main`: `std.start.entry` of the bundled library, which calls that one
+    /// with what it asks for and reports its error. A C function is called as
+    /// it is, and so is one without a library, or with Zig's own `std`, whose
+    /// `std.start` exports its function itself.
+    fn entry_function(&mut self, root: ContainerId) -> Option<FnId> {
+        let binding = self.resolve_container_decl(root, "main")?;
+        let Some(key) = binding.fn_template(&self.types).cloned() else {
+            if self.config.output_mode == OutputMode::Exe {
+                let file = self.containers[root.0 as usize].file;
+                self.err(file, Span::DUMMY, "`main` must be a function");
+            }
+            return None;
+        };
+        let is_c = self.declared_callconv(&key)?.0 == CallConvKind::C;
+        let start = self.start_function().filter(|_| !is_c);
+        let site = CallSite::root(key.file, Span::DUMMY);
+        let Some(start) = start else {
+            let decl = self.files[key.file.0 as usize].ast.decl(key.decl);
+            if let DeclKind::Fn(f) = &decl.kind
+                && !f.proto.params.is_empty()
+                && !is_c
+                && !self.config.upstream_std
+            {
+                let span = decl.span;
+                self.err(key.file, span, "only `std` can pass an argument to `main`");
+                return None;
+            }
+            return self.instantiate_fn(&key, &[], site);
+        };
+        self.start_file = Some(start.file);
+        let entry = self.instantiate_fn(&start, &[], site)?;
+        self.hir_fns[entry.0 as usize].link_name = String::from(ENTRY_NAME);
+        Some(entry)
+    }
+
+    /// `std.start.entry`, when `std` is the bundled one.
+    fn start_function(&mut self) -> Option<FnTemplateKey> {
+        let std = (self.config.named_modules.get("std").copied())
+            .filter(|_| !self.config.upstream_std)?;
+        let mut namespace = self.ensure_file_container(std);
+        if !self.container_has_decl(namespace, "start") {
+            return None;
+        }
+        let start = self.resolve_container_decl(namespace, "start")?;
+        namespace = self.binding_container(&start)?;
+        let entry = self.resolve_container_decl(namespace, "entry")?;
+        entry.fn_template(&self.types).cloned()
+    }
+
     /// The safety tag of `u` (see [`UnionInfo::safety_tag`]): an enum of
     /// its fields for a bare union in the safe build modes, as Zig gives a
     /// union whose `runtime_tag` is `.safety`.
@@ -1084,9 +1123,11 @@ impl Sema {
         }
     }
 
-    /// The calls that led to the code under analysis, the last one first.
+    /// The calls in the program that led to the code under analysis, the last
+    /// one first.
     fn calls_under_way(&self) -> impl Iterator<Item = CallSite> {
-        self.call_stack.iter().rev().filter(|s| s.is_call).copied()
+        let is_call = |s: &&CallSite| s.is_call && Some(s.file) != self.start_file;
+        self.call_stack.iter().rev().filter(is_call).copied()
     }
 
     /// Reports an error with the calls that led to it, without the last

@@ -75,7 +75,9 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    the build mode and whether tests are built, and a `std` written in Zig,
    laid out as Zig's own: `std/std.zig` lists its namespaces, each of which
    has a file. The analysis parses such a file when the program first needs
-   it, so that a program pays only for what it uses.
+   it, so that a program pays only for what it uses. The program begins in
+   `std.start`, which calls the root's `main` without an argument, with a
+   `std.process.Init`, or with its `Minimal` part.
 
 ## CLI usage
 

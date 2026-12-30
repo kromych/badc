@@ -1,6 +1,9 @@
 const Io = @This();
 
+const builtin = @import("builtin");
 const std = @import("std");
+const mem = std.mem;
+const process = std.process;
 const math = std.math;
 const fmt = std.fmt;
 const time = std.time;
@@ -63,6 +66,23 @@ pub const Timestamp = struct {
 };
 
 pub const Threaded = struct {
+    pub const InitOptions = struct {
+        environ: process.Environ = .empty,
+    };
+
+    /// `gpa` is for what runs concurrently. A write to a closed pipe becomes an error, where the
+    /// signal of it would end the program.
+    pub fn init(gpa: mem.Allocator, options: InitOptions) Threaded {
+        _ = .{ gpa, options };
+        switch (builtin.os.tag) {
+            .linux, .macos => _ = std.c.signal(std.c.SIGPIPE, &ignoreSignal),
+            else => {},
+        }
+        return .{};
+    }
+
+    fn ignoreSignal(_: c_int) callconv(.c) void {}
+
     pub const init_single_threaded: Threaded = .{};
     var global_instance: Threaded = .init_single_threaded;
     pub const global_single_threaded: *Threaded = &global_instance;

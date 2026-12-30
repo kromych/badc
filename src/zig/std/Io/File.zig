@@ -14,6 +14,10 @@ fd: c_int = -1,
 pub const OpenFlags = fs.File.OpenFlags;
 pub const Stat = fs.File.Stat;
 
+pub fn stdin() File {
+    return .{ .fd = 0 };
+}
+
 pub fn stdout() File {
     return .{ .fd = 1 };
 }

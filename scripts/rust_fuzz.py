@@ -7387,6 +7387,113 @@ def packed(rnd: random.Random) -> Program:
     return Parts(PACKED, items, [f'println!("{name}"); {name}(black_box(2));' for name in names], is_strict=True)
 
 
+SORTS = """\
+#![allow(warnings)]
+use std::{cell::Cell, cmp::{Ordering, Reverse}, collections::HashMap, fmt::Debug, hint::black_box, num::NonZero};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+thread_local!(static LIVE: Cell<i64> = const { Cell::new(0) });
+struct Random(u64);
+impl Random {
+    fn next(&mut self, below: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) % below
+    }
+}
+fn keys(seed: u64, n: u64, pattern: u64, below: u64) -> Vec<u64> {
+    let mut random = Random(seed);
+    let mut all: Vec<u64> = (0..n).map(|i| match pattern {
+        0 => random.next(below), 1 | 2 => i, 3 => n - i, 4 => i % 17, 5 => i.min(n - i), 6 => 7,
+        7 => (n - i) / 5, 8 => (i + n / 3) % n, _ => i / 9 * 9 + random.next(9),
+    }).collect();
+    if pattern == 2 { for _ in 0..3 { let (a, b) = (random.next(n + 1), random.next(n + 1)); if a < n && b < n { all.swap(a as usize, b as usize); } } }
+    all
+}
+// An element that counts how many of them there are, and one with a place of its own.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)] struct Counted(u64);
+impl Clone for Counted { fn clone(&self) -> Self { Self::of(self.0, 0) } }
+impl Drop for Counted { fn drop(&mut self) { LIVE.set(LIVE.get() - 1); } }
+#[derive(Debug, Clone)] struct Placed { key: u64, place: usize }
+impl PartialEq for Placed { fn eq(&self, other: &Self) -> bool { self.key == other.key } }
+impl Eq for Placed {}
+impl PartialOrd for Placed { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) } }
+impl Ord for Placed { fn cmp(&self, other: &Self) -> Ordering { self.key.cmp(&other.key) } }
+trait Element: Clone + Debug + PartialOrd { fn of(key: u64, place: usize) -> Self; }
+macro_rules! elements { ($($t:ty: $key:ident $place:ident => $e:expr;)*) => { $(impl Element for $t { fn of($key: u64, $place: usize) -> Self { $e } })* }; }
+elements! {
+    u8: k p => k as u8; u16: k p => k as u16; u32: k p => k as u32; u64: k p => k; u128: k p => (k as u128) << 70;
+    i8: k p => k as i8; i16: k p => 90i16.wrapping_sub(k as i16); i32: k p => k as i32 - 50; i64: k p => 40 - k as i64;
+    bool: k p => k & 1 == 1; char: k p => char::from_u32(k as u32 * 77 % 50000).unwrap(); (): k p => ();
+    NonZero<u8>: k p => NonZero::new(k as u8 | 1).unwrap(); NonZero<i32>: k p => NonZero::new(!(k as i32)).unwrap();
+    Ordering: k p => (k % 3).cmp(&1); Option<u8>: k p => k.checked_sub(3).map(|k| k as u8); (u8, i16): k p => (k as u8 / 4, (k as i16).wrapping_neg());
+    f32: k p => if k == 5 { -0.0 } else { k as f32 / 3.0 }; f64: k p => 9.0 - k as f64;
+    [u8; 3]: k p => [k as u8 / 7, 0, k as u8]; [u16; 9]: k p => [k as u16 / 3; 9]; [u64; 5]: k p => [1, k / 2, k, 0, 0];
+    String: k p => format!("{}", k * 7919); &'static str: k p => ["", "a", "ab", "abc", "abd", "b", "\\u{e9}t\\u{e9}", "zz"][k as usize % 8];
+    Vec<u8>: k p => vec![k as u8 / 3; k as usize % 5]; Box<u32>: k p => Box::new(k as u32); Reverse<u16>: k p => Reverse(k as u16);
+    Counted: k p => { LIVE.set(LIVE.get() + 1); Counted(k) }; Placed: k p => Placed { key: k, place: p };
+}
+fn make<T: Element>(keys: &[u64]) -> Vec<T> { keys.iter().enumerate().map(|(i, k)| T::of(*k, i)).collect() }
+fn show<T: Debug + ?Sized>(what: &str, value: &T) {
+    let text = format!("{value:?}");
+    let sum = text.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    println!("{what} {sum:016x} {}", text.chars().take(60).collect::<String>());
+}
+// Whether both have the same elements, in whatever order.
+fn are_the_same<T: Debug>(a: &[T], b: &[T]) -> bool {
+    let texts = |v: &[T]| { let mut all = HashMap::new(); for x in v { *all.entry(format!("{x:?}")).or_insert(0) += 1; } all };
+    texts(a) == texts(b)
+}"""
+ORDERED = ("u8 u16 u32 u64 u128 i8 i16 i32 i64 bool char () NonZero<u8> NonZero<i32> Ordering Option<u8> (u8,i16) [u8;3] [u16;9] "
+           "[u64;5] String &'static_str Vec<u8> Box<u32> Reverse<u16> Counted Placed").split()
+SORTING = [
+    "v.sort(); show(NAME, &v);", "v.sort_by(|a, b| b.cmp(a)); show(NAME, &v);", "v.sort_by(|a, b| a.cmp(b)); show(NAME, &v);",
+    "v.sort_by_key(|x| Reverse(x.clone())); show(NAME, &v);", "v.sort_by_cached_key(|x| x.clone()); show(NAME, &v);",
+    "v.sort_unstable(); let order: Vec<_> = v.iter().map(|x| v.partition_point(|y| y < x)).collect(); show(NAME, &order);",
+    "v.sort_unstable_by(|a, b| b.cmp(a)); println!(\"{} {}\", v.is_sorted_by(|a, b| a >= b), are_the_same(&v, &old));",
+    "if v.len() > 0 { let at = AT % v.len(); let (left, x, right) = v.select_nth_unstable(at); "
+    "println!(\"{} {}\", left.iter().all(|y| *y <= *x), right.iter().all(|y| *y >= *x)); println!(\"{}\", are_the_same(&v, &old)); "
+    "let mut all = old.clone(); all.sort(); println!(\"{}\", all[at] == v[at]); }",
+    # A comparison that panics, after fewer calls than any algorithm needs, or that contradicts itself.
+    "let calls = Cell::new(0); let r = catch_unwind(AssertUnwindSafe(|| v.SORT_by(|a, b| { calls.set(calls.get() + 1); "
+    "if calls.get() * 2 > old.len() { std::panic::resume_unwind(Box::new(1)); } a.cmp(b) }))); "
+    "println!(\"{} {}\", r.is_err(), are_the_same(&v, &old));",
+    "let mut random = Random(9); let r = catch_unwind(AssertUnwindSafe(|| v.SORT_by(|a, b| "
+    "if random.next(2) == 0 { Ordering::Less } else { a.cmp(b) }))); println!(\"{}\", are_the_same(&v, &old));",
+    "v.sort(); v.dedup(); show(NAME, &v); for x in old.iter().step_by(5) { print!(\"{:?} \", v.binary_search(x)); } println!();",
+    "let mut m: Vec<_> = v.chunks(7).map(|c| c.to_vec()).collect(); m.sort(); show(NAME, &m);",
+]
+COMPARING = [
+    "let w = v.clone(); println!(\"{} {}\", v == w, v != w);",
+    "for n in 0..v.len().min(40) { let mut w = v.clone(); w[n] = T::of(AT, 0); print!(\"{}\", (w == v) as u8 + 2 * (w[n..] != v[n..]) as u8); } println!();",
+    "for n in 0..v.len().min(24) { let mut w = v.clone(); w[n] = T::of(AT, 0); print!(\"{:?} {} {} \", w.partial_cmp(&v), w < v, w[n..] >= v[n / 2..]); } println!();",
+    "for (a, b) in v.windows(8).zip(v.windows(8).skip(3)) { let (a, b): (&[T; 8], &[T; 8]) = (a.try_into().unwrap(), b.try_into().unwrap()); "
+    "print!(\"{}{:?}\", (a == b) as u8, a.partial_cmp(b)); } println!();",
+    "for (a, b) in v.windows(3).zip(v.windows(3).skip(2)) { let (a, b): (&[T; 3], &[T; 3]) = (a.try_into().unwrap(), b.try_into().unwrap()); "
+    "print!(\"{}{}\", (*a == *b) as u8, (a[..2] == b[1..]) as u8); } println!();",
+    "for n in 0..v.len().min(20) { print!(\"{} {} {} \", v.starts_with(&v[n..]), v.ends_with(&v[..n]), v.contains(&T::of(n as u64, 0))); } println!();",
+]
+
+
+def sorting_step(rnd: random.Random, name: str) -> str:
+    is_sorting = rnd.random() < 0.65
+    kind = rnd.choice(ORDERED + ([] if is_sorting else ["f32", "f64"])).replace("_", " ")
+    length = rnd.choice([0, 1, 2, 3, rnd.randrange(4, 24), rnd.randrange(16, 40), rnd.randrange(40, 400), rnd.randrange(400, 3000)])
+    below = rnd.choice([2, 5, 60, 250, 1 << 20])
+    text = rnd.choice(SORTING if is_sorting else COMPARING).replace("SORT", rnd.choice(["sort", "sort_unstable"]))
+    text = text.replace("NAME", f'"{name}"').replace("AT", str(rnd.randrange(300)))
+    return (f"fn {name}() {{ type T = {kind}; let old: Vec<T> = make(&keys({rnd.getrandbits(32)}, black_box({length}), "
+            f"{rnd.randrange(10)}, {below})); let mut v = old.clone(); {text} }}")
+
+
+@topic("sorts")
+def sorts(rnd: random.Random) -> Program:
+    """vectors of many types and lengths in random and in nearly sorted orders, which are sorted,
+    divided, and searched, also by comparisons that panic or contradict themselves, and slices,
+    arrays, and strings that are compared: the elements, and how many are dropped"""
+    names = [f"step{i}" for i in range(30)]
+    calls = [f'{name}(); println!("{name} {{}}", LIVE.get());' for name in names]
+    return Parts(SORTS, [sorting_step(rnd, name) for name in names], calls, is_strict=True)
+
+
 REPEATS = """use std::cell::Cell;
 use std::hint::black_box;
 use std::panic::{AssertUnwindSafe, catch_unwind};

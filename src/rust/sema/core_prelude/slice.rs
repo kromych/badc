@@ -1250,12 +1250,30 @@ pub mod slice {
 /// Sorting. If a comparison panics, the slice has each of its elements exactly once.
 mod __slice_sort {
     use crate::cmp;
-    use crate::mem::{ManuallyDrop, MaybeUninit};
+    use crate::marker::Freeze;
+    use crate::mem::{self, ManuallyDrop, MaybeUninit};
     use crate::ptr;
     use crate::vec::Vec;
 
     /// Up to this length elements are inserted one after the other.
     const SHORT: usize = 20;
+    /// Up to this length [`sort_short`] sorts elements of a few words that no comparison changes.
+    const MAX_SHORT: usize = 32;
+
+    /// Whether [`sort_short`] sorts elements of the type without unpredictable branches.
+    trait InRegisters {
+        const IS: bool;
+    }
+    impl<T> InRegisters for T {
+        default const IS: bool = false;
+    }
+    impl<T: Freeze> InRegisters for T {
+        const IS: bool = size_of::<T>() <= 2 * size_of::<usize>();
+    }
+
+    const fn short_len<T>() -> usize {
+        if <T as InRegisters>::IS { MAX_SHORT } else { SHORT }
+    }
 
     /// The number of elements at the start that are sorted, and whether each is less than the one
     /// before.
@@ -1263,12 +1281,32 @@ mod __slice_sort {
         if v.len() < 2 {
             return (v.len(), false);
         }
-        let descends = less(&v[1], &v[0]);
+        // SAFETY: both elements are in the slice.
+        let mut is_down = |n: usize| unsafe { less(v.get_unchecked(n), v.get_unchecked(n - 1)) };
+        let descends = is_down(1);
         let mut n = 2;
-        while n < v.len() && less(&v[n], &v[n - 1]) == descends {
-            n += 1;
+        if descends {
+            while n < v.len() && is_down(n) {
+                n += 1;
+            }
+        } else {
+            while n < v.len() && !is_down(n) {
+                n += 1;
+            }
         }
         (n, descends)
+    }
+
+    /// Moves an element, which goes through registers if it has a few words.
+    #[inline]
+    unsafe fn move_to<T>(from: *const T, to: *mut T) {
+        unsafe {
+            if size_of::<T>() <= 2 * size_of::<usize>() {
+                to.write(from.read());
+            } else {
+                ptr::copy_nonoverlapping(from, to, 1);
+            }
+        }
     }
 
     /// An element without a place in the slice, and the place that is open instead, where it goes
@@ -1315,6 +1353,126 @@ mod __slice_sort {
         }
     }
 
+    /// Sorts the parts that the divisions leave, and keeps the order of equal elements.
+    fn sort_short<T>(v: &mut [T], less: &mut impl FnMut(&T, &T) -> bool) {
+        let (len, half) = (v.len(), v.len() / 2);
+        if len < 8 || !<T as InRegisters>::IS {
+            return insert(v, cmp::min(len, 1), less);
+        }
+        let mut room = MaybeUninit::<[T; MAX_SHORT + 8]>::uninit();
+        let (first, halves) = (v.as_mut_ptr(), room.as_mut_ptr().cast::<T>());
+        // SAFETY: the slice has all elements until both halves are sorted in the other memory,
+        // which has all of them from then on.
+        unsafe {
+            for (start, count) in [(0, half), (half, len - half)] {
+                let (from, to) = (first.add(start), halves.add(start));
+                let sorted = if count < 8 {
+                    sort_four(from, to, less);
+                    4
+                } else {
+                    let fours = halves.add(len);
+                    sort_four(from, fours, less);
+                    sort_four(from.add(4), fours.add(4), less);
+                    if !merge_halves(fours, 8, to, less) {
+                        return insert(v, 1, less);
+                    }
+                    8
+                };
+                for i in sorted..count {
+                    let element = ManuallyDrop::new(from.add(i).read());
+                    let mut open = to.add(i);
+                    while open != to && less(&element, &*open.sub(1)) {
+                        move_to(open.sub(1), open);
+                        open = open.sub(1);
+                    }
+                    move_to(&*element, open);
+                }
+            }
+            let back = CopyBack { from: halves, to: first, len };
+            if merge_halves(halves, len, first, less) {
+                mem::forget(back);
+            } else {
+                drop(back);
+                insert(v, 1, less);
+            }
+        }
+    }
+
+    /// Copies elements that a panic would lose.
+    struct CopyBack<T> {
+        from: *const T,
+        to: *mut T,
+        len: usize,
+    }
+    impl<T> Drop for CopyBack<T> {
+        fn drop(&mut self) {
+            unsafe { ptr::copy_nonoverlapping(self.from, self.to, self.len) }
+        }
+    }
+
+    /// Sorts four elements into other memory.
+    #[inline]
+    unsafe fn sort_four<T>(from: *const T, to: *mut T, less: &mut impl FnMut(&T, &T) -> bool) {
+        unsafe {
+            // Two pairs, `a` and `b`, `c` and `d`, are in order. Then the least of all is `a` or
+            // `c`, and the greatest `b` or `d`.
+            let is_down = less(&*from.add(1), &*from) as usize;
+            let (a, b) = (from.add(is_down), from.add(1 - is_down));
+            let is_down = less(&*from.add(3), &*from.add(2)) as usize;
+            let (c, d) = (from.add(2 + is_down), from.add(3 - is_down));
+            let (is_c_least, is_b_greatest) = (less(&*c, &*a), less(&*d, &*b));
+            let least = if is_c_least { c } else { a };
+            let greatest = if is_b_greatest { b } else { d };
+            // The other two, in the order that equal elements keep.
+            let other = if is_b_greatest { c } else { b };
+            let left = if is_c_least { a } else { other };
+            let other = if is_c_least { b } else { c };
+            let right = if is_b_greatest { d } else { other };
+            let is_down = less(&*right, &*left);
+            move_to(least, to);
+            move_to(if is_down { right } else { left }, to.add(1));
+            move_to(if is_down { left } else { right }, to.add(2));
+            move_to(greatest, to.add(3));
+        }
+    }
+
+    /// Merges the sorted halves of `len` elements, of which the first is not the longer one, into
+    /// other memory: the lesser elements from the front, and as many from the back. Returns
+    /// whether both ends have met. They do unless the comparisons contradict each other.
+    #[inline]
+    unsafe fn merge_halves<T>(
+        from: *const T,
+        len: usize,
+        to: *mut T,
+        less: &mut impl FnMut(&T, &T) -> bool,
+    ) -> bool {
+        unsafe {
+            let half = len / 2;
+            let (mut left, mut right, mut front) = (from, from.add(half), to);
+            // Each is one behind the last element that is left.
+            let (mut left_end, mut right_end, mut back) = (right, from.add(len), to.add(len));
+            for _ in 0..half {
+                let is_right = less(&*right, &*left);
+                move_to(if is_right { right } else { left }, front);
+                right = right.add(is_right as usize);
+                left = left.add(!is_right as usize);
+                front = front.add(1);
+                let is_left = less(&*right_end.sub(1), &*left_end.sub(1));
+                back = back.sub(1);
+                move_to(if is_left { left_end } else { right_end }.sub(1), back);
+                left_end = left_end.sub(is_left as usize);
+                right_end = right_end.sub(!is_left as usize);
+            }
+            if len % 2 != 0 {
+                let is_left = left < left_end;
+                move_to(if is_left { left } else { right }, front);
+                left = left.add(is_left as usize);
+                right = right.wrapping_add(!is_left as usize);
+            }
+            left == left_end && right == right_end
+        }
+    }
+
     pub fn stable<T>(v: &mut [T], less: &mut impl FnMut(&T, &T) -> bool) {
         if size_of::<T>() == 0 {
             return;
@@ -1326,11 +1484,108 @@ mod __slice_sort {
         if sorted == v.len() {
             return;
         }
-        if v.len() <= SHORT {
-            return insert(v, sorted, less);
+        if v.len() <= short_len::<T>() {
+            return if sorted > v.len() / 2 { insert(v, sorted, less) } else { sort_short(v, less) };
         }
         let mut buffer = Vec::with_capacity(v.len());
-        merge_sort(v, buffer.spare_capacity_mut(), less);
+        let buffer = buffer.spare_capacity_mut();
+        if has_runs(v, less) {
+            merge_sort(v, buffer, less);
+        } else {
+            quicksort_stable(v, buffer, 2 * v.len().ilog2(), less);
+        }
+    }
+
+    /// Whether less than every eighth element or so breaks the order. The merges leave out the
+    /// parts that are in order already.
+    fn has_runs<T>(v: &[T], less: &mut impl FnMut(&T, &T) -> bool) -> bool {
+        let mut breaks = 0;
+        (1..v.len()).all(|i| {
+            // SAFETY: both elements are in the slice.
+            breaks += unsafe { less(v.get_unchecked(i), v.get_unchecked(i - 1)) } as usize;
+            breaks <= SHORT + i / 8
+        })
+    }
+
+    /// Sorts `v`; after `limit` divisions by merging.
+    fn quicksort_stable<T>(
+        mut v: &mut [T],
+        buffer: &mut [MaybeUninit<T>],
+        mut limit: u32,
+        less: &mut impl FnMut(&T, &T) -> bool,
+    ) {
+        while v.len() > short_len::<T>() {
+            if limit == 0 {
+                return merge_sort(v, buffer, less);
+            }
+            limit -= 1;
+            let pivot = pivot(v, less);
+            let mid = divide_stable(v, pivot, false, buffer, |x, pivot| less(x, pivot));
+            if mid == 0 {
+                // The pivot is the least element, and those that equal it are in their places then.
+                let mid = divide_stable(v, pivot, true, buffer, |x, pivot| !less(pivot, x));
+                v = &mut v[mid..];
+                continue;
+            }
+            let (left, right) = v.split_at_mut(mid);
+            quicksort_stable(left, buffer, limit, less);
+            v = right;
+        }
+        sort_short(v, less);
+    }
+
+    /// Moves the elements for which `is_left` holds with the one at `pivot` before the others, and
+    /// returns their number. Both parts keep their order. The pivot itself goes left if
+    /// `takes_pivot` says so.
+    fn divide_stable<T>(
+        v: &mut [T],
+        pivot: usize,
+        takes_pivot: bool,
+        buffer: &mut [MaybeUninit<T>],
+        mut is_left: impl FnMut(&T, &T) -> bool,
+    ) -> usize {
+        let len = v.len();
+        let (from, to) = (v.as_mut_ptr(), buffer[..len].as_mut_ptr().cast::<T>());
+        // SAFETY: the elements stay in the slice until the last comparison, but for the pivot,
+        // which goes back if one of them panics. The places in the buffer are different ones.
+        unsafe {
+            let end = from.add(len);
+            let mut middle = Open::at(from.add(pivot));
+            // One part grows from the start of the buffer, the other one from its end. No branch
+            // depends on a comparison, and only the count on the one before it.
+            let (mut next, mut behind, mut count) = (from, to.add(len), 0);
+            let mut place = |goes_left: bool| {
+                behind = behind.sub(1);
+                let part = if goes_left { to } else { behind };
+                let place = part.add(count);
+                count += goes_left as usize;
+                place
+            };
+            while next != middle.place {
+                let goes_left = is_left(&*next, &middle.element);
+                move_to(next, place(goes_left));
+                next = next.add(1);
+            }
+            let own = place(takes_pivot);
+            next = next.add(1);
+            while next != end {
+                let goes_left = is_left(&*next, &middle.element);
+                move_to(next, place(goes_left));
+                next = next.add(1);
+            }
+            if count != 0 {
+                middle.place = own;
+                drop(middle);
+                ptr::copy_nonoverlapping(to, from, count);
+                let (mut last, mut open) = (to.add(len), from.add(count));
+                while open != end {
+                    last = last.sub(1);
+                    ptr::copy_nonoverlapping(last, open, 1);
+                    open = open.add(1);
+                }
+            }
+            count
+        }
     }
 
     fn merge_sort<T>(
@@ -1410,7 +1665,7 @@ mod __slice_sort {
         mut limit: u32,
         less: &mut impl FnMut(&T, &T) -> bool,
     ) {
-        while v.len() > SHORT {
+        while v.len() > short_len::<T>() {
             if limit == 0 {
                 return heapsort(v, less);
             }
@@ -1425,7 +1680,7 @@ mod __slice_sort {
             before = Some(middle);
             v = right;
         }
-        insert(v, cmp::min(v.len(), 1), less);
+        sort_short(v, less);
     }
 
     /// Moves the elements less than the one at `pivot` before it. If it equals `before`, none is
@@ -1438,11 +1693,14 @@ mod __slice_sort {
     ) -> (usize, bool) {
         let is_least = before.is_some_and(|before| !less(before, &v[pivot]));
         v.swap(0, pivot);
-        let (pivot, others) = v.split_first_mut().unwrap();
+        let (first, others) = v.split_first_mut().unwrap();
+        // SAFETY: the first element goes back to its place.
+        let pivot = unsafe { Open::at(first) };
         let mid = match is_least {
-            true => partition(others, |x| !less(pivot, x)),
-            false => partition(others, |x| less(x, pivot)),
+            true => partition(others, |x| !less(&pivot.element, x)),
+            false => partition(others, |x| less(x, &pivot.element)),
         };
+        drop(pivot);
         v.swap(0, mid);
         (mid, is_least)
     }
@@ -1453,23 +1711,39 @@ mod __slice_sort {
         if v.is_empty() {
             return 0;
         }
-        let (first, mut count) = (v.as_mut_ptr(), 0);
         // SAFETY: all places are in the slice. The open one is the last that was looked at, behind
         // the elements of the right side, the first of which moves there.
         unsafe {
+            let (first, end) = (v.as_mut_ptr(), v.as_mut_ptr().add(v.len()));
             let mut open = Open::at(first);
-            for i in 1..v.len() {
-                let (next, end) = (first.add(i), first.add(count));
+            let (mut next, mut right) = (first.add(1), first);
+            while next != end {
                 let goes_left = is_left(&*next);
-                ptr::copy(end, open.place, 1);
-                ptr::copy_nonoverlapping(next, end, 1);
+                swap_through(right, next, open.place);
                 open.place = next;
-                count += goes_left as usize;
+                right = right.add(goes_left as usize);
+                next = next.add(1);
             }
-            let (goes_left, end) = (is_left(&open.element), first.add(count));
-            ptr::copy(end, open.place, 1);
-            open.place = end;
-            count + goes_left as usize
+            let goes_left = is_left(&open.element);
+            ptr::copy(right, open.place, 1);
+            open.place = right;
+            right.offset_from_unsigned(first) + goes_left as usize
+        }
+    }
+
+    /// Moves the element at `right` to `open`, and the one at `next` to `right`. Elements of a few
+    /// words are read first, so that `next` is read once with a comparison before.
+    #[inline]
+    unsafe fn swap_through<T>(right: *mut T, next: *const T, open: *mut T) {
+        unsafe {
+            if size_of::<T>() <= 2 * size_of::<usize>() {
+                let element = next.read();
+                open.write(right.read());
+                right.write(element);
+            } else {
+                ptr::copy(right, open, 1);
+                ptr::copy_nonoverlapping(next, right, 1);
+            }
         }
     }
 

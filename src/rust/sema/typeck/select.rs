@@ -1612,15 +1612,25 @@ impl<'a> Cx<'a> {
         let kind = self.kind(ty);
         let mut inner = Vec::new();
         parts(&kind, &mut |t| inner.push(t));
-        let inner = inner.into_iter().find_map(|t| self.missing_origin(t));
-        let (trait_id, args) = match &kind {
-            TyKind::Proj(trait_id, _, args) if inner.is_none() => (*trait_id, args),
-            _ => return inner,
+        let missing = inner.into_iter().find_map(|t| self.missing_origin(t));
+        missing.or_else(|| {
+            let of = self.bound_of_projection(&kind)?;
+            (self.holds(&of, 0) == Holds::No).then_some(of)
+        })
+    }
+
+    /// The bound that a type relies on if it is an associated type. The futures of async closures
+    /// have none: they come from calls, which were checked.
+    pub(super) fn bound_of_projection(&self, kind: &TyKind) -> Option<Pred> {
+        let TyKind::Proj(trait_id, _, args) = kind else {
+            return None;
         };
+        if is_async_call(*trait_id) {
+            return None;
+        }
         let of_trait = self.sema.traits[trait_id.0 as usize].decl.generics.len() + 1;
-        let args = args[..of_trait].into();
-        let of = Pred::Trait(TraitRef { trait_id, args });
-        (self.holds(&of, 0) == Holds::No).then_some(of)
+        let (trait_id, args) = (*trait_id, args[..of_trait].into());
+        Some(Pred::Trait(TraitRef { trait_id, args }))
     }
 
     /// The `text` of the attribute `on_unimplemented` at the trait `decl`, about `tr`.

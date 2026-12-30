@@ -504,3 +504,13 @@ pub fn all<'a, I, T: 'a + Clone>(items: std::iter::Cloned<I>) {
 fn main() {}
 -- error
 2:14 `I` is not an iterator
+== the future of an async closure of any type need not be `Send`
+fn check_send<T: Send>(_: T) {}
+
+pub fn spawn<F: AsyncFnOnce() + Send>(f: F) {
+    check_send(f());
+}
+
+fn main() {}
+-- error
+4:16 `<F as AsyncFnOnce<()>>::CallOnceFuture` cannot be sent between threads safely

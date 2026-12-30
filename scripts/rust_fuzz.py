@@ -6647,6 +6647,7 @@ fn it<X: Iterator>(x: X) {}
 fn back<X: DoubleEndedIterator>(x: X) {}
 fn exact<X: ExactSizeIterator + FusedIterator>(x: X) {}
 fn all<X: IntoIterator>(x: X) {}
+fn send<X: Send>(x: X) {}
 """
 # What an impl asks of its parameters `A` and `B`. The parts of a line are bounds.
 NEEDS_BOUNDS = """\
@@ -6717,6 +6718,17 @@ A: Iterator | B: FnMut(&A::Item) -> bool
 """
 
 
+# Bounds of a function, and whether its calls give futures.
+NEEDS_CALLS = """\
+AsyncFn(u8) -> B | yes
+AsyncFnMut(u8) -> B | yes
+AsyncFnOnce(u8) -> B | yes
+AsyncFn(u8) | yes
+Fn(u8) -> B |\x20
+FnOnce(u8) -> B |\x20
+"""
+
+
 class Needs:
     def __init__(self, rnd: random.Random):
         self.rnd = rnd
@@ -6761,6 +6773,13 @@ class Needs:
             generics, clause = self.signature(self.changed(bounds), "'a")
             function, x = re.match(r"(\w+)\((.*)\)", use).groups()
             return f"fn f{generics}({x}){clause} {{ {function}(x) }}"
+        if rnd.random() < 0.15:
+            call, future = rnd.choice(NEEDS_CALLS.splitlines()).split(" | ")
+            extra = rnd.choice(["", "", " + Send", " + Sync", " + Send + Sync"])
+            clause = rnd.choice(["", "", "B: Send", "B: Future", "B: Future<Output = u8> + Send"])
+            use = rnd.choice(["send(a(1))", "drop(a(1))", "send(async move { a(1).await; })", "send(async move { let b = a(1).await; b })",
+                              "send(&a)", "let c = a(1); send(c)"]) if future else rnd.choice(["send(a(1))", "send(a)"])
+            return f"fn f<A: {call}{extra}, B>(mut a: A, b: B){' where ' * bool(clause)}{clause} {{ {use} }}"
         bounds = rnd.choice(NEEDS_BOUNDS.splitlines()).split(" | ")
         (own, own_clause), (generics, clause) = self.signature(bounds), self.signature(self.changed(bounds))
         kind = rnd.random()
@@ -6784,6 +6803,102 @@ def needs(rnd: random.Random) -> Program:
     them"""
     items = [f"mod m{i} {{ use super::*; {Needs(rnd).item()} }}" for i in range(120)]
     return Parts(NEEDS, items, is_strict=True)
+
+
+POINTERS = """\
+&T
+&'a T
+&mut T
+&'static T
+*const T
+*mut T
+NonNull<T>
+Box<T>
+Box<T, Mine>
+Box<T, &'a Mine>
+Rc<T>
+Arc<T>
+rc::Weak<T>
+Ref<'a, T>
+RefMut<'a, T>
+Pin<&T>
+Pin<&mut T>
+Pin<Box<T>>
+Pin<Box<T, Mine>>
+Pin<Box<T, &'a Mine>>
+Pin<Rc<T>>
+Pin<Arc<T>>
+Pin<Pin<Box<T>>>
+Pin<Pin<&mut T>>
+Cell<&'a T>
+RefCell<Box<T>>
+UnsafeCell<Box<T>>
+Cell<Pin<Box<T, Mine>>>
+Option<Box<T>>
+ManuallyDrop<Box<T>>
+Holds<Box<T>>
+(Box<T>, u8)
+[Box<T>; 1]
+Box<Box<T>>
+Rc<RefCell<T>>
+Box<Last<T>>
+Box<Two<T>>
+Pin<Box<Last<T>, Mine>>
+Arc<Last<Last<T>>>
+"""
+# A type and one that its pointers can or cannot turn into.
+UNSIZING_TYPES = """\
+[u8; 3] | [u8]
+[u8; 3] | [u16]
+[u8] | [u8; 3]
+Unit | dyn Base
+Unit | dyn Top
+Unit | dyn Top + Send
+Unit | dyn Debug + 'a
+Unit | dyn Display
+Rc<u8> | dyn Debug
+Rc<u8> | dyn Debug + Send
+&'a u8 | dyn Debug
+&'a u8 | dyn Debug + 'a
+dyn Top | dyn Base
+dyn Top | dyn Debug
+dyn Base | dyn Top
+dyn Top + Send | dyn Top
+dyn Top | dyn Top + Send
+dyn Top + 'static | dyn Top + 'a
+dyn Top + 'a | dyn Top + 'static
+str | dyn Debug
+[u8] | dyn Debug
+S | dyn Debug
+S | dyn Debug + 'a
+S | dyn Base
+[S; 2] | [S]
+[S; 2] | dyn Debug
+"""
+
+
+@topic("unsizing")
+def unsizing(rnd: random.Random) -> Program:
+    """pointers to values that become pointers to slices and trait objects: smart pointers with
+    and without an allocator of the program, pins, cells, and structs around them"""
+    items = []
+    while len(items) < 150:
+        pointer = rnd.choice(UNSIZING_POINTERS.splitlines())
+        other = pointer if rnd.random() < 0.9 else rnd.choice(UNSIZING_POINTERS.splitlines())
+        one, two = rnd.choice(UNSIZING_TYPES.splitlines()).split(" | ")
+        # rustc tries the coercion, and rejects it, where the types differ in a lifetime only and
+        # subtyping is enough.
+        if "Pin<Box" in pointer and "Mine" in pointer and one.split(" +")[0] == two.split(" +")[0]:
+            continue
+        put = lambda pointer, of: re.sub(r"\bT\b", f"({of})" if "+" in of and re.match(r"[&*]", pointer) else of, pointer)
+        lifetime = "" if rnd.random() < 0.5 else " + 'a"
+        bounds = rnd.choice(["S", "S: Debug", f"S: Debug{lifetime}", "S: Base + 'static", "S: ?Sized + Debug"])
+        source, target = put(pointer, one), put(other, two)
+        # An elided lifetime of the result needs one of the parameter.
+        source, target = (re.sub(r"&(?!')", "&'a ", x) for x in (source, target))
+        body = rnd.choice(["x", "x", "{ let y: R = x; y }", "return x", "if true { x } else { loop {} }", "x as R"]).replace("R", target)
+        items.append(f"mod m{len(items)} {{ use super::*; fn f<'a, {bounds}>(x: {source}) -> {target} {{ {body} }} }}")
+    return Parts(UNSIZING, items, is_strict=True)
 
 
 POINTERS = """\

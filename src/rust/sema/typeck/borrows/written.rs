@@ -12,7 +12,6 @@ use super::super::declared::ImplId;
 use super::super::defs::{AdtKind, Def, DefId};
 use super::super::flow::Typed;
 use super::super::lower::Generic;
-use super::super::select::is_async_call;
 use super::super::ty::*;
 use super::Borrows;
 use super::bounds::{Given, Known};
@@ -90,15 +89,8 @@ impl Borrows<'_, '_> {
     /// The bound that the type relies on if it is an associated type, and the number of the
     /// positions of the bound, which come first in the type.
     fn trait_of_projection(&mut self, ty: Ty) -> Option<(Pred, usize)> {
-        let TyKind::Proj(trait_id, _, args) = self.cx.kind(ty) else {
-            return None;
-        };
-        if is_async_call(trait_id) {
-            return None;
-        }
-        let count = self.cx.sema.traits[trait_id.0 as usize].decl.generics.len() + 1;
-        let args = args[..count].into();
-        let pred = Pred::Trait(TraitRef { trait_id, args });
+        let kind = self.cx.kind(ty);
+        let pred = self.cx.bound_of_projection(&kind)?;
         let shape = self.cx.sema.shape_of_pred(&pred);
         let count = self.ok(shape)?.positions.len();
         Some((pred, count))

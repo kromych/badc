@@ -2612,7 +2612,8 @@ async function exampleLinks(cdp, origin) {
   await cdp.eval(`document.querySelector('input[name="lang"][value="hare"]').click()`);
   await cdp.waitFor(`location.hash === "#ex=nqueens&l=hare"`, "the link in the other language");
   const names = await projectNames();
-  await cdp.waitFor(`localStorage.getItem("badc_playground_projects_v4").includes(document.getElementById("code-editor").value.slice(0, 40).split("\n")[0])`, "the example saved");
+  await cdp.waitFor(`JSON.parse(localStorage.getItem("badc_playground_projects_v4")).projects.some((p) =>
+    p.files?.some((f) => f.content === document.getElementById("code-editor").value))`, "the example saved");
   await reload();
   assert.deepEqual([await address(), await projectNames()], ["#ex=nqueens&l=hare", names], "a reload opens no second project");
   assert.equal((await view()).example, "N-Queens (bit masks)");

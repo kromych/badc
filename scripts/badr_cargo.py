@@ -35,9 +35,13 @@ import re
 import subprocess
 import sys
 import tempfile
-import tomllib
 from collections.abc import Sequence
 from pathlib import Path
+
+try:
+    import tomllib
+except ImportError:  # before Python 3.11
+    tomllib = None
 
 LIB_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
 
@@ -91,6 +95,26 @@ def script_features(out_dir: str) -> list[str] | None:
         if int.from_bytes(its_hash, "little") in hashes:
             return sorted(json.loads(json.loads(script.read_text(encoding="utf-8"))["features"]))
     return None
+
+
+def tables(manifest: str, kind: str, parser: object = tomllib) -> list[dict]:
+    """The table `[kind]` of a manifest, or each `[[kind]]`. Where Python has no parser of
+    TOML, only the names and the `harness` keys are read."""
+    if parser:
+        found = parser.loads(manifest).get(kind, [])
+        return [found] if isinstance(found, dict) else found
+    found = []
+    is_wanted = False
+    for line in manifest.splitlines():
+        header = re.match(r"\s*\[+\s*([^\[\]]+?)\s*\]+\s*(#.*)?$", line)
+        entry = re.match(r"\s*(name|harness)\s*=\s*(\"[^\"]*\"|'[^']*'|true|false)", line)
+        if header:
+            is_wanted = header[1] == kind
+            found += [{}] * is_wanted
+        elif entry and is_wanted:
+            word = entry[2]
+            found[-1][entry[1]] = word == "true" if word in ("true", "false") else word[1:-1]
+    return found
 
 
 def platform_name(platform: str | None) -> str | None:
@@ -298,10 +322,8 @@ class Plan:
         manifest = Path(self.package(index)["manifest_path"])
         if not manifest.is_file():
             return True
-        described = tomllib.loads(manifest.read_text(encoding="utf-8"))
         kind = "lib" if set(target["kind"]) & LIB_KINDS else target["kind"][0]
-        entries = described.get(kind, [])
-        entries = [entries] if isinstance(entries, dict) else entries
+        entries = tables(manifest.read_text(encoding="utf-8"), kind)
         same = [e for e in entries if kind == "lib" or e.get("name") == target["name"]]
         return all(entry.get("harness", True) for entry in same)
 
@@ -356,7 +378,7 @@ def selection(args: argparse.Namespace) -> list[str]:
         flags += ["--profile", args.profile]
     if args.cargo_target:
         flags += ["--target", args.cargo_target]
-    return flags + ["--locked"] * (not args.unlocked) + ["--offline"] * args.offline
+    return flags + ["--locked"] * args.locked + ["--offline"] * args.offline
 
 
 def added_cfgs(given: str, plain: str) -> list[str]:
@@ -399,7 +421,7 @@ def ask_cargo(args: argparse.Namespace) -> dict:
     metadata = ["cargo", "metadata", "--format-version", "1", *feature_flags(args)]
     if args.manifest_path:
         metadata += ["--manifest-path", args.manifest_path]
-    metadata += ["--locked"] * (not args.unlocked) + ["--offline"] * args.offline
+    metadata += ["--locked"] * args.locked + ["--offline"] * args.offline
     described = json.loads(run(metadata, {}))
     tests = ["--profile", "test"] if command == "test" and not args.profile else []
     checked = run(["cargo", "check", "--message-format=json", *flags, *tests], {})
@@ -607,6 +629,11 @@ def self_test() -> None:
         of_tests = {u["pkg_id"]: packages["app 1.0.0"] | {"manifest_path": str(manifest)} for u in tests}
         plan = Plan({"units": tests, "roots": [0]}, of_tests, Scripts([]), 0)
         assert [plan.has_harness(i) for i in range(3)] == [False, True, True]
+        text = manifest.read_text() + "[package] # own\nname = 'app'\nharness = false\n"
+        for parser in {tomllib, None}:
+            tests = [(t.get("name"), t.get("harness")) for t in tables(text, "test", parser)]
+            assert tests == [("own", False), ("other", None)], tests
+            assert tables(text, "lib", parser) == [{}] and tables(text, "bin", parser) == []
     for name in ("output", "run/stdout"):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / name
@@ -641,7 +668,7 @@ def main() -> int:
     parser.add_argument("--cargo-target", help="Cargo's name of the target")
     parser.add_argument("--target-dir", help="Cargo's directory for the build scripts and the checks")
     parser.add_argument("--offline", action="store_true")
-    parser.add_argument("--unlocked", action="store_true", help="let Cargo change Cargo.lock")
+    parser.add_argument("--locked", action="store_true", help="fail if Cargo.lock would have to change")
     parser.add_argument("--record", help="write what Cargo says to this directory")
     parser.add_argument("--from-record", help="read it from there instead of asking Cargo")
     parser.add_argument("--keep", help="write the options for badc to this file")

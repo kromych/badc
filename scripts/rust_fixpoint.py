@@ -58,7 +58,7 @@ def request(options: argparse.Namespace, action: str, **more: object) -> argpars
         "cargo_target": None,
         "target_dir": str(options.work / "cargo"),
         "offline": options.offline,
-        "unlocked": False,
+        "locked": True,
         "keep": None,
         "exe": [],
         "verbose": False,

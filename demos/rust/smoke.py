@@ -93,7 +93,7 @@ class Tools:
         """Builds a target with badc. Returns what went wrong."""
         command = [
             sys.executable, str(BADR_CARGO), action, "--badc", str(self.badc),
-            "--manifest-path", str(self.manifest), "--target-dir", str(WORK / "cargo"),
+            "--manifest-path", str(self.manifest), "--target-dir", str(WORK / "cargo"), "--locked",
             *target, "-o", str(out), "--", *options,
         ]
         try:

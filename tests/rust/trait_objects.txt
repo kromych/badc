@@ -831,6 +831,53 @@ pub fn shorter<'a>(x: &'a Holds<&'static u8, Sized4>) -> &'a Holds<&'a u8, Unsiz
 fn main() {}
 -- error
 19:5 lifetime may not live long enough
+== the lifetimes that a type binds inside of the trait of an object are not those of the object
+type Text = &'static u8;
+
+trait Upper<T> {
+    fn upper(&self) -> Option<T> {
+        None
+    }
+}
+trait Lower<T>: Upper<T> {}
+
+pub fn callable(x: Box<dyn for<'n> Fn(fn(&'n u8), &'n u8)>) -> Box<dyn for<'n> Fn(for<'l> fn(&'l u8), &'n u8)> {
+    x
+}
+pub fn some(x: Box<dyn for<'n> Fn(fn(&'n u8))>) -> Box<dyn Fn(for<'l> fn(&'l u8))> {
+    x
+}
+pub fn all(x: Box<dyn Fn(for<'l> fn(&'l u8))>) -> Box<dyn for<'n> Fn(fn(&'n u8))> {
+    x
+}
+pub fn nested(x: Box<dyn for<'n> Fn(Box<dyn Fn(fn(&'n u8)) + 'n>)>) -> Box<dyn for<'n> Fn(Box<dyn Fn(for<'l> fn(&'l u8)) + 'n>)> {
+    x
+}
+pub fn upper(x: Box<dyn for<'n> Lower<(fn(&'n u8), &'n u8)>>) -> Box<dyn for<'n> Upper<(for<'l> fn(&'l u8), &'n u8)>> {
+    x
+}
+pub fn one_of_all(x: Box<dyn for<'n> Lower<&'n u8>>) -> Box<dyn Upper<Text>> {
+    x
+}
+pub fn all_of_one(x: Box<dyn Lower<Text>>) -> Box<dyn for<'n> Upper<&'n u8>> {
+    x
+}
+pub fn fewer(x: Box<dyn for<'n, 'm> Fn(&'n u8, &'m u8)>) -> Box<dyn for<'n> Fn(&'n u8, &'n u8)> {
+    x
+}
+pub fn more(x: Box<dyn for<'n> Fn(&'n u8, &'n u8)>) -> Box<dyn for<'n, 'm> Fn(&'n u8, &'m u8)> {
+    x
+}
+
+fn main() {}
+-- errors
+11:5 *
+14:5 *
+17:5 *
+20:5 *
+23:5 *
+29:5 *
+35:5 *
 == a cast between raw pointers looks at the objects that structs end in
 use std::cell::Cell;
 

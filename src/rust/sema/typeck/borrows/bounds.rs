@@ -609,8 +609,12 @@ impl Borrows<'_, '_> {
         let mut binder = Binder::default();
         let lives = &fact.bound.lives;
         for ((p, own), life) in shape.positions.iter().zip(lives).zip(first) {
-            if let Some((depth, index)) = own.in_binder().filter(|b| b.0 == p.depth) {
-                debug_assert_eq!(depth, p.depth);
+            // Nothing outside of a binder is one of its lifetimes.
+            let is_inner = life.in_binder().is_some_and(|(depth, _)| depth < p.depth);
+            if let Some((depth, index)) = own.in_binder()
+                && depth == p.depth
+                && !is_inner
+            {
                 binder.tell(index, life.outside(p.depth));
             }
         }

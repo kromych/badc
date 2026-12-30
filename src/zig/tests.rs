@@ -27369,6 +27369,111 @@ pub fn main() u8 {
     );
 }
 
+/// Equal comptime values of one type give one type and one instance of a
+/// function, in whatever way each was made.
+#[test]
+fn equal_comptime_values_are_one_argument() {
+    let src = r#"
+const std = @import("std");
+const E = enum(u8) { a = 97, b };
+const P = packed struct { a: u3, b: u5 };
+const R = packed union { x: u8, y: P };
+const S = struct { n: u8 = 1, b: [2]u8 = "ab".*, o: ?*const u8 = null };
+const U = union(enum) { x: u8, y: [2]u8 };
+const ab: [2]u8 = "ab".*;
+const list = [2]u8{ 97, 98 };
+fn Of(comptime x: anytype) type {
+    return struct {
+        const held = x;
+    };
+}
+fn Text(comptime s: []const u8) type {
+    return struct {
+        const held = s;
+    };
+}
+fn at(comptime x: anytype) *const @TypeOf(x) {
+    return &x;
+}
+fn stored(comptime T: type) [2]T {
+    var t: [2]T = undefined;
+    for (&t, 97..) |*e, i| e.* = i;
+    return t;
+}
+fn storedUnion() U {
+    var u: U = .{ .y = undefined };
+    u.y[0] = 97;
+    u.y[1] = 98;
+    return u;
+}
+fn storedSlice() []const u16 {
+    const done = stored(u16);
+    return &done;
+}
+fn count(comptime x: anytype) u8 {
+    const H = struct {
+        const held = x;
+        var n: u8 = 0;
+    };
+    H.n += 1;
+    return H.n;
+}
+const same = .{
+    .{ ab, list },
+    .{ ab, stored(u8) },
+    .{ ab, @as([2]u8, @bitCast(@as(@Vector(2, u8), .{ 97, 98 }))) },
+    .{ ab, @as([2]u8, "xab"[1..].*) },
+    .{ @as([2]u16, .{ 97, 98 }), stored(u16) },
+    .{ @as([2:0]u8, "ab".*), [2:0]u8{ 97, 98 } },
+    .{ [2][2]u8{ ab, ab }, [2][2]u8{ list, .{ 'a', 'b' } } },
+    .{ @as(?[2]u8, ab), @as(?[2]u8, list) },
+    .{ @as(anyerror![2]u8, ab), @as(anyerror![2]u8, list) },
+    .{ S{}, S{ .b = list } },
+    .{ U{ .y = ab }, storedUnion() },
+    .{ "ab", &[2:0]u8{ 97, 98 } },
+    .{ &@as(u32, 5), at(@as(u32, 5)) },
+    .{ &S{}, at(S{ .b = list }) },
+    .{ @as([]const u16, &.{ 97, 98 }), storedSlice() },
+    .{ R{ .x = 17 }, R{ .y = .{ .a = 1, .b = 2 } } },
+    .{ @as(P, @bitCast(@as(u8, 17))), P{ .a = 1, .b = 2 } },
+    .{ @as([*c]const u8, null), @as([*c]const u8, @ptrFromInt(0)) },
+    .{ @as(?*const u8, null), @as(?*const u8, @ptrFromInt(0)) },
+    .{ @as([2]u8, undefined), [2]u8{ undefined, undefined } },
+    .{ @as([0]u32, .{}), @as([0]u32, undefined) },
+    .{ @as([2]E, .{ .a, .b }), @as([2]E, @bitCast(ab)) },
+    .{ .{ .n = ab }.n, .{ .n = list }.n },
+};
+const apart = .{
+    .{ ab, "ba".* },
+    .{ &ab, &list },
+    .{ @as([2]u16, .{ 97, 98 }), ab },
+    .{ @as(?u8, null), @as(?u8, 0) },
+    .{ @as(??u8, null), @as(??u8, @as(?u8, null)) },
+    .{ @as([2]u8, .{ 1, undefined }), @as([2]u8, .{ 1, 0 }) },
+    .{ U{ .x = 1 }, U{ .y = .{ 1, 0 } } },
+    .{ "ab", &[3]u8{ 97, 98, 0 } },
+};
+pub fn main() u8 {
+    inline for (same, 1..) |pair, i| {
+        if (Of(pair[0]) != Of(pair[1])) return i;
+        _ = count(pair[0]);
+        if (count(pair[1]) < 2) return i + 100;
+    }
+    inline for (apart, 1..) |pair, i| if (Of(pair[0]) == Of(pair[1])) return i + 200;
+    if (Text("ab") != Text(std.fmt.comptimePrint("{c}{c}", .{ 97, 98 }))) return 50;
+    if (Text("ab") != Text(&[2:0]u8{ 97, 98 })) return 51;
+    // The array behind the slice has no sentinel.
+    if (Text("ab") == Text(&.{ 97, 98 })) return 52;
+    if (Text(&.{ 97, 98 }) != Text(at(ab))) return 53;
+    // The type of a literal has the values of its fields.
+    if (Of(.{ 1, @as(S, undefined) }) != Of(.{ 1, S{ .n = undefined, .b = undefined, .o = undefined } })) return 54;
+    if (Of(.{ 1, at(@as(u32, 5)) }) != Of(.{ 1, &@as(u32, 5) })) return 55;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+}
+
 /// An error union has the alignment of its payload also when that has no size.
 #[test]
 fn an_error_union_is_aligned_for_an_empty_payload() {

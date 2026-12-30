@@ -100,7 +100,7 @@ impl Sema {
         };
         let span = self.expr_span(file, e);
         let v = self.coerce_comptime(file, span, v, field_ty);
-        if v.val.to_key() != own.to_key() {
+        if !self.same_value(field_ty, &v.val, &own) {
             let msg =
                 "value stored in comptime field does not match the default value of the field";
             self.err(file, span, msg);

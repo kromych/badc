@@ -24,6 +24,7 @@ mod reify;
 mod switch_cover;
 mod symbols;
 mod type_info;
+mod value_key;
 mod vector;
 
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -439,6 +440,8 @@ pub type ContainerMemoKey = (
     Vec<(String, TypeId, ComptimeKey)>,
 );
 pub type FnMemoKey = (FnTemplateKey, Vec<(TypeId, Option<ComptimeKey>)>);
+/// The arguments of a comptime call, by their types and values.
+pub type ComptimeArgs = Vec<(TypeId, ComptimeKey)>;
 
 /// The name a `@call` argument tuple that is not a literal is bound to; no
 /// identifier spells it.
@@ -462,7 +465,8 @@ pub struct Sema {
     call_nodes: BTreeMap<(FileId, ExprId, usize, bool, CallModifier), ExprId>,
     /// The calls that `@call`s stand for.
     builtin_calls: BTreeMap<(FileId, ExprId), CallForm>,
-    pub comptime_fn_memo: BTreeMap<(FnTemplateKey, Vec<(TypeId, ComptimeKey)>), TypedComptime>,
+    /// The types that the comptime calls of each function gave.
+    pub comptime_fn_memo: BTreeMap<FnTemplateKey, BTreeMap<ComptimeArgs, TypedComptime>>,
     pub fn_pending_bodies: Vec<PendingFnBody>,
     /// Each instance's place in `fn_pending_bodies`, and the instances whose
     /// body has been analyzed or is under way.
@@ -951,10 +955,7 @@ impl Sema {
 
     fn intern_tuple_laid_out(&mut self, fields: Vec<StructFieldInfo>, lay_out: bool) -> TypeId {
         let key: Vec<_> = (fields.iter())
-            .map(|f| {
-                let ct = f.comptime_val_idx.filter(|_| f.is_comptime);
-                (f.ty, ct.map(|i| self.comptime_defaults[i].val.to_key()))
-            })
+            .map(|f| (f.ty, self.comptime_field_key(f)))
             .collect();
         if let Some(&ty) = self.tuple_types.get(&key) {
             if lay_out {
@@ -990,6 +991,13 @@ impl Sema {
         ty
     }
 
+    /// The key of the value that `f` has in every value of its type.
+    fn comptime_field_key(&mut self, f: &StructFieldInfo) -> Option<ComptimeKey> {
+        let i = f.comptime_val_idx.filter(|_| f.is_comptime)?;
+        let v = self.comptime_defaults[i].clone();
+        Some(self.value_key(v.ty, &v.val))
+    }
+
     /// The type of the untyped struct literal at `span` of `file`, with
     /// `fields`: the same for each evaluation of the literal that gives the
     /// fields the same types and comptime values, as Zig keys the type by
@@ -1000,20 +1008,10 @@ impl Sema {
         fields: Vec<StructFieldInfo>,
     ) -> TypeId {
         let EvalSite { file, cid, span } = site;
-        let field_key = |f: &StructFieldInfo| {
-            let ct = f.comptime_val_idx.filter(|_| f.is_comptime);
-            (
-                f.name.clone(),
-                f.ty,
-                ct.map(|i| self.comptime_defaults[i].val.to_key()),
-            )
-        };
-        let key = (
-            file.0,
-            span.start,
-            span.end,
-            fields.iter().map(field_key).collect(),
-        );
+        let shape = (fields.iter())
+            .map(|f| (f.name.clone(), f.ty, self.comptime_field_key(f)))
+            .collect();
+        let key = (file.0, span.start, span.end, shape);
         if let Some(&ty) = self.anon_struct_types.get(&key) {
             return ty;
         }
@@ -1771,7 +1769,7 @@ impl Sema {
     pub fn const_slot(&mut self, v: &TypedComptime) -> Option<u32> {
         let val = v.val.clone();
         self.const_representable(v)
-            .then(|| self.heap.intern_const(v.ty, val))
+            .then(|| self.intern_const(v.ty, val))
     }
 
     /// The constant slot of the container-level constant `name` of `cid`:
@@ -1909,7 +1907,7 @@ impl Sema {
         span: Span,
     ) -> GlobalId {
         let arr_ty = self.types.intern_array(len as u64, elem_ty, sentinel);
-        let key = (arr_ty, val.to_key());
+        let key = (arr_ty, self.value_key(arr_ty, val));
         if let Some(&gid) = self.const_slice_globals.get(&key) {
             return gid;
         }

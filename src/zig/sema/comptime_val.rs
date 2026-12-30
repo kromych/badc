@@ -114,7 +114,7 @@ pub enum ComptimePtr {
 
 /// A list whose copies share their contents until one of them is written, so
 /// that a constant of any size is copied at the same cost.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Shared<T>(Rc<Vec<T>>);
 
 impl<T> Deref for Shared<T> {
@@ -269,11 +269,14 @@ pub enum ComptimeVal {
     RuntimeValue,
 }
 
-/// Canonical, `Ord`-comparable key for memoizing generic instantiations and types.
+/// The identity of a value of a known type, by which calls, types, and
+/// constants are memoized (`Sema::value_key`). Two types whose values have
+/// one key hold these values in the same form.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ComptimeKey {
     Void,
     Undef,
+    /// The `null` of an optional or a C pointer.
     Null,
     Bool(bool),
     Int(i128),
@@ -282,19 +285,25 @@ pub enum ComptimeKey {
     Type(TypeId),
     EnumLiteral(String),
     Error(u16),
-    Bytes(Vec<u8>),
-    BytePtr(Vec<u8>, usize),
+    /// An array of known bytes.
+    Bytes(Shared<u8>),
+    /// An array that is not one of known bytes. Neither it nor a vector or a
+    /// struct is undefined in each part.
     Array(Vec<ComptimeKey>),
     Vector(Vec<ComptimeKey>),
     Struct(Vec<ComptimeKey>),
     Union(usize, Box<ComptimeKey>),
-    Optional(Option<Box<ComptimeKey>>),
-    ErrorUnion(Result<Box<ComptimeKey>, u16>),
+    /// A packed union, which has no active field.
+    Bits(Vec<u8>),
+    Optional(Box<ComptimeKey>),
+    /// What an error union holds beside an error.
+    Payload(Box<ComptimeKey>),
     FnTemplate(FnTemplateKey),
     FnConcrete(FnId),
     ExternFn(ExternFnId),
     Global(GlobalId, i64),
     Slot(u32, Vec<ComptimePathStep>, usize),
+    /// A pointer to a constant with a part that is known at run time.
     ConstPtr(TypeId, Box<ComptimeKey>),
     Slice(Box<ComptimeKey>, usize),
     RuntimeValue,
@@ -329,24 +338,6 @@ impl ComptimePtr {
             data.push(0);
         }
         Some((data, at))
-    }
-
-    pub fn to_key(&self) -> ComptimeKey {
-        match self {
-            ComptimePtr::Slot { slot, path, offset } => {
-                ComptimeKey::Slot(*slot, path.clone(), *offset)
-            }
-            ComptimePtr::Const { val, ty } => ComptimeKey::ConstPtr(*ty, Box::new(val.to_key())),
-            ComptimePtr::Address(i) => ComptimeKey::Int(*i),
-            ComptimePtr::Bytes { .. } => {
-                let (bytes, at) = self.byte_object().unwrap();
-                ComptimeKey::BytePtr(bytes, at)
-            }
-            ComptimePtr::Global { id, offset } => ComptimeKey::Global(*id, *offset),
-            ComptimePtr::Fn(id) => ComptimeKey::FnConcrete(*id),
-            ComptimePtr::ExternFn(id) => ComptimeKey::ExternFn(*id),
-            ComptimePtr::Null => ComptimeKey::Null,
-        }
     }
 }
 
@@ -434,47 +425,6 @@ impl ComptimeVal {
                 ComptimeVal::Union { payload, .. } => payload.holds(test),
                 _ => false,
             }
-    }
-
-    pub fn to_key(&self) -> ComptimeKey {
-        match self {
-            ComptimeVal::Void => ComptimeKey::Void,
-            ComptimeVal::Undef => ComptimeKey::Undef,
-            ComptimeVal::Null => ComptimeKey::Null,
-            ComptimeVal::Bool(b) => ComptimeKey::Bool(*b),
-            ComptimeVal::Int(i) => ComptimeKey::Int(*i),
-            ComptimeVal::BigInt(b) => ComptimeKey::BigInt((**b).clone()),
-            ComptimeVal::Float(f) => ComptimeKey::FloatBits(f.to_bits()),
-            ComptimeVal::Type(t) => ComptimeKey::Type(*t),
-            ComptimeVal::EnumLiteral(s) => ComptimeKey::EnumLiteral(s.clone()),
-            ComptimeVal::Error(e) => ComptimeKey::Error(*e),
-            ComptimeVal::Bytes(b) => ComptimeKey::Bytes(b.to_vec()),
-            ComptimeVal::Array(vs) => {
-                ComptimeKey::Array(vs.iter().map(ComptimeVal::to_key).collect())
-            }
-            ComptimeVal::Vector(vs) => {
-                ComptimeKey::Vector(vs.iter().map(ComptimeVal::to_key).collect())
-            }
-            ComptimeVal::Struct(vs) => {
-                ComptimeKey::Struct(vs.iter().map(ComptimeVal::to_key).collect())
-            }
-            ComptimeVal::Union { field_idx, payload } => {
-                ComptimeKey::Union(*field_idx, Box::new(payload.to_key()))
-            }
-            ComptimeVal::Optional(opt) => {
-                ComptimeKey::Optional(opt.as_ref().map(|v| Box::new(v.to_key())))
-            }
-            ComptimeVal::ErrorUnion(res) => match res {
-                Ok(v) => ComptimeKey::ErrorUnion(Ok(Box::new(v.to_key()))),
-                Err(e) => ComptimeKey::ErrorUnion(Err(*e)),
-            },
-            ComptimeVal::Ptr(p) => p.to_key(),
-            ComptimeVal::Slice { ptr, len } => ComptimeKey::Slice(Box::new(ptr.to_key()), *len),
-            ComptimeVal::FnTemplate(k) => ComptimeKey::FnTemplate(k.clone()),
-            ComptimeVal::FnConcrete(id) => ComptimeKey::FnConcrete(*id),
-            ComptimeVal::ExternFn(id) => ComptimeKey::ExternFn(*id),
-            ComptimeVal::RuntimeValue => ComptimeKey::RuntimeValue,
-        }
     }
 
     /// The integer `v`: an `Int` when it fits i128.
@@ -701,13 +651,12 @@ impl ComptimeHeap {
         self.slots.get(slot as usize).map(|(t, _)| *t)
     }
 
-    /// The constant slot holding `val` of type `ty`, one per type and value.
-    pub fn intern_const(&mut self, ty: TypeId, val: ComptimeVal) -> u32 {
-        let key = (ty, val.to_key());
+    /// The constant slot of the value `val` with this type and key.
+    pub(super) fn intern_const(&mut self, key: (TypeId, ComptimeKey), val: ComptimeVal) -> u32 {
         if let Some(&slot) = self.const_slots.get(&key) {
             return slot;
         }
-        let slot = self.alloc_const(ty, val);
+        let slot = self.alloc_const(key.0, val);
         self.const_slots.insert(key, slot);
         slot
     }
@@ -745,20 +694,6 @@ impl ComptimeHeap {
 
     pub(super) fn global_const_value(&self, gid: GlobalId) -> Option<&ComptimeVal> {
         self.read_slot(self.global_const_slot(gid)?)
-    }
-
-    /// A pointer's position in a slot, including an anonymous constant that
-    /// acquired a slot when a cast took a view of it.
-    pub(super) fn pointer_place(&self, types: &TypeTable, ptr: &ComptimePtr) -> Option<(u32, i64)> {
-        match ptr {
-            ComptimePtr::Slot { slot, path, offset } => {
-                Some((*slot, self.place_offset(types, *slot, path, *offset)?))
-            }
-            ComptimePtr::Const { val, ty } => {
-                Some((*self.const_slots.get(&(*ty, val.to_key()))?, 0))
-            }
-            _ => None,
-        }
     }
 
     /// The byte offset from the start of `slot` of the place `path` and

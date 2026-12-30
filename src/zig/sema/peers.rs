@@ -750,7 +750,7 @@ impl Sema {
                 return None;
             }
             match &shared {
-                Some(s) if s.val.to_key() != value.val.to_key() => return None,
+                Some(s) if !self.same_value(ty, &s.val, &value.val) => return None,
                 Some(_) => {}
                 None => shared = Some(value),
             }

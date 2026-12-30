@@ -193,7 +193,10 @@ impl Sema {
         let Some(flow) = flow else {
             // An object does not hold the sentinel, which no store may change.
             let stored = match self.sentinel_at(slot, path) {
-                Some(sentinel) => sentinel.to_key() == v.to_key(),
+                Some(sentinel) => {
+                    let ty = self.heap.path_type(&self.types, slot, path);
+                    self.same_value(ty, &sentinel, &v)
+                }
                 None => self.heap.write_path(&self.types, slot, path, v),
             };
             if !stored {

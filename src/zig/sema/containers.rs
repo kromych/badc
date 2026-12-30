@@ -493,8 +493,9 @@ impl Sema {
                 out.push(EnumFieldInfo::new(name, ComptimeVal::Int(i as i128)));
                 continue;
             };
-            let key = (comptime_val::int_value(&self.types, &value, ty))
-                .map_or_else(|| value.to_key(), |n| ComptimeVal::from_big(n).to_key());
+            let int = comptime_val::int_value(&self.types, &value, ty);
+            let int = int.map_or_else(|| value.clone(), ComptimeVal::from_big);
+            let key = self.value_key(ty, &int);
             if let Some(&j) = taken.get(&key) {
                 let shown = comptime_val::int_value(&self.types, &value, ty)
                     .map_or_else(String::new, |v| format!("{v}"));

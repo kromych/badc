@@ -275,7 +275,7 @@ impl Sema {
         let sent_at = sentinel.as_ref().map(|(f, s, _)| (*f, *s));
         let sentinel = sentinel.map(|(file, span, v)| {
             let v = self.coerce_comptime(file, span, v, elem_ty);
-            self.types.intern_sentinel(v.val)
+            self.intern_sentinel(v.val, elem_ty)
         });
         // A comptime-known slice has a comptime-known length, as in Zig.
         let base_len = type_len.or(match &base.val {

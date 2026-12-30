@@ -450,7 +450,7 @@ impl Sema {
         }
         let cv = self.eval_comptime_expr(file, cid, env, expr, Some(elem))?;
         let cv = self.coerce_comptime(file, span, cv, elem);
-        Some(self.types.intern_sentinel(cv.val))
+        Some(self.intern_sentinel(cv.val, elem))
     }
 
     pub(super) fn checked_usize(
@@ -1722,10 +1722,9 @@ impl Sema {
                 other => return other,
             };
             // A comptime-known element is a `comptime` field, as the checker
-            // makes it, but for a pointer into a comptime variable.
-            let into_var = matches!(v.val, ComptimeVal::Ptr(ComptimePtr::Slot { .. }));
+            // makes it, unless it refers to a comptime variable.
             let is_comptime = self.comptime_only(v.ty)
-                || !(into_var || v.val.holds_runtime() || matches!(v.val, ComptimeVal::Undef));
+                || !(v.val.refs_comptime_var(&self.heap) || v.val.holds_runtime());
             let comptime_val_idx = is_comptime.then(|| {
                 self.comptime_defaults.push(v.clone());
                 self.comptime_defaults.len() - 1

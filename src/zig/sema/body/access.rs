@@ -1416,7 +1416,7 @@ impl<'a> FnAnalyzer<'a> {
         let stored = self
             .sema
             .apply_comptime_compound_op(file, span, op, field.ty, cur, v);
-        if stored.is_some_and(|s| s.to_key() != field.val.to_key()) {
+        if stored.is_some_and(|s| !self.sema.same_value(field.ty, &s, &field.val)) {
             let msg =
                 "value stored in comptime field does not match the default value of the field";
             self.sema.err(self.file, span, msg);

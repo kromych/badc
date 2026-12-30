@@ -138,13 +138,14 @@ impl Sema {
                     }
                     fields.push(f);
                 }
-                let shape = (fields.iter())
-                    .map(|f| {
-                        let default = f.comptime_val_idx.map(|i| &self.comptime_defaults[i]);
-                        let default = default.map(|v| v.val.to_key());
-                        (f.name.clone(), f.ty, f.is_comptime, f.align, default)
-                    })
-                    .collect();
+                let mut shape = Vec::with_capacity(fields.len());
+                for f in &fields {
+                    let default = f
+                        .comptime_val_idx
+                        .map(|i| self.comptime_defaults[i].clone());
+                    let default = default.map(|v| self.value_key(v.ty, &v.val));
+                    shape.push((f.name.clone(), f.ty, f.is_comptime, f.align, default));
+                }
                 let shape = ReifiedShape::Struct(layout, backing_ty, shape);
                 self.intern_reified(site, type_name, shape, |s, name| {
                     let ty = s.types.alloc_struct(StructInfo {
@@ -179,8 +180,10 @@ impl Sema {
                     fields.push(EnumFieldInfo::new(name, v));
                 }
                 let non_exhaustive = self.tag_name(&mode)? == "nonexhaustive";
-                let shape = fields.iter().map(|f| (f.name.clone(), f.value().to_key()));
-                let shape = ReifiedShape::Enum(tag_ty, non_exhaustive, shape.collect());
+                let shape = (fields.iter())
+                    .map(|f| (f.name.clone(), self.value_key(tag_ty, f.value())))
+                    .collect();
+                let shape = ReifiedShape::Enum(tag_ty, non_exhaustive, shape);
                 self.intern_reified(site, type_name, shape, |s, name| {
                     s.types.alloc_enum(EnumInfo {
                         name,
@@ -260,10 +263,10 @@ impl Sema {
                 let child = arg(2)?.val.as_type()?;
                 let sent = arg(3)?;
                 let sentinel = match sent.val {
-                    v if sent.ty == child => Some(self.types.intern_sentinel(v)),
+                    v if sent.ty == child => Some(self.intern_sentinel(v, child)),
                     ComptimeVal::Optional(None) | ComptimeVal::Null => None,
-                    ComptimeVal::Optional(Some(v)) => Some(self.types.intern_sentinel(*v)),
-                    v => Some(self.types.intern_sentinel(v)),
+                    ComptimeVal::Optional(Some(v)) => Some(self.intern_sentinel(*v, child)),
+                    v => Some(self.intern_sentinel(v, child)),
                 };
                 let flag = |s: &Self, f: &str| {
                     s.named_field(attrs.ty, &attrs.val, f)

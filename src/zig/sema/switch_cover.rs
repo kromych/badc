@@ -171,7 +171,7 @@ impl Sema {
     }
 
     pub(super) fn chosen_prong(
-        &self,
+        &mut self,
         arms: &[CheckedProng],
         cond: &TypedComptime,
     ) -> Option<usize> {

@@ -1157,32 +1157,14 @@ impl Sema {
         }
     }
 
-    pub fn comptime_eq(&self, a: &TypedComptime, b: &TypedComptime) -> bool {
+    pub fn comptime_eq(&mut self, a: &TypedComptime, b: &TypedComptime) -> bool {
         // A packed value compares by its backing integer, even when the
         // active fields of two unions differ.
-        if a.ty == b.ty && self.types.is_packed(a.ty) {
-            let image = |v: &TypedComptime| {
-                let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
-                serialize_comptime(
-                    &self.types,
-                    &self.heap,
-                    v.ty,
-                    &v.val,
-                    &mut bytes,
-                    &mut relocs,
-                )?;
-                let n = self.types.bit_size_of(v.ty) as usize;
-                bytes.truncate(n.div_ceil(8));
-                if !n.is_multiple_of(8)
-                    && let Some(last) = bytes.last_mut()
-                {
-                    *last &= (1 << (n % 8)) - 1;
-                }
-                relocs.is_empty().then_some(bytes)
-            };
-            if let (Some(x), Some(y)) = (image(a), image(b)) {
-                return x == y;
-            }
+        if a.ty == b.ty
+            && let Some(x) = self.packed_image(a.ty, &a.val)
+            && let Some(y) = self.packed_image(b.ty, &b.val)
+        {
+            return x == y;
         }
         match (&a.val, &b.val) {
             (ComptimeVal::BigInt(_), ComptimeVal::Int(_) | ComptimeVal::BigInt(_))
@@ -1210,13 +1192,10 @@ impl Sema {
                         origin == key && bound.iter().all(Option::is_none)
                     })
             }
-            (ComptimeVal::Ptr(a), ComptimeVal::Ptr(b)) => {
-                match (
-                    self.heap.pointer_place(&self.types, a),
-                    self.heap.pointer_place(&self.types, b),
-                ) {
+            (ComptimeVal::Ptr(x), ComptimeVal::Ptr(y)) => {
+                match (self.pointer_place(x), self.pointer_place(y)) {
                     (Some(x), Some(y)) => x == y,
-                    _ => a.to_key() == b.to_key(),
+                    _ => self.value_key(a.ty, &a.val) == self.value_key(b.ty, &b.val),
                 }
             }
             (ComptimeVal::Type(ta), ComptimeVal::Type(tb)) => ta == tb,
@@ -1288,7 +1267,7 @@ impl Sema {
                 };
                 int_eq(&self.types, self.types.tag_int_ty(tag_ty), f.tag(), v)
             }
-            _ => a.val.to_key() == b.val.to_key(),
+            _ => self.value_key(a.ty, &a.val) == self.value_key(b.ty, &b.val),
         }
     }
 

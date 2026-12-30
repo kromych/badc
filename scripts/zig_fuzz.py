@@ -1792,6 +1792,169 @@ def ends(rnd: random.Random) -> Program:
     return Program(ENDS, items, calls)
 
 
+SAME = """\
+const E = enum(u8) { a = 97, b, _ };
+const S = struct { n: u8 = 3, b: [2]u8 = "ab".*, o: ?u16 = null };
+const P = packed struct { a: u3, b: u5 };
+const R = packed union { x: u8, y: P };
+const U = union(enum) { x: u8, y: [2]u8, z };
+fn Of(comptime x: anytype) type {
+    return struct { const held = x; };
+}
+fn at(comptime x: anytype) *const @TypeOf(x) {
+    return &x;
+}
+/// Counts the calls with one argument.
+fn count(comptime x: anytype) u8 {
+    const H = struct { const held = x; var n: u8 = 0; };
+    H.n += 1;
+    return H.n;
+}
+fn show(id: u32, state: [3]u8) void {
+    print(.{ id, state });
+}"""
+
+
+@dataclasses.dataclass(frozen=True)
+class Value:
+    """A value of the type `ty`: a number, `None` for null and for undefined, the part that it holds with the
+    name of its field, or a tuple of its parts."""
+
+    ty: str
+    of: object
+
+
+class Same:
+    """Expressions for one value, which make it in different ways."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd, self.blocks = rnd, 0
+
+    def value(self, depth: int = 2) -> Value:
+        kind = self.rnd.randrange(12 if depth else 6)
+        if kind < 3:
+            ty = self.rnd.choice(["u8", "u8", "u16", "i8", "E", "P", "R", "f32"])
+            return Value(ty, self.rnd.choice([0, 1, 97, 98, 100]))
+        if kind == 3:
+            return Value("S", (Value("u8", self.rnd.choice([3, 4])), self.bytes(2), self.optional("u16")))
+        if kind == 4:
+            field = self.rnd.choice(["x", "y", "z"])
+            return Value("U", (field, {"x": Value("u8", 5), "y": self.bytes(2), "z": None}[field]))
+        if kind == 5:
+            return self.rnd.choice([Value("undefined " + self.rnd.choice(["u8", "[2]u8", "[2]u16", "S"]), None),
+                                    self.bytes(self.rnd.randrange(4)), Value("?*const u8", None), Value("[*c]const u8", None)])
+        held = self.value(depth - 1)
+        if held.ty.startswith("undefined") or kind == 11 and held.ty.startswith("anyerror!"):
+            return held
+        if kind < 8:
+            other = self.rnd.choice([held, held, self.changed(held)])
+            return Value(f"[2]{held.ty}", (held, other))
+        return Value({8: "?", 9: "*const ", 10: "*const ", 11: "anyerror!"}[kind] + held.ty, held)
+
+    def bytes(self, n: int) -> Value:
+        return Value(f"[{n}]u8", tuple(Value("u8", self.rnd.choice([97, 98])) for _ in range(n)))
+
+    def optional(self, ty: str) -> Value:
+        return Value(f"?{ty}", self.rnd.choice([None, Value(ty, self.rnd.choice([1, 97]))]))
+
+    def changed(self, v: Value) -> Value:
+        """Another value of the type, or the same."""
+        if isinstance(v.of, int):
+            return Value(v.ty, self.rnd.choice([0, 1, 97, 98, 100]))
+        if isinstance(v.of, Value):
+            return Value(v.ty, self.changed(v.of))
+        if v.ty == "U":
+            return Value("U", self.rnd.choice([v.of, ("x", Value("u8", 6)), ("z", None)]))
+        if isinstance(v.of, tuple) and v.of:
+            i = self.rnd.randrange(len(v.of))
+            return Value(v.ty, (*v.of[:i], self.changed(v.of[i]), *v.of[i + 1:]))
+        return v
+
+    def stored(self, ty: str, stores: list[str]) -> str:
+        """The value of a variable that starts undefined."""
+        self.blocks += 1
+        b = f"b{self.blocks}"
+        lines = " ".join(store.replace("$", f"v{self.blocks}") + ";" for store in stores)
+        return f"{b}: {{ var v{self.blocks}: {ty} = undefined; {lines} break :{b} v{self.blocks}; }}"
+
+    def text(self, v: Value) -> str:
+        """An expression of the type of `v`."""
+        ty, of, pick = v.ty, v.of, self.rnd.choice
+        if ty.startswith("undefined"):
+            ty = ty.split()[1]
+            parts = {"[2]u8": "[2]u8{ undefined, undefined }", "[2]u16": "@as([2]u16, @splat(undefined))",
+                     "S": "S{ .n = undefined, .b = .{ undefined, undefined }, .o = undefined }"}
+            return pick([f"@as({ty}, undefined)", parts.get(ty, f"@as({ty}, undefined)")])
+        if of is None:
+            zero = "@ptrFromInt(0)" if "*" in ty else "null"
+            return pick([f"@as({ty}, null)", f"@as({ty}, {zero})", self.stored(ty, ["$ = null"])])
+        if isinstance(of, int):
+            return self.scalar(ty, of)
+        if isinstance(of, Value):
+            held = self.text(of)
+            if ty.startswith("*"):
+                # The address of a block is that of the variable which it gives.
+                place = f"@as({of.ty}, {held})" if re.match(r"b\d+:", held) else held
+                return pick([f"@as({ty}, &{place})", f"at({held})", f"@as({ty}, at({held}))"])
+            return pick([f"@as({ty}, {held})", self.stored(ty, [f"$ = {held}"])])
+        if ty == "S":
+            fields = [(name, self.text(part)) for name, part in zip("nbo", of)]
+            self.rnd.shuffle(fields)
+            return pick(["S{ " + ", ".join(f".{n} = {t}" for n, t in fields) + " }",
+                         self.stored("S", [f"$.{n} = {t}" for n, t in fields])])
+        if ty == "U":
+            field, part = of
+            held = "{}" if part is None else self.text(part)
+            made = f".{{ .{field} = {held} }}"
+            return pick([f"U{made[1:]}", f"@as(U, {made})", self.stored("U", [f"$ = {made}"]), f"@as(U, .z)" if part is None else f"@as(U, {made})"])
+        return self.listed(ty, of)
+
+    def scalar(self, ty: str, n: int) -> str:
+        pick = self.rnd.choice
+        if ty == "E":
+            named = {97: "E.a", 98: "@as(E, .b)"}.get(n, f"@as(E, @fromBackingInt({n}))")
+            return pick([named, f"@as(E, @fromBackingInt({n}))"])
+        if ty == "P":
+            return pick([f"P{{ .a = {n & 7}, .b = {n >> 3} }}", f"@as(P, @bitCast(@as(u8, {n})))",
+                         self.stored("P", [f"$ = .{{ .a = {n & 7}, .b = {n >> 3} }}"])])
+        if ty == "R":
+            return pick([f"R{{ .x = {n} }}", f"R{{ .y = {self.scalar('P', n)} }}", f"@as(R, @bitCast(@as(u8, {n})))"])
+        if ty == "f32":
+            return pick([f"@as(f32, {n})", f"@as(f32, {n}.0)", f"@as(f32, @floatCast(@as(f64, {n})))", f"@as(f32, @floatFromInt({n}))"])
+        return pick([f"@as({ty}, {n})", f"@as({ty}, {n - 1} + 1)", f"@as({ty}, @intCast(@as(u32, {n})))", self.stored(ty, [f"$ = {n}"])])
+
+    def listed(self, ty: str, parts: tuple[Value, ...]) -> str:
+        texts = [self.text(part) for part in parts]
+        ways = [f"{ty}{{ {', '.join(texts)} }}", f"@as({ty}, .{{ {', '.join(texts)} }})",
+                self.stored(ty, [f"$[{i}] = {t}" for i, t in enumerate(texts)] or ["_ = &$"])]
+        if len(parts) == 2:
+            child = parts[0].ty
+            ways.append(f"@as({ty}, [1]{child}{{{texts[0]}}} ++ [1]{child}{{{texts[1]}}})")
+            if parts[0] == parts[1]:
+                ways.append(f"@as({ty}, @splat({texts[0]}))")
+            if child in ("u8", "u16", "i8", "f32"):
+                ways.append(f"@as({ty}, @as(@Vector(2, {child}), .{{ {', '.join(texts)} }}))")
+        if ty.endswith("]u8") and ty.count("[") == 1:
+            string = "".join(chr(part.of) for part in parts)
+            if string.isprintable():
+                ways += [f'@as({ty}, "{string}".*)', f'@as({ty}, "x{string}"[1..].*)', f'@as({ty}, "{string}"[0..{len(parts)}].*)']
+        return self.rnd.choice(ways)
+
+
+@topic("same")
+def same(rnd: random.Random) -> Program:
+    """Whether two comptime values, each made in its own way, give one type and one instance of a function."""
+    items = []
+    for i in range(40):
+        values = Same(rnd)
+        a = values.value()
+        b = rnd.choice([a, a, values.changed(a)])
+        x, y = values.text(a), values.text(b)
+        items.append(f"fn t{i}() [3]u8 {{ const eq = Of({x}) == Of({y}); "
+                     f"return .{{ @intFromBool(eq), count(.{{ {i}, {x} }}), count(.{{ {i}, {y} }}) }}; }}")
+    return Program(SAME, items, [f"show({i}, t{i}());" for i in range(40)])
+
+
 def self_test() -> None:
     """Without a compiler: each topic gives the same program for the same seed, and the parts of
     the tool that read messages and leave out statements."""

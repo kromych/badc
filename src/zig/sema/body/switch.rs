@@ -367,7 +367,7 @@ impl<'a> FnAnalyzer<'a> {
     /// select another without running any code. A cycle or a possible runtime
     /// jump requires normal dispatch, including its operand storage.
     fn known_prong(
-        &self,
+        &mut self,
         label: Option<&str>,
         (mut expr, mut cv): (ExprId, TypedComptime),
         prongs: &[SwitchProng],

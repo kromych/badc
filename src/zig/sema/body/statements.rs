@@ -979,7 +979,7 @@ impl<'a> FnAnalyzer<'a> {
             let have = sf.comptime_val_idx.filter(|_| sf.is_comptime);
             let have = have.map(|ci| self.sema.comptime_defaults[ci].clone());
             match have.map(|h| self.sema.coerce_comptime(self.file, span, h, df.ty)) {
-                Some(h) if h.val.to_key() == want.val.to_key() => {}
+                Some(h) if self.sema.same_value(df.ty, &h.val, &want.val) => {}
                 Some(_) => {
                     let msg = "value stored in comptime field does not match the default value of the field";
                     self.sema.err(self.file, span, msg);

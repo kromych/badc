@@ -507,7 +507,7 @@ impl TypeTable {
             comptime_only_final: BTreeMap::new(),
             unresolved: BTreeSet::new(),
         };
-        tt.intern_sentinel(ComptimeVal::Int(0));
+        tt.intern_sentinel(ComptimeVal::Int(0), ComptimeKey::Int(0));
         let push = |tt: &mut Self, k: TypeKind| -> TypeId {
             let id = TypeId(tt.types.len() as u32);
             tt.types.push(k);
@@ -992,9 +992,9 @@ impl TypeTable {
         }
     }
 
-    /// The sentinel `val`, a comptime value of a sequence's element type.
-    pub fn intern_sentinel(&mut self, val: ComptimeVal) -> Sentinel {
-        let key = val.to_key();
+    /// The sentinel `val`, a comptime value of a sequence's element type,
+    /// whose key is `key`.
+    pub fn intern_sentinel(&mut self, val: ComptimeVal, key: ComptimeKey) -> Sentinel {
         if let Some(&s) = self.sentinel_ids.get(&key) {
             return s;
         }

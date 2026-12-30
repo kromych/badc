@@ -365,14 +365,14 @@ impl Sema {
     }
 
     /// What the known pointer or slice `v` points into, and where in bytes.
-    fn pointed_object(&self, v: &TypedComptime) -> Option<(Pointed, i64)> {
+    fn pointed_object(&mut self, v: &TypedComptime) -> Option<(Pointed, i64)> {
         let (ComptimeVal::Ptr(ptr) | ComptimeVal::Slice { ptr, .. }) = &v.val else {
             return None;
         };
         if let ComptimePtr::Global { id, offset } = ptr {
             return Some((Pointed::Global(*id), *offset));
         }
-        let (slot, offset) = self.heap.pointer_place(&self.types, ptr)?;
+        let (slot, offset) = self.pointer_place(ptr)?;
         Some((Pointed::Slot(slot), offset))
     }
 
@@ -2355,7 +2355,7 @@ impl Sema {
             let len = if d_elem == s_elem { s_count? } else { 0 };
             if sp.size == PtrSize::One && !matches!(self.types.get(sp.child), TypeKind::Array(_)) {
                 if let ComptimePtr::Const { ty, val } = ptr {
-                    let slot = self.heap.intern_const(ty, *val);
+                    let slot = self.intern_const(ty, *val);
                     ptr = ComptimePtr::Slot {
                         slot,
                         path: Vec::new(),
@@ -2381,23 +2381,8 @@ impl Sema {
         if !regroup && (s_elem == d_elem && !many || d_size == 0 || s_size == 0) {
             return None;
         }
-        let (slot, path, offset) = match ptr {
-            ComptimePtr::Slot { slot, path, offset } => (slot, path, offset),
-            ComptimePtr::Const { val, ty } => (self.heap.intern_const(ty, *val), Vec::new(), 0),
-            ComptimePtr::Bytes { bytes, offset, .. } => {
-                let ty = self
-                    .types
-                    .intern_array(bytes.len() as u64, TypeId::U8, None);
-                (
-                    self.heap.intern_const(ty, ComptimeVal::Bytes(bytes)),
-                    Vec::new(),
-                    offset,
-                )
-            }
-            _ => return None,
-        };
+        let (slot, mut path, offset) = self.pointed_slot(&ptr)?;
         // A value seen as a one-element array has the value's bytes.
-        let mut path = path;
         if path.last() == Some(&ComptimePathStep::Single) {
             path.pop();
         }
@@ -3277,11 +3262,10 @@ impl Sema {
                 }
             })
             .collect();
-        let mut cap_key: Vec<(String, TypeId, ComptimeKey)> = captured
-            .iter()
-            .map(|(k, v)| (k.clone(), v.ty, v.val.to_key()))
-            .collect();
-        cap_key.sort();
+        let mut cap_key = Vec::with_capacity(captured.len());
+        for (k, v) in &captured {
+            cap_key.push((k.clone(), v.ty, self.value_key(v.ty, &v.val)));
+        }
         let memo_key = (file, parent_cid, expr_id, cap_key);
         if let Some(&existing) = self.container_memo.get(&memo_key) {
             return existing;

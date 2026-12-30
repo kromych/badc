@@ -567,9 +567,11 @@ impl Sema {
                             if dst_s.is_tuple
                                 && df.is_comptime
                                 && let Some(ci) = df.comptime_val_idx
-                                && self.comptime_defaults[ci].val.to_key() != c.val.to_key()
                             {
-                                self.err(file, span, "value stored in comptime field does not match the default value of the field");
+                                let own = self.comptime_defaults[ci].val.clone();
+                                if !self.same_value(df.ty, &own, &c.val) {
+                                    self.err(file, span, "value stored in comptime field does not match the default value of the field");
+                                }
                             }
                             out_vals.push(c.val);
                         } else if let Some(ci) = df.comptime_val_idx {

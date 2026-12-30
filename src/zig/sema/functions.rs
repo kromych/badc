@@ -653,14 +653,14 @@ impl Sema {
                         return None;
                     }
                 };
-                memo_key_args.push((cv.ty, Some(cv.val.to_key())));
+                memo_key_args.push((cv.ty, Some(self.value_key(cv.ty, &cv.val))));
                 env.insert(pname, cv);
             } else {
                 // An inline call keeps its comptime-known arguments comptime-known.
                 if (site.inline || self.is_inline_fn(key))
                     && let Some(cv) = spec.and_then(|(_, c)| c.clone())
                 {
-                    memo_key_args.push((cv.ty, Some(cv.val.to_key())));
+                    memo_key_args.push((cv.ty, Some(self.value_key(cv.ty, &cv.val))));
                     env.insert(pname, cv);
                     continue;
                 }
@@ -670,7 +670,7 @@ impl Sema {
                         if self.comptime_only(raw)
                             && let Some(cv) = spec.and_then(|(_, c)| c.clone())
                         {
-                            memo_key_args.push((cv.ty, Some(cv.val.to_key())));
+                            memo_key_args.push((cv.ty, Some(self.value_key(cv.ty, &cv.val))));
                             env.insert(pname, cv);
                             continue;
                         }

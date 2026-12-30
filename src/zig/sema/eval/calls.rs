@@ -2,7 +2,7 @@
 
 use super::super::comptime_val::*;
 use super::super::options::Operand;
-use super::super::{Arity, CallForm, CallModifier, CallSite, EvalSite, Sema};
+use super::super::{Arity, CallForm, CallModifier, CallSite, ComptimeArgs, EvalSite, Sema};
 use super::{EvalFlow, EvalFrame, EvalMode, EvalStop, LocalSlot, const_env};
 use crate::zig::ast::*;
 use crate::zig::span::Span;
@@ -68,9 +68,9 @@ impl Sema {
         };
         let body_expr = fdecl.body?;
 
-        // The call is memoized by its arguments coerced to the parameter
-        // types, unless one reaches a `comptime var`, which can change between
-        // calls; a constant's slot cannot.
+        // A call that gives a type is memoized by its arguments coerced to the
+        // parameter types, unless one reaches a `comptime var`, which can
+        // change between calls; a constant's slot cannot.
         let mut env = BTreeMap::new();
         let (mut memo_args, mut has_slot_arg) = (Vec::with_capacity(args.len()), false);
         for (i, p) in fdecl.proto.params.iter().enumerate() {
@@ -91,14 +91,16 @@ impl Sema {
                 ParamType::Anytype => arg,
             };
             has_slot_arg |= coerced.val.refs_comptime_var(&self.heap);
-            memo_args.push((coerced.ty, coerced.val.to_key()));
+            memo_args.push(coerced.clone());
             if let Some(ref pname) = p.name {
                 env.insert(pname.clone(), LocalSlot::Const(coerced));
             }
         }
-        let memo_key = (key.clone(), memo_args);
-        if !has_slot_arg && let Some(cached) = self.comptime_fn_memo.get(&memo_key).cloned() {
-            return Some(cached);
+        if !has_slot_arg && self.comptime_fn_memo.contains_key(key) {
+            let args = self.memo_args(&memo_args);
+            if let Some(cached) = self.comptime_fn_memo[key].get(&args) {
+                return Some(cached.clone());
+            }
         }
         let diags = self.reports;
         let inferred = self
@@ -179,15 +181,22 @@ impl Sema {
                 None
             }
         };
-        // Cache pure type-returning or non-mutating results (especially `fn(...) type`).
         if !has_slot_arg
             && self.reports == diags
             && let Some(ref res) = result
             && (ret_ty == Some(TypeId::TYPE) || res.ty == TypeId::TYPE)
         {
-            self.comptime_fn_memo.insert(memo_key, res.clone());
+            let args = self.memo_args(&memo_args);
+            let types = self.comptime_fn_memo.entry(key.clone()).or_default();
+            types.insert(args, res.clone());
         }
         result
+    }
+
+    fn memo_args(&mut self, args: &[TypedComptime]) -> ComptimeArgs {
+        (args.iter())
+            .map(|a| (a.ty, self.value_key(a.ty, &a.val)))
+            .collect()
     }
 
     /// `@call` at comptime: the call it stands for, over the argument tuple's

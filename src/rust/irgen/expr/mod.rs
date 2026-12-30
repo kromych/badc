@@ -2032,26 +2032,38 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             return IrVal::Void;
         }
-        let from = self.materialize_fresh_temp_addr(v, inner.ty);
-        let to = self.alloc_temp_slot(ty);
-        let to = self.b.local_addr(to);
         let types = self.types();
-        let size = types.size_of(inner.ty).min(types.size_of(ty)) as i64;
-        let align = types.align_of(ty).min(types.align_of(inner.ty)).max(1) as u32;
-        if size > 0 {
-            self.b.mcpy(to, from, size, align);
-        }
+        let (size, room) = (types.size_of(inner.ty), types.size_of(ty));
+        let is_number = |ty| !types.is_aggregate(ty) && matches!(types.size_of(ty), 1..=8);
+        let at = if is_number(ty)
+            && size >= room
+            && let IrVal::Addr(from) | IrVal::Unaligned(from) = v
+        {
+            // The bytes are read where they are.
+            let is_less_aligned = types.align_of(inner.ty) < types.align_of(ty);
+            IrVal::at(from, v.stated_align() > 0 || is_less_aligned)
+        } else if is_number(inner.ty) && size <= room {
+            let slot = self.alloc_temp_slot(ty);
+            let to = self.b.local_addr(slot);
+            self.store_irval_to_addr(to, v, inner.ty, false);
+            IrVal::Addr(to)
+        } else {
+            let align = types.align_of(ty).min(types.align_of(inner.ty)).max(1) as u32;
+            let from = self.materialize_fresh_temp_addr(v, inner.ty);
+            let to = self.alloc_temp_slot(ty);
+            let to = self.b.local_addr(to);
+            if size.min(room) > 0 {
+                self.b.mcpy(to, from, size.min(room) as i64, align);
+            }
+            IrVal::Addr(to)
+        };
         if self.overflow_checks {
-            self.check_tags(IrVal::Addr(to), ty);
+            self.check_tags(at, ty);
         }
         if self.types().is_aggregate(ty) {
-            return IrVal::Addr(to);
+            return at;
         }
-        let value = self.b.load(to, load_kind_for(self.types(), ty));
-        IrVal::Scalar(match ty == TY_F32 {
-            true => self.b.mark_f32(value),
-            false => value,
-        })
+        IrVal::Scalar(self.as_scalar(at, ty))
     }
 
     /// Runs the destructor of the object to which `ptr` leads.

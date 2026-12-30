@@ -897,7 +897,7 @@ pub(crate) fn rebase_on_steps_for_target(
 
 fn rebase_on_steps_with_mode(func: &mut FunctionSsa, mode: DispMode) {
     use crate::badc_codegen::ir::BlockId;
-    use crate::badc_codegen::ssa::liveness::{self, AT_END};
+    use crate::badc_codegen::ssa::liveness;
     use crate::badc_codegen::ssa::mem2reg::{predecessors, successors};
     let mut steps: Vec<(BlockId, ValueId, ValueId, i64)> = Vec::new();
     // The first step of a value in a block is the one taken.
@@ -937,7 +937,9 @@ fn rebase_on_steps_with_mode(func: &mut FunctionSsa, mode: DispMode) {
         return;
     }
     let stepped: alloc::collections::BTreeSet<ValueId> = steps.iter().map(|s| s.2).collect();
-    let (uses, def_block) = liveness::uses_of(func, &stepped);
+    let (mut uses, def_block) = liveness::uses_of(func, &stepped);
+    // Those in one block are next to each other.
+    uses.values_mut().for_each(|us| us.sort_unstable());
     let preds = predecessors(func);
     let succs: Vec<Vec<BlockId>> = (func.blocks.iter())
         .map(|b| {
@@ -954,10 +956,9 @@ fn rebase_on_steps_with_mode(func: &mut FunctionSsa, mode: DispMode) {
             continue;
         };
         let mut moved = Vec::new();
-        let rebasable = us.iter().all(|&(ub, at)| {
-            if ub != b || (at != AT_END && at <= q) {
-                return true;
-            }
+        let first = us.partition_point(|&(ub, at)| (ub, at) <= (b, q));
+        let after = us[first..].iter().take_while(|u| u.0 == b);
+        let rebasable = after.copied().all(|(_, at)| {
             let access = match func.insts.get(at as usize) {
                 Some(&Inst::Load {
                     addr,

@@ -1669,7 +1669,6 @@ pub(super) fn detect_tail_call<'a>(
     };
     let (plan, _) = tail.plan(func, abi);
     tail_call::incoming_area_holds(func, abi, &plan, site.required)?;
-    tail_call::frame_released(func, site.required)?;
     Ok(tail)
 }
 

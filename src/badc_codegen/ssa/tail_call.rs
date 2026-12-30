@@ -54,8 +54,6 @@ pub(crate) enum Decline {
     Unprototyped,
     /// An argument is passed in memory.
     StackArgument,
-    /// An address into the frame may outlive it.
-    FrameAddress,
     /// An indirect branch is hardened: retpolines, straight-line speculation
     /// barriers, Control Flow Guard, or branch target identification.
     HardenedBranch,
@@ -79,7 +77,6 @@ impl Decline {
             Decline::Aggregate => "an aggregate is passed by value",
             Decline::Unprototyped => "the callee has no prototype",
             Decline::StackArgument => "an argument is passed in memory",
-            Decline::FrameAddress => "an address into the frame may outlive it",
             Decline::HardenedBranch => "the indirect branch is hardened",
             Decline::Sve => "an SVE value is passed",
             Decline::NoRegister => "no register is free for the callee's address",
@@ -118,6 +115,9 @@ pub(crate) fn required_text(why: &str) -> alloc::string::String {
 
 /// Each block's tail call, as `plan` decides it; a call the language
 /// requires that `plan` declines fails the function at that call.
+///
+/// The jump releases the frame, so no address into it may outlive the call.
+/// One a required call is passed is the program's to keep from being used.
 pub(crate) fn plan_blocks<T>(
     func: &FunctionSsa,
     mut plan: impl FnMut(&Block) -> Result<T, Decline>,
@@ -128,8 +128,11 @@ pub(crate) fn plan_blocks<T>(
             v,
         ));
     }
+    let released = core::cell::OnceCell::new();
+    let is_released =
+        || *released.get_or_init(|| super::emit_common::frame_outlives_no_address(func));
     let decide = |b: &Block| match plan(b) {
-        Ok(t) => Ok(Some(t)),
+        Ok(t) => Ok((required_call(func, b).is_some() || is_released()).then_some(t)),
         Err(why) => match required_call(func, b) {
             Some(v) => Err(Unsupported::at(required_text(why.text()), v)),
             None => Ok(None),
@@ -141,11 +144,10 @@ pub(crate) fn plan_blocks<T>(
 /// The call `block` returns, under the checks every native target shares:
 /// both functions are on one convention, neither is variadic, they agree on
 /// the result's extension and register class, and a library callee has
-/// a prototype. The target's argument plan and [`frame_released`]
-/// complete the decision. A required call is
-/// planned with sibling calls off and after a returns-twice call: once the
-/// jump is made the function has ended, and a second return into it is
-/// undefined (C17 7.13.2.1p2).
+/// a prototype. The target's argument plan completes the decision. A
+/// required call is planned with sibling calls off and after a returns-twice
+/// call: once the jump is made the function has ended, and a second return
+/// into it is undefined (C17 7.13.2.1p2).
 pub(crate) fn site<'a>(
     func: &'a FunctionSsa,
     alloc: &Allocation,
@@ -301,13 +303,4 @@ pub(crate) fn stack_slots(
         // of packed arguments. Both stack areas are at least word-aligned.
         crate::badc_codegen::access_pieces(off, len, 8, true)
     })
-}
-
-/// No address into the frame outlives it, which the jump releases. One a
-/// required call is passed is the program's to keep from being used.
-pub(crate) fn frame_released(func: &FunctionSsa, required: bool) -> Result<(), Decline> {
-    match required || super::emit_common::frame_outlives_no_address(func) {
-        true => Ok(()),
-        false => Err(Decline::FrameAddress),
-    }
 }

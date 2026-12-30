@@ -710,7 +710,6 @@ pub(super) fn detect_tail_call<'a>(
     }
     let plan = ops.plan(func, abi);
     tail_call::incoming_area_holds(func, abi, &plan, site.required)?;
-    tail_call::frame_released(func, site.required)?;
     Ok(TailCall {
         pc: site.v as usize,
         target: callee,

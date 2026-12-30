@@ -826,17 +826,30 @@ impl MacroNames {
         self.crates.entry(String::from(name)).or_insert(root);
     }
 
-    /// The procedural macros that the crate `key` declares.
-    pub fn proc_macros(&self, key: &str) -> Vec<ProcMacro> {
+    /// The procedural macros that the crate `key` declares, each with its name for invocations.
+    pub fn proc_macros(&self, key: &str) -> Vec<(String, ProcMacro)> {
         let Some(&root) = self.crates.get(key) else {
             return Vec::new();
         };
-        let declared = self.module(root).macros.values().flatten();
-        let procs = declared.filter_map(|(mac, _)| match mac {
-            MacroRef::Proc(mac) => Some(ProcMacro::clone(mac)),
+        let declared = self.module(root).macros.iter();
+        let declared = declared.flat_map(|(name, all)| all.iter().map(move |(mac, _)| (name, mac)));
+        let procs = declared.filter_map(|(name, mac)| match mac {
+            MacroRef::Proc(mac) => Some((name.clone(), ProcMacro::clone(mac))),
             _ => None,
         });
         procs.collect()
+    }
+
+    /// Declares the procedural macros of the crate `key`, as `proc_macros` gives them.
+    pub fn add_proc_macros(&mut self, key: &str, macros: &[(String, ProcMacro)]) {
+        let root = self.crate_root(key);
+        for (name, mac) in macros {
+            let decl = Decl {
+                vis: Vis::Pub,
+                ..Decl::default()
+            };
+            self.declare(root, name, MacroRef::Proc(Rc::new(mac.clone())), decl);
+        }
     }
 
     /// The crate of `m` knows no other crates than those added so far and to come.

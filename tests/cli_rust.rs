@@ -1243,8 +1243,10 @@ fn macros_do_not_depend_on_the_folders_of_another_target() {
         let name = entry.unwrap().file_name();
         name.to_string_lossy().into_owned()
     });
-    let made: Vec<String> = made.filter(|name| !name.ends_with(".lock")).collect();
-    assert_eq!(made.len(), 1, "{made:?}");
+    let made = made.filter(|name| !name.ends_with(".lock"));
+    // One program, and one record of what it was made from.
+    let (records, made): (Vec<_>, Vec<_>) = made.partition(|name| name.ends_with(".rec"));
+    assert_eq!((made.len(), records.len()), (1, 1), "{made:?} {records:?}");
 }
 
 /// The body of a function of another crate is parsed when the program uses it, and in the crate
@@ -2504,6 +2506,119 @@ pub const N: u32 = if cfg!(target_os = "HOST") { 10 } else { 20 };
     let (is_found, errors) = build("fn main() { mac::only_target!(); }");
     let message = "cannot find macro `mac::only_target`";
     assert!(!is_found && errors.contains(message), "{errors}");
+}
+
+/// A crate of macros whose program is in the cache is not parsed again, nor is what only the
+/// macros are made of, until something that the parse has read is different.
+#[test]
+fn macros_in_the_cache_are_used_without_a_parse_of_their_crates() {
+    let dir = TempDir::new("badc-cli-rust-macro-records");
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let mac = "extern crate proc_macro;
+mod part;
+const ALL: &[Option<&str>] = &[Some(part::TEXT), Some(low::TEXT), option_env!(\"MACRO_TEXT\")];
+#[proc_macro]
+pub fn all(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    format!(\"{:?}\", ALL.iter().flatten().copied().collect::<String>()).parse().unwrap()
+}
+";
+    write("mac.rs", mac);
+    write("part.rs", "pub const TEXT: &str = \"part\";");
+    write("low.rs", "pub const TEXT: &str = \" low\";");
+    // Compiles `main.rs`. Returns the number of the files that were read, and the messages.
+    let compile = |main: &str, text: Option<&str>| {
+        write("main.rs", main);
+        let mut command = badc();
+        command.args(["--extern", "low=low.rs", "--extern", "mac=mac.rs"]);
+        command.args(["--extern-deps", "low:", "--extern-deps", "mac:low"]);
+        command.args(["--extern-deps", ":mac", "-q", "main.rs", "-o", "main.exe"]);
+        command.env("BADC_PROC_MACRO_CACHE", dir.join("cache"));
+        command.env("BADC_RUST_STATS", "1").env_remove("MACRO_TEXT");
+        command.envs(text.map(|text| ("MACRO_TEXT", text)));
+        let _ = std::fs::remove_file(dir.join("main.exe"));
+        let out = command.current_dir(&dir).output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr).into_owned();
+        let files = errors.split(" files=").nth(1).unwrap_or("0 ");
+        let files: usize = files.split(' ').next().unwrap().parse().unwrap();
+        let is_message = |line: &&str| !line.starts_with("rust-");
+        let errors: Vec<&str> = errors.lines().filter(is_message).collect();
+        (files, errors.join("\n"))
+    };
+    let program = "fn main() { print!(\"{}\", mac::all!()); }";
+    // The program prints `want`. Returns the number of the files that were read.
+    let expect = |text: Option<&str>, want: &str| {
+        let (files, errors) = compile(program, text);
+        let out = Command::new(dir.join("main.exe")).output();
+        let out = out.unwrap_or_else(|e| panic!("{want}: {e}: {errors}"));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want);
+        files
+    };
+    let all = expect(None, "part low");
+    let without_macros = all - 3;
+    assert_eq!(expect(None, "part low"), without_macros);
+    // A variable that was not set, one that is not set any more, and a file of each crate.
+    assert_eq!(expect(Some("!"), "part low!"), all);
+    assert_eq!(expect(Some("!"), "part low!"), without_macros);
+    write("part.rs", "pub const TEXT: &str = \"other\";");
+    assert_eq!(expect(None, "other low"), all);
+    write("low.rs", "pub const TEXT: &str = \" one\";");
+    assert_eq!(expect(None, "other one"), all);
+    assert_eq!(expect(None, "other one"), without_macros);
+
+    // Another macro in the crate, whose record does not have it.
+    let more = "#[proc_macro]
+pub fn more(_: proc_macro::TokenStream) -> proc_macro::TokenStream { \"7\".parse().unwrap() }
+";
+    let program = "const _: () = assert!(mac::more!() == 7); fn main() { mac::all!(); }";
+    let expect_new_record = || {
+        assert_eq!(compile(program, None), (all, String::new()));
+        assert_eq!(compile(program, None), (without_macros, String::new()));
+    };
+    assert!(!compile(program, None).1.is_empty());
+    write("mac.rs", &(mac.to_string() + more));
+    expect_new_record();
+
+    // Damaged records are made again, and so are records without their program.
+    let cached = |is_record: bool| {
+        let files = std::fs::read_dir(dir.join("cache")).unwrap();
+        let files = files.map(|file| file.unwrap().path());
+        let files = files.filter(|file| file.extension().is_some_and(|e| e == "rec") == is_record);
+        files.collect::<Vec<_>>()
+    };
+    for record in cached(true) {
+        let mut bytes = std::fs::read(&record).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
+        std::fs::write(record, bytes).unwrap();
+    }
+    expect_new_record();
+    for file in cached(false) {
+        std::fs::remove_file(file).unwrap();
+    }
+    expect_new_record();
+
+    // The errors of a program are the same with the record.
+    for wrong in [
+        "use low::TEXT; fn main() { mac::all!(); mac::none!(); lov::a(); }",
+        "use low::TEXT; fn main() { let n: u8 = mac::all!(); mac::part::a(); macc::b(); }",
+    ] {
+        let with_record = compile(wrong, None).1;
+        for record in cached(true) {
+            std::fs::remove_file(record).unwrap();
+        }
+        assert!(!with_record.is_empty(), "{wrong}");
+        assert_eq!(compile(wrong, None).1, with_record);
+    }
+
+    // A file that the parse has looked for and that is there now.
+    write("part/mod.rs", "pub const TEXT: &str = \"\";");
+    let (_, errors) = compile(program, None);
+    let message = "ambiguous file for module `part`: both `part.rs` and `part/mod.rs` exist";
+    assert!(errors.contains(message), "{errors}");
 }
 
 /// The tokens that a procedural macro gets and gives keep their positions, their spacing, and the

@@ -340,6 +340,23 @@ pub struct Crate {
     pub links: Vec<GivenLink>,
 }
 
+impl Crate {
+    /// A crate of procedural macros. The names of the macros are in the tables of the parser.
+    pub fn of_macros(name: String, edition: Edition) -> Self {
+        Self {
+            name,
+            edition,
+            limit: RecursionLimit::default(),
+            allowed_lints: AllowedLints::default(),
+            attrs: Vec::new(),
+            items: Vec::new(),
+            path_roots: BTreeSet::new(),
+            is_for_host: true,
+            links: Vec::new(),
+        }
+    }
+}
+
 /// From where an item can be used (Reference, `vis`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vis {

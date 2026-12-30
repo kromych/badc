@@ -4,7 +4,7 @@
 //! The programs are kept in a cache. The key of a program is made from everything that its
 //! crates were read from, so a program is built once for the same sources and options.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -23,6 +23,7 @@ use super::cache;
 use super::inputs::find_native_link;
 use super::rust::rust_debug_assertions_enabled;
 use super::rust_crates::crate_names;
+use super::rust_records::{Digest, Draft, Input, Origins, Place, Record, program_name};
 
 /// The number of threads that the builds share.
 fn all_threads() -> usize {
@@ -39,23 +40,6 @@ const MAX_DEPTH: usize = 16;
 /// The programs for macros that are being built around a process, with a `/` before each.
 const BUILDING: &str = "BADC_PM_BUILDING";
 
-/// An FNV-1a hash of byte strings and their lengths.
-#[derive(Clone, Copy)]
-pub(super) struct Digest(u64);
-
-impl Digest {
-    pub(super) fn new() -> Self {
-        Self(0xcbf2_9ce4_8422_2325)
-    }
-
-    pub(super) fn add(&mut self, bytes: &[u8]) {
-        let len = (bytes.len() as u64).to_le_bytes();
-        for &b in len.iter().chain(bytes) {
-            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x1000_0000_01b3);
-        }
-    }
-}
-
 /// A program, or why there is none.
 type Built = Result<PathBuf, String>;
 
@@ -68,12 +52,9 @@ enum Program {
 /// What is known of a parsed crate.
 #[derive(Clone)]
 struct Parsed {
-    /// What it was read from.
-    digest: Digest,
-    /// The names with which paths in it begin.
+    origins: Origins,
+    /// The names with which paths in it begin, if this process has parsed it.
     roots: BTreeSet<String>,
-    /// The crates that it can refer to.
-    uses: BTreeSet<String>,
 }
 
 /// The macros of the procedural macro crates of a compilation.
@@ -85,6 +66,8 @@ pub(super) struct ProcMacros<'a> {
     crates: RefCell<BTreeMap<String, Parsed>>,
     programs: RefCell<BTreeMap<String, Program>>,
     builds: Arc<Builds>,
+    /// The directory with the programs and their records, or why there is none.
+    directory: OnceCell<Result<PathBuf, String>>,
 }
 
 impl<'a> ProcMacros<'a> {
@@ -104,27 +87,38 @@ impl<'a> ProcMacros<'a> {
             crates: RefCell::default(),
             programs: RefCell::default(),
             builds: Arc::default(),
+            directory: OnceCell::new(),
         }
     }
 
-    /// Records the crate `name`, which was read from what `digest` has and in which paths begin
-    /// with `roots`. Starts the build of the program for its `macros`, unless this process builds
+    fn directory(&self) -> Result<&Path, String> {
+        let made = self.directory.get_or_init(|| {
+            let made = cache::directory("BADC_PROC_MACRO_CACHE", "macros");
+            made.map_err(|e| format!("cannot make the cache: {e}"))
+        });
+        made.as_deref().map_err(String::clone)
+    }
+
+    /// Notes the crate `name`, which was made from `inputs` and in which paths begin with
+    /// `roots`. Starts the build of the program for its `macros`, unless this process builds
     /// such a program: that needs only the macros it uses, and its own program is not one of them.
     pub(super) fn add_crate(
         &self,
         name: &str,
-        digest: Digest,
+        inputs: BTreeSet<Input>,
         roots: &BTreeSet<String>,
-        macros: &[ProcMacro],
+        macros: Vec<(String, ProcMacro)>,
+        place: Option<&Place>,
     ) {
-        self.insert(name, digest, roots.clone());
+        self.insert(name, inputs, roots.clone());
         if macros.is_empty() {
             return;
         }
-        let program = match Job::new(self, name, macros) {
-            Err(e) => Program::Done(Err(format!("cannot make the cache: {e}"))),
+        let program = match Job::new(self, name, macros, place) {
+            Err(e) => Program::Done(Err(e)),
             Ok(job) if job.program.is_file() => {
                 cache::note_use(&job.program);
+                job.record.iter().for_each(Draft::write);
                 Program::Done(Ok(job.program))
             }
             Ok(job) if std::env::var_os(BUILDING).is_some() => Program::Unbuilt(job),
@@ -136,16 +130,46 @@ impl<'a> ProcMacros<'a> {
         self.programs.borrow_mut().insert(name.into(), program);
     }
 
-    /// Records that `name` is another name of the crate `key`. The options can have other names
+    /// Notes the crate `name` with the record at `place`, and those that it is made of.
+    pub(super) fn add_record(&self, name: &str, record: Record, place: &Place) {
+        let program = record.program_path(place);
+        cache::note_use(&place.path);
+        cache::note_use(&program);
+        let mut crates = self.crates.borrow_mut();
+        for (name, origins) in record.crates {
+            let roots = BTreeSet::new();
+            crates.entry(name).or_insert(Parsed { origins, roots });
+        }
+        let program = Program::Done(Ok(program));
+        self.programs.borrow_mut().insert(name.into(), program);
+    }
+
+    /// The place of the record for the crate `name`, which can use `crates` with the
+    /// configurations `cfgs`. There is none without a cache.
+    pub(super) fn place(&self, name: &str, crates: BTreeSet<String>, cfgs: &str) -> Option<Place> {
+        let directory = self.directory().ok()?;
+        let mut key = self.base;
+        Options::new(self.cli, name, &crates).add_to(&mut key);
+        key.add(&[u8::from(rust_debug_assertions_enabled(self.cli))]);
+        key.add(cfgs.as_bytes());
+        let key = key.number();
+        Some(Place {
+            path: directory.join(format!("pm_{key:016x}.rec")),
+            key,
+            crates,
+        })
+    }
+
+    /// Notes that `name` is another name of the crate `key`. The options can have other names
     /// for its dependencies as well.
     pub(super) fn name_crate(&self, name: &str, key: &str) {
         let parsed = self.crates.borrow().get(key).cloned();
         if let Some(parsed) = parsed {
-            self.insert(name, parsed.digest, parsed.roots);
+            self.insert(name, parsed.origins.inputs, parsed.roots);
         }
     }
 
-    fn insert(&self, name: &str, digest: Digest, roots: BTreeSet<String>) {
+    fn insert(&self, name: &str, inputs: BTreeSet<Input>, roots: BTreeSet<String>) {
         let mut crates = self.crates.borrow_mut();
         let known = crate_names(self.cli, name);
         let names = roots.iter().filter_map(|root| match known.known.get(root) {
@@ -154,12 +178,8 @@ impl<'a> ProcMacros<'a> {
         });
         let names = names.filter(|used| crates.contains_key(*used));
         let uses = names.cloned().collect();
-        let parsed = Parsed {
-            digest,
-            roots,
-            uses,
-        };
-        crates.insert(name.into(), parsed);
+        let origins = Origins { inputs, uses };
+        crates.insert(name.into(), Parsed { origins, roots });
     }
 
     fn program(&self, krate: &str) -> Built {
@@ -184,7 +204,8 @@ impl<'a> ProcMacros<'a> {
         let mut found = BTreeSet::from([String::from(root)]);
         let mut next = vec![root];
         while let Some(name) = next.pop() {
-            for used in crates.get(name).into_iter().flat_map(|parsed| &parsed.uses) {
+            let uses = crates.get(name).map(|parsed| &parsed.origins.uses);
+            for used in uses.into_iter().flatten() {
                 if found.insert(used.clone()) {
                     next.push(used);
                 }
@@ -243,12 +264,19 @@ struct Job {
     source: String,
     args: Vec<String>,
     debug_assertions: bool,
+    record: Option<Draft>,
 }
 
-impl Job {
-    fn new(macros: &ProcMacros<'_>, krate: &str, of_crate: &[ProcMacro]) -> std::io::Result<Self> {
-        let cli = macros.cli;
-        let crates = macros.closure(krate);
+/// The options for a compilation that builds the macros of a crate.
+struct Options {
+    args: Vec<String>,
+    /// When the native libraries that it needs were changed.
+    libraries: Vec<Duration>,
+}
+
+impl Options {
+    /// The options for the macros of `krate`, which is made of `crates`.
+    fn new(cli: &Cli, krate: &str, crates: &BTreeSet<String>) -> Self {
         let mut args = Vec::new();
         let mut option = |name: &str, value: String| {
             args.push(String::from(name));
@@ -325,30 +353,64 @@ impl Job {
             args.extend(["-O", "--rust-optimize-macros"].map(String::from));
         }
 
-        let source = program_source(krate, of_crate);
+        let host = badc::Target::host();
+        let files = libraries.iter();
+        let files = files.filter_map(|given| find_native_link(given.library(), &dirs, host));
+        let changed = |file| {
+            let modified = std::fs::metadata(file).and_then(|meta| meta.modified());
+            let modified = modified.unwrap_or(UNIX_EPOCH).duration_since(UNIX_EPOCH);
+            modified.unwrap_or_default()
+        };
+        Self {
+            libraries: files.map(changed).collect(),
+            args,
+        }
+    }
+
+    fn add_to(&self, key: &mut Digest) {
+        self.args.iter().for_each(|arg| key.add(arg.as_bytes()));
+        for changed in &self.libraries {
+            key.add(&changed.as_nanos().to_le_bytes());
+        }
+    }
+}
+
+impl Job {
+    fn new(
+        macros: &ProcMacros<'_>,
+        krate: &str,
+        of_crate: Vec<(String, ProcMacro)>,
+        place: Option<&Place>,
+    ) -> Result<Self, String> {
+        let cli = macros.cli;
+        let crates = macros.closure(krate);
+        let options = Options::new(cli, krate, &crates);
+        let source = program_source(krate, &of_crate);
         let debug_assertions = rust_debug_assertions_enabled(cli);
         let mut key = macros.base;
         key.add(source.as_bytes());
         key.add(&[u8::from(debug_assertions)]);
-        args.iter().for_each(|arg| key.add(arg.as_bytes()));
+        options.add_to(&mut key);
         let parsed = macros.crates.borrow();
         for parsed in crates.iter().filter_map(|name| parsed.get(name)) {
-            key.add(&parsed.digest.0.to_le_bytes());
+            parsed.origins.add_to(&mut key);
         }
-        let host = badc::Target::host();
-        let files = libraries.iter();
-        for file in files.filter_map(|given| find_native_link(given.library(), &dirs, host)) {
-            let modified = std::fs::metadata(file).and_then(|meta| meta.modified());
-            let modified = modified.unwrap_or(UNIX_EPOCH).duration_since(UNIX_EPOCH);
-            key.add(&modified.unwrap_or_default().as_nanos().to_le_bytes());
-        }
-        let dir = cache::directory("BADC_PROC_MACRO_CACHE", "macros")?;
-        let extension = std::env::consts::EXE_SUFFIX;
+        let program = key.number();
+        let record = place.map(|place| {
+            let origins = |name: &String| Some((name.clone(), parsed.get(name)?.origins.clone()));
+            let record = Record {
+                program,
+                macros: of_crate,
+                crates: place.crates.iter().filter_map(origins).collect(),
+            };
+            record.draft(place)
+        });
         Ok(Self {
-            program: dir.join(format!("pm_{:016x}{extension}", key.0)),
+            program: macros.directory()?.join(program_name(program)),
             source,
-            args,
+            args: options.args,
             debug_assertions,
+            record,
         })
     }
 
@@ -373,6 +435,7 @@ impl Job {
         let lock = std::fs::File::create(program.with_extension("lock"));
         let _locked = lock.and_then(|file| file.lock().map(|()| file));
         if program.is_file() {
+            self.record.iter().for_each(Draft::write);
             return Ok(program);
         }
         program
@@ -411,7 +474,10 @@ impl Job {
         }
         match std::fs::rename(&output, &program) {
             Err(e) if !program.is_file() => Err(failed("store the program", e)),
-            _ => Ok(program),
+            _ => {
+                self.record.iter().for_each(Draft::write);
+                Ok(program)
+            }
         }
     }
 }
@@ -426,9 +492,9 @@ fn failure(compiler: &std::process::Output) -> String {
 }
 
 /// The source of the program that runs `macros`.
-fn program_source(krate: &str, macros: &[ProcMacro]) -> String {
+fn program_source(krate: &str, macros: &[(String, ProcMacro)]) -> String {
     let mut arms = String::new();
-    for ProcMacro { function, kind, .. } in macros {
+    for (_, ProcMacro { function, kind, .. }) in macros {
         let args = match kind {
             MacroKind::Attr => "args, item",
             MacroKind::Bang | MacroKind::Derive => "args",

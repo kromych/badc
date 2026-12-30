@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use badc::rust::ast::Crate;
 use badc::rust::diag::Phase;
 use badc::rust::links::GivenLink;
 use badc::rust::span::{CrateText, Edition, Span};
@@ -18,49 +19,34 @@ use super::args::Cli;
 use super::diag::eprint_diagnostic;
 use super::inputs::StdinSource;
 use super::rust_externs::{Externs, edition_of, macro_crates};
-use super::rust_macros::{Counts, Digest, PipeErrors, ProcMacros, Runners};
+use super::rust_macros::{Counts, PipeErrors, ProcMacros, Runners};
+use super::rust_records::{Digest, Files, Input, Place, Record, Variables, read_file};
 
 /// What one crate asks for.
 struct Host<'a> {
-    env: Vec<(&'a str, &'a str)>,
+    variables: Variables<'a>,
     runners: Runners<'a>,
     /// Everything that the crate was made from so far.
-    digest: Cell<Digest>,
+    inputs: RefCell<BTreeSet<Input>>,
 }
 
 impl Host<'_> {
-    fn note(&self, parts: &[&[u8]]) {
-        let mut digest = self.digest.get();
-        parts.iter().for_each(|part| digest.add(part));
-        self.digest.set(digest);
+    fn note(&self, input: Input) {
+        self.inputs.borrow_mut().insert(input);
     }
 }
 
 impl ParseHost for Host<'_> {
     fn read(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                self.note(&[path.as_bytes(), &bytes]);
-                Ok(Some(bytes))
-            }
-            Err(e) => match e.kind() {
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => Ok(None),
-                _ => Err(e.to_string()),
-            },
-        }
+        let bytes = read_file(path).map_err(|e| e.to_string())?;
+        self.note(Input::File(path.into(), bytes.as_deref().map(Digest::of)));
+        Ok(bytes)
     }
 
     fn env(&self, key: &str) -> Option<String> {
-        // The last definition counts.
-        let given = self.env.iter().rev().find(|(k, _)| *k == key);
-        let value = match given {
-            Some((_, value)) => Some(String::from(*value)),
-            None => std::env::var(key).ok(),
-        };
-        self.note(&[
-            key.as_bytes(),
-            value.as_deref().unwrap_or_default().as_bytes(),
-        ]);
+        let value = self.variables.get(key);
+        let digest = value.as_ref().map(|value| Digest::of(value.as_bytes()));
+        self.note(Input::Variable(key.into(), digest));
         value
     }
 
@@ -163,8 +149,18 @@ impl<'a> Loader<'a> {
         let mut extern_crates = BTreeMap::new();
         let mut loaded: BTreeMap<Ingredients, (usize, &str)> = BTreeMap::new();
         let mut externs = Vec::new();
+        let mut known = self.extern_sources();
         for number in self.externs.order() {
             let (name, path) = &front.rust.externs[number];
+            let place = match core::mem::replace(&mut known[number], ExternSource::Unneeded) {
+                ExternSource::Unneeded => continue,
+                ExternSource::Record(place, record) => {
+                    externs.push(self.recorded_crate(name, &place, record));
+                    extern_crates.insert(name.clone(), externs.len());
+                    continue;
+                }
+                ExternSource::Text(place) => place,
+            };
             let made_of = Ingredients::new(self.cli, name, path, self.cfg_of(name), &extern_crates);
             if let Some(&(index, key)) = loaded.get(&made_of) {
                 self.names.borrow_mut().name_crate(name, key);
@@ -177,7 +173,7 @@ impl<'a> Loader<'a> {
                 edition: made_of.edition,
             };
             let source = self.root_source(path, text, stdin).map_err(fail)?;
-            let parsed = self.parse(&source, Some(name), &made_of.cfg);
+            let parsed = self.parse(source, Some(name), &made_of.cfg, place.as_ref());
             externs.push(parsed.map_err(fail)?);
             loaded.insert(made_of, (externs.len(), name));
             extern_crates.insert(name.clone(), externs.len());
@@ -187,7 +183,8 @@ impl<'a> Loader<'a> {
             edition: front.rust.edition,
         };
         let source = self.root_source(root, text, stdin).map_err(fail)?;
-        let mut crates = vec![self.parse(&source, None, &self.cfg).map_err(fail)?];
+        let own = self.parse(source, None, &self.cfg, None);
+        let mut crates = vec![own.map_err(fail)?];
         crates.append(&mut externs);
         if let Some(name) = &front.rust.crate_name {
             extern_crates.entry(name.clone()).or_insert(0);
@@ -212,13 +209,61 @@ impl<'a> Loader<'a> {
         Ok((graph, stats))
     }
 
+    /// Where the compilation knows each crate of an `--extern` option from.
+    fn extern_sources(&self) -> Vec<ExternSource> {
+        let mut files = Files::default();
+        let source = |(i, (name, _)): (usize, &(String, String))| {
+            if !self.externs.has_macros(i) {
+                return ExternSource::Text(None);
+            }
+            let Some(place) = self.record_place(i) else {
+                return ExternSource::Text(None);
+            };
+            let edition = edition_of(self.cli, name);
+            match Record::read(&place, (name, edition), self.cli, &mut files) {
+                Some(record) => ExternSource::Record(place, record),
+                None => ExternSource::Text(Some(place)),
+            }
+        };
+        let externs = self.cli.front.rust.externs.iter().enumerate();
+        let mut sources: Vec<ExternSource> = externs.map(source).collect();
+        let is_recorded = |source: &ExternSource| matches!(source, ExternSource::Record(..));
+        let is_recorded: Vec<bool> = sources.iter().map(is_recorded).collect();
+        for (source, is_needed) in sources.iter_mut().zip(self.externs.needs(&is_recorded)) {
+            if !is_needed {
+                *source = ExternSource::Unneeded;
+            }
+        }
+        sources
+    }
+
+    /// The place of the record for the crate `i` of `--extern` options, if there is a cache.
+    fn record_place(&self, i: usize) -> Option<Place> {
+        let externs = &self.cli.front.rust.externs;
+        let (mut crates, mut cfgs) = (BTreeSet::new(), String::new());
+        for used in self.externs.closure(i) {
+            let name = &externs[used].0;
+            cfgs += &format!("{:?}", self.cfg_of(name));
+            crates.insert(name.clone());
+        }
+        self.macros.place(&externs[i].0, crates, &cfgs)
+    }
+
+    /// The crate `name`, of which `record` has the macros.
+    fn recorded_crate(&self, name: &str, place: &Place, record: Record) -> Crate {
+        let mut names = self.names.borrow_mut();
+        names.add_proc_macros(name, &record.macros);
+        self.macros.add_record(name, record, place);
+        Crate::of_macros(name.into(), edition_of(self.cli, name))
+    }
+
     /// The root file of a crate, which the command line names.
     fn root_source(
         &self,
         path: &str,
         of: CrateText,
         stdin: &StdinSource,
-    ) -> Result<Rc<Source>, Vec<RustError>> {
+    ) -> Result<(Rc<Source>, Input), Vec<RustError>> {
         let (name, text) = match path {
             "-" => (String::from("<stdin>"), stdin.read()),
             _ => match std::fs::read_to_string(path) {
@@ -229,26 +274,26 @@ impl<'a> Loader<'a> {
                 }
             },
         };
-        Ok(self.sources.add(name, text, of)?)
+        let input = Input::File(name.clone(), Some(Digest::of(text.as_bytes())));
+        Ok((self.sources.add(name, text, of)?, input))
     }
 
-    /// Parses the crate `name` of an `--extern` option, or the one to compile.
+    /// Parses the crate `name` of an `--extern` option, or the one to compile. A record of its
+    /// macros is for `place`.
     fn parse(
         &self,
-        source: &Source,
+        (source, input): (Rc<Source>, Input),
         name: Option<&str>,
         cfg: &CfgContext,
-    ) -> Result<badc::rust::ast::Crate, Vec<RustError>> {
+        place: Option<&Place>,
+    ) -> Result<Crate, Vec<RustError>> {
         let front = &self.cli.front;
-        let given = front.rust.extern_envs.iter();
-        let given = given.filter(|(owner, ..)| Some(owner.as_str()) == name);
-        let env: Vec<_> = given.map(|(_, k, v)| (k.as_str(), v.as_str())).collect();
+        let variables = Variables::of(self.cli, name);
         let host = Host {
-            runners: Runners::new(&self.macros, env.clone()),
-            env,
-            digest: Cell::new(Digest::new()),
+            runners: Runners::new(&self.macros, variables.0.clone()),
+            variables,
+            inputs: RefCell::new(BTreeSet::from([input])),
         };
-        host.note(&[source.name.as_bytes(), source.text.as_bytes()]);
 
         let mut parse = CrateEnv::new(&self.sources, &self.names, cfg.clone());
         parse.part = CrateText {
@@ -293,7 +338,7 @@ impl<'a> Loader<'a> {
         });
         let links = links.collect::<Result<Vec<_>, _>>()?;
         let parse = ParseEnv::new(parse, Some(&host));
-        let mut krate = parse.parse(source);
+        let mut krate = parse.parse(&source);
         if let Ok(krate) = &mut krate {
             krate.links = links;
         }
@@ -305,13 +350,11 @@ impl<'a> Loader<'a> {
             // Such a crate exports nothing else (Reference, `macro.proc.proc_macro.crate-type`).
             let is_run = front.rust.runs_macros_of.as_deref() == Some(name);
             if let (Ok(krate), false) = (&mut krate, macros.is_empty() || is_run) {
-                krate.items = Vec::new();
-                krate.path_roots.clear();
-                krate.links.clear();
-                krate.is_for_host = true;
+                *krate = Crate::of_macros(name.into(), source.edition);
             }
-            self.macros
-                .add_crate(name, host.digest.get(), &parse.path_roots(), &macros);
+            let (inputs, roots) = (host.inputs.take(), parse.path_roots());
+            let place = place.filter(|_| krate.is_ok());
+            self.macros.add_crate(name, inputs, &roots, macros, place);
         }
         krate
     }
@@ -339,6 +382,16 @@ impl<'a> Loader<'a> {
         }
         cfg
     }
+}
+
+/// Where the compilation knows a crate of an `--extern` option from.
+enum ExternSource {
+    /// It needs nothing of it. Macros are made of it for which there are records.
+    Unneeded,
+    /// The macros are in a record.
+    Record(Place, Record),
+    /// The crate is parsed. If it has macros, their record is for this place.
+    Text(Option<Place>),
 }
 
 /// The crates of `--extern` options that run in the compiler: those of procedural macros, and

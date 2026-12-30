@@ -486,6 +486,9 @@ mod tests {
             fn makes_item() { calls_item!(A); 1; }
             fn passes_item() { any!(struct B;); 1; }
             fn calls_given() { call!(item); 1; }
+            macro_rules! of_env { () => { option_env!("A") }; }
+            fn reads() { let _ = option_env!("A"); }
+            fn calls_reader() { let _ = of_env!(); }
             const LONG: [u8; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
             const SHORT: u8 = 1 + 2;
             const BLOCK: () = { impl T for u16 {} let _ = [1, 2, 3, 4, 5, 6, 7, 8, 9]; };
@@ -515,6 +518,8 @@ mod tests {
             "makes_item",
             "passes_item",
             "calls_given",
+            "reads",
+            "calls_reader",
             "SHORT",
             "BLOCK",
         ];

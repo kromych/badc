@@ -11,6 +11,9 @@ use super::rust_crates::crate_names;
 pub(super) struct Externs {
     /// Those that each one can use. All of them come before it.
     uses: Vec<Vec<usize>>,
+    /// Those that the crate to compile can use.
+    used: Vec<usize>,
+    /// Whether a program is needed for its macros.
     has_macros: Vec<bool>,
 }
 
@@ -20,23 +23,61 @@ impl Externs {
         let externs = &cli.front.rust.externs;
         let numbers = (0..).zip(externs).map(|(i, (name, _))| (name.as_str(), i));
         let numbers: BTreeMap<&str, usize> = numbers.collect();
-        let uses_of = |(i, (name, _)): (usize, &(String, String))| {
+        // Those that the crate `name` can use, before which come `before`.
+        let uses_of = |name: &str, before: usize| {
             let names = crate_names(cli, name);
-            // Without a list a crate can use each one before it.
+            // Without a list these are all of them.
             if !names.is_complete {
-                return (0..i).collect();
+                return (0..before).collect();
             }
             let used = names.known.values();
             let used = used.filter_map(|used| numbers.get(used.as_str()).copied());
-            used.filter(|&used| used < i).collect()
+            used.filter(|&used| used < before).collect()
         };
-        let has_macros = externs
-            .iter()
-            .map(|(name, _)| macros.contains(name.as_str()));
+        // A program that runs macros names nothing else, and is made of their crate itself.
+        let own = cli.front.rust.runs_macros_of.as_deref();
+        let own_number = own.and_then(|own| numbers.get(own));
+        let is_macros = |name: &str| macros.contains(name) && own != Some(name);
+        let names = externs.iter().map(|(name, _)| name.as_str());
+        let uses = names.clone().enumerate();
         Self {
-            uses: externs.iter().enumerate().map(uses_of).collect(),
-            has_macros: has_macros.collect(),
+            uses: uses.map(|(i, name)| uses_of(name, i)).collect(),
+            used: own_number.map_or_else(|| uses_of("", externs.len()), |&own| vec![own]),
+            has_macros: names.map(is_macros).collect(),
         }
+    }
+
+    pub(super) fn has_macros(&self, i: usize) -> bool {
+        self.has_macros[i]
+    }
+
+    /// The crate `i` and those that it can use, themselves or through others.
+    pub(super) fn closure(&self, i: usize) -> BTreeSet<usize> {
+        let mut found = BTreeSet::from([i]);
+        let mut open = vec![i];
+        while let Some(next) = open.pop() {
+            let new = self.uses[next].iter().filter(|&&used| found.insert(used));
+            open.extend(new);
+        }
+        found
+    }
+
+    /// Whether the compilation needs each crate if it has records of the macros of those with
+    /// `is_recorded`. It does not need what only they are made of. Any other crate is needed even
+    /// if nothing uses it, for its errors.
+    pub(super) fn needs(&self, is_recorded: &[bool]) -> Vec<bool> {
+        let all = 0..self.uses.len();
+        let recorded = all.clone().filter(|&i| is_recorded[i]);
+        let in_records: BTreeSet<usize> = recorded.flat_map(|i| self.closure(i)).collect();
+        let mut open: Vec<usize> = all.filter(|i| !in_records.contains(i)).collect();
+        open.extend(&self.used);
+        let mut is_needed = vec![false; self.uses.len()];
+        while let Some(i) = open.pop() {
+            if !core::mem::replace(&mut is_needed[i], true) && !is_recorded[i] {
+                open.extend(&self.uses[i]);
+            }
+        }
+        is_needed
     }
 
     /// The order in which they are parsed. The programs for procedural macros are built while the
@@ -84,10 +125,12 @@ pub(super) fn edition_of(cli: &Cli, name: &str) -> Edition {
 mod tests {
     use super::Externs;
 
-    /// Crates with these uses, of which those at `macros` have procedural macros.
+    /// Crates with these uses, of which those at `macros` have procedural macros. The crate to
+    /// compile uses the last one.
     fn crates(uses: &[&[usize]], macros: &[usize]) -> Externs {
         Externs {
             uses: uses.iter().map(|uses| uses.to_vec()).collect(),
+            used: Vec::from([uses.len() - 1]),
             has_macros: (0..uses.len()).map(|i| macros.contains(&i)).collect(),
         }
     }
@@ -104,5 +147,23 @@ mod tests {
         assert_eq!(crates(&uses, &[]).order(), [0, 1, 2, 3, 4, 5, 6, 7]);
         // Crates without lists stay as they are given.
         assert_eq!(crates(&[&[], &[0], &[0, 1]], &[1]).order(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn what_only_recorded_macros_are_made_of_is_not_needed() {
+        // The macros of 3 are made of 0, 1, and 2, and those of 5 of 4, which uses them. The
+        // program uses 8, which uses all macros and also 1. Nothing uses 7.
+        let uses: [&[usize]; 9] = [&[], &[], &[0], &[1, 2], &[3], &[4], &[1, 3, 5], &[], &[6]];
+        let crates = crates(&uses, &[3, 5]);
+        let needed = |recorded: &[usize]| -> Vec<usize> {
+            let is_recorded: Vec<bool> = (0..9).map(|i| recorded.contains(&i)).collect();
+            let needs = crates.needs(&is_recorded);
+            (0..9).filter(|&i| needs[i]).collect()
+        };
+        assert_eq!(needed(&[]), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(needed(&[3]), [1, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(needed(&[5]), [0, 1, 2, 3, 5, 6, 7, 8]);
+        assert_eq!(needed(&[3, 5]), [1, 3, 5, 6, 7, 8]);
+        assert_eq!(crates.closure(3), [0, 1, 2, 3].into());
     }
 }

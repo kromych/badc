@@ -76,6 +76,11 @@ other crates goes on. If each crate has a list of the crates that it uses
 (`--extern-deps`, as `scripts/badr_cargo.py` writes it), those that macros are made of
 are parsed first, and those that use macros last.
 
+Beside each program lies a record. It has the names of the macros, and the files and
+the environment variables that the parse of their crates has read, with digests. If
+all of these are the same, and the program is there, badc takes the macros from the
+record. It parses neither their crate nor any crate that only macros are made of.
+
 A release binary has the parsed form of `core`, `alloc`, and `std` for its own system
 (`image/`). For another target badc makes one at the first use. A program reads from it the
 parts that it uses. The user's cache, which also has the programs of macros, is

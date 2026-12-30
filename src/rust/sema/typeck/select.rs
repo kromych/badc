@@ -2056,7 +2056,7 @@ impl<'a> Cx<'a> {
     }
 
     /// Whether `tr` is `Unsize`, or `CoerceUnsized` for a reference or a raw pointer.
-    fn is_unsizing(&self, tr: &TraitRef) -> bool {
+    pub(super) fn is_unsizing(&self, tr: &TraitRef) -> bool {
         let id = Some(tr.trait_id);
         id == self.lang.unsize
             || id == self.lang.coerce_unsized

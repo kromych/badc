@@ -506,11 +506,20 @@ impl Borrows<'_, '_> {
                     return Vec::new();
                 };
                 let given = self.given_to_projection(tid, &args, &live.lives);
-                // A bound `Trait<Name: ..>` of the type that has this one.
-                if let Some(ty) = args[0].ty() {
-                    let lives = live.lives[..self.count(ty)].to_vec();
-                    of_owner = self.own_bounds(&Live { ty, lives });
-                    of_owner.retain(|k| k.bound.pred.self_ty(&self.cx.sema.tys) == live.ty);
+                // A bound `Trait<Name: ..>` of a type that this one belongs to.
+                let mut owner = (args[0].ty(), live.lives.clone());
+                while let (Some(ty), mut lives) = owner {
+                    lives.truncate(self.count(ty));
+                    let mut stated = self.own_bounds(&Live {
+                        ty,
+                        lives: lives.clone(),
+                    });
+                    stated.retain(|k| k.bound.pred.self_ty(&self.cx.sema.tys) == live.ty);
+                    of_owner.append(&mut stated);
+                    owner = match self.cx.kind(ty) {
+                        TyKind::Proj(t, _, args) if !is_async_call(t) => (args[0].ty(), lives),
+                        _ => (None, lives),
+                    };
                 }
                 let mut known = self.instances(&of.demands, &args, &given);
                 let clauses = self.cx.sema.assoc_clauses(tid, name);

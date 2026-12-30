@@ -354,11 +354,20 @@ impl Borrows<'_, '_> {
         is_it
     }
 
+    /// What `from: Unsize<to>` demands, or `from: CoerceUnsized<to>`.
+    pub(super) fn unsize_or_coerce(&mut self, is_unsize: bool, from: &Live, to: &Live) {
+        if is_unsize {
+            self.loses_size(from, to);
+        } else {
+            self.coerces(from, to);
+        }
+    }
+
     fn can_unsize(&mut self, from: Ty, to: Ty) -> bool {
         match (self.cx.kind(from), self.cx.kind(to)) {
             (TyKind::Array(a, _), TyKind::Slice(b)) => a == b,
-            (TyKind::Slice(_) | TyKind::Str, TyKind::Dyn(_)) => false,
-            (_, TyKind::Dyn(_)) => true,
+            (TyKind::Dyn(_), TyKind::Dyn(_)) => true,
+            (_, TyKind::Dyn(_)) => !self.cx.is_unsized(from),
             (TyKind::Adt(i, _), TyKind::Adt(j, _)) if i == j => match from == to {
                 true => self.is_object(from),
                 false => self.cx.probe(|cx| cx.unsize(from, to)),
@@ -503,7 +512,9 @@ impl Borrows<'_, '_> {
         let kinds = (self.cx.kind(from.ty), self.cx.kind(to.ty));
         if let (TyKind::Ptr(_, a), TyKind::Ptr(m, b)) = kinds {
             let (a, b) = (self.behind(a, &from.lives), self.behind(b, &to.lives));
-            if self.can_unsize(a.ty, b.ty) {
+            if !self.cx.is_unsized(b.ty) {
+                // Such a pointer has nothing that belongs to a type.
+            } else if self.can_unsize(a.ty, b.ty) {
                 let a = self.shortened(&a, behind(m));
                 if let Some((a, b)) = self.become_object(a, b) {
                     self.loses_size(&a, &b);

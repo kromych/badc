@@ -386,9 +386,8 @@ impl Borrows<'_, '_> {
                     let (of_proj, of_type) = lives.split_at(s.count(*p));
                     let lives = of_proj.to_vec();
                     let found = s.normalized(Live { ty: *p, lives });
-                    if found.ty == *t {
-                        s.equate(*t, &found.lives, of_type);
-                    }
+                    let (ty, lives) = (*t, of_type.to_vec());
+                    s.relate_same(Variance::Invariant, &found, &Live { ty, lives });
                 }
                 // The types of a trait are invariant.
                 Pred::Fn(f) => s.prove_call(f, lives, Variance::Invariant),
@@ -812,7 +811,56 @@ impl Borrows<'_, '_> {
                 self.demand(&of.demands, &tr.args, &given);
             }
             Some(Selection::Builtin(nested)) => self.prove_parts(tr, lives, &nested),
-            None => {}
+            None => self.prove_unselected(tr, lives),
+        }
+    }
+
+    /// The type check has found that the goal holds, but no impl or bound is selected for it.
+    fn prove_unselected(&mut self, tr: &TraitRef, lives: &[Life]) {
+        if self.cx.is_unsizing(tr) {
+            let types: Vec<Live> = self.header_of(tr, lives).types().collect();
+            if let [from, to] = &types[..] {
+                let is_unsize = Some(tr.trait_id) == self.cx.lang.unsize;
+                self.unsize_or_coerce(is_unsize, from, to);
+            }
+            return;
+        }
+        let (pred, lives) = (Pred::Trait(tr.clone()), lives.to_vec());
+        let goal = self.revealed_goal(Known {
+            pred: pred.clone(),
+            lives,
+        });
+        if goal.pred != pred {
+            return self.prove(&goal);
+        }
+        // The goal comes again when all is known, such as what a future holds.
+        let is_open = self
+            .cx
+            .probe(|cx| matches!(cx.select(tr, 0), Answer::Maybe));
+        if !is_open && !pred.has(&self.cx.sema.tys, HAS_OPAQUE) {
+            self.not_found(&goal.lives);
+        }
+    }
+
+    /// Nothing tells why something with `lives` holds, so nothing tells that it does for them.
+    fn not_found(&mut self, lives: &[Life]) {
+        if !lives.is_empty() {
+            self.lives.never();
+        }
+    }
+
+    /// The type `from` is `to` for the type check, and has its lifetimes at a place with this
+    /// variance.
+    fn relate_same(&mut self, place: Variance, from: &Live, to: &Live) {
+        if from.ty == to.ty {
+            return self.flow_at(place, from.ty, &from.lives, &to.lives);
+        }
+        if let Some((from, to)) = self.both_revealed(from, to) {
+            return self.flow_at(place, from.ty, &from.lives, &to.lives);
+        }
+        let tys = &self.cx.sema.tys;
+        if !tys.has(from.ty, HAS_OPAQUE) && !tys.has(to.ty, HAS_OPAQUE) {
+            self.not_found(&[&from.lives[..], &to.lives].concat());
         }
     }
 
@@ -1108,6 +1156,10 @@ impl Borrows<'_, '_> {
             ty: tr.self_ty(),
             lives: lives[..count].to_vec(),
         };
+        // An object type has its auto traits for all lifetimes.
+        if matches!(self.cx.kind(of.ty), TyKind::Dyn(d) if d.autos.contains(&b.trait_id)) {
+            return;
+        }
         let known = self.known_of(&of);
         let mut fitting: Vec<Fact> = Vec::new();
         for k in known {
@@ -1135,7 +1187,7 @@ impl Borrows<'_, '_> {
         // that needs nothing comes before the others.
         let rank = |k: &&Fact| (k.bound.lives != lives, !k.needs.is_empty());
         let Some(found) = fitting.iter().min_by_key(rank) else {
-            return;
+            return self.not_found(lives);
         };
         if found.bound.lives != lives && self.is_one_of(found, fitting, lives) {
             return;
@@ -1144,6 +1196,8 @@ impl Borrows<'_, '_> {
         if own.len() == lives.len() {
             let shape = self.shape_of(&found.bound.pred);
             self.equate_all(&shape, &own, lives);
+        } else {
+            self.not_found(lives);
         }
     }
 
@@ -1175,11 +1229,36 @@ impl Borrows<'_, '_> {
         true
     }
 
+    fn revealed_fact(&mut self, k: Fact) -> Fact {
+        let bound = self.revealed_goal(k.bound);
+        Fact { bound, ..k }
+    }
+
     /// Demands that the value of an object with the bounds `known` has the bound `goal`.
     pub(super) fn prove_for_value(&mut self, goal: &Known, known: &[Fact]) {
         self.in_binder_of(goal, |s, goal| {
             let fitting = known.iter().filter(|k| k.bound.pred == goal.pred);
-            let fitting: Vec<Fact> = fitting.cloned().collect();
+            let mut fitting: Vec<Fact> = fitting.cloned().collect();
+            if fitting.is_empty() {
+                // The function can know what an `impl Trait` type in a bound stands for, but the
+                // check does not look into an alias of one.
+                let has_opaque = |s: &Self, k: &Fact| k.bound.pred.has(&s.cx.sema.tys, HAS_OPAQUE);
+                let hidden = known.iter().filter(|k| has_opaque(s, k));
+                let hidden: Vec<Fact> = hidden.cloned().collect();
+                fitting = hidden.into_iter().map(|k| s.revealed_fact(k)).collect();
+                let trait_of = |p: &Pred| match p {
+                    Pred::Trait(t) => Some(t.trait_id),
+                    _ => None,
+                };
+                let of_goal = trait_of(&goal.pred);
+                if fitting
+                    .iter()
+                    .any(|k| trait_of(&k.bound.pred) == of_goal && has_opaque(s, k))
+                {
+                    return;
+                }
+                fitting.retain(|k| k.bound.pred == goal.pred);
+            }
             match fitting.is_empty() {
                 true => s.prove(goal),
                 false => s.prove_by_one_of(&fitting, &goal.lives),
@@ -1230,6 +1309,10 @@ impl Borrows<'_, '_> {
             _ => Asks::Bound(&f.params),
         };
         let Some(sig) = self.signature(callee, f.family, asks, by) else {
+            // The body of another function has the closure.
+            if !matches!(self.cx.kind(callee.ty), TyKind::Closure(..)) {
+                self.not_found(lives);
+            }
             return self.lives.leave();
         };
         if let TyKind::FnDef(..) | TyKind::FnPtr(_) = self.cx.kind(callee.ty) {
@@ -1238,9 +1321,11 @@ impl Borrows<'_, '_> {
         let mut at = callee.lives.len();
         for (&ty, param) in f.params.iter().zip(&sig.params) {
             let count = self.count(ty);
-            if param.ty == ty {
-                self.flow_at(variance, ty, &lives[at..at + count], &param.lives);
-            }
+            let given = Live {
+                ty,
+                lives: lives[at..at + count].to_vec(),
+            };
+            self.relate_same(variance, &given, param);
             at += count;
             // The callee relies on that.
             self.demand_well_formed(param);
@@ -1250,9 +1335,11 @@ impl Borrows<'_, '_> {
         if f.family == Family::Async {
             ret = self.output_of_future(ret);
         }
-        if ret.ty == f.ret {
-            self.flow_at(variance, f.ret, &ret.lives, &lives[at..]);
-        }
+        let stated = Live {
+            ty: f.ret,
+            lives: lives[at..].to_vec(),
+        };
+        self.relate_same(variance, &ret, &stated);
         self.lives.leave();
     }
 

@@ -206,7 +206,7 @@ impl Borrows<'_, '_> {
         ret.map_or(Span::DUMMY, |te| te.span)
     }
 
-    fn revealed_goal(&mut self, goal: Known) -> Known {
+    pub(super) fn revealed_goal(&mut self, goal: Known) -> Known {
         let Known { pred, lives } = goal;
         let mut rest = Rest(&lives);
         let mut out = Vec::with_capacity(lives.len());

@@ -14073,6 +14073,81 @@ pub fn main() !u8 {
 }
 
 /// The code points that UTF-8 has, each in its shortest form.
+/// The type of an array gives the number of its elements, also when only the
+/// run time has them.
+#[test]
+fn a_comptime_loop_needs_the_length_of_its_list() {
+    let count = r#"
+inline fn count(x: anytype) u8 {
+    comptime {
+        var n: u8 = 0;
+        for (x) |_| n += 1;
+        return n;
+    }
+}
+"#;
+    run_zig_both(
+        &format!(
+            r#"{count}
+pub fn main() u8 {{
+    var a = [_]u8{{ 1, 2, 3 }};
+    _ = &a;
+    const none = count(@as([]const []const u8, &.{{}})) + count(@as([]const u32, &.{{}}));
+    return none + count(a) * 10 + count(&a) + count(@as([]const []const u8, &.{{ "", "" }}));
+}}
+"#
+        ),
+        35,
+    );
+    // The type of a tuple gives the values of its comptime fields.
+    run_zig_both(
+        r#"
+fn names(list: anytype) u8 {
+    return comptime blk: {
+        var n = 0;
+        for (list, 0..) |name, i| n += @tagName(name).len * (i + 1);
+        break :blk n;
+    };
+}
+pub fn main() u8 {
+    var x: u8 = 1;
+    _ = &x;
+    return names(.{ .ab, .cde }) * 10 + names(&.{.a});
+}
+"#,
+        81,
+    );
+    let errs = compile_errors(&format!(
+        r#"{count}
+pub fn main() u8 {{
+    var a = [_]u8{{ 1, 2, 3 }};
+    const list: []const u8 = &a;
+    return count(list);
+}}
+"#
+    ));
+    assert!(
+        errs.iter().any(|e| e.message.starts_with("unable to ")),
+        "{errs:?}"
+    );
+    // A round reads one element, so the quota ends a loop over a large list.
+    let errs = compile_errors(
+        r#"
+inline fn walk(x: anytype) void {
+    comptime {
+        for (x) |_| {}
+    }
+}
+var large: [1 << 40]u8 = undefined;
+pub fn main() u8 {
+    walk(&large);
+    return 0;
+}
+"#,
+    );
+    assert!(errs.iter().any(|e| e.message.contains("quota")), "{errs:?}");
+}
+
 /// A container that only the type of a function names has no layout.
 #[test]
 fn an_error_union_of_a_type_without_a_layout_has_no_debug_information() {

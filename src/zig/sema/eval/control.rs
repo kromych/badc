@@ -890,6 +890,11 @@ impl Sema {
                 elems: Vec<(ComptimeVal, TypeId)>,
                 slot_base: Option<(u32, Vec<ComptimePathStep>, usize)>,
             },
+            /// The type of `list` gives its length. Each round reads its own element.
+            Typed {
+                list: TypedComptime,
+                span: Span,
+            },
             Range {
                 start: usize,
             },
@@ -928,8 +933,20 @@ impl Sema {
                         other => return other,
                     };
                     self.ensure_fields(v.ty);
-                    let elems = self.seq_elems(&v).unwrap_or_default();
-                    let (typed_elems, _) = self.typed_seq_elems(v.ty, elems);
+                    let typed_elems = match self.seq_elems(&v) {
+                        Some(elems) => self.typed_seq_elems(v.ty, elems).0,
+                        None if frame.mode.type_only => Vec::new(),
+                        None => {
+                            // The type may give elements, as comptime fields.
+                            let Some(n) = self.types.fixed_len(v.ty) else {
+                                return EvalFlow::Err;
+                            };
+                            len = Some(len.map_or(n, |l| l.min(n)));
+                            let span = self.expr_span(file, *e);
+                            sources.push(IterSrc::Typed { list: v, span });
+                            continue;
+                        }
+                    };
                     let slot_base = match &v.val {
                         ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset })
                         | ComptimeVal::Slice {
@@ -946,6 +963,15 @@ impl Sema {
                 }
             }
         }
+        // The value of a capture: the constant `elem`, or a pointer to it.
+        let captured = |s: &mut Self, is_ptr: bool, elem: TypedComptime| match is_ptr {
+            true => {
+                let (val, ty) = (Box::new(elem.val), elem.ty);
+                let ptr = ComptimeVal::Ptr(ComptimePtr::Const { val, ty });
+                TypedComptime::new(s.types.intern_one_ptr(ty, true), ptr)
+            }
+            false => elem,
+        };
         let count = len.unwrap_or(0);
         for i in 0..count {
             self.eval_steps += 1;
@@ -986,17 +1012,14 @@ impl Sema {
                                     self.heap.read_path(&self.types, *slot, &p).unwrap_or(ev);
                                 TypedComptime::new(elem_ty, live)
                             }
-                        } else if cap.is_ptr {
-                            let pty = self.types.intern_one_ptr(elem_ty, true);
-                            TypedComptime::new(
-                                pty,
-                                ComptimeVal::Ptr(ComptimePtr::Const {
-                                    val: Box::new(ev),
-                                    ty: elem_ty,
-                                }),
-                            )
                         } else {
-                            TypedComptime::new(elem_ty, ev)
+                            captured(self, cap.is_ptr, TypedComptime::new(elem_ty, ev))
+                        }
+                    }
+                    IterSrc::Typed { list, span } => {
+                        match self.eval_comptime_index(file, *span, list.clone(), i) {
+                            EvalFlow::Value(elem) => captured(self, cap.is_ptr, elem),
+                            other => return other,
                         }
                     }
                 };

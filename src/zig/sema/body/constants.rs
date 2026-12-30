@@ -214,6 +214,16 @@ impl<'a> FnAnalyzer<'a> {
                 let TypeKind::Array(a) = self.sema.types.get(ptr.child) else {
                     return None;
                 };
+                // The type gives the elements of an array without a size.
+                if bytes.is_empty() && a.child != TypeId::U8 {
+                    let elem = || one_possible_value(&self.sema.types, a.child);
+                    let elems = (0..a.len).map(|_| elem()).collect::<Option<Vec<_>>>()?;
+                    let ptr = ComptimePtr::Const {
+                        val: Box::new(ComptimeVal::Array(elems.into())),
+                        ty: ptr.child,
+                    };
+                    return Some(TypedComptime::new(e.ty, ComptimeVal::Ptr(ptr)));
+                }
                 let nul_terminated = a.sentinel == Some(Sentinel::ZERO);
                 let bytes = if nul_terminated {
                     bytes.strip_suffix(&[0])?

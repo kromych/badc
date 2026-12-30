@@ -832,6 +832,18 @@ impl TypeTable {
         ))
     }
 
+    /// The number of elements that `ty` gives a list: an array, a vector, a
+    /// tuple, or a pointer to one.
+    pub fn fixed_len(&self, ty: TypeId) -> Option<usize> {
+        match self.get(ty) {
+            TypeKind::Array(a) => usize::try_from(a.len).ok(),
+            TypeKind::Vector(v) => Some(v.len as usize),
+            TypeKind::Struct(s) if s.is_tuple => Some(s.fields.len()),
+            TypeKind::Pointer(p) if p.size == PtrSize::One => self.fixed_len(p.child),
+            _ => None,
+        }
+    }
+
     pub fn intern_vector(&mut self, len: u32, child: TypeId) -> TypeId {
         let info = VectorTypeInfo { len, child };
         if let Some(&id) = self.vec_cache.get(&info) {

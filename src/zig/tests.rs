@@ -13970,6 +13970,35 @@ pub fn main() u8 {
     );
 }
 
+/// `&p.*` is `p`, also where `p` points to a part of an array.
+#[test]
+fn the_address_of_a_part_of_a_comptime_array_is_that_of_the_part() {
+    run_zig_both(
+        r#"
+fn last(x: *const [2]u8) u8 {
+    return x[1];
+}
+fn read() u8 {
+    const a = [_]u8{ 1, 2, 3 };
+    const x = a[1..];
+    return (&x.*)[0] * 10 + last(&x.*);
+}
+fn write() u8 {
+    var a = [_]u8{ 1, 2, 3 };
+    const x = a[1..];
+    const p = &x.*;
+    p[0] = 9;
+    return a[1] * 10 + p[1];
+}
+pub fn main() u8 {
+    if (comptime read() != 23 or write() != 93) return 1;
+    return read() + write();
+}
+"#,
+        116,
+    );
+}
+
 #[test]
 fn std_unicode_takes_only_utf_8() {
     run_zig_both(

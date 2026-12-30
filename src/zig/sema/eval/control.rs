@@ -1251,11 +1251,7 @@ impl Sema {
         let ptr = match held.place {
             Some((slot, mut path)) => {
                 path.extend(step);
-                ComptimePtr::Slot {
-                    slot,
-                    path,
-                    offset: 0,
-                }
+                ComptimePtr::of_place(slot, path)
             }
             None => ComptimePtr::Const {
                 val: Box::new(val),

@@ -310,6 +310,19 @@ pub enum ComptimeKey {
 }
 
 impl ComptimePtr {
+    /// The address of the place at `path` in `slot`: for a range of an array
+    /// that of its first element.
+    pub fn of_place(slot: u32, mut path: Vec<ComptimePathStep>) -> Self {
+        let offset = match path.last() {
+            Some(&ComptimePathStep::Range { start, .. }) => {
+                path.pop();
+                start
+            }
+            _ => 0,
+        };
+        Self::Slot { slot, path, offset }
+    }
+
     pub fn into_val(self) -> ComptimeVal {
         match self {
             Self::Address(value) => ComptimeVal::Int(value),

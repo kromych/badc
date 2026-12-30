@@ -2012,6 +2012,7 @@ class Parts:
         if is_array:
             uses.append(f"const a: [{n}]{self.ty} = x.*; return sum(&a);")
             uses.append(f"return sum(comptime &(x.* ++ [1]{self.ty}{{y[0]}}));" if m else "return sum(&(x.*));")
+            uses.append(f"const p = &x.*; return sum(&[1]{self.ty}{{p[{r.randrange(n)}]}});" if n else "return sum(&x.*);")
         if self.ty == "u8":
             uses += ["return @intFromBool(@hasField(N, x));"] + ["return @field(N{}, x);", "return @offsetOf(N, x);"] * (n > 0)
         use = r.choice(uses)

@@ -222,11 +222,7 @@ impl Sema {
     pub(super) fn ref_address(&mut self, r: Referent) -> TypedComptime {
         match r {
             Object((slot, path, ty, attrs)) => {
-                let ptr = ComptimePtr::Slot {
-                    slot,
-                    path,
-                    offset: 0,
-                };
+                let ptr = ComptimePtr::of_place(slot, path);
                 TypedComptime::new(self.types.place_ptr(ty, attrs), ComptimeVal::Ptr(ptr))
             }
             Global(id, offset, ty, attrs) => {

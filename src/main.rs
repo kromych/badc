@@ -1,4 +1,6 @@
 mod cli;
+#[cfg(any(target_os = "linux", test))]
+mod heap;
 #[cfg(target_os = "windows")]
 mod win_alloc;
 
